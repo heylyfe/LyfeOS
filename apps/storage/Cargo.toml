@@ -1,0 +1,23 @@
+[package]
+name = "lyfe-storage"
+version = "0.1.0"
+edition = "2021"
+description = "Storage analysis engine and treemap prototype for LyfeOS Explorer"
+publish = false
+
+[lib]
+name = "lyfe_storage"
+path = "src/lib.rs"
+
+[[bin]]
+name = "storage-cli"
+path = "src/binaries/storage-cli.rs"
+
+[[bin]]
+name = "storage-prototype"
+path = "src/binaries/storage-prototype/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

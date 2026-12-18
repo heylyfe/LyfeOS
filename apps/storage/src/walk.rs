@@ -1,0 +1,532 @@
+//! Parallel directory walk (non-admin) producing [`Chunk`]s for the SoA tree.
+//!
+//! Two documented enumeration backends: `GetFileInformationByHandleEx`
+//! (`FileIdBothDirectoryInfo`, which returns allocation size and file id) with
+//! a `FindFirstFileExW` fallback. No raw volume is opened and no privilege is
+//! required. The work-queue/termination pattern is the one validated by the
+//! phase-2 prototype.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::ffi::{c_void, OsString};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+
+use crate::model::{
+    Chunk, RawEntry, FLAG_COMPRESSED, FLAG_HARDLINK_DUP, FLAG_REPARSE, FLAG_SPARSE,
+};
+
+type Handle = isize;
+const INVALID_HANDLE_VALUE: Handle = -1;
+const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+const FILE_ATTRIBUTE_COMPRESSED: u32 = 0x800;
+const FILE_ATTRIBUTE_SPARSE: u32 = 0x200;
+
+const FINDEX_INFO_BASIC: u32 = 1;
+const FINDEX_SEARCH_NAME_MATCH: u32 = 0;
+const FIND_FIRST_EX_LARGE_FETCH: u32 = 2;
+
+const FILE_LIST_DIRECTORY: u32 = 0x0001;
+const FILE_READ_ATTRIBUTES: u32 = 0x0080;
+const FILE_SHARE_ALL: u32 = 0x0007;
+const OPEN_EXISTING: u32 = 3;
+const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+const FILE_ID_BOTH_DIR_INFO_CLASS: u32 = 10;
+const FILE_ID_BOTH_DIR_RESTART_CLASS: u32 = 11;
+const FILE_STANDARD_INFO_CLASS: u32 = 1;
+const DIRINFO_BUFFER_BYTES: usize = 1 << 20;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct FileTime {
+    low: u32,
+    high: u32,
+}
+
+#[repr(C)]
+struct Win32FindDataW {
+    file_attributes: u32,
+    creation_time: FileTime,
+    last_access_time: FileTime,
+    last_write_time: FileTime,
+    file_size_high: u32,
+    file_size_low: u32,
+    reserved0: u32,
+    reserved1: u32,
+    file_name: [u16; 260],
+    alternate_file_name: [u16; 14],
+}
+
+#[repr(C)]
+struct FileIdBothDirInfo {
+    next_entry_offset: u32,
+    file_index: u32,
+    creation_time: i64,
+    last_access_time: i64,
+    last_write_time: i64,
+    change_time: i64,
+    end_of_file: i64,
+    allocation_size: i64,
+    file_attributes: u32,
+    file_name_length: u32,
+    ea_size: u32,
+    short_name_length: i8,
+    short_name: [u16; 12],
+    file_id: i64,
+    file_name: [u16; 1],
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct FileStandardInfo {
+    allocation_size: i64,
+    end_of_file: i64,
+    number_of_links: u32,
+    delete_pending: u8,
+    directory: u8,
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateFileW(
+        file_name: *const u16,
+        desired_access: u32,
+        share_mode: u32,
+        security_attributes: *mut c_void,
+        creation_disposition: u32,
+        flags_and_attributes: u32,
+        template_file: Handle,
+    ) -> Handle;
+    fn GetFileInformationByHandleEx(
+        file: Handle,
+        class: u32,
+        buffer: *mut c_void,
+        buffer_size: u32,
+    ) -> i32;
+    fn CloseHandle(handle: Handle) -> i32;
+    fn FindFirstFileExW(
+        file_name: *const u16,
+        info_level: u32,
+        find_data: *mut Win32FindDataW,
+        search_op: u32,
+        search_filter: *mut c_void,
+        additional_flags: u32,
+    ) -> Handle;
+    fn FindNextFileW(handle: Handle, find_data: *mut Win32FindDataW) -> i32;
+    fn FindClose(handle: Handle) -> i32;
+}
+
+fn to_wide_extended(p: &Path) -> Vec<u16> {
+    let raw: Vec<u16> = p.as_os_str().encode_wide().collect();
+    let mut out = Vec::with_capacity(raw.len() + 8);
+    let extended = raw.len() >= 4
+        && raw[0] == '\\' as u16
+        && raw[1] == '\\' as u16
+        && raw[2] == '?' as u16
+        && raw[3] == '\\' as u16;
+    if extended {
+        out.extend_from_slice(&raw);
+    } else if raw.len() >= 2 && raw[0] == '\\' as u16 && raw[1] == '\\' as u16 {
+        out.extend("\\\\?\\UNC\\".encode_utf16());
+        out.extend_from_slice(&raw[2..]);
+    } else {
+        out.extend("\\\\?\\".encode_utf16());
+        out.extend_from_slice(&raw);
+    }
+    out.push(0);
+    out
+}
+
+fn from_wide(buf: &[u16]) -> OsString {
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    OsString::from_wide(&buf[..len])
+}
+
+/// True allocation for a file whose directory entry reported 0 (compact/WOF
+/// files can do this). Read-only, one handle, no privilege.
+fn file_standard_alloc(path: &Path) -> Option<(u64, u32)> {
+    let wide = to_wide_extended(path);
+    let h = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            FILE_READ_ATTRIBUTES,
+            FILE_SHARE_ALL,
+            std::ptr::null_mut(),
+            OPEN_EXISTING,
+            0,
+            0,
+        )
+    };
+    if h == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let mut info = FileStandardInfo::default();
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            h,
+            FILE_STANDARD_INFO_CLASS,
+            &mut info as *mut _ as *mut c_void,
+            std::mem::size_of::<FileStandardInfo>() as u32,
+        )
+    };
+    unsafe {
+        CloseHandle(h);
+    }
+    (ok != 0).then(|| (info.allocation_size.max(0) as u64, info.number_of_links))
+}
+
+#[derive(Default)]
+pub struct Progress {
+    pub entries: AtomicU64,
+    pub bytes: AtomicU64,
+    pub dirs: AtomicU64,
+}
+
+pub struct WalkResult {
+    pub chunks: Vec<Chunk>,
+    pub total: u32,
+    pub skipped: u32,
+    pub cancelled: bool,
+}
+
+struct Task {
+    path: PathBuf,
+    id: u32,
+}
+
+struct QueueState {
+    deque: VecDeque<Task>,
+    active: usize,
+}
+
+struct WorkQueue {
+    state: Mutex<QueueState>,
+    cv: Condvar,
+}
+
+impl WorkQueue {
+    fn new(root: Task) -> Self {
+        let mut deque = VecDeque::new();
+        deque.push_back(root);
+        Self {
+            state: Mutex::new(QueueState { deque, active: 0 }),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn push(&self, tasks: Vec<Task>) {
+        if tasks.is_empty() {
+            return;
+        }
+        let mut s = self.state.lock().unwrap();
+        s.deque.extend(tasks);
+        self.cv.notify_all();
+    }
+
+    fn pop(&self, cancel: &AtomicBool) -> Option<Task> {
+        let mut s = self.state.lock().unwrap();
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                self.cv.notify_all();
+                return None;
+            }
+            if let Some(t) = s.deque.pop_front() {
+                s.active += 1;
+                return Some(t);
+            }
+            if s.active == 0 {
+                self.cv.notify_all();
+                return None;
+            }
+            s = self.cv.wait(s).unwrap();
+        }
+    }
+
+    fn finish(&self) {
+        let mut s = self.state.lock().unwrap();
+        s.active -= 1;
+        if s.active == 0 && s.deque.is_empty() {
+            self.cv.notify_all();
+        }
+    }
+}
+
+struct Walk {
+    queue: WorkQueue,
+    next: AtomicU32,
+    chunks: Mutex<Vec<Chunk>>,
+    skipped: AtomicU32,
+    cancel: Arc<AtomicBool>,
+    progress: Arc<Progress>,
+}
+
+impl Walk {
+    fn push_chunk(&self, parent: u32, items: Vec<(RawEntry, Option<PathBuf>)>) {
+        if items.is_empty() {
+            return;
+        }
+        let base = self.next.fetch_add(items.len() as u32, Ordering::Relaxed);
+        let mut tasks = Vec::new();
+        let mut entries = Vec::with_capacity(items.len());
+        for (k, (entry, child)) in items.into_iter().enumerate() {
+            if let Some(path) = child {
+                tasks.push(Task {
+                    path,
+                    id: base + k as u32,
+                });
+            }
+            entries.push(entry);
+        }
+        self.progress
+            .entries
+            .fetch_add(entries.len() as u64, Ordering::Relaxed);
+        self.progress.bytes.fetch_add(
+            entries.iter().map(|e| e.size).sum::<u64>(),
+            Ordering::Relaxed,
+        );
+        self.chunks.lock().unwrap().push(Chunk {
+            base,
+            parent,
+            entries,
+        });
+        self.queue.push(tasks);
+    }
+}
+
+fn scan_dir(task: &Task, walk: &Walk) {
+    let path = &task.path;
+    let wide = to_wide_extended(path);
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            FILE_LIST_DIRECTORY,
+            FILE_SHARE_ALL,
+            std::ptr::null_mut(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            0,
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        walk.skipped.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    walk.progress.dirs.fetch_add(1, Ordering::Relaxed);
+    let mut buffer: Vec<u64> = vec![0u64; DIRINFO_BUFFER_BYTES / 8];
+    let base = buffer.as_mut_ptr() as *mut u8;
+    let mut items: Vec<(RawEntry, Option<PathBuf>)> = Vec::new();
+    let mut first = true;
+    let mut seen_any = false;
+    loop {
+        if walk.cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let class = if first {
+            FILE_ID_BOTH_DIR_RESTART_CLASS
+        } else {
+            FILE_ID_BOTH_DIR_INFO_CLASS
+        };
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                handle,
+                class,
+                base as *mut c_void,
+                DIRINFO_BUFFER_BYTES as u32,
+            )
+        };
+        if ok == 0 {
+            break;
+        }
+        first = false;
+        seen_any = true;
+        let mut offset = 0usize;
+        loop {
+            let info =
+                unsafe { std::ptr::read_unaligned(base.add(offset) as *const FileIdBothDirInfo) };
+            let name_off = offset + std::mem::offset_of!(FileIdBothDirInfo, file_name);
+            let name_len = info.file_name_length as usize / 2;
+            let name = OsString::from_wide(unsafe {
+                std::slice::from_raw_parts(base.add(name_off) as *const u16, name_len)
+            });
+            if name != "." && name != ".." {
+                let child_path = path.join(&name);
+                let attrs = info.file_attributes;
+                let is_dir = attrs & FILE_ATTRIBUTE_DIRECTORY != 0;
+                let is_reparse = attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+                let size = info.end_of_file.max(0) as u64;
+                let mut allocated = info.allocation_size.max(0) as u64;
+                let mut flags = 0u16;
+                if is_reparse {
+                    flags |= FLAG_REPARSE;
+                }
+                if attrs & FILE_ATTRIBUTE_COMPRESSED != 0 {
+                    flags |= FLAG_COMPRESSED;
+                }
+                if attrs & FILE_ATTRIBUTE_SPARSE != 0 {
+                    flags |= FLAG_SPARSE;
+                }
+                let (size, allocated) = if is_reparse || is_dir {
+                    (0, 0)
+                } else {
+                    if allocated == 0 && size > 0 {
+                        if let Some((real, _links)) = file_standard_alloc(&child_path) {
+                            allocated = real;
+                        }
+                    }
+                    (size, allocated)
+                };
+                items.push((
+                    RawEntry {
+                        name,
+                        is_dir,
+                        size,
+                        allocated,
+                        counted_allocated: allocated,
+                        file_id: info.file_id as u64,
+                        mtime: info.last_write_time,
+                        flags,
+                    },
+                    (is_dir && !is_reparse).then_some(child_path),
+                ));
+            }
+            if info.next_entry_offset == 0 {
+                break;
+            }
+            offset += info.next_entry_offset as usize;
+        }
+    }
+    unsafe {
+        CloseHandle(handle);
+    }
+    if !seen_any {
+        // The directory handle worked but the information class did not:
+        // fall back to the classic find API for this directory.
+        scan_dir_find(task, walk);
+        return;
+    }
+    walk.push_chunk(task.id, items);
+}
+
+fn scan_dir_find(task: &Task, walk: &Walk) {
+    let pattern = to_wide_extended(&task.path.join("*"));
+    let mut data: Win32FindDataW = unsafe { std::mem::zeroed() };
+    let handle = unsafe {
+        FindFirstFileExW(
+            pattern.as_ptr(),
+            FINDEX_INFO_BASIC,
+            &mut data,
+            FINDEX_SEARCH_NAME_MATCH,
+            std::ptr::null_mut(),
+            FIND_FIRST_EX_LARGE_FETCH,
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        walk.skipped.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    let mut items = Vec::new();
+    loop {
+        if walk.cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let name = from_wide(&data.file_name);
+        if name != "." && name != ".." {
+            let child_path = task.path.join(&name);
+            let attrs = data.file_attributes;
+            let is_dir = attrs & FILE_ATTRIBUTE_DIRECTORY != 0;
+            let is_reparse = attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+            let logical = ((data.file_size_high as u64) << 32) | data.file_size_low as u64;
+            let (size, allocated) = if is_reparse || is_dir {
+                (0, 0)
+            } else {
+                (logical, logical)
+            };
+            let mut flags = 0u16;
+            if is_reparse {
+                flags |= FLAG_REPARSE;
+            }
+            items.push((
+                RawEntry {
+                    name,
+                    is_dir,
+                    size,
+                    allocated,
+                    counted_allocated: allocated,
+                    file_id: 0,
+                    mtime: ((data.last_write_time.high as u64) << 32
+                        | data.last_write_time.low as u64) as i64,
+                    flags,
+                },
+                (is_dir && !is_reparse).then_some(child_path),
+            ));
+        }
+        if unsafe { FindNextFileW(handle, &mut data) } == 0 {
+            break;
+        }
+    }
+    unsafe {
+        FindClose(handle);
+    }
+    walk.push_chunk(task.id, items);
+}
+
+fn worker(walk: &Walk) {
+    while let Some(task) = walk.queue.pop(&walk.cancel) {
+        scan_dir(&task, walk);
+        walk.queue.finish();
+    }
+}
+
+/// Scans `root` in parallel. Hard links are de-duplicated for the physical
+/// metric by file id; every name remains a node.
+pub fn walk(
+    root: &Path,
+    cancel: Arc<AtomicBool>,
+    progress: Arc<Progress>,
+    threads: usize,
+) -> WalkResult {
+    let walk = Walk {
+        queue: WorkQueue::new(Task {
+            path: root.to_path_buf(),
+            id: 0,
+        }),
+        next: AtomicU32::new(1),
+        chunks: Mutex::new(Vec::new()),
+        skipped: AtomicU32::new(0),
+        cancel: Arc::clone(&cancel),
+        progress,
+    };
+    let threads = threads.clamp(1, 64);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| worker(&walk));
+        }
+    });
+    let mut chunks = walk.chunks.into_inner().unwrap();
+    chunks.sort_unstable_by_key(|c| c.base);
+    // Deterministic hard-link de-duplication in id order.
+    let mut seen: HashSet<u64> = HashSet::new();
+    let mut by_id: HashMap<u64, u32> = HashMap::new();
+    for chunk in &mut chunks {
+        for e in &mut chunk.entries {
+            if e.is_dir || e.file_id == 0 {
+                continue;
+            }
+            if seen.insert(e.file_id) {
+                by_id.insert(e.file_id, chunk.base);
+            } else {
+                e.counted_allocated = 0;
+                e.flags |= FLAG_HARDLINK_DUP;
+            }
+        }
+    }
+    let cancelled = cancel.load(Ordering::Relaxed);
+    WalkResult {
+        chunks,
+        total: walk.next.load(Ordering::Relaxed),
+        skipped: walk.skipped.load(Ordering::Relaxed),
+        cancelled,
+    }
+}
