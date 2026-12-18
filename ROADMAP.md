@@ -26,3 +26,6 @@ Upstreams are unverified candidates; audit before adoption. Each app requires a 
 Later backlog: screenshot, text editor, calculator, image viewer, media player, clock, notifications, peripherals, battery. Only build genuine improvements.
 Gates: P0 approved shared UI and architecture; P1 standalone apps tested; P2 productivity suite; P3 advanced tools; P4 reliability/efficiency; P5 integration. OS image last, legitimate user-provided media only.
 Benchmarks: stock vs changes on Ryzen 5 9600X, RX 9060 XT 16GB, 16GB DDR5; repeat identical workloads, FPS/1% lows/frame times/CPU/GPU/RAM/disk/power/stability, report variance. No guarantee of zero regressions or anti-cheat compatibility without physical testing.
+
+## ASCII and startup workstream
+P0: prototype shared ASCII artwork library and standalone terminal-inspired startup visual concepts (Bloom, Dream, Cat). Measure CPU/GPU/RAM and accessibility. P5: evaluate supported Windows startup/sign-in integration; preserve native authentication, no credential collection, no artificial delays, no security weakening. Integration contingent on compatibility and rollback tests; fallback to optional post-login presentation.
