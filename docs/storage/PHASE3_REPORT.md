@@ -283,15 +283,15 @@ Not covered: a live NTFS `$MFT` volume read (needs elevation), cold-cache runs, 
 
 ## 10. Storage consumption report
 
-| Item | Start of phase 3 | End of phase 3 |
+| Item | Start of phase 3 | Final check |
 |---|---:|---:|
-| `C:` free | 76.79 GB | 78.20 GB |
-| `D:` free | 330.22 GB | 329.53 GB |
+| `C:` free | 76.79 GB | 78.91 GB |
+| `D:` free | 330.22 GB | 326.48 GB |
 
-- **Attributable additional storage:** `D:` ≈ **625 MB** (cargo target 122.3 MB, benchmark exports ≈ 444.6 MB added in phase 3, cache 57.5 MB, private clone 0.2 MB). That is well under the **2 GB** budget.
+- **Attributable additional storage:** `D:` ≈ **627 MB** (cargo target 123 MB, benchmark exports ≈ 446 MB added in phase 3, cache 57.5 MB, private clone 0.2 MB). That is well under the **2 GB** budget.
 - **`C:`:** phase 3 added **0 MB**. Pre-existing artifacts are the RustyFiles/Bytewhiffer clones (58.8 MB) and the phase-2 probe target (23.4 MB), well under the **250 MB** budget.
-- The reported `C:` free-space increase (+1.41 GB) and part of the `D:` change are system-wide activity, not attributable to this work; no unrelated files were touched.
-- Largest generated directories: `benchmarks/raw` 1,110 MB, `build/cargo-target` 122 MB, `cache` 57.5 MB.
+- The raw free-space deltas (C: +2.12 GB, D: −3.74 GB) include unrelated system-wide activity. Only the measured directories above are attributable to this work; no unrelated file or cache was investigated, modified or deleted.
+- Largest generated directories: `benchmarks/raw` 1,112 MB, `build/cargo-target` 123 MB, `cache` 57.5 MB.
 - Safe cleanup (not done): raw CSV exports are reproducible and gitignored; the cargo `debug` artifacts are not needed if only the release build is kept; cache snapshots can be regenerated. Research documents and source are not cleanup candidates.
 - Retention: one release build exists; no separate rollback build was kept (the previous build is reproducible from the same commit).
 
