@@ -29,3 +29,6 @@ Benchmarks: stock vs changes on Ryzen 5 9600X, RX 9060 XT 16GB, 16GB DDR5; repea
 
 ## ASCII and startup workstream
 P0: prototype shared ASCII artwork library and standalone terminal-inspired startup visual concepts (Bloom, Dream, Cat). Measure CPU/GPU/RAM and accessibility. P5: evaluate supported Windows startup/sign-in integration; preserve native authentication, no credential collection, no artificial delays, no security weakening. Integration contingent on compatibility and rollback tests; fallback to optional post-login presentation.
+
+## Explorer — mandatory date grouping
+Preserve familiar Windows Explorer relative-date groups: Today, Yesterday, Earlier this week, Last week, Earlier this month, Last month, Older. Downloads defaults to date grouping. Support collapsible groups, optional file counts and aggregate sizes, persistent per-folder preferences, grouping by modified/created date, type, size or name, independent sorting and no grouping. Respect locale, local calendar boundaries and time zone; test midnight/week/month rollover, daylight saving, empty groups and large folders. Grouping must not trigger recursive disk scans or block browsing. Treat as P1 acceptance requirement regardless of upstream choice.
