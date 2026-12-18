@@ -30,7 +30,7 @@ Headline measurements on `C:\Program Files` (297k entries, 92.22 GB, warm cache,
 | Phase-2 prototype | 3.35 s | 146.5 MB | 20.70 s | 6.2 |
 | **Phase-3 `lyfe-storage`** | **2.54 s** | **76.6 MB** | 19.98 s | 7.9 |
 
-The phase-3 engine is **1.32× faster than the phase-2 prototype** and uses **48% less peak memory**, with **3.5% less CPU**. WizTree is still **1.19× faster in wall time** than phase 3 in non-admin mode, but it uses **2.8× less CPU** and **2.2× more memory**. Logical sizes agree exactly. WizTree's MFT mode remains unmeasured (elevation not approved).
+The phase-3 engine is **1.32× faster than the phase-2 prototype** and uses **48% less peak memory**, with **3.5% less CPU**. In the same 3-run matrix WizTree's median was **1.19× faster than phase 3** in non-admin mode, but a later single WizTree run took 20.5 s, so that ranking is indicative only; phase 3 was faster than phase 2 in every paired run. WizTree uses **2.8× less CPU** and **2.2× more memory** than phase 3. Logical sizes agree exactly. WizTree's MFT mode remains unmeasured (elevation not approved).
 
 ---
 
@@ -178,8 +178,9 @@ Removes USB write stalls so the numbers measure scanning, tree building and row 
 | Phase-3 engine | 2.54 | 2.41–2.85 | **76.6** | 19.98 | 7.9 |
 
 - Phase 3 vs phase 2: **1.32× faster**, **47.7% less peak memory**, 3.5% less CPU.
-- Phase 3 vs WizTree: 1.19× slower wall, **54.2% less memory**, 2.8× more CPU.
+- Phase 3 vs WizTree: 1.19× slower wall in this matrix, **54.2% less memory**, 2.8× more CPU.
 - WizTree achieves its wall time with far less CPU (3.4 cores vs 7.9), which suggests a more efficient per-entry path (or more async overlap). That is the main optimisation target for phase 4.
+- **Variance:** these are warm-cache runs on a busy desktop. Within the interleaved matrix every WizTree run was faster than every phase-3 run, and every phase-3 run was faster than every phase-2 run. A later single WizTree run took **20.48 s** (30.75 CPU-s) on the same tree, so cross-session wall-time rankings are not reliable. Peak memory is stable (phase 3 76.1–76.8 MB; WizTree 164–172 MB). Treat the wall-time ordering as indicative and re-run on a quiet machine before making a product decision.
 
 ### 6.2 Export to the USB SSD (noisy)
 
@@ -264,6 +265,8 @@ Manual/integration:
 - exFAT and NTFS accuracy runs in §5.
 
 Not covered: a live NTFS `$MFT` volume read (needs elevation), cold-cache runs, HDD/FAT32/network, ADS accounting, and long-running memory soak.
+
+Benchmark reproduction: `D:\LyfeOS\tools\run-phase3-bench.ps1` (NUL scan matrix) plus the raw files in `D:\LyfeOS\benchmarks\`. The script refuses to append to existing results.
 
 ---
 
