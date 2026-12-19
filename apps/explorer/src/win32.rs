@@ -39,6 +39,7 @@ pub const WS_EX_CLIENTEDGE: u32 = 0x0000_0200;
 pub const ES_AUTOHSCROLL: u32 = 0x0080;
 pub const EN_CHANGE: u32 = 0x0300;
 pub const EM_SETSEL: u32 = 0x00B1;
+pub const EM_SETCUEBANNER: u32 = 0x1501;
 pub const WM_SETFONT: u32 = 0x0030;
 
 pub const CW_USEDEFAULT: i32 = 0x8000_0000u32 as i32;
@@ -79,6 +80,7 @@ pub const VK_UP: usize = 0x26;
 pub const VK_RIGHT: usize = 0x27;
 pub const VK_DOWN: usize = 0x28;
 pub const VK_DELETE: usize = 0x2E;
+pub const VK_F2: usize = 0x71;
 pub const VK_F3: usize = 0x72;
 pub const VK_F4: usize = 0x73;
 pub const VK_F5: usize = 0x74;

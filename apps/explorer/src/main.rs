@@ -33,8 +33,10 @@ const WHITE: u32 = rgb(0xFF, 0xFF, 0xFF);
 const MUTED: u32 = rgb(0x6B, 0x6B, 0x72);
 const DANGER: u32 = rgb(0xB3, 0x2D, 0x2D);
 const ROW_H: i32 = 26;
-const TAB_H: i32 = 38;
-const BAR_H: i32 = 52;
+const TAB_H: i32 = 34;
+const NAV_H: i32 = 40;
+const CMD_H: i32 = 36;
+const BAR_H: i32 = NAV_H + CMD_H;
 const STATUS_H: i32 = 28;
 const PREVIEW_W: i32 = 330;
 const SIDEBAR_W: i32 = 200;
@@ -43,6 +45,7 @@ const WM_CLOSE: u32 = 0x0010;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum ViewMode {
     Details,
+    Icons,
     Treemap,
 }
 
@@ -222,13 +225,19 @@ enum Action {
     Back,
     Forward,
     Up,
+    Refresh,
     Go,
     ToggleView,
     ToggleDual,
     TogglePreview,
-    ToggleGroup,
     ToggleTheme,
     Sort(usize, SortKey),
+    SortCycle,
+    Storage,
+    More,
+    Cut,
+    Paste,
+    Rename,
     Bookmark(usize),
     AddBookmark,
     Crumb(usize, PathBuf),
@@ -236,7 +245,6 @@ enum Action {
     NewFolder,
     Delete,
     Copy,
-    Move,
     Row(usize, usize),
     Group(usize, DateGroup),
     TreeCell(usize, usize),
@@ -252,6 +260,7 @@ struct Button {
     action: Action,
     label: String,
     icon: Option<Icon>,
+    show_label: bool,
 }
 
 struct Fonts {
@@ -285,6 +294,7 @@ enum PendingOp {
     Delete(Vec<PathBuf>),
     Copy(Vec<PathBuf>, PathBuf),
     Move(Vec<PathBuf>, PathBuf),
+    Help,
 }
 
 impl PendingOp {
@@ -293,6 +303,7 @@ impl PendingOp {
             PendingOp::Delete(v) => format!("Send {} item(s) to the Recycle Bin?", v.len()),
             PendingOp::Copy(v, d) => format!("Copy {} item(s) to '{}'?", v.len(), d.display()),
             PendingOp::Move(v, d) => format!("Move {} item(s) to '{}'?", v.len(), d.display()),
+            PendingOp::Help => "Explorer help".to_string(),
         }
     }
 }
@@ -335,6 +346,7 @@ fn state_path() -> PathBuf {
 fn default_bookmarks() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+        v.push(home.clone());
         for name in ["Desktop", "Downloads", "Documents", "Pictures"] {
             let p = home.join(name);
             if p.is_dir() {
@@ -458,6 +470,8 @@ struct App {
     preview_binary: bool,
     syncing_edits: bool,
     pending: Option<PendingOp>,
+    clipboard: Option<(Vec<PathBuf>, bool)>,
+    rename_target: Option<PathBuf>,
     state_path: PathBuf,
     bookmarks: Vec<PathBuf>,
     folder_prefs: HashMap<PathBuf, ViewPrefs>,
@@ -904,17 +918,22 @@ enum Icon {
     Back,
     Forward,
     Up,
+    Refresh,
     Go,
     List,
     Treemap,
     Dual,
     Single,
     Eye,
-    Group,
     New,
     Trash,
     Copy,
-    Move,
+    Cut,
+    Paste,
+    Rename,
+    Sort,
+    More,
+    Search,
     Sun,
     Moon,
     Folder,
@@ -943,7 +962,7 @@ fn outline(g: &mut Gdi, r: RECT, color: u32) {
 
 /// Original 16x16-ish icons drawn with GDI primitives (no fonts, no emoji).
 fn draw_icon(g: &mut Gdi, icon: Icon, area: RECT, color: u32) {
-    let s = area.w().min(area.h()).min(18);
+    let s = area.w().min(area.h()).min(32);
     let r = RECT::new(
         area.left + (area.w() - s) / 2,
         area.top + (area.h() - s) / 2,
@@ -993,11 +1012,6 @@ fn draw_icon(g: &mut Gdi, icon: Icon, area: RECT, color: u32) {
             g.ellipse_outline(RECT::new(cx - 7, cy - 4, 14, 8), color, 2);
             g.ellipse_filled(RECT::new(cx - 2, cy - 2, 4, 4), color);
         }
-        Icon::Group => {
-            g.line(pt(cx - 6, cy - 5), pt(cx + 6, cy - 5), color, 2);
-            g.line(pt(cx - 3, cy), pt(cx + 6, cy), color, 2);
-            g.line(pt(cx - 6, cy + 5), pt(cx + 6, cy + 5), color, 2);
-        }
         Icon::New => {
             g.line(pt(cx - 5, cy), pt(cx + 5, cy), color, 2);
             g.line(pt(cx, cy - 5), pt(cx, cy + 5), color, 2);
@@ -1021,13 +1035,65 @@ fn draw_icon(g: &mut Gdi, icon: Icon, area: RECT, color: u32) {
             outline(g, RECT::new(r.left + 1, r.top + 1, 9, 11), color);
             outline(g, RECT::new(r.left + 5, r.top + 4, 9, 11), color);
         }
-        Icon::Move => {
-            outline(g, RECT::new(r.left + 1, r.top + 4, 7, 8), color);
-            g.line(pt(cx + 1, cy), pt(cx + 7, cy), color, 2);
+        Icon::Refresh => {
+            let mut prev = pt(cx, cy - 6);
+            for i in 1..=12 {
+                let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * 1.6 * i as f32 / 12.0;
+                let p = pt(cx + (6.0 * a.cos()) as i32, cy + (6.0 * a.sin()) as i32);
+                g.line(prev, p, color, 2);
+                prev = p;
+            }
             g.poly(
-                &[pt(cx + 4, cy - 3), pt(cx + 8, cy), pt(cx + 4, cy + 3)],
+                &[
+                    pt(prev.x - 3, prev.y - 3),
+                    pt(prev.x + 3, prev.y - 1),
+                    pt(prev.x - 1, prev.y + 3),
+                ],
                 color,
             );
+        }
+        Icon::Cut => {
+            g.line(pt(cx - 5, cy - 6), pt(cx + 3, cy + 3), color, 1);
+            g.line(pt(cx + 5, cy - 6), pt(cx - 3, cy + 3), color, 1);
+            g.ellipse_outline(RECT::new(cx - 6, cy + 2, 4, 4), color, 1);
+            g.ellipse_outline(RECT::new(cx + 2, cy + 2, 4, 4), color, 1);
+        }
+        Icon::Paste => {
+            outline(g, RECT::new(cx - 5, cy - 5, 10, 12), color);
+            g.boxed(RECT::new(cx - 2, cy - 7, 4, 3), color);
+            g.line(pt(cx - 2, cy), pt(cx + 2, cy), color, 1);
+            g.line(pt(cx - 2, cy + 3), pt(cx + 2, cy + 3), color, 1);
+        }
+        Icon::Rename => {
+            g.line(pt(cx - 5, cy + 5), pt(cx + 3, cy - 3), color, 3);
+            g.poly(
+                &[
+                    pt(cx + 2, cy - 5),
+                    pt(cx + 5, cy - 2),
+                    pt(cx + 3, cy - 1),
+                    pt(cx + 1, cy - 4),
+                ],
+                color,
+            );
+        }
+        Icon::Sort => {
+            g.line(pt(cx - 6, cy - 4), pt(cx + 2, cy - 4), color, 2);
+            g.line(pt(cx - 6, cy), pt(cx, cy), color, 2);
+            g.line(pt(cx - 6, cy + 4), pt(cx - 2, cy + 4), color, 2);
+            g.line(pt(cx + 5, cy - 5), pt(cx + 5, cy + 4), color, 2);
+            g.poly(
+                &[pt(cx + 2, cy + 2), pt(cx + 8, cy + 2), pt(cx + 5, cy + 6)],
+                color,
+            );
+        }
+        Icon::More => {
+            for dx in [-4, 0, 4] {
+                g.ellipse_filled(RECT::new(cx + dx - 1, cy - 1, 3, 3), color);
+            }
+        }
+        Icon::Search => {
+            g.ellipse_outline(RECT::new(cx - 5, cy - 5, 8, 8), color, 2);
+            g.line(pt(cx + 3, cy + 3), pt(cx + 6, cy + 6), color, 2);
         }
         Icon::Sun => {
             g.ellipse_filled(RECT::new(cx - 3, cy - 3, 6, 6), color);
@@ -1061,14 +1127,24 @@ fn draw_icon(g: &mut Gdi, icon: Icon, area: RECT, color: u32) {
             g.poly(&pts, color);
         }
         Icon::Folder => {
+            let back = mix(color, PAPER, 0.35);
             g.poly(
                 &[
-                    pt(r.left, r.top + 3),
-                    pt(cx - 2, r.top + 3),
-                    pt(cx, r.top + 6),
-                    pt(r.right, r.top + 6),
-                    pt(r.right, r.bottom - 1),
-                    pt(r.left, r.bottom - 1),
+                    pt(r.left + 1, r.top + 4),
+                    pt(cx - 2, r.top + 4),
+                    pt(cx, r.top + 7),
+                    pt(r.right - 1, r.top + 7),
+                    pt(r.right - 1, r.bottom - 2),
+                    pt(r.left + 1, r.bottom - 2),
+                ],
+                back,
+            );
+            g.poly(
+                &[
+                    pt(r.left + 1, r.top + 9),
+                    pt(r.right - 1, r.top + 9),
+                    pt(r.right - 1, r.bottom - 2),
+                    pt(r.left + 1, r.bottom - 2),
                 ],
                 color,
             );
@@ -1181,7 +1257,7 @@ impl App {
             filter_edit,
             tabs: Vec::new(),
             active_tab: 0,
-            preview: true,
+            preview: false,
             dark: false,
             collapsed: HashSet::new(),
             engine,
@@ -1209,14 +1285,18 @@ impl App {
             preview_binary: false,
             syncing_edits: false,
             pending: None,
+            clipboard: None,
+            rename_target: None,
             state_path: state_path(),
             bookmarks: {
                 let s = load_saved_state(&state_path());
-                if s.bookmarks.is_empty() {
-                    default_bookmarks()
-                } else {
-                    s.bookmarks
+                let mut v = default_bookmarks();
+                for b in s.bookmarks {
+                    if b.is_dir() && !v.contains(&b) {
+                        v.push(b);
+                    }
                 }
+                v
             },
             folder_prefs: load_saved_state(&state_path()).prefs,
         };
@@ -1250,7 +1330,7 @@ impl App {
             app.tabs.push(Tab {
                 panes: [Pane::new(start), Pane::new(right)],
                 active: 0,
-                dual: true,
+                dual: false,
             });
         }
         for tab in 0..app.tabs.len() {
@@ -1624,8 +1704,28 @@ impl App {
     fn address_go(&mut self) {
         let mut buf = [0u16; 1024];
         let n = unsafe { GetWindowTextW(self.edit, buf.as_mut_ptr(), buf.len() as i32) };
-        let s = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
-        let path = PathBuf::from(s.trim());
+        let text = String::from_utf16_lossy(&buf[..n.max(0) as usize])
+            .trim()
+            .to_string();
+        if let Some(old) = self.rename_target.take() {
+            if !text.is_empty() && !text.contains('\\') && !text.contains('/') {
+                let new_path = old
+                    .parent()
+                    .map(|p| p.join(&text))
+                    .unwrap_or_else(|| PathBuf::from(&text));
+                if new_path != old {
+                    match std::fs::rename(&old, &new_path) {
+                        Ok(()) => self.status = format!("Renamed to {text}"),
+                        Err(e) => self.status = format!("Rename failed: {e}"),
+                    }
+                }
+            }
+            self.sync_address();
+            self.reload_all();
+            unsafe { SetFocus(self.hwnd) };
+            return;
+        }
+        let path = PathBuf::from(text);
         let tab = self.active_tab;
         let pane = self.tab().active;
         self.navigate(tab, pane, path);
@@ -1641,7 +1741,7 @@ impl App {
         self.tabs.push(Tab {
             panes: [Pane::new(path), Pane::new(other)],
             active: 0,
-            dual: true,
+            dual: false,
         });
         self.active_tab = self.tabs.len() - 1;
         self.load_pane(self.active_tab, 0);
@@ -1658,6 +1758,94 @@ impl App {
         self.active_tab = self.active_tab.min(self.tabs.len() - 1);
         self.sync_address();
         self.relayout(self.client.w(), self.client.h());
+    }
+
+    fn clipboard_copy(&mut self, cut: bool) {
+        let paths = self.selected_paths();
+        if paths.is_empty() {
+            return;
+        }
+        self.clipboard = Some((paths, cut));
+        self.status = if cut {
+            "Cut to clipboard".to_string()
+        } else {
+            "Copied to clipboard".to_string()
+        };
+    }
+
+    fn clipboard_paste(&mut self) {
+        let Some((paths, cut)) = self.clipboard.clone() else {
+            return;
+        };
+        let dest = self.active_pane().path.clone();
+        self.pending = Some(if cut {
+            PendingOp::Move(paths, dest)
+        } else {
+            PendingOp::Copy(paths, dest)
+        });
+    }
+
+    fn cycle_group(&mut self) {
+        let (tab, pane) = (self.active_tab, self.tab().active);
+        let p = &mut self.tabs[tab].panes[pane];
+        p.prefs.group = !p.prefs.group;
+        self.apply_view(tab, pane);
+        self.remember_prefs();
+        self.relayout(self.client.w(), self.client.h());
+    }
+
+    fn cycle_sort(&mut self) {
+        let (tab, pane) = (self.active_tab, self.tab().active);
+        let p = &mut self.tabs[tab].panes[pane];
+        p.prefs.sort = match p.prefs.sort {
+            SortKey::Name => SortKey::Size,
+            SortKey::Size => SortKey::Date,
+            SortKey::Date => SortKey::Name,
+        };
+        self.apply_view(tab, pane);
+        self.remember_prefs();
+        self.relayout(self.client.w(), self.client.h());
+    }
+
+    fn cycle_view(&mut self) {
+        let p = self.active_pane_mut();
+        p.prefs.view = match p.prefs.view {
+            ViewMode::Details => ViewMode::Icons,
+            ViewMode::Icons => ViewMode::Treemap,
+            ViewMode::Treemap => ViewMode::Details,
+        };
+        self.remember_prefs();
+        self.relayout(self.client.w(), self.client.h());
+    }
+
+    fn toggle_storage(&mut self) {
+        let p = self.active_pane_mut();
+        p.prefs.view = if p.prefs.view == ViewMode::Treemap {
+            ViewMode::Details
+        } else {
+            ViewMode::Treemap
+        };
+        self.remember_prefs();
+        self.relayout(self.client.w(), self.client.h());
+    }
+
+    fn rename_selected(&mut self) {
+        let Some(e) = self.selected_entry() else {
+            return;
+        };
+        self.rename_target = Some(e.path.clone());
+        let name = e
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let w = wide(&name);
+        unsafe {
+            SetWindowTextW(self.edit, w.as_ptr());
+            SetFocus(self.edit);
+            SendMessageW(self.edit, EM_SETSEL, 0, -1);
+        }
+        self.status = "Rename: edit the address field and press Go".to_string();
     }
 
     fn new_folder(&mut self) {
@@ -1755,6 +1943,24 @@ impl App {
                         SendMessageW(self.filter_edit, EM_SETSEL, 0, -1);
                     }
                 }
+                0x47 => {
+                    self.cycle_group();
+                    return;
+                }
+                0x43 => {
+                    self.clipboard_copy(false);
+                    unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
+                    return;
+                }
+                0x58 => {
+                    self.clipboard_copy(true);
+                    unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
+                    return;
+                }
+                0x56 => {
+                    self.clipboard_paste();
+                    return;
+                }
                 _ => {}
             }
         }
@@ -1777,6 +1983,7 @@ impl App {
                 self.request_preview();
             }
             VK_BACK => self.go_up(),
+            VK_F2 => self.rename_selected(),
             VK_F3 => self.preview = !self.preview,
             VK_F4 => {
                 let p = self.active_pane_mut();
@@ -1851,86 +2058,105 @@ impl App {
     // -- layout -----------------------------------------------------------
 
     fn relayout(&mut self, w: i32, h: i32) {
-        let w = w.max(600);
-        let h = h.max(400);
+        let w = w.max(900);
+        let h = h.max(560);
         self.client = RECT::new(0, 0, w, h);
         let dual = self.tab().dual;
         let view = self.active_pane().prefs.view;
-        let grouped = self.active_pane().prefs.group;
         let mut buttons: Vec<Button> = Vec::new();
-        let mut x = 8;
-        let mut push =
+
+        // Row 2: back / forward / up / refresh, breadcrumb address, search.
+        let mut x = 10;
+        let nav_y = TAB_H + 6;
+        let mut nav = |action: Action, icon: Icon, buttons: &mut Vec<Button>| {
+            buttons.push(Button {
+                rect: RECT::new(x, nav_y, 32, 28),
+                action,
+                label: String::new(),
+                icon: Some(icon),
+                show_label: false,
+            });
+            x += 36;
+        };
+        nav(Action::Back, Icon::Back, &mut buttons);
+        nav(Action::Forward, Icon::Forward, &mut buttons);
+        nav(Action::Up, Icon::Up, &mut buttons);
+        nav(Action::Refresh, Icon::Refresh, &mut buttons);
+        let edit_x = x + 4;
+        let search_w = (w / 4).clamp(160, 260);
+        let go_w = 28;
+        let edit_w = (w - edit_x - go_w - 10 - search_w - 16).max(120);
+        buttons.push(Button {
+            rect: RECT::new(edit_x + edit_w + 4, nav_y, go_w, 28),
+            action: Action::Go,
+            label: String::new(),
+            icon: Some(Icon::Go),
+            show_label: false,
+        });
+        self.edit_rect = RECT::new(edit_x, TAB_H + 8, edit_w, 24);
+        self.filter_rect = RECT::new(w - search_w - 12, TAB_H + 8, search_w, 24);
+
+        // Row 3: compact command bar.
+        let cy = TAB_H + NAV_H + 4;
+        let mut cx = 10;
+        let mut cmd =
             |action: Action, icon: Icon, label: &str, width: i32, buttons: &mut Vec<Button>| {
                 buttons.push(Button {
-                    rect: RECT::new(x, TAB_H + 6, width, 40),
+                    rect: RECT::new(cx, cy, width, 28),
                     action,
                     label: label.to_string(),
                     icon: Some(icon),
+                    show_label: true,
                 });
-                x += width + 4;
+                cx += width + 4;
             };
-        push(Action::Back, Icon::Back, "Back", 52, &mut buttons);
-        push(Action::Forward, Icon::Forward, "Forward", 52, &mut buttons);
-        push(Action::Up, Icon::Up, "Up", 48, &mut buttons);
-        let edit_x = x + 4;
-        let right_items: Vec<(Action, Icon, String, i32)> = vec![
-            (Action::Go, Icon::Go, "Go".into(), 44),
-            (
-                Action::ToggleView,
-                if view == ViewMode::Details {
-                    Icon::Treemap
-                } else {
-                    Icon::List
-                },
-                if view == ViewMode::Details {
-                    "Treemap"
-                } else {
-                    "List"
-                }
-                .into(),
-                58,
-            ),
-            (
-                Action::ToggleDual,
-                if dual { Icon::Single } else { Icon::Dual },
-                if dual { "Single" } else { "Dual" }.into(),
-                56,
-            ),
-            (Action::TogglePreview, Icon::Eye, "Preview".into(), 58),
-            (
-                Action::ToggleGroup,
-                Icon::Group,
-                if grouped { "Ungroup" } else { "Group" }.into(),
-                58,
-            ),
-            (Action::NewFolder, Icon::New, "New".into(), 50),
-            (Action::Delete, Icon::Trash, "Delete".into(), 52),
-            (Action::Copy, Icon::Copy, "Copy".into(), 52),
-            (Action::Move, Icon::Move, "Move".into(), 52),
-            (
-                Action::ToggleTheme,
-                if self.dark { Icon::Sun } else { Icon::Moon },
-                if self.dark { "Light" } else { "Dark" }.into(),
-                50,
-            ),
-        ];
-        let total_right: i32 = right_items.iter().map(|(_, _, _, w)| *w + 4).sum();
-        let right_start = w - 10 - total_right;
-        let filter_w = 160;
-        let edit_w = (right_start - edit_x - 46 - filter_w - 6).max(100);
-        let mut rx = right_start;
-        for (action, icon, label, width) in right_items {
+        cmd(Action::NewFolder, Icon::New, "New", 60, &mut buttons);
+        cmd(Action::Cut, Icon::Cut, "Cut", 50, &mut buttons);
+        cmd(Action::Copy, Icon::Copy, "Copy", 58, &mut buttons);
+        cmd(Action::Paste, Icon::Paste, "Paste", 58, &mut buttons);
+        cmd(Action::Rename, Icon::Rename, "Rename", 70, &mut buttons);
+        cmd(Action::Delete, Icon::Trash, "Delete", 64, &mut buttons);
+        cmd(Action::SortCycle, Icon::Sort, "Sort", 54, &mut buttons);
+        cmd(
+            Action::ToggleView,
+            if view == ViewMode::Details {
+                Icon::Treemap
+            } else {
+                Icon::List
+            },
+            "View",
+            54,
+            &mut buttons,
+        );
+        cmd(Action::Storage, Icon::Treemap, "Storage", 68, &mut buttons);
+        cmd(Action::More, Icon::More, "More", 60, &mut buttons);
+
+        // Right end of the command row: optional panes and theme.
+        let mut rx = w - 10;
+        let mut right_icon = |action: Action, icon: Icon, buttons: &mut Vec<Button>| {
+            rx -= 28;
             buttons.push(Button {
-                rect: RECT::new(rx, TAB_H + 6, width, 40),
+                rect: RECT::new(rx, cy, 28, 28),
                 action,
-                label,
+                label: String::new(),
                 icon: Some(icon),
+                show_label: false,
             });
-            rx += width + 4;
-        }
+            rx -= 4;
+        };
+        right_icon(
+            Action::ToggleTheme,
+            if self.dark { Icon::Sun } else { Icon::Moon },
+            &mut buttons,
+        );
+        right_icon(Action::TogglePreview, Icon::Eye, &mut buttons);
+        right_icon(
+            Action::ToggleDual,
+            if dual { Icon::Single } else { Icon::Dual },
+            &mut buttons,
+        );
+
         self.buttons = buttons;
-        self.edit_rect = RECT::new(edit_x, TAB_H + 14, edit_w, 24);
-        self.filter_rect = RECT::new(edit_x + edit_w + 6, TAB_H + 14, filter_w, 24);
         unsafe {
             MoveWindow(
                 self.edit,
@@ -1942,13 +2168,15 @@ impl App {
             );
             MoveWindow(
                 self.filter_edit,
-                self.filter_rect.left + 1,
+                self.filter_rect.left + 23,
                 self.filter_rect.top + 1,
-                self.filter_rect.w() - 2,
+                self.filter_rect.w() - 24,
                 self.filter_rect.h() - 2,
                 1,
             );
         }
+
+        // Tabs.
         let mut tabs = Vec::new();
         let mut tx = 10;
         for i in 0..self.tabs.len() {
@@ -1963,29 +2191,31 @@ impl App {
                         .to_string()
                 });
             tabs.push(Button {
-                rect: RECT::new(tx, 6, 148, 28),
+                rect: RECT::new(tx, 4, 148, 26),
                 action: Action::Tab(i),
                 label: title,
                 icon: None,
+                show_label: true,
             });
             tabs.push(Button {
-                rect: RECT::new(tx + 150, 12, 16, 16),
+                rect: RECT::new(tx + 150, 9, 16, 16),
                 action: Action::CloseTab(i),
                 label: String::new(),
                 icon: Some(Icon::Close),
+                show_label: false,
             });
             tx += 172;
         }
         tabs.push(Button {
-            rect: RECT::new(tx, 6, 32, 28),
+            rect: RECT::new(tx, 4, 30, 26),
             action: Action::NewTab,
             label: String::new(),
             icon: Some(Icon::Plus),
+            show_label: false,
         });
         self.tab_hits = tabs;
         unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
     }
-
     // -- painting ---------------------------------------------------------
 
     fn paint(&mut self, hdc: HDC) {
@@ -2013,7 +2243,7 @@ impl App {
         let client = self.client;
         g.fill(client, PAPER);
         // tabs
-        g.fill(RECT::new(0, 0, client.w(), TAB_H), mix(PAPER, LILAC, 0.25));
+        g.fill(RECT::new(0, 0, client.w(), TAB_H), PAPER);
         for (i, b) in self.tab_hits.iter().enumerate() {
             let active = matches!(b.action, Action::Tab(t) if t == self.active_tab);
             match b.action {
@@ -2031,7 +2261,6 @@ impl App {
                     );
                 }
                 Action::NewTab => {
-                    g.fill(b.rect, mix(PAPER, SKY, 0.20));
                     if let Some(ic) = b.icon {
                         draw_icon(g, ic, b.rect, INK);
                     }
@@ -2051,6 +2280,10 @@ impl App {
         // toolbar
         g.fill(RECT::new(0, TAB_H, client.w(), BAR_H), PAPER);
         g.fill(
+            RECT::new(0, TAB_H + NAV_H, client.w(), 1),
+            mix(INK, PAPER, 0.88),
+        );
+        g.fill(
             RECT::new(0, TAB_H + BAR_H - 1, client.w(), 1),
             mix(INK, PAPER, 0.7),
         );
@@ -2061,16 +2294,32 @@ impl App {
                 INK
             };
             if let Some(ic) = b.icon {
-                let ir = RECT::new(b.rect.left + (b.rect.w() - 18) / 2, b.rect.top + 3, 18, 18);
-                draw_icon(g, ic, ir, color);
+                if b.show_label {
+                    draw_icon(
+                        g,
+                        ic,
+                        RECT::new(b.rect.left + 6, b.rect.top + 5, 18, 18),
+                        color,
+                    );
+                    g.text(
+                        RECT::new(b.rect.left + 25, b.rect.top, b.rect.w() - 28, b.rect.h()),
+                        &b.label,
+                        fonts.tiny,
+                        color,
+                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                    );
+                } else {
+                    draw_icon(g, ic, b.rect, color);
+                }
+            } else {
+                g.text(
+                    b.rect,
+                    &b.label,
+                    fonts.small,
+                    color,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                );
             }
-            g.text(
-                RECT::new(b.rect.left, b.rect.top + 23, b.rect.w(), 13),
-                &b.label,
-                fonts.tiny,
-                color,
-                DT_CENTER | DT_SINGLELINE | DT_NOPREFIX,
-            );
             hits.push(Hit {
                 rect: b.rect,
                 action: b.action.clone(),
@@ -2078,6 +2327,12 @@ impl App {
         }
         g.frame(self.edit_rect, mix(INK, PAPER, 0.55));
         g.frame(self.filter_rect, mix(INK, PAPER, 0.55));
+        draw_icon(
+            g,
+            Icon::Search,
+            RECT::new(self.filter_rect.left + 5, self.filter_rect.top + 5, 16, 16),
+            MUTED,
+        );
         if self.edit == 0 {
             // Headless render: stand in for the child EDIT control.
             g.fill(self.edit_rect.inset(1), WHITE);
@@ -2085,10 +2340,23 @@ impl App {
             g.text(self.edit_rect.inset(6), &path, fonts.small, INK, text_fmt());
         }
         if self.filter_edit == 0 {
-            g.fill(self.filter_rect.inset(1), WHITE);
+            g.fill(
+                RECT::new(
+                    self.filter_rect.left + 23,
+                    self.filter_rect.top + 1,
+                    self.filter_rect.w() - 24,
+                    self.filter_rect.h() - 2,
+                ),
+                WHITE,
+            );
             g.text(
-                self.filter_rect.inset(4),
-                "Filter",
+                RECT::new(
+                    self.filter_rect.left + 26,
+                    self.filter_rect.top,
+                    self.filter_rect.w() - 30,
+                    self.filter_rect.h(),
+                ),
+                "Search",
                 fonts.small,
                 MUTED,
                 text_fmt(),
@@ -2143,6 +2411,8 @@ impl App {
             },
             if p.prefs.view == ViewMode::Details {
                 "Details"
+            } else if p.prefs.view == ViewMode::Icons {
+                "Icons"
             } else {
                 "Treemap"
             },
@@ -2225,7 +2495,72 @@ impl App {
         let content = RECT::new(rect.left + 1, rect.top + 29, rect.w() - 2, rect.h() - 30);
         match pane.prefs.view {
             ViewMode::Details => self.draw_details(g, pane_idx, pane, content, hits),
+            ViewMode::Icons => self.draw_icons(g, pane_idx, pane, content, hits),
             ViewMode::Treemap => self.draw_treemap(g, pane_idx, pane, content, hits),
+        }
+    }
+
+    fn draw_icons(
+        &self,
+        g: &mut Gdi,
+        pane_idx: usize,
+        pane: &Pane,
+        rect: RECT,
+        hits: &mut Vec<Hit>,
+    ) {
+        let tile_w = 132;
+        let tile_h = 94;
+        let cols = (rect.w() / tile_w).max(1) as usize;
+        let start = pane.scroll.min(pane.entries.len());
+        for (k, e) in pane.entries.iter().enumerate().skip(start) {
+            let rel = k - start;
+            let col = (rel % cols) as i32;
+            let row = (rel / cols) as i32;
+            let x = rect.left + 8 + col * tile_w;
+            let y = rect.top + 8 + row * tile_h;
+            if y + tile_h > rect.bottom {
+                break;
+            }
+            let tile = RECT::new(x, y, tile_w - 8, tile_h - 8);
+            if pane.sel.is_selected(k) {
+                g.fill(tile, mix(SKY, PAPER, 0.35));
+                if pane.sel.focused() == Some(k) {
+                    g.frame(tile, COBALT);
+                }
+            }
+            draw_icon(
+                g,
+                if e.is_dir { Icon::Folder } else { Icon::File },
+                RECT::new(tile.left + (tile.w() - 32) / 2, tile.top + 10, 32, 32),
+                if e.is_dir {
+                    COBALT
+                } else {
+                    mix(MUTED, COBALT, 0.3)
+                },
+            );
+            g.text(
+                RECT::new(tile.left + 6, tile.top + 50, tile.w() - 12, 20),
+                &e.name,
+                self.fonts.small,
+                INK,
+                DT_CENTER | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
+            let size = if e.is_dir {
+                e.allocated.map(fmt_size).unwrap_or_default()
+            } else {
+                fmt_size(e.allocated.unwrap_or(e.size))
+            };
+            g.text(
+                RECT::new(tile.left + 6, tile.top + 68, tile.w() - 12, 16),
+                &size,
+                self.fonts.tiny,
+                MUTED,
+                DT_CENTER | DT_TOP | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            hits.push(Hit {
+                rect: tile,
+                action: Action::Row(pane_idx, k),
+            });
         }
     }
 
@@ -2548,17 +2883,10 @@ impl App {
             SIDEBAR_W,
             self.client.h() - TAB_H - BAR_H - STATUS_H,
         );
-        g.fill(r, mix(PAPER, LILAC, 0.18));
+        g.fill(r, mix(PAPER, LILAC, 0.10));
         g.fill(
             RECT::new(r.right - 1, r.top, 1, r.h()),
-            mix(INK, PAPER, 0.7),
-        );
-        g.text(
-            RECT::new(r.left + 8, r.top + 6, r.w() - 16, 20),
-            "Places",
-            self.fonts.title,
-            INK,
-            text_fmt(),
+            mix(INK, PAPER, 0.85),
         );
         let active = self.active_pane().path.clone();
         let active_idx = self
@@ -2568,55 +2896,43 @@ impl App {
             .filter(|(_, p)| active.starts_with(p))
             .max_by_key(|(_, p)| p.components().count())
             .map(|(i, _)| i);
+        let mut y = r.top + 10;
+        let quick: Vec<(usize, &PathBuf)> = self
+            .bookmarks
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.file_name().is_some())
+            .collect();
+        let drives: Vec<(usize, &PathBuf)> = self
+            .bookmarks
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.file_name().is_none())
+            .collect();
         g.text(
-            RECT::new(r.left + 12, r.top + 10, r.w() - 24, 18),
+            RECT::new(r.left + 12, y, r.w() - 24, 18),
             "Quick access",
             self.fonts.tiny,
             MUTED,
             DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX,
         );
-        let mut y = r.top + 32;
-        for (i, p) in self.bookmarks.iter().enumerate() {
-            if y + 32 > r.bottom - 38 {
-                break;
-            }
-            let row = RECT::new(r.left + 8, y, r.w() - 16, 28);
-            let is_active = active_idx == Some(i);
-            if is_active {
-                g.fill(row, mix(SKY, PAPER, 0.45));
-                g.fill(RECT::new(row.left, row.top + 6, 3, 16), COBALT);
-            }
-            let is_drive = p.file_name().is_none();
-            draw_icon(
-                g,
-                if is_drive { Icon::Drive } else { Icon::Folder },
-                RECT::new(row.left + 8, row.top + 6, 16, 16),
-                if is_active {
-                    COBALT
-                } else {
-                    mix(COBALT, MUTED, 0.45)
-                },
-            );
-            let label = p
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| p.display().to_string());
+        y += 22;
+        for (i, p) in quick {
+            self.draw_sidebar_item(g, hits, r, &mut y, i, p, active_idx == Some(i));
+        }
+        if !drives.is_empty() {
+            y += 4;
             g.text(
-                RECT::new(row.left + 30, row.top, row.w() - 36, row.h()),
-                &label,
-                self.fonts.small,
-                if is_active {
-                    INK
-                } else {
-                    mix(INK, MUTED, 0.35)
-                },
-                text_fmt(),
+                RECT::new(r.left + 12, y, r.w() - 24, 18),
+                "This PC",
+                self.fonts.tiny,
+                MUTED,
+                DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX,
             );
-            hits.push(Hit {
-                rect: row,
-                action: Action::Bookmark(i),
-            });
-            y += 30;
+            y += 22;
+            for (i, p) in drives {
+                self.draw_sidebar_item(g, hits, r, &mut y, i, p, active_idx == Some(i));
+            }
         }
         let add = RECT::new(r.left + 8, r.bottom - 34, r.w() - 16, 26);
         draw_icon(
@@ -2638,6 +2954,63 @@ impl App {
         });
     }
 
+    fn draw_sidebar_item(
+        &self,
+        g: &mut Gdi,
+        hits: &mut Vec<Hit>,
+        r: RECT,
+        y: &mut i32,
+        i: usize,
+        p: &Path,
+        is_active: bool,
+    ) {
+        if *y + 30 > r.bottom - 38 {
+            return;
+        }
+        let row = RECT::new(r.left + 8, *y, r.w() - 16, 28);
+        if is_active {
+            g.fill(row, mix(SKY, PAPER, 0.45));
+            g.fill(RECT::new(row.left, row.top + 6, 3, 16), COBALT);
+        }
+        let is_drive = p.file_name().is_none();
+        draw_icon(
+            g,
+            if is_drive { Icon::Drive } else { Icon::Folder },
+            RECT::new(row.left + 8, row.top + 6, 16, 16),
+            if is_active {
+                COBALT
+            } else {
+                mix(COBALT, MUTED, 0.45)
+            },
+        );
+        let is_home = std::env::var_os("USERPROFILE")
+            .map(PathBuf::from)
+            .as_deref()
+            == Some(p);
+        let label = if is_home {
+            "Home".to_string()
+        } else {
+            p.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| p.display().to_string())
+        };
+        g.text(
+            RECT::new(row.left + 30, row.top, row.w() - 36, row.h()),
+            &label,
+            self.fonts.small,
+            if is_active {
+                INK
+            } else {
+                mix(INK, MUTED, 0.35)
+            },
+            text_fmt(),
+        );
+        hits.push(Hit {
+            rect: row,
+            action: Action::Bookmark(i),
+        });
+        *y += 30;
+    }
     fn draw_preview(&self, g: &mut Gdi, rect: RECT) {
         g.fill(rect, WHITE);
         g.fill(
@@ -2792,16 +3165,17 @@ impl App {
             Action::Forward => self.go_history(false),
             Action::Up => self.go_up(),
             Action::Go => self.address_go(),
-            Action::ToggleView => {
-                let p = self.active_pane_mut();
-                p.prefs.view = if p.prefs.view == ViewMode::Details {
-                    ViewMode::Treemap
-                } else {
-                    ViewMode::Details
-                };
-                self.remember_prefs();
-                self.relayout(self.client.w(), self.client.h());
+            Action::Refresh => {
+                let (tab, pane) = (self.active_tab, self.tab().active);
+                self.load_pane(tab, pane);
             }
+            Action::Cut => self.clipboard_copy(true),
+            Action::Paste => self.clipboard_paste(),
+            Action::Rename => self.rename_selected(),
+            Action::SortCycle => self.cycle_sort(),
+            Action::Storage => self.toggle_storage(),
+            Action::More => self.pending = Some(PendingOp::Help),
+            Action::ToggleView => self.cycle_view(),
             Action::ToggleDual => {
                 let t = self.tab_mut();
                 t.dual = !t.dual;
@@ -2817,14 +3191,6 @@ impl App {
             }
             Action::TogglePreview => {
                 self.preview = !self.preview;
-                self.relayout(self.client.w(), self.client.h());
-            }
-            Action::ToggleGroup => {
-                let (tab, pane) = (self.active_tab, self.tab().active);
-                let p = &mut self.tabs[tab].panes[pane];
-                p.prefs.group = !p.prefs.group;
-                self.apply_view(tab, pane);
-                self.remember_prefs();
                 self.relayout(self.client.w(), self.client.h());
             }
             Action::ToggleTheme => {
@@ -2846,8 +3212,7 @@ impl App {
             }
             Action::NewFolder => self.new_folder(),
             Action::Delete => self.delete_selected(),
-            Action::Copy => self.transfer(true),
-            Action::Move => self.transfer(false),
+            Action::Copy => self.clipboard_copy(false),
             Action::Crumb(p, path) => {
                 self.tabs[self.active_tab].active = p;
                 self.navigate(self.active_tab, p, path);
@@ -2990,6 +3355,28 @@ fn write_bmp(path: &Path, w: i32, h: i32, bgra: &[u8]) -> std::io::Result<()> {
     f.flush()
 }
 
+fn show_help(hwnd: HWND) {
+    let text = wide(
+        "Explorer shortcuts\n\n\
+         Ctrl+T / Ctrl+W   new / close tab\n\
+         Ctrl+L / Ctrl+F   address / search\n\
+         Ctrl+A            select all\n\
+         Ctrl+C / X / V    copy / cut / paste\n\
+         Ctrl+G            group by date\n\
+         Tab               switch pane\n\
+         Alt+Left/Right    back / forward\n\
+         Backspace         up one folder\n\
+         F2                rename\n\
+         F3 / F4           preview / view mode\n\
+         F5 / F6           copy / move to other pane\n\
+         F7 / Delete       new folder / Recycle Bin\n\n\
+         Preview, dual pane and treemap are optional toggles.\n\
+         Administrator storage mode is not implemented.",
+    );
+    let caption = wide("Explorer");
+    unsafe { MessageBoxW(hwnd, text.as_ptr(), caption.as_ptr(), MB_OK) };
+}
+
 fn confirm(hwnd: HWND, text: &str) -> bool {
     let m = wide(text);
     let c = wide("Explorer");
@@ -2998,6 +3385,7 @@ fn confirm(hwnd: HWND, text: &str) -> bool {
 
 fn shell_op_ui(hwnd: HWND, op: &PendingOp) -> (i32, bool) {
     let (func, paths, to, flags) = match op {
+        PendingOp::Help => return (0, false),
         PendingOp::Delete(v) => (
             FO_DELETE,
             v.as_slice(),
@@ -3059,6 +3447,10 @@ fn run_pending(hwnd: HWND) {
             a.pending.take()
         };
         let Some(op) = op else { break };
+        if matches!(op, PendingOp::Help) {
+            show_help(hwnd);
+            continue;
+        }
         let desc = op.describe();
         if !confirm(hwnd, &desc) {
             set_status_and_reload(hwnd, "Operation cancelled".to_string());
@@ -3288,6 +3680,9 @@ fn main() {
     let mut treemap = false;
     let mut no_session = false;
     let mut dark = false;
+    let mut icons = false;
+    let mut show_preview = false;
+    let mut show_dual = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -3301,6 +3696,18 @@ fn main() {
             }
             "--dark" => {
                 dark = true;
+                i += 1;
+            }
+            "--icons" => {
+                icons = true;
+                i += 1;
+            }
+            "--preview" => {
+                show_preview = true;
+                i += 1;
+            }
+            "--dual" => {
+                show_dual = true;
                 i += 1;
             }
             "--no-session" => {
@@ -3325,8 +3732,12 @@ fn main() {
     if let Some(out) = render {
         let mut app = App::new(0, 0, 0, start, true, false);
         app.dark = dark;
+        app.preview = show_preview;
+        app.tabs[0].dual = show_dual;
         if treemap {
             app.tabs[0].panes[0].prefs.view = ViewMode::Treemap;
+        } else if icons {
+            app.tabs[0].panes[0].prefs.view = ViewMode::Icons;
         }
         app.relayout(1440, 900);
         match render_to_bmp(&mut app, &out, 1440, 900) {
@@ -3417,6 +3828,8 @@ fn main() {
             instance,
             std::ptr::null_mut(),
         );
+        let cue = wide("Search");
+        SendMessageW(filter_edit, EM_SETCUEBANNER, 1, cue.as_ptr() as LPARAM);
         let mut app = App::new(hwnd, edit, filter_edit, start, false, !no_session);
         let mut client = RECT::default();
         GetClientRect(hwnd, &mut client);
@@ -3552,7 +3965,7 @@ mod phase5_tests {
             left: PathBuf::from(r"C:\a"),
             right: PathBuf::from(r"D:\b"),
             active: 1,
-            dual: true,
+            dual: false,
         });
         s.bookmarks.push(PathBuf::from(r"C:\x"));
         s.prefs.insert(

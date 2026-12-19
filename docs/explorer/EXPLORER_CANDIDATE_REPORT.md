@@ -9,7 +9,7 @@
 
 ## 0. Summary
 
-- Built a packaged, runnable Explorer candidate at `D:\LyfeOS\dist\explorer-p0p1\lyfe-explorer.exe` (496,128 bytes, SHA-256 `E5B5D2D89E270407E488032015608887AC6155D4D5FB33E25741908BE6C66B4D`).
+- Built a packaged, runnable Explorer candidate at `D:\LyfeOS\dist\explorer-p0p1\lyfe-explorer.exe` (518,656 bytes, SHA-256 `6C7E34CD6E59C34CEDE472BD4982D1E7565ACDA0EC159BD39711AA1B22D5DB44`).
 - Implemented tabs, dual panes with single-pane toggle, breadcrumbs, Places sidebar, date grouping, sorting, filtering, multiselect, asynchronous listing and previews with cancellation, per-folder preferences, session persistence, list/treemap modes, cached folder sizes, light/dark themes, DPI awareness and safe multi-select file operations.
 - **8 Explorer unit tests** and **43 storage tests** pass.
 - Idle and minimized CPU are **0.0 s over 8 s** (below the 15.6 ms timer tick); working set is **75.5 MB idle / 73.1 MB minimized**, private bytes 64.9 / 64.6 MB.
@@ -202,3 +202,31 @@ The previous visual design was rejected. The presentation layer was rebuilt in t
 ## 12. Commit
 
 Committed on `feature/explorer-p0p1` and pushed to the private repository after the diff audit and test run. No merge to `main`. The hash is in the handback.
+
+---
+
+## 13. Phase 7 - approved Windows 11 Explorer information architecture
+
+The user approved a familiar-but-better Explorer hierarchy. It is now implemented:
+
+- **Three-row chrome:** tab strip (34 px), navigation row with Back/Forward/Up/Refresh + address + Go + Search (40 px), and a compact command bar (36 px).
+- **Single wide file pane by default.** Preview, dual pane and treemap/storage analysis are optional toggles, not the default.
+- **Command bar:** New, Cut, Copy, Paste, Rename, Delete, Sort, View, Storage, More. Cut/Copy/Paste use an in-app clipboard routed through the safe pending-operation path; Rename reuses the address field; Sort cycles Name/Size/Date; View cycles Details/Icons/Treemap; Storage jumps to the treemap; More opens shortcut help outside the App lock.
+- **Left navigation:** Quick access (Home, Desktop, Downloads, Documents, Pictures) and This PC (drives), with ancestor-aware highlighting and "Add current folder".
+- **Details view:** Name/Size/Modified columns, collapsible Today/Yesterday/... groups, cached folder sizes, folder/file icons, focused selection.
+- **Icon grid view** and **treemap mode**, both navigable.
+- Custom GDI icon set for navigation, commands, sidebar and rows; paper-white surfaces, thin separators, pale-cobalt selection, quiet status bar.
+- Light/dark toggle, DPI awareness, on-demand rendering only.
+
+Screenshots: `phase7-explorer.png` (default details), `phase7-explorer-icons.png`, `phase7-explorer-treemap.png`, `phase7-explorer-preview.png` (optional preview + dual pane).
+
+Verification:
+
+- 8 Explorer tests and 43 storage tests pass.
+- Idle: 76.8 MB working set, 64.8 MB private, 0.0 s CPU over 8 s.
+- Minimized: 73.1 MB working set, 64.6 MB private, 0.0 s CPU over 8 s.
+- No throughput benchmark: the machine remained at 100% CPU from an unrelated process, which was not terminated.
+
+Remaining issues: dark mode is still a derived inversion rather than a token-audited theme; full per-monitor metric scaling and `WM_DPICHANGED` are pending; no UI Automation provider; no context menu, share action, custom scrollbar, drag-and-drop, or toolbar hover states; the administrator storage mode is design-only and needs exact-scope approval.
+
+Storage: `C:` 78.58 → 63.58 GB free and `D:` 307.84 → 298.69 GB free across the broader session; attributable Explorer work is about 145 MB on `D:` and 0 MB on `C:` (cargo target, benchmark exports, cache, package). Unrelated free-space changes are not attributable and no unrelated file was deleted.
