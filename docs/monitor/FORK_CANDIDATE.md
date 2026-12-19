@@ -25,19 +25,31 @@ Not implemented: gaming/idle profiles (designed below).
 - `cargo +1.100.0 check -p argus --bin argus`: pass after 6m07s; the actual GPUI UI compiles with the tray changes.
 - `cargo +1.100.0 test -p argus --lib`: 613 passed, 0 failed (18 ignored), including all 55 tray tests (tray icon, identity, anchor, runner and taskbar).
 - `cargo +1.100.0 test -p argus-app --lib`: 189 passed, 1 failed only in `tasks::command_line`, because the exFAT target cannot create a hard link; the same test passes on NTFS (1 passed when run from C:). `automation` includes the tool schema, default-answer and telemetry refusal tests.
+- The runnable fork executable was built and exercised in an isolated, non-elevated session; see Measured overhead.
 - Rust 1.100.0 was installed additively with a minimal profile (597 MB; the default toolchain is unchanged) because Rust 1.99.1 cannot compile vendored GPUI (`trim_prefix_suffix` is unstable there).
 - The fork was not run as a tray application: the installed Argus is running, holds single-instance and must not be stopped. No rendering, DPI, screen-reader or fork overhead measurement was made.
 - The installed Argus was not modified or stopped; no elevation or OS changes.
 
 ## Disk and build status (updated 2026-12-19)
 
-- Allowances for this run: 15 GB incremental on D:, 5 GB on C:. Measured: the fork including `.git` and the SBOM is about 67 MB and the cargo target is 5882 MB, about 5.95 GB on D:. On C: the cargo registry grew by 445 MB and the Rust 1.100.0 toolchain takes 597 MB, about 1.04 GB. Both are within their caps.
+- Allowances for this run: 15 GB incremental on D:, 5 GB on C:. Measured: the fork source is about 67 MB, the cargo target is 6.53 GB and the package is 26.4 MB, about 6.6 GB on D:. On C: the cargo home grew by about 777 MB and the Rust 1.100.0 toolchain takes 597 MB, about 1.37 GB. Both are within their caps.
 - **The Cargo registry cannot move to D:.** D: is exFAT, and unpacking a crate there fails with `failed to set mtime ... The parameter is incorrect. (os error 87)`. Only C: is NTFS, so the registry stays on C: under the owner's allowance. This is an observed build constraint of this machine, not a documented limit of Cargo.
 - A `cargo metadata` run earlier downloaded 875 MB into the C: registry; that batch was deleted and the Cargo home restored to its pre-run size. Historical download volumes are not independently verifiable from the remaining files.
 
-## Measured overhead
+## Measured overhead (debug build, isolated candidate)
 
-None for the fork, since it was not run. The installed Argus baseline in [TRAY_INTEGRATION.md](TRAY_INTEGRATION.md) (0.44% of one core and 37.4 MB working set for the UI) is the reference for a later fork benchmark.
+Built with `cargo +1.100.0 build -p argus --bin argus` (debug, `debug=0`, no incremental). Executable: `D:\LyfeOS\private\argus-target\debug\argus.exe`, 84,953,600 bytes, SHA256 `33C8EA3A7BC6450B378EA2E29269A183C8E0FCB16673F0AC834C1EA4A8C29FD9`. Package: `D:\LyfeOS\private\Argus-fork-package\argus-lyfeos-debug.zip`, 26.4 MB, SHA256 `FFC7C34F8B3E3EFE78867A52C9218AC961A66A6FC90852D3121A539F49693A3D`.
+
+It ran hidden and non-elevated (token checked) with `--identifier dev.argus.taskmanager.lyfeos.test --hidden --stop-after 75`, seeded with each interval. Ten seconds of warm-up, then 60 one-second samples:
+
+| Interval | CPU s | % of one core | WS avg | WS max |
+|---|---|---|---|---|
+| 1 s | 1.02 | 1.69% | 135.1 MB | 136.1 MB |
+| 2 s | 0.53 | 0.89% | 106.2 MB | 107.8 MB |
+| 3 s | 0.52 | 0.86% | 105.5 MB | 107.6 MB |
+| 5 s | 0.20 | 0.34% | 107.0 MB | 107.8 MB |
+
+These are debug-build numbers on an uncontrolled idle desktop, not release figures; they show sampling cost falling as the interval grows. The 1 s working set includes start-up cache. Seeded `interval`, `minimizedInterval` and `trayInterval` of 1000/2000/3000/5000 were retained in the isolated `settings.json` after each run (3000 is no longer normalized), and history and logs were written only under the isolated identifier, proving config isolation from the installed Argus. No tray hover or VRAM rendering was visually verified: there is no UI-automation harness for the tray flyout here. The panel code compiles and the 55 tray tests pass. DPI, accessibility and release-build overhead remain unmeasured.
 
 ## AGPL and dependencies
 
@@ -58,8 +70,8 @@ Manual presets, not automatic detection: each preset stores the three intervals 
 
 ## Gaps
 
-- No runtime tray verification or screenshot: the installed Argus holds single-instance and must not be stopped.
-- The fork is not benchmarked; overhead is unmeasured.
+- No visual tray verification, screenshot, DPI or accessibility check: the tray flyout has no automation harness here.
+- Only a debug build was benchmarked; release overhead is unmeasured.
 - Gaming/idle profiles are a design, not implemented.
 - The SBOM is generated but a per-licence distribution review is still needed.
 - Upstream maintenance and rebasing are an ongoing cost; the native tray already covers most needs.
