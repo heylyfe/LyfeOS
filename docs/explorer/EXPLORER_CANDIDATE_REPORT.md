@@ -9,7 +9,7 @@
 
 ## 0. Summary
 
-- Built a packaged, runnable Explorer candidate at `D:\LyfeOS\dist\explorer-p0p1\lyfe-explorer.exe` (522,240 bytes, SHA-256 `323A111588DF7679F1FC9D254A980999510E387EAB080FA41B4C58728FEFB24A`).
+- Built a packaged, runnable Explorer candidate at `D:\LyfeOS\dist\explorer-p0p1\lyfe-explorer.exe` (522,240 bytes, SHA-256 `0F33522AF3ED0F544967D91962AEAAE77CD91A0EFA67AB9A37B1A1D568CC8DC4`).
 - Implemented tabs, dual panes with single-pane toggle, breadcrumbs, Places sidebar, date grouping, sorting, filtering, multiselect, asynchronous listing and previews with cancellation, per-folder preferences, session persistence, list/treemap modes, cached folder sizes, light/dark themes, DPI awareness and safe multi-select file operations.
 - **8 Explorer unit tests** and **43 storage tests** pass.
 - Idle and minimized CPU are **0.0 s over 8 s** (below the 15.6 ms timer tick); working set is **75.5 MB idle / 73.1 MB minimized**, private bytes 64.9 / 64.6 MB.
@@ -258,4 +258,28 @@ Storage: `C:` 78.58 → 63.58 GB free and `D:` 307.84 → 298.69 GB free across 
 - Independent review found the remaining `SetFocus`/`MoveWindow` paths; they are fixed above.
 
 **Remaining limitations:** the shell copy/move/recycle UI is modal by design but runs outside the lock; no UI Automation provider; per-monitor metric scaling is still incomplete; hover/focus styling is partial.
+
+
+---
+
+## 15. Bughunt after the release blocker
+
+The `bughunt` skill was applied to the candidate: reproduce first, minimise, fix the cause, add a regression test, re-verify.
+
+| Defect | Severity | Evidence | Status |
+|---|---|---|---|
+| UI-thread re-entrancy deadlock ("Not Responding") | **Blocker** | Deterministic GUI repro hung before the fix, answers after it (§14) | Fixed and re-verified |
+| Pre-1970 timestamps collapsed to 1970 | Major (data correctness) | Failing regression test: expected `116443872000000000`, got `116444736000000000` | Fixed in `system_time_to_ft`; test passes |
+| Sizes above 1 PB stopped at the PB unit | Minor | `fmt_size(u64::MAX)` reported `16.0 PB` instead of `16.0 EB` | Fixed; unit test added |
+| Stale hit rectangles could activate the hidden pane in single-pane mode | Minor | Independent review found `active = 1` possible while `dual == false` | Guarded for row/group/tree-cell/breadcrumb actions |
+| A rename target survived Escape or navigation and could hijack the next Go | Minor | Independent review traced `rename_target` lifecycle | Cleared on Escape and on navigation |
+
+Verification after the fixes:
+
+- Explorer tests: **10 passed** (8 layout/API + pre-1970 + exabyte); storage tests: **43 passed**.
+- GUI stress: **150 events PASS**, max `WM_NULL` response **5.7 ms**, median **0.2 ms** under 100% CPU contention (an earlier 200-event run: max 4.6 ms).
+- Deterministic hang repro: "No hang" on `C:\Program Files` with cached sizes.
+- Independent review pass 2: **no must-fix deadlock items**; it confirmed every message-dispatching Win32 call now runs outside the lock.
+
+Remaining known limitations: `navigate()` still calls `is_dir()` under the lock (a slow network path could freeze the UI briefly); dark mode is a derived inversion; per-monitor metric scaling is incomplete; no UI Automation provider; no context menu, tooltips, drag-and-drop or custom scrollbar; administrator storage mode remains design-only.
 

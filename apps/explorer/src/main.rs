@@ -514,8 +514,15 @@ fn local_of(ft: i64) -> i64 {
 }
 
 fn system_time_to_ft(t: std::time::SystemTime) -> i64 {
-    let d = t.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    (d.as_secs() as i64 + 11_644_473_600) * 10_000_000 + d.subsec_nanos() as i64 / 100
+    const EPOCH_FT: i64 = 11_644_473_600 * 10_000_000;
+    match t.duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => EPOCH_FT + d.as_secs() as i64 * 10_000_000 + d.subsec_nanos() as i64 / 100,
+        Err(e) => {
+            // Time before 1970: keep it instead of collapsing to the epoch.
+            let d = e.duration();
+            EPOCH_FT - d.as_secs() as i64 * 10_000_000 - d.subsec_nanos() as i64 / 100
+        }
+    }
 }
 
 fn format_date(local_ft: i64) -> String {
@@ -537,7 +544,7 @@ fn format_date(local_ft: i64) -> String {
 }
 
 fn fmt_size(v: u64) -> String {
-    const UNITS: [&str; 6] = ["B", "KB", "MB", "GB", "TB", "PB"];
+    const UNITS: [&str; 7] = ["B", "KB", "MB", "GB", "TB", "PB", "EB"];
     let mut f = v as f64;
     let mut i = 0;
     while f >= 1024.0 && i < UNITS.len() - 1 {
@@ -1654,6 +1661,11 @@ impl App {
             self.status = format!("Not a folder: {}", path.display());
             return;
         }
+        // Any navigation abandons a pending rename.
+        if self.rename_target.take().is_some() {
+            self.address_override = None;
+            self.sync_address();
+        }
         let prefs = self.folder_prefs.get(&path).copied();
         let p = &mut self.tabs[tab].panes[pane];
         if p.path == path {
@@ -2005,7 +2017,13 @@ impl App {
                     }
                 }
             }
-            VK_ESCAPE => self.pending_focus_main = true,
+            VK_ESCAPE => {
+                if self.rename_target.take().is_some() {
+                    self.address_override = None;
+                    self.sync_address();
+                }
+                self.pending_focus_main = true;
+            }
             _ => return,
         }
         self.relayout(self.client.w(), self.client.h());
@@ -3178,6 +3196,9 @@ impl App {
             Action::Delete => self.delete_selected(),
             Action::Copy => self.clipboard_copy(false),
             Action::Crumb(p, path) => {
+                if p >= self.tab().panes.len() || (p == 1 && !self.tab().dual) {
+                    return;
+                }
                 self.tabs[self.active_tab].active = p;
                 self.navigate(self.active_tab, p, path);
             }
@@ -3196,6 +3217,7 @@ impl App {
             }
             Action::Row(p, i) => {
                 if p >= self.tab().panes.len()
+                    || (p == 1 && !self.tab().dual)
                     || i >= self.tabs[self.active_tab].panes[p].entries.len()
                 {
                     return;
@@ -3220,7 +3242,7 @@ impl App {
                 unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
             }
             Action::Group(p, group) => {
-                if p >= self.tab().panes.len() {
+                if p >= self.tab().panes.len() || (p == 1 && !self.tab().dual) {
                     return;
                 }
                 self.tab_mut().active = p;
@@ -3231,6 +3253,7 @@ impl App {
             }
             Action::TreeCell(p, i) => {
                 if p >= self.tab().panes.len()
+                    || (p == 1 && !self.tab().dual)
                     || i >= self.tabs[self.active_tab].panes[p].entries.len()
                 {
                     return;
@@ -4127,5 +4150,32 @@ mod phase5_tests {
             assert!(a.right <= b.left, "width {width}");
             assert!(b.right <= c.left, "width {width}");
         }
+    }
+}
+
+#[cfg(test)]
+mod bughunt_tests {
+    use super::*;
+
+    #[test]
+    fn pre_1970_timestamps_are_preserved() {
+        let t = std::time::UNIX_EPOCH - std::time::Duration::from_secs(86_400);
+        let ft = system_time_to_ft(t);
+        let expected = 11_644_473_600i64 * 10_000_000 - 86_400 * 10_000_000;
+        assert_eq!(
+            ft, expected,
+            "a date before 1970 must not collapse to the epoch"
+        );
+    }
+}
+
+#[cfg(test)]
+mod bughunt_size_tests {
+    use super::*;
+
+    #[test]
+    fn exabyte_range_does_not_stop_at_petabytes() {
+        assert_eq!(fmt_size(u64::MAX), "16.0 EB");
+        assert_eq!(fmt_size(1 << 60), "1.0 EB");
     }
 }
