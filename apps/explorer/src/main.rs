@@ -13,6 +13,8 @@ mod win32;
 mod fileops;
 mod uia;
 mod metrics;
+mod thumbs;
+mod undo;
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
