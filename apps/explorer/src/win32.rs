@@ -447,3 +447,71 @@ extern "system" {
     pub fn CoInitializeEx(reserved: *mut c_void, flags: u32) -> i32;
     pub fn CoUninitialize();
 }
+
+// UI Automation provider interfaces, in COM ABI order.
+pub const WM_GETOBJECT: u32 = 0x003D;
+pub const UIA_ROOT_OBJECT_ID: i32 = -25;
+pub const UIA_BOUNDING_RECTANGLE_PROPERTY_ID: i32 = 30001;
+pub const UIA_CONTROL_TYPE_PROPERTY_ID: i32 = 30003;
+pub const UIA_NAME_PROPERTY_ID: i32 = 30005;
+pub const UIA_IS_OFFSCREEN_PROPERTY_ID: i32 = 30022;
+pub const UIA_LIST_ITEM_CONTROL_TYPE_ID: i32 = 50007;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct UiaRect {
+    pub left: f64,
+    pub top: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+// VARIANT's record arm holds two pointers, even for scalar properties.
+#[repr(C)]
+#[derive(Default)]
+pub struct UiaVariant {
+    pub vt: u16,
+    pub reserved: [u16; 3],
+    pub data: [usize; 2],
+}
+
+pub type UiaPtr = *mut c_void;
+#[repr(C)]
+pub struct UiaUnknownVtbl {
+    pub QueryInterface: unsafe extern "system" fn(UiaPtr, *const [u8; 16], *mut UiaPtr) -> i32,
+    pub AddRef: unsafe extern "system" fn(UiaPtr) -> u32,
+    pub Release: unsafe extern "system" fn(UiaPtr) -> u32,
+}
+
+#[repr(C)]
+pub struct IRawElementProviderSimpleVtbl {
+    pub unknown: UiaUnknownVtbl,
+    pub get_ProviderOptions: unsafe extern "system" fn(UiaPtr, *mut i32) -> i32,
+    pub GetPatternProvider: unsafe extern "system" fn(UiaPtr, i32, *mut UiaPtr) -> i32,
+    pub GetPropertyValue: unsafe extern "system" fn(UiaPtr, i32, *mut UiaVariant) -> i32,
+    pub get_HostRawElementProvider: unsafe extern "system" fn(UiaPtr, *mut UiaPtr) -> i32,
+}
+
+#[repr(C)]
+pub struct IRawElementProviderFragmentVtbl {
+    pub unknown: UiaUnknownVtbl,
+    pub Navigate: unsafe extern "system" fn(UiaPtr, i32, *mut UiaPtr) -> i32,
+    pub GetRuntimeId: unsafe extern "system" fn(UiaPtr, *mut UiaPtr) -> i32,
+    pub get_BoundingRectangle: unsafe extern "system" fn(UiaPtr, *mut UiaRect) -> i32,
+    pub GetEmbeddedFragmentRoots: unsafe extern "system" fn(UiaPtr, *mut UiaPtr) -> i32,
+    pub SetFocus: unsafe extern "system" fn(UiaPtr) -> i32,
+    pub get_FragmentRoot: unsafe extern "system" fn(UiaPtr, *mut UiaPtr) -> i32,
+}
+
+#[link(name = "uiautomationcore")]
+extern "system" {
+    pub fn UiaReturnRawElementProvider(hwnd: HWND, wp: WPARAM, lp: LPARAM, provider: UiaPtr) -> LRESULT;
+}
+
+#[link(name = "oleaut32")]
+extern "system" {
+    pub fn SysAllocStringLen(src: *const u16, len: u32) -> UiaPtr;
+    pub fn SafeArrayCreateVector(vt: u16, lower: i32, count: u32) -> UiaPtr;
+    pub fn SafeArrayPutElement(array: UiaPtr, index: *const i32, value: UiaPtr) -> i32;
+    pub fn SafeArrayDestroy(array: UiaPtr) -> i32;
+}
