@@ -1,5 +1,7 @@
 //! Worker-only disk cache. Supply absolute source paths and plug a Win32
 //! extractor into ThumbnailExtractor on a miss. Serialize access per directory.
+#![allow(dead_code)]
+
 use std::{
     fs,
     hash::{DefaultHasher, Hash, Hasher},

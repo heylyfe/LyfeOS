@@ -58,28 +58,28 @@ fn dscale(v: i32) -> i32 {
 }
 
 fn row_h() -> i32 {
-    dscale(ROW_H_BASE)
+    metrics::metrics_for(DPI.load(Ordering::Relaxed)).row_h
 }
 fn tab_h() -> i32 {
-    dscale(TAB_H_BASE)
+    metrics::metrics_for(DPI.load(Ordering::Relaxed)).tab_h
 }
 fn nav_h() -> i32 {
-    dscale(NAV_H_BASE)
+    metrics::metrics_for(DPI.load(Ordering::Relaxed)).nav_h
 }
 fn cmd_h() -> i32 {
-    dscale(CMD_H_BASE)
+    metrics::metrics_for(DPI.load(Ordering::Relaxed)).cmd_h
 }
 fn bar_h() -> i32 {
     nav_h() + cmd_h()
 }
 fn status_h() -> i32 {
-    dscale(STATUS_H_BASE)
+    metrics::metrics_for(DPI.load(Ordering::Relaxed)).status_h
 }
 fn preview_w() -> i32 {
-    dscale(PREVIEW_W_BASE)
+    metrics::metrics_for(DPI.load(Ordering::Relaxed)).preview_w
 }
 fn sidebar_w() -> i32 {
-    dscale(SIDEBAR_W_BASE)
+    metrics::metrics_for(DPI.load(Ordering::Relaxed)).sidebar_w
 }
 
 const WM_CLOSE: u32 = 0x0010;
@@ -337,6 +337,10 @@ enum Completion {
         text: String,
         binary: bool,
     },
+    /// Progress event from a background copy/move job (fileops engine).
+    OpEvent(fileops::Progress),
+    /// The background job thread has exited; refresh listings.
+    OpFinished,
 }
 
 /// A modal/shell action that must run outside the App lock (they pump Windows
@@ -348,6 +352,7 @@ enum PendingOp {
     NewFolder(PathBuf),
     Rename(PathBuf, PathBuf),
     Open(PathBuf),
+    Undo,
     Help,
 }
 
@@ -379,6 +384,7 @@ impl PendingOp {
                 format!("Rename '{}' to '{}'?", a.display(), b.display())
             }
             PendingOp::Open(p) => format!("Open '{}'?", p.display()),
+            PendingOp::Undo => "Undo the last operation?".to_string(),
             PendingOp::Help => "Explorer help".to_string(),
         }
     }
@@ -559,6 +565,15 @@ struct App {
     folder_prefs: HashMap<PathBuf, ViewPrefs>,
     hover_action: Option<Action>,
     drag: Option<DragState>,
+    /// Cancellation token of the running background copy/move job, if any.
+    op_cancel: Option<fileops::CancellationToken>,
+    /// Whether the running job is a move (for undo journal records).
+    op_is_move: bool,
+    /// Completed operations waiting to be appended to the undo journal
+    /// (flushed to disk outside the App lock).
+    pending_journal: Vec<undo::OpRecord>,
+    journal: Option<undo::UndoJournal>,
+    thumbs: Option<std::sync::Arc<thumbs::ThumbCache>>,
 }
 
 static APP: OnceLock<Mutex<App>> = OnceLock::new();
@@ -1330,6 +1345,41 @@ fn read_preview(path: &Path) -> (String, bool) {
     (out, false)
 }
 
+/// Preview read backed by the on-disk thumbnail cache. Cached bytes are
+/// [binary_flag, utf8 text...]. Runs on a worker thread; cache misses fall
+/// through to read_preview and populate the cache.
+fn read_preview_cached(cache: Option<&thumbs::ThumbCache>, path: &Path) -> (String, bool) {
+    let meta = std::fs::metadata(path).ok();
+    let (modified, size) = meta
+        .as_ref()
+        .map(|m| {
+            (
+                m.modified().map(system_time_to_ft).unwrap_or(0),
+                m.len(),
+            )
+        })
+        .unwrap_or((0, 0));
+    if let Some(c) = cache {
+        if meta.is_some() {
+            if let Some(bytes) = c.get(path, modified, size) {
+                if let Some((&flag, rest)) = bytes.split_first() {
+                    return (String::from_utf8_lossy(rest).into_owned(), flag != 0);
+                }
+            }
+        }
+    }
+    let (text, binary) = read_preview(path);
+    if let Some(c) = cache {
+        if meta.is_some() {
+            let mut bytes = Vec::with_capacity(text.len() + 1);
+            bytes.push(binary as u8);
+            bytes.extend_from_slice(text.as_bytes());
+            let _ = c.put(path, modified, size, &bytes);
+        }
+    }
+    (text, binary)
+}
+
 // ---------------------------------------------------------------------------
 // App
 // ---------------------------------------------------------------------------
@@ -1412,6 +1462,18 @@ impl App {
             folder_prefs: load_saved_state(&state_path()).prefs,
             hover_action: None,
             drag: None,
+            op_cancel: None,
+            op_is_move: false,
+            pending_journal: Vec::new(),
+            journal: state_path()
+                .parent()
+                .and_then(|dir| undo::UndoJournal::new(dir).ok()),
+            thumbs: {
+                let dir = PathBuf::from(r"D:\LyfeOS\cache\preview-thumbs");
+                let mut cache = thumbs::ThumbCache::new(&dir);
+                let _ = cache.evict_lru(512, 30 * 86400);
+                Some(std::sync::Arc::new(cache))
+            },
         };
         let saved = load_saved_state(&app.state_path);
         if restore_session && !saved.tabs.is_empty() {
@@ -1667,8 +1729,9 @@ impl App {
             let shared = Arc::clone(&self.shared);
             let hwnd = self.hwnd;
             let path = e.path.clone();
+            let thumbs = self.thumbs.clone();
             std::thread::spawn(move || {
-                let (text, binary) = read_preview(&path);
+                let (text, binary) = read_preview_cached(thumbs.as_deref(), &path);
                 shared.done.lock().unwrap().push(Completion::Preview {
                     request,
                     path,
@@ -1711,7 +1774,80 @@ impl App {
                         self.preview_path = Some(path);
                     }
                 }
+                Completion::OpEvent(p) => self.apply_op_progress(p),
+                Completion::OpFinished => {
+                    self.op_cancel = None;
+                    self.reload_all();
+                }
             }
+        }
+    }
+
+    /// Applies one progress event from the background copy/move engine.
+    /// Runs on the UI thread under the App lock: only in-memory state changes
+    /// here (status text, queued journal records); no I/O, no message-
+    /// dispatching calls.
+    fn apply_op_progress(&mut self, p: fileops::Progress) {
+        use fileops::Progress as P;
+        match p {
+            P::FileStarted { index, total, name } => {
+                self.status = format!("{name} ({}/{}) - Esc to cancel", index + 1, total);
+            }
+            P::Bytes {
+                files_done,
+                files_total,
+                bytes_done,
+                bytes_total,
+            } => {
+                let pct = if bytes_total > 0 {
+                    bytes_done.saturating_mul(100) / bytes_total
+                } else {
+                    0
+                };
+                self.status =
+                    format!("{files_done}/{files_total} files, {pct}% - Esc to cancel");
+            }
+            P::Completed { report } => {
+                let mut ok = 0usize;
+                let mut skipped = 0usize;
+                let mut failed = 0usize;
+                for (src, outcome) in &report.files {
+                    match outcome {
+                        fileops::Outcome::Copied(dst) | fileops::Outcome::RenamedTo(dst) => {
+                            ok += 1;
+                            let rec = if self.op_is_move {
+                                undo::OpRecord::Move {
+                                    src: src.clone(),
+                                    dst: dst.clone(),
+                                }
+                            } else {
+                                undo::OpRecord::Copy {
+                                    src: src.clone(),
+                                    dst: dst.clone(),
+                                }
+                            };
+                            self.pending_journal.push(rec);
+                        }
+                        fileops::Outcome::Skipped => skipped += 1,
+                        fileops::Outcome::Failed(_) => failed += 1,
+                    }
+                }
+                let mut status = format!("Done: {ok} item(s)");
+                if skipped > 0 {
+                    status.push_str(&format!(", {skipped} skipped"));
+                }
+                if failed > 0 {
+                    status.push_str(&format!(", {failed} failed"));
+                }
+                self.status = status;
+            }
+            P::Failed { name, error, .. } => {
+                self.status = format!("Failed: {name}: {error}");
+            }
+            P::Cancelled { files_done } => {
+                self.status = format!("Cancelled after {files_done} item(s)");
+            }
+            P::FileDone { .. } => {}
         }
     }
 
@@ -2107,6 +2243,14 @@ impl App {
                     self.cycle_group();
                     return;
                 }
+                0x5A => {
+                    // Z: undo the last journaled operation (executed outside
+                    // the App lock by run_pending)
+                    if self.pending.is_none() {
+                        self.pending = Some(PendingOp::Undo);
+                    }
+                    return;
+                }
                 0x43 => {
                     self.clipboard_copy(false);
                     unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
@@ -2185,6 +2329,10 @@ impl App {
             }
             VK_ESCAPE => {
                 self.drag = None;
+                if let Some(token) = &self.op_cancel {
+                    token.cancel();
+                    self.status = "Cancelling - please wait".to_string();
+                }
                 if self.rename_target.take().is_some() {
                     self.address_override = None;
                     self.sync_address();
@@ -3792,7 +3940,8 @@ fn shell_op_ui(hwnd: HWND, op: &PendingOp) -> (i32, bool) {
         PendingOp::Help
         | PendingOp::NewFolder(_)
         | PendingOp::Rename(_, _)
-        | PendingOp::Open(_) => return (0, false),
+        | PendingOp::Open(_)
+        | PendingOp::Undo => return (0, false),
         PendingOp::Delete(v) => (
             FO_DELETE,
             v.as_slice(),
@@ -3865,6 +4014,9 @@ fn shell_op_raw(
 }
 
 /// First path component as a volume key ("C:", "\\SERVER\SHARE").
+/// Retained as the tested reference for the same-volume check; the async
+/// fileops engine now performs moves.
+#[allow(dead_code)]
 fn volume_key(p: &Path) -> String {
     p.components()
         .next()
@@ -3875,7 +4027,9 @@ fn volume_key(p: &Path) -> String {
 /// Moves items by rename when source and destination are on the same volume
 /// and the target name is free. Returns (moved, remaining). This is the
 /// independently implemented version of the audited RustyFiles principle that
-/// a same-volume move is a rename.
+/// a same-volume move is a rename. Retained as the tested reference; the
+/// async fileops engine now performs moves.
+#[allow(dead_code)]
 fn fast_move(paths: &[PathBuf], dest: &Path) -> (usize, Vec<PathBuf>) {
     let dest_key = volume_key(dest);
     let mut moved = 0usize;
@@ -3910,10 +4064,44 @@ fn set_status_and_reload(hwnd: HWND, status: String) {
 /// Runs queued modal/shell operations outside the App lock. A re-entrant call
 /// (from messages dispatched inside a modal dialog) returns immediately; the
 /// outer loop picks up anything queued meanwhile.
+/// Appends a completed operation to the in-memory undo queue. Pure in-memory
+/// push, safe under the App lock; the disk write happens in flush_journal.
+fn queue_journal(record: undo::OpRecord) {
+    if let Some(app) = APP.get() {
+        let mut a = app.lock().unwrap();
+        a.pending_journal.push(record);
+    }
+}
+
+/// Writes queued undo records to the journal file. Takes the journal out of
+/// the App so all filesystem I/O happens outside the lock.
+fn flush_journal() {
+    let (mut journal, records) = {
+        let Some(app) = APP.get() else { return };
+        let mut a = app.lock().unwrap();
+        if a.pending_journal.is_empty() {
+            return;
+        }
+        (a.journal.take(), std::mem::take(&mut a.pending_journal))
+    };
+    if let Some(j) = journal.as_mut() {
+        for r in records {
+            let _ = j.push(r);
+        }
+    }
+    if let Some(app) = APP.get() {
+        let mut a = app.lock().unwrap();
+        if a.journal.is_none() {
+            a.journal = journal;
+        }
+    }
+}
+
 fn run_pending(hwnd: HWND) {
     if OP_BUSY.swap(true, Ordering::SeqCst) {
         return;
     }
+    flush_journal();
     loop {
         let op = {
             let Some(app) = APP.get() else { break };
@@ -3939,6 +4127,31 @@ fn run_pending(hwnd: HWND) {
             show_help(hwnd);
             continue;
         }
+        if matches!(op, PendingOp::Undo) {
+            // Flush queued records, then perform the inverse operation.
+            // All filesystem I/O happens here, outside the App lock.
+            flush_journal();
+            let mut journal = {
+                let Some(app) = APP.get() else { break };
+                let mut a = app.lock().unwrap();
+                a.journal.take()
+            };
+            let status = match journal.as_mut() {
+                Some(j) => match j.undo_last() {
+                    Ok(msg) => msg,
+                    Err(e) => e,
+                },
+                None => "Undo journal unavailable".to_string(),
+            };
+            if let Some(app) = APP.get() {
+                let mut a = app.lock().unwrap();
+                if a.journal.is_none() {
+                    a.journal = journal;
+                }
+            }
+            set_status_and_reload(hwnd, status);
+            continue;
+        }
         match &op {
             PendingOp::NewFolder(dir) => {
                 let mut target = dir.join("New folder");
@@ -3948,7 +4161,10 @@ fn run_pending(hwnd: HWND) {
                     n += 1;
                 }
                 let status = match std::fs::create_dir(&target) {
-                    Ok(()) => format!("Created {}", target.display()),
+                    Ok(()) => {
+                        queue_journal(undo::OpRecord::NewFolder { path: target.clone() });
+                        format!("Created {}", target.display())
+                    }
                     Err(e) => format!("Could not create {}: {e}", target.display()),
                 };
                 set_status_and_reload(hwnd, status);
@@ -3956,7 +4172,13 @@ fn run_pending(hwnd: HWND) {
             }
             PendingOp::Rename(old, new) => {
                 let status = match std::fs::rename(old, new) {
-                    Ok(()) => format!("Renamed to {}", new.display()),
+                    Ok(()) => {
+                        queue_journal(undo::OpRecord::Rename {
+                            from: old.clone(),
+                            to: new.clone(),
+                        });
+                        format!("Renamed to {}", new.display())
+                    }
                     Err(e) => format!("Rename failed: {e}"),
                 };
                 set_status_and_reload(hwnd, status);
@@ -3970,40 +4192,60 @@ fn run_pending(hwnd: HWND) {
             continue;
         }
         if let PendingOp::Copy(paths, d) | PendingOp::Move(paths, d) = &op {
-            let collisions = paths
-                .iter()
-                .filter(|p| p.file_name().map(|n| d.join(n).exists()).unwrap_or(false))
-                .count();
-            if collisions > 0
-                && !confirm(
-                    hwnd,
-                    &format!(
-                        "{collisions} item(s) already exist in the destination. Windows will ask about replacements. Continue?"
-                    ),
-                )
+            let is_move = matches!(op, PendingOp::Move(..));
+            // Refuse to start a second job while one is running so the
+            // cancellation token and status stay unambiguous.
+            let (busy, shared) = {
+                let Some(app) = APP.get() else { break };
+                let a = app.lock().unwrap();
+                (a.op_cancel.is_some(), std::sync::Arc::clone(&a.shared))
+            };
+            if busy {
+                set_status_and_reload(hwnd, "Another operation is already running".to_string());
+                continue;
+            }
+            let token = fileops::CancellationToken::new();
+            let job = fileops::Job {
+                sources: paths.clone(),
+                dest_dir: d.clone(),
+                // Never overwrite: collisions become "name (n)" variants.
+                policy: fileops::ConflictPolicy::Rename,
+                is_move,
+            };
+            let (handle, rx) = fileops::start_job(job, token.clone());
             {
-                set_status_and_reload(hwnd, "Operation cancelled".to_string());
-                continue;
+                let Some(app) = APP.get() else { break };
+                let mut a = app.lock().unwrap();
+                a.op_cancel = Some(token);
+                a.op_is_move = is_move;
+                a.status = "Starting operation - Esc to cancel".to_string();
             }
-        }
-        if let PendingOp::Move(paths, d) = &op {
-            let (moved, rest) = fast_move(paths, d);
-            if moved > 0 {
-                if rest.is_empty() {
-                    set_status_and_reload(hwnd, format!("Moved {moved} item(s) instantly"));
-                    continue;
+            // Forwarder + reaper thread: the UI thread never blocks on the
+            // job. Progress events go through the same Completion queue as
+            // listings; the handle is joined here, never on the UI thread.
+            std::thread::spawn(move || {
+                while let Ok(p) = rx.recv() {
+                    let terminal = matches!(
+                        p,
+                        fileops::Progress::Completed { .. }
+                            | fileops::Progress::Failed { .. }
+                            | fileops::Progress::Cancelled { .. }
+                    );
+                    shared.done.lock().unwrap().push(Completion::OpEvent(p));
+                    unsafe {
+                        PostMessageW(hwnd, WM_APP_ASYNC, 0, 0);
+                    }
+                    if terminal {
+                        break;
+                    }
                 }
-                let (code, aborted) =
-                    shell_op_raw(hwnd, FO_MOVE, &rest, Some(d.as_path()), FOF_ALLOWUNDO);
-                set_status_and_reload(
-                    hwnd,
-                    format!(
-                        "Moved {moved} instantly; {} through the shell (code {code}, aborted={aborted})",
-                        rest.len()
-                    ),
-                );
-                continue;
-            }
+                let _ = handle.join();
+                shared.done.lock().unwrap().push(Completion::OpFinished);
+                unsafe {
+                    PostMessageW(hwnd, WM_APP_ASYNC, 0, 0);
+                }
+            });
+            continue;
         }
         let (code, aborted) = shell_op_ui(hwnd, &op);
         let status = if code == 0 && !aborted {
@@ -4234,6 +4476,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         p.cancel.store(true, Ordering::Relaxed);
                     }
                 }
+                if let Some(token) = &a.op_cancel {
+                    token.cancel();
+                }
                 Some((a.state_path.clone(), a.snapshot_state()))
             } else {
                 None
@@ -4242,6 +4487,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if let Some((path, s)) = state {
                 let _ = save_saved_state(&path, &s);
             }
+            flush_journal();
             PostQuitMessage(0);
             0
         }

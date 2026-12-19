@@ -1,5 +1,7 @@
 //! Background transfers. Indices are zero-based, counts refer to regular files.
 //! Poll the receiver with try_recv on the UI thread. Dropping the handle detaches.
+#![allow(dead_code)]
+
 use std::{
     fs::{self, File},
     io::{self, Read, Write},

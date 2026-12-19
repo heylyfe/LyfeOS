@@ -2,6 +2,8 @@
 //! Each JSON line is [unix_seconds,"operation","path1","path2"] with paths
 //! encoded as four hex digits per UTF-16 unit (unused second path is empty).
 //! Recycle Bin restoration is unavailable. Delete remains a history barrier.
+#![allow(dead_code)]
+
 use std::{
     ffi::OsString,
     fs, io,
