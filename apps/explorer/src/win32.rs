@@ -28,6 +28,8 @@ pub const WM_LBUTTONDOWN: u32 = 0x0201;
 pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
 pub const WM_MOUSEWHEEL: u32 = 0x020A;
 pub const WM_GETMINMAXINFO: u32 = 0x0024;
+pub const WM_APP: u32 = 0x8000;
+pub const WM_APP_ASYNC: u32 = WM_APP + 2;
 
 pub const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
 pub const WS_CHILD: u32 = 0x4000_0000;
@@ -36,6 +38,7 @@ pub const WS_BORDER: u32 = 0x0080_0000;
 pub const WS_EX_CLIENTEDGE: u32 = 0x0000_0200;
 pub const ES_AUTOHSCROLL: u32 = 0x0080;
 pub const EN_CHANGE: u32 = 0x0300;
+pub const EM_SETSEL: u32 = 0x00B1;
 
 pub const CW_USEDEFAULT: i32 = 0x8000_0000u32 as i32;
 pub const SW_SHOW: i32 = 5;
@@ -55,6 +58,7 @@ pub const DT_SINGLELINE: u32 = 0x0020;
 pub const DT_END_ELLIPSIS: u32 = 0x8000;
 pub const DT_NOPREFIX: u32 = 0x0800;
 pub const DT_WORDBREAK: u32 = 0x0010;
+pub const DT_CALCRECT: u32 = 0x0400;
 pub const TRANSPARENT: i32 = 1;
 
 pub const FW_NORMAL: i32 = 400;
@@ -89,6 +93,7 @@ pub const IDYES: i32 = 6;
 
 pub const SRCCOPY: u32 = 0x00CC_0020;
 pub const EDIT_ID: i32 = 100;
+pub const FILTER_ID: i32 = 101;
 
 pub const FO_MOVE: u32 = 1;
 pub const FO_COPY: u32 = 2;
@@ -97,6 +102,7 @@ pub const FOF_SILENT: u16 = 0x0004;
 pub const FOF_NOCONFIRMATION: u16 = 0x0010;
 pub const FOF_ALLOWUNDO: u16 = 0x0040;
 pub const FOF_NOERRORUI: u16 = 0x0400;
+pub const FOF_WANTNUKEWARNING: u16 = 0x4000;
 pub const COINIT_APARTMENTTHREADED: u32 = 0x2;
 
 #[repr(C)]
@@ -305,6 +311,8 @@ extern "system" {
     pub fn SetFocus(hwnd: HWND) -> HWND;
     pub fn LoadCursorW(instance: HINSTANCE, name: *const u16) -> isize;
     pub fn MessageBoxW(hwnd: HWND, text: *const u16, caption: *const u16, flags: u32) -> i32;
+    pub fn SetProcessDpiAwarenessContext(ctx: isize) -> i32;
+    pub fn SetProcessDPIAware() -> i32;
     pub fn GetDC(hwnd: HWND) -> HDC;
     pub fn ReleaseDC(hwnd: HWND, hdc: HDC) -> i32;
     pub fn ScreenToClient(hwnd: HWND, pt: *mut POINT) -> i32;

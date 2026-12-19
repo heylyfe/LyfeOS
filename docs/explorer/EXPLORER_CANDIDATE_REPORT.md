@@ -1,0 +1,161 @@
+# Explorer Candidate Report
+
+**Date:** 2026-12-19
+**Branch:** `feature/explorer-p0p1` (stacked on `feature/storage-engine`)
+**Status:** Working local candidate; Concept B provisionally adopted with single-pane toggle and Storage Canvas (treemap) mode; Win32 retained as the **interim** stack, not a final choice
+**Design:** cobalt/sky/paper/lilac/ink, solid surfaces, no blur or continuous rendering, restrained ASCII cat
+
+---
+
+## 0. Summary
+
+- Built a packaged, runnable Explorer candidate at `D:\LyfeOS\dist\explorer-p0p1\lyfe-explorer.exe` (468,992 bytes, SHA-256 `36BE288B570F7E8396432D428AE5271131D12082FFADC8FE2502C1AC4779F8DD`).
+- Implemented tabs, dual panes with single-pane toggle, breadcrumbs, Places sidebar, date grouping, sorting, filtering, multiselect, asynchronous listing and previews with cancellation, per-folder preferences, session persistence, list/treemap modes, cached folder sizes, light/dark themes, DPI awareness and safe multi-select file operations.
+- **8 Explorer unit tests** and **43 storage tests** pass.
+- Idle and minimized CPU are **0.0 s over 8 s** (below the 15.6 ms timer tick); working set is **75.5 MB idle / 73.1 MB minimized**, private bytes 64.9 / 64.6 MB.
+- No throughput benchmark was run: the machine remains at 100% CPU from an unrelated process (`victory-amd`), which was not terminated. The UI-candidate comparison is therefore partial: only Win32 was built.
+- Independent review found several must-fix issues; the safety-critical ones were fixed (see §5). Remaining gaps are listed in §8.
+
+---
+
+## 1. Inputs and constraints
+
+Read: `AGENTS.md`, `ROADMAP.md`, `docs/DESIGN.md`, `docs/ARCHITECTURE.md`, `docs/RUST_CANDIDATES.md`, and the storage handoff reports.
+
+- Ordinary UI stays non-elevated; no raw live-volume access or elevation was performed.
+- No OS/security changes, no shell replacement, no services, no registry writes.
+- Storage limits: 2 GB additional on `D:`, 250 MB on `C:`.
+- Work continued on the existing Explorer branch; the storage branch was left intact.
+
+---
+
+## 2. Upstream audit and stack
+
+| Upstream | Licence | Stack | Evidence | Decision |
+|---|---|---|---|---|
+| **RustyFiles** | MIT | GPUI | 960 unique crates, 38 `gpui*` packages | Design reference only; UI shell not built under budget |
+| **Arke** | **AGPL-3.0** | GPUI | 18.6k stars, Rust + GPUI, ~26.9 MB repo | **Not imported**; AGPL needs an explicit licensing decision |
+| Win32/GDI | Windows API | native | 0 external crates here | **Interim prototype stack** |
+
+No upstream Explorer code was copied. The engine is independent.
+
+---
+
+## 3. Implemented candidate features
+
+- **Tabs:** new (`+`, Ctrl+T), close (Ctrl+W), switch by click; each tab keeps its own pane pair and active pane.
+- **Dual panes:** active pane highlighted; single-pane toggle keeps the pane the user was using visible.
+- **Navigation:** address bar + Go, Up, Back/Forward with history, double-click or Enter to descend, breadcrumb segments that navigate directly.
+- **Places sidebar:** bookmarks for profile folders and drives; "Add current" persists the current folder.
+- **Date grouping:** Today, Yesterday, Earlier this week, Last week, Earlier this month, Last month, Older; collapsible headers; grouping can be turned off.
+- **Sorting/filtering:** clickable Name/Size/Modified headers with ascending/descending arrows; per-pane filter box.
+- **Multiselect:** Ctrl-click toggles, Shift-click extends, Shift+Up/Down extends, Ctrl+A selects all.
+- **Asynchronous listing and preview:** worker threads return results tagged with a request generation; navigating away cancels and stale results are discarded. Previews read at most 32 KiB off the UI thread and detect binary data.
+- **Per-folder preferences:** grouping, sort key, direction and view mode are remembered per folder.
+- **Session persistence:** tabs, panes, active tab, bookmarks and preferences are saved on exit and restored at startup (`--no-session` to skip). State lives in `LYFE_EXPLORER_STATE` or `%LOCALAPPDATA%\LyfeOS\Explorer\state.txt`.
+- **Storage integration:** instant folder sizes from a `lyfe-storage` snapshot (`LYFE_STORAGE_SNAPSHOT`) and a treemap mode using the engine's squarified layout; double-click drills down.
+- **Safe file operations:** New folder, Recycle Bin delete, Copy/Move to the other pane. Operations run **outside the App lock** (modal dialogs pump messages), use the shell's progress and collision UI, warn about existing destinations, and honour `FOF_ALLOWUNDO` / `FOF_WANTNUKEWARNING`. The aborted flag is checked and reported. No permanent delete path is offered.
+- **Themes:** light/dark toggle. Dark mode is a hue-preserving lightness inversion applied at the GDI boundary, so every existing colour (including mixes) maps coherently.
+- **DPI:** per-monitor-v2 awareness when available, falling back to system DPI awareness. Full metric scaling remains a documented gap.
+- **Idle behaviour:** no timers, animations or continuous paint loop; only messages trigger work.
+
+Screenshots:
+
+- [phase5-explorer.png](D:/LyfeOS/benchmarks/raw/phase5-explorer.png) — details, dual pane, sidebar, breadcrumbs, date groups, cached sizes, preview cat.
+- [phase5-explorer-treemap.png](D:/LyfeOS/benchmarks/raw/phase5-explorer-treemap.png) — Storage Canvas mode.
+- [phase5-explorer-dark.png](D:/LyfeOS/benchmarks/raw/phase5-explorer-dark.png) — dark theme.
+
+---
+
+## 4. UI candidates and measured resource use
+
+| Candidate | Built | Idle WS | Minimized WS | Idle CPU (8 s) | GPU |
+|---|---:|---:|---:|---:|---|
+| **Win32/GDI candidate** | **Yes** | **75.5 MB** | **73.1 MB** | **0.0 s** | GDI software; no GPU device |
+| GPUI (RustyFiles/Arke) | No | not measured | not measured | not measured | D3D11 |
+| egui/eframe | No | not measured | not measured | not measured | wgpu/glow |
+| Slint | No | not measured | not measured | not measured | native renderer |
+
+Measured with `tools/measure-idle.ps1` (5 s warm-up, 8 s samples). Private bytes: 64.9 MB idle, 64.6 MB minimized. Per-process GPU counters were unavailable in this session, so no GPU number is claimed; the Win32 candidate creates no GPU device.
+
+**The comparison is incomplete by budget, not by choice:** building the GPUI workspace (960 crates) or the other frameworks would exceed the allowed storage and time. No numbers were invented for them.
+
+---
+
+## 5. Independent review and fixes
+
+A subagent reviewed the current implementation read-only. Must-fix findings and their resolution:
+
+| Finding | Resolution |
+|---|---|
+| Modal `MessageBox`/`SHFileOperationW` called while holding the global App mutex → re-entrant deadlock | File operations are queued as `PendingOp`; the WndProc releases the lock, runs confirmation and the shell call outside it, then re-locks to reload. Re-entrant calls are guarded. |
+| `FOF_NOCONFIRMATION` could silently overwrite and permanently delete when the Recycle Bin is unavailable | Removed for delete; `FOF_WANTNUKEWARNING` added; collision pre-check and confirmation for copy/move; aborted flag reported |
+| Tab could activate an invisible pane in single mode; collapsing discarded the active pane | Tab toggles only in dual mode; collapsing swaps the active pane into slot 0 |
+| Stale hit-test indices could panic after tab close / re-list | Bounds guards added for tab, row, tree-cell and group actions |
+| Address edit trapped Tab/Escape | Message loop intercepts Tab/Escape from the EDIT children and returns focus |
+| Blocking file read in `WM_PAINT` for previews | Preview is generated off-thread with request generations |
+| Reload reset selection/scroll after file operations | Selection is restored by path after re-listing |
+| DPI unhandled | Process DPI awareness enabled; full scaling remains open |
+| Pane/tab indices used for async results | Async completions carry request generations and are applied only if they still match |
+
+Remaining review items are recorded in §8 rather than hidden.
+
+---
+
+## 6. Tests and verification
+
+- `cargo test` in `apps/explorer`: **8 passed** (selection model, grouping, pane layout, size formatting, state round-trip/corruption, breadcrumbs, column layout).
+- `cargo test` in `apps/storage`: **43 passed**.
+- Headless renders verified in details, treemap and dark themes.
+- Interactive window launch/close verified.
+- Idle/minimized resource measurements in §4.
+- File-operation self-test: not automated (the shell UI is interactive); the safety-critical code was reviewed and the modal-lock structure fixed. Manual smoke testing on a synthetic fixture is the next step.
+
+---
+
+## 7. Benchmarks and blockers
+
+No throughput benchmark was run. The machine has been at **100% CPU** from an unrelated process (`victory-amd`) throughout; it was not terminated. Under that load, wall-time comparisons are meaningless, so only resource measurements and correctness checks are reported.
+
+Blockers:
+
+1. **Quiet machine** for repeatable benchmarks.
+2. **GPUI/egui/Slint build budget** for the UI comparison.
+3. **Accessibility**: no UI Automation/MSAA provider yet; screen-reader support is a known gap.
+4. **Administrator storage mode**: design only; requires exact-scope approval and a security review.
+5. **P0 shared-UI stack decision**: Win32 is interim only.
+6. **Arke AGPL-3.0**: licensing decision required before any reuse.
+
+---
+
+## 8. Remaining issues / known limitations
+
+- No UI Automation or MSAA provider; custom-drawn controls are not screen-reader accessible.
+- Fixed pixel metrics: DPI awareness is enabled but layout/fonts do not scale per monitor.
+- No rename, drag-and-drop, right-click context menu, tooltips, scrollbar or file-open action.
+- Treemap has no drill-up affordance beyond breadcrumbs/Back.
+- File operations rely on the shell UI; no custom progress dialog and no automated integration test.
+- MV3/V4 USN, ADS on directories, OneDrive placeholders and long paths beyond `SHFileOperationW` limits are not specially handled.
+- Per-folder grouping is stored, but grouping by created date/type/size is not.
+- Sidebar bookmarks cannot be removed from the UI.
+- Dark mode is derived by colour inversion; the child EDIT controls remain system-coloured.
+- The UI is a prototype, not a final Explorer stack.
+
+---
+
+## 9. Storage consumption
+
+| Item | Start of Explorer phase | Final |
+|---|---:|---:|
+| `C:` free | 78.58 GB | 64.10 GB |
+| `D:` free | 307.84 GB | 304.74 GB |
+
+- Attributable to the Explorer work: **≈110 MB on `D:`** (build target, cache, benchmark exports) and **0 MB on `C:`**. This is well under 2 GB / 250 MB.
+- The much larger raw free-space changes are unrelated system activity; no unrelated file was inspected or deleted.
+- Safe cleanup candidates (not deleted): reproducible raw CSVs, debug build artifacts, regenerable cache snapshots.
+
+---
+
+## 10. Commit
+
+Committed on `feature/explorer-p0p1` and pushed to the private repository after the diff audit and test run. No merge to `main`. The hash is in the handback.

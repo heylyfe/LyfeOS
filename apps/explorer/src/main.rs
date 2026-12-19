@@ -11,11 +11,12 @@
 
 mod win32;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use lyfe_storage::engine::StorageEngine;
 use lyfe_storage::explorer::{date_group, DateGroup, ExplorerStorage};
@@ -36,12 +37,39 @@ const TAB_H: i32 = 30;
 const BAR_H: i32 = 38;
 const STATUS_H: i32 = 24;
 const PREVIEW_W: i32 = 300;
+const SIDEBAR_W: i32 = 180;
 const WM_CLOSE: u32 = 0x0010;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum ViewMode {
     Details,
     Treemap,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SortKey {
+    Name,
+    Size,
+    Date,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ViewPrefs {
+    group: bool,
+    sort: SortKey,
+    asc: bool,
+    view: ViewMode,
+}
+
+impl Default for ViewPrefs {
+    fn default() -> Self {
+        ViewPrefs {
+            group: true,
+            sort: SortKey::Name,
+            asc: true,
+            view: ViewMode::Details,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -55,26 +83,128 @@ struct Entry {
     group: DateGroup,
 }
 
+#[derive(Clone, Default)]
+struct Selection {
+    focused: Option<usize>,
+    anchor: Option<usize>,
+    selected: HashSet<usize>,
+}
+
+impl Selection {
+    fn clear(&mut self) {
+        self.focused = None;
+        self.anchor = None;
+        self.selected.clear();
+    }
+    fn is_selected(&self, i: usize) -> bool {
+        self.selected.contains(&i)
+    }
+    fn focused(&self) -> Option<usize> {
+        self.focused
+    }
+    fn count(&self) -> usize {
+        self.selected.len()
+    }
+    fn indices(&self) -> Vec<usize> {
+        let mut v: Vec<usize> = self.selected.iter().copied().collect();
+        v.sort_unstable();
+        v
+    }
+    fn single(&mut self, i: usize) {
+        self.clear();
+        self.selected.insert(i);
+        self.focused = Some(i);
+        self.anchor = Some(i);
+    }
+    fn click(&mut self, i: usize, ctrl: bool, shift: bool, len: usize) {
+        if len == 0 {
+            return;
+        }
+        let i = i.min(len - 1);
+        if shift {
+            let a = self.anchor.unwrap_or(i).min(len - 1);
+            if !ctrl {
+                self.selected.clear();
+            }
+            for k in a.min(i)..=a.max(i) {
+                self.selected.insert(k);
+            }
+            self.focused = Some(i);
+        } else if ctrl {
+            if !self.selected.remove(&i) {
+                self.selected.insert(i);
+            }
+            self.focused = Some(i);
+            self.anchor = Some(i);
+        } else {
+            self.single(i);
+        }
+    }
+    fn move_by(&mut self, delta: i32, extend: bool, len: usize) {
+        if len == 0 {
+            self.clear();
+            return;
+        }
+        let cur = self.focused.unwrap_or(0) as i32;
+        let next = (cur + delta).clamp(0, len as i32 - 1) as usize;
+        if extend {
+            let a = self.anchor.unwrap_or(next);
+            self.selected.clear();
+            for k in a.min(next)..=a.max(next) {
+                self.selected.insert(k);
+            }
+            self.focused = Some(next);
+        } else {
+            self.single(next);
+        }
+    }
+    fn select_all(&mut self, len: usize) {
+        self.selected = (0..len).collect();
+        self.focused = (len > 0).then_some(0);
+        self.anchor = self.focused;
+    }
+    fn retain(&mut self, len: usize) {
+        self.selected.retain(|&i| i < len);
+        if self.focused.is_some_and(|i| i >= len) {
+            self.focused = if len == 0 { None } else { Some(len - 1) };
+        }
+    }
+}
+
 struct Pane {
     path: PathBuf,
+    raw: Vec<Entry>,
     entries: Vec<Entry>,
     groups: Vec<(DateGroup, usize, usize)>,
-    selected: Option<usize>,
+    sel: Selection,
     scroll: usize,
+    filter: String,
+    prefs: ViewPrefs,
     history: Vec<PathBuf>,
     hist_pos: usize,
+    listing_request: u64,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    loading: bool,
+    reselect: Option<PathBuf>,
 }
 
 impl Pane {
     fn new(path: PathBuf) -> Pane {
         Pane {
             path: path.clone(),
+            raw: Vec::new(),
             entries: Vec::new(),
             groups: Vec::new(),
-            selected: None,
+            sel: Selection::default(),
             scroll: 0,
+            filter: String::new(),
+            prefs: ViewPrefs::default(),
             history: vec![path],
             hist_pos: 0,
+            listing_request: 0,
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            loading: false,
+            reselect: None,
         }
     }
 }
@@ -85,7 +215,7 @@ struct Tab {
     dual: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 enum Action {
     Tab(usize),
     NewTab,
@@ -96,11 +226,16 @@ enum Action {
     ToggleView,
     ToggleDual,
     TogglePreview,
+    ToggleGroup,
+    ToggleTheme,
+    Sort(usize, SortKey),
+    Bookmark(usize),
+    AddBookmark,
+    Crumb(usize, PathBuf),
     NewFolder,
     Delete,
     Copy,
     Move,
-    Pane(usize),
     Row(usize, usize),
     Group(usize, DateGroup),
     TreeCell(usize, usize),
@@ -124,23 +259,205 @@ struct Fonts {
     mono: HFONT,
 }
 
+enum Completion {
+    Listing {
+        tab: usize,
+        pane: usize,
+        request: u64,
+        path: PathBuf,
+        entries: Vec<Entry>,
+        error: Option<String>,
+    },
+    Preview {
+        request: u64,
+        path: PathBuf,
+        text: String,
+        binary: bool,
+    },
+}
+
+/// A modal/shell action that must run outside the App lock (they pump Windows
+/// messages and would otherwise re-enter the locked WndProc).
+enum PendingOp {
+    Delete(Vec<PathBuf>),
+    Copy(Vec<PathBuf>, PathBuf),
+    Move(Vec<PathBuf>, PathBuf),
+}
+
+impl PendingOp {
+    fn describe(&self) -> String {
+        match self {
+            PendingOp::Delete(v) => format!("Send {} item(s) to the Recycle Bin?", v.len()),
+            PendingOp::Copy(v, d) => format!("Copy {} item(s) to '{}'?", v.len(), d.display()),
+            PendingOp::Move(v, d) => format!("Move {} item(s) to '{}'?", v.len(), d.display()),
+        }
+    }
+}
+
+static OP_BUSY: AtomicBool = AtomicBool::new(false);
+
+struct Shared {
+    done: Mutex<Vec<Completion>>,
+}
+
+#[derive(Clone)]
+struct SavedTab {
+    left: PathBuf,
+    right: PathBuf,
+    active: usize,
+    dual: bool,
+}
+
+#[derive(Clone, Default)]
+struct SavedState {
+    tabs: Vec<SavedTab>,
+    active_tab: usize,
+    bookmarks: Vec<PathBuf>,
+    prefs: HashMap<PathBuf, ViewPrefs>,
+}
+
+fn state_path() -> PathBuf {
+    std::env::var_os("LYFE_EXPLORER_STATE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .unwrap_or_else(std::env::temp_dir)
+                .join("LyfeOS")
+                .join("Explorer")
+                .join("state.txt")
+        })
+}
+
+fn default_bookmarks() -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+        for name in ["Desktop", "Downloads", "Documents", "Pictures"] {
+            let p = home.join(name);
+            if p.is_dir() {
+                v.push(p);
+            }
+        }
+    }
+    for d in ["C:\\", "D:\\"] {
+        let p = PathBuf::from(d);
+        if p.exists() {
+            v.push(p);
+        }
+    }
+    v
+}
+
+fn load_saved_state(path: &Path) -> SavedState {
+    let mut s = SavedState::default();
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return s;
+    };
+    for line in text.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        match f.first().copied() {
+            Some("active") if f.len() >= 2 => s.active_tab = f[1].parse().unwrap_or(0),
+            Some("tab") if f.len() >= 5 => s.tabs.push(SavedTab {
+                active: f[1].parse().unwrap_or(0),
+                dual: f[2] == "1",
+                left: PathBuf::from(f[3]),
+                right: PathBuf::from(f[4]),
+            }),
+            Some("bookmark") if f.len() >= 2 => s.bookmarks.push(PathBuf::from(f[1])),
+            Some("pref") if f.len() >= 6 => {
+                s.prefs.insert(
+                    PathBuf::from(f[1]),
+                    ViewPrefs {
+                        group: f[2] == "1",
+                        sort: match f[3] {
+                            "1" => SortKey::Size,
+                            "2" => SortKey::Date,
+                            _ => SortKey::Name,
+                        },
+                        asc: f[4] == "1",
+                        view: if f[5] == "1" {
+                            ViewMode::Treemap
+                        } else {
+                            ViewMode::Details
+                        },
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+    s
+}
+
+fn save_saved_state(path: &Path, s: &SavedState) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut out = String::new();
+    out.push_str(&format!("active\t{}\n", s.active_tab));
+    for t in &s.tabs {
+        out.push_str(&format!(
+            "tab\t{}\t{}\t{}\t{}\n",
+            t.active,
+            t.dual as u8,
+            t.left.display(),
+            t.right.display()
+        ));
+    }
+    for b in &s.bookmarks {
+        out.push_str(&format!("bookmark\t{}\n", b.display()));
+    }
+    for (p, v) in &s.prefs {
+        let sort = match v.sort {
+            SortKey::Name => 0,
+            SortKey::Size => 1,
+            SortKey::Date => 2,
+        };
+        out.push_str(&format!(
+            "pref\t{}\t{}\t{}\t{}\t{}\n",
+            p.display(),
+            v.group as u8,
+            sort,
+            v.asc as u8,
+            (v.view == ViewMode::Treemap) as u8
+        ));
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, out)?;
+    std::fs::rename(tmp, path)
+}
+
 struct App {
     hwnd: HWND,
     edit: HWND,
+    filter_edit: HWND,
     tabs: Vec<Tab>,
     active_tab: usize,
-    view: ViewMode,
     preview: bool,
+    dark: bool,
     collapsed: HashSet<DateGroup>,
     engine: Option<ExplorerStorage>,
     sizes_cached: bool,
     status: String,
     client: RECT,
     edit_rect: RECT,
+    filter_rect: RECT,
     buttons: Vec<Button>,
     tab_hits: Vec<Button>,
     hits: Vec<Hit>,
     fonts: Fonts,
+    shared: std::sync::Arc<Shared>,
+    next_request: u64,
+    sync: bool,
+    preview_request: u64,
+    preview_text: String,
+    preview_path: Option<PathBuf>,
+    preview_binary: bool,
+    syncing_edits: bool,
+    pending: Option<PendingOp>,
+    state_path: PathBuf,
+    bookmarks: Vec<PathBuf>,
+    folder_prefs: HashMap<PathBuf, ViewPrefs>,
 }
 
 static APP: OnceLock<Mutex<App>> = OnceLock::new();
@@ -211,14 +528,45 @@ fn short_path(p: &Path) -> String {
     p.display().to_string()
 }
 
+/// Clickable breadcrumb segments: drive/root first, then each component.
+fn crumbs(path: &Path) -> Vec<(String, PathBuf)> {
+    use std::path::Component;
+    let mut out: Vec<(String, PathBuf)> = Vec::new();
+    let mut cur = PathBuf::new();
+    for c in path.components() {
+        cur.push(c.as_os_str());
+        match c {
+            Component::Prefix(_) => {
+                out.push((c.as_os_str().to_string_lossy().into_owned(), cur.clone()));
+            }
+            Component::RootDir => {
+                if let Some(last) = out.last_mut() {
+                    last.0.push('\\');
+                    last.1 = cur.clone();
+                } else {
+                    out.push(("\\".to_string(), cur.clone()));
+                }
+            }
+            Component::Normal(s) => {
+                out.push((s.to_string_lossy().into_owned(), cur.clone()));
+            }
+            _ => {}
+        }
+    }
+    if out.is_empty() {
+        out.push((path.display().to_string(), path.to_path_buf()));
+    }
+    out
+}
+
 /// Pane rectangles for the current dual/single and preview state. Pure so the
 /// layout can be tested without a window.
 fn pane_rects(client: RECT, dual: bool, preview: bool) -> [RECT; 2] {
     let preview_w = if preview { PREVIEW_W } else { 0 };
     let area = RECT::new(
-        0,
+        SIDEBAR_W,
         TAB_H + BAR_H,
-        client.w(),
+        client.w() - SIDEBAR_W,
         client.h() - TAB_H - BAR_H - STATUS_H,
     );
     let width = if dual {
@@ -241,7 +589,7 @@ fn pane_rects(client: RECT, dual: bool, preview: bool) -> [RECT; 2] {
 // Entries and grouping
 // ---------------------------------------------------------------------------
 
-fn list_entries(engine: &Option<ExplorerStorage>, path: &Path) -> (Vec<Entry>, Option<String>) {
+fn list_entries(path: &Path) -> (Vec<Entry>, Option<String>) {
     let now = local_now();
     let rd = match std::fs::read_dir(path) {
         Ok(rd) => rd,
@@ -270,26 +618,16 @@ fn list_entries(engine: &Option<ExplorerStorage>, path: &Path) -> (Vec<Entry>, O
             .map(local_of)
             .unwrap_or(0);
         let group = date_group(modified, now, 0, 0);
-        let allocated = engine
-            .as_ref()
-            .and_then(|e| e.folder_size(&p, Metric::Physical));
         entries.push(Entry {
             name: item.file_name().to_string_lossy().into_owned(),
             path: p,
             is_dir,
             size: md.len(),
-            allocated,
+            allocated: None,
             modified_local: modified,
             group,
         });
     }
-    let rank = |g: DateGroup| DateGroup::ALL.iter().position(|&x| x == g).unwrap_or(99);
-    entries.sort_by(|a, b| {
-        rank(a.group)
-            .cmp(&rank(b.group))
-            .then_with(|| b.is_dir.cmp(&a.is_dir))
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
     (entries, error)
 }
 
@@ -314,17 +652,27 @@ fn group_entries(entries: &[Entry]) -> Vec<(DateGroup, usize, usize)> {
 
 struct Gdi {
     hdc: HDC,
+    dark: bool,
     brushes: Vec<(u32, HBRUSH)>,
 }
 
 impl Gdi {
-    fn new(hdc: HDC) -> Gdi {
+    fn new(hdc: HDC, dark: bool) -> Gdi {
         Gdi {
             hdc,
+            dark,
             brushes: Vec::new(),
         }
     }
+    fn map(&self, color: u32) -> u32 {
+        if self.dark {
+            invert_lightness(color)
+        } else {
+            color
+        }
+    }
     fn brush(&mut self, color: u32) -> HBRUSH {
+        let color = self.map(color);
         if let Some((_, b)) = self.brushes.iter().find(|(c, _)| *c == color) {
             return *b;
         }
@@ -346,6 +694,7 @@ impl Gdi {
     }
     fn text(&mut self, r: RECT, s: &str, font: HFONT, color: u32, fmt: u32) {
         let w = wide(s);
+        let color = self.map(color);
         let mut rect = r;
         unsafe {
             SelectObject(self.hdc, font);
@@ -354,6 +703,73 @@ impl Gdi {
             DrawTextW(self.hdc, w.as_ptr(), -1, &mut rect, fmt);
         }
     }
+
+    fn text_width(&mut self, s: &str, font: HFONT) -> i32 {
+        let w = wide(s);
+        let mut rect = RECT::new(0, 0, 0, 0);
+        unsafe {
+            SelectObject(self.hdc, font);
+            DrawTextW(
+                self.hdc,
+                w.as_ptr(),
+                -1,
+                &mut rect,
+                DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX,
+            );
+        }
+        rect.w()
+    }
+}
+
+/// Hue-preserving lightness inversion used for the dark theme. Applied at the
+/// GDI boundary so every existing colour (including mixes) maps coherently.
+fn invert_lightness(color: u32) -> u32 {
+    let r = (color & 0xFF) as f32 / 255.0;
+    let g = ((color >> 8) & 0xFF) as f32 / 255.0;
+    let b = ((color >> 16) & 0xFF) as f32 / 255.0;
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) / 2.0;
+    let d = max - min;
+    if d < f32::EPSILON {
+        let v = (1.0 - l) * 255.0;
+        let v = v.clamp(0.0, 255.0) as u8;
+        return rgb(v, v, v);
+    }
+    let s = if l > 0.5 {
+        d / (2.0 - max - min)
+    } else {
+        d / (max + min)
+    };
+    let h = if max == r {
+        ((g - b) / d).rem_euclid(6.0)
+    } else if max == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    let l = 1.0 - l;
+    let q = if l < 0.5 {
+        l * (1.0 + s)
+    } else {
+        l + s - l * s
+    };
+    let p = 2.0 * l - q;
+    let h = h / 6.0;
+    let hue = |t: f32| -> f32 {
+        let t = t.rem_euclid(1.0);
+        if t < 1.0 / 6.0 {
+            p + (q - p) * 6.0 * t
+        } else if t < 0.5 {
+            q
+        } else if t < 2.0 / 3.0 {
+            p + (q - p) * (2.0 / 3.0 - t) * 6.0
+        } else {
+            p
+        }
+    };
+    let to = |v: f32| (v * 255.0).clamp(0.0, 255.0) as u8;
+    rgb(to(hue(h + 1.0 / 3.0)), to(hue(h)), to(hue(h - 1.0 / 3.0)))
 }
 
 impl Drop for Gdi {
@@ -370,12 +786,56 @@ fn text_fmt() -> u32 {
     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX
 }
 
+/// Name / size / date columns for a details row, non-overlapping at any width.
+fn columns(r: RECT) -> [RECT; 3] {
+    let avail = (r.w() - 12).max(0);
+    let date_w = (avail / 3).min(150);
+    let size_w = (avail / 4).min(110);
+    let name_w = (avail - date_w - size_w).max(0);
+    [
+        RECT::new(r.left + 6, r.top, name_w, r.h()),
+        RECT::new(r.left + 6 + name_w, r.top, size_w, r.h()),
+        RECT::new(r.right - 6 - date_w, r.top, date_w, r.h()),
+    ]
+}
+
+/// Reads a bounded preview off the UI thread. Cloud placeholders are not
+/// hydrated here: only the first 32 KiB of an existing local file is read.
+fn read_preview(path: &Path) -> (String, bool) {
+    use std::io::Read;
+    let mut buf = vec![0u8; 32 * 1024];
+    let n = std::fs::File::open(path)
+        .and_then(|mut f| f.read(&mut buf))
+        .unwrap_or(0);
+    buf.truncate(n);
+    if buf.contains(&0) {
+        return (
+            format!("Binary file\n\n{}\n\n{n} bytes shown", path.display()),
+            true,
+        );
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let mut out = String::new();
+    for line in text.lines().take(60) {
+        out.push_str(line);
+        out.push('\n');
+    }
+    (out, false)
+}
+
 // ---------------------------------------------------------------------------
 // App
 // ---------------------------------------------------------------------------
 
 impl App {
-    fn new(hwnd: HWND, edit: HWND, start: PathBuf) -> App {
+    fn new(
+        hwnd: HWND,
+        edit: HWND,
+        filter_edit: HWND,
+        start: PathBuf,
+        sync: bool,
+        restore_session: bool,
+    ) -> App {
         let mut engine = None;
         let mut sizes_cached = false;
         let cache = PathBuf::from(r"D:\LyfeOS\cache\explorer-demo.snap");
@@ -392,10 +852,11 @@ impl App {
         let mut app = App {
             hwnd,
             edit,
+            filter_edit,
             tabs: Vec::new(),
             active_tab: 0,
-            view: ViewMode::Details,
             preview: true,
+            dark: false,
             collapsed: HashSet::new(),
             engine,
             sizes_cached,
@@ -406,25 +867,104 @@ impl App {
             },
             client: RECT::default(),
             edit_rect: RECT::default(),
+            filter_rect: RECT::default(),
             buttons: Vec::new(),
             tab_hits: Vec::new(),
             hits: Vec::new(),
             fonts: make_fonts(),
+            shared: std::sync::Arc::new(Shared {
+                done: Mutex::new(Vec::new()),
+            }),
+            next_request: 0,
+            sync,
+            preview_request: 0,
+            preview_text: String::new(),
+            preview_path: None,
+            preview_binary: false,
+            syncing_edits: false,
+            pending: None,
+            state_path: state_path(),
+            bookmarks: {
+                let s = load_saved_state(&state_path());
+                if s.bookmarks.is_empty() {
+                    default_bookmarks()
+                } else {
+                    s.bookmarks
+                }
+            },
+            folder_prefs: load_saved_state(&state_path()).prefs,
         };
-        let right = start
-            .parent()
-            .map(|p| p.to_path_buf())
-            .unwrap_or_else(|| start.clone());
-        app.tabs.push(Tab {
-            panes: [Pane::new(start), Pane::new(right)],
-            active: 0,
-            dual: true,
-        });
-        for p in 0..2 {
-            app.load_pane(0, p);
+        let saved = load_saved_state(&app.state_path);
+        if restore_session && !saved.tabs.is_empty() {
+            for t in &saved.tabs {
+                let left = if t.left.is_dir() {
+                    t.left.clone()
+                } else {
+                    start.clone()
+                };
+                let right = if t.right.is_dir() {
+                    t.right.clone()
+                } else {
+                    left.parent()
+                        .map(|p| p.to_path_buf())
+                        .unwrap_or_else(|| left.clone())
+                };
+                app.tabs.push(Tab {
+                    panes: [Pane::new(left), Pane::new(right)],
+                    active: t.active.min(1),
+                    dual: t.dual,
+                });
+            }
+            app.active_tab = saved.active_tab.min(app.tabs.len() - 1);
+        } else {
+            let right = start
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|| start.clone());
+            app.tabs.push(Tab {
+                panes: [Pane::new(start), Pane::new(right)],
+                active: 0,
+                dual: true,
+            });
+        }
+        for tab in 0..app.tabs.len() {
+            for pane in 0..2 {
+                let path = app.tabs[tab].panes[pane].path.clone();
+                if let Some(prefs) = app.folder_prefs.get(&path).copied() {
+                    app.tabs[tab].panes[pane].prefs = prefs;
+                }
+                app.load_pane(tab, pane);
+            }
         }
         app.sync_address();
+        app.sync_filter();
+        app.request_preview();
         app
+    }
+
+    fn save_state(&self) {
+        let s = SavedState {
+            tabs: self
+                .tabs
+                .iter()
+                .map(|t| SavedTab {
+                    left: t.panes[0].path.clone(),
+                    right: t.panes[1].path.clone(),
+                    active: t.active,
+                    dual: t.dual,
+                })
+                .collect(),
+            active_tab: self.active_tab,
+            bookmarks: self.bookmarks.clone(),
+            prefs: self.folder_prefs.clone(),
+        };
+        let _ = save_saved_state(&self.state_path, &s);
+    }
+
+    fn remember_prefs(&mut self) {
+        let path = self.active_pane().path.clone();
+        let prefs = self.active_pane().prefs;
+        self.folder_prefs.insert(path, prefs);
     }
 
     fn tab(&self) -> &Tab {
@@ -447,23 +987,244 @@ impl App {
     }
 
     fn load_pane(&mut self, tab: usize, pane: usize) {
+        self.request_listing(tab, pane);
+    }
+
+    /// Starts (or, in sync mode, performs) a directory listing. A newer request
+    /// cancels the older one; stale completions are discarded by request id.
+    fn request_listing(&mut self, tab: usize, pane: usize) {
         let path = self.tabs[tab].panes[pane].path.clone();
-        let (entries, error) = list_entries(&self.engine, &path);
-        let groups = group_entries(&entries);
-        let p = &mut self.tabs[tab].panes[pane];
-        p.entries = entries;
-        p.groups = groups;
-        p.selected = if p.entries.is_empty() { None } else { Some(0) };
-        p.scroll = 0;
-        if let Some(e) = error {
-            self.status = e;
+        self.next_request += 1;
+        let request = self.next_request;
+        let cancel = Arc::new(AtomicBool::new(false));
+        {
+            let p = &mut self.tabs[tab].panes[pane];
+            p.cancel.store(true, Ordering::Relaxed);
+            p.cancel = Arc::clone(&cancel);
+            p.listing_request = request;
+            p.loading = true;
         }
+        if self.sync {
+            let (entries, error) = list_entries(&path);
+            self.apply_listing(tab, pane, request, path, entries, error);
+        } else {
+            let shared = Arc::clone(&self.shared);
+            let hwnd = self.hwnd;
+            std::thread::spawn(move || {
+                let (entries, error) = list_entries(&path);
+                if cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                shared.done.lock().unwrap().push(Completion::Listing {
+                    tab,
+                    pane,
+                    request,
+                    path,
+                    entries,
+                    error,
+                });
+                unsafe {
+                    PostMessageW(hwnd, WM_APP_ASYNC, 0, 0);
+                }
+            });
+        }
+    }
+
+    fn apply_listing(
+        &mut self,
+        tab: usize,
+        pane: usize,
+        request: u64,
+        path: PathBuf,
+        entries: Vec<Entry>,
+        error: Option<String>,
+    ) {
+        {
+            let p = &mut self.tabs[tab].panes[pane];
+            if p.listing_request != request || p.path != path {
+                return;
+            }
+            p.loading = false;
+            p.raw = entries;
+        }
+        if let Some(engine) = &self.engine {
+            let p = &mut self.tabs[tab].panes[pane];
+            for e in &mut p.raw {
+                if e.allocated.is_none() {
+                    e.allocated = engine.folder_size(&e.path, Metric::Physical);
+                }
+            }
+        }
+        if let Some(err) = error {
+            self.status = err;
+        }
+        self.apply_view(tab, pane);
+        {
+            let p = &mut self.tabs[tab].panes[pane];
+            if let Some(path) = p.reselect.take() {
+                if let Some(i) = p.entries.iter().position(|e| e.path == path) {
+                    p.sel.single(i);
+                }
+            }
+        }
+        if tab == self.active_tab && pane == self.tab().active {
+            self.request_preview();
+        }
+    }
+
+    /// Filters, sorts and groups the raw listing of one pane.
+    fn apply_view(&mut self, tab: usize, pane: usize) {
+        let p = &mut self.tabs[tab].panes[pane];
+        let filter = p.filter.to_lowercase();
+        let mut v: Vec<Entry> = p
+            .raw
+            .iter()
+            .filter(|e| filter.is_empty() || e.name.to_lowercase().contains(&filter))
+            .cloned()
+            .collect();
+        let (sort, asc, group) = (p.prefs.sort, p.prefs.asc, p.prefs.group);
+        let rank = |g: DateGroup| DateGroup::ALL.iter().position(|&x| x == g).unwrap_or(99);
+        v.sort_by(|a, b| {
+            let primary = if group {
+                rank(a.group).cmp(&rank(b.group))
+            } else {
+                std::cmp::Ordering::Equal
+            };
+            let key = match sort {
+                SortKey::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                SortKey::Size => a
+                    .allocated
+                    .unwrap_or(a.size)
+                    .cmp(&b.allocated.unwrap_or(b.size)),
+                SortKey::Date => a.modified_local.cmp(&b.modified_local),
+            };
+            primary
+                .then_with(|| b.is_dir.cmp(&a.is_dir))
+                .then(if asc { key } else { key.reverse() })
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        p.entries = v;
+        p.groups = if group {
+            group_entries(&p.entries)
+        } else {
+            Vec::new()
+        };
+        let len = p.entries.len();
+        p.sel.retain(len);
+        p.scroll = p.scroll.min(len.saturating_sub(1));
+    }
+
+    /// Reads the selected file's preview in the background (or inline in sync
+    /// mode). A newer selection supersedes an older preview request.
+    fn request_preview(&mut self) {
+        self.preview_request += 1;
+        let request = self.preview_request;
+        let Some(e) = self.selected_entry() else {
+            self.preview_text.clear();
+            self.preview_path = None;
+            self.preview_binary = false;
+            return;
+        };
+        if e.is_dir {
+            let size = e.allocated.map(fmt_size).unwrap_or_else(|| "-".to_string());
+            self.preview_text =
+                format!("Folder\n\n{}\n\nSize on disk: {size}", short_path(&e.path));
+            self.preview_path = Some(e.path);
+            self.preview_binary = false;
+            return;
+        }
+        if self.sync {
+            let (text, binary) = read_preview(&e.path);
+            self.preview_text = text;
+            self.preview_binary = binary;
+            self.preview_path = Some(e.path);
+        } else {
+            let shared = Arc::clone(&self.shared);
+            let hwnd = self.hwnd;
+            let path = e.path.clone();
+            std::thread::spawn(move || {
+                let (text, binary) = read_preview(&path);
+                shared.done.lock().unwrap().push(Completion::Preview {
+                    request,
+                    path,
+                    text,
+                    binary,
+                });
+                unsafe {
+                    PostMessageW(hwnd, WM_APP_ASYNC, 0, 0);
+                }
+            });
+        }
+    }
+
+    fn drain_async(&mut self) {
+        let items = {
+            let mut q = self.shared.done.lock().unwrap();
+            std::mem::take(&mut *q)
+        };
+        for c in items {
+            match c {
+                Completion::Listing {
+                    tab,
+                    pane,
+                    request,
+                    path,
+                    entries,
+                    error,
+                } => {
+                    self.apply_listing(tab, pane, request, path, entries, error);
+                }
+                Completion::Preview {
+                    request,
+                    path,
+                    text,
+                    binary,
+                } => {
+                    if request == self.preview_request {
+                        self.preview_text = text;
+                        self.preview_binary = binary;
+                        self.preview_path = Some(path);
+                    }
+                }
+            }
+        }
+    }
+
+    fn sync_filter(&mut self) {
+        let text = wide(&self.active_pane().filter);
+        self.syncing_edits = true;
+        unsafe {
+            SetWindowTextW(self.filter_edit, text.as_ptr());
+        }
+        self.syncing_edits = false;
+    }
+
+    fn update_filter(&mut self) {
+        if self.syncing_edits {
+            return;
+        }
+        let mut buf = [0u16; 512];
+        let n = unsafe { GetWindowTextW(self.filter_edit, buf.as_mut_ptr(), buf.len() as i32) };
+        let text = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
+        let tab = self.active_tab;
+        let pane = self.tab().active;
+        self.tabs[tab].panes[pane].filter = text;
+        self.apply_view(tab, pane);
+        unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
     }
 
     fn reload_all(&mut self) {
         for tab in 0..self.tabs.len() {
             for pane in 0..2 {
-                self.load_pane(tab, pane);
+                {
+                    let p = &mut self.tabs[tab].panes[pane];
+                    p.reselect = p
+                        .sel
+                        .focused()
+                        .and_then(|i| p.entries.get(i))
+                        .map(|e| e.path.clone());
+                }
+                self.request_listing(tab, pane);
             }
         }
     }
@@ -473,6 +1234,7 @@ impl App {
             self.status = format!("Not a folder: {}", path.display());
             return;
         }
+        let prefs = self.folder_prefs.get(&path).copied();
         let p = &mut self.tabs[tab].panes[pane];
         if p.path == path {
             return;
@@ -481,9 +1243,14 @@ impl App {
         p.history.push(path.clone());
         p.hist_pos = p.history.len() - 1;
         p.path = path;
+        if let Some(prefs) = prefs {
+            p.prefs = prefs;
+        }
         self.load_pane(tab, pane);
         if tab == self.active_tab && pane == self.tab().active {
             self.sync_address();
+            self.sync_filter();
+            self.request_preview();
         }
         self.relayout(self.client.w(), self.client.h());
     }
@@ -581,85 +1348,46 @@ impl App {
         self.reload_all();
     }
 
-    fn confirm(&self, text: &str) -> bool {
-        let m = wide(text);
-        let c = wide("Explorer");
-        (unsafe { MessageBoxW(self.hwnd, m.as_ptr(), c.as_ptr(), MB_YESNO | MB_ICONWARNING) })
-            == IDYES
-    }
-    fn shell_op(&self, func: u32, from: &Path, to: Option<&Path>, flags: u16) -> i32 {
-        let mut from_w: Vec<u16> = from.as_os_str().encode_wide().collect();
-        from_w.push(0);
-        from_w.push(0);
-        let to_w: Option<Vec<u16>> = to.map(|p| {
-            let mut v: Vec<u16> = p.as_os_str().encode_wide().collect();
-            v.push(0);
-            v.push(0);
-            v
-        });
-        let op = ShFileOpStructW {
-            hwnd: self.hwnd,
-            wFunc: func,
-            pFrom: from_w.as_ptr(),
-            pTo: to_w
-                .as_ref()
-                .map(|v| v.as_ptr())
-                .unwrap_or(std::ptr::null()),
-            fFlags: flags,
-            fAnyOperationsAborted: 0,
-            hNameMappings: std::ptr::null_mut(),
-            lpszProgressTitle: std::ptr::null(),
+    fn selected_paths(&self) -> Vec<PathBuf> {
+        let p = self.active_pane();
+        let indices = if p.sel.count() > 0 {
+            p.sel.indices()
+        } else {
+            p.sel.focused().into_iter().collect()
         };
-        unsafe { SHFileOperationW(&op) }
+        indices
+            .into_iter()
+            .filter_map(|i| p.entries.get(i))
+            .map(|e| e.path.clone())
+            .collect()
     }
 
+    /// Queues a Recycle Bin operation. The confirmation and shell call run in
+    /// the message loop, outside the App lock (they pump messages).
     fn delete_selected(&mut self) {
-        let Some(e) = self.selected_entry() else {
-            return;
-        };
-        if !self.confirm(&format!("Send '{}' to the Recycle Bin?", e.name)) {
+        let paths = self.selected_paths();
+        if paths.is_empty() {
             return;
         }
-        let code = self.shell_op(
-            FO_DELETE,
-            &e.path,
-            None,
-            FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI,
-        );
-        self.status = if code == 0 {
-            format!("Recycled {}", e.name)
-        } else {
-            format!("Delete failed (code {code})")
-        };
-        self.reload_all();
+        self.pending = Some(PendingOp::Delete(paths));
     }
 
     fn transfer(&mut self, copy: bool) {
-        let Some(e) = self.selected_entry() else {
-            return;
-        };
-        let dest = self.other_pane_path();
-        let verb = if copy { "Copy" } else { "Move" };
-        if !self.confirm(&format!("{verb} '{}' to '{}'?", e.name, dest.display())) {
+        let paths = self.selected_paths();
+        if paths.is_empty() {
             return;
         }
-        let code = self.shell_op(
-            if copy { FO_COPY } else { FO_MOVE },
-            &e.path,
-            Some(&dest),
-            FOF_NOCONFIRMATION | FOF_NOERRORUI,
-        );
-        self.status = if code == 0 {
-            format!("{verb}ed {} to {}", e.name, dest.display())
+        let dest = self.other_pane_path();
+        self.pending = Some(if copy {
+            PendingOp::Copy(paths, dest)
         } else {
-            format!("{verb} failed (code {code})")
-        };
-        self.reload_all();
+            PendingOp::Move(paths, dest)
+        });
     }
 
     fn selected_entry(&self) -> Option<Entry> {
         let p = self.active_pane();
-        p.selected.and_then(|i| p.entries.get(i)).cloned()
+        p.sel.focused().and_then(|i| p.entries.get(i)).cloned()
     }
 
     fn other_pane_path(&self) -> PathBuf {
@@ -676,6 +1404,27 @@ impl App {
             match vk {
                 0x54 => return self.new_tab(),   // T
                 0x57 => return self.close_tab(), // W
+                0x41 => {
+                    // A: select all
+                    let p = self.active_pane_mut();
+                    let len = p.entries.len();
+                    p.sel.select_all(len);
+                    self.request_preview();
+                }
+                0x4C => {
+                    // L: focus the address bar
+                    unsafe {
+                        SetFocus(self.edit);
+                        SendMessageW(self.edit, EM_SETSEL, 0, -1);
+                    }
+                }
+                0x46 => {
+                    // F: focus the filter
+                    unsafe {
+                        SetFocus(self.filter_edit);
+                        SendMessageW(self.filter_edit, EM_SETSEL, 0, -1);
+                    }
+                }
                 _ => {}
             }
         }
@@ -687,22 +1436,25 @@ impl App {
         }
         match vk {
             VK_TAB => {
-                let active = {
+                if self.tab().dual {
                     let t = self.tab_mut();
                     t.active = 1 - t.active;
-                    t.active
-                };
-                let _ = active;
+                } else {
+                    self.tab_mut().active = 0;
+                }
                 self.sync_address();
+                self.sync_filter();
+                self.request_preview();
             }
             VK_BACK => self.go_up(),
             VK_F3 => self.preview = !self.preview,
             VK_F4 => {
-                self.view = if self.view == ViewMode::Details {
+                let p = self.active_pane_mut();
+                p.prefs.view = if p.prefs.view == ViewMode::Details {
                     ViewMode::Treemap
                 } else {
                     ViewMode::Details
-                }
+                };
             }
             VK_F5 => self.transfer(true),
             VK_F6 => self.transfer(false),
@@ -710,12 +1462,20 @@ impl App {
             VK_DELETE => self.delete_selected(),
             VK_UP | VK_DOWN => {
                 let delta = if vk == VK_UP { -1 } else { 1 };
+                let extend = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
+                let rows =
+                    ((self.client.h() - TAB_H - BAR_H - STATUS_H - 70) / ROW_H).max(1) as usize;
                 let p = self.active_pane_mut();
-                if !p.entries.is_empty() {
-                    let cur = p.selected.unwrap_or(0) as i32;
-                    let next = (cur + delta).clamp(0, p.entries.len() as i32 - 1) as usize;
-                    p.selected = Some(next);
+                let len = p.entries.len();
+                p.sel.move_by(delta, extend, len);
+                if let Some(f) = p.sel.focused() {
+                    if f < p.scroll {
+                        p.scroll = f;
+                    } else if f >= p.scroll + rows {
+                        p.scroll = f + 1 - rows;
+                    }
                 }
+                self.request_preview();
             }
             VK_RETURN => {
                 if let Some(e) = self.selected_entry() {
@@ -765,6 +1525,8 @@ impl App {
         let h = h.max(400);
         self.client = RECT::new(0, 0, w, h);
         let dual = self.tab().dual;
+        let view = self.active_pane().prefs.view;
+        let grouped = self.active_pane().prefs.group;
         let mut buttons: Vec<Button> = Vec::new();
         let mut x = 8;
         let mut push = |action: Action, label: &str, width: i32, buttons: &mut Vec<Button>| {
@@ -779,9 +1541,11 @@ impl App {
         push(Action::Forward, ">", 30, &mut buttons);
         push(Action::Up, "^", 30, &mut buttons);
         let edit_x = x + 4;
-        let right_start =
-            w - 8 - (44 + 4 + 74 + 4 + 58 + 4 + 64 + 4 + 54 + 4 + 48 + 4 + 56 + 4 + 56);
-        let edit_w = (right_start - edit_x - 46).max(120);
+        let right_start = w
+            - 8
+            - (44 + 4 + 74 + 4 + 58 + 4 + 64 + 4 + 60 + 4 + 54 + 4 + 48 + 4 + 56 + 4 + 56 + 4 + 50);
+        let filter_w = 170;
+        let edit_w = (right_start - edit_x - 46 - filter_w - 4).max(120);
         let mut rx = right_start;
         let mut push_right =
             |action: Action, label: &str, width: i32, buttons: &mut Vec<Button>| {
@@ -795,7 +1559,7 @@ impl App {
         push_right(Action::Go, "Go", 44, &mut buttons);
         push_right(
             Action::ToggleView,
-            if self.view == ViewMode::Details {
+            if view == ViewMode::Details {
                 "Treemap"
             } else {
                 "List"
@@ -810,12 +1574,25 @@ impl App {
             &mut buttons,
         );
         push_right(Action::TogglePreview, "Preview", 64, &mut buttons);
+        push_right(
+            Action::ToggleGroup,
+            if grouped { "Ungroup" } else { "Group" },
+            60,
+            &mut buttons,
+        );
         push_right(Action::NewFolder, "New", 54, &mut buttons);
         push_right(Action::Delete, "Delete", 48, &mut buttons);
         push_right(Action::Copy, "Copy", 56, &mut buttons);
         push_right(Action::Move, "Move", 56, &mut buttons);
+        push_right(
+            Action::ToggleTheme,
+            if self.dark { "Light" } else { "Dark" },
+            50,
+            &mut buttons,
+        );
         self.buttons = buttons;
         self.edit_rect = RECT::new(edit_x, TAB_H + 9, edit_w, 22);
+        self.filter_rect = RECT::new(edit_x + edit_w + 4, TAB_H + 9, filter_w, 22);
         unsafe {
             MoveWindow(
                 self.edit,
@@ -823,6 +1600,14 @@ impl App {
                 self.edit_rect.top,
                 self.edit_rect.w(),
                 self.edit_rect.h(),
+                1,
+            );
+            MoveWindow(
+                self.filter_edit,
+                self.filter_rect.left,
+                self.filter_rect.top,
+                self.filter_rect.w(),
+                self.filter_rect.h(),
                 1,
             );
         }
@@ -859,7 +1644,7 @@ impl App {
         let old = unsafe { SelectObject(mem, bmp) };
         let mut hits: Vec<Hit> = Vec::new();
         {
-            let mut g = Gdi::new(mem);
+            let mut g = Gdi::new(mem, self.dark);
             self.draw(&mut g, &mut hits);
         }
         unsafe {
@@ -884,7 +1669,7 @@ impl App {
             g.text(b.rect.inset(4), &b.label, fonts.small, INK, text_fmt());
             hits.push(Hit {
                 rect: b.rect,
-                action: b.action,
+                action: b.action.clone(),
             });
             let _ = i;
         }
@@ -918,7 +1703,7 @@ impl App {
             );
             hits.push(Hit {
                 rect: b.rect,
-                action: b.action,
+                action: b.action.clone(),
             });
         }
         if self.edit == 0 {
@@ -928,9 +1713,21 @@ impl App {
             let path = short_path(&self.active_pane().path);
             g.text(self.edit_rect.inset(4), &path, fonts.small, INK, text_fmt());
         }
+        if self.filter_edit == 0 {
+            g.fill(self.filter_rect, WHITE);
+            g.frame(self.filter_rect, mix(INK, PAPER, 0.5));
+            g.text(
+                self.filter_rect.inset(4),
+                "Filter",
+                fonts.small,
+                MUTED,
+                text_fmt(),
+            );
+        }
         // panes
         let dual = self.tab().dual;
         let count = if dual { 2 } else { 1 };
+        self.draw_sidebar(g, hits);
         for p in 0..count {
             let r = self.pane_rect(p);
             self.draw_pane(g, p, r, hits);
@@ -962,7 +1759,7 @@ impl App {
         g.text(sr.inset(8), &left, fonts.small, PAPER, text_fmt());
         let mode = format!(
             "{} · pane {}",
-            if self.view == ViewMode::Details {
+            if self.active_pane().prefs.view == ViewMode::Details {
                 "Details"
             } else {
                 "Treemap"
@@ -999,19 +1796,55 @@ impl App {
                 mix(PAPER, LILAC, 0.2)
             },
         );
-        g.text(
-            header.inset(6),
-            &short_path(&pane.path),
-            self.fonts.body,
-            INK,
-            text_fmt(),
-        );
-        hits.push(Hit {
-            rect: header,
-            action: Action::Pane(pane_idx),
-        });
+        // Breadcrumbs: clickable segments, dropping leading ones when narrow.
+        let segs = crumbs(&pane.path);
+        let sep_w = g.text_width(" › ", self.fonts.small);
+        let avail = header.w() - 12;
+        let widths: Vec<i32> = segs
+            .iter()
+            .map(|(s, _)| g.text_width(s, self.fonts.small).min(180))
+            .collect();
+        let mut total: i32 = widths.iter().sum::<i32>() + sep_w * (segs.len() as i32 - 1).max(0);
+        let mut start = 0usize;
+        while total > avail && start + 1 < segs.len() {
+            total -= widths[start] + sep_w;
+            start += 1;
+        }
+        let mut x = header.left + 6;
+        if start > 0 {
+            let w = g.text_width("…", self.fonts.small);
+            g.text(
+                RECT::new(x, header.top, w + 4, header.h()),
+                "…",
+                self.fonts.small,
+                MUTED,
+                text_fmt(),
+            );
+            x += w + sep_w;
+        }
+        for i in start..segs.len() {
+            let (label, path) = &segs[i];
+            let w = widths[i];
+            let r = RECT::new(x, header.top, w, header.h());
+            g.text(r, label, self.fonts.small, INK, text_fmt());
+            hits.push(Hit {
+                rect: r,
+                action: Action::Crumb(pane_idx, path.clone()),
+            });
+            x += w;
+            if i + 1 < segs.len() {
+                g.text(
+                    RECT::new(x, header.top, sep_w, header.h()),
+                    "›",
+                    self.fonts.small,
+                    MUTED,
+                    text_fmt(),
+                );
+                x += sep_w;
+            }
+        }
         let content = RECT::new(rect.left + 1, rect.top + 25, rect.w() - 2, rect.h() - 26);
-        match self.view {
+        match pane.prefs.view {
             ViewMode::Details => self.draw_details(g, pane_idx, pane, content, hits),
             ViewMode::Treemap => self.draw_treemap(g, pane_idx, pane, content, hits),
         }
@@ -1027,27 +1860,51 @@ impl App {
     ) {
         let cols = RECT::new(rect.left, rect.top, rect.w(), 19);
         g.fill(cols, mix(PAPER, INK, 0.08));
+        let [name_r, size_r, date_r] = columns(cols);
+        let arrow = |k: SortKey| {
+            if pane.prefs.sort == k {
+                if pane.prefs.asc {
+                    " ▲"
+                } else {
+                    " ▼"
+                }
+            } else {
+                ""
+            }
+        };
         g.text(
-            RECT::new(cols.left + 6, cols.top, cols.w() / 2, cols.h()),
-            "Name",
+            name_r,
+            &format!("Name{}", arrow(SortKey::Name)),
             self.fonts.small,
             MUTED,
             text_fmt(),
         );
         g.text(
-            RECT::new(cols.left + cols.w() / 2, cols.top, 120, cols.h()),
-            "Size",
+            size_r,
+            &format!("Size{}", arrow(SortKey::Size)),
             self.fonts.small,
             MUTED,
             DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
         );
         g.text(
-            RECT::new(cols.right - 170, cols.top, 160, cols.h()),
-            "Modified",
+            date_r,
+            &format!("Modified{}", arrow(SortKey::Date)),
             self.fonts.small,
             MUTED,
             DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
         );
+        hits.push(Hit {
+            rect: name_r,
+            action: Action::Sort(pane_idx, SortKey::Name),
+        });
+        hits.push(Hit {
+            rect: size_r,
+            action: Action::Sort(pane_idx, SortKey::Size),
+        });
+        hits.push(Hit {
+            rect: date_r,
+            action: Action::Sort(pane_idx, SortKey::Date),
+        });
         let list = RECT::new(rect.left, cols.bottom, rect.w(), rect.bottom - cols.bottom);
         // Flat display rows: group headers plus entries.
         enum Row {
@@ -1055,13 +1912,29 @@ impl App {
             Entry(usize),
         }
         let mut rows: Vec<Row> = Vec::new();
-        for (group, start, len) in &pane.groups {
-            rows.push(Row::Group(*group, *len));
-            if !self.collapsed.contains(group) {
-                for i in *start..*start + *len {
-                    rows.push(Row::Entry(i));
+        if pane.prefs.group {
+            for (group, start, len) in &pane.groups {
+                rows.push(Row::Group(*group, *len));
+                if !self.collapsed.contains(group) {
+                    for i in *start..*start + *len {
+                        rows.push(Row::Entry(i));
+                    }
                 }
             }
+        } else {
+            for i in 0..pane.entries.len() {
+                rows.push(Row::Entry(i));
+            }
+        }
+        if pane.loading && pane.entries.is_empty() {
+            g.text(
+                list.inset(10),
+                "Loading…",
+                self.fonts.body,
+                MUTED,
+                text_fmt(),
+            );
+            return;
         }
         let max_rows = (list.h() / ROW_H).max(0) as usize;
         let scroll = pane.scroll.min(rows.len().saturating_sub(1));
@@ -1092,7 +1965,7 @@ impl App {
                     let Some(e) = pane.entries.get(*i) else {
                         continue;
                     };
-                    if pane.selected == Some(*i) {
+                    if pane.sel.is_selected(*i) {
                         g.fill(r, SKY);
                     } else if k % 2 == 0 {
                         g.fill(r, mix(PAPER, WHITE, 0.4));
@@ -1107,22 +1980,23 @@ impl App {
                     } else {
                         fmt_size(e.allocated.unwrap_or(e.size))
                     };
+                    let [name_r, size_r, date_r] = columns(r);
                     g.text(
-                        RECT::new(r.left + 6, r.top, r.w() * 55 / 100, r.h()),
+                        name_r,
                         &name,
                         self.fonts.body,
                         if e.is_dir { COBALT } else { INK },
                         text_fmt(),
                     );
                     g.text(
-                        RECT::new(r.left + r.w() * 55 / 100, r.top, 120, r.h()),
+                        size_r,
                         &size,
                         self.fonts.small,
                         MUTED,
                         DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
                     );
                     g.text(
-                        RECT::new(r.right - 170, r.top, 160, r.h()),
+                        date_r,
                         &format_date(e.modified_local),
                         self.fonts.small,
                         MUTED,
@@ -1212,7 +2086,7 @@ impl App {
                     DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
                 );
             }
-            if pane.selected == Some(i) {
+            if pane.sel.is_selected(i) {
                 g.frame(r, COBALT);
                 g.frame(r.inset(1), COBALT);
             }
@@ -1221,6 +2095,61 @@ impl App {
                 action: Action::TreeCell(pane_idx, i),
             });
         }
+    }
+
+    fn draw_sidebar(&self, g: &mut Gdi, hits: &mut Vec<Hit>) {
+        let r = RECT::new(
+            0,
+            TAB_H + BAR_H,
+            SIDEBAR_W,
+            self.client.h() - TAB_H - BAR_H - STATUS_H,
+        );
+        g.fill(r, mix(PAPER, LILAC, 0.18));
+        g.fill(
+            RECT::new(r.right - 1, r.top, 1, r.h()),
+            mix(INK, PAPER, 0.7),
+        );
+        g.text(
+            RECT::new(r.left + 8, r.top + 6, r.w() - 16, 20),
+            "Places",
+            self.fonts.title,
+            INK,
+            text_fmt(),
+        );
+        let active = self.active_pane().path.clone();
+        let mut y = r.top + 30;
+        for (i, p) in self.bookmarks.iter().enumerate() {
+            if y + 24 > r.bottom - 34 {
+                break;
+            }
+            let row = RECT::new(r.left + 6, y, r.w() - 12, 22);
+            if *p == active {
+                g.fill(row, SKY);
+            }
+            let label = p
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| p.display().to_string());
+            g.text(row.inset(4), &label, self.fonts.small, INK, text_fmt());
+            hits.push(Hit {
+                rect: row,
+                action: Action::Bookmark(i),
+            });
+            y += 24;
+        }
+        let add = RECT::new(r.left + 6, r.bottom - 28, r.w() - 12, 22);
+        g.fill(add, mix(SKY, PAPER, 0.5));
+        g.text(
+            add,
+            "+ Add current",
+            self.fonts.small,
+            INK,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        hits.push(Hit {
+            rect: add,
+            action: Action::AddBookmark,
+        });
     }
 
     fn draw_preview(&self, g: &mut Gdi, rect: RECT) {
@@ -1238,7 +2167,7 @@ impl App {
             text_fmt(),
         );
         let body = RECT::new(inner.left, inner.top + 28, inner.w(), inner.h() - 28);
-        let Some(e) = self.selected_entry() else {
+        let Some(_e) = self.selected_entry() else {
             let cat = "  /\\_/\\\n ( o.o )\n  > ^ <\n\n  select a file";
             g.text(
                 body,
@@ -1249,46 +2178,23 @@ impl App {
             );
             return;
         };
-        if e.is_dir {
-            let size = e.allocated.map(fmt_size).unwrap_or_else(|| "-".to_string());
+        if self.preview_binary {
             g.text(
                 body,
-                &format!("Folder\n\n{}\n\nSize on disk: {size}", short_path(&e.path)),
+                &self.preview_text,
                 self.fonts.body,
                 INK,
                 DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX,
             );
-            return;
-        }
-        use std::io::Read;
-        let mut buf = vec![0u8; 32 * 1024];
-        let n = std::fs::File::open(&e.path)
-            .and_then(|mut f| f.read(&mut buf))
-            .unwrap_or(0);
-        buf.truncate(n);
-        if buf.contains(&0) {
+        } else {
             g.text(
                 body,
-                &format!("Binary file\n\n{}\n\n{} bytes", e.name, e.size),
-                self.fonts.body,
+                &self.preview_text,
+                self.fonts.mono,
                 INK,
-                DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX,
+                DT_LEFT | DT_TOP | DT_NOPREFIX,
             );
-            return;
         }
-        let text = String::from_utf8_lossy(&buf);
-        let mut lines = String::new();
-        for line in text.lines().take(60) {
-            lines.push_str(line);
-            lines.push('\n');
-        }
-        g.text(
-            body,
-            &lines,
-            self.fonts.mono,
-            INK,
-            DT_LEFT | DT_TOP | DT_NOPREFIX,
-        );
     }
 
     fn click(&mut self, x: i32, y: i32, double: bool) {
@@ -1297,19 +2203,21 @@ impl App {
             .iter()
             .chain(self.tab_hits.iter())
             .find(|b| b.rect.contains(x, y))
-            .map(|b| b.action)
+            .map(|b| b.action.clone())
             .or_else(|| {
                 self.hits
                     .iter()
                     .find(|h| h.rect.contains(x, y))
-                    .map(|h| h.action)
+                    .map(|h| h.action.clone())
             });
         let Some(action) = action else { return };
         match action {
             Action::Tab(i) => {
-                self.active_tab = i;
-                self.sync_address();
-                self.relayout(self.client.w(), self.client.h());
+                if i < self.tabs.len() {
+                    self.active_tab = i;
+                    self.sync_address();
+                    self.relayout(self.client.w(), self.client.h());
+                }
             }
             Action::NewTab => self.new_tab(),
             Action::Back => self.go_history(true),
@@ -1317,35 +2225,92 @@ impl App {
             Action::Up => self.go_up(),
             Action::Go => self.address_go(),
             Action::ToggleView => {
-                self.view = if self.view == ViewMode::Details {
+                let p = self.active_pane_mut();
+                p.prefs.view = if p.prefs.view == ViewMode::Details {
                     ViewMode::Treemap
                 } else {
                     ViewMode::Details
                 };
+                self.remember_prefs();
                 self.relayout(self.client.w(), self.client.h());
             }
             Action::ToggleDual => {
                 let t = self.tab_mut();
                 t.dual = !t.dual;
-                t.active = t.active.min(if t.dual { 1 } else { 0 });
+                if !t.dual && t.active == 1 {
+                    // Keep the pane the user was using visible.
+                    t.panes.swap(0, 1);
+                    t.active = 0;
+                }
+                self.sync_address();
+                self.sync_filter();
+                self.request_preview();
                 self.relayout(self.client.w(), self.client.h());
             }
             Action::TogglePreview => {
                 self.preview = !self.preview;
                 self.relayout(self.client.w(), self.client.h());
             }
+            Action::ToggleGroup => {
+                let (tab, pane) = (self.active_tab, self.tab().active);
+                let p = &mut self.tabs[tab].panes[pane];
+                p.prefs.group = !p.prefs.group;
+                self.apply_view(tab, pane);
+                self.remember_prefs();
+                self.relayout(self.client.w(), self.client.h());
+            }
+            Action::ToggleTheme => {
+                self.dark = !self.dark;
+                self.relayout(self.client.w(), self.client.h());
+            }
+            Action::Sort(pane, key) => {
+                let tab = self.active_tab;
+                let p = &mut self.tabs[tab].panes[pane];
+                if p.prefs.sort == key {
+                    p.prefs.asc = !p.prefs.asc;
+                } else {
+                    p.prefs.sort = key;
+                    p.prefs.asc = true;
+                }
+                self.apply_view(tab, pane);
+                self.remember_prefs();
+                self.relayout(self.client.w(), self.client.h());
+            }
             Action::NewFolder => self.new_folder(),
             Action::Delete => self.delete_selected(),
             Action::Copy => self.transfer(true),
             Action::Move => self.transfer(false),
-            Action::Pane(p) => {
-                self.tab_mut().active = p;
-                self.sync_address();
-                unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
+            Action::Crumb(p, path) => {
+                self.tabs[self.active_tab].active = p;
+                self.navigate(self.active_tab, p, path);
+            }
+            Action::Bookmark(i) => {
+                if let Some(path) = self.bookmarks.get(i).cloned() {
+                    let tab = self.active_tab;
+                    let pane = self.tab().active;
+                    self.navigate(tab, pane, path);
+                }
+            }
+            Action::AddBookmark => {
+                let p = self.active_pane().path.clone();
+                if !self.bookmarks.contains(&p) {
+                    self.bookmarks.push(p);
+                }
+                self.save_state();
             }
             Action::Row(p, i) => {
+                if p >= self.tab().panes.len()
+                    || i >= self.tabs[self.active_tab].panes[p].entries.len()
+                {
+                    return;
+                }
                 self.tab_mut().active = p;
-                self.tabs[self.active_tab].panes[p].selected = Some(i);
+                let ctrl = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
+                let shift = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
+                let len = self.tabs[self.active_tab].panes[p].entries.len();
+                self.tabs[self.active_tab].panes[p]
+                    .sel
+                    .click(i, ctrl, shift, len);
                 let target = self.tabs[self.active_tab].panes[p].entries.get(i).cloned();
                 if double {
                     if let Some(e) = target {
@@ -1355,9 +2320,13 @@ impl App {
                     }
                 }
                 self.sync_address();
+                self.request_preview();
                 unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
             }
             Action::Group(p, group) => {
+                if p >= self.tab().panes.len() {
+                    return;
+                }
                 self.tab_mut().active = p;
                 if !self.collapsed.remove(&group) {
                     self.collapsed.insert(group);
@@ -1365,8 +2334,18 @@ impl App {
                 unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
             }
             Action::TreeCell(p, i) => {
+                if p >= self.tab().panes.len()
+                    || i >= self.tabs[self.active_tab].panes[p].entries.len()
+                {
+                    return;
+                }
                 self.tab_mut().active = p;
-                self.tabs[self.active_tab].panes[p].selected = Some(i);
+                let ctrl = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
+                let shift = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
+                let len = self.tabs[self.active_tab].panes[p].entries.len();
+                self.tabs[self.active_tab].panes[p]
+                    .sel
+                    .click(i, ctrl, shift, len);
                 let target = self.tabs[self.active_tab].panes[p].entries.get(i).cloned();
                 if double {
                     if let Some(e) = target {
@@ -1376,6 +2355,7 @@ impl App {
                     }
                 }
                 self.sync_address();
+                self.request_preview();
                 unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
             }
         }
@@ -1399,7 +2379,8 @@ fn render_to_bmp(app: &mut App, path: &Path, w: i32, h: i32) -> std::io::Result<
         }
         let old = SelectObject(mem, dib);
         {
-            let mut g = Gdi::new(mem);
+            let dark = app.dark;
+            let mut g = Gdi::new(mem, dark);
             let mut hits = Vec::new();
             app.draw(&mut g, &mut hits);
         }
@@ -1439,6 +2420,108 @@ fn write_bmp(path: &Path, w: i32, h: i32, bgra: &[u8]) -> std::io::Result<()> {
         f.write_all(&row)?;
     }
     f.flush()
+}
+
+fn confirm(hwnd: HWND, text: &str) -> bool {
+    let m = wide(text);
+    let c = wide("Explorer");
+    (unsafe { MessageBoxW(hwnd, m.as_ptr(), c.as_ptr(), MB_YESNO | MB_ICONWARNING) }) == IDYES
+}
+
+fn shell_op_ui(hwnd: HWND, op: &PendingOp) -> (i32, bool) {
+    let (func, paths, to, flags) = match op {
+        PendingOp::Delete(v) => (
+            FO_DELETE,
+            v.as_slice(),
+            None,
+            FOF_ALLOWUNDO | FOF_WANTNUKEWARNING,
+        ),
+        PendingOp::Copy(v, d) => (FO_COPY, v.as_slice(), Some(d.as_path()), FOF_ALLOWUNDO),
+        PendingOp::Move(v, d) => (FO_MOVE, v.as_slice(), Some(d.as_path()), FOF_ALLOWUNDO),
+    };
+    let mut from_w: Vec<u16> = Vec::new();
+    for p in paths {
+        from_w.extend(p.as_os_str().encode_wide());
+        from_w.push(0);
+    }
+    from_w.push(0);
+    let to_w: Option<Vec<u16>> = to.map(|p| {
+        let mut v: Vec<u16> = p.as_os_str().encode_wide().collect();
+        v.push(0);
+        v.push(0);
+        v
+    });
+    let op_struct = ShFileOpStructW {
+        hwnd,
+        wFunc: func,
+        pFrom: from_w.as_ptr(),
+        pTo: to_w
+            .as_ref()
+            .map(|v| v.as_ptr())
+            .unwrap_or(std::ptr::null()),
+        fFlags: flags,
+        fAnyOperationsAborted: 0,
+        hNameMappings: std::ptr::null_mut(),
+        lpszProgressTitle: std::ptr::null(),
+    };
+    let code = unsafe { SHFileOperationW(&op_struct) };
+    (code, op_struct.fAnyOperationsAborted != 0)
+}
+
+fn set_status_and_reload(hwnd: HWND, status: String) {
+    if let Some(app) = APP.get() {
+        let mut a = app.lock().unwrap();
+        a.status = status;
+        a.reload_all();
+        unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
+    }
+}
+
+/// Runs queued modal/shell operations outside the App lock. A re-entrant call
+/// (from messages dispatched inside a modal dialog) returns immediately; the
+/// outer loop picks up anything queued meanwhile.
+fn run_pending(hwnd: HWND) {
+    if OP_BUSY.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    loop {
+        let op = {
+            let Some(app) = APP.get() else { break };
+            let mut a = app.lock().unwrap();
+            a.pending.take()
+        };
+        let Some(op) = op else { break };
+        let desc = op.describe();
+        if !confirm(hwnd, &desc) {
+            set_status_and_reload(hwnd, "Operation cancelled".to_string());
+            continue;
+        }
+        if let PendingOp::Copy(paths, d) | PendingOp::Move(paths, d) = &op {
+            let collisions = paths
+                .iter()
+                .filter(|p| p.file_name().map(|n| d.join(n).exists()).unwrap_or(false))
+                .count();
+            if collisions > 0
+                && !confirm(
+                    hwnd,
+                    &format!(
+                        "{collisions} item(s) already exist in the destination. Windows will ask about replacements. Continue?"
+                    ),
+                )
+            {
+                set_status_and_reload(hwnd, "Operation cancelled".to_string());
+                continue;
+            }
+        }
+        let (code, aborted) = shell_op_ui(hwnd, &op);
+        let status = if code == 0 && !aborted {
+            format!("Completed: {desc}")
+        } else {
+            format!("Operation incomplete (code {code}, aborted={aborted})")
+        };
+        set_status_and_reload(hwnd, status);
+    }
+    OP_BUSY.store(false, Ordering::SeqCst);
 }
 
 fn make_fonts() -> Fonts {
@@ -1521,7 +2604,35 @@ fn make_fonts() -> Fonts {
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_DESTROY => {
+            if let Some(app) = APP.get() {
+                let mut a = app.lock().unwrap();
+                for t in &mut a.tabs {
+                    for p in &mut t.panes {
+                        p.cancel.store(true, Ordering::Relaxed);
+                    }
+                }
+                a.save_state();
+            }
             PostQuitMessage(0);
+            0
+        }
+        WM_COMMAND => {
+            let id = (wp & 0xFFFF) as i32;
+            let code = ((wp >> 16) & 0xFFFF) as u32;
+            if id == FILTER_ID && code == EN_CHANGE {
+                if let Some(app) = APP.get() {
+                    let mut a = app.lock().unwrap();
+                    a.update_filter();
+                }
+            }
+            0
+        }
+        WM_APP_ASYNC => {
+            if let Some(app) = APP.get() {
+                let mut a = app.lock().unwrap();
+                a.drain_async();
+                unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
+            }
             0
         }
         WM_ERASEBKGND => 1,
@@ -1548,15 +2659,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if let Some(app) = APP.get() {
                 let x = (lp as usize & 0xFFFF) as i16 as i32;
                 let y = ((lp as usize >> 16) & 0xFFFF) as i16 as i32;
-                let mut a = app.lock().unwrap();
-                a.click(x, y, msg == WM_LBUTTONDBLCLK);
+                {
+                    let mut a = app.lock().unwrap();
+                    a.click(x, y, msg == WM_LBUTTONDBLCLK);
+                }
+                run_pending(hwnd);
             }
             0
         }
         WM_KEYDOWN => {
             if let Some(app) = APP.get() {
-                let mut a = app.lock().unwrap();
-                a.key(wp);
+                {
+                    let mut a = app.lock().unwrap();
+                    a.key(wp);
+                }
+                run_pending(hwnd);
             }
             0
         }
@@ -1585,6 +2702,8 @@ fn main() {
     let mut exit_after: Option<u64> = None;
     let mut render: Option<PathBuf> = None;
     let mut treemap = false;
+    let mut no_session = false;
+    let mut dark = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -1594,6 +2713,14 @@ fn main() {
             }
             "--treemap" => {
                 treemap = true;
+                i += 1;
+            }
+            "--dark" => {
+                dark = true;
+                i += 1;
+            }
+            "--no-session" => {
+                no_session = true;
                 i += 1;
             }
             "--exit-after-ms" => {
@@ -1612,9 +2739,10 @@ fn main() {
         }
     }
     if let Some(out) = render {
-        let mut app = App::new(0, 0, start);
+        let mut app = App::new(0, 0, 0, start, true, false);
+        app.dark = dark;
         if treemap {
-            app.view = ViewMode::Treemap;
+            app.tabs[0].panes[0].prefs.view = ViewMode::Treemap;
         }
         app.relayout(1440, 900);
         match render_to_bmp(&mut app, &out, 1440, 900) {
@@ -1625,6 +2753,11 @@ fn main() {
     }
     unsafe {
         let _ = CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED);
+        // Per-monitor-v2 awareness when available; the layout still uses
+        // fixed metrics, so scaling is a documented follow-up.
+        if SetProcessDpiAwarenessContext(-4) == 0 {
+            SetProcessDPIAware();
+        }
         let instance = GetModuleHandleW(std::ptr::null());
         let class = wide("LyfeExplorerPrototype");
         let title = wide("Explorer - LyfeOS");
@@ -1686,7 +2819,21 @@ fn main() {
             instance,
             std::ptr::null_mut(),
         );
-        let mut app = App::new(hwnd, edit, start);
+        let filter_edit = CreateWindowExW(
+            WS_EX_CLIENTEDGE,
+            wide("EDIT").as_ptr(),
+            std::ptr::null(),
+            WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL,
+            10,
+            10,
+            150,
+            22,
+            hwnd,
+            FILTER_ID as HMENU,
+            instance,
+            std::ptr::null_mut(),
+        );
+        let mut app = App::new(hwnd, edit, filter_edit, start, false, !no_session);
         let mut client = RECT::default();
         GetClientRect(hwnd, &mut client);
         app.relayout(client.w(), client.h());
@@ -1701,6 +2848,13 @@ fn main() {
         }
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, 0, 0, 0) > 0 {
+            // The EDIT children would otherwise trap Tab/Escape.
+            if msg.message == WM_KEYDOWN && (msg.hwnd == edit || msg.hwnd == filter_edit) {
+                if msg.wParam == VK_ESCAPE || msg.wParam == VK_TAB {
+                    SetFocus(hwnd);
+                    continue;
+                }
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -1743,14 +2897,14 @@ mod tests {
     fn pane_split_honours_dual_and_preview() {
         let client = RECT::new(0, 0, 1440, 900);
         let dual = pane_rects(client, true, true);
-        assert_eq!(dual[0].w(), (1440 - 300) / 2);
+        assert_eq!(dual[0].w(), (1440 - SIDEBAR_W - 300) / 2);
         assert_eq!(dual[0].right, dual[1].left);
-        assert_eq!(dual[1].w(), (1440 - 300) / 2);
+        assert_eq!(dual[1].w(), (1440 - SIDEBAR_W - 300) / 2);
         let single = pane_rects(client, false, false);
-        assert_eq!(single[0].w(), 1440);
+        assert_eq!(single[0].w(), 1440 - SIDEBAR_W);
         assert_eq!(single[1].w(), 0);
         let no_preview = pane_rects(client, true, false);
-        assert_eq!(no_preview[0].w(), 720);
+        assert_eq!(no_preview[0].w(), (1440 - SIDEBAR_W) / 2);
     }
 
     #[test]
@@ -1759,5 +2913,106 @@ mod tests {
         assert_eq!(fmt_size(1023), "1023 B");
         assert_eq!(fmt_size(1024), "1.0 KB");
         assert_eq!(fmt_size(5 * 1024 * 1024 * 1024), "5.0 GB");
+    }
+}
+
+#[cfg(test)]
+mod phase5_tests {
+    use super::*;
+
+    #[test]
+    fn selection_click_extend_and_toggle() {
+        let mut s = Selection::default();
+        s.click(3, false, false, 10);
+        assert_eq!(s.indices(), vec![3]);
+        s.click(5, false, true, 10);
+        assert_eq!(s.indices(), vec![3, 4, 5]);
+        s.click(4, true, false, 10);
+        assert_eq!(s.indices(), vec![3, 5]);
+        s.move_by(-5, false, 10);
+        assert_eq!(s.focused(), Some(0));
+        s.select_all(4);
+        assert_eq!(s.count(), 4);
+        s.retain(2);
+        assert_eq!(s.count(), 2);
+    }
+
+    fn luma(c: u32) -> f32 {
+        let r = (c & 0xFF) as f32;
+        let g = ((c >> 8) & 0xFF) as f32;
+        let b = ((c >> 16) & 0xFF) as f32;
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+
+    #[test]
+    fn lightness_inversion_is_reversible_and_flips_contrast() {
+        for c in [PAPER, INK, SKY, COBALT, LILAC, MUTED] {
+            let back = invert_lightness(invert_lightness(c));
+            for shift in [0, 8, 16] {
+                let a = ((c >> shift) & 0xFF) as i32;
+                let b = ((back >> shift) & 0xFF) as i32;
+                assert!(
+                    (a - b).abs() <= 3,
+                    "color {c:08x} channel {shift}: {a} vs {b}"
+                );
+            }
+        }
+        assert!(luma(invert_lightness(PAPER)) < luma(invert_lightness(INK)));
+    }
+
+    #[test]
+    fn saved_state_roundtrip_and_corrupt_input() {
+        let mut s = SavedState::default();
+        s.tabs.push(SavedTab {
+            left: PathBuf::from(r"C:\a"),
+            right: PathBuf::from(r"D:\b"),
+            active: 1,
+            dual: true,
+        });
+        s.bookmarks.push(PathBuf::from(r"C:\x"));
+        s.prefs.insert(
+            PathBuf::from(r"C:\a"),
+            ViewPrefs {
+                group: false,
+                sort: SortKey::Size,
+                asc: false,
+                view: ViewMode::Treemap,
+            },
+        );
+        let p = std::env::temp_dir().join(format!("lyfe-state-{}.txt", std::process::id()));
+        save_saved_state(&p, &s).unwrap();
+        let back = load_saved_state(&p);
+        assert_eq!(back.tabs.len(), 1);
+        assert_eq!(back.tabs[0].left, PathBuf::from(r"C:\a"));
+        assert_eq!(back.tabs[0].active, 1);
+        assert_eq!(back.bookmarks, vec![PathBuf::from(r"C:\x")]);
+        let v = back.prefs.get(&PathBuf::from(r"C:\a")).unwrap();
+        assert_eq!(
+            (v.group, v.sort, v.asc, v.view),
+            (false, SortKey::Size, false, ViewMode::Treemap)
+        );
+        std::fs::write(&p, b"garbage\t\t\t\npref\tonly\n").unwrap();
+        let bad = load_saved_state(&p);
+        assert!(bad.tabs.is_empty());
+        std::fs::remove_file(p).ok();
+    }
+
+    #[test]
+    fn crumbs_split_drive_and_components() {
+        let c = crumbs(Path::new(r"C:\Program Files\A"));
+        assert_eq!(c.len(), 3);
+        assert_eq!(c[0].0, "C:\\");
+        assert_eq!(c[0].1, PathBuf::from(r"C:\"));
+        assert_eq!(c[1].0, "Program Files");
+        assert_eq!(c[2].1, PathBuf::from(r"C:\Program Files\A"));
+    }
+
+    #[test]
+    fn columns_never_overlap() {
+        for width in [200, 400, 1200] {
+            let [a, b, c] = columns(RECT::new(0, 0, width, 20));
+            assert!(a.right <= b.left, "width {width}");
+            assert!(b.right <= c.left, "width {width}");
+        }
     }
 }
