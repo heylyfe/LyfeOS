@@ -1,8 +1,11 @@
 //! Single worker, single writer. Use trusted state and absolute operation paths.
-//! Journal lines are [unix_seconds,"operation","path1","path2",size,mtime] with
-//! paths encoded as four hex digits per UTF-16 unit (unused second path is
-//! empty; size/mtime empty when no identity was recorded). Version-1 lines
-//! without identity still parse but destructive undo refuses them.
+//! Journal lines are [unix_seconds,"operation","path1","path2",size,mtime,
+//! created,manifest] with paths encoded as four hex digits per UTF-16 unit
+//! (unused second path is empty; identity fields empty when not recorded).
+//! Version-1/2 lines without a file index still parse but destructive undo
+//! refuses them. The manifest field holds ';'-joined
+//! encode(relpath)~size~mtime~created entries for directories moved as one
+//! unit, validated before any restore.
 //! Recycle Bin restoration is unavailable. Delete remains a history barrier.
 //! Undo validates the destination identity before any destructive step:
 //! records that have become permanently unusable (modified/replaced target,
@@ -19,19 +22,34 @@ use std::{
 };
 use OpRecord::*;
 
-/// (size, modified-unix-nanos) of the destination when the operation
-/// completed; None for version-1 records. Full precision is required: with
-/// seconds granularity a same-size replacement written within one second
-/// would pass validation and be destroyed by undo. Identities recorded by
-/// older versions (seconds) simply fail validation and are discarded safely.
-pub type Identity = Option<(u64, i64)>;
+/// (size, mtime-nanos, created-nanos) of the destination when the operation
+/// completed; None for version-1 records. Full mtime precision is required
+/// (seconds granularity let a same-size replacement written within one
+/// second pass validation). Creation time is immutable for an object's
+/// lifetime, so it catches delete+recreate replacements that preserve size
+/// and mtime, and it identifies directories whose mtime changes whenever
+/// children come and go. Records without these fields (older versions) fail
+/// validation and are discarded safely. Residual limitation: deliberate
+/// timestamp forging (SetFileTime) can defeat validation; undo is a
+/// convenience feature, not a security boundary.
+pub type Identity = Option<(u64, i64, Option<i64>)>;
 
 #[derive(Debug)]
 pub enum OpRecord {
     Copy { src: PathBuf, dst: PathBuf, identity: Identity },
-    Move { src: PathBuf, dst: PathBuf, identity: Identity },
-    Rename { from: PathBuf, to: PathBuf, identity: Identity },
-    NewFolder { path: PathBuf },
+    Move {
+        src: PathBuf,
+        dst: PathBuf,
+        identity: Identity,
+        manifest: Option<Vec<(PathBuf, Identity)>>,
+    },
+    Rename {
+        from: PathBuf,
+        to: PathBuf,
+        identity: Identity,
+        manifest: Option<Vec<(PathBuf, Identity)>>,
+    },
+    NewFolder { path: PathBuf, identity: Identity },
     Delete { path: PathBuf },
 }
 fn encode(p: &Path) -> String {
@@ -50,16 +68,136 @@ fn decode(s: &str) -> Option<PathBuf> {
         .collect::<Option<Vec<_>>>()?;
     Some(OsString::from_wide(&units).into())
 }
-/// Current (size, mtime) identity of a path, for validation and recording.
+/// Current (size, mtime, created) identity of a path, for validation and
+/// recording.
 pub fn identity_of(p: &Path) -> Identity {
     let m = fs::symlink_metadata(p).ok()?;
-    let nanos = m
-        .modified()
-        .ok()?
-        .duration_since(UNIX_EPOCH)
-        .ok()?
-        .as_nanos() as i64;
-    Some((m.len(), nanos))
+    let nanos = |t: io::Result<SystemTime>| {
+        t.ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
+    };
+    Some((
+        m.len(),
+        nanos(m.modified()).unwrap_or(0),
+        nanos(m.created()),
+    ))
+}
+
+/// Identities of every descendant of `root`, as (relative path, identity).
+/// Captured at commit time for directories moved as one unit so undo can
+/// verify the whole tree before restoring it.
+pub fn manifest_of(root: &Path) -> Vec<(PathBuf, Identity)> {
+    let mut out = Vec::new();
+    let Ok(rd) = fs::read_dir(root) else {
+        return out;
+    };
+    for ent in rd.flatten() {
+        let p = ent.path();
+        let rel = p
+            .strip_prefix(root)
+            .map(|r| r.to_owned())
+            .unwrap_or_else(|_| p.clone());
+        out.push((rel.clone(), identity_of(&p)));
+        if ent.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            for (r, i) in manifest_of(&p) {
+                out.push((rel.join(r), i));
+            }
+        }
+    }
+    out
+}
+
+/// Whether a recorded identity still matches the current object. Files must
+/// match size and mtime; directories match on creation time instead of
+/// mtime, which changes whenever children come and go (their contents are
+/// covered by the manifest). When both sides record a creation time it must
+/// match (it catches delete+recreate replacements that preserve size and
+/// mtime); a directory without a creation time cannot be validated and is
+/// refused.
+fn identity_matches(recorded: &Identity, current: &Identity, is_dir: bool) -> bool {
+    match (recorded, current) {
+        (Some((ws, wm, wc)), Some((cs, cm, cc))) => {
+            let created_ok = match (wc, cc) {
+                (Some(w), Some(c)) => w == c,
+                _ => !is_dir,
+            };
+            if is_dir {
+                created_ok
+            } else {
+                ws == cs && wm == cm && created_ok
+            }
+        }
+        _ => false,
+    }
+}
+
+/// Whether the current tree under `root` still matches a commit-time
+/// manifest (same relative paths, same identities).
+fn manifest_matches(root: &Path, want: &[(PathBuf, Identity)]) -> bool {
+    let current = manifest_of(root);
+    if current.len() != want.len() {
+        return false;
+    }
+    let mut w = want.to_vec();
+    let mut c = current;
+    w.sort_by(|a, b| a.0.cmp(&b.0));
+    c.sort_by(|a, b| a.0.cmp(&b.0));
+    w.iter().zip(c.iter()).all(|((wp, wi), (cp, ci))| {
+        if wp != cp {
+            return false;
+        }
+        let is_dir = fs::symlink_metadata(root.join(cp))
+            .map(|m| m.is_dir())
+            .unwrap_or(false);
+        identity_matches(wi, ci, is_dir)
+    })
+}
+
+fn parse_manifest(s: &str) -> Option<Vec<(PathBuf, Identity)>> {
+    let mut out = Vec::new();
+    for entry in s.split(';') {
+        let mut fields = entry.split('~');
+        let rel = decode(fields.next()?)?;
+        let size = fields.next()?;
+        let mtime = fields.next()?;
+        let created = fields.next()?;
+        if fields.next().is_some() {
+            return None;
+        }
+        let identity = if size.is_empty() && mtime.is_empty() && created.is_empty() {
+            None
+        } else {
+            Some((
+                size.parse().ok()?,
+                mtime.parse().ok()?,
+                if created.is_empty() {
+                    None
+                } else {
+                    Some(created.parse().ok()?)
+                },
+            ))
+        };
+        out.push((rel, identity));
+    }
+    Some(out)
+}
+
+fn encode_manifest(m: &[(PathBuf, Identity)]) -> String {
+    m.iter()
+        .map(|(rel, id)| {
+            let (size, mtime, created) = match id {
+                Some((s, m, c)) => (
+                    s.to_string(),
+                    m.to_string(),
+                    c.map(|v| v.to_string()).unwrap_or_default(),
+                ),
+                None => (String::new(), String::new(), String::new()),
+            };
+            format!("{}~{size}~{mtime}~{created}", encode(rel))
+        })
+        .collect::<Vec<_>>()
+        .join(";")
 }
 impl OpRecord {
     fn fields(&self) -> (&str, &Path, &Path) {
@@ -67,13 +205,27 @@ impl OpRecord {
             Copy { src, dst, .. } => ("Copy", src, dst),
             Move { src, dst, .. } => ("Move", src, dst),
             Rename { from, to, .. } => ("Rename", from, to),
-            NewFolder { path } => ("NewFolder", path, Path::new("")),
+            NewFolder { path, .. } => ("NewFolder", path, Path::new("")),
             Delete { path } => ("Delete", path, Path::new("")),
         }
     }
     fn identity(&self) -> Identity {
         match self {
-            Copy { identity, .. } | Move { identity, .. } | Rename { identity, .. } => *identity,
+            Copy { identity, .. }
+            | Move { identity, .. }
+            | Rename { identity, .. }
+            | NewFolder { identity, .. } => *identity,
+            _ => None,
+        }
+    }
+    fn manifest(&self) -> Option<&Vec<(PathBuf, Identity)>> {
+        match self {
+            Move {
+                manifest: Some(m), ..
+            }
+            | Rename {
+                manifest: Some(m), ..
+            } => Some(m),
             _ => None,
         }
     }
@@ -94,26 +246,48 @@ impl OpRecord {
         let op = parts.next()?;
         let src = decode(parts.next()?)?;
         let dst = decode(parts.next()?)?;
-        // Optional version-2 identity fields.
+        // Optional identity fields: v2 added size+mtime, v3 added the file
+        // index and the directory manifest.
         let size_s = parts.next();
         let mtime_s = parts.next();
+        let created_s = parts.next();
+        let manifest_s = parts.next();
         if parts.next().is_some() || !src.is_absolute() {
             return None;
         }
         let identity = match (size_s, mtime_s) {
             (None, None) => None,
             (Some(""), Some("")) => None,
-            (Some(s), Some(m)) => Some((s.parse().ok()?, m.parse().ok()?)),
+            (Some(s), Some(m)) => {
+                let created = match created_s {
+                    None | Some("") => None,
+                    Some(c) => Some(c.parse().ok()?),
+                };
+                Some((s.parse().ok()?, m.parse().ok()?, created))
+            }
             _ => return None,
         };
-        // Version-2 lines carry quoted identity fields; version-1 lines have
-        // only the three operation fields.
+        let manifest = match manifest_s {
+            None | Some("") => None,
+            Some(m) => Some(parse_manifest(m)?),
+        };
         let record = match op {
-            "Copy" if dst.is_absolute() => Copy { src, dst, identity },
-            "Move" if dst.is_absolute() => Move { src, dst, identity },
-            "Rename" if dst.is_absolute() => Rename { from: src, to: dst, identity },
-            "NewFolder" if dst.as_os_str().is_empty() && identity.is_none() => NewFolder { path: src },
-            "Delete" if dst.as_os_str().is_empty() && identity.is_none() => Delete { path: src },
+            "Copy" if dst.is_absolute() && manifest.is_none() => Copy { src, dst, identity },
+            "Move" if dst.is_absolute() => Move { src, dst, identity, manifest },
+            "Rename" if dst.is_absolute() => Rename {
+                from: src,
+                to: dst,
+                identity,
+                manifest,
+            },
+            "NewFolder" if dst.as_os_str().is_empty() && manifest.is_none() => {
+                NewFolder { path: src, identity }
+            }
+            "Delete"
+                if dst.as_os_str().is_empty() && identity.is_none() && manifest.is_none() =>
+            {
+                Delete { path: src }
+            }
             _ => return None,
         };
         Some((ts.parse().ok()?, record))
@@ -146,12 +320,17 @@ impl UndoJournal {
         let mut data = String::new();
         for (ts, r) in &self.records {
             let (op, a, b) = r.fields();
-            let (size, mtime) = match r.identity() {
-                Some((s, m)) => (s.to_string(), m.to_string()),
-                None => (String::new(), String::new()),
+            let (size, mtime, created) = match r.identity() {
+                Some((s, m, c)) => (
+                    s.to_string(),
+                    m.to_string(),
+                    c.map(|v| v.to_string()).unwrap_or_default(),
+                ),
+                None => (String::new(), String::new(), String::new()),
             };
+            let manifest = r.manifest().map(|m| encode_manifest(m)).unwrap_or_default();
             data.push_str(&format!(
-                "[{ts},\"{op}\",\"{}\",\"{}\",\"{size}\",\"{mtime}\"]\n",
+                "[{ts},\"{op}\",\"{}\",\"{}\",\"{size}\",\"{mtime}\",\"{created}\",\"{manifest}\"]\n",
                 encode(a),
                 encode(b)
             ));
@@ -205,15 +384,34 @@ impl UndoJournal {
             Delete { .. } => {
                 return Err("cannot undo recycle: Recycle Bin restore is unavailable".into())
             }
-            NewFolder { path } => match fs::remove_dir(path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    self.records.pop();
-                    self.save().map_err(|e| e.to_string())?;
-                    return Ok(format!("Undid {description} (folder already gone)"));
+            NewFolder { path, identity } => {
+                match fs::symlink_metadata(path) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                        self.records.pop();
+                        self.save().map_err(|e| e.to_string())?;
+                        return Ok(format!("Undid {description} (folder already gone)"));
+                    }
+                    Err(e) => return Err(format!("Cannot inspect {}: {e}", path.display())),
+                    Ok(_) => {}
                 }
-                Err(e) => return Err(format!("Cannot remove folder (must be empty): {e}")),
-            },
+                // Never remove a folder that was deleted and recreated after
+                // the operation: only the same object (file index) may go.
+                if !identity_matches(identity, &identity_of(path), true) {
+                    return self.discard_last(format!(
+                        "{} was deleted and recreated after the operation",
+                        path.display()
+                    ));
+                }
+                match fs::remove_dir(path) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                        self.records.pop();
+                        self.save().map_err(|e| e.to_string())?;
+                        return Ok(format!("Undid {description} (folder already gone)"));
+                    }
+                    Err(e) => return Err(format!("Cannot remove folder (must be empty): {e}")),
+                }
+            }
             Copy { dst, .. } => {
                 match fs::symlink_metadata(dst) {
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -224,25 +422,32 @@ impl UndoJournal {
                     Err(e) => return Err(format!("Cannot inspect {}: {e}", dst.display())),
                     Ok(_) => {}
                 }
-                match identity {
-                    None => {
-                        return self.discard_last(format!(
-                            "No identity recorded for {}",
-                            dst.display()
-                        ))
-                    }
-                    Some(want) => {
-                        if identity_of(dst) != Some(want) {
-                            return self.discard_last(format!(
-                                "{} was modified or replaced after the copy",
-                                dst.display()
-                            ));
-                        }
-                    }
+                if identity.is_none() {
+                    return self.discard_last(format!(
+                        "No identity recorded for {}",
+                        dst.display()
+                    ));
+                }
+                if !identity_matches(&identity, &identity_of(dst), false) {
+                    return self.discard_last(format!(
+                        "{} was modified or replaced after the copy",
+                        dst.display()
+                    ));
                 }
                 fs::remove_file(dst).map_err(|e| format!("Cannot remove copied file: {e}"))?;
             }
-            Move { src, dst, .. } | Rename { from: src, to: dst, .. } => {
+            Move {
+                src,
+                dst,
+                manifest,
+                ..
+            }
+            | Rename {
+                from: src,
+                to: dst,
+                manifest,
+                ..
+            } => {
                 match fs::symlink_metadata(src) {
                     Ok(_) => {
                         return Err(format!("Destination already exists: {}", src.display()))
@@ -266,23 +471,40 @@ impl UndoJournal {
                     Err(e) => return Err(format!("Cannot inspect {}: {e}", dst.display())),
                     Ok(_) => {}
                 }
-                match identity {
-                    None => {
+                if identity.is_none() {
+                    return self.discard_last(format!(
+                        "No identity recorded for {}",
+                        dst.display()
+                    ));
+                }
+                let dst_is_dir = fs::symlink_metadata(dst).map(|m| m.is_dir()).unwrap_or(false);
+                if !identity_matches(&identity, &identity_of(dst), dst_is_dir) {
+                    return self.discard_last(format!(
+                        "{} was modified or replaced after the operation",
+                        dst.display()
+                    ));
+                }
+                if let Some(want) = manifest {
+                    if !manifest_matches(dst, want) {
                         return self.discard_last(format!(
-                            "No identity recorded for {}",
+                            "{} or its contents changed after the operation",
                             dst.display()
-                        ))
-                    }
-                    Some(want) => {
-                        if identity_of(dst) != Some(want) {
-                            return self.discard_last(format!(
-                                "{} was modified or replaced after the operation",
-                                dst.display()
-                            ));
-                        }
+                        ));
                     }
                 }
-                match fs::rename(dst, src) {
+                // Non-overwriting restore: reserve the source path first so a
+                // file created between the absence check and the rename is
+                // never overwritten. Directories keep check-then-rename (the
+                // residual race is documented); a failed rename removes the
+                // reserve again.
+                if !dst_is_dir && fs::File::create_new(src).is_err() {
+                    return Err(format!("Destination already exists: {}", src.display()));
+                }
+                let result = fs::rename(dst, src);
+                if result.is_err() && !dst_is_dir {
+                    let _ = fs::remove_file(src);
+                }
+                match result {
                     Ok(()) => {}
                     Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
                         return self.discard_last(
@@ -312,9 +534,18 @@ mod tests {
         let src = d.join("a,猫");
         let dst = d.join("b");
         for make in [
-            (|s: PathBuf, t: PathBuf, i: Identity| Move { src: s, dst: t, identity: i })
-                as fn(PathBuf, PathBuf, Identity) -> OpRecord,
-            |s, t, i| Rename { from: s, to: t, identity: i },
+            (|s: PathBuf, t: PathBuf, i: Identity| Move {
+                src: s,
+                dst: t,
+                identity: i,
+                manifest: None,
+            }) as fn(PathBuf, PathBuf, Identity) -> OpRecord,
+            |s, t, i| Rename {
+                from: s,
+                to: t,
+                identity: i,
+                manifest: None,
+            },
         ] {
             fs::write(&src, b"abc").unwrap();
             fs::rename(&src, &dst).unwrap();
@@ -339,7 +570,11 @@ mod tests {
         let path = d.join("sub");
         fs::create_dir(&path).unwrap();
         let mut j = UndoJournal::new(&d).unwrap();
-        j.push(NewFolder { path: path.clone() }).unwrap();
+        j.push(NewFolder {
+            path: path.clone(),
+            identity: ident(&path),
+        })
+        .unwrap();
         let dst = path.join("file");
         fs::write(&dst, b"x").unwrap();
         assert!(j.undo_last().unwrap_err().contains("empty"));
@@ -396,6 +631,7 @@ mod tests {
             src: src.clone(),
             dst: dst.clone(),
             identity: ident(&dst),
+            manifest: None,
         })
         .unwrap();
         let err = j.undo_last().unwrap_err();

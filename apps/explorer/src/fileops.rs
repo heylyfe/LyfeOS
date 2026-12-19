@@ -14,6 +14,8 @@ use std::{
     thread::{self, JoinHandle},
 };
 
+use crate::undo::{identity_of, manifest_of, Identity};
+
 const CHUNK: usize = 256 * 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConflictPolicy {
@@ -38,6 +40,19 @@ pub enum Outcome {
     Skipped,
     Failed(String),
 }
+/// A transfer that committed, with the destination identity captured at
+/// commit time on the worker thread. Capturing later (after the whole job
+/// joins) could record a user replacement made while a later file was still
+/// transferring, authorizing its own deletion by undo.
+#[derive(Clone, Debug)]
+pub struct Committed {
+    pub src: PathBuf,
+    pub dst: PathBuf,
+    pub identity: Identity,
+    /// Relative-path identities when a whole directory moved as one unit.
+    pub manifest: Option<Vec<(PathBuf, Identity)>>,
+}
+
 #[derive(Debug)]
 pub enum Progress {
     FileStarted {
@@ -53,6 +68,7 @@ pub enum Progress {
     },
     FileDone {
         index: usize,
+        committed: Option<Committed>,
     },
     Completed {
         report: ConflictReport,
@@ -153,6 +169,13 @@ fn subtree_len(e: &Entry) -> u64 {
     match &e.children {
         Some(children) => children.iter().map(subtree_len).sum(),
         None => e.len,
+    }
+}
+
+fn subtree_files(e: &Entry) -> usize {
+    match &e.children {
+        Some(children) => children.iter().map(subtree_files).sum(),
+        None => 1,
     }
 }
 
@@ -257,7 +280,7 @@ impl Worker {
             name: e.src.file_name().unwrap().to_string_lossy().into_owned(),
         });
     }
-    fn finish(&mut self, e: &Entry, dst: &Path, renamed: bool, skip: bool) {
+    fn finish(&mut self, e: &Entry, dst: &Path, renamed: bool, skip: bool, weight: usize) {
         let index = self.report.files.len();
         let outcome = if skip {
             Outcome::Skipped
@@ -266,9 +289,25 @@ impl Worker {
         } else {
             Outcome::Copied(dst.into())
         };
+        // Identity and manifest are captured now, at commit time, on this
+        // worker thread - never re-stated after the job joins.
+        let committed = if skip {
+            None
+        } else {
+            Some(Committed {
+                src: e.src.clone(),
+                dst: dst.to_owned(),
+                identity: identity_of(dst),
+                manifest: if e.children.is_some() {
+                    Some(manifest_of(dst))
+                } else {
+                    None
+                },
+            })
+        };
         self.report.files.push((e.src.clone(), outcome));
-        self.progress(index + 1);
-        let _ = self.tx.send(Progress::FileDone { index });
+        self.progress(index + weight);
+        let _ = self.tx.send(Progress::FileDone { index, committed });
     }
     // A whole directory was renamed or skipped as a unit. A renamed directory
     // moves as one rename operation, so it is recorded as a single root entry:
@@ -278,7 +317,7 @@ impl Worker {
         if renamed && e.children.is_some() {
             self.begin(e);
             self.bytes += subtree_len(e);
-            self.finish(e, dst, true, false);
+            self.finish(e, dst, true, false, subtree_files(e));
             return;
         }
         if let Some(children) = &e.children {
@@ -295,7 +334,7 @@ impl Worker {
             if !skip {
                 self.bytes += e.len
             }
-            self.finish(e, dst, renamed, skip)
+            self.finish(e, dst, renamed, skip, 1)
         }
     }
     // Returns false if skipped descendants must remain in the source directory.
@@ -365,10 +404,12 @@ impl Worker {
         }
         self.begin(e);
         self.copy(e, &dst, existing.is_some())?;
+        // Record the commit before removing the source: if the removal
+        // fails, the destination still exists and must be journaled.
+        self.finish(e, &dst, renamed, false, 1);
         if self.moving {
             fs::remove_file(&e.src)?
         }
-        self.finish(e, &dst, renamed, false);
         Ok(true)
     }
     fn copy(&mut self, e: &Entry, dst: &Path, replace: bool) -> io::Result<()> {
@@ -619,7 +660,7 @@ mod tests {
         // Wait until the small file has completed, then cancel during b.txt.
         let mut saw_a = false;
         while let Ok(p) = rx.recv() {
-            if let Progress::FileDone { index: 0 } = p {
+            if let Progress::FileDone { index: 0, .. } = p {
                 saw_a = true;
                 c.cancel();
                 break;

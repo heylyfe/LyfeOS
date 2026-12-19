@@ -392,13 +392,10 @@ struct JournalEntry {
     src: PathBuf,
     dst: PathBuf,
     identity: undo::Identity,
+    manifest: Option<Vec<(PathBuf, undo::Identity)>>,
     is_move: bool,
 }
 
-/// Converts a job report into undo journal entries, capturing destination
-/// identities. Runs on the forwarder thread (never the UI thread). Completed
-/// transfers are included on every terminal path - success, failure and
-/// cancellation - so no completed work is ever left unjournaled.
 /// Maps a journal entry to its undo record. Move vs copy is decided by the
 /// job kind, not the per-file outcome: the engine cannot distinguish a
 /// same-volume rename from a copy in the outcome enum.
@@ -408,6 +405,7 @@ fn journal_record(e: &JournalEntry) -> undo::OpRecord {
             src: e.src.clone(),
             dst: e.dst.clone(),
             identity: e.identity,
+            manifest: e.manifest.clone(),
         }
     } else {
         undo::OpRecord::Copy {
@@ -418,21 +416,18 @@ fn journal_record(e: &JournalEntry) -> undo::OpRecord {
     }
 }
 
-fn journal_entries(report: &fileops::ConflictReport, is_move: bool) -> Vec<JournalEntry> {
-    let mut entries = Vec::new();
-    for (src, outcome) in &report.files {
-        let dst = match outcome {
-            fileops::Outcome::Copied(d) | fileops::Outcome::RenamedTo(d) => d,
-            _ => continue,
-        };
-        entries.push(JournalEntry {
-            src: src.clone(),
-            dst: dst.clone(),
-            identity: undo::identity_of(dst),
-            is_move,
-        });
+/// Maps one engine commit to its undo journal entry. The identity and
+/// manifest were captured by the engine at commit time on the worker
+/// thread, so a user replacement made while a later file transfers cannot
+/// authorize its own deletion (review must-fix: delayed identity capture).
+fn journal_entry_from_committed(c: &fileops::Committed, is_move: bool) -> JournalEntry {
+    JournalEntry {
+        src: c.src.clone(),
+        dst: c.dst.clone(),
+        identity: c.identity,
+        manifest: c.manifest.clone(),
+        is_move,
     }
-    entries
 }
 
 /// A modal/shell action that must run outside the App lock (they pump Windows
@@ -2139,9 +2134,9 @@ impl App {
         }
     }
 
-    /// Journals the completed transfers of a finished job. `entries` come from
-    /// the forwarder thread, which captured destination identities off the UI
-    /// thread; this only pushes in-memory records (flushed outside the lock).
+    /// Journals completed transfers as they commit. `entries` come from the
+    /// forwarder thread with identities captured at commit time on the engine
+    /// worker; this only pushes in-memory records (flushed outside the lock).
     fn apply_op_report(&mut self, entries: Vec<JournalEntry>) {
         let mut n = 0usize;
         for e in entries {
@@ -2158,6 +2153,10 @@ impl App {
     }
 
     fn update_filter(&mut self) {
+        // GetWindowTextW sends WM_GETTEXT to the edit control, whose window
+        // proc is the system edit proc; it never calls back into our WndProc,
+        // so this read cannot re-enter the App lock (unlike SetWindowTextW,
+        // which raises EN_CHANGE on the parent).
         let mut buf = [0u16; 512];
         let n = unsafe { GetWindowTextW(self.filter_edit, buf.as_mut_ptr(), buf.len() as i32) };
         let text = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
@@ -2280,6 +2279,8 @@ impl App {
     }
 
     fn address_go(&mut self) {
+        // See update_filter: WM_GETTEXT is handled by the edit control's own
+        // proc and cannot re-enter the App lock.
         let mut buf = [0u16; 1024];
         let n = unsafe { GetWindowTextW(self.edit, buf.as_mut_ptr(), buf.len() as i32) };
         let text = String::from_utf16_lossy(&buf[..n.max(0) as usize])
@@ -4530,7 +4531,9 @@ impl App {
                 self.relayout(self.client.w(), self.client.h());
             }
             Action::OpenFile(path) => {
-                queue_recent(path.clone());
+                // Recent queuing happens in run_pending outside the App lock;
+                // doing it here would re-lock the mutex this handler runs
+                // under (review must-fix: deterministic UI deadlock).
                 self.pending = Some(PendingOp::Open(path));
             }
             Action::ToggleRecent => {
@@ -5151,7 +5154,10 @@ fn run_pending(hwnd: HWND) {
                 }
                 let status = match std::fs::create_dir(&target) {
                     Ok(()) => {
-                        queue_journal(undo::OpRecord::NewFolder { path: target.clone() });
+                        queue_journal(undo::OpRecord::NewFolder {
+                            path: target.clone(),
+                            identity: undo::identity_of(&target),
+                        });
                         format!("Created {}", target.display())
                     }
                     Err(e) => format!("Could not create {}: {e}", target.display()),
@@ -5166,6 +5172,11 @@ fn run_pending(hwnd: HWND) {
                             from: old.clone(),
                             to: new.clone(),
                             identity: undo::identity_of(new),
+                            manifest: if new.is_dir() {
+                                Some(undo::manifest_of(new))
+                            } else {
+                                None
+                            },
                         });
                         format!("Renamed to {}", new.display())
                     }
@@ -5224,6 +5235,23 @@ fn run_pending(hwnd: HWND) {
                             | fileops::Progress::Failed { .. }
                             | fileops::Progress::Cancelled { .. }
                     );
+                    // Journal each committed transfer immediately (the UI
+                    // thread flushes the journal outside the lock after every
+                    // drain), so shutdown or a blocked worker cannot lose
+                    // completed work, and the commit-time identity cannot be
+                    // superseded by a later user replacement.
+                    if let fileops::Progress::FileDone {
+                        committed: Some(c),
+                        ..
+                    } = &p
+                    {
+                        let entry = journal_entry_from_committed(c, is_move);
+                        shared
+                            .done
+                            .lock()
+                            .unwrap()
+                            .push(Completion::OpReport(vec![entry]));
+                    }
                     shared.done.lock().unwrap().push(Completion::OpEvent(p));
                     unsafe {
                         PostMessageW(hwnd, WM_APP_ASYNC, 0, 0);
@@ -5232,18 +5260,9 @@ fn run_pending(hwnd: HWND) {
                         break;
                     }
                 }
-                // The handle always returns the (possibly partial) report, so
-                // transfers completed before a cancel or failure are journaled
-                // too. Destination identities are captured here, off the UI
-                // thread, for safe undo validation.
-                let report = handle.join().ok().flatten();
-                let entries = report
-                    .as_ref()
-                    .map(|r| journal_entries(r, is_move))
-                    .unwrap_or_default();
-                if !entries.is_empty() {
-                    shared.done.lock().unwrap().push(Completion::OpReport(entries));
-                }
+                // Join off the UI thread; the report is status-only now that
+                // journaling happens per commit.
+                let _ = handle.join();
                 shared.done.lock().unwrap().push(Completion::OpFinished);
                 done.store(true, Ordering::SeqCst);
                 unsafe {
@@ -5535,8 +5554,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if let Some(d) = &done {
                 wait_for_job(d, std::time::Duration::from_millis(2000));
             }
-            // Collect final completions (OpReport/OpFinished) so transfers that
-            // completed during the wait are journaled before exit.
+            // Collect final completions (OpReport/OpFinished). Completed
+            // transfers were already journaled per commit; this picks up
+            // anything that committed during the bounded wait.
             let state = if let Some(app) = APP.get() {
                 let mut a = app.lock().unwrap();
                 a.drain_async();
@@ -6432,7 +6452,8 @@ mod hdrop_tests {
 mod datasafety_tests {
     //! Regression tests for the independent-review must-fix items:
     //! undo identity validation, directory/cross-volume undo, partial
-    //! completion journaling, and the bounded shutdown wait.
+    //! completion journaling, commit-time identity capture, and the
+    //! bounded shutdown wait.
     use super::*;
     use std::sync::atomic::AtomicBool;
 
@@ -6443,40 +6464,111 @@ mod datasafety_tests {
         p
     }
 
+    /// Every committed transfer in a job's event stream, in order.
+    fn committed_of(events: &[fileops::Progress]) -> Vec<fileops::Committed> {
+        events
+            .iter()
+            .filter_map(|p| match p {
+                fileops::Progress::FileDone {
+                    committed: Some(c),
+                    ..
+                } => Some(c.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     #[test]
-    fn journal_entries_cover_every_terminal_path() {
-        let d = tmp("entries");
+    fn committed_events_carry_commit_time_identity() {
+        let d = tmp("events");
         let a = d.join("a.txt");
         let b = d.join("b.txt");
         std::fs::write(&a, b"aaa").unwrap();
         std::fs::write(&b, b"bbb").unwrap();
-        let mut report = fileops::ConflictReport::default();
-        report
-            .files
-            .push((d.join("src-a"), fileops::Outcome::Copied(a.clone())));
-        report
-            .files
-            .push((d.join("src-b"), fileops::Outcome::RenamedTo(b.clone())));
-        report.files.push((d.join("src-c"), fileops::Outcome::Skipped));
-        report.files.push((
-            d.join("src-d"),
-            fileops::Outcome::Failed("io error".into()),
-        ));
-        let entries = journal_entries(&report, true);
-        // Only completed transfers are journaled; skipped/failed are not.
-        assert_eq!(entries.len(), 2);
-        assert!(entries.iter().all(|e| e.is_move));
-        // Identities are captured for safe undo validation.
-        for e in &entries {
-            assert_eq!(e.identity, undo::identity_of(&e.dst));
-            assert!(e.identity.is_some());
+        let out = d.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        // A pre-existing destination forces a Skip for b.
+        std::fs::write(out.join("b.txt"), b"old").unwrap();
+        let job = fileops::Job {
+            sources: vec![a.clone(), b.clone()],
+            dest_dir: out.clone(),
+            policy: fileops::ConflictPolicy::Skip,
+            is_move: false,
+        };
+        let (h, rx) = fileops::start_job(job, fileops::CancellationToken::new());
+        let events: Vec<_> = rx.into_iter().collect();
+        let _ = h.join();
+        let committed = committed_of(&events);
+        // Only the completed transfer commits; the skipped one never does.
+        assert_eq!(committed.len(), 1);
+        let c = &committed[0];
+        assert_eq!(c.dst, out.join("a.txt").canonicalize().unwrap());
+        // Identity was captured at commit time and still matches the file.
+        assert_eq!(c.identity, undo::identity_of(&c.dst));
+        assert!(c.identity.is_some());
+        assert!(c.manifest.is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn commit_time_identity_survives_later_replacement() {
+        // Review must-fix: identities captured after the job joins can record
+        // a user replacement made while a later file was still transferring,
+        // authorizing its own deletion by undo.
+        let d = tmp("commitid");
+        let a = d.join("a.txt");
+        let big = d.join("big.bin");
+        std::fs::write(&a, b"original-A").unwrap();
+        std::fs::write(&big, vec![7u8; 64 * 1024 * 1024]).unwrap();
+        let out = d.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let job = fileops::Job {
+            sources: vec![a.clone(), big.clone()],
+            dest_dir: out.clone(),
+            policy: fileops::ConflictPolicy::Skip,
+            is_move: false,
+        };
+        let token = fileops::CancellationToken::new();
+        let (h, rx) = fileops::start_job(job, token.clone());
+        // Wait until a.txt commits, then replace it at the destination while
+        // big.bin is still transferring.
+        let mut committed_a: Option<fileops::Committed> = None;
+        while let Ok(p) = rx.recv() {
+            if let fileops::Progress::FileDone {
+                committed: Some(c),
+                ..
+            } = &p
+            {
+                if c.src.ends_with("a.txt") {
+                    committed_a = Some(c.clone());
+                    break;
+                }
+            }
         }
+        let c = committed_a.expect("a.txt must commit first");
+        let dst_a = out.join("a.txt");
+        std::fs::write(&dst_a, b"REPLACED-A").unwrap(); // same size, new content
+        token.cancel();
+        let _rest: Vec<_> = rx.into_iter().collect();
+        let _ = h.join();
+        // The recorded identity is the commit-time one, not the replacement's.
+        assert_ne!(c.identity, undo::identity_of(&c.dst));
+        // Journaling that record and pressing undo must refuse, preserving
+        // the user's replacement.
+        let state = d.join("state");
+        let mut j = undo::UndoJournal::new(&state).unwrap();
+        let entry = journal_entry_from_committed(&c, false);
+        j.push(journal_record(&entry)).unwrap();
+        let err = j.undo_last().unwrap_err();
+        assert!(err.contains("modified or replaced"), "{err}");
+        assert_eq!(std::fs::read(&dst_a).unwrap(), b"REPLACED-A");
         let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
     fn directory_move_single_root_record_undoes_whole_tree() {
-        // Engine same-volume directory move must produce ONE root record...
+        // A same-volume directory move must commit ONE root record with a
+        // manifest, and the real journal pipeline must undo the whole tree.
         let d = tmp("dirtree");
         let src = d.join("tree");
         std::fs::create_dir_all(src.join("sub")).unwrap();
@@ -6503,28 +6595,65 @@ mod datasafety_tests {
             "directory move must record a single root entry: {:?}",
             report.files
         );
-        // The engine reports canonicalized (verbatim) paths.
+        let committed = committed_of(&events);
+        assert_eq!(committed.len(), 1, "one commit event for the whole tree");
+        let c = &committed[0];
         let dst = out.join("tree").canonicalize().unwrap();
-        assert!(matches!(
-            report.files[0].1,
-            fileops::Outcome::RenamedTo(ref p) if *p == dst
-        ));
+        assert_eq!(c.dst, dst);
+        let manifest = c.manifest.as_ref().expect("directory commit carries a manifest");
+        assert_eq!(manifest.len(), 3); // sub, sub/one.txt, two.txt
         assert!(!src.exists() && dst.join("sub/one.txt").exists());
 
-        // ...and the real journal pipeline must turn that report into a
-        // single root record that undoes the whole tree.
-        let entries = journal_entries(&report, true);
-        assert_eq!(entries.len(), 1, "expected one root journal entry");
         let state = d.join("state");
         let mut j = undo::UndoJournal::new(&state).unwrap();
-        for e in &entries {
-            j.push(journal_record(e)).unwrap();
-        }
+        let entry = journal_entry_from_committed(c, true);
+        j.push(journal_record(&entry)).unwrap();
+        drop(j);
+        // Reload from disk: the manifest must survive the journal roundtrip.
+        let mut j = undo::UndoJournal::new(&state).unwrap();
         let msg = j.undo_last().unwrap();
         assert!(msg.contains("Undid"), "{msg}");
         assert_eq!(std::fs::read(src.join("sub/one.txt")).unwrap(), b"1");
         assert_eq!(std::fs::read(src.join("two.txt")).unwrap(), b"2");
         assert!(!dst.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn directory_manifest_mismatch_is_refused() {
+        // Review must-fix: editing a nested file need not change the root
+        // directory's mtime; the commit-time manifest must catch it.
+        let d = tmp("manifest");
+        let src = d.join("tree");
+        std::fs::create_dir_all(src.join("sub")).unwrap();
+        std::fs::write(src.join("sub/one.txt"), b"1").unwrap();
+        let out = d.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let job = fileops::Job {
+            sources: vec![src.clone()],
+            dest_dir: out.clone(),
+            policy: fileops::ConflictPolicy::Skip,
+            is_move: true,
+        };
+        let (h, rx) = fileops::start_job(job, fileops::CancellationToken::new());
+        let events: Vec<_> = rx.into_iter().collect();
+        let _ = h.join();
+        let committed = committed_of(&events);
+        assert_eq!(committed.len(), 1);
+        let dst = out.join("tree").canonicalize().unwrap();
+
+        let state = d.join("state");
+        let mut j = undo::UndoJournal::new(&state).unwrap();
+        let entry = journal_entry_from_committed(&committed[0], true);
+        j.push(journal_record(&entry)).unwrap();
+        // The user edits a nested file after the move.
+        std::fs::write(dst.join("sub/one.txt"), b"EDITED").unwrap();
+        let err = j.undo_last().unwrap_err();
+        assert!(err.contains("contents changed"), "{err}");
+        // The tree stays at the destination with the edit intact.
+        assert_eq!(std::fs::read(dst.join("sub/one.txt")).unwrap(), b"EDITED");
+        assert!(!src.exists());
+        assert!(!j.can_undo());
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -6550,6 +6679,7 @@ mod datasafety_tests {
             src: src.clone(),
             dst: dst.clone(),
             identity: undo::identity_of(&dst),
+            manifest: None,
         })
         .unwrap();
         let err = j.undo_last().unwrap_err();
@@ -6579,14 +6709,39 @@ mod datasafety_tests {
             src: src.clone(),
             dst: dst.clone(),
             identity: undo::identity_of(&dst),
+            manifest: None,
         })
         .unwrap();
-        // User replaces the moved file after the operation.
+        // User replaces the moved file after the operation (same size).
         std::fs::write(&dst, b"REPLACED").unwrap();
         let err = j.undo_last().unwrap_err();
         assert!(err.contains("modified or replaced"), "{err}");
         assert_eq!(std::fs::read(&dst).unwrap(), b"REPLACED");
         assert!(!src.exists(), "undo must not recreate the source");
+        assert!(!j.can_undo());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn newfolder_recreate_is_refused() {
+        // Review must-fix: NewFolder undo used to remove any empty folder at
+        // the path, including an unrelated replacement.
+        let d = tmp("newfolder");
+        let path = d.join("made");
+        std::fs::create_dir(&path).unwrap();
+        let state = d.join("state");
+        let mut j = undo::UndoJournal::new(&state).unwrap();
+        j.push(undo::OpRecord::NewFolder {
+            path: path.clone(),
+            identity: undo::identity_of(&path),
+        })
+        .unwrap();
+        // User deletes the folder and recreates an unrelated one at the path.
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let err = j.undo_last().unwrap_err();
+        assert!(err.contains("recreated"), "{err}");
+        assert!(path.exists(), "the replacement folder must survive");
         assert!(!j.can_undo());
         let _ = std::fs::remove_dir_all(&d);
     }
