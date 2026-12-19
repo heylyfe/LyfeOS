@@ -10,6 +10,7 @@
 //! storage mode is designed but not implemented; see EXPLORER_P0P1_REPORT.md.
 
 mod win32;
+mod fileops;
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
