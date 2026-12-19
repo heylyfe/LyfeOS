@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use lyfe_storage::engine::{ScanSummary, StorageEngine};
+use lyfe_storage::explorer::{now_filetime, ExplorerStorage};
 use lyfe_storage::mft::MftTable;
 use lyfe_storage::model::{Metric, Tree};
 use lyfe_storage::treemap::{squarify, Rect};
@@ -23,6 +24,8 @@ fn usage() {
          folder-size <cache> <path> [--metric logical|allocated|physical] [--repeat N]\n\
          largest <cache> <path> [N]\n\
          refresh-status <cache> <path>\n\
+         refresh <cache> <path>\n\
+         demo <cache> <path> [logical|allocated|physical]\n\
          usn <path>\n\
          treemap [N]"
     );
@@ -89,6 +92,8 @@ fn main() -> std::process::ExitCode {
         "largest" => cmd_largest(&args),
         "usn" => cmd_usn(&args),
         "refresh-status" => cmd_refresh_status(&args),
+        "refresh" => cmd_refresh(&args),
+        "demo" => cmd_demo(&args),
         "treemap" => cmd_treemap(&args),
         other => {
             eprintln!("unknown command: {other}");
@@ -208,7 +213,6 @@ fn cmd_scan(args: &[String]) -> std::process::ExitCode {
         );
     }
     if let Some(c) = cache {
-        engine.stamp_journal(&path);
         match engine.save_cache(&c) {
             Ok(()) => println!("cache: saved {}", c.display()),
             Err(e) => eprintln!("cache: {e}"),
@@ -411,6 +415,37 @@ fn cmd_refresh_status(args: &[String]) -> std::process::ExitCode {
     std::process::ExitCode::SUCCESS
 }
 
+fn cmd_refresh(args: &[String]) -> std::process::ExitCode {
+    let (Some(cache), Some(path)) = (args.get(1), args.get(2)) else {
+        usage();
+        return std::process::ExitCode::from(2);
+    };
+    let mut engine = StorageEngine::new();
+    if let Err(e) = engine.load_cache(Path::new(cache)) {
+        eprintln!("cache: {e}");
+        return std::process::ExitCode::from(2);
+    }
+    let outcome = engine.refresh_from_journal(
+        Path::new(path),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(Progress::default()),
+        lyfe_storage::walk::WalkOptions::default(),
+    );
+    println!("{outcome:?}");
+    if matches!(
+        outcome,
+        lyfe_storage::engine::RefreshOutcome::Applied { .. }
+            | lyfe_storage::engine::RefreshOutcome::UpToDate
+    ) {
+        if let Err(e) = engine.save_cache(Path::new(cache)) {
+            eprintln!("cache: {e}");
+            return std::process::ExitCode::from(2);
+        }
+        println!("cache updated: {cache}");
+    }
+    std::process::ExitCode::SUCCESS
+}
+
 fn cmd_usn(args: &[String]) -> std::process::ExitCode {
     let Some(path) = args.get(1) else {
         usage();
@@ -441,6 +476,63 @@ fn cmd_usn(args: &[String]) -> std::process::ExitCode {
             std::process::ExitCode::from(1)
         }
     }
+}
+
+fn cmd_demo(args: &[String]) -> std::process::ExitCode {
+    let (Some(cache), Some(path)) = (args.get(1), args.get(2)) else {
+        usage();
+        return std::process::ExitCode::from(2);
+    };
+    let m = args.get(3).map(|s| metric(s)).unwrap_or(Metric::Logical);
+    let mut engine = StorageEngine::new();
+    if let Err(e) = engine.load_cache(Path::new(cache)) {
+        eprintln!("cache: {e}");
+        return std::process::ExitCode::from(2);
+    }
+    let ex = ExplorerStorage::from_engine(engine, PathBuf::from("."));
+    let p = Path::new(path);
+    let Some(s) = ex.folder_summary(p) else {
+        eprintln!("path not in cache: {path}");
+        return std::process::ExitCode::from(1);
+    };
+    println!(
+        "folder: {}\n  logical={} allocated={} physical={} files={} folders={}",
+        s.path.display(),
+        s.logical,
+        s.allocated,
+        s.physical,
+        s.files,
+        s.folders
+    );
+    println!("children ({m:?}, largest first):");
+    for c in ex.children(p, m).into_iter().take(8) {
+        println!(
+            "  {:>14} {} {}",
+            c.size,
+            if c.is_dir { "dir " } else { "file" },
+            c.name
+        );
+    }
+    let cells = ex.treemap(p, Rect::new(0.0, 0.0, 800.0, 400.0), m, 2.0, 200);
+    println!("treemap: {} cells", cells.len());
+    for c in cells.iter().take(5) {
+        println!(
+            "  ({:.0},{:.0},{:.0},{:.0}) {} {}",
+            c.rect.x,
+            c.rect.y,
+            c.rect.w,
+            c.rect.h,
+            if c.is_dir { "dir " } else { "file" },
+            c.name
+        );
+    }
+    println!("date groups (UTC offset 0; Explorer passes the local offset and first weekday):");
+    for (g, items) in ex.group_children_by_date(p, m, now_filetime(), 0, 0) {
+        if !items.is_empty() {
+            println!("  {}: {}", g.label(), items.len());
+        }
+    }
+    std::process::ExitCode::SUCCESS
 }
 
 fn cmd_treemap(args: &[String]) -> std::process::ExitCode {

@@ -299,7 +299,6 @@ impl App {
                 if let Some(parent) = cache.parent() {
                     let _ = std::fs::create_dir_all(parent);
                 }
-                engine.stamp_journal(&root);
                 let _ = engine.save_cache(&cache);
             }
             *shared.result.lock().unwrap() = Some((engine, summary));

@@ -10,6 +10,7 @@
 
 pub mod cache;
 pub mod engine;
+pub mod explorer;
 pub mod mft;
 pub mod model;
 pub mod treemap;

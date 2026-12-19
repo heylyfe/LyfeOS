@@ -10,16 +10,14 @@
 //! with the number of discovered directories. Workers run below-normal
 //! priority, and per-entry work avoids building a full path for ordinary files.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::ffi::{c_void, OsString};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
-use crate::model::{
-    Chunk, RawEntry, FLAG_COMPRESSED, FLAG_HARDLINK_DUP, FLAG_REPARSE, FLAG_SPARSE,
-};
+use crate::model::{Chunk, RawEntry, FLAG_COMPRESSED, FLAG_REPARSE, FLAG_SPARSE};
 
 type Handle = isize;
 const INVALID_HANDLE_VALUE: Handle = -1;
@@ -47,7 +45,7 @@ const DEFAULT_QUEUE_CAP: usize = 2048;
 const LOCAL_REBALANCE: usize = 1024;
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct FileTime {
     low: u32,
     high: u32,
@@ -96,6 +94,21 @@ struct FileStandardInfo {
     directory: u8,
 }
 
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct ByHandleFileInformation {
+    file_attributes: u32,
+    creation_time: FileTime,
+    last_access_time: FileTime,
+    last_write_time: FileTime,
+    volume_serial: u32,
+    file_size_high: u32,
+    file_size_low: u32,
+    number_of_links: u32,
+    file_index_high: u32,
+    file_index_low: u32,
+}
+
 #[link(name = "kernel32")]
 extern "system" {
     fn CreateFileW(
@@ -124,6 +137,7 @@ extern "system" {
     ) -> Handle;
     fn FindNextFileW(handle: Handle, find_data: *mut Win32FindDataW) -> i32;
     fn FindClose(handle: Handle) -> i32;
+    fn GetFileInformationByHandle(handle: Handle, info: *mut ByHandleFileInformation) -> i32;
     fn GetCurrentThread() -> isize;
     fn SetThreadPriority(thread: isize, priority: i32) -> i32;
 }
@@ -185,6 +199,32 @@ fn file_standard_alloc(path: &Path) -> Option<(u64, u32)> {
         CloseHandle(h);
     }
     (ok != 0).then(|| (info.allocation_size.max(0) as u64, info.number_of_links))
+}
+
+/// File reference (file id) of a file or directory, as the USN journal names
+/// parents. Read-only, no privilege beyond directory traversal.
+pub fn file_id_of(path: &Path) -> Option<u64> {
+    let wide = to_wide_extended(path);
+    let h = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            FILE_READ_ATTRIBUTES,
+            FILE_SHARE_ALL,
+            std::ptr::null_mut(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            0,
+        )
+    };
+    if h == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let mut info = ByHandleFileInformation::default();
+    let ok = unsafe { GetFileInformationByHandle(h, &mut info) };
+    unsafe {
+        CloseHandle(h);
+    }
+    (ok != 0).then(|| ((info.file_index_high as u64) << 32) | info.file_index_low as u64)
 }
 
 #[derive(Default)]
@@ -654,20 +694,7 @@ pub fn walk(
         }
     });
     let mut chunks = walk.chunks.into_inner().unwrap();
-    chunks.sort_unstable_by_key(|c| c.base);
-    // Deterministic hard-link de-duplication in id order.
-    let mut seen: HashSet<u64> = HashSet::new();
-    for chunk in &mut chunks {
-        for e in &mut chunk.entries {
-            if e.is_dir || e.file_id == 0 {
-                continue;
-            }
-            if !seen.insert(e.file_id) {
-                e.counted_allocated = 0;
-                e.flags |= FLAG_HARDLINK_DUP;
-            }
-        }
-    }
+    crate::model::dedupe_hardlinks(&mut chunks);
     let cancelled = cancel.load(Ordering::Relaxed);
     let queue_max = walk.queue.state.lock().unwrap().max_len as u64;
     let stats = WalkStats {

@@ -111,7 +111,8 @@ impl StorageEngine {
 - `progress` is lock-free (`AtomicU64` entries, bytes, dirs) so a UI can poll it while the scan runs.
 - `threads` is clamped to `1..=64`; the default is `min(available cores, 8)`.
 - `scan_path_opts` exposes the phase-4 walker settings: `WalkOptions { threads, queue_cap, below_normal }`. The default is 8 workers (or fewer), a 2,048-task shared queue with bounded local overflow, and below-normal thread priority. Measured: 8 workers were faster than 12 on this 12-thread machine (1.19 s vs 1.37 s) and used less CPU; below-normal priority reduced median scheduler delay during a scan from 257 µs to 179 µs.
-- `stamp_journal` stores the volume's current USN id/position in the tree; `save_cache` persists it. `cache_state` reports `Fresh`, `Changed { folders }`, `ForeignJournal`, `RolledOver`, `Ahead`, `Unavailable` or `NoCache`. Delta application (re-listing only the changed folders) is not implemented yet: a `Changed` result currently means "rescan or re-list".
+- `stamp_journal` stores the volume's current USN id/position in the tree; `save_cache` persists it. `cache_state` reports `Fresh`, `Changed { folders }`, `ForeignJournal`, `RolledOver`, `Ahead`, `Unavailable` or `NoCache`, counted only for folders inside the scanned root. Delta application is implemented by `refresh_from_journal` (see §11).
+- A scan captures the journal position **before** the walk and stores it with the tree. Changes made during a scan are therefore still ahead of the saved position and are caught by the next refresh.
 - `scan_mft_image` parses a **dumped** `$MFT` file or any in-memory image. It is unprivileged and is what the synthetic tests exercise.
 - `scan_ntfs_volume` is the only privileged call. It returns `PermissionDenied` unless `approved == true` **and** the process token is elevated. It must not be called without the user's explicit consent.
 - `load_cache`/`save_cache` use a checksummed binary snapshot; saving is atomic (temp file, fsync, rename).
@@ -277,10 +278,119 @@ Phase 3 does not run the privileged path. The production design (`STORAGE_ENGINE
 ## 10. Known limitations
 
 - No partial results during a scan; the tree is published when the walk finishes (progress is available, the tree is not).
-- USN deltas are detected and the cache is invalidated correctly, but applying a delta to the tree (re-listing only changed folders) is not implemented yet.
+- USN deltas are detected and applied by re-listing affected subtrees; content changes through one hard-link name invalidate all names of that file. Changes that the journal cannot represent (V3/V4 records) fall back to a full scan.
 - Foreground responsiveness is measured by a 5 ms timer-overshoot proxy, not by real UI frame times.
 - No ACL filtering: the non-admin walk sees what the user can read; an elevated MFT scan sees everything.
 - Named alternate data streams are not added to file sizes (neither WizTree nor RustyFiles does in its disk-usage view).
 - `top_files` sorts the whole subtree per call.
 - USN handles V2 records only.
 - The Win32 UI is a prototype, not the final Explorer integration.
+
+---
+
+## 11. Phase 5 additions
+
+### 11.1 Transactional USN delta
+
+```rust
+pub enum RefreshOutcome {
+    UpToDate,
+    Applied { dirty_folders: usize, relisted: usize,
+              entries_before: u64, entries_after: u64, elapsed_ms: u64 },
+    NeedsFullScan(&'static str),
+    Cancelled,
+}
+
+impl StorageEngine {
+    pub fn refresh_from_journal(
+        &mut self, root: &Path,
+        cancel: Arc<AtomicBool>, progress: Arc<walk::Progress>,
+        opts: walk::WalkOptions,
+    ) -> RefreshOutcome;
+}
+```
+
+How it works:
+
+1. The snapshot's journal id/position is compared with the live journal (`Current` required; recreated, rolled over or ahead positions return `NeedsFullScan`).
+2. The journal delta since that position yields changed parent folders and changed file references.
+3. Parent references are matched to folder nodes with the 48-bit record mask applied on both sides; the scan root's own reference maps to id 0; a changed file marks every parent of every hard-link name.
+4. Folders that no longer exist are replaced by their parent. Only topmost dirty folders are re-listed.
+5. Each dirty subtree is re-walked; the tree is rebuilt breadth-first by reusing untouched chunks and splicing the new subtrees with collision-free renumbering. Hard links are de-duplicated globally. The new tree is published only after a complete rebuild (transactional); the journal position saved is the one read **before** the walks, so changes during the refresh are caught next time.
+6. A dirty reparse point is never followed, and a snapshot with missing directory ids, a different root, a partial scan, or non-V2 records refuses the delta.
+
+### 11.2 Explorer façade (`explorer.rs`)
+
+```rust
+pub struct ExplorerStorage { /* owns a StorageEngine */ }
+pub enum StorageEvent {
+    CacheLoaded { root: PathBuf, state: CacheState },
+    ScanStarted { root: PathBuf },
+    ScanProgress { entries: u64, bytes: u64 },
+    ScanFinished { summary: ScanSummary },
+    ScanCancelled,
+    ScanFailed { message: String },
+    RefreshApplied { outcome: RefreshOutcome },
+}
+
+impl ExplorerStorage {
+    pub fn new(cache_dir: PathBuf) -> Self;
+    pub fn from_engine(engine: StorageEngine, cache_dir: PathBuf) -> Self;
+    pub fn subscribe(&mut self) -> Receiver<StorageEvent>;
+    pub fn cache_path_for(&self, root: &Path) -> PathBuf;
+    pub fn load_cache_for(&mut self, root: &Path) -> io::Result<bool>;
+    pub fn scan(&mut self, root: &Path, cancel: Arc<AtomicBool>,
+                progress: Arc<Progress>, opts: WalkOptions) -> ScanSummary;
+    pub fn refresh(&mut self, root: &Path, cancel: Arc<AtomicBool>,
+                   progress: Arc<Progress>, opts: WalkOptions) -> RefreshOutcome;
+    pub fn folder_size(&self, path: &Path, metric: Metric) -> Option<u64>;
+    pub fn folder_summary(&self, path: &Path) -> Option<FolderSummary>;
+    pub fn children(&self, path: &Path, metric: Metric) -> Vec<FolderItem>;
+    pub fn largest_files(&self, path: &Path, n: usize, metric: Metric) -> Vec<FolderItem>;
+    pub fn treemap(&self, path: &Path, bounds: Rect, metric: Metric,
+                   min_side: f32, max_items: usize) -> Vec<TreemapItem>;
+    pub fn path_of(&self, id: u32) -> Option<PathBuf>;
+    pub fn parent_of(&self, id: u32) -> Option<u32>;
+    pub fn group_children_by_date(&self, path: &Path, metric: Metric,
+        now_filetime: i64, tz_offset_minutes: i32, first_day_of_week: u32)
+        -> Vec<(DateGroup, Vec<FolderItem>)>;
+}
+```
+
+No windowing types are involved; any UI stack can consume it. `subscribe` returns an `mpsc::Receiver` polled by the UI thread.
+
+### 11.3 Date grouping
+
+```rust
+pub enum DateGroup { Today, Yesterday, EarlierThisWeek, LastWeek,
+                     EarlierThisMonth, LastMonth, Older }
+pub fn date_group(modified_filetime: i64, now_filetime: i64,
+                  tz_offset_minutes: i32, first_day_of_week: u32) -> DateGroup;
+pub fn filetime_from_civil(y: i32, m: u32, d: u32, hh: u32, mm: u32, ss: u32) -> i64;
+pub fn now_filetime() -> i64;
+```
+
+`DateGroup::ALL` is the canonical Explorer order, including empty groups. `first_day_of_week` follows the Windows convention (0 = Sunday). The caller supplies the UTC offset for the date so the platform's time-zone/DST conversion stays in the UI layer; leap days, month and year boundaries are covered by tests.
+
+### 11.4 Example: size column + treemap pane
+
+```rust
+let mut ex = ExplorerStorage::new(cache_dir);
+ex.load_cache_for(Path::new(r"C:\Program Files"))?;
+let size = ex.folder_size(Path::new(r"C:\Program Files\BraveSoftware"), Metric::Physical);
+let cells = ex.treemap(Path::new(r"C:\Program Files"),
+                       Rect::new(0.0, 0.0, 800.0, 500.0), Metric::Allocated, 2.0, 500);
+if let Some(cell) = cells.first() {
+    let next = ex.path_of(cell.id);       // navigate Explorer to this folder
+}
+let groups = ex.group_children_by_date(Path::new(r"C:\Program Files"), Metric::Logical,
+                                       now_filetime(), -300, 0);
+```
+
+### 11.5 Remaining limits
+
+- Delta refresh assumes a walk-built tree with file ids; an MFT-sourced tree has no source flag yet and is documented as not refreshable.
+- A change within a directory whose own entry metadata (mtime) changed is not re-queried; only its contents are.
+- Directory hard links (rare) reuse the first name; other names are not emitted as separate nodes.
+- ReFS/V3/V4 journal records fall back to a full scan.
+

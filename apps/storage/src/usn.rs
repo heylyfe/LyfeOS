@@ -189,6 +189,18 @@ pub enum UsnError {
     Lost,
     Unreadable,
     Cancelled,
+    Corrupt,
+}
+
+/// One journal read: parent folders and file references that changed.
+#[derive(Debug, Default)]
+pub struct UsnChanges {
+    pub folders: HashSet<u64>,
+    pub files: HashSet<u64>,
+    pub next: i64,
+    /// Records of a version this reader does not understand (V3/V4): the
+    /// caller must not treat the delta as complete.
+    pub non_v2: bool,
 }
 
 /// Parent folder ids that changed since `from`, and the journal position after
@@ -201,6 +213,19 @@ pub fn changed_folders(
     reason_mask: u32,
     cancel: &AtomicBool,
 ) -> Result<(HashSet<u64>, i64), UsnError> {
+    changed_entries(path, id, from, max, reason_mask, cancel).map(|c| (c.folders, c.next))
+}
+
+/// Like [`changed_folders`], but also returns the changed file references so a
+/// caller can invalidate every hard-link name of a changed file.
+pub fn changed_entries(
+    path: &Path,
+    id: u64,
+    from: i64,
+    max: usize,
+    reason_mask: u32,
+    cancel: &AtomicBool,
+) -> Result<UsnChanges, UsnError> {
     let h = open(path).ok_or(UsnError::Unreadable)?;
     let now = query(path).ok_or(UsnError::Unreadable)?;
     match journal_check(now, id, from) {
@@ -220,7 +245,7 @@ pub fn changed_folders(
         max_major_version: 2,
     };
     let mut buf = vec![0u8; 1 << 16];
-    let mut folders = HashSet::new();
+    let mut out = UsnChanges::default();
     let mut at = from;
     while at < now.next {
         if cancel.load(Ordering::Relaxed) {
@@ -245,13 +270,18 @@ pub fn changed_folders(
                 _ => UsnError::Lost,
             });
         }
-        let (next, records) = parse_records(&buf[..got as usize]);
+        let (next, records, malformed) = parse_records_checked(&buf[..got as usize]);
+        if malformed {
+            return Err(UsnError::Corrupt);
+        }
         for r in records {
             if r.major != 2 {
+                out.non_v2 = true;
                 continue;
             }
-            folders.insert(r.parent);
-            if folders.len() > max {
+            out.folders.insert(r.parent);
+            out.files.insert(r.file_reference);
+            if out.folders.len() > max {
                 return Err(UsnError::Lost);
             }
         }
@@ -261,7 +291,8 @@ pub fn changed_folders(
         at = next;
         req.start_usn = next;
     }
-    Ok((folders, at))
+    out.next = at;
+    Ok(out)
 }
 
 /// Convenience wrapper with the all-reasons mask and no cancellation.
@@ -285,23 +316,30 @@ pub struct UsnRecord {
 
 /// Parses a buffer returned by a USN journal read. The first 8 bytes are the
 /// next starting USN; records follow, 8-byte aligned.
-///
-/// Stops at the first malformed record instead of trusting its length:
-/// zero length, shorter than a V2 header, unaligned, or extending past the
-/// buffer.
 pub fn parse_records(buf: &[u8]) -> (i64, Vec<UsnRecord>) {
+    let (next, records, _) = parse_records_checked(buf);
+    (next, records)
+}
+
+/// Like [`parse_records`], but also reports whether the buffer ended with a
+/// malformed or truncated record. A caller applying a delta must treat that as
+/// an incomplete read, not silently advance past the unparsed tail.
+pub fn parse_records_checked(buf: &[u8]) -> (i64, Vec<UsnRecord>, bool) {
     let mut out = Vec::new();
     if buf.len() < 8 {
-        return (0, out);
+        return (0, out, true);
     }
     let next = i64::from_le_bytes(buf[..8].try_into().unwrap());
     let mut off = 8usize;
-    while off + USN_RECORD_V2_HEADER <= buf.len() {
+    while off < buf.len() {
+        if off + USN_RECORD_V2_HEADER > buf.len() {
+            return (next, out, true);
+        }
         let rec: UsnRecordV2Header =
             unsafe { std::ptr::read_unaligned(buf.as_ptr().add(off) as *const UsnRecordV2Header) };
         let len = rec.record_length as usize;
         if len < USN_RECORD_V2_HEADER || off % 8 != 0 || len % 8 != 0 || off + len > buf.len() {
-            break;
+            return (next, out, true);
         }
         let name = if rec.major_version == 2 {
             let name_len = rec.file_name_length as usize;
@@ -327,7 +365,7 @@ pub fn parse_records(buf: &[u8]) -> (i64, Vec<UsnRecord>) {
         });
         off += len;
     }
-    (next, out)
+    (next, out, false)
 }
 
 #[cfg(test)]

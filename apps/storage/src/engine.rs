@@ -4,6 +4,7 @@
 //! `$MFT` path is available but requires an elevated token and explicit
 //! approval, so it is never invoked by tests or the prototype by default.
 
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,9 +13,11 @@ use std::time::{Duration, Instant};
 
 use crate::cache;
 use crate::mft::{self, MftTable};
-use crate::model::{Metric, PathIndex, Tree};
+use crate::model::{Chunk, Metric, PathIndex, RawEntry, Tree};
 use crate::usn;
 use crate::walk::{self, Progress};
+
+const REF_MASK: u64 = 0x0000_FFFF_FFFF_FFFF;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ScanSummary {
@@ -55,6 +58,24 @@ pub enum CacheState {
     RolledOver,
     /// The saved position is ahead of the journal (reset/corruption).
     Ahead,
+}
+
+/// Outcome of applying USN changes to the loaded tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RefreshOutcome {
+    /// The journal had no changes (or only changes outside the scanned root).
+    UpToDate,
+    /// A new tree was built from re-listed subtrees and published atomically.
+    Applied {
+        dirty_folders: usize,
+        relisted: usize,
+        entries_before: u64,
+        entries_after: u64,
+        elapsed_ms: u64,
+    },
+    /// The delta cannot be applied safely; the old tree is unchanged.
+    NeedsFullScan(&'static str),
+    Cancelled,
 }
 
 impl Default for StorageEngine {
@@ -110,18 +131,24 @@ impl StorageEngine {
         opts: walk::WalkOptions,
     ) -> ScanSummary {
         let started = Instant::now();
+        // Capture the position *before* walking: changes during the walk must be
+        // seen by the next refresh, so the snapshot can only be "this stale".
+        let journal_at_start = usn::query(root);
         let t = Instant::now();
         let wr = walk::walk(root, cancel, progress, opts);
         let walk_time = t.elapsed();
         let entries = wr.chunks.iter().map(|c| c.entries.len() as u64).sum();
         let t = Instant::now();
-        let tree = Tree::assemble(
+        let mut tree = Tree::assemble(
             root.to_path_buf(),
             wr.total,
             wr.chunks,
             wr.skipped,
             wr.cancelled,
         );
+        if let Some(j) = journal_at_start {
+            tree.set_journal(j.id, j.next);
+        }
         let assemble_time = t.elapsed();
         let bytes = tree.weight(0, Metric::Logical);
         let skipped = tree.skipped();
@@ -290,21 +317,212 @@ impl StorageEngine {
             usn::JournalCheck::RolledOver => CacheState::RolledOver,
             usn::JournalCheck::Ahead => CacheState::Ahead,
             usn::JournalCheck::Current { .. } => {
-                match usn::changed_folders(
+                match usn::changed_entries(
                     root,
                     id,
                     from,
-                    10_000,
+                    100_000,
                     u32::MAX,
                     &AtomicBool::new(false),
                 ) {
-                    Ok((folders, _)) if folders.is_empty() => CacheState::Fresh,
-                    Ok((folders, _)) => CacheState::Changed {
-                        folders: folders.len(),
-                    },
-                    Err(_) => CacheState::RolledOver,
+                    Ok(delta) if delta.non_v2 => CacheState::Unavailable,
+                    Ok(delta) => {
+                        let tree = self.tree.as_ref().expect("journal implies a tree");
+                        let dirty = dirty_folders_from_delta(tree, root, &delta);
+                        if dirty.is_empty() {
+                            CacheState::Fresh
+                        } else {
+                            CacheState::Changed {
+                                folders: dirty.len(),
+                            }
+                        }
+                    }
+                    Err(usn::UsnError::Lost) => CacheState::RolledOver,
+                    Err(_) => CacheState::Unavailable,
                 }
             }
+        }
+    }
+
+    /// Applies USN changes since the snapshot's journal position to the
+    /// loaded tree. Transactional: the current tree is replaced only after a
+    /// complete, consistent rebuild; every failure leaves it untouched.
+    pub fn refresh_from_journal(
+        &mut self,
+        root: &Path,
+        cancel: Arc<AtomicBool>,
+        progress: Arc<Progress>,
+        opts: walk::WalkOptions,
+    ) -> RefreshOutcome {
+        let started = Instant::now();
+        let Some(tree) = self.tree.as_ref() else {
+            return RefreshOutcome::NeedsFullScan("no snapshot");
+        };
+        let Some((journal_id, from)) = tree.journal() else {
+            return RefreshOutcome::NeedsFullScan("snapshot has no USN position");
+        };
+        let Some(now) = usn::query(root) else {
+            return RefreshOutcome::NeedsFullScan("USN journal unavailable");
+        };
+        match usn::journal_check(now, journal_id, from) {
+            usn::JournalCheck::Current { .. } => {}
+            usn::JournalCheck::ForeignJournal => {
+                return RefreshOutcome::NeedsFullScan("journal recreated")
+            }
+            usn::JournalCheck::RolledOver => {
+                return RefreshOutcome::NeedsFullScan("journal rolled over")
+            }
+            usn::JournalCheck::Ahead => {
+                return RefreshOutcome::NeedsFullScan("journal position ahead")
+            }
+        }
+        // Preconditions for treating an empty or partial mapping as "no changes".
+        if tree.cancelled() {
+            return RefreshOutcome::NeedsFullScan("snapshot is partial");
+        }
+        let same_root = tree
+            .root()
+            .to_string_lossy()
+            .trim_end_matches('\\')
+            .eq_ignore_ascii_case(root.to_string_lossy().trim_end_matches('\\'));
+        if !same_root {
+            return RefreshOutcome::NeedsFullScan("snapshot root mismatch");
+        }
+        // The find-only backend has no file ids, so a delta cannot be mapped.
+        if (1..tree.len() as u32).any(|i| tree.is_dir(i) && tree.file_id(i) == 0) {
+            return RefreshOutcome::NeedsFullScan("directory ids unavailable");
+        }
+        let delta = match usn::changed_entries(root, journal_id, from, 100_000, u32::MAX, &cancel) {
+            Ok(v) => v,
+            Err(usn::UsnError::Cancelled) => return RefreshOutcome::Cancelled,
+            Err(usn::UsnError::Lost) => {
+                return RefreshOutcome::NeedsFullScan("journal wrapped while reading")
+            }
+            Err(usn::UsnError::Unreadable) => {
+                return RefreshOutcome::NeedsFullScan("USN read failed")
+            }
+            Err(usn::UsnError::Corrupt) => {
+                return RefreshOutcome::NeedsFullScan("malformed USN record")
+            }
+        };
+        if delta.non_v2 {
+            return RefreshOutcome::NeedsFullScan("journal has non-V2 records");
+        }
+        let at = delta.next;
+        if delta.folders.is_empty() && delta.files.is_empty() {
+            if let Some(t) = self.tree.as_mut() {
+                t.set_journal(journal_id, at);
+            }
+            return RefreshOutcome::UpToDate;
+        }
+        // Map parent references (masking the sequence number on both sides) to
+        // folder nodes. Parents outside the scanned root do not match.
+        let mut dirty = dirty_folders_from_delta(tree, root, &delta);
+        if dirty.is_empty() {
+            if let Some(t) = self.tree.as_mut() {
+                t.set_journal(journal_id, at);
+            }
+            return RefreshOutcome::UpToDate;
+        }
+        // A dirty folder that no longer exists is represented by its parent,
+        // whose fresh listing will show that it is gone.
+        loop {
+            let missing: Vec<u32> = dirty
+                .iter()
+                .copied()
+                .filter(|&id| !tree.path(id).exists())
+                .collect();
+            if missing.is_empty() {
+                break;
+            }
+            for id in missing {
+                dirty.remove(&id);
+                if let Some(p) = tree.parent(id) {
+                    dirty.insert(p);
+                }
+            }
+            if dirty.contains(&0) {
+                break;
+            }
+        }
+        // Only the topmost dirty folders are re-listed; their subtrees cover
+        // the nested ones.
+        let top: Vec<u32> = dirty
+            .iter()
+            .copied()
+            .filter(|&id| {
+                // Reparse points are leaves in the tree; walking one would
+                // follow its target and splice in a subtree a scan never has.
+                if tree.is_reparse(id) {
+                    return false;
+                }
+                let mut p = tree.parent(id);
+                while let Some(x) = p {
+                    if dirty.contains(&x) {
+                        return false;
+                    }
+                    p = tree.parent(x);
+                }
+                true
+            })
+            .collect();
+        let mut subtrees: HashMap<u32, walk::WalkResult> = HashMap::new();
+        let mut new_skipped = 0u32;
+        for &id in &top {
+            if cancel.load(Ordering::Relaxed) {
+                return RefreshOutcome::Cancelled;
+            }
+            let path = tree.path(id);
+            if !path.exists() {
+                return RefreshOutcome::NeedsFullScan("dirty folder vanished");
+            }
+            let wr = walk::walk(&path, Arc::clone(&cancel), Arc::clone(&progress), opts);
+            if wr.cancelled {
+                return RefreshOutcome::Cancelled;
+            }
+            if wr.skipped > 0 {
+                return RefreshOutcome::NeedsFullScan("dirty folder unreadable");
+            }
+            new_skipped = new_skipped.saturating_add(wr.skipped);
+            subtrees.insert(id, wr);
+        }
+        // Fail closed if the journal rolled over while the subtrees were read.
+        let Some(after) = usn::query(root) else {
+            return RefreshOutcome::NeedsFullScan("USN journal disappeared");
+        };
+        if !matches!(
+            usn::journal_check(after, journal_id, at),
+            usn::JournalCheck::Current { .. }
+        ) {
+            return RefreshOutcome::NeedsFullScan("journal changed during refresh");
+        }
+        let Some((mut chunks, total)) = rebuild_with_subtrees(tree, &subtrees, &cancel) else {
+            return if cancel.load(Ordering::Relaxed) {
+                RefreshOutcome::Cancelled
+            } else {
+                RefreshOutcome::NeedsFullScan("node id space exhausted")
+            };
+        };
+        crate::model::dedupe_hardlinks(&mut chunks);
+        let entries_before = tree.len() as u64;
+        let mut new_tree = Tree::assemble(
+            tree.root().to_path_buf(),
+            total,
+            chunks,
+            tree.skipped().saturating_add(new_skipped),
+            false,
+        );
+        new_tree.set_journal(journal_id, at);
+        let entries_after = new_tree.len() as u64;
+        let dirty_folders = dirty.len();
+        let relisted = top.len();
+        self.set_tree(new_tree);
+        RefreshOutcome::Applied {
+            dirty_folders,
+            relisted,
+            entries_before,
+            entries_after,
+            elapsed_ms: started.elapsed().as_millis() as u64,
         }
     }
 
@@ -350,6 +568,109 @@ impl StorageEngine {
             .map(|c| (tree.path(c), tree.weight(c, metric)))
             .collect()
     }
+}
+
+/// Folder ids affected by a USN delta. Parent references are matched with the
+/// 48-bit record mask on both sides; the scan root's own reference maps to id 0;
+/// a changed file marks every parent of every one of its hard-link names.
+fn dirty_folders_from_delta(tree: &Tree, root: &Path, delta: &usn::UsnChanges) -> HashSet<u32> {
+    let parent_low: HashSet<u64> = delta.folders.iter().map(|p| p & REF_MASK).collect();
+    let changed_files: HashSet<u64> = delta.files.iter().map(|f| f & REF_MASK).collect();
+    let mut dirty: HashSet<u32> = HashSet::new();
+    for i in 0..tree.len() as u32 {
+        let file_low = tree.file_id(i) & REF_MASK;
+        if file_low == 0 {
+            continue;
+        }
+        if tree.is_dir(i) && parent_low.contains(&file_low) {
+            dirty.insert(i);
+        }
+        if changed_files.contains(&file_low) {
+            if let Some(p) = tree.parent(i) {
+                dirty.insert(p);
+            }
+        }
+    }
+    if let Some(root_id) = walk::file_id_of(root) {
+        if parent_low.contains(&(root_id & REF_MASK)) {
+            dirty.insert(0);
+        }
+    }
+    dirty
+}
+
+/// Rebuilds the chunk list by reusing old directory listings and splicing in
+/// fresh subtree walks. Returns `None` if the id space would overflow.
+///
+/// Ids are renumbered breadth-first. A re-listed subtree keeps its root id
+/// (already assigned by its parent's listing) and gets a fresh contiguous range
+/// for its descendants, so it can never collide with already-assigned siblings.
+fn rebuild_with_subtrees(
+    old: &Tree,
+    subtrees: &HashMap<u32, walk::WalkResult>,
+    cancel: &AtomicBool,
+) -> Option<(Vec<Chunk>, u32)> {
+    if let Some(wr) = subtrees.get(&0) {
+        return Some((wr.chunks.clone(), wr.total));
+    }
+    let mut out: Vec<Chunk> = Vec::new();
+    let mut next = 1u32;
+    let mut steps = 0u32;
+    let mut queue: VecDeque<(u32, u32)> = VecDeque::new();
+    queue.push_back((0, 0));
+    while let Some((old_id, new_id)) = queue.pop_front() {
+        steps += 1;
+        if steps % 4096 == 0 && cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        if let Some(wr) = subtrees.get(&old_id) {
+            // next-1 is the first free id; subtree id 1 maps onto it, so the
+            // shifted range is contiguous with everything assigned so far.
+            let offset = next.saturating_sub(1);
+            next = next.checked_add(wr.total.saturating_sub(1))?;
+            for c in &wr.chunks {
+                let base = c.base.checked_add(offset)?;
+                let parent = if c.parent == 0 {
+                    new_id
+                } else {
+                    c.parent.checked_add(offset)?
+                };
+                out.push(Chunk {
+                    base,
+                    parent,
+                    entries: c.entries.clone(),
+                });
+            }
+            continue;
+        }
+        let kids: Vec<u32> = old.children(old_id).collect();
+        let base = next;
+        next = next.checked_add(kids.len() as u32)?;
+        let mut entries = Vec::with_capacity(kids.len());
+        for (k, &c) in kids.iter().enumerate() {
+            entries.push(RawEntry {
+                name: old.name_os(c),
+                is_dir: old.is_dir(c),
+                size: old.own_size(c),
+                allocated: old.own_allocated(c),
+                counted_allocated: old.own_allocated(c),
+                file_id: old.file_id(c),
+                mtime: old.modified(c),
+                flags: old.flags(c),
+            });
+            if old.is_dir(c) {
+                queue.push_back((c, base + k as u32));
+            }
+        }
+        if !entries.is_empty() {
+            out.push(Chunk {
+                base,
+                parent: new_id,
+                entries,
+            });
+        }
+    }
+    Some((out, next))
 }
 
 /// Whether the current process token is elevated. Harmless to call unprivileged.
@@ -541,5 +862,168 @@ mod tests {
             .scan_ntfs_volume('C', Arc::new(AtomicBool::new(false)), false)
             .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    fn ent(name: &str, is_dir: bool, size: u64, file_id: u64) -> RawEntry {
+        RawEntry {
+            name: name.into(),
+            is_dir,
+            size,
+            allocated: size,
+            counted_allocated: size,
+            file_id,
+            mtime: 0,
+            flags: if is_dir { crate::model::FLAG_DIR } else { 0 },
+        }
+    }
+
+    #[test]
+    fn rebuild_splices_a_subtree_without_id_collisions() {
+        // Root { A { a1, B { b1 } }, top }
+        let old = Tree::assemble(
+            PathBuf::from("C:\\t"),
+            6,
+            vec![
+                Chunk {
+                    base: 1,
+                    parent: 0,
+                    entries: vec![ent("A", true, 0, 100), ent("top", false, 10, 101)],
+                },
+                Chunk {
+                    base: 3,
+                    parent: 1,
+                    entries: vec![ent("a1", false, 20, 102), ent("B", true, 0, 103)],
+                },
+                Chunk {
+                    base: 5,
+                    parent: 4,
+                    entries: vec![ent("b1", false, 30, 104)],
+                },
+            ],
+            0,
+            false,
+        );
+        assert_eq!(old.weight(0, Metric::Logical), 60);
+        // A is re-listed as { new1 100, NewDir { new2 200 } }.
+        let wr = walk::WalkResult {
+            chunks: vec![
+                Chunk {
+                    base: 1,
+                    parent: 0,
+                    entries: vec![ent("new1", false, 100, 200), ent("NewDir", true, 0, 201)],
+                },
+                Chunk {
+                    base: 3,
+                    parent: 2,
+                    entries: vec![ent("new2", false, 200, 202)],
+                },
+            ],
+            total: 4,
+            skipped: 0,
+            cancelled: false,
+            stats: Default::default(),
+        };
+        let mut subs = HashMap::new();
+        subs.insert(1u32, wr);
+        let (mut chunks, total) =
+            rebuild_with_subtrees(&old, &subs, &AtomicBool::new(false)).unwrap();
+        crate::model::dedupe_hardlinks(&mut chunks);
+        let new = Tree::assemble(PathBuf::from("C:\\t"), total, chunks, 0, false);
+        // A's old subtree (a1 20 + B 30) is replaced by 100 + 200; top 10 stays.
+        assert_eq!(new.weight(0, Metric::Logical), 310);
+        assert_eq!(new.len(), 6);
+        assert!(
+            !(0..new.len() as u32).any(|i| new.name(i) == "B"),
+            "old subtree dropped"
+        );
+        let nd = new.find(Path::new("C:\\t\\A\\NewDir")).unwrap();
+        assert_eq!(new.weight(nd, Metric::Logical), 200);
+        // Parent-before-child invariant holds for every node.
+        for i in 1..new.len() as u32 {
+            if let Some(p) = new.parent(i) {
+                assert!(p < i);
+            }
+        }
+    }
+
+    #[test]
+    fn refresh_falls_back_on_foreign_journal_and_keeps_the_tree() {
+        let root = temp_tree("refresh-gap");
+        let mut e = StorageEngine::new();
+        e.scan_path(
+            &root,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Progress::default()),
+            4,
+        );
+        let before = e.folder_size(&root, Metric::Logical).unwrap();
+        if let Some(j) = crate::usn::query(&root) {
+            e.tree.as_mut().unwrap().set_journal(j.id ^ 1, j.next);
+            let outcome = e.refresh_from_journal(
+                &root,
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(Progress::default()),
+                crate::walk::WalkOptions::default(),
+            );
+            assert_eq!(outcome, RefreshOutcome::NeedsFullScan("journal recreated"));
+            assert_eq!(
+                e.folder_size(&root, Metric::Logical),
+                Some(before),
+                "old tree kept"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn refresh_applies_live_changes() {
+        let root = temp_tree("refresh-live");
+        let mut e = StorageEngine::new();
+        e.scan_path(
+            &root,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Progress::default()),
+            4,
+        );
+        if e.stamp_journal(&root).is_none() {
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
+        // Changes under a and b only, so the root itself need not be re-listed.
+        std::fs::write(root.join("a/new.txt"), vec![9u8; 1234]).unwrap();
+        std::fs::remove_file(root.join("a/one.bin")).unwrap();
+        std::fs::rename(root.join("a/deep/two.mp4"), root.join("a/deep/renamed.mp4")).unwrap();
+        std::fs::rename(root.join("b/four.zip"), root.join("a/moved.zip")).unwrap();
+        std::fs::hard_link(root.join("a/moved.zip"), root.join("b/moved-link.zip")).unwrap();
+        std::fs::create_dir_all(root.join("a/newdir")).unwrap();
+        std::fs::write(root.join("a/newdir/nested.bin"), vec![7u8; 5000]).unwrap();
+
+        let outcome = e.refresh_from_journal(
+            &root,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Progress::default()),
+            crate::walk::WalkOptions::default(),
+        );
+        assert!(
+            matches!(outcome, RefreshOutcome::Applied { .. }),
+            "outcome: {outcome:?}"
+        );
+
+        let mut fresh = StorageEngine::new();
+        fresh.scan_path(
+            &root,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Progress::default()),
+            4,
+        );
+        for m in [Metric::Logical, Metric::Allocated, Metric::Physical] {
+            assert_eq!(
+                e.folder_size(&root, m),
+                fresh.folder_size(&root, m),
+                "{m:?}"
+            );
+        }
+        assert_eq!(e.tree().unwrap().files(0), fresh.tree().unwrap().files(0));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

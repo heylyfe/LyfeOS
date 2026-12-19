@@ -3,6 +3,7 @@
 **Date:** 2026-12-19
 **Branch:** `feature/storage-engine` in `D:\LyfeOS\private\LyfeOS` (not merged)
 **Status:** Hardening, profiling and incremental-cache work complete; stopping for review
+**Phase 5 note:** an independent methodology review re-qualified some benchmark claims in this report. See `PHASE5_REPORT.md` §4.5 for the corrections (single-session WizTree comparison, CPU-ratio robustness, working-set vs private bytes, n=2 rows).
 **Machine:** Windows 11 Pro 10.0.26300 · Ryzen 5 9600X (6C/12T) · 15.1 GiB RAM · NTFS NVMe `C:` · exFAT USB SSD `D:`
 
 ---

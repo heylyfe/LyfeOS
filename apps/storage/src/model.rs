@@ -5,7 +5,7 @@
 //! and a single backwards pass for folder totals because a parent's id is
 //! always smaller than its children's.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
@@ -59,6 +59,7 @@ impl RawEntry {
 }
 
 /// A directory's listing: its entries get ids `base..base+entries.len()`.
+#[derive(Clone)]
 pub struct Chunk {
     pub base: u32,
     pub parent: u32,
@@ -247,6 +248,16 @@ impl Tree {
     pub fn parent(&self, i: u32) -> Option<u32> {
         let p = self.parent[i as usize];
         (p != NONE).then_some(p)
+    }
+
+    /// First reserved child id (children are a contiguous range).
+    pub fn first_child(&self, i: u32) -> u32 {
+        self.first_child[i as usize]
+    }
+
+    /// Allocation counted for this name alone (0 for a duplicate hard link).
+    pub fn own_counted_allocated(&self, i: u32) -> u64 {
+        self.counted_allocated[i as usize]
     }
 
     pub fn children(&self, i: u32) -> impl Iterator<Item = u32> + '_ {
@@ -439,6 +450,30 @@ pub struct TreeParts {
     pub journal: Option<(u64, i64)>,
     pub skipped: u32,
     pub cancelled: bool,
+}
+
+/// Deterministic hard-link de-duplication over chunks in id order.
+///
+/// Every name keeps its raw `allocated` value; only `counted_allocated` is
+/// zeroed for the second and later names of the same file id, and the
+/// `HARDLINK_DUP` flag is set. Recomputing from scratch makes the result
+/// independent of which backend produced the chunk (walk or USN delta).
+pub fn dedupe_hardlinks(chunks: &mut [Chunk]) {
+    chunks.sort_unstable_by_key(|c| c.base);
+    let mut seen: HashSet<u64> = HashSet::new();
+    for chunk in chunks {
+        for e in &mut chunk.entries {
+            e.counted_allocated = e.allocated;
+            e.flags &= !FLAG_HARDLINK_DUP;
+            if e.is_dir || e.file_id == 0 {
+                continue;
+            }
+            if !seen.insert(e.file_id) {
+                e.counted_allocated = 0;
+                e.flags |= FLAG_HARDLINK_DUP;
+            }
+        }
+    }
 }
 
 /// Path -> id index for instant folder-size lookup after a cache load.

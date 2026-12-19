@@ -30,6 +30,13 @@ cargo run --release --bin storage-cli -- scan "C:\Program Files" --threads 8 --c
 # Instant folder size from a snapshot
 cargo run --release --bin storage-cli -- folder-size D:\LyfeOS\cache\programfiles.snap "C:\Program Files\BraveSoftware" --metric physical --repeat 1000
 
+# Check and apply USN deltas to a cached snapshot
+cargo run --release --bin storage-cli -- refresh-status D:\LyfeOS\cache\programfiles.snap "C:\Program Files"
+cargo run --release --bin storage-cli -- refresh D:\LyfeOS\cache\programfiles.snap "C:\Program Files"
+
+# Explorer-facing demo: folder summary, children, treemap cells and date groups
+cargo run --release --bin storage-cli -- demo D:\LyfeOS\cache\programfiles.snap "C:\Program Files" allocated
+
 # Parse a dumped $MFT image (no volume access)
 cargo run --release --bin storage-cli -- parse-mft C:\mft\d.mft --record-size 1024 --root "D:\"
 ```
@@ -45,4 +52,5 @@ Everything above is read-only and unprivileged. Live NTFS `$MFT` access (`Storag
 - Alternate data streams are not added to file sizes.
 - No partial-result streaming during a scan.
 - USN V2 records only.
+- Delta refresh requires a walk-built tree with file ids (MFT-sourced trees are not refreshable yet).
 - The Win32 UI is a prototype, not the final Explorer integration.
