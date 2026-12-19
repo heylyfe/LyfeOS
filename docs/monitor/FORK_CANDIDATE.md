@@ -18,7 +18,7 @@ The owner corrected the earlier assumption: **one tray indicator**, whose hover 
 2. **Tray panel sensors** (compiled and tray-tested). The single tray indicator's hover card and quick panel now show CPU temperature, the busiest GPU's temperature and its dedicated/shared GPU memory. They come from the existing snapshot (`cpu_temperature`, `GpuStats::temperature`, `dedicated_used`, `shared_used`) with no extra sensor or GPU polling. Panel height guess adjusted.
 3. **Compact telemetry tool** (compiled and tested). `get_telemetry` returns a small read-only projection of the latest sample for local consumers such as the future JARVIS: CPU and memory usage, per-GPU usage, temperature and dedicated/shared memory, sample time and age. It keeps no history, lists no devices and triggers no sampling.
 
-Not implemented: gaming/idle profiles (designed below).
+Not implemented: conservative automatic profile detection (manual Gaming/Idle profiles are now implemented in `argus-app` with reversible persistence and unit tests).
 
 ## Validation
 
@@ -83,7 +83,7 @@ Manual presets, not automatic detection: each preset stores the three intervals 
 
 - No visual tray verification, screenshot, DPI or accessibility check: the tray flyout has no automation harness here.
 - Only a debug build was benchmarked; release overhead is unmeasured.
-- Gaming/idle profiles are a design, not implemented.
+- Manual Gaming/Idle profiles are implemented (`argus-app`, commit `44c373d`) with reversible persistence; conservative automatic detection and UI wiring are deferred.
 - The SBOM is generated but a per-licence distribution review is still needed.
 - Upstream maintenance and rebasing are an ongoing cost; the native tray already covers most needs.
 
