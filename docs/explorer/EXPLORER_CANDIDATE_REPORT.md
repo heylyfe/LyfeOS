@@ -9,7 +9,7 @@
 
 ## 0. Summary
 
-- Built a packaged, runnable Explorer candidate at `D:\LyfeOS\dist\explorer-p0p1\lyfe-explorer.exe` (530,432 bytes, SHA-256 `431C6FF33CA410FF8AE2FD4DE71D6A1BA9F28D367CF7957FFBD8D2799A35D2DF`).
+- Built a packaged, runnable Explorer candidate at `D:\LyfeOS\dist\explorer-p0p1\lyfe-explorer.exe` (571,904 bytes, SHA-256 `9D1F52A43698342D4E782784C1EAA66E608ACD4AE89012695A0F0E718B577149`).
 - Implemented tabs, dual panes with single-pane toggle, breadcrumbs, Places sidebar, date grouping, sorting, filtering, multiselect, asynchronous listing and previews with cancellation, per-folder preferences, session persistence, list/treemap modes, cached folder sizes, light/dark themes, DPI awareness and safe multi-select file operations.
 - **8 Explorer unit tests** and **43 storage tests** pass.
 - Idle and minimized CPU are **0.0 s over 8 s** (below the 15.6 ms timer tick); working set is **75.5 MB idle / 73.1 MB minimized**, private bytes 64.9 / 64.6 MB.
@@ -297,4 +297,40 @@ Remaining known limitations: `navigate()` still calls `is_dir()` under the lock 
 - **Verification:** 11 Explorer tests and 43 storage tests pass. GUI stress: **150 events PASS**, maximum `WM_NULL` response **5.0 ms**, median **0.1 ms** under 100% CPU contention (earlier 200-event run: 4.6 ms). The deterministic hang repro still reports no hang.
 - **Remaining:** drag-and-drop (internal or OLE) is not implemented; per-monitor metric scaling/`WM_DPICHANGED` is still incomplete; no UI Automation provider; the context menu is not automated (it is a modal shell loop) and was code-reviewed only; hover styling is tooltip-only.
 - **Storage:** `C:` 61.59 GB / `D:` 305.68 GB free. Project directories total ~1.49 GB; this continuation added ~10 MB on `D:` and 0 MB on `C:`, within the 2 GB / 250 MB limits.
+
+
+---
+
+## 17. Navigation/moving foundations audit and DPI/drag continuation
+
+### Upstream source audit (read-only, no code imported)
+
+- **RustyFiles (MIT)** `crates/rf-win/src/fastcopy.rs` (110 KB): same-volume moves are renames (instant); cross-volume moves copy then delete; `CopyFile2` progress callback with pause, speed limit and cancel; restartable copies with a journal; collision resolution and a conflict list; job ordering.
+  `fileops.rs` (83 KB): shell `IFileOperation`, quiet retry, Recycle Bin in halves, `rename_no_replace`, a cancellation tracker and optional permanent delete. `listing.rs` (20 KB) and `nameindex.rs` (99 KB) are the enumeration/index foundations.
+- **Arke (AGPL-3.0)** `crates/platform/src/windows/fast_copy.rs` (106 KB), `fast_move.rs` (24 KB), `fileops.rs` (17.5 KB), `shell_drop.rs`, `virtual_drop.rs`, `op_summary.rs`, `taskbar_progress.rs`. Its architecture doc describes a platform layer behind neutral types. **No Arke code was used**; only the independently implemented ideas (same-volume rename, operation summary, cancellation) were considered.
+
+### Independently implemented here
+
+- **Same-volume move fast path:** `fast_move` renames items when source and destination share a volume and the target name is free; colliding or cross-volume items fall back to the shell's collision UI. RustyFiles' MIT-licensed principle was the reference, with attribution already in `NOTICE.md`; no RustyFiles code was vendored.
+- **Synthetic benchmark** (`lyfe-explorer --ops-bench`, 400 files × 4 KiB, same volume, under the existing CPU contention): **rename 142 ms vs shell move 1.638 s** (~11.5× faster). Both measured back-to-back in the same conditions; absolute times are contention-affected.
+- **Verified cross-volume copy** (C: → D:, 64 KiB, byte-for-byte), **collision safety** (existing destination preserved, `FOF_RENAMEONCOLLISION`), and **same-volume fast move** in automated tests on temp fixtures.
+- **Internal drag/drop** between panes/folders with a drag threshold, target highlight, Shift = move, and the existing confirmation/collision pipeline. A real GUI test drags `dropme.txt` onto a folder, confirms the dialog, and verifies content: **PASS**. External OLE drop is not implemented.
+- **Per-monitor DPI foundation:** layout metrics now go through `dscale`/`row_h()`/`tab_h()`/`bar_h()`/`status_h()`/`preview_w()`/`sidebar_w()` accessors; fonts are created at the current DPI; `WM_DPICHANGED` applies the suggested window rect and recreates fonts; `--dpi N` renders at a chosen scale for verification. 144-DPI render verified (`phase9-explorer-144dpi.png`). Some fixed paddings/icon sizes remain unscaled.
+- **Hover states** for tabs, toolbar buttons, sidebar items, list rows and treemap cells, in addition to tooltips.
+- **Context menu GUI test:** the native `#32768` popup opens on right-click and dismisses with Escape: **PASS**. Item activation through posted key events was not reliable and is not claimed; the `apply_menu` dispatch is code-reviewed.
+
+### Verification
+
+- 16 Explorer tests and 43 storage tests pass.
+- GUI stress: 120 events PASS, max `WM_NULL` response 12.6 ms, median 0.1 ms under 100% CPU contention.
+- Drag/drop GUI test PASS; context-menu open/dismiss PASS.
+- No benchmark against RustyFiles or Arke themselves: building their GPUI workspaces would exceed the storage budget (and Arke is AGPL).
+
+### Remaining
+
+- External OLE drag/drop (Explorer ↔ our app) is not implemented.
+- UI Automation/MSAA provider is still absent; keyboard and contrast are the current accessibility surface.
+- DPI scaling covers major metrics and fonts, not every padding/icon.
+- Context-menu item activation is not automated.
+- Arke reuse requires a licensing decision; none was made.
 

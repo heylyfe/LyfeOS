@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use lyfe_storage::engine::StorageEngine;
@@ -32,14 +32,51 @@ const LILAC: u32 = rgb(0xC4, 0xB5, 0xED);
 const WHITE: u32 = rgb(0xFF, 0xFF, 0xFF);
 const MUTED: u32 = rgb(0x6B, 0x6B, 0x72);
 const DANGER: u32 = rgb(0xB3, 0x2D, 0x2D);
-const ROW_H: i32 = 26;
-const TAB_H: i32 = 34;
-const NAV_H: i32 = 40;
-const CMD_H: i32 = 36;
-const BAR_H: i32 = NAV_H + CMD_H;
-const STATUS_H: i32 = 28;
-const PREVIEW_W: i32 = 330;
-const SIDEBAR_W: i32 = 200;
+const ROW_H_BASE: i32 = 26;
+const TAB_H_BASE: i32 = 34;
+const NAV_H_BASE: i32 = 40;
+const CMD_H_BASE: i32 = 36;
+
+const STATUS_H_BASE: i32 = 28;
+const PREVIEW_W_BASE: i32 = 330;
+const SIDEBAR_W_BASE: i32 = 200;
+/// Layout metrics scale with the window's DPI. Fonts and the major
+/// regions use these accessors, so a DPI change re-lays out correctly.
+static DPI: AtomicI32 = AtomicI32::new(96);
+
+fn dscale_at(v: i32, dpi: i32) -> i32 {
+    (v * dpi + 48) / 96
+}
+
+fn dscale(v: i32) -> i32 {
+    dscale_at(v, DPI.load(Ordering::Relaxed))
+}
+
+fn row_h() -> i32 {
+    dscale(ROW_H_BASE)
+}
+fn tab_h() -> i32 {
+    dscale(TAB_H_BASE)
+}
+fn nav_h() -> i32 {
+    dscale(NAV_H_BASE)
+}
+fn cmd_h() -> i32 {
+    dscale(CMD_H_BASE)
+}
+fn bar_h() -> i32 {
+    nav_h() + cmd_h()
+}
+fn status_h() -> i32 {
+    dscale(STATUS_H_BASE)
+}
+fn preview_w() -> i32 {
+    dscale(PREVIEW_W_BASE)
+}
+fn sidebar_w() -> i32 {
+    dscale(SIDEBAR_W_BASE)
+}
+
 const WM_CLOSE: u32 = 0x0010;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -629,12 +666,12 @@ fn crumbs(path: &Path) -> Vec<(String, PathBuf)> {
 /// Pane rectangles for the current dual/single and preview state. Pure so the
 /// layout can be tested without a window.
 fn pane_rects(client: RECT, dual: bool, preview: bool) -> [RECT; 2] {
-    let preview_w = if preview { PREVIEW_W + 8 } else { 0 };
+    let preview_w = if preview { preview_w() + 8 } else { 0 };
     let area = RECT::new(
-        SIDEBAR_W + 8,
-        TAB_H + BAR_H + 8,
-        (client.w() - SIDEBAR_W - 16).max(0),
-        (client.h() - TAB_H - BAR_H - STATUS_H - 16).max(0),
+        sidebar_w() + 8,
+        tab_h() + bar_h() + 8,
+        (client.w() - sidebar_w() - 16).max(0),
+        (client.h() - tab_h() - bar_h() - status_h() - 16).max(0),
     );
     let usable = (area.w() - preview_w).max(0);
     let gap = 8;
@@ -1253,14 +1290,14 @@ fn text_fmt() -> u32 {
 
 /// Name / size / date columns for a details row, non-overlapping at any width.
 fn columns(r: RECT) -> [RECT; 3] {
-    let avail = (r.w() - 12).max(0);
-    let date_w = (avail / 3).min(150);
-    let size_w = (avail / 4).min(110);
+    let avail = (r.w() - dscale(12)).max(0);
+    let date_w = (avail / 3).min(dscale(150));
+    let size_w = (avail / 4).min(dscale(110));
     let name_w = (avail - date_w - size_w).max(0);
     [
-        RECT::new(r.left + 6, r.top, name_w, r.h()),
-        RECT::new(r.left + 6 + name_w, r.top, size_w, r.h()),
-        RECT::new(r.right - 6 - date_w, r.top, date_w, r.h()),
+        RECT::new(r.left + dscale(6), r.top, name_w, r.h()),
+        RECT::new(r.left + dscale(6) + name_w, r.top, size_w, r.h()),
+        RECT::new(r.right - dscale(6) - date_w, r.top, date_w, r.h()),
     ]
 }
 
@@ -2118,8 +2155,8 @@ impl App {
             VK_UP | VK_DOWN => {
                 let delta = if vk == VK_UP { -1 } else { 1 };
                 let extend = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
-                let rows =
-                    ((self.client.h() - TAB_H - BAR_H - STATUS_H - 70) / ROW_H).max(1) as usize;
+                let rows = ((self.client.h() - tab_h() - bar_h() - status_h() - 70) / row_h())
+                    .max(1) as usize;
                 let p = self.active_pane_mut();
                 let len = p.entries.len();
                 p.sel.move_by(delta, extend, len);
@@ -2190,16 +2227,16 @@ impl App {
 
         // Row 2: back / forward / up / refresh, breadcrumb address, search.
         let mut x = 10;
-        let nav_y = TAB_H + 6;
+        let nav_y = tab_h() + 6;
         let mut nav = |action: Action, icon: Icon, label: &str, buttons: &mut Vec<Button>| {
             buttons.push(Button {
-                rect: RECT::new(x, nav_y, 32, 28),
+                rect: RECT::new(x, nav_y, dscale(32), dscale(28)),
                 action,
                 label: label.to_string(),
                 icon: Some(icon),
                 show_label: false,
             });
-            x += 36;
+            x += dscale(36);
         };
         nav(Action::Back, Icon::Back, "Back", &mut buttons);
         nav(Action::Forward, Icon::Forward, "Forward", &mut buttons);
@@ -2216,22 +2253,23 @@ impl App {
             icon: Some(Icon::Go),
             show_label: false,
         });
-        self.edit_rect = RECT::new(edit_x, TAB_H + 8, edit_w, 24);
-        self.filter_rect = RECT::new(w - search_w - 12, TAB_H + 8, search_w, 24);
+        self.edit_rect = RECT::new(edit_x, tab_h() + 8, edit_w, 24);
+        self.filter_rect = RECT::new(w - search_w - 12, tab_h() + 8, search_w, 24);
 
         // Row 3: compact command bar.
-        let cy = TAB_H + NAV_H + 4;
+        let cy = tab_h() + nav_h() + 4;
         let mut cx = 10;
         let mut cmd =
             |action: Action, icon: Icon, label: &str, width: i32, buttons: &mut Vec<Button>| {
+                let width = dscale(width);
                 buttons.push(Button {
-                    rect: RECT::new(cx, cy, width, 28),
+                    rect: RECT::new(cx, cy, width, dscale(28)),
                     action,
                     label: label.to_string(),
                     icon: Some(icon),
                     show_label: true,
                 });
-                cx += width + 4;
+                cx += width + dscale(4);
             };
         cmd(Action::NewFolder, Icon::New, "New", 60, &mut buttons);
         cmd(Action::Cut, Icon::Cut, "Cut", 50, &mut buttons);
@@ -2258,15 +2296,15 @@ impl App {
         let mut rx = w - 10;
         let mut right_icon =
             |action: Action, icon: Icon, label: &str, buttons: &mut Vec<Button>| {
-                rx -= 28;
+                rx -= dscale(28);
                 buttons.push(Button {
-                    rect: RECT::new(rx, cy, 28, 28),
+                    rect: RECT::new(rx, cy, dscale(28), dscale(28)),
                     action,
                     label: label.to_string(),
                     icon: Some(icon),
                     show_label: false,
                 });
-                rx -= 4;
+                rx -= dscale(4);
             };
         right_icon(
             Action::ToggleTheme,
@@ -2305,23 +2343,23 @@ impl App {
                         .to_string()
                 });
             tabs.push(Button {
-                rect: RECT::new(tx, 4, 148, 26),
+                rect: RECT::new(tx, dscale(4), dscale(148), tab_h() - dscale(8)),
                 action: Action::Tab(i),
                 label: title,
                 icon: None,
                 show_label: true,
             });
             tabs.push(Button {
-                rect: RECT::new(tx + 150, 9, 16, 16),
+                rect: RECT::new(tx + dscale(150), dscale(9), dscale(16), dscale(16)),
                 action: Action::CloseTab(i),
                 label: "Close tab".to_string(),
                 icon: Some(Icon::Close),
                 show_label: false,
             });
-            tx += 172;
+            tx += dscale(172);
         }
         tabs.push(Button {
-            rect: RECT::new(tx, 4, 30, 26),
+            rect: RECT::new(tx, dscale(4), dscale(30), tab_h() - dscale(8)),
             action: Action::NewTab,
             label: "New tab".to_string(),
             icon: Some(Icon::Plus),
@@ -2357,14 +2395,17 @@ impl App {
         let client = self.client;
         g.fill(client, PAPER);
         // tabs
-        g.fill(RECT::new(0, 0, client.w(), TAB_H), PAPER);
+        g.fill(RECT::new(0, 0, client.w(), tab_h()), PAPER);
         for (i, b) in self.tab_hits.iter().enumerate() {
             let active = matches!(b.action, Action::Tab(t) if t == self.active_tab);
+            if self.hover_action.as_ref() == Some(&b.action) {
+                g.fill(b.rect, mix(SKY, PAPER, 0.45));
+            }
             match b.action {
                 Action::Tab(_) => {
                     if active {
                         g.fill(b.rect, WHITE);
-                        g.fill(RECT::new(b.rect.left, TAB_H - 3, b.rect.w(), 3), COBALT);
+                        g.fill(RECT::new(b.rect.left, tab_h() - 3, b.rect.w(), 3), COBALT);
                     }
                     g.text(
                         b.rect.inset(8),
@@ -2392,16 +2433,19 @@ impl App {
             let _ = i;
         }
         // toolbar
-        g.fill(RECT::new(0, TAB_H, client.w(), BAR_H), PAPER);
+        g.fill(RECT::new(0, tab_h(), client.w(), bar_h()), PAPER);
         g.fill(
-            RECT::new(0, TAB_H + NAV_H, client.w(), 1),
+            RECT::new(0, tab_h() + nav_h(), client.w(), 1),
             mix(INK, PAPER, 0.88),
         );
         g.fill(
-            RECT::new(0, TAB_H + BAR_H - 1, client.w(), 1),
+            RECT::new(0, tab_h() + bar_h() - 1, client.w(), 1),
             mix(INK, PAPER, 0.7),
         );
         for b in &self.buttons {
+            if self.hover_action.as_ref() == Some(&b.action) {
+                g.fill(b.rect, mix(SKY, PAPER, 0.45));
+            }
             let color = if matches!(b.action, Action::Delete) {
                 DANGER
             } else {
@@ -2510,15 +2554,15 @@ impl App {
         }
         if self.preview {
             let r = RECT::new(
-                client.w() - PREVIEW_W - 8,
-                TAB_H + BAR_H + 8,
-                PREVIEW_W,
-                (client.h() - TAB_H - BAR_H - STATUS_H - 16).max(0),
+                client.w() - preview_w() - 8,
+                tab_h() + bar_h() + 8,
+                preview_w(),
+                (client.h() - tab_h() - bar_h() - status_h() - 16).max(0),
             );
             self.draw_preview(g, r);
         }
         // status
-        let sr = RECT::new(0, client.h() - STATUS_H, client.w(), STATUS_H);
+        let sr = RECT::new(0, client.h() - status_h(), client.w(), status_h());
         g.fill(sr, PAPER);
         g.fill(RECT::new(sr.left, sr.top, sr.w(), 1), mix(INK, PAPER, 0.8));
         let p = self.active_pane();
@@ -2792,14 +2836,14 @@ impl App {
             );
             return;
         }
-        let max_rows = (list.h() / ROW_H).max(0) as usize;
+        let max_rows = (list.h() / row_h()).max(0) as usize;
         let max_scroll = rows.len().saturating_sub(max_rows);
         let scroll = pane.scroll.min(max_scroll);
         let bar = rows.len() > max_rows;
         let row_w = list.w() - if bar { 12 } else { 0 };
         let mut y = list.top;
         for row in rows.iter().skip(scroll).take(max_rows) {
-            let r = RECT::new(list.left, y, row_w, ROW_H);
+            let r = RECT::new(list.left, y, row_w, row_h());
             match row {
                 Row::Group(group, len) => {
                     let collapsed = self.collapsed.contains(group);
@@ -2841,6 +2885,10 @@ impl App {
                         continue;
                     };
                     let focused = pane.sel.focused() == Some(*i);
+                    if matches!(&self.hover_action, Some(Action::Row(p, j)) if *p == pane_idx && *j == *i)
+                    {
+                        g.fill(r, mix(SKY, PAPER, 0.6));
+                    }
                     if pane.sel.is_selected(*i) {
                         g.fill(
                             r,
@@ -2901,7 +2949,7 @@ impl App {
                     });
                 }
             }
-            y += ROW_H;
+            y += row_h();
         }
         if rows.len() > max_rows {
             let track = RECT::new(list.right - 10, list.top, 10, list.h());
@@ -3012,6 +3060,10 @@ impl App {
                 rr.w.round() as i32,
                 rr.h.round() as i32,
             );
+            if matches!(&self.hover_action, Some(Action::TreeCell(p, j)) if *p == pane_idx && *j == i)
+            {
+                g.frame(r, INK);
+            }
             let cat = category_of(e);
             g.fill(r.inset(1), category_fill(cat));
             let txt = category_text(cat);
@@ -3061,9 +3113,9 @@ impl App {
     fn draw_sidebar(&self, g: &mut Gdi, hits: &mut Vec<Hit>) {
         let r = RECT::new(
             0,
-            TAB_H + BAR_H,
-            SIDEBAR_W,
-            self.client.h() - TAB_H - BAR_H - STATUS_H,
+            tab_h() + bar_h(),
+            sidebar_w(),
+            self.client.h() - tab_h() - bar_h() - status_h(),
         );
         g.fill(r, mix(PAPER, LILAC, 0.10));
         g.fill(
@@ -3150,6 +3202,9 @@ impl App {
             return;
         }
         let row = RECT::new(r.left + 8, *y, r.w() - 16, 28);
+        if self.hover_action.as_ref() == Some(&Action::Bookmark(i)) {
+            g.fill(row, mix(SKY, PAPER, 0.6));
+        }
         if is_active {
             g.fill(row, mix(SKY, PAPER, 0.45));
             g.fill(RECT::new(row.left, row.top + 6, 3, 16), COBALT);
@@ -4056,7 +4111,7 @@ fn make_fonts() -> Fonts {
     unsafe {
         Fonts {
             body: CreateFontW(
-                -16,
+                -dscale(16),
                 0,
                 0,
                 0,
@@ -4072,7 +4127,7 @@ fn make_fonts() -> Fonts {
                 face.as_ptr(),
             ),
             small: CreateFontW(
-                -14,
+                -dscale(14),
                 0,
                 0,
                 0,
@@ -4088,7 +4143,7 @@ fn make_fonts() -> Fonts {
                 face.as_ptr(),
             ),
             tiny: CreateFontW(
-                -11,
+                -dscale(11),
                 0,
                 0,
                 0,
@@ -4104,7 +4159,7 @@ fn make_fonts() -> Fonts {
                 face.as_ptr(),
             ),
             title: CreateFontW(
-                -20,
+                -dscale(20),
                 0,
                 0,
                 0,
@@ -4120,7 +4175,7 @@ fn make_fonts() -> Fonts {
                 face.as_ptr(),
             ),
             mono: CreateFontW(
-                -15,
+                -dscale(15),
                 0,
                 0,
                 0,
@@ -4200,6 +4255,32 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let h = ((lp as usize >> 16) & 0xFFFF) as i32;
                 let mut a = app.lock().unwrap();
                 a.relayout(w, h);
+            }
+            0
+        }
+        WM_DPICHANGED => {
+            let dpi = (wp & 0xFFFF) as i32;
+            DPI.store(dpi.max(96), Ordering::Relaxed);
+            let suggested = lp as *const RECT;
+            if !suggested.is_null() {
+                let rect = *(suggested);
+                // No App lock is held here; the window move may dispatch WM_SIZE.
+                SetWindowPos(
+                    hwnd,
+                    0,
+                    rect.left,
+                    rect.top,
+                    rect.w(),
+                    rect.h(),
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            if let Some(app) = APP.get() {
+                let mut a = app.lock().unwrap();
+                a.fonts = make_fonts();
+                let mut c = RECT::default();
+                GetClientRect(hwnd, &mut c);
+                a.relayout(c.w(), c.h());
             }
             0
         }
@@ -4370,6 +4451,7 @@ fn main() {
     let mut render: Option<PathBuf> = None;
     let mut treemap = false;
     let mut no_session = false;
+    let mut dpi_override: Option<i32> = None;
     let mut dark = false;
     let mut icons = false;
     let mut show_preview = false;
@@ -4384,6 +4466,10 @@ fn main() {
             "--treemap" => {
                 treemap = true;
                 i += 1;
+            }
+            "--dpi" => {
+                dpi_override = args.get(i + 1).and_then(|s| s.parse().ok());
+                i += 2;
             }
             "--dark" => {
                 dark = true;
@@ -4425,6 +4511,9 @@ fn main() {
         return;
     }
     if let Some(out) = render {
+        if let Some(d) = dpi_override {
+            DPI.store(d.max(48), Ordering::Relaxed);
+        }
         let mut app = App::new(0, 0, 0, start, true, false);
         app.dark = dark;
         DARK_MODE.store(dark, Ordering::Relaxed);
@@ -4495,6 +4584,10 @@ fn main() {
                 MB_ICONERROR,
             );
             return;
+        }
+        DPI.store(GetDpiForWindow(hwnd).max(96) as i32, Ordering::Relaxed);
+        if let Some(d) = dpi_override {
+            DPI.store(d.max(48), Ordering::Relaxed);
         }
         let edit = CreateWindowExW(
             0,
@@ -4897,5 +4990,19 @@ mod fileops_tests {
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&dst);
         unsafe { CoUninitialize() };
+    }
+}
+
+#[cfg(test)]
+mod dpi_tests {
+    use super::*;
+
+    #[test]
+    fn dpi_rounding_is_proportional() {
+        assert_eq!(dscale_at(26, 96), 26);
+        assert_eq!(dscale_at(26, 144), 39);
+        assert_eq!(dscale_at(26, 192), 52);
+        assert_eq!(dscale_at(0, 192), 0);
+        assert_eq!(dscale_at(100, 120), 125);
     }
 }

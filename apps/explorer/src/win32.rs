@@ -31,6 +31,7 @@ pub const WM_MOUSEWHEEL: u32 = 0x020A;
 pub const WM_RBUTTONUP: u32 = 0x0205;
 pub const WM_CTLCOLOREDIT: u32 = 0x0133;
 pub const WM_GETMINMAXINFO: u32 = 0x0024;
+pub const WM_DPICHANGED: u32 = 0x02E0;
 pub const WM_APP: u32 = 0x8000;
 pub const WM_APP_ASYNC: u32 = WM_APP + 2;
 
@@ -118,6 +119,8 @@ pub const TPM_RETURNCMD: u32 = 0x0100;
 pub const TPM_LEFTALIGN: u32 = 0x0000;
 pub const TPM_TOPALIGN: u32 = 0x0000;
 pub const SW_SHOWNORMAL: i32 = 1;
+pub const SWP_NOZORDER: u32 = 0x0004;
+pub const SWP_NOACTIVATE: u32 = 0x0010;
 pub const PS_SOLID: i32 = 0;
 pub const NULL_BRUSH: i32 = 5;
 pub const WHITE_BRUSH: i32 = 0;
@@ -357,6 +360,9 @@ extern "system" {
         dir: *const u16,
         show: i32,
     ) -> isize;
+    pub fn GetDpiForWindow(hwnd: HWND) -> u32;
+    pub fn SetWindowPos(hwnd: HWND, after: HWND, x: i32, y: i32, w: i32, h: i32, flags: u32)
+        -> i32;
     pub fn GetSystemTimeAsFileTime(ft: *mut FileTime);
     pub fn FileTimeToLocalFileTime(ft: *const FileTime, local: *mut FileTime) -> i32;
     pub fn FileTimeToSystemTime(ft: *const FileTime, st: *mut SystemTime) -> i32;
