@@ -17,6 +17,7 @@ mod thumbs;
 mod undo;
 mod palette;
 mod shellicons;
+mod home;
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
