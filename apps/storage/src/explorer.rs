@@ -57,7 +57,7 @@ pub struct TreemapItem {
     pub rect: Rect,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DateGroup {
     Today,
     Yesterday,
