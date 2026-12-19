@@ -263,10 +263,11 @@ impl FileSearcher {
                 parent
             };
             let matched = matcher.score_multi(&name, &[&subtitle]);
-            let (score, ranges) = match matched {
+            let (base_score, ranges) = match matched {
                 Some(m) => (m.score, m.ranges),
                 None => (120, Vec::new()),
             };
+            let score = base_score.saturating_sub(crate::rank::path_penalty(&file.path));
             let item = SearchItem::new(
                 id,
                 name,
@@ -530,5 +531,51 @@ mod tests {
     fn file_searcher_is_send_and_cloneable() {
         fn assert_send<T: Send + Clone>() {}
         assert_send::<FileSearcher>();
+    }
+
+    #[test]
+    fn rank_files_downranks_internal_paths() {
+        let root = temp_root("rankfiles");
+        let service = service(&root);
+        let searcher = service.file_searcher();
+        let query = Query::parse("needle");
+
+        let normal_path = root.join("documents/needle.txt");
+        let internal_path = root.join(".t3/worktrees/needle.txt");
+
+        let files = vec![
+            FileHit {
+                path: normal_path.clone(),
+                is_dir: false,
+                size: 0,
+                modified: None,
+            },
+            FileHit {
+                path: internal_path.clone(),
+                is_dir: false,
+                size: 0,
+                modified: None,
+            },
+        ];
+
+        let hits = searcher.rank_files(files, &query);
+        assert_eq!(hits.len(), 2, "both hits should survive ranking");
+
+        let normal = hits
+            .iter()
+            .find(|h| h.item.path.as_ref() == Some(&normal_path))
+            .expect("normal hit missing");
+        let internal = hits
+            .iter()
+            .find(|h| h.item.path.as_ref() == Some(&internal_path))
+            .expect("internal hit missing");
+
+        assert!(
+            internal.score < normal.score,
+            "internal score {} should be below normal score {}",
+            internal.score,
+            normal.score
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

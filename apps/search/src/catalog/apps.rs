@@ -185,7 +185,7 @@ pub fn discover(app_roots: &[PathBuf], path_dirs: &[PathBuf], include_path: bool
         collect_shortcuts(root, &mut items);
     }
     let mut seen: HashSet<String> = HashSet::new();
-    items.retain(|item| seen.insert(item.title.to_ascii_lowercase()));
+    items.retain(|item| seen.insert(crate::rank::normalize_app_title(&item.title)));
     if include_path {
         collect_path_executables(path_dirs, &mut items, &seen);
     }
@@ -297,6 +297,23 @@ mod tests {
         assert!(!titles.contains(&"gamma"));
         let _ = fs::remove_dir_all(&sm);
         let _ = fs::remove_dir_all(&bin);
+    }
+
+    #[test]
+    fn dedupes_shortcut_variants_but_keeps_distinct_editions() {
+        let root = temp_dir("dedupe");
+        touch(&root.join("Foo.lnk"));
+        touch(&root.join(" foo .lnk"));
+        touch(&root.join("Foo - Shortcut.lnk"));
+        touch(&root.join("Foo Nightly.lnk"));
+        let items = discover(&[root.clone()], &[], false);
+        let titles: Vec<&str> = items.iter().map(|i| i.title.as_str()).collect();
+        // "Foo.lnk", " foo .lnk", "Foo - Shortcut.lnk" all normalize to "foo" -> one entry.
+        let foo_count = titles.iter().filter(|t| t.to_ascii_lowercase().trim() == "foo").count();
+        assert_eq!(foo_count, 1, "expected one Foo entry, got {titles:?}");
+        // "Foo Nightly.lnk" normalizes to "foo nightly" -> survives separately.
+        assert!(titles.iter().any(|t| t.to_ascii_lowercase().contains("nightly")), "{titles:?}");
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

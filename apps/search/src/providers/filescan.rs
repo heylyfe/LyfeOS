@@ -279,8 +279,10 @@ fn walk_dir(
                 shared.stop.store(true, Ordering::Relaxed);
                 return;
             }
+            let penalty = crate::rank::path_penalty(&path);
+            let score = matched.score.saturating_sub(penalty);
             let hit = SearchHit {
-                score: matched.score,
+                score,
                 ranges: matched.ranges,
                 item: crate::model::SearchItem::new(
                     format!("file:{}", path.to_string_lossy().to_ascii_lowercase()),
@@ -430,6 +432,46 @@ mod tests {
         let outcome = scan(&config, &Query::parse(""), &CancelToken::never());
         assert!(outcome.hits.is_empty());
         assert_eq!(outcome.scanned, 0);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn internal_path_downranked_but_never_filtered() {
+        let root = temp_root("downrank");
+        // Same filename in a normal folder and inside .t3\worktrees.
+        touch(&root.join("documents/needle.txt"));
+        touch(&root.join(".t3/worktrees/needle.txt"));
+        let config = FileScanConfig {
+            roots: vec![root.clone()],
+            budget: Duration::from_secs(5),
+            ..FileScanConfig::default()
+        };
+        let outcome = scan(&config, &Query::parse("needle"), &CancelToken::never());
+        let titles: Vec<&str> = outcome.hits.iter().map(|h| h.title()).collect();
+        // Both are returned — internal paths are downranked, never hidden.
+        assert_eq!(outcome.hits.len(), 2, "{titles:?}");
+        let normal = outcome
+            .hits
+            .iter()
+            .find(|h| h.item.subtitle.contains("documents"))
+            .expect("normal-folder hit missing");
+        let internal = outcome
+            .hits
+            .iter()
+            .find(|h| h.item.subtitle.contains(".t3"))
+            .expect("internal-path hit missing");
+        assert!(
+            internal.score < normal.score,
+            "internal score {} should be below normal score {}",
+            internal.score,
+            normal.score
+        );
+        // An explicit exact-name query still returns the internal-path file.
+        let exact = scan(&config, &Query::parse("needle.txt"), &CancelToken::never());
+        assert!(
+            exact.hits.iter().any(|h| h.item.subtitle.contains(".t3")),
+            "exact query should still surface the internal-path file"
+        );
         let _ = fs::remove_dir_all(&root);
     }
 
