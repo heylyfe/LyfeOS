@@ -9,7 +9,7 @@ The owner corrected the earlier assumption: **one tray indicator**, whose hover 
 ## Fork
 
 - Upstream: [Ray-lea/Argus](https://github.com/Ray-lea/Argus) v0.9.1 at [`6344fdefdf31cf0af6459530de81d8d256bf0b7c`](https://github.com/Ray-lea/Argus/tree/6344fdefdf31cf0af6459530de81d8d256bf0b7c), AGPL-3.0-or-later.
-- Local candidate: `D:\LyfeOS\private\Argus-fork`, branch `lyfeos/monitor-fork`, commit `3a8c9c5` (shallow clone). It is outside the LyfeOS repository and is not distributed.
+- Local candidate: `D:\LyfeOS\private\Argus-fork`, branch `lyfeos/monitor-fork`, commits `3a8c9c5` and `a469cd8` (shallow clone). It is outside the LyfeOS repository and is not distributed.
 - [MODIFICATIONS.md](D:/LyfeOS/private/Argus-fork/MODIFICATIONS.md) records the changes and date. `LICENSE`, third-party notices and upstream files are preserved. No Argus code was imported into LyfeOS.
 
 ## Implemented in the fork
@@ -25,9 +25,12 @@ Not implemented: the `get_telemetry` MCP projection and gaming/idle profiles (bo
 - The GPUI binary check was stopped by the disk guard: its C: registry downloads would exceed the 250 MB cap. `src-gpui` changes (tray UI, selector constants) are verified only by `rustfmt --check`; no tray rendering, DPI or accessibility test ran.
 - The fork was never built as an application or run. The installed Argus was not modified or stopped; no elevation or OS changes were made.
 
-## Disk
+## Disk and build status (updated 2026-12-19)
 
-Fork clone 63.6 MB, cargo target 1165 MB on D: and 136 MB added to the C: cargo registry: within the 2 GB/250 MB caps. The GPUI check was killed by the guard at a 300 MB C: delta; the GPUI batch was deleted, restoring +136 MB.
+- The owner raised the incremental D: cap to 15 GB. Fork clone 63.6 MB, cargo target 1165 MB and SBOM 0.35 MB: about 1.23 GB used, within the cap.
+- **The Cargo registry cannot move to D:.** D: is exFAT, and unpacking a crate there fails with `failed to set mtime ... The parameter is incorrect. (os error 87)`. Only C: is NTFS, so the registry stays on C: under the 250 MB cap.
+- **The GPUI UI cannot be compiled under that cap.** The aborted UI check already needed more than 164 MB beyond the 136 MB argus-app batch.
+- The C: registry is back at its baseline (927.7 MB versus 927.6 MB before the task). A `cargo metadata` run had downloaded 875 MB into it; that batch was deleted and the registry restored.
 
 ## Measured overhead
 
@@ -36,7 +39,7 @@ None for the fork, since it was not run. The installed Argus baseline in [TRAY_I
 ## AGPL and dependencies
 
 - On distribution: keep the licence, copyright and warranty notices; mark modifications and dates; provide Corresponding Source with binaries and build scripts; offer source to remote users when §13 applies; publish an SBOM. The fork stays AGPL-3.0-or-later and the launcher stays a separate program.
-- The dependency audit is **incomplete**. `Cargo.lock` has no licence fields; each dependency manifest and native asset needs review (MIT/Apache-2.0/BSD/ISC/MPL/Unicode/fonts/icons) before any distribution. Vendored GPUI declares Apache-2.0.
+- Licence inventory of all 909 locked packages: no package lacks a licence expression. Three are MPL-2.0 (`cbindgen`, `dwrote`, `option-ext`, file-level copyleft with notice obligations), two are dual `Apache-2.0 OR GPL-2.0-only` (`self_cell`), two are `MIT OR Apache-2.0 OR LGPL-2.1-or-later` (`r-efi`) and eight workspace packages are AGPL-3.0-or-later. The rest are permissive (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode, CC0, 0BSD, Unlicense or combinations). Vendored GPUI declares Apache-2.0. The CycloneDX SBOM is committed in the fork as `sbom.cdx.json`; each chosen licence still needs a review before distribution.
 
 ## Telemetry API design (not implemented)
 
@@ -52,10 +55,10 @@ Manual presets, not automatic detection: each preset stores the three intervals 
 
 ## Gaps
 
-- Tray UI is uncompiled, with no screenshot, DPI or screen-reader check.
+- Tray UI is uncompiled, with no screenshot, DPI or screen-reader check; the C: cap blocks the GPUI build.
 - The fork is unbuilt as an app and unrun; overhead is unmeasured.
 - `get_telemetry` and profiles are designs.
-- Dependency licensing audit and SBOM are pending.
+- The SBOM is generated but a per-licence distribution review is still needed.
 - Upstream maintenance and rebasing are an ongoing cost; the native tray already covers most needs.
 
 ## Swarm
