@@ -25,6 +25,7 @@ fn usage() {
          largest <cache> <path> [N]\n\
          refresh-status <cache> <path>\n\
          refresh <cache> <path>\n\
+         changes <old-cache> <new-cache> [--threshold BYTES] [--material-only]\n\
          demo <cache> <path> [logical|allocated|physical]\n\
          usn <path>\n\
          mft-scan <drive-letter> --allow-raw-volume   (requires approval + elevation)\n\
@@ -95,6 +96,7 @@ fn main() -> std::process::ExitCode {
         "mft-scan" => cmd_mft_scan(&args),
         "refresh-status" => cmd_refresh_status(&args),
         "refresh" => cmd_refresh(&args),
+        "changes" => cmd_changes(&args),
         "demo" => cmd_demo(&args),
         "treemap" => cmd_treemap(&args),
         other => {
@@ -450,6 +452,120 @@ fn cmd_refresh(args: &[String]) -> std::process::ExitCode {
             return std::process::ExitCode::from(2);
         }
         println!("cache updated: {cache}");
+    }
+    std::process::ExitCode::SUCCESS
+}
+
+/// Read-only comparison of two snapshot caches. Never writes anything.
+fn cmd_changes(args: &[String]) -> std::process::ExitCode {
+    let (Some(old), Some(new)) = (args.get(1), args.get(2)) else {
+        usage();
+        return std::process::ExitCode::from(2);
+    };
+    let mut threshold = lyfe_storage::changes::DEFAULT_THRESHOLD_BYTES;
+    let mut material_only = false;
+    let mut i = 3;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--threshold" => {
+                threshold = u64_arg(args, i + 1, threshold);
+                i += 2;
+            }
+            "--material-only" => {
+                material_only = true;
+                i += 1;
+            }
+            other => {
+                eprintln!("unknown option: {other}");
+                return std::process::ExitCode::from(2);
+            }
+        }
+    }
+    let set = match lyfe_storage::changes::compare_caches(Path::new(old), Path::new(new)) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("changes: {e}");
+            return std::process::ExitCode::from(1);
+        }
+    };
+    println!(
+        "scope: root={} source={:?} ads={}",
+        set.scope.root, set.scope.source, set.scope.ads_enabled
+    );
+    println!(
+        "net: logical={} allocated={} physical={}",
+        set.net.logical, set.net.allocated, set.net.physical
+    );
+    println!(
+        "changes: added={} deleted={} modified={} moved={} object_physical={} stable_moves={} zero_id={} ambiguous={}",
+        set.additions().count(),
+        set.deletions().count(),
+        set.entries
+            .iter()
+            .filter(|e| e.kind == lyfe_storage::changes::ChangeKind::Modified)
+            .count(),
+        set.moves().count(),
+        set.object_physical.len(),
+        set.stable_move_detection,
+        set.zero_identity_entries,
+        set.ambiguous_objects
+    );
+    let view: Vec<lyfe_storage::changes::EntryChange> = if material_only {
+        set.material(threshold).entries
+    } else {
+        set.entries.clone()
+    };
+    for e in &view {
+        let tag = match e.kind {
+            lyfe_storage::changes::ChangeKind::Added => "ADD",
+            lyfe_storage::changes::ChangeKind::Deleted => "DEL",
+            lyfe_storage::changes::ChangeKind::Modified => "MOD",
+            lyfe_storage::changes::ChangeKind::Moved => "MOVE",
+        };
+        match &e.from_path {
+            Some(from) => println!(
+                "{tag} {:>12} {:>12} {:>12} {} -> {}",
+                e.delta.logical,
+                e.delta.allocated,
+                e.delta.physical,
+                from.display(),
+                e.path.display()
+            ),
+            None => println!(
+                "{tag} {:>12} {:>12} {:>12} {}",
+                e.delta.logical,
+                e.delta.allocated,
+                e.delta.physical,
+                e.path.display()
+            ),
+        }
+    }
+    for o in &set.object_physical {
+        println!(
+            "PHYS {:>12} id={} {} -> {}",
+            o.delta,
+            o.file_id,
+            o.old_paths
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(","),
+            o.new_paths
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+    }
+    if material_only {
+        let m = set.material(threshold);
+        println!(
+            "material: threshold={} shown={} omitted_entries={} omitted_objects={}",
+            threshold,
+            m.entries.len(),
+            m.omitted_entries,
+            m.omitted_objects
+        );
     }
     std::process::ExitCode::SUCCESS
 }

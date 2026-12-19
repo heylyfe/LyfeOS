@@ -54,3 +54,63 @@ Everything above is read-only and unprivileged. Live NTFS `$MFT` access (`Storag
 - USN V2 records only.
 - Delta refresh requires a walk-built tree with file ids (MFT-sourced trees are not refreshable yet).
 - The Win32 UI is a prototype, not the final Explorer integration.
+
+## Storage Changes
+
+`lyfe_storage::changes` compares two **consecutive successful complete scans of
+matching scope** and reports what changed. It is strictly read-only: no
+cleanup, no scheduling, no resident monitor, no persistence.
+
+```powershell
+# Compare two snapshot caches (read-only; exit 1 = refused, 2 = usage/load error)
+cargo run --release --bin storage-cli -- changes old.snap new.snap
+cargo run --release --bin storage-cli -- changes old.snap new.snap --threshold 104857600 --material-only
+```
+
+**Scope fingerprint** = normalized root (lowercased, trailing backslashes
+trimmed) + `ScanSource` + ADS-enabled flag. Walker options that cannot change
+membership (thread count, queue cap, thread priority) are excluded. Mismatched
+scope is **refused**, never guessed; all fingerprint fields are always present
+in the tree and in cache format v3, so no cache-format change was needed.
+
+**Completeness gate**: a scan that was cancelled, skipped entries, or hit any
+inaccessible entry (including the root) is refused. Corrupt/unreadable caches
+fail at load (magic/version/structure/CRC validated). A refused comparison
+produces **no ChangeSet, no deletions and no history insertion** — a partial
+scan can never be interpreted as mass deletion.
+
+**Metrics**: Logical and Allocated are name-summed per the engine's own
+definitions (a hard-linked file counts once per name); Physical is
+object-de-duplicated via `counted_allocated`. Each `EntryChange` carries exact
+name-attributed deltas for all three metrics; `ChangeSet::object_physical`
+carries the authoritative per-file-identity physical deltas for hard-link
+objects, so adding or removing one hard-link name never fabricates a physical
+object addition/deletion, and a write through any name is detected exactly once
+at object level. Sum of entry logical/allocated deltas equals the tree-total
+delta; object physical deltas (id-keyed objects) plus entry physical deltas
+(id-less objects) equal the tree physical-total delta. `ChangeSet::net` is
+always the exact tree-root weight delta.
+
+**Moves/renames**: a non-zero Win32 file id present in both scans with exactly
+one name on each side and no common name is reported as one `Moved` change
+(rename or cross-directory move), not add+delete. Zero or ambiguous identity
+(multi-name churn on both sides) falls back to path-based add/delete and sets
+`stable_move_detection` to false — identity is never guessed. Limitation: file
+ids are only volume-unique and can be reused across the scan interval, which
+can misattribute a move (same documented non-security-boundary class as
+timestamp forging). Case-only renames are not reported (paths are matched
+case-insensitively, as Win32).
+
+**Threshold**: the full `ChangeSet` is always unfiltered. The configurable
+threshold (default `DEFAULT_THRESHOLD_BYTES` = 500 MiB = 500*1024*1024 bytes,
+configurable in bytes) only gates the `material()` view. Additions, deletions
+and moves use the entry's logical size; modifications use the largest absolute
+per-metric delta; object physical changes use |delta|. Inclusion is
+`magnitude >= threshold` (exact boundary included); threshold 0 includes
+everything. No category is hidden: omitted counts are reported.
+
+**History**: `ChangeHistory` is an in-memory bounded deque of complete
+ChangeSets (default capacity `DEFAULT_HISTORY_CAPACITY` = 8, configurable).
+Oldest eviction; capacity 0 retains nothing (comparisons still succeed and are
+returned); refused comparisons are never inserted (`compare_and_record`).
+No unbounded persistence and no background monitor.

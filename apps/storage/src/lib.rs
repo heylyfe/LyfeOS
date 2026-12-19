@@ -9,6 +9,7 @@
 //! (MIT, https://github.com/gelenmedya/rustyfiles). See NOTICE.md.
 
 pub mod cache;
+pub mod changes;
 pub mod engine;
 pub mod explorer;
 pub mod mft;
