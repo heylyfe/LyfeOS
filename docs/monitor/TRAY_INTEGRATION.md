@@ -6,7 +6,7 @@ Research for the P1 Monitor workstream ([ROADMAP.md](../../ROADMAP.md)) on 2026-
 
 **Use Argus unchanged.** Its native tray, hover card, quick panel, desktop/taskbar monitors and predefined graph styles already provide live CPU, memory, GPU, network and (where supported) temperature monitoring, with click-to-open and configurable layouts. Preserving the exact familiar graph style and layout means not reimplementing them.
 
-- **No companion prototype now.** The only gaps are tray-icon metric variants and temperatures in the hover card. Building a companion would duplicate existing UI and add resident overhead for little gain. The design below is contingency only, and only if the owner needs those readings at a glance.
+- **No companion prototype now.** The visual gaps are tray-icon metric variants and temperatures in the hover card; exact 3-second sampling is also unavailable (see below). Building a companion would duplicate existing UI and add resident overhead for little gain. The design below is contingency only, and only if the owner needs those readings at a glance.
 - **No fork needed.** If one ever becomes necessary, the AGPL options below must be reviewed before any implementation.
 
 ## Native capabilities (verified)
@@ -29,13 +29,30 @@ Verified against [System Tray, Monitors, and Shortcuts](https://github.com/Ray-l
 - The tray icon cannot independently show GPU, numeric RAM or temperature; it is CPU-centric with memory color only in the Runner style.
 - The hover card and standard tooltip show usage but no temperatures.
 - There is no documented tray style with multiple independently selectable numeric readings; Runner combines CPU speed with memory color only.
+- Sampling cannot be set to exactly 3 seconds. Native choices are 0.5, 1, 2 and 5 seconds in the foreground, and 0.5, 1, 2, 5, 10 or 30 seconds minimized and in the tray.
 
 None of these blocks the request. The desktop and taskbar monitors already show the missing readings, including temperatures where the hardware reports them.
+
+## Sampling intervals and persistence
+
+Requested: exactly 1, 2, 3 and 5 seconds, persisted, with a suggested 2-second default. Native Argus offers:
+
+| Mode | Selectable | Default |
+|---|---|---|
+| Foreground | 0.5, 1, 2, 5 s | 1 s |
+| Minimized | 0.5, 1, 2, 5, 10, 30 s | 5 s |
+| Tray | 0.5, 1, 2, 5, 10, 30 s | 5 s |
+
+- 1, 2 and 5 seconds are native in every mode. 3 seconds is unavailable: [background validation](https://github.com/Ray-lea/Argus/blob/6344fdefdf31cf0af6459530de81d8d256bf0b7c/crates/argus-app/src/settings.rs) rejects 3000 ms and restores 5000 ms, and the [foreground selector](https://github.com/Ray-lea/Argus/blob/6344fdefdf31cf0af6459530de81d8d256bf0b7c/src-gpui/src/frontend/pages/settings/data.rs) does not list it.
+- **Recommendation:** use 2 seconds for foreground, minimized and tray. Accept 1 or 5 where 2 is unsuitable, and never silently substitute 2 seconds for a requested 3.
+- **Persistence is Argus's own.** Foreground `interval` lives in `%APPDATA%\dev.argus.taskmanager\preferences.json`; `minimizedInterval` and `trayInterval` live in `settings.json`. The launcher stays stateless. Configure through Settings and Components so validation and migration run.
+- **Sampling is not repaint.** Sampling acquires measurements and feeds history and rules; repainting displays cached samples. Hidden or minimized windows stop drawing and release renderer caches while sampling continues, and chart animation (Smooth, Balanced, Power saving, Off) is presentation only. Visible desktop or taskbar monitors and open hover cards or quick panels force foreground sampling. Pausing UI updates keeps five-second history and rule sampling, and the Runner icon animates independently at 25-500 ms.
+- **No duplicate polling.** Argus is the sole collector. Its [opt-in MCP interface](https://github.com/Ray-lea/Argus/blob/6344fdefdf31cf0af6459530de81d8d256bf0b7c/docs-en/guide/settings/ai-access.md) returns existing samples over stdio and a same-user pipe without triggering extra Windows sampling, but it needs a running instance, AI access and can expose process data. No documented lightweight snapshot subscription exists, so a companion would either duplicate collection or depend on MCP. Keep the native tray.
 
 ## Recommended configuration (Argus unchanged)
 
 1. Start the verified portable copy with `tools\monitor\Start-Monitor.ps1 -Path <exe> -Launch` after reviewing the launcher's checks.
-2. In Argus, open **Components** (Ctrl+7). Pick a tray icon style, keep the hover card, and set the tray refresh rate.
+2. In Argus, open **Components** (Ctrl+7). Pick a tray icon style, keep the hover card, and set the tray and minimized refresh rates to 2 seconds where offered. Set the foreground interval on the data settings page.
 3. Enable the **Taskbar monitor** or **Desktop monitor** for GPU, RAM and temperature readings. Choose only the readings you need, reorder them, and pick a familiar style. A visible monitor raises sampling to the foreground rate, so turn it off when idle.
 4. Keep the privileged service, administrator startup, sign-in startup, kernel sensors, Task Manager replacement and AI access (MCP) off for this use. Memory temperature stays unavailable without kernel sensors.
 5. Exit from the tray menu when finished. The launcher registers nothing and has no uninstall state.
@@ -66,12 +83,14 @@ This stays a design. Implementing it requires the owner to confirm the gaps matt
 
 - **Separate executable (recommended):** the companion contains no Argus code, assets or binaries and only starts or observes the separate program. Lowest risk.
 - **Documented read-only MCP:** optional integration through Argus's MCP interface. It requires a running instance, explicit consent and AI access enabled, and can expose process paths, titles and history. Keep it off by default and review the coupling before distribution.
-- **AGPL fork:** preserve notices, identify modifications and dates, provide Corresponding Source when distributing, and offer source to remote users where section 13 applies. The fork stays under the AGPL; keep LyfeOS separate. Requires an architecture and licensing review before any work.
+- **AGPL fork:** preserve notices, identify modifications and dates, provide Corresponding Source when distributing, and offer source to remote users where section 13 applies. The fork stays under the AGPL; keep LyfeOS separate. For a 3-second interval the relevant code is `BACKGROUND_INTERVALS` and `DEFAULT_BACKGROUND_INTERVAL` in `crates/argus-app/src/settings.rs`, the foreground selector in `src-gpui/src/frontend/pages/settings/data.rs`, plus i18n, validation, migration and persistence tests. Requires an architecture and licensing review before any work.
 
 ## Validation status
 
-- Upstream tray, monitor and graph claims were checked against the pinned `resident-mode.md`; nothing was executed.
-- No Argus installation, launch or tray session was performed, so visual fidelity, accessibility and overhead remain unmeasured.
-- No companion prototype exists, so its overhead and hardware coverage are unverified.
+- Upstream tray, monitor, graph and interval claims were checked against the pinned documentation and source; the 3-second rejection is covered by an upstream validation test.
+- Runtime, 2026-12-19, non-elevated: the installed `C:\Program Files\Argus\argus.exe` matches the pinned x64 hash (`Get-FileHash`). Argus was already running as `argus-taskmgr-ui`, whose token elevation was checked with a read-only token query and found non-elevated, alongside the elevated `ArgusPrivileged` service; kernel sensors were on and the foreground interval was 2000 ms. Interval benchmarks were blocked because a running instance hands off new starts and the running app was not terminated. An aborted benchmark attempt temporarily modified `settings.json`; the original settings and preferences files were restored, and the running instance was left untouched.
+- Exploratory idle baseline over a 60-second window, as process CPU-time deltas: UI 0.266 s CPU (0.44% of one core), 37.4 MB working set and about 1690 handles; service 0.125 s (0.21%) and 5 MB. These are uncontrolled observations, not the benchmark protocol. The app's own log at 13:01 UTC separately reports about 15.8 MB private working set for a minimized window.
+- When the instance may be stopped, benchmark 1, 2 and 5 seconds in foreground, minimized and tray states: five-minute warm-up, fifteen-minute measurement, three randomized repeats, recording CPU seconds, mean and peak working set, wakeups, actual sampling interval and lateness, with repaint measured separately. Back up and restore Argus settings around it.
+- Visual fidelity, accessibility and gaming impact remain unmeasured; no companion prototype exists, so its overhead and hardware coverage are unverified.
 
 [resident mode](https://github.com/Ray-lea/Argus/blob/6344fdefdf31cf0af6459530de81d8d256bf0b7c/docs-en/guide/resident-mode.md) · [data and history](https://github.com/Ray-lea/Argus/blob/6344fdefdf31cf0af6459530de81d8d256bf0b7c/docs-en/guide/settings/data.md) · [performance measurement](https://github.com/Ray-lea/Argus/blob/6344fdefdf31cf0af6459530de81d8d256bf0b7c/docs-en/development/performance.md)
