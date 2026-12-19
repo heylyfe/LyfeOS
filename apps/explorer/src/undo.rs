@@ -301,8 +301,9 @@ const ERROR_ALREADY_EXISTS: i32 = 183;
 /// fallback for an undo restore.
 const ERROR_NOT_SAME_DEVICE: i32 = 17;
 
-/// Whether an error means the restore would cross volumes.
-fn is_cross_volume(e: &io::Error) -> bool {
+/// Whether an error means the move would cross volumes. Shared with the
+/// fileops same-volume move path.
+pub(crate) fn is_cross_volume(e: &io::Error) -> bool {
     e.raw_os_error() == Some(ERROR_NOT_SAME_DEVICE) || e.kind() == io::ErrorKind::CrossesDevices
 }
 
@@ -315,7 +316,8 @@ fn is_cross_volume(e: &io::Error) -> bool {
 /// cross-volume move fails with ERROR_NOT_SAME_DEVICE instead of copying.
 /// Deliberate timestamp forging can still defeat the identity checks in
 /// undo_last; undo is a convenience feature, not a security boundary.
-fn move_non_replacing(from: &Path, to: &Path) -> io::Result<()> {
+/// Shared with the fileops same-volume move path.
+pub(crate) fn move_non_replacing(from: &Path, to: &Path) -> io::Result<()> {
     #[link(name = "kernel32")]
     extern "system" {
         fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;

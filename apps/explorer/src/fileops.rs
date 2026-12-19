@@ -14,7 +14,7 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use crate::undo::{identity_of, manifest_of, Identity};
+use crate::undo::{identity_of, is_cross_volume, manifest_of, move_non_replacing, Identity};
 
 const CHUNK: usize = 256 * 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +107,64 @@ impl CancellationToken {
 fn same_volume(src: &Path, dir: &Path) -> bool {
     src.components().next() == dir.components().next()
 }
+
+#[cfg(test)]
+static MOVE_HOOK: std::sync::Mutex<Vec<(PathBuf, u8)>> = std::sync::Mutex::new(Vec::new());
+
+/// The engine works with canonicalized verbatim paths; normalize both sides
+/// of the hook comparison through the (existing) parent directory.
+#[cfg(test)]
+fn normalize_test_path(p: &Path) -> PathBuf {
+    match (p.parent(), p.file_name()) {
+        (Some(parent), Some(name)) => fs::canonicalize(parent)
+            .map(|c| c.join(name))
+            .unwrap_or_else(|_| p.to_path_buf()),
+        _ => p.to_path_buf(),
+    }
+}
+
+/// Arms the boundary hook for one exact destination path. Fires once,
+/// immediately before the same-volume move, only when the move's
+/// destination matches; per-path entries keep concurrent tests isolated.
+/// 1 = foreign file, 2 = foreign non-empty directory.
+#[cfg(test)]
+fn arm_move_hook(dest: PathBuf, mode: u8) {
+    let dest = normalize_test_path(&dest);
+    let mut guard = MOVE_HOOK.lock().unwrap();
+    guard.retain(|(target, _)| target.as_path() != dest.as_path());
+    guard.push((dest, mode));
+}
+
+#[cfg(test)]
+fn fire_move_hook(dest: &Path) {
+    let dest = normalize_test_path(dest);
+    let dest = dest.as_path();
+    let mode = {
+        let mut guard = MOVE_HOOK.lock().unwrap();
+        match guard
+            .iter()
+            .position(|(target, _)| target.as_path() == dest)
+        {
+            Some(i) => Some(guard.remove(i).1),
+            None => None,
+        }
+    };
+    match mode {
+        Some(1) => {
+            let _ = fs::remove_dir_all(dest);
+            let _ = fs::remove_file(dest);
+            fs::write(dest, b"foreign").unwrap();
+        }
+        Some(2) => {
+            let _ = fs::remove_file(dest);
+            let _ = fs::remove_dir_all(dest);
+            fs::create_dir(dest).unwrap();
+            fs::write(dest.join("foreign.txt"), b"foreign").unwrap();
+        }
+        _ => {}
+    }
+}
+
 /// The handle always returns the (possibly partial) report; never join on the UI thread.
 pub fn start_job(
     job: Job,
@@ -365,15 +423,16 @@ impl Worker {
             }
         }
         if self.moving && existing.is_none() && (self.volume)(&e.src, dir) {
-            // Reserve a free filename atomically before rename can replace it.
-            if e.children.is_none() {
-                drop(File::create_new(&dst)?);
-            }
-            let result = fs::rename(&e.src, &dst);
-            if result.is_err() && e.children.is_none() {
-                fs::remove_file(&dst)?;
-            }
-            match result {
+            // Atomic non-replacing move (undo::move_non_replacing): a single
+            // kernel call that refuses to replace an existing destination,
+            // for files and directories alike. No reserve file and no
+            // by-pathname error cleanup remain, so a foreign object appearing
+            // at dst between the conflict check and the move is never
+            // overwritten or deleted - the move simply fails with
+            // ERROR_ALREADY_EXISTS and the source stays in place.
+            #[cfg(test)]
+            fire_move_hook(&dst);
+            match move_non_replacing(&e.src, &dst) {
                 Ok(()) => {
                     // A successful rename(2) moves the whole subtree as one
                     // unit, with or without a conflict-chosen name. Directories
@@ -384,7 +443,7 @@ impl Worker {
                     self.record_tree(e, &dst, renamed || e.children.is_some(), false);
                     return Ok(true);
                 }
-                Err(err) if err.kind() == io::ErrorKind::CrossesDevices => {}
+                Err(err) if is_cross_volume(&err) => {}
                 Err(err) => return Err(err),
             }
         }
@@ -719,5 +778,88 @@ mod tests {
             CancellationToken::new(),
         ));
         assert!(matches!(events.last(), Some(Progress::Failed { .. })));
+    }
+
+    /// Locks a file against write/delete sharing (so a move of it fails)
+    /// while still allowing reads.
+    fn lock_file(p: &Path) -> File {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(p)
+            .unwrap()
+    }
+
+    /// I-A: a foreign file appearing at dst immediately before the
+    /// same-volume move must survive with its content; the move fails
+    /// safely, the source stays, and nothing is committed for the file.
+    #[test]
+    fn same_volume_move_foreign_destination_survives() {
+        let f = Fixture::new();
+        let dst = f.path("out/name.txt");
+        arm_move_hook(dst.clone(), 1);
+        let (h, rx) = start_job(f.job(ConflictPolicy::Skip, true), CancellationToken::new());
+        let events: Vec<_> = rx.into_iter().collect();
+        let report = h.join().unwrap().expect("report on failed move");
+        assert!(
+            events.iter().any(|p| matches!(p, Progress::Failed { .. })),
+            "move must fail safely: {events:?}"
+        );
+        assert_eq!(fs::read(&dst).unwrap(), b"foreign");
+        assert_eq!(fs::read(f.path("name.txt")).unwrap(), b"abc");
+        assert_eq!(fs::read_dir(f.path("out")).unwrap().count(), 1);
+        assert_eq!(report.files.len(), 1);
+        assert!(
+            matches!(report.files[0].1, Outcome::Failed(_)),
+            "failed move must not be committed: {:?}",
+            report.files
+        );
+    }
+
+    /// I-B: with the source locked so the move must fail, a foreign file at
+    /// dst must survive; the old unconditional by-pathname cleanup deleted it.
+    #[test]
+    fn same_volume_move_failed_move_never_deletes_foreign_destination() {
+        let f = Fixture::new();
+        let src = f.path("name.txt");
+        let dst = f.path("out/name.txt");
+        let lock = lock_file(&src);
+        arm_move_hook(dst.clone(), 1);
+        let (h, rx) = start_job(f.job(ConflictPolicy::Skip, true), CancellationToken::new());
+        let events: Vec<_> = rx.into_iter().collect();
+        let report = h.join().unwrap().expect("report on failed move");
+        assert!(
+            events.iter().any(|p| matches!(p, Progress::Failed { .. })),
+            "locked source must fail the move: {events:?}"
+        );
+        assert_eq!(fs::read(&dst).unwrap(), b"foreign");
+        assert_eq!(fs::read(&src).unwrap(), b"abc");
+        assert_eq!(fs::read_dir(f.path("out")).unwrap().count(), 1);
+        assert!(matches!(report.files[0].1, Outcome::Failed(_)));
+        drop(lock);
+    }
+
+    /// Directory variant: a foreign non-empty directory at dst survives a
+    /// failed same-volume directory move; the source tree stays intact.
+    #[test]
+    fn same_volume_move_directory_foreign_destination_survives() {
+        let f = Fixture::new();
+        fs::create_dir(f.path("tree")).unwrap();
+        fs::write(f.path("tree/data.txt"), b"data").unwrap();
+        let mut job = f.job(ConflictPolicy::Skip, true);
+        job.sources = vec![f.path("tree")];
+        let dst = f.path("out/tree");
+        arm_move_hook(dst.clone(), 2);
+        let (h, rx) = start_job(job, CancellationToken::new());
+        let events: Vec<_> = rx.into_iter().collect();
+        let report = h.join().unwrap().expect("report on failed move");
+        assert!(
+            events.iter().any(|p| matches!(p, Progress::Failed { .. })),
+            "foreign directory must block the move: {events:?}"
+        );
+        assert_eq!(fs::read(dst.join("foreign.txt")).unwrap(), b"foreign");
+        assert_eq!(fs::read(f.path("tree/data.txt")).unwrap(), b"data");
+        assert!(matches!(report.files[0].1, Outcome::Failed(_)));
     }
 }

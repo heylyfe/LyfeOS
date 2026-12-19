@@ -6599,6 +6599,63 @@ mod datasafety_tests {
     }
 
     #[test]
+    fn same_size_replacement_with_controlled_mtime_is_refused() {
+        // Deterministic same-size replacement coverage: the mtime is set
+        // explicitly via File::set_modified, so the identity mismatch does
+        // not depend on filesystem write-back timing.
+        let d = tmp("samesize");
+        let a = d.join("a.txt");
+        std::fs::write(&a, b"original-A").unwrap();
+        let out = d.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let job = fileops::Job {
+            sources: vec![a.clone()],
+            dest_dir: out.clone(),
+            policy: fileops::ConflictPolicy::Skip,
+            is_move: false,
+        };
+        let (h, rx) = fileops::start_job(job, fileops::CancellationToken::new());
+        let events: Vec<_> = rx.into_iter().collect();
+        let _ = h.join();
+        let committed = committed_of(&events);
+        assert_eq!(committed.len(), 1);
+        let c = &committed[0];
+        let dst_a = out.join("a.txt");
+        // Same-size replacement (10 bytes -> 10 bytes)...
+        std::fs::write(&dst_a, b"REPLACED-A").unwrap();
+        // ...with an explicitly controlled mtime, distinct from commit time.
+        let commit_mtime = match c.identity {
+            Some((_, m, _)) => m,
+            None => panic!("commit identity must be recorded"),
+        };
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&dst_a)
+            .unwrap();
+        file.set_modified(
+            std::time::UNIX_EPOCH
+                + std::time::Duration::from_nanos((commit_mtime + 60_000_000_000) as u64),
+        )
+        .unwrap();
+        drop(file);
+        let now = undo::identity_of(&c.dst);
+        assert_eq!(now.map(|i| i.0), Some(10), "size must be unchanged");
+        assert_ne!(
+            c.identity, now,
+            "commit-time identity must differ from the replacement"
+        );
+        // Undo refuses and the replacement bytes survive.
+        let state = d.join("state");
+        let mut j = undo::UndoJournal::new(&state).unwrap();
+        let entry = journal_entry_from_committed(c, false);
+        j.push(journal_record(&entry)).unwrap();
+        let err = j.undo_last().unwrap_err();
+        assert!(err.contains("modified or replaced"), "{err}");
+        assert_eq!(std::fs::read(&dst_a).unwrap(), b"REPLACED-A");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn directory_move_single_root_record_undoes_whole_tree() {
         // A same-volume directory move must commit ONE root record with a
         // manifest, and the real journal pipeline must undo the whole tree.
