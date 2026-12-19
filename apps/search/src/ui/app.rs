@@ -756,10 +756,24 @@ impl App {
         };
         self.query_started = Some(Instant::now());
         self.selected_hit = 0;
+        let phase = Instant::now();
         self.refresh_local();
+        let local = phase.elapsed();
+        let phase = Instant::now();
         self.rebuild_rows();
         self.select_first_row();
+        let sections = phase.elapsed();
+        let phase = Instant::now();
         self.sync_list();
+        let sync = phase.elapsed();
+        if self.debug {
+            self.log.write(format!(
+                "PHASE local={}us sections={}us sync={}us",
+                local.as_micros(),
+                sections.as_micros(),
+                sync.as_micros()
+            ));
+        }
         unsafe {
             InvalidateRect(self.hwnd, std::ptr::null(), 1);
         }

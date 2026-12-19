@@ -2,6 +2,7 @@
 //! footer/action strip and deterministic BMP screenshots.
 
 use std::path::Path;
+use std::time::Instant;
 
 use search_core::model::{ProviderStatus, Source, SourceMask};
 
@@ -485,9 +486,14 @@ impl App {
             GetClientRect(self.hwnd, &mut client);
             let reference = GetDC(self.hwnd);
             self.back.ensure(reference, client.w(), client.h());
+            let render_start = Instant::now();
             if self.back.hdc != 0 {
                 let paint = self.paint_context(self.back.hdc);
                 self.paint_scene(&paint, true);
+            }
+            if self.debug {
+                self.log
+                    .write(format!("PHASE render={}us", render_start.elapsed().as_micros()));
             }
             ReleaseDC(self.hwnd, reference);
         }
