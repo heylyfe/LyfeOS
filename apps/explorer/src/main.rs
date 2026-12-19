@@ -248,6 +248,7 @@ enum Action {
     Row(usize, usize),
     Group(usize, DateGroup),
     TreeCell(usize, usize),
+    ScrollPage(usize, i32),
 }
 
 struct Hit {
@@ -296,7 +297,25 @@ enum PendingOp {
     Move(Vec<PathBuf>, PathBuf),
     NewFolder(PathBuf),
     Rename(PathBuf, PathBuf),
+    Open(PathBuf),
     Help,
+}
+
+const M_OPEN: usize = 1;
+const M_OPEN_TAB: usize = 2;
+const M_COPY: usize = 3;
+const M_CUT: usize = 4;
+const M_PASTE: usize = 5;
+const M_RENAME: usize = 6;
+const M_DELETE: usize = 7;
+const M_NEW: usize = 8;
+const M_REFRESH: usize = 9;
+
+#[derive(Clone, Default)]
+struct MenuCtx {
+    has_sel: bool,
+    sel_is_dir: bool,
+    can_paste: bool,
 }
 
 impl PendingOp {
@@ -306,7 +325,10 @@ impl PendingOp {
             PendingOp::Copy(v, d) => format!("Copy {} item(s) to '{}'?", v.len(), d.display()),
             PendingOp::Move(v, d) => format!("Move {} item(s) to '{}'?", v.len(), d.display()),
             PendingOp::NewFolder(d) => format!("Create a new folder in '{}'?", d.display()),
-            PendingOp::Rename(a, b) => format!("Rename '{}' to '{}'?", a.display(), b.display()),
+            PendingOp::Rename(a, b) => {
+                format!("Rename '{}' to '{}'?", a.display(), b.display())
+            }
+            PendingOp::Open(p) => format!("Open '{}'?", p.display()),
             PendingOp::Help => "Explorer help".to_string(),
         }
     }
@@ -485,9 +507,11 @@ struct App {
     state_path: PathBuf,
     bookmarks: Vec<PathBuf>,
     folder_prefs: HashMap<PathBuf, ViewPrefs>,
+    hover_action: Option<Action>,
 }
 
 static APP: OnceLock<Mutex<App>> = OnceLock::new();
+static DARK_MODE: AtomicBool = AtomicBool::new(false);
 
 // ---------------------------------------------------------------------------
 // Time and formatting
@@ -738,11 +762,7 @@ impl Gdi {
         }
     }
     fn map(&self, color: u32) -> u32 {
-        if self.dark {
-            invert_lightness(color)
-        } else {
-            color
-        }
+        theme_color(color, self.dark)
     }
     fn brush(&mut self, color: u32) -> HBRUSH {
         let color = self.map(color);
@@ -867,6 +887,23 @@ impl Gdi {
 
 /// Hue-preserving lightness inversion used for the dark theme. Applied at the
 /// GDI boundary so every existing colour (including mixes) maps coherently.
+fn theme_color(color: u32, dark: bool) -> u32 {
+    if !dark {
+        return color;
+    }
+    match color {
+        PAPER => rgb(0x12, 0x12, 0x16),
+        WHITE => rgb(0x1A, 0x1A, 0x20),
+        INK => rgb(0xEF, 0xEF, 0xF3),
+        COBALT => rgb(0x7A, 0x95, 0xFF),
+        SKY => rgb(0x26, 0x34, 0x66),
+        LILAC => rgb(0x3A, 0x2D, 0x5C),
+        MUTED => rgb(0x9A, 0x9A, 0xA6),
+        DANGER => rgb(0xFF, 0x8A, 0x80),
+        _ => invert_lightness(color),
+    }
+}
+
 fn invert_lightness(color: u32) -> u32 {
     let r = (color & 0xFF) as f32 / 255.0;
     let g = ((color >> 8) & 0xFF) as f32 / 255.0;
@@ -1322,6 +1359,7 @@ impl App {
                 v
             },
             folder_prefs: load_saved_state(&state_path()).prefs,
+            hover_action: None,
         };
         let saved = load_saved_state(&app.state_path);
         if restore_session && !saved.tabs.is_empty() {
@@ -1657,10 +1695,8 @@ impl App {
     }
 
     fn navigate(&mut self, tab: usize, pane: usize, path: PathBuf) {
-        if !path.is_dir() {
-            self.status = format!("Not a folder: {}", path.display());
-            return;
-        }
+        // No filesystem access here: the listing worker validates the path and
+        // reports an error. This keeps the UI thread free on slow/offline paths.
         // Any navigation abandons a pending rename.
         if self.rename_target.take().is_some() {
             self.address_override = None;
@@ -1764,6 +1800,84 @@ impl App {
         self.load_pane(self.active_tab, 1);
         self.sync_address();
         self.relayout(self.client.w(), self.client.h());
+    }
+
+    fn open_tab(&mut self, path: PathBuf) {
+        let other = path
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| path.clone());
+        self.tabs.push(Tab {
+            panes: [Pane::new(path), Pane::new(other)],
+            active: 0,
+            dual: false,
+        });
+        self.active_tab = self.tabs.len() - 1;
+        self.load_pane(self.active_tab, 0);
+        self.load_pane(self.active_tab, 1);
+        self.sync_address();
+        self.sync_filter();
+        self.request_preview();
+        self.relayout(self.client.w(), self.client.h());
+    }
+
+    fn prepare_context(&mut self, x: i32, y: i32) {
+        let hit = self
+            .hits
+            .iter()
+            .rev()
+            .find(|h| h.rect.contains(x, y))
+            .map(|h| h.action.clone());
+        if let Some(Action::Row(p, i)) | Some(Action::TreeCell(p, i)) = hit {
+            if p < self.tab().panes.len() && i < self.tabs[self.active_tab].panes[p].entries.len() {
+                self.tabs[self.active_tab].active = p;
+                self.tabs[self.active_tab].panes[p].sel.single(i);
+                self.request_preview();
+            }
+        }
+    }
+
+    fn menu_context(&self) -> MenuCtx {
+        let e = self.selected_entry();
+        MenuCtx {
+            has_sel: e.is_some(),
+            sel_is_dir: e.as_ref().map(|x| x.is_dir).unwrap_or(false),
+            can_paste: self.clipboard.is_some(),
+        }
+    }
+
+    fn apply_menu(&mut self, cmd: usize) {
+        match cmd {
+            M_OPEN => {
+                if let Some(e) = self.selected_entry() {
+                    if e.is_dir {
+                        let tab = self.active_tab;
+                        let pane = self.tab().active;
+                        self.navigate(tab, pane, e.path);
+                    } else {
+                        self.pending = Some(PendingOp::Open(e.path));
+                    }
+                }
+            }
+            M_OPEN_TAB => {
+                if let Some(e) = self.selected_entry() {
+                    if e.is_dir {
+                        self.open_tab(e.path);
+                    }
+                }
+            }
+            M_COPY => self.clipboard_copy(false),
+            M_CUT => self.clipboard_copy(true),
+            M_PASTE => self.clipboard_paste(),
+            M_RENAME => self.rename_selected(),
+            M_DELETE => self.delete_selected(),
+            M_NEW => self.new_folder(),
+            M_REFRESH => {
+                let (tab, pane) = (self.active_tab, self.tab().active);
+                self.load_pane(tab, pane);
+            }
+            _ => {}
+        }
     }
 
     fn close_tab(&mut self) {
@@ -2066,20 +2180,20 @@ impl App {
         // Row 2: back / forward / up / refresh, breadcrumb address, search.
         let mut x = 10;
         let nav_y = TAB_H + 6;
-        let mut nav = |action: Action, icon: Icon, buttons: &mut Vec<Button>| {
+        let mut nav = |action: Action, icon: Icon, label: &str, buttons: &mut Vec<Button>| {
             buttons.push(Button {
                 rect: RECT::new(x, nav_y, 32, 28),
                 action,
-                label: String::new(),
+                label: label.to_string(),
                 icon: Some(icon),
                 show_label: false,
             });
             x += 36;
         };
-        nav(Action::Back, Icon::Back, &mut buttons);
-        nav(Action::Forward, Icon::Forward, &mut buttons);
-        nav(Action::Up, Icon::Up, &mut buttons);
-        nav(Action::Refresh, Icon::Refresh, &mut buttons);
+        nav(Action::Back, Icon::Back, "Back", &mut buttons);
+        nav(Action::Forward, Icon::Forward, "Forward", &mut buttons);
+        nav(Action::Up, Icon::Up, "Up", &mut buttons);
+        nav(Action::Refresh, Icon::Refresh, "Refresh", &mut buttons);
         let edit_x = x + 4;
         let search_w = (w / 4).clamp(160, 260);
         let go_w = 28;
@@ -2131,26 +2245,33 @@ impl App {
 
         // Right end of the command row: optional panes and theme.
         let mut rx = w - 10;
-        let mut right_icon = |action: Action, icon: Icon, buttons: &mut Vec<Button>| {
-            rx -= 28;
-            buttons.push(Button {
-                rect: RECT::new(rx, cy, 28, 28),
-                action,
-                label: String::new(),
-                icon: Some(icon),
-                show_label: false,
-            });
-            rx -= 4;
-        };
+        let mut right_icon =
+            |action: Action, icon: Icon, label: &str, buttons: &mut Vec<Button>| {
+                rx -= 28;
+                buttons.push(Button {
+                    rect: RECT::new(rx, cy, 28, 28),
+                    action,
+                    label: label.to_string(),
+                    icon: Some(icon),
+                    show_label: false,
+                });
+                rx -= 4;
+            };
         right_icon(
             Action::ToggleTheme,
             if self.dark { Icon::Sun } else { Icon::Moon },
+            if self.dark {
+                "Light theme"
+            } else {
+                "Dark theme"
+            },
             &mut buttons,
         );
-        right_icon(Action::TogglePreview, Icon::Eye, &mut buttons);
+        right_icon(Action::TogglePreview, Icon::Eye, "Preview", &mut buttons);
         right_icon(
             Action::ToggleDual,
             if dual { Icon::Single } else { Icon::Dual },
+            if dual { "Single pane" } else { "Dual pane" },
             &mut buttons,
         );
 
@@ -2182,7 +2303,7 @@ impl App {
             tabs.push(Button {
                 rect: RECT::new(tx + 150, 9, 16, 16),
                 action: Action::CloseTab(i),
-                label: String::new(),
+                label: "Close tab".to_string(),
                 icon: Some(Icon::Close),
                 show_label: false,
             });
@@ -2191,7 +2312,7 @@ impl App {
         tabs.push(Button {
             rect: RECT::new(tx, 4, 30, 26),
             action: Action::NewTab,
-            label: String::new(),
+            label: "New tab".to_string(),
             icon: Some(Icon::Plus),
             show_label: false,
         });
@@ -2306,6 +2427,30 @@ impl App {
                 rect: b.rect,
                 action: b.action.clone(),
             });
+        }
+        if let Some(h) = &self.hover_action {
+            if let Some(b) = self
+                .buttons
+                .iter()
+                .find(|b| &b.action == h && !b.show_label && !b.label.is_empty())
+            {
+                let tw = g.text_width(&b.label, fonts.tiny) + 14;
+                let tr = RECT::new(
+                    (b.rect.left + (b.rect.w() - tw) / 2).max(4),
+                    b.rect.bottom + 3,
+                    tw,
+                    20,
+                );
+                g.fill(tr, mix(INK, PAPER, 0.92));
+                g.frame(tr, INK);
+                g.text(
+                    tr,
+                    &b.label,
+                    fonts.tiny,
+                    PAPER,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                );
+            }
         }
         g.frame(self.edit_rect, mix(INK, PAPER, 0.55));
         g.frame(self.filter_rect, mix(INK, PAPER, 0.55));
@@ -2633,10 +2778,13 @@ impl App {
             return;
         }
         let max_rows = (list.h() / ROW_H).max(0) as usize;
-        let scroll = pane.scroll.min(rows.len().saturating_sub(1));
+        let max_scroll = rows.len().saturating_sub(max_rows);
+        let scroll = pane.scroll.min(max_scroll);
+        let bar = rows.len() > max_rows;
+        let row_w = list.w() - if bar { 12 } else { 0 };
         let mut y = list.top;
         for row in rows.iter().skip(scroll).take(max_rows) {
-            let r = RECT::new(list.left, y, list.w(), ROW_H);
+            let r = RECT::new(list.left, y, row_w, ROW_H);
             match row {
                 Row::Group(group, len) => {
                     let collapsed = self.collapsed.contains(group);
@@ -2735,6 +2883,39 @@ impl App {
                 }
             }
             y += ROW_H;
+        }
+        if rows.len() > max_rows {
+            let track = RECT::new(list.right - 10, list.top, 10, list.h());
+            g.fill(track, mix(PAPER, INK, 0.06));
+            let thumb_h = ((max_rows as i32 * list.h()) / rows.len() as i32).max(24);
+            let max_scroll = (rows.len() - max_rows) as i32;
+            let thumb_y = list.top
+                + if max_scroll > 0 {
+                    (scroll as i32 * (list.h() - thumb_h)) / max_scroll
+                } else {
+                    0
+                };
+            let thumb = RECT::new(track.left, thumb_y, 10, thumb_h);
+            g.fill(thumb, mix(INK, PAPER, 0.4));
+            let up = RECT::new(track.left, track.top, 10, thumb_y - track.top);
+            let down = RECT::new(
+                track.left,
+                thumb_y + thumb_h,
+                10,
+                track.bottom - (thumb_y + thumb_h),
+            );
+            if up.h() > 0 {
+                hits.push(Hit {
+                    rect: up,
+                    action: Action::ScrollPage(pane_idx, -1),
+                });
+            }
+            if down.h() > 0 {
+                hits.push(Hit {
+                    rect: down,
+                    action: Action::ScrollPage(pane_idx, 1),
+                });
+            }
         }
     }
 
@@ -3110,6 +3291,26 @@ impl App {
         }
     }
 
+    fn mouse_move(&mut self, x: i32, y: i32) {
+        let hover = self
+            .buttons
+            .iter()
+            .chain(self.tab_hits.iter())
+            .find(|b| b.rect.contains(x, y))
+            .map(|b| b.action.clone())
+            .or_else(|| {
+                self.hits
+                    .iter()
+                    .rev()
+                    .find(|h| h.rect.contains(x, y))
+                    .map(|h| h.action.clone())
+            });
+        if hover != self.hover_action {
+            self.hover_action = hover;
+            unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
+        }
+    }
+
     fn click(&mut self, x: i32, y: i32, double: bool) {
         let action = self
             .buttons
@@ -3177,6 +3378,7 @@ impl App {
             }
             Action::ToggleTheme => {
                 self.dark = !self.dark;
+                DARK_MODE.store(self.dark, Ordering::Relaxed);
                 self.relayout(self.client.w(), self.client.h());
             }
             Action::Sort(pane, key) => {
@@ -3250,6 +3452,14 @@ impl App {
                     self.collapsed.insert(group);
                 }
                 unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
+            }
+            Action::ScrollPage(p, dir) => {
+                if p < self.tab().panes.len() {
+                    let step = 10i32 * dir;
+                    let cur = self.tabs[self.active_tab].panes[p].scroll as i32;
+                    self.tabs[self.active_tab].panes[p].scroll = (cur + step).max(0) as usize;
+                    unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
+                }
             }
             Action::TreeCell(p, i) => {
                 if p >= self.tab().panes.len()
@@ -3341,6 +3551,51 @@ fn write_bmp(path: &Path, w: i32, h: i32, bgra: &[u8]) -> std::io::Result<()> {
     f.flush()
 }
 
+fn show_context_menu(hwnd: HWND, ctx: &MenuCtx) -> usize {
+    unsafe {
+        let menu = CreatePopupMenu();
+        let add = |flags: u32, id: usize, label: &str| {
+            let w = wide(label);
+            AppendMenuW(menu, flags, id, w.as_ptr());
+        };
+        if ctx.has_sel {
+            add(MF_STRING, M_OPEN, "Open");
+            if ctx.sel_is_dir {
+                add(MF_STRING, M_OPEN_TAB, "Open in new tab");
+            }
+            add(MF_STRING, M_COPY, "Copy");
+            add(MF_STRING, M_CUT, "Cut");
+        }
+        add(
+            MF_STRING | if ctx.can_paste { 0 } else { MF_GRAYED },
+            M_PASTE,
+            "Paste",
+        );
+        if ctx.has_sel {
+            add(MF_STRING, M_RENAME, "Rename");
+            add(MF_STRING, M_DELETE, "Delete");
+        }
+        add(MF_SEPARATOR, 0, "");
+        add(MF_STRING, M_NEW, "New folder");
+        add(MF_STRING, M_REFRESH, "Refresh");
+        let mut pt = POINT::default();
+        GetCursorPos(&mut pt);
+        SetForegroundWindow(hwnd);
+        let cmd = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN,
+            pt.x,
+            pt.y,
+            0,
+            hwnd,
+            std::ptr::null(),
+        );
+        DestroyMenu(menu);
+        PostMessageW(hwnd, 0, 0, 0);
+        cmd.max(0) as usize
+    }
+}
+
 fn show_help(hwnd: HWND) {
     let text = wide(
         "Explorer shortcuts\n\n\
@@ -3371,7 +3626,10 @@ fn confirm(hwnd: HWND, text: &str) -> bool {
 
 fn shell_op_ui(hwnd: HWND, op: &PendingOp) -> (i32, bool) {
     let (func, paths, to, flags) = match op {
-        PendingOp::Help | PendingOp::NewFolder(_) | PendingOp::Rename(_, _) => return (0, false),
+        PendingOp::Help
+        | PendingOp::NewFolder(_)
+        | PendingOp::Rename(_, _)
+        | PendingOp::Open(_) => return (0, false),
         PendingOp::Delete(v) => (
             FO_DELETE,
             v.as_slice(),
@@ -3433,6 +3691,20 @@ fn run_pending(hwnd: HWND) {
             a.pending.take()
         };
         let Some(op) = op else { break };
+        if let PendingOp::Open(path) = &op {
+            let w = wide(&path.to_string_lossy());
+            unsafe {
+                ShellExecuteW(
+                    hwnd,
+                    std::ptr::null(),
+                    w.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    SW_SHOWNORMAL,
+                );
+            }
+            continue;
+        }
         if matches!(op, PendingOp::Help) {
             show_help(hwnd);
             continue;
@@ -3785,6 +4057,55 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             0
         }
+        WM_MOUSEMOVE => {
+            if let Some(app) = APP.get() {
+                let x = (lp as usize & 0xFFFF) as i16 as i32;
+                let y = ((lp as usize >> 16) & 0xFFFF) as i16 as i32;
+                let mut a = app.lock().unwrap();
+                a.mouse_move(x, y);
+            }
+            0
+        }
+        WM_RBUTTONUP => {
+            if let Some(app) = APP.get() {
+                let x = (lp as usize & 0xFFFF) as i16 as i32;
+                let y = ((lp as usize >> 16) & 0xFFFF) as i16 as i32;
+                let ctx = {
+                    let mut a = app.lock().unwrap();
+                    a.prepare_context(x, y);
+                    a.menu_context()
+                };
+                // TrackPopupMenu runs its own modal loop: never under the lock.
+                let cmd = show_context_menu(hwnd, &ctx);
+                if cmd != 0 {
+                    {
+                        let mut a = app.lock().unwrap();
+                        a.apply_menu(cmd);
+                    }
+                    run_pending(hwnd);
+                    if let Some(app) = APP.get() {
+                        let a = app.lock().unwrap();
+                        let _ = &a;
+                        unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
+                    }
+                }
+            }
+            0
+        }
+        WM_CTLCOLOREDIT => {
+            let hdc = wp as HDC;
+            unsafe {
+                if DARK_MODE.load(Ordering::Relaxed) {
+                    SetTextColor(hdc, rgb(0xEF, 0xEF, 0xF3));
+                    SetBkColor(hdc, rgb(0x22, 0x22, 0x28));
+                    GetStockObject(BLACK_BRUSH) as LRESULT
+                } else {
+                    SetTextColor(hdc, rgb(0x17, 0x17, 0x1B));
+                    SetBkColor(hdc, rgb(0xFF, 0xFF, 0xFF));
+                    GetStockObject(WHITE_BRUSH) as LRESULT
+                }
+            }
+        }
         WM_MOUSEWHEEL => {
             if let Some(app) = APP.get() {
                 let delta = (((wp >> 16) & 0xFFFF) as i16 as i32) / 120;
@@ -3870,6 +4191,7 @@ fn main() {
     if let Some(out) = render {
         let mut app = App::new(0, 0, 0, start, true, false);
         app.dark = dark;
+        DARK_MODE.store(dark, Ordering::Relaxed);
         app.preview = show_preview;
         app.tabs[0].dual = show_dual;
         if treemap {
@@ -4177,5 +4499,53 @@ mod bughunt_size_tests {
     fn exabyte_range_does_not_stop_at_petabytes() {
         assert_eq!(fmt_size(u64::MAX), "16.0 EB");
         assert_eq!(fmt_size(1 << 60), "1.0 EB");
+    }
+}
+
+#[cfg(test)]
+mod theme_tests {
+    use super::*;
+
+    fn channel(v: u32) -> f64 {
+        let c = v as f64 / 255.0;
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    fn lum(c: u32) -> f64 {
+        0.2126 * channel(c & 0xFF)
+            + 0.7152 * channel((c >> 8) & 0xFF)
+            + 0.0722 * channel((c >> 16) & 0xFF)
+    }
+    fn contrast(a: u32, b: u32) -> f64 {
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn text_tokens_meet_wcag_aa_in_both_themes() {
+        for dark in [false, true] {
+            let bg = theme_color(PAPER, dark);
+            let ink = theme_color(INK, dark);
+            let muted = theme_color(MUTED, dark);
+            assert!(
+                contrast(ink, bg) >= 4.5,
+                "ink dark={dark}: {}",
+                contrast(ink, bg)
+            );
+            assert!(
+                contrast(muted, bg) >= 4.5,
+                "muted dark={dark}: {}",
+                contrast(muted, bg)
+            );
+            let sel = theme_color(SKY, dark);
+            assert!(
+                contrast(ink, sel) >= 4.5,
+                "selection dark={dark}: {}",
+                contrast(ink, sel)
+            );
+        }
     }
 }

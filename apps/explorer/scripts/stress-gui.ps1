@@ -115,6 +115,19 @@ try {
     Probe 'rename go'
     if (-not (Test-Path (Join-Path $fixture 'aaa-renamed'))) { throw 'rename did not apply' }
 
+    # Slow/unavailable path: start a non-routable UNC navigation, immediately
+    # navigate back, and keep probing. The worker may block; the UI must not.
+    [void][Gui]::SendMessageText($addr, 0x000C, [IntPtr]::Zero, '\\192.0.2.1\share')
+    Click-At 1125 52 $false
+    Start-Sleep -Milliseconds 200
+    [void][Gui]::SendMessageText($addr, 0x000C, [IntPtr]::Zero, $fixture)
+    Click-At 1125 52 $false
+    for ($i = 0; $i -lt 10; $i++) {
+        Start-Sleep -Milliseconds 200
+        Probe "slow path $i"
+    }
+    if (-not ([Gui]::Text($addr)).ToLower().Contains('lyfe-stress-')) { throw "stale slow-path result applied: $([Gui]::Text($addr))" }
+
     # Storage/icon toggles.
     Press 0x73; Start-Sleep -Milliseconds 150; Probe 'view toggle 1'
     Press 0x73; Start-Sleep -Milliseconds 150; Probe 'view toggle 2'

@@ -9,7 +9,7 @@
 
 ## 0. Summary
 
-- Built a packaged, runnable Explorer candidate at `D:\LyfeOS\dist\explorer-p0p1\lyfe-explorer.exe` (522,240 bytes, SHA-256 `0F33522AF3ED0F544967D91962AEAAE77CD91A0EFA67AB9A37B1A1D568CC8DC4`).
+- Built a packaged, runnable Explorer candidate at `D:\LyfeOS\dist\explorer-p0p1\lyfe-explorer.exe` (530,432 bytes, SHA-256 `431C6FF33CA410FF8AE2FD4DE71D6A1BA9F28D367CF7957FFBD8D2799A35D2DF`).
 - Implemented tabs, dual panes with single-pane toggle, breadcrumbs, Places sidebar, date grouping, sorting, filtering, multiselect, asynchronous listing and previews with cancellation, per-folder preferences, session persistence, list/treemap modes, cached folder sizes, light/dark themes, DPI awareness and safe multi-select file operations.
 - **8 Explorer unit tests** and **43 storage tests** pass.
 - Idle and minimized CPU are **0.0 s over 8 s** (below the 15.6 ms timer tick); working set is **75.5 MB idle / 73.1 MB minimized**, private bytes 64.9 / 64.6 MB.
@@ -282,4 +282,19 @@ Verification after the fixes:
 - Independent review pass 2: **no must-fix deadlock items**; it confirmed every message-dispatching Win32 call now runs outside the lock.
 
 Remaining known limitations: `navigate()` still calls `is_dir()` under the lock (a slow network path could freeze the UI briefly); dark mode is a derived inversion; per-monitor metric scaling is incomplete; no UI Automation provider; no context menu, tooltips, drag-and-drop or custom scrollbar; administrator storage mode remains design-only.
+
+
+---
+
+## 16. Post-bughunt continuation
+
+- **Responsiveness:** `navigate()` no longer performs `is_dir()` (or any filesystem access) on the UI thread. The listing worker validates the path and reports errors; stale results are discarded by request generation and path.
+- **Slow/unavailable path test:** the GUI stress harness navigates to the non-routable `\\192.0.2.1\share`, immediately navigates back, and probes responsiveness for 2 s. The worker may block; the UI stayed responsive and the final address was the fixture, proving cancellation/stale-result handling.
+- **Native context menu:** right-click on a row or empty space opens a Win32 popup menu (Open, Open in new tab, Copy, Cut, Paste, Rename, Delete, New folder, Refresh) with enable/disable states. `TrackPopupMenu` runs outside the App lock; file opening runs through the deferred-operation queue.
+- **Tooltips:** hovering icon-only controls shows a small label tooltip.
+- **Scrollbar:** the details view draws a proportional thumb with page-up/page-down regions when the list overflows.
+- **Explicit dark tokens:** the base palette now maps to explicit light/dark tokens (`PAPER`, `WHITE`, `INK`, `COBALT`, `SKY`, `LILAC`, `MUTED`, `DANGER`) instead of pure inversion; mixed colours still derive by hue-preserving lightness inversion. A WCAG contrast test checks ink, muted text and selection text in both themes. EDIT controls are themed through `WM_CTLCOLOREDIT`.
+- **Verification:** 11 Explorer tests and 43 storage tests pass. GUI stress: **150 events PASS**, maximum `WM_NULL` response **5.0 ms**, median **0.1 ms** under 100% CPU contention (earlier 200-event run: 4.6 ms). The deterministic hang repro still reports no hang.
+- **Remaining:** drag-and-drop (internal or OLE) is not implemented; per-monitor metric scaling/`WM_DPICHANGED` is still incomplete; no UI Automation provider; the context menu is not automated (it is a modal shell loop) and was code-reviewed only; hover styling is tooltip-only.
+- **Storage:** `C:` 61.59 GB / `D:` 305.68 GB free. Project directories total ~1.49 GB; this continuation added ~10 MB on `D:` and 0 MB on `C:`, within the 2 GB / 250 MB limits.
 

@@ -27,6 +27,8 @@ pub const WM_MOUSEMOVE: u32 = 0x0200;
 pub const WM_LBUTTONDOWN: u32 = 0x0201;
 pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
 pub const WM_MOUSEWHEEL: u32 = 0x020A;
+pub const WM_RBUTTONUP: u32 = 0x0205;
+pub const WM_CTLCOLOREDIT: u32 = 0x0133;
 pub const WM_GETMINMAXINFO: u32 = 0x0024;
 pub const WM_APP: u32 = 0x8000;
 pub const WM_APP_ASYNC: u32 = WM_APP + 2;
@@ -107,6 +109,13 @@ pub const FOF_ALLOWUNDO: u16 = 0x0040;
 pub const FOF_NOERRORUI: u16 = 0x0400;
 pub const FOF_WANTNUKEWARNING: u16 = 0x4000;
 pub const COINIT_APARTMENTTHREADED: u32 = 0x2;
+pub const MF_STRING: u32 = 0x0000;
+pub const MF_SEPARATOR: u32 = 0x0800;
+pub const MF_GRAYED: u32 = 0x0001;
+pub const TPM_RETURNCMD: u32 = 0x0100;
+pub const TPM_LEFTALIGN: u32 = 0x0000;
+pub const TPM_TOPALIGN: u32 = 0x0000;
+pub const SW_SHOWNORMAL: i32 = 1;
 pub const PS_SOLID: i32 = 0;
 pub const NULL_BRUSH: i32 = 5;
 pub const WHITE_BRUSH: i32 = 0;
@@ -324,6 +333,28 @@ extern "system" {
     pub fn ReleaseDC(hwnd: HWND, hdc: HDC) -> i32;
     pub fn ScreenToClient(hwnd: HWND, pt: *mut POINT) -> i32;
     pub fn GetKeyState(key: i32) -> i16;
+    pub fn GetCursorPos(pt: *mut POINT) -> i32;
+    pub fn SetForegroundWindow(hwnd: HWND) -> i32;
+    pub fn CreatePopupMenu() -> HMENU;
+    pub fn AppendMenuW(menu: HMENU, flags: u32, id: usize, item: *const u16) -> i32;
+    pub fn TrackPopupMenu(
+        menu: HMENU,
+        flags: u32,
+        x: i32,
+        y: i32,
+        reserved: i32,
+        hwnd: HWND,
+        rect: *const RECT,
+    ) -> i32;
+    pub fn DestroyMenu(menu: HMENU) -> i32;
+    pub fn ShellExecuteW(
+        hwnd: HWND,
+        op: *const u16,
+        file: *const u16,
+        params: *const u16,
+        dir: *const u16,
+        show: i32,
+    ) -> isize;
     pub fn GetSystemTimeAsFileTime(ft: *mut FileTime);
     pub fn FileTimeToLocalFileTime(ft: *const FileTime, local: *mut FileTime) -> i32;
     pub fn FileTimeToSystemTime(ft: *const FileTime, st: *mut SystemTime) -> i32;
@@ -365,6 +396,7 @@ extern "system" {
     ) -> isize;
     pub fn SetTextColor(hdc: HDC, color: u32) -> u32;
     pub fn SetBkMode(hdc: HDC, mode: i32) -> i32;
+    pub fn SetBkColor(hdc: HDC, color: u32) -> u32;
     pub fn CreateFontW(
         height: i32,
         width: i32,
