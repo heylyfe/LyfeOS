@@ -9,7 +9,7 @@
 
 ## 0. Summary
 
-- Built a packaged, runnable Explorer candidate at `D:\LyfeOS\dist\explorer-p0p1\lyfe-explorer.exe` (571,904 bytes, SHA-256 `9D1F52A43698342D4E782784C1EAA66E608ACD4AE89012695A0F0E718B577149`).
+- Built a packaged, runnable Explorer candidate at `D:\LyfeOS\dist\explorer-p0p1\lyfe-explorer.exe` (574,976 bytes, SHA-256 `D9743500FABFC8443079D8A66CAF8A6317CE713C4A4195CDC03E0A2EABD48EF2`).
 - Implemented tabs, dual panes with single-pane toggle, breadcrumbs, Places sidebar, date grouping, sorting, filtering, multiselect, asynchronous listing and previews with cancellation, per-folder preferences, session persistence, list/treemap modes, cached folder sizes, light/dark themes, DPI awareness and safe multi-select file operations.
 - **8 Explorer unit tests** and **43 storage tests** pass.
 - Idle and minimized CPU are **0.0 s over 8 s** (below the 15.6 ms timer tick); working set is **75.5 MB idle / 73.1 MB minimized**, private bytes 64.9 / 64.6 MB.
@@ -333,4 +333,19 @@ Remaining known limitations: `navigate()` still calls `is_dir()` under the lock 
 - DPI scaling covers major metrics and fonts, not every padding/icon.
 - Context-menu item activation is not automated.
 - Arke reuse requires a licensing decision; none was made.
+
+
+---
+
+## 18. External drop, DPI scaling and context-menu activation
+
+- **External file drop:** the window registers `DragAcceptFiles` and handles `WM_DROPFILES` for multiple paths. The drop point chooses a folder under the cursor (or the active pane), Shift means move, and the operation goes through the existing confirmation/collision pipeline. HDROP parsing is factored into `read_hdrop` and unit-tested with an in-process DROPFILES block. A cross-process drop from real Explorer is implemented but not automated (manual verification pending).
+- **Per-monitor DPI:** layout metrics (rows, tabs, nav/command bars, status bar, sidebar, preview), column limits and fonts go through `dscale`; `WM_DPICHANGED` applies the suggested window rect and recreates fonts; `--dpi N` renders at a chosen scale. Verified at 96 and 144 DPI (`phase9-explorer-144dpi.png`). Remaining fixed paddings/icon sizes are documented.
+- **Context menu:** a real GUI test opens the native `#32768` popup and dismisses it with Escape: **PASS**. Synthetic mouse activation of a menu item was attempted and **not observed** (`PARTIAL`); the command dispatch path is code-reviewed but not GUI-automated.
+- **Internal drag/drop** (phase 17) remains a real GUI PASS with the confirmation dialog automated and content verified.
+- **Tests:** 17 Explorer tests and 43 storage tests pass.
+- **Not implemented in this increment (reported gaps):** a custom async copy/move engine with its own progress, cancel and conflict UI (the shell currently supplies progress/conflicts and user-driven cancel), a full UI Automation/MSAA provider, preview/thumbnail caching, and operation undo. Network responsiveness is handled by async listing with stale-result rejection; there is no timeout on a blocked worker.
+- **Benchmarks:** same-volume move 142 ms vs shell 1.638 s (400 files); GUI stress 120 events, max 12.6 ms, median 0.1 ms under contention.
+- **Licences:** no Arke code; no RustyFiles code vendored. RustyFiles is MIT (attribution preserved), Arke is AGPL-3.0 (unused pending a licensing decision). No new external crates.
+- **Storage:** `C:` 103.77 GB / `D:` 313.08 GB free at the final check. Attributable Explorer artifacts remain roughly 150 MB on `D:` and 0 MB on `C:`; free-space fluctuations come from unrelated activity. No unrelated file was deleted.
 

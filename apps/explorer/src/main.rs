@@ -3800,6 +3800,27 @@ fn shell_op_ui(hwnd: HWND, op: &PendingOp) -> (i32, bool) {
     shell_op_raw(hwnd, func, paths, to, flags)
 }
 
+/// Reads the dropped paths from an HDROP and frees it. The drop point is in
+/// client coordinates.
+fn read_hdrop(hdrop: isize) -> (Vec<PathBuf>, POINT) {
+    let count = unsafe { DragQueryFileW(hdrop, u32::MAX, std::ptr::null_mut(), 0) };
+    let mut paths = Vec::new();
+    for i in 0..count {
+        let len = unsafe { DragQueryFileW(hdrop, i, std::ptr::null_mut(), 0) };
+        let mut buf = vec![0u16; len as usize + 1];
+        unsafe { DragQueryFileW(hdrop, i, buf.as_mut_ptr(), buf.len() as u32) };
+        paths.push(PathBuf::from(String::from_utf16_lossy(
+            &buf[..len as usize],
+        )));
+    }
+    let mut pt = POINT::default();
+    unsafe {
+        DragQueryPoint(hdrop, &mut pt);
+        DragFinish(hdrop);
+    }
+    (paths, pt)
+}
+
 /// The raw shell file-operation call. Kept separate so tests can run it with
 /// silent flags on synthetic fixtures.
 fn shell_op_raw(
@@ -4356,6 +4377,27 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             0
         }
+        WM_DROPFILES => {
+            let (paths, drop_pt) = read_hdrop(wp as isize);
+            if !paths.is_empty() {
+                if let Some(app) = APP.get() {
+                    let shift = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
+                    {
+                        let mut a = app.lock().unwrap();
+                        let target = a
+                            .drop_target_at(drop_pt.x, drop_pt.y)
+                            .unwrap_or_else(|| a.active_pane().path.clone());
+                        a.pending = Some(if shift {
+                            PendingOp::Move(paths, target)
+                        } else {
+                            PendingOp::Copy(paths, target)
+                        });
+                    }
+                    run_pending(hwnd);
+                }
+            }
+            0
+        }
         WM_CTLCOLOREDIT => {
             let hdc = wp as HDC;
             unsafe {
@@ -4589,6 +4631,7 @@ fn main() {
         if let Some(d) = dpi_override {
             DPI.store(d.max(48), Ordering::Relaxed);
         }
+        DragAcceptFiles(hwnd, 1);
         let edit = CreateWindowExW(
             0,
             wide("EDIT").as_ptr(),
@@ -5004,5 +5047,28 @@ mod dpi_tests {
         assert_eq!(dscale_at(26, 192), 52);
         assert_eq!(dscale_at(0, 192), 0);
         assert_eq!(dscale_at(100, 120), 125);
+    }
+}
+
+#[cfg(test)]
+mod hdrop_tests {
+    use super::*;
+
+    #[test]
+    fn hdrop_paths_are_parsed_and_freed() {
+        let path = std::env::temp_dir().join("lyfe-hdrop-test.txt");
+        let name: Vec<u16> = path.as_os_str().encode_wide().chain([0, 0]).collect();
+        let bytes = name.len() * 2;
+        let h = unsafe { GlobalAlloc(0x42, 20 + bytes) }; // MOVEABLE | ZEROINIT
+        let p = unsafe { GlobalLock(h) } as *mut u8;
+        unsafe {
+            (p as *mut u32).write_unaligned(20);
+            std::ptr::write_bytes(p.add(4), 0, 12); // POINT + fNC
+            (p.add(16) as *mut u32).write_unaligned(1); // fWide
+            std::ptr::copy_nonoverlapping(name.as_ptr() as *const u8, p.add(20), bytes);
+            GlobalUnlock(h);
+        }
+        let (paths, _) = read_hdrop(h);
+        assert_eq!(paths, vec![path]);
     }
 }

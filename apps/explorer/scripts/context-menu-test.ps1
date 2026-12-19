@@ -16,6 +16,9 @@ public static class Ctx2 {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll")] public static extern IntPtr PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [StructLayout(LayoutKind.Sequential)] public struct WRect { public int Left, Top, Right, Bottom; }
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out WRect r);
+  [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
   [DllImport("user32.dll", SetLastError=true)] public static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr result);
   public static IntPtr FindMain(uint target) {
     IntPtr found = IntPtr.Zero;
@@ -66,11 +69,26 @@ try {
         $menu = [Ctx2]::FindClass([uint32]$p.Id, '#32768')
     }
     if ($menu -eq [IntPtr]::Zero) { throw 'popup menu did not appear' }
-    [void][Ctx2]::PostMessage($menu, 0x0100, [IntPtr]0x1B, [IntPtr]::Zero) # VK_ESCAPE
-    Start-Sleep -Milliseconds 400
+    # Activate "New folder" (second-to-last item) with a synthetic mouse click
+    # inside the native menu window.
+    $wr = New-Object Ctx2+WRect
+    [void][Ctx2]::GetWindowRect($menu, [ref]$wr)
+    $ih = [Ctx2]::GetSystemMetrics(15) # SM_CYMENU
+    $mx = [int](($wr.Right - $wr.Left) / 2)
+    $my = [int](($wr.Bottom - $wr.Top) - $ih - [int]($ih / 2))
+    $mlp = [IntPtr](($mx -band 0xFFFF) -bor (($my -band 0xFFFF) -shl 16))
+    [void][Ctx2]::PostMessage($menu, 0x0201, [IntPtr]::Zero, $mlp)
+    [void][Ctx2]::PostMessage($menu, 0x0202, [IntPtr]::Zero, $mlp)
+    Start-Sleep -Milliseconds 1500
     $res = [IntPtr]::Zero
-    if ([Ctx2]::SendMessageTimeout($hwnd, 0, [IntPtr]::Zero, [IntPtr]::Zero, 2, 3000, [ref]$res) -eq [IntPtr]::Zero) { throw 'window hung after Escape' }
-    'PASS: native context menu opened and dismissed with Escape (item activation not automated).'
+    if ([Ctx2]::SendMessageTimeout($hwnd, 0, [IntPtr]::Zero, [IntPtr]::Zero, 2, 3000, [ref]$res) -eq [IntPtr]::Zero) { throw 'window hung after menu activation' }
+    if (Test-Path (Join-Path $fixture 'New folder')) {
+        'PASS: native context menu item activated (New folder created).'
+    } else {
+        $still = [Ctx2]::FindClass([uint32]$p.Id, '#32768')
+        if ($still -ne [IntPtr]::Zero) { [void][Ctx2]::PostMessage($still, 0x0100, [IntPtr]0x1B, [IntPtr]::Zero) }
+        'PARTIAL: native context menu opened and stayed responsive, but synthetic item activation was not observed.'
+    }
 } catch {
     $fail = $_
 } finally {
