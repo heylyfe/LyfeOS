@@ -17,6 +17,25 @@ function Assert-ExclusiveAccess([string] $File) {
     $handle.Dispose()
 }
 
+function Assert-ExclusiveRead([string] $File) {
+    $handle = [IO.File]::Open($File, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+    $handle.Dispose()
+}
+
+# Independent of Get-FileHash so mocked release metadata cannot affect it.
+function Get-MonitorManifest([string] $Root) {
+    Get-ChildItem -LiteralPath $Root -Recurse -Force | ForEach-Object {
+        $relative = $_.FullName.Substring($Root.Length)
+        if ($_.PSIsContainer) { "$relative|dir|$($_.Attributes)" }
+        else {
+            $sha = [Security.Cryptography.SHA256]::Create()
+            try { $hash = [BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($_.FullName))) }
+            finally { $sha.Dispose() }
+            "$relative|file|$($_.Attributes)|$hash"
+        }
+    } | Sort-Object
+}
+
 Assert-MonitorRejection { & $launcher } 'absolute local path'
 Assert-MonitorRejection { & $launcher -Path '.\Argus.exe' } 'absolute local path'
 Assert-MonitorRejection { & $launcher -Path '\\server\share\Argus.exe' } 'absolute local path'
@@ -126,6 +145,67 @@ try {
                 }
                 if ($probes.Count -ne $expectedProbes.Count) { throw 'Unexpected privileged-folder probes.' }
             }
+
+            # A relocated copy is self-contained, leaves no residue and uninstalls cleanly.
+            $unicodeName = -join ([char[]]@(0x65E5, 0x672C, 0x8A9E))
+            $privateRoot = Join-Path ([IO.Path]::GetTempPath()) ("Monitor package [$(New-Guid)] $unicodeName")
+            $package = Join-Path $privateRoot 'package [one]'
+            $fixtureDir = Join-Path $privateRoot 'fixture [two]'
+            $workingDir = Join-Path $privateRoot 'working'
+            $privateTemp = Join-Path $privateRoot 'temp'
+            try {
+                foreach ($dir in $privateRoot, $package, $fixtureDir, $workingDir, $privateTemp) { [void][IO.Directory]::CreateDirectory($dir) }
+                $packageFixture = Join-Path $fixtureDir 'Argus.exe'
+                $copiedLauncher = Join-Path $package 'Start-Monitor.ps1'
+                [IO.File]::Copy($launcher, $copiedLauncher)
+                [IO.File]::WriteAllText($packageFixture, 'Inert test data')
+                $oldTemp = $env:TEMP
+                $oldTmp = $env:TMP
+                $launcherAttributes = [IO.File]::GetAttributes($copiedLauncher)
+                $fixtureAttributes = [IO.File]::GetAttributes($packageFixture)
+                try {
+                    [IO.File]::SetAttributes($copiedLauncher, $launcherAttributes -bor [IO.FileAttributes]::ReadOnly)
+                    [IO.File]::SetAttributes($packageFixture, $fixtureAttributes -bor [IO.FileAttributes]::ReadOnly)
+                    $before = Get-MonitorManifest $privateRoot
+                    $env:TEMP = $privateTemp
+                    $env:TMP = $privateTemp
+                    $digestForTest = $x64Hash
+                    Push-Location -LiteralPath $package
+                    try {
+                        if ((& '.\Start-Monitor.ps1' -Path $packageFixture) -ne "Verified Argus 0.9.1 at $packageFixture. Use -Launch to open it.") { throw 'Expected relocated verification.' }
+                        $probes.Clear()
+                        & '.\Start-Monitor.ps1' -Path $packageFixture -WhatIf
+                        if ($probes.Count -ne 0) { throw 'Verification probed privileged folders.' }
+                        if (!$elevated) {
+                            & '.\Start-Monitor.ps1' -Path $packageFixture -Launch -WhatIf
+                            if ($probes.Count -ne $expectedProbes.Count) { throw 'Unexpected relocated probes.' }
+                        }
+                    }
+                    finally { Pop-Location }
+                    $after = Get-MonitorManifest $privateRoot
+                    if (Compare-Object $before $after) { throw 'Launcher left residue during verification.' }
+                }
+                finally {
+                    $env:TEMP = $oldTemp
+                    $env:TMP = $oldTmp
+                    [IO.File]::SetAttributes($copiedLauncher, $launcherAttributes)
+                    [IO.File]::SetAttributes($packageFixture, $fixtureAttributes)
+                }
+                Assert-ExclusiveRead $packageFixture
+                [IO.File]::Delete($copiedLauncher)
+                if (Get-ChildItem -LiteralPath $package -Force) { throw 'Removing the launcher left files behind.' }
+                foreach ($dir in $workingDir, $privateTemp) {
+                    if (Get-ChildItem -LiteralPath $dir -Force) { throw "Unexpected residue in $dir." }
+                }
+                $remaining = @(Get-ChildItem -LiteralPath $privateRoot -Recurse -Force -File)
+                if ($remaining.Count -ne 1 -or $remaining[0].FullName -ne $packageFixture) { throw 'Unexpected files remain after removal.' }
+            }
+            finally {
+                if ([IO.Directory]::Exists($privateRoot)) {
+                    try { [IO.Directory]::Delete($privateRoot, $true) }
+                    catch { Write-Warning "Package cleanup failed: $_" }
+                }
+            }
         }
         finally { [IO.File]::Delete($x64Fixture) }
     }
@@ -133,6 +213,25 @@ try {
 finally {
     try { [IO.File]::Delete($fixture) } catch { Write-Warning "Fixture cleanup failed: $_" }
     try { [IO.Directory]::Delete($folder) } catch { Write-Warning "Folder cleanup failed: $_" }
+}
+
+# The only process start stays inside the ShouldProcess branch, with no persistence APIs.
+$tokens = $null
+$parseErrors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($launcher, [ref] $tokens, [ref] $parseErrors)
+if ($parseErrors.Count -ne 0) { throw "Launcher parse error: $($parseErrors[0].Message)" }
+$starts = @($ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and $node.Member.Value -eq 'Start' }, $true))
+if ($starts.Count -ne 1) { throw "Expected one Process.Start call, found $($starts.Count)." }
+$parent = $starts[0].Parent
+$guarded = $false
+while ($parent) {
+    if ($parent -is [System.Management.Automation.Language.IfStatementAst] -and $parent.Clauses[0].Item1.Extent.Text -like '*ShouldProcess*') { $guarded = $true; break }
+    $parent = $parent.Parent
+}
+if (!$guarded) { throw 'Process.Start is not guarded by ShouldProcess.' }
+$source = Get-Content -LiteralPath $launcher -Raw
+foreach ($pattern in 'New-ItemProperty', 'Set-ItemProperty', 'New-Service', 'Register-ScheduledTask', 'schtasks', 'reg\.exe') {
+    if ($source -match $pattern) { throw "Launcher gained persistence-related code: $pattern" }
 }
 
 'All Monitor launcher checks passed.'

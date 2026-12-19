@@ -6,16 +6,17 @@ P0 research for [issue 3](https://github.com/heylyfe/LyfeOS/issues/3), Monitor s
 
 ## Using the launcher
 
-Use a trusted folder on a fixed local drive and a non-elevated 64-bit PowerShell session on Windows. From the repository root, substitute the path to your existing [portable executable][install]. The first command only verifies the file. The second explicitly opens it.
+Use a trusted folder on a fixed local drive and a non-elevated 64-bit PowerShell session on Windows. From the repository root, substitute the path to your existing [portable executable][install]. The first command only verifies the file. The second explicitly opens it. The third previews the launch without starting anything. Verification is the default and does not check launch eligibility. A successful launch prints the path it opened; declining a confirmation prints `Launch cancelled`.
 
 ```powershell
 .\tools\monitor\Start-Monitor.ps1 -Path 'D:\Tools\Argus_0.9.1_x64.exe'
 .\tools\monitor\Start-Monitor.ps1 -Path 'D:\Tools\Argus_0.9.1_x64.exe' -Launch
+.\tools\monitor\Start-Monitor.ps1 -Path 'D:\Tools\Argus_0.9.1_x64.exe' -Launch -WhatIf
 ```
 
 The x64 and ARM64 portable filenames and `Argus.exe` are accepted only when their bytes match a pinned [release checksum][sums]; an architecture-specific filename must match its own build, and the ARM64 build is refused on x64 Windows. An installed copy must also match. Setup files, unknown builds, UNC paths, mapped network drives, symbolic links and junctions are rejected. Upstream reports [no production Authenticode signature][signing] for this release. The pins check file integrity against the publisher's release metadata. They do not authenticate a publisher independently or protect an untrusted directory. Keep the executable in a trusted, access-controlled folder: the launcher cannot close the gap between the check and Windows resolving the path at launch, and Argus loads runtime files from its own directory. Review each new release before updating the pins.
 
-To stop, choose **Exit Argus** from its tray menu. To retire this integration, stop invoking the script. It saves no preferences. Argus owns its settings, history and logs, shared across both editions.
+To stop, choose **Exit Argus** from its tray menu. To retire this integration, stop invoking the script and delete it. It saves no preferences, and it registers no service, scheduled task, startup entry or registry value. Argus owns its settings, history and logs, shared across both editions.
 
 ## License and distribution
 
@@ -32,6 +33,17 @@ To stop, choose **Exit Argus** from its tray menu. To retire this integration, s
 - **Background behavior.** [History][data] defaults to 30 days and a 2 GB limit. Sampling defaults to 1 second in the foreground and 5 seconds when minimized. [Closing to tray][tray] normally keeps sampling, history and rules active. Upstream [reports][privacy] local data storage, no usage telemetry or automatic crash reports, and default online update checks even for portable copies. Requests may reach mirrors and proxies.
 - **Accuracy.** [Process disk counters][metrics] exclude cached reads and can count writes before physical flush. [Per-process network rates][network] depend on ETW permissions and available sessions. Some readings can be unavailable without [privileged collection][permissions]. Treat missing data as unknown.
 
+## Runtime validation (requires explicit consent)
+
+Not yet performed. When the owner approves running Argus, use a standard-user session with UAC enabled, a hash-verified portable executable in a trusted folder, and no existing Argus installation. Record a baseline of processes, services, tasks, drivers, startup entries and Argus data folders first; the [data], [tray], [mcp] and [permissions] guides describe what Argus may use.
+
+- Start once with `-Launch`. Measure cold start to the first populated window and record first-run onboarding separately. Decline optional integrations, keep MCP off and disable automatic updates ([privacy] reports update checks on by default).
+- After a 30-second settle, test foreground, minimized and tray states for five minutes each. Sample external process counters every second and report mean and peak CPU normalized across logical processors, private working set and private bytes. Keep desktop and taskbar monitors disabled.
+- Confirm the documented sampling intervals ([data]) and that minimizing, the tray and restoration behave as documented ([tray]).
+- Confirm standard privileges, administrator and sign-in startup off, kernel sensors off and AI access off. Expect no new service, scheduled task, driver, startup entry, MCP pipe or Task Manager replacement.
+- Inventory the settings, history, logs and any update cache that Argus creates, and compare them with the upstream guides.
+- Abort on UAC, unexpected installation, persistence, download, instability or sustained abnormal resource use. Exit from the tray, verify termination, repeat the baseline checks, and remove only approved test files and newly created Argus data. Escalate unexpected system changes for owner review.
+
 ## Dependency review and validation
 
 The native Windows 10 22H2+ x64/ARM64 build requires DirectX 11. [Rust dependencies][deps] include GPUI Kit 0.12.0, vendored GPUI 0.3.15 (Apache-2.0), windows-rs 0.101.0 and reqwest 0.13.5 (MIT or Apache-2.0), Tokio 1.54.1 and minisign-verify 0.3.2 (MIT). The [lockfile][lock] has 909 package entries across targets. Generated notices enumerate 458 Rust components. Upstream [tracks unmaintained dependencies][security], including instant and paste. Recheck target-specific advisories before any packaging. The launcher itself uses only PowerShell and .NET.
@@ -45,7 +57,7 @@ powershell.exe -NoProfile -NonInteractive -File .\tools\monitor\Test-Monitor.ps1
 pwsh.exe -NoProfile -NonInteractive -File .\tools\monitor\Test-Monitor.ps1
 ```
 
-Both passed on Windows PowerShell 5.1 and PowerShell 7.7.1. They cover path rejection, setup rejection, real hash mismatch, simulated matching hashes, architecture pairing, junction and non-fixed-drive rejection where the environment supports them, exact privileged-folder probes, elevated-host handling when already elevated, dry runs and exclusive file access after verification. No independent binary reproducibility, dependency scan or performance baseline was established. Before wider use, test real startup, repeated activation, keyboard and screen reader navigation, tray exit, disk and network readings under known workloads, cold/warm latency and idle, minimized and gaming CPU/GPU/RAM impact on target hardware.
+Both passed on Windows PowerShell 5.1 and PowerShell 7.7.1. They cover path rejection, setup rejection, real hash mismatch, simulated matching hashes, architecture pairing, junction and non-fixed-drive rejection where the environment supports them, exact privileged-folder probes, elevated-host handling when already elevated, dry runs and exclusive file access after verification. They also run a relocated copy with a read-only launcher and fixture, compare file manifests to show no residue, and assert that the single process start stays inside the confirmation branch. No independent binary reproducibility, dependency scan or performance baseline was established. Before wider use, test real startup, repeated activation, keyboard and screen reader navigation, tray exit, disk and network readings under known workloads, cold/warm latency and idle, minimized and gaming CPU/GPU/RAM impact on target hardware.
 
 [release]: https://github.com/Ray-lea/Argus/releases/tag/v0.9.1
 [source]: https://github.com/Ray-lea/Argus/tree/6344fdefdf31cf0af6459530de81d8d256bf0b7c

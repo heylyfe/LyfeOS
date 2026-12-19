@@ -1,5 +1,20 @@
 #Requires -Version 5.1
-# Verify a user-supplied Argus binary. Starting it always requires -Launch.
+<#
+.SYNOPSIS
+Verifies a local Argus 0.9.1 portable executable and optionally opens it.
+.DESCRIPTION
+Checks the executable name, path and pinned SHA-256 before anything runs. Starting
+requires -Launch, a non-elevated session and no configured Argus privileged components.
+It changes no settings and leaves Argus in charge of its own data.
+.PARAMETER Path
+Absolute local path to Argus.exe or an official Argus 0.9.1 portable executable.
+.PARAMETER Launch
+Open Argus after verification. Combine with -WhatIf to preview the launch.
+.EXAMPLE
+.\Start-Monitor.ps1 -Path 'D:\Tools\Argus_0.9.1_x64.exe'
+.EXAMPLE
+.\Start-Monitor.ps1 -Path 'D:\Tools\Argus_0.9.1_x64.exe' -Launch -WhatIf
+#>
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [string] $Path,
@@ -11,12 +26,12 @@ if ([Environment]::OSVersion.Platform -ne 'Win32NT' -or ![Environment]::Is64BitP
     throw 'Use 64-bit PowerShell on Windows.'
 }
 if ($Path -notmatch '\A[A-Za-z]:\\[^:*?"<>|]+\z') {
-    throw 'Supply -Path with an absolute local path to Argus.exe or the official portable executable.'
+    throw 'Supply -Path as an absolute local path, such as ''D:\Tools\Argus.exe''. Remove surrounding quotes.'
 }
 
 $file = [IO.FileInfo]::new($Path)
 if ($file.Name -notin 'Argus.exe', 'Argus_0.9.1_x64.exe', 'Argus_0.9.1_arm64.exe') {
-    throw 'Expected Argus.exe or an Argus 0.9.1 portable executable. Setup is unsupported.'
+    throw 'Expected Argus.exe, Argus_0.9.1_x64.exe or Argus_0.9.1_arm64.exe. Setup is unsupported.'
 }
 $root = $file.Directory.Root.FullName
 if ([IO.DriveInfo]::new($root).DriveType -ne 'Fixed') {
@@ -72,7 +87,7 @@ try {
     $programFiles = [Environment]::GetFolderPath('ProgramFiles')
     foreach ($folder in 'Argus Privileged', 'Argus Runtime') {
         if (Test-Path -LiteralPath (Join-Path $programFiles $folder)) {
-            throw 'Argus privileged components may be configured. Launch declined.'
+            throw "Argus privileged components may be configured in '$folder'. Launch declined."
         }
     }
 
@@ -80,7 +95,7 @@ try {
         # Repeat after the confirmation: components could appear while a prompt is open.
         foreach ($folder in 'Argus Privileged', 'Argus Runtime') {
             if (Test-Path -LiteralPath (Join-Path $programFiles $folder)) {
-                throw 'Argus privileged components may be configured. Launch declined.'
+                throw "Argus privileged components may be configured in '$folder'. Launch declined."
             }
         }
         # Keep the executable in a trusted folder. Argus loads runtime files from this
@@ -89,7 +104,12 @@ try {
         $start.FileName = $file.FullName
         $start.WorkingDirectory = $file.DirectoryName
         $start.UseShellExecute = $false
-        [Diagnostics.Process]::Start($start).Dispose()
+        $process = [Diagnostics.Process]::Start($start)
+        $process.Dispose()
+        "Opened Argus from $($file.FullName)."
+    }
+    elseif (!$WhatIfPreference) {
+        'Launch cancelled.'
     }
 }
 finally {
