@@ -561,6 +561,19 @@ pub fn draw_row(
 
     let text_x = icon.right + s(12);
     let title_y = rect.top + s(7);
+    // High contrast uses the system highlight colors, so text drawn on the
+    // selection must switch to the highlight-text color to stay readable.
+    let on_highlight = selected && paint.theme == Theme::HighContrast;
+    let title_color = if on_highlight {
+        paint.palette.accent_text
+    } else {
+        paint.palette.text
+    };
+    let match_color = if on_highlight {
+        paint.palette.accent_text
+    } else {
+        paint.palette.accent
+    };
     paint.title_with_ranges(
         fonts.title,
         &hit.item.title,
@@ -568,8 +581,8 @@ pub fn draw_row(
         text_x,
         title_y,
         badge.left - s(10),
-        paint.palette.text,
-        paint.palette.accent,
+        title_color,
+        match_color,
     );
     let subtitle_rect = RECT::new(
         text_x,
@@ -581,7 +594,11 @@ pub fn draw_row(
         fonts.subtitle,
         &hit.item.subtitle,
         subtitle_rect,
-        paint.palette.muted,
+        if on_highlight {
+            paint.palette.accent_text
+        } else {
+            paint.palette.muted
+        },
         DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS,
     );
 }

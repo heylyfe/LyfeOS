@@ -1,6 +1,10 @@
 //! LyfeOS Search - a lightweight, keyboard-first launcher for apps, files and
 //! settings.
 
+// Release builds are GUI-subsystem so launching from Explorer never flashes a
+// console. Debug builds keep the console for tests, logs and `--help`.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod ui;
 
 use std::path::PathBuf;
@@ -79,13 +83,22 @@ fn parse_hwnd(text: &str) -> Option<isize> {
 fn main() -> std::process::ExitCode {
     let started = Instant::now();
     let cli = parse_args();
+    // Scripted GUI runs are test instances: give each process its own
+    // single-instance mutex and window class so parallel test suites (and a
+    // real launcher the user may be running) never collide. Production keeps
+    // the shared instance.
+    let test_suffix = if cli.test_script.is_some() {
+        format!(".test.{}", std::process::id())
+    } else {
+        String::new()
+    };
 
     // Single instance: focus the existing launcher instead of starting a
     // second hotkey/tray owner.
-    let mutex_name = wide("Local\\LyfeOS.Search");
+    let mutex_name = wide(&format!("Local\\LyfeOS.Search{test_suffix}"));
     let mutex = unsafe { CreateMutexW(std::ptr::null_mut(), 0, mutex_name.as_ptr()) };
     if mutex != 0 && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-        let class = wide("LyfeSearchWindow");
+        let class = wide(&format!("LyfeSearchWindow{test_suffix}"));
         let existing = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
         if existing != 0 {
             unsafe { PostMessageW(existing, WM_APP_SHOW, 0, 0) };
@@ -111,7 +124,7 @@ fn main() -> std::process::ExitCode {
     }
 
     let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
-    let class = wide("LyfeSearchWindow");
+    let class = wide(&format!("LyfeSearchWindow{test_suffix}"));
     unsafe {
         let wnd_class = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS | CS_DROPSHADOW,

@@ -350,7 +350,7 @@ impl App {
             self.list = CreateWindowExW(
                 0,
                 list_class.as_ptr(),
-                std::ptr::null(),
+                wide("Search results").as_ptr(),
                 WS_CHILD
                     | WS_VISIBLE
                     | LBS_NOTIFY
@@ -1734,7 +1734,6 @@ unsafe fn take_wide(pointer: *const u16) -> Option<String> {
 
 impl App {
     fn on_command(&mut self, w_param: WPARAM, l_param: LPARAM) {
-        let id = (w_param & 0xFFFF) as i32;
         let code = ((w_param >> 16) & 0xFFFF) as u16;
         let control = l_param as HWND;
         if control == self.edit && code == EN_CHANGE {
@@ -1763,6 +1762,49 @@ impl App {
                 _ => {}
             }
         }
-        let _ = id;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layout_scales_with_dpi() {
+        let at96 = Layout::compute(760, 520, 96, false);
+        let at144 = Layout::compute(760, 520, 144, false);
+        assert!(at144.edit.h() > at96.edit.h());
+        assert!(at144.list.top > at96.list.top);
+        assert_eq!(at96.footer.h(), 30);
+        assert_eq!(at144.footer.h(), 45);
+    }
+
+    #[test]
+    fn action_strip_reduces_list_height() {
+        let closed = Layout::compute(760, 520, 96, false);
+        let open = Layout::compute(760, 520, 96, true);
+        assert!(open.list.h() < closed.list.h());
+        assert!(open.list.top > closed.list.top);
+    }
+
+    #[test]
+    fn layout_survives_tiny_windows() {
+        let tiny = Layout::compute(120, 80, 96, true);
+        assert!(tiny.list.h() >= 40);
+        assert!(tiny.edit.w() >= 80);
+    }
+
+    #[test]
+    fn tray_icon_geometry_helpers() {
+        assert!(inside_rounded(16.0, 16.0, 2.0, 2.0, 30.0, 30.0, 7.0));
+        assert!(!inside_rounded(2.0, 2.0, 2.0, 2.0, 30.0, 30.0, 7.0));
+        assert_eq!(distance_to_segment(0.0, 0.0, 0.0, 0.0, 0.0, 0.0), 0.0);
+        assert!((distance_to_segment(0.0, 1.0, 0.0, 0.0, 0.0, 2.0) - 0.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn source_rank_prefers_apps() {
+        assert!(source_rank(Source::App) < source_rank(Source::Setting));
+        assert!(source_rank(Source::Setting) < source_rank(Source::File));
     }
 }
