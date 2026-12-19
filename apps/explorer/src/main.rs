@@ -32,12 +32,12 @@ const LILAC: u32 = rgb(0xC4, 0xB5, 0xED);
 const WHITE: u32 = rgb(0xFF, 0xFF, 0xFF);
 const MUTED: u32 = rgb(0x6B, 0x6B, 0x72);
 const DANGER: u32 = rgb(0xB3, 0x2D, 0x2D);
-const ROW_H: i32 = 21;
-const TAB_H: i32 = 30;
-const BAR_H: i32 = 38;
-const STATUS_H: i32 = 24;
-const PREVIEW_W: i32 = 300;
-const SIDEBAR_W: i32 = 180;
+const ROW_H: i32 = 26;
+const TAB_H: i32 = 38;
+const BAR_H: i32 = 52;
+const STATUS_H: i32 = 28;
+const PREVIEW_W: i32 = 330;
+const SIDEBAR_W: i32 = 200;
 const WM_CLOSE: u32 = 0x0010;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -232,6 +232,7 @@ enum Action {
     Bookmark(usize),
     AddBookmark,
     Crumb(usize, PathBuf),
+    CloseTab(usize),
     NewFolder,
     Delete,
     Copy,
@@ -250,11 +251,13 @@ struct Button {
     rect: RECT,
     action: Action,
     label: String,
+    icon: Option<Icon>,
 }
 
 struct Fonts {
     body: HFONT,
     small: HFONT,
+    tiny: HFONT,
     title: HFONT,
     mono: HFONT,
 }
@@ -562,24 +565,26 @@ fn crumbs(path: &Path) -> Vec<(String, PathBuf)> {
 /// Pane rectangles for the current dual/single and preview state. Pure so the
 /// layout can be tested without a window.
 fn pane_rects(client: RECT, dual: bool, preview: bool) -> [RECT; 2] {
-    let preview_w = if preview { PREVIEW_W } else { 0 };
+    let preview_w = if preview { PREVIEW_W + 8 } else { 0 };
     let area = RECT::new(
-        SIDEBAR_W,
-        TAB_H + BAR_H,
-        client.w() - SIDEBAR_W,
-        client.h() - TAB_H - BAR_H - STATUS_H,
+        SIDEBAR_W + 8,
+        TAB_H + BAR_H + 8,
+        (client.w() - SIDEBAR_W - 16).max(0),
+        (client.h() - TAB_H - BAR_H - STATUS_H - 16).max(0),
     );
+    let usable = (area.w() - preview_w).max(0);
+    let gap = 8;
     let width = if dual {
-        (area.w() - preview_w) / 2
+        ((usable - gap) / 2).max(0)
     } else {
-        area.w() - preview_w
+        usable
     };
     [
-        RECT::new(area.left, area.top, width.max(0), area.h()),
+        RECT::new(area.left, area.top, width, area.h()),
         RECT::new(
-            area.left + if dual { width } else { 0 },
+            area.left + if dual { width + gap } else { 0 },
             area.top,
-            if dual { width.max(0) } else { 0 },
+            if dual { width } else { 0 },
             area.h(),
         ),
     ]
@@ -644,6 +649,43 @@ fn group_entries(entries: &[Entry]) -> Vec<(DateGroup, usize, usize)> {
         start = end;
     }
     out
+}
+
+/// Semantic treemap category: folder, document, media, code, other.
+fn category_of(e: &Entry) -> usize {
+    if e.is_dir {
+        return 0;
+    }
+    let ext = std::path::Path::new(&e.name)
+        .extension()
+        .map(|x| x.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "md" | "txt" | "pdf" | "doc" | "docx" | "rtf" | "csv" | "tsv" | "xls" | "xlsx" | "ppt"
+        | "pptx" | "json" | "xml" | "log" => 1,
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "mp3" | "wav" | "flac"
+        | "mp4" | "mkv" | "mov" | "avi" => 2,
+        "rs" | "js" | "ts" | "tsx" | "jsx" | "toml" | "yaml" | "yml" | "html" | "css" | "py"
+        | "c" | "h" | "cpp" | "go" | "java" | "sh" | "ps1" | "bat" | "sql" => 3,
+        _ => 4,
+    }
+}
+
+fn category_fill(cat: usize) -> u32 {
+    match cat {
+        0 => COBALT,
+        1 => SKY,
+        2 => LILAC,
+        3 => mix(COBALT, LILAC, 0.55),
+        _ => mix(INK, PAPER, 0.85),
+    }
+}
+
+fn category_text(cat: usize) -> u32 {
+    match cat {
+        0 | 3 => PAPER,
+        _ => INK,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -719,6 +761,77 @@ impl Gdi {
         }
         rect.w()
     }
+
+    fn line(&mut self, a: POINT, b: POINT, color: u32, width: i32) {
+        let color = self.map(color);
+        unsafe {
+            let pen = CreatePen(PS_SOLID, width, color);
+            let old = SelectObject(self.hdc, pen);
+            MoveToEx(self.hdc, a.x, a.y, std::ptr::null_mut());
+            LineTo(self.hdc, b.x, b.y);
+            SelectObject(self.hdc, old);
+            DeleteObject(pen);
+        }
+    }
+
+    fn poly(&mut self, pts: &[POINT], color: u32) {
+        if pts.len() < 3 {
+            return;
+        }
+        let brush = self.brush(color);
+        let color = self.map(color);
+        unsafe {
+            let old_b = SelectObject(self.hdc, brush);
+            let pen = CreatePen(PS_SOLID, 1, color);
+            let old_p = SelectObject(self.hdc, pen);
+            let mut v = pts.to_vec();
+            Polygon(self.hdc, v.as_mut_ptr(), v.len() as i32);
+            SelectObject(self.hdc, old_p);
+            DeleteObject(pen);
+            SelectObject(self.hdc, old_b);
+        }
+    }
+
+    fn boxed(&mut self, r: RECT, fill: u32) {
+        let brush = self.brush(fill);
+        let color = self.map(fill);
+        unsafe {
+            let old_b = SelectObject(self.hdc, brush);
+            let pen = CreatePen(PS_SOLID, 1, color);
+            let old_p = SelectObject(self.hdc, pen);
+            Rectangle(self.hdc, r.left, r.top, r.right, r.bottom);
+            SelectObject(self.hdc, old_p);
+            DeleteObject(pen);
+            SelectObject(self.hdc, old_b);
+        }
+    }
+
+    fn ellipse_outline(&mut self, r: RECT, color: u32, width: i32) {
+        let color = self.map(color);
+        unsafe {
+            let pen = CreatePen(PS_SOLID, width, color);
+            let old_p = SelectObject(self.hdc, pen);
+            let old_b = SelectObject(self.hdc, GetStockObject(NULL_BRUSH));
+            Ellipse(self.hdc, r.left, r.top, r.right, r.bottom);
+            SelectObject(self.hdc, old_b);
+            SelectObject(self.hdc, old_p);
+            DeleteObject(pen);
+        }
+    }
+
+    fn ellipse_filled(&mut self, r: RECT, color: u32) {
+        let brush = self.brush(color);
+        let color = self.map(color);
+        unsafe {
+            let old_b = SelectObject(self.hdc, brush);
+            let pen = CreatePen(PS_SOLID, 1, color);
+            let old_p = SelectObject(self.hdc, pen);
+            Ellipse(self.hdc, r.left, r.top, r.right, r.bottom);
+            SelectObject(self.hdc, old_p);
+            DeleteObject(pen);
+            SelectObject(self.hdc, old_b);
+        }
+    }
 }
 
 /// Hue-preserving lightness inversion used for the dark theme. Applied at the
@@ -778,6 +891,219 @@ impl Drop for Gdi {
             unsafe {
                 DeleteObject(b);
             }
+        }
+    }
+}
+
+fn pt(x: i32, y: i32) -> POINT {
+    POINT { x, y }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Icon {
+    Back,
+    Forward,
+    Up,
+    Go,
+    List,
+    Treemap,
+    Dual,
+    Single,
+    Eye,
+    Group,
+    New,
+    Trash,
+    Copy,
+    Move,
+    Sun,
+    Moon,
+    Folder,
+    File,
+    Drive,
+    Plus,
+    Close,
+}
+
+fn outline(g: &mut Gdi, r: RECT, color: u32) {
+    g.line(pt(r.left, r.top), pt(r.right - 1, r.top), color, 1);
+    g.line(
+        pt(r.right - 1, r.top),
+        pt(r.right - 1, r.bottom - 1),
+        color,
+        1,
+    );
+    g.line(
+        pt(r.right - 1, r.bottom - 1),
+        pt(r.left, r.bottom - 1),
+        color,
+        1,
+    );
+    g.line(pt(r.left, r.bottom - 1), pt(r.left, r.top), color, 1);
+}
+
+/// Original 16x16-ish icons drawn with GDI primitives (no fonts, no emoji).
+fn draw_icon(g: &mut Gdi, icon: Icon, area: RECT, color: u32) {
+    let s = area.w().min(area.h()).min(18);
+    let r = RECT::new(
+        area.left + (area.w() - s) / 2,
+        area.top + (area.h() - s) / 2,
+        s,
+        s,
+    );
+    let (cx, cy) = (r.left + s / 2, r.top + s / 2);
+    match icon {
+        Icon::Back => {
+            g.line(pt(cx + 3, cy - 5), pt(cx - 3, cy), color, 2);
+            g.line(pt(cx - 3, cy), pt(cx + 3, cy + 5), color, 2);
+        }
+        Icon::Forward => {
+            g.line(pt(cx - 3, cy - 5), pt(cx + 3, cy), color, 2);
+            g.line(pt(cx + 3, cy), pt(cx - 3, cy + 5), color, 2);
+        }
+        Icon::Up => {
+            g.line(pt(cx - 5, cy + 3), pt(cx, cy - 3), color, 2);
+            g.line(pt(cx, cy - 3), pt(cx + 5, cy + 3), color, 2);
+        }
+        Icon::Go => {
+            g.line(pt(cx - 6, cy), pt(cx + 4, cy), color, 2);
+            g.poly(
+                &[pt(cx + 2, cy - 4), pt(cx + 7, cy), pt(cx + 2, cy + 4)],
+                color,
+            );
+        }
+        Icon::List => {
+            for dy in [-5, 0, 5] {
+                g.ellipse_filled(RECT::new(cx - 7, cy + dy - 1, 2, 2), color);
+                g.line(pt(cx - 3, cy + dy), pt(cx + 7, cy + dy), color, 2);
+            }
+        }
+        Icon::Treemap => {
+            g.boxed(RECT::new(r.left + 1, r.top + 1, 8, 12), color);
+            g.boxed(RECT::new(r.left + 10, r.top + 1, 6, 6), color);
+            g.boxed(RECT::new(r.left + 10, r.top + 8, 6, 5), color);
+        }
+        Icon::Dual => {
+            outline(g, RECT::new(r.left, r.top + 2, 7, 12), color);
+            outline(g, RECT::new(r.left + 8, r.top + 2, 7, 12), color);
+        }
+        Icon::Single => {
+            outline(g, RECT::new(r.left + 2, r.top + 2, 12, 12), color);
+        }
+        Icon::Eye => {
+            g.ellipse_outline(RECT::new(cx - 7, cy - 4, 14, 8), color, 2);
+            g.ellipse_filled(RECT::new(cx - 2, cy - 2, 4, 4), color);
+        }
+        Icon::Group => {
+            g.line(pt(cx - 6, cy - 5), pt(cx + 6, cy - 5), color, 2);
+            g.line(pt(cx - 3, cy), pt(cx + 6, cy), color, 2);
+            g.line(pt(cx - 6, cy + 5), pt(cx + 6, cy + 5), color, 2);
+        }
+        Icon::New => {
+            g.line(pt(cx - 5, cy), pt(cx + 5, cy), color, 2);
+            g.line(pt(cx, cy - 5), pt(cx, cy + 5), color, 2);
+        }
+        Icon::Trash => {
+            g.line(pt(cx - 6, cy - 5), pt(cx + 6, cy - 5), color, 2);
+            g.line(pt(cx - 2, cy - 7), pt(cx + 2, cy - 7), color, 2);
+            g.poly(
+                &[
+                    pt(cx - 5, cy - 4),
+                    pt(cx + 5, cy - 4),
+                    pt(cx + 4, cy + 7),
+                    pt(cx - 4, cy + 7),
+                ],
+                color,
+            );
+            g.line(pt(cx - 1, cy - 1), pt(cx - 1, cy + 4), WHITE, 1);
+            g.line(pt(cx + 2, cy - 1), pt(cx + 2, cy + 4), WHITE, 1);
+        }
+        Icon::Copy => {
+            outline(g, RECT::new(r.left + 1, r.top + 1, 9, 11), color);
+            outline(g, RECT::new(r.left + 5, r.top + 4, 9, 11), color);
+        }
+        Icon::Move => {
+            outline(g, RECT::new(r.left + 1, r.top + 4, 7, 8), color);
+            g.line(pt(cx + 1, cy), pt(cx + 7, cy), color, 2);
+            g.poly(
+                &[pt(cx + 4, cy - 3), pt(cx + 8, cy), pt(cx + 4, cy + 3)],
+                color,
+            );
+        }
+        Icon::Sun => {
+            g.ellipse_filled(RECT::new(cx - 3, cy - 3, 6, 6), color);
+            for (dx, dy) in [
+                (0, -7),
+                (0, 7),
+                (-7, 0),
+                (7, 0),
+                (-5, -5),
+                (5, 5),
+                (5, -5),
+                (-5, 5),
+            ] {
+                g.line(pt(cx + dx, cy + dy), pt(cx + dx / 2, cy + dy / 2), color, 1);
+            }
+        }
+        Icon::Moon => {
+            let mut pts = Vec::new();
+            let rad = 7.0f32;
+            for i in 0..=12 {
+                let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * i as f32 / 12.0;
+                pts.push(pt(cx + (rad * a.cos()) as i32, cy + (rad * a.sin()) as i32));
+            }
+            for i in (0..=12).rev() {
+                let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * i as f32 / 12.0;
+                pts.push(pt(
+                    cx - 3 + (rad * a.cos()) as i32,
+                    cy + (rad * a.sin()) as i32,
+                ));
+            }
+            g.poly(&pts, color);
+        }
+        Icon::Folder => {
+            g.poly(
+                &[
+                    pt(r.left, r.top + 3),
+                    pt(cx - 2, r.top + 3),
+                    pt(cx, r.top + 6),
+                    pt(r.right, r.top + 6),
+                    pt(r.right, r.bottom - 1),
+                    pt(r.left, r.bottom - 1),
+                ],
+                color,
+            );
+        }
+        Icon::File => {
+            g.poly(
+                &[
+                    pt(r.left + 2, r.top + 1),
+                    pt(r.right - 4, r.top + 1),
+                    pt(r.right - 1, r.top + 4),
+                    pt(r.right - 1, r.bottom - 1),
+                    pt(r.left + 2, r.bottom - 1),
+                ],
+                color,
+            );
+            g.poly(
+                &[
+                    pt(r.right - 4, r.top + 1),
+                    pt(r.right - 4, r.top + 4),
+                    pt(r.right - 1, r.top + 4),
+                ],
+                mix(color, PAPER, 0.55),
+            );
+        }
+        Icon::Drive => {
+            outline(g, RECT::new(r.left + 1, r.top + 3, 14, 10), color);
+            g.boxed(RECT::new(r.left + 8, r.top + 9, 5, 2), color);
+        }
+        Icon::Plus => {
+            g.line(pt(cx - 4, cy), pt(cx + 4, cy), color, 2);
+            g.line(pt(cx, cy - 4), pt(cx, cy + 4), color, 2);
+        }
+        Icon::Close => {
+            g.line(pt(cx - 4, cy - 4), pt(cx + 4, cy + 4), color, 2);
+            g.line(pt(cx + 4, cy - 4), pt(cx - 4, cy + 4), color, 2);
         }
     }
 }
@@ -939,6 +1265,10 @@ impl App {
         app.sync_address();
         app.sync_filter();
         app.request_preview();
+        unsafe {
+            SendMessageW(app.edit, WM_SETFONT, app.fonts.body as WPARAM, 1);
+            SendMessageW(app.filter_edit, WM_SETFONT, app.fonts.body as WPARAM, 1);
+        }
         app
     }
 
@@ -1529,106 +1859,128 @@ impl App {
         let grouped = self.active_pane().prefs.group;
         let mut buttons: Vec<Button> = Vec::new();
         let mut x = 8;
-        let mut push = |action: Action, label: &str, width: i32, buttons: &mut Vec<Button>| {
-            buttons.push(Button {
-                rect: RECT::new(x, TAB_H + 7, width, 24),
-                action,
-                label: label.to_string(),
-            });
-            x += width + 4;
-        };
-        push(Action::Back, "<", 30, &mut buttons);
-        push(Action::Forward, ">", 30, &mut buttons);
-        push(Action::Up, "^", 30, &mut buttons);
-        let edit_x = x + 4;
-        let right_start = w
-            - 8
-            - (44 + 4 + 74 + 4 + 58 + 4 + 64 + 4 + 60 + 4 + 54 + 4 + 48 + 4 + 56 + 4 + 56 + 4 + 50);
-        let filter_w = 170;
-        let edit_w = (right_start - edit_x - 46 - filter_w - 4).max(120);
-        let mut rx = right_start;
-        let mut push_right =
-            |action: Action, label: &str, width: i32, buttons: &mut Vec<Button>| {
+        let mut push =
+            |action: Action, icon: Icon, label: &str, width: i32, buttons: &mut Vec<Button>| {
                 buttons.push(Button {
-                    rect: RECT::new(rx, TAB_H + 7, width, 24),
+                    rect: RECT::new(x, TAB_H + 6, width, 40),
                     action,
                     label: label.to_string(),
+                    icon: Some(icon),
                 });
-                rx += width + 4;
+                x += width + 4;
             };
-        push_right(Action::Go, "Go", 44, &mut buttons);
-        push_right(
-            Action::ToggleView,
-            if view == ViewMode::Details {
-                "Treemap"
-            } else {
-                "List"
-            },
-            74,
-            &mut buttons,
-        );
-        push_right(
-            Action::ToggleDual,
-            if dual { "Single" } else { "Dual" },
-            58,
-            &mut buttons,
-        );
-        push_right(Action::TogglePreview, "Preview", 64, &mut buttons);
-        push_right(
-            Action::ToggleGroup,
-            if grouped { "Ungroup" } else { "Group" },
-            60,
-            &mut buttons,
-        );
-        push_right(Action::NewFolder, "New", 54, &mut buttons);
-        push_right(Action::Delete, "Delete", 48, &mut buttons);
-        push_right(Action::Copy, "Copy", 56, &mut buttons);
-        push_right(Action::Move, "Move", 56, &mut buttons);
-        push_right(
-            Action::ToggleTheme,
-            if self.dark { "Light" } else { "Dark" },
-            50,
-            &mut buttons,
-        );
+        push(Action::Back, Icon::Back, "Back", 52, &mut buttons);
+        push(Action::Forward, Icon::Forward, "Forward", 52, &mut buttons);
+        push(Action::Up, Icon::Up, "Up", 48, &mut buttons);
+        let edit_x = x + 4;
+        let right_items: Vec<(Action, Icon, String, i32)> = vec![
+            (Action::Go, Icon::Go, "Go".into(), 44),
+            (
+                Action::ToggleView,
+                if view == ViewMode::Details {
+                    Icon::Treemap
+                } else {
+                    Icon::List
+                },
+                if view == ViewMode::Details {
+                    "Treemap"
+                } else {
+                    "List"
+                }
+                .into(),
+                58,
+            ),
+            (
+                Action::ToggleDual,
+                if dual { Icon::Single } else { Icon::Dual },
+                if dual { "Single" } else { "Dual" }.into(),
+                56,
+            ),
+            (Action::TogglePreview, Icon::Eye, "Preview".into(), 58),
+            (
+                Action::ToggleGroup,
+                Icon::Group,
+                if grouped { "Ungroup" } else { "Group" }.into(),
+                58,
+            ),
+            (Action::NewFolder, Icon::New, "New".into(), 50),
+            (Action::Delete, Icon::Trash, "Delete".into(), 52),
+            (Action::Copy, Icon::Copy, "Copy".into(), 52),
+            (Action::Move, Icon::Move, "Move".into(), 52),
+            (
+                Action::ToggleTheme,
+                if self.dark { Icon::Sun } else { Icon::Moon },
+                if self.dark { "Light" } else { "Dark" }.into(),
+                50,
+            ),
+        ];
+        let total_right: i32 = right_items.iter().map(|(_, _, _, w)| *w + 4).sum();
+        let right_start = w - 10 - total_right;
+        let filter_w = 160;
+        let edit_w = (right_start - edit_x - 46 - filter_w - 6).max(100);
+        let mut rx = right_start;
+        for (action, icon, label, width) in right_items {
+            buttons.push(Button {
+                rect: RECT::new(rx, TAB_H + 6, width, 40),
+                action,
+                label,
+                icon: Some(icon),
+            });
+            rx += width + 4;
+        }
         self.buttons = buttons;
-        self.edit_rect = RECT::new(edit_x, TAB_H + 9, edit_w, 22);
-        self.filter_rect = RECT::new(edit_x + edit_w + 4, TAB_H + 9, filter_w, 22);
+        self.edit_rect = RECT::new(edit_x, TAB_H + 14, edit_w, 24);
+        self.filter_rect = RECT::new(edit_x + edit_w + 6, TAB_H + 14, filter_w, 24);
         unsafe {
             MoveWindow(
                 self.edit,
-                self.edit_rect.left,
-                self.edit_rect.top,
-                self.edit_rect.w(),
-                self.edit_rect.h(),
+                self.edit_rect.left + 1,
+                self.edit_rect.top + 1,
+                self.edit_rect.w() - 2,
+                self.edit_rect.h() - 2,
                 1,
             );
             MoveWindow(
                 self.filter_edit,
-                self.filter_rect.left,
-                self.filter_rect.top,
-                self.filter_rect.w(),
-                self.filter_rect.h(),
+                self.filter_rect.left + 1,
+                self.filter_rect.top + 1,
+                self.filter_rect.w() - 2,
+                self.filter_rect.h() - 2,
                 1,
             );
         }
         let mut tabs = Vec::new();
-        let mut tx = 8;
+        let mut tx = 10;
         for i in 0..self.tabs.len() {
             let title = self.tabs[i].panes[self.tabs[i].active]
                 .path
-                .display()
-                .to_string();
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| {
+                    self.tabs[i].panes[self.tabs[i].active]
+                        .path
+                        .display()
+                        .to_string()
+                });
             tabs.push(Button {
-                rect: RECT::new(tx, 4, 150, TAB_H - 8),
+                rect: RECT::new(tx, 6, 148, 28),
                 action: Action::Tab(i),
                 label: title,
+                icon: None,
             });
-            tx += 154;
+            tabs.push(Button {
+                rect: RECT::new(tx + 150, 12, 16, 16),
+                action: Action::CloseTab(i),
+                label: String::new(),
+                icon: Some(Icon::Close),
+            });
+            tx += 172;
         }
         tabs.push(Button {
-            rect: RECT::new(tx, 4, 30, TAB_H - 8),
+            rect: RECT::new(tx, 6, 32, 28),
             action: Action::NewTab,
-            label: "+".to_string(),
+            label: String::new(),
+            icon: Some(Icon::Plus),
         });
         self.tab_hits = tabs;
         unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
@@ -1664,9 +2016,32 @@ impl App {
         g.fill(RECT::new(0, 0, client.w(), TAB_H), mix(PAPER, LILAC, 0.25));
         for (i, b) in self.tab_hits.iter().enumerate() {
             let active = matches!(b.action, Action::Tab(t) if t == self.active_tab);
-            g.fill(b.rect, if active { PAPER } else { mix(PAPER, SKY, 0.25) });
-            g.frame(b.rect, if active { COBALT } else { mix(INK, PAPER, 0.6) });
-            g.text(b.rect.inset(4), &b.label, fonts.small, INK, text_fmt());
+            match b.action {
+                Action::Tab(_) => {
+                    if active {
+                        g.fill(b.rect, WHITE);
+                        g.fill(RECT::new(b.rect.left, TAB_H - 3, b.rect.w(), 3), COBALT);
+                    }
+                    g.text(
+                        b.rect.inset(8),
+                        &b.label,
+                        fonts.small,
+                        if active { INK } else { MUTED },
+                        text_fmt(),
+                    );
+                }
+                Action::NewTab => {
+                    g.fill(b.rect, mix(PAPER, SKY, 0.20));
+                    if let Some(ic) = b.icon {
+                        draw_icon(g, ic, b.rect, INK);
+                    }
+                }
+                _ => {
+                    if let Some(ic) = b.icon {
+                        draw_icon(g, ic, b.rect, MUTED);
+                    }
+                }
+            }
             hits.push(Hit {
                 rect: b.rect,
                 action: b.action.clone(),
@@ -1680,42 +2055,37 @@ impl App {
             mix(INK, PAPER, 0.7),
         );
         for b in &self.buttons {
-            let disabled = matches!(b.action, Action::Back | Action::Forward) && false;
-            g.fill(
-                b.rect,
-                if matches!(b.action, Action::Delete) {
-                    mix(DANGER, PAPER, 0.85)
-                } else {
-                    mix(PAPER, SKY, 0.12)
-                },
-            );
-            g.frame(b.rect, if disabled { mix(INK, PAPER, 0.7) } else { INK });
+            let color = if matches!(b.action, Action::Delete) {
+                DANGER
+            } else {
+                INK
+            };
+            if let Some(ic) = b.icon {
+                let ir = RECT::new(b.rect.left + (b.rect.w() - 18) / 2, b.rect.top + 3, 18, 18);
+                draw_icon(g, ic, ir, color);
+            }
             g.text(
-                b.rect,
+                RECT::new(b.rect.left, b.rect.top + 23, b.rect.w(), 13),
                 &b.label,
-                fonts.small,
-                if matches!(b.action, Action::Delete) {
-                    DANGER
-                } else {
-                    INK
-                },
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                fonts.tiny,
+                color,
+                DT_CENTER | DT_SINGLELINE | DT_NOPREFIX,
             );
             hits.push(Hit {
                 rect: b.rect,
                 action: b.action.clone(),
             });
         }
+        g.frame(self.edit_rect, mix(INK, PAPER, 0.55));
+        g.frame(self.filter_rect, mix(INK, PAPER, 0.55));
         if self.edit == 0 {
             // Headless render: stand in for the child EDIT control.
-            g.fill(self.edit_rect, WHITE);
-            g.frame(self.edit_rect, mix(INK, PAPER, 0.5));
+            g.fill(self.edit_rect.inset(1), WHITE);
             let path = short_path(&self.active_pane().path);
-            g.text(self.edit_rect.inset(4), &path, fonts.small, INK, text_fmt());
+            g.text(self.edit_rect.inset(6), &path, fonts.small, INK, text_fmt());
         }
         if self.filter_edit == 0 {
-            g.fill(self.filter_rect, WHITE);
-            g.frame(self.filter_rect, mix(INK, PAPER, 0.5));
+            g.fill(self.filter_rect.inset(1), WHITE);
             g.text(
                 self.filter_rect.inset(4),
                 "Filter",
@@ -1734,43 +2104,55 @@ impl App {
         }
         if self.preview {
             let r = RECT::new(
-                client.w() - PREVIEW_W,
-                TAB_H + BAR_H,
+                client.w() - PREVIEW_W - 8,
+                TAB_H + BAR_H + 8,
                 PREVIEW_W,
-                client.h() - TAB_H - BAR_H - STATUS_H,
+                (client.h() - TAB_H - BAR_H - STATUS_H - 16).max(0),
             );
             self.draw_preview(g, r);
         }
         // status
         let sr = RECT::new(0, client.h() - STATUS_H, client.w(), STATUS_H);
-        g.fill(sr, COBALT);
-        let active = self.tab().active;
-        let path = short_path(&self.active_pane().path);
-        let counts = {
-            let p = self.active_pane();
+        g.fill(sr, PAPER);
+        g.fill(RECT::new(sr.left, sr.top, sr.w(), 1), mix(INK, PAPER, 0.8));
+        let p = self.active_pane();
+        let left = if self.status.is_empty() {
             format!("{} items", p.entries.len())
-        };
-        let cache = if self.sizes_cached {
-            "sizes: cached"
         } else {
-            "sizes: -"
+            self.status.clone()
         };
-        let left = format!("{path}   ·   {counts}   ·   {cache}   ·   {}", self.status);
-        g.text(sr.inset(8), &left, fonts.small, PAPER, text_fmt());
-        let mode = format!(
-            "{} · pane {}",
-            if self.active_pane().prefs.view == ViewMode::Details {
+        g.text(
+            RECT::new(sr.left + 12, sr.top, sr.w() / 2, sr.h()),
+            &left,
+            fonts.small,
+            MUTED,
+            text_fmt(),
+        );
+        let selected = if p.sel.count() > 0 {
+            format!(" · {} selected", p.sel.count())
+        } else {
+            String::new()
+        };
+        let right = format!(
+            "{} items{selected} · {} · {} · pane {}",
+            p.entries.len(),
+            if self.sizes_cached {
+                "sizes cached"
+            } else {
+                "no size cache"
+            },
+            if p.prefs.view == ViewMode::Details {
                 "Details"
             } else {
                 "Treemap"
             },
-            active + 1
+            self.tab().active + 1
         );
         g.text(
-            sr.inset(8),
-            &mode,
+            RECT::new(sr.left, sr.top, sr.w() - 12, sr.h()),
+            &right,
             fonts.small,
-            PAPER,
+            MUTED,
             DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
         );
     }
@@ -1778,24 +2160,21 @@ impl App {
     fn draw_pane(&self, g: &mut Gdi, pane_idx: usize, rect: RECT, hits: &mut Vec<Hit>) {
         let pane = &self.tab().panes[pane_idx];
         let active = self.tab().active == pane_idx;
-        g.fill(
-            rect,
-            if active {
-                mix(PAPER, SKY, 0.10)
-            } else {
-                mix(PAPER, LILAC, 0.08)
-            },
-        );
-        g.frame(rect, if active { COBALT } else { mix(INK, PAPER, 0.6) });
-        let header = RECT::new(rect.left, rect.top, rect.w(), 24);
-        g.fill(
-            header,
-            if active {
-                mix(SKY, PAPER, 0.4)
-            } else {
-                mix(PAPER, LILAC, 0.2)
-            },
-        );
+        g.fill(rect, WHITE);
+        g.frame(rect, mix(INK, PAPER, 0.85));
+        let header = RECT::new(rect.left, rect.top, rect.w(), 28);
+        g.fill(header, PAPER);
+        if active {
+            g.fill(
+                RECT::new(header.left, header.bottom - 2, header.w(), 2),
+                COBALT,
+            );
+        } else {
+            g.fill(
+                RECT::new(header.left, header.bottom - 1, header.w(), 1),
+                mix(INK, PAPER, 0.85),
+            );
+        }
         // Breadcrumbs: clickable segments, dropping leading ones when narrow.
         let segs = crumbs(&pane.path);
         let sep_w = g.text_width(" › ", self.fonts.small);
@@ -1843,7 +2222,7 @@ impl App {
                 x += sep_w;
             }
         }
-        let content = RECT::new(rect.left + 1, rect.top + 25, rect.w() - 2, rect.h() - 26);
+        let content = RECT::new(rect.left + 1, rect.top + 29, rect.w() - 2, rect.h() - 30);
         match pane.prefs.view {
             ViewMode::Details => self.draw_details(g, pane_idx, pane, content, hits),
             ViewMode::Treemap => self.draw_treemap(g, pane_idx, pane, content, hits),
@@ -1939,22 +2318,38 @@ impl App {
         let max_rows = (list.h() / ROW_H).max(0) as usize;
         let scroll = pane.scroll.min(rows.len().saturating_sub(1));
         let mut y = list.top;
-        for (k, row) in rows.iter().enumerate().skip(scroll).take(max_rows) {
+        for row in rows.iter().skip(scroll).take(max_rows) {
             let r = RECT::new(list.left, y, list.w(), ROW_H);
             match row {
                 Row::Group(group, len) => {
-                    g.fill(r, mix(SKY, PAPER, 0.55));
-                    let arrow = if self.collapsed.contains(group) {
-                        ">"
+                    let collapsed = self.collapsed.contains(group);
+                    let tri = if collapsed {
+                        [
+                            pt(r.left + 8, r.top + 10),
+                            pt(r.left + 8, r.top + 17),
+                            pt(r.left + 14, r.top + 13),
+                        ]
                     } else {
-                        "v"
+                        [
+                            pt(r.left + 7, r.top + 11),
+                            pt(r.left + 16, r.top + 11),
+                            pt(r.left + 11, r.top + 17),
+                        ]
                     };
+                    g.poly(&tri, MUTED);
+                    let label = format!("{} · {len}", group.label());
+                    let tw = g.text_width(&label, self.fonts.small);
                     g.text(
-                        r.inset(4),
-                        &format!("{arrow}  {}  ({len})", group.label()),
+                        RECT::new(r.left + 20, r.top, tw + 8, r.h()),
+                        &label,
                         self.fonts.small,
-                        INK,
+                        MUTED,
                         text_fmt(),
+                    );
+                    let rule_x = r.left + 20 + tw + 12;
+                    g.fill(
+                        RECT::new(rule_x, r.top + r.h() / 2, (r.right - rule_x - 8).max(0), 1),
+                        mix(INK, PAPER, 0.85),
                     );
                     hits.push(Hit {
                         rect: r,
@@ -1965,27 +2360,41 @@ impl App {
                     let Some(e) = pane.entries.get(*i) else {
                         continue;
                     };
+                    let focused = pane.sel.focused() == Some(*i);
                     if pane.sel.is_selected(*i) {
-                        g.fill(r, SKY);
-                    } else if k % 2 == 0 {
-                        g.fill(r, mix(PAPER, WHITE, 0.4));
+                        g.fill(
+                            r,
+                            if focused {
+                                mix(SKY, COBALT, 0.12)
+                            } else {
+                                mix(SKY, PAPER, 0.35)
+                            },
+                        );
+                        if focused {
+                            g.fill(RECT::new(r.left, r.top + 4, 3, r.h() - 8), COBALT);
+                        }
                     }
-                    let name = if e.is_dir {
-                        format!("{}\\", e.name)
-                    } else {
-                        e.name.clone()
-                    };
                     let size = if e.is_dir {
-                        e.allocated.map(fmt_size).unwrap_or_else(|| "-".to_string())
+                        e.allocated.map(fmt_size).unwrap_or_else(|| "–".to_string())
                     } else {
                         fmt_size(e.allocated.unwrap_or(e.size))
                     };
                     let [name_r, size_r, date_r] = columns(r);
+                    draw_icon(
+                        g,
+                        if e.is_dir { Icon::Folder } else { Icon::File },
+                        RECT::new(name_r.left, r.top + 5, 16, 16),
+                        if e.is_dir {
+                            COBALT
+                        } else {
+                            mix(MUTED, COBALT, 0.3)
+                        },
+                    );
                     g.text(
-                        name_r,
-                        &name,
+                        RECT::new(name_r.left + 22, name_r.top, name_r.w() - 22, name_r.h()),
+                        &e.name,
                         self.fonts.body,
-                        if e.is_dir { COBALT } else { INK },
+                        INK,
                         text_fmt(),
                     );
                     g.text(
@@ -2030,6 +2439,38 @@ impl App {
             );
             return;
         }
+        // Legend header
+        let legend = RECT::new(rect.left, rect.top, rect.w(), 24);
+        g.text(
+            RECT::new(legend.left + 4, legend.top, 110, legend.h()),
+            if pane.entries.iter().any(|e| e.allocated.is_some()) {
+                "Size on disk"
+            } else {
+                "Logical size"
+            },
+            self.fonts.tiny,
+            MUTED,
+            text_fmt(),
+        );
+        let mut lx = legend.left + 116;
+        for (cat, label) in ["Folders", "Documents", "Media", "Code", "Other"]
+            .iter()
+            .enumerate()
+        {
+            if lx + 62 > legend.right {
+                break;
+            }
+            g.ellipse_filled(RECT::new(lx, legend.top + 9, 7, 7), category_fill(cat));
+            g.text(
+                RECT::new(lx + 11, legend.top, 52, legend.h()),
+                label,
+                self.fonts.tiny,
+                MUTED,
+                text_fmt(),
+            );
+            lx += 68;
+        }
+        let area = RECT::new(rect.left, rect.top + 26, rect.w(), (rect.h() - 26).max(0));
         let weights: Vec<u64> = pane
             .entries
             .iter()
@@ -2038,10 +2479,10 @@ impl App {
         let rects = squarify(
             &weights,
             Rect::new(
-                rect.left as f32 + 2.0,
-                rect.top as f32 + 2.0,
-                rect.w() as f32 - 4.0,
-                rect.h() as f32 - 4.0,
+                area.left as f32 + 2.0,
+                area.top as f32 + 2.0,
+                (area.w() as f32 - 4.0).max(0.0),
+                (area.h() as f32 - 4.0).max(0.0),
             ),
         );
         for (i, (e, rr)) in pane.entries.iter().zip(rects).enumerate() {
@@ -2054,41 +2495,44 @@ impl App {
                 rr.w.round() as i32,
                 rr.h.round() as i32,
             );
-            let base = if e.is_dir {
-                SKY
+            let cat = category_of(e);
+            g.fill(r.inset(1), category_fill(cat));
+            let txt = category_text(cat);
+            let (name_font, show_size, name_dy) = if r.w() >= 140 && r.h() >= 72 {
+                (self.fonts.small, true, 6)
+            } else if r.w() >= 56 && r.h() >= 44 {
+                (self.fonts.tiny, true, 5)
+            } else if r.w() >= 40 && r.h() >= 24 {
+                (self.fonts.tiny, false, 4)
             } else {
-                if i % 3 == 0 {
-                    LILAC
-                } else if i % 3 == 1 {
-                    SKY
-                } else {
-                    COBALT
-                }
+                (self.fonts.tiny, false, -1)
             };
-            g.fill(r, mix(base, PAPER, 0.45));
-            g.frame(r, mix(INK, PAPER, 0.5));
-            if r.w() > 50 && r.h() > 18 {
+            if name_dy >= 0 {
                 g.text(
-                    r.inset(3),
+                    RECT::new(r.left + 6, r.top + name_dy, r.w() - 12, 16),
                     &e.name,
-                    self.fonts.small,
-                    INK,
+                    name_font,
+                    txt,
                     DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
                 );
             }
-            if r.w() > 50 && r.h() > 34 {
+            if show_size {
                 let s = fmt_size(e.allocated.unwrap_or(e.size));
                 g.text(
-                    RECT::new(r.left + 3, r.top + 16, r.w() - 6, 16),
+                    RECT::new(r.left + 6, r.top + name_dy + 16, r.w() - 12, 15),
                     &s,
-                    self.fonts.small,
-                    MUTED,
+                    self.fonts.tiny,
+                    if cat == 0 || cat == 3 {
+                        mix(PAPER, WHITE, 0.3)
+                    } else {
+                        MUTED
+                    },
                     DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
                 );
             }
             if pane.sel.is_selected(i) {
-                g.frame(r, COBALT);
-                g.frame(r.inset(1), COBALT);
+                g.frame(r, INK);
+                g.frame(r.inset(1), PAPER);
             }
             hits.push(Hit {
                 rect: r,
@@ -2117,34 +2561,76 @@ impl App {
             text_fmt(),
         );
         let active = self.active_pane().path.clone();
-        let mut y = r.top + 30;
+        let active_idx = self
+            .bookmarks
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| active.starts_with(p))
+            .max_by_key(|(_, p)| p.components().count())
+            .map(|(i, _)| i);
+        g.text(
+            RECT::new(r.left + 12, r.top + 10, r.w() - 24, 18),
+            "Quick access",
+            self.fonts.tiny,
+            MUTED,
+            DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        let mut y = r.top + 32;
         for (i, p) in self.bookmarks.iter().enumerate() {
-            if y + 24 > r.bottom - 34 {
+            if y + 32 > r.bottom - 38 {
                 break;
             }
-            let row = RECT::new(r.left + 6, y, r.w() - 12, 22);
-            if *p == active {
-                g.fill(row, SKY);
+            let row = RECT::new(r.left + 8, y, r.w() - 16, 28);
+            let is_active = active_idx == Some(i);
+            if is_active {
+                g.fill(row, mix(SKY, PAPER, 0.45));
+                g.fill(RECT::new(row.left, row.top + 6, 3, 16), COBALT);
             }
+            let is_drive = p.file_name().is_none();
+            draw_icon(
+                g,
+                if is_drive { Icon::Drive } else { Icon::Folder },
+                RECT::new(row.left + 8, row.top + 6, 16, 16),
+                if is_active {
+                    COBALT
+                } else {
+                    mix(COBALT, MUTED, 0.45)
+                },
+            );
             let label = p
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| p.display().to_string());
-            g.text(row.inset(4), &label, self.fonts.small, INK, text_fmt());
+            g.text(
+                RECT::new(row.left + 30, row.top, row.w() - 36, row.h()),
+                &label,
+                self.fonts.small,
+                if is_active {
+                    INK
+                } else {
+                    mix(INK, MUTED, 0.35)
+                },
+                text_fmt(),
+            );
             hits.push(Hit {
                 rect: row,
                 action: Action::Bookmark(i),
             });
-            y += 24;
+            y += 30;
         }
-        let add = RECT::new(r.left + 6, r.bottom - 28, r.w() - 12, 22);
-        g.fill(add, mix(SKY, PAPER, 0.5));
+        let add = RECT::new(r.left + 8, r.bottom - 34, r.w() - 16, 26);
+        draw_icon(
+            g,
+            Icon::Plus,
+            RECT::new(add.left + 6, add.top + 5, 16, 16),
+            MUTED,
+        );
         g.text(
-            add,
-            "+ Add current",
+            RECT::new(add.left + 28, add.top, add.w() - 32, add.h()),
+            "Add current folder",
             self.fonts.small,
-            INK,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            MUTED,
+            text_fmt(),
         );
         hits.push(Hit {
             rect: add,
@@ -2153,31 +2639,103 @@ impl App {
     }
 
     fn draw_preview(&self, g: &mut Gdi, rect: RECT) {
-        g.fill(rect, mix(PAPER, LILAC, 0.10));
+        g.fill(rect, WHITE);
         g.fill(
             RECT::new(rect.left, rect.top, 1, rect.h()),
-            mix(INK, PAPER, 0.65),
+            mix(INK, PAPER, 0.8),
         );
-        let inner = rect.inset(10);
+        let inner = rect.inset(16);
         g.text(
-            RECT::new(inner.left, inner.top, inner.w(), 22),
+            RECT::new(inner.left, inner.top, inner.w(), 18),
             "Preview",
-            self.fonts.title,
-            INK,
-            text_fmt(),
+            self.fonts.tiny,
+            MUTED,
+            DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX,
         );
-        let body = RECT::new(inner.left, inner.top + 28, inner.w(), inner.h() - 28);
-        let Some(_e) = self.selected_entry() else {
-            let cat = "  /\\_/\\\n ( o.o )\n  > ^ <\n\n  select a file";
+        let Some(e) = self.selected_entry() else {
+            let cat = "   /\\_/\\\n  ( o.o )\n   > ^ <\n  /|   |\\\n (_|   |_)";
             g.text(
-                body,
+                RECT::new(inner.left + 8, inner.top + 44, inner.w() - 16, 90),
                 cat,
                 self.fonts.mono,
-                MUTED,
+                mix(MUTED, PAPER, 0.35),
                 DT_LEFT | DT_TOP | DT_NOPREFIX,
+            );
+            g.text(
+                RECT::new(inner.left, inner.top + 150, inner.w(), 20),
+                "Select a file to preview",
+                self.fonts.small,
+                MUTED,
+                DT_CENTER | DT_TOP | DT_SINGLELINE | DT_NOPREFIX,
             );
             return;
         };
+        let tile = RECT::new(inner.left, inner.top + 30, 38, 38);
+        g.fill(tile, mix(SKY, PAPER, 0.55));
+        draw_icon(
+            g,
+            if e.is_dir { Icon::Folder } else { Icon::File },
+            tile,
+            COBALT,
+        );
+        g.text(
+            RECT::new(tile.right + 10, inner.top + 30, inner.w() - 48, 22),
+            &e.name,
+            self.fonts.body,
+            INK,
+            text_fmt(),
+        );
+        g.text(
+            RECT::new(tile.right + 10, inner.top + 50, inner.w() - 48, 16),
+            &short_path(&e.path),
+            self.fonts.tiny,
+            MUTED,
+            text_fmt(),
+        );
+        let mut y = inner.top + 82;
+        let kind = if e.is_dir {
+            "Folder".to_string()
+        } else {
+            std::path::Path::new(&e.name)
+                .extension()
+                .map(|x| x.to_string_lossy().to_uppercase())
+                .unwrap_or_else(|| "File".to_string())
+        };
+        let size = if e.is_dir {
+            e.allocated.map(fmt_size).unwrap_or_else(|| "–".to_string())
+        } else {
+            match e.allocated {
+                Some(a) => format!("{}  ·  {} on disk", fmt_size(e.size), fmt_size(a)),
+                None => fmt_size(e.size),
+            }
+        };
+        for (label, value) in [
+            ("Kind", kind),
+            ("Size", size),
+            ("Modified", format_date(e.modified_local)),
+        ] {
+            g.text(
+                RECT::new(inner.left, y, 64, 18),
+                label,
+                self.fonts.tiny,
+                MUTED,
+                text_fmt(),
+            );
+            g.text(
+                RECT::new(inner.left + 68, y, inner.w() - 68, 18),
+                &value,
+                self.fonts.small,
+                INK,
+                text_fmt(),
+            );
+            y += 22;
+        }
+        g.fill(
+            RECT::new(inner.left, y + 4, inner.w(), 1),
+            mix(INK, PAPER, 0.85),
+        );
+        y += 14;
+        let body = RECT::new(inner.left, y, inner.w(), (inner.bottom - y).max(0));
         if self.preview_binary {
             g.text(
                 body,
@@ -2216,7 +2774,17 @@ impl App {
                 if i < self.tabs.len() {
                     self.active_tab = i;
                     self.sync_address();
+                    self.sync_filter();
+                    self.request_preview();
                     self.relayout(self.client.w(), self.client.h());
+                }
+            }
+            Action::CloseTab(i) => {
+                if i < self.tabs.len() {
+                    self.active_tab = i;
+                    self.close_tab();
+                    self.sync_filter();
+                    self.request_preview();
                 }
             }
             Action::NewTab => self.new_tab(),
@@ -2561,6 +3129,22 @@ fn make_fonts() -> Fonts {
                 0,
                 face.as_ptr(),
             ),
+            tiny: CreateFontW(
+                -11,
+                0,
+                0,
+                0,
+                FW_NORMAL,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                0,
+                0,
+                CLEARTYPE_QUALITY,
+                0,
+                face.as_ptr(),
+            ),
             title: CreateFontW(
                 -20,
                 0,
@@ -2806,10 +3390,10 @@ fn main() {
             return;
         }
         let edit = CreateWindowExW(
-            WS_EX_CLIENTEDGE,
+            0,
             wide("EDIT").as_ptr(),
             std::ptr::null(),
-            WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL,
+            WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
             10,
             10,
             200,
@@ -2820,10 +3404,10 @@ fn main() {
             std::ptr::null_mut(),
         );
         let filter_edit = CreateWindowExW(
-            WS_EX_CLIENTEDGE,
+            0,
             wide("EDIT").as_ptr(),
             std::ptr::null(),
-            WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL,
+            WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
             10,
             10,
             150,
@@ -2897,14 +3481,15 @@ mod tests {
     fn pane_split_honours_dual_and_preview() {
         let client = RECT::new(0, 0, 1440, 900);
         let dual = pane_rects(client, true, true);
-        assert_eq!(dual[0].w(), (1440 - SIDEBAR_W - 300) / 2);
-        assert_eq!(dual[0].right, dual[1].left);
-        assert_eq!(dual[1].w(), (1440 - SIDEBAR_W - 300) / 2);
+        // 1440 - sidebar 200 - outer gutters 16 - preview 330+8 - pane gap 8, halved.
+        assert_eq!(dual[0].w(), 439);
+        assert_eq!(dual[0].right + 8, dual[1].left);
+        assert_eq!(dual[1].w(), 439);
         let single = pane_rects(client, false, false);
-        assert_eq!(single[0].w(), 1440 - SIDEBAR_W);
+        assert_eq!(single[0].w(), 1224);
         assert_eq!(single[1].w(), 0);
         let no_preview = pane_rects(client, true, false);
-        assert_eq!(no_preview[0].w(), (1440 - SIDEBAR_W) / 2);
+        assert_eq!(no_preview[0].w(), 608);
     }
 
     #[test]

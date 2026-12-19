@@ -9,7 +9,7 @@
 
 ## 0. Summary
 
-- Built a packaged, runnable Explorer candidate at `D:\LyfeOS\dist\explorer-p0p1\lyfe-explorer.exe` (468,992 bytes, SHA-256 `36BE288B570F7E8396432D428AE5271131D12082FFADC8FE2502C1AC4779F8DD`).
+- Built a packaged, runnable Explorer candidate at `D:\LyfeOS\dist\explorer-p0p1\lyfe-explorer.exe` (496,128 bytes, SHA-256 `E5B5D2D89E270407E488032015608887AC6155D4D5FB33E25741908BE6C66B4D`).
 - Implemented tabs, dual panes with single-pane toggle, breadcrumbs, Places sidebar, date grouping, sorting, filtering, multiselect, asynchronous listing and previews with cancellation, per-folder preferences, session persistence, list/treemap modes, cached folder sizes, light/dark themes, DPI awareness and safe multi-select file operations.
 - **8 Explorer unit tests** and **43 storage tests** pass.
 - Idle and minimized CPU are **0.0 s over 8 s** (below the 15.6 ms timer tick); working set is **75.5 MB idle / 73.1 MB minimized**, private bytes 64.9 / 64.6 MB.
@@ -71,12 +71,12 @@ Screenshots:
 
 | Candidate | Built | Idle WS | Minimized WS | Idle CPU (8 s) | GPU |
 |---|---:|---:|---:|---:|---|
-| **Win32/GDI candidate** | **Yes** | **75.5 MB** | **73.1 MB** | **0.0 s** | GDI software; no GPU device |
+| **Win32/GDI candidate** | **Yes** | **74.7 MB** | **73.2 MB** | **0.0 s** | GDI software; no GPU device |
 | GPUI (RustyFiles/Arke) | No | not measured | not measured | not measured | D3D11 |
 | egui/eframe | No | not measured | not measured | not measured | wgpu/glow |
 | Slint | No | not measured | not measured | not measured | native renderer |
 
-Measured with `tools/measure-idle.ps1` (5 s warm-up, 8 s samples). Private bytes: 64.9 MB idle, 64.6 MB minimized. Per-process GPU counters were unavailable in this session, so no GPU number is claimed; the Win32 candidate creates no GPU device.
+Measured with `tools/measure-idle.ps1` (5 s warm-up, 8 s samples). Private bytes: 64.7 MB idle, 64.6 MB minimized. Per-process GPU counters were unavailable in this session, so no GPU number is claimed; the Win32 candidate creates no GPU device.
 
 **The comparison is incomplete by budget, not by choice:** building the GPUI workspace (960 crates) or the other frameworks would exceed the allowed storage and time. No numbers were invented for them.
 
@@ -157,5 +157,48 @@ Blockers:
 ---
 
 ## 10. Commit
+
+Committed on `feature/explorer-p0p1` and pushed to the private repository after the diff audit and test run. No merge to `main`. The hash is in the handback.
+
+---
+
+## 11. Phase 6 visual redesign
+
+The previous visual design was rejected. The presentation layer was rebuilt in the same Win32/GDI candidate; the storage engine, data model and file operations were not replaced.
+
+### 11.1 What changed
+
+- **Metrics:** tabs 38 px, toolbar 52 px, 26 px rows, 200 px sidebar, 330 px preview, 8 px gutters between panes, a 28 px status bar and a 900x560 minimum layout.
+- **Tabs:** folder-name labels, active surface with a cobalt underline, close button and a plus button, all with larger hit targets.
+- **Toolbar:** flat icon-and-label buttons drawn with GDI primitives (no glyph/emoji icons): back, forward, up, go, list/treemap, dual/single, preview, group, new, delete, copy, move, theme. No bordered text-button row.
+- **Sidebar:** "Quick access" section, per-item folder/drive icons, ancestor-aware active state with a cobalt thread, and a ghost "Add current folder" row.
+- **Details list:** folder/file icons, 26 px rows, no zebra striping, selection and focused-selection states with an accent thread, group headers as a label plus hairline rule, and non-overlapping responsive name/size/date columns.
+- **Treemap:** semantic categories (Folders, Documents, Media, Code, Other) with a legend, paper gutters instead of per-cell ink frames, category labels/sizes only when they fit, and a clear selection treatment.
+- **Preview:** file tile, name, path, Kind/Size/Modified metadata, divider and monospace body; the ASCII cat appears only in the empty state.
+- **Status bar:** quiet paper bar with counts, selection count, cache state, view and active pane - no saturated cobalt band.
+- **Dark mode:** toggle retained; the derived dark palette is verified visually but still uses lightness inversion rather than a full token theme (documented limitation).
+- **DPI:** per-monitor-v2 awareness is requested at startup; full metric scaling per monitor is still outstanding.
+- The two design skills were loaded and applied. The named "GPT-6.3 Astra LOW" worker model is not available in this harness, so the UI-spec review was done by the available general subagent.
+
+### 11.2 Verification
+
+- Screenshots: `D:\LyfeOS\benchmarks\raw\phase6-explorer.png` (details), `phase6-explorer-treemap.png`, `phase6-explorer-dark.png`.
+- Tests: 8 Explorer unit tests and 43 storage tests pass.
+- Idle: 74.7 MB working set, 64.7 MB private, 0.0 s CPU over 8 s.
+- Minimized: 73.2 MB working set, 64.6 MB private, 0.0 s CPU over 8 s.
+- No throughput benchmark: the machine remained at 100% CPU from an unrelated process, which was not terminated.
+
+### 11.3 Remaining issues
+
+- Dark mode is a derived inversion; contrast is visually checked but not token-audited (the independent spec recommends a real light/dark token table).
+- Full per-monitor DPI scaling and `WM_DPICHANGED` are not implemented.
+- No UI Automation/MSAA provider; screen-reader support is still a known gap.
+- No custom scrollbar, rename, drag-and-drop, context menu or tooltips.
+- The administrator storage mode remains design-only and requires exact-scope approval.
+- The GPUI/egui/Slint candidates remain unbuilt under the storage budget.
+
+---
+
+## 12. Commit
 
 Committed on `feature/explorer-p0p1` and pushed to the private repository after the diff audit and test run. No merge to `main`. The hash is in the handback.

@@ -39,6 +39,7 @@ pub const WS_EX_CLIENTEDGE: u32 = 0x0000_0200;
 pub const ES_AUTOHSCROLL: u32 = 0x0080;
 pub const EN_CHANGE: u32 = 0x0300;
 pub const EM_SETSEL: u32 = 0x00B1;
+pub const WM_SETFONT: u32 = 0x0030;
 
 pub const CW_USEDEFAULT: i32 = 0x8000_0000u32 as i32;
 pub const SW_SHOW: i32 = 5;
@@ -104,6 +105,10 @@ pub const FOF_ALLOWUNDO: u16 = 0x0040;
 pub const FOF_NOERRORUI: u16 = 0x0400;
 pub const FOF_WANTNUKEWARNING: u16 = 0x4000;
 pub const COINIT_APARTMENTTHREADED: u32 = 0x2;
+pub const PS_SOLID: i32 = 0;
+pub const NULL_BRUSH: i32 = 5;
+pub const WHITE_BRUSH: i32 = 0;
+pub const BLACK_BRUSH: i32 = 4;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -341,6 +346,13 @@ extern "system" {
         rop: u32,
     ) -> i32;
     pub fn CreateSolidBrush(color: u32) -> HBRUSH;
+    pub fn CreatePen(style: i32, width: i32, color: u32) -> isize;
+    pub fn MoveToEx(hdc: HDC, x: i32, y: i32, old: *mut POINT) -> i32;
+    pub fn LineTo(hdc: HDC, x: i32, y: i32) -> i32;
+    pub fn Polygon(hdc: HDC, points: *const POINT, count: i32) -> i32;
+    pub fn Rectangle(hdc: HDC, left: i32, top: i32, right: i32, bottom: i32) -> i32;
+    pub fn Ellipse(hdc: HDC, left: i32, top: i32, right: i32, bottom: i32) -> i32;
+    pub fn GetStockObject(index: i32) -> isize;
     pub fn CreateDIBSection(
         hdc: HDC,
         bmi: *const BITMAPINFO,
