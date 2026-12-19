@@ -9,7 +9,7 @@
 
 ## 0. Summary
 
-- Built a packaged, runnable Explorer candidate at `D:\LyfeOS\dist\explorer-p0p1\lyfe-explorer.exe` (518,656 bytes, SHA-256 `6C7E34CD6E59C34CEDE472BD4982D1E7565ACDA0EC159BD39711AA1B22D5DB44`).
+- Built a packaged, runnable Explorer candidate at `D:\LyfeOS\dist\explorer-p0p1\lyfe-explorer.exe` (522,240 bytes, SHA-256 `323A111588DF7679F1FC9D254A980999510E387EAB080FA41B4C58728FEFB24A`).
 - Implemented tabs, dual panes with single-pane toggle, breadcrumbs, Places sidebar, date grouping, sorting, filtering, multiselect, asynchronous listing and previews with cancellation, per-folder preferences, session persistence, list/treemap modes, cached folder sizes, light/dark themes, DPI awareness and safe multi-select file operations.
 - **8 Explorer unit tests** and **43 storage tests** pass.
 - Idle and minimized CPU are **0.0 s over 8 s** (below the 15.6 ms timer tick); working set is **75.5 MB idle / 73.1 MB minimized**, private bytes 64.9 / 64.6 MB.
@@ -230,3 +230,32 @@ Verification:
 Remaining issues: dark mode is still a derived inversion rather than a token-audited theme; full per-monitor metric scaling and `WM_DPICHANGED` are pending; no UI Automation provider; no context menu, share action, custom scrollbar, drag-and-drop, or toolbar hover states; the administrator storage mode is design-only and needs exact-scope approval.
 
 Storage: `C:` 78.58 → 63.58 GB free and `D:` 307.84 → 298.69 GB free across the broader session; attributable Explorer work is about 145 MB on `D:` and 0 MB on `C:` (cargo target, benchmark exports, cache, package). Unrelated free-space changes are not attributable and no unrelated file was deleted.
+
+---
+
+## 14. Release blocker: UI-thread deadlock ("Not Responding")
+
+**Symptom:** after two clicks in `C:\Program Files` with cached sizes loaded, Windows reported "Explorer - LyfeOS (Not Responding)".
+
+**Reproduction:** `D:\LyfeOS\tools\repro-explorer-hang.ps1` drives the real window: it writes text into the search/filter EDIT (an `EN_CHANGE` notification) and then posts `Tab` to switch panes. Before the fix the window stopped answering `WM_NULL` within 1 s; after the fix it reports "No hang".
+
+**Root cause:** the UI thread held the non-reentrant `Mutex<App>` (static `APP`) while calling `SetWindowTextW` on the filter EDIT. The EDIT synchronously sends `WM_COMMAND(EN_CHANGE)` to its parent; the parent's handler tried to lock the same mutex, so the UI thread waited on itself forever. The same class existed for `SetFocus` (Ctrl+L/Ctrl+F, Go, Escape) and `MoveWindow` in `relayout`.
+
+**Fix (structural, not a timeout):**
+
+- Address/filter text, focus (edit, filter, main) and edit geometry are now recorded as pending and applied by `flush_edits(hwnd)` **after** the App lock is released.
+- `WM_DESTROY`/`WM_NCDESTROY` do not flush against destroyed windows.
+- Async listing completions are bounds-checked by tab/pane before use.
+- New-folder and rename filesystem I/O, and state-file saving, run outside the lock.
+- Address override is consumed only when the address sync is actually pending.
+- No modal or shell call is made while the lock is held.
+
+**Evidence:**
+
+- Deterministic repro: hang before, "No hang" after, on the exact `C:\Program Files` + cache scenario.
+- `D:\LyfeOS\tools\stress-explorer.ps1`: 200 real GUI events (double-click navigation, Up, F2 + address + Go rename, view/preview toggles, repeated resizes, random clicks and keys, sidebar and tab-area activity) under 100% CPU contention: **PASS**, maximum `WM_NULL` response **4.6 ms**, median **0.2 ms**.
+- 8 Explorer tests and 43 storage tests pass.
+- Independent review found the remaining `SetFocus`/`MoveWindow` paths; they are fixed above.
+
+**Remaining limitations:** the shell copy/move/recycle UI is modal by design but runs outside the lock; no UI Automation provider; per-monitor metric scaling is still incomplete; hover/focus styling is partial.
+

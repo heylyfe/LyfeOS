@@ -294,6 +294,8 @@ enum PendingOp {
     Delete(Vec<PathBuf>),
     Copy(Vec<PathBuf>, PathBuf),
     Move(Vec<PathBuf>, PathBuf),
+    NewFolder(PathBuf),
+    Rename(PathBuf, PathBuf),
     Help,
 }
 
@@ -303,6 +305,8 @@ impl PendingOp {
             PendingOp::Delete(v) => format!("Send {} item(s) to the Recycle Bin?", v.len()),
             PendingOp::Copy(v, d) => format!("Copy {} item(s) to '{}'?", v.len(), d.display()),
             PendingOp::Move(v, d) => format!("Move {} item(s) to '{}'?", v.len(), d.display()),
+            PendingOp::NewFolder(d) => format!("Create a new folder in '{}'?", d.display()),
+            PendingOp::Rename(a, b) => format!("Rename '{}' to '{}'?", a.display(), b.display()),
             PendingOp::Help => "Explorer help".to_string(),
         }
     }
@@ -468,7 +472,13 @@ struct App {
     preview_text: String,
     preview_path: Option<PathBuf>,
     preview_binary: bool,
-    syncing_edits: bool,
+    pending_address: bool,
+    pending_filter: bool,
+    pending_focus_edit: bool,
+    pending_focus_filter: bool,
+    pending_focus_main: bool,
+    pending_geometry: bool,
+    address_override: Option<String>,
     pending: Option<PendingOp>,
     clipboard: Option<(Vec<PathBuf>, bool)>,
     rename_target: Option<PathBuf>,
@@ -1283,7 +1293,13 @@ impl App {
             preview_text: String::new(),
             preview_path: None,
             preview_binary: false,
-            syncing_edits: false,
+            pending_address: false,
+            pending_filter: false,
+            pending_focus_edit: false,
+            pending_focus_filter: false,
+            pending_focus_main: false,
+            pending_geometry: false,
+            address_override: None,
             pending: None,
             clipboard: None,
             rename_target: None,
@@ -1352,8 +1368,8 @@ impl App {
         app
     }
 
-    fn save_state(&self) {
-        let s = SavedState {
+    fn snapshot_state(&self) -> SavedState {
+        SavedState {
             tabs: self
                 .tabs
                 .iter()
@@ -1367,8 +1383,7 @@ impl App {
             active_tab: self.active_tab,
             bookmarks: self.bookmarks.clone(),
             prefs: self.folder_prefs.clone(),
-        };
-        let _ = save_saved_state(&self.state_path, &s);
+        }
     }
 
     fn remember_prefs(&mut self) {
@@ -1449,6 +1464,9 @@ impl App {
         entries: Vec<Entry>,
         error: Option<String>,
     ) {
+        if tab >= self.tabs.len() || pane >= self.tabs[tab].panes.len() {
+            return;
+        }
         {
             let p = &mut self.tabs[tab].panes[pane];
             if p.listing_request != request || p.path != path {
@@ -1601,18 +1619,10 @@ impl App {
     }
 
     fn sync_filter(&mut self) {
-        let text = wide(&self.active_pane().filter);
-        self.syncing_edits = true;
-        unsafe {
-            SetWindowTextW(self.filter_edit, text.as_ptr());
-        }
-        self.syncing_edits = false;
+        self.pending_filter = true;
     }
 
     fn update_filter(&mut self) {
-        if self.syncing_edits {
-            return;
-        }
         let mut buf = [0u16; 512];
         let n = unsafe { GetWindowTextW(self.filter_edit, buf.as_mut_ptr(), buf.len() as i32) };
         let text = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
@@ -1695,10 +1705,7 @@ impl App {
     }
 
     fn sync_address(&mut self) {
-        let text = wide(&short_path(&self.active_pane().path));
-        unsafe {
-            SetWindowTextW(self.edit, text.as_ptr());
-        }
+        self.pending_address = true;
     }
 
     fn address_go(&mut self) {
@@ -1714,22 +1721,19 @@ impl App {
                     .map(|p| p.join(&text))
                     .unwrap_or_else(|| PathBuf::from(&text));
                 if new_path != old {
-                    match std::fs::rename(&old, &new_path) {
-                        Ok(()) => self.status = format!("Renamed to {text}"),
-                        Err(e) => self.status = format!("Rename failed: {e}"),
-                    }
+                    self.pending = Some(PendingOp::Rename(old, new_path));
                 }
             }
             self.sync_address();
             self.reload_all();
-            unsafe { SetFocus(self.hwnd) };
+            self.pending_focus_main = true;
             return;
         }
         let path = PathBuf::from(text);
         let tab = self.active_tab;
         let pane = self.tab().active;
         self.navigate(tab, pane, path);
-        unsafe { SetFocus(self.hwnd) };
+        self.pending_focus_main = true;
     }
 
     fn new_tab(&mut self) {
@@ -1839,31 +1843,15 @@ impl App {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let w = wide(&name);
-        unsafe {
-            SetWindowTextW(self.edit, w.as_ptr());
-            SetFocus(self.edit);
-            SendMessageW(self.edit, EM_SETSEL, 0, -1);
-        }
+        self.address_override = Some(name);
+        self.pending_address = true;
+        self.pending_focus_edit = true;
         self.status = "Rename: edit the address field and press Go".to_string();
     }
 
     fn new_folder(&mut self) {
         let dir = self.active_pane().path.clone();
-        let mut p = dir.join("New folder");
-        let mut n = 2;
-        while p.exists() {
-            p = dir.join(format!("New folder ({n})"));
-            n += 1;
-        }
-        let w = wide(&p.to_string_lossy());
-        let ok = unsafe { CreateDirectoryW(w.as_ptr(), std::ptr::null_mut()) } != 0;
-        self.status = if ok {
-            format!("Created {}", p.display())
-        } else {
-            format!("Could not create {}", p.display())
-        };
-        self.reload_all();
+        self.pending = Some(PendingOp::NewFolder(dir));
     }
 
     fn selected_paths(&self) -> Vec<PathBuf> {
@@ -1930,18 +1918,12 @@ impl App {
                     self.request_preview();
                 }
                 0x4C => {
-                    // L: focus the address bar
-                    unsafe {
-                        SetFocus(self.edit);
-                        SendMessageW(self.edit, EM_SETSEL, 0, -1);
-                    }
+                    // L: focus the address bar (applied after the lock)
+                    self.pending_focus_edit = true;
                 }
                 0x46 => {
                     // F: focus the filter
-                    unsafe {
-                        SetFocus(self.filter_edit);
-                        SendMessageW(self.filter_edit, EM_SETSEL, 0, -1);
-                    }
+                    self.pending_focus_filter = true;
                 }
                 0x47 => {
                     self.cycle_group();
@@ -2023,9 +2005,7 @@ impl App {
                     }
                 }
             }
-            VK_ESCAPE => unsafe {
-                SetFocus(self.hwnd);
-            },
+            VK_ESCAPE => self.pending_focus_main = true,
             _ => return,
         }
         self.relayout(self.client.w(), self.client.h());
@@ -2157,24 +2137,8 @@ impl App {
         );
 
         self.buttons = buttons;
-        unsafe {
-            MoveWindow(
-                self.edit,
-                self.edit_rect.left + 1,
-                self.edit_rect.top + 1,
-                self.edit_rect.w() - 2,
-                self.edit_rect.h() - 2,
-                1,
-            );
-            MoveWindow(
-                self.filter_edit,
-                self.filter_rect.left + 23,
-                self.filter_rect.top + 1,
-                self.filter_rect.w() - 24,
-                self.filter_rect.h() - 2,
-                1,
-            );
-        }
+        // Geometry is applied by flush_edits after the lock is released.
+        self.pending_geometry = true;
 
         // Tabs.
         let mut tabs = Vec::new();
@@ -3229,7 +3193,6 @@ impl App {
                 if !self.bookmarks.contains(&p) {
                     self.bookmarks.push(p);
                 }
-                self.save_state();
             }
             Action::Row(p, i) => {
                 if p >= self.tab().panes.len()
@@ -3385,7 +3348,7 @@ fn confirm(hwnd: HWND, text: &str) -> bool {
 
 fn shell_op_ui(hwnd: HWND, op: &PendingOp) -> (i32, bool) {
     let (func, paths, to, flags) = match op {
-        PendingOp::Help => return (0, false),
+        PendingOp::Help | PendingOp::NewFolder(_) | PendingOp::Rename(_, _) => return (0, false),
         PendingOp::Delete(v) => (
             FO_DELETE,
             v.as_slice(),
@@ -3451,6 +3414,31 @@ fn run_pending(hwnd: HWND) {
             show_help(hwnd);
             continue;
         }
+        match &op {
+            PendingOp::NewFolder(dir) => {
+                let mut target = dir.join("New folder");
+                let mut n = 2;
+                while target.exists() {
+                    target = dir.join(format!("New folder ({n})"));
+                    n += 1;
+                }
+                let status = match std::fs::create_dir(&target) {
+                    Ok(()) => format!("Created {}", target.display()),
+                    Err(e) => format!("Could not create {}: {e}", target.display()),
+                };
+                set_status_and_reload(hwnd, status);
+                continue;
+            }
+            PendingOp::Rename(old, new) => {
+                let status = match std::fs::rename(old, new) {
+                    Ok(()) => format!("Renamed to {}", new.display()),
+                    Err(e) => format!("Rename failed: {e}"),
+                };
+                set_status_and_reload(hwnd, status);
+                continue;
+            }
+            _ => {}
+        }
         let desc = op.describe();
         if !confirm(hwnd, &desc) {
             set_status_and_reload(hwnd, "Operation cancelled".to_string());
@@ -3484,6 +3472,121 @@ fn run_pending(hwnd: HWND) {
     OP_BUSY.store(false, Ordering::SeqCst);
 }
 
+/// Applies deferred EDIT text updates **after** the App lock has been released.
+/// `SetWindowTextW` synchronously notifies the parent (`EN_CHANGE`), so doing it
+/// under the non-reentrant lock deadlocked the UI thread.
+/// Applies deferred window updates **after** the App lock has been released.
+/// `SetWindowTextW`, `SetFocus` and `MoveWindow` can synchronously dispatch
+/// messages back into the WndProc; doing any of them under the non-reentrant
+/// lock deadlocked the UI thread.
+fn flush_edits(hwnd: HWND) {
+    let Some(app) = APP.get() else { return };
+    let (
+        app_hwnd,
+        edit,
+        filter_edit,
+        edit_rect,
+        filter_rect,
+        addr,
+        filter,
+        pa,
+        pf,
+        fe,
+        ff,
+        fm,
+        geom,
+    ) = {
+        let mut a = app.lock().unwrap();
+        if !a.pending_address
+            && !a.pending_filter
+            && !a.pending_focus_edit
+            && !a.pending_focus_filter
+            && !a.pending_focus_main
+            && !a.pending_geometry
+        {
+            return;
+        }
+        let pa = a.pending_address;
+        let pf = a.pending_filter;
+        let fe = a.pending_focus_edit;
+        let ff = a.pending_focus_filter;
+        let fm = a.pending_focus_main;
+        let geom = a.pending_geometry;
+        a.pending_address = false;
+        a.pending_filter = false;
+        a.pending_focus_edit = false;
+        a.pending_focus_filter = false;
+        a.pending_focus_main = false;
+        a.pending_geometry = false;
+        let addr = if pa {
+            a.address_override
+                .take()
+                .unwrap_or_else(|| short_path(&a.active_pane().path))
+        } else {
+            String::new()
+        };
+        let filter = a.active_pane().filter.clone();
+        (
+            a.hwnd,
+            a.edit,
+            a.filter_edit,
+            a.edit_rect,
+            a.filter_rect,
+            addr,
+            filter,
+            pa,
+            pf,
+            fe,
+            ff,
+            fm,
+            geom,
+        )
+    };
+    let _ = hwnd;
+    unsafe {
+        if geom {
+            if edit != 0 {
+                MoveWindow(
+                    edit,
+                    edit_rect.left + 1,
+                    edit_rect.top + 1,
+                    edit_rect.w() - 2,
+                    edit_rect.h() - 2,
+                    1,
+                );
+            }
+            if filter_edit != 0 {
+                MoveWindow(
+                    filter_edit,
+                    filter_rect.left + 23,
+                    filter_rect.top + 1,
+                    filter_rect.w() - 24,
+                    filter_rect.h() - 2,
+                    1,
+                );
+            }
+        }
+        if pa && edit != 0 {
+            let w = wide(&addr);
+            SetWindowTextW(edit, w.as_ptr());
+        }
+        if pf && filter_edit != 0 {
+            let w = wide(&filter);
+            SetWindowTextW(filter_edit, w.as_ptr());
+        }
+        if fe && edit != 0 {
+            SetFocus(edit);
+            SendMessageW(edit, EM_SETSEL, 0, -1);
+        }
+        if ff && filter_edit != 0 {
+            SetFocus(filter_edit);
+            SendMessageW(filter_edit, EM_SETSEL, 0, -1);
+        }
+        if fm {
+            SetFocus(app_hwnd);
+        }
+    }
+}
 fn make_fonts() -> Fonts {
     let face = wide("Segoe UI");
     let mono = wide("Consolas");
@@ -3578,16 +3681,22 @@ fn make_fonts() -> Fonts {
 // ---------------------------------------------------------------------------
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    match msg {
+    let result = match msg {
         WM_DESTROY => {
-            if let Some(app) = APP.get() {
+            let state = if let Some(app) = APP.get() {
                 let mut a = app.lock().unwrap();
                 for t in &mut a.tabs {
                     for p in &mut t.panes {
                         p.cancel.store(true, Ordering::Relaxed);
                     }
                 }
-                a.save_state();
+                Some((a.state_path.clone(), a.snapshot_state()))
+            } else {
+                None
+            };
+            // File I/O happens after the lock is released.
+            if let Some((path, s)) = state {
+                let _ = save_saved_state(&path, &s);
             }
             PostQuitMessage(0);
             0
@@ -3668,7 +3777,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             0
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
+    };
+    if msg != WM_DESTROY && msg != 0x0082
+    /* WM_NCDESTROY */
+    {
+        flush_edits(hwnd);
     }
+    result
 }
 
 fn main() {
