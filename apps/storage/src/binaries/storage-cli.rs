@@ -488,60 +488,89 @@ fn cmd_changes(args: &[String]) -> std::process::ExitCode {
             return std::process::ExitCode::from(1);
         }
     };
-    println!(
+    let stdout = io::stdout();
+    let mut lock = stdout.lock();
+    if let Err(e) = write_changes_report(&mut lock, &set, threshold, material_only) {
+        eprintln!("changes: {e}");
+        return std::process::ExitCode::from(1);
+    }
+    std::process::ExitCode::SUCCESS
+}
+
+/// Renders the comparison report. Exactly one view is used for all output:
+/// the material view when `material_only`, otherwise the full ChangeSet, so
+/// entry lines, PHYS lines and summary counts can never disagree.
+fn write_changes_report<W: Write>(
+    out: &mut W,
+    set: &lyfe_storage::changes::ChangeSet,
+    threshold: u64,
+    material_only: bool,
+) -> io::Result<()> {
+    use lyfe_storage::changes::{ChangeKind, EntryChange, ObjectPhysicalChange};
+
+    let material = if material_only {
+        Some(set.material(threshold))
+    } else {
+        None
+    };
+    let (entries, objects): (&[EntryChange], &[ObjectPhysicalChange]) = match &material {
+        Some(m) => (&m.entries, &m.object_physical),
+        None => (&set.entries, &set.object_physical),
+    };
+
+    writeln!(
+        out,
         "scope: root={} source={:?} ads={}",
         set.scope.root, set.scope.source, set.scope.ads_enabled
-    );
-    println!(
+    )?;
+    writeln!(
+        out,
         "net: logical={} allocated={} physical={}",
         set.net.logical, set.net.allocated, set.net.physical
-    );
-    println!(
+    )?;
+    let count = |k: ChangeKind| entries.iter().filter(|e| e.kind == k).count();
+    writeln!(
+        out,
         "changes: added={} deleted={} modified={} moved={} object_physical={} stable_moves={} zero_id={} ambiguous={}",
-        set.additions().count(),
-        set.deletions().count(),
-        set.entries
-            .iter()
-            .filter(|e| e.kind == lyfe_storage::changes::ChangeKind::Modified)
-            .count(),
-        set.moves().count(),
-        set.object_physical.len(),
+        count(ChangeKind::Added),
+        count(ChangeKind::Deleted),
+        count(ChangeKind::Modified),
+        count(ChangeKind::Moved),
+        objects.len(),
         set.stable_move_detection,
         set.zero_identity_entries,
         set.ambiguous_objects
-    );
-    let view: Vec<lyfe_storage::changes::EntryChange> = if material_only {
-        set.material(threshold).entries
-    } else {
-        set.entries.clone()
-    };
-    for e in &view {
+    )?;
+    for e in entries {
         let tag = match e.kind {
-            lyfe_storage::changes::ChangeKind::Added => "ADD",
-            lyfe_storage::changes::ChangeKind::Deleted => "DEL",
-            lyfe_storage::changes::ChangeKind::Modified => "MOD",
-            lyfe_storage::changes::ChangeKind::Moved => "MOVE",
+            ChangeKind::Added => "ADD",
+            ChangeKind::Deleted => "DEL",
+            ChangeKind::Modified => "MOD",
+            ChangeKind::Moved => "MOVE",
         };
         match &e.from_path {
-            Some(from) => println!(
+            Some(from) => writeln!(
+                out,
                 "{tag} {:>12} {:>12} {:>12} {} -> {}",
                 e.delta.logical,
                 e.delta.allocated,
                 e.delta.physical,
                 from.display(),
                 e.path.display()
-            ),
-            None => println!(
+            )?,
+            None => writeln!(
+                out,
                 "{tag} {:>12} {:>12} {:>12} {}",
                 e.delta.logical,
                 e.delta.allocated,
                 e.delta.physical,
                 e.path.display()
-            ),
+            )?,
         }
     }
-    for o in &set.object_physical {
-        println!(
+    for o in objects {
+        writeln!(
+            out,
             "PHYS {:>12} id={} {} -> {}",
             o.delta,
             o.file_id,
@@ -555,19 +584,19 @@ fn cmd_changes(args: &[String]) -> std::process::ExitCode {
                 .map(|p| p.display().to_string())
                 .collect::<Vec<_>>()
                 .join(",")
-        );
+        )?;
     }
-    if material_only {
-        let m = set.material(threshold);
-        println!(
+    if let Some(m) = &material {
+        writeln!(
+            out,
             "material: threshold={} shown={} omitted_entries={} omitted_objects={}",
             threshold,
             m.entries.len(),
             m.omitted_entries,
             m.omitted_objects
-        );
+        )?;
     }
-    std::process::ExitCode::SUCCESS
+    Ok(())
 }
 
 fn cmd_usn(args: &[String]) -> std::process::ExitCode {
@@ -809,4 +838,118 @@ pub fn export_csv(tree: &Tree, path: &Path) -> io::Result<(u64, u64)> {
     e.out.flush()?;
     let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     Ok((e.rows, bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lyfe_storage::changes::{compare, ChangeSet};
+    use lyfe_storage::model::{Chunk, RawEntry, Tree};
+    use std::ffi::OsString;
+
+    fn file(name: &str, size: u64, alloc: u64, counted: u64, id: u64, mtime: i64) -> RawEntry {
+        RawEntry {
+            name: OsString::from(name),
+            is_dir: false,
+            size,
+            allocated: alloc,
+            counted_allocated: counted,
+            ads_allocated: 0,
+            file_id: id,
+            mtime,
+            flags: 0,
+        }
+    }
+
+    fn build(root: &str, entries: Vec<RawEntry>) -> Tree {
+        let total = entries.len() as u32 + 1;
+        Tree::assemble(
+            PathBuf::from(root),
+            total,
+            vec![Chunk {
+                base: 1,
+                parent: 0,
+                entries,
+            }],
+            0,
+            false,
+        )
+    }
+
+    /// Old: a.txt (id 1) 100/4096, gone.txt (id 2) 50/256.
+    /// New: a.txt grown to 1100/8192 (MOD magnitude 4096, PHYS +4096),
+    /// new.txt added 100/512 (ADD magnitude 100, PHYS +512),
+    /// gone.txt deleted (DEL magnitude 50, PHYS -256).
+    fn fixture() -> ChangeSet {
+        let old = build(
+            "C:\\data",
+            vec![
+                file("a.txt", 100, 4096, 4096, 1, 1),
+                file("gone.txt", 50, 256, 256, 2, 1),
+            ],
+        );
+        let new = build(
+            "C:\\data",
+            vec![
+                file("a.txt", 1100, 8192, 8192, 1, 2),
+                file("new.txt", 100, 512, 512, 3, 1),
+            ],
+        );
+        compare(&old, &new).unwrap()
+    }
+
+    fn report(set: &ChangeSet, threshold: u64, material_only: bool) -> String {
+        let mut buf: Vec<u8> = Vec::new();
+        write_changes_report(&mut buf, set, threshold, material_only).unwrap();
+        String::from_utf8(buf).unwrap()
+    }
+
+    fn count_lines(out: &str, prefix: &str) -> usize {
+        out.lines().filter(|l| l.starts_with(prefix)).count()
+    }
+
+    /// CLI-level regression: with --material-only, below-threshold entry and
+    /// PHYS lines must be absent and the omission counts must match the lines
+    /// actually printed; without it, the full records must appear.
+    #[test]
+    fn material_only_output_is_consistent_with_its_counts() {
+        let set = fixture();
+        assert_eq!(set.entries.len(), 3);
+        assert_eq!(set.object_physical.len(), 3);
+
+        // Threshold 1000: only a.txt's MOD (magnitude 4096) and its PHYS
+        // (+4096) qualify; the ADD (100), DEL (50) and PHYS +512/-256 do not.
+        let out = report(&set, 1000, true);
+        assert_eq!(count_lines(&out, "MOD "), 1, "{out}");
+        assert_eq!(count_lines(&out, "ADD "), 0, "{out}");
+        assert_eq!(count_lines(&out, "DEL "), 0, "{out}");
+        assert_eq!(count_lines(&out, "MOVE "), 0, "{out}");
+        assert_eq!(count_lines(&out, "PHYS "), 1, "{out}");
+        assert!(out.contains("id=1 "), "{out}");
+        assert!(out.contains("shown=1"), "{out}");
+        assert!(out.contains("omitted_entries=2"), "{out}");
+        assert!(out.contains("omitted_objects=2"), "{out}");
+        // The counts line must describe the same view that was printed.
+        assert!(
+            out.contains("added=0 deleted=0 modified=1 moved=0 object_physical=1"),
+            "{out}"
+        );
+
+        // Without --material-only the full records are printed, no material line.
+        let full = report(&set, 1000, false);
+        assert_eq!(count_lines(&full, "MOD "), 1, "{full}");
+        assert_eq!(count_lines(&full, "ADD "), 1, "{full}");
+        assert_eq!(count_lines(&full, "DEL "), 1, "{full}");
+        assert_eq!(count_lines(&full, "PHYS "), 3, "{full}");
+        assert!(full.contains("added=1 deleted=1 modified=1"), "{full}");
+        assert!(!full.contains("material:"), "{full}");
+
+        // Threshold 0 with --material-only includes everything.
+        let zero = report(&set, 0, true);
+        assert_eq!(count_lines(&zero, "PHYS "), 3, "{zero}");
+        assert_eq!(count_lines(&zero, "ADD "), 1, "{zero}");
+        assert_eq!(count_lines(&zero, "DEL "), 1, "{zero}");
+        assert!(zero.contains("omitted_entries=0"), "{zero}");
+        assert!(zero.contains("omitted_objects=0"), "{zero}");
+    }
 }
