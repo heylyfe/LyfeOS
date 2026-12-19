@@ -19,8 +19,11 @@ use std::{
 };
 use OpRecord::*;
 
-/// (size, modified-unix-seconds) of the destination when the operation
-/// completed; None for version-1 records.
+/// (size, modified-unix-nanos) of the destination when the operation
+/// completed; None for version-1 records. Full precision is required: with
+/// seconds granularity a same-size replacement written within one second
+/// would pass validation and be destroyed by undo. Identities recorded by
+/// older versions (seconds) simply fail validation and are discarded safely.
 pub type Identity = Option<(u64, i64)>;
 
 #[derive(Debug)]
@@ -50,13 +53,13 @@ fn decode(s: &str) -> Option<PathBuf> {
 /// Current (size, mtime) identity of a path, for validation and recording.
 pub fn identity_of(p: &Path) -> Identity {
     let m = fs::symlink_metadata(p).ok()?;
-    let secs = m
+    let nanos = m
         .modified()
         .ok()?
         .duration_since(UNIX_EPOCH)
         .ok()?
-        .as_secs() as i64;
-    Some((m.len(), secs))
+        .as_nanos() as i64;
+    Some((m.len(), nanos))
 }
 impl OpRecord {
     fn fields(&self) -> (&str, &Path, &Path) {

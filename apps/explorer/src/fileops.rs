@@ -336,7 +336,13 @@ impl Worker {
             }
             match result {
                 Ok(()) => {
-                    self.record_tree(e, &dst, renamed, false);
+                    // A successful rename(2) moves the whole subtree as one
+                    // unit, with or without a conflict-chosen name. Directories
+                    // must be recorded as a single root entry: leaf records
+                    // would point into source parents that no longer exist and
+                    // could not be restored individually (review must-fix:
+                    // directory undo).
+                    self.record_tree(e, &dst, renamed || e.children.is_some(), false);
                     return Ok(true);
                 }
                 Err(err) if err.kind() == io::ErrorKind::CrossesDevices => {}

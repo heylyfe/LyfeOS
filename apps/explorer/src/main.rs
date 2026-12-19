@@ -32,23 +32,25 @@ use lyfe_storage::model::Metric;
 use lyfe_storage::treemap::{squarify, Rect};
 use win32::*;
 
-const PAPER: u32 = rgb(0xF5, 0xF5, 0xF2);
-const INK: u32 = rgb(0x17, 0x17, 0x1B);
-const COBALT: u32 = rgb(0x18, 0x45, 0xF5);
-const SKY: u32 = rgb(0xA6, 0xC9, 0xF5);
-const LILAC: u32 = rgb(0xC4, 0xB5, 0xED);
+// Semantic colors now use the owner-approved palette (docs/DESIGN.md).
+// MUTED/DANGER are the contrast-safe derivatives computed by palette::light()
+// (slate/rose mixed toward ink); pastels stay fills-only per palette tests.
+const PAPER: u32 = palette::PAPER;
+const INK: u32 = palette::INK;
+const COBALT: u32 = palette::COBALT;
+const SKY: u32 = palette::SKY;
+const LILAC: u32 = palette::LAVENDER;
 const WHITE: u32 = rgb(0xFF, 0xFF, 0xFF);
-const MUTED: u32 = rgb(0x6B, 0x6B, 0x72);
-const DANGER: u32 = rgb(0xB3, 0x2D, 0x2D);
+const MUTED: u32 = rgb(0x66, 0x6C, 0x81); // palette::light().text_muted
+const DANGER: u32 = rgb(0x96, 0x5B, 0x71); // palette::light().danger
 // Approved pastel category colors (owner-approved palette, 2026-12-19).
-const SAKURA_C: u32 = rgb(0xEB, 0xC9, 0xDD);
-const LAVENDER_C: u32 = rgb(0xD8, 0xCE, 0xF4);
-const SKY_C: u32 = rgb(0xC3, 0xDD, 0xF8);
-const MINT_C: u32 = rgb(0xC8, 0xE7, 0xD8);
-const PEACH_C: u32 = rgb(0xF5, 0xD5, 0xC2);
-const BUTTER_C: u32 = rgb(0xF6, 0xE8, 0xB4);
-const PERIWINKLE_C: u32 = rgb(0xBF, 0xC8, 0xF2);
-const ROSE_C: u32 = rgb(0xCB, 0x75, 0x8D);
+const SAKURA_C: u32 = palette::SAKURA;
+const LAVENDER_C: u32 = palette::LAVENDER;
+const SKY_C: u32 = palette::SKY;
+const MINT_C: u32 = palette::MINT;
+const PEACH_C: u32 = palette::PEACH;
+const BUTTER_C: u32 = palette::BUTTER;
+
 const ROW_H_BASE: i32 = 26;
 const TAB_H_BASE: i32 = 34;
 const NAV_H_BASE: i32 = 40;
@@ -320,6 +322,14 @@ enum Action {
     EditPath,
     /// Cycle the selectable theme accent.
     CycleAccent,
+    /// Toggle a home quick-access category pin (index into the fixed order).
+    TogglePin(usize),
+    /// Re-enable all hidden quick-access categories.
+    RestorePins,
+    /// Open a file with the shell (recent files list).
+    OpenFile(PathBuf),
+    /// Opt in/out of the local recent-files list (applied outside the lock).
+    ToggleRecent,
 }
 
 struct Hit {
@@ -373,6 +383,8 @@ enum Completion {
     OpReport(Vec<JournalEntry>),
     /// The background job thread has exited; refresh listings.
     OpFinished,
+    /// Refreshed home page data computed on a worker thread.
+    HomeData(Vec<home::QuickAccess>, Vec<home::DriveUsage>),
 }
 
 /// One completed transfer, as delivered by the job's forwarder thread.
@@ -381,6 +393,46 @@ struct JournalEntry {
     dst: PathBuf,
     identity: undo::Identity,
     is_move: bool,
+}
+
+/// Converts a job report into undo journal entries, capturing destination
+/// identities. Runs on the forwarder thread (never the UI thread). Completed
+/// transfers are included on every terminal path - success, failure and
+/// cancellation - so no completed work is ever left unjournaled.
+/// Maps a journal entry to its undo record. Move vs copy is decided by the
+/// job kind, not the per-file outcome: the engine cannot distinguish a
+/// same-volume rename from a copy in the outcome enum.
+fn journal_record(e: &JournalEntry) -> undo::OpRecord {
+    if e.is_move {
+        undo::OpRecord::Move {
+            src: e.src.clone(),
+            dst: e.dst.clone(),
+            identity: e.identity,
+        }
+    } else {
+        undo::OpRecord::Copy {
+            src: e.src.clone(),
+            dst: e.dst.clone(),
+            identity: e.identity,
+        }
+    }
+}
+
+fn journal_entries(report: &fileops::ConflictReport, is_move: bool) -> Vec<JournalEntry> {
+    let mut entries = Vec::new();
+    for (src, outcome) in &report.files {
+        let dst = match outcome {
+            fileops::Outcome::Copied(d) | fileops::Outcome::RenamedTo(d) => d,
+            _ => continue,
+        };
+        entries.push(JournalEntry {
+            src: src.clone(),
+            dst: dst.clone(),
+            identity: undo::identity_of(dst),
+            is_move,
+        });
+    }
+    entries
 }
 
 /// A modal/shell action that must run outside the App lock (they pump Windows
@@ -450,6 +502,38 @@ struct SavedState {
     active_tab: usize,
     bookmarks: Vec<PathBuf>,
     prefs: HashMap<PathBuf, ViewPrefs>,
+}
+
+/// Directory holding persisted app data (journal, pins, recent, accent).
+fn state_dir() -> PathBuf {
+    state_path()
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+fn load_accent() -> usize {
+    std::fs::read_to_string(state_dir().join("accent.txt"))
+        .ok()
+        .and_then(|t| t.trim().parse::<usize>().ok())
+        .unwrap_or(0)
+        .min(3)
+}
+
+/// Persists the accent if changed. Runs outside the App lock (file I/O).
+fn save_accent_if_dirty() {
+    let (dirty, accent) = {
+        let Some(app) = APP.get() else { return };
+        let mut a = app.lock().unwrap();
+        if !a.accent_dirty {
+            return;
+        }
+        a.accent_dirty = false;
+        (true, a.accent)
+    };
+    if dirty {
+        let _ = std::fs::write(state_dir().join("accent.txt"), accent.to_string());
+    }
 }
 
 fn state_path() -> PathBuf {
@@ -585,6 +669,21 @@ struct App {
     edit_visible: bool,
     /// Selectable theme accent index (0 = Cobalt default).
     accent: usize,
+    accent_dirty: bool,
+    /// Asynchronous native shell icon cache (extraction on worker threads).
+    icons: shellicons::IconCache,
+    /// Home page data (refreshed off the UI thread).
+    home_cards: Vec<home::QuickAccess>,
+    home_drives: Vec<home::DriveUsage>,
+    pins: home::PinConfig,
+    pins_dirty: bool,
+    recent: Option<home::RecentFiles>,
+    pending_recent: Vec<PathBuf>,
+    recent_toggle: Option<bool>,
+    recent_on: bool,
+    /// Cached recent items (items() does disk checks; never call it in paint).
+    recent_items: Vec<PathBuf>,
+    home_refreshing: std::sync::Arc<std::sync::atomic::AtomicBool>,
     buttons: Vec<Button>,
     tab_hits: Vec<Button>,
     hits: Vec<Hit>,
@@ -613,6 +712,9 @@ struct App {
     drag: Option<DragState>,
     /// Cancellation token of the running background copy/move job, if any.
     op_cancel: Option<fileops::CancellationToken>,
+    /// Set by the forwarder thread when the running job has fully finished
+    /// (used by the bounded shutdown wait).
+    op_done: Option<std::sync::Arc<AtomicBool>>,
     /// Whether the running job is a move (for undo journal records).
     op_is_move: bool,
     /// Completed operations waiting to be appended to the undo journal
@@ -699,6 +801,16 @@ fn short_path(p: &Path) -> String {
 }
 
 /// Clickable breadcrumb segments: drive/root first, then each component.
+/// Shell icon cache key for a listing entry.
+fn icon_key(e: &Entry) -> shellicons::IconKey {
+    let ext = e
+        .path
+        .extension()
+        .map(|x| x.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    shellicons::IconKey::new(&ext, e.is_dir)
+}
+
 fn crumbs(path: &Path) -> Vec<(String, PathBuf)> {
     use std::path::Component;
     let mut out: Vec<(String, PathBuf)> = Vec::new();
@@ -862,19 +974,21 @@ fn category_text(cat: usize) -> u32 {
 struct Gdi {
     hdc: HDC,
     dark: bool,
+    accent: usize,
     brushes: Vec<(u32, HBRUSH)>,
 }
 
 impl Gdi {
-    fn new(hdc: HDC, dark: bool) -> Gdi {
+    fn new(hdc: HDC, dark: bool, accent: usize) -> Gdi {
         Gdi {
             hdc,
             dark,
+            accent,
             brushes: Vec::new(),
         }
     }
     fn map(&self, color: u32) -> u32 {
-        theme_color(color, self.dark)
+        theme_color(color, self.dark, self.accent)
     }
     fn brush(&mut self, color: u32) -> HBRUSH {
         let color = self.map(color);
@@ -1056,19 +1170,45 @@ impl Gdi {
 
 /// Hue-preserving lightness inversion used for the dark theme. Applied at the
 /// GDI boundary so every existing colour (including mixes) maps coherently.
-fn theme_color(color: u32, dark: bool) -> u32 {
+/// Maps semantic colors through the active accent and theme. Dark mode uses
+/// the designed palette::dark() tokens (no lightness inversion for known
+/// colors); unknown mixes keep the hue-preserving inversion fallback.
+fn theme_color(color: u32, dark: bool, accent: usize) -> u32 {
+    let accent = palette::Accent::ALL[accent % palette::Accent::ALL.len()];
     if !dark {
+        if color == COBALT {
+            // Light pastel accents are too low-contrast for strokes and focus
+            // indicators on Paper; use hue-preserved darker derivatives there
+            // (fills keep the pure pastel via the *_C constants).
+            let c = accent.accent_color();
+            return match accent {
+                palette::Accent::Rose => mix(c, INK, 0.35),
+                palette::Accent::Periwinkle => mix(c, INK, 0.5),
+                _ => c,
+            };
+        }
         return color;
     }
+    let p = palette::dark().with_accent(accent);
     match color {
-        PAPER => rgb(0x12, 0x12, 0x16),
-        WHITE => rgb(0x1A, 0x1A, 0x20),
-        INK => rgb(0xEF, 0xEF, 0xF3),
-        COBALT => rgb(0x7A, 0x95, 0xFF),
-        SKY => rgb(0x26, 0x34, 0x66),
-        LILAC => rgb(0x3A, 0x2D, 0x5C),
-        MUTED => rgb(0x9A, 0x9A, 0xA6),
-        DANGER => rgb(0xFF, 0x8A, 0x80),
+        c if c == PAPER => p.surface,
+        c if c == WHITE => p.surface_alt,
+        c if c == INK => p.text,
+        c if c == MUTED => p.text_muted,
+        c if c == COBALT => match accent {
+            // Deep cobalt is too dark on the dark surface; lighten for strokes.
+            palette::Accent::Cobalt => mix(p.accent, WHITE, 0.45),
+            _ => p.accent,
+        },
+        c if c == SKY => p.selection,
+        c if c == LILAC => mix(p.surface, palette::LAVENDER, 0.25),
+        c if c == DANGER => p.danger,
+        c if c == SAKURA_C => p.categories[0],
+        c if c == LAVENDER_C => p.categories[1],
+        c if c == SKY_C => p.categories[2],
+        c if c == MINT_C => p.categories[3],
+        c if c == PEACH_C => p.categories[4],
+        c if c == BUTTER_C => p.categories[5],
         _ => invert_lightness(color),
     }
 }
@@ -1535,7 +1675,22 @@ impl App {
             filter_rect: RECT::default(),
             crumb_rect: RECT::default(),
             edit_visible: false,
-            accent: 0,
+            accent: load_accent(),
+            accent_dirty: false,
+            icons: shellicons::IconCache::new(),
+            home_cards: Vec::new(),
+            home_drives: Vec::new(),
+            pins: home::PinConfig::load(&state_dir()),
+            pins_dirty: false,
+            recent: Some(home::RecentFiles::load(
+                &state_dir(),
+                home::RecentFiles::saved_enabled(&state_dir()),
+            )),
+            pending_recent: Vec::new(),
+            recent_toggle: None,
+            recent_on: home::RecentFiles::saved_enabled(&state_dir()),
+            recent_items: Vec::new(),
+            home_refreshing: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             buttons: Vec::new(),
             tab_hits: Vec::new(),
             hits: Vec::new(),
@@ -1574,6 +1729,7 @@ impl App {
             hover_action: None,
             drag: None,
             op_cancel: None,
+            op_done: None,
             op_is_move: false,
             pending_journal: Vec::new(),
             journal: state_path()
@@ -1586,10 +1742,18 @@ impl App {
                 Some(std::sync::Arc::new(cache))
             },
         };
+        // Initial home data (startup, before the App lock exists).
+        app.home_cards = home::quick_access(&app.pins);
+        app.home_drives = home::drives();
+        if let Some(r) = &app.recent {
+            app.recent_items = r.items();
+        }
         let saved = load_saved_state(&app.state_path);
         if restore_session && !saved.tabs.is_empty() {
             for t in &saved.tabs {
-                let left = if t.left.is_dir() {
+                let left = if t.left.as_os_str().is_empty() {
+                    PathBuf::new()
+                } else if t.left.is_dir() {
                     t.left.clone()
                 } else {
                     start.clone()
@@ -1601,13 +1765,27 @@ impl App {
                         .map(|p| p.to_path_buf())
                         .unwrap_or_else(|| left.clone())
                 };
+                let mk = |p: PathBuf| {
+                    if p.as_os_str().is_empty() {
+                        Pane::new_home()
+                    } else {
+                        Pane::new(p)
+                    }
+                };
                 app.tabs.push(Tab {
-                    panes: [Pane::new(left), Pane::new(right)],
+                    panes: [mk(left), mk(right)],
                     active: t.active.min(1),
                     dual: t.dual,
                 });
             }
             app.active_tab = saved.active_tab.min(app.tabs.len() - 1);
+        } else if start.as_os_str().is_empty() {
+            // Fresh launch with no path: the home page is the default.
+            app.tabs.push(Tab {
+                panes: [Pane::new_home(), Pane::new_home()],
+                active: 0,
+                dual: false,
+            });
         } else {
             let right = start
                 .parent()
@@ -1688,6 +1866,9 @@ impl App {
     /// Starts (or, in sync mode, performs) a directory listing. A newer request
     /// cancels the older one; stale completions are discarded by request id.
     fn request_listing(&mut self, tab: usize, pane: usize) {
+        if self.tabs[tab].panes[pane].home {
+            return;
+        }
         let path = self.tabs[tab].panes[pane].path.clone();
         self.next_request += 1;
         let request = self.next_request;
@@ -1889,8 +2070,13 @@ impl App {
                 Completion::OpReport(entries) => self.apply_op_report(entries),
                 Completion::OpFinished => {
                     self.op_cancel = None;
+                    self.op_done = None;
                     self.op_is_move = false;
                     self.reload_all();
+                }
+                Completion::HomeData(cards, drives) => {
+                    self.home_cards = cards;
+                    self.home_drives = drives;
                 }
             }
         }
@@ -1960,20 +2146,7 @@ impl App {
         let mut n = 0usize;
         for e in entries {
             n += 1;
-            let rec = if e.is_move {
-                undo::OpRecord::Move {
-                    src: e.src,
-                    dst: e.dst,
-                    identity: e.identity,
-                }
-            } else {
-                undo::OpRecord::Copy {
-                    src: e.src,
-                    dst: e.dst,
-                    identity: e.identity,
-                }
-            };
-            self.pending_journal.push(rec);
+            self.pending_journal.push(journal_record(&e));
         }
         if n > 0 {
             self.status = format!("{} - Ctrl+Z to undo", self.status);
@@ -2069,6 +2242,7 @@ impl App {
             self.preview_text.clear();
             self.preview_path = None;
         }
+        refresh_home_data(self);
         self.relayout(self.client.w(), self.client.h());
     }
 
@@ -2128,10 +2302,16 @@ impl App {
             self.relayout(self.client.w(), self.client.h());
             return;
         }
-        let path = PathBuf::from(text);
         let tab = self.active_tab;
         let pane = self.tab().active;
         self.edit_visible = false;
+        if text.is_empty() {
+            self.go_home(tab, pane);
+            self.pending_focus_main = true;
+            self.relayout(self.client.w(), self.client.h());
+            return;
+        }
+        let path = PathBuf::from(text);
         self.navigate(tab, pane, path);
         self.pending_focus_main = true;
         self.relayout(self.client.w(), self.client.h());
@@ -2729,7 +2909,7 @@ impl App {
         let old = unsafe { SelectObject(mem, bmp) };
         let mut hits: Vec<Hit> = Vec::new();
         {
-            let mut g = Gdi::new(mem, self.dark);
+            let mut g = Gdi::new(mem, self.dark, self.accent);
             self.draw(&mut g, &mut hits);
         }
         unsafe {
@@ -2758,10 +2938,10 @@ impl App {
                 Action::Tab(_) => {
                     if active {
                         g.fill_round(b.rect, radius, WHITE);
-                        g.frame_round(b.rect, radius, mix(COBALT, PAPER, 0.5));
+                        g.frame_round(b.rect, radius, COBALT);
                     }
                     g.text(
-                        b.rect.inset(10),
+                        RECT::new(b.rect.left + 10, b.rect.top, b.rect.w() - 20, b.rect.h()),
                         &b.label,
                         fonts.small,
                         if active { INK } else { MUTED },
@@ -2866,7 +3046,7 @@ impl App {
             self.draw_crumbs(g, hits);
         } else {
             g.fill_round(self.crumb_rect, dscale(8), WHITE);
-            g.frame_round(self.crumb_rect, dscale(8), mix(COBALT, PAPER, 0.45));
+            g.frame_round(self.crumb_rect, dscale(8), COBALT);
         }
         // Rounded search field with placeholder.
         g.fill_round(self.filter_rect, dscale(9), mix(PAPER, INK, 0.04));
@@ -2928,7 +3108,9 @@ impl App {
         g.fill(sr, PAPER);
         g.fill(RECT::new(sr.left, sr.top, sr.w(), 1), mix(INK, PAPER, 0.8));
         let p = self.active_pane();
-        let left = if self.status.is_empty() {
+        let left = if p.home {
+            "Home".to_string()
+        } else if self.status.is_empty() {
             format!("{} items", p.entries.len())
         } else {
             self.status.clone()
@@ -2945,23 +3127,31 @@ impl App {
         } else {
             String::new()
         };
-        let right = format!(
-            "{} items{selected} · {} · {} · pane {}",
-            p.entries.len(),
-            if self.sizes_cached {
-                "sizes cached"
-            } else {
-                "no size cache"
-            },
-            if p.prefs.view == ViewMode::Details {
-                "Details"
-            } else if p.prefs.view == ViewMode::Icons {
-                "Icons"
-            } else {
-                "Treemap"
-            },
-            self.tab().active + 1
-        );
+        let right = if p.home {
+            format!(
+                "{} drives · pane {}",
+                self.home_drives.len(),
+                self.tab().active + 1
+            )
+        } else {
+            format!(
+                "{} items{selected} · {} · {} · pane {}",
+                p.entries.len(),
+                if self.sizes_cached {
+                    "sizes cached"
+                } else {
+                    "no size cache"
+                },
+                if p.prefs.view == ViewMode::Details {
+                    "Details"
+                } else if p.prefs.view == ViewMode::Icons {
+                    "Icons"
+                } else {
+                    "Treemap"
+                },
+                self.tab().active + 1
+            )
+        };
         g.text(
             RECT::new(sr.left, sr.top, sr.w() - 12, sr.h()),
             &right,
@@ -3057,70 +3247,248 @@ impl App {
         }
     }
 
-    /// Home page. Stage-1 placeholder using real bookmark paths; replaced by
-    /// the home module data (quick-access cards, drives, recent) at integration.
-    fn draw_home(&self, g: &mut Gdi, pane_idx: usize, rect: RECT, hits: &mut Vec<Hit>) {
+    /// Home page: pastel quick-access cards (real paths only, configurable
+    /// pins), real drive usage cards, and the opt-in local recent list.
+    fn draw_home(&self, g: &mut Gdi, _pane_idx: usize, rect: RECT, hits: &mut Vec<Hit>) {
         g.fill(rect, mix(PAPER, LILAC, 0.08));
+        let pad = dscale(28);
+        let inner_w = rect.w() - 2 * pad;
         g.text(
-            RECT::new(rect.left + 28, rect.top + 22, rect.w() - 56, 30),
+            RECT::new(rect.left + pad, rect.top + dscale(18), inner_w, dscale(32)),
             "Home",
             self.fonts.title,
             INK,
             text_fmt(),
         );
-        let mut y = rect.top + 64;
+        let mut y = rect.top + dscale(60);
+        let tints = [SAKURA_C, LAVENDER_C, SKY_C, MINT_C, PEACH_C, BUTTER_C];
+
+        // Quick access cards.
         g.text(
-            RECT::new(rect.left + 28, y, rect.w() - 56, 20),
+            RECT::new(rect.left + pad, y, inner_w, dscale(20)),
             "Quick access",
             self.fonts.small,
             MUTED,
             text_fmt(),
         );
-        y += 26;
-        let card_w = dscale(200);
-        let card_h = dscale(74);
+        y += dscale(26);
+        let card_w = dscale(212);
+        let card_h = dscale(80);
         let gap = dscale(14);
-        let mut x = rect.left + 28;
-        for (i, p) in self.bookmarks.iter().enumerate() {
-            if !p.is_dir() {
-                continue;
-            }
-            if x + card_w > rect.right - 28 {
-                x = rect.left + 28;
-                y += card_h + gap;
-            }
-            if y + card_h > rect.bottom - 20 {
+        let per_row = ((inner_w + gap) / (card_w + gap)).max(1) as usize;
+        for (i, c) in self.home_cards.iter().enumerate() {
+            let col = i % per_row;
+            let row = i / per_row;
+            let x = rect.left + pad + col as i32 * (card_w + gap);
+            let cy = y + row as i32 * (card_h + gap);
+            if cy + card_h > rect.bottom - dscale(8) {
                 break;
             }
-            let card = RECT::new(x, y, card_w, card_h);
-            let tint = [LILAC, SKY, MINT_C, PEACH_C, BUTTER_C, SAKURA_C][i % 6];
-            if self.hover_action.as_ref() == Some(&Action::OpenPath(p.clone())) {
-                g.fill_round(card, dscale(10), mix(tint, WHITE, 0.35));
-            } else {
-                g.fill_round(card, dscale(10), mix(tint, PAPER, 0.55));
-            }
+            let card = RECT::new(x, cy, card_w, card_h);
+            let tint = tints[c.color_index % tints.len()];
+            let hovered = self.hover_action.as_ref() == Some(&Action::OpenPath(c.path.clone()));
+            g.fill_round(
+                card,
+                dscale(12),
+                if hovered {
+                    mix(tint, WHITE, 0.3)
+                } else {
+                    mix(tint, PAPER, 0.45)
+                },
+            );
             g.text(
-                RECT::new(card.left + 14, card.top + 12, card.w() - 28, 20),
-                &p.file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| p.display().to_string()),
+                RECT::new(card.left + dscale(14), card.top + dscale(12), card.w() - dscale(34), dscale(20)),
+                c.label,
                 self.fonts.small,
                 INK,
                 text_fmt(),
             );
             g.text(
-                RECT::new(card.left + 14, card.top + 34, card.w() - 28, card.h() - 40),
-                &short_path(p),
+                RECT::new(card.left + dscale(14), card.top + dscale(36), card.w() - dscale(28), card.h() - dscale(42)),
+                &short_path(&c.path),
                 self.fonts.tiny,
                 MUTED,
                 text_fmt(),
             );
             hits.push(Hit {
                 rect: card,
-                action: Action::OpenPath(p.clone()),
+                action: Action::OpenPath(c.path.clone()),
             });
-            let _ = pane_idx;
-            x += card_w + gap;
+            // Pin toggle (top-right corner of the card).
+            let x_rect = RECT::new(card.right - dscale(24), card.top + dscale(6), dscale(18), dscale(18));
+            if self.hover_action.as_ref() == Some(&Action::TogglePin(c.color_index)) {
+                g.fill_round(x_rect, dscale(5), mix(INK, PAPER, 0.85));
+            }
+            g.text(
+                x_rect,
+                "×",
+                self.fonts.small,
+                MUTED,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            hits.push(Hit {
+                rect: x_rect,
+                action: Action::TogglePin(c.color_index),
+            });
+        }
+        let rows = (self.home_cards.len() + per_row - 1) / per_row;
+        y += rows as i32 * (card_h + gap) + dscale(6);
+        if self.pins.enabled.iter().any(|e| !e) && y < rect.bottom - dscale(30) {
+            let r = RECT::new(rect.left + pad, y, dscale(230), dscale(24));
+            g.text(
+                r,
+                "Restore hidden categories",
+                self.fonts.small,
+                COBALT,
+                text_fmt(),
+            );
+            hits.push(Hit {
+                rect: r,
+                action: Action::RestorePins,
+            });
+            y += dscale(30);
+        }
+
+        // Drive usage cards (real data, refreshed off the UI thread).
+        if !self.home_drives.is_empty() && y + dscale(40) < rect.bottom {
+            y += dscale(8);
+            g.text(
+                RECT::new(rect.left + pad, y, inner_w, dscale(20)),
+                "Drives",
+                self.fonts.small,
+                MUTED,
+                text_fmt(),
+            );
+            y += dscale(26);
+            for d in &self.home_drives {
+                if y + dscale(46) > rect.bottom - dscale(8) {
+                    break;
+                }
+                let card = RECT::new(rect.left + pad, y, inner_w.min(dscale(560)), dscale(42));
+                let root = format!("{}:\\", d.letter);
+                let hovered = self.hover_action.as_ref() == Some(&Action::OpenPath(PathBuf::from(&root)));
+                g.fill_round(
+                    card,
+                    dscale(10),
+                    if hovered {
+                        mix(SKY, PAPER, 0.45)
+                    } else {
+                        mix(PAPER, INK, 0.03)
+                    },
+                );
+                g.frame_round(card, dscale(10), mix(INK, PAPER, 0.88));
+                g.text(
+                    RECT::new(card.left + dscale(14), card.top, dscale(220), card.h()),
+                    &d.label,
+                    self.fonts.small,
+                    INK,
+                    text_fmt(),
+                );
+                // Usage bar.
+                let bar = RECT::new(
+                    card.left + dscale(240),
+                    card.top + dscale(17),
+                    card.w() - dscale(240) - dscale(150),
+                    dscale(8),
+                );
+                if bar.w() > 0 {
+                    g.fill_round(bar, dscale(4), mix(INK, PAPER, 0.88));
+                    let used = d.total_bytes.saturating_sub(d.free_bytes);
+                    let frac = if d.total_bytes > 0 {
+                        used as f64 / d.total_bytes as f64
+                    } else {
+                        0.0
+                    };
+                    let fill_w = (bar.w() as f64 * frac) as i32;
+                    if fill_w > 0 {
+                        g.fill_round(
+                            RECT::new(bar.left, bar.top, fill_w, bar.h()),
+                            dscale(4),
+                            COBALT,
+                        );
+                    }
+                }
+                g.text(
+                    RECT::new(card.right - dscale(146), card.top, dscale(136), card.h()),
+                    &format!(
+                        "{} free of {}",
+                        fmt_size(d.free_bytes),
+                        fmt_size(d.total_bytes)
+                    ),
+                    self.fonts.tiny,
+                    MUTED,
+                    DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                );
+                hits.push(Hit {
+                    rect: card,
+                    action: Action::OpenPath(PathBuf::from(root)),
+                });
+                y += dscale(48);
+            }
+        }
+
+        // Recent files (opt-in, local only, never fabricated).
+        let recent_on = self.recent_on;
+        if !recent_on && y + dscale(30) < rect.bottom {
+            let r = RECT::new(rect.left + pad, y, dscale(280), dscale(24));
+            g.text(
+                r,
+                "Enable recent files (stored locally)",
+                self.fonts.small,
+                COBALT,
+                text_fmt(),
+            );
+            hits.push(Hit {
+                rect: r,
+                action: Action::ToggleRecent,
+            });
+            y += dscale(30);
+        }
+        {
+            let items = &self.recent_items;
+            if recent_on && !items.is_empty() && y + dscale(40) < rect.bottom {
+                y += dscale(8);
+                g.text(
+                    RECT::new(rect.left + pad, y, inner_w, dscale(20)),
+                    "Recent",
+                    self.fonts.small,
+                    MUTED,
+                    text_fmt(),
+                );
+                y += dscale(26);
+                for p in items.iter().take(8) {
+                    if y + dscale(26) > rect.bottom - dscale(8) {
+                        break;
+                    }
+                    let row = RECT::new(rect.left + pad, y, inner_w.min(dscale(560)), dscale(24));
+                    if self.hover_action.as_ref() == Some(&Action::OpenFile(p.clone())) {
+                        g.fill_round(row, dscale(6), mix(SKY, PAPER, 0.5));
+                    }
+                    let name = p
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    g.text(
+                        RECT::new(row.left + dscale(8), row.top, dscale(240), row.h()),
+                        &name,
+                        self.fonts.small,
+                        INK,
+                        text_fmt(),
+                    );
+                    g.text(
+                        RECT::new(row.left + dscale(252), row.top, row.w() - dscale(260), row.h()),
+                        &short_path(p),
+                        self.fonts.tiny,
+                        MUTED,
+                        text_fmt(),
+                    );
+                    hits.push(Hit {
+                        rect: row,
+                        action: Action::OpenFile(p.clone()),
+                    });
+                    y += dscale(26);
+                }
+            }
         }
     }
 
@@ -3240,21 +3608,28 @@ impl App {
             }
             let tile = RECT::new(x, y, tile_w - 8, tile_h - 8);
             if pane.sel.is_selected(k) {
-                g.fill(tile, mix(SKY, PAPER, 0.35));
+                g.fill_round(tile, dscale(8), mix(SKY, PAPER, 0.35));
                 if pane.sel.focused() == Some(k) {
-                    g.frame(tile, COBALT);
+                    g.frame_round(tile, dscale(8), COBALT);
                 }
             }
-            draw_icon(
-                g,
-                if e.is_dir { Icon::Folder } else { Icon::File },
-                RECT::new(tile.left + (tile.w() - 32) / 2, tile.top + 10, 32, 32),
-                if e.is_dir {
-                    COBALT
-                } else {
-                    mix(MUTED, COBALT, 0.3)
-                },
-            );
+            let icon_r = RECT::new(tile.left + (tile.w() - 32) / 2, tile.top + 10, 32, 32);
+            let key = icon_key(e);
+            if let Some(h) = self.icons.get(&key, true) {
+                g.hicon(icon_r, h, 32);
+            } else {
+                self.icons.request(&key, true);
+                draw_icon(
+                    g,
+                    if e.is_dir { Icon::Folder } else { Icon::File },
+                    icon_r,
+                    if e.is_dir {
+                        COBALT
+                    } else {
+                        mix(MUTED, COBALT, 0.3)
+                    },
+                );
+            }
             g.text(
                 RECT::new(tile.left + 6, tile.top + 50, tile.w() - 12, 20),
                 &e.name,
@@ -3454,16 +3829,23 @@ impl App {
                         fmt_size(e.allocated.unwrap_or(e.size))
                     };
                     let [name_r, size_r, date_r] = columns(r);
-                    draw_icon(
-                        g,
-                        if e.is_dir { Icon::Folder } else { Icon::File },
-                        RECT::new(name_r.left, r.top + 5, 16, 16),
-                        if e.is_dir {
-                            COBALT
-                        } else {
-                            mix(MUTED, COBALT, 0.3)
-                        },
-                    );
+                    let icon_r = RECT::new(name_r.left, r.top + 5, 16, 16);
+                    let key = icon_key(e);
+                    if let Some(h) = self.icons.get(&key, false) {
+                        g.hicon(icon_r, h, 16);
+                    } else {
+                        self.icons.request(&key, false);
+                        draw_icon(
+                            g,
+                            if e.is_dir { Icon::Folder } else { Icon::File },
+                            icon_r,
+                            if e.is_dir {
+                                COBALT
+                            } else {
+                                mix(MUTED, COBALT, 0.3)
+                            },
+                        );
+                    }
                     g.text(
                         RECT::new(name_r.left + 22, name_r.top, name_r.w() - 22, name_r.h()),
                         &e.name,
@@ -3700,11 +4082,13 @@ impl App {
             action: Action::Home,
         });
         y += 34;
+        let user_profile = std::env::var_os("USERPROFILE").map(PathBuf::from);
         let quick: Vec<(usize, &PathBuf)> = self
             .bookmarks
             .iter()
             .enumerate()
             .filter(|(_, p)| p.file_name().is_some())
+            .filter(|(_, p)| Some(*p) != user_profile.as_ref())
             .collect();
         let drives: Vec<(usize, &PathBuf)> = self
             .bookmarks
@@ -4127,8 +4511,30 @@ impl App {
                 self.relayout(self.client.w(), self.client.h());
             }
             Action::CycleAccent => {
-                self.accent = (self.accent + 1) % 4;
+                self.accent = (self.accent + 1) % palette::Accent::ALL.len();
+                self.accent_dirty = true;
                 self.relayout(self.client.w(), self.client.h());
+            }
+            Action::TogglePin(i) => {
+                if i < self.pins.enabled.len() {
+                    self.pins.enabled[i] = !self.pins.enabled[i];
+                    self.pins_dirty = true;
+                    refresh_home_data(self);
+                    self.relayout(self.client.w(), self.client.h());
+                }
+            }
+            Action::RestorePins => {
+                self.pins.enabled = [true; 6];
+                self.pins_dirty = true;
+                refresh_home_data(self);
+                self.relayout(self.client.w(), self.client.h());
+            }
+            Action::OpenFile(path) => {
+                queue_recent(path.clone());
+                self.pending = Some(PendingOp::Open(path));
+            }
+            Action::ToggleRecent => {
+                self.recent_toggle = Some(!self.recent_on);
             }
             Action::Bookmark(i) => {
                 if let Some(path) = self.bookmarks.get(i).cloned() {
@@ -4237,6 +4643,35 @@ impl App {
     }
 }
 
+/// Headless render helper: requests the visible entries' shell icons and
+/// waits (bounded) for the cache to fill so screenshots show real icons.
+fn prefetch_icons(app: &App) {
+    if std::env::var_os("LYFE_NO_PREFETCH").is_some() {
+        return;
+    }
+    let pane = app.active_pane();
+    if pane.home {
+        return;
+    }
+    let large = pane.prefs.view == ViewMode::Icons;
+    let mut keys = Vec::new();
+    for e in pane.entries.iter().take(200) {
+        let k = icon_key(e);
+        if app.icons.get(&k, large).is_none() {
+            app.icons.request(&k, large);
+            keys.push(k);
+        }
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(4000);
+    while std::time::Instant::now() < deadline {
+        app.icons.drain();
+        if keys.iter().all(|k| app.icons.get(k, large).is_some()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+}
+
 fn render_to_bmp(app: &mut App, path: &Path, w: i32, h: i32) -> std::io::Result<()> {
     unsafe {
         let screen = GetDC(0);
@@ -4255,7 +4690,7 @@ fn render_to_bmp(app: &mut App, path: &Path, w: i32, h: i32) -> std::io::Result<
         let old = SelectObject(mem, dib);
         {
             let dark = app.dark;
-            let mut g = Gdi::new(mem, dark);
+            let mut g = Gdi::new(mem, dark, app.accent);
             let mut hits = Vec::new();
             app.draw(&mut g, &mut hits);
         }
@@ -4539,11 +4974,122 @@ fn flush_journal() {
     }
 }
 
+/// Recomputes home page data on a worker thread (known-folder and drive
+/// queries must never run on the UI thread or under the App lock).
+fn refresh_home_data(app: &App) {
+    if app.home_refreshing.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let pins = app.pins.clone();
+    let shared = std::sync::Arc::clone(&app.shared);
+    let hwnd = app.hwnd;
+    let flag = std::sync::Arc::clone(&app.home_refreshing);
+    std::thread::spawn(move || {
+        let cards = home::quick_access(&pins);
+        let drives = home::drives();
+        flag.store(false, Ordering::SeqCst);
+        shared
+            .done
+            .lock()
+            .unwrap()
+            .push(Completion::HomeData(cards, drives));
+        unsafe {
+            PostMessageW(hwnd, WM_APP_ASYNC, 0, 0);
+        }
+    });
+}
+
+/// Queues a file open for the opt-in recent list (in-memory; flushed outside
+/// the lock by flush_recent).
+fn queue_recent(path: PathBuf) {
+    if let Some(app) = APP.get() {
+        let mut a = app.lock().unwrap();
+        a.pending_recent.push(path);
+    }
+}
+
+fn flush_recent() {
+    let (mut recent, paths) = {
+        let Some(app) = APP.get() else { return };
+        let mut a = app.lock().unwrap();
+        if a.pending_recent.is_empty() {
+            return;
+        }
+        (a.recent.take(), std::mem::take(&mut a.pending_recent))
+    };
+    let mut items = Vec::new();
+    if let Some(r) = recent.as_mut() {
+        for p in paths {
+            r.record(&p);
+        }
+        items = r.items();
+    }
+    if let Some(app) = APP.get() {
+        let mut a = app.lock().unwrap();
+        if a.recent.is_none() {
+            a.recent = recent;
+        }
+        a.recent_items = items;
+    }
+}
+
+/// Applies a deferred recent-files opt-in change (file I/O outside the lock).
+fn apply_recent_toggle() {
+    let (toggle, mut recent) = {
+        let Some(app) = APP.get() else { return };
+        let mut a = app.lock().unwrap();
+        let Some(on) = a.recent_toggle.take() else { return };
+        (on, a.recent.take())
+    };
+    let mut items = Vec::new();
+    if let Some(r) = recent.as_mut() {
+        let _ = r.set_enabled(&state_dir(), toggle);
+        items = r.items();
+    }
+    if let Some(app) = APP.get() {
+        let mut a = app.lock().unwrap();
+        if a.recent.is_none() {
+            a.recent = recent;
+        }
+        a.recent_on = toggle;
+        a.recent_items = items;
+    }
+}
+
+fn save_pins_if_dirty() {
+    let (dirty, pins) = {
+        let Some(app) = APP.get() else { return };
+        let mut a = app.lock().unwrap();
+        if !a.pins_dirty {
+            return;
+        }
+        a.pins_dirty = false;
+        (true, a.pins.clone())
+    };
+    if dirty {
+        let _ = pins.save(&state_dir());
+    }
+}
+
+/// Bounded wait for a background job's done flag. Returns true when the job
+/// finished within `max`, false on timeout. Never blocks longer than `max`.
+fn wait_for_job(done: &AtomicBool, max: std::time::Duration) -> bool {
+    let deadline = std::time::Instant::now() + max;
+    while !done.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    done.load(Ordering::SeqCst)
+}
+
 fn run_pending(hwnd: HWND) {
     if OP_BUSY.swap(true, Ordering::SeqCst) {
         return;
     }
     flush_journal();
+    save_accent_if_dirty();
+    save_pins_if_dirty();
+    flush_recent();
+    apply_recent_toggle();
     loop {
         let op = {
             let Some(app) = APP.get() else { break };
@@ -4552,6 +5098,7 @@ fn run_pending(hwnd: HWND) {
         };
         let Some(op) = op else { break };
         if let PendingOp::Open(path) = &op {
+            queue_recent(path.clone());
             let w = wide(&path.to_string_lossy());
             unsafe {
                 ShellExecuteW(
@@ -4656,10 +5203,12 @@ fn run_pending(hwnd: HWND) {
                 is_move,
             };
             let (handle, rx) = fileops::start_job(job, token.clone());
+            let done = std::sync::Arc::new(AtomicBool::new(false));
             {
                 let Some(app) = APP.get() else { break };
                 let mut a = app.lock().unwrap();
                 a.op_cancel = Some(token);
+                a.op_done = Some(std::sync::Arc::clone(&done));
                 a.op_is_move = is_move;
                 a.status = "Starting operation - Esc to cancel".to_string();
             }
@@ -4667,6 +5216,7 @@ fn run_pending(hwnd: HWND) {
             // job. Progress events go through the same Completion queue as
             // listings; the handle is joined here, never on the UI thread.
             std::thread::spawn(move || {
+                let done = done;
                 while let Ok(p) = rx.recv() {
                     let terminal = matches!(
                         p,
@@ -4687,25 +5237,15 @@ fn run_pending(hwnd: HWND) {
                 // too. Destination identities are captured here, off the UI
                 // thread, for safe undo validation.
                 let report = handle.join().ok().flatten();
-                let mut entries = Vec::new();
-                if let Some(report) = report {
-                    for (src, outcome) in &report.files {
-                        let dst = match outcome {
-                            fileops::Outcome::Copied(d) | fileops::Outcome::RenamedTo(d) => d,
-                            _ => continue,
-                        };
-                        entries.push(JournalEntry {
-                            src: src.clone(),
-                            dst: dst.clone(),
-                            identity: undo::identity_of(dst),
-                            is_move,
-                        });
-                    }
-                }
+                let entries = report
+                    .as_ref()
+                    .map(|r| journal_entries(r, is_move))
+                    .unwrap_or_default();
                 if !entries.is_empty() {
                     shared.done.lock().unwrap().push(Completion::OpReport(entries));
                 }
                 shared.done.lock().unwrap().push(Completion::OpFinished);
+                done.store(true, Ordering::SeqCst);
                 unsafe {
                     PostMessageW(hwnd, WM_APP_ASYNC, 0, 0);
                 }
@@ -4941,26 +5481,78 @@ fn make_fonts() -> Fonts {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let result = match msg {
+        WM_TIMER => {
+            if let Some(app) = APP.get() {
+                match wp {
+                    7 => {
+                        // Icon cache poll: repaint only when icons arrived.
+                        let (arrived, hwnd2) = {
+                            let a = app.lock().unwrap();
+                            let n = a.icons.drain().len();
+                            a.icons.evict(512);
+                            (n, a.hwnd)
+                        };
+                        if arrived > 0 {
+                            unsafe { InvalidateRect(hwnd2, std::ptr::null(), 0) };
+                        }
+                    }
+                    8 => {
+                        // Periodic home data refresh while home is visible.
+                        let stale = {
+                            let a = app.lock().unwrap();
+                            a.active_pane().home
+                        };
+                        if stale {
+                            let a = app.lock().unwrap();
+                            refresh_home_data(&a);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            0
+        }
         WM_DESTROY => {
-            let state = if let Some(app) = APP.get() {
-                let mut a = app.lock().unwrap();
-                for t in &mut a.tabs {
-                    for p in &mut t.panes {
+            // Cancel listings and any running transfer, then give the engine a
+            // bounded window to finish cancelling: it removes partial files and
+            // delivers its final report, so no completed work is lost and no
+            // partial file is left behind on close. The App lock is never held
+            // while waiting; the wait is capped at 2 seconds.
+            let (token, done) = if let Some(app) = APP.get() {
+                let a = app.lock().unwrap();
+                for t in &a.tabs {
+                    for p in &t.panes {
                         p.cancel.store(true, Ordering::Relaxed);
                     }
                 }
-                if let Some(token) = &a.op_cancel {
-                    token.cancel();
-                }
+                (a.op_cancel.clone(), a.op_done.clone())
+            } else {
+                (None, None)
+            };
+            if let Some(t) = &token {
+                t.cancel();
+            }
+            if let Some(d) = &done {
+                wait_for_job(d, std::time::Duration::from_millis(2000));
+            }
+            // Collect final completions (OpReport/OpFinished) so transfers that
+            // completed during the wait are journaled before exit.
+            let state = if let Some(app) = APP.get() {
+                let mut a = app.lock().unwrap();
+                a.drain_async();
                 Some((a.state_path.clone(), a.snapshot_state()))
             } else {
                 None
             };
-            // File I/O happens after the lock is released.
+            // All file I/O happens after the lock is released.
             if let Some((path, s)) = state {
                 let _ = save_saved_state(&path, &s);
             }
             flush_journal();
+            flush_recent();
+            save_accent_if_dirty();
+            save_pins_if_dirty();
+            apply_recent_toggle();
             PostQuitMessage(0);
             0
         }
@@ -5216,7 +5808,10 @@ fn ops_bench() {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let mut start = PathBuf::from(r"C:\Program Files");
+    // Empty start means the home page (default on a fresh launch).
+    let mut start = PathBuf::new();
+    let mut force_home = false;
+    let mut accent_override: Option<usize> = None;
     let mut minimized = false;
     let mut exit_after: Option<u64> = None;
     let mut render: Option<PathBuf> = None;
@@ -5245,6 +5840,14 @@ fn main() {
             "--dark" => {
                 dark = true;
                 i += 1;
+            }
+            "--home" => {
+                force_home = true;
+                i += 1;
+            }
+            "--accent" => {
+                accent_override = args.get(i + 1).and_then(|s| s.parse().ok());
+                i += 2;
             }
             "--icons" => {
                 icons = true;
@@ -5288,6 +5891,13 @@ fn main() {
         let mut app = App::new(0, 0, 0, start, true, false);
         app.dark = dark;
         DARK_MODE.store(dark, Ordering::Relaxed);
+        if let Some(a) = accent_override {
+            app.accent = a.min(3);
+        }
+        if force_home {
+            app.tabs[0].panes[0] = Pane::new_home();
+            app.tabs[0].panes[1] = Pane::new_home();
+        }
         app.preview = show_preview;
         app.tabs[0].dual = show_dual;
         if treemap {
@@ -5296,6 +5906,7 @@ fn main() {
             app.tabs[0].panes[0].prefs.view = ViewMode::Icons;
         }
         app.relayout(1440, 900);
+        prefetch_icons(&app);
         match render_to_bmp(&mut app, &out, 1440, 900) {
             Ok(()) => println!("rendered {}", out.display()),
             Err(e) => eprintln!("render failed: {e}"),
@@ -5361,6 +5972,9 @@ fn main() {
             DPI.store(d.max(48), Ordering::Relaxed);
         }
         DragAcceptFiles(hwnd, 1);
+        // Icon cache poll (250 ms) and home data refresh (20 s) timers.
+        SetTimer(hwnd, 7, 250, std::ptr::null());
+        SetTimer(hwnd, 8, 20000, std::ptr::null());
         let edit = CreateWindowExW(
             0,
             wide("EDIT").as_ptr(),
@@ -5391,6 +6005,8 @@ fn main() {
         );
         let cue = wide("Search");
         SendMessageW(filter_edit, EM_SETCUEBANNER, 1, cue.as_ptr() as LPARAM);
+        // The address field appears only on demand (Ctrl+L, strip click, rename).
+        ShowWindow(edit, 0); // SW_HIDE
         let mut app = App::new(hwnd, edit, filter_edit, start, false, !no_session);
         let mut client = RECT::default();
         GetClientRect(hwnd, &mut client);
@@ -5628,25 +6244,35 @@ mod theme_tests {
     #[test]
     fn text_tokens_meet_wcag_aa_in_both_themes() {
         for dark in [false, true] {
-            let bg = theme_color(PAPER, dark);
-            let ink = theme_color(INK, dark);
-            let muted = theme_color(MUTED, dark);
-            assert!(
-                contrast(ink, bg) >= 4.5,
-                "ink dark={dark}: {}",
-                contrast(ink, bg)
-            );
-            assert!(
-                contrast(muted, bg) >= 4.5,
-                "muted dark={dark}: {}",
-                contrast(muted, bg)
-            );
-            let sel = theme_color(SKY, dark);
-            assert!(
-                contrast(ink, sel) >= 4.5,
-                "selection dark={dark}: {}",
-                contrast(ink, sel)
-            );
+            for accent in 0..palette::Accent::ALL.len() {
+                let bg = theme_color(PAPER, dark, accent);
+                let ink = theme_color(INK, dark, accent);
+                let muted = theme_color(MUTED, dark, accent);
+                assert!(
+                    contrast(ink, bg) >= 4.5,
+                    "ink dark={dark} accent={accent}: {}",
+                    contrast(ink, bg)
+                );
+                assert!(
+                    contrast(muted, bg) >= 4.5,
+                    "muted dark={dark} accent={accent}: {}",
+                    contrast(muted, bg)
+                );
+                let sel = theme_color(SKY, dark, accent);
+                assert!(
+                    contrast(ink, sel) >= 4.5,
+                    "selection dark={dark} accent={accent}: {}",
+                    contrast(ink, sel)
+                );
+                // Accent-colored UI text (active tab frame, focus bar) must
+                // stay distinguishable from the surface.
+                let acc = theme_color(COBALT, dark, accent);
+                assert!(
+                    contrast(acc, bg) >= 3.0,
+                    "accent dark={dark} accent={accent}: {}",
+                    contrast(acc, bg)
+                );
+            }
         }
     }
 }
@@ -5799,5 +6425,183 @@ mod hdrop_tests {
         }
         let (paths, _) = read_hdrop(h);
         assert_eq!(paths, vec![path]);
+    }
+}
+
+#[cfg(test)]
+mod datasafety_tests {
+    //! Regression tests for the independent-review must-fix items:
+    //! undo identity validation, directory/cross-volume undo, partial
+    //! completion journaling, and the bounded shutdown wait.
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    fn tmp(tag: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("lyfe-ds-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn journal_entries_cover_every_terminal_path() {
+        let d = tmp("entries");
+        let a = d.join("a.txt");
+        let b = d.join("b.txt");
+        std::fs::write(&a, b"aaa").unwrap();
+        std::fs::write(&b, b"bbb").unwrap();
+        let mut report = fileops::ConflictReport::default();
+        report
+            .files
+            .push((d.join("src-a"), fileops::Outcome::Copied(a.clone())));
+        report
+            .files
+            .push((d.join("src-b"), fileops::Outcome::RenamedTo(b.clone())));
+        report.files.push((d.join("src-c"), fileops::Outcome::Skipped));
+        report.files.push((
+            d.join("src-d"),
+            fileops::Outcome::Failed("io error".into()),
+        ));
+        let entries = journal_entries(&report, true);
+        // Only completed transfers are journaled; skipped/failed are not.
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().all(|e| e.is_move));
+        // Identities are captured for safe undo validation.
+        for e in &entries {
+            assert_eq!(e.identity, undo::identity_of(&e.dst));
+            assert!(e.identity.is_some());
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn directory_move_single_root_record_undoes_whole_tree() {
+        // Engine same-volume directory move must produce ONE root record...
+        let d = tmp("dirtree");
+        let src = d.join("tree");
+        std::fs::create_dir_all(src.join("sub")).unwrap();
+        std::fs::write(src.join("sub/one.txt"), b"1").unwrap();
+        std::fs::write(src.join("two.txt"), b"2").unwrap();
+        let out = d.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let job = fileops::Job {
+            sources: vec![src.clone()],
+            dest_dir: out.clone(),
+            policy: fileops::ConflictPolicy::Skip,
+            is_move: true,
+        };
+        let (h, rx) = fileops::start_job(job, fileops::CancellationToken::new());
+        let events: Vec<_> = rx.into_iter().collect();
+        let report = h.join().unwrap().expect("report");
+        assert!(matches!(
+            events.last(),
+            Some(fileops::Progress::Completed { .. })
+        ));
+        assert_eq!(
+            report.files.len(),
+            1,
+            "directory move must record a single root entry: {:?}",
+            report.files
+        );
+        // The engine reports canonicalized (verbatim) paths.
+        let dst = out.join("tree").canonicalize().unwrap();
+        assert!(matches!(
+            report.files[0].1,
+            fileops::Outcome::RenamedTo(ref p) if *p == dst
+        ));
+        assert!(!src.exists() && dst.join("sub/one.txt").exists());
+
+        // ...and the real journal pipeline must turn that report into a
+        // single root record that undoes the whole tree.
+        let entries = journal_entries(&report, true);
+        assert_eq!(entries.len(), 1, "expected one root journal entry");
+        let state = d.join("state");
+        let mut j = undo::UndoJournal::new(&state).unwrap();
+        for e in &entries {
+            j.push(journal_record(e)).unwrap();
+        }
+        let msg = j.undo_last().unwrap();
+        assert!(msg.contains("Undid"), "{msg}");
+        assert_eq!(std::fs::read(src.join("sub/one.txt")).unwrap(), b"1");
+        assert_eq!(std::fs::read(src.join("two.txt")).unwrap(), b"2");
+        assert!(!dst.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn cross_volume_undo_is_refused_without_touching_data() {
+        // Destination on D:, original parent on C: (temp): rename cannot cross
+        // volumes, so undo must refuse cleanly and discard the record.
+        let c_src_parent = tmp("xv-src");
+        let d_root = PathBuf::from(format!(
+            "D:\\LyfeOS\\worker-targets\\ds-xv-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&d_root);
+        std::fs::create_dir_all(&d_root).unwrap();
+        let dst = d_root.join("file.txt");
+        std::fs::write(&dst, b"precious").unwrap();
+        let src = c_src_parent.join("gone").join("file.txt");
+        std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+
+        let state = tmp("xv-state");
+        let mut j = undo::UndoJournal::new(&state).unwrap();
+        j.push(undo::OpRecord::Move {
+            src: src.clone(),
+            dst: dst.clone(),
+            identity: undo::identity_of(&dst),
+        })
+        .unwrap();
+        let err = j.undo_last().unwrap_err();
+        assert!(
+            err.to_lowercase().contains("cross-volume"),
+            "unexpected error: {err}"
+        );
+        assert!(err.contains("discarded"), "{err}");
+        // Data untouched, unusable record no longer blocks history.
+        assert_eq!(std::fs::read(&dst).unwrap(), b"precious");
+        assert!(!j.can_undo());
+        let _ = std::fs::remove_dir_all(&d_root);
+        let _ = std::fs::remove_dir_all(&c_src_parent);
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn move_identity_mismatch_never_overwrites_replacement() {
+        let d = tmp("moveid");
+        let src = d.join("src.txt");
+        let dst = d.join("dst.txt");
+        std::fs::write(&src, b"original").unwrap();
+        std::fs::rename(&src, &dst).unwrap();
+        let state = d.join("state");
+        let mut j = undo::UndoJournal::new(&state).unwrap();
+        j.push(undo::OpRecord::Move {
+            src: src.clone(),
+            dst: dst.clone(),
+            identity: undo::identity_of(&dst),
+        })
+        .unwrap();
+        // User replaces the moved file after the operation.
+        std::fs::write(&dst, b"REPLACED").unwrap();
+        let err = j.undo_last().unwrap_err();
+        assert!(err.contains("modified or replaced"), "{err}");
+        assert_eq!(std::fs::read(&dst).unwrap(), b"REPLACED");
+        assert!(!src.exists(), "undo must not recreate the source");
+        assert!(!j.can_undo());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn bounded_wait_returns_promptly() {
+        let done = AtomicBool::new(true);
+        let t0 = std::time::Instant::now();
+        assert!(wait_for_job(&done, std::time::Duration::from_millis(500)));
+        assert!(t0.elapsed().as_millis() < 100);
+
+        let never = AtomicBool::new(false);
+        let t0 = std::time::Instant::now();
+        assert!(!wait_for_job(&never, std::time::Duration::from_millis(120)));
+        let elapsed = t0.elapsed().as_millis();
+        assert!(elapsed >= 100 && elapsed < 1000, "elapsed {elapsed} ms");
     }
 }
