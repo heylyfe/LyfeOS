@@ -15,6 +15,7 @@ use search_core::query::Query;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Section {
     BestMatch,
+    Recent,
     Apps,
     Settings,
     Folders,
@@ -25,6 +26,7 @@ impl Section {
     pub fn label(self) -> &'static str {
         match self {
             Section::BestMatch => "Best match",
+            Section::Recent => "Recent",
             Section::Apps => "Apps",
             Section::Settings => "Settings",
             Section::Folders => "Folders",
@@ -36,15 +38,17 @@ impl Section {
     pub fn order(self) -> u8 {
         match self {
             Section::BestMatch => 0,
-            Section::Apps => 1,
-            Section::Settings => 2,
-            Section::Folders => 3,
-            Section::Files => 4,
+            Section::Recent => 1,
+            Section::Apps => 2,
+            Section::Settings => 3,
+            Section::Folders => 4,
+            Section::Files => 5,
         }
     }
 
     fn for_source(source: Source) -> Section {
         match source {
+            Source::Search => Section::Recent,
             Source::App => Section::Apps,
             Source::Setting => Section::Settings,
             Source::Folder => Section::Folders,
@@ -153,7 +157,7 @@ fn hit_path(hit: &SearchHit) -> Option<PathBuf> {
     }
     match &hit.item.action {
         Action::OpenPath(path) => Some(path.clone()),
-        Action::OpenUri(_) => None,
+        Action::OpenUri(_) | Action::SetQuery(_) => None,
     }
 }
 
@@ -281,7 +285,13 @@ pub fn build(hits: &[SearchHit], query: &Query, limit: usize) -> GroupedResults 
     }
 
     // Group the remaining hits by source in fixed section order.
-    for section in [Section::Apps, Section::Settings, Section::Folders, Section::Files] {
+    for section in [
+        Section::Recent,
+        Section::Apps,
+        Section::Settings,
+        Section::Folders,
+        Section::Files,
+    ] {
         let indices: Vec<usize> = truncated
             .iter()
             .enumerate()
@@ -656,5 +666,36 @@ mod tests {
 
         // No exact match, but explicit file query → first file-like hit wins.
         assert_eq!(result.best, Some(1));
+    }
+
+    #[test]
+    fn search_items_group_under_recent_first() {
+        let mut recent = make_hit("display settings", Source::Search, "");
+        recent.item.action = Action::SetQuery("display settings".into());
+        recent.item.path = None;
+        let hits = vec![recent, make_app_hit("Display")];
+        let grouped = build(&hits, &Query::parse(""), 10);
+
+        assert_eq!(
+            grouped.rows[0],
+            Row::Header {
+                section: Section::Recent,
+                count: 1
+            }
+        );
+        assert_eq!(
+            grouped.rows[1],
+            Row::Hit {
+                section: Section::Recent,
+                index: 0
+            }
+        );
+        assert_eq!(
+            grouped.rows[2],
+            Row::Header {
+                section: Section::Apps,
+                count: 1
+            }
+        );
     }
 }

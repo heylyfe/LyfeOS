@@ -163,6 +163,10 @@ fn run(script: &std::path::Path, target: ScriptTarget, log: &Log, failed: &Arc<A
                 flush(target.main);
                 Ok(true)
             }
+            "clearhistory" => {
+                unsafe { SendMessageW(target.main, WM_APP_CLEAR_HISTORY, 0, 0) };
+                Ok(true)
+            }
             "assert" => {
                 let dump = dump(target);
                 match evaluate(rest, &dump) {
@@ -400,6 +404,7 @@ fn source_name(source: Source) -> &'static str {
         Source::Setting => "setting",
         Source::File => "file",
         Source::Folder => "folder",
+        Source::Search => "search",
     }
 }
 
@@ -418,6 +423,7 @@ fn status_name(status: ProviderStatus) -> &'static str {
 fn file_source_name(source: FileSourceKind) -> &'static str {
     match source {
         FileSourceKind::Everything => "everything",
+        FileSourceKind::Storage => "storage",
         FileSourceKind::Scan => "scan",
         FileSourceKind::Path => "path",
         FileSourceKind::Disabled => "disabled",

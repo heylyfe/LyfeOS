@@ -164,6 +164,7 @@ impl Palette {
             Source::App => (self.badge_app_bg, self.badge_app_fg),
             Source::Setting => (self.badge_set_bg, self.badge_set_fg),
             Source::File | Source::Folder => (self.badge_file_bg, self.badge_file_fg),
+            Source::Search => (self.badge_set_bg, self.badge_set_fg),
         }
     }
 
@@ -634,6 +635,34 @@ pub fn draw_source_icon(paint: &Paint, fonts: &Fonts, rect: RECT, source: Source
                 fg,
             );
         }
+        Source::Search => {
+            // A small clock: recent searches are history, not a new search.
+            let diameter = inner.w().min(inner.h());
+            let clock = RECT::new(
+                inner.left + (inner.w() - diameter) / 2,
+                inner.top + (inner.h() - diameter) / 2,
+                diameter,
+                diameter,
+            );
+            ellipse_outline(paint, clock, fg, paint.s(1).max(1));
+            let cx = clock.left + diameter / 2;
+            let cy = clock.top + diameter / 2;
+            paint.line(cx, cy, cx, clock.top + diameter / 4, fg, paint.s(1).max(1));
+            paint.line(cx, cy, clock.right - diameter / 4, cy, fg, paint.s(1).max(1));
+        }
+    }
+}
+
+fn ellipse_outline(paint: &Paint, rect: RECT, color: u32, width: i32) {
+    unsafe {
+        let pen = CreatePen(PS_SOLID, width, color);
+        let brush = GetStockObject(NULL_BRUSH);
+        let old_pen = SelectObject(paint.hdc, pen);
+        let old_brush = SelectObject(paint.hdc, brush);
+        Ellipse(paint.hdc, rect.left, rect.top, rect.right, rect.bottom);
+        SelectObject(paint.hdc, old_pen);
+        SelectObject(paint.hdc, old_brush);
+        DeleteObject(pen);
     }
 }
 

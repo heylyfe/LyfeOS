@@ -160,6 +160,8 @@ pub struct Config {
     pub theme: ThemePref,
     pub sources: SourceMask,
     pub file_roots: Vec<PathBuf>,
+    pub storage_feed: Option<PathBuf>,
+    pub storage_max_age_hours: u64,
     pub scan_budget_ms: u64,
     pub scan_max_results: usize,
     pub result_limit: usize,
@@ -169,6 +171,7 @@ pub struct Config {
     pub enable_everything: bool,
     pub enable_file_scan: bool,
     pub include_recent: bool,
+    pub include_history: bool,
 }
 
 impl Default for Config {
@@ -178,6 +181,8 @@ impl Default for Config {
             theme: ThemePref::Auto,
             sources: SourceMask::ALL,
             file_roots: Vec::new(),
+            storage_feed: None,
+            storage_max_age_hours: 24,
             scan_budget_ms: 300,
             scan_max_results: 40,
             result_limit: 60,
@@ -187,6 +192,7 @@ impl Default for Config {
             enable_everything: true,
             enable_file_scan: true,
             include_recent: true,
+            include_history: true,
         }
     }
 }
@@ -243,6 +249,20 @@ impl Config {
                         .map(PathBuf::from)
                         .collect();
                 }
+                "storage_feed" => {
+                    config.storage_feed = if value.is_empty() {
+                        None
+                    } else {
+                        Some(PathBuf::from(value))
+                    }
+                }
+                "storage_max_age_hours" => match parse_number(value, 0, 8760) {
+                    Some(number) => config.storage_max_age_hours = number,
+                    None => warnings.push(format!(
+                        "line {}: bad storage_max_age_hours {value:?}",
+                        number + 1
+                    )),
+                },
                 "scan_budget_ms" => match parse_number(value, 20, 5000) {
                     Some(number) => config.scan_budget_ms = number,
                     None => warnings.push(format!("line {}: bad scan_budget_ms {value:?}", number + 1)),
@@ -261,6 +281,7 @@ impl Config {
                 "everything" => config.enable_everything = parse_bool(value).unwrap_or(config.enable_everything),
                 "file_scan" => config.enable_file_scan = parse_bool(value).unwrap_or(config.enable_file_scan),
                 "recent" => config.include_recent = parse_bool(value).unwrap_or(config.include_recent),
+                "history" => config.include_history = parse_bool(value).unwrap_or(config.include_history),
                 other => warnings.push(format!("line {}: unknown key {other:?}", number + 1)),
             }
         }
@@ -286,6 +307,8 @@ impl Config {
              theme={}\n\
              sources={}\n\
              file_roots={}\n\
+             storage_feed={}\n\
+             storage_max_age_hours={}\n\
              scan_budget_ms={}\n\
              scan_max_results={}\n\
              result_limit={}\n\
@@ -294,7 +317,8 @@ impl Config {
              tray={}\n\
              everything={}\n\
              file_scan={}\n\
-             recent={}\n",
+             recent={}\n\
+             history={}\n",
             self.hotkey.label(),
             match self.theme {
                 ThemePref::Auto => "auto",
@@ -307,6 +331,11 @@ impl Config {
                 .map(|p| p.display().to_string())
                 .collect::<Vec<_>>()
                 .join(";"),
+            self.storage_feed
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+            self.storage_max_age_hours,
             self.scan_budget_ms,
             self.scan_max_results,
             self.result_limit,
@@ -316,6 +345,7 @@ impl Config {
             if self.enable_everything { 1 } else { 0 },
             if self.enable_file_scan { 1 } else { 0 },
             if self.include_recent { 1 } else { 0 },
+            if self.include_history { 1 } else { 0 },
         )
     }
 }

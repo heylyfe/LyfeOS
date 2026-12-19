@@ -278,6 +278,15 @@ impl App {
         search_config.enable_everything = options.config.enable_everything;
         search_config.enable_file_scan = options.config.enable_file_scan;
         search_config.catalog.include_recent = options.config.include_recent;
+        search_config.catalog.include_history = options.config.include_history;
+        search_config.storage_feed = options.config.storage_feed.clone();
+        search_config.storage_max_age = if options.config.storage_max_age_hours == 0 {
+            None
+        } else {
+            Some(std::time::Duration::from_secs(
+                options.config.storage_max_age_hours.saturating_mul(3600),
+            ))
+        };
         let everything = if options.config.enable_everything {
             match options.everything_hwnd {
                 Some(hwnd) => EverythingClient::with_ipc_window(hwnd).ok().map(Arc::new),
@@ -287,6 +296,12 @@ impl App {
             None
         };
         let service = SearchService::new(search_config).with_everything(everything.clone());
+        options.log.write(format!(
+            "HISTORY path={:?} items={} queries={}",
+            service.catalog().history.path(),
+            service.catalog().history.len(),
+            service.catalog().history.query_len()
+        ));
         let high_contrast = detect_high_contrast();
         let theme = detect_theme(options.config.theme, high_contrast);
         let mut app = Self {
@@ -420,6 +435,8 @@ impl App {
             self.add_tray();
         }
         self.relayout();
+        // Populate the empty-query view (recent searches/apps) immediately.
+        self.restart();
     }
 
     pub fn row_h(&self) -> i32 {
@@ -789,6 +806,14 @@ impl App {
 
     fn refresh_local(&mut self) {
         self.local_hits = self.service.search_local(&self.request());
+        if self.debug {
+            self.log.write(format!(
+                "LOCAL q={:?} hits={} history_enabled={}",
+                self.query,
+                self.local_hits.len(),
+                self.service.catalog().history_enabled()
+            ));
+        }
     }
 
     fn rebuild_rows(&mut self) {
@@ -1077,7 +1102,10 @@ impl App {
             return;
         }
         match choice {
-            Choice::Launch(action) => self.launch(action),
+            Choice::Launch(action) => {
+                self.note_query_use();
+                self.launch(action);
+            }
             Choice::Reveal(path) => {
                 self.reveal(&path);
                 unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
@@ -1110,13 +1138,48 @@ impl App {
             }
             return;
         }
+        self.note_query_use();
         self.launch(hit.item.action.clone());
         if !self.dry_run {
             let _ = self.service.activate(&hit);
         }
     }
 
+    /// Remember the query that produced an activation, bounded and local.
+    /// Recent searches are re-runs of an earlier query, so use their text when
+    /// the box is empty.
+    fn note_query_use(&mut self) {
+        if self.dry_run || !self.service.catalog().history_enabled() {
+            return;
+        }
+        let text = if !self.query.trim().is_empty() {
+            self.query.clone()
+        } else {
+            match self.grouped.hits.get(self.selected_hit).map(|h| &h.item.action) {
+                Some(Action::SetQuery(text)) => text.clone(),
+                _ => String::new(),
+            }
+        };
+        if text.trim().chars().count() >= 2 {
+            self.service.catalog_mut().record_query(&text);
+        }
+    }
+
+    fn clear_history(&mut self) {
+        self.service.catalog_mut().clear_history();
+        self.notice = Some("history cleared".into());
+        self.restart();
+    }
+
     fn launch(&mut self, action: Action) {
+        if let Action::SetQuery(text) = action {
+            // Re-running a recent search only fills the box; it is safe even
+            // in dry-run tests.
+            self.log.write(format!("ACTION set-query {text}"));
+            self.prime_query(&text);
+            self.set_focus(Focus::Edit);
+            return;
+        }
         if self.dry_run {
             self.log.write(format!("ACTION launch {}", action.target()));
             return;
@@ -1130,6 +1193,8 @@ impl App {
         let target = match action {
             Action::OpenPath(path) => wide(&path.display().to_string()),
             Action::OpenUri(uri) => wide(uri),
+            // Recent searches are handled by `launch`, never shell-executed.
+            Action::SetQuery(_) => return false,
         };
         let result = unsafe {
             ShellExecuteW(
@@ -1207,6 +1272,7 @@ impl App {
         let text = match &hit.item.action {
             Action::OpenPath(path) => path.display().to_string(),
             Action::OpenUri(uri) => uri.clone(),
+            Action::SetQuery(query) => query.clone(),
         };
         self.copy_text(&text);
         self.notice = Some("copied".into());
@@ -1302,6 +1368,10 @@ impl App {
             }
             VK_F5 => {
                 self.refresh_catalog();
+                true
+            }
+            VK_BACK if ctrl && shift => {
+                self.clear_history();
                 true
             }
             VK_BACK if focus == Focus::List => {
@@ -1401,8 +1471,10 @@ impl App {
             let settings = wide("Edit settings…");
             AppendMenuW(menu, MF_STRING, 3, settings.as_ptr());
             AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+            let clear = wide("Clear history");
+            AppendMenuW(menu, MF_STRING, 4, clear.as_ptr());
             let exit = wide("Exit");
-            AppendMenuW(menu, MF_STRING, 4, exit.as_ptr());
+            AppendMenuW(menu, MF_STRING, 5, exit.as_ptr());
             let command = TrackPopupMenu(
                 menu,
                 TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN,
@@ -1417,7 +1489,8 @@ impl App {
                 1 => self.toggle(),
                 2 => self.refresh_catalog(),
                 3 => self.open_config(),
-                4 => self.quit(),
+                4 => self.clear_history(),
+                5 => self.quit(),
                 _ => {}
             }
             PostMessageW(self.hwnd, WM_NULL, 0, 0);
@@ -1585,10 +1658,11 @@ impl App {
 
 fn source_rank(source: Source) -> u8 {
     match source {
-        Source::App => 0,
-        Source::Setting => 1,
-        Source::Folder => 2,
-        Source::File => 3,
+        Source::Search => 0,
+        Source::App => 1,
+        Source::Setting => 2,
+        Source::Folder => 3,
+        Source::File => 4,
     }
 }
 
@@ -1979,6 +2053,10 @@ pub unsafe extern "system" fn wnd_proc(
                 _ => SourceMask::ALL,
             };
             app.set_filter(mask);
+            0
+        }
+        WM_APP_CLEAR_HISTORY => {
+            app.clear_history();
             0
         }
         WM_APP_TEST_QUIT => {

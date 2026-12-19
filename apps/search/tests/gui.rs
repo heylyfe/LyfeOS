@@ -143,6 +143,7 @@ waitfor sections contains Best 2500
 assert best == true
 assert first.title == quarterly.pdf
 assert first.source == file
+assert first.path contains quarterly.pdf
 assert duplicates == 0
 screenshot {shots}\05-best.bmp
 key esc
@@ -244,6 +245,114 @@ quit
         let size = std::fs::metadata(&shot).map(|m| m.len()).unwrap_or(0);
         assert!(size > 10_000, "dpi {dpi} screenshot missing ({size} bytes)");
     }
+}
+
+#[test]
+fn empty_query_history_and_clear() {
+    let _guard = GUI_LOCK.lock().unwrap();
+    let workspace = Workspace::new("history");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    std::fs::write(
+        workspace.path("history.txt"),
+        format!(
+            "q1\t3\t{now}\tdisplay\n\
+             q1\t1\t{}\tnetwork\n\
+             q1\t1\t{}\tterminal\n\
+             v1\t4\t{now}\tapp\tapp:terminal\tTerminal\tApp\tpath\tC:\\Windows\\System32\\cmd.exe\n",
+            now - 10,
+            now - 20
+        ),
+    )
+    .unwrap();
+    let config = "tray=0\nhide_on_blur=0\nrecent=0\nscan_budget_ms=100\n";
+    let shot = workspace.path("history.bmp");
+    let script = format!(
+        r#"
+wait 250
+assert visible == false
+assert count == 3
+assert first.source == search
+assert first.title == display
+assert selected.title == display
+screenshot {shot}
+key enter
+wait 100
+assert query == display
+key esc
+assert query ==
+clearhistory
+wait 100
+assert count == 0
+quit
+"#,
+        shot = shot.display()
+    );
+    let result = run_app(&workspace, config, &script, &[]);
+    assert_passed(&result);
+    let size = std::fs::metadata(&shot).map(|m| m.len()).unwrap_or(0);
+    assert!(size > 10_000, "history screenshot missing ({size} bytes)");
+}
+
+#[test]
+fn history_can_be_disabled_by_config() {
+    let _guard = GUI_LOCK.lock().unwrap();
+    let workspace = Workspace::new("history-off");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    std::fs::write(
+        workspace.path("history.txt"),
+        format!("q1\t3\t{now}\tdisplay\n"),
+    )
+    .unwrap();
+    let script = "wait 250\nassert count == 0\nquit\n";
+    let result = run_app(
+        &workspace,
+        "tray=0\nhide_on_blur=0\nrecent=0\nhistory=0\nscan_budget_ms=100\n",
+        script,
+        &[],
+    );
+    assert_passed(&result);
+}
+
+#[test]
+fn storage_feed_path_through_the_gui() {
+    let _guard = GUI_LOCK.lock().unwrap();
+    let workspace = Workspace::new("storage");
+    let target = workspace.path("docs").join("quarterly.pdf");
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    std::fs::write(&target, b"x").unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let feed = workspace.path("feed.txt");
+    std::fs::write(
+        &feed,
+        format!(
+            "LYFE-STORAGE-FEED 1\ngeneration {now}\nentry f\t42\t0\t{}\n",
+            target.display()
+        ),
+    )
+    .unwrap();
+    let config = format!(
+        "tray=0\nhide_on_blur=0\nrecent=0\nstorage_feed={}\nstorage_max_age_hours=1\nscan_budget_ms=100\n",
+        feed.display()
+    );
+    let script = r#"
+wait 250
+type quarterly
+waitfor file.source == storage 3000
+waitfor file.first.title contains quarterly 3000
+assert duplicates == 0
+quit
+"#;
+    let result = run_app(&workspace, &config, script, &[]);
+    assert_passed(&result);
 }
 
 #[test]

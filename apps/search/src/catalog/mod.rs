@@ -106,6 +106,7 @@ pub struct CatalogConfig {
     pub history_path: Option<PathBuf>,
     pub include_path_apps: bool,
     pub include_recent: bool,
+    pub include_history: bool,
     pub recent_limit: usize,
 }
 
@@ -120,6 +121,7 @@ impl Default for CatalogConfig {
                 .or_else(default_history_path),
             include_path_apps: true,
             include_recent: true,
+            include_history: true,
             recent_limit: 24,
         }
     }
@@ -167,6 +169,7 @@ impl Catalog {
                 history_path: None,
                 include_path_apps: false,
                 include_recent: false,
+                include_history: true,
                 recent_limit: 0,
             },
             last_app_refresh: None,
@@ -242,18 +245,38 @@ impl Catalog {
         rank(hits, limit)
     }
 
-    /// Recents shown for an empty query: launch history first, then the shell's
-    /// recent documents so a fresh profile is not empty.
+    /// Recents shown for an empty query: recent searches followed by
+    /// frequently/recently launched apps from the bounded local history.
+    /// Deduplicated by normalized title and never fabricated. With history
+    /// disabled (or empty) the empty state is simply empty.
     pub fn recent_hits(&self, limit: usize) -> Vec<SearchHit> {
-        let mut items = self.history.recent(limit);
-        if items.is_empty() {
-            items = self.recent.iter().take(limit).cloned().collect();
+        if !self.config.include_history {
+            return Vec::new();
         }
+        let mut apps: Vec<SearchItem> = self
+            .history
+            .recent(limit)
+            .into_iter()
+            .filter(|item| item.source == Source::App)
+            .collect();
+        apps.truncate(6);
+        let mut seen: std::collections::HashSet<String> = apps
+            .iter()
+            .map(|item| crate::rank::normalize_app_title(&item.title))
+            .collect();
+        let mut items: Vec<SearchItem> = self
+            .history
+            .recent_queries(4)
+            .into_iter()
+            .filter(|item| seen.insert(crate::rank::normalize_app_title(&item.title)))
+            .collect();
+        items.extend(apps);
+        items.truncate(limit);
         items
             .into_iter()
             .enumerate()
             .map(|(index, item)| SearchHit {
-                score: 1000 - index as i64,
+                score: 2000 - index as i64,
                 ranges: Vec::new(),
                 item,
             })
@@ -272,16 +295,43 @@ impl Catalog {
             .chain(item.keywords.iter().map(String::as_str))
             .collect();
         if let Some(Match { score, ranges }) = matcher.score_multi(&item.title, &secondary) {
+            let history_boost = if self.config.include_history {
+                self.history.boost(&item.id)
+            } else {
+                0
+            };
             hits.push(SearchHit {
-                score: score + weight + keyword_bonus(item, tokens) + self.history.boost(&item.id),
+                score: score + weight + keyword_bonus(item, tokens) + history_boost,
                 ranges,
                 item: item.clone(),
             });
         }
     }
 
+    /// Remember a committed query (bounded, local only).
+    pub fn record_query(&mut self, text: &str) {
+        if !self.config.include_history {
+            return;
+        }
+        self.history.record_query(text);
+        let _ = self.history.save();
+    }
+
+    /// Remove all locally stored searches and launches.
+    pub fn clear_history(&mut self) {
+        self.history.clear();
+        let _ = self.history.save();
+    }
+
+    pub fn history_enabled(&self) -> bool {
+        self.config.include_history
+    }
+
     /// Record an activation and persist history (best effort).
     pub fn record_activation(&mut self, hit: &SearchHit) {
+        if !self.config.include_history {
+            return;
+        }
         self.history.record(&hit.item);
         if let Err(error) = self.history.save() {
             // History is a convenience; never fail the launch over it.
@@ -307,10 +357,11 @@ pub fn rank(mut hits: Vec<SearchHit>, limit: usize) -> Vec<SearchHit> {
 
 fn source_order(source: Source) -> u8 {
     match source {
-        Source::App => 0,
-        Source::Setting => 1,
-        Source::Folder => 2,
-        Source::File => 3,
+        Source::Search => 0,
+        Source::App => 1,
+        Source::Setting => 2,
+        Source::Folder => 3,
+        Source::File => 4,
     }
 }
 
@@ -349,6 +400,7 @@ mod tests {
             history_path: None,
             include_path_apps: false,
             include_recent: false,
+            include_history: true,
             recent_limit: 0,
         };
         Catalog::load(config)
@@ -397,6 +449,51 @@ mod tests {
         catalog.history.record(&item);
         let hits = catalog.search(&Query::parse(""), SourceMask::ALL, 5);
         assert_eq!(hits[0].title(), "Test App");
+    }
+
+    fn app_item(title: &str) -> SearchItem {
+        SearchItem::new(
+            format!("app:{}", title.to_ascii_lowercase()),
+            title,
+            "App",
+            Source::App,
+            crate::model::Action::OpenPath(PathBuf::from(format!(r"C:\Apps\{title}.lnk"))),
+        )
+    }
+
+    #[test]
+    fn empty_query_shows_recent_searches_then_apps_deduped() {
+        let mut catalog = Catalog::empty_with_settings();
+        catalog.history.record(&app_item("Chrome"));
+        // A search that only repeats an app title is dropped in favour of the app.
+        catalog.history.record_query("chrome");
+        catalog.history.record_query("display settings");
+        let hits = catalog.search(&Query::parse(""), SourceMask::ALL, 10);
+        let titles: Vec<&str> = hits.iter().map(|h| h.title()).collect();
+        assert_eq!(titles, vec!["display settings", "Chrome"]);
+        assert_eq!(hits[0].source(), Source::Search);
+        assert_eq!(hits[1].source(), Source::App);
+    }
+
+    #[test]
+    fn empty_query_is_empty_without_history() {
+        let catalog = Catalog::empty_with_settings();
+        assert!(catalog.search(&Query::parse(""), SourceMask::ALL, 10).is_empty());
+    }
+
+    #[test]
+    fn history_can_be_disabled() {
+        let mut catalog = Catalog::empty_with_settings();
+        catalog.config.include_history = false;
+        catalog.history.record_query("display");
+        catalog.history.record(&app_item("Chrome"));
+        assert!(
+            catalog.search(&Query::parse(""), SourceMask::ALL, 10).is_empty(),
+            "pre-existing history must not be exposed when disabled"
+        );
+        catalog.record_query("network");
+        assert_eq!(catalog.history.query_len(), 1, "record_query is gated");
+        assert!(!catalog.history_enabled());
     }
 
     #[test]

@@ -88,11 +88,11 @@ with 30 ms inter-character waits and 150 ms settle waits, then calls the
 
 | Metric | Value |
 |---|---:|
-| Startup (app-init) | 24 ms |
-| Query latency samples (n) | 36 |
+| Startup (app-init) | 19 ms |
+| Query latency samples (n) | 37 |
 | Query latency p50 | 2 ms |
 | Query latency p95 | 4 ms |
-| Query latency max | 6 ms |
+| Query latency max | 5 ms |
 
 Baseline from the visible-window round before sections/icons: p50 2 ms,
 p95 3 ms. After the GDI/batching work (DC brushes instead of per-row object
@@ -128,15 +128,16 @@ idle for 6 s) and hidden with an active query (script types
 
 | Scenario | Duration | Samples | WorkingSet avg | WorkingSet max | Private avg | Private max | CPU % |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Hidden idle | 6.2s | 12 | 9.62 MB | 9.62 MB | 2.42 MB | 2.42 MB | 0 |
-| Hidden + active query | 4.1s | 8 | 27.46 MB | 27.46 MB | 8.96 MB | 8.98 MB | 0 |
+| Hidden idle | 6.1s | 12 | 9.71 MB | 9.71 MB | 2.43 MB | 2.43 MB | 0 |
+| Hidden + active query | 4.1s | 8 | 27.71 MB | 27.71 MB | 8.94 MB | 8.94 MB | 0 |
 
 The hidden-idle process uses zero CPU (the message loop blocks on
 `GetMessageW`, and the icon worker is not even started until an icon is
-requested). Idle working set is 9.62 MB, matching the 9.4 MB baseline within
-noise. The active-query figure includes the bounded icon cache, the cached
-back buffer, sectioned result strings and the shell extension modules loaded
-for genuine icons; private bytes stay under 9 MB.
+requested). Idle working set is **9.71 MB, under the 10 MB V1 target** (the
+earlier round measured 9.62 MB; the spread is noise). The active-query figure
+includes the bounded icon cache, the cached back buffer, sectioned result
+strings and the shell extension modules loaded for genuine icons; private
+bytes stay under 9 MB.
 
 ## Everything IPC note
 

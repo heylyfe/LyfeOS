@@ -118,15 +118,21 @@ Genuine Windows shell icons first, original GDI geometry as the fallback
 Rows come from `sections.rs` and are drawn in a variable-height owner-drawn
 listbox:
 
-- Section headers: `BEST MATCH`, `APPS`, `SETTINGS`, `FOLDERS`, `FILES`, in
-  that order, each with a count and a hairline rule; empty sections are
-  omitted. Header rows are 24 px, result rows 46 px (DPI-scaled).
+- Section headers: `BEST MATCH`, `RECENT`, `APPS`, `SETTINGS`, `FOLDERS`,
+  `FILES`, in that order, each with a count and a hairline rule; empty
+  sections are omitted. Header rows are 24 px, result rows 46 px
+  (DPI-scaled). `RECENT` holds recent searches and launched apps shown for an
+  empty query, each with a clock icon for searches.
 - **Best match** appears only adaptively: an exact file-name/extension/path
   match for an explicit file query (for example a specific PDF) is promoted
   to the top with a small antialiased spark glyph. It is never repeated in a
   lower section. Otherwise the normal section order stands.
 - Keyboard order equals visual order: headers are skipped by Up/Down/Page/
   Home/End, and a mouse click on a header snaps to the nearest result.
+- Empty query: real recent searches (clock icon, `GO` badge, Enter re-runs
+  the search) followed by frequently/recently launched apps, deduplicated by
+  normalized title. Bounded local history only; `Ctrl+Shift+Backspace`, the
+  tray menu or `history=0` clears/disables it. Nothing is ever fabricated.
 
 ## Selection and action strip
 

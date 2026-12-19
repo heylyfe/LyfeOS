@@ -191,3 +191,35 @@ choices are UI-level `Choice`s built from `SearchHit`), source filter chips,
 footer status rendering, and the scripted GUI test driver. An assistant
 integration replaces all of that with its own interaction model while
 reusing every type above.
+
+## Jarvis integration (deferred)
+
+Jarvis does not exist in this repository yet, so nothing here integrates with
+it. No AI model, voice assistant, network client or prompt handling is
+implemented in Search, and this document is only the minimal typed contract
+for when Jarvis exists:
+
+```rust
+// The caller builds a request and owns cancellation.
+let request = SearchRequest::new(user_text)
+    .with_limit(20)
+    .with_sources(SourceMask::ALL);
+let cancel = CancelSource::new();
+
+// Fast synchronous portion (apps, settings, recents).
+let local: Vec<SearchHit> = service.search_local(&request);
+
+// File portion on a worker thread, streaming typed updates.
+let searcher = service.file_searcher();          // Clone + Send
+let token = cancel.token();
+searcher.search(&request, &token, &mut |update: FileUpdate| { /* ... */ });
+
+// Activation is a value, never an execution.
+let action: Action = service.activate(&chosen_hit);
+```
+
+The contract: typed inputs (`SearchRequest`), typed outputs (`SearchHit`,
+`FileUpdate`), cooperative cancellation (`CancelToken`), and `Action` values
+the caller executes under its own permission, consent and audit model.
+`search_core` stays deterministic and side-effect free; Jarvis would own the
+conversation, permissions and logging layers.

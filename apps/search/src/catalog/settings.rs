@@ -230,6 +230,7 @@ mod tests {
             match &item.action {
                 Action::OpenUri(uri) => assert!(uri.contains(':'), "{uri}"),
                 Action::OpenPath(path) => assert!(!path.as_os_str().is_empty()),
+                Action::SetQuery(query) => assert!(!query.is_empty()),
             }
         }
     }

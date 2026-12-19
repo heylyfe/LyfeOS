@@ -14,6 +14,13 @@ prototype** (P0), not yet an integrated OS component.
 - Sectioned results (Apps → Settings → Folders → Files, empty sections
   omitted) with an adaptive **Best match** section for exact file queries;
   exact filename/path/extension matches get explicit ranking boosts.
+- Empty query shows real recent searches and frequently/recently launched
+  apps (bounded local history, deduplicated, clearable and disableable) -
+  never fabricated entries.
+- Optional **storage snapshot** support: streams a versioned read-only feed
+  exported from Explorer's storage engine (no second index, no elevation);
+  falls back to Everything or the bounded scan when it is absent, stale or
+  unreadable.
 - File search uses a running [Everything](https://www.voidtools.com/) index
   when present (documented WM_COPYDATA IPC, nothing bundled); otherwise a
   bounded, cancellable quick scan runs only while a query is active.
@@ -81,6 +88,7 @@ Verified against `on_key` in `src/ui/app.rs`.
 | `Delete` (list focused) | Copy the selected path to the clipboard — deliberately *not* a delete |
 | `Ctrl+C` (list focused) | Copy the selected path to the clipboard |
 | `Ctrl+1` / `Ctrl+2` / `Ctrl+3` / `Ctrl+4` | Filter: all / apps / settings / files |
+| `Ctrl+Shift+Backspace` | Clear local search/launch history |
 | typing (list focused) | Jumps back to the input and types there |
 
 The action strip (opened with `Tab`) offers: Open, Reveal in Explorer, Copy
@@ -110,6 +118,9 @@ Verified against `src/ui/config.rs`:
 | `everything` | `1` | use a running Everything index when available |
 | `file_scan` | `1` | allow the bounded quick scan as fallback |
 | `recent` | `1` | include recent items in local results |
+| `history` | `1` | remember searches/launches for the empty-query view (0 disables and hides it) |
+| `storage_feed` | *(empty)* | path to a versioned read-only storage feed exported from Explorer's storage engine |
+| `storage_max_age_hours` | `24` | reject feeds older than this (0 = no age check) |
 
 Booleans accept `1/0`, `true/false`, `yes/no`, `on/off`.
 
@@ -136,9 +147,11 @@ Two targets in one crate (`Cargo.toml`):
     path completion (`path.rs`);
   - `engine.rs` — `SearchService` (local results + activation) and
     `FileSearcher` (`Clone + Send`, streams `FileUpdate`s on a worker thread);
-  - `rank.rs` — internal-path downranking and app-title normalization;
+  - `rank.rs` — internal-path downranking, app-title normalization and the
+    shared exact filename/path/extension boost;
+  - `storage_feed.rs` — versioned read-only Explorer storage feed adapter;
   - `cancel.rs` — generation-based `CancelSource` / `CancelToken`;
-  - `history.rs` — local usage history.
+  - `history.rs` — bounded local usage history (searches + launches).
 - **`lyfe-search`** (Win32 binary, `src/main.rs`, `src/ui/`) — borderless
   top-most tool window, standard `EDIT` input, owner-drawn variable-height
   `LISTBOX` (`LBS_OWNERDRAWVARIABLE | LBS_HASSTRINGS`), global hotkey, tray
@@ -160,12 +173,17 @@ Decided per query before any work starts (`FileSearcher::source`):
    (Everything 1.4/1.5a IPC classes). Nothing is installed, bundled or
    indexed by Search itself. If Everything disappears mid-query, the scan
    fallback takes over.
-3. **Quick scan** — otherwise, if enabled: a bounded, cancellable walk over
+3. **Storage snapshot** - if `storage_feed` is configured and fresh: stream
+   the versioned read-only feed from Explorer's storage engine. Search never
+   builds or persists an index; it reads the snapshot with cancellation and
+   falls back if it is missing, stale, unreadable or an unsupported version.
+   See [STORAGE_ADAPTER.md](STORAGE_ADAPTER.md).
+4. **Quick scan** - otherwise, if enabled: a bounded, cancellable walk over
    the configured roots (default 300 ms budget, 150,000 entries max, depth
    24, 4 workers; skips `node_modules`, `.git`, `Windows`, `Program Files`,
    `AppData`, etc.). It runs only while a query is active, persists nothing,
    and reports `partial` status honestly when the budget cut it short.
-4. **Off** — empty query or files filtered out: no file work at all.
+5. **Off** - empty query or files filtered out: no file work at all.
 
 The footer always shows which backend answered (`Everything index`,
 `quick scan`, `path`, `off`) plus status (`idle/searching/partial/ready/
@@ -202,10 +220,10 @@ cargo bench --bench search_bench   # prints Markdown benchmark tables
   window is created but never shown (`--show` exists only for explicit manual
   demos), and screenshots render offscreen. Scripted runs use a per-process
   instance name; the suite is still run serially for stable timing.
-- Verified on this checkout (2026-12-19, cargo 1.99.1): `cargo test` → 186
-  passed, 0 failed (91 core + 79 UI + 5 Everything IPC + 5 GUI + 1 keyboard
-  navigation GUI + 5 ranking edge cases). Headless query latency p50 2 ms /
-  p95 4 ms; hidden idle 9.62 MB working set at 0% CPU (see
+- Verified on this checkout (2026-12-19, cargo 1.99.1): the full suite passes
+  headlessly (core library, storage feed adapter, UI units, Everything IPC,
+  end-to-end GUI, keyboard navigation and ranking edge cases). Headless query
+  latency p50 2 ms / p95 4 ms; hidden idle 9.71 MB working set at 0% CPU (see
   [BENCHMARKS.md](BENCHMARKS.md)).
 
 ## Packaging
@@ -221,8 +239,13 @@ and ship in the package — they are deliberately not committed to Git. See
 
 - Prototype status: no installer, no auto-start registration, no settings UI
   (edit `config.txt` directly).
-- Without Everything, file search is a bounded fallback: expect `partial`
-  results on large roots; it is not a full-disk index.
+- Without Everything or a storage feed, file search is a bounded fallback:
+  expect `partial` results on large roots; it is not a full-disk index.
+- The Explorer storage integration consumes an exported feed. Explorer's
+  current snapshot cache is internal and the storage crate is unmerged, so no
+  exporter exists yet; the adapter contract is tested with synthetic feeds
+  (see [STORAGE_ADAPTER.md](STORAGE_ADAPTER.md)). Search never links or
+  modifies the Explorer checkout.
 - The settings catalog is curated and static — new Windows settings pages
   must be added to `src/catalog/settings.rs`.
 - App discovery is a bounded directory walk refreshed on demand (reused for
@@ -241,6 +264,9 @@ and ship in the package — they are deliberately not committed to Git. See
 - Accessibility: full keyboard operation, high-contrast support and listbox
   text exposure are in place, but there is no custom UI Automation provider
   (see [DESIGN.md](DESIGN.md) for the gap list).
+- Jarvis integration is deferred until Jarvis exists; only the typed contract
+  is documented ([SEARCH_API.md](SEARCH_API.md)). No AI, voice or network code
+  is included.
 
 ## Install / uninstall
 

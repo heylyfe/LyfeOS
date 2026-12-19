@@ -21,6 +21,7 @@ use crate::providers::everything::{EverythingClient, EverythingError};
 use crate::providers::filescan::{self, FileScanConfig};
 use crate::providers::path;
 use crate::query::Query;
+use crate::storage_feed::{StorageFeed, StorageFeedError};
 
 #[derive(Clone, Debug)]
 pub struct SearchConfig {
@@ -29,6 +30,11 @@ pub struct SearchConfig {
     pub enable_everything: bool,
     pub enable_file_scan: bool,
     pub file_result_limit: usize,
+    /// Optional versioned read-only feed exported from Explorer's storage
+    /// snapshot. Search streams it and persists nothing.
+    pub storage_feed: Option<PathBuf>,
+    /// Reject feeds older than this (None = no age check).
+    pub storage_max_age: Option<std::time::Duration>,
 }
 
 impl Default for SearchConfig {
@@ -42,6 +48,8 @@ impl Default for SearchConfig {
             enable_everything: true,
             enable_file_scan: true,
             file_result_limit: 40,
+            storage_feed: None,
+            storage_max_age: Some(std::time::Duration::from_secs(24 * 3600)),
         }
     }
 }
@@ -50,6 +58,7 @@ impl Default for SearchConfig {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileSourceKind {
     Everything,
+    Storage,
     Scan,
     Path,
     Disabled,
@@ -59,6 +68,7 @@ impl FileSourceKind {
     pub fn label(self) -> &'static str {
         match self {
             FileSourceKind::Everything => "Everything index",
+            FileSourceKind::Storage => "storage snapshot",
             FileSourceKind::Scan => "quick scan",
             FileSourceKind::Path => "path",
             FileSourceKind::Disabled => "off",
@@ -120,6 +130,9 @@ impl FileSearcher {
         }
         if self.is_everything_available() {
             return FileSourceKind::Everything;
+        }
+        if self.config.storage_feed.is_some() {
+            return FileSourceKind::Storage;
         }
         if self.config.enable_file_scan && !self.config.files.roots.is_empty() {
             FileSourceKind::Scan
@@ -202,6 +215,51 @@ impl FileSearcher {
                         }
                     }
                 }
+            }
+        }
+
+        if kind == FileSourceKind::Storage {
+            if let Some(feed_path) = &self.config.storage_feed {
+                match StorageFeed::open(feed_path, self.config.storage_max_age) {
+                    Ok(feed) => match feed.search(&query, self.config.file_result_limit, cancel) {
+                        Ok(outcome) => {
+                            sink(FileUpdate::Hits(outcome.hits));
+                            let elapsed_ms = started.elapsed().as_millis() as u64;
+                            sink(FileUpdate::Done {
+                                status: ProviderStatus::Ready,
+                                scanned: outcome.scanned as usize,
+                                elapsed_ms,
+                                source: FileSourceKind::Storage,
+                            });
+                            return ProviderStatus::Ready;
+                        }
+                        Err(StorageFeedError::Cancelled) => {
+                            let status = ProviderStatus::Partial;
+                            sink(FileUpdate::Done {
+                                status,
+                                scanned: 0,
+                                elapsed_ms: started.elapsed().as_millis() as u64,
+                                source: FileSourceKind::Storage,
+                            });
+                            return status;
+                        }
+                        Err(_) => {}
+                    },
+                    Err(_) => {}
+                }
+            }
+            // Missing/stale/unreadable/unsupported feed: keep the fallback.
+            if self.config.enable_file_scan && !self.config.files.roots.is_empty() {
+                kind = FileSourceKind::Scan;
+            } else {
+                let status = ProviderStatus::Unavailable;
+                sink(FileUpdate::Done {
+                    status,
+                    scanned: 0,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                    source: FileSourceKind::Storage,
+                });
+                return status;
             }
         }
 
@@ -407,6 +465,7 @@ mod tests {
                 history_path: None,
                 include_path_apps: false,
                 include_recent: false,
+                include_history: true,
                 recent_limit: 0,
             },
             files: FileScanConfig {
@@ -417,6 +476,8 @@ mod tests {
             enable_everything: false,
             enable_file_scan: true,
             file_result_limit: 10,
+            storage_feed: None,
+            storage_max_age: None,
         };
         SearchService::new(config)
     }
@@ -536,6 +597,100 @@ mod tests {
     fn file_searcher_is_send_and_cloneable() {
         fn assert_send<T: Send + Clone>() {}
         assert_send::<FileSearcher>();
+    }
+
+    fn unix_now() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    }
+
+    fn storage_service(root: &PathBuf, feed: PathBuf, max_age: Option<std::time::Duration>) -> SearchService {
+        let config = SearchConfig {
+            catalog: CatalogConfig {
+                app_roots: Vec::new(),
+                path_dirs: Vec::new(),
+                recent_dir: None,
+                history_path: None,
+                include_path_apps: false,
+                include_recent: false,
+                include_history: true,
+                recent_limit: 0,
+            },
+            files: FileScanConfig {
+                roots: vec![root.clone()],
+                budget: std::time::Duration::from_secs(5),
+                ..FileScanConfig::default()
+            },
+            enable_everything: false,
+            enable_file_scan: true,
+            file_result_limit: 10,
+            storage_feed: Some(feed),
+            storage_max_age: max_age,
+        };
+        SearchService::new(config)
+    }
+
+    #[test]
+    fn storage_feed_is_used_before_scan() {
+        let root = temp_root("storage");
+        let target = root.join("docs").join("report.pdf");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, b"x").unwrap();
+        let feed = root.join("feed.txt");
+        std::fs::write(
+            &feed,
+            format!(
+                "LYFE-STORAGE-FEED 1\ngeneration {}\nentry f\t10\t0\t{}\n",
+                unix_now(),
+                target.display()
+            ),
+        )
+        .unwrap();
+        let service = storage_service(&root, feed, Some(std::time::Duration::from_secs(3600)));
+        let (hits, status, source) = collect(&service, &SearchRequest::new("report"));
+        assert_eq!(source, FileSourceKind::Storage);
+        assert_eq!(status, ProviderStatus::Ready);
+        assert!(hits.iter().any(|h| h.title() == "report.pdf"));
+        assert!(hits[0].item.path.is_some());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stale_storage_feed_falls_back_to_scan() {
+        let root = temp_root("stale");
+        std::fs::write(root.join("report-scan.txt"), b"x").unwrap();
+        let feed = root.join("feed.txt");
+        std::fs::write(
+            &feed,
+            format!(
+                "LYFE-STORAGE-FEED 1\ngeneration {}\nentry f\t10\t0\t{}\n",
+                unix_now().saturating_sub(7200),
+                root.join("report.pdf").display()
+            ),
+        )
+        .unwrap();
+        let service = storage_service(&root, feed, Some(std::time::Duration::from_secs(3600)));
+        let (hits, status, source) = collect(&service, &SearchRequest::new("report"));
+        assert_eq!(source, FileSourceKind::Scan, "stale snapshot must not be served");
+        assert_eq!(status, ProviderStatus::Ready);
+        assert!(hits.iter().any(|h| h.title() == "report-scan.txt"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unsupported_storage_feed_falls_back_to_scan() {
+        let root = temp_root("feedversion");
+        std::fs::write(root.join("report-scan.txt"), b"x").unwrap();
+        let feed = root.join("feed.txt");
+        std::fs::write(&feed, "LYFE-STORAGE-FEED 99\nentry f\t10\t0\tC:\\nope.pdf\n").unwrap();
+        let service = storage_service(&root, feed, None);
+        let (hits, status, source) = collect(&service, &SearchRequest::new("report"));
+        assert_eq!(source, FileSourceKind::Scan);
+        assert_eq!(status, ProviderStatus::Ready);
+        assert!(hits.iter().any(|h| h.title() == "report-scan.txt"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

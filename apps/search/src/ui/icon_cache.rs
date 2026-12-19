@@ -278,13 +278,14 @@ fn settings_icon() -> Option<PathBuf> {
 /// per-extension, folders share one icon.
 fn key_for_hit(hit: &SearchHit) -> Option<IconKey> {
     match hit.source() {
+        Source::Search => None,
         Source::App => hit
             .item
             .path
             .clone()
             .or_else(|| match &hit.item.action {
                 Action::OpenPath(path) => Some(path.clone()),
-                Action::OpenUri(_) => None,
+                Action::OpenUri(_) | Action::SetQuery(_) => None,
             })
             .map(IconKey::Path),
         Source::Setting => settings_icon().map(IconKey::Path),

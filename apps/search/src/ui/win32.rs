@@ -75,6 +75,7 @@ pub const WM_APP_SCREENSHOT: u32 = WM_APP + 16;
 pub const WM_APP_TEST_QUIT: u32 = WM_APP + 17;
 pub const WM_APP_FILTER: u32 = WM_APP + 18;
 pub const WM_APP_ICON: u32 = WM_APP + 19;
+pub const WM_APP_CLEAR_HISTORY: u32 = WM_APP + 20;
 
 // Window styles.
 pub const WS_OVERLAPPED: u32 = 0x0000_0000;

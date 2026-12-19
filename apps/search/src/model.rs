@@ -16,10 +16,18 @@ pub enum Source {
     File,
     /// A directory on disk.
     Folder,
+    /// A recent search query (empty-query view only).
+    Search,
 }
 
 impl Source {
-    pub const ALL: [Source; 4] = [Source::App, Source::Setting, Source::File, Source::Folder];
+    pub const ALL: [Source; 5] = [
+        Source::App,
+        Source::Setting,
+        Source::File,
+        Source::Folder,
+        Source::Search,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -27,6 +35,7 @@ impl Source {
             Source::Setting => "Setting",
             Source::File => "File",
             Source::Folder => "Folder",
+            Source::Search => "Search",
         }
     }
 
@@ -37,6 +46,7 @@ impl Source {
             Source::Setting => "SET",
             Source::File => "FILE",
             Source::Folder => "DIR",
+            Source::Search => "GO",
         }
     }
 
@@ -53,6 +63,8 @@ pub enum Action {
     OpenPath(PathBuf),
     /// Open a URI such as `ms-settings:display`.
     OpenUri(String),
+    /// Put this text in the search box and search again (recent searches).
+    SetQuery(String),
 }
 
 impl Action {
@@ -60,6 +72,7 @@ impl Action {
         match self {
             Action::OpenPath(path) => path.display().to_string(),
             Action::OpenUri(uri) => uri.clone(),
+            Action::SetQuery(query) => query.clone(),
         }
     }
 }
@@ -146,8 +159,9 @@ impl SourceMask {
     const APP: u8 = 1 << 0;
     const SETTING: u8 = 1 << 1;
     const FILE: u8 = 1 << 2;
+    const SEARCH: u8 = 1 << 3;
 
-    pub const ALL: SourceMask = SourceMask(Self::APP | Self::SETTING | Self::FILE);
+    pub const ALL: SourceMask = SourceMask(Self::APP | Self::SETTING | Self::FILE | Self::SEARCH);
     pub const NONE: SourceMask = SourceMask(0);
     pub const APPS: SourceMask = SourceMask(Self::APP);
     pub const SETTINGS: SourceMask = SourceMask(Self::SETTING);
@@ -158,6 +172,7 @@ impl SourceMask {
             Source::App => Self::APP,
             Source::Setting => Self::SETTING,
             Source::File | Source::Folder => Self::FILE,
+            Source::Search => Self::SEARCH,
         }
     }
 

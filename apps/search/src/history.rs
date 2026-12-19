@@ -13,7 +13,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::model::{Action, SearchItem, Source};
 
 pub const MAX_ENTRIES: usize = 128;
+pub const MAX_QUERIES: usize = 32;
 const FORMAT: &str = "v1";
+const QUERY_FORMAT: &str = "q1";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryEntry {
@@ -26,10 +28,21 @@ pub struct HistoryEntry {
     pub last_used: u64,
 }
 
+/// A remembered search query. Queries are stored separately from launched
+/// items and are capped much lower: a handful of recent searches is useful,
+/// a long list is clutter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueryEntry {
+    pub text: String,
+    pub count: u32,
+    pub last_used: u64,
+}
+
 #[derive(Debug, Default)]
 pub struct History {
     path: Option<PathBuf>,
     entries: BTreeMap<String, HistoryEntry>,
+    queries: BTreeMap<String, QueryEntry>,
     dirty: bool,
 }
 
@@ -38,6 +51,7 @@ impl History {
         let mut history = Self {
             path,
             entries: BTreeMap::new(),
+            queries: BTreeMap::new(),
             dirty: false,
         };
         if let Some(path) = history.path.clone() {
@@ -60,6 +74,8 @@ impl History {
             }
             if let Some(entry) = parse_line(line) {
                 self.entries.insert(entry.id.clone(), entry);
+            } else if let Some(query) = parse_query_line(line) {
+                self.queries.insert(query.text.clone(), query);
             }
         }
     }
@@ -68,8 +84,73 @@ impl History {
         self.entries.len()
     }
 
+    pub fn query_len(&self) -> usize {
+        self.queries.len()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    /// Remember a committed search query (2..=200 chars), capped separately
+    /// from launched items.
+    pub fn record_query(&mut self, text: &str) {
+        let text = text.trim();
+        if text.chars().count() < 2 {
+            return;
+        }
+        let text: String = text.chars().take(200).collect();
+        let now = unix_now();
+        let entry = self.queries.entry(text.clone()).or_insert_with(|| QueryEntry {
+            text,
+            count: 0,
+            last_used: now,
+        });
+        entry.count = entry.count.saturating_add(1);
+        entry.last_used = now;
+        self.evict_queries();
+        self.dirty = true;
+    }
+
+    fn evict_queries(&mut self) {
+        while self.queries.len() > MAX_QUERIES {
+            let victim = self
+                .queries
+                .values()
+                .min_by_key(|e| (e.last_used, e.count, e.text.clone()))
+                .map(|e| e.text.clone());
+            match victim {
+                Some(text) => {
+                    self.queries.remove(&text);
+                }
+                None => break,
+            }
+        }
+    }
+
+    /// Recent searches as ready-to-display items (newest first).
+    pub fn recent_queries(&self, limit: usize) -> Vec<SearchItem> {
+        let mut queries: Vec<&QueryEntry> = self.queries.values().collect();
+        queries.sort_by(|a, b| {
+            b.last_used
+                .cmp(&a.last_used)
+                .then_with(|| b.count.cmp(&a.count))
+                .then_with(|| a.text.cmp(&b.text))
+        });
+        queries
+            .into_iter()
+            .take(limit)
+            .map(|query| {
+                SearchItem::new(
+                    format!("search:{}", query.text.to_ascii_lowercase()),
+                    query.text.clone(),
+                    "Recent search",
+                    Source::Search,
+                    Action::SetQuery(query.text.clone()),
+                )
+                .with_keywords(vec!["recent".into(), "search".into()])
+            })
+            .collect()
     }
 
     pub fn record(&mut self, item: &SearchItem) {
@@ -173,6 +254,10 @@ impl History {
             body.push_str(&format_line(entry));
             body.push('\n');
         }
+        for query in self.queries.values() {
+            body.push_str(&format_query_line(query));
+            body.push('\n');
+        }
         let tmp = path.with_extension("tmp");
         {
             let mut file = fs::File::create(&tmp)?;
@@ -190,14 +275,38 @@ impl History {
 
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.queries.clear();
         self.dirty = true;
     }
+}
+
+fn format_query_line(q: &QueryEntry) -> String {
+    [
+        QUERY_FORMAT.to_string(),
+        q.count.to_string(),
+        q.last_used.to_string(),
+        escape(&q.text),
+    ]
+    .join("\t")
+}
+
+fn parse_query_line(line: &str) -> Option<QueryEntry> {
+    let fields: Vec<&str> = line.split('\t').collect();
+    if fields.len() != 4 || fields[0] != QUERY_FORMAT {
+        return None;
+    }
+    Some(QueryEntry {
+        count: fields[1].parse().ok()?,
+        last_used: fields[2].parse().ok()?,
+        text: unescape(fields[3]),
+    })
 }
 
 fn format_line(e: &HistoryEntry) -> String {
     let (kind, target) = match &e.action {
         Action::OpenPath(path) => ("path", path.display().to_string()),
         Action::OpenUri(uri) => ("uri", uri.clone()),
+        Action::SetQuery(query) => ("query", query.clone()),
     };
     [
         FORMAT.to_string(),
@@ -225,11 +334,13 @@ fn parse_line(line: &str) -> Option<HistoryEntry> {
         "set" => Source::Setting,
         "file" => Source::File,
         "dir" => Source::Folder,
+        "go" => Source::Search,
         _ => return None,
     };
     let action = match fields[7] {
         "path" => Action::OpenPath(PathBuf::from(unescape(fields[8]))),
         "uri" => Action::OpenUri(unescape(fields[8])),
+        "query" => Action::SetQuery(unescape(fields[8])),
         _ => return None,
     };
     Some(HistoryEntry {
@@ -249,6 +360,7 @@ fn source_code(source: Source) -> &'static str {
         Source::Setting => "set",
         Source::File => "file",
         Source::Folder => "dir",
+        Source::Search => "go",
     }
 }
 
@@ -388,5 +500,53 @@ mod tests {
             h.record(&item(&format!("app:{i}"), "x"));
         }
         assert_eq!(h.len(), MAX_ENTRIES);
+    }
+
+    #[test]
+    fn queries_are_recorded_capped_and_ordered() {
+        let mut h = History::in_memory();
+        h.record_query("a"); // too short: ignored
+        h.record_query("chrome");
+        h.record_query("display");
+        h.record_query("chrome");
+        assert_eq!(h.query_len(), 2);
+        let recent = h.recent_queries(5);
+        assert_eq!(recent[0].title, "chrome", "higher count, newest first");
+        assert_eq!(recent[0].source, Source::Search);
+        assert!(matches!(recent[0].action, Action::SetQuery(_)));
+        for i in 0..(MAX_QUERIES + 10) {
+            h.record_query(&format!("query {i}"));
+        }
+        assert_eq!(h.query_len(), MAX_QUERIES);
+    }
+
+    #[test]
+    fn queries_and_items_round_trip_together() {
+        let dir = std::env::temp_dir().join(format!("lyfe-search-qhistory-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("history.txt");
+        {
+            let mut h = History::load(Some(path.clone()));
+            h.record(&item("app:test", "Test"));
+            h.record_query("display settings");
+            h.save().unwrap();
+        }
+        let h = History::load(Some(path));
+        assert_eq!(h.len(), 1);
+        assert_eq!(h.query_len(), 1);
+        assert_eq!(h.recent_queries(1)[0].title, "display settings");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_removes_items_and_queries() {
+        let mut h = History::in_memory();
+        h.record(&item("app:test", "Test"));
+        h.record_query("display");
+        h.clear();
+        assert_eq!(h.len(), 0);
+        assert_eq!(h.query_len(), 0);
+        assert!(h.recent(5).is_empty());
+        assert!(h.recent_queries(5).is_empty());
     }
 }

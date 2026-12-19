@@ -35,6 +35,7 @@ fn service(roots: Vec<PathBuf>) -> SearchService {
             history_path: None,
             include_path_apps: false,
             include_recent: false,
+            include_history: true,
             recent_limit: 0,
         },
         files: FileScanConfig {
@@ -45,6 +46,8 @@ fn service(roots: Vec<PathBuf>) -> SearchService {
         enable_everything: false,
         enable_file_scan: true,
         file_result_limit: 20,
+        storage_feed: None,
+        storage_max_age: None,
     };
     SearchService::new(config)
 }

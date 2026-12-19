@@ -144,8 +144,18 @@ $sampleConfig = @"
 # Enable the bounded local file-system scan provider (1) or disable it (0).
 #file_scan=1
 
-# Include recently launched items at the top of empty-query results (1/0).
+# Include the shell's recent documents in local matching (1/0).
 #recent=1
+
+# Remember searches and launches for the empty-query view (1/0).
+#history=1
+
+# Optional versioned read-only storage feed exported from Explorer's
+# storage engine. Search streams it and never builds a second index.
+#storage_feed=D:\LyfeOS\dist\storage-feed.txt
+
+# Reject a storage feed older than this many hours (0 = no age check).
+#storage_max_age_hours=24
 "@
 # Write without BOM: the Rust config parser does not strip U+FEFF, and a BOM
 # on the first line would make the key unparseable.
@@ -161,7 +171,8 @@ $docCandidates = @(
     @{ Name = 'DESIGN.md';        Paths = @((Join-Path $appDir 'DESIGN.md')) },
     @{ Name = 'SEARCH_API.md';    Paths = @((Join-Path $appDir 'SEARCH_API.md')) },
     @{ Name = 'THIRD_PARTY.md';   Paths = @((Join-Path $appDir 'THIRD_PARTY.md')) },
-    @{ Name = 'BENCHMARKS.md';    Paths = @((Join-Path $appDir 'BENCHMARKS.md')) }
+    @{ Name = 'BENCHMARKS.md';    Paths = @((Join-Path $appDir 'BENCHMARKS.md')) },
+    @{ Name = 'STORAGE_ADAPTER.md'; Paths = @((Join-Path $appDir 'STORAGE_ADAPTER.md')) }
 )
 
 foreach ($doc in $docCandidates) {

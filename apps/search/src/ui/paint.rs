@@ -284,7 +284,11 @@ impl App {
             x = rect.right + self.s(5);
         }
 
-        let hints = "↑↓ move · Enter open · Tab actions · Esc hide";
+        let hints = if self.query.is_empty() && !self.grouped.hits.is_empty() {
+            "↑↓ move · Enter open · Ctrl+Shift+Bksp clear"
+        } else {
+            "↑↓ move · Enter open · Tab actions · Esc hide"
+        };
         let hints_w = paint.text_width(self.fonts.footer, hints);
         let hints_left = footer.right - pad - hints_w;
         // At high DPI (or narrow windows) the footer cannot hold chips,
