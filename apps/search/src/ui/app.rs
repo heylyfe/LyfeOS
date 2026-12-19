@@ -295,13 +295,7 @@ impl App {
         } else {
             None
         };
-        let service = SearchService::new(search_config).with_everything(everything.clone());
-        options.log.write(format!(
-            "HISTORY path={:?} items={} queries={}",
-            service.catalog().history.path(),
-            service.catalog().history.len(),
-            service.catalog().history.query_len()
-        ));
+        let service = SearchService::deferred(search_config).with_everything(everything.clone());
         let high_contrast = detect_high_contrast();
         let theme = detect_theme(options.config.theme, high_contrast);
         let mut app = Self {
@@ -369,9 +363,22 @@ impl App {
         app
     }
 
-    /// Create child controls, theme, hotkey and tray. Called once after the
-    /// window's `GWLP_USERDATA` points at this App.
     pub fn start(&mut self) {
+        unsafe {
+            self.taskbar_created = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
+        }
+        self.register_hotkey();
+        if self.config.tray && !self.test_mode {
+            self.add_tray();
+        }
+    }
+
+    // Hidden startup only needs the message window, hotkey and optional tray.
+    // Delay native controls, initial results and painting until first use.
+    fn ensure_controls(&mut self) {
+        if self.edit != 0 {
+            return;
+        }
         unsafe {
             let edit_class = wide("EDIT");
             self.edit = CreateWindowExW(
@@ -427,13 +434,14 @@ impl App {
             );
             SendMessageW(self.placeholder, WM_SETFONT, self.fonts.input as usize, 1);
             EnableWindow(self.placeholder, 0);
-            self.taskbar_created = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
         }
+        self.log.write(format!(
+            "HISTORY path={:?} items={} queries={}",
+            self.service.catalog().history.path(),
+            self.service.catalog().history.len(),
+            self.service.catalog().history.query_len()
+        ));
         self.apply_theme();
-        self.register_hotkey();
-        if self.config.tray && !self.test_mode {
-            self.add_tray();
-        }
         self.relayout();
         // Populate the empty-query view (recent searches/apps) immediately.
         self.restart();
@@ -486,6 +494,7 @@ impl App {
     /// Fill the search box as if the user had typed (used by `--query` and
     /// screenshots). EN_CHANGE drives the normal search path.
     pub fn prime_query(&mut self, text: &str) {
+        self.ensure_controls();
         let text = wide(text);
         unsafe { SetWindowTextW(self.edit, text.as_ptr()) };
     }
@@ -653,6 +662,7 @@ impl App {
     }
 
     pub fn show(&mut self) {
+        self.ensure_controls();
         if self.visible {
             return;
         }
@@ -681,6 +691,7 @@ impl App {
             return;
         }
         self.visible = false;
+        self.back.destroy();
         self.cancel.cancel();
         self.generation += 1;
         self.actions = None;
@@ -1025,6 +1036,7 @@ impl App {
     }
 
     fn refresh_catalog(&mut self) {
+        self.ensure_controls();
         self.service.catalog_mut().refresh_apps();
         self.service.catalog_mut().refresh_recent();
         let _ = self.service.catalog_mut().history.save();
@@ -1166,6 +1178,7 @@ impl App {
     }
 
     fn clear_history(&mut self) {
+        self.ensure_controls();
         self.service.catalog_mut().clear_history();
         self.notice = Some("history cleared".into());
         self.restart();
@@ -1519,7 +1532,9 @@ impl App {
             let _ = UnregisterHotKey(self.hwnd, HOTKEY_ID);
         }
         self.remove_tray();
-        let _ = self.service.catalog_mut().history.save();
+        if self.edit != 0 {
+            let _ = self.service.catalog_mut().history.save();
+        }
         unsafe {
             DestroyWindow(self.hwnd);
         }
@@ -1863,6 +1878,12 @@ pub unsafe extern "system" fn wnd_proc(
         return DefWindowProcW(hwnd, message, w_param, l_param);
     };
     let app = &mut *app_ptr;
+    if app.test_mode && matches!(message,
+        WM_APP_SYNC | WM_APP_DUMP | WM_APP_LATENCY | WM_APP_SCREENSHOT
+        | WM_APP_FILTER | WM_APP_CLEAR_HISTORY
+    ) {
+        app.ensure_controls();
+    }
     match message {
         WM_NULL => 0,
         WM_CLOSE => {

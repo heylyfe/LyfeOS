@@ -364,14 +364,21 @@ impl FileSearcher {
 }
 
 pub struct SearchService {
-    catalog: Catalog,
+    catalog: std::sync::OnceLock<Catalog>,
     config: SearchConfig,
     files: FileSearcher,
 }
 
 impl SearchService {
     pub fn new(config: SearchConfig) -> Self {
-        let catalog = Catalog::load(config.catalog.clone());
+        let service = Self::deferred(config);
+        service.catalog();
+        service
+    }
+
+    /// Hidden launchers need no catalog until the first interaction.
+    pub fn deferred(config: SearchConfig) -> Self {
+        let catalog = std::sync::OnceLock::new();
         let files = FileSearcher::new(config.clone(), None);
         Self {
             catalog,
@@ -392,11 +399,12 @@ impl SearchService {
     }
 
     pub fn catalog(&self) -> &Catalog {
-        &self.catalog
+        self.catalog.get_or_init(|| Catalog::load(self.config.catalog.clone()))
     }
 
     pub fn catalog_mut(&mut self) -> &mut Catalog {
-        &mut self.catalog
+        self.catalog();
+        self.catalog.get_mut().expect("initialized above")
     }
 
     pub fn config(&self) -> &SearchConfig {
@@ -419,7 +427,7 @@ impl SearchService {
     /// Fast, synchronous portion: apps, settings and recent items.
     pub fn search_local(&self, request: &SearchRequest) -> Vec<SearchHit> {
         let query = Query::parse(&request.query);
-        self.catalog.search(&query, request.sources, request.limit)
+        self.catalog().search(&query, request.sources, request.limit)
     }
 
     /// Slow portion, kept for callers that do not need their own worker.
@@ -435,7 +443,7 @@ impl SearchService {
     /// Record the launch and hand back the action to execute. The UI decides
     /// when to actually run it (and tests use `--dry-run`).
     pub fn activate(&mut self, hit: &SearchHit) -> Action {
-        self.catalog.record_activation(hit);
+        self.catalog_mut().record_activation(hit);
         hit.item.action.clone()
     }
 }
@@ -630,6 +638,18 @@ mod tests {
             storage_max_age: max_age,
         };
         SearchService::new(config)
+    }
+
+    #[test]
+    fn deferred_catalog_waits_for_local_search() {
+        let root = temp_root("deferred");
+        let config = service(&root).config().clone();
+        let service = SearchService::deferred(config);
+        let _ = service.file_searcher();
+        assert!(service.catalog.get().is_none());
+        let _ = service.search_local(&SearchRequest::new(""));
+        assert!(service.catalog.get().is_some());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
