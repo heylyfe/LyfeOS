@@ -515,3 +515,31 @@ extern "system" {
     pub fn SafeArrayPutElement(array: UiaPtr, index: *const i32, value: UiaPtr) -> i32;
     pub fn SafeArrayDestroy(array: UiaPtr) -> i32;
 }
+
+#[link(name = "gdi32")]
+extern "system" {
+    pub fn RoundRect(hdc: HDC, left: i32, top: i32, right: i32, bottom: i32, w: i32, h: i32) -> i32;
+    pub fn CreateRoundRectRgn(
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+        w: i32,
+        h: i32,
+    ) -> isize;
+}
+
+#[link(name = "user32")]
+extern "system" {
+    pub fn DrawIconEx(
+        hdc: HDC,
+        x: i32,
+        y: i32,
+        icon: isize,
+        w: i32,
+        h: i32,
+        step: u32,
+        background: isize,
+        flags: u32,
+    ) -> i32;
+}

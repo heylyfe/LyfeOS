@@ -37,6 +37,15 @@ const LILAC: u32 = rgb(0xC4, 0xB5, 0xED);
 const WHITE: u32 = rgb(0xFF, 0xFF, 0xFF);
 const MUTED: u32 = rgb(0x6B, 0x6B, 0x72);
 const DANGER: u32 = rgb(0xB3, 0x2D, 0x2D);
+// Approved pastel category colors (owner-approved palette, 2026-12-19).
+const SAKURA_C: u32 = rgb(0xEB, 0xC9, 0xDD);
+const LAVENDER_C: u32 = rgb(0xD8, 0xCE, 0xF4);
+const SKY_C: u32 = rgb(0xC3, 0xDD, 0xF8);
+const MINT_C: u32 = rgb(0xC8, 0xE7, 0xD8);
+const PEACH_C: u32 = rgb(0xF5, 0xD5, 0xC2);
+const BUTTER_C: u32 = rgb(0xF6, 0xE8, 0xB4);
+const PERIWINKLE_C: u32 = rgb(0xBF, 0xC8, 0xF2);
+const ROSE_C: u32 = rgb(0xCB, 0x75, 0x8D);
 const ROW_H_BASE: i32 = 26;
 const TAB_H_BASE: i32 = 34;
 const NAV_H_BASE: i32 = 40;
@@ -218,6 +227,8 @@ impl Selection {
 
 struct Pane {
     path: PathBuf,
+    /// True when the pane shows the home page instead of a folder listing.
+    home: bool,
     raw: Vec<Entry>,
     entries: Vec<Entry>,
     groups: Vec<(DateGroup, usize, usize)>,
@@ -237,6 +248,7 @@ impl Pane {
     fn new(path: PathBuf) -> Pane {
         Pane {
             path: path.clone(),
+            home: false,
             raw: Vec::new(),
             entries: Vec::new(),
             groups: Vec::new(),
@@ -251,6 +263,12 @@ impl Pane {
             loading: false,
             reselect: None,
         }
+    }
+
+    fn new_home() -> Pane {
+        let mut p = Pane::new(PathBuf::new());
+        p.home = true;
+        p
     }
 }
 
@@ -291,6 +309,14 @@ enum Action {
     Group(usize, DateGroup),
     TreeCell(usize, usize),
     ScrollPage(usize, i32),
+    /// Sidebar home button.
+    Home,
+    /// Navigate the active pane to an arbitrary path (home cards, drives).
+    OpenPath(PathBuf),
+    /// Show the address field over the breadcrumb strip (edit path on demand).
+    EditPath,
+    /// Cycle the selectable theme accent.
+    CycleAccent,
 }
 
 struct Hit {
@@ -550,6 +576,12 @@ struct App {
     client: RECT,
     edit_rect: RECT,
     filter_rect: RECT,
+    /// Breadcrumb strip in the navigation row (active pane path, clickable).
+    crumb_rect: RECT,
+    /// Whether the address EDIT is shown over the breadcrumb strip.
+    edit_visible: bool,
+    /// Selectable theme accent index (0 = Cobalt default).
+    accent: usize,
     buttons: Vec<Button>,
     tab_hits: Vec<Button>,
     hits: Vec<Hit>,
@@ -958,6 +990,63 @@ impl Gdi {
             SelectObject(self.hdc, old_p);
             DeleteObject(pen);
             SelectObject(self.hdc, old_b);
+        }
+    }
+
+    /// Filled rounded rectangle (radius in pixels, already DPI-scaled by caller).
+    fn fill_round(&mut self, r: RECT, radius: i32, color: u32) {
+        let brush = self.brush(color);
+        let edge = self.map(color);
+        unsafe {
+            let old_b = SelectObject(self.hdc, brush);
+            let pen = CreatePen(PS_SOLID, 1, edge);
+            let old_p = SelectObject(self.hdc, pen);
+            RoundRect(
+                self.hdc,
+                r.left,
+                r.top,
+                r.right,
+                r.bottom,
+                radius * 2,
+                radius * 2,
+            );
+            SelectObject(self.hdc, old_p);
+            DeleteObject(pen);
+            SelectObject(self.hdc, old_b);
+        }
+    }
+
+    /// Rounded rectangle outline.
+    fn frame_round(&mut self, r: RECT, radius: i32, color: u32) {
+        let color = self.map(color);
+        unsafe {
+            let pen = CreatePen(PS_SOLID, 1, color);
+            let old_p = SelectObject(self.hdc, pen);
+            let old_b = SelectObject(self.hdc, GetStockObject(NULL_BRUSH));
+            RoundRect(
+                self.hdc,
+                r.left,
+                r.top,
+                r.right,
+                r.bottom,
+                radius * 2,
+                radius * 2,
+            );
+            SelectObject(self.hdc, old_b);
+            SelectObject(self.hdc, old_p);
+            DeleteObject(pen);
+        }
+    }
+
+    /// Draws a cached native shell icon handle (HICON as usize) centered in r.
+    fn hicon(&mut self, r: RECT, handle: usize, size: i32) {
+        if handle == 0 {
+            return;
+        }
+        let x = r.left + (r.w() - size) / 2;
+        let y = r.top + (r.h() - size) / 2;
+        unsafe {
+            DrawIconEx(self.hdc, x, y, handle as isize, size, size, 0, 0, 0x0003);
         }
     }
 }
@@ -1441,6 +1530,9 @@ impl App {
             client: RECT::default(),
             edit_rect: RECT::default(),
             filter_rect: RECT::default(),
+            crumb_rect: RECT::default(),
+            edit_visible: false,
+            accent: 0,
             buttons: Vec::new(),
             tab_hits: Vec::new(),
             hits: Vec::new(),
@@ -1919,16 +2011,18 @@ impl App {
     fn navigate(&mut self, tab: usize, pane: usize, path: PathBuf) {
         // No filesystem access here: the listing worker validates the path and
         // reports an error. This keeps the UI thread free on slow/offline paths.
-        // Any navigation abandons a pending rename.
+        // Any navigation abandons a pending rename and hides the address field.
         if self.rename_target.take().is_some() {
             self.address_override = None;
             self.sync_address();
         }
+        self.edit_visible = false;
         let prefs = self.folder_prefs.get(&path).copied();
         let p = &mut self.tabs[tab].panes[pane];
-        if p.path == path {
+        if p.path == path && !p.home {
             return;
         }
+        p.home = false;
         p.history.truncate(p.hist_pos + 1);
         p.history.push(path.clone());
         p.hist_pos = p.history.len() - 1;
@@ -1941,6 +2035,36 @@ impl App {
             self.sync_address();
             self.sync_filter();
             self.request_preview();
+        }
+        self.relayout(self.client.w(), self.client.h());
+    }
+
+    /// Switches a pane to the home page (no filesystem access).
+    fn go_home(&mut self, tab: usize, pane: usize) {
+        self.edit_visible = false;
+        if self.rename_target.take().is_some() {
+            self.address_override = None;
+            self.sync_address();
+        }
+        let p = &mut self.tabs[tab].panes[pane];
+        if p.home {
+            return;
+        }
+        p.home = true;
+        p.path = PathBuf::new();
+        p.history.truncate(p.hist_pos + 1);
+        p.history.push(PathBuf::new());
+        p.hist_pos = p.history.len() - 1;
+        p.entries.clear();
+        p.raw.clear();
+        p.groups.clear();
+        p.sel = Selection::default();
+        p.loading = false;
+        if tab == self.active_tab && pane == self.tab().active {
+            self.sync_address();
+            self.sync_filter();
+            self.preview_text.clear();
+            self.preview_path = None;
         }
         self.relayout(self.client.w(), self.client.h());
     }
@@ -1997,13 +2121,17 @@ impl App {
             self.sync_address();
             self.reload_all();
             self.pending_focus_main = true;
+            self.edit_visible = false;
+            self.relayout(self.client.w(), self.client.h());
             return;
         }
         let path = PathBuf::from(text);
         let tab = self.active_tab;
         let pane = self.tab().active;
+        self.edit_visible = false;
         self.navigate(tab, pane, path);
         self.pending_focus_main = true;
+        self.relayout(self.client.w(), self.client.h());
     }
 
     fn new_tab(&mut self) {
@@ -2192,8 +2320,10 @@ impl App {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         self.address_override = Some(name);
+        self.edit_visible = true;
         self.pending_address = true;
         self.pending_focus_edit = true;
+        self.relayout(self.client.w(), self.client.h());
         self.status = "Rename: edit the address field and press Go".to_string();
     }
 
@@ -2266,8 +2396,11 @@ impl App {
                     self.request_preview();
                 }
                 0x4C => {
-                    // L: focus the address bar (applied after the lock)
+                    // L: show and focus the address field (applied after the lock)
+                    self.edit_visible = true;
                     self.pending_focus_edit = true;
+                    self.sync_address();
+                    self.relayout(self.client.w(), self.client.h());
                 }
                 0x46 => {
                     // F: focus the filter
@@ -2364,6 +2497,12 @@ impl App {
             }
             VK_ESCAPE => {
                 self.drag = None;
+                if self.edit_visible {
+                    self.edit_visible = false;
+                    self.address_override = None;
+                    self.sync_address();
+                    self.relayout(self.client.w(), self.client.h());
+                }
                 if let Some(token) = &self.op_cancel {
                     token.cancel();
                     self.status = "Cancelling - please wait".to_string();
@@ -2413,51 +2552,59 @@ impl App {
         let view = self.active_pane().prefs.view;
         let mut buttons: Vec<Button> = Vec::new();
 
-        // Row 2: back / forward / up / refresh, breadcrumb address, search.
-        let mut x = 10;
-        let nav_y = tab_h() + 6;
+        // Row 2: back / forward / up / refresh, interactive breadcrumb strip,
+        // rounded search. The address field appears over the strip only on
+        // demand (Ctrl+L, clicking the strip, or the rename flow).
+        let mut x = 12;
+        let nav_y = tab_h() + 8;
+        let nav_btn = dscale(30);
         let mut nav = |action: Action, icon: Icon, label: &str, buttons: &mut Vec<Button>| {
             buttons.push(Button {
-                rect: RECT::new(x, nav_y, dscale(32), dscale(28)),
+                rect: RECT::new(x, nav_y, nav_btn, nav_btn),
                 action,
                 label: label.to_string(),
                 icon: Some(icon),
                 show_label: false,
             });
-            x += dscale(36);
+            x += nav_btn + dscale(6);
         };
         nav(Action::Back, Icon::Back, "Back", &mut buttons);
         nav(Action::Forward, Icon::Forward, "Forward", &mut buttons);
         nav(Action::Up, Icon::Up, "Up", &mut buttons);
         nav(Action::Refresh, Icon::Refresh, "Refresh", &mut buttons);
-        let edit_x = x + 4;
-        let search_w = (w / 4).clamp(160, 260);
-        let go_w = 28;
-        let edit_w = (w - edit_x - go_w - 10 - search_w - 16).max(120);
-        buttons.push(Button {
-            rect: RECT::new(edit_x + edit_w + 4, nav_y, go_w, 28),
-            action: Action::Go,
-            label: String::new(),
-            icon: Some(Icon::Go),
-            show_label: false,
-        });
-        self.edit_rect = RECT::new(edit_x, tab_h() + 8, edit_w, 24);
-        self.filter_rect = RECT::new(w - search_w - 12, tab_h() + 8, search_w, 24);
+        let search_w = (w / 4).clamp(dscale(180), dscale(280));
+        let go_w = if self.edit_visible { dscale(30) } else { 0 };
+        let crumb_x = x + dscale(6);
+        let crumb_w = (w - crumb_x - search_w - go_w - 24).max(dscale(120));
+        self.crumb_rect = RECT::new(crumb_x, tab_h() + 6, crumb_w, nav_h() - dscale(12));
+        self.edit_rect = self.crumb_rect;
+        if self.edit_visible {
+            buttons.push(Button {
+                rect: RECT::new(crumb_x + crumb_w + dscale(4), nav_y, go_w, nav_btn),
+                action: Action::Go,
+                label: String::new(),
+                icon: Some(Icon::Go),
+                show_label: false,
+            });
+        }
+        self.filter_rect =
+            RECT::new(w - search_w - 12, tab_h() + 8, search_w, nav_h() - dscale(16));
 
-        // Row 3: compact command bar.
+        // Row 3: command bar with generous spacing.
         let cy = tab_h() + nav_h() + 4;
-        let mut cx = 10;
+        let cmd_btn_h = dscale(28);
+        let mut cx = 12;
         let mut cmd =
             |action: Action, icon: Icon, label: &str, width: i32, buttons: &mut Vec<Button>| {
                 let width = dscale(width);
                 buttons.push(Button {
-                    rect: RECT::new(cx, cy, width, dscale(28)),
+                    rect: RECT::new(cx, cy, width, cmd_btn_h),
                     action,
                     label: label.to_string(),
                     icon: Some(icon),
                     show_label: true,
                 });
-                cx += width + dscale(4);
+                cx += width + dscale(8);
             };
         cmd(Action::NewFolder, Icon::New, "New", 60, &mut buttons);
         cmd(Action::Cut, Icon::Cut, "Cut", 50, &mut buttons);
@@ -2480,19 +2627,28 @@ impl App {
         cmd(Action::Storage, Icon::Treemap, "Storage", 68, &mut buttons);
         cmd(Action::More, Icon::More, "More", 60, &mut buttons);
 
-        // Right end of the command row: optional panes and theme.
-        let mut rx = w - 10;
+        // Right end of the command row: accent, theme, preview, panes.
+        let mut rx = w - 12;
+        rx -= dscale(64);
+        buttons.push(Button {
+            rect: RECT::new(rx, cy, dscale(64), cmd_btn_h),
+            action: Action::CycleAccent,
+            label: "Accent".to_string(),
+            icon: None,
+            show_label: true,
+        });
+        rx -= dscale(6);
         let mut right_icon =
             |action: Action, icon: Icon, label: &str, buttons: &mut Vec<Button>| {
                 rx -= dscale(28);
                 buttons.push(Button {
-                    rect: RECT::new(rx, cy, dscale(28), dscale(28)),
+                    rect: RECT::new(rx, cy, dscale(28), cmd_btn_h),
                     action,
                     label: label.to_string(),
                     icon: Some(icon),
                     show_label: false,
                 });
-                rx -= dscale(4);
+                rx -= dscale(6);
             };
         right_icon(
             Action::ToggleTheme,
@@ -2516,29 +2672,33 @@ impl App {
         // Geometry is applied by flush_edits after the lock is released.
         self.pending_geometry = true;
 
-        // Tabs.
+        // Tabs: rounded pills integrated into the titlebar strip.
         let mut tabs = Vec::new();
-        let mut tx = 10;
+        let mut tx = 12;
         for i in 0..self.tabs.len() {
-            let title = self.tabs[i].panes[self.tabs[i].active]
-                .path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| {
-                    self.tabs[i].panes[self.tabs[i].active]
-                        .path
-                        .display()
-                        .to_string()
-                });
+            let title = if self.tabs[i].panes[self.tabs[i].active].home {
+                "Home".to_string()
+            } else {
+                self.tabs[i].panes[self.tabs[i].active]
+                    .path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| {
+                        self.tabs[i].panes[self.tabs[i].active]
+                            .path
+                            .display()
+                            .to_string()
+                    })
+            };
             tabs.push(Button {
-                rect: RECT::new(tx, dscale(4), dscale(148), tab_h() - dscale(8)),
+                rect: RECT::new(tx, dscale(5), dscale(148), tab_h() - dscale(10)),
                 action: Action::Tab(i),
                 label: title,
                 icon: None,
                 show_label: true,
             });
             tabs.push(Button {
-                rect: RECT::new(tx + dscale(150), dscale(9), dscale(16), dscale(16)),
+                rect: RECT::new(tx + dscale(150), dscale(10), dscale(16), dscale(16)),
                 action: Action::CloseTab(i),
                 label: "Close tab".to_string(),
                 icon: Some(Icon::Close),
@@ -2547,7 +2707,7 @@ impl App {
             tx += dscale(172);
         }
         tabs.push(Button {
-            rect: RECT::new(tx, dscale(4), dscale(30), tab_h() - dscale(8)),
+            rect: RECT::new(tx, dscale(5), dscale(30), tab_h() - dscale(10)),
             action: Action::NewTab,
             label: "New tab".to_string(),
             icon: Some(Icon::Plus),
@@ -2582,21 +2742,23 @@ impl App {
         let fonts = &self.fonts;
         let client = self.client;
         g.fill(client, PAPER);
-        // tabs
-        g.fill(RECT::new(0, 0, client.w(), tab_h()), PAPER);
+        // Titlebar tab strip: integrated background, rounded pill tabs.
+        g.fill(RECT::new(0, 0, client.w(), tab_h()), mix(PAPER, LILAC, 0.16));
+        g.fill(RECT::new(0, tab_h() - 1, client.w(), 1), mix(INK, PAPER, 0.88));
         for (i, b) in self.tab_hits.iter().enumerate() {
             let active = matches!(b.action, Action::Tab(t) if t == self.active_tab);
-            if self.hover_action.as_ref() == Some(&b.action) {
-                g.fill(b.rect, mix(SKY, PAPER, 0.45));
+            let radius = dscale(8);
+            if self.hover_action.as_ref() == Some(&b.action) && !active {
+                g.fill_round(b.rect, radius, mix(SKY, PAPER, 0.55));
             }
             match b.action {
                 Action::Tab(_) => {
                     if active {
-                        g.fill(b.rect, WHITE);
-                        g.fill(RECT::new(b.rect.left, tab_h() - 3, b.rect.w(), 3), COBALT);
+                        g.fill_round(b.rect, radius, WHITE);
+                        g.frame_round(b.rect, radius, mix(COBALT, PAPER, 0.5));
                     }
                     g.text(
-                        b.rect.inset(8),
+                        b.rect.inset(10),
                         &b.label,
                         fonts.small,
                         if active { INK } else { MUTED },
@@ -2620,19 +2782,19 @@ impl App {
             });
             let _ = i;
         }
-        // toolbar
+        // Navigation + command rows.
         g.fill(RECT::new(0, tab_h(), client.w(), bar_h()), PAPER);
         g.fill(
             RECT::new(0, tab_h() + nav_h(), client.w(), 1),
-            mix(INK, PAPER, 0.88),
+            mix(INK, PAPER, 0.9),
         );
         g.fill(
             RECT::new(0, tab_h() + bar_h() - 1, client.w(), 1),
-            mix(INK, PAPER, 0.7),
+            mix(INK, PAPER, 0.82),
         );
         for b in &self.buttons {
             if self.hover_action.as_ref() == Some(&b.action) {
-                g.fill(b.rect, mix(SKY, PAPER, 0.45));
+                g.fill_round(b.rect, dscale(7), mix(SKY, PAPER, 0.55));
             }
             let color = if matches!(b.action, Action::Delete) {
                 DANGER
@@ -2695,35 +2857,44 @@ impl App {
                 );
             }
         }
-        g.frame(self.edit_rect, mix(INK, PAPER, 0.55));
-        g.frame(self.filter_rect, mix(INK, PAPER, 0.55));
+        // Interactive breadcrumb strip (active pane); the address field
+        // covers it only while editing on demand.
+        if !self.edit_visible {
+            self.draw_crumbs(g, hits);
+        } else {
+            g.fill_round(self.crumb_rect, dscale(8), WHITE);
+            g.frame_round(self.crumb_rect, dscale(8), mix(COBALT, PAPER, 0.45));
+        }
+        // Rounded search field with placeholder.
+        g.fill_round(self.filter_rect, dscale(9), mix(PAPER, INK, 0.04));
+        g.frame_round(self.filter_rect, dscale(9), mix(INK, PAPER, 0.72));
         draw_icon(
             g,
             Icon::Search,
-            RECT::new(self.filter_rect.left + 5, self.filter_rect.top + 5, 16, 16),
+            RECT::new(self.filter_rect.left + 8, self.filter_rect.top + 5, 16, 16),
             MUTED,
         );
-        if self.edit == 0 {
+        if self.edit == 0 && self.edit_visible {
             // Headless render: stand in for the child EDIT control.
-            g.fill(self.edit_rect.inset(1), WHITE);
+            g.fill(self.edit_rect.inset(2), WHITE);
             let path = short_path(&self.active_pane().path);
-            g.text(self.edit_rect.inset(6), &path, fonts.small, INK, text_fmt());
+            g.text(self.edit_rect.inset(8), &path, fonts.small, INK, text_fmt());
         }
         if self.filter_edit == 0 {
             g.fill(
                 RECT::new(
-                    self.filter_rect.left + 23,
+                    self.filter_rect.left + 28,
                     self.filter_rect.top + 1,
-                    self.filter_rect.w() - 24,
+                    self.filter_rect.w() - 30,
                     self.filter_rect.h() - 2,
                 ),
                 WHITE,
             );
             g.text(
                 RECT::new(
-                    self.filter_rect.left + 26,
+                    self.filter_rect.left + 30,
                     self.filter_rect.top,
-                    self.filter_rect.w() - 30,
+                    self.filter_rect.w() - 34,
                     self.filter_rect.h(),
                 ),
                 "Search",
@@ -2797,11 +2968,174 @@ impl App {
         );
     }
 
+    /// Interactive breadcrumb trail of the active pane in the navigation row.
+    /// Clicking a segment navigates; clicking empty strip space edits the path.
+    fn draw_crumbs(&self, g: &mut Gdi, hits: &mut Vec<Hit>) {
+        let pane = self.active_pane();
+        let rect = self.crumb_rect;
+        if pane.home {
+            g.text(
+                RECT::new(rect.left + 8, rect.top, 60, rect.h()),
+                "Home",
+                self.fonts.small,
+                INK,
+                text_fmt(),
+            );
+            hits.push(Hit {
+                rect,
+                action: Action::EditPath,
+            });
+            return;
+        }
+        let segs = crumbs(&pane.path);
+        let sep_w = g.text_width(" › ", self.fonts.small);
+        let avail = rect.w() - 8;
+        let widths: Vec<i32> = segs
+            .iter()
+            .map(|(s, _)| g.text_width(s, self.fonts.small).min(180))
+            .collect();
+        let mut total: i32 =
+            widths.iter().sum::<i32>() + sep_w * (segs.len() as i32 - 1).max(0);
+        let mut start = 0usize;
+        while total > avail && start + 1 < segs.len() {
+            total -= widths[start] + sep_w;
+            start += 1;
+        }
+        let mut x = rect.left + 4;
+        if start > 0 {
+            let w = g.text_width("…", self.fonts.small);
+            g.text(
+                RECT::new(x, rect.top, w + 4, rect.h()),
+                "…",
+                self.fonts.small,
+                MUTED,
+                text_fmt(),
+            );
+            x += w + sep_w;
+        }
+        let active_pane = self.tab().active;
+        for i in start..segs.len() {
+            let (label, path) = &segs[i];
+            let w = widths[i];
+            let last = i + 1 == segs.len();
+            let r = RECT::new(x, rect.top + 2, w + 8, rect.h() - 4);
+            if self.hover_action.as_ref() == Some(&Action::Crumb(active_pane, path.clone())) {
+                g.fill_round(r, dscale(6), mix(SKY, PAPER, 0.55));
+            }
+            g.text(
+                RECT::new(r.left + 4, r.top, w, r.h()),
+                label,
+                self.fonts.small,
+                if last { INK } else { mix(INK, MUTED, 0.25) },
+                text_fmt(),
+            );
+            hits.push(Hit {
+                rect: r,
+                action: Action::Crumb(active_pane, path.clone()),
+            });
+            x += w + 8;
+            if !last {
+                g.text(
+                    RECT::new(x, rect.top, sep_w, rect.h()),
+                    "›",
+                    self.fonts.small,
+                    MUTED,
+                    text_fmt(),
+                );
+                x += sep_w;
+            }
+        }
+        let used = x - rect.left;
+        if used < rect.w() - 8 {
+            hits.push(Hit {
+                rect: RECT::new(x, rect.top, rect.w() - used, rect.h()),
+                action: Action::EditPath,
+            });
+        }
+    }
+
+    /// Home page. Stage-1 placeholder using real bookmark paths; replaced by
+    /// the home module data (quick-access cards, drives, recent) at integration.
+    fn draw_home(&self, g: &mut Gdi, pane_idx: usize, rect: RECT, hits: &mut Vec<Hit>) {
+        g.fill(rect, mix(PAPER, LILAC, 0.08));
+        g.text(
+            RECT::new(rect.left + 28, rect.top + 22, rect.w() - 56, 30),
+            "Home",
+            self.fonts.title,
+            INK,
+            text_fmt(),
+        );
+        let mut y = rect.top + 64;
+        g.text(
+            RECT::new(rect.left + 28, y, rect.w() - 56, 20),
+            "Quick access",
+            self.fonts.small,
+            MUTED,
+            text_fmt(),
+        );
+        y += 26;
+        let card_w = dscale(200);
+        let card_h = dscale(74);
+        let gap = dscale(14);
+        let mut x = rect.left + 28;
+        for (i, p) in self.bookmarks.iter().enumerate() {
+            if !p.is_dir() {
+                continue;
+            }
+            if x + card_w > rect.right - 28 {
+                x = rect.left + 28;
+                y += card_h + gap;
+            }
+            if y + card_h > rect.bottom - 20 {
+                break;
+            }
+            let card = RECT::new(x, y, card_w, card_h);
+            let tint = [LILAC, SKY, MINT_C, PEACH_C, BUTTER_C, SAKURA_C][i % 6];
+            if self.hover_action.as_ref() == Some(&Action::OpenPath(p.clone())) {
+                g.fill_round(card, dscale(10), mix(tint, WHITE, 0.35));
+            } else {
+                g.fill_round(card, dscale(10), mix(tint, PAPER, 0.55));
+            }
+            g.text(
+                RECT::new(card.left + 14, card.top + 12, card.w() - 28, 20),
+                &p.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| p.display().to_string()),
+                self.fonts.small,
+                INK,
+                text_fmt(),
+            );
+            g.text(
+                RECT::new(card.left + 14, card.top + 34, card.w() - 28, card.h() - 40),
+                &short_path(p),
+                self.fonts.tiny,
+                MUTED,
+                text_fmt(),
+            );
+            hits.push(Hit {
+                rect: card,
+                action: Action::OpenPath(p.clone()),
+            });
+            let _ = pane_idx;
+            x += card_w + gap;
+        }
+    }
+
     fn draw_pane(&self, g: &mut Gdi, pane_idx: usize, rect: RECT, hits: &mut Vec<Hit>) {
         let pane = &self.tab().panes[pane_idx];
         let active = self.tab().active == pane_idx;
         g.fill(rect, WHITE);
-        g.frame(rect, mix(INK, PAPER, 0.85));
+        g.frame(rect, mix(INK, PAPER, 0.88));
+        if pane.home {
+            let content = RECT::new(rect.left + 1, rect.top + 1, rect.w() - 2, rect.h() - 2);
+            self.draw_home(g, pane_idx, content, hits);
+            return;
+        }
+        // Single-pane mode carries the breadcrumbs in the navigation row, so
+        // the pane header is omitted there (no duplicate path row). Dual
+        // panes keep a slim per-pane header with their own trail.
+        let show_header = self.tab().dual;
+        if show_header {
         let header = RECT::new(rect.left, rect.top, rect.w(), 28);
         g.fill(header, PAPER);
         if active {
@@ -2866,7 +3200,13 @@ impl App {
                 x += sep_w;
             }
         }
-        let content = RECT::new(rect.left + 1, rect.top + 29, rect.w() - 2, rect.h() - 30);
+        }
+        let content = RECT::new(
+            rect.left + 1,
+            rect.top + if show_header { 29 } else { 1 },
+            rect.w() - 2,
+            rect.h() - if show_header { 30 } else { 2 },
+        );
         match pane.prefs.view {
             ViewMode::Details => self.draw_details(g, pane_idx, pane, content, hits),
             ViewMode::Icons => self.draw_icons(g, pane_idx, pane, content, hits),
@@ -3074,20 +3414,31 @@ impl App {
                     };
                     let focused = pane.sel.focused() == Some(*i);
                     if matches!(&self.hover_action, Some(Action::Row(p, j)) if *p == pane_idx && *j == *i)
+                        && !pane.sel.is_selected(*i)
                     {
-                        g.fill(r, mix(SKY, PAPER, 0.6));
+                        g.fill_round(
+                            RECT::new(r.left + 2, r.top + 1, r.w() - 4, r.h() - 2),
+                            dscale(6),
+                            mix(SKY, PAPER, 0.5),
+                        );
                     }
                     if pane.sel.is_selected(*i) {
-                        g.fill(
-                            r,
+                        let sel_rect = RECT::new(r.left + 2, r.top + 1, r.w() - 4, r.h() - 2);
+                        g.fill_round(
+                            sel_rect,
+                            dscale(6),
                             if focused {
-                                mix(SKY, COBALT, 0.12)
+                                mix(SKY, COBALT, 0.14)
                             } else {
-                                mix(SKY, PAPER, 0.35)
+                                mix(SKY, PAPER, 0.3)
                             },
                         );
                         if focused {
-                            g.fill(RECT::new(r.left, r.top + 4, 3, r.h() - 8), COBALT);
+                            g.fill_round(
+                                RECT::new(r.left + 2, r.top + 5, 3, r.h() - 10),
+                                2,
+                                COBALT,
+                            );
                         }
                     }
                     if self.drag.as_ref().and_then(|d| d.target.as_ref()) == Some(&e.path) {
@@ -3319,6 +3670,33 @@ impl App {
             .max_by_key(|(_, p)| p.components().count())
             .map(|(i, _)| i);
         let mut y = r.top + 10;
+        // Home entry at the top of the sidebar.
+        let home_row = RECT::new(r.left + 8, y, r.w() - 16, 28);
+        let home_active = self.active_pane().home;
+        if self.hover_action.as_ref() == Some(&Action::Home) {
+            g.fill_round(home_row, dscale(7), mix(SKY, PAPER, 0.55));
+        }
+        if home_active {
+            g.fill_round(home_row, dscale(7), mix(SKY, PAPER, 0.4));
+        }
+        draw_icon(
+            g,
+            Icon::Folder,
+            RECT::new(home_row.left + 8, home_row.top + 6, 16, 16),
+            if home_active { COBALT } else { mix(COBALT, MUTED, 0.45) },
+        );
+        g.text(
+            RECT::new(home_row.left + 30, home_row.top, home_row.w() - 36, home_row.h()),
+            "Home",
+            self.fonts.small,
+            if home_active { INK } else { mix(INK, MUTED, 0.35) },
+            text_fmt(),
+        );
+        hits.push(Hit {
+            rect: home_row,
+            action: Action::Home,
+        });
+        y += 34;
         let quick: Vec<(usize, &PathBuf)> = self
             .bookmarks
             .iter()
@@ -3390,12 +3768,11 @@ impl App {
             return;
         }
         let row = RECT::new(r.left + 8, *y, r.w() - 16, 28);
-        if self.hover_action.as_ref() == Some(&Action::Bookmark(i)) {
-            g.fill(row, mix(SKY, PAPER, 0.6));
+        if self.hover_action.as_ref() == Some(&Action::Bookmark(i)) && !is_active {
+            g.fill_round(row, dscale(7), mix(SKY, PAPER, 0.55));
         }
         if is_active {
-            g.fill(row, mix(SKY, PAPER, 0.45));
-            g.fill(RECT::new(row.left, row.top + 6, 3, 16), COBALT);
+            g.fill_round(row, dscale(7), mix(SKY, PAPER, 0.4));
         }
         let is_drive = p.file_name().is_none();
         draw_icon(
@@ -3729,6 +4106,26 @@ impl App {
                 }
                 self.tabs[self.active_tab].active = p;
                 self.navigate(self.active_tab, p, path);
+            }
+            Action::Home => {
+                let tab = self.active_tab;
+                let pane = self.tab().active;
+                self.go_home(tab, pane);
+            }
+            Action::OpenPath(path) => {
+                let tab = self.active_tab;
+                let pane = self.tab().active;
+                self.navigate(tab, pane, path);
+            }
+            Action::EditPath => {
+                self.edit_visible = true;
+                self.pending_focus_edit = true;
+                self.sync_address();
+                self.relayout(self.client.w(), self.client.h());
+            }
+            Action::CycleAccent => {
+                self.accent = (self.accent + 1) % 4;
+                self.relayout(self.client.w(), self.client.h());
             }
             Action::Bookmark(i) => {
                 if let Some(path) = self.bookmarks.get(i).cloned() {
@@ -4346,6 +4743,7 @@ fn flush_edits(hwnd: HWND) {
         ff,
         fm,
         geom,
+        edit_visible,
     ) = {
         let mut a = app.lock().unwrap();
         if !a.pending_address
@@ -4377,6 +4775,7 @@ fn flush_edits(hwnd: HWND) {
             String::new()
         };
         let filter = a.active_pane().filter.clone();
+        let edit_visible = a.edit_visible;
         (
             a.hwnd,
             a.edit,
@@ -4391,10 +4790,16 @@ fn flush_edits(hwnd: HWND) {
             ff,
             fm,
             geom,
+            edit_visible,
         )
     };
     let _ = hwnd;
+    let _ = app_hwnd;
     unsafe {
+        // ShowWindow sends WM_SHOWWINDOW synchronously: outside the lock.
+        if edit != 0 {
+            ShowWindow(edit, if edit_visible { 5 } else { 0 }); // SW_SHOW / SW_HIDE
+        }
         if geom {
             if edit != 0 {
                 MoveWindow(
