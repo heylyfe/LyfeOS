@@ -11,7 +11,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, atomic::{AtomicBool, Ordering}};
 
 use search_core::model::{Action, SearchHit, Source};
 
@@ -28,6 +28,7 @@ struct IconRequest {
 
 /// Owned by the UI thread when an extracted icon arrives.
 pub struct IconReady {
+    retired: Arc<AtomicBool>,
     pub cache_key: String,
     pub icon: HICON,
     pub tone: Tone,
@@ -42,6 +43,7 @@ pub struct IconEntry {
 
 pub struct IconCache {
     hwnd: HWND,
+    retired: Arc<AtomicBool>,
     entries: HashMap<String, IconEntry>,
     order: VecDeque<String>,
     pending: HashSet<String>,
@@ -53,6 +55,7 @@ impl IconCache {
     pub fn new(hwnd: HWND) -> Self {
         Self {
             hwnd,
+            retired: Arc::new(AtomicBool::new(false)),
             entries: HashMap::new(),
             order: VecDeque::new(),
             pending: HashSet::new(),
@@ -69,6 +72,7 @@ impl IconCache {
         }
         let (sender, receiver) = mpsc::channel::<IconRequest>();
         let hwnd = self.hwnd;
+        let retired = Arc::clone(&self.retired);
         let worker = std::thread::Builder::new()
             .name("search-icons".into())
             .spawn(move || {
@@ -76,9 +80,15 @@ impl IconCache {
                     let _ = CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED);
                 }
                 while let Ok(request) = receiver.recv() {
+                    if retired.load(Ordering::Acquire) { break; }
                     let icon = extract(&request.key);
+                    if retired.load(Ordering::Acquire) {
+                        if icon != 0 { unsafe { DestroyIcon(icon); } }
+                        break;
+                    }
                     let tone = tone_of(icon);
                     let ready = Box::new(IconReady {
+                        retired: Arc::clone(&retired),
                         cache_key: request.key.cache_key(),
                         icon,
                         tone,
@@ -86,7 +96,7 @@ impl IconCache {
                     let pointer = Box::into_raw(ready);
                     let posted = unsafe { PostMessageW(hwnd, WM_APP_ICON, 0, pointer as isize) } != 0;
                     if !posted {
-                        unsafe { drop(Box::from_raw(pointer)) };
+                        unsafe { drop(Box::from_raw(pointer)); if icon != 0 { DestroyIcon(icon); } }
                     }
                 }
                 unsafe { CoUninitialize() };
@@ -153,13 +163,17 @@ impl IconCache {
     }
 
     /// Called on the UI thread when the worker posts an icon.
-    pub fn accept(&mut self, ready: IconReady) {
+    pub fn accept(&mut self, ready: IconReady) -> bool {
+        if ready.retired.load(Ordering::Acquire) {
+            if ready.icon != 0 { unsafe { DestroyIcon(ready.icon); } }
+            return false;
+        }
         self.pending.remove(&ready.cache_key);
         if self.entries.contains_key(&ready.cache_key) {
             if ready.icon != 0 {
                 unsafe { DestroyIcon(ready.icon) };
             }
-            return;
+            return false;
         }
         while self.entries.len() >= MAX_ICONS {
             let Some(oldest) = self.order.pop_front() else {
@@ -179,6 +193,16 @@ impl IconCache {
             },
         );
         self.order.push_back(ready.cache_key);
+        true
+    }
+
+    /// Stop queued shell work without waiting on a slow shell extension.
+    /// Already-posted handles are discarded by accept after retirement.
+    pub fn suspend(&mut self) {
+        self.retired.store(true, Ordering::Release);
+        self.sender = None;
+        self.worker.take();
+        *self = Self::new(self.hwnd);
     }
 
     /// True while the worker still has a live channel.

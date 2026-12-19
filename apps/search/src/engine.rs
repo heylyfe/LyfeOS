@@ -413,6 +413,13 @@ impl SearchService {
         self.catalog.get_or_init(|| Catalog::load(self.config.catalog.clone()))
     }
 
+    /// Without history there are no pending edits to retain across sessions.
+    pub fn release_untracked_catalog(&mut self) {
+        if !self.config.catalog.include_history {
+            self.catalog.take();
+        }
+    }
+
     pub fn catalog_mut(&mut self) -> &mut Catalog {
         self.catalog();
         self.catalog.get_mut().expect("initialized above")
@@ -649,6 +656,25 @@ mod tests {
             storage_max_age: max_age,
         };
         SearchService::new(config)
+    }
+
+    #[test]
+    fn idle_release_keeps_history_and_reloads_untracked_apps() {
+        let root = temp_root("idle");
+        let mut config = service(&root).config().clone();
+        let mut tracked = SearchService::deferred(config.clone());
+        tracked.catalog_mut().record_query("recorded");
+        tracked.release_untracked_catalog();
+        assert_eq!(tracked.catalog().history.query_len(), 1);
+
+        config.catalog.include_history = false;
+        let mut untracked = SearchService::deferred(config);
+        untracked.catalog();
+        untracked.release_untracked_catalog();
+        assert!(untracked.catalog.get().is_none());
+        std::fs::write(root.join("NewLauncher.lnk"), b"fixture").unwrap();
+        assert!(!untracked.search_local(&SearchRequest::new("NewLauncher")).is_empty());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

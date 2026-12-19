@@ -385,3 +385,53 @@ quit
         .unwrap_or(0);
     assert!(size > 10_000, "everything screenshot missing ({size} bytes)");
 }
+
+#[test]
+fn deferred_hotkey_history_and_repeated_dismissal() {
+    use search_core::{SearchConfig, SearchRequest, SearchService, Source};
+    let _guard = GUI_LOCK.lock().unwrap();
+    let workspace = Workspace::new("deferred");
+    let history = workspace.path("history.txt");
+    workspace.write("FixtureLauncher.lnk", "");
+    let mut config = SearchConfig::default();
+    config.catalog.app_roots = vec![workspace.dir.clone()];
+    config.catalog.include_path_apps = false;
+    config.catalog.recent_dir = Some(workspace.dir.clone());
+    config.catalog.history_path = Some(history.clone());
+    config.catalog.include_history = true;
+    config.catalog.include_recent = true;
+    let mut service = SearchService::deferred(config.clone());
+    assert!(service.search_local(&SearchRequest::new("")).is_empty());
+    let app = service.search_local(&SearchRequest::new("FixtureLauncher"))
+        .into_iter().find(|hit| hit.source() == Source::App).unwrap();
+    // Activation records usage and returns an action. Never execute the action.
+    for _ in 0..3 { let _ = service.activate(&app); }
+    service.catalog_mut().record_query("fixture query");
+    drop(service);
+    let mut script = String::new();
+    for _ in 0..6 {
+        script.push_str("toggle\nassert visible == true\nassert count == 2\nassert first.source == search\nassert first.title == fixture query\nkey down\nkey down\nwaitfor selected.title == FixtureLauncher 2000\ntoggle\nassert visible == false\nassert count == 0\n");
+    }
+    script.push_str("toggle\nclearhistory\nassert count == 0\ntoggle\ntoggle\nassert count == 0\nquit\n");
+    let result = run_app(&workspace, "history=1\nrecent=1\ntray=0\nhide_on_blur=0\n",
+        &script, &["--no-everything".into()]);
+    assert_passed(&result);
+    assert_eq!(result.log.matches("CONTROLS ready").count(), 1);
+    assert!(!result.log.contains("edit=0"));
+    assert!(!result.log.contains("list=0"));
+    assert_eq!(result.log.matches("DISMISSED idle").count(), 7);
+    let reloaded = SearchService::deferred(config);
+    assert!(reloaded.search_local(&SearchRequest::new("")).is_empty());
+}
+
+#[test]
+fn deferred_script_first_empty_catalog_stays_empty() {
+    let _guard = GUI_LOCK.lock().unwrap();
+    let workspace = Workspace::new("script-first");
+    let script = "assert count == 0\nassert visible == false\nfilter apps\nfilter all\ntoggle\nassert count == 0\ntoggle\nassert count == 0\ntoggle\nassert visible == true\nassert count == 0\nquit\n";
+    let result = run_app(&workspace, "history=1\nrecent=1\ntray=0\nhide_on_blur=0\n",
+        script, &["--no-everything".into()]);
+    assert_passed(&result);
+    assert_eq!(result.log.matches("CONTROLS ready").count(), 1);
+    assert_eq!(result.log.matches("HISTORY path=").count(), 1);
+}

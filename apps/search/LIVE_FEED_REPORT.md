@@ -1,15 +1,76 @@
 # Live storage feed integration — 2026-12-19
 
-Functional candidate only. Explorer safety clearance and the idle memory goal remain open.
-Run from the repository root with CARGO_INCREMENTAL=0 and CARGO_TARGET_DIR
-set to D:\LyfeOS\build\livefeed-1751.
+**Incomplete.** Hidden startup passes the 10 MB working-set target. Warm idle
+after dismissal exceeds it. Independent correctness re-review and Explorer
+automatic invocation remain open. No Explorer source files changed.
 
-- cargo test --offline --manifest-path apps/storage/Cargo.toml --lib passed 44/44 with NTFS temporary fixtures. Initial exFAT run passed 42 and failed hard links and alternate streams. Export tests exercise cancellation during output, directory read denial, source overwrite prevention, CRC/truncation and CRC-valid unknown version, previous feed preservation and valid replacement.
-- cargo test --offline --manifest-path apps/search/Cargo.toml --lib --bin lyfe-search --test ranking_edges passed 121 library, 80 binary and 5 ranking tests. Includes cancellation, empty queries and bounded scan after unreadable, stale or unsupported feeds. No live Everything or interactive GUI suites.
-- cargo build --offline --release --manifest-path apps/storage/Cargo.toml --bin storage-cli --bin storage-feed and cargo build --offline --release --manifest-path apps/search/Cargo.toml succeeded.
-- PowerShell 7 apps/search/scripts/live-feed.ps1 -Package D:\LyfeOS\build\livefeed-1751\smoke -StorageCli D:\LyfeOS\build\livefeed-1751\release\storage-cli.exe passed on the extracted ZIP. Snapshot SHA-256 unchanged, generation matched, storage returned quarterly-live.txt, EXIT 0.
-- Hidden scripted release process, tray/history/recent/Everything disabled, before typing, Process.Refresh and WorkingSet64 sampled at 1, 2 and 3 seconds gave 13,406,208 bytes each. Above 10 MB. Includes the scripted harness, no working set trimming.
-- D:\LyfeOS\build\livefeed-1751\Search-live.zip is 557713 bytes, SHA-256 412A340858F40A95BA6C84183D9E1888D3BFB6A35BE40FB81E797C8737314371. Contains Search, storage-feed, adapter instructions and notices. Fixture creation uses the separate storage-cli build.
+The current candidate is D:\LyfeOS\build\livefeed-1751\Search-live-dismissal.zip,
+564366 bytes, SHA-256 6ED805E26B88CFA3984A87E407F54826414197DFCEED2AF35D364C8DCED041B7.
+262 tests passed across storage (47), Search library (128), binary (80),
+ranking (5) and two offscreen lifecycle regressions. Both release builds and
+the NTFS denial/replacement script passed. The extracted ZIP verified an unchanged
+snapshot hash and generation, storage source, quarterly-live.txt and EXIT 0.
+Its three pre-query smoke samples were 9674752 bytes each.
+
+## Current process measurements
+
+| State | Working set bytes | Private commit bytes |
+|---|---:|---:|
+| Hidden startup | 8859648–8876032 | 1605632–1626112 |
+| Active results retained | 30109696–30142464 | 8880128–8904704 |
+| Warm idle after dismissal | 27262976–27361280 | 6520832–6692864 |
+
+Three fresh launches per state with tray, recent, history and Everything off.
+Process.Refresh, WorkingSet64 and PrivateMemorySize64 sampled at 1, 2 and 3
+seconds. CIM parent traversal found no descendants in all 27 samples, so root
+and tree totals matched. No trimming. The earlier results-loaded scenarios
+below measure active results only.
+
+The offscreen script sends WM_HOTKEY to its own hidden launcher. It exercises
+toggle, show, real child controls, search and hide while suppressing desktop
+presentation, physical focus and global hotkey registration. It asserts Storage
+and the expected title, waits 500 ms, toggles again and verifies hidden state,
+empty query and zero rows. The dismissal marker follows generation cancellation,
+result cleanup, back-buffer destruction, icon worker retirement and release of
+the catalog when history is disabled. Sampling starts after 500 ms of settling
+plus the stated offsets. No visible presentation or physical hotkey was tested.
+
+A diagnostic build with shell icon requests disabled measured 11837440–12484608
+bytes after dismissal versus 27746304–27865088 with icons before catalog release.
+Shell icon work accounts for much of the observed difference. Removing it alone
+still missed the target. The candidate keeps shell icons. Releasing the untracked
+catalog saved additional memory at the cost of reloading it on next show.
+The OS and application portions of the remaining resident pages are unresolved.
+
+The tests cover hotkey-first and script-first initialization, one control set,
+repeated hide/show, on-disk activation and query history, and clearing history.
+They use isolated history and a fixture app without executing it. Reopening
+repopulates empty-query rows. A fresh or cleared history yields none.
+
+## Current verification commands
+
+PowerShell 7 from repository root with user TEMP on NTFS. The active fixture
+copies the config and moves the initial four-second wait immediately before quit.
+Use the fixture printed by live-feed.ps1 when repeating the measurements.
+
+~~~powershell
+$d='D:/LyfeOS/build/livefeed-1751'
+$env:CARGO_TARGET_DIR=$d
+$env:CARGO_INCREMENTAL='0'
+cargo test --offline --manifest-path apps/storage/Cargo.toml --lib
+cargo test --offline --manifest-path apps/search/Cargo.toml --lib --bin lyfe-search --test ranking_edges
+cargo test --offline --manifest-path apps/search/Cargo.toml --test gui deferred_
+cargo build --release --offline --manifest-path apps/storage/Cargo.toml --bin storage-feed --bin storage-cli
+cargo build --release --offline --manifest-path apps/search/Cargo.toml
+& apps/search/scripts/feed-acl.ps1 "$d/release"
+& apps/search/scripts/live-feed.ps1 "$d/dismissal-smoke" "$d/release/storage-cli.exe"
+$f="$env:TEMP/feed-af2c7438-d12c-4d7e-996b-6d9f2158e8f9"
+$exe="$d/dismissal-smoke/lyfe-search.exe"
+$s='apps/search/scripts/idle-feed.ps1'
+& $s -Fixture $f -Binaries $exe -AfterDismissal | Export-Csv "$d/idle-dismissed.csv"
+& $s -Fixture $f -Binaries $exe | Export-Csv "$d/idle-start.csv"
+& $s -Fixture "$f/active" -Binaries $exe | Export-Csv "$d/idle-active.csv"
+~~~
 
 ## Coordinator handoff
 
@@ -19,7 +80,7 @@ with that cache path, the configured private destination and a shutdown cancella
 callback. Repeat only after successful cache saves if refresh is wired later.
 Keep export off the UI thread and surface failure without invalidating the cache.
 No Explorer files changed. Until then use the on-demand command in STORAGE_ADAPTER.md.
-## Hidden idle follow-up — incomplete
+## Historical startup comparison at 13d2ecb
 
 The new candidate D:\LyfeOS\build\livefeed-1751\Search-live-idle.zip is
 558450 bytes, SHA-256 EFE2364107CB152ECC0C9559FE36C8248E507DE657BC08963F6647AD8F3240C6.
@@ -81,9 +142,9 @@ $s='apps/search/scripts/idle-feed.ps1'
 & $s -Fixture "$d/warm" -Binaries $old | Export-Csv "$d/warm-before.csv"
 ~~~
 
-## Review corrections — functional candidate, release withheld
+## Historical review corrections at 567baec
 
-The current candidate is D:\LyfeOS\build\livefeed-1751\Search-live-reviewed.zip,
+The previous candidate was D:\LyfeOS\build\livefeed-1751\Search-live-reviewed.zip,
 562569 bytes, SHA-256 609FABF911E7A558E9E72C8FC525AD354BB59765E37928DBE62C25D300FE189C.
 Independent re-review is pending. The earlier packages and measurements above
 are historical. No Explorer safety files changed. Automatic invocation remains

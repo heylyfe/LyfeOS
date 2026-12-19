@@ -196,6 +196,7 @@ pub struct AppOptions {
     pub force_dpi: Option<i32>,
     /// Scripted headless run: enables offscreen latency sampling.
     pub test_mode: bool,
+    pub offscreen: bool,
 }
 
 /// A cached antialiased glyph raster plus the colors it was generated for.
@@ -250,6 +251,9 @@ pub struct App {
     pub(crate) log: Log,
     config_path: Option<PathBuf>,
     pub(crate) test_mode: bool,
+    offscreen: bool,
+    initializing: bool,
+    dismissed: bool,
     pub(crate) back: BackBuffer,
     pub(crate) layout: Layout,
     pub(crate) notice: Option<String>,
@@ -279,6 +283,7 @@ impl App {
         search_config.enable_file_scan = options.config.enable_file_scan;
         search_config.catalog.include_recent = options.config.include_recent;
         search_config.catalog.include_history = options.config.include_history;
+        if !options.config.include_history { search_config.catalog.history_path = None; }
         search_config.storage_feed = options.config.storage_feed.clone();
         search_config.storage_max_age = if options.config.storage_max_age_hours == 0 {
             None
@@ -343,6 +348,9 @@ impl App {
             log: options.log,
             config_path: options.config_path,
             test_mode: options.test_mode,
+            offscreen: options.offscreen,
+            initializing: false,
+            dismissed: false,
             started: options.started,
             back: BackBuffer {
                 hdc: 0,
@@ -376,9 +384,10 @@ impl App {
     // Hidden startup only needs the message window, hotkey and optional tray.
     // Delay native controls, initial results and painting until first use.
     fn ensure_controls(&mut self) {
-        if self.edit != 0 {
+        if self.edit != 0 || self.initializing {
             return;
         }
+        self.initializing = true;
         unsafe {
             let edit_class = wide("EDIT");
             self.edit = CreateWindowExW(
@@ -443,8 +452,9 @@ impl App {
         ));
         self.apply_theme();
         self.relayout();
-        // Populate the empty-query view (recent searches/apps) immediately.
         self.restart();
+        self.initializing = false;
+        self.log.write(format!("CONTROLS ready edit={} list={}", self.edit, self.list));
     }
 
     pub fn row_h(&self) -> i32 {
@@ -522,7 +532,7 @@ impl App {
             Focus::Edit => self.edit,
             Focus::List => self.list,
         };
-        unsafe { SetFocus(target) };
+        if !self.offscreen { unsafe { SetFocus(target) }; }
     }
 
     pub fn register_hotkey(&mut self) {
@@ -662,12 +672,22 @@ impl App {
     }
 
     pub fn show(&mut self) {
+        if self.initializing { return; }
         self.ensure_controls();
         if self.visible {
             return;
         }
         self.ensure_everything();
         self.service.catalog_mut().maybe_refresh();
+        if self.dismissed {
+            self.dismissed = false;
+            self.restart();
+        }
+        if self.offscreen {
+            self.visible = true;
+            self.focus_state = Focus::Edit;
+            return;
+        }
         self.suppress_blur = true;
         self.last_foreground = unsafe { GetForegroundWindow() };
         self.visible = true;
@@ -691,20 +711,21 @@ impl App {
             return;
         }
         self.visible = false;
-        self.back.destroy();
+        self.dismissed = true;
         self.cancel.cancel();
         self.generation += 1;
         self.actions = None;
+        // EN_CHANGE fires synchronously. Clear the model first so it cannot
+        // start an empty search and recreate the buffer during dismissal.
+        self.query.clear();
+        self.query_started = None;
         unsafe {
             ShowWindow(self.hwnd, SW_HIDE);
-            // Clearing the edit fires EN_CHANGE synchronously, which resets
-            // results and cancels any file search.
             let empty = wide("");
             SetWindowTextW(self.edit, empty.as_ptr());
         }
-        self.query.clear();
-        self.local_hits.clear();
-        self.file_hits.clear();
+        self.local_hits = Vec::new();
+        self.file_hits = Vec::new();
         self.grouped = GroupedResults::default();
         self.selected_hit = 0;
         self.file_status = ProviderStatus::Disabled;
@@ -713,7 +734,15 @@ impl App {
         self.file_elapsed_ms = 0;
         self.notice = None;
         self.sync_list();
-        if restore_focus && self.last_foreground != 0 {
+        self.back.destroy();
+        self.icons.suspend();
+        self.service.release_untracked_catalog();
+        if self.offscreen && self.query.is_empty() && self.grouped.hits.is_empty()
+            && self.back.hdc == 0 && self.back.bitmap == 0 && self.cancel.generation() > 0
+        {
+            self.log.write("DISMISSED idle");
+        }
+        if !self.offscreen && restore_focus && self.last_foreground != 0 {
             unsafe { SetForegroundWindow(self.last_foreground) };
         }
     }
@@ -805,7 +834,7 @@ impl App {
         unsafe {
             InvalidateRect(self.hwnd, std::ptr::null(), 1);
         }
-        if !self.visible && self.test_mode {
+        if self.offscreen || (!self.visible && self.test_mode) {
             // Headless runs get no spontaneous WM_PAINT; render offscreen so
             // latency samples and the full paint path are still exercised.
             self.measure_offscreen_latency();
@@ -1532,7 +1561,7 @@ impl App {
             let _ = UnregisterHotKey(self.hwnd, HOTKEY_ID);
         }
         self.remove_tray();
-        if self.edit != 0 {
+        if self.edit != 0 && self.config.include_history {
             let _ = self.service.catalog_mut().history.save();
         }
         unsafe {
@@ -2020,7 +2049,7 @@ pub unsafe extern "system" fn wnd_proc(
         }
         WM_APP_ICON => {
             let ready = unsafe { *Box::from_raw(l_param as *mut IconReady) };
-            app.icons.accept(ready);
+            if !app.icons.accept(ready) { return 0; }
             unsafe {
                 InvalidateRect(app.list, std::ptr::null(), 0);
                 InvalidateRect(app.hwnd, std::ptr::null(), 0);
@@ -2040,6 +2069,7 @@ pub unsafe extern "system" fn wnd_proc(
             0
         }
         WM_APP_SYNC => {
+            if app.offscreen { return if app.focus_state == Focus::List { app.list } else { app.edit }; }
             let focused = unsafe { GetFocus() };
             if focused == 0 {
                 app.edit

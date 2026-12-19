@@ -175,6 +175,7 @@ fn main() -> std::process::ExitCode {
         everything_hwnd: cli.everything_hwnd,
         force_dpi: cli.dpi,
         test_mode: cli.test_script.is_some(),
+        offscreen: cli.test_script.is_some() && !cli.show,
     };
     let app = Box::into_raw(Box::new(App::new(hwnd, instance, options)));
     log.write(format!("STARTUP app-init {} ms", started.elapsed().as_millis()));

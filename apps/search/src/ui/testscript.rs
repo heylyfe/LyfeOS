@@ -154,8 +154,7 @@ fn run(script: &std::path::Path, target: ScriptTarget, log: &Log, failed: &Arc<A
                 Ok(true)
             }
             "toggle" => {
-                unsafe { PostMessageW(target.main, WM_HOTKEY, 1, 0) };
-                flush(target.main);
+                unsafe { SendMessageW(target.main, WM_HOTKEY, 1, 0) };
                 Ok(true)
             }
             "deactivate" => {
