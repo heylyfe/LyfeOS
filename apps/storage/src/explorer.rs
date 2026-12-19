@@ -25,6 +25,7 @@ pub enum StorageEvent {
     ScanCancelled,
     ScanFailed { message: String },
     RefreshApplied { outcome: RefreshOutcome },
+    CacheError { message: String },
 }
 
 #[derive(Debug, Clone)]
@@ -228,10 +229,15 @@ impl ExplorerStorage {
 
     /// Deterministic per-root snapshot path inside the configured cache dir.
     pub fn cache_path_for(&self, root: &Path) -> PathBuf {
-        let mut h = 0x811C_9DC5u32;
-        for b in root.to_string_lossy().to_lowercase().bytes() {
-            h ^= b as u32;
-            h = h.wrapping_mul(0x0100_0193);
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        for b in root
+            .to_string_lossy()
+            .trim_end_matches('\\')
+            .to_lowercase()
+            .bytes()
+        {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01B3);
         }
         self.cache_dir.join(format!("{h:016x}.snap"))
     }
@@ -241,13 +247,20 @@ impl ExplorerStorage {
         if !path.exists() {
             return Ok(false);
         }
-        self.engine.load_cache(&path)?;
-        let state = self.engine.cache_state(root);
-        self.emit(StorageEvent::CacheLoaded {
-            root: root.to_path_buf(),
-            state,
-        });
-        Ok(true)
+        match self.engine.load_cache(&path) {
+            Ok(()) => {
+                let state = self.engine.cache_state(root);
+                self.emit(StorageEvent::CacheLoaded {
+                    root: root.to_path_buf(),
+                    state,
+                });
+                Ok(true)
+            }
+            // An old or corrupt snapshot is not an error for Explorer: it is
+            // simply not a cache, and the caller rescans.
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     pub fn save_cache_for(&self, root: &Path) -> std::io::Result<()> {
@@ -272,8 +285,18 @@ impl ExplorerStorage {
         if summary.cancelled {
             self.emit(StorageEvent::ScanCancelled);
         } else {
-            self.engine.stamp_journal(root);
-            let _ = self.save_cache_for(root);
+            // The engine already recorded the journal position captured before
+            // the walk; never re-stamp it here (that would skip changes made
+            // during the scan).
+            self.emit(StorageEvent::ScanProgress {
+                entries: summary.entries,
+                bytes: summary.bytes,
+            });
+            if let Err(e) = self.save_cache_for(root) {
+                self.emit(StorageEvent::CacheError {
+                    message: e.to_string(),
+                });
+            }
             self.emit(StorageEvent::ScanFinished { summary });
         }
         summary
@@ -295,7 +318,11 @@ impl ExplorerStorage {
             outcome,
             RefreshOutcome::Applied { .. } | RefreshOutcome::UpToDate
         ) {
-            let _ = self.save_cache_for(root);
+            if let Err(e) = self.save_cache_for(root) {
+                self.emit(StorageEvent::CacheError {
+                    message: e.to_string(),
+                });
+            }
         }
         self.emit(StorageEvent::RefreshApplied {
             outcome: outcome.clone(),
@@ -600,6 +627,18 @@ mod tests {
             Some(500)
         );
         let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    fn an_unreadable_cache_is_treated_as_absent() {
+        let cache = std::env::temp_dir().join(format!("lyfe-explorer-bad-{}", std::process::id()));
+        std::fs::create_dir_all(&cache).unwrap();
+        let root = std::env::temp_dir().join("lyfe-explorer-no-such-root");
+        let mut ex = ExplorerStorage::new(cache.clone());
+        let p = ex.cache_path_for(&root);
+        std::fs::write(&p, b"not a snapshot").unwrap();
+        assert!(!ex.load_cache_for(&root).unwrap());
         let _ = std::fs::remove_dir_all(&cache);
     }
 }

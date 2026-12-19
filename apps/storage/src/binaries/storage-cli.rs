@@ -19,7 +19,7 @@ fn usage() {
     eprintln!(
         "storage-cli <command>\n\
          \n\
-         scan <path> [--threads N] [--out CSV] [--cache FILE] [--cancel-after-ms N]\n\
+         scan <path> [--threads N] [--out CSV] [--cache FILE] [--cancel-after-ms N] [--queue-cap N] [--priority normal|below] [--ads] [--profile]\n\
          parse-mft <file> [--record-size N] [--sector-size N] [--root PATH]\n\
          folder-size <cache> <path> [--metric logical|allocated|physical] [--repeat N]\n\
          largest <cache> <path> [N]\n\
@@ -27,6 +27,7 @@ fn usage() {
          refresh <cache> <path>\n\
          demo <cache> <path> [logical|allocated|physical]\n\
          usn <path>\n\
+         mft-scan <drive-letter> --allow-raw-volume   (requires approval + elevation)\n\
          treemap [N]"
     );
 }
@@ -91,6 +92,7 @@ fn main() -> std::process::ExitCode {
         "folder-size" => cmd_folder_size(&args),
         "largest" => cmd_largest(&args),
         "usn" => cmd_usn(&args),
+        "mft-scan" => cmd_mft_scan(&args),
         "refresh-status" => cmd_refresh_status(&args),
         "refresh" => cmd_refresh(&args),
         "demo" => cmd_demo(&args),
@@ -116,6 +118,7 @@ fn cmd_scan(args: &[String]) -> std::process::ExitCode {
     let mut cancel_after: Option<u64> = None;
     let mut queue_cap = 2048usize;
     let mut below_normal = true;
+    let mut ads = false;
     let mut profile = false;
     let mut latency_probe = false;
     let mut i = 2;
@@ -145,6 +148,10 @@ fn cmd_scan(args: &[String]) -> std::process::ExitCode {
                 below_normal = args.get(i + 1).map(|s| s != "normal").unwrap_or(true);
                 i += 2;
             }
+            "--ads" => {
+                ads = true;
+                i += 1;
+            }
             "--profile" => {
                 profile = true;
                 i += 1;
@@ -173,6 +180,7 @@ fn cmd_scan(args: &[String]) -> std::process::ExitCode {
         threads,
         queue_cap,
         below_normal,
+        ads,
     };
     let idle_latency = if latency_probe {
         let v = latency_samples(std::time::Duration::from_millis(400), None);
@@ -204,7 +212,7 @@ fn cmd_scan(args: &[String]) -> std::process::ExitCode {
     print_summary("scan", &summary);
     if profile {
         println!(
-            "profile: dir_calls={} wof_queries={} max_queue={} max_local={} threads={threads} queue_cap={queue_cap} priority={}",
+            "profile: dir_calls={} wof_queries={} max_queue={} max_local={} threads={threads} queue_cap={queue_cap} priority={} ads={ads}",
             summary.dir_calls,
             summary.wof_queries,
             summary.max_queue,
@@ -533,6 +541,30 @@ fn cmd_demo(args: &[String]) -> std::process::ExitCode {
         }
     }
     std::process::ExitCode::SUCCESS
+}
+
+fn cmd_mft_scan(args: &[String]) -> std::process::ExitCode {
+    let Some(letter) = args.get(1).and_then(|s| s.chars().next()) else {
+        usage();
+        return std::process::ExitCode::from(2);
+    };
+    if !args.iter().any(|a| a == "--allow-raw-volume") {
+        eprintln!(
+            "refusing raw volume access: pass --allow-raw-volume after explicit user approval"
+        );
+        return std::process::ExitCode::from(2);
+    }
+    let mut engine = StorageEngine::new();
+    match engine.scan_ntfs_volume(letter, Arc::new(AtomicBool::new(false)), true) {
+        Ok(s) => {
+            print_summary("mft-scan", &s);
+            std::process::ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("mft-scan: {e}");
+            std::process::ExitCode::from(1)
+        }
+    }
 }
 
 fn cmd_treemap(args: &[String]) -> std::process::ExitCode {

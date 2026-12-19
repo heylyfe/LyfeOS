@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use crate::cache;
 use crate::mft::{self, MftTable};
-use crate::model::{Chunk, Metric, PathIndex, RawEntry, Tree};
+use crate::model::{Chunk, Metric, PathIndex, RawEntry, ScanSource, Tree};
 use crate::usn;
 use crate::walk::{self, Progress};
 
@@ -149,6 +149,7 @@ impl StorageEngine {
         if let Some(j) = journal_at_start {
             tree.set_journal(j.id, j.next);
         }
+        tree.set_ads_enabled(opts.ads);
         let assemble_time = t.elapsed();
         let bytes = tree.weight(0, Metric::Logical);
         let skipped = tree.skipped();
@@ -187,13 +188,15 @@ impl StorageEngine {
         let entries = table.entries.iter().filter(|e| e.in_use).count() as u64;
         let t = Instant::now();
         let r = table.build_chunks(root, cancel);
-        let tree = Tree::assemble(
+        let mut tree = Tree::assemble(
             root.to_path_buf(),
             r.total,
             r.chunks,
             table.skipped,
             cancel.load(Ordering::Relaxed),
         );
+        tree.set_source(ScanSource::Mft);
+        tree.set_ads_enabled(true);
         let assemble_time = t.elapsed();
         let bytes = tree.weight(0, Metric::Logical);
         let skipped = tree.skipped();
@@ -244,13 +247,15 @@ impl StorageEngine {
         let root = PathBuf::from(format!("{}:\\", letter));
         let t = Instant::now();
         let r = table.build_chunks(&root, &cancel);
-        let tree = Tree::assemble(
+        let mut tree = Tree::assemble(
             root,
             r.total,
             r.chunks,
             table.skipped,
             cancel.load(Ordering::Relaxed),
         );
+        tree.set_source(ScanSource::Mft);
+        tree.set_ads_enabled(true);
         let assemble_time = t.elapsed();
         let bytes = tree.weight(0, Metric::Logical);
         let entries = tree.len() as u64;
@@ -296,6 +301,9 @@ impl StorageEngine {
     /// Records the volume's current USN position in the loaded tree, so a
     /// later load can tell whether the snapshot is still current.
     pub fn stamp_journal(&mut self, path: &Path) -> Option<usn::Journal> {
+        if self.tree.as_ref().map(|t| t.source()) == Some(ScanSource::Mft) {
+            return None;
+        }
         let j = usn::query(path)?;
         if let Some(t) = &mut self.tree {
             t.set_journal(j.id, j.next);
@@ -306,6 +314,9 @@ impl StorageEngine {
     /// Whether the loaded snapshot still matches the volume's change journal.
     /// Read-only and unprivileged.
     pub fn cache_state(&self, root: &Path) -> CacheState {
+        if self.tree.as_ref().map(|t| t.source()) == Some(ScanSource::Mft) {
+            return CacheState::NoCache;
+        }
         let Some((id, from)) = self.tree.as_ref().and_then(|t| t.journal()) else {
             return CacheState::NoCache;
         };
@@ -328,7 +339,13 @@ impl StorageEngine {
                     Ok(delta) if delta.non_v2 => CacheState::Unavailable,
                     Ok(delta) => {
                         let tree = self.tree.as_ref().expect("journal implies a tree");
-                        let dirty = dirty_folders_from_delta(tree, root, &delta);
+                        let root_id = walk::file_id_of(root);
+                        if root_id.is_none()
+                            && (!delta.folders.is_empty() || !delta.files.is_empty())
+                        {
+                            return CacheState::Unavailable;
+                        }
+                        let dirty = dirty_folders_from_delta(tree, root_id, &delta);
                         if dirty.is_empty() {
                             CacheState::Fresh
                         } else {
@@ -380,6 +397,12 @@ impl StorageEngine {
         if tree.cancelled() {
             return RefreshOutcome::NeedsFullScan("snapshot is partial");
         }
+        if tree.source() == ScanSource::Mft {
+            return RefreshOutcome::NeedsFullScan("MFT-sourced tree");
+        }
+        if opts.ads != tree.ads_enabled() {
+            return RefreshOutcome::NeedsFullScan("ADS setting changed");
+        }
         let same_root = tree
             .root()
             .to_string_lossy()
@@ -417,7 +440,11 @@ impl StorageEngine {
         }
         // Map parent references (masking the sequence number on both sides) to
         // folder nodes. Parents outside the scanned root do not match.
-        let mut dirty = dirty_folders_from_delta(tree, root, &delta);
+        let root_id = walk::file_id_of(root);
+        if root_id.is_none() && (!delta.folders.is_empty() || !delta.files.is_empty()) {
+            return RefreshOutcome::NeedsFullScan("cannot identify scan root");
+        }
+        let mut dirty = dirty_folders_from_delta(tree, root_id, &delta);
         if dirty.is_empty() {
             if let Some(t) = self.tree.as_mut() {
                 t.set_journal(journal_id, at);
@@ -573,7 +600,11 @@ impl StorageEngine {
 /// Folder ids affected by a USN delta. Parent references are matched with the
 /// 48-bit record mask on both sides; the scan root's own reference maps to id 0;
 /// a changed file marks every parent of every one of its hard-link names.
-fn dirty_folders_from_delta(tree: &Tree, root: &Path, delta: &usn::UsnChanges) -> HashSet<u32> {
+fn dirty_folders_from_delta(
+    tree: &Tree,
+    root_id: Option<u64>,
+    delta: &usn::UsnChanges,
+) -> HashSet<u32> {
     let parent_low: HashSet<u64> = delta.folders.iter().map(|p| p & REF_MASK).collect();
     let changed_files: HashSet<u64> = delta.files.iter().map(|f| f & REF_MASK).collect();
     let mut dirty: HashSet<u32> = HashSet::new();
@@ -591,7 +622,7 @@ fn dirty_folders_from_delta(tree: &Tree, root: &Path, delta: &usn::UsnChanges) -
             }
         }
     }
-    if let Some(root_id) = walk::file_id_of(root) {
+    if let Some(root_id) = root_id {
         if parent_low.contains(&(root_id & REF_MASK)) {
             dirty.insert(0);
         }
@@ -654,6 +685,7 @@ fn rebuild_with_subtrees(
                 size: old.own_size(c),
                 allocated: old.own_allocated(c),
                 counted_allocated: old.own_allocated(c),
+                ads_allocated: old.own_ads_allocated(c),
                 file_id: old.file_id(c),
                 mtime: old.modified(c),
                 flags: old.flags(c),
@@ -871,6 +903,7 @@ mod tests {
             size,
             allocated: size,
             counted_allocated: size,
+            ads_allocated: 0,
             file_id,
             mtime: 0,
             flags: if is_dir { crate::model::FLAG_DIR } else { 0 },
@@ -972,6 +1005,144 @@ mod tests {
                 "old tree kept"
             );
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn refresh_fails_closed_on_rollover_ahead_and_mft_source() {
+        let root = temp_tree("refresh-states");
+        let mut e = StorageEngine::new();
+        e.scan_path(
+            &root,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Progress::default()),
+            4,
+        );
+        if let Some(j) = crate::usn::query(&root) {
+            let refresh = |e: &mut StorageEngine| {
+                e.refresh_from_journal(
+                    &root,
+                    Arc::new(AtomicBool::new(false)),
+                    Arc::new(Progress::default()),
+                    crate::walk::WalkOptions::default(),
+                )
+            };
+            e.tree.as_mut().unwrap().set_journal(j.id, j.first - 1);
+            assert_eq!(
+                refresh(&mut e),
+                RefreshOutcome::NeedsFullScan("journal rolled over")
+            );
+            e.tree
+                .as_mut()
+                .unwrap()
+                .set_journal(j.id, j.next + 1_000_000_000);
+            assert_eq!(
+                refresh(&mut e),
+                RefreshOutcome::NeedsFullScan("journal position ahead")
+            );
+            e.tree.as_mut().unwrap().set_journal(j.id, j.next);
+            e.tree.as_mut().unwrap().set_source(ScanSource::Mft);
+            e.tree.as_mut().unwrap().set_journal(j.id, j.next);
+            assert_eq!(
+                refresh(&mut e),
+                RefreshOutcome::NeedsFullScan("MFT-sourced tree")
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn refresh_sees_a_change_directly_in_the_root() {
+        let root = temp_tree("refresh-root");
+        let mut e = StorageEngine::new();
+        e.scan_path(
+            &root,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Progress::default()),
+            4,
+        );
+        if e.tree().unwrap().journal().is_none() {
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
+        std::fs::write(root.join("root-new.txt"), vec![5u8; 777]).unwrap();
+        let outcome = e.refresh_from_journal(
+            &root,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Progress::default()),
+            crate::walk::WalkOptions::default(),
+        );
+        assert!(
+            matches!(outcome, RefreshOutcome::Applied { .. }),
+            "outcome: {outcome:?}"
+        );
+        let mut fresh = StorageEngine::new();
+        fresh.scan_path(
+            &root,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Progress::default()),
+            4,
+        );
+        for m in [Metric::Logical, Metric::Allocated, Metric::Physical] {
+            assert_eq!(
+                e.folder_size(&root, m),
+                fresh.folder_size(&root, m),
+                "{m:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn refresh_sees_a_write_through_a_second_hard_link_name() {
+        use std::io::Write;
+        let root = temp_tree("refresh-hard");
+        let mut e = StorageEngine::new();
+        e.scan_path(
+            &root,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Progress::default()),
+            4,
+        );
+        if e.tree().unwrap().journal().is_none() {
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
+        std::fs::hard_link(root.join("a/one.bin"), root.join("b/one-link.bin")).unwrap();
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(root.join("b/one-link.bin"))
+            .unwrap();
+        f.write_all(&[0u8; 100]).unwrap();
+        drop(f);
+        let outcome = e.refresh_from_journal(
+            &root,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Progress::default()),
+            crate::walk::WalkOptions::default(),
+        );
+        assert!(
+            matches!(outcome, RefreshOutcome::Applied { .. }),
+            "outcome: {outcome:?}"
+        );
+        let mut fresh = StorageEngine::new();
+        fresh.scan_path(
+            &root,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Progress::default()),
+            4,
+        );
+        for m in [Metric::Logical, Metric::Allocated, Metric::Physical] {
+            assert_eq!(
+                e.folder_size(&root, m),
+                fresh.folder_size(&root, m),
+                "{m:?}"
+            );
+        }
+        assert_eq!(
+            e.folder_size(&root.join("a"), Metric::Logical),
+            fresh.folder_size(&root.join("a"), Metric::Logical)
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

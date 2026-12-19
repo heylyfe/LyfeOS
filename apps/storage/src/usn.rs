@@ -281,7 +281,7 @@ pub fn changed_entries(
             }
             out.folders.insert(r.parent);
             out.files.insert(r.file_reference);
-            if out.folders.len() > max {
+            if out.folders.len() > max || out.files.len() > max.saturating_mul(16).max(4096) {
                 return Err(UsnError::Lost);
             }
         }
@@ -332,27 +332,42 @@ pub fn parse_records_checked(buf: &[u8]) -> (i64, Vec<UsnRecord>, bool) {
     let next = i64::from_le_bytes(buf[..8].try_into().unwrap());
     let mut off = 8usize;
     while off < buf.len() {
-        if off + USN_RECORD_V2_HEADER > buf.len() {
+        if off + 8 > buf.len() {
+            return (next, out, true);
+        }
+        // Only the first 8 bytes are common to every USN record version.
+        let len = u32::from_le_bytes(buf[off..off + 4].try_into().unwrap()) as usize;
+        let major = u16::from_le_bytes([buf[off + 4], buf[off + 5]]);
+        if len < 8 || off % 8 != 0 || len % 8 != 0 || off + len > buf.len() {
+            return (next, out, true);
+        }
+        if major != 2 {
+            // V3/V4 layout is not interpreted. A placeholder keeps the fact
+            // visible so callers can refuse to treat the delta as complete.
+            out.push(UsnRecord {
+                file_reference: 0,
+                parent: 0,
+                reason: 0,
+                major,
+                name: None,
+            });
+            off += len;
+            continue;
+        }
+        if len < USN_RECORD_V2_HEADER {
             return (next, out, true);
         }
         let rec: UsnRecordV2Header =
             unsafe { std::ptr::read_unaligned(buf.as_ptr().add(off) as *const UsnRecordV2Header) };
-        let len = rec.record_length as usize;
-        if len < USN_RECORD_V2_HEADER || off % 8 != 0 || len % 8 != 0 || off + len > buf.len() {
-            return (next, out, true);
-        }
-        let name = if rec.major_version == 2 {
-            let name_len = rec.file_name_length as usize;
-            let name_off = rec.file_name_offset as usize;
-            if name_len > 0 && name_off >= USN_RECORD_V2_HEADER && name_off + name_len <= len {
-                let units: Vec<u16> = buf[off + name_off..off + name_off + name_len]
-                    .chunks_exact(2)
-                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
-                    .collect();
-                Some(String::from_utf16_lossy(&units))
-            } else {
-                None
-            }
+        let name_len = rec.file_name_length as usize;
+        let name_off = rec.file_name_offset as usize;
+        let name = if name_len > 0 && name_off >= USN_RECORD_V2_HEADER && name_off + name_len <= len
+        {
+            let units: Vec<u16> = buf[off + name_off..off + name_off + name_len]
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
+            Some(String::from_utf16_lossy(&units))
         } else {
             None
         };
@@ -464,11 +479,70 @@ mod tests {
         let mut buf = 0i64.to_le_bytes().to_vec();
         let mut r = record(1, 2, 3);
         r[4..6].copy_from_slice(&3u16.to_le_bytes());
+        // Plausible V2 name fields must not be decoded for a V3 record.
+        r[56..58].copy_from_slice(&8u16.to_le_bytes());
+        r[58..60].copy_from_slice(&60u16.to_le_bytes());
         buf.extend(r);
         let (_, recs) = parse_records(&buf);
         assert_eq!(recs.len(), 1);
         assert_eq!(recs[0].major, 3);
         assert_eq!(recs[0].name, None);
+    }
+
+    #[test]
+    fn a_v2_record_shorter_than_the_aligned_header_is_malformed() {
+        for len in [60u32, 63] {
+            let mut buf = 0i64.to_le_bytes().to_vec();
+            let mut r = record(1, 2, 3);
+            r[0..4].copy_from_slice(&len.to_le_bytes());
+            buf.extend(&r[..len as usize]);
+            let (_, recs, malformed) = parse_records_checked(&buf);
+            assert!(recs.is_empty(), "len {len}");
+            assert!(malformed, "len {len}");
+        }
+    }
+
+    #[test]
+    fn parsing_never_panics_on_any_prefix() {
+        let mut buf = 99i64.to_le_bytes().to_vec();
+        buf.extend(record(1, 2, 3));
+        buf.extend(named_record("x.txt"));
+        buf.extend(record(4, 5, 6));
+        for n in 0..=buf.len() {
+            let _ = parse_records_checked(&buf[..n]);
+        }
+    }
+
+    #[test]
+    fn v4_records_are_placeholders_not_v2_fields() {
+        let mut buf = 0i64.to_le_bytes().to_vec();
+        let mut r = record(1, 2, 3);
+        r[4..6].copy_from_slice(&4u16.to_le_bytes());
+        buf.extend(r);
+        let (_, recs, malformed) = parse_records_checked(&buf);
+        assert!(!malformed);
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].major, 4);
+        assert_eq!((recs[0].file_reference, recs[0].parent), (0, 0));
+    }
+
+    #[test]
+    fn a_truncated_tail_is_reported_not_skipped() {
+        let mut buf = 0i64.to_le_bytes().to_vec();
+        buf.extend(record(1, 2, 3));
+        buf.extend([0u8; 8]);
+        let (_, recs, malformed) = parse_records_checked(&buf);
+        assert_eq!(recs.len(), 1);
+        assert!(malformed);
+    }
+
+    #[test]
+    fn a_zero_length_record_is_reported_malformed() {
+        let mut buf = 0i64.to_le_bytes().to_vec();
+        buf.extend(vec![0u8; 64]);
+        let (_, recs, malformed) = parse_records_checked(&buf);
+        assert!(recs.is_empty());
+        assert!(malformed);
     }
 
     #[test]

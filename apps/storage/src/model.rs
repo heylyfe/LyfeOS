@@ -26,6 +26,15 @@ pub enum Metric {
     Physical,
 }
 
+/// How a tree was produced. USN delta refresh is only valid for a walk-built
+/// tree whose entries carry Win32 file ids.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScanSource {
+    #[default]
+    Walk,
+    Mft,
+}
+
 /// One entry as produced by a backend, before ids are laid out.
 #[derive(Clone, Debug)]
 pub struct RawEntry {
@@ -38,6 +47,8 @@ pub struct RawEntry {
     pub allocated: u64,
     /// Allocated size counted toward physical use: 0 for a duplicate hard link.
     pub counted_allocated: u64,
+    /// Part of `allocated` that belongs to named alternate data streams.
+    pub ads_allocated: u64,
     pub file_id: u64,
     pub mtime: i64,
     pub flags: u16,
@@ -51,6 +62,7 @@ impl RawEntry {
             size: 0,
             allocated: 0,
             counted_allocated: 0,
+            ads_allocated: 0,
             file_id,
             mtime,
             flags,
@@ -77,6 +89,7 @@ pub struct Tree {
     size: Vec<u64>,
     allocated: Vec<u64>,
     counted_allocated: Vec<u64>,
+    ads_allocated: Vec<u64>,
     total_size: Vec<u64>,
     total_allocated: Vec<u64>,
     total_physical: Vec<u64>,
@@ -86,6 +99,8 @@ pub struct Tree {
     name_len: Vec<u16>,
     names: Vec<u16>,
     journal: Option<(u64, i64)>,
+    source: ScanSource,
+    ads_enabled: bool,
     skipped: u32,
     cancelled: bool,
 }
@@ -112,6 +127,7 @@ impl Tree {
             size: vec![0; total],
             allocated: vec![0; total],
             counted_allocated: vec![0; total],
+            ads_allocated: vec![0; total],
             total_size: vec![0; total],
             total_allocated: vec![0; total],
             total_physical: vec![0; total],
@@ -121,6 +137,8 @@ impl Tree {
             name_len: vec![0; total],
             names: Vec::new(),
             journal: None,
+            source: ScanSource::Walk,
+            ads_enabled: false,
             skipped,
             cancelled,
         };
@@ -145,6 +163,7 @@ impl Tree {
                 t.size[id] = e.size;
                 t.allocated[id] = e.allocated;
                 t.counted_allocated[id] = e.counted_allocated;
+                t.ads_allocated[id] = e.ads_allocated;
                 t.name_off[id] = t.names.len() as u32;
                 let units: Vec<u16> = e.name.as_os_str().encode_wide().collect();
                 t.name_len[id] = units.len().min(u16::MAX as usize) as u16;
@@ -203,6 +222,32 @@ impl Tree {
 
     pub fn set_journal(&mut self, id: u64, next: i64) {
         self.journal = Some((id, next));
+    }
+
+    pub fn source(&self) -> ScanSource {
+        self.source
+    }
+
+    pub fn set_source(&mut self, source: ScanSource) {
+        self.source = source;
+        if source == ScanSource::Mft {
+            // An MFT tree cannot be journal-refreshed; never leave a position
+            // behind that would make it look refreshable.
+            self.journal = None;
+        }
+    }
+
+    pub fn ads_enabled(&self) -> bool {
+        self.ads_enabled
+    }
+
+    pub fn set_ads_enabled(&mut self, enabled: bool) {
+        self.ads_enabled = enabled;
+    }
+
+    /// Allocated bytes of this entry's named alternate data streams.
+    pub fn own_ads_allocated(&self, i: u32) -> u64 {
+        self.ads_allocated[i as usize]
     }
 
     pub fn is_dir(&self, i: u32) -> bool {
@@ -317,10 +362,10 @@ impl Tree {
         let rel = path.strip_prefix(&self.root).ok()?;
         let mut cur = 0u32;
         for comp in rel.components() {
-            let want = comp.as_os_str().to_string_lossy();
+            let want = comp.as_os_str().to_string_lossy().to_lowercase();
             cur = self
                 .children(cur)
-                .find(|&c| self.name(c).eq_ignore_ascii_case(&want))?;
+                .find(|&c| self.name(c).to_lowercase() == want)?;
         }
         Some(cur)
     }
@@ -376,6 +421,10 @@ impl Tree {
         &self.names
     }
 
+    pub(crate) fn ads(&self) -> &[u64] {
+        &self.ads_allocated
+    }
+
     pub(crate) fn name_offsets(&self) -> (&[u32], &[u16]) {
         (&self.name_off, &self.name_len)
     }
@@ -393,6 +442,7 @@ impl Tree {
             size: parts.size,
             allocated: parts.allocated,
             counted_allocated: parts.counted_allocated,
+            ads_allocated: parts.ads_allocated,
             total_size: vec![0; n],
             total_allocated: vec![0; n],
             total_physical: vec![0; n],
@@ -402,6 +452,8 @@ impl Tree {
             name_len: parts.name_len,
             names: parts.names,
             journal: parts.journal,
+            source: parts.source,
+            ads_enabled: parts.ads_enabled,
             skipped: parts.skipped,
             cancelled: parts.cancelled,
         };
@@ -429,7 +481,7 @@ impl Tree {
     /// Approximate bytes held by the tree.
     pub fn memory(&self) -> usize {
         let n = self.parent.capacity();
-        n * (4 * 4 + 8 * 6 + 2 + 2) + self.names.capacity() * 2
+        n * (4 * 4 + 8 * 7 + 2 + 2) + self.names.capacity() * 2
     }
 }
 
@@ -444,10 +496,13 @@ pub struct TreeParts {
     pub size: Vec<u64>,
     pub allocated: Vec<u64>,
     pub counted_allocated: Vec<u64>,
+    pub ads_allocated: Vec<u64>,
     pub name_off: Vec<u32>,
     pub name_len: Vec<u16>,
     pub names: Vec<u16>,
     pub journal: Option<(u64, i64)>,
+    pub source: ScanSource,
+    pub ads_enabled: bool,
     pub skipped: u32,
     pub cancelled: bool,
 }
@@ -478,7 +533,12 @@ pub fn dedupe_hardlinks(chunks: &mut [Chunk]) {
 
 /// Path -> id index for instant folder-size lookup after a cache load.
 pub struct PathIndex {
-    map: HashMap<PathBuf, u32>,
+    map: HashMap<String, u32>,
+}
+
+fn path_key(p: &Path) -> String {
+    let s = p.to_string_lossy().to_lowercase();
+    s.trim_end_matches('\\').to_string()
 }
 
 impl PathIndex {
@@ -488,21 +548,15 @@ impl PathIndex {
             // Folder-size lookup only needs directories; files are reached by
             // walking from their parent. This keeps the index ~10x smaller.
             if tree.parent[i as usize] != NONE && tree.is_dir(i) {
-                map.insert(tree.path(i), i);
+                map.insert(path_key(&tree.path(i)), i);
             }
         }
-        map.entry(tree.root.clone()).or_insert(0);
+        map.insert(path_key(&tree.root), 0);
         PathIndex { map }
     }
 
     pub fn get(&self, path: &Path) -> Option<u32> {
-        self.map.get(path).copied().or_else(|| {
-            let s = path.to_string_lossy().to_lowercase();
-            self.map
-                .iter()
-                .find(|(k, _)| k.to_string_lossy().to_lowercase() == s)
-                .map(|(_, &v)| v)
-        })
+        self.map.get(&path_key(path)).copied()
     }
 
     pub fn len(&self) -> usize {

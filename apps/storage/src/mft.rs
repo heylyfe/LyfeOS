@@ -209,6 +209,7 @@ pub struct Record {
     pub base_ref: u64,
     pub size: u64,
     pub allocated: u64,
+    pub ads_allocated: u64,
     pub names: Vec<FileName>,
     pub attributes: u32,
     pub mtime: i64,
@@ -230,6 +231,7 @@ pub fn parse_record(number: u64, record: &[u8]) -> Option<Record> {
         base_ref,
         size: 0,
         allocated: 0,
+        ads_allocated: 0,
         names: Vec::new(),
         attributes: 0,
         mtime: 0,
@@ -277,6 +279,22 @@ pub fn parse_record(number: u64, record: &[u8]) -> Option<Record> {
                     out.allocated = out.allocated.max(len);
                 }
             }
+            // Named streams are alternate data streams: they consume space but
+            // are not part of the file's logical length.
+            ATTR_DATA => {
+                if non_resident {
+                    // AllocatedSize is only valid on the VCN-0 extent.
+                    if u64_at(a, attr::START_VCN).unwrap_or(1) == 0 {
+                        out.ads_allocated = out
+                            .ads_allocated
+                            .saturating_add(u64_at(a, attr::ALLOC_SIZE).unwrap_or(0));
+                    }
+                } else {
+                    out.ads_allocated = out
+                        .ads_allocated
+                        .saturating_add(u32_at(a, attr::VALUE_LEN).unwrap_or(0) as u64);
+                }
+            }
             _ => {}
         }
         at += len;
@@ -322,6 +340,7 @@ pub struct MftEntry {
     pub is_dir: bool,
     pub size: u64,
     pub allocated: u64,
+    pub ads_allocated: u64,
     pub names: Vec<FileName>,
     pub attributes: u32,
     pub mtime: i64,
@@ -368,6 +387,7 @@ impl MftTable {
             e.is_dir = r.is_dir;
             e.size = r.size;
             e.allocated = r.allocated;
+            e.ads_allocated = r.ads_allocated;
             e.sized = r.size > 0;
             e.names = r.names.clone();
             e.attributes = r.attributes;
@@ -391,6 +411,7 @@ impl MftTable {
             if r.allocated > 0 {
                 e.allocated = e.allocated.max(r.allocated);
             }
+            e.ads_allocated = e.ads_allocated.saturating_add(r.ads_allocated);
             e.names.extend(r.names.iter().cloned());
             e.flags |= r.flags;
         }
@@ -467,7 +488,8 @@ impl MftTable {
                     continue;
                 };
                 let mut flags = e.flags;
-                let mut counted = e.allocated;
+                let combined = e.allocated.saturating_add(e.ads_allocated);
+                let mut counted = combined;
                 if !e.is_dir {
                     if !seen_files.insert(child_rec) {
                         counted = 0;
@@ -484,8 +506,9 @@ impl MftTable {
                         name: nm.name.clone(),
                         is_dir: e.is_dir,
                         size: if e.is_dir { 0 } else { e.size },
-                        allocated: if e.is_dir { 0 } else { e.allocated },
+                        allocated: if e.is_dir { 0 } else { combined },
                         counted_allocated: if e.is_dir { 0 } else { counted },
+                        ads_allocated: if e.is_dir { 0 } else { e.ads_allocated },
                         file_id: child_rec as u64,
                         mtime: e.mtime,
                         flags,
@@ -838,6 +861,28 @@ mod tests {
                 lcn: None,
                 clusters: 4
             }
+        );
+    }
+
+    #[test]
+    fn named_data_streams_count_as_ads() {
+        let raw = record(
+            FLAG_IN_USE,
+            0,
+            &[
+                file_name(5, "f.bin", 1),
+                resident(ATTR_DATA, 0, &[0u8; 100]),
+                resident(ATTR_DATA, 1, &[0u8; 50]),
+            ],
+        );
+        let t = MftTable::parse_image(&raw, REC_SIZE, SECTOR);
+        assert_eq!(
+            (
+                t.entries[0].size,
+                t.entries[0].allocated,
+                t.entries[0].ads_allocated
+            ),
+            (100, 100, 50)
         );
     }
 

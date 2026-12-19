@@ -109,6 +109,23 @@ struct ByHandleFileInformation {
     file_index_low: u32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Win32FindStreamData {
+    stream_size: i64,
+    // MAX_PATH + 36 wide characters, as winbase.h defines it.
+    stream_name: [u16; 296],
+}
+
+impl Default for Win32FindStreamData {
+    fn default() -> Self {
+        Win32FindStreamData {
+            stream_size: 0,
+            stream_name: [0; 296],
+        }
+    }
+}
+
 #[link(name = "kernel32")]
 extern "system" {
     fn CreateFileW(
@@ -138,6 +155,21 @@ extern "system" {
     fn FindNextFileW(handle: Handle, find_data: *mut Win32FindDataW) -> i32;
     fn FindClose(handle: Handle) -> i32;
     fn GetFileInformationByHandle(handle: Handle, info: *mut ByHandleFileInformation) -> i32;
+    fn GetDiskFreeSpaceW(
+        root: *const u16,
+        sectors_per_cluster: *mut u32,
+        bytes_per_sector: *mut u32,
+        free_clusters: *mut u32,
+        total_clusters: *mut u32,
+        total_free_clusters: *mut u32,
+    ) -> i32;
+    fn FindFirstStreamW(
+        file_name: *const u16,
+        info_level: u32,
+        data: *mut Win32FindStreamData,
+        flags: u32,
+    ) -> Handle;
+    fn FindNextStreamW(handle: Handle, data: *mut Win32FindStreamData) -> i32;
     fn GetCurrentThread() -> isize;
     fn SetThreadPriority(thread: isize, priority: i32) -> i32;
 }
@@ -201,6 +233,78 @@ fn file_standard_alloc(path: &Path) -> Option<(u64, u32)> {
     (ok != 0).then(|| (info.allocation_size.max(0) as u64, info.number_of_links))
 }
 
+fn volume_root_wide(p: &Path) -> Option<Vec<u16>> {
+    let s = p.to_string_lossy();
+    let b = s.as_bytes();
+    if b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
+        Some(
+            format!("{}:\\", &s[..2])
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect(),
+        )
+    } else {
+        None
+    }
+}
+
+/// Cluster size of the volume holding `root`, if it can be queried.
+fn cluster_size(root: &Path) -> Option<u64> {
+    let wide = volume_root_wide(root)?;
+    let (mut spc, mut bps, mut free, mut total, mut total_free) = (0u32, 0u32, 0u32, 0u32, 0u32);
+    let ok = unsafe {
+        GetDiskFreeSpaceW(
+            wide.as_ptr(),
+            &mut spc,
+            &mut bps,
+            &mut free,
+            &mut total,
+            &mut total_free,
+        )
+    };
+    (ok != 0 && spc > 0 && bps > 0).then(|| spc as u64 * bps as u64)
+}
+
+fn round_up(v: u64, cluster: u64) -> u64 {
+    if cluster == 0 {
+        v
+    } else {
+        v.div_ceil(cluster) * cluster
+    }
+}
+
+/// Allocated bytes of every named alternate data stream of a file. Zero when
+/// the filesystem has no stream support (exFAT) or enumeration fails. One
+/// handle per stream is opened to read its true allocation; a cluster-rounded
+/// stream size is the fallback.
+fn ads_allocated(path: &Path, cluster: u64) -> u64 {
+    let wide = to_wide_extended(path);
+    let mut data = Win32FindStreamData::default();
+    let handle = unsafe { FindFirstStreamW(wide.as_ptr(), 0, &mut data, 0) };
+    if handle == INVALID_HANDLE_VALUE {
+        return 0;
+    }
+    let mut sum = 0u64;
+    loop {
+        let name = from_wide(&data.stream_name);
+        if name != "::$DATA" {
+            let mut stream_path = path.as_os_str().to_os_string();
+            stream_path.push(&name);
+            let alloc = file_standard_alloc(Path::new(&stream_path))
+                .map(|(a, _)| a)
+                .unwrap_or_else(|| round_up(data.stream_size.max(0) as u64, cluster));
+            sum = sum.saturating_add(alloc);
+        }
+        if unsafe { FindNextStreamW(handle, &mut data) } == 0 {
+            break;
+        }
+    }
+    unsafe {
+        FindClose(handle);
+    }
+    sum
+}
+
 /// File reference (file id) of a file or directory, as the USN journal names
 /// parents. Read-only, no privilege beyond directory traversal.
 pub fn file_id_of(path: &Path) -> Option<u64> {
@@ -239,6 +343,8 @@ pub struct WalkOptions {
     pub threads: usize,
     pub queue_cap: usize,
     pub below_normal: bool,
+    /// Enumerate alternate data streams per file (extra handles; off by default).
+    pub ads: bool,
 }
 
 impl Default for WalkOptions {
@@ -253,6 +359,7 @@ impl Default for WalkOptions {
             threads,
             queue_cap: DEFAULT_QUEUE_CAP,
             below_normal: true,
+            ads: false,
         }
     }
 }
@@ -381,6 +488,8 @@ struct Walk {
     progress: Arc<Progress>,
     counters: Counters,
     queue_cap: usize,
+    ads: bool,
+    cluster: u64,
 }
 
 impl Walk {
@@ -510,15 +619,18 @@ fn scan_dir(task: &Task, walk: &Walk, local: &mut Vec<Task>, buffer: &mut Vec<u6
                 if attrs & FILE_ATTRIBUTE_SPARSE != 0 {
                     flags |= FLAG_SPARSE;
                 }
-                // A full path is only needed for directories (to enqueue them)
-                // and for the rare zero-allocation file that needs a second
-                // query. Ordinary files avoid one PathBuf allocation each.
-                let needs_path = is_dir || (!is_dir && !is_reparse && allocated == 0 && size > 0);
+                // A full path is only needed for directories (to enqueue them),
+                // for the rare zero-allocation file that needs a second query,
+                // and when ADS enumeration is enabled. Ordinary files avoid one
+                // PathBuf allocation each.
+                let needs_path = is_dir
+                    || (!is_dir && !is_reparse && ((allocated == 0 && size > 0) || walk.ads));
                 let child_path = if needs_path {
                     Some(path.join(&name))
                 } else {
                     None
                 };
+                let mut ads = 0u64;
                 let (size, allocated) = if is_reparse || is_dir {
                     (0, 0)
                 } else {
@@ -530,6 +642,12 @@ fn scan_dir(task: &Task, walk: &Walk, local: &mut Vec<Task>, buffer: &mut Vec<u6
                             allocated = real;
                         }
                     }
+                    if walk.ads {
+                        if let Some(cp) = child_path.as_deref() {
+                            ads = ads_allocated(cp, walk.cluster);
+                            allocated = allocated.saturating_add(ads);
+                        }
+                    }
                     (size, allocated)
                 };
                 items.push((
@@ -539,6 +657,7 @@ fn scan_dir(task: &Task, walk: &Walk, local: &mut Vec<Task>, buffer: &mut Vec<u6
                         size,
                         allocated,
                         counted_allocated: allocated,
+                        ads_allocated: ads,
                         file_id: info.file_id as u64,
                         mtime: info.last_write_time,
                         flags,
@@ -594,7 +713,7 @@ fn scan_dir_find(task: &Task, walk: &Walk, local: &mut Vec<Task>) {
             let is_dir = attrs & FILE_ATTRIBUTE_DIRECTORY != 0;
             let is_reparse = attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0;
             let logical = ((data.file_size_high as u64) << 32) | data.file_size_low as u64;
-            let (size, allocated) = if is_reparse || is_dir {
+            let (size, mut allocated) = if is_reparse || is_dir {
                 (0, 0)
             } else {
                 (logical, logical)
@@ -609,6 +728,12 @@ fn scan_dir_find(task: &Task, walk: &Walk, local: &mut Vec<Task>) {
             } else {
                 None
             };
+            let mut ads = 0u64;
+            if walk.ads && !is_dir && !is_reparse {
+                let full = task.path.join(&name);
+                ads = ads_allocated(&full, walk.cluster);
+                allocated = allocated.saturating_add(ads);
+            }
             items.push((
                 RawEntry {
                     name,
@@ -616,6 +741,7 @@ fn scan_dir_find(task: &Task, walk: &Walk, local: &mut Vec<Task>) {
                     size,
                     allocated,
                     counted_allocated: allocated,
+                    ads_allocated: ads,
                     file_id: 0,
                     mtime: ((data.last_write_time.high as u64) << 32
                         | data.last_write_time.low as u64) as i64,
@@ -676,6 +802,8 @@ pub fn walk(
         progress,
         counters: Counters::default(),
         queue_cap: opts.queue_cap.max(16),
+        ads: opts.ads,
+        cluster: cluster_size(root).unwrap_or(0),
     };
     let threads = opts.threads.clamp(1, 64);
     // Below-normal priority is per thread, so stash it on the Walk via a
@@ -713,5 +841,26 @@ pub fn walk(
         skipped: walk.skipped.load(Ordering::Relaxed),
         cancelled,
         stats,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alternate_data_streams_are_enumerated() {
+        let root = std::env::temp_dir().join(format!("lyfe-ads-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("a.bin");
+        std::fs::write(&file, vec![1u8; 4096]).unwrap();
+        let mut stream = file.as_os_str().to_os_string();
+        stream.push(":hidden");
+        std::fs::write(Path::new(&stream), vec![2u8; 100 * 1024]).unwrap();
+        let cluster = cluster_size(&root).unwrap_or(4096);
+        let ads = ads_allocated(&file, cluster);
+        assert!(ads >= 100 * 1024, "ads={ads}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

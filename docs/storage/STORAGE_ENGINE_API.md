@@ -394,3 +394,19 @@ let groups = ex.group_children_by_date(Path::new(r"C:\Program Files"), Metric::L
 - Directory hard links (rare) reuse the first name; other names are not emitted as separate nodes.
 - ReFS/V3/V4 journal records fall back to a full scan.
 
+
+---
+
+## 12. Phase 6 additions (release readiness)
+
+- **Scan source.** `Tree::source()` returns `ScanSource::Walk` or `ScanSource::Mft`; it is persisted in the snapshot. `refresh_from_journal` refuses an MFT-sourced tree (`NeedsFullScan("MFT-sourced tree")`), because its entries do not carry the Win32 file ids the delta mapping needs.
+- **ADS accounting.** Named `$DATA` streams are summed into `RawEntry::ads_allocated` and included in the on-disk allocation (`Allocated`/`Physical`); the logical length remains the unnamed stream. `Tree::own_ads_allocated(i)` exposes a file's figure. The MFT backend reads named streams directly; the walk backend enumerates them only with `WalkOptions { ads: true }` / `storage-cli scan … --ads` because it costs one handle per stream. Filesystems without streams (exFAT) return 0.
+- **Snapshot v3.** The cache now stores the scan source and per-node ADS allocation. Older snapshots are rejected as before (the cache is disposable).
+- **USN record versions.** Only the first 8 bytes of a record are read before its version is known. V3/V4 records become placeholders (`major` set, references 0) and set `UsnChanges::non_v2`; the engine then returns `NeedsFullScan` instead of applying an incomplete delta. A zero/misaligned/overlong/truncated record is reported as malformed and also forces a full scan.
+- **Guarded MFT entry point.** `storage-cli mft-scan <letter> --allow-raw-volume` calls `StorageEngine::scan_ntfs_volume`. It refuses without the flag, and the engine refuses unless the process is elevated. It has not been run; see the approval plan in `PHASE6_REPORT.md`.
+- **ADS setting is part of the snapshot.** A walk tree records whether streams were enumerated; `refresh_from_journal` refuses to mix a different setting (`NeedsFullScan("ADS setting changed")`). MFT trees always include named streams.
+- **Source gating is enforced at every journal entry point.** `set_source(ScanSource::Mft)` clears any stored journal position, `stamp_journal` returns `None`, and `cache_state` returns `NoCache` for MFT trees.
+- **Explorer treats an unreadable or old snapshot as absent** (`load_cache_for` → `Ok(false)`), so the UI rescans instead of showing an error.
+- **Snapshot loading validates structure** (parent before child, child ranges and name ranges inside bounds) in addition to the checksum, and saves through a unique temporary file.
+- **PathIndex keys are normalized lowercase**, so a lookup is O(1) instead of a full scan on a miss.
+- **USN deltas are bounded** for both distinct folders and changed files; exceeding either returns `UsnError::Lost` and the engine falls back to a full scan.

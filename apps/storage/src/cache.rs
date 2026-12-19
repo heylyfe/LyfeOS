@@ -8,11 +8,13 @@ use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::model::{Tree, TreeParts, NONE};
 
 const MAGIC: &[u8; 8] = b"LFSNAP01";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn crc32(data: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
@@ -136,6 +138,8 @@ pub fn save(tree: &Tree, path: &Path) -> io::Result<()> {
     let (jid, jnext) = tree.journal().unwrap_or((0, 0));
     w.u64s(&[jid]);
     w.i64s(&[jnext]);
+    w.u8(tree.source() as u8);
+    w.u8(tree.ads_enabled() as u8);
     w.u32(tree.skipped());
     w.u8(tree.cancelled() as u8);
     let (parent, first_child, child_count, file_id, mtime, flags, size, allocated, counted) =
@@ -151,13 +155,18 @@ pub fn save(tree: &Tree, path: &Path) -> io::Result<()> {
     w.u64s(size);
     w.u64s(allocated);
     w.u64s(counted);
+    w.u64s(tree.ads());
     let (name_off, name_len) = tree.name_offsets();
     w.u32s(name_off);
     w.u16s(name_len);
     w.u16_slice(tree.names());
     let crc = crc32(&w.buf);
     w.u32(crc);
-    let tmp = path.with_extension("tmp");
+    let tmp = path.with_extension(format!(
+        "tmp-{}-{}",
+        std::process::id(),
+        TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
     {
         let mut f = io::BufWriter::new(std::fs::File::create(&tmp)?);
         f.write_all(&w.buf)?;
@@ -207,6 +216,11 @@ pub fn load(path: &Path) -> io::Result<Tree> {
     } else {
         Some((journal_id, journal_next))
     };
+    let source = match r.u8()? {
+        1 => crate::model::ScanSource::Mft,
+        _ => crate::model::ScanSource::Walk,
+    };
+    let ads_enabled = r.u8()? != 0;
     let skipped = r.u32()?;
     let cancelled = r.u8()? != 0;
     let n = r.u32()? as usize;
@@ -225,6 +239,7 @@ pub fn load(path: &Path) -> io::Result<Tree> {
     let size = r.u64s(n)?;
     let allocated = r.u64s(n)?;
     let counted = r.u64s(n)?;
+    let ads_allocated = r.u64s(n)?;
     let name_off = r.u32s(n)?;
     let name_len = r.u16s(n)?;
     let names_len = r.u32()? as usize;
@@ -234,6 +249,37 @@ pub fn load(path: &Path) -> io::Result<Tree> {
             io::ErrorKind::InvalidData,
             "root parent is not NONE",
         ));
+    }
+    // Structural validation: a corrupt-but-CRC-valid file must not be able to
+    // panic or hang path()/children() later.
+    for i in 0..n {
+        let p = parent[i];
+        if i == 0 {
+            if p != NONE {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "root has a parent",
+                ));
+            }
+        } else if p != NONE && p as usize >= i {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "parent after child",
+            ));
+        }
+        let end = first_child[i] as u64 + child_count[i] as u64;
+        if end > n as u64 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "child range out of bounds",
+            ));
+        }
+        if name_off[i] as usize + name_len[i] as usize > names.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "name out of bounds",
+            ));
+        }
     }
     let parts = TreeParts {
         parent,
@@ -245,10 +291,13 @@ pub fn load(path: &Path) -> io::Result<Tree> {
         size,
         allocated,
         counted_allocated: counted,
+        ads_allocated,
         name_off,
         name_len,
         names,
         journal,
+        source,
+        ads_enabled,
         skipped,
         cancelled,
     };
@@ -272,6 +321,7 @@ mod tests {
                         size: 123,
                         allocated: 4096,
                         counted_allocated: 4096,
+                        ads_allocated: 512,
                         file_id: 7,
                         mtime: 1,
                         flags: 0,
@@ -288,6 +338,7 @@ mod tests {
                     size: 10_000,
                     allocated: 12_288,
                     counted_allocated: 12_288,
+                    ads_allocated: 0,
                     file_id: 9,
                     mtime: 3,
                     flags: 0,
@@ -304,6 +355,7 @@ mod tests {
     #[test]
     fn roundtrip_preserves_totals_names_and_paths() {
         let mut tree = sample();
+        tree.set_source(crate::model::ScanSource::Mft);
         tree.set_journal(4242, 987_654);
         let p = temp("roundtrip");
         save(&tree, &p).unwrap();
@@ -319,6 +371,8 @@ mod tests {
         );
         assert_eq!(back.path(3), tree.path(3));
         assert_eq!(back.journal(), Some((4242, 987_654)));
+        assert_eq!(back.source(), crate::model::ScanSource::Mft);
+        assert_eq!(back.own_ads_allocated(1), 512);
         assert_eq!(back.skipped(), 2);
         std::fs::remove_file(p).ok();
     }
