@@ -256,6 +256,14 @@ struct Hit {
     action: Action,
 }
 
+struct DragState {
+    paths: Vec<PathBuf>,
+    start: POINT,
+    active: bool,
+    target: Option<PathBuf>,
+    move_hint: bool,
+}
+
 struct Button {
     rect: RECT,
     action: Action,
@@ -508,6 +516,7 @@ struct App {
     bookmarks: Vec<PathBuf>,
     folder_prefs: HashMap<PathBuf, ViewPrefs>,
     hover_action: Option<Action>,
+    drag: Option<DragState>,
 }
 
 static APP: OnceLock<Mutex<App>> = OnceLock::new();
@@ -1360,6 +1369,7 @@ impl App {
             },
             folder_prefs: load_saved_state(&state_path()).prefs,
             hover_action: None,
+            drag: None,
         };
         let saved = load_saved_state(&app.state_path);
         if restore_session && !saved.tabs.is_empty() {
@@ -2132,6 +2142,7 @@ impl App {
                 }
             }
             VK_ESCAPE => {
+                self.drag = None;
                 if self.rename_target.take().is_some() {
                     self.address_override = None;
                     self.sync_address();
@@ -2572,6 +2583,10 @@ impl App {
                 mix(INK, PAPER, 0.85),
             );
         }
+        if self.drag.as_ref().and_then(|d| d.target.as_ref()) == Some(&pane.path) {
+            g.frame(header, COBALT);
+            g.frame(header.inset(1), COBALT);
+        }
         // Breadcrumbs: clickable segments, dropping leading ones when narrow.
         let segs = crumbs(&pane.path);
         let sep_w = g.text_width(" › ", self.fonts.small);
@@ -2838,6 +2853,10 @@ impl App {
                         if focused {
                             g.fill(RECT::new(r.left, r.top + 4, 3, r.h() - 8), COBALT);
                         }
+                    }
+                    if self.drag.as_ref().and_then(|d| d.target.as_ref()) == Some(&e.path) {
+                        g.frame(r, COBALT);
+                        g.frame(r.inset(1), COBALT);
                     }
                     let size = if e.is_dir {
                         e.allocated.map(fmt_size).unwrap_or_else(|| "–".to_string())
@@ -3291,7 +3310,25 @@ impl App {
         }
     }
 
-    fn mouse_move(&mut self, x: i32, y: i32) {
+    fn mouse_move(&mut self, x: i32, y: i32, buttons: bool) {
+        if buttons {
+            if let Some(d) = self.drag.as_mut() {
+                let dx = x - d.start.x;
+                let dy = y - d.start.y;
+                if !d.active && dx * dx + dy * dy > 25 {
+                    d.active = true;
+                }
+            }
+            if self.drag.as_ref().is_some_and(|d| d.active) {
+                let target = self.drop_target_at(x, y);
+                let shift = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
+                if let Some(d) = self.drag.as_mut() {
+                    d.target = target;
+                    d.move_hint = shift;
+                }
+                unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
+            }
+        }
         let hover = self
             .buttons
             .iter()
@@ -3311,6 +3348,49 @@ impl App {
         }
     }
 
+    fn drop_target_at(&self, x: i32, y: i32) -> Option<PathBuf> {
+        if let Some(h) = self.hits.iter().rev().find(|h| h.rect.contains(x, y)) {
+            if let Action::Row(p, i) | Action::TreeCell(p, i) = &h.action {
+                if let Some(e) = self
+                    .tabs
+                    .get(self.active_tab)
+                    .and_then(|t| t.panes.get(*p))
+                    .and_then(|p| p.entries.get(*i))
+                {
+                    if e.is_dir {
+                        return Some(e.path.clone());
+                    }
+                }
+            }
+        }
+        let panes = if self.tab().dual { 2 } else { 1 };
+        for p in 0..panes {
+            if self.pane_rect(p).contains(x, y) {
+                return Some(self.tabs[self.active_tab].panes[p].path.clone());
+            }
+        }
+        None
+    }
+
+    fn finish_drag(&mut self) {
+        let Some(d) = self.drag.take() else { return };
+        if !d.active {
+            return;
+        }
+        let Some(target) = d.target else { return };
+        for p in &d.paths {
+            if target == *p || target.starts_with(p) {
+                self.status = "Cannot drop a folder into itself".to_string();
+                return;
+            }
+        }
+        self.pending = Some(if d.move_hint {
+            PendingOp::Move(d.paths, target)
+        } else {
+            PendingOp::Copy(d.paths, target)
+        });
+    }
+
     fn click(&mut self, x: i32, y: i32, double: bool) {
         let action = self
             .buttons
@@ -3325,6 +3405,9 @@ impl App {
                     .map(|h| h.action.clone())
             });
         let Some(action) = action else { return };
+        if !matches!(action, Action::Row(_, _) | Action::TreeCell(_, _)) {
+            self.drag = None;
+        }
         match action {
             Action::Tab(i) => {
                 if i < self.tabs.len() {
@@ -3433,11 +3516,21 @@ impl App {
                     .click(i, ctrl, shift, len);
                 let target = self.tabs[self.active_tab].panes[p].entries.get(i).cloned();
                 if double {
+                    self.drag = None;
                     if let Some(e) = target {
                         if e.is_dir {
                             self.navigate(self.active_tab, p, e.path);
                         }
                     }
+                } else {
+                    let paths = self.selected_paths();
+                    self.drag = Some(DragState {
+                        paths,
+                        start: POINT { x, y },
+                        active: false,
+                        target: None,
+                        move_hint: false,
+                    });
                 }
                 self.sync_address();
                 self.request_preview();
@@ -3477,11 +3570,21 @@ impl App {
                     .click(i, ctrl, shift, len);
                 let target = self.tabs[self.active_tab].panes[p].entries.get(i).cloned();
                 if double {
+                    self.drag = None;
                     if let Some(e) = target {
                         if e.is_dir {
                             self.navigate(self.active_tab, p, e.path);
                         }
                     }
+                } else {
+                    let paths = self.selected_paths();
+                    self.drag = Some(DragState {
+                        paths,
+                        start: POINT { x, y },
+                        active: false,
+                        target: None,
+                        move_hint: false,
+                    });
                 }
                 self.sync_address();
                 self.request_preview();
@@ -3639,6 +3742,18 @@ fn shell_op_ui(hwnd: HWND, op: &PendingOp) -> (i32, bool) {
         PendingOp::Copy(v, d) => (FO_COPY, v.as_slice(), Some(d.as_path()), FOF_ALLOWUNDO),
         PendingOp::Move(v, d) => (FO_MOVE, v.as_slice(), Some(d.as_path()), FOF_ALLOWUNDO),
     };
+    shell_op_raw(hwnd, func, paths, to, flags)
+}
+
+/// The raw shell file-operation call. Kept separate so tests can run it with
+/// silent flags on synthetic fixtures.
+fn shell_op_raw(
+    hwnd: HWND,
+    func: u32,
+    paths: &[PathBuf],
+    to: Option<&Path>,
+    flags: u16,
+) -> (i32, bool) {
     let mut from_w: Vec<u16> = Vec::new();
     for p in paths {
         from_w.extend(p.as_os_str().encode_wide());
@@ -3666,6 +3781,40 @@ fn shell_op_ui(hwnd: HWND, op: &PendingOp) -> (i32, bool) {
     };
     let code = unsafe { SHFileOperationW(&op_struct) };
     (code, op_struct.fAnyOperationsAborted != 0)
+}
+
+/// First path component as a volume key ("C:", "\\SERVER\SHARE").
+fn volume_key(p: &Path) -> String {
+    p.components()
+        .next()
+        .map(|c| c.as_os_str().to_string_lossy().to_uppercase())
+        .unwrap_or_default()
+}
+
+/// Moves items by rename when source and destination are on the same volume
+/// and the target name is free. Returns (moved, remaining). This is the
+/// independently implemented version of the audited RustyFiles principle that
+/// a same-volume move is a rename.
+fn fast_move(paths: &[PathBuf], dest: &Path) -> (usize, Vec<PathBuf>) {
+    let dest_key = volume_key(dest);
+    let mut moved = 0usize;
+    let mut rest = Vec::new();
+    for p in paths {
+        let Some(name) = p.file_name() else {
+            rest.push(p.clone());
+            continue;
+        };
+        let target = dest.join(name);
+        if volume_key(p) != dest_key || target.exists() {
+            rest.push(p.clone());
+            continue;
+        }
+        match std::fs::rename(p, &target) {
+            Ok(()) => moved += 1,
+            Err(_) => rest.push(p.clone()),
+        }
+    }
+    (moved, rest)
 }
 
 fn set_status_and_reload(hwnd: HWND, status: String) {
@@ -3753,6 +3902,25 @@ fn run_pending(hwnd: HWND) {
                 )
             {
                 set_status_and_reload(hwnd, "Operation cancelled".to_string());
+                continue;
+            }
+        }
+        if let PendingOp::Move(paths, d) = &op {
+            let (moved, rest) = fast_move(paths, d);
+            if moved > 0 {
+                if rest.is_empty() {
+                    set_status_and_reload(hwnd, format!("Moved {moved} item(s) instantly"));
+                    continue;
+                }
+                let (code, aborted) =
+                    shell_op_raw(hwnd, FO_MOVE, &rest, Some(d.as_path()), FOF_ALLOWUNDO);
+                set_status_and_reload(
+                    hwnd,
+                    format!(
+                        "Moved {moved} instantly; {} through the shell (code {code}, aborted={aborted})",
+                        rest.len()
+                    ),
+                );
                 continue;
             }
         }
@@ -4057,12 +4225,27 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             0
         }
+        WM_LBUTTONUP => {
+            if let Some(app) = APP.get() {
+                {
+                    let mut a = app.lock().unwrap();
+                    a.finish_drag();
+                }
+                run_pending(hwnd);
+                if let Some(app) = APP.get() {
+                    let a = app.lock().unwrap();
+                    let _ = &a;
+                    unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
+                }
+            }
+            0
+        }
         WM_MOUSEMOVE => {
             if let Some(app) = APP.get() {
                 let x = (lp as usize & 0xFFFF) as i16 as i32;
                 let y = ((lp as usize >> 16) & 0xFFFF) as i16 as i32;
                 let mut a = app.lock().unwrap();
-                a.mouse_move(x, y);
+                a.mouse_move(x, y, (wp & 1) != 0);
             }
             0
         }
@@ -4130,6 +4313,55 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     result
 }
 
+fn ops_bench() {
+    let _ = unsafe { CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED) };
+    let base = std::env::temp_dir().join(format!("lyfe-ops-bench-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let src_a = base.join("src_a");
+    let src_b = base.join("src_b");
+    let dst_a = base.join("dst_a");
+    let dst_b = base.join("dst_b");
+    for d in [&src_a, &src_b, &dst_a, &dst_b] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    const N: usize = 400;
+    for i in 0..N {
+        std::fs::write(src_a.join(format!("f{i}.bin")), vec![1u8; 4096]).unwrap();
+        std::fs::write(src_b.join(format!("f{i}.bin")), vec![1u8; 4096]).unwrap();
+    }
+    let files_a: Vec<PathBuf> = std::fs::read_dir(&src_a)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    let files_b: Vec<PathBuf> = std::fs::read_dir(&src_b)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    let t = std::time::Instant::now();
+    for f in &files_a {
+        let target = dst_a.join(f.file_name().unwrap());
+        std::fs::rename(f, target).unwrap();
+    }
+    let rename_time = t.elapsed();
+    let t = std::time::Instant::now();
+    let (code, aborted) = shell_op_raw(
+        0,
+        FO_MOVE,
+        &files_b,
+        Some(&dst_b),
+        FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOERRORUI,
+    );
+    let shell_time = t.elapsed();
+    println!(
+        "ops-bench ({N} files, 4 KiB, same volume): rename={:?} shell-move={:?} (code {code}, aborted={aborted})",
+        rename_time, shell_time
+    );
+    let _ = std::fs::remove_dir_all(&base);
+    unsafe { CoUninitialize() };
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut start = PathBuf::from(r"C:\Program Files");
@@ -4187,6 +4419,10 @@ fn main() {
             }
             _ => i += 1,
         }
+    }
+    if args.iter().any(|a| a == "--ops-bench") {
+        ops_bench();
+        return;
     }
     if let Some(out) = render {
         let mut app = App::new(0, 0, 0, start, true, false);
@@ -4547,5 +4783,119 @@ mod theme_tests {
                 contrast(ink, sel)
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod fileops_tests {
+    use super::*;
+
+    fn tmp(tag: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("lyfe-op-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn fast_move_renames_within_a_volume() {
+        let root = tmp("fast");
+        let src = root.join("src");
+        let dst = root.join("dst");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        let f = src.join("a.bin");
+        std::fs::write(&f, vec![7u8; 4096]).unwrap();
+        let (moved, rest) = fast_move(&[f.clone()], &dst);
+        assert_eq!((moved, rest.len()), (1, 0));
+        assert!(!f.exists());
+        assert_eq!(std::fs::read(dst.join("a.bin")).unwrap(), vec![7u8; 4096]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn fast_move_leaves_collisions_and_other_volumes_for_the_shell() {
+        let root = tmp("collision");
+        let src = root.join("src");
+        let dst = root.join("dst");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        let f = src.join("a.bin");
+        std::fs::write(&f, b"new").unwrap();
+        std::fs::write(dst.join("a.bin"), b"old").unwrap();
+        let (moved, rest) = fast_move(&[f.clone()], &dst);
+        assert_eq!((moved, rest.len()), (0, 1));
+        assert_eq!(
+            std::fs::read(dst.join("a.bin")).unwrap(),
+            b"old",
+            "no silent overwrite"
+        );
+        if Path::new(r"D:\").exists() {
+            let (moved, rest) = fast_move(&[f], Path::new(r"D:\LyfeOS\cache"));
+            assert_eq!((moved, rest.len()), (0, 1), "cross-volume is not a rename");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn shell_copy_preserves_bytes_and_does_not_overwrite_on_collision() {
+        let _ = unsafe { CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED) };
+        let root = tmp("shell");
+        let src = root.join("src");
+        let dst = root.join("dst");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        let payload: Vec<u8> = (0..65536).map(|i| (i % 251) as u8).collect();
+        std::fs::write(src.join("big.bin"), &payload).unwrap();
+        let (code, aborted) = shell_op_raw(
+            0,
+            FO_COPY,
+            &[src.join("big.bin")],
+            Some(&dst),
+            FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOERRORUI,
+        );
+        assert_eq!((code, aborted), (0, false));
+        assert_eq!(std::fs::read(dst.join("big.bin")).unwrap(), payload);
+        // Collision: the existing destination must survive and a second name appears.
+        std::fs::write(dst.join("big.bin"), b"keep").unwrap();
+        let (code, _) = shell_op_raw(
+            0,
+            FO_COPY,
+            &[src.join("big.bin")],
+            Some(&dst),
+            FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_RENAMEONCOLLISION,
+        );
+        assert_eq!(code, 0);
+        assert_eq!(std::fs::read(dst.join("big.bin")).unwrap(), b"keep");
+        assert_eq!(std::fs::read_dir(&dst).unwrap().count(), 2);
+        let _ = std::fs::remove_dir_all(&root);
+        unsafe { CoUninitialize() };
+    }
+
+    #[test]
+    fn shell_cross_volume_copy_preserves_bytes() {
+        if !Path::new(r"D:\").exists() {
+            return;
+        }
+        let _ = unsafe { CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED) };
+        let root = tmp("cross");
+        let src = root.join("src.bin");
+        let payload: Vec<u8> = (0..65536).map(|i| (i % 97) as u8).collect();
+        std::fs::write(&src, &payload).unwrap();
+        let dst = PathBuf::from(format!(r"D:\LyfeOS\cache\op-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dst);
+        std::fs::create_dir_all(&dst).unwrap();
+        let (code, aborted) = shell_op_raw(
+            0,
+            FO_COPY,
+            &[src],
+            Some(&dst),
+            FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOERRORUI,
+        );
+        assert_eq!((code, aborted), (0, false));
+        assert_eq!(std::fs::read(dst.join("src.bin")).unwrap(), payload);
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&dst);
+        unsafe { CoUninitialize() };
     }
 }
