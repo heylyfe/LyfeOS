@@ -1,6 +1,7 @@
 param([Parameter(Mandatory)][string]$Package,[Parameter(Mandatory)][string]$StorageCli)
 $ErrorActionPreference = 'Stop'
 $dir = Join-Path $env:TEMP ("feed-" + [guid]::NewGuid())
+Write-Output "Fixture $dir"
 $root = Join-Path $dir 'fixture'
 New-Item -ItemType Directory $root | Out-Null
 Set-Content "$root\quarterly-live.txt" 'fixture'

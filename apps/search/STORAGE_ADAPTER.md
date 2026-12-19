@@ -73,8 +73,18 @@ absent). If `max_age` is `Some` and `age > max_age`, `open()` returns
 | Malformed header | `Malformed(...)` | Fall back to bounded scan |
 | Query cancelled | `Cancelled` | Discard partial hits, return nothing |
 
-In all failure cases Search falls back to its existing bounded, cancellable
-directory scan. The feed is an optimization, never a requirement.
+Cancellation stops the query. Other failures use the configured bounded scan
+when available. A runtime Everything failure tries Storage before scanning.
+A feed with zero usable entries or any skipped records cannot suppress fallback.
+A complete feed with valid entries and zero matches is a successful search.
+
+Search opens once with read/delete sharing and denies in-place writes. Metadata,
+validation and streaming use that handle even across atomic replacement.
+Generation must be unique and numeric when present. Future generation, file
+mtime or entry time invalidates the feed for source selection. Search retains
+at most 65536 content bytes plus a possible CR per line, drains excess and
+checks cancellation per buffer, per line including metadata, and before return.
+Entry paths must be absolute and free of control characters.
 
 ## No elevation, no duplicate index
 
@@ -101,20 +111,29 @@ after a successful snapshot refresh. No watcher or automatic invocation runs.
 Version 3 has no generation field. Generation is the snapshot file's last-write
 time from the same open handle, in Unix seconds. Copying with a changed timestamp
 can affect freshness. Entry timestamps convert Windows FILETIME to Unix seconds.
-Invalid components, inaccessible nodes and overlong records exclude their subtree.
+Only complete, nonempty snapshots qualify. A cancelled scan, skipped count,
+inaccessible node, invalid component, future time or record above 65536 UTF-8
+bytes excluding terminators aborts the entire export. Walk failures mark the
+affected node inaccessible. Root-only snapshots also fall back to scanning.
+
+Use a trusted private NTFS directory. The temporary file starts with a protected
+owner-only DACL (OWNER RIGHTS full control). This policy is applied anew on
+replacement, so custom ACLs are not copied. Filesystems without persistent ACLs
+such as exFAT are rejected before any path data is written.
 Use only trusted local Explorer caches. Snapshot permissions govern export.
 Individual live ACLs and existence are not rechecked. No rescan occurs.
 
 Ctrl+C or Ctrl+Break requests cancellation in a console. Library callers pass
-a cancellation callback to lyfe_storage::feed::export. Checks surround the
-synchronous cache load, each record and publication. A failed refresh leaves
+a cancellation callback to lyfe_storage::feed::export. Console handler registration errors stop the CLI. Checks run during reads
+and CRC at 64 KiB intervals, during structural checks, per record and before
+publication. Individual blocking OS calls and array decoding can delay cancellation. A failed refresh leaves
 the previous feed available until stale. Remove the configuration line and
 delete the feed to opt out.
 
 ## Headless verification
 
 From repository root, build storage-cli and storage-feed from apps/storage
-and lyfe-search from apps/search in release mode. Run PowerShell 7 with
+and lyfe-search from apps/search in release mode. Use an NTFS TEMP directory. Run PowerShell 7 with
 apps/search/scripts/live-feed.ps1 -Package <release-directory> -StorageCli
 <absolute-storage-cli.exe>. The script creates a real snapshot, verifies its
 hash and generation, and checks the hidden Search process reports storage

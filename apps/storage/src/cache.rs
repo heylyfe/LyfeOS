@@ -17,15 +17,21 @@ const VERSION: u32 = 3;
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn crc32(data: &[u8]) -> u32 {
+    crc_checked(data, &|| Ok(())).unwrap()
+}
+fn crc_checked(data: &[u8], check: &impl Fn() -> io::Result<()>) -> io::Result<u32> {
     let mut crc = 0xFFFF_FFFFu32;
-    for &b in data {
+    for (i, &b) in data.iter().enumerate() {
+        if i % 65536 == 0 {
+            check()?;
+        }
         crc ^= b as u32;
         for _ in 0..8 {
             let mask = (crc & 1).wrapping_neg();
             crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
         }
     }
-    !crc
+    Ok(!crc)
 }
 
 struct Writer {
@@ -179,12 +185,23 @@ pub fn save(tree: &Tree, path: &Path) -> io::Result<()> {
 
 /// Loads a snapshot, validating magic, version, lengths and CRC.
 pub fn load(path: &Path) -> io::Result<Tree> {
-    load_file(&mut std::fs::File::open(path)?)
+    load_file(&mut std::fs::File::open(path)?, &|| Ok(()))
 }
 
-pub(crate) fn load_file(file: &mut std::fs::File) -> io::Result<Tree> {
+pub(crate) fn load_file(
+    file: &mut std::fs::File,
+    check: &impl Fn() -> io::Result<()>,
+) -> io::Result<Tree> {
     let mut data = Vec::new();
-    file.read_to_end(&mut data)?;
+    let mut buf = vec![0; 65536];
+    loop {
+        check()?;
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        data.extend_from_slice(&buf[..n]);
+    }
     if data.len() < 8 + 4 + 4 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -192,7 +209,7 @@ pub(crate) fn load_file(file: &mut std::fs::File) -> io::Result<Tree> {
         ));
     }
     let stored_crc = u32::from_le_bytes(data[data.len() - 4..].try_into().unwrap());
-    if crc32(&data[..data.len() - 4]) != stored_crc {
+    if crc_checked(&data[..data.len() - 4], check)? != stored_crc {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "snapshot checksum mismatch",
@@ -257,6 +274,9 @@ pub(crate) fn load_file(file: &mut std::fs::File) -> io::Result<Tree> {
     // Structural validation: a corrupt-but-CRC-valid file must not be able to
     // panic or hang path()/children() later.
     for i in 0..n {
+        if i % 4096 == 0 {
+            check()?;
+        }
         let p = parent[i];
         if i == 0 {
             if p != NONE {
@@ -314,6 +334,9 @@ mod tests {
     use crate::model::{Chunk, RawEntry};
 
     fn sample() -> Tree {
+        fixture(2)
+    }
+    fn fixture(skipped: u32) -> Tree {
         let chunks = vec![
             Chunk {
                 base: 1,
@@ -349,7 +372,7 @@ mod tests {
                 }],
             },
         ];
-        Tree::assemble(PathBuf::from("C:\\test"), 4, chunks, 2, false)
+        Tree::assemble(PathBuf::from("C:\\test"), 4, chunks, skipped, false)
     }
 
     fn temp(name: &str) -> PathBuf {
@@ -396,12 +419,68 @@ mod tests {
         std::fs::remove_file(p).ok();
     }
     #[test]
+    fn incomplete_trees_never_publish() {
+        let src = temp("partial");
+        let dst = temp("partial-feed");
+        for (skipped, inaccessible) in [(1, None), (0, Some(0)), (0, Some(2))] {
+            let mut tree = fixture(skipped);
+            if let Some(id) = inaccessible {
+                tree.mark_inaccessible(id);
+            }
+            save(&tree, &src).unwrap();
+            assert!(crate::feed::export(&src, &dst, || false).is_err());
+            assert!(!dst.exists());
+        }
+        std::fs::remove_file(src).unwrap();
+    }
+
+    #[test]
+    fn invalid_component_aborts_entire_feed() {
+        let src = temp("component");
+        let dst = temp("component-feed");
+        let chunks = vec![Chunk {
+            base: 1,
+            parent: 0,
+            entries: vec![
+                RawEntry::dir(OsString::from("good"), 1, 0, 0),
+                RawEntry::dir(OsString::from("bad\nentry"), 2, 0, 0),
+            ],
+        }];
+        let tree = Tree::assemble(PathBuf::from("C:\\test"), 3, chunks, 0, false);
+        save(&tree, &src).unwrap();
+        assert!(crate::feed::export(&src, &dst, || false).is_err());
+        assert!(!dst.exists());
+        std::fs::remove_file(src).unwrap();
+    }
+
+    #[test]
+    fn locked_destination_preserves_feed_and_cleans_temp() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = temp("locked");
+        std::fs::create_dir(&dir).unwrap();
+        let src = dir.join("snapshot");
+        let dst = dir.join("feed");
+        save(&fixture(0), &src).unwrap();
+        std::fs::write(&dst, "previous").unwrap();
+        let lock = std::fs::File::options()
+            .read(true)
+            .share_mode(1)
+            .open(&dst)
+            .unwrap();
+        assert!(crate::feed::export(&src, &dst, || false).is_err());
+        assert_eq!(std::fs::read(&dst).unwrap(), b"previous");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        drop(lock);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn feed_publication_is_transactional() {
         use crate::feed::export;
         use std::{cell::Cell, fs};
         let src = temp("source");
         let dst = temp("output");
-        save(&sample(), &src).unwrap();
+        save(&fixture(0), &src).unwrap();
         let original = fs::read(&src).unwrap();
         fs::write(&dst, "previous").unwrap();
         let calls = Cell::new(0);

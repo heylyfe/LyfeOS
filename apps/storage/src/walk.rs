@@ -377,6 +377,7 @@ pub struct WalkStats {
 }
 
 pub struct WalkResult {
+    pub inaccessible: Vec<u32>,
     pub chunks: Vec<Chunk>,
     pub total: u32,
     pub skipped: u32,
@@ -484,6 +485,7 @@ struct Walk {
     next: AtomicU32,
     chunks: Mutex<Vec<Chunk>>,
     skipped: AtomicU32,
+    inaccessible: Mutex<Vec<u32>>,
     cancel: Arc<AtomicBool>,
     progress: Arc<Progress>,
     counters: Counters,
@@ -493,6 +495,11 @@ struct Walk {
 }
 
 impl Walk {
+    fn failed(&self, id: u32) {
+        self.inaccessible.lock().unwrap().push(id);
+        self.skipped.fetch_add(1, Ordering::Relaxed);
+    }
+
     fn enqueue(&self, tasks: Vec<Task>, local: &mut Vec<Task>) {
         if tasks.is_empty() {
             return;
@@ -561,7 +568,7 @@ fn scan_dir(task: &Task, walk: &Walk, local: &mut Vec<Task>, buffer: &mut Vec<u6
         )
     };
     if handle == INVALID_HANDLE_VALUE {
-        walk.skipped.fetch_add(1, Ordering::Relaxed);
+        walk.failed(task.id);
         return;
     }
     walk.progress.dirs.fetch_add(1, Ordering::Relaxed);
@@ -588,6 +595,7 @@ fn scan_dir(task: &Task, walk: &Walk, local: &mut Vec<Task>, buffer: &mut Vec<u6
             )
         };
         if ok == 0 {
+            if seen_any && std::io::Error::last_os_error().raw_os_error() != Some(18) { walk.failed(task.id); }
             break;
         }
         walk.counters.dir_calls.fetch_add(1, Ordering::Relaxed);
@@ -699,7 +707,7 @@ fn scan_dir_find(task: &Task, walk: &Walk, local: &mut Vec<Task>) {
         )
     };
     if handle == INVALID_HANDLE_VALUE {
-        walk.skipped.fetch_add(1, Ordering::Relaxed);
+        walk.failed(task.id);
         return;
     }
     let mut items = Vec::new();
@@ -751,6 +759,7 @@ fn scan_dir_find(task: &Task, walk: &Walk, local: &mut Vec<Task>) {
             ));
         }
         if unsafe { FindNextFileW(handle, &mut data) } == 0 {
+            if std::io::Error::last_os_error().raw_os_error() != Some(18) { walk.failed(task.id); }
             break;
         }
     }
@@ -798,6 +807,7 @@ pub fn walk(
         next: AtomicU32::new(1),
         chunks: Mutex::new(Vec::new()),
         skipped: AtomicU32::new(0),
+        inaccessible: Mutex::new(Vec::new()),
         cancel: Arc::clone(&cancel),
         progress,
         counters: Counters::default(),
@@ -836,6 +846,7 @@ pub fn walk(
         skipped: walk.skipped.load(Ordering::Relaxed),
     };
     WalkResult {
+        inaccessible: walk.inaccessible.into_inner().unwrap(),
         chunks,
         total: walk.next.load(Ordering::Relaxed),
         skipped: walk.skipped.load(Ordering::Relaxed),

@@ -80,3 +80,67 @@ $s='apps/search/scripts/idle-feed.ps1'
 & $s -Fixture "$d/warm" -Binaries $new | Export-Csv "$d/warm.csv"
 & $s -Fixture "$d/warm" -Binaries $old | Export-Csv "$d/warm-before.csv"
 ~~~
+
+## Review corrections — functional candidate, release withheld
+
+The current candidate is D:\LyfeOS\build\livefeed-1751\Search-live-reviewed.zip,
+562569 bytes, SHA-256 609FABF911E7A558E9E72C8FC525AD354BB59765E37928DBE62C25D300FE189C.
+Independent re-review is pending. The earlier packages and measurements above
+are historical. No Explorer safety files changed. Automatic invocation remains
+with the coordinator. Generation still uses snapshot mtime.
+
+Walk failures now flag inaccessible nodes. Any skipped, inaccessible, cancelled,
+empty, malformed or future-dated snapshot prevents publication. The existing
+feed survives a failed refresh until stale. New files use a protected owner-only
+DACL from creation, including replacement. Use a trusted private NTFS directory.
+An export probe on D (exFAT) failed with PermissionDenied and no output.
+The ACL script denied snapshot reads (Windows error 5), child enumeration
+and root enumeration on isolated fixtures, restored the test ACLs, and verified
+the protected owner-only ACL before and after replacement. Source ACLs are
+checked at snapshot open. No live per-entry ACL revalidation occurs.
+
+Search streams the same validated file handle with bounded line accumulation.
+Interrupted reads discard results. Incomplete and empty feeds fall back to the
+bounded scan. The runtime Everything timeout test injects a provider failure
+without contacting Everything. Cancellation stops instead of falling through.
+Regression tests cover atomic replacement, future times, line boundaries,
+control characters, oversized-line cancellation, locked destination cleanup
+and the skipped/inaccessible cases. Synchronous OS calls and snapshot array
+decoding can delay cancellation.
+
+PowerShell 7 from repository root with the normal NTFS user TEMP (do not use
+the older exFAT TEMP override for new exports) and the existing D build cache:
+
+~~~powershell
+$d='D:/LyfeOS/build/livefeed-1751'
+$env:CARGO_TARGET_DIR=$d
+$env:CARGO_INCREMENTAL='0'
+cargo test --offline --manifest-path apps/storage/Cargo.toml --lib
+cargo test --offline --manifest-path apps/search/Cargo.toml --lib --bin lyfe-search --test ranking_edges
+cargo build --release --offline --manifest-path apps/storage/Cargo.toml --bin storage-feed --bin storage-cli
+cargo build --release --offline --manifest-path apps/search/Cargo.toml
+& apps/search/scripts/feed-acl.ps1 "$d/release"
+& apps/search/scripts/live-feed.ps1 "$d/review-smoke" "$d/release/storage-cli.exe"
+$f="$env:TEMP/feed-7db88cf1-f755-42da-a572-80feca5421bf"
+$exe="$d/review-smoke/lyfe-search.exe"
+$s='apps/search/scripts/idle-feed.ps1'
+& $s -Fixture $f -Binaries $exe | Export-Csv "$d/review-start.csv"
+& $s -Fixture "$f/warm" -Binaries $exe | Export-Csv "$d/review-warm.csv"
+~~~
+
+47 storage, 127 Search library, 80 binary and 5 ranking tests passed. Both
+release builds passed. The extracted ZIP verified unchanged snapshot hash,
+generation, storage source, quarterly-live.txt and EXIT 0. Its three smoke
+samples were 9646080 bytes. Repeated measurements used the same method as
+above, moving the four-second wait after the assertions for warm runs.
+No descendants appeared in 18 samples, so tree and process totals matched.
+
+| Three launches per state | Working set bytes | Private commit bytes |
+|---|---:|---:|
+| Hidden startup | 8835072–8843264 | 1609728–1613824 |
+| Hidden with results loaded | 30126080–30179328 | 8896512–8916992 |
+
+Startup passes 10 MB. Retained results exceed it. This state includes native
+controls, offscreen rendering, catalog and shell icon work. Their individual
+contributions have not been isolated. No visible-window dismissal test was run.
+The broader memory target remains open. No trimming or accounting changes.

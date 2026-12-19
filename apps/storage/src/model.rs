@@ -262,6 +262,10 @@ impl Tree {
         self.flags[i as usize] & FLAG_HARDLINK_DUP != 0
     }
 
+    pub(crate) fn mark_inaccessible(&mut self, id: u32) {
+        self.flags[id as usize] |= FLAG_INACCESSIBLE;
+    }
+
     pub fn is_accessible(&self, i: u32) -> bool {
         self.flags[i as usize] & FLAG_INACCESSIBLE == 0
     }

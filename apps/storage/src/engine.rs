@@ -146,6 +146,7 @@ impl StorageEngine {
             wr.skipped,
             wr.cancelled,
         );
+        for id in wr.inaccessible { tree.mark_inaccessible(id); }
         if let Some(j) = journal_at_start {
             tree.set_journal(j.id, j.next);
         }
@@ -939,6 +940,7 @@ mod tests {
         assert_eq!(old.weight(0, Metric::Logical), 60);
         // A is re-listed as { new1 100, NewDir { new2 200 } }.
         let wr = walk::WalkResult {
+            inaccessible: Vec::new(),
             chunks: vec![
                 Chunk {
                     base: 1,

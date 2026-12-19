@@ -25,8 +25,8 @@ fn main() -> io::Result<()> {
         ));
     };
     // Console-less callers can use the library callback for cancellation.
-    unsafe {
-        SetConsoleCtrlHandler(on_control, 1);
+    if unsafe { SetConsoleCtrlHandler(on_control, 1) } == 0 {
+        return Err(io::Error::last_os_error());
     }
     lyfe_storage::feed::export(snapshot, output, || CANCEL.load(Ordering::Relaxed))
 }

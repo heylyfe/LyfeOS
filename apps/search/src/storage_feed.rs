@@ -1,9 +1,8 @@
 //! Read-only consumer for the Explorer storage snapshot feed.
 //!
 //! The Explorer app (apps/storage, branch `feature/explorer-p0p1`) owns the
-//! authoritative snapshot cache (LFSNAP01 v3, CRC-checked, internal). It has
-//! no public, versioned read-only export yet, so Search consumes a simple
-//! versioned text FEED instead of linking the unmerged crate. Search never
+//! authoritative snapshot cache (LFSNAP01 v3, CRC-checked, internal). Search consumes
+//! the exported text feed without linking the storage crate. Search never
 //! builds or persists an index of its own: it streams the feed per query.
 //!
 //! Feed format (UTF-8 text, first line mandatory):
@@ -19,7 +18,8 @@
 
 use std::collections::HashSet;
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Seek};
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -36,8 +36,51 @@ pub const FEED_VERSION: u32 = 1;
 /// Longer lines are skipped and counted in `skipped`.
 const MAX_LINE_BYTES: usize = 64 * 1024;
 
-/// Check the cancel token at least this often while streaming entries.
-const CANCEL_CHECK_INTERVAL: u64 = 4096;
+fn check(cancel: &CancelToken) -> Result<(), StorageFeedError> {
+    cancel.check().map_err(|_| StorageFeedError::Cancelled)
+}
+
+// Keep at most the payload and a possible CR. Drain excess in buffer-sized
+// chunks without allocating for it. None means EOF, Some(false) means oversized.
+fn next_line(
+    reader: &mut impl BufRead,
+    line: &mut Vec<u8>,
+    cancel: &CancelToken,
+) -> Result<Option<bool>, StorageFeedError> {
+    line.clear();
+    let mut overflow = false;
+    loop {
+        check(cancel)?;
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            if line.is_empty() && !overflow {
+                return Ok(None);
+            }
+            break;
+        }
+        let end = buf.iter().position(|&b| b == b'\n');
+        let n = end.unwrap_or(buf.len());
+        if line.len() + n > MAX_LINE_BYTES + 1 {
+            overflow = true;
+        }
+        if !overflow {
+            line.extend_from_slice(&buf[..n]);
+        }
+        reader.consume(n + usize::from(end.is_some()));
+        if end.is_some() {
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            break;
+        }
+    }
+    check(cancel)?;
+    Ok(Some(!overflow && line.len() <= MAX_LINE_BYTES))
+}
+
+fn text(bytes: &[u8]) -> Result<&str, StorageFeedError> {
+    std::str::from_utf8(bytes).map_err(|_| StorageFeedError::Malformed("invalid UTF-8".into()))
+}
 
 #[derive(Debug)]
 pub enum StorageFeedError {
@@ -53,7 +96,10 @@ impl std::fmt::Display for StorageFeedError {
         match self {
             StorageFeedError::Io(e) => write!(f, "storage feed I/O error: {e}"),
             StorageFeedError::UnsupportedVersion(v) => {
-                write!(f, "unsupported storage feed version {v} (expected {FEED_VERSION})")
+                write!(
+                    f,
+                    "unsupported storage feed version {v} (expected {FEED_VERSION})"
+                )
             }
             StorageFeedError::Malformed(msg) => write!(f, "malformed storage feed: {msg}"),
             StorageFeedError::Stale { age_secs } => {
@@ -84,6 +130,7 @@ impl From<std::io::Error> for StorageFeedError {
 #[derive(Debug)]
 pub struct StorageFeed {
     path: PathBuf,
+    file: std::sync::Mutex<File>,
     version: u32,
     generation: Option<u64>,
     #[allow(dead_code)]
@@ -93,7 +140,18 @@ pub struct StorageFeed {
 impl StorageFeed {
     /// Validate header/version and staleness. Cheap: reads only metadata lines.
     pub fn open(path: &Path, max_age: Option<Duration>) -> Result<StorageFeed, StorageFeedError> {
-        let metadata = std::fs::metadata(path)?;
+        Self::open_cancellable(path, max_age, &CancelToken::never())
+    }
+
+    pub fn open_cancellable(
+        path: &Path,
+        max_age: Option<Duration>,
+        cancel: &CancelToken,
+    ) -> Result<StorageFeed, StorageFeedError> {
+        check(cancel)?;
+        // Allow atomic replacement, deny in-place changes.
+        let file = File::options().read(true).share_mode(1 | 4).open(path)?;
+        let metadata = file.metadata()?;
         if metadata.is_dir() {
             return Err(StorageFeedError::Io(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -106,13 +164,14 @@ impl StorageFeed {
             .map(|d| d.as_secs())
             .unwrap_or(0);
 
-        let file = File::open(path)?;
         let mut reader = BufReader::new(file);
-
-        // First line must be the magic header: "LYFE-STORAGE-FEED <n>".
-        let mut header = String::new();
-        reader.read_line(&mut header)?;
-        let header = header.trim_end_matches(['\r', '\n']);
+        let mut bytes = Vec::new();
+        if next_line(&mut reader, &mut bytes, cancel)? != Some(true) {
+            return Err(StorageFeedError::Malformed(
+                "missing or oversized header".into(),
+            ));
+        }
+        let header = text(&bytes)?;
         let mut parts = header.split_whitespace();
         let magic = parts.next().unwrap_or("");
         let version_str = parts.next().unwrap_or("");
@@ -121,9 +180,9 @@ impl StorageFeed {
                 "bad header line: {header:?}"
             )));
         }
-        let version: u32 = version_str
-            .parse()
-            .map_err(|_| StorageFeedError::Malformed(format!("invalid version: {version_str:?}")))?;
+        let version: u32 = version_str.parse().map_err(|_| {
+            StorageFeedError::Malformed(format!("invalid version: {version_str:?}"))
+        })?;
         if version != FEED_VERSION {
             return Err(StorageFeedError::UnsupportedVersion(version));
         }
@@ -132,16 +191,24 @@ impl StorageFeed {
         // entry or EOF. Unknown lines are skipped per the format spec.
         let mut generation: Option<u64> = None;
         loop {
-            let mut line = String::new();
-            if reader.read_line(&mut line)? == 0 {
-                break;
+            match next_line(&mut reader, &mut bytes, cancel)? {
+                None => break,
+                Some(false) => continue,
+                Some(true) => {}
             }
-            let line = line.trim_end_matches(['\r', '\n']);
+            let line = text(&bytes)?;
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
             if let Some(rest) = line.strip_prefix("generation ") {
-                generation = rest.trim().parse::<u64>().ok();
+                if generation.is_some() {
+                    return Err(StorageFeedError::Malformed("duplicate generation".into()));
+                }
+                generation = Some(
+                    rest.trim()
+                        .parse()
+                        .map_err(|_| StorageFeedError::Malformed("invalid generation".into()))?,
+                );
                 continue;
             }
             if line.starts_with("root ") {
@@ -159,14 +226,21 @@ impl StorageFeed {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let age_secs = now.saturating_sub(reference);
+        if modified > now {
+            return Err(StorageFeedError::Malformed("future file timestamp".into()));
+        }
+        let age_secs = now
+            .checked_sub(reference)
+            .ok_or_else(|| StorageFeedError::Malformed("future timestamp".into()))?;
         if let Some(max_age) = max_age {
             if age_secs > max_age.as_secs() {
                 return Err(StorageFeedError::Stale { age_secs });
             }
         }
 
+        check(cancel)?;
         Ok(StorageFeed {
+            file: std::sync::Mutex::new(reader.into_inner()),
             path: path.to_path_buf(),
             version,
             generation,
@@ -204,23 +278,25 @@ impl StorageFeed {
         let query_raw = query.raw();
         let limit = limit.max(1);
 
-        let file = File::open(&self.path)?;
-        let mut reader = BufReader::new(file);
+        let mut file = self
+            .file
+            .lock()
+            .map_err(|_| std::io::Error::other("feed lock poisoned"))?;
+        file.rewind()?;
+        let mut reader = BufReader::new(&*file);
         let mut result = StorageSearch::default();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
         let mut seen: HashSet<String> = HashSet::new();
-        let mut entry_index: u64 = 0;
-        let mut line = String::new();
-
-        loop {
-            line.clear();
-            if reader.read_line(&mut line)? == 0 {
-                break;
-            }
-            let content = line.trim_end_matches(['\r', '\n']);
-            if content.len() > MAX_LINE_BYTES {
+        let mut line = Vec::new();
+        while let Some(valid) = next_line(&mut reader, &mut line, cancel)? {
+            if !valid {
                 result.skipped += 1;
                 continue;
             }
+            let content = text(&line)?;
             if content.is_empty() || content.starts_with('#') {
                 continue;
             }
@@ -235,14 +311,12 @@ impl StorageFeed {
                 r
             } else if let Some(r) = content.strip_prefix("entry ") {
                 r
+            } else if content == "entry" {
+                result.skipped += 1;
+                continue;
             } else {
                 continue; // unknown line, not an entry
             };
-
-            entry_index += 1;
-            if entry_index % CANCEL_CHECK_INTERVAL == 0 && cancel.is_cancelled() {
-                return Err(StorageFeedError::Cancelled);
-            }
 
             // Entry fields: kind \t size \t mtime \t path (path may contain spaces).
             let mut fields = rest.splitn(4, '\t');
@@ -250,7 +324,7 @@ impl StorageFeed {
             let size_str = fields.next().unwrap_or("");
             let mtime_str = fields.next().unwrap_or("");
             let path_str = match fields.next() {
-                Some(p) if !p.is_empty() => p,
+                Some(p) if !p.is_empty() && !p.chars().any(char::is_control) => p,
                 _ => {
                     result.skipped += 1;
                     continue;
@@ -272,14 +346,17 @@ impl StorageFeed {
                     continue;
                 }
             };
-            if mtime_str.parse::<u64>().is_err() {
+            if !matches!(mtime_str.parse::<u64>(), Ok(timestamp) if timestamp <= now) {
                 result.skipped += 1;
                 continue;
             }
 
-            result.scanned += 1;
-
             let path = PathBuf::from(path_str);
+            if !path.is_absolute() || path.file_name().is_none() {
+                result.skipped += 1;
+                continue;
+            }
+            result.scanned += 1;
             let name = match path.file_name() {
                 Some(n) => n.to_string_lossy().to_string(),
                 None => {
@@ -340,6 +417,7 @@ impl StorageFeed {
                 .then_with(|| a.item.title.cmp(&b.item.title))
         });
         result.hits.truncate(limit);
+        check(cancel)?;
         Ok(result)
     }
 }
@@ -383,6 +461,76 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_secs()
+    }
+
+    #[test]
+    fn replacement_does_not_switch_validated_handle() {
+        let dir = temp_dir();
+        let path = write_feed(
+            &dir,
+            "original",
+            "LYFE-STORAGE-FEED 1\nentry f\t1\t0\tC:\\report.txt\n",
+        );
+        let feed = StorageFeed::open(&path, None).unwrap();
+        let next = write_feed(&dir, "next", "LYFE-STORAGE-FEED 99\n");
+        std::fs::rename(next, &path).unwrap();
+        assert!(matches!(
+            StorageFeed::open(&path, None),
+            Err(StorageFeedError::UnsupportedVersion(99))
+        ));
+        assert_eq!(
+            feed.search(&Query::parse("report"), 1, &CancelToken::never())
+                .unwrap()
+                .hits
+                .len(),
+            1
+        );
+        drop(feed);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn bounded_lines_and_control_paths() {
+        let dir = temp_dir();
+        let exact = "#".repeat(MAX_LINE_BYTES);
+        let path = write_feed(&dir, "feed", &format!("LYFE-STORAGE-FEED 1\n{exact}\r\n{exact}x\nentry f\t1\t0\tC:\\bad\tname\nentry f\t1\t0\tC:\\report.txt\n"));
+        let result = StorageFeed::open(&path, None)
+            .unwrap()
+            .search(&Query::parse("report"), 1, &CancelToken::never())
+            .unwrap();
+        assert_eq!((result.skipped, result.scanned), (2, 1));
+        let file = File::options().write(true).open(&path).unwrap();
+        file.set_modified(SystemTime::now() + Duration::from_secs(3600))
+            .unwrap();
+        drop(file);
+        assert!(StorageFeed::open(&path, None).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn cancellation_inside_an_oversized_line() {
+        use std::io::Read;
+        let source = CancelSource::new();
+        let token = source.token();
+        struct Stream(CancelSource, usize);
+        impl Read for Stream {
+            fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+                self.1 += 1;
+                if self.1 == 20 {
+                    self.0.cancel();
+                }
+                assert!(self.1 <= 21);
+                out.fill(b'x');
+                Ok(out.len())
+            }
+        }
+        let mut reader = BufReader::with_capacity(8192, Stream(source, 0));
+        let mut bytes = Vec::new();
+        assert!(matches!(
+            next_line(&mut reader, &mut bytes, &token),
+            Err(StorageFeedError::Cancelled)
+        ));
+        assert!(bytes.len() <= MAX_LINE_BYTES + 1);
     }
 
     #[test]
@@ -507,9 +655,7 @@ mod tests {
         let feed = write_feed(
             &dir,
             "feed.txt",
-            &format!(
-                "LYFE-STORAGE-FEED 1\ngeneration {now}\nentry f\t1\t{now}\tC:\\a\\b.txt\n"
-            ),
+            &format!("LYFE-STORAGE-FEED 1\ngeneration {now}\nentry f\t1\t{now}\tC:\\a\\b.txt\n"),
         );
         let storage = StorageFeed::open(&feed, None).unwrap();
         let source = CancelSource::new();
@@ -621,7 +767,10 @@ mod tests {
         assert_eq!(result.hits.len(), 1);
         let subtitle = &result.hits[0].item.subtitle;
         assert!(subtitle.contains("2.0 KB"), "subtitle: {subtitle}");
-        assert!(subtitle.contains(r"C:\Users\me\Documents"), "subtitle: {subtitle}");
+        assert!(
+            subtitle.contains(r"C:\Users\me\Documents"),
+            "subtitle: {subtitle}"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -668,9 +817,7 @@ mod tests {
         let feed = write_feed(
             &dir,
             "feed.txt",
-            &format!(
-                "LYFE-STORAGE-FEED 1\ngeneration {now}\nentry f\t1\t{now}\tC:\\a\\b.txt\n"
-            ),
+            &format!("LYFE-STORAGE-FEED 1\ngeneration {now}\nentry f\t1\t{now}\tC:\\a\\b.txt\n"),
         );
         let storage = StorageFeed::open(&feed, None).unwrap();
         let query = Query::parse("");
@@ -733,7 +880,9 @@ mod tests {
         assert_eq!(result.hits[0].item.title, "annual report 2024.pdf");
         assert_eq!(
             result.hits[0].item.path,
-            Some(PathBuf::from(r"C:\Users\me\My Documents\annual report 2024.pdf"))
+            Some(PathBuf::from(
+                r"C:\Users\me\My Documents\annual report 2024.pdf"
+            ))
         );
         std::fs::remove_dir_all(&dir).ok();
     }

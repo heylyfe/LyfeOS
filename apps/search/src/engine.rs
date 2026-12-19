@@ -131,6 +131,10 @@ impl FileSearcher {
         if self.is_everything_available() {
             return FileSourceKind::Everything;
         }
+        self.after_everything()
+    }
+
+    fn after_everything(&self) -> FileSourceKind {
         if self.config.storage_feed.is_some() {
             return FileSourceKind::Storage;
         }
@@ -150,6 +154,21 @@ impl FileSearcher {
         sink: &mut dyn FnMut(FileUpdate),
     ) -> ProviderStatus {
         let query = Query::parse(&request.query);
+        self.search_from(self.source(&query), &query, request, cancel, sink, || {
+            self.everything.as_ref().ok_or(EverythingError::NotAvailable)?
+                .query(query.raw(), self.config.file_result_limit as u32, cancel)
+        })
+    }
+
+    fn search_from(
+        &self,
+        mut kind: FileSourceKind,
+        query: &Query,
+        request: &SearchRequest,
+        cancel: &CancelToken,
+        sink: &mut dyn FnMut(FileUpdate),
+        everything: impl FnOnce() -> Result<Vec<FileHit>, EverythingError>,
+    ) -> ProviderStatus {
         if !request.sources.contains(Source::File) {
             let status = ProviderStatus::Disabled;
             sink(FileUpdate::Done {
@@ -160,7 +179,6 @@ impl FileSearcher {
             });
             return status;
         }
-        let mut kind = self.source(&query);
         if kind == FileSourceKind::Disabled {
             sink(FileUpdate::Done {
                 status: ProviderStatus::Disabled,
@@ -175,21 +193,32 @@ impl FileSearcher {
         sink(FileUpdate::Status(ProviderStatus::Scanning));
 
         if kind == FileSourceKind::Everything {
-            if let Some(client) = &self.everything {
-                match client.query(query.raw(), self.config.file_result_limit as u32, cancel) {
-                    Ok(files) => {
-                        sink(FileUpdate::Hits(self.rank_files(files, &query)));
-                        let elapsed_ms = started.elapsed().as_millis() as u64;
-                        sink(FileUpdate::Done {
-                            status: ProviderStatus::Ready,
-                            scanned: 0,
-                            elapsed_ms,
-                            source: kind,
-                        });
-                        return ProviderStatus::Ready;
-                    }
-                    Err(EverythingError::Cancelled) => {
-                        let status = ProviderStatus::Partial;
+            match everything() {
+                Ok(files) => {
+                    sink(FileUpdate::Hits(self.rank_files(files, &query)));
+                    let elapsed_ms = started.elapsed().as_millis() as u64;
+                    sink(FileUpdate::Done {
+                        status: ProviderStatus::Ready,
+                        scanned: 0,
+                        elapsed_ms,
+                        source: kind,
+                    });
+                    return ProviderStatus::Ready;
+                }
+                Err(EverythingError::Cancelled) => {
+                    let status = ProviderStatus::Partial;
+                    sink(FileUpdate::Done {
+                        status,
+                        scanned: 0,
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                        source: kind,
+                    });
+                    return status;
+                }
+                Err(_error) => {
+                    kind = self.after_everything();
+                    if kind == FileSourceKind::Disabled {
+                        let status = ProviderStatus::Unavailable;
                         sink(FileUpdate::Done {
                             status,
                             scanned: 0,
@@ -198,31 +227,15 @@ impl FileSearcher {
                         });
                         return status;
                     }
-                    Err(_error) => {
-                        // Everything disappeared or timed out: fall back to the
-                        // bounded scanner instead of failing the whole query.
-                        if self.config.enable_file_scan && !self.config.files.roots.is_empty() {
-                            kind = FileSourceKind::Scan;
-                        } else {
-                            let status = ProviderStatus::Unavailable;
-                            sink(FileUpdate::Done {
-                                status,
-                                scanned: 0,
-                                elapsed_ms: started.elapsed().as_millis() as u64,
-                                source: kind,
-                            });
-                            return status;
-                        }
-                    }
                 }
             }
         }
 
         if kind == FileSourceKind::Storage {
             if let Some(feed_path) = &self.config.storage_feed {
-                match StorageFeed::open(feed_path, self.config.storage_max_age) {
-                    Ok(feed) => match feed.search(&query, self.config.file_result_limit, cancel) {
-                        Ok(outcome) => {
+                match StorageFeed::open_cancellable(feed_path, self.config.storage_max_age, cancel)
+                    .and_then(|feed| feed.search(&query, self.config.file_result_limit, cancel)) {
+                        Ok(outcome) if outcome.scanned > 0 && outcome.skipped == 0 => {
                             sink(FileUpdate::Hits(outcome.hits));
                             let elapsed_ms = started.elapsed().as_millis() as u64;
                             sink(FileUpdate::Done {
@@ -243,9 +256,7 @@ impl FileSearcher {
                             });
                             return status;
                         }
-                        Err(_) => {}
-                    },
-                    Err(_) => {}
+                        _ => {}
                 }
             }
             // Missing/stale/unreadable/unsupported feed: keep the fallback.
@@ -675,6 +686,39 @@ mod tests {
         assert!(hits.iter().any(|h| h.title() == "report.pdf"));
         assert!(hits[0].item.path.is_some());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn runtime_timeout_uses_storage_and_cancellation_stops() {
+        let root = temp_root("timeout");
+        let feed = root.join("feed");
+        std::fs::write(&feed, "LYFE-STORAGE-FEED 1\nentry f\t1\t0\tC:\\report.txt\n").unwrap();
+        let searcher = storage_service(&root, feed, None).file_searcher();
+        for (error, expected) in [(EverythingError::Timeout, FileSourceKind::Storage),
+            (EverythingError::Cancelled, FileSourceKind::Everything)] {
+            let mut done = None;
+            searcher.search_from(FileSourceKind::Everything, &Query::parse("report"),
+                &SearchRequest::new("report"), &CancelToken::never(), &mut |update| {
+                    if let FileUpdate::Done {source, ..} = update { done = Some(source); }
+                }, || Err(error));
+            assert_eq!(done, Some(expected));
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn unusable_feeds_do_not_hide_scan_results() {
+        let root = temp_root("incomplete");
+        let feed = root.join("feed");
+        std::fs::write(root.join("report.txt"), "x").unwrap();
+        for body in ["", "entry f\t1\t0\tC:\\valid.txt\nentry broken\n", "generation 18446744073709551615\n"] {
+            std::fs::write(&feed, format!("LYFE-STORAGE-FEED 1\n{body}")).unwrap();
+            let service = storage_service(&root, feed.clone(), None);
+            let (hits, _, source) = collect(&service, &SearchRequest::new("report"));
+            assert_eq!(source, FileSourceKind::Scan);
+            assert!(hits.iter().any(|h| h.title() == "report.txt"));
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
