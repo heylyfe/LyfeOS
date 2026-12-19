@@ -27,10 +27,10 @@ Not implemented: the `get_telemetry` MCP projection and gaming/idle profiles (bo
 
 ## Disk and build status (updated 2026-12-19)
 
-- The owner raised the incremental D: cap to 15 GB. Fork clone 63.6 MB, cargo target 1165 MB and SBOM 0.35 MB: about 1.23 GB used, within the cap.
-- **The Cargo registry cannot move to D:.** D: is exFAT, and unpacking a crate there fails with `failed to set mtime ... The parameter is incorrect. (os error 87)`. Only C: is NTFS, so the registry stays on C: under the 250 MB cap.
+- The owner raised the incremental D: cap to 15 GB. Measured on 2026-12-19: the fork including `.git` and the SBOM is 67,282,147 bytes (64.2 MiB) and the cargo target is 1,221,738,649 bytes (1.165 GiB), about 1.29 GB together, safely within the cap.
+- **The Cargo registry cannot move to D:.** D: is exFAT, and unpacking a crate there fails with `failed to set mtime ... The parameter is incorrect. (os error 87)`. Only C: is NTFS, so the registry stays on C: under the 250 MB incremental cap. This is an observed build constraint of this machine, not a documented limit of Cargo.
 - **The GPUI UI cannot be compiled under that cap.** The aborted UI check already needed more than 164 MB beyond the 136 MB argus-app batch.
-- The C: registry is back at its baseline (927.7 MB versus 927.6 MB before the task). A `cargo metadata` run had downloaded 875 MB into it; that batch was deleted and the registry restored.
+- The Cargo home (`C:\Users\Nathan\.cargo`, registry plus toolchain cache) is back at 927.7 MB versus 927.6 MB before the task; the registry alone measures 791.7 MB. A `cargo metadata` run had downloaded 875 MB into it; that batch was deleted and the Cargo home restored. Historical download volumes are not independently verifiable from the remaining files.
 
 ## Measured overhead
 
@@ -39,7 +39,7 @@ None for the fork, since it was not run. The installed Argus baseline in [TRAY_I
 ## AGPL and dependencies
 
 - On distribution: keep the licence, copyright and warranty notices; mark modifications and dates; provide Corresponding Source with binaries and build scripts; offer source to remote users when §13 applies; publish an SBOM. The fork stays AGPL-3.0-or-later and the launcher stays a separate program.
-- Licence inventory of all 909 locked packages: no package lacks a licence expression. Three are MPL-2.0 (`cbindgen`, `dwrote`, `option-ext`, file-level copyleft with notice obligations), two are dual `Apache-2.0 OR GPL-2.0-only` (`self_cell`), two are `MIT OR Apache-2.0 OR LGPL-2.1-or-later` (`r-efi`) and eight workspace packages are AGPL-3.0-or-later. The rest are permissive (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode, CC0, 0BSD, Unlicense or combinations). Vendored GPUI declares Apache-2.0. The CycloneDX SBOM is committed in the fork as `sbom.cdx.json`; each chosen licence still needs a review before distribution.
+- Licence inventory of all 909 locked packages: every component has a nonempty licence field (some use legacy slash-separated syntax). Three are MPL-2.0 (`cbindgen`, `dwrote`, `option-ext`, file-level copyleft with notice obligations), one is dual `Apache-2.0 OR GPL-2.0-only` (`self_cell`), two are `MIT OR Apache-2.0 OR LGPL-2.1-or-later` (`r-efi`) and eight workspace packages are AGPL-3.0-or-later. The rest are permissive (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode, CC0, 0BSD, Unlicense, NCSA, BSL-1.0, MIT-0, Apache-2.0 WITH LLVM-exception or combinations). Vendored GPUI declares Apache-2.0. The CycloneDX SBOM is committed in the fork as `sbom.cdx.json`; each chosen licence still needs a review before distribution.
 
 ## Telemetry API design (not implemented)
 
