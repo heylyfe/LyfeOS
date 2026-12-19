@@ -1,0 +1,208 @@
+//! End-to-end GUI tests: spawn the real launcher executable, drive it through a
+//! scripted scenario (posted input through the actual WndProc, real edit and
+//! owner-drawn listbox), and assert on its typed state dump and screenshots.
+
+mod common;
+
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use common::FakeServer;
+
+/// The launcher owns a session-wide single-instance mutex, so GUI tests in this
+/// binary must run one at a time.
+static GUI_LOCK: Mutex<()> = Mutex::new(());
+
+struct Workspace {
+    dir: PathBuf,
+}
+
+impl Workspace {
+    fn new(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "lyfe-search-gui-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self { dir }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
+    }
+
+    fn write(&self, name: &str, text: &str) -> PathBuf {
+        let path = self.path(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+struct RunResult {
+    code: Option<i32>,
+    log: String,
+}
+
+fn run_app(workspace: &Workspace, config: &str, script: &str, args: &[String]) -> RunResult {
+    let config_path = workspace.write("config.txt", config);
+    let script_path = workspace.write("script.txt", script);
+    let log_path = workspace.path("log.txt");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_lyfe-search"));
+    command
+        .arg("--show")
+        .arg("--dry-run")
+        .arg("--config")
+        .arg(&config_path)
+        .arg("--test-script")
+        .arg(&script_path)
+        .arg("--log")
+        .arg(&log_path)
+        .args(args)
+        .env("LYFE_SEARCH_HISTORY", workspace.path("history.txt"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = command.spawn().expect("spawn lyfe-search");
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait().unwrap() {
+            Some(status) => break status,
+            None if started.elapsed() > Duration::from_secs(30) => {
+                let _ = child.kill();
+                break child.wait().unwrap();
+            }
+            None => std::thread::sleep(Duration::from_millis(20)),
+        }
+    };
+    let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+    RunResult {
+        code: status.code(),
+        log,
+    }
+}
+
+fn assert_passed(result: &RunResult) {
+    assert_eq!(result.code, Some(0), "app exit code\n{}", result.log);
+    assert!(result.log.contains("EXIT 0"), "missing EXIT 0\n{}", result.log);
+    assert!(!result.log.contains("FAIL"), "script failures\n{}", result.log);
+}
+
+#[test]
+fn keyboard_first_flow_with_real_controls() {
+    let _guard = GUI_LOCK.lock().unwrap();
+    let workspace = Workspace::new("keyboard");
+    let tree = workspace.path("tree");
+    std::fs::create_dir_all(tree.join("photos")).unwrap();
+    std::fs::write(tree.join("budget-report.pdf"), b"x").unwrap();
+    std::fs::write(tree.join("photos/cat.png"), b"x").unwrap();
+    let shots = workspace.path("shots");
+    let config = format!(
+        "tray=0\nhide_on_blur=1\nshow_on_start=1\nrecent=0\nfile_roots={}\nscan_budget_ms=200\nresult_limit=40\n",
+        tree.display()
+    );
+    let script = format!(
+        r#"
+wait 250
+assert count == 0
+screenshot {shots}\01-empty.bmp
+type display
+wait 120
+assert first.source == setting
+assert count >= 1
+key down
+assert focus == list
+screenshot {shots}\02-list.bmp
+key tab
+assert actions >= 1
+key right
+screenshot {shots}\03-actions.bmp
+key enter
+wait 80
+key esc
+key esc
+filter files
+type budget
+wait 300
+assert count >= 1
+assert file.source == scan
+assert first.title contains budget
+screenshot {shots}\04-files.bmp
+toggle
+assert visible == false
+toggle
+assert visible == true
+deactivate
+assert visible == false
+toggle
+assert visible == true
+quit
+"#,
+        shots = shots.display()
+    );
+    let result = run_app(&workspace, &config, &script, &[]);
+    assert_passed(&result);
+    for name in ["01-empty.bmp", "02-list.bmp", "03-actions.bmp", "04-files.bmp"] {
+        let path = shots.join(name);
+        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        assert!(size > 10_000, "{name} was not rendered ({size} bytes)");
+    }
+}
+
+#[test]
+fn dark_theme_renders() {
+    let _guard = GUI_LOCK.lock().unwrap();
+    let workspace = Workspace::new("dark");
+    let shot = workspace.path("dark.bmp");
+    let config = "tray=0\nhide_on_blur=0\nshow_on_start=1\nrecent=0\ntheme=dark\nscan_budget_ms=100\n";
+    let script = format!(
+        "wait 250\ntype display\nwait 150\nassert count >= 1\nscreenshot {}\nquit\n",
+        shot.display()
+    );
+    let result = run_app(&workspace, config, &script, &[]);
+    assert_passed(&result);
+    let size = std::fs::metadata(&shot).map(|m| m.len()).unwrap_or(0);
+    assert!(size > 10_000, "dark screenshot missing ({size} bytes)");
+}
+
+#[test]
+fn everything_index_path_through_the_gui() {
+    let _guard = GUI_LOCK.lock().unwrap();
+    let server = FakeServer::start();
+    let workspace = Workspace::new("everything");
+    let shots = workspace.path("shots");
+    let config = "tray=0\nhide_on_blur=0\nshow_on_start=1\nrecent=0\nscan_budget_ms=200\n";
+    let script = format!(
+        r#"
+wait 200
+type report
+waitfor file.source == everything 3000
+waitfor file.first.title contains report 3000
+screenshot {shots}\everything.bmp
+quit
+"#,
+        shots = shots.display()
+    );
+    let result = run_app(
+        &workspace,
+        config,
+        &script,
+        &["--everything-hwnd".to_string(), server.hwnd().to_string()],
+    );
+    assert_passed(&result);
+    let size = std::fs::metadata(shots.join("everything.bmp"))
+        .map(|m| m.len())
+        .unwrap_or(0);
+    assert!(size > 10_000, "everything screenshot missing ({size} bytes)");
+}
