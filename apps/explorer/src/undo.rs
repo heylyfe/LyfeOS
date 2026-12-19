@@ -294,6 +294,94 @@ impl OpRecord {
     }
 }
 
+/// ERROR_ALREADY_EXISTS: the destination exists and a non-replacing move
+/// refuses to overwrite it.
+const ERROR_ALREADY_EXISTS: i32 = 183;
+/// ERROR_NOT_SAME_DEVICE: the move would cross volumes; there is no copy
+/// fallback for an undo restore.
+const ERROR_NOT_SAME_DEVICE: i32 = 17;
+
+/// Whether an error means the restore would cross volumes.
+fn is_cross_volume(e: &io::Error) -> bool {
+    e.raw_os_error() == Some(ERROR_NOT_SAME_DEVICE) || e.kind() == io::ErrorKind::CrossesDevices
+}
+
+/// Atomically move `from` to `to` without ever replacing an existing
+/// destination. `MoveFileExW` with flags = 0 is a single kernel operation:
+/// the kernel refuses the move when the destination exists at the moment of
+/// the call - for files and directories alike - so there is no userspace
+/// check-then-act window, no reserve file, and no by-pathname cleanup that
+/// could delete a foreign object. Without MOVEFILE_COPY_ALLOWED a
+/// cross-volume move fails with ERROR_NOT_SAME_DEVICE instead of copying.
+/// Deliberate timestamp forging can still defeat the identity checks in
+/// undo_last; undo is a convenience feature, not a security boundary.
+fn move_non_replacing(from: &Path, to: &Path) -> io::Result<()> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+    }
+    fn wide(p: &Path) -> io::Result<Vec<u16>> {
+        let mut w: Vec<u16> = p.as_os_str().encode_wide().collect();
+        // Reject interior NULs instead of truncating at the first one.
+        if w.contains(&0) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "path contains an interior NUL",
+            ));
+        }
+        w.push(0);
+        Ok(w)
+    }
+    let from_w = wide(from)?;
+    let to_w = wide(to)?;
+    #[cfg(test)]
+    test_hook_before_restore(to);
+    if unsafe { MoveFileExW(from_w.as_ptr(), to_w.as_ptr(), 0) } == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Armed only by restore-race regression tests, on their own thread.
+    /// 1 = foreign file, 2 = foreign empty directory, 3 = foreign non-empty
+    /// directory at the restore destination.
+    static RESTORE_HOOK: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn arm_restore_hook(mode: u8) {
+    RESTORE_HOOK.with(|h| h.set(mode));
+}
+
+/// Fires immediately before the non-replacing restore call: simulates a
+/// foreign object appearing at the destination after validation, at the
+/// precise validation/move boundary.
+#[cfg(test)]
+fn test_hook_before_restore(dest: &Path) {
+    RESTORE_HOOK.with(|h| match h.get() {
+        1 => {
+            let _ = fs::remove_dir_all(dest);
+            let _ = fs::remove_file(dest);
+            fs::write(dest, b"foreign").unwrap();
+        }
+        2 => {
+            let _ = fs::remove_file(dest);
+            let _ = fs::remove_dir_all(dest);
+            fs::create_dir(dest).unwrap();
+        }
+        3 => {
+            let _ = fs::remove_file(dest);
+            let _ = fs::remove_dir_all(dest);
+            fs::create_dir(dest).unwrap();
+            fs::write(dest.join("foreign.txt"), b"foreign").unwrap();
+        }
+        _ => {}
+    });
+}
+
 pub struct UndoJournal {
     file: PathBuf,
     records: Vec<(u64, OpRecord)>,
@@ -492,24 +580,21 @@ impl UndoJournal {
                         ));
                     }
                 }
-                // Non-overwriting restore: reserve the source path first so a
-                // file created between the absence check and the rename is
-                // never overwritten. Directories keep check-then-rename (the
-                // residual race is documented); a failed rename removes the
-                // reserve again.
-                if !dst_is_dir && fs::File::create_new(src).is_err() {
-                    return Err(format!("Destination already exists: {}", src.display()));
-                }
-                let result = fs::rename(dst, src);
-                if result.is_err() && !dst_is_dir {
-                    let _ = fs::remove_file(src);
-                }
-                match result {
+                // Atomic non-replacing restore (see move_non_replacing).
+                // The absence check above is only a fast-path error message
+                // now; the kernel call itself is the guarantee. No reserve
+                // file and no by-pathname error cleanup remain, so a foreign
+                // object at the destination is never overwritten or deleted.
+                match move_non_replacing(dst, src) {
                     Ok(()) => {}
-                    Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
-                        return self.discard_last(
-                            "Cross-volume undo is unsupported".to_string(),
-                        )
+                    Err(e) if e.raw_os_error() == Some(ERROR_ALREADY_EXISTS) => {
+                        // A foreign object appeared at the destination
+                        // between validation and the move. Keep the record
+                        // and never touch the foreign object.
+                        return Err(format!("Destination already exists: {}", src.display()));
+                    }
+                    Err(e) if is_cross_volume(&e) => {
+                        return self.discard_last("Cross-volume undo is unsupported".to_string())
                     }
                     Err(e) => return Err(format!("Cannot restore {}: {e}", src.display())),
                 }
@@ -650,5 +735,132 @@ mod tests {
         assert!(err.contains("No identity"), "{err}");
         assert!(dst.exists());
         fs::remove_dir_all(d).unwrap();
+    }
+
+    fn push_move(j: &mut UndoJournal, src: &Path, dst: &Path, manifest: bool) {
+        j.push(Move {
+            src: src.to_path_buf(),
+            dst: dst.to_path_buf(),
+            identity: ident(dst),
+            manifest: if manifest {
+                Some(manifest_of(dst))
+            } else {
+                None
+            },
+        })
+        .unwrap();
+    }
+
+    /// Lock `p` against any further open (including the delete access a
+    /// rename needs) so a restore move must fail while the lock is held.
+    fn lock(p: &Path) -> fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(p)
+            .unwrap()
+    }
+
+    /// I4: with the destination locked so the restore must fail, a foreign
+    /// file appearing at the source boundary must survive and the record
+    /// must be kept. On the old reserve + replacing-rename + unconditional
+    /// cleanup code this interleaving deleted the foreign file.
+    #[test]
+    fn restore_race_foreign_file_survives_locked_destination() {
+        let d = fixture("racerace");
+        let src = d.join("src.txt");
+        let dst = d.join("dst.txt");
+        fs::write(&src, b"original").unwrap();
+        fs::rename(&src, &dst).unwrap();
+        let mut j = UndoJournal::new(&d).unwrap();
+        push_move(&mut j, &src, &dst, false);
+        let lock_handle = lock(&dst);
+        arm_restore_hook(1);
+        let result = j.undo_last();
+        arm_restore_hook(0);
+        assert!(result.is_err(), "locked destination must fail the restore");
+        assert_eq!(fs::read(&src).unwrap(), b"foreign");
+        assert!(j.can_undo(), "record must be kept after a failed restore");
+        drop(lock_handle);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    /// I5: locked destination with the source absent: error, no reserve
+    /// residue, and the record remains undoable (retry after unlock works).
+    #[test]
+    fn restore_locked_destination_leaves_no_residue_and_keeps_record() {
+        let d = fixture("racelock");
+        let src = d.join("src.txt");
+        let dst = d.join("dst.txt");
+        fs::write(&src, b"original").unwrap();
+        fs::rename(&src, &dst).unwrap();
+        let mut j = UndoJournal::new(&d).unwrap();
+        push_move(&mut j, &src, &dst, false);
+        let lock = lock(&dst);
+        let result = j.undo_last();
+        assert!(result.is_err(), "locked destination must fail the restore");
+        assert!(!src.exists(), "no reserve residue may remain at the source");
+        assert!(j.can_undo(), "record must be kept after a failed restore");
+        drop(lock);
+        // The kept record is still undoable once the destination unlocks.
+        j.undo_last().unwrap();
+        assert_eq!(fs::read(&src).unwrap(), b"original");
+        assert!(!dst.exists());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    /// Boundary hook test: a foreign file created immediately before the
+    /// non-replacing call must yield ERROR_ALREADY_EXISTS, survive intact,
+    /// and keep the record.
+    #[test]
+    fn restore_boundary_foreign_file_yields_already_exists() {
+        let d = fixture("racehook");
+        let src = d.join("src.txt");
+        let dst = d.join("dst.txt");
+        fs::write(&src, b"original").unwrap();
+        fs::rename(&src, &dst).unwrap();
+        let mut j = UndoJournal::new(&d).unwrap();
+        push_move(&mut j, &src, &dst, false);
+        arm_restore_hook(1);
+        let result = j.undo_last();
+        arm_restore_hook(0);
+        let err = result.unwrap_err();
+        assert!(err.contains("Destination already exists"), "{err}");
+        assert_eq!(fs::read(&src).unwrap(), b"foreign");
+        assert!(j.can_undo(), "record must be kept");
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    /// I6 boundary: foreign empty and non-empty directories recreated at the
+    /// source before a directory restore must survive with the record kept.
+    #[test]
+    fn restore_directory_boundary_foreign_directories_survive() {
+        for mode in [2u8, 3u8] {
+            let d = fixture("racedir");
+            let src = d.join("tree");
+            let dst = d.join("moved");
+            fs::create_dir(&src).unwrap();
+            fs::write(src.join("user.txt"), b"user data").unwrap();
+            fs::rename(&src, &dst).unwrap();
+            let mut j = UndoJournal::new(&d).unwrap();
+            push_move(&mut j, &src, &dst, true);
+            arm_restore_hook(mode);
+            let result = j.undo_last();
+            arm_restore_hook(0);
+            assert!(
+                result.is_err(),
+                "mode {mode}: foreign directory must block restore"
+            );
+            // The user's tree at the destination is untouched.
+            assert_eq!(fs::read(dst.join("user.txt")).unwrap(), b"user data");
+            // The foreign directory at the source survives too.
+            assert!(src.is_dir(), "mode {mode}: foreign directory must survive");
+            if mode == 3 {
+                assert_eq!(fs::read(src.join("foreign.txt")).unwrap(), b"foreign");
+            }
+            assert!(j.can_undo(), "mode {mode}: record must be kept");
+            fs::remove_dir_all(d).unwrap();
+        }
     }
 }

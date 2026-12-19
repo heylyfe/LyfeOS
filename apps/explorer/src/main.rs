@@ -6464,6 +6464,37 @@ mod datasafety_tests {
         p
     }
 
+    /// Root of a writable volume different from the temp volume, for the
+    /// cross-volume refusal test. Override with LYFE_TEST_ALT_VOLUME.
+    /// Returns None when no second writable volume exists.
+    fn alt_volume_root() -> Option<PathBuf> {
+        if let Ok(p) = std::env::var("LYFE_TEST_ALT_VOLUME") {
+            let p = PathBuf::from(p);
+            if p.is_dir() {
+                return Some(p);
+            }
+        }
+        let temp_prefix = std::env::temp_dir()
+            .components()
+            .next()
+            .map(|c| c.as_os_str().to_owned())?;
+        for letter in b'D'..=b'Z' {
+            let root = PathBuf::from(format!("{}:\\", letter as char));
+            if root.components().next().map(|c| c.as_os_str()) == Some(temp_prefix.as_os_str()) {
+                continue;
+            }
+            let probe = root.join(format!("lyfe-xv-probe-{}", std::process::id()));
+            match std::fs::create_dir(&probe) {
+                Ok(()) => {
+                    let _ = std::fs::remove_dir(&probe);
+                    return Some(root);
+                }
+                Err(_) => continue,
+            }
+        }
+        None
+    }
+
     /// Every committed transfer in a job's event stream, in order.
     fn committed_of(events: &[fileops::Progress]) -> Vec<fileops::Committed> {
         events
@@ -6547,7 +6578,9 @@ mod datasafety_tests {
         }
         let c = committed_a.expect("a.txt must commit first");
         let dst_a = out.join("a.txt");
-        std::fs::write(&dst_a, b"REPLACED-A").unwrap(); // same size, new content
+        // Different size on purpose: a same-size rewrite's mtime write-back
+        // can lag under load, which would make the mismatch timing-dependent.
+        std::fs::write(&dst_a, b"REPLACED-A-SIZE").unwrap();
         token.cancel();
         let _rest: Vec<_> = rx.into_iter().collect();
         let _ = h.join();
@@ -6561,7 +6594,7 @@ mod datasafety_tests {
         j.push(journal_record(&entry)).unwrap();
         let err = j.undo_last().unwrap_err();
         assert!(err.contains("modified or replaced"), "{err}");
-        assert_eq!(std::fs::read(&dst_a).unwrap(), b"REPLACED-A");
+        assert_eq!(std::fs::read(&dst_a).unwrap(), b"REPLACED-A-SIZE");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -6662,10 +6695,13 @@ mod datasafety_tests {
         // Destination on D:, original parent on C: (temp): rename cannot cross
         // volumes, so undo must refuse cleanly and discard the record.
         let c_src_parent = tmp("xv-src");
-        let d_root = PathBuf::from(format!(
-            "D:\\LyfeOS\\worker-targets\\ds-xv-{}",
-            std::process::id()
-        ));
+        let Some(alt) = alt_volume_root() else {
+            eprintln!(
+                "skipping cross-volume test: no second writable volume (set LYFE_TEST_ALT_VOLUME to run it)"
+            );
+            return;
+        };
+        let d_root = alt.join(format!("lyfe-ds-xv-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d_root);
         std::fs::create_dir_all(&d_root).unwrap();
         let dst = d_root.join("file.txt");
