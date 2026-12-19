@@ -15,6 +15,7 @@ mod uia;
 mod metrics;
 mod thumbs;
 mod undo;
+mod palette;
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
