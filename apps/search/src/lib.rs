@@ -21,6 +21,7 @@ pub mod model;
 pub mod providers;
 pub mod query;
 pub mod rank;
+pub mod storage_feed;
 
 pub use cancel::{CancelSource, CancelToken, Cancelled};
 pub use engine::{FileUpdate, SearchConfig, SearchService};
