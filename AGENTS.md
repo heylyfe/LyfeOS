@@ -8,4 +8,6 @@ Workflow: read roadmap, claim scoped issue, feature branch/worktree, coordinate 
 
 ASCII art is encouraged selectively: detailed original character compositions, restrained cats, cached frames, theme awareness and optional short animations. Follow docs/DESIGN.md startup rules. Never collect credentials in decorative UI, replace secure authentication with a mock terminal, or delay startup for artwork.
 
+## Headless desktop policy
+
 Headless operation (standing owner requirement, applies to all agents and delegated workers): work headlessly or in a genuinely isolated noninteractive desktop/session. Never open visible windows on the owner's desktop, steal focus, move or click the physical mouse, inject keyboard input into the active desktop, change display settings, or interrupt the owner's applications. Verify through CLI runs, unit tests, offscreen rendering (e.g. the render-to-BMP path) and isolated test harnesses. If GUI verification cannot be done without interfering with the owner's session, defer it and report it as not verified, or ask explicit permission first. GUI automation scripts under apps/explorer/scripts/ that post messages to real windows (stress-gui.ps1, drag-drop-test.ps1, async-copy-test.ps1, context-menu-test.ps1, repro-hang.ps1) must only be run with explicit owner permission, on an isolated session, never on the owner's active desktop.
