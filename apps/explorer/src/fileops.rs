@@ -27,11 +27,11 @@ pub struct Job {
     pub policy: ConflictPolicy,
     pub is_move: bool,
 }
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct ConflictReport {
     pub files: Vec<(PathBuf, Outcome)>,
 }
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Outcome {
     Copied(PathBuf),
     RenamedTo(PathBuf),
@@ -64,6 +64,7 @@ pub enum Progress {
     },
     Cancelled {
         files_done: usize,
+        report: ConflictReport,
     },
 }
 #[derive(Clone, Default)]
@@ -90,7 +91,7 @@ impl CancellationToken {
 fn same_volume(src: &Path, dir: &Path) -> bool {
     src.components().next() == dir.components().next()
 }
-/// Failed jobs return their partial report on the handle. Never join on the UI thread.
+/// The handle always returns the (possibly partial) report; never join on the UI thread.
 pub fn start_job(
     job: Job,
     cancel: CancellationToken,
@@ -132,15 +133,27 @@ fn spawn(
             }
         }
         let terminal = match result {
-            Ok(()) => Progress::Completed { report: w.report },
+            Ok(()) => Progress::Completed {
+                report: w.report.clone(),
+            },
             Err(_) => Progress::Cancelled {
                 files_done: w.report.files.len(),
+                report: w.report.clone(),
             },
         };
         let _ = w.tx.send(terminal);
-        None
+        // Always hand the (possibly partial) report to the joiner so completed
+        // transfers are never lost on cancel or failure.
+        Some(w.report)
     });
     (h, rx)
+}
+
+fn subtree_len(e: &Entry) -> u64 {
+    match &e.children {
+        Some(children) => children.iter().map(subtree_len).sum(),
+        None => e.len,
+    }
 }
 
 struct Worker {
@@ -257,8 +270,17 @@ impl Worker {
         self.progress(index + 1);
         let _ = self.tx.send(Progress::FileDone { index });
     }
-    // A whole directory was renamed or skipped as a unit.
+    // A whole directory was renamed or skipped as a unit. A renamed directory
+    // moves as one rename operation, so it is recorded as a single root entry:
+    // leaf records would point into a parent directory that no longer exists
+    // at the source and could not be restored individually.
     fn record_tree(&mut self, e: &Entry, dst: &Path, renamed: bool, skip: bool) {
+        if renamed && e.children.is_some() {
+            self.begin(e);
+            self.bytes += subtree_len(e);
+            self.finish(e, dst, true, false);
+            return;
+        }
         if let Some(children) = &e.children {
             for child in children {
                 self.record_tree(
@@ -560,12 +582,61 @@ mod tests {
             }
         ));
         c.cancel();
-        let events = collect((h, rx));
+        let events: Vec<_> = rx.into_iter().collect();
+        // The handle must return the partial report so completed transfers
+        // are never lost on cancellation (review must-fix).
+        let report = h.join().unwrap().expect("partial report on cancel");
         assert!(matches!(
             events.last(),
-            Some(Progress::Cancelled { files_done: 0 })
+            Some(Progress::Cancelled { files_done: 0, .. })
         ));
         assert!(!f.path("out/name.txt").exists());
+        assert!(report.files.is_empty(), "no file completed before cancel");
+    }
+
+    #[test]
+    fn cancel_after_first_file_keeps_its_report() {
+        let f = Fixture::new();
+        fs::write(f.path("a.txt"), b"aaa").unwrap();
+        File::create(f.path("b.txt"))
+            .unwrap()
+            .set_len(32 * 1024 * 1024)
+            .unwrap();
+        let c = CancellationToken::new();
+        let job = Job {
+            sources: vec![f.path("a.txt"), f.path("b.txt")],
+            dest_dir: f.path("out"),
+            policy: ConflictPolicy::Skip,
+            is_move: false,
+        };
+        let (h, rx) = start_job(job, c.clone());
+        // Wait until the small file has completed, then cancel during b.txt.
+        let mut saw_a = false;
+        while let Ok(p) = rx.recv() {
+            if let Progress::FileDone { index: 0 } = p {
+                saw_a = true;
+                c.cancel();
+                break;
+            }
+        }
+        assert!(saw_a);
+        let events: Vec<_> = rx.into_iter().collect();
+        let report = h.join().unwrap().expect("partial report on cancel");
+        assert!(matches!(
+            events.last(),
+            Some(Progress::Cancelled { .. })
+        ));
+        // The completed first file is present on disk AND in the report.
+        assert_eq!(fs::read(f.path("out/a.txt")).unwrap(), b"aaa");
+        assert!(!f.path("out/b.txt").exists(), "partial file removed");
+        assert!(
+            report
+                .files
+                .iter()
+                .any(|(src, o)| src.ends_with("a.txt") && matches!(o, Outcome::Copied(_))),
+            "completed file missing from partial report: {:?}",
+            report.files
+        );
     }
     #[test]
     fn cross_volume_progress() {

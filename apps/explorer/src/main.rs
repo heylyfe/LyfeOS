@@ -339,8 +339,19 @@ enum Completion {
     },
     /// Progress event from a background copy/move job (fileops engine).
     OpEvent(fileops::Progress),
+    /// Completed transfers of a finished job, with destination identities
+    /// captured by the forwarder thread; the single source for undo records.
+    OpReport(Vec<JournalEntry>),
     /// The background job thread has exited; refresh listings.
     OpFinished,
+}
+
+/// One completed transfer, as delivered by the job's forwarder thread.
+struct JournalEntry {
+    src: PathBuf,
+    dst: PathBuf,
+    identity: undo::Identity,
+    is_move: bool,
 }
 
 /// A modal/shell action that must run outside the App lock (they pump Windows
@@ -1369,6 +1380,11 @@ fn read_preview_cached(cache: Option<&thumbs::ThumbCache>, path: &Path) -> (Stri
         }
     }
     let (text, binary) = read_preview(path);
+    // Never cache a failed read (empty non-binary result): a transient error
+    // must not become a persistent blank preview.
+    if text.is_empty() && !binary {
+        return (text, binary);
+    }
     if let Some(c) = cache {
         if meta.is_some() {
             let mut bytes = Vec::with_capacity(text.len() + 1);
@@ -1775,8 +1791,10 @@ impl App {
                     }
                 }
                 Completion::OpEvent(p) => self.apply_op_progress(p),
+                Completion::OpReport(entries) => self.apply_op_report(entries),
                 Completion::OpFinished => {
                     self.op_cancel = None;
+                    self.op_is_move = false;
                     self.reload_all();
                 }
             }
@@ -1808,26 +1826,15 @@ impl App {
                     format!("{files_done}/{files_total} files, {pct}% - Esc to cancel");
             }
             P::Completed { report } => {
+                // Status summary only; undo records are built from the
+                // handle's report in Completion::OpReport (single source of
+                // truth, also covering cancelled and failed jobs).
                 let mut ok = 0usize;
                 let mut skipped = 0usize;
                 let mut failed = 0usize;
-                for (src, outcome) in &report.files {
+                for (_, outcome) in &report.files {
                     match outcome {
-                        fileops::Outcome::Copied(dst) | fileops::Outcome::RenamedTo(dst) => {
-                            ok += 1;
-                            let rec = if self.op_is_move {
-                                undo::OpRecord::Move {
-                                    src: src.clone(),
-                                    dst: dst.clone(),
-                                }
-                            } else {
-                                undo::OpRecord::Copy {
-                                    src: src.clone(),
-                                    dst: dst.clone(),
-                                }
-                            };
-                            self.pending_journal.push(rec);
-                        }
+                        fileops::Outcome::Copied(_) | fileops::Outcome::RenamedTo(_) => ok += 1,
                         fileops::Outcome::Skipped => skipped += 1,
                         fileops::Outcome::Failed(_) => failed += 1,
                     }
@@ -1844,10 +1851,37 @@ impl App {
             P::Failed { name, error, .. } => {
                 self.status = format!("Failed: {name}: {error}");
             }
-            P::Cancelled { files_done } => {
+            P::Cancelled { files_done, .. } => {
                 self.status = format!("Cancelled after {files_done} item(s)");
             }
             P::FileDone { .. } => {}
+        }
+    }
+
+    /// Journals the completed transfers of a finished job. `entries` come from
+    /// the forwarder thread, which captured destination identities off the UI
+    /// thread; this only pushes in-memory records (flushed outside the lock).
+    fn apply_op_report(&mut self, entries: Vec<JournalEntry>) {
+        let mut n = 0usize;
+        for e in entries {
+            n += 1;
+            let rec = if e.is_move {
+                undo::OpRecord::Move {
+                    src: e.src,
+                    dst: e.dst,
+                    identity: e.identity,
+                }
+            } else {
+                undo::OpRecord::Copy {
+                    src: e.src,
+                    dst: e.dst,
+                    identity: e.identity,
+                }
+            };
+            self.pending_journal.push(rec);
+        }
+        if n > 0 {
+            self.status = format!("{} - Ctrl+Z to undo", self.status);
         }
     }
 
@@ -2245,8 +2279,9 @@ impl App {
                 }
                 0x5A => {
                     // Z: undo the last journaled operation (executed outside
-                    // the App lock by run_pending)
-                    if self.pending.is_none() {
+                    // the App lock by run_pending). Refused while a transfer
+                    // is running so the inverse cannot race the worker.
+                    if self.op_cancel.is_none() && self.pending.is_none() {
                         self.pending = Some(PendingOp::Undo);
                     }
                     return;
@@ -4074,7 +4109,8 @@ fn queue_journal(record: undo::OpRecord) {
 }
 
 /// Writes queued undo records to the journal file. Takes the journal out of
-/// the App so all filesystem I/O happens outside the lock.
+/// the App so all filesystem I/O happens outside the lock. Surfaces write
+/// failures in the status bar instead of ignoring them.
 fn flush_journal() {
     let (mut journal, records) = {
         let Some(app) = APP.get() else { return };
@@ -4084,15 +4120,21 @@ fn flush_journal() {
         }
         (a.journal.take(), std::mem::take(&mut a.pending_journal))
     };
+    let mut failed = false;
     if let Some(j) = journal.as_mut() {
         for r in records {
-            let _ = j.push(r);
+            if j.push(r).is_err() {
+                failed = true;
+            }
         }
     }
     if let Some(app) = APP.get() {
         let mut a = app.lock().unwrap();
         if a.journal.is_none() {
             a.journal = journal;
+        }
+        if failed {
+            a.status = "Warning: undo journal write failed".to_string();
         }
     }
 }
@@ -4176,6 +4218,7 @@ fn run_pending(hwnd: HWND) {
                         queue_journal(undo::OpRecord::Rename {
                             from: old.clone(),
                             to: new.clone(),
+                            identity: undo::identity_of(new),
                         });
                         format!("Renamed to {}", new.display())
                     }
@@ -4239,7 +4282,29 @@ fn run_pending(hwnd: HWND) {
                         break;
                     }
                 }
-                let _ = handle.join();
+                // The handle always returns the (possibly partial) report, so
+                // transfers completed before a cancel or failure are journaled
+                // too. Destination identities are captured here, off the UI
+                // thread, for safe undo validation.
+                let report = handle.join().ok().flatten();
+                let mut entries = Vec::new();
+                if let Some(report) = report {
+                    for (src, outcome) in &report.files {
+                        let dst = match outcome {
+                            fileops::Outcome::Copied(d) | fileops::Outcome::RenamedTo(d) => d,
+                            _ => continue,
+                        };
+                        entries.push(JournalEntry {
+                            src: src.clone(),
+                            dst: dst.clone(),
+                            identity: undo::identity_of(dst),
+                            is_move,
+                        });
+                    }
+                }
+                if !entries.is_empty() {
+                    shared.done.lock().unwrap().push(Completion::OpReport(entries));
+                }
                 shared.done.lock().unwrap().push(Completion::OpFinished);
                 unsafe {
                     PostMessageW(hwnd, WM_APP_ASYNC, 0, 0);
@@ -4504,8 +4569,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_APP_ASYNC => {
             if let Some(app) = APP.get() {
-                let mut a = app.lock().unwrap();
-                a.drain_async();
+                {
+                    let mut a = app.lock().unwrap();
+                    a.drain_async();
+                }
+                // Journal persistence and repaint happen after the lock is
+                // released; neither may run while the App lock is held.
+                flush_journal();
                 unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
             }
             0
