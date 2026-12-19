@@ -658,6 +658,17 @@ mod tests {
     }
 
     #[test]
+    fn unreadable_feed_falls_back_to_scan() {
+        let root = temp_root("unreadable");
+        std::fs::write(root.join("report-scan.txt"), b"x").unwrap();
+        let service = storage_service(&root, root.clone(), None);
+        let (hits, _, source) = collect(&service, &SearchRequest::new("report"));
+        assert_eq!(source, FileSourceKind::Scan);
+        assert!(hits.iter().any(|h| h.title() == "report-scan.txt"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn stale_storage_feed_falls_back_to_scan() {
         let root = temp_root("stale");
         std::fs::write(root.join("report-scan.txt"), b"x").unwrap();

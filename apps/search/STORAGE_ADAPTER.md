@@ -14,8 +14,7 @@ query and persists nothing.
 - **Crate:** `apps/storage`
 - **Snapshot cache:** `storage/src/cache.rs` — magic `LFSNAP01`, version 3,
   CRC-checked, internal format. Not stable for external consumers.
-- **ExplorerStorage:** `storage/src/explorer.rs` — has **no public, versioned,
-  read-only export** as of this writing.
+- **ExplorerStorage:** `storage/src/explorer.rs` — writes snapshots consumed by the on-demand storage-feed tool.
 
 Because the cache format is internal and CRC-checked, Search must not parse
 it directly. Instead, Explorer exports a simple text feed that Search reads.
@@ -42,7 +41,7 @@ entry d\t0\t1766160000\tC:\Users\me\Documents
 | anything else | Unknown metadata. Skipped. |
 
 **Entry fields** are tab-separated: `kind` (`f` or `d`), `size` (u64),
-`mtime` (unix seconds, `0` allowed), `path` (rest of line after the 4th tab;
+`mtime` (unix seconds, `0` allowed), `path` (rest of line after the third tab;
 may contain spaces). Malformed entries are skipped and counted in `skipped`.
 
 **Line cap:** one line is capped at 64 KiB. Longer lines are skipped and
@@ -84,35 +83,39 @@ directory scan. The feed is an optimization, never a requirement.
 - **No duplicate index.** Search streams the feed on each query and persists
   nothing. The authoritative index remains Explorer's snapshot cache.
 
-## How Explorer could export the feed
+## On-demand export
 
-Without changing its active checkout, Explorer can add a new tool or
-subcommand in its own worktree (on `feature/explorer-p0p1`) that:
+Run the following in PowerShell with an existing v3 snapshot and a private,
+writable destination directory. The feed contains sensitive file names.
 
-1. Opens the snapshot cache read-only (`LFSNAP01` v3).
-2. Verifies the CRC.
-3. Writes the text feed atomically (temp file + rename) to a well-known path,
-   e.g. `%LOCALAPPDATA%\LyfeOS\storage-feed-v1.txt`.
-4. Includes a `generation <unix_secs>` line from the snapshot's own timestamp.
+~~~powershell
+$feed = Join-Path $env:LOCALAPPDATA 'storage-feed-v1.txt'
+.\storage-feed.exe $snapshot $feed
+"storage_feed=$feed"
+~~~
 
-This keeps the binary cache format internal while giving Search a stable,
-versioned contract.
+Put the printed absolute line in Search configuration and restart Search.
+Everything remains first, followed by the feed and bounded scan. Export again
+after a successful snapshot refresh. No watcher or automatic invocation runs.
 
-## Test evidence
+Version 3 has no generation field. Generation is the snapshot file's last-write
+time from the same open handle, in Unix seconds. Copying with a changed timestamp
+can affect freshness. Entry timestamps convert Windows FILETIME to Unix seconds.
+Invalid components, inaccessible nodes and overlong records exclude their subtree.
+Use only trusted local Explorer caches. Snapshot permissions govern export.
+Individual live ACLs and existence are not rechecked. No rescan occurs.
 
-Run from `apps/search`:
+Ctrl+C or Ctrl+Break requests cancellation in a console. Library callers pass
+a cancellation callback to lyfe_storage::feed::export. Checks surround the
+synchronous cache load, each record and publication. A failed refresh leaves
+the previous feed available until stale. Remove the configuration line and
+delete the feed to opt out.
 
-```text
-CARGO_TARGET_DIR='D:\LyfeOS\build\cargo-target-d' CARGO_INCREMENTAL='0' cargo test --lib
-```
+## Headless verification
 
-Result: **111 passed; 0 failed** (20 of those are `storage_feed::tests::*`).
-
-Tests cover: valid feed returns matches with paths; wrong version rejected;
-missing header rejected; generation-based staleness; stale check passes when
-fresh; malformed entries skipped and counted; cancellation; limit cap; limit
-clamped to >= 1; exact filename boost ranks first; folder entries have
-`Source::Folder`; file subtitle contains size and parent; open on directory
-returns `Io`; open on missing file returns `Io`; CRLF lines accepted; empty
-query returns empty; duplicate paths deduped; no generation uses file mtime;
-paths with spaces parsed correctly; hit ID uses lowercased path.
+From repository root, build storage-cli and storage-feed from apps/storage
+and lyfe-search from apps/search in release mode. Run PowerShell 7 with
+apps/search/scripts/live-feed.ps1 -Package <release-directory> -StorageCli
+<absolute-storage-cli.exe>. The script creates a real snapshot, verifies its
+hash and generation, and checks the hidden Search process reports storage
+and the expected title. It leaves the unique temporary fixture and diagnostic log.

@@ -179,8 +179,12 @@ pub fn save(tree: &Tree, path: &Path) -> io::Result<()> {
 
 /// Loads a snapshot, validating magic, version, lengths and CRC.
 pub fn load(path: &Path) -> io::Result<Tree> {
+    load_file(&mut std::fs::File::open(path)?)
+}
+
+pub(crate) fn load_file(file: &mut std::fs::File) -> io::Result<Tree> {
     let mut data = Vec::new();
-    std::fs::File::open(path)?.read_to_end(&mut data)?;
+    file.read_to_end(&mut data)?;
     if data.len() < 8 + 4 + 4 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -390,5 +394,42 @@ mod tests {
         std::fs::write(&p, &data[..20]).unwrap();
         assert!(load(&p).is_err());
         std::fs::remove_file(p).ok();
+    }
+    #[test]
+    fn feed_publication_is_transactional() {
+        use crate::feed::export;
+        use std::{cell::Cell, fs};
+        let src = temp("source");
+        let dst = temp("output");
+        save(&sample(), &src).unwrap();
+        let original = fs::read(&src).unwrap();
+        fs::write(&dst, "previous").unwrap();
+        let calls = Cell::new(0);
+        let err = export(&src, &dst, || {
+            calls.set(calls.get() + 1);
+            calls.get() == 4
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+        assert!(export(&src, &src, || false).is_err());
+        assert_eq!(fs::read(&src).unwrap(), original);
+        assert!(export(src.parent().unwrap(), &dst, || false).is_err());
+        let mut wrong = original.clone();
+        wrong[8] = 4;
+        let end = wrong.len() - 4;
+        let crc = crc32(&wrong[..end]);
+        wrong[end..].copy_from_slice(&crc.to_le_bytes());
+        for bytes in [&wrong[..], &original[..end], b"bad snapshot"] {
+            fs::write(&src, bytes).unwrap();
+            assert!(export(&src, &dst, || false).is_err());
+            assert_eq!(fs::read(&dst).unwrap(), b"previous");
+        }
+        fs::write(&src, original).unwrap();
+        export(&src, &dst, || false).unwrap();
+        let feed = fs::read_to_string(&dst).unwrap();
+        assert!(feed.contains("entry f\t123\t0\tC:\\test\\alpha.txt\n"));
+        assert!(feed.contains("entry d\t0\t0\tC:\\test\\Sub\n"));
+        fs::remove_file(src).unwrap();
+        fs::remove_file(dst).unwrap();
     }
 }

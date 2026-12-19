@@ -16,3 +16,4 @@ pub mod model;
 pub mod treemap;
 pub mod usn;
 pub mod walk;
+pub mod feed;

@@ -21,3 +21,7 @@ path = "src/binaries/storage-prototype/main.rs"
 opt-level = 3
 lto = "thin"
 codegen-units = 1
+
+[[bin]]
+name = "storage-feed"
+path = "src/binaries/storage-feed.rs"
