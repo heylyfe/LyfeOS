@@ -32,6 +32,7 @@ impl Section {
         }
     }
 
+    #[allow(dead_code)] // section order is encoded by build(); kept for callers/tests
     pub fn order(self) -> u8 {
         match self {
             Section::BestMatch => 0,

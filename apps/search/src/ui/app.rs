@@ -13,8 +13,11 @@ use search_core::providers::everything::EverythingClient;
 use search_core::query::Query;
 
 use super::config::{Config, Hotkey, ThemePref};
+use super::glyph;
+use super::icon_cache::{self, IconReady};
 use super::log::Log;
 use super::render::{Fonts, Palette, Theme};
+use super::sections::{self, GroupedResults, Row};
 use super::testscript::{self, ScriptTarget, StateDump};
 use super::win32::*;
 
@@ -188,6 +191,18 @@ pub struct AppOptions {
     pub config_path: Option<PathBuf>,
     pub started: Instant,
     pub everything_hwnd: Option<isize>,
+    /// Diagnostics/tests: pretend the window is at this DPI (font and layout
+    /// scaling without changing the real monitor DPI).
+    pub force_dpi: Option<i32>,
+    /// Scripted headless run: enables offscreen latency sampling.
+    pub test_mode: bool,
+}
+
+/// A cached antialiased glyph raster plus the colors it was generated for.
+pub(crate) struct GlyphEntry {
+    pub fg: u32,
+    pub bg: u32,
+    pub raster: glyph::Raster,
 }
 
 pub struct App {
@@ -207,10 +222,14 @@ pub struct App {
     cancel: search_core::cancel::CancelSource,
     generation: u64,
     pub(crate) query: String,
+    focus_state: Focus,
     local_hits: Vec<SearchHit>,
     file_hits: Vec<SearchHit>,
-    pub(crate) rows: Vec<SearchHit>,
-    pub(crate) selected: usize,
+    pub(crate) grouped: sections::GroupedResults,
+    pub(crate) selected_hit: usize,
+    pub(crate) icons: icon_cache::IconCache,
+    pub(crate) seal_glyph: Option<GlyphEntry>,
+    pub(crate) spark_glyph: Option<GlyphEntry>,
     pub(crate) filter: SourceMask,
     pub(crate) file_status: ProviderStatus,
     pub(crate) file_source: FileSourceKind,
@@ -227,9 +246,10 @@ pub struct App {
     pub(crate) dry_run: bool,
     pub(crate) debug: bool,
     pub(crate) latencies: Vec<u64>,
-    query_started: Option<Instant>,
+    pub(crate) query_started: Option<Instant>,
     pub(crate) log: Log,
     config_path: Option<PathBuf>,
+    pub(crate) test_mode: bool,
     pub(crate) back: BackBuffer,
     pub(crate) layout: Layout,
     pub(crate) notice: Option<String>,
@@ -243,7 +263,9 @@ pub struct App {
 
 impl App {
     pub fn new(hwnd: HWND, instance: HINSTANCE, options: AppOptions) -> Self {
-        let dpi = unsafe { GetDpiForWindow(hwnd) } as i32;
+        let dpi = options
+            .force_dpi
+            .unwrap_or_else(|| unsafe { GetDpiForWindow(hwnd) } as i32);
         let dpi = if dpi <= 0 { 96 } else { dpi };
         let mut search_config = SearchConfig::default();
         if !options.config.file_roots.is_empty() {
@@ -284,10 +306,14 @@ impl App {
             cancel: search_core::cancel::CancelSource::new(),
             generation: 0,
             query: String::new(),
+            focus_state: Focus::Edit,
             local_hits: Vec::new(),
             file_hits: Vec::new(),
-            rows: Vec::new(),
-            selected: 0,
+            grouped: sections::GroupedResults::default(),
+            selected_hit: 0,
+            icons: icon_cache::IconCache::new(hwnd),
+            seal_glyph: None,
+            spark_glyph: None,
             filter: SourceMask::ALL,
             file_status: ProviderStatus::Disabled,
             file_source: FileSourceKind::Disabled,
@@ -307,6 +333,7 @@ impl App {
             query_started: None,
             log: options.log,
             config_path: options.config_path,
+            test_mode: options.test_mode,
             started: options.started,
             back: BackBuffer {
                 hdc: 0,
@@ -354,7 +381,7 @@ impl App {
                 WS_CHILD
                     | WS_VISIBLE
                     | LBS_NOTIFY
-                    | LBS_OWNERDRAWFIXED
+                    | LBS_OWNERDRAWVARIABLE
                     | LBS_HASSTRINGS
                     | LBS_NOINTEGRALHEIGHT,
                 0,
@@ -385,12 +412,11 @@ impl App {
             );
             SendMessageW(self.placeholder, WM_SETFONT, self.fonts.input as usize, 1);
             EnableWindow(self.placeholder, 0);
-            SendMessageW(self.list, LB_SETITEMHEIGHT, 0, self.row_h() as isize);
             self.taskbar_created = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
         }
         self.apply_theme();
         self.register_hotkey();
-        if self.config.tray {
+        if self.config.tray && !self.test_mode {
             self.add_tray();
         }
         self.relayout();
@@ -398,6 +424,46 @@ impl App {
 
     pub fn row_h(&self) -> i32 {
         self.s(ROW_H)
+    }
+
+    /// Regenerate the cached antialiased glyph rasters for the current DPI and
+    /// palette. Cheap no-op when nothing changed.
+    pub(crate) fn refresh_glyphs(&mut self) {
+        let size = self.s(22).max(8);
+        let fg = self.palette.accent_text;
+        let bg = self.palette.accent;
+        let stale = self
+            .seal_glyph
+            .as_ref()
+            .map(|entry| entry.fg != fg || entry.bg != bg || entry.raster.width != size)
+            .unwrap_or(true);
+        if stale {
+            self.seal_glyph = Some(GlyphEntry {
+                fg,
+                bg,
+                raster: glyph::magnifier(size, fg, bg),
+            });
+        }
+
+        let spark_size = self.s(12).max(8);
+        let spark_fg = self.palette.accent;
+        let spark_bg = self.palette.bg;
+        let spark_stale = self
+            .spark_glyph
+            .as_ref()
+            .map(|entry| {
+                entry.fg != spark_fg
+                    || entry.bg != spark_bg
+                    || entry.raster.width != spark_size
+            })
+            .unwrap_or(true);
+        if spark_stale {
+            self.spark_glyph = Some(GlyphEntry {
+                fg: spark_fg,
+                bg: spark_bg,
+                raster: glyph::spark(spark_size, spark_fg, spark_bg),
+            });
+        }
     }
 
     /// Fill the search box as if the user had typed (used by `--query` and
@@ -412,14 +478,35 @@ impl App {
     }
 
     pub fn focus(&self) -> Focus {
-        if unsafe { GetFocus() } == self.list {
+        // A hidden window (headless tests) has no real keyboard focus, so fall
+        // back to the logical focus the app last set.
+        let actual = unsafe { GetFocus() };
+        if actual == self.list {
             Focus::List
-        } else {
+        } else if actual == self.edit {
             Focus::Edit
+        } else {
+            self.focus_state
         }
     }
 
+    fn set_focus(&mut self, focus: Focus) {
+        self.focus_state = focus;
+        let target = match focus {
+            Focus::Edit => self.edit,
+            Focus::List => self.list,
+        };
+        unsafe { SetFocus(target) };
+    }
+
     pub fn register_hotkey(&mut self) {
+        // Headless/scripted runs must never claim a global hotkey or touch the
+        // owner's input: the policy is no desktop interference during tests.
+        if self.test_mode {
+            self.hotkey_ok = true;
+            self.hotkey_label = self.config.hotkey.label();
+            return;
+        }
         unsafe {
             let _ = UnregisterHotKey(self.hwnd, HOTKEY_ID);
             let hotkey = self.config.hotkey;
@@ -488,6 +575,7 @@ impl App {
                 1,
             );
         }
+        self.refresh_glyphs();
         self.apply_region();
     }
 
@@ -510,6 +598,7 @@ impl App {
         self.high_contrast = detect_high_contrast();
         self.theme = detect_theme(self.config.theme, self.high_contrast);
         self.palette = Palette::for_theme(self.theme);
+        self.refresh_glyphs();
         unsafe {
             if self.edit_brush != 0 {
                 DeleteObject(self.edit_brush);
@@ -559,7 +648,7 @@ impl App {
         unsafe {
             ShowWindow(self.hwnd, SW_SHOW);
             SetForegroundWindow(self.hwnd);
-            SetFocus(self.edit);
+            self.set_focus(Focus::Edit);
             SendMessageW(self.edit, EM_SETSEL, 0, -1);
             InvalidateRect(self.hwnd, std::ptr::null(), 1);
         }
@@ -588,8 +677,8 @@ impl App {
         self.query.clear();
         self.local_hits.clear();
         self.file_hits.clear();
-        self.rows.clear();
-        self.selected = 0;
+        self.grouped = GroupedResults::default();
+        self.selected_hit = 0;
         self.file_status = ProviderStatus::Disabled;
         self.file_source = FileSourceKind::Disabled;
         self.file_scanned = 0;
@@ -666,11 +755,19 @@ impl App {
             self.service.file_source(&Query::parse(&self.query))
         };
         self.query_started = Some(Instant::now());
+        self.selected_hit = 0;
         self.refresh_local();
         self.rebuild_rows();
-        self.selected = self.selected.min(self.rows.len().saturating_sub(1));
+        self.select_first_row();
         self.sync_list();
-        unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 1) };
+        unsafe {
+            InvalidateRect(self.hwnd, std::ptr::null(), 1);
+        }
+        if !self.visible && self.test_mode {
+            // Headless runs get no spontaneous WM_PAINT; render offscreen so
+            // latency samples and the full paint path are still exercised.
+            self.measure_offscreen_latency();
+        }
         if !self.query.is_empty() {
             self.start_file_search();
         }
@@ -686,8 +783,7 @@ impl App {
             .iter()
             .chain(self.file_hits.iter())
             .cloned()
-            .collect();
-        // One ranked list: a strong file hit can outrank a weak app match, and
+            .collect();        // One ranked list: a strong file hit can outrank a weak app match, and
         // no source can starve the others out of the result cap.
         merged.sort_by(|a, b| {
             b.score
@@ -698,7 +794,7 @@ impl App {
         });
         let mut seen_ids = std::collections::HashSet::new();
         let mut seen_paths = std::collections::HashSet::new();
-        let mut rows = Vec::with_capacity(merged.len().min(self.config.result_limit));
+        let mut hits = Vec::with_capacity(merged.len().min(self.config.result_limit));
         for hit in merged {
             if !seen_ids.insert(hit.item.id.clone()) {
                 continue;
@@ -708,12 +804,24 @@ impl App {
                     continue;
                 }
             }
-            rows.push(hit);
-            if rows.len() >= self.config.result_limit {
+            hits.push(hit);
+            if hits.len() >= self.config.result_limit {
                 break;
             }
         }
-        self.rows = rows;
+        let query = Query::parse(&self.query);
+        self.grouped = sections::build(&hits, &query, self.config.result_limit);
+    }
+
+    /// Put the selection on the first displayed row so keyboard order and
+    /// visual order always agree (Best match/section headers first).
+    fn select_first_row(&mut self) {
+        if let Some(index) = self.grouped.rows.iter().find_map(|row| match row {
+            Row::Hit { index, .. } => Some(*index),
+            _ => None,
+        }) {
+            self.selected_hit = index;
+        }
     }
 
     pub(crate) fn sync_list(&mut self) {
@@ -729,43 +837,64 @@ impl App {
             }
             let top = SendMessageW(self.list, LB_GETTOPINDEX, 0, 0) as usize;
             SendMessageW(self.list, LB_RESETCONTENT, 0, 0);
-            if self.rows.is_empty() {
+            if self.grouped.rows.is_empty() {
                 ShowWindow(self.list, SW_HIDE);
             } else {
                 ShowWindow(self.list, SW_SHOW);
-                for hit in &self.rows {
-                    let text = format!("{} - {}", hit.item.title, hit.item.subtitle);
+                for row in &self.grouped.rows {
+                    let text = match row {
+                        Row::Header { section, count } => {
+                            format!("{} - {} results", section.label(), count)
+                        }
+                        Row::Hit { index, .. } => {
+                            let hit = &self.grouped.hits[*index];
+                            format!("{} - {}", hit.item.title, hit.item.subtitle)
+                        }
+                    };
                     let text = wide(&text);
                     SendMessageW(self.list, LB_ADDSTRING, 0, text.as_ptr() as isize);
                 }
             }
             SendMessageW(self.list, LB_SETTOPINDEX, top, 0);
-            if !self.rows.is_empty() {
-                let selected = self.selected.min(self.rows.len() - 1);
-                SendMessageW(self.list, LB_SETCURSEL, selected, 0);
+            if let Some(row) = self.grouped.row_of_hit(self.selected_hit) {
+                SendMessageW(self.list, LB_SETCURSEL, row, 0);
             }
         }
+        self.icons.request_hits(&self.grouped.hits);
     }
 
-    pub(crate) fn set_selected(&mut self, index: usize) {
-        if self.rows.is_empty() {
-            self.selected = 0;
+    /// Select a hit by its index in `grouped.hits` (headers are never
+    /// selected) and mirror it into the listbox.
+    pub(crate) fn set_selected_hit(&mut self, index: usize) {
+        if self.grouped.hits.is_empty() {
+            self.selected_hit = 0;
             return;
         }
-        self.selected = index.min(self.rows.len() - 1);
-        unsafe {
-            SendMessageW(self.list, LB_SETCURSEL, self.selected, 0);
-            NotifyWinEvent(
-                EVENT_OBJECT_SELECTION,
-                self.list,
-                OBJID_CLIENT,
-                (self.selected + 1) as i32,
-            );
-            InvalidateRect(self.hwnd, std::ptr::null(), 0);
+        self.selected_hit = index.min(self.grouped.hits.len() - 1);
+        if let Some(row) = self.grouped.row_of_hit(self.selected_hit) {
+            unsafe {
+                SendMessageW(self.list, LB_SETCURSEL, row, 0);
+                NotifyWinEvent(
+                    EVENT_OBJECT_SELECTION,
+                    self.list,
+                    OBJID_CLIENT,
+                    (row + 1) as i32,
+                );
+                InvalidateRect(self.hwnd, std::ptr::null(), 0);
+            }
         }
         if self.actions.is_some() {
             self.rebuild_actions();
         }
+    }
+
+    pub(crate) fn move_selection(&mut self, delta: isize) {
+        let len = self.grouped.hits.len();
+        if len == 0 {
+            return;
+        }
+        let next = (self.selected_hit as isize + delta).clamp(0, len as isize - 1);
+        self.set_selected_hit(next as usize);
     }
 
     fn start_file_search(&mut self) {
@@ -790,7 +919,11 @@ impl App {
         if payload.generation != self.generation {
             return;
         }
-        let keep = self.rows.get(self.selected).map(|h| h.item.id.clone());
+        let keep = self
+            .grouped
+            .hits
+            .get(self.selected_hit)
+            .map(|h| h.item.id.clone());
         match payload.update {
             FileUpdate::Hits(hits) => {
                 self.file_hits = hits;
@@ -819,11 +952,13 @@ impl App {
             }
         }
         if let Some(keep) = keep {
-            if let Some(index) = self.rows.iter().position(|h| h.item.id == keep) {
-                self.selected = index;
+            if let Some(index) = self.grouped.hits.iter().position(|h| h.item.id == keep) {
+                self.selected_hit = index;
             }
         }
-        self.selected = self.selected.min(self.rows.len().saturating_sub(1));
+        self.selected_hit = self
+            .selected_hit
+            .min(self.grouped.hits.len().saturating_sub(1));
         self.sync_list();
         unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
     }
@@ -851,7 +986,7 @@ impl App {
     }
 
     fn open_actions(&mut self, reverse: bool) {
-        let Some(hit) = self.rows.get(self.selected) else {
+        let Some(hit) = self.grouped.hits.get(self.selected_hit) else {
             return;
         };
         let choices = Self::actions_for(hit);
@@ -865,7 +1000,7 @@ impl App {
     }
 
     fn rebuild_actions(&mut self) {
-        let Some(hit) = self.rows.get(self.selected) else {
+        let Some(hit) = self.grouped.hits.get(self.selected_hit) else {
             self.actions = None;
             return;
         };
@@ -925,7 +1060,7 @@ impl App {
     }
 
     fn activate_selected(&mut self, reveal: bool) {
-        let Some(hit) = self.rows.get(self.selected).cloned() else {
+        let Some(hit) = self.grouped.hits.get(self.selected_hit).cloned() else {
             return;
         };
         if reveal {
@@ -1030,7 +1165,7 @@ impl App {
     }
 
     fn copy_selected_path(&mut self) {
-        let Some(hit) = self.rows.get(self.selected) else {
+        let Some(hit) = self.grouped.hits.get(self.selected_hit) else {
             return;
         };
         let text = match &hit.item.action {
@@ -1048,7 +1183,7 @@ impl App {
             self.relayout();
             unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
         } else if self.focus() == Focus::List {
-            unsafe { SetFocus(self.edit) };
+            self.set_focus(Focus::Edit);
         } else if !self.query.is_empty() {
             unsafe {
                 let empty = wide("");
@@ -1064,14 +1199,38 @@ impl App {
         let ctrl = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
         let shift = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
         match vk {
-            VK_DOWN | VK_UP | VK_PRIOR | VK_NEXT | VK_HOME | VK_END if focus == Focus::Edit => {
-                if self.rows.is_empty() {
+            VK_DOWN | VK_UP | VK_PRIOR | VK_NEXT if focus == Focus::Edit => {
+                if self.grouped.hits.is_empty() {
                     return true;
                 }
-                unsafe { SetFocus(self.list) };
+                self.set_focus(Focus::List);
                 if vk == VK_DOWN {
-                    self.set_selected(self.selected);
+                    self.set_selected_hit(self.selected_hit);
                 }
+                true
+            }
+            VK_DOWN if focus == Focus::List => {
+                self.move_selection(1);
+                true
+            }
+            VK_UP if focus == Focus::List => {
+                self.move_selection(-1);
+                true
+            }
+            VK_PRIOR if focus == Focus::List => {
+                self.move_selection(-self.page_hits());
+                true
+            }
+            VK_NEXT if focus == Focus::List => {
+                self.move_selection(self.page_hits());
+                true
+            }
+            VK_HOME if focus == Focus::List => {
+                self.set_selected_hit(0);
+                true
+            }
+            VK_END if focus == Focus::List => {
+                self.set_selected_hit(usize::MAX);
                 true
             }
             VK_RETURN => {
@@ -1083,7 +1242,7 @@ impl App {
                 true
             }
             VK_TAB => {
-                if self.rows.is_empty() {
+                if self.grouped.hits.is_empty() {
                     return true;
                 }
                 if self.actions.is_none() {
@@ -1110,10 +1269,8 @@ impl App {
                 true
             }
             VK_BACK if focus == Focus::List => {
-                unsafe {
-                    SetFocus(self.edit);
-                    SendMessageW(self.edit, WM_CHAR, 8, 1);
-                }
+                self.set_focus(Focus::Edit);
+                unsafe { SendMessageW(self.edit, WM_CHAR, 8, 1) };
                 true
             }
             VK_DELETE if focus == Focus::List => {
@@ -1140,12 +1297,14 @@ impl App {
         }
     }
 
+    fn page_hits(&self) -> isize {
+        (self.layout.list.h() / self.row_h().max(1)).max(1) as isize
+    }
+
     fn on_char(&mut self, target: HWND, ch: usize, lparam: isize) -> bool {
         if target == self.list && self.focus() == Focus::List {
-            unsafe {
-                SetFocus(self.edit);
-                SendMessageW(self.edit, WM_CHAR, ch, lparam);
-            }
+            self.set_focus(Focus::Edit);
+            unsafe { SendMessageW(self.edit, WM_CHAR, ch, lparam) };
             return true;
         }
         false
@@ -1272,20 +1431,63 @@ impl App {
     }
 
     fn dump(&self, out: &mut StateDump) {
-        out.count = self.rows.len();
-        out.selected = self.selected;
+        out.count = self.grouped.hit_count();
+        out.selected = self.selected_hit;
         out.query = self.query.clone();
-        if let Some(first) = self.rows.first() {
+        if let Some(first) = self.grouped.hits.first() {
             out.first_title = first.item.title.clone();
             out.first_source = first.source();
             out.first_path = first.item.path.clone();
         }
         out.first_file_title = self
-            .rows
+            .grouped
+            .hits
             .iter()
             .find(|hit| hit.source().is_file_like())
             .map(|hit| hit.item.title.clone())
             .unwrap_or_default();
+        out.first_section = self
+            .grouped
+            .rows
+            .iter()
+            .find_map(|row| match row {
+                Row::Hit { section, .. } => Some(section.label().to_string()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        out.first_icon = if self
+            .grouped
+            .hits
+            .first()
+            .map(|hit| self.icons.get_for_hit(hit) != 0)
+            .unwrap_or(false)
+        {
+            "shell".to_string()
+        } else {
+            "fallback".to_string()
+        };
+        out.sections = self
+            .grouped
+            .sections()
+            .iter()
+            .map(|(section, count)| format!("{}:{count}", section.label()))
+            .collect::<Vec<_>>()
+            .join(",");
+        out.best = self.grouped.best.is_some();
+        out.duplicate_hits = {
+            let mut seen = std::collections::HashSet::new();
+            self.grouped
+                .rows
+                .iter()
+                .filter_map(|row| match row {
+                    Row::Hit { index, .. } => Some(*index),
+                    _ => None,
+                })
+                .filter(|index| !seen.insert(*index))
+                .count()
+        };
+        out.row_h = self.row_h();
+        out.dpi = self.dpi;
         out.file_status = self.file_status;
         out.file_source = self.file_source;
         out.file_scanned = self.file_scanned;
@@ -1554,7 +1756,6 @@ pub unsafe extern "system" fn wnd_proc(
             unsafe {
                 SendMessageW(app.edit, WM_SETFONT, app.fonts.input as usize, 1);
                 SendMessageW(app.placeholder, WM_SETFONT, app.fonts.input as usize, 1);
-                SendMessageW(app.list, LB_SETITEMHEIGHT, 0, app.row_h() as isize);
             }
             let suggested = &*(l_param as *const RECT);
             unsafe {
@@ -1581,7 +1782,7 @@ pub unsafe extern "system" fn wnd_proc(
             let x = (l_param & 0xFFFF) as i16 as i32;
             let y = ((l_param >> 16) & 0xFFFF) as i16 as i32;
             if app.layout.edit.contains(x, y) {
-                unsafe { SetFocus(app.edit) };
+                app.set_focus(Focus::Edit);
             }
             0
         }
@@ -1596,7 +1797,11 @@ pub unsafe extern "system" fn wnd_proc(
         WM_MEASUREITEM => {
             let measure = &mut *(l_param as *mut MEASUREITEMSTRUCT);
             if measure.CtlID == LIST_ID as u32 {
-                measure.itemHeight = app.row_h() as u32;
+                let row = measure.itemID as usize;
+                measure.itemHeight = match app.grouped.rows.get(row) {
+                    Some(Row::Header { .. }) => app.s(24) as u32,
+                    _ => app.row_h() as u32,
+                };
             }
             0
         }
@@ -1660,6 +1865,15 @@ pub unsafe extern "system" fn wnd_proc(
             app.apply_update(payload);
             0
         }
+        WM_APP_ICON => {
+            let ready = unsafe { *Box::from_raw(l_param as *mut IconReady) };
+            app.icons.accept(ready);
+            unsafe {
+                InvalidateRect(app.list, std::ptr::null(), 0);
+                InvalidateRect(app.hwnd, std::ptr::null(), 0);
+            }
+            0
+        }
         WM_APP_SHOW => {
             app.show();
             0
@@ -1672,7 +1886,14 @@ pub unsafe extern "system" fn wnd_proc(
             }
             0
         }
-        WM_APP_SYNC => unsafe { GetFocus() },
+        WM_APP_SYNC => {
+            let focused = unsafe { GetFocus() };
+            if focused == 0 {
+                app.edit
+            } else {
+                focused
+            }
+        }
         WM_APP_DUMP => {
             let dump = &mut *(l_param as *mut StateDump);
             app.dump(dump);
@@ -1749,13 +1970,34 @@ impl App {
         if control == self.list {
             match code {
                 LBN_SELCHANGE => {
-                    let index = unsafe { SendMessageW(self.list, LB_GETCURSEL, 0, 0) } as usize;
-                    if index != self.selected {
-                        self.selected = index;
-                        if self.actions.is_some() {
-                            self.rebuild_actions();
+                    let row = unsafe { SendMessageW(self.list, LB_GETCURSEL, 0, 0) } as usize;
+                    match self.grouped.rows.get(row) {
+                        Some(Row::Hit { index, .. }) => {
+                            if *index != self.selected_hit {
+                                self.selected_hit = *index;
+                                if self.actions.is_some() {
+                                    self.rebuild_actions();
+                                }
+                                unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
+                            }
                         }
-                        unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
+                        Some(Row::Header { .. }) => {
+                            // Headers are not selectable: snap to the next hit
+                            // (or the previous one at the end of the list).
+                            let target = self
+                                .grouped
+                                .next_hit_row(row + 1)
+                                .or_else(|| self.grouped.prev_hit_row(row.saturating_sub(1)));
+                            match target.and_then(|r| self.grouped.hit_of_row(r)) {
+                                Some(index) => self.set_selected_hit(index),
+                                None => {
+                                    if let Some(row) = self.grouped.row_of_hit(self.selected_hit) {
+                                        unsafe { SendMessageW(self.list, LB_SETCURSEL, row, 0) };
+                                    }
+                                }
+                            }
+                        }
+                        None => {}
                     }
                 }
                 LBN_DBLCLK => self.activate_selected(false),

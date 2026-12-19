@@ -3,7 +3,7 @@
 # Samples WorkingSet64, PrivateMemorySize64 and CPU time for the lyfe-search
 # process in two scenarios:
 #   1. hidden-idle: process started with --hidden, left idle for >=5 seconds
-#   2. visible-active: process shown with an active query typed into the box
+#   2. hidden-active: process kept hidden while queries are posted to it
 #
 # Prints a Markdown table with working set, private bytes, and idle CPU percent.
 #
@@ -89,10 +89,16 @@ function Sample-Process {
         [int]$IntervalMs
     )
     $samples = @()
-    $cpuStart = $Proc.TotalProcessorTime.TotalMilliseconds
+    $cpuStart = 0.0
+    $cpuEnd = 0.0
+    try { $cpuStart = $Proc.TotalProcessorTime.TotalMilliseconds } catch {}
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     while ($sw.Elapsed.TotalSeconds -lt $DurationSeconds) {
-        $Proc.Refresh()
+        if ($Proc.HasExited) { break }
+        try {
+            $Proc.Refresh()
+            $cpuEnd = $Proc.TotalProcessorTime.TotalMilliseconds
+        } catch {}
         $samples += [PSCustomObject]@{
             WorkingSet64       = $Proc.WorkingSet64
             PrivateMemorySize64 = $Proc.PrivateMemorySize64
@@ -101,8 +107,7 @@ function Sample-Process {
         Start-Sleep -Milliseconds $IntervalMs
     }
     $sw.Stop()
-    $Proc.Refresh()
-    $cpuEnd = $Proc.TotalProcessorTime.TotalMilliseconds
+    if ($cpuEnd -lt $cpuStart) { $cpuEnd = $cpuStart }
     $wallMs = $sw.Elapsed.TotalMilliseconds
     $cpuPercent = if ($wallMs -gt 0) { ($cpuEnd - $cpuStart) / $wallMs * 100 } else { 0 }
 
@@ -145,7 +150,7 @@ Write-Info "Idle process stopped."
 # ---------------------------------------------------------------------------
 # 5. Scenario B: visible with active query
 # ---------------------------------------------------------------------------
-Write-Info "Scenario B: visible + active query for $ActiveSeconds seconds..."
+Write-Info "Scenario B: hidden + active query for $ActiveSeconds seconds..."
 $logActive = Join-Path $work 'active.log'
 $scriptPath = Join-Path $work 'active-script.txt'
 @"
@@ -160,7 +165,7 @@ quit
 "@ | Set-Content -Path $scriptPath -Encoding ASCII
 
 $procActive = Start-Process -FilePath $exe -ArgumentList @(
-    '--show',
+    '--hidden',
     '--dry-run',
     '--no-everything',
     '--config', $configPath,
@@ -190,7 +195,7 @@ $out.Add('')
 $out.Add("${pipe} Scenario ${pipe} Duration ${pipe} Samples ${pipe} WorkingSet avg ${pipe} WorkingSet max ${pipe} Private avg ${pipe} Private max ${pipe} CPU % ${pipe}")
 $out.Add("${pipe}---${pipe}---:${pipe}---:${pipe}---:${pipe}---:${pipe}---:${pipe}---:${pipe}---:${pipe}---:${pipe}")
 $out.Add("${pipe} Hidden idle ${pipe} $($idleResult.DurationSeconds)s ${pipe} $($idleResult.SampleCount) ${pipe} $($idleResult.WorkingSetAvgMB) MB ${pipe} $($idleResult.WorkingSetMaxMB) MB ${pipe} $($idleResult.PrivateAvgMB) MB ${pipe} $($idleResult.PrivateMaxMB) MB ${pipe} $($idleResult.CpuPercent) ${pipe}")
-$out.Add("${pipe} Visible + active query ${pipe} $($activeResult.DurationSeconds)s ${pipe} $($activeResult.SampleCount) ${pipe} $($activeResult.WorkingSetAvgMB) MB ${pipe} $($activeResult.WorkingSetMaxMB) MB ${pipe} $($activeResult.PrivateAvgMB) MB ${pipe} $($activeResult.PrivateMaxMB) MB ${pipe} $($activeResult.CpuPercent) ${pipe}")
+$out.Add("${pipe} Hidden + active query ${pipe} $($activeResult.DurationSeconds)s ${pipe} $($activeResult.SampleCount) ${pipe} $($activeResult.WorkingSetAvgMB) MB ${pipe} $($activeResult.WorkingSetMaxMB) MB ${pipe} $($activeResult.PrivateAvgMB) MB ${pipe} $($activeResult.PrivateMaxMB) MB ${pipe} $($activeResult.CpuPercent) ${pipe}")
 $out.Add('')
 
 $out | ForEach-Object { Write-Output $_ }

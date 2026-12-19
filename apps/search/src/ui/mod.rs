@@ -3,6 +3,7 @@
 pub mod app;
 pub mod config;
 pub mod glyph;
+pub mod icon_cache;
 pub mod icons;
 pub mod log;
 pub mod paint;

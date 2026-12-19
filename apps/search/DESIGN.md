@@ -8,8 +8,8 @@ whimsical. Cats rare and optional. No glass, blur, Frutiger Aero, live
 shaders or constant animation.
 
 Reference screenshots `01-empty`, `02-list`, `03-actions`, `04-files`,
-`05-dark` ship in the package (produced by the scripted GUI driver); they are
-not in Git.
+`05-dark`, `06-dpi-150`, `07-dpi-200` and `08-t3-icon` ship in the package
+(produced by the scripted GUI driver); they are not in Git.
 
 ## Surfaces
 
@@ -84,19 +84,39 @@ default — no font is shipped.
 
 ## Icon language
 
-Original GDI geometry only — no image assets, no icon fonts
-(`draw_seal`, `draw_source_icon` in `src/ui/render.rs`):
+Genuine Windows shell icons first, original GDI geometry as the fallback
+(`icons.rs`, `icon_cache.rs`, `draw_source_icon` in `src/ui/render.rs`):
 
-- **Seal** (top-left of the input row): cobalt rounded square with a
-  magnifier ring + handle drawn in the accent-text color.
-- **App**: the first alphanumeric letter of the title, uppercase, on a tinted
-  rounded square.
-- **Setting**: three horizontal slider lines with alternating knobs.
-- **File**: outlined page with a folded corner.
-- **Folder**: tab + body silhouette.
+- **Shell icons** (asynchronously extracted on one worker thread, LRU-capped
+  at 256, never on the UI thread): Start Menu shortcuts and PATH executables
+  use their real icon (T3 Code Nightly shows its genuine T3 mark); files use
+  their registered file-type icon; folders the standard folder icon; settings
+  pages the real Settings app icon when present. 26×26 with halftone scaling.
+- **Fallbacks** while an icon is pending or unavailable: app initial on a
+  tinted tile, slider glyph for settings, page outline for files, folder
+  silhouette.
+- **Seal** (top-left of the input row): cobalt rounded square with an
+  antialiased magnifier raster (`glyph::magnifier`, supersampled in Rust,
+  cached per DPI/color) — ring, balanced stroke and rounded handle, no image
+  asset.
 - **Badges**: `APP` / `SET` / `FILE` / `DIR` uppercase micro-text on tinted
   pills at the right edge of each row — meaning is never carried by color
   alone.
+
+## Sections and Best match
+
+Rows come from `sections.rs` and are drawn in a variable-height owner-drawn
+listbox:
+
+- Section headers: `BEST MATCH`, `APPS`, `SETTINGS`, `FOLDERS`, `FILES`, in
+  that order, each with a count and a hairline rule; empty sections are
+  omitted. Header rows are 24 px, result rows 46 px (DPI-scaled).
+- **Best match** appears only adaptively: an exact file-name/extension/path
+  match for an explicit file query (for example a specific PDF) is promoted
+  to the top with a small antialiased spark glyph. It is never repeated in a
+  lower section. Otherwise the normal section order stands.
+- Keyboard order equals visual order: headers are skipped by Up/Down/Page/
+  Home/End, and a mouse click on a header snaps to the nearest result.
 
 ## Selection and action strip
 
@@ -140,13 +160,15 @@ nothing to reduce. Repaints happen only on real state changes.
   table); visible focus outline on the selected row.
 - Standard `EDIT` control for input: native IME, selection and screen-reader
   editing come from the OS control.
-- Owner-drawn `LISTBOX` created with `LBS_HASSTRINGS`: each row's
-  "title - subtitle" text is pushed with `LB_ADDSTRING`, so accessibility
-  tools can read row text; selection changes raise
-  `NotifyWinEvent(EVENT_OBJECT_SELECTION)` and `LB_SETCURSEL` keeps the
-  native selection in sync.
+- Owner-drawn `LISTBOX` created with `LBS_OWNERDRAWVARIABLE | LBS_HASSTRINGS`:
+  every header and row is pushed as text ("Apps - 4 results",
+  "title - subtitle"), so accessibility tools can read the list; selection
+  changes raise `NotifyWinEvent(EVENT_OBJECT_SELECTION)` and `LB_SETCURSEL`
+  keeps the native selection in sync.
 - Per-monitor DPI awareness (`SetProcessDpiAwarenessContext`, v2) with
-  runtime re-scaling of all metrics and fonts.
+  runtime re-scaling of all metrics and fonts. `--dpi` is a diagnostic that
+  simulates scaling for offscreen screenshots (100/150/200%); it never changes
+  display settings.
 - High-contrast themes detected via `SPI_GETHIGHCONTRAST` (re-checked on
   theme change) and rendered entirely in system colors; rounded geometry is
   dropped so nothing depends on subtle shading.

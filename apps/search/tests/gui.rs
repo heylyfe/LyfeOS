@@ -60,7 +60,7 @@ fn run_app(workspace: &Workspace, config: &str, script: &str, args: &[String]) -
     let log_path = workspace.path("log.txt");
     let mut command = Command::new(env!("CARGO_BIN_EXE_lyfe-search"));
     command
-        .arg("--show")
+        .arg("--hidden")
         .arg("--dry-run")
         .arg("--config")
         .arg(&config_path)
@@ -105,6 +105,7 @@ fn keyboard_first_flow_with_real_controls() {
     let tree = workspace.path("tree");
     std::fs::create_dir_all(tree.join("photos")).unwrap();
     std::fs::write(tree.join("budget-report.pdf"), b"x").unwrap();
+    std::fs::write(tree.join("quarterly.pdf"), b"x").unwrap();
     std::fs::write(tree.join("photos/cat.png"), b"x").unwrap();
     let shots = workspace.path("shots");
     let config = format!(
@@ -114,11 +115,15 @@ fn keyboard_first_flow_with_real_controls() {
     let script = format!(
         r#"
 wait 250
+assert visible == false
 assert count == 0
 screenshot {shots}\01-empty.bmp
 type display
 wait 120
 assert first.source == setting
+assert first.section == Apps
+assert duplicates == 0
+assert sections contains Settings
 assert count >= 1
 key down
 assert focus == list
@@ -131,6 +136,15 @@ key enter
 wait 80
 key esc
 key esc
+key esc
+type quarterly.pdf
+waitfor sections contains Best 2500
+assert best == true
+assert first.title == quarterly.pdf
+assert first.source == file
+assert duplicates == 0
+screenshot {shots}\05-best.bmp
+key esc
 filter files
 type budget
 wait 300
@@ -138,21 +152,19 @@ assert count >= 1
 assert file.source == scan
 assert first.title contains budget
 screenshot {shots}\04-files.bmp
-toggle
-assert visible == false
-toggle
-assert visible == true
-deactivate
-assert visible == false
-toggle
-assert visible == true
 quit
 "#,
         shots = shots.display()
     );
     let result = run_app(&workspace, &config, &script, &[]);
     assert_passed(&result);
-    for name in ["01-empty.bmp", "02-list.bmp", "03-actions.bmp", "04-files.bmp"] {
+    for name in [
+        "01-empty.bmp",
+        "02-list.bmp",
+        "03-actions.bmp",
+        "04-files.bmp",
+        "05-best.bmp",
+    ] {
         let path = shots.join(name);
         let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         assert!(size > 10_000, "{name} was not rendered ({size} bytes)");
@@ -173,6 +185,64 @@ fn dark_theme_renders() {
     assert_passed(&result);
     let size = std::fs::metadata(&shot).map(|m| m.len()).unwrap_or(0);
     assert!(size > 10_000, "dark screenshot missing ({size} bytes)");
+}
+
+#[test]
+fn real_t3_code_nightly_icon() {
+    let shortcut = PathBuf::from(
+        r"C:\Users\Nathan\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\T3 Code (Nightly).lnk",
+    );
+    if !shortcut.exists() {
+        eprintln!("skipping: T3 Code Nightly is not installed on this machine");
+        return;
+    }
+    let _guard = GUI_LOCK.lock().unwrap();
+    let workspace = Workspace::new("t3icon");
+    let shot = workspace.path("t3-icon.bmp");
+    let config = "tray=0\nhide_on_blur=0\nrecent=0\nscan_budget_ms=100\n";
+    let script = format!(
+        r#"
+wait 250
+type T3 Code Nightly
+waitfor first.title contains T3 3000
+waitfor first.icon == shell 3000
+assert first.source == app
+screenshot {shot}
+quit
+"#,
+        shot = shot.display()
+    );
+    let result = run_app(&workspace, config, &script, &[]);
+    assert_passed(&result);
+    let size = std::fs::metadata(&shot).map(|m| m.len()).unwrap_or(0);
+    assert!(size > 10_000, "T3 icon screenshot missing ({size} bytes)");
+}
+
+#[test]
+fn dpi_scaling_renders_at_150_and_200_percent() {
+    let _guard = GUI_LOCK.lock().unwrap();
+    let workspace = Workspace::new("dpi");
+    let config = "tray=0\nhide_on_blur=0\nrecent=0\nscan_budget_ms=100\n";
+    for (dpi, min_row_h) in [(150, 70), (200, 92)] {
+        let shot = workspace.path(&format!("dpi-{dpi}.bmp"));
+        let script = format!(
+            r#"
+wait 250
+type display
+wait 150
+assert dpi == {dpi}
+assert row.h >= {min_row_h}
+assert count >= 1
+screenshot {shot}
+quit
+"#,
+            shot = shot.display()
+        );
+        let result = run_app(&workspace, config, &script, &["--dpi".to_string(), dpi.to_string()]);
+        assert_passed(&result);
+        let size = std::fs::metadata(&shot).map(|m| m.len()).unwrap_or(0);
+        assert!(size > 10_000, "dpi {dpi} screenshot missing ({size} bytes)");
+    }
 }
 
 #[test]

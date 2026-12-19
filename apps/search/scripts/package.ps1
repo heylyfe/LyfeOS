@@ -11,7 +11,7 @@
 #        - available docs (README.md, DESIGN.md, SEARCH_API.md, THIRD_PARTY.md, BENCHMARKS.md)
 #        - screenshots/*.png (empty state, local results, file results)
 #   3. Screenshots are captured by running the app with a scripted GUI scenario
-#      (--show --dry-run --config ... --test-script ... --log ...) that saves
+#      (--hidden --dry-run --config ... --test-script ... --log ...) that saves
 #      BMPs, then converting BMP -> PNG via System.Drawing.
 #   4. Zips the folder to D:\LyfeOS\dist\search\LyfeOS-Search-<version>-win64.zip
 #   5. Prints the file list with sizes.
@@ -214,12 +214,12 @@ $configPath = Join-Path $workDir 'config.txt'
 [System.IO.File]::WriteAllText($configPath, $shotConfig)
 
 function Invoke-ShotScenario {
-    param([string]$ConfigPath, [string]$ScriptContent, [string]$LogPath, [string]$Label)
+    param([string]$ConfigPath, [string]$ScriptContent, [string]$LogPath, [string]$Label, [string[]]$ExtraArgs = @())
     $scriptPath = Join-Path $workDir "$Label-script.txt"
     [System.IO.File]::WriteAllText($scriptPath, $ScriptContent)
     Write-Host "   running $Label scenario..." -ForegroundColor DarkGray
     Start-Process -FilePath $exePath `
-        -ArgumentList @('--show', '--dry-run', '--config', "`"$ConfigPath`"", '--test-script', "`"$scriptPath`"", '--log', "`"$LogPath`"") `
+        -ArgumentList (@('--hidden', '--dry-run', '--config', "`"$ConfigPath`"", '--test-script', "`"$scriptPath`"", '--log', "`"$LogPath`"") + $ExtraArgs) `
         -NoNewWindow -PassThru -Wait | Out-Null
     if (Test-Path $LogPath) {
         $logContent = Get-Content $LogPath -Raw
@@ -255,6 +255,11 @@ filter files
 type budget
 wait 500
 screenshot $shotDir\04-files.bmp
+key esc
+filter all
+type T3 Code Nightly
+waitfor first.icon == shell 3000
+screenshot $shotDir\08-t3-icon.bmp
 quit
 "@
 Invoke-ShotScenario -ConfigPath $configPath -ScriptContent $lightScript -LogPath (Join-Path $workDir 'light-log.txt') -Label 'light'
@@ -270,6 +275,20 @@ screenshot $shotDir\05-dark.bmp
 quit
 "@
 Invoke-ShotScenario -ConfigPath $darkConfigPath -ScriptContent $darkScript -LogPath (Join-Path $workDir 'dark-log.txt') -Label 'dark'
+
+# DPI scenarios: the same UI rendered at 150% and 200% (simulated DPI so no
+# display settings are touched). Used to verify scaling in the design docs.
+foreach ($dpi in 150, 200) {
+    $dpiName = if ($dpi -eq 150) { '06-dpi-150' } else { '07-dpi-200' }
+    $dpiScript = @"
+wait 300
+type display
+wait 250
+screenshot $shotDir\$dpiName.bmp
+quit
+"@
+    Invoke-ShotScenario -ConfigPath $configPath -ScriptContent $dpiScript -LogPath (Join-Path $workDir "dpi-$dpi-log.txt") -Label "dpi$dpi" -ExtraArgs @('--dpi', "$dpi")
+}
 
 # ---------------------------------------------------------------------------
 # 8. Convert BMP screenshots to PNG with System.Drawing

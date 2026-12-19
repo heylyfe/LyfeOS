@@ -84,16 +84,20 @@ The script builds the release binary, creates a temp config (`tray=0`,
 real window through a scripted scenario: six representative queries (`chr`,
 `display`, `report`, `budget`, `zzz`, `power`) typed character by character
 with 30 ms inter-character waits and 150 ms settle waits, then calls the
-`latency` test-script command. Runs with `--show --dry-run --no-everything`.
+`latency` test-script command. Runs headless with `--hidden --dry-run --no-everything` (the window is created but never shown).
 
 | Metric | Value |
 |---|---:|
-| Startup (app-init) | 32 ms |
-| Time to first SHOW | 50 ms |
+| Startup (app-init) | 57 ms |
 | Query latency samples (n) | 36 |
-| Query latency p50 | 3 ms |
-| Query latency p95 | 9 ms |
-| Query latency max | 12 ms |
+| Query latency p50 | 4 ms |
+| Query latency p95 | 7 ms |
+| Query latency max | 16 ms |
+
+Previous baseline (visible-window round, before sections/icons): p50 2 ms,
+p95 3 ms. The current headless path renders the full sectioned scene with
+native icons into the cached back buffer on every keystroke, so it is slower
+but still far inside a 16 ms frame budget.
 
 ### File-scan provider during GUI run (66-file temp tree)
 
@@ -117,18 +121,20 @@ powershell -NoProfile -ExecutionPolicy Bypass -File apps/search/scripts/measure.
 
 Samples `WorkingSet64`, `PrivateMemorySize64` and `TotalProcessorTime` every
 500 ms. Two scenarios: hidden-idle (process started with `--hidden`, left
-idle for 6 s) and visible with an active query (window shown, script types
+idle for 6 s) and hidden with an active query (script types
 `display` then `report`, sampled for 4 s).
 
 | Scenario | Duration | Samples | WorkingSet avg | WorkingSet max | Private avg | Private max | CPU % |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Hidden idle | 6.1s | 12 | 9.62 MB | 9.62 MB | 2.63 MB | 2.63 MB | 0 |
-| Visible + active query | 4.1s | 8 | 16.37 MB | 16.37 MB | 5.05 MB | 5.05 MB | 0.38 |
+| Hidden idle | 6.2s | 12 | 9.65 MB | 9.65 MB | 2.5 MB | 2.5 MB | 0 |
+| Hidden + active query | 4.1s | 8 | 27.61 MB | 27.61 MB | 8.88 MB | 8.88 MB | 0 |
 
 The hidden-idle process uses zero CPU (the message loop blocks on
-`GetMessageW`). The visible process with active queries uses 0.38% CPU
-averaged over the 4-second window, which includes typing, searching, and
-painting.
+`GetMessageW`, and the icon worker is not even started until an icon is
+requested). Idle working set is 9.65 MB, matching the previous 9.4 MB
+baseline within noise. The active-query figure now includes the bounded icon
+cache (≤256 shell icons), the cached back buffer and the sectioned result
+strings; it remains far below Electron/WebView launchers.
 
 ## Everything IPC note
 
@@ -141,19 +147,19 @@ window via `WM_COPYDATA` instead of the bounded file scan; the GUI benchmark
 above runs with `--no-everything` so all file results come from the scan
 provider.
 
-## Integration repeat (quiet machine)
+## Previous baseline (integration repeat, visible-window round)
 
-Re-run after the three parallel worker branches were integrated, with no other
-builds running:
+Kept for comparison: these are the numbers quoted as the baseline for the
+icon/section round (measured before the headless-desktop policy, when the
+launcher window was shown):
 
 | Metric | Value |
 |---|---:|
 | GUI query latency (n=36) | p50 2 ms, p95 3 ms, max 8 ms |
 | Hidden idle | WorkingSet 9.39 MB, Private 2.41 MB, CPU 0% |
-| Visible + active query | WorkingSet 16.14 MB, Private 4.71 MB, CPU 0% |
+| Active query | WorkingSet 16.14 MB, Private 4.71 MB, CPU 0% |
 
-The tables above are the original runs (taken while other workers were active);
-both sets are real measurements and neither is edited.
+The current headless numbers are in the GUI and RAM sections above.
 
 ## Caveats
 

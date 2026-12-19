@@ -73,6 +73,7 @@ pub const WM_APP_LATENCY: u32 = WM_APP + 15;
 pub const WM_APP_SCREENSHOT: u32 = WM_APP + 16;
 pub const WM_APP_TEST_QUIT: u32 = WM_APP + 17;
 pub const WM_APP_FILTER: u32 = WM_APP + 18;
+pub const WM_APP_ICON: u32 = WM_APP + 19;
 
 // Window styles.
 pub const WS_OVERLAPPED: u32 = 0x0000_0000;
@@ -95,6 +96,7 @@ pub const ES_AUTOHSCROLL: u32 = 0x0080;
 pub const ES_NOHIDESEL: u32 = 0x0100;
 pub const LBS_NOTIFY: u32 = 0x0001;
 pub const LBS_OWNERDRAWFIXED: u32 = 0x0010;
+pub const LBS_OWNERDRAWVARIABLE: u32 = 0x0020;
 pub const LBS_HASSTRINGS: u32 = 0x0040;
 pub const LBS_NOINTEGRALHEIGHT: u32 = 0x0100;
 pub const LBS_NOSEL: u32 = 0x4000;
@@ -641,6 +643,9 @@ extern "system" {
     pub fn FrameRect(hdc: HDC, r: *const RECT, brush: HBRUSH) -> i32;
     pub fn CreateRoundRectRgn(x1: i32, y1: i32, x2: i32, y2: i32, w: i32, h: i32) -> HRGN;
     pub fn CreateIconIndirect(info: *const ICONINFO) -> HICON;
+    pub fn SaveDC(hdc: HDC) -> i32;
+    pub fn RestoreDC(hdc: HDC, saved: i32) -> i32;
+    pub fn SelectClipRgn(hdc: HDC, region: HRGN) -> i32;
     pub fn StretchDIBits(
         hdc: HDC,
         x_dest: i32,

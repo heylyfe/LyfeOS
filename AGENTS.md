@@ -7,3 +7,7 @@ Storage: D:\LyfeOS, check free space/filesystem first; shared caches, no duplica
 Workflow: read roadmap, claim scoped issue, feature branch/worktree, coordinate interfaces, tests and PR review; no force pushes or unrelated edits. Report actual commands/results, risks and blockers. No fake benchmarks. Definition of done: working build, tests, screenshots, accessibility, license compliance, performance baseline, reversible installation and documented limitations. Start P0 only; later phases require approval.
 
 ASCII art is encouraged selectively: detailed original character compositions, restrained cats, cached frames, theme awareness and optional short animations. Follow docs/DESIGN.md startup rules. Never collect credentials in decorative UI, replace secure authentication with a mock terminal, or delay startup for artwork.
+
+## Headless desktop policy
+
+Develop and test headlessly, or in a genuinely isolated non-interactive desktop/session. Never open visible windows on the owner's desktop, steal focus, move or click the physical mouse, inject keyboard input into the active desktop, change display settings, or interrupt their apps. Prefer CLI/unit tests, offscreen rendering and isolated test harnesses; if GUI verification cannot be done without interference, defer and report it or ask for explicit permission. This applies to every agent and delegated worker.

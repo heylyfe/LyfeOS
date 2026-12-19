@@ -11,7 +11,7 @@
 # Environment:
 #   Uses a temp config (tray=0, hide_on_blur=0, recent=0, file_roots pointing
 #   at a small temp tree, scan_budget_ms=200) and LYFE_SEARCH_HISTORY in temp
-#   so the real user profile is never touched. Runs with --show --dry-run
+#   so the real user profile is never touched. Runs with --hidden --dry-run
 #   --no-everything.
 
 [CmdletBinding()]
@@ -139,7 +139,7 @@ Write-Info "Running GUI benchmark..."
 $env:LYFE_SEARCH_HISTORY = $historyPath
 
 $argList = @(
-    '--show',
+    '--hidden',
     '--dry-run',
     '--no-everything',
     '--config', $configPath,

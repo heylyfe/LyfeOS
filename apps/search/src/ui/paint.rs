@@ -1,13 +1,15 @@
-//! Painting the launcher: the offscreen back buffer, the footer/action strip,
-//! owner-drawn result rows and deterministic BMP screenshots.
+//! Painting the launcher: the offscreen back buffer, sectioned result rows,
+//! footer/action strip and deterministic BMP screenshots.
 
 use std::path::Path;
 
-use search_core::engine::FileSourceKind;
 use search_core::model::{ProviderStatus, Source, SourceMask};
 
 use super::app::{App, LIST_ID};
-use super::render::{draw_empty, draw_row, draw_seal, Paint, Theme};
+use super::render::{
+    draw_empty, draw_raster, draw_raster_clipped_round, draw_row, Paint, Theme,
+};
+use super::sections::{Row, Section};
 use super::win32::*;
 
 impl App {
@@ -56,6 +58,17 @@ impl App {
         unsafe { SendMessageW(self.list, LB_GETTOPINDEX, 0, 0) as usize }
     }
 
+    fn selected_row(&self) -> Option<usize> {
+        self.grouped.row_of_hit(self.selected_hit)
+    }
+
+    fn row_height(&self, row: usize) -> i32 {
+        match self.grouped.rows.get(row) {
+            Some(Row::Header { .. }) => self.s(24),
+            _ => self.row_h(),
+        }
+    }
+
     pub(crate) fn paint_scene(&self, paint: &Paint, draw_rows: bool) {
         let client = self.layout.client;
         paint.fill(client, self.palette.bg);
@@ -69,7 +82,16 @@ impl App {
                 1,
             );
         }
-        draw_seal(paint, self.layout.seal);
+
+        // The seal: rounded cobalt tile with the cached antialiased magnifier.
+        paint.fill_round(self.layout.seal, self.s(5), self.palette.accent);
+        match &self.seal_glyph {
+            Some(entry) => {
+                draw_raster_clipped_round(paint, &entry.raster, self.layout.seal, self.s(5))
+            }
+            None => super::render::draw_seal(paint, self.layout.seal),
+        }
+
         if draw_rows {
             // Child EDIT/STATIC windows are not part of the offscreen
             // screenshot, so render the input text here for captures.
@@ -99,7 +121,7 @@ impl App {
             self.paint_actions(paint);
         }
 
-        if self.rows.is_empty() {
+        if self.grouped.rows.is_empty() {
             draw_empty(
                 paint,
                 &self.fonts,
@@ -118,49 +140,106 @@ impl App {
 
     fn paint_rows(&self, paint: &Paint) {
         let list = self.layout.list;
-        let row_h = self.row_h();
-        if row_h <= 0 {
-            return;
-        }
-        let visible = (list.h() / row_h).max(1) as usize;
         let top = self.top_index();
-        for slot in 0..visible {
-            let index = top + slot;
-            let Some(hit) = self.rows.get(index) else {
+        let mut y = list.top;
+        for row_index in top..self.grouped.rows.len() {
+            let height = self.row_height(row_index);
+            if y + height > list.bottom {
                 break;
-            };
-            let rect = RECT::new(
-                list.left,
-                list.top + slot as i32 * row_h,
-                list.w(),
-                row_h,
-            );
-            draw_row(
-                paint,
-                &self.fonts,
-                rect,
-                hit,
-                index == self.selected,
-                self.focus() == super::app::Focus::List,
-            );
+            }
+            let rect = RECT::new(list.left, y, list.w(), height);
+            self.paint_row(paint, row_index, rect);
+            y += height;
+        }
+    }
+
+    fn paint_row(&self, paint: &Paint, row_index: usize, rect: RECT) {
+        match self.grouped.rows.get(row_index) {
+            Some(Row::Header { section, count }) => {
+                self.paint_header(paint, *section, *count, rect);
+            }
+            Some(Row::Hit { index, .. }) => {
+                let Some(hit) = self.grouped.hits.get(*index) else {
+                    return;
+                };
+                let icon = self.icons.get_for_hit(hit);
+                draw_row(
+                    paint,
+                    &self.fonts,
+                    rect,
+                    hit,
+                    self.selected_row() == Some(row_index),
+                    self.focus() == super::app::Focus::List,
+                    icon,
+                );
+            }
+            None => {}
+        }
+    }
+
+    fn paint_header(&self, paint: &Paint, section: Section, count: usize, rect: RECT) {
+        let mid = rect.top + rect.h() / 2;
+        let mut x = rect.left + self.s(18);
+        let label = section.label().to_uppercase();
+        let accent = section == Section::BestMatch;
+        if accent {
+            if let Some(entry) = &self.spark_glyph {
+                let size = self.s(12);
+                draw_raster(
+                    paint,
+                    &entry.raster,
+                    RECT::new(x, mid - size / 2, size, size),
+                );
+                x += size + self.s(6);
+            }
+        }
+        let color = if accent {
+            self.palette.accent
+        } else {
+            self.palette.muted
+        };
+        paint.text(
+            self.fonts.section,
+            &label,
+            RECT::new(x, rect.top, self.s(220), rect.h()),
+            color,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
+        x += paint.text_width(self.fonts.section, &label) + self.s(6);
+        let count_text = count.to_string();
+        paint.text(
+            self.fonts.section,
+            &count_text,
+            RECT::new(x, rect.top, self.s(40), rect.h()),
+            self.palette.muted,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
+        x += paint.text_width(self.fonts.section, &count_text) + self.s(10);
+        let right = rect.right - self.s(18);
+        if right > x {
+            paint.line(x, mid, right, mid, self.palette.border, 1);
         }
     }
 
     fn paint_scroll(&self, paint: &Paint) {
-        let total = self.rows.len();
+        let rows = self.grouped.row_count();
         let list = self.layout.list;
         let row_h = self.row_h().max(1);
         let visible = (list.h() / row_h).max(1) as usize;
-        if total <= visible {
+        if rows <= visible {
             return;
         }
         let strip = self.layout.scroll;
         let track = list.h();
-        let thumb = (track * visible as i32 / total as i32).max(self.s(26));
-        let max_top = (total - visible) as i32;
-        let top = self.top_index().min(max_top as usize) as i32;
+        let thumb = (track * visible as i32 / rows as i32).max(self.s(26));
+        let max_top = rows.saturating_sub(visible) as i32;
+        let top = (self.top_index() as i32).min(max_top);
         let y = list.top + (track - thumb) * top / max_top.max(1);
-        paint.fill_round(RECT::new(strip.left, y, strip.w(), thumb), self.s(2), self.palette.scroll);
+        paint.fill_round(
+            RECT::new(strip.left, y, strip.w(), thumb),
+            self.s(2),
+            self.palette.scroll,
+        );
     }
 
     fn paint_footer(&self, paint: &Paint) {
@@ -207,7 +286,9 @@ impl App {
         let hints = "↑↓ move · Enter open · Tab actions · Esc hide";
         let hints_w = paint.text_width(self.fonts.footer, hints);
         let hints_left = footer.right - pad - hints_w;
-        if hints_left > x + self.s(40) {
+        // At high DPI (or narrow windows) the footer cannot hold chips,
+        // status and hints: drop the hints rather than overlap the status.
+        if hints_left > x + self.s(120) {
             paint.text(
                 self.fonts.footer,
                 hints,
@@ -240,10 +321,9 @@ impl App {
         let chip_h = self.s(20);
         let y = area.top + (area.h() - chip_h) / 2;
         let mut x = pad;
-        let label = "Actions";
         paint.text(
             self.fonts.section,
-            label,
+            "Actions",
             RECT::new(x, area.top, self.s(52), area.h()),
             self.palette.muted,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
@@ -288,14 +368,14 @@ impl App {
         if let Some(notice) = &self.notice {
             return notice.clone();
         }
+        let total = self.grouped.hits.len();
         let mut parts = vec![format!(
-            "{} result{}",
-            self.rows.len(),
-            if self.rows.len() == 1 { "" } else { "s" }
+            "{total} result{}",
+            if total == 1 { "" } else { "s" }
         )];
         if !self.query.is_empty() && self.filter.contains(Source::File) {
             parts.push(format!("files: {}", self.file_source.label()));
-            if self.file_source != FileSourceKind::Disabled {
+            if self.file_source != search_core::engine::FileSourceKind::Disabled {
                 match self.file_status {
                     ProviderStatus::Scanning => parts.push("searching".into()),
                     ProviderStatus::Partial => parts.push("partial".into()),
@@ -327,34 +407,25 @@ impl App {
         if dis.CtlID != LIST_ID as u32 || dis.itemID == u32::MAX {
             return;
         }
-        let Some(hit) = self.rows.get(dis.itemID as usize) else {
-            return;
-        };
         let paint = Paint {
             hdc: dis.hDC,
             dpi: self.dpi,
             palette: self.palette,
             theme: self.theme,
         };
-        draw_row(
-            &paint,
-            &self.fonts,
-            dis.rcItem,
-            hit,
-            dis.itemID as usize == self.selected,
-            self.focus() == super::app::Focus::List,
-        );
+        self.paint_row(&paint, dis.itemID as usize, dis.rcItem);
     }
 
-    /// Render the whole launcher (including rows) into a DIB and save a 24-bit
-    /// BMP. Deterministic: does not read the screen, so it works while covered.
-    pub(crate) fn save_screenshot(&self, path: &Path) -> std::io::Result<()> {
+    /// Render the whole launcher (rows included) into an offscreen DIB.
+    /// Returns `(width, height, bgra)`; `bgra` is empty when `capture` is
+    /// false (latency measurement does not need the pixel copy).
+    fn render_offscreen(&self, capture: bool) -> Option<(i32, i32, Vec<u8>)> {
         let width = self.layout.client.w().max(1);
         let height = self.layout.client.h().max(1);
         unsafe {
             let screen = GetDC(self.hwnd);
             if screen == 0 {
-                return Err(std::io::Error::other("no screen DC"));
+                return None;
             }
             let hdc = CreateCompatibleDC(screen);
             let mut bmi = BITMAPINFO::default();
@@ -377,18 +448,52 @@ impl App {
                     DeleteObject(bitmap);
                 }
                 ReleaseDC(0, screen);
-                return Err(std::io::Error::other("could not create screenshot surface"));
+                return None;
             }
             let old = SelectObject(hdc, bitmap);
             let paint = self.paint_context(hdc);
             self.paint_scene(&paint, true);
-            let pixels = std::slice::from_raw_parts(bits as *const u8, (width * height * 4) as usize);
-            let result = write_bmp(path, width, height, pixels);
+            let pixels = if capture {
+                std::slice::from_raw_parts(bits as *const u8, (width * height * 4) as usize).to_vec()
+            } else {
+                Vec::new()
+            };
             SelectObject(hdc, old);
             DeleteObject(bitmap);
             DeleteDC(hdc);
             ReleaseDC(0, screen);
-            result
+            Some((width, height, pixels))
+        }
+    }
+
+    pub(crate) fn save_screenshot(&self, path: &Path) -> std::io::Result<()> {
+        let (width, height, pixels) =
+            self.render_offscreen(true)
+                .ok_or_else(|| std::io::Error::other("could not render screenshot"))?;
+        write_bmp(path, width, height, &pixels)
+    }
+
+    /// Headless latency: no WM_PAINT arrives for a hidden window, so render the
+    /// full scene into the cached back buffer and record the query-to-render
+    /// time. This mirrors the visible paint path (no per-query DIB allocation).
+    pub(crate) fn measure_offscreen_latency(&mut self) {
+        let Some(started) = self.query_started.take() else {
+            return;
+        };
+        let mut client = RECT::default();
+        unsafe {
+            GetClientRect(self.hwnd, &mut client);
+            let reference = GetDC(self.hwnd);
+            self.back.ensure(reference, client.w(), client.h());
+            if self.back.hdc != 0 {
+                let paint = self.paint_context(self.back.hdc);
+                self.paint_scene(&paint, true);
+            }
+            ReleaseDC(self.hwnd, reference);
+        }
+        self.latencies.push(started.elapsed().as_millis() as u64);
+        if self.latencies.len() > 1000 {
+            self.latencies.remove(0);
         }
     }
 }

@@ -7,6 +7,11 @@ prototype** (P0), not yet an integrated OS component.
 - Zero external crates, zero network, zero telemetry. `Cargo.lock` contains
   only `lyfe-search` itself.
 - Native Win32 UI (no Chromium/WebView), solid surfaces, no animation.
+- Genuine Windows shell icons for apps, file types and folders, extracted
+  asynchronously into a bounded LRU cache; original GDI glyphs are the
+  fallback until an icon arrives.
+- Sectioned results (Apps → Settings → Folders → Files, empty sections
+  omitted) with an adaptive **Best match** section for exact file queries.
 - File search uses a running [Everything](https://www.voidtools.com/) index
   when present (documented WM_COPYDATA IPC, nothing bundled); otherwise a
   bounded, cancellable quick scan runs only while a query is active.
@@ -49,6 +54,7 @@ CLI options (`lyfe-search.exe --help`):
 | `--query TEXT` | Prefill the search box |
 | `--no-everything` | Ignore a running Everything index |
 | `--everything-hwnd N` | Connect to a specific Everything IPC window (diagnostics) |
+| `--dpi N` | Render at a simulated DPI 48–384 (diagnostics/tests; no display settings are touched) |
 | `--debug` | Show latency details in the footer |
 | `--test-script PATH` | Run a scripted GUI test (see `src/ui/testscript.rs`) |
 | `--log PATH` | Write diagnostics to a file |
@@ -61,7 +67,7 @@ Verified against `on_key` in `src/ui/app.rs`.
 | Key | Action |
 | --- | --- |
 | `Alt+Space` | Global hotkey: show/hide the launcher (configurable) |
-| `Down` / `Up` / `PgUp` / `PgDn` / `Home` / `End` | Move from the input into the result list |
+| `Down` / `Up` / `PgUp` / `PgDn` / `Home` / `End` | Move from the input into the result list; in the list they move between results and always skip section headers |
 | `Enter` | Open the selected result; runs the selected action when the action strip is open |
 | `Ctrl+Enter` | Reveal the selected item in Explorer instead of opening it |
 | `Tab` | Open the action strip for the selected result |
@@ -128,14 +134,18 @@ Two targets in one crate (`Cargo.toml`):
     path completion (`path.rs`);
   - `engine.rs` — `SearchService` (local results + activation) and
     `FileSearcher` (`Clone + Send`, streams `FileUpdate`s on a worker thread);
+  - `rank.rs` — internal-path downranking and app-title normalization;
   - `cancel.rs` — generation-based `CancelSource` / `CancelToken`;
   - `history.rs` — local usage history.
 - **`lyfe-search`** (Win32 binary, `src/main.rs`, `src/ui/`) — borderless
-  top-most tool window, standard `EDIT` input, owner-drawn `LISTBOX`
-  (`LBS_OWNERDRAWFIXED | LBS_HASSTRINGS`), global hotkey, tray icon, action
-  strip, source filter chips, footer with provider status, and a scripted GUI
-  test driver. The UI is just the first consumer of `search_core`; see
-  [SEARCH_API.md](SEARCH_API.md).
+  top-most tool window, standard `EDIT` input, owner-drawn variable-height
+  `LISTBOX` (`LBS_OWNERDRAWVARIABLE | LBS_HASSTRINGS`), global hotkey, tray
+  icon, action strip, source filter chips, footer with provider status, and a
+  scripted headless GUI test driver. Supporting UI modules: `sections.rs`
+  (Best match + grouped rows), `icon_cache.rs` (async bounded shell icons),
+  `icons.rs` (SHGetFileInfo extraction), `glyph.rs` (antialiased magnifier and
+  spark rasters), `render.rs`, `paint.rs`, `config.rs`, `win32.rs`. The UI is
+  just the first consumer of `search_core`; see [SEARCH_API.md](SEARCH_API.md).
 
 ## File sources
 
@@ -186,18 +196,21 @@ cargo bench --bench search_bench   # prints Markdown benchmark tables
   Everything install needed.
 - `tests/gui.rs` spawns the real `lyfe-search.exe` and drives it through
   `--test-script` scenarios (posted input through the actual WndProc), with
-  `--dry-run` so nothing is launched. Scripted runs use a per-process instance
-  name; the suite is still run serially for stable timing.
-- Verified on this checkout (2026-12-19, cargo 1.99.1): `cargo test` → 88
-  passed, 0 failed (70 lib + 10 bin + 5 IPC + 3 GUI).
+  `--dry-run` so nothing is launched. Scripted runs are **headless**: the
+  window is created but never shown (`--show` exists only for explicit manual
+  demos), and screenshots render offscreen. Scripted runs use a per-process
+  instance name; the suite is still run serially for stable timing.
+- Verified on this checkout (2026-12-19, cargo 1.99.1): `cargo test` → 147
+  passed, 0 failed (86 lib + 51 UI/bin + 5 Everything IPC + 5 end-to-end GUI).
 
 ## Packaging
 
 Packaging scripts live in `apps/search/scripts/` (repo convention, same as
 `apps/explorer/scripts/`). Reference screenshots `01-empty`, `02-list`,
-`03-actions`, `04-files`, `05-dark` are produced by the scripted GUI driver
-(`screenshot` command) and ship in the package — they are deliberately not
-committed to Git. See [DESIGN.md](DESIGN.md) for what each shows.
+`03-actions`, `04-files`, `05-dark`, `06-dpi-150`, `07-dpi-200` and
+`08-t3-icon` are produced by the scripted GUI driver (`screenshot` command)
+and ship in the package — they are deliberately not committed to Git. See
+[DESIGN.md](DESIGN.md) for what each shows.
 
 ## Known limitations
 
@@ -209,7 +222,13 @@ committed to Git. See [DESIGN.md](DESIGN.md) for what each shows.
   must be added to `src/catalog/settings.rs`.
 - App discovery is a bounded directory walk refreshed on demand (reused for
   60 s), not a watcher; freshly installed apps appear after `F5` or the
-  next show.
+  next show. UWP apps without a Start Menu shortcut are not enumerated.
+- Shell icons are extracted asynchronously (one worker, LRU-capped); a
+  fallback glyph shows for the first frames until the icon arrives.
+- Automated GUI tests are headless by owner policy: they post real input
+  messages to the real controls and render offscreen. Physical on-screen DPI
+  changes and high-contrast transitions are covered by design and simulated
+  DPI renders, not by switching the owner's display settings.
 - Everything syntax (`ext:`, `dm:`, ...) is passed through only when
   Everything is the backend; local matching reduces modifiers to their value.
 - English-only UI; IME works through the standard EDIT control but candidate

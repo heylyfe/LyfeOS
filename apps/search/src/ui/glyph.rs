@@ -24,15 +24,18 @@ pub struct Raster {
 }
 
 impl Raster {
+    #[allow(dead_code)] // small value-inspection helpers used by callers/tests
     pub fn len(&self) -> usize {
         self.pixels.len()
     }
 
+    #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.pixels.is_empty()
     }
 
     /// BGRA of one pixel (0 when out of bounds).
+    #[allow(dead_code)]
     pub fn pixel(&self, x: i32, y: i32) -> [u8; 4] {
         if x < 0 || y < 0 || x >= self.width || y >= self.height {
             return [0, 0, 0, 0];

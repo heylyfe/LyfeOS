@@ -30,6 +30,7 @@ struct Cli {
     no_everything: bool,
     query: Option<String>,
     everything_hwnd: Option<isize>,
+    dpi: Option<i32>,
 }
 
 fn parse_args() -> Cli {
@@ -49,6 +50,7 @@ fn parse_args() -> Cli {
             "--everything-hwnd" => {
                 cli.everything_hwnd = args.next().and_then(|text| parse_hwnd(&text))
             }
+            "--dpi" => cli.dpi = args.next().and_then(|text| text.parse().ok()),
             "--help" | "-h" => {
                 println!(
                     "LyfeOS Search\n\n\
@@ -60,6 +62,7 @@ fn parse_args() -> Cli {
                        --query TEXT      prefill the search box\n\
                        --no-everything   ignore a running Everything index\n\
                        --everything-hwnd N  connect to a specific Everything IPC window (diagnostics)\n\
+                       --dpi N           render at a simulated DPI (48-384, diagnostics/tests)\n\
                        --debug           show latency details in the footer\n\
                        --test-script P   run a scripted GUI test\n\
                        --log PATH        write diagnostics to a file\n\
@@ -170,6 +173,8 @@ fn main() -> std::process::ExitCode {
         config_path,
         started,
         everything_hwnd: cli.everything_hwnd,
+        force_dpi: cli.dpi,
+        test_mode: cli.test_script.is_some(),
     };
     let app = Box::into_raw(Box::new(App::new(hwnd, instance, options)));
     log.write(format!("STARTUP app-init {} ms", started.elapsed().as_millis()));
@@ -186,7 +191,9 @@ fn main() -> std::process::ExitCode {
         failed = Some(unsafe { (*app).start_test(script) });
     }
 
-    let show = cli.show || (!cli.hidden && (show_on_start || cli.test_script.is_some()));
+    // Scripted runs are headless by default: a test must never open a window on
+    // the owner's desktop. `--show` remains for explicit manual demos only.
+    let show = cli.show || (!cli.hidden && show_on_start && cli.test_script.is_none());
     unsafe {
         if show {
             (*app).show();

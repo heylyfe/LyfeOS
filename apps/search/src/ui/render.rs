@@ -8,6 +8,7 @@ use std::ops::Range;
 
 use search_core::model::{SearchHit, Source};
 
+use super::glyph::Raster;
 use super::win32::*;
 
 pub const PAPER: u32 = rgb(0xF5, 0xF5, 0xF2);
@@ -460,6 +461,65 @@ pub fn draw_seal(paint: &Paint, rect: RECT) {
     paint.line(cx + r - 2, cy + r - 2, cx + r + 2, cy + r + 2, ink, paint.s(2).max(1));
 }
 
+/// Blit an opaque BGRA raster into `rect`, scaling with halftone filtering.
+pub fn draw_raster(paint: &Paint, raster: &Raster, rect: RECT) {
+    if raster.pixels.is_empty() || rect.w() <= 0 || rect.h() <= 0 {
+        return;
+    }
+    let mut bmi = BITMAPINFO::default();
+    bmi.bmiHeader = BITMAPINFOHEADER {
+        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: raster.width,
+        biHeight: -raster.height,
+        biPlanes: 1,
+        biBitCount: 32,
+        biCompression: BI_RGB,
+        ..Default::default()
+    };
+    unsafe {
+        SetStretchBltMode(paint.hdc, HALFTONE);
+        StretchDIBits(
+            paint.hdc,
+            rect.left,
+            rect.top,
+            rect.w(),
+            rect.h(),
+            0,
+            0,
+            raster.width,
+            raster.height,
+            raster.pixels.as_ptr() as *const _,
+            &bmi,
+            0,
+            SRCCOPY,
+        );
+    }
+}
+
+/// Same as [`draw_raster`] but clipped to a rounded rectangle, so a raster
+/// whose background matches a rounded tile cannot square off its corners.
+pub fn draw_raster_clipped_round(paint: &Paint, raster: &Raster, rect: RECT, radius: i32) {
+    unsafe {
+        let saved = SaveDC(paint.hdc);
+        let region = CreateRoundRectRgn(
+            rect.left,
+            rect.top,
+            rect.right + 1,
+            rect.bottom + 1,
+            radius,
+            radius,
+        );
+        if region != 0 {
+            SelectClipRgn(paint.hdc, region);
+        }
+        draw_raster(paint, raster, rect);
+        RestoreDC(paint.hdc, saved);
+        if region != 0 {
+            DeleteObject(region);
+        }
+    }
+}
+
 pub fn draw_source_icon(paint: &Paint, fonts: &Fonts, rect: RECT, source: Source, title: &str) {
     let (bg, fg) = paint.palette.badge(source);
     paint.fill_round(rect, paint.s(6), bg);
@@ -523,6 +583,7 @@ pub fn draw_row(
     hit: &SearchHit,
     selected: bool,
     focused: bool,
+    shell_icon: HICON,
 ) {
     let s = |v: i32| paint.s(v);
     if selected {
@@ -538,7 +599,23 @@ pub fn draw_row(
     }
 
     let icon = RECT::new(rect.left + s(14), rect.top + (rect.h() - s(26)) / 2, s(26), s(26));
-    draw_source_icon(paint, fonts, icon, hit.source(), &hit.item.title);
+    if shell_icon != 0 {
+        unsafe {
+            DrawIconEx(
+                paint.hdc,
+                icon.left,
+                icon.top,
+                shell_icon,
+                icon.w(),
+                icon.h(),
+                0,
+                0,
+                DI_NORMAL,
+            );
+        }
+    } else {
+        draw_source_icon(paint, fonts, icon, hit.source(), &hit.item.title);
+    }
 
     let badge_text = hit.source().badge();
     let badge_w = paint.text_width(fonts.badge, badge_text) + s(14);

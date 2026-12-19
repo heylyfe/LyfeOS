@@ -49,15 +49,15 @@ fn extension_of(path: &Path) -> String {
 fn category_of(root: &Path, shortcut: &Path) -> String {
     let parent = shortcut.parent().unwrap_or(root);
     let rel = parent.strip_prefix(root).unwrap_or(parent);
-    let mut parts: Vec<String> = rel
+    let parts: Vec<String> = rel
         .components()
         .map(|c| c.as_os_str().to_string_lossy().to_string())
         .filter(|c| !c.is_empty() && c != "Programs")
         .collect();
     if parts.is_empty() {
-        "Application".to_string()
+        String::new()
     } else {
-        parts.drain(..).collect::<Vec<_>>().join(" / ")
+        parts.join(" / ")
     }
 }
 
@@ -103,10 +103,11 @@ fn collect_shortcuts(root: &Path, out: &mut Vec<SearchItem>) {
                 continue;
             }
             let category = category_of(root, &path);
-            let subtitle = if ext == "lnk" {
-                format!("App · {category}")
-            } else {
-                format!("App · {category} ({ext})")
+            let subtitle = match (category.is_empty(), ext.as_str()) {
+                (true, "lnk") => "App".to_string(),
+                (true, other) => format!("App ({other})"),
+                (false, "lnk") => format!("App · {category}"),
+                (false, other) => format!("App · {category} ({other})"),
             };
             let mut keywords = keywords_from(&stem);
             keywords.extend(keywords_from(&category));
