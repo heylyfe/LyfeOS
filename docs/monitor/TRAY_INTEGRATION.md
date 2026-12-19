@@ -4,6 +4,8 @@ Research for the P1 Monitor workstream ([ROADMAP.md](../../ROADMAP.md)) on 2026-
 
 ## Decision
 
+**Correction (2026-12-19):** one tray indicator is enough; its hover or right-click panel should carry temperatures plus CPU/GPU/RAM readings. The fork candidate in [FORK_CANDIDATE.md](FORK_CANDIDATE.md) adds those panel readings and exact 1/2/3/5-second intervals while keeping Argus's graphs and layout.
+
 **Use Argus unchanged.** Its native tray, hover card, quick panel, desktop/taskbar monitors and predefined graph styles already provide live CPU, memory, GPU, network and (where supported) temperature monitoring, with click-to-open and configurable layouts. Preserving the exact familiar graph style and layout means not reimplementing them.
 
 - **No companion prototype now.** The visual gaps are tray-icon metric variants and temperatures in the hover card; exact 3-second sampling is also unavailable (see below). Building a companion would duplicate existing UI and add resident overhead for little gain. The design below is contingency only, and only if the owner needs those readings at a glance.
