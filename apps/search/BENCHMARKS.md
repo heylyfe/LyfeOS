@@ -141,15 +141,29 @@ window via `WM_COPYDATA` instead of the bounded file scan; the GUI benchmark
 above runs with `--no-everything` so all file results come from the scan
 provider.
 
+## Integration repeat (quiet machine)
+
+Re-run after the three parallel worker branches were integrated, with no other
+builds running:
+
+| Metric | Value |
+|---|---:|
+| GUI query latency (n=36) | p50 2 ms, p95 3 ms, max 8 ms |
+| Hidden idle | WorkingSet 9.39 MB, Private 2.41 MB, CPU 0% |
+| Visible + active query | WorkingSet 16.14 MB, Private 4.71 MB, CPU 0% |
+
+The tables above are the original runs (taken while other workers were active);
+both sets are real measurements and neither is edited.
+
 ## Caveats
 
 - **Single-machine point measurements.** These numbers come from one Windows
   11 machine (Ryzen 5 9600X, 16 GB RAM). Your mileage will vary on different
   hardware, Windows versions, and system load.
-- **Parallel builds.** Other workers may be building in the same target
-  directory concurrently. Cargo's file lock serialises builds, but CPU
-  contention during benchmarking can inflate latency numbers. Repeat the
-  benchmarks on an idle machine and report variance.
+- **Parallel builds.** Other builds may run concurrently on the machine.
+  Cargo's file lock serialises builds, but CPU contention during benchmarking
+  can inflate latency numbers. Repeat the benchmarks on an idle machine and
+  report variance (see the integration repeat above).
 - **GUI latency includes paint time.** The `latency` samples are recorded in
   `on_paint()` — they measure from query-change to the next completed paint,
   which includes search + listbox sync + owner-draw paint. This is

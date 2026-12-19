@@ -3,10 +3,11 @@
 # Usage:
 #   powershell -File apps/search/scripts/gui-tests.ps1
 #
-# The launcher owns a session-wide single-instance mutex (Local\LyfeOS.Search),
-# so the GUI test binary must run with --test-threads=1. This script runs the
-# entire suite (library unit tests, integration tests, and the end-to-end GUI
-# tests) serially and fails on any nonzero exit code.
+# The launcher is a single-instance app in normal use; scripted test runs get
+# their own per-process instance name, but the suite is still run serially for
+# stable timing. This script runs the entire suite (library unit tests,
+# integration tests, and the end-to-end GUI tests) and fails on any nonzero
+# exit code.
 #
 # Environment:
 #   CARGO_TARGET_DIR  build output directory (default: D:\LyfeOS\build\cargo-target-c)
@@ -24,7 +25,7 @@ $appDir = Split-Path -Parent $scriptDir
 Write-Host "== LyfeOS Search test suite ==" -ForegroundColor Cyan
 Write-Host "  app dir:     $appDir"
 Write-Host "  target dir:  $env:CARGO_TARGET_DIR"
-Write-Host "  threads:     1 (single-instance mutex)"
+Write-Host "  threads:     1 (stable timing)"
 Write-Host ""
 
 Push-Location $appDir

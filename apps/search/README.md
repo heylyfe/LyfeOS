@@ -18,14 +18,14 @@ Requirements: Windows 11, Rust toolchain (stable). No elevation needed.
 PowerShell, from `apps/search`:
 
 ```powershell
-$env:CARGO_TARGET_DIR='D:\LyfeOS\build\cargo-target-a'
+$env:CARGO_TARGET_DIR='D:\LyfeOS\build\cargo-target'
 $env:CARGO_INCREMENTAL='0'
 cargo build --release
 ```
 
 The shared `CARGO_TARGET_DIR` convention keeps build output on the D: storage
 root and out of Git. The binary is
-`D:\LyfeOS\build\cargo-target-a\release\lyfe-search.exe`.
+`D:\LyfeOS\build\cargo-target\release\lyfe-search.exe`.
 
 Run it directly:
 
@@ -174,7 +174,7 @@ error/no index`).
 ## Tests
 
 ```powershell
-$env:CARGO_TARGET_DIR='D:\LyfeOS\build\cargo-target-a'
+$env:CARGO_TARGET_DIR='D:\LyfeOS\build\cargo-target'
 $env:CARGO_INCREMENTAL='0'
 cargo test                    # unit + integration + end-to-end GUI tests
 cargo bench --bench search_bench   # prints Markdown benchmark tables
@@ -186,11 +186,10 @@ cargo bench --bench search_bench   # prints Markdown benchmark tables
   Everything install needed.
 - `tests/gui.rs` spawns the real `lyfe-search.exe` and drives it through
   `--test-script` scenarios (posted input through the actual WndProc), with
-  `--dry-run` so nothing is launched. GUI tests are serialized because the
-  app is single-instance.
-- Verified on this checkout (2026-12-19, cargo 1.99.1): `cargo test` → 83
-  passed, 0 failed (70 lib + 5 bin + 5 IPC + 3 GUI); `cargo build --release`
-  → `lyfe-search.exe` (816,640 bytes).
+  `--dry-run` so nothing is launched. Scripted runs use a per-process instance
+  name; the suite is still run serially for stable timing.
+- Verified on this checkout (2026-12-19, cargo 1.99.1): `cargo test` → 88
+  passed, 0 failed (70 lib + 10 bin + 5 IPC + 3 GUI).
 
 ## Packaging
 

@@ -11,8 +11,7 @@ use std::time::{Duration, Instant};
 
 use common::FakeServer;
 
-/// The launcher owns a session-wide single-instance mutex, so GUI tests in this
-/// binary must run one at a time.
+/// GUI tests are serialized so timings and focus transitions stay stable.
 static GUI_LOCK: Mutex<()> = Mutex::new(());
 
 struct Workspace {

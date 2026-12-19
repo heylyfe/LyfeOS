@@ -31,7 +31,6 @@ $env:CARGO_INCREMENTAL = '0'
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $appDir = Split-Path -Parent $scriptDir
-$repoRoot = Split-Path -Parent (Split-Path -Parent $appDir)
 
 $distRoot = 'D:\LyfeOS\dist\search'
 
@@ -100,7 +99,7 @@ Write-Host "-- Copied lyfe-search.exe" -ForegroundColor Green
 # ---------------------------------------------------------------------------
 $sampleConfig = @"
 # LyfeOS Search configuration
-# Location: %LOCALAPPDATA%\LyfeOS\Search\config.txt
+# Location: %APPDATA%\LyfeOS\Search\config.txt
 # Format: key=value, one per line. Lines starting with # or ; are comments.
 # Unknown keys produce a warning in the log but never prevent startup.
 
@@ -158,12 +157,11 @@ Write-Host "-- Wrote sample config.txt" -ForegroundColor Green
 # ---------------------------------------------------------------------------
 Write-Host "-- Copying documentation..." -ForegroundColor Yellow
 $docCandidates = @(
-    @{ Name = 'README.md';        Paths = @((Join-Path $repoRoot 'README.md'), (Join-Path $appDir 'README.md')) },
-    @{ Name = 'DESIGN.md';        Paths = @((Join-Path $repoRoot 'docs\DESIGN.md'), (Join-Path $appDir 'DESIGN.md'), (Join-Path $appDir 'docs\DESIGN.md')) },
-    @{ Name = 'SEARCH_API.md';    Paths = @((Join-Path $repoRoot 'docs\SEARCH_API.md'), (Join-Path $appDir 'SEARCH_API.md'), (Join-Path $appDir 'docs\SEARCH_API.md')) },
-    @{ Name = 'THIRD_PARTY.md';   Paths = @((Join-Path $repoRoot 'docs\THIRD_PARTY.md'), (Join-Path $appDir 'THIRD_PARTY.md'), (Join-Path $appDir 'docs\THIRD_PARTY.md')) },
-    @{ Name = 'BENCHMARKS.md';    Paths = @((Join-Path $repoRoot 'docs\BENCHMARKS.md'), (Join-Path $appDir 'BENCHMARKS.md'), (Join-Path $appDir 'docs\BENCHMARKS.md')) },
-    @{ Name = 'ARCHITECTURE.md';  Paths = @((Join-Path $repoRoot 'docs\ARCHITECTURE.md'), (Join-Path $appDir 'ARCHITECTURE.md'), (Join-Path $appDir 'docs\ARCHITECTURE.md')) }
+    @{ Name = 'README.md';        Paths = @((Join-Path $appDir 'README.md')) },
+    @{ Name = 'DESIGN.md';        Paths = @((Join-Path $appDir 'DESIGN.md')) },
+    @{ Name = 'SEARCH_API.md';    Paths = @((Join-Path $appDir 'SEARCH_API.md')) },
+    @{ Name = 'THIRD_PARTY.md';   Paths = @((Join-Path $appDir 'THIRD_PARTY.md')) },
+    @{ Name = 'BENCHMARKS.md';    Paths = @((Join-Path $appDir 'BENCHMARKS.md')) }
 )
 
 foreach ($doc in $docCandidates) {
@@ -215,44 +213,63 @@ result_limit=40
 $configPath = Join-Path $workDir 'config.txt'
 [System.IO.File]::WriteAllText($configPath, $shotConfig)
 
-# Scripted scenario: capture empty state, local (apps/settings) results, and
-# file results. The app renders each screenshot as a BMP via its real paint
-# code; we convert to PNG afterwards.
-$scriptPath = Join-Path $workDir 'script.txt'
-$logPath = Join-Path $workDir 'log.txt'
-$scriptContent = @"
+function Invoke-ShotScenario {
+    param([string]$ConfigPath, [string]$ScriptContent, [string]$LogPath, [string]$Label)
+    $scriptPath = Join-Path $workDir "$Label-script.txt"
+    [System.IO.File]::WriteAllText($scriptPath, $ScriptContent)
+    Write-Host "   running $Label scenario..." -ForegroundColor DarkGray
+    Start-Process -FilePath $exePath `
+        -ArgumentList @('--show', '--dry-run', '--config', "`"$ConfigPath`"", '--test-script', "`"$scriptPath`"", '--log', "`"$LogPath`"") `
+        -NoNewWindow -PassThru -Wait | Out-Null
+    if (Test-Path $LogPath) {
+        $logContent = Get-Content $LogPath -Raw
+        Write-Host "   $Label log tail:" -ForegroundColor DarkGray
+        $logContent -split "`n" | Select-Object -Last 8 | ForEach-Object { Write-Host "     $_" -ForegroundColor DarkGray }
+        if ($logContent -notmatch 'EXIT 0') {
+            Write-Host "   WARNING: $Label scenario did not report EXIT 0" -ForegroundColor Red
+            $logContent -split "`n" | ForEach-Object { Write-Host "     $_" -ForegroundColor Red }
+        }
+    } else {
+        Write-Host "   WARNING: no log file produced for $Label" -ForegroundColor Red
+    }
+}
+
+# Light scenario: empty state, local results, action strip, file results.
+# The app renders each screenshot as a BMP via its real paint code; we convert
+# to PNG afterwards. Escapes: close actions, return focus to input, clear query.
+$lightScript = @"
 # Screenshot scenario for packaging
 wait 300
 screenshot $shotDir\01-empty.bmp
 type display
 wait 250
-screenshot $shotDir\02-local-results.bmp
+screenshot $shotDir\02-list.bmp
+key down
+key tab
+wait 100
+screenshot $shotDir\03-actions.bmp
+key esc
+key esc
 key esc
 filter files
 type budget
 wait 500
-screenshot $shotDir\03-file-results.bmp
+screenshot $shotDir\04-files.bmp
 quit
 "@
-[System.IO.File]::WriteAllText($scriptPath, $scriptContent)
+Invoke-ShotScenario -ConfigPath $configPath -ScriptContent $lightScript -LogPath (Join-Path $workDir 'light-log.txt') -Label 'light'
 
-Write-Host "   running scripted scenario..." -ForegroundColor DarkGray
-$process = Start-Process -FilePath $exePath `
-    -ArgumentList @('--show', '--dry-run', '--config', "`"$configPath`"", '--test-script', "`"$scriptPath`"", '--log', "`"$logPath`"") `
-    -NoNewWindow -PassThru -Wait
-
-if (Test-Path $logPath) {
-    $logContent = Get-Content $logPath -Raw
-    Write-Host "   log tail:" -ForegroundColor DarkGray
-    $logContent -split "`n" | Select-Object -Last 12 | ForEach-Object { Write-Host "     $_" -ForegroundColor DarkGray }
-    if ($logContent -notmatch 'EXIT 0') {
-        Write-Host "   WARNING: scripted scenario did not report EXIT 0" -ForegroundColor Red
-        Write-Host "   full log:" -ForegroundColor Red
-        $logContent -split "`n" | ForEach-Object { Write-Host "     $_" -ForegroundColor Red }
-    }
-} else {
-    Write-Host "   WARNING: no log file produced" -ForegroundColor Red
-}
+# Dark scenario: same window, dark theme, for the design reference.
+$darkConfigPath = Join-Path $workDir 'config-dark.txt'
+[System.IO.File]::WriteAllText($darkConfigPath, ($shotConfig + "`ntheme=dark`n"))
+$darkScript = @"
+wait 300
+type display
+wait 250
+screenshot $shotDir\05-dark.bmp
+quit
+"@
+Invoke-ShotScenario -ConfigPath $darkConfigPath -ScriptContent $darkScript -LogPath (Join-Path $workDir 'dark-log.txt') -Label 'dark'
 
 # ---------------------------------------------------------------------------
 # 8. Convert BMP screenshots to PNG with System.Drawing
