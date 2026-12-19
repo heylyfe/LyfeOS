@@ -88,16 +88,18 @@ with 30 ms inter-character waits and 150 ms settle waits, then calls the
 
 | Metric | Value |
 |---|---:|
-| Startup (app-init) | 57 ms |
+| Startup (app-init) | 24 ms |
 | Query latency samples (n) | 36 |
-| Query latency p50 | 4 ms |
-| Query latency p95 | 7 ms |
-| Query latency max | 16 ms |
+| Query latency p50 | 2 ms |
+| Query latency p95 | 4 ms |
+| Query latency max | 6 ms |
 
-Previous baseline (visible-window round, before sections/icons): p50 2 ms,
-p95 3 ms. The current headless path renders the full sectioned scene with
-native icons into the cached back buffer on every keystroke, so it is slower
-but still far inside a 16 ms frame budget.
+Baseline from the visible-window round before sections/icons: p50 2 ms,
+p95 3 ms. After the GDI/batching work (DC brushes instead of per-row object
+creation, batched listbox updates with `WM_SETREDRAW`/`LB_INITSTORAGE`,
+single font selection per title, cached glyph rasters) the headless path that
+renders the full sectioned scene with native icons is back at the baseline:
+p50 2 ms, p95 4 ms, comfortably inside a 16 ms frame.
 
 ### File-scan provider during GUI run (66-file temp tree)
 
@@ -126,15 +128,15 @@ idle for 6 s) and hidden with an active query (script types
 
 | Scenario | Duration | Samples | WorkingSet avg | WorkingSet max | Private avg | Private max | CPU % |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Hidden idle | 6.2s | 12 | 9.65 MB | 9.65 MB | 2.5 MB | 2.5 MB | 0 |
-| Hidden + active query | 4.1s | 8 | 27.61 MB | 27.61 MB | 8.88 MB | 8.88 MB | 0 |
+| Hidden idle | 6.2s | 12 | 9.62 MB | 9.62 MB | 2.42 MB | 2.42 MB | 0 |
+| Hidden + active query | 4.1s | 8 | 27.46 MB | 27.46 MB | 8.96 MB | 8.98 MB | 0 |
 
 The hidden-idle process uses zero CPU (the message loop blocks on
 `GetMessageW`, and the icon worker is not even started until an icon is
-requested). Idle working set is 9.65 MB, matching the previous 9.4 MB
-baseline within noise. The active-query figure now includes the bounded icon
-cache (≤256 shell icons), the cached back buffer and the sectioned result
-strings; it remains far below Electron/WebView launchers.
+requested). Idle working set is 9.62 MB, matching the 9.4 MB baseline within
+noise. The active-query figure includes the bounded icon cache, the cached
+back buffer, sectioned result strings and the shell extension modules loaded
+for genuine icons; private bytes stay under 9 MB.
 
 ## Everything IPC note
 

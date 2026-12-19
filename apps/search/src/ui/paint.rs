@@ -114,7 +114,7 @@ impl App {
             self.layout.header_rule_y,
             client.right - self.s(14),
             self.layout.header_rule_y,
-            self.palette.border,
+            self.palette.rule,
             1,
         );
 
@@ -218,7 +218,7 @@ impl App {
         x += paint.text_width(self.fonts.section, &count_text) + self.s(10);
         let right = rect.right - self.s(18);
         if right > x {
-            paint.line(x, mid, right, mid, self.palette.border, 1);
+            paint.line(x, mid, right, mid, self.palette.rule, 1);
         }
     }
 
@@ -246,7 +246,7 @@ impl App {
     fn paint_footer(&self, paint: &Paint) {
         let footer = self.layout.footer;
         paint.fill(footer, self.palette.footer_bg);
-        paint.line(footer.left, footer.top, footer.right, footer.top, self.palette.border, 1);
+        paint.line(footer.left, footer.top, footer.right, footer.top, self.palette.rule, 1);
         let pad = self.s(14);
         let chip_h = self.s(18);
         let chip_y = footer.top + (footer.h() - chip_h) / 2;
@@ -267,7 +267,7 @@ impl App {
                 if active {
                     self.palette.accent
                 } else {
-                    self.palette.surface_alt
+                    self.palette.chip_bg
                 },
             );
             paint.text(
@@ -344,7 +344,7 @@ impl App {
                 if active {
                     self.palette.accent
                 } else {
-                    self.palette.surface_alt
+                    self.palette.chip_bg
                 },
             );
             if !active {

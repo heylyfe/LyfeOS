@@ -37,13 +37,15 @@ cobalt `#1845F5`, sky `#A6C9F5`, lilac `#C4B5ED`. All values below are from
 | `accent_text` | `#FFFFFF` | `#101014` |
 | `sky` | `#A6C9F5` | `#5B7FC4` |
 | `lilac` | `#C4B5ED` | `#C4B5ED` |
-| `selection` | `#E9EEFD` | `#262B45` |
+| `selection` | `#DEDEF8` | `#2A2E4E` |
 | `selection_bar` | `#1845F5` | `#7C93FF` |
 | badge bg (app / set / file) | `#E4EAFE` / `#EFE9FA` / `#E2EEFB` | `#2A2F4A` / `#332B45` / `#23334A` |
 | badge fg (app / set / file) | `#1845F5` / `#6B4FA8` / `#2D5C8F` | `#9FB0FF` / `#D2C4F2` / `#9BC4EE` |
 | `input_bg` | `#FFFFFF` | `#1E1E24` |
 | `footer_bg` | `#EFEFEA` | `#1B1B20` |
-| `scroll` | `#D4D4CB` | `#3A3A44` |
+| `scroll` | `#CCC4DC` | `#66617A` |
+| `rule` | `#C7D6E6` | `#5E596F` |
+| `chip_bg` | `#D9E3ED` | `#403E4D` |
 
 High contrast derives every token from `GetSysColor` (window, window text,
 highlight, button face) — never from the brand palette. Theme resolution:
@@ -95,6 +97,11 @@ Genuine Windows shell icons first, original GDI geometry as the fallback
 - **Fallbacks** while an icon is pending or unavailable: app initial on a
   tinted tile, slider glyph for settings, page outline for files, folder
   silhouette.
+- **Contrast wells**: each icon bitmap is classified by average luminance on
+  the worker thread. Only a light monochrome icon on a light surface (or a
+  dark one on a dark surface) gets a subtle contrasting rounded well behind
+  it; everything else stays icon-only. This keeps the layout identical while
+  making shell icons legible.
 - **Seal** (top-left of the input row): cobalt rounded square with an
   antialiased magnifier raster (`glyph::magnifier`, supersampled in Rust,
   cached per DPI/color) — ring, balanced stroke and rounded handle, no image
@@ -102,6 +109,9 @@ Genuine Windows shell icons first, original GDI geometry as the fallback
 - **Badges**: `APP` / `SET` / `FILE` / `DIR` uppercase micro-text on tinted
   pills at the right edge of each row — meaning is never carried by color
   alone.
+- **Shared pastel accents**: the sky/lilac tokens tint hairline rules, the
+  scroll thumb, inactive chips and the selection wash at low strength; the
+  layout and the cobalt accent hierarchy are unchanged.
 
 ## Sections and Best match
 

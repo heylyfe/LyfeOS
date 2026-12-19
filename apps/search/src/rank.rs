@@ -112,6 +112,63 @@ pub fn normalize_app_title(title: &str) -> String {
     without_suffix.to_string()
 }
 
+/// Normalize a raw query for exact-match comparison: trim, strip one layer of
+/// surrounding quotes, lowercase, and unify path separators to backslash.
+pub fn normalize_query(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let unquoted = if trimmed.len() >= 2 {
+        let bytes = trimmed.as_bytes();
+        let first = bytes[0];
+        let last = bytes[bytes.len() - 1];
+        if (first == b'"' && last == b'"') || (first == b'\'' && last == b'\'') {
+            &trimmed[1..trimmed.len() - 1]
+        } else {
+            trimmed
+        }
+    } else {
+        trimmed
+    };
+    unquoted.to_lowercase().replace('/', "\\")
+}
+
+/// Explicit-match boost shared by every file provider: a full-path, file-name,
+/// stem or extension match should outrank a merely fuzzy one.
+pub fn exact_match_boost(path: &Path, name: &str, raw_query: &str) -> i64 {
+    let normalized = normalize_query(raw_query);
+    if normalized.is_empty() {
+        return 0;
+    }
+    let last_component = normalized.rsplit('\\').next().unwrap_or(&normalized);
+    let query_extension = Path::new(last_component)
+        .extension()
+        .map(|ext| ext.to_string_lossy().to_lowercase());
+    let mut boost = 0i64;
+    let full_path = path.to_string_lossy().to_lowercase().replace('/', "\\");
+    if full_path == normalized {
+        boost = boost.saturating_add(900);
+    }
+    let name_lower = name.to_lowercase();
+    if name_lower == normalized || name_lower == last_component {
+        boost = boost.saturating_add(700);
+    }
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if stem == normalized {
+        boost = boost.saturating_add(500);
+    }
+    if let (Some(query_ext), Some(file_ext)) = (
+        query_extension,
+        path.extension().map(|e| e.to_string_lossy().to_lowercase()),
+    ) {
+        if query_ext == file_ext {
+            boost = boost.saturating_add(250);
+        }
+    }
+    boost
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

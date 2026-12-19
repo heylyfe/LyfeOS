@@ -9,6 +9,8 @@ use std::ops::Range;
 use search_core::model::{SearchHit, Source};
 
 use super::glyph::Raster;
+use super::icon_cache::IconEntry;
+use super::icon_tone;
 use super::win32::*;
 
 pub const PAPER: u32 = rgb(0xF5, 0xF5, 0xF2);
@@ -51,6 +53,10 @@ pub struct Palette {
     pub footer_bg: u32,
     pub scroll: u32,
     pub shadow: u32,
+    /// Hairline rules, tinted with the shared pastel palette.
+    pub rule: u32,
+    /// Inactive chips and small controls.
+    pub chip_bg: u32,
 }
 
 impl Palette {
@@ -66,7 +72,7 @@ impl Palette {
             accent_text: rgb(0xFF, 0xFF, 0xFF),
             sky: SKY,
             lilac: LILAC,
-            selection: rgb(0xE9, 0xEE, 0xFD),
+            selection: mix(rgb(0xE9, 0xEE, 0xFD), LILAC, 0.28),
             selection_bar: COBALT,
             badge_app_bg: rgb(0xE4, 0xEA, 0xFE),
             badge_set_bg: rgb(0xEF, 0xE9, 0xFA),
@@ -76,8 +82,10 @@ impl Palette {
             badge_file_fg: rgb(0x2D, 0x5C, 0x8F),
             input_bg: rgb(0xFF, 0xFF, 0xFF),
             footer_bg: rgb(0xEF, 0xEF, 0xEA),
-            scroll: rgb(0xD4, 0xD4, 0xCB),
+            scroll: mix(rgb(0xD4, 0xD4, 0xCB), LILAC, 0.50),
             shadow: rgb(0x00, 0x00, 0x00),
+            rule: mix(rgb(0xE2, 0xE2, 0xDB), SKY, 0.45),
+            chip_bg: mix(rgb(0xEF, 0xEF, 0xEA), SKY, 0.30),
         }
     }
 
@@ -93,7 +101,7 @@ impl Palette {
             accent_text: rgb(0x10, 0x10, 0x14),
             sky: rgb(0x5B, 0x7F, 0xC4),
             lilac: LILAC,
-            selection: rgb(0x26, 0x2B, 0x45),
+            selection: rgb(0x2A, 0x2E, 0x4E),
             selection_bar: rgb(0x7C, 0x93, 0xFF),
             badge_app_bg: rgb(0x2A, 0x2F, 0x4A),
             badge_set_bg: rgb(0x33, 0x2B, 0x45),
@@ -103,8 +111,10 @@ impl Palette {
             badge_file_fg: rgb(0x9B, 0xC4, 0xEE),
             input_bg: rgb(0x1E, 0x1E, 0x24),
             footer_bg: rgb(0x1B, 0x1B, 0x20),
-            scroll: rgb(0x3A, 0x3A, 0x44),
+            scroll: mix(rgb(0x3A, 0x3A, 0x44), LILAC, 0.32),
             shadow: rgb(0x00, 0x00, 0x00),
+            rule: mix(rgb(0x32, 0x32, 0x3A), LILAC, 0.30),
+            chip_bg: mix(rgb(0x24, 0x24, 0x2B), LILAC, 0.18),
         }
     }
 
@@ -136,6 +146,8 @@ impl Palette {
             footer_bg: window,
             scroll: text,
             shadow: text,
+            rule: text,
+            chip_bg: sys_color(COLOR_BTNFACE),
         }
     }
 
@@ -277,9 +289,8 @@ impl Paint {
 
     pub fn fill(&self, rect: RECT, color: u32) {
         unsafe {
-            let brush = CreateSolidBrush(color);
-            FillRect(self.hdc, &rect, brush);
-            DeleteObject(brush);
+            SetDCBrushColor(self.hdc, color);
+            FillRect(self.hdc, &rect, GetStockObject(DC_BRUSH));
         }
     }
 
@@ -289,14 +300,14 @@ impl Paint {
             return;
         }
         unsafe {
-            let brush = CreateSolidBrush(color);
+            let brush = GetStockObject(DC_BRUSH);
             let pen = GetStockObject(NULL_PEN);
+            SetDCBrushColor(self.hdc, color);
             let old_brush = SelectObject(self.hdc, brush);
             let old_pen = SelectObject(self.hdc, pen);
             RoundRect(self.hdc, rect.left, rect.top, rect.right, rect.bottom, radius, radius);
             SelectObject(self.hdc, old_brush);
             SelectObject(self.hdc, old_pen);
-            DeleteObject(brush);
         }
     }
 
@@ -312,37 +323,62 @@ impl Paint {
         }
         unsafe {
             let brush = GetStockObject(NULL_BRUSH);
-            let pen = CreatePen(PS_SOLID, width, color);
             let old_brush = SelectObject(self.hdc, brush);
-            let old_pen = SelectObject(self.hdc, pen);
-            RoundRect(self.hdc, rect.left, rect.top, rect.right, rect.bottom, radius, radius);
+            if width <= 1 {
+                SetDCPenColor(self.hdc, color);
+                let pen = GetStockObject(DC_PEN);
+                let old_pen = SelectObject(self.hdc, pen);
+                RoundRect(self.hdc, rect.left, rect.top, rect.right, rect.bottom, radius, radius);
+                SelectObject(self.hdc, old_pen);
+            } else {
+                let pen = CreatePen(PS_SOLID, width, color);
+                let old_pen = SelectObject(self.hdc, pen);
+                RoundRect(self.hdc, rect.left, rect.top, rect.right, rect.bottom, radius, radius);
+                SelectObject(self.hdc, old_pen);
+                DeleteObject(pen);
+            }
             SelectObject(self.hdc, old_brush);
-            SelectObject(self.hdc, old_pen);
-            DeleteObject(pen);
         }
     }
 
     pub fn line(&self, x1: i32, y1: i32, x2: i32, y2: i32, color: u32, width: i32) {
         unsafe {
-            let pen = CreatePen(PS_SOLID, width, color);
-            let old = SelectObject(self.hdc, pen);
-            MoveToEx(self.hdc, x1, y1, std::ptr::null_mut());
-            LineTo(self.hdc, x2, y2);
-            SelectObject(self.hdc, old);
-            DeleteObject(pen);
+            if width <= 1 {
+                SetDCPenColor(self.hdc, color);
+                let pen = GetStockObject(DC_PEN);
+                let old = SelectObject(self.hdc, pen);
+                MoveToEx(self.hdc, x1, y1, std::ptr::null_mut());
+                LineTo(self.hdc, x2, y2);
+                SelectObject(self.hdc, old);
+            } else {
+                let pen = CreatePen(PS_SOLID, width, color);
+                let old = SelectObject(self.hdc, pen);
+                MoveToEx(self.hdc, x1, y1, std::ptr::null_mut());
+                LineTo(self.hdc, x2, y2);
+                SelectObject(self.hdc, old);
+                DeleteObject(pen);
+            }
         }
     }
 
     pub fn rect_outline(&self, rect: RECT, color: u32, width: i32) {
-        let pen = unsafe { CreatePen(PS_SOLID, width, color) };
-        let brush = unsafe { GetStockObject(NULL_BRUSH) };
         unsafe {
-            let old_pen = SelectObject(self.hdc, pen);
+            let brush = GetStockObject(NULL_BRUSH);
             let old_brush = SelectObject(self.hdc, brush);
-            Rectangle(self.hdc, rect.left, rect.top, rect.right, rect.bottom);
-            SelectObject(self.hdc, old_pen);
+            if width <= 1 {
+                SetDCPenColor(self.hdc, color);
+                let pen = GetStockObject(DC_PEN);
+                let old_pen = SelectObject(self.hdc, pen);
+                Rectangle(self.hdc, rect.left, rect.top, rect.right, rect.bottom);
+                SelectObject(self.hdc, old_pen);
+            } else {
+                let pen = CreatePen(PS_SOLID, width, color);
+                let old_pen = SelectObject(self.hdc, pen);
+                Rectangle(self.hdc, rect.left, rect.top, rect.right, rect.bottom);
+                SelectObject(self.hdc, old_pen);
+                DeleteObject(pen);
+            }
             SelectObject(self.hdc, old_brush);
-            DeleteObject(pen);
         }
     }
 
@@ -409,30 +445,55 @@ impl Paint {
         let chars: Vec<char> = text.chars().collect();
         let mut index = 0usize;
         let mut cursor_x = x;
-        while index < chars.len() {
-            let matched = ranges.iter().any(|r| (r.start as usize) <= index && index < r.end as usize);
-            let mut end = index + 1;
-            while end < chars.len() {
-                let next = ranges.iter().any(|r| (r.start as usize) <= end && end < r.end as usize);
-                if next != matched {
+        unsafe {
+            let old_font = SelectObject(self.hdc, font);
+            SetTextColor(self.hdc, color);
+            SetBkMode(self.hdc, TRANSPARENT);
+            while index < chars.len() {
+                let matched = ranges
+                    .iter()
+                    .any(|r| (r.start as usize) <= index && index < r.end as usize);
+                let mut end = index + 1;
+                while end < chars.len() {
+                    let next = ranges
+                        .iter()
+                        .any(|r| (r.start as usize) <= end && end < r.end as usize);
+                    if next != matched {
+                        break;
+                    }
+                    end += 1;
+                }
+                let segment: String = chars[index..end].iter().collect();
+                let units: Vec<u16> = segment.encode_utf16().collect();
+                let mut size = SIZE::default();
+                GetTextExtentPoint32W(self.hdc, units.as_ptr(), units.len() as i32, &mut size);
+                if cursor_x + size.cx > max_x {
+                    // Ellipsis for the remainder.
+                    let ellipsis: Vec<u16> = "…".encode_utf16().collect();
+                    let mut ellipsis_size = SIZE::default();
+                    GetTextExtentPoint32W(
+                        self.hdc,
+                        ellipsis.as_ptr(),
+                        ellipsis.len() as i32,
+                        &mut ellipsis_size,
+                    );
+                    if max_x - cursor_x > ellipsis_size.cx {
+                        TextOutW(
+                            self.hdc,
+                            cursor_x,
+                            y,
+                            ellipsis.as_ptr(),
+                            ellipsis.len() as i32,
+                        );
+                    }
                     break;
                 }
-                end += 1;
+                SetTextColor(self.hdc, if matched { match_color } else { color });
+                TextOutW(self.hdc, cursor_x, y, units.as_ptr(), units.len() as i32);
+                cursor_x += size.cx;
+                index = end;
             }
-            let segment: String = chars[index..end].iter().collect();
-            let width = self.text_width(font, &segment);
-            if cursor_x + width > max_x {
-                // Ellipsis for the remainder.
-                let ellipsis = "…";
-                let remaining = max_x - cursor_x;
-                if remaining > self.text_width(font, ellipsis) {
-                    self.text_at(font, ellipsis, cursor_x, y, color);
-                }
-                return;
-            }
-            self.text_at(font, &segment, cursor_x, y, if matched { match_color } else { color });
-            cursor_x += width;
-            index = end;
+            SelectObject(self.hdc, old_font);
         }
     }
 }
@@ -583,7 +644,7 @@ pub fn draw_row(
     hit: &SearchHit,
     selected: bool,
     focused: bool,
-    shell_icon: HICON,
+    shell: Option<IconEntry>,
 ) {
     let s = |v: i32| paint.s(v);
     if selected {
@@ -599,22 +660,41 @@ pub fn draw_row(
     }
 
     let icon = RECT::new(rect.left + s(14), rect.top + (rect.h() - s(26)) / 2, s(26), s(26));
-    if shell_icon != 0 {
-        unsafe {
-            DrawIconEx(
-                paint.hdc,
-                icon.left,
-                icon.top,
-                shell_icon,
-                icon.w(),
-                icon.h(),
-                0,
-                0,
-                DI_NORMAL,
-            );
+    match shell.filter(|entry| entry.icon != 0) {
+        Some(entry) => {
+            let well = if paint.theme == Theme::HighContrast {
+                None
+            } else {
+                icon_tone::well(
+                    entry.tone,
+                    paint.theme == Theme::Dark,
+                    paint.palette.text,
+                    paint.palette.bg,
+                    paint.palette.surface_alt,
+                )
+            };
+            let target = match well {
+                Some(color) => {
+                    paint.fill_round(icon, s(7), color);
+                    icon.inset(s(3))
+                }
+                None => icon,
+            };
+            unsafe {
+                DrawIconEx(
+                    paint.hdc,
+                    target.left,
+                    target.top,
+                    entry.icon,
+                    target.w(),
+                    target.h(),
+                    0,
+                    0,
+                    DI_NORMAL,
+                );
+            }
         }
-    } else {
-        draw_source_icon(paint, fonts, icon, hit.source(), &hit.item.title);
+        None => draw_source_icon(paint, fonts, icon, hit.source(), &hit.item.title),
     }
 
     let badge_text = hit.source().badge();
@@ -679,8 +759,49 @@ pub fn draw_row(
         DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS,
     );
 }
-/// Empty state: restrained ASCII cat, a short line of guidance and sample
-/// queries. Static art only.
+#[cfg(test)]
+mod smoke_tests {
+    use super::*;
+    use search_core::model::{Action, SearchHit, SearchItem};
+
+    #[test]
+    fn draw_row_does_not_crash() {
+        unsafe {
+            let screen = GetDC(0);
+            assert_ne!(screen, 0);
+            let hdc = CreateCompatibleDC(screen);
+            let bitmap = CreateCompatibleBitmap(screen, 500, 60);
+            let old = SelectObject(hdc, bitmap);
+            let fonts = Fonts::create(96);
+            let hit = SearchHit {
+                item: SearchItem::new(
+                    "x",
+                    "Display settings",
+                    r"Setting · Display · C:\Windows",
+                    Source::Setting,
+                    Action::OpenUri("ms-settings:display".into()),
+                ),
+                score: 100,
+                ranges: vec![0..7],
+            };
+            for theme in [Theme::Light, Theme::Dark, Theme::HighContrast] {
+                let paint = Paint {
+                    hdc,
+                    dpi: 96,
+                    palette: Palette::for_theme(theme),
+                    theme,
+                };
+                draw_row(&paint, &fonts, RECT::new(0, 0, 500, 46), &hit, true, true, None);
+                draw_row(&paint, &fonts, RECT::new(0, 0, 500, 46), &hit, false, false, None);
+            }
+            SelectObject(hdc, old);
+            DeleteObject(bitmap);
+            DeleteDC(hdc);
+            ReleaseDC(0, screen);
+        }
+    }
+}
+
 pub fn draw_empty(paint: &Paint, fonts: &Fonts, area: RECT, everything: bool) {
     let s = |v: i32| paint.s(v);
     let lines = [

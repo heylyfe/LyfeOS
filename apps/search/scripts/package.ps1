@@ -242,7 +242,8 @@ $lightScript = @"
 wait 300
 screenshot $shotDir\01-empty.bmp
 type display
-wait 250
+waitfor selected.icon == shell 3000
+wait 100
 screenshot $shotDir\02-list.bmp
 key down
 key tab
@@ -270,7 +271,8 @@ $darkConfigPath = Join-Path $workDir 'config-dark.txt'
 $darkScript = @"
 wait 300
 type display
-wait 250
+waitfor selected.icon == shell 3000
+wait 100
 screenshot $shotDir\05-dark.bmp
 quit
 "@
@@ -283,7 +285,8 @@ foreach ($dpi in 150, 200) {
     $dpiScript = @"
 wait 300
 type display
-wait 250
+waitfor selected.icon == shell 3000
+wait 100
 screenshot $shotDir\$dpiName.bmp
 quit
 "@

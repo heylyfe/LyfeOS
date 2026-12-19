@@ -15,10 +15,11 @@ use std::sync::mpsc;
 
 use search_core::model::{Action, SearchHit, Source};
 
+use super::icon_tone::{self, Tone};
 use super::icons::{extract, IconKey};
 use super::win32::*;
 
-pub const MAX_ICONS: usize = 256;
+pub const MAX_ICONS: usize = 128;
 pub const MAX_PENDING: usize = 64;
 
 struct IconRequest {
@@ -29,11 +30,19 @@ struct IconRequest {
 pub struct IconReady {
     pub cache_key: String,
     pub icon: HICON,
+    pub tone: Tone,
+}
+
+/// A cached icon and the tone computed from its pixels.
+#[derive(Clone, Copy, Debug)]
+pub struct IconEntry {
+    pub icon: HICON,
+    pub tone: Tone,
 }
 
 pub struct IconCache {
     hwnd: HWND,
-    entries: HashMap<String, HICON>,
+    entries: HashMap<String, IconEntry>,
     order: VecDeque<String>,
     pending: HashSet<String>,
     sender: Option<mpsc::Sender<IconRequest>>,
@@ -68,9 +77,11 @@ impl IconCache {
                 }
                 while let Ok(request) = receiver.recv() {
                     let icon = extract(&request.key);
+                    let tone = tone_of(icon);
                     let ready = Box::new(IconReady {
                         cache_key: request.key.cache_key(),
                         icon,
+                        tone,
                     });
                     let pointer = Box::into_raw(ready);
                     let posted = unsafe { PostMessageW(hwnd, WM_APP_ICON, 0, pointer as isize) } != 0;
@@ -102,12 +113,15 @@ impl IconCache {
         self.pending.len()
     }
 
-    /// Cached icon for a hit, or 0. Never blocks.
-    pub fn get_for_hit(&self, hit: &SearchHit) -> HICON {
-        match key_for_hit(hit) {
-            Some(key) => self.entries.get(&key.cache_key()).copied().unwrap_or(0),
-            None => 0,
-        }
+    /// Cached icon for a hit, or None. Never blocks.
+    pub fn get_for_hit(&self, hit: &SearchHit) -> Option<IconEntry> {
+        let key = key_for_hit(hit)?;
+        self.entries.get(&key.cache_key()).copied()
+    }
+
+    /// Tone of the cached icon for a hit (diagnostics/tests).
+    pub fn tone_for_hit(&self, hit: &SearchHit) -> Option<Tone> {
+        self.get_for_hit(hit).map(|entry| entry.tone)
     }
 
     /// Queue icons for a result list, in display order. Requests beyond the
@@ -151,13 +165,19 @@ impl IconCache {
             let Some(oldest) = self.order.pop_front() else {
                 break;
             };
-            if let Some(icon) = self.entries.remove(&oldest) {
-                if icon != 0 {
-                    unsafe { DestroyIcon(icon) };
+            if let Some(entry) = self.entries.remove(&oldest) {
+                if entry.icon != 0 {
+                    unsafe { DestroyIcon(entry.icon) };
                 }
             }
         }
-        self.entries.insert(ready.cache_key.clone(), ready.icon);
+        self.entries.insert(
+            ready.cache_key.clone(),
+            IconEntry {
+                icon: ready.icon,
+                tone: ready.tone,
+            },
+        );
         self.order.push_back(ready.cache_key);
     }
 
@@ -175,13 +195,76 @@ impl Drop for IconCache {
             let _ = worker.join();
         }
         unsafe {
-            for (_, icon) in self.entries.drain() {
-                if icon != 0 {
-                    DestroyIcon(icon);
+            for (_, entry) in self.entries.drain() {
+                if entry.icon != 0 {
+                    DestroyIcon(entry.icon);
                 }
             }
         }
         self.order.clear();
+    }
+}
+
+/// Classify an icon's tone by drawing it into a 32x32 DIB and inspecting the
+/// pixels. Runs on the icon worker thread; failure is not fatal (Neutral).
+fn tone_of(icon: HICON) -> Tone {
+    if icon == 0 {
+        return Tone::Neutral;
+    }
+    icon_pixels(icon)
+        .map(|pixels| icon_tone::classify(&pixels))
+        .unwrap_or(Tone::Neutral)
+}
+
+fn icon_pixels(icon: HICON) -> Option<Vec<u8>> {
+    const SIZE: i32 = 32;
+    unsafe {
+        let screen = GetDC(0);
+        if screen == 0 {
+            return None;
+        }
+        let hdc = CreateCompatibleDC(screen);
+        let mut bmi = BITMAPINFO::default();
+        bmi.bmiHeader = BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: SIZE,
+            biHeight: -SIZE,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..Default::default()
+        };
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        let bitmap = CreateDIBSection(screen, &bmi, 0, &mut bits, 0, 0);
+        let mut result = None;
+        if hdc != 0 && bitmap != 0 && !bits.is_null() {
+            let old = SelectObject(hdc, bitmap);
+            // Sentinel background: GDI does not preserve the icon's alpha
+            // channel in a DIB, so anything still equal to the sentinel after
+            // DrawIconEx was transparent.
+            const SENTINEL: u32 = 0x0003_0201; // COLORREF(1,2,3) => B=3,G=2,R=1
+            let brush = CreateSolidBrush(SENTINEL);
+            let full = RECT::new(0, 0, SIZE, SIZE);
+            FillRect(hdc, &full, brush);
+            DeleteObject(brush);
+            DrawIconEx(hdc, 0, 0, icon, SIZE, SIZE, 0, 0, DI_NORMAL);
+            let mut pixels =
+                std::slice::from_raw_parts(bits as *const u8, (SIZE * SIZE * 4) as usize).to_vec();
+            for pixel in pixels.chunks_exact_mut(4) {
+                let transparent = pixel[0] == 3 && pixel[1] == 2 && pixel[2] == 1;
+                pixel[3] = if transparent { 0 } else { 255 };
+            }
+            result = Some(pixels);
+            SelectObject(hdc, old);
+        }
+        if bitmap != 0 {
+            DeleteObject(bitmap);
+        }
+        if hdc != 0 {
+            DeleteDC(hdc);
+        }
+        ReleaseDC(0, screen);
+        result
     }
 }
 

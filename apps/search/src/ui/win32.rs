@@ -62,6 +62,7 @@ pub const WM_THEMECHANGED: u32 = 0x031A;
 pub const WM_COPYDATA: u32 = 0x004A;
 pub const WM_APP: u32 = 0x8000;
 pub const WM_USER: u32 = 0x0400;
+pub const WM_SETREDRAW: u32 = 0x000B;
 
 // App-private messages.
 pub const WM_APP_TRAY: u32 = WM_APP + 10;
@@ -163,6 +164,7 @@ pub const LB_SETCURSEL: u32 = 0x0186;
 pub const LB_GETCURSEL: u32 = 0x0188;
 pub const LB_GETCOUNT: u32 = 0x018B;
 pub const LB_GETTOPINDEX: u32 = 0x018E;
+pub const LB_INITSTORAGE: u32 = 0x01A8;
 pub const LB_SETTOPINDEX: u32 = 0x0197;
 pub const LB_SETITEMHEIGHT: u32 = 0x01A0;
 
@@ -195,6 +197,8 @@ pub const NULL_BRUSH: i32 = 5;
 pub const NULL_PEN: i32 = 8;
 pub const WHITE_BRUSH: i32 = 0;
 pub const BLACK_BRUSH: i32 = 4;
+pub const DC_BRUSH: i32 = 18;
+pub const DC_PEN: i32 = 19;
 pub const BI_RGB: u32 = 0;
 
 pub const FW_NORMAL: i32 = 400;
@@ -620,6 +624,9 @@ extern "system" {
     pub fn SetTextColor(hdc: HDC, color: u32) -> u32;
     pub fn SetBkMode(hdc: HDC, mode: i32) -> i32;
     pub fn SetBkColor(hdc: HDC, color: u32) -> u32;
+    pub fn SetDCBrushColor(hdc: HDC, color: u32) -> u32;
+    pub fn SetDCPenColor(hdc: HDC, color: u32) -> u32;
+    pub fn GetIconInfo(icon: HICON, info: *mut ICONINFO) -> i32;
     pub fn CreateFontW(
         height: i32,
         width: i32,

@@ -9,9 +9,11 @@ prototype** (P0), not yet an integrated OS component.
 - Native Win32 UI (no Chromium/WebView), solid surfaces, no animation.
 - Genuine Windows shell icons for apps, file types and folders, extracted
   asynchronously into a bounded LRU cache; original GDI glyphs are the
-  fallback until an icon arrives.
+  fallback until an icon arrives, and a subtle contrast well is added only
+  when a monochrome icon would otherwise disappear.
 - Sectioned results (Apps → Settings → Folders → Files, empty sections
-  omitted) with an adaptive **Best match** section for exact file queries.
+  omitted) with an adaptive **Best match** section for exact file queries;
+  exact filename/path/extension matches get explicit ranking boosts.
 - File search uses a running [Everything](https://www.voidtools.com/) index
   when present (documented WM_COPYDATA IPC, nothing bundled); otherwise a
   bounded, cancellable quick scan runs only while a query is active.
@@ -200,8 +202,11 @@ cargo bench --bench search_bench   # prints Markdown benchmark tables
   window is created but never shown (`--show` exists only for explicit manual
   demos), and screenshots render offscreen. Scripted runs use a per-process
   instance name; the suite is still run serially for stable timing.
-- Verified on this checkout (2026-12-19, cargo 1.99.1): `cargo test` → 147
-  passed, 0 failed (86 lib + 51 UI/bin + 5 Everything IPC + 5 end-to-end GUI).
+- Verified on this checkout (2026-12-19, cargo 1.99.1): `cargo test` → 186
+  passed, 0 failed (91 core + 79 UI + 5 Everything IPC + 5 GUI + 1 keyboard
+  navigation GUI + 5 ranking edge cases). Headless query latency p50 2 ms /
+  p95 4 ms; hidden idle 9.62 MB working set at 0% CPU (see
+  [BENCHMARKS.md](BENCHMARKS.md)).
 
 ## Packaging
 

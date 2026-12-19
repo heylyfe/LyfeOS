@@ -79,25 +79,6 @@ pub enum FileUpdate {
     },
 }
 
-/// Normalize a raw query for exact-match comparison: trim, strip one layer of
-/// surrounding quotes, lowercase, and unify path separators to backslash.
-fn normalize_query(raw: &str) -> String {
-    let trimmed = raw.trim();
-    let unquoted = if trimmed.len() >= 2 {
-        let bytes = trimmed.as_bytes();
-        let first = bytes[0];
-        let last = bytes[bytes.len() - 1];
-        if (first == b'"' && last == b'"') || (first == b'\'' && last == b'\'') {
-            &trimmed[1..trimmed.len() - 1]
-        } else {
-            trimmed
-        }
-    } else {
-        trimmed
-    };
-    unquoted.to_lowercase().replace('/', "\\")
-}
-
 /// The file half of the search, detached from the catalog so it can run on a
 /// worker thread. Everything IPC is shared through an `Arc`.
 #[derive(Clone)]
@@ -256,15 +237,6 @@ impl FileSearcher {
     fn rank_files(&self, files: Vec<FileHit>, query: &Query) -> Vec<SearchHit> {
         let tokens = query.local_tokens();
         let matcher = Matcher::new(&tokens);
-        let normalized_query = normalize_query(query.raw());
-        let query_last_component = normalized_query
-            .rsplit('\\')
-            .next()
-            .unwrap_or(&normalized_query)
-            .to_string();
-        let query_extension = std::path::Path::new(&query_last_component)
-            .extension()
-            .map(|ext| ext.to_string_lossy().to_lowercase());
         let mut seen = std::collections::HashSet::new();
         let mut hits: Vec<SearchHit> = Vec::new();
         for file in files {
@@ -297,37 +269,7 @@ impl FileSearcher {
             };
             // Exact-match boosts: an explicit exact hit should outrank a merely
             // fuzzy one, even when the fuzzy matcher scored the other higher.
-            let mut boost = 0i64;
-            let full_path_normalized = file
-                .path
-                .to_string_lossy()
-                .to_lowercase()
-                .replace('/', "\\");
-            let name_lower = name.to_lowercase();
-            if full_path_normalized == normalized_query {
-                boost = boost.saturating_add(900);
-            }
-            if name_lower == normalized_query || name_lower == query_last_component {
-                boost = boost.saturating_add(700);
-            }
-            let stem_lower = file
-                .path
-                .file_stem()
-                .map(|s| s.to_string_lossy().to_lowercase())
-                .unwrap_or_default();
-            if !normalized_query.is_empty() && stem_lower == normalized_query {
-                boost = boost.saturating_add(500);
-            }
-            if let (Some(qext), Some(fext)) = (
-                &query_extension,
-                file.path
-                    .extension()
-                    .map(|e| e.to_string_lossy().to_lowercase()),
-            ) {
-                if qext == &fext {
-                    boost = boost.saturating_add(250);
-                }
-            }
+            let boost = crate::rank::exact_match_boost(&file.path, &name, query.raw());
             let score = base_score
                 .saturating_add(boost)
                 .saturating_sub(crate::rank::path_penalty(&file.path));

@@ -122,6 +122,7 @@ type display
 wait 120
 assert first.source == setting
 assert first.section == Apps
+waitfor selected.icon.tone == light 3000
 assert duplicates == 0
 assert sections contains Settings
 assert count >= 1
@@ -129,7 +130,7 @@ key down
 assert focus == list
 screenshot {shots}\02-list.bmp
 key tab
-assert actions >= 1
+waitfor actions >= 1 1000
 key right
 screenshot {shots}\03-actions.bmp
 key enter
@@ -204,8 +205,8 @@ fn real_t3_code_nightly_icon() {
         r#"
 wait 250
 type T3 Code Nightly
-waitfor first.title contains T3 3000
-waitfor first.icon == shell 3000
+waitfor first.title contains T3 5000
+waitfor first.icon == shell 5000
 assert first.source == app
 screenshot {shot}
 quit

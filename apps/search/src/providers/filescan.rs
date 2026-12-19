@@ -106,6 +106,7 @@ pub fn scan(config: &FileScanConfig, query: &Query, cancel: &CancelToken) -> Sca
         };
     }
     let matcher = Arc::new(Matcher::new(&tokens));
+    let query_raw = query.raw().to_string();
 
     let mut dirs = VecDeque::new();
     for root in &config.roots {
@@ -142,8 +143,9 @@ pub fn scan(config: &FileScanConfig, query: &Query, cancel: &CancelToken) -> Sca
             let matcher = Arc::clone(&matcher);
             let config = config.clone();
             let cancel = cancel.clone();
+            let query_raw = query_raw.clone();
             scope.spawn(move || {
-                worker(&shared, &matcher, &config, &cancel, start);
+                worker(&shared, &matcher, &config, &cancel, start, &query_raw);
             });
         }
     });
@@ -179,7 +181,14 @@ pub fn scan(config: &FileScanConfig, query: &Query, cancel: &CancelToken) -> Sca
     }
 }
 
-fn worker(shared: &Shared, matcher: &Matcher, config: &FileScanConfig, cancel: &CancelToken, start: Instant) {
+fn worker(
+    shared: &Shared,
+    matcher: &Matcher,
+    config: &FileScanConfig,
+    cancel: &CancelToken,
+    start: Instant,
+    query_raw: &str,
+) {
     loop {
         if shared.stopping() {
             return;
@@ -207,7 +216,7 @@ fn worker(shared: &Shared, matcher: &Matcher, config: &FileScanConfig, cancel: &
         let Some((dir, depth)) = dir else {
             return;
         };
-        walk_dir(shared, matcher, config, cancel, start, &dir, depth);
+        walk_dir(shared, matcher, config, cancel, start, &dir, depth, query_raw);
         let mut queue = match shared.queue.lock() {
             Ok(queue) => queue,
             Err(poisoned) => poisoned.into_inner(),
@@ -228,6 +237,7 @@ fn walk_dir(
     start: Instant,
     dir: &PathBuf,
     depth: usize,
+    query_raw: &str,
 ) {
     if cancel.is_cancelled()
         || start.elapsed() >= config.budget
@@ -280,7 +290,8 @@ fn walk_dir(
                 return;
             }
             let penalty = crate::rank::path_penalty(&path);
-            let score = matched.score.saturating_sub(penalty);
+            let boost = crate::rank::exact_match_boost(&path, &name, query_raw);
+            let score = matched.score.saturating_add(boost).saturating_sub(penalty);
             let hit = SearchHit {
                 score,
                 ranges: matched.ranges,
@@ -289,9 +300,9 @@ fn walk_dir(
                     name,
                     dir.display().to_string(),
                     if is_dir { Source::Folder } else { Source::File },
-                    crate::model::Action::OpenPath(path),
+                    crate::model::Action::OpenPath(path.clone()),
                 )
-                .with_path(None),
+                .with_path(Some(path)),
             };
             let mut hits = match shared.hits.lock() {
                 Ok(hits) => hits,

@@ -33,6 +33,10 @@ pub struct StateDump {
     pub first_file_title: String,
     pub first_section: String,
     pub first_icon: String,
+    pub first_icon_tone: String,
+    pub selected_title: String,
+    pub selected_icon: String,
+    pub selected_icon_tone: String,
     pub sections: String,
     pub best: bool,
     pub duplicate_hits: usize,
@@ -58,6 +62,10 @@ impl Default for StateDump {
             first_file_title: String::new(),
             first_section: String::new(),
             first_icon: String::new(),
+            first_icon_tone: String::new(),
+            selected_title: String::new(),
+            selected_icon: String::new(),
+            selected_icon_tone: String::new(),
             sections: String::new(),
             best: false,
             duplicate_hits: 0,
@@ -125,7 +133,7 @@ fn run(script: &std::path::Path, target: ScriptTarget, log: &Log, failed: &Arc<A
                 Some(vk) => {
                     let focus = unsafe { SendMessageW(target.main, WM_APP_SYNC, 0, 0) } as HWND;
                     unsafe { PostMessageW(focus, WM_KEYDOWN, vk, 1) };
-                    flush(target);
+                    flush(focus);
                     Ok(true)
                 }
                 None => Err(format!("unknown key {rest:?}")),
@@ -147,12 +155,12 @@ fn run(script: &std::path::Path, target: ScriptTarget, log: &Log, failed: &Arc<A
             }
             "toggle" => {
                 unsafe { PostMessageW(target.main, WM_HOTKEY, 1, 0) };
-                flush(target);
+                flush(target.main);
                 Ok(true)
             }
             "deactivate" => {
                 unsafe { PostMessageW(target.main, WM_ACTIVATE, 0, 0) };
-                flush(target);
+                flush(target.main);
                 Ok(true)
             }
             "assert" => {
@@ -208,12 +216,14 @@ fn run(script: &std::path::Path, target: ScriptTarget, log: &Log, failed: &Arc<A
             "dump" => {
                 let d = dump(target);
                 log.write(format!(
-                    "DUMP count={} selected={} query={:?} first={:?}/{:?} file={:?}/{:?} actions={} visible={} focus={}",
+                    "DUMP count={} selected={} query={:?} first={:?}/{:?} selected={:?}/{:?} file={:?}/{:?} actions={} visible={} focus={}",
                     d.count,
                     d.selected,
                     d.query,
                     d.first_title,
                     d.first_source,
+                    d.selected_title,
+                    d.selected_icon_tone,
                     d.file_status,
                     d.file_source,
                     d.actions,
@@ -232,8 +242,10 @@ fn run(script: &std::path::Path, target: ScriptTarget, log: &Log, failed: &Arc<A
     }
 }
 
-fn flush(target: ScriptTarget) {
-    unsafe { SendMessageW(target.main, WM_APP_SYNC, 0, 0) };
+fn flush(target: HWND) {
+    // A synchronous message to the *same* window the input was posted to
+    // guarantees the posted messages were processed before we return.
+    unsafe { SendMessageW(target, WM_APP_SYNC, 0, 0) };
 }
 
 fn type_text(target: ScriptTarget, text: &str) {
@@ -241,7 +253,7 @@ fn type_text(target: ScriptTarget, text: &str) {
     for unit in text.encode_utf16() {
         unsafe { PostMessageW(focus, WM_CHAR, unit as usize, 1) };
     }
-    flush(target);
+    flush(focus);
 }
 
 fn dump(target: ScriptTarget) -> StateDump {
@@ -302,6 +314,10 @@ fn field(dump: &StateDump, name: &str) -> Option<Value> {
         "file.first.title" => Value::Text(dump.first_file_title.clone()),
         "first.section" => Value::Text(dump.first_section.clone()),
         "first.icon" => Value::Text(dump.first_icon.clone()),
+        "first.icon.tone" => Value::Text(dump.first_icon_tone.clone()),
+        "selected.title" => Value::Text(dump.selected_title.clone()),
+        "selected.icon" => Value::Text(dump.selected_icon.clone()),
+        "selected.icon.tone" => Value::Text(dump.selected_icon_tone.clone()),
         "sections" => Value::Text(dump.sections.clone()),
         "best" => Value::Bool(dump.best),
         "duplicates" => Value::Num(dump.duplicate_hits as i64),
@@ -341,6 +357,16 @@ fn evaluate(expr: &str, dump: &StateDump) -> Result<(bool, String), String> {
             (ok, number.to_string())
         }
         Value::Text(text) => {
+            // Allow quoted literals so `assert query == ""` means empty.
+            let expected = expected.trim();
+            let expected = if expected.len() >= 2
+                && ((expected.starts_with('"') && expected.ends_with('"'))
+                    || (expected.starts_with('\'') && expected.ends_with('\'')))
+            {
+                &expected[1..expected.len() - 1]
+            } else {
+                expected
+            };
             let expected_lower = expected.to_ascii_lowercase();
             let text_lower = text.to_ascii_lowercase();
             let ok = match op {

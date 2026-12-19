@@ -850,11 +850,31 @@ impl App {
                 );
             }
             let top = SendMessageW(self.list, LB_GETTOPINDEX, 0, 0) as usize;
+            SendMessageW(self.list, WM_SETREDRAW, 0, 0);
             SendMessageW(self.list, LB_RESETCONTENT, 0, 0);
             if self.grouped.rows.is_empty() {
                 ShowWindow(self.list, SW_HIDE);
             } else {
                 ShowWindow(self.list, SW_SHOW);
+                // One allocation hint instead of repeated listbox growth.
+                let estimate: usize = self
+                    .grouped
+                    .rows
+                    .iter()
+                    .map(|row| match row {
+                        Row::Header { section, .. } => section.label().len() + 16,
+                        Row::Hit { index, .. } => {
+                            let hit = &self.grouped.hits[*index];
+                            hit.item.title.len() + hit.item.subtitle.len() + 8
+                        }
+                    })
+                    .sum();
+                SendMessageW(
+                    self.list,
+                    LB_INITSTORAGE,
+                    self.grouped.rows.len(),
+                    estimate as isize,
+                );
                 for row in &self.grouped.rows {
                     let text = match row {
                         Row::Header { section, count } => {
@@ -869,10 +889,12 @@ impl App {
                     SendMessageW(self.list, LB_ADDSTRING, 0, text.as_ptr() as isize);
                 }
             }
+            SendMessageW(self.list, WM_SETREDRAW, 1, 0);
             SendMessageW(self.list, LB_SETTOPINDEX, top, 0);
             if let Some(row) = self.grouped.row_of_hit(self.selected_hit) {
                 SendMessageW(self.list, LB_SETCURSEL, row, 0);
             }
+            InvalidateRect(self.list, std::ptr::null(), 1);
         }
         self.icons.request_hits(&self.grouped.hits);
     }
@@ -1316,7 +1338,8 @@ impl App {
     }
 
     fn on_char(&mut self, target: HWND, ch: usize, lparam: isize) -> bool {
-        if target == self.list && self.focus() == Focus::List {
+        if target == self.list {
+            // Any character sent to the result list belongs in the search box.
             self.set_focus(Focus::Edit);
             unsafe { SendMessageW(self.edit, WM_CHAR, ch, lparam) };
             return true;
@@ -1473,7 +1496,8 @@ impl App {
             .grouped
             .hits
             .first()
-            .map(|hit| self.icons.get_for_hit(hit) != 0)
+            .and_then(|hit| self.icons.get_for_hit(hit))
+            .map(|entry| entry.icon != 0)
             .unwrap_or(false)
         {
             "shell".to_string()
@@ -1488,6 +1512,26 @@ impl App {
             .collect::<Vec<_>>()
             .join(",");
         out.best = self.grouped.best.is_some();
+        out.first_icon_tone = self
+            .grouped
+            .hits
+            .first()
+            .and_then(|hit| self.icons.tone_for_hit(hit))
+            .map(|tone| format!("{tone:?}").to_ascii_lowercase())
+            .unwrap_or_default();
+        if let Some(hit) = self.grouped.hits.get(self.selected_hit) {
+            out.selected_title = hit.item.title.clone();
+            out.selected_icon = if self.icons.get_for_hit(hit).map(|e| e.icon != 0).unwrap_or(false) {
+                "shell".to_string()
+            } else {
+                "fallback".to_string()
+            };
+            out.selected_icon_tone = self
+                .icons
+                .tone_for_hit(hit)
+                .map(|tone| format!("{tone:?}").to_ascii_lowercase())
+                .unwrap_or_default();
+        }
         out.duplicate_hits = {
             let mut seen = std::collections::HashSet::new();
             self.grouped
