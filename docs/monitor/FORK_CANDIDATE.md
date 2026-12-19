@@ -49,7 +49,18 @@ It ran hidden and non-elevated (token checked) with `--identifier dev.argus.task
 | 3 s | 0.52 | 0.86% | 105.5 MB | 107.6 MB |
 | 5 s | 0.20 | 0.34% | 107.0 MB | 107.8 MB |
 
-These are debug-build numbers on an uncontrolled idle desktop, not release figures; they show sampling cost falling as the interval grows. The 1 s working set includes start-up cache. Seeded `interval`, `minimizedInterval` and `trayInterval` of 1000/2000/3000/5000 were retained in the isolated `settings.json` after each run (3000 is no longer normalized), and history and logs were written only under the isolated identifier, proving config isolation from the installed Argus. No tray hover or VRAM rendering was visually verified: there is no UI-automation harness for the tray flyout here. The panel code compiles and the 55 tray tests pass. DPI, accessibility and release-build overhead remain unmeasured.
+These are debug-build numbers on an uncontrolled idle desktop, not release figures; they show sampling cost falling as the interval grows. The 1 s working set includes start-up cache. Seeded `interval`, `minimizedInterval` and `trayInterval` of 1000/2000/3000/5000 were retained in the isolated `settings.json` after each run (3000 is no longer normalized), and history and logs were written only under the isolated identifier, proving config isolation from the installed Argus.
+
+The **release build** (`cargo +1.100.0 build -p argus --bin argus --release` after the `argus-service` helper binaries) is 60,093,440 bytes, SHA256 `2BFFAB271A93223C7C541C7E6A11877DB3C0D2927B730BACC759C0342EE9E87A`. Package `D:\LyfeOS\private\Argus-fork-package\argus-lyfeos-release.zip`, 21.9 MB, SHA256 `B0F1B798C4C157AE4ED68287FAAA909481B6943FB64027F4D1C2747B1C9A2E2C`. The same hidden isolated runs gave:
+
+| Interval | CPU s | % of one core | WS avg | WS max |
+|---|---|---|---|---|
+| 1 s | 1.14 | 1.90% | 137.5 MB | 142.8 MB |
+| 2 s | 0.52 | 0.86% | 93.7 MB | 98.4 MB |
+| 3 s | 0.47 | 0.78% | 94.4 MB | 98.8 MB |
+| 5 s | 0.38 | 0.62% | 94.6 MB | 99.7 MB |
+
+The matched-interval comparison against the installed original is **blocked**: it would need changes to the installed Argus settings and stopping its privileged UI, which requires explicit owner permission. No tray hover or VRAM rendering was visually verified: there is no noninterfering tray-flyout harness here, so it is deferred under the headless-work policy. DPI, accessibility and gaming/idle profiles remain unverified or unimplemented.
 
 ## AGPL and dependencies
 
