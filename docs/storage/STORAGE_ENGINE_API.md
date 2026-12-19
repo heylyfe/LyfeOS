@@ -24,6 +24,20 @@ pub struct ScanSummary {
     pub skipped: u32,
     pub cancelled: bool,
     pub orphans: u32,
+    pub dir_calls: u64,
+    pub wof_queries: u64,
+    pub max_queue: u64,
+    pub max_local: u64,
+}
+
+pub enum CacheState {
+    NoCache,
+    Unavailable,
+    Fresh,
+    Changed { folders: usize },
+    ForeignJournal,
+    RolledOver,
+    Ahead,
 }
 ```
 
@@ -51,6 +65,14 @@ impl StorageEngine {
         threads: usize,
     ) -> ScanSummary;
 
+    pub fn scan_path_opts(
+        &mut self,
+        root: &Path,
+        cancel: Arc<AtomicBool>,
+        progress: Arc<walk::Progress>,
+        opts: walk::WalkOptions,
+    ) -> ScanSummary;
+
     pub fn scan_mft_image(
         &mut self,
         data: &[u8],
@@ -70,6 +92,9 @@ impl StorageEngine {
     pub fn load_cache(&mut self, path: &Path) -> io::Result<()>;
     pub fn save_cache(&self, path: &Path) -> io::Result<()>;
 
+    pub fn stamp_journal(&mut self, path: &Path) -> Option<usn::Journal>;
+    pub fn cache_state(&self, root: &Path) -> CacheState;
+
     pub fn folder_size(&self, path: &Path, metric: Metric) -> Option<u64>;
     pub fn children(&self, path: &Path, metric: Metric) -> Vec<(PathBuf, u64, bool)>;
     pub fn largest_files(&self, path: &Path, n: usize, metric: Metric) -> Vec<(PathBuf, u64)>;
@@ -84,7 +109,9 @@ impl StorageEngine {
 - `scan_path` never touches a raw volume and needs no privilege. It walks with `GetFileInformationByHandleEx(FileIdBothDirectoryInfo)` and falls back to `FindFirstFileExW` per directory when that class is unsupported.
 - `cancel` is cooperative: workers stop between directories and buffer entries; the partial tree is assembled and kept. The CLI exits `130`.
 - `progress` is lock-free (`AtomicU64` entries, bytes, dirs) so a UI can poll it while the scan runs.
-- `threads` is clamped to `1..=64`.
+- `threads` is clamped to `1..=64`; the default is `min(available cores, 8)`.
+- `scan_path_opts` exposes the phase-4 walker settings: `WalkOptions { threads, queue_cap, below_normal }`. The default is 8 workers (or fewer), a 2,048-task shared queue with bounded local overflow, and below-normal thread priority. Measured: 8 workers were faster than 12 on this 12-thread machine (1.19 s vs 1.37 s) and used less CPU; below-normal priority reduced median scheduler delay during a scan from 257 µs to 179 µs.
+- `stamp_journal` stores the volume's current USN id/position in the tree; `save_cache` persists it. `cache_state` reports `Fresh`, `Changed { folders }`, `ForeignJournal`, `RolledOver`, `Ahead`, `Unavailable` or `NoCache`. Delta application (re-listing only the changed folders) is not implemented yet: a `Changed` result currently means "rescan or re-list".
 - `scan_mft_image` parses a **dumped** `$MFT` file or any in-memory image. It is unprivileged and is what the synthetic tests exercise.
 - `scan_ntfs_volume` is the only privileged call. It returns `PermissionDenied` unless `approved == true` **and** the process token is elevated. It must not be called without the user's explicit consent.
 - `load_cache`/`save_cache` use a checksummed binary snapshot; saving is atomic (temp file, fsync, rename).
@@ -175,17 +202,22 @@ pub fn squarify(weights: &[u64], bounds: Rect) -> Vec<Rect>;
 
 ```rust
 pub struct Journal { pub id: u64, pub first: i64, pub next: i64 }
+pub enum JournalCheck { Current { from: i64, next: i64 }, ForeignJournal, RolledOver, Ahead }
 pub fn query(path: &Path) -> Option<Journal>;
-pub fn changed_folders(path: &Path, id: u64, from: i64, max: usize)
-    -> Result<(HashSet<u64>, i64), UsnError>;
-pub struct UsnRecord { pub file_reference: u64, pub parent: u64, pub reason: u32 }
+pub fn journal_check(now: Journal, saved_id: u64, saved_usn: i64) -> JournalCheck;
+pub fn changed_folders(
+    path: &Path, id: u64, from: i64, max: usize,
+    reason_mask: u32, cancel: &AtomicBool,
+) -> Result<(HashSet<u64>, i64), UsnError>;
+pub struct UsnRecord { pub file_reference: u64, pub parent: u64, pub reason: u32, pub major: u16, pub name: Option<String> }
 pub fn parse_records(buf: &[u8]) -> (i64, Vec<UsnRecord>);
 ```
 
 - Lives in `usn.rs`; read-only, no raw volume handle.
 - `query` works on a folder handle. `changed_folders` uses `FSCTL_READ_UNPRIVILEGED_USN_JOURNAL` (Windows 10 1709+), so it returns parent folder ids without names. Re-list the changed folders and update the tree.
-- Store `(id, next)` with the snapshot. If the journal id changed or `from < first`, discard the delta and rescan.
-- The parser validates record lengths and ignores non-V2 records. V3/V4 (ReFS) are not handled.
+- `journal_check` is the rollover state machine: same id and position in range → `Current`; new journal id → `ForeignJournal`; position below `first` → `RolledOver`; position above `next` → `Ahead`.
+- `parse_records` validates alignment, minimum length and buffer bounds, skips V3/V4 records without trusting their layout, and decodes a V2 name only when its offset/length fit.
+- `changed_folders` honours `reason_mask`, checks `cancel` between reads, and returns `UsnError::Cancelled` when stopped.
 
 ---
 
@@ -213,9 +245,10 @@ pub fn parse_record(number: u64, record: &[u8]) -> Option<Record>;
 ## 7. Threading, cancellation and memory
 
 - The walk uses a shared work queue with a condvar; a parent lists its directory and reserves child ids atomically, so parent ids stay below child ids without a second sort.
+- The shared queue is bounded (`queue_cap`, default 2,048). A worker keeps overflow on a local stack and periodically returns half of it to the queue, so the queue cannot grow without limit and no worker hoards work. In a 297k-entry scan the observed maximum was 2,048 queued and 482 local tasks.
+- Default workers: `min(available cores, 8)`, running at `THREAD_PRIORITY_BELOW_NORMAL`. On the benchmark machine 8 workers beat 12 (1.19 s vs 1.37 s) with lower CPU, and below-normal priority reduced median scheduler delay from 257 µs to 179 µs.
 - Cancellation is an `AtomicBool` checked per directory and per buffer entry.
-- The tree is assembled once at the end; memory is the SoA arrays plus the UTF-16 pool. Measured 76.6 MB peak for 297k entries (including the scan pipeline), versus 146.5 MB for the phase-2 prototype.
-- There is no persistent thread, timer or service. When no scan is running, only the tree (and optionally its cache mapping) remains.
+- The tree is assembled once at the end; memory is the SoA arrays plus the UTF-16 pool. Measured ~75.6 MB peak for 297k entries after phase-4 buffer reuse (146.5 MB in the phase-2 prototype).
 
 ---
 
@@ -244,6 +277,8 @@ Phase 3 does not run the privileged path. The production design (`STORAGE_ENGINE
 ## 10. Known limitations
 
 - No partial results during a scan; the tree is published when the walk finishes (progress is available, the tree is not).
+- USN deltas are detected and the cache is invalidated correctly, but applying a delta to the tree (re-listing only changed folders) is not implemented yet.
+- Foreground responsiveness is measured by a 5 ms timer-overshoot proxy, not by real UI frame times.
 - No ACL filtering: the non-admin walk sees what the user can read; an elevated MFT scan sees everything.
 - Named alternate data streams are not added to file sizes (neither WizTree nor RustyFiles does in its disk-usage view).
 - `top_files` sorts the whole subtree per call.

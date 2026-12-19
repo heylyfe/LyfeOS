@@ -3,10 +3,14 @@
 //! Two documented enumeration backends: `GetFileInformationByHandleEx`
 //! (`FileIdBothDirectoryInfo`, which returns allocation size and file id) with
 //! a `FindFirstFileExW` fallback. No raw volume is opened and no privilege is
-//! required. The work-queue/termination pattern is the one validated by the
-//! phase-2 prototype.
+//! required.
+//!
+//! Phase-4 hardening: the shared queue is bounded; a worker keeps overflow on a
+//! bounded local stack and rebalances back to the queue, so memory does not grow
+//! with the number of discovered directories. Workers run below-normal
+//! priority, and per-entry work avoids building a full path for ordinary files.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::ffi::{c_void, OsString};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
@@ -37,6 +41,10 @@ const FILE_ID_BOTH_DIR_INFO_CLASS: u32 = 10;
 const FILE_ID_BOTH_DIR_RESTART_CLASS: u32 = 11;
 const FILE_STANDARD_INFO_CLASS: u32 = 1;
 const DIRINFO_BUFFER_BYTES: usize = 1 << 20;
+
+const THREAD_PRIORITY_BELOW_NORMAL: i32 = -1;
+const DEFAULT_QUEUE_CAP: usize = 2048;
+const LOCAL_REBALANCE: usize = 1024;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -116,6 +124,8 @@ extern "system" {
     ) -> Handle;
     fn FindNextFileW(handle: Handle, find_data: *mut Win32FindDataW) -> i32;
     fn FindClose(handle: Handle) -> i32;
+    fn GetCurrentThread() -> isize;
+    fn SetThreadPriority(thread: isize, priority: i32) -> i32;
 }
 
 fn to_wide_extended(p: &Path) -> Vec<u16> {
@@ -184,11 +194,57 @@ pub struct Progress {
     pub dirs: AtomicU64,
 }
 
+#[derive(Clone, Copy)]
+pub struct WalkOptions {
+    pub threads: usize,
+    pub queue_cap: usize,
+    pub below_normal: bool,
+}
+
+impl Default for WalkOptions {
+    fn default() -> Self {
+        // Phase-4 measurement: 8 workers matched or beat 12 on wall time while
+        // using less CPU and leaving more headroom for foreground work; the
+        // cap scales down on smaller machines.
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get().min(8))
+            .unwrap_or(4);
+        WalkOptions {
+            threads,
+            queue_cap: DEFAULT_QUEUE_CAP,
+            below_normal: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WalkStats {
+    pub dirs: u64,
+    pub entries: u64,
+    pub dir_calls: u64,
+    pub reparse: u64,
+    pub wof_queries: u64,
+    pub max_queue: u64,
+    pub max_local: u64,
+    pub skipped: u32,
+}
+
 pub struct WalkResult {
     pub chunks: Vec<Chunk>,
     pub total: u32,
     pub skipped: u32,
     pub cancelled: bool,
+    pub stats: WalkStats,
+}
+
+#[derive(Default)]
+struct Counters {
+    dirs: AtomicU64,
+    entries: AtomicU64,
+    dir_calls: AtomicU64,
+    reparse: AtomicU64,
+    wof_queries: AtomicU64,
+    max_local: AtomicU64,
 }
 
 struct Task {
@@ -199,6 +255,7 @@ struct Task {
 struct QueueState {
     deque: VecDeque<Task>,
     active: usize,
+    max_len: usize,
 }
 
 struct WorkQueue {
@@ -211,17 +268,39 @@ impl WorkQueue {
         let mut deque = VecDeque::new();
         deque.push_back(root);
         Self {
-            state: Mutex::new(QueueState { deque, active: 0 }),
+            state: Mutex::new(QueueState {
+                deque,
+                active: 0,
+                max_len: 1,
+            }),
             cv: Condvar::new(),
         }
     }
 
-    fn push(&self, tasks: Vec<Task>) {
+    /// Adds tasks up to `cap`; returns the ones that did not fit.
+    fn push_bounded(&self, tasks: Vec<Task>, cap: usize) -> Vec<Task> {
+        let mut s = self.state.lock().unwrap();
+        let room = cap.saturating_sub(s.deque.len());
+        let mut overflow = Vec::new();
+        for (i, t) in tasks.into_iter().enumerate() {
+            if i < room {
+                s.deque.push_back(t);
+            } else {
+                overflow.push(t);
+            }
+        }
+        s.max_len = s.max_len.max(s.deque.len());
+        self.cv.notify_all();
+        overflow
+    }
+
+    fn push_unbounded(&self, tasks: Vec<Task>) {
         if tasks.is_empty() {
             return;
         }
         let mut s = self.state.lock().unwrap();
         s.deque.extend(tasks);
+        s.max_len = s.max_len.max(s.deque.len());
         self.cv.notify_all();
     }
 
@@ -260,10 +339,30 @@ struct Walk {
     skipped: AtomicU32,
     cancel: Arc<AtomicBool>,
     progress: Arc<Progress>,
+    counters: Counters,
+    queue_cap: usize,
 }
 
 impl Walk {
-    fn push_chunk(&self, parent: u32, items: Vec<(RawEntry, Option<PathBuf>)>) {
+    fn enqueue(&self, tasks: Vec<Task>, local: &mut Vec<Task>) {
+        if tasks.is_empty() {
+            return;
+        }
+        let overflow = self.queue.push_bounded(tasks, self.queue_cap);
+        if !overflow.is_empty() {
+            local.extend(overflow);
+            self.counters
+                .max_local
+                .fetch_max(local.len() as u64, Ordering::Relaxed);
+        }
+    }
+
+    fn push_chunk(
+        &self,
+        parent: u32,
+        items: Vec<(RawEntry, Option<PathBuf>)>,
+        local: &mut Vec<Task>,
+    ) {
         if items.is_empty() {
             return;
         }
@@ -286,16 +385,19 @@ impl Walk {
             entries.iter().map(|e| e.size).sum::<u64>(),
             Ordering::Relaxed,
         );
+        self.counters
+            .entries
+            .fetch_add(entries.len() as u64, Ordering::Relaxed);
         self.chunks.lock().unwrap().push(Chunk {
             base,
             parent,
             entries,
         });
-        self.queue.push(tasks);
+        self.enqueue(tasks, local);
     }
 }
 
-fn scan_dir(task: &Task, walk: &Walk) {
+fn scan_dir(task: &Task, walk: &Walk, local: &mut Vec<Task>, buffer: &mut Vec<u64>) {
     let path = &task.path;
     let wide = to_wide_extended(path);
     let handle = unsafe {
@@ -314,7 +416,7 @@ fn scan_dir(task: &Task, walk: &Walk) {
         return;
     }
     walk.progress.dirs.fetch_add(1, Ordering::Relaxed);
-    let mut buffer: Vec<u64> = vec![0u64; DIRINFO_BUFFER_BYTES / 8];
+    walk.counters.dirs.fetch_add(1, Ordering::Relaxed);
     let base = buffer.as_mut_ptr() as *mut u8;
     let mut items: Vec<(RawEntry, Option<PathBuf>)> = Vec::new();
     let mut first = true;
@@ -339,6 +441,7 @@ fn scan_dir(task: &Task, walk: &Walk) {
         if ok == 0 {
             break;
         }
+        walk.counters.dir_calls.fetch_add(1, Ordering::Relaxed);
         first = false;
         seen_any = true;
         let mut offset = 0usize;
@@ -351,7 +454,6 @@ fn scan_dir(task: &Task, walk: &Walk) {
                 std::slice::from_raw_parts(base.add(name_off) as *const u16, name_len)
             });
             if name != "." && name != ".." {
-                let child_path = path.join(&name);
                 let attrs = info.file_attributes;
                 let is_dir = attrs & FILE_ATTRIBUTE_DIRECTORY != 0;
                 let is_reparse = attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0;
@@ -360,6 +462,7 @@ fn scan_dir(task: &Task, walk: &Walk) {
                 let mut flags = 0u16;
                 if is_reparse {
                     flags |= FLAG_REPARSE;
+                    walk.counters.reparse.fetch_add(1, Ordering::Relaxed);
                 }
                 if attrs & FILE_ATTRIBUTE_COMPRESSED != 0 {
                     flags |= FLAG_COMPRESSED;
@@ -367,11 +470,23 @@ fn scan_dir(task: &Task, walk: &Walk) {
                 if attrs & FILE_ATTRIBUTE_SPARSE != 0 {
                     flags |= FLAG_SPARSE;
                 }
+                // A full path is only needed for directories (to enqueue them)
+                // and for the rare zero-allocation file that needs a second
+                // query. Ordinary files avoid one PathBuf allocation each.
+                let needs_path = is_dir || (!is_dir && !is_reparse && allocated == 0 && size > 0);
+                let child_path = if needs_path {
+                    Some(path.join(&name))
+                } else {
+                    None
+                };
                 let (size, allocated) = if is_reparse || is_dir {
                     (0, 0)
                 } else {
                     if allocated == 0 && size > 0 {
-                        if let Some((real, _links)) = file_standard_alloc(&child_path) {
+                        walk.counters.wof_queries.fetch_add(1, Ordering::Relaxed);
+                        if let Some((real, _links)) =
+                            child_path.as_deref().and_then(file_standard_alloc)
+                        {
                             allocated = real;
                         }
                     }
@@ -388,7 +503,11 @@ fn scan_dir(task: &Task, walk: &Walk) {
                         mtime: info.last_write_time,
                         flags,
                     },
-                    (is_dir && !is_reparse).then_some(child_path),
+                    if is_dir && !is_reparse {
+                        child_path
+                    } else {
+                        None
+                    },
                 ));
             }
             if info.next_entry_offset == 0 {
@@ -401,15 +520,13 @@ fn scan_dir(task: &Task, walk: &Walk) {
         CloseHandle(handle);
     }
     if !seen_any {
-        // The directory handle worked but the information class did not:
-        // fall back to the classic find API for this directory.
-        scan_dir_find(task, walk);
+        scan_dir_find(task, walk, local);
         return;
     }
-    walk.push_chunk(task.id, items);
+    walk.push_chunk(task.id, items, local);
 }
 
-fn scan_dir_find(task: &Task, walk: &Walk) {
+fn scan_dir_find(task: &Task, walk: &Walk, local: &mut Vec<Task>) {
     let pattern = to_wide_extended(&task.path.join("*"));
     let mut data: Win32FindDataW = unsafe { std::mem::zeroed() };
     let handle = unsafe {
@@ -433,7 +550,6 @@ fn scan_dir_find(task: &Task, walk: &Walk) {
         }
         let name = from_wide(&data.file_name);
         if name != "." && name != ".." {
-            let child_path = task.path.join(&name);
             let attrs = data.file_attributes;
             let is_dir = attrs & FILE_ATTRIBUTE_DIRECTORY != 0;
             let is_reparse = attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0;
@@ -446,7 +562,13 @@ fn scan_dir_find(task: &Task, walk: &Walk) {
             let mut flags = 0u16;
             if is_reparse {
                 flags |= FLAG_REPARSE;
+                walk.counters.reparse.fetch_add(1, Ordering::Relaxed);
             }
+            let child = if is_dir && !is_reparse {
+                Some(task.path.join(&name))
+            } else {
+                None
+            };
             items.push((
                 RawEntry {
                     name,
@@ -459,7 +581,7 @@ fn scan_dir_find(task: &Task, walk: &Walk) {
                         | data.last_write_time.low as u64) as i64,
                     flags,
                 },
-                (is_dir && !is_reparse).then_some(child_path),
+                child,
             ));
         }
         if unsafe { FindNextFileW(handle, &mut data) } == 0 {
@@ -469,12 +591,27 @@ fn scan_dir_find(task: &Task, walk: &Walk) {
     unsafe {
         FindClose(handle);
     }
-    walk.push_chunk(task.id, items);
+    walk.push_chunk(task.id, items, local);
 }
 
 fn worker(walk: &Walk) {
-    while let Some(task) = walk.queue.pop(&walk.cancel) {
-        scan_dir(&task, walk);
+    // One directory-information buffer per worker, reused for every directory:
+    // allocating and zeroing 1 MiB per directory dominated the CPU profile.
+    let mut buffer: Vec<u64> = vec![0u64; DIRINFO_BUFFER_BYTES / 8];
+    while let Some(root) = walk.queue.pop(&walk.cancel) {
+        let mut local: Vec<Task> = vec![root];
+        while let Some(task) = local.pop() {
+            if walk.cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            scan_dir(&task, walk, &mut local, &mut buffer);
+            // Keep the local stack from hoarding work other workers could do.
+            if local.len() > LOCAL_REBALANCE {
+                let half = local.len() / 2;
+                let extra: Vec<Task> = local.drain(..half).collect();
+                walk.queue.push_unbounded(extra);
+            }
+        }
         walk.queue.finish();
     }
 }
@@ -485,7 +622,7 @@ pub fn walk(
     root: &Path,
     cancel: Arc<AtomicBool>,
     progress: Arc<Progress>,
-    threads: usize,
+    opts: WalkOptions,
 ) -> WalkResult {
     let walk = Walk {
         queue: WorkQueue::new(Task {
@@ -497,36 +634,57 @@ pub fn walk(
         skipped: AtomicU32::new(0),
         cancel: Arc::clone(&cancel),
         progress,
+        counters: Counters::default(),
+        queue_cap: opts.queue_cap.max(16),
     };
-    let threads = threads.clamp(1, 64);
+    let threads = opts.threads.clamp(1, 64);
+    // Below-normal priority is per thread, so stash it on the Walk via a
+    // thread-local-free field: the worker reads it from the queue owner.
+    let below = opts.below_normal;
     std::thread::scope(|scope| {
         for _ in 0..threads {
-            scope.spawn(|| worker(&walk));
+            scope.spawn(|| {
+                if below {
+                    unsafe {
+                        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                    }
+                }
+                worker(&walk);
+            });
         }
     });
     let mut chunks = walk.chunks.into_inner().unwrap();
     chunks.sort_unstable_by_key(|c| c.base);
     // Deterministic hard-link de-duplication in id order.
     let mut seen: HashSet<u64> = HashSet::new();
-    let mut by_id: HashMap<u64, u32> = HashMap::new();
     for chunk in &mut chunks {
         for e in &mut chunk.entries {
             if e.is_dir || e.file_id == 0 {
                 continue;
             }
-            if seen.insert(e.file_id) {
-                by_id.insert(e.file_id, chunk.base);
-            } else {
+            if !seen.insert(e.file_id) {
                 e.counted_allocated = 0;
                 e.flags |= FLAG_HARDLINK_DUP;
             }
         }
     }
     let cancelled = cancel.load(Ordering::Relaxed);
+    let queue_max = walk.queue.state.lock().unwrap().max_len as u64;
+    let stats = WalkStats {
+        dirs: walk.counters.dirs.load(Ordering::Relaxed),
+        entries: walk.counters.entries.load(Ordering::Relaxed),
+        dir_calls: walk.counters.dir_calls.load(Ordering::Relaxed),
+        reparse: walk.counters.reparse.load(Ordering::Relaxed),
+        wof_queries: walk.counters.wof_queries.load(Ordering::Relaxed),
+        max_queue: queue_max,
+        max_local: walk.counters.max_local.load(Ordering::Relaxed),
+        skipped: walk.skipped.load(Ordering::Relaxed),
+    };
     WalkResult {
         chunks,
         total: walk.next.load(Ordering::Relaxed),
         skipped: walk.skipped.load(Ordering::Relaxed),
         cancelled,
+        stats,
     }
 }

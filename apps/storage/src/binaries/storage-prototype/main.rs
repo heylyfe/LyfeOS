@@ -115,7 +115,14 @@ static APP: OnceLock<Mutex<App>> = OnceLock::new();
 fn cache_path() -> PathBuf {
     std::env::var_os("LYFE_STORAGE_CACHE")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"D:\LyfeOS\cache\storage-prototype.snap"))
+        .unwrap_or_else(|| {
+            std::env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .unwrap_or_else(std::env::temp_dir)
+                .join("LyfeOS")
+                .join("storage")
+                .join("storage-prototype.snap")
+        })
 }
 
 fn fmt_size(v: u64) -> String {
@@ -285,13 +292,14 @@ impl App {
         std::thread::spawn(move || {
             let mut engine = StorageEngine::new();
             let threads = std::thread::available_parallelism()
-                .map(|n| n.get())
+                .map(|n| n.get().min(8))
                 .unwrap_or(4);
             let summary = engine.scan_path(&root, cancel, progress, threads);
             if !summary.cancelled {
                 if let Some(parent) = cache.parent() {
                     let _ = std::fs::create_dir_all(parent);
                 }
+                engine.stamp_journal(&root);
                 let _ = engine.save_cache(&cache);
             }
             *shared.result.lock().unwrap() = Some((engine, summary));

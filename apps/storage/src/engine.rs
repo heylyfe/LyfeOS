@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use crate::cache;
 use crate::mft::{self, MftTable};
 use crate::model::{Metric, PathIndex, Tree};
+use crate::usn;
 use crate::walk::{self, Progress};
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -26,11 +27,34 @@ pub struct ScanSummary {
     pub skipped: u32,
     pub cancelled: bool,
     pub orphans: u32,
+    pub dir_calls: u64,
+    pub wof_queries: u64,
+    pub max_queue: u64,
+    pub max_local: u64,
 }
 
 pub struct StorageEngine {
     tree: Option<Tree>,
     index: Option<PathIndex>,
+}
+
+/// Result of comparing a snapshot's stored journal position with the volume.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CacheState {
+    /// The snapshot has no journal position (older snapshot or no USN support).
+    NoCache,
+    /// The journal could not be queried (no journal, or not permitted).
+    Unavailable,
+    /// No changes were recorded since the snapshot.
+    Fresh,
+    /// Changes exist in these parent folders; re-list them or rescan.
+    Changed { folders: usize },
+    /// The journal was recreated; the snapshot cannot be reconciled.
+    ForeignJournal,
+    /// Records before the snapshot position were dropped.
+    RolledOver,
+    /// The saved position is ahead of the journal (reset/corruption).
+    Ahead,
 }
 
 impl Default for StorageEngine {
@@ -69,9 +93,25 @@ impl StorageEngine {
         progress: Arc<Progress>,
         threads: usize,
     ) -> ScanSummary {
+        let opts = walk::WalkOptions {
+            threads,
+            ..Default::default()
+        };
+        self.scan_path_opts(root, cancel, progress, opts)
+    }
+
+    /// Same as [`StorageEngine::scan_path`] with explicit walker options
+    /// (queue bound, thread priority). Used by the benchmark CLI.
+    pub fn scan_path_opts(
+        &mut self,
+        root: &Path,
+        cancel: Arc<AtomicBool>,
+        progress: Arc<Progress>,
+        opts: walk::WalkOptions,
+    ) -> ScanSummary {
         let started = Instant::now();
         let t = Instant::now();
-        let wr = walk::walk(root, cancel, progress, threads);
+        let wr = walk::walk(root, cancel, progress, opts);
         let walk_time = t.elapsed();
         let entries = wr.chunks.iter().map(|c| c.entries.len() as u64).sum();
         let t = Instant::now();
@@ -99,6 +139,10 @@ impl StorageEngine {
             skipped,
             cancelled,
             orphans: 0,
+            dir_calls: wr.stats.dir_calls,
+            wof_queries: wr.stats.wof_queries,
+            max_queue: wr.stats.max_queue,
+            max_local: wr.stats.max_local,
         }
     }
 
@@ -140,6 +184,7 @@ impl StorageEngine {
             skipped,
             cancelled,
             orphans: r.orphans,
+            ..Default::default()
         }
     }
 
@@ -197,6 +242,7 @@ impl StorageEngine {
             skipped,
             cancelled,
             orphans: r.orphans,
+            ..Default::default()
         })
     }
 
@@ -218,6 +264,48 @@ impl StorageEngine {
         let tree = self.tree.as_ref()?;
         let id = self.index.as_ref()?.get(path).or_else(|| tree.find(path))?;
         Some(tree.weight(id, metric))
+    }
+
+    /// Records the volume's current USN position in the loaded tree, so a
+    /// later load can tell whether the snapshot is still current.
+    pub fn stamp_journal(&mut self, path: &Path) -> Option<usn::Journal> {
+        let j = usn::query(path)?;
+        if let Some(t) = &mut self.tree {
+            t.set_journal(j.id, j.next);
+        }
+        Some(j)
+    }
+
+    /// Whether the loaded snapshot still matches the volume's change journal.
+    /// Read-only and unprivileged.
+    pub fn cache_state(&self, root: &Path) -> CacheState {
+        let Some((id, from)) = self.tree.as_ref().and_then(|t| t.journal()) else {
+            return CacheState::NoCache;
+        };
+        let Some(now) = usn::query(root) else {
+            return CacheState::Unavailable;
+        };
+        match usn::journal_check(now, id, from) {
+            usn::JournalCheck::ForeignJournal => CacheState::ForeignJournal,
+            usn::JournalCheck::RolledOver => CacheState::RolledOver,
+            usn::JournalCheck::Ahead => CacheState::Ahead,
+            usn::JournalCheck::Current { .. } => {
+                match usn::changed_folders(
+                    root,
+                    id,
+                    from,
+                    10_000,
+                    u32::MAX,
+                    &AtomicBool::new(false),
+                ) {
+                    Ok((folders, _)) if folders.is_empty() => CacheState::Fresh,
+                    Ok((folders, _)) => CacheState::Changed {
+                        folders: folders.len(),
+                    },
+                    Err(_) => CacheState::RolledOver,
+                }
+            }
+        }
     }
 
     /// Direct children, largest first.
@@ -400,6 +488,49 @@ mod tests {
         );
         assert_eq!(back.tree().unwrap().len(), e.tree().unwrap().len());
         std::fs::remove_file(p).ok();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn journal_stamp_is_stored_and_checked() {
+        let root = temp_tree("journal");
+        let mut e = StorageEngine::new();
+        assert_eq!(e.cache_state(&root), CacheState::NoCache);
+        e.scan_path(
+            &root,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Progress::default()),
+            4,
+        );
+        if crate::usn::query(&root).is_some() {
+            assert!(e.stamp_journal(&root).is_some());
+            assert!(matches!(
+                e.cache_state(&root),
+                CacheState::Fresh | CacheState::Changed { .. }
+            ));
+            let p = std::env::temp_dir()
+                .join(format!("lyfe-engine-journal-{}.snap", std::process::id()));
+            e.save_cache(&p).unwrap();
+            let mut back = StorageEngine::new();
+            back.load_cache(&p).unwrap();
+            assert_eq!(back.tree().unwrap().journal(), e.tree().unwrap().journal());
+            std::fs::remove_file(p).ok();
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn immediate_cancel_returns_a_partial_tree() {
+        let root = temp_tree("cancel");
+        let mut e = StorageEngine::new();
+        let s = e.scan_path(
+            &root,
+            Arc::new(AtomicBool::new(true)),
+            Arc::new(Progress::default()),
+            4,
+        );
+        assert!(s.cancelled);
+        assert!(e.tree().is_some(), "a partial tree is still published");
         let _ = std::fs::remove_dir_all(&root);
     }
 

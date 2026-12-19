@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use lyfe_storage::engine::{ScanSummary, StorageEngine};
 use lyfe_storage::mft::MftTable;
@@ -20,8 +20,9 @@ fn usage() {
          \n\
          scan <path> [--threads N] [--out CSV] [--cache FILE] [--cancel-after-ms N]\n\
          parse-mft <file> [--record-size N] [--sector-size N] [--root PATH]\n\
-         folder-size <cache> <path> [--metric logical|allocated|physical]\n\
+         folder-size <cache> <path> [--metric logical|allocated|physical] [--repeat N]\n\
          largest <cache> <path> [N]\n\
+         refresh-status <cache> <path>\n\
          usn <path>\n\
          treemap [N]"
     );
@@ -29,6 +30,42 @@ fn usage() {
 
 fn u64_arg(args: &[String], i: usize, default: u64) -> u64 {
     args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default)
+}
+
+/// Timer overshoot samples: how much later than requested a 5 ms sleep wakes.
+/// A foreground-responsiveness proxy, not a UI frame-time measurement.
+fn latency_samples(duration: Duration, stop: Option<&AtomicBool>) -> Vec<u64> {
+    let start = Instant::now();
+    let mut v = Vec::new();
+    while start.elapsed() < duration && stop.map_or(true, |s| !s.load(Ordering::Relaxed)) {
+        let t = Instant::now();
+        std::thread::sleep(Duration::from_millis(5));
+        v.push(
+            t.elapsed()
+                .saturating_sub(Duration::from_millis(5))
+                .as_micros() as u64,
+        );
+    }
+    v.sort_unstable();
+    v
+}
+
+fn percentile(v: &[u64], p: f64) -> Option<u64> {
+    if v.is_empty() {
+        None
+    } else {
+        Some(v[((v.len() as f64 * p) as usize).min(v.len() - 1)])
+    }
+}
+
+fn print_latency(name: &str, v: &[u64]) {
+    if let (Some(p50), Some(p99)) = (percentile(v, 0.5), percentile(v, 0.99)) {
+        println!(
+            "{name}: samples={} p50={p50}us p99={p99}us max={}us",
+            v.len(),
+            v.last().copied().unwrap_or(0)
+        );
+    }
 }
 
 fn metric(name: &str) -> Metric {
@@ -51,6 +88,7 @@ fn main() -> std::process::ExitCode {
         "folder-size" => cmd_folder_size(&args),
         "largest" => cmd_largest(&args),
         "usn" => cmd_usn(&args),
+        "refresh-status" => cmd_refresh_status(&args),
         "treemap" => cmd_treemap(&args),
         other => {
             eprintln!("unknown command: {other}");
@@ -66,11 +104,15 @@ fn cmd_scan(args: &[String]) -> std::process::ExitCode {
         return std::process::ExitCode::from(2);
     };
     let mut threads = std::thread::available_parallelism()
-        .map(|n| n.get())
+        .map(|n| n.get().min(8))
         .unwrap_or(4);
     let mut out: Option<PathBuf> = None;
     let mut cache: Option<PathBuf> = None;
     let mut cancel_after: Option<u64> = None;
+    let mut queue_cap = 2048usize;
+    let mut below_normal = true;
+    let mut profile = false;
+    let mut latency_probe = false;
     let mut i = 2;
     while i < args.len() {
         match args[i].as_str() {
@@ -90,6 +132,22 @@ fn cmd_scan(args: &[String]) -> std::process::ExitCode {
                 cancel_after = Some(u64_arg(args, i + 1, 0));
                 i += 2;
             }
+            "--queue-cap" => {
+                queue_cap = u64_arg(args, i + 1, queue_cap as u64) as usize;
+                i += 2;
+            }
+            "--priority" => {
+                below_normal = args.get(i + 1).map(|s| s != "normal").unwrap_or(true);
+                i += 2;
+            }
+            "--profile" => {
+                profile = true;
+                i += 1;
+            }
+            "--latency-probe" => {
+                latency_probe = true;
+                i += 1;
+            }
             other => {
                 eprintln!("unknown option: {other}");
                 return std::process::ExitCode::from(2);
@@ -106,8 +164,56 @@ fn cmd_scan(args: &[String]) -> std::process::ExitCode {
     }
     let progress = Arc::new(Progress::default());
     let mut engine = StorageEngine::new();
-    let summary = engine.scan_path(&path, Arc::clone(&cancel), Arc::clone(&progress), threads);
+    let opts = lyfe_storage::walk::WalkOptions {
+        threads,
+        queue_cap,
+        below_normal,
+    };
+    let idle_latency = if latency_probe {
+        let v = latency_samples(std::time::Duration::from_millis(400), None);
+        print_latency("latency idle", &v);
+        Some(v)
+    } else {
+        None
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let probe = if latency_probe {
+        let stop = Arc::clone(&stop);
+        Some(std::thread::spawn(move || {
+            latency_samples(std::time::Duration::from_secs(3600), Some(&stop))
+        }))
+    } else {
+        None
+    };
+    let summary = engine.scan_path_opts(&path, Arc::clone(&cancel), Arc::clone(&progress), opts);
+    stop.store(true, Ordering::Relaxed);
+    if let Some(h) = probe {
+        let during = h.join().unwrap_or_default();
+        print_latency("latency during scan", &during);
+        if let Some(idle) = idle_latency {
+            if let (Some(a), Some(b)) = (percentile(&idle, 0.5), percentile(&during, 0.5)) {
+                println!("latency median delta: {} us", b.saturating_sub(a));
+            }
+        }
+    }
     print_summary("scan", &summary);
+    if profile {
+        println!(
+            "profile: dir_calls={} wof_queries={} max_queue={} max_local={} threads={threads} queue_cap={queue_cap} priority={}",
+            summary.dir_calls,
+            summary.wof_queries,
+            summary.max_queue,
+            summary.max_local,
+            if below_normal { "below-normal" } else { "normal" }
+        );
+    }
+    if let Some(c) = cache {
+        engine.stamp_journal(&path);
+        match engine.save_cache(&c) {
+            Ok(()) => println!("cache: saved {}", c.display()),
+            Err(e) => eprintln!("cache: {e}"),
+        }
+    }
     let tree = engine.tree().expect("scan produced a tree");
     println!(
         "tree: nodes={} dirs={} files={} memory={} MiB",
@@ -116,12 +222,6 @@ fn cmd_scan(args: &[String]) -> std::process::ExitCode {
         tree.files(0),
         tree.memory() / (1 << 20)
     );
-    if let Some(c) = cache {
-        match engine.save_cache(&c) {
-            Ok(()) => println!("cache: saved {}", c.display()),
-            Err(e) => eprintln!("cache: {e}"),
-        }
-    }
     if let Some(o) = out {
         let started = Instant::now();
         match export_csv(tree, &o) {
@@ -297,6 +397,20 @@ fn cmd_largest(args: &[String]) -> std::process::ExitCode {
     std::process::ExitCode::SUCCESS
 }
 
+fn cmd_refresh_status(args: &[String]) -> std::process::ExitCode {
+    let (Some(cache), Some(path)) = (args.get(1), args.get(2)) else {
+        usage();
+        return std::process::ExitCode::from(2);
+    };
+    let mut engine = StorageEngine::new();
+    if let Err(e) = engine.load_cache(Path::new(cache)) {
+        eprintln!("cache: {e}");
+        return std::process::ExitCode::from(2);
+    }
+    println!("{:?}", engine.cache_state(Path::new(path)));
+    std::process::ExitCode::SUCCESS
+}
+
 fn cmd_usn(args: &[String]) -> std::process::ExitCode {
     let Some(path) = args.get(1) else {
         usage();
@@ -305,7 +419,15 @@ fn cmd_usn(args: &[String]) -> std::process::ExitCode {
     match usn::query(Path::new(path)) {
         Some(j) => {
             println!("journal: id={} first={} next={}", j.id, j.first, j.next);
-            match usn::changed_folders(Path::new(path), j.id, j.next, 1024) {
+            println!("journal check: {:?}", usn::journal_check(j, j.id, j.next));
+            match usn::changed_folders(
+                Path::new(path),
+                j.id,
+                j.next,
+                1024,
+                u32::MAX,
+                &AtomicBool::new(false),
+            ) {
                 Ok((folders, next)) => println!(
                     "folders changed since next: {} (next={next})",
                     folders.len()

@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use crate::model::{Tree, TreeParts, NONE};
 
 const MAGIC: &[u8; 8] = b"LFSNAP01";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 fn crc32(data: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
@@ -133,6 +133,9 @@ pub fn save(tree: &Tree, path: &Path) -> io::Result<()> {
         .encode_utf16()
         .collect();
     w.u16_slice(&root);
+    let (jid, jnext) = tree.journal().unwrap_or((0, 0));
+    w.u64s(&[jid]);
+    w.i64s(&[jnext]);
     w.u32(tree.skipped());
     w.u8(tree.cancelled() as u8);
     let (parent, first_child, child_count, file_id, mtime, flags, size, allocated, counted) =
@@ -197,6 +200,13 @@ pub fn load(path: &Path) -> io::Result<Tree> {
     }
     let root_len = r.u32()? as usize;
     let root = PathBuf::from(OsString::from_wide(&r.u16s(root_len)?));
+    let journal_id = r.u64s(1)?[0];
+    let journal_next = r.i64s(1)?[0];
+    let journal = if journal_id == 0 {
+        None
+    } else {
+        Some((journal_id, journal_next))
+    };
     let skipped = r.u32()?;
     let cancelled = r.u8()? != 0;
     let n = r.u32()? as usize;
@@ -238,6 +248,7 @@ pub fn load(path: &Path) -> io::Result<Tree> {
         name_off,
         name_len,
         names,
+        journal,
         skipped,
         cancelled,
     };
@@ -292,7 +303,8 @@ mod tests {
 
     #[test]
     fn roundtrip_preserves_totals_names_and_paths() {
-        let tree = sample();
+        let mut tree = sample();
+        tree.set_journal(4242, 987_654);
         let p = temp("roundtrip");
         save(&tree, &p).unwrap();
         let back = load(&p).unwrap();
@@ -306,6 +318,7 @@ mod tests {
             tree.weight(0, crate::model::Metric::Allocated)
         );
         assert_eq!(back.path(3), tree.path(3));
+        assert_eq!(back.journal(), Some((4242, 987_654)));
         assert_eq!(back.skipped(), 2);
         std::fs::remove_file(p).ok();
     }

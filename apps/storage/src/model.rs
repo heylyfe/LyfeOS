@@ -84,6 +84,7 @@ pub struct Tree {
     name_off: Vec<u32>,
     name_len: Vec<u16>,
     names: Vec<u16>,
+    journal: Option<(u64, i64)>,
     skipped: u32,
     cancelled: bool,
 }
@@ -118,6 +119,7 @@ impl Tree {
             name_off: vec![0; total],
             name_len: vec![0; total],
             names: Vec::new(),
+            journal: None,
             skipped,
             cancelled,
         };
@@ -191,6 +193,15 @@ impl Tree {
 
     pub fn cancelled(&self) -> bool {
         self.cancelled
+    }
+
+    /// USN journal position this snapshot corresponds to, if it was stamped.
+    pub fn journal(&self) -> Option<(u64, i64)> {
+        self.journal
+    }
+
+    pub fn set_journal(&mut self, id: u64, next: i64) {
+        self.journal = Some((id, next));
     }
 
     pub fn is_dir(&self, i: u32) -> bool {
@@ -379,6 +390,7 @@ impl Tree {
             name_off: parts.name_off,
             name_len: parts.name_len,
             names: parts.names,
+            journal: parts.journal,
             skipped: parts.skipped,
             cancelled: parts.cancelled,
         };
@@ -424,6 +436,7 @@ pub struct TreeParts {
     pub name_off: Vec<u32>,
     pub name_len: Vec<u16>,
     pub names: Vec<u16>,
+    pub journal: Option<(u64, i64)>,
     pub skipped: u32,
     pub cancelled: bool,
 }
