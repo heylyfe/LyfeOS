@@ -230,6 +230,19 @@ pub const OBJID_CLIENT: i32 = -4;
 pub const EVENT_OBJECT_SELECTION: u32 = 0x8006;
 pub const EVENT_OBJECT_FOCUS: u32 = 0x8005;
 
+// Shell icons.
+pub const SHGFI_ICON: u32 = 0x0000_0100;
+pub const SHGFI_LARGEICON: u32 = 0x0000_0000;
+pub const SHGFI_SMALLICON: u32 = 0x0000_0001;
+pub const SHGFI_SHELLICONSIZE: u32 = 0x0000_0004;
+pub const SHGFI_USEFILEATTRIBUTES: u32 = 0x0000_0010;
+pub const FILE_ATTRIBUTE_READONLY: u32 = 0x0000_0001;
+pub const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0000_0010;
+pub const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
+pub const DI_NORMAL: u32 = 0x0003;
+pub const HALFTONE: i32 = 4;
+pub const COINIT_APARTMENTTHREADED: u32 = 0x2;
+
 #[repr(C)]
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct RECT {
@@ -397,6 +410,22 @@ pub struct HIGHCONTRASTW {
     pub lpszDefaultScheme: *const u16,
 }
 
+/// Matches SHFILEINFOW from shellapi.h (x64 layout: pointer first).
+#[repr(C)]
+pub struct SHFILEINFOW {
+    pub hIcon: HICON,
+    pub iIcon: i32,
+    pub dwAttributes: u32,
+    pub szDisplayName: [u16; 260],
+    pub szTypeName: [u16; 80],
+}
+
+impl Default for SHFILEINFOW {
+    fn default() -> Self {
+        unsafe { std::mem::zeroed() }
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct BITMAPINFOHEADER {
@@ -537,6 +566,17 @@ extern "system" {
     pub fn NotifyWinEvent(event: u32, hwnd: HWND, object: i32, child: i32);
     pub fn GetWindowTextLengthW(hwnd: HWND) -> i32;
     pub fn EnableWindow(hwnd: HWND, enable: i32) -> i32;
+    pub fn DrawIconEx(
+        hdc: HDC,
+        x: i32,
+        y: i32,
+        icon: HICON,
+        width: i32,
+        height: i32,
+        step: u32,
+        flicker_free_brush: HBRUSH,
+        flags: u32,
+    ) -> i32;
 }
 
 #[link(name = "gdi32")]
@@ -601,6 +641,22 @@ extern "system" {
     pub fn FrameRect(hdc: HDC, r: *const RECT, brush: HBRUSH) -> i32;
     pub fn CreateRoundRectRgn(x1: i32, y1: i32, x2: i32, y2: i32, w: i32, h: i32) -> HRGN;
     pub fn CreateIconIndirect(info: *const ICONINFO) -> HICON;
+    pub fn StretchDIBits(
+        hdc: HDC,
+        x_dest: i32,
+        y_dest: i32,
+        w_dest: i32,
+        h_dest: i32,
+        x_src: i32,
+        y_src: i32,
+        w_src: i32,
+        h_src: i32,
+        bits: *const c_void,
+        bmi: *const BITMAPINFO,
+        usage: u32,
+        rop: u32,
+    ) -> i32;
+    pub fn SetStretchBltMode(hdc: HDC, mode: i32) -> i32;
 }
 
 #[link(name = "shell32")]
@@ -614,6 +670,19 @@ extern "system" {
         show: i32,
     ) -> isize;
     pub fn Shell_NotifyIconW(message: u32, data: *const NOTIFYICONDATAW) -> i32;
+    pub fn SHGetFileInfoW(
+        path: *const u16,
+        file_attributes: u32,
+        info: *mut SHFILEINFOW,
+        info_size: u32,
+        flags: u32,
+    ) -> usize;
+}
+
+#[link(name = "ole32")]
+extern "system" {
+    pub fn CoInitializeEx(reserved: *mut c_void, flags: u32) -> i32;
+    pub fn CoUninitialize();
 }
 
 #[link(name = "kernel32")]

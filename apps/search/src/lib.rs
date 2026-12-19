@@ -20,6 +20,7 @@ pub mod matcher;
 pub mod model;
 pub mod providers;
 pub mod query;
+pub mod rank;
 
 pub use cancel::{CancelSource, CancelToken, Cancelled};
 pub use engine::{FileUpdate, SearchConfig, SearchService};
