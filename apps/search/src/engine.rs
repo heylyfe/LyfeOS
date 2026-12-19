@@ -79,6 +79,25 @@ pub enum FileUpdate {
     },
 }
 
+/// Normalize a raw query for exact-match comparison: trim, strip one layer of
+/// surrounding quotes, lowercase, and unify path separators to backslash.
+fn normalize_query(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let unquoted = if trimmed.len() >= 2 {
+        let bytes = trimmed.as_bytes();
+        let first = bytes[0];
+        let last = bytes[bytes.len() - 1];
+        if (first == b'"' && last == b'"') || (first == b'\'' && last == b'\'') {
+            &trimmed[1..trimmed.len() - 1]
+        } else {
+            trimmed
+        }
+    } else {
+        trimmed
+    };
+    unquoted.to_lowercase().replace('/', "\\")
+}
+
 /// The file half of the search, detached from the catalog so it can run on a
 /// worker thread. Everything IPC is shared through an `Arc`.
 #[derive(Clone)]
@@ -237,6 +256,15 @@ impl FileSearcher {
     fn rank_files(&self, files: Vec<FileHit>, query: &Query) -> Vec<SearchHit> {
         let tokens = query.local_tokens();
         let matcher = Matcher::new(&tokens);
+        let normalized_query = normalize_query(query.raw());
+        let query_last_component = normalized_query
+            .rsplit('\\')
+            .next()
+            .unwrap_or(&normalized_query)
+            .to_string();
+        let query_extension = std::path::Path::new(&query_last_component)
+            .extension()
+            .map(|ext| ext.to_string_lossy().to_lowercase());
         let mut seen = std::collections::HashSet::new();
         let mut hits: Vec<SearchHit> = Vec::new();
         for file in files {
@@ -267,7 +295,42 @@ impl FileSearcher {
                 Some(m) => (m.score, m.ranges),
                 None => (120, Vec::new()),
             };
-            let score = base_score.saturating_sub(crate::rank::path_penalty(&file.path));
+            // Exact-match boosts: an explicit exact hit should outrank a merely
+            // fuzzy one, even when the fuzzy matcher scored the other higher.
+            let mut boost = 0i64;
+            let full_path_normalized = file
+                .path
+                .to_string_lossy()
+                .to_lowercase()
+                .replace('/', "\\");
+            let name_lower = name.to_lowercase();
+            if full_path_normalized == normalized_query {
+                boost = boost.saturating_add(900);
+            }
+            if name_lower == normalized_query || name_lower == query_last_component {
+                boost = boost.saturating_add(700);
+            }
+            let stem_lower = file
+                .path
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            if !normalized_query.is_empty() && stem_lower == normalized_query {
+                boost = boost.saturating_add(500);
+            }
+            if let (Some(qext), Some(fext)) = (
+                &query_extension,
+                file.path
+                    .extension()
+                    .map(|e| e.to_string_lossy().to_lowercase()),
+            ) {
+                if qext == &fext {
+                    boost = boost.saturating_add(250);
+                }
+            }
+            let score = base_score
+                .saturating_add(boost)
+                .saturating_sub(crate::rank::path_penalty(&file.path));
             let item = SearchItem::new(
                 id,
                 name,
@@ -575,6 +638,125 @@ mod tests {
             "internal score {} should be below normal score {}",
             internal.score,
             normal.score
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn hit(path: &std::path::Path) -> FileHit {
+        FileHit {
+            path: path.to_path_buf(),
+            is_dir: false,
+            size: 0,
+            modified: None,
+        }
+    }
+
+    #[test]
+    fn rank_files_exact_filename_beats_fuzzy() {
+        let root = temp_root("exactname");
+        let service = service(&root);
+        let searcher = service.file_searcher();
+        let query = Query::parse("report.txt");
+
+        let exact = root.join("aaa/report.txt");
+        let fuzzy = root.join("bbb/report.txt.bak");
+
+        let hits = searcher.rank_files(vec![hit(&fuzzy), hit(&exact)], &query);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(
+            hits[0].item.path.as_ref(),
+            Some(&exact),
+            "exact filename should rank first, got {:?}",
+            hits.iter().map(|h| h.title()).collect::<Vec<_>>()
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rank_files_exact_full_path_boost() {
+        let root = temp_root("fullpath");
+        let service = service(&root);
+        let searcher = service.file_searcher();
+
+        let target = root.join("docs/report.txt");
+        let other = root.join("other/report.txt");
+        let query = Query::parse(&target.to_string_lossy());
+
+        let hits = searcher.rank_files(vec![hit(&other), hit(&target)], &query);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(
+            hits[0].item.path.as_ref(),
+            Some(&target),
+            "exact full path should rank first"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rank_files_extension_match_boost() {
+        let root = temp_root("extmatch");
+        let service = service(&root);
+        let searcher = service.file_searcher();
+        let query = Query::parse("report.txt");
+
+        let txt = root.join("aaa/report.txt");
+        let pdf = root.join("bbb/report.pdf");
+
+        let hits = searcher.rank_files(vec![hit(&pdf), hit(&txt)], &query);
+        assert_eq!(hits.len(), 2);
+        let txt_hit = hits
+            .iter()
+            .find(|h| h.item.path.as_ref() == Some(&txt))
+            .expect("txt hit missing");
+        let pdf_hit = hits
+            .iter()
+            .find(|h| h.item.path.as_ref() == Some(&pdf))
+            .expect("pdf hit missing");
+        assert!(
+            txt_hit.score > pdf_hit.score,
+            "txt ({}) should outscore pdf ({}) on extension match",
+            txt_hit.score,
+            pdf_hit.score
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rank_files_dedupes_duplicate_paths() {
+        let root = temp_root("dedupe");
+        let service = service(&root);
+        let searcher = service.file_searcher();
+        let query = Query::parse("report");
+
+        let path = root.join("docs/report.txt");
+        // Same path with different casing — should dedupe to one hit.
+        let path_upper = root.join("DOCS/REPORT.TXT");
+
+        let hits = searcher.rank_files(vec![hit(&path), hit(&path_upper)], &query);
+        assert_eq!(hits.len(), 1, "duplicate paths should dedupe to one hit");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rank_files_case_insensitive_exact_match() {
+        let root = temp_root("caseins");
+        let service = service(&root);
+        let searcher = service.file_searcher();
+
+        let path = root.join("docs/report.txt");
+        // Query in mixed case should still exact-match the lowercase path.
+        let query = Query::parse("REPORT.TXT");
+
+        let hits = searcher.rank_files(vec![hit(&path)], &query);
+        assert_eq!(hits.len(), 1);
+        // Name "report.txt" equals query "report.txt" case-insensitively: +700.
+        // Extension "txt" matches: +250. Stem "report" != "report.txt": no +500.
+        // The exact-name + extension boosts should push this well above the
+        // 120 fallback baseline.
+        assert!(
+            hits[0].score > 120,
+            "case-insensitive exact match should boost score above fallback, got {}",
+            hits[0].score
         );
         let _ = std::fs::remove_dir_all(&root);
     }
