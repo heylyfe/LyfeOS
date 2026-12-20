@@ -151,7 +151,7 @@ Json session_json(const Session& session)
 Project parse_project(const Json& value)
 {
     const auto& object = value.as_object();
-    allow_fields(object, { "id", "name", "root", "sessions", "startup_session_id" });
+    allow_fields(object, { "id", "name", "root", "sessions", "startup_session_id", "layouts" });
     Project project;
     project.id = string_field(object, "id");
     project.name = string_field(object, "name");
@@ -160,6 +160,29 @@ Project parse_project(const Json& value)
     const auto& sessions = required(object, "sessions");
     for (const auto& session : sessions.as_array()) {
         project.sessions.push_back(parse_session(session));
+    }
+    if (const auto* layouts = optional(object, "layouts")) {
+        for (const auto& layout_value : layouts->as_array()) {
+            const auto& layout_object = layout_value.as_object();
+            allow_fields(layout_object, { "id", "name", "panes" });
+            Layout layout{ string_field(layout_object, "id"), string_field(layout_object, "name"), {} };
+            for (const auto& pane_value : required(layout_object, "panes").as_array()) {
+                const auto& pane_object = pane_value.as_object();
+                allow_fields(pane_object, { "session_id", "placement", "size_percent" });
+                LayoutPane pane;
+                pane.session_id = string_field(pane_object, "session_id");
+                pane.placement = pane_placement_from_string(optional_string(pane_object, "placement", "tab"));
+                if (const auto* size = optional(pane_object, "size_percent")) {
+                    const auto value = size->as_number();
+                    if (value < 0 || value > 100) {
+                        fail("invalid_pane_size", "pane size must be 10-90");
+                    }
+                    pane.size_percent = static_cast<int>(value);
+                }
+                layout.panes.push_back(std::move(pane));
+            }
+            project.layouts.push_back(std::move(layout));
+        }
     }
     return project;
 }
@@ -177,6 +200,23 @@ Json project_json(const Project& project)
         sessions.as_array().push_back(session_json(session));
     }
     object.emplace("sessions", std::move(sessions));
+    auto layouts = Json::array();
+    for (const auto& layout : project.layouts) {
+        auto layout_json = Json::object();
+        layout_json.as_object().emplace("id", Json(layout.id));
+        layout_json.as_object().emplace("name", Json(layout.name));
+        auto panes = Json::array();
+        for (const auto& pane : layout.panes) {
+            auto pane_json = Json::object();
+            pane_json.as_object().emplace("session_id", Json(pane.session_id));
+            pane_json.as_object().emplace("placement", Json(std::string(to_string(pane.placement))));
+            pane_json.as_object().emplace("size_percent", Json(static_cast<std::int64_t>(pane.size_percent)));
+            panes.as_array().push_back(std::move(pane_json));
+        }
+        layout_json.as_object().emplace("panes", std::move(panes));
+        layouts.as_array().push_back(std::move(layout_json));
+    }
+    object.emplace("layouts", std::move(layouts));
     return result;
 }
 
@@ -188,13 +228,14 @@ Settings parse_settings(const Json::Object& root)
         return settings;
     }
     const auto& object = value->as_object();
-    allow_fields(object, { "prefer_windows_terminal", "windows_terminal_executable", "host", "host_executable", "environment", "recent_session_limit" });
+    allow_fields(object, { "prefer_windows_terminal", "windows_terminal_executable", "host", "host_executable", "startup_line", "environment", "recent_session_limit" });
     if (const auto* preference = optional(object, "prefer_windows_terminal")) {
         settings.prefer_windows_terminal = preference->as_bool();
     }
     settings.windows_terminal_executable = optional_string(object, "windows_terminal_executable");
     settings.host = host_preference_from_string(optional_string(object, "host", "auto"));
     settings.host_executable = optional_string(object, "host_executable");
+    settings.startup_line = optional_string(object, "startup_line", "off");
     settings.environment = parse_environment(object, "environment");
     if (const auto* limit = optional(object, "recent_session_limit")) {
         const auto limit_value = limit->as_number();
@@ -214,6 +255,7 @@ Json settings_json(const Settings& settings)
     object.emplace("windows_terminal_executable", Json(settings.windows_terminal_executable));
     object.emplace("host", Json(std::string(to_string(settings.host))));
     object.emplace("host_executable", Json(settings.host_executable));
+    object.emplace("startup_line", Json(settings.startup_line));
     object.emplace("environment", environment_json(settings.environment));
     object.emplace("recent_session_limit", Json(static_cast<std::int64_t>(settings.recent_session_limit)));
     return result;
@@ -399,7 +441,11 @@ Configuration FileConfigStore::load() const
 
 void FileConfigStore::save(const Configuration& configuration) const
 {
-    const auto content = serialize_configuration(configuration);
+    replace_file_atomically(path_, serialize_configuration(configuration));
+}
+
+void replace_file_atomically(const std::filesystem::path& path_, const std::string& content)
+{
     std::error_code error;
     const auto parent = path_.parent_path();
     if (!parent.empty()) {

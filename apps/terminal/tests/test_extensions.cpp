@@ -60,6 +60,7 @@ terminal::Configuration make_configuration()
         R"(C:\Work Space)",
         { session },
         "dev",
+        {},
     });
     return configuration;
 }

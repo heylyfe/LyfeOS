@@ -9,6 +9,8 @@
 namespace terminal {
 
 inline constexpr const char* bootstrap_environment_variable = "TERMINAL_CORE_BOOTSTRAP_V1";
+// Layout panes read TERMINAL_CORE_BOOTSTRAP_V1_<index>; every name with this prefix is reserved.
+inline constexpr std::size_t maximum_layout_panes = 8;
 
 class Error : public std::runtime_error {
 public:
@@ -53,12 +55,32 @@ struct Session {
     Environment environment;
 };
 
+enum class PanePlacement {
+    tab,
+    right,
+    down,
+};
+
+struct LayoutPane {
+    std::string session_id;
+    PanePlacement placement = PanePlacement::tab;
+    int size_percent = 0; // 0 = host default; otherwise 10-90, only for right/down.
+};
+
+// A saved set of sessions opened together as tabs and split panes.
+struct Layout {
+    std::string id;
+    std::string name;
+    std::vector<LayoutPane> panes;
+};
+
 struct Project {
     std::string id;
     std::string name;
     std::string root;
     std::vector<Session> sessions;
     std::string startup_session_id;
+    std::vector<Layout> layouts;
 };
 
 // Which terminal hosts a launched session. `automatic` keeps the original
@@ -74,6 +96,7 @@ struct Settings {
     std::string windows_terminal_executable;
     HostPreference host = HostPreference::automatic;
     std::string host_executable;
+    std::string startup_line = "off"; // "off", "unicode" or "ascii"
     Environment environment;
     std::size_t recent_session_limit = 20;
 };
@@ -116,6 +139,9 @@ std::vector<Profile> available_profiles(
 const char* to_string(ProfileKind kind) noexcept;
 ProfileKind profile_kind_from_string(const std::string& value);
 const char* to_string(HostPreference host) noexcept;
+const char* to_string(PanePlacement placement) noexcept;
+PanePlacement pane_placement_from_string(const std::string& value);
+bool is_reserved_environment_name(const std::string& name) noexcept;
 HostPreference host_preference_from_string(const std::string& value);
 
 void validate_configuration(const Configuration& configuration);

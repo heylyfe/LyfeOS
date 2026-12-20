@@ -13,6 +13,11 @@ In scope:
 - A capped, explicitly clearable recent-session list and injectable launch-timing hooks.
 - Windows Terminal launch through `wt.exe`, with a conhost-backed console fallback, plus optional WezTerm or Alacritty hosts.
 - A command-palette model that lists and fuzzy-filters launch actions.
+- Saved per-project layouts (tabs and split panes) opened in one Windows Terminal window.
+- Local, capped, redacted command/output history with search and next-command prediction.
+- A warn-and-ask safety check for risky commands, applied to predictions and agent suggestions.
+- A quick agent pane and an error explainer over the existing agent helper, behind an `AgentRunner` trait.
+- An optional text-only startup line.
 - An explicit-trigger agent-helper core with selectable/redacted context, headless provider argv, local provider entries, and metadata-only logs.
 - A platform-independent C++17 core, fake-platform Linux tests, and an MSVC compile/test job.
 
@@ -20,7 +25,7 @@ Out of scope:
 
 - Writing a shell, parsing shell scripts, implementing terminal emulation, or forking/modifying Windows Terminal.
 - Running commands through `cmd.exe /c`, PowerShell `-Command`, `system`, or another command-string interpreter.
-- Tabs, panes, rendering, key bindings, theming, elevating processes, or changing Windows Terminal settings.
+- Drawing tabs or panes ourselves, rendering, key bindings, theming, elevating processes, or changing Windows Terminal settings. Layouts only ask Windows Terminal to open its own tabs and panes.
 - Agent process execution, network access, automatic execution of suggested commands, or unattended context disclosure.
 - Storing credentials. Environment values are plaintext configuration and must not contain secrets.
 
@@ -86,6 +91,7 @@ Example:
     "windows_terminal_executable": "",
     "host": "auto",
     "host_executable": "",
+    "startup_line": "off",
     "environment": {
       "PROJECT_NAME": "Example"
     },
@@ -249,6 +255,45 @@ Both hosts receive the same resolved `wsl.exe --distribution <name> --cd <workin
 
 `palette_entries()` builds launch actions from configuration: valid recent sessions first, then `Open <project>` for projects with a startup session, then remaining sessions, deduplicated case-insensitively. `filter_palette()` lowercases ASCII, splits the query on whitespace, and keeps entries where every word matches the label or `project/session` IDs. A word scores 3 for a word-start substring, 2 for any substring, 1 for letters in order; ties keep the original order, and an optional limit caps results. The model only lists entries; launching still goes through `Launcher`. `terminal_config palette --config <path> [--query <text>]` prints the result.
 
+## Layouts
+
+A project may hold `layouts`. Each layout lists 1 to 8 panes as `{session_id, placement, size_percent}`; `placement` is `tab`, `right` (vertical split), or `down` (horizontal split), the first pane must be a tab, and `size_percent` (10-90) is allowed only on splits. Example:
+
+```json
+"layouts": [
+  { "id": "dev", "name": "Dev", "panes": [
+    { "session_id": "core", "placement": "tab" },
+    { "session_id": "tests", "placement": "right", "size_percent": 40 }
+  ] }
+]
+```
+
+`make_layout_plan()` resolves every pane exactly like a single session and builds one `wt.exe` argument vector: `--window -1 new-tab ... ; split-pane -V|-H [--size 0.NN] ... ; ...`. The `;` delimiter is a separate, deliberately unescaped argument; every other value keeps the existing `\;` escaping. Pane *N* runs `<launcher> --bootstrap N` and reads its own request from `TERMINAL_CORE_BOOTSTRAP_V1_N`. Every name with the `TERMINAL_CORE_BOOTSTRAP_V1` prefix is reserved, and each bootstrap removes every pane's variable before starting its program. Requests are capped at 24,000 characters in total to stay under the Windows environment-block limit. Layouts need host `auto` with Windows Terminal found; other hosts fail with `layout_requires_windows_terminal` instead of opening a partial layout. Run with `terminal_launcher.exe layout --config <path> --project <id> --layout <id>`.
+
+## Command history and prediction
+
+`CommandHistory` stores `{command, working_directory, project_id, exit_code, output_tail, time}` locally. A command typed with a leading space is not stored. Text is capped (4 KiB command, last 50 output lines of 1 KiB each) and passed through `redact_secrets` before it is kept, so the file never holds what the redactor catches. The newest 5,000 entries are kept. `search()` returns newest first where every query word appears in the command or output. Storage is JSON lines written atomically (`save_history`, `load_history`); a corrupt line fails loudly instead of being dropped.
+
+`predict_commands()` suggests up to three next commands from successful entries only: commands that followed the previous command score highest (more in the same project), then frequent project commands, newest first on ties, filtered by the typed prefix. Every prediction carries safety warnings. Predictions are text; nothing runs them.
+
+CLI (local files only): `history-add`, `history-search`, `predict`, `check-command`. Recording from a shell is opt-in through a prompt hook (owner test section 17); the core does not capture terminal output itself.
+
+## Safety check
+
+`check_command()` matches case-insensitive patterns for recursive delete, disk format or wipe, a download piped into a shell, registry deletion, Defender/firewall/boot changes, destructive Git, recursive ownership or permission changes, shutdown, and encoded PowerShell. It returns warnings (`danger` or `caution`) and never blocks: the caller shows them and asks. It is a pattern check, not a parser, so it can miss obfuscated commands and can warn on harmless text that mentions a keyword.
+
+## Agent pane and error explainer
+
+`AgentPane` wraps the existing `AgentHelper` (explicit trigger, context selection, redaction, 12,000-byte prompt cap, metadata log). `ask()` adds a fixed instruction asking for `$ `-prefixed commands. `explain_error()` sends the failed command, exit code, and up to 40 output lines, and refuses entries that did not fail. Replies are capped at 16,000 bytes, redacted, and split into text plus at most 5 copy-only suggestions, each safety-checked. The transcript keeps the last 20 turns. `local_agent_provider()` picks an enabled `local-jarvis`, then `local-lfm`, and never falls back to a cloud provider; `selected_agent_provider()` uses `agent_helper.selected_provider`.
+
+Provider processes run only through the `AgentRunner` trait; tests use a fake. **No Windows runner exists yet**, so nothing in this change starts Claude Code, Codex, JARVIS, or a model.
+
+`redact_secrets` now bounds the identifier parts of its key/flag patterns to 48 characters. Before, one 16,000-character line took about 50 seconds to redact on the Linux test machine because of regex backtracking; it now takes well under a second.
+
+## Startup line
+
+`settings.startup_line` is `off` (default), `unicode`, or `ascii`. When on, the bootstrap request carries one original line, written to the console before the program starts, for example `◇ 冬の夜 · LyfeOS ▸ Core · frost on the pine` or `<> fuyu no yoru . LyfeOS > Core . frost on the pine`. Season and time of day come from local time; a tiny `=^..^=` appears on days of the year divisible by 29. It is text only, one line, at most 512 bytes, best-effort (a write failure never stops the session), and absent on the conhost path, which has no bootstrap.
+
 ## Path, argument, and injection safety
 
 - Configuration stores raw values, never pre-quoted command lines.
@@ -262,7 +307,7 @@ Both hosts receive the same resolved `wsl.exe --distribution <name> --cd <workin
 
 ## Verification and delivery gates
 
-Linux verification uses a fake platform and real temporary configuration files. Tests cover default and WSL profiles, per-project persistence, repeated replacement, BOM input, environment precedence, WSL `--cd` and `WSLENV`, host selection, missing resources, spaces, quotes, empty arguments, trailing backslashes, Unicode, shell metacharacters, Windows Terminal semicolons, bootstrap round trips, and exhaustive short Windows quoting round trips. Extension tests cover startup resolution, JSONC/read-only import, dynamic/hidden profile skipping, recent-list caps/clearing, and deterministic timing. Agent tests cover argv, explicit triggers, context selection, redaction, size limits, metadata-only logs, and provider configuration. Host/palette tests cover WezTerm and Alacritty argv, bootstrap round trips through those hosts, missing/relative host executables, launcher paths that would need quoting, host configuration round trips and legacy files, palette ordering, deduplication, stale recent entries, word-start ranking, multi-word and fuzzy matching, and limits. The seven-test CTest suite also exercises the offline validator, CLI import source-hash preservation, same-file rejection, recent display/clearing, palette ranking, and accepted/rejected outputs.
+Linux verification uses a fake platform and real temporary configuration files. Tests cover default and WSL profiles, per-project persistence, repeated replacement, BOM input, environment precedence, WSL `--cd` and `WSLENV`, host selection, missing resources, spaces, quotes, empty arguments, trailing backslashes, Unicode, shell metacharacters, Windows Terminal semicolons, bootstrap round trips, and exhaustive short Windows quoting round trips. Extension tests cover startup resolution, JSONC/read-only import, dynamic/hidden profile skipping, recent-list caps/clearing, and deterministic timing. Agent tests cover argv, explicit triggers, context selection, redaction, size limits, metadata-only logs, and provider configuration. Host/palette tests cover WezTerm and Alacritty argv, bootstrap round trips through those hosts, missing/relative host executables, launcher paths that would need quoting, host configuration round trips and legacy files, palette ordering, deduplication, stale recent entries, word-start ranking, multi-word and fuzzy matching, and limits. Picks tests cover layout argv and per-pane bootstrap requests, layout validation and size limits, reserved bootstrap prefixes, safety rules on risky and harmless commands, history redaction, caps, search and persistence, prediction ranking, agent reply parsing, local-only provider selection, the agent pane and explainer with a fake runner, and startup lines. The eight-test CTest suite also exercises the offline validator, CLI import source-hash preservation, same-file rejection, recent display/clearing, palette ranking, and accepted/rejected outputs.
 
 `tools/msvc-compile-check.bat` configures a Visual Studio 2022 x64 build with warnings as errors and UTF-8 source/execution encoding. It builds the core, config tool, Win32 adapter, all test executables, and owner probe. `.github/workflows/terminal.yml` runs Ubuntu and matching `windows-2022` MSVC jobs. Compilation does not prove runtime integration.
 

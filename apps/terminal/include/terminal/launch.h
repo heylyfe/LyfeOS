@@ -28,6 +28,7 @@ struct BootstrapRequest {
     std::vector<std::string> command;
     std::string working_directory;
     Environment environment;
+    std::string startup_line; // printed by the bootstrap before the program starts; empty = none
 };
 
 struct ProcessSpec {
@@ -42,6 +43,7 @@ struct LaunchPlan {
     LaunchHost host = LaunchHost::conhost;
     ProcessSpec process;
     ResolvedSession resolved;
+    std::vector<ResolvedSession> layout_panes; // empty unless the plan opens a layout
 };
 
 ResolvedSession resolve_project_session(
@@ -57,6 +59,15 @@ LaunchPlan make_launch_plan(
     const Configuration& configuration,
     const Platform& platform,
     ResolvedSession resolved);
+
+// Opens every pane of a saved layout in one new Windows Terminal window. Pane N
+// reads its bootstrap request from bootstrap_variable_for_pane(N).
+LaunchPlan make_layout_plan(
+    const Configuration& configuration,
+    const Platform& platform,
+    const std::string& project_id,
+    const std::string& layout_id);
+std::string bootstrap_variable_for_pane(std::size_t index);
 
 class Launcher {
 public:
@@ -75,6 +86,8 @@ private:
 };
 
 BootstrapRequest make_bootstrap_request(const ResolvedSession& resolved);
+// Uses settings.startup_line and the local time; empty when the setting is "off".
+std::string startup_line_for(const Configuration& configuration, const ResolvedSession& resolved);
 std::string encode_bootstrap_request(const BootstrapRequest& request);
 BootstrapRequest decode_bootstrap_request(const std::string& encoded);
 

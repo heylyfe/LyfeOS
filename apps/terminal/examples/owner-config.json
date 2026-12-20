@@ -92,6 +92,17 @@
             "TERMINAL_TEST_SESSION": "wsl-ok"
           }
         }
+      ],
+      "layouts": [
+        {
+          "id": "owner-layout",
+          "name": "Owner layout",
+          "panes": [
+            { "session_id": "probe", "placement": "tab" },
+            { "session_id": "powershell", "placement": "right", "size_percent": 40 },
+            { "session_id": "cmd", "placement": "down" }
+          ]
+        }
       ]
     }
   ],
