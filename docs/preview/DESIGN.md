@@ -1,0 +1,127 @@
+# Preview design
+
+## Status and scope
+
+Preview is a P2 standalone app that opens a quick, read-only view of the file selected in Explorer. This document is the interface and security contract for the app. The current implementation increment contains the design, format detection, renderer trait, local parser library, and isolated worker core. The Explorer hook, Preview window, PDF engine, and Windows no-network sandbox backend are later integration milestones; they are not claimed as working in the core increment.
+
+Non-goals are editing, conversion, thumbnail caching on disk, content indexing, automatic file opening, macro or formula execution, script execution, network retrieval, and archive extraction.
+
+## Explorer interaction and IPC
+
+### Keyboard and selection
+
+- Explorer owns the selection and receives Space while its file list has focus. Space sends an open request for the selected file; Space while Preview is open closes it.
+- Preview is a separate, on-demand top-level window. It never installs a global hotkey, injects input, or changes Explorer's selection directly.
+- Left/Up requests the previous selected sibling and Right/Down requests the next one. Explorer returns the adjacent file identity, or an empty response at either end. Preview shows the new file only after that response arrives.
+- Esc closes Preview, cancels the active worker, and returns focus to the Explorer file list. Navigating also cancels the previous worker before starting another.
+- A request contains a generation number and file identity (path, size, and modified timestamp). A stale response is discarded if the selection or file identity changes. Reopening the same path must not display bytes from an earlier generation.
+
+### Versioned IPC
+
+Explorer and Preview use a current-user-only Windows named pipe, `\\.\pipe\ExplorerPreview-<session>`, with message protocol `PREVIEW-IPC/1`. The pipe ACL grants only the current user and the expected Explorer/Preview executables; workers do not inherit the pipe.
+
+Messages are length-prefixed, limited to 64 KiB, and have request IDs, cancellation, and deadline fields. Supported requests are `Open`, `NavigatePrevious`, `NavigateNext`, `Cancel`, and `Close`; responses are `Accepted`, `FileIdentity`, `Empty`, `Cancelled`, and `Error`. Invalid versions, oversized messages, unknown request IDs, and expired generations fail closed.
+
+Preview exits after 60 seconds without an open window or active request. There is no persistent resident service. The UI process opens the file, validates that it is a regular file, applies the input-size cap, detects the format, and sends bytes to a worker over stdin. Workers receive no filesystem path and no Explorer IPC handle.
+
+### Window behavior
+
+The reference UI is a native, solid-surface window rather than a WebView or Chromium host; final controls must use the approved Shared UI stack. The initial window is 640 by 480 logical pixels, constrained to the current work area and per-monitor DPI. Paper and Ink carry the content, Cobalt indicates keyboard focus, and Sky marks separators. There is no blur, glass, perpetual animation, or decorative startup delay.
+
+The file name, format, loading state, truncation, and errors are exposed to screen readers. Esc and arrow keys have visible focus equivalents. Contrast, 200% text scaling, high contrast, reduced motion, and keyboard-only operation are acceptance tests. Rendering stops while the window is hidden.
+
+Target budgets to measure on the supported Ryzen 5 9600X/RX 9060 XT/16 GB machine are 100 ms for small text, 500 ms for a bounded image, and 2 seconds for a bounded Office document, including worker startup. These are acceptance targets, not measured claims. No worker remains after close, and hidden windows consume no rendering thread.
+
+## Format detection and renderer API
+
+`apps/preview` exposes a `PreviewKind` detector and a `Renderer` trait. Detection uses a small extension allowlist plus fixed magic-byte checks; it does not decompress archives, parse XML, decode images, or evaluate content in Explorer. ZIP-based Office kinds come from the Office extension and are authenticated by required parts inside the worker. Unknown types and known types without a renderer produce an `Unsupported` preview rather than a parser call.
+
+The trait accepts a kind, bounded bytes, and `PreviewOptions`, and returns a bounded `Preview`. `LocalRenderer` is for tests and explicitly trusted input. `ProcessRenderer` serializes a versioned request to a disposable worker and enforces a hard external timeout. UI code must use `ProcessRenderer` for every untrusted file.
+
+Rendered output consists only of plain text, structured lists, document pages/blocks, and straight-alpha RGBA thumbnails. Document pages represent a DOCX document, PPTX slides in presentation order, or the first XLSX sheet. Images embedded in Office files are decoded inside the worker; original Office media bytes are not returned to the UI.
+
+## Parser choices and licenses
+
+All dependencies are exact-version crates with lockfile checksums. No GPL, LGPL, AGPL, SSPL, or commercial-only parser is permitted in the Preview binary. MPL-2.0 is accepted only for the unmodified `resvg`/`usvg` crates; release packaging must include their notices, MPL text, corresponding-source offer, and unmodified source availability. MuPDF/AGPL is explicitly rejected.
+
+| Capability | Choice | License and obligations |
+|---|---|---|
+| PNG/JPEG/GIF/WebP | `image` 0.25.5, limited features | MIT OR Apache-2.0; retain notices. GIF is first-frame only. |
+| SVG parse/raster | `resvg`/`usvg` 0.44.0, `roxmltree` 0.20, `fontdb` 0.22, `tiny-skia` 0.11 | resvg/usvg MPL-2.0; roxmltree/fontdb MIT; tiny-skia BSD-3-Clause. Preserve MPL source and notice obligations. |
+| OOXML ZIP | `zip` 2.2 with deflate only, `flate2` 1.0.35 Rust backend | MIT; MIT OR Apache-2.0. No extraction to disk. |
+| OOXML XML | `quick-xml` 0.37.5 streaming reader | MIT. DTDs and custom entity references are rejected; depth and part sizes are capped. |
+| Markdown/JSON | `pulldown-cmark` 0.12.2, `serde_json` 1.0.132 | MIT; MIT OR Apache-2.0. Output is plain display text. |
+| Archive lists | `tar` 0.4.43, `sevenz-rust` 0.6.1, `zip` 2.2 | MIT OR Apache-2.0; Apache-2.0; MIT. Metadata only. |
+| Worker IPC | `serde` 1.0, `bincode` 1.3.3 with response limits | MIT OR Apache-2.0; MIT. |
+| Linux sandbox | `seccompiler` 0.5, `rlimit` 0.10.2, `libc` 0.2 | Apache-2.0 OR BSD-3-Clause; MIT; MIT OR Apache-2.0. |
+| PDF | **Not bundled in the core increment: 0 bytes of PDF engine added** | PDFium (BSD-3-Clause) is the candidate for a separately approved later audit. Its exact binary size must be measured and recorded before adoption; no download or size claim is made here. MuPDF/AGPL is not an option. |
+
+SVG uses `roxmltree` directly with DTD disabled and a node cap before `usvg::Tree::from_xmltree`. All string/image href resolvers are disabled, including file, HTTP, data, nested SVG, and SVGZ references. Scripts and `foreignObject` are never executed. Only vector content and text using preloaded, trusted system fonts are rendered. Font files are converted to in-memory sources before Linux lockdown; fontconfig and memory-mapped font files are not used.
+
+DOCX, PPTX, and XLSX are clean-room streaming OOXML readers, not Office automation. They read only required document, slide, sheet, relationship, shared-string, drawing, and media parts. Relationship targets must remain inside the package; external targets, macros, ActiveX, OLE objects, embedded scripts, and VBA projects are ignored. XLSX formulas are never evaluated; only cached cell values are displayed as text.
+
+## Worker isolation and budgets
+
+### Process boundary
+
+Each navigation starts a fresh worker with stdin/stdout IPC, null stderr, a fixed protocol version, and no inherited Explorer handles. The parent caps request and response sizes, polls the child, kills it on wall-clock expiry, and reaps it. A malformed response, crash, timeout, or cap violation fails closed and discards partial output.
+
+On Linux the worker applies `RLIMIT_AS` and `RLIMIT_CPU`, preloads trusted in-memory fonts, then installs a seccomp-BPF allowlist before reading untrusted input. The allowlist permits only the runtime, memory, stdin/stdout, and exit syscalls needed by the parsers; socket, open/openat/openat2, filesystem mutation, process creation, and IPC-creation syscalls are denied. A built-in diagnostic mode verifies that file reads and socket creation fail after lockdown.
+
+On Windows the required backend is a restricted, non-elevated token in a kill-on-close Job Object with process/job memory limits, plus Windows Filtering Platform rules that deny all outbound and inbound network access. The worker must receive bytes over the same stdin/stdout channel and must not inherit user files or the Explorer pipe. **That Windows backend is not implemented in the core increment; `ProcessRenderer` fails closed as `SandboxUnavailable` on non-Linux targets until it is implemented and tested.** A virtual display, suspended window, or process boundary alone is not accepted as a sandbox.
+
+### Default limits
+
+| Resource | Default |
+|---|---:|
+| Compressed/input file | 32 MiB |
+| Text, Markdown, JSON, CSV, or code output | 1 MiB each preview |
+| JSON parser input | 4 MiB |
+| Raster image axis / pixels / decoder allocation | 16,384 / 16,777,216 / 64 MiB |
+| SVG XML nodes | 100,000 |
+| Thumbnail | 256 by 256, RGBA8, downscale only |
+| Archive entries returned | 10,000 |
+| TAR.GZ uncompressed stream | 256 MiB |
+| Office central-directory entries | 10,000 |
+| Office total extracted part bytes | 64 MiB |
+| Any one Office XML part | 4 MiB |
+| XML nesting depth | 64 |
+| Office extracted text | 1 MiB total |
+| Office pages/slides | 100 |
+| Office images | 16 total, 8 MiB compressed bytes each |
+| Worker address space | 512 MiB |
+| Worker CPU / parent wall clock | 5 seconds / 5 seconds |
+| Worker response IPC | 32 MiB |
+
+Every compressed read has both declared-size and actual-streaming checks. A high compression ratio, truncated stream, CRC failure, excess entries, excess XML nodes/depth, or output cap fails closed or returns an explicitly truncated preview. Irrelevant Office parts are not decompressed. Caps are defense in depth, not a substitute for process isolation.
+
+## Format behavior and fallback
+
+| Format | Preview behavior |
+|---|---|
+| PNG, JPEG, GIF, WebP | Bounded RGBA thumbnail and dimensions. |
+| SVG | Bounded vector/text rasterization; DTD, scripts, external references, and embedded image hrefs disabled. |
+| PDF | Unsupported fallback in the core increment; never automatically opened in another application. |
+| DOCX | Paragraph text and supported embedded images in document order. |
+| PPTX | Up to 100 slides in presentation order, with text and supported images. |
+| XLSX | First sheet only, cached cell values as plain-text rows and supported drawing images; formulas are not evaluated. |
+| Text/code | UTF-8 plain text with controls sanitized and output truncated safely. Code is never compiled or run. |
+| Markdown | Plain text; raw HTML, link targets, and image targets omitted. |
+| JSON | Bounded pretty-printed display text. |
+| CSV | Plain-text rows; formulas are never evaluated and spreadsheet execution is not invoked. |
+| ZIP/TAR/TAR.GZ/7z | Bounded entry-name list only; unsafe paths are flagged and nothing is extracted. |
+
+For an unsupported type, missing renderer, malformed file, timeout, or sandbox failure, Preview shows the file name, type, size, a concise reason, and Close. An optional **Open externally** button requires a new explicit click and is disabled by policy for active content. There is no automatic shell open, content execution, or silent fallback to an in-process parser.
+
+## Hostile-file and integration tests
+
+The core test suite must include valid round trips and hostile cases for malformed/truncated ZIPs, false relationship targets, traversal and external relationships, XML DTD/entities/depth, required-part decompression bombs, compression-ratio and actual-stream caps, huge raster dimensions, huge SVG dimensions/nodes, embedded SVG references, corrupt images, excess slides/images/text, and worker response corruption. Tests must prove that macros, formulas, scripts, and archive entries are not executed or written.
+
+Linux tests run the real worker and verify hard timeout/reaping, memory limits, response caps, and denied file/socket syscalls. `x86_64-pc-windows-msvc` compile-checks all library, worker, and test targets; it is not a Windows runtime or sandbox validation. Before Explorer integration, Windows Job Object/WFP tests, named-pipe ACL tests, keyboard/focus/screen-reader/DPI tests, navigation cancellation tests, and measured performance budgets are mandatory.
+
+## Delivery milestones
+
+1. **Current core increment:** this design, detector/renderer API, bounded local parsers, Linux isolated worker, image/SVG/text/OOXML extractors, hostile tests, dependency audit, and Windows compile-check.
+2. **Windows sandbox:** restricted token, Job Object, WFP no-network policy, and runtime tests.
+3. **PDF decision:** measure and audit PDFium or another no-GPL engine, record exact license/binary size, then add its isolated renderer or retain fallback.
+4. **Explorer/UI integration:** named-pipe ACL and versioning, Space/Esc/arrows, cancellation, accessible native window, fallback UI, and performance measurements.
