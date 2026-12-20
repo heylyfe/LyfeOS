@@ -17,7 +17,7 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegDeleteValueW, RegGetValueW, RegOpenKeyExW,
     RegQueryInfoKeyW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD,
-    REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE, RRF_RT_ANY,
+    REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_ANY,
 };
 use windows::Win32::UI::Shell::{
     IShellLinkW, SHChangeNotify, ShellLink, SHCNE_ASSOCCHANGED, SHCNF_IDLIST,
@@ -111,7 +111,10 @@ impl Host for SystemHost {
 
     fn remove_tree(&mut self, path: &Path) -> io::Result<()> {
         let meta = fs::symlink_metadata(path)?;
-        if meta.is_dir() {
+        if meta.is_symlink() {
+            // Remove the link itself, never its target (directory links need remove_dir).
+            fs::remove_file(path).or_else(|_| fs::remove_dir(path))
+        } else if meta.is_dir() {
             // std's remove_dir_all does not follow junctions or symlinks.
             fs::remove_dir_all(path)
         } else {
@@ -160,7 +163,8 @@ impl Host for SystemHost {
                 HKEY_CURRENT_USER,
                 PCWSTR(k.as_ptr()),
                 PCWSTR(n.as_ptr()),
-                RRF_RT_ANY,
+                // REG_EXPAND_SZ stays unexpanded and unsupported, so a restore never changes its type.
+                RRF_RT_ANY | RRF_NOEXPAND,
                 Some(kind),
                 data,
                 Some(size),

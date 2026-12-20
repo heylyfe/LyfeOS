@@ -134,7 +134,7 @@ No upstream installer code is copied or forked. Dependencies with versions and l
 
 ## Test plan
 
-Linux (`cargo test`: 16 Setup tests against `FakeHost` and the real Updater verifier, plus 3 launcher tests that run the real `launch` binary):
+Linux (`cargo test`: 22 Setup tests against `FakeHost` and the real Updater verifier, plus 3 launcher tests that run the real `launch` binary):
 
 - dependency closure, order, cycles, unknown ids, hostile catalogue paths and targets;
 - plan writes nothing; wrong or other plan's hash refused; install verified; shell integration off by default;
@@ -148,6 +148,7 @@ Linux (`cargo test`: 16 Setup tests against `FakeHost` and the real Updater veri
 - torn journal line ignored; corruption refused;
 - swapped payload, edited catalogue, foreign signature: refused;
 - steps outside the user area refused.
+- bug-hunt regressions: an existing app folder with files Setup did not create is never adopted (its undo would delete them); plans are re-checked at apply against what is installed; components dropped from a newer catalogue can still be removed; power loss after each of the first 12 deletes of an uninstall, then `recover`; a torn journal line followed by a failed removal stays readable; Windows device names refused as shortcut names; the launcher refuses `.bat`/`.cmd` targets.
 
 Windows: compile and clippy for `x86_64-pc-windows-msvc` only. Runtime checks are in OWNER-TEST.md.
 
@@ -159,4 +160,5 @@ Windows: compile and clippy for `x86_64-pc-windows-msvc` only. Runtime checks ar
 - Uninstalling Setup itself from a running `setup.exe` cannot delete that exe; the front-end must copy itself to `%TEMP%` and run from there.
 - Data a component keeps outside its own `data` folder is not removed by "also remove my data". Data kept when an app was removed on its own is not cleaned by a later full uninstall.
 - `EstimatedSize` is not set in Apps & Features.
-- `SystemHost` reads only REG_SZ and REG_DWORD values; any other type already at a name Setup writes fails safely.
+- `SystemHost` reads only REG_SZ and REG_DWORD values (REG_EXPAND_SZ is read unexpanded and refused); any other type already at a name Setup writes fails safely.
+- No lock against two Setup processes applying at once; the front-end must allow one instance only.

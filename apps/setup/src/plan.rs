@@ -21,8 +21,9 @@ pub struct Paths {
 
 impl Paths {
     pub fn for_current_user() -> Option<Self> {
-        let local = std::env::var_os("LOCALAPPDATA")?;
-        let roaming = std::env::var_os("APPDATA")?;
+        // Plans and journals are JSON, so the paths must be valid Unicode.
+        let local = std::env::var("LOCALAPPDATA").ok()?;
+        let roaming = std::env::var("APPDATA").ok()?;
         Some(Self {
             root: Path::new(&local).join("Programs").join("LyfeOS"),
             start_menu: Path::new(&roaming)
@@ -96,6 +97,10 @@ pub struct Unit {
     pub actions: Vec<Action>,
     /// The component's main executable once installed.
     pub entry: Option<PathBuf>,
+    /// Units that must already be installed (or be installed earlier in the
+    /// same plan) when this one is applied.
+    #[serde(default)]
+    pub requires: Vec<String>,
 }
 
 /// The full dry run shown to the user. Nothing is written until

@@ -33,6 +33,8 @@ pub(crate) enum Record {
     Commit,
     /// Removal started; finishing it is safe to repeat.
     Removing { remove_data: bool },
+    /// The line before this one was torn by a crash and is not a record.
+    Torn,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -43,6 +45,8 @@ pub(crate) struct Journal {
     pub intents: Vec<Record>,
     pub committed: bool,
     pub removing: Option<bool>,
+    /// The file ends in a torn line; call [`seal_torn`] before appending.
+    pub torn: bool,
 }
 
 impl Journal {
@@ -63,6 +67,16 @@ pub(crate) fn append(host: &mut dyn Host, path: &Path, record: &Record) -> Resul
         .map_err(|e| SetupError::Io(format!("journal {}: {e}", path.display())))
 }
 
+/// Ends a torn last line and marks it, so later appends stay readable.
+pub(crate) fn seal_torn(host: &mut dyn Host, path: &Path) -> Result<(), SetupError> {
+    let line = format!(
+        "\n{}",
+        serde_json::to_string(&Record::Torn).expect("serialises")
+    );
+    host.append_line(path, &line)
+        .map_err(|e| SetupError::Io(format!("journal {}: {e}", path.display())))
+}
+
 /// Reads a journal. A torn last line (power loss mid-append) is ignored:
 /// its change had not started. Damage anywhere else is refused, not guessed.
 pub(crate) fn read(host: &dyn Host, path: &Path) -> Result<Journal, SetupError> {
@@ -76,7 +90,16 @@ pub(crate) fn read(host: &dyn Host, path: &Path) -> Result<Journal, SetupError> 
     for (i, line) in lines.iter().enumerate() {
         let record: Record = match serde_json::from_str(line) {
             Ok(r) => r,
-            Err(_) if i + 1 == lines.len() && !complete => break,
+            Err(_) if i + 1 == lines.len() && !complete => {
+                journal.torn = true;
+                break;
+            }
+            Err(_)
+                if lines.get(i + 1).and_then(|l| serde_json::from_str(l).ok())
+                    == Some(Record::Torn) =>
+            {
+                continue;
+            }
             Err(_) => {
                 return Err(SetupError::JournalCorrupt {
                     journal: path.display().to_string(),
@@ -84,6 +107,9 @@ pub(crate) fn read(host: &dyn Host, path: &Path) -> Result<Journal, SetupError> 
                 })
             }
         };
+        if record == Record::Torn {
+            continue;
+        }
         if (i == 0) != matches!(record, Record::Begin { .. }) {
             return Err(SetupError::JournalCorrupt {
                 journal: path.display().to_string(),
@@ -110,6 +136,7 @@ pub(crate) fn read(host: &dyn Host, path: &Path) -> Result<Journal, SetupError> 
             }
             r @ Record::Intent { .. } => journal.intents.push(r),
             Record::Commit => journal.committed = true,
+            Record::Torn => {}
             Record::Removing { remove_data } => {
                 journal.removing = Some(journal.removing.unwrap_or(false) || remove_data)
             }
