@@ -1,0 +1,5 @@
+PS C:\Windows> winget list --name google
+Name                 Id                   Version         Available       Source
+------------------------------------------------------------------------------------------
+Google Chrome        Google.Chrome        93.0.4577.63    93.0.4577.82    winget
+PS C:\Windows>

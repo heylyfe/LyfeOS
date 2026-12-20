@@ -1,0 +1,7 @@
+PS C:\Windows> winget search "visual studio" --source winget
+Name                                         Id                                                          Version
+-----------------------------------------------------------------------------------------------------------------------------
+Microsoft Visual Studio Code Insiders        Microsoft.VisualStudioCode.Insiders                         1.61.0
+Microsoft Visual Studio Code                 Microsoft.VisualStudioCode                                  1.60.1
+Visual Studio Professional 2022 Preview      Microsoft.VisualStudio.2022.Professional-Preview            17.0.0 Preview 2.1
+PS C:\Windows>

@@ -1,0 +1,12 @@
+Found Microsoft Visual Studio Code [Microsoft.VisualStudioCode]
+Version: 1.60.1
+Publisher: Microsoft Corporation
+Moniker: vscode
+Description: Microsoft Visual Studio Code is a code editor redefined and optimized for building and debugging modern web and cloud applications. Microsoft Visual Studio Code is free and available on your favorite platform - Linux, macOS, and Windows.
+Homepage: https://code.visualstudio.com
+License: MIT
+License Url: https://github.com/microsoft/vscode/blob/main/LICENSE.txt
+Installer:
+  Type: Inno
+  Download Url: https://az764295.vo.msecnd.net/stable/83bd43bc519d15e50c4272c6cf5c1479df196a4d/VSCodeUserSetup-x64-1.60.1.exe
+  SHA256: a0bc105051d28209b506d8d9ddf57ee4c53ff90236df4faebd05f9b50e07c5c4
