@@ -1,14 +1,21 @@
 use automation_core::{
-    Action, ActionDecision, ActionError, ActionHandler, ActionId, ActionKind, ActionOutput,
-    ActionReportStatus, Approval, AuditEntry, AuditError, AuditEvent, AuditLog, AutomationApi,
-    Core, CoreError, DryRunReport, ExplicitConsent, IssueCode, MemoryAuditLog, Permission, Plan,
-    RunHandle, RunStatus, Trigger, UserTrigger, Value,
+    Action, ActionDecision, ActionError, ActionId, ActionKind, ActionOutput, ActionPolicy,
+    ActionPreview, ActionReportStatus, ActionWorker, Approval, AuditEntry, AuditError, AuditEvent,
+    AuditLog, AutomationApi, CancellationToken, Core, CoreError, DryRunReport, EmergencyStopReset,
+    ExplicitConsent, IssueCode, JarvisCoreAdapter, MemoryAuditLog, Permission, Plan, PlanApprover,
+    RunHandle, RunStatus, Trigger, UserTrigger, Value, WorkerLauncher,
 };
 use std::sync::{mpsc, Arc, Mutex};
+
+static_assertions::assert_not_impl_any!(
+    JarvisCoreAdapter: AutomationApi,
+    PlanApprover,
+    EmergencyStopReset
+);
 use std::thread;
 use std::time::Duration;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Behavior {
     Success,
     Failure(&'static str),
@@ -16,27 +23,68 @@ enum Behavior {
     Block(mpsc::Sender<()>),
 }
 
-struct FakeHandler {
+struct FakePolicy {
+    permission: Permission,
+}
+
+impl FakePolicy {
+    fn new(permission: Permission) -> Self {
+        Self { permission }
+    }
+}
+
+impl ActionPolicy for FakePolicy {
+    fn required_permission(&self, _action: &Action) -> Result<Permission, ActionError> {
+        Ok(self.permission.clone())
+    }
+
+    fn describe(&self, action: &Action) -> Result<ActionPreview, ActionError> {
+        Ok(ActionPreview {
+            summary: format!("Fake action {}", action.id),
+            undo_notes: "Fake actions have no side effects to undo.".to_owned(),
+        })
+    }
+}
+
+struct FakeLauncher {
     calls: Arc<Mutex<Vec<ActionId>>>,
     behavior: Behavior,
 }
 
-impl FakeHandler {
+impl FakeLauncher {
     fn new(calls: Arc<Mutex<Vec<ActionId>>>, behavior: Behavior) -> Self {
         Self { calls, behavior }
     }
 }
 
-impl ActionHandler for FakeHandler {
-    fn execute(
+struct FakeWorker {
+    action: Action,
+    calls: Arc<Mutex<Vec<ActionId>>>,
+    behavior: Behavior,
+}
+
+impl WorkerLauncher for FakeLauncher {
+    fn launch(
         &self,
-        context: automation_core::ActionContext<'_>,
-    ) -> Result<ActionOutput, ActionError> {
-        context.cancellation().check()?;
+        action: Action,
+        cancellation: &CancellationToken,
+    ) -> Result<Box<dyn ActionWorker>, ActionError> {
+        cancellation.check()?;
+        Ok(Box::new(FakeWorker {
+            action,
+            calls: Arc::clone(&self.calls),
+            behavior: self.behavior.clone(),
+        }))
+    }
+}
+
+impl ActionWorker for FakeWorker {
+    fn wait(&mut self, cancellation: &CancellationToken) -> Result<ActionOutput, ActionError> {
+        cancellation.check()?;
         self.calls
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push(context.action().id.clone());
+            .push(self.action.id.clone());
         match &self.behavior {
             Behavior::Success => Ok(ActionOutput::new("fake action completed")),
             Behavior::Failure(message) => Err(ActionError::new(*message)),
@@ -45,7 +93,7 @@ impl ActionHandler for FakeHandler {
                 started
                     .send(())
                     .map_err(|error| ActionError::new(error.to_string()))?;
-                while !context.cancellation().is_cancelled() {
+                while !cancellation.is_cancelled() {
                     thread::sleep(Duration::from_millis(2));
                 }
                 Err(ActionError::new("fake action observed cancellation"))
@@ -72,10 +120,10 @@ impl Fixture {
         let mut builder = Core::builder(Arc::clone(&audit));
         for (kind, behavior) in handlers {
             builder
-                .register_handler(
+                .register_action(
                     ActionKind::from(kind),
-                    permission(kind),
-                    Arc::new(FakeHandler::new(Arc::clone(&calls), behavior)),
+                    Arc::new(FakePolicy::new(permission(kind))),
+                    Arc::new(FakeLauncher::new(Arc::clone(&calls), behavior)),
                 )
                 .unwrap();
         }
@@ -555,18 +603,12 @@ fn invalid_reasons_duplicate_ids_and_wildcards_are_rejected() {
         ActionDecision::Denied(issue) if issue.code == IssueCode::DuplicateActionId
     ));
 
-    let mut builder = Core::builder(Arc::new(MemoryAuditLog::default()));
-    let registration = builder.register_handler(
-        ActionKind::from("known"),
-        Permission::new("*", "resource"),
-        Arc::new(FakeHandler::new(
-            Arc::new(Mutex::new(Vec::new())),
-            Behavior::Success,
-        )),
-    );
+    let mut wildcard = action("wildcard", "known");
+    wildcard.permission = Permission::new("*", "resource");
+    let report = fixture.api.dry_run(&plan(vec![wildcard])).unwrap();
     assert!(matches!(
-        registration,
-        Err(CoreError::InvalidRegistration(_))
+        &report.actions[0].decision,
+        ActionDecision::Denied(issue) if issue.code == IssueCode::InvalidPermission
     ));
     assert!(fixture.calls().is_empty());
 }
@@ -606,4 +648,25 @@ fn failed_reset_audit_relatches_emergency_stop() {
         Err(CoreError::Audit(_))
     ));
     assert!(fixture.api.emergency_stopped());
+}
+
+#[test]
+fn jarvis_adapter_proposes_dry_runs_without_executing() {
+    let fixture = Fixture::new(vec![("known", Behavior::Success)]);
+    let adapter = JarvisCoreAdapter::new(fixture.api.clone());
+    let plan = plan(vec![action("action-1", "known")]);
+
+    let report = adapter.propose_plan(&plan).unwrap();
+
+    assert!(report.is_executable());
+    assert_eq!(report.actions.len(), 1);
+    assert!(fixture.calls().is_empty());
+    assert!(fixture
+        .entries()
+        .iter()
+        .any(|entry| entry.event == AuditEvent::DryRun));
+    assert!(!fixture
+        .entries()
+        .iter()
+        .any(|entry| entry.event == AuditEvent::RunStarted));
 }
