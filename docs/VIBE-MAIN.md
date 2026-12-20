@@ -15,7 +15,8 @@
 | #57 | Terminal: WezTerm/Alacritty hosts and command palette (base vibe/main) | `0045ab6` | Yes (twelfth pass) |
 | #56 | Voice: `serde_json` 1.0.157, RustSec fixes (base vibe/main) | `5b3502e` | Yes (twelfth pass) |
 | #55 | Archive: `zip` 9.10 and `sevenz-rust2` 0.28, RustSec fixes (base vibe/main) | `f665ad4` | Yes (twelfth pass) |
-| #54 | Workspaces rounds 2 and 3: auto-switch, undo, capture, rescue, projects, game-safe mode, smart zones, context switch, headless desktop (base vibe/main) | `08a1350` | Yes (thirteenth pass) |
+| #59 | Workspaces round 3: game-safe mode, smart zones, context switch, headless desktop (base vibe/main) | `6bd36ac` | Yes (same files as `08a1350`, merged in the thirteenth pass) |
+| #54 | Workspaces round 2: auto-switch, undo, capture, rescue, projects (base vibe/main) | `b9e0b72` | Yes (twelfth pass) |
 | #53 | Terminal alternatives research, docs (base vibe/main) | `65ba6e6` | Yes (twelfth pass) |
 | #52 | Align Automation/Sandbox serde pins (base vibe/main) | `4359087` | Yes (twelfth pass) |
 | #51 | Workspaces core: multi-monitor layouts (base vibe/main) | `f5b0d28` | Yes (eleventh pass; its own checks were green first) |
@@ -193,7 +194,7 @@ Checked locally only, as described in [TEST-REPORT.md](TEST-REPORT.md): tests wi
 | 63 | PR #57 | `claude/project-thread-2ya4zf-hosts` | `0045ab6` | `73addc7` | Terminal WezTerm/Alacritty hosts and command palette (7 CTest suites) |
 | 64 | PR #58 | `claude/project-thread-i4q6vq-local-checks` | `6a20379` | `d150ab0` | `scripts/local-checks.sh`, `deny.toml`, `tests/cross-crate-smoke` (28th crate in CRATES), `docs/TEST-REPORT.md` |
 
-Thirteenth pass: PR #54 update `08a1350` (Workspaces round 3, 57 tests) merged as `253de51`, no conflicts. All nine local checks pass for Workspaces (tests, clippy on Linux and MSVC, fmt, MSVC/GNU check, deny, audit).
+Thirteenth pass: Workspaces round 3 `08a1350` (57 tests) merged as `253de51`, no conflicts. The Workspaces chat then moved round 3 into its own PR #59 (`6bd36ac`, the same commit rebased onto vibe/main, identical Workspaces files); merging it changed no files and only records the PR. All nine local checks pass for Workspaces (tests, clippy on Linux and MSVC, fmt, MSVC/GNU check, deny, audit).
 
 No conflicts. On the merged tree, every crate passes `cargo test` (Linux) and the MSVC check, except the expected ones: Storage, Search and Explorer build only on Windows; Voice's optional wake-word feature and vibe/main's old Preview still carry advisories with no fix on vibe/main (see TEST-REPORT notes 4 and 5).
 
