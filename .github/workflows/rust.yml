@@ -107,6 +107,8 @@ jobs:
             path: apps/preview
           - name: Packages
             path: apps/packages
+          - name: Resource Engine
+            path: apps/resource-engine
     defaults:
       run:
         shell: bash
