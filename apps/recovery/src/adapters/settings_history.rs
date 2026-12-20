@@ -61,6 +61,7 @@ fn to_value(value: &SettingValue) -> Value {
         SettingValue::Bool(value) => Value::Bool(*value),
         SettingValue::Integer(value) => Value::Integer(*value),
         SettingValue::String(value) => Value::Text(value.clone()),
+        SettingValue::StringList(values) => Value::TextList(values.clone()),
     }
 }
 
@@ -69,6 +70,7 @@ fn from_value(value: &Value) -> SettingValue {
         Value::Bool(value) => SettingValue::Bool(*value),
         Value::Integer(value) => SettingValue::Integer(*value),
         Value::Text(value) => SettingValue::String(value.clone()),
+        Value::TextList(values) => SettingValue::StringList(values.clone()),
     }
 }
 
@@ -180,5 +182,22 @@ impl<B: SettingsBackend, P: Persistence> ConfigHistory for SettingsHistory<B, P>
             };
         }
         self.write(&change.key, &change.previous, privilege)
+    }
+}
+
+#[cfg(test)]
+mod value_mapping_tests {
+    use super::*;
+
+    #[test]
+    fn every_setting_value_round_trips_through_recovery_values() {
+        for value in [
+            SettingValue::Bool(true),
+            SettingValue::Integer(-7),
+            SettingValue::String("paper".to_owned()),
+            SettingValue::StringList(vec!["notepad.exe".to_owned(), "keepass.exe".to_owned()]),
+        ] {
+            assert_eq!(from_value(&to_value(&value)), value);
+        }
     }
 }

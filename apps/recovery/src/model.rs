@@ -8,6 +8,8 @@ pub enum Value {
     Bool(bool),
     Integer(i64),
     Text(String),
+    /// Ordered list of strings, such as Settings' `StringList` values.
+    TextList(Vec<String>),
 }
 
 impl fmt::Display for Value {
@@ -16,6 +18,7 @@ impl fmt::Display for Value {
             Self::Bool(value) => write!(formatter, "{value}"),
             Self::Integer(value) => write!(formatter, "{value}"),
             Self::Text(value) => write!(formatter, "{value:?}"),
+            Self::TextList(values) => write!(formatter, "{values:?}"),
         }
     }
 }
