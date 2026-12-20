@@ -187,6 +187,7 @@ pub struct InferenceTelemetry {
     pub last_predicted_tokens_per_second: f64,
     pub last_context_tokens: u64,
     pub last_cpu_percent: Option<f64>,
+    pub resident_bytes: Option<u64>,
     pub peak_resident_bytes: Option<u64>,
     pub total_requests: u64,
     pub total_prompt_tokens: u64,
@@ -421,16 +422,11 @@ impl LlamaServerProvider {
             .id();
         let memory = process_memory(pid);
         self.telemetry.peak_resident_bytes = memory.peak_resident_bytes;
-        self.usage = ResourceUsage {
-            private_bytes: memory.resident_bytes.unwrap_or(0),
-            shared_bytes: 0,
-            dedicated_vram_bytes: 0,
-            shared_vram_bytes: 0,
-            reporting_complete: memory.resident_bytes.is_some(),
-        };
+        self.telemetry.resident_bytes = memory.resident_bytes;
+        self.usage = usage_from_memory(memory);
         if !self.usage.reporting_complete {
             return Err(CoreError::ResourceExceeded(
-                "Cannot measure llama-server resident memory; refusing to report unknown usage as zero".to_string(),
+                "Cannot measure llama-server private memory; refusing to report unknown usage as zero".to_string(),
             ));
         }
         Ok(())
@@ -525,6 +521,11 @@ impl ModelProvider for LlamaServerProvider {
         self.terminate()
     }
 
+    /// Any failure after a request may have reached llama-server (cancel,
+    /// HTTP timeout, transport error, bad status, invalid output, missing
+    /// telemetry) kills the server. Its state is unknown at that point: a
+    /// timed-out request may still be generating and holding CPU and memory.
+    /// The next request reloads the model through the ModelManager.
     fn complete(&mut self, request: &ModelRequest, cancel: &CancelToken) -> Result<String> {
         cancel.check()?;
         if !self.loaded {
@@ -532,23 +533,35 @@ impl ModelProvider for LlamaServerProvider {
                 "llama-server provider is not loaded".to_string(),
             ));
         }
+        let error = match self.complete_running(request, cancel) {
+            Ok(content) => return Ok(content),
+            Err(error) => error,
+        };
+        match self.terminate() {
+            Ok(()) => Err(error),
+            Err(cleanup) => Err(CoreError::Internal(format!(
+                "llama-server request failed: {error}; cleanup failed: {cleanup}"
+            ))),
+        }
+    }
+
+    fn usage(&self) -> ResourceUsage {
+        self.usage
+    }
+
+    fn is_loaded(&self) -> bool {
+        self.loaded
+    }
+}
+
+impl LlamaServerProvider {
+    fn complete_running(&mut self, request: &ModelRequest, cancel: &CancelToken) -> Result<String> {
         self.ensure_running()?;
         let body = completion_request(request, &self.config);
         let pid = self.child.as_ref().expect("running child").id();
         let cpu_started = process_cpu_time(pid);
         let started = Instant::now();
-        let response = match self.request("POST", "/v1/chat/completions", Some(&body), cancel) {
-            Ok(response) => response,
-            Err(CoreError::Cancelled) => {
-                return match self.terminate() {
-                    Ok(()) => Err(CoreError::Cancelled),
-                    Err(cleanup) => Err(CoreError::Internal(format!(
-                        "Inference was cancelled but llama-server cleanup failed: {cleanup}"
-                    ))),
-                }
-            }
-            Err(error) => return Err(error),
-        };
+        let response = self.request("POST", "/v1/chat/completions", Some(&body), cancel)?;
         let response_body = expect_status(response, 200)?;
         let value = parse_json(&response_body)?;
         let object = value.as_object().ok_or_else(|| {
@@ -657,13 +670,19 @@ impl ModelProvider for LlamaServerProvider {
         self.refresh_metrics(cancel)?;
         Ok(content.to_string())
     }
+}
 
-    fn usage(&self) -> ResourceUsage {
-        self.usage
-    }
-
-    fn is_loaded(&self) -> bool {
-        self.loaded
+/// Maps OS process memory onto the budgeted usage. Only private memory counts
+/// against `ResourceBudget::private_bytes`; file-backed pages such as the
+/// memory-mapped GGUF are reported as shared. Unknown private memory is
+/// reported as incomplete so the governor fails closed.
+fn usage_from_memory(memory: crate::diagnostics::ProcessMemory) -> ResourceUsage {
+    ResourceUsage {
+        private_bytes: memory.private_bytes.unwrap_or(0),
+        shared_bytes: memory.shared_bytes.unwrap_or(0),
+        dedicated_vram_bytes: 0,
+        shared_vram_bytes: 0,
+        reporting_complete: memory.private_bytes.is_some() && memory.shared_bytes.is_some(),
     }
 }
 

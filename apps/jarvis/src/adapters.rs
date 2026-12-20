@@ -258,7 +258,7 @@ impl LauncherPort for NativeLauncher {
         }
         let result = unsafe {
             ShellExecuteW(
-                null(),
+                std::ptr::null_mut(),
                 operation.as_ptr(),
                 path_wide.as_ptr(),
                 null(),

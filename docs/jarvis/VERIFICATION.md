@@ -19,11 +19,12 @@ RUSTFLAGS='-D warnings' cargo check --all-targets --locked
 Result: passed, no warnings.
 
 cargo test --all-targets --locked
-Result: 62 passed; 0 failed; 0 ignored.
-  src/llama_server.rs unit tests: 12 passed
+Result: 71 passed; 0 failed; 0 ignored.
+  src/llama_server.rs unit tests: 17 passed
   tests/core_flow.rs:            12 passed
   tests/memory.rs:                8 passed
   tests/model_resource.rs:       14 passed
+  tests/process_memory.rs:        4 passed
   tests/security.rs:              7 passed
   tests/tool_runtime.rs:          4 passed
   tests/voice_context.rs:         5 passed
@@ -31,13 +32,16 @@ Result: 62 passed; 0 failed; 0 ignored.
 cargo clippy --all-targets --locked -- -D warnings
 Result: passed.
 
+cargo clippy --all-targets --locked --target x86_64-pc-windows-gnu -- -D warnings
+Result: passed (type-check only; Windows tests not executed).
+
 cargo build --release --locked --bins
 Result: passed, including jarvis, jarvis-bench and jarvis-inference-bench.
 ```
 
-The 12 provider tests use explicit process/HTTP test doubles, plus a real loopback test HTTP server for socket authentication/framing. They cover readiness retry, launch arguments, model identity, one-slot/context checks, request schemas, conversation roles, token/context telemetry fields, Prometheus requirements, weak-key and non-loopback refusal, unmeasured GPU refusal, wrong-model cleanup, abnormal finish, native-tool-call rejection, cancellation cleanup, missing RAM telemetry, bounded/redacted logs, and HTTP content-length/chunked framing. These are not inference quality or speed tests.
+The 17 provider tests use explicit process/HTTP test doubles, plus a real loopback test HTTP server for socket authentication/framing. They cover readiness retry, launch arguments, model identity, one-slot/context checks, request schemas, conversation roles, token/context telemetry fields, Prometheus requirements, weak-key and non-loopback refusal, unmeasured GPU refusal, wrong-model cleanup, abnormal finish, native-tool-call rejection, cancellation cleanup, server kill on request timeout, transport error, HTTP error status, invalid output and missing metrics, relaunch after a kill, private-versus-resident memory accounting, missing RAM telemetry, bounded/redacted logs, and HTTP content-length/chunked framing. These are not inference quality or speed tests.
 
-Existing coverage includes deterministic English/French routing, real scoped metadata/folder operations, approval/denial/expiry/revalidation, disabled launch, honest unverified receipts, shell/destructive refusal, unavailable adapters, traversal/parent/link rejection, prompt-injection containment, bounded audit/context, strict model JSON/arguments, model self-approval prevention, budgets, specialist-first eviction, pressure, reload cooldown, final/partial voice transcripts, mock TTS and audio validation. Manager tests prove incomplete usage is not zero and telemetry failure after inference evicts immediately.
+Existing coverage includes deterministic English/French routing, real scoped metadata/folder operations, approval/denial/expiry/revalidation, disabled launch, honest unverified receipts, shell/destructive refusal, unavailable adapters, traversal/parent/link rejection, prompt-injection containment, bounded audit/context, strict model JSON/arguments, model self-approval prevention, budgets, specialist-first eviction, pressure, reload cooldown, final/partial voice transcripts, mock TTS and audio validation. Process-memory tests check that private memory is `RssAnon` on Linux and `PrivateUsage` on Windows rather than RSS/working set, that a missing split fails closed, and that a real Linux process's private+shared adds up to RSS. Manager tests prove incomplete usage is not zero and telemetry failure after inference evicts immediately.
 
 Memory tests cover explicit opt-in, no conversation persistence, monotonic IDs, full-store refusal without eviction, reload, deletion, corrupt/versioned input rejection, rollback after failed remember/forget, actual serialized context bounds, untrusted prompt labelling, audit redaction and Unix `0600` permissions. Tool runtime tests cover policy-filtered model definitions, explained availability, cooperative timeout, ignored-cancellation verification/uncertainty and parent-cancellation distinction.
 

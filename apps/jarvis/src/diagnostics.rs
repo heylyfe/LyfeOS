@@ -1,8 +1,20 @@
-use std::{fs, time::Duration};
+#[cfg(target_os = "linux")]
+use std::fs;
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ProcessMemory {
+    /// Total resident set (working set on Windows). Includes file-backed pages
+    /// such as a memory-mapped GGUF model and shared libraries, so it is NOT
+    /// the process's private memory.
     pub resident_bytes: Option<u64>,
+    /// Memory only this process can use and that the OS cannot drop without
+    /// swapping: anonymous resident pages on Linux (`RssAnon`), private commit
+    /// charge on Windows (`PrivateUsage`).
+    pub private_bytes: Option<u64>,
+    /// Resident memory that is file-backed or shareable (mapped model weights,
+    /// libraries, shared memory). The OS can reclaim or share it.
+    pub shared_bytes: Option<u64>,
     pub peak_resident_bytes: Option<u64>,
     pub virtual_bytes: Option<u64>,
 }
@@ -36,7 +48,16 @@ fn platform_memory(pid: u32) -> ProcessMemory {
     let Ok(status) = fs::read_to_string(format!("/proc/{pid}/status")) else {
         return ProcessMemory::default();
     };
+    parse_linux_status(&status)
+}
+
+/// Parses `/proc/<pid>/status`. Private memory is `RssAnon`; shared memory is
+/// `RssFile + RssShmem`. Both stay `None` if the kernel does not report the
+/// split (Linux < 4.5), so callers fail closed instead of guessing from RSS.
+pub fn parse_linux_status(status: &str) -> ProcessMemory {
     let mut memory = ProcessMemory::default();
+    let mut rss_file = None;
+    let mut rss_shmem = None;
     for line in status.lines() {
         let mut fields = line.split_whitespace();
         let key = fields.next().unwrap_or_default();
@@ -48,8 +69,17 @@ fn platform_memory(pid: u32) -> ProcessMemory {
             "VmRSS:" => memory.resident_bytes = Some(value),
             "VmHWM:" => memory.peak_resident_bytes = Some(value),
             "VmSize:" => memory.virtual_bytes = Some(value),
+            "RssAnon:" => memory.private_bytes = Some(value),
+            "RssFile:" => rss_file = Some(value),
+            "RssShmem:" => rss_shmem = Some(value),
             _ => {}
         }
+    }
+    if let (Some(file), Some(shmem)) = (rss_file, rss_shmem) {
+        memory.shared_bytes = Some(file.saturating_add(shmem));
+    }
+    if memory.shared_bytes.is_none() {
+        memory.private_bytes = None;
     }
     memory
 }
@@ -108,6 +138,7 @@ fn platform_memory(pid: u32) -> ProcessMemory {
         quota_non_paged_pool_usage: usize,
         pagefile_usage: usize,
         peak_pagefile_usage: usize,
+        private_usage: usize,
     }
 
     #[link(name = "kernel32")]
@@ -141,6 +172,7 @@ fn platform_memory(pid: u32) -> ProcessMemory {
             quota_non_paged_pool_usage: 0,
             pagefile_usage: 0,
             peak_pagefile_usage: 0,
+            private_usage: 0,
         };
         let ok = GetProcessMemoryInfo(
             handle,
@@ -151,11 +183,30 @@ fn platform_memory(pid: u32) -> ProcessMemory {
         if ok == 0 {
             return ProcessMemory::default();
         }
-        ProcessMemory {
-            resident_bytes: Some(counters.working_set_size as u64),
-            peak_resident_bytes: Some(counters.peak_working_set_size as u64),
-            virtual_bytes: None,
-        }
+        windows_memory(
+            counters.working_set_size as u64,
+            counters.peak_working_set_size as u64,
+            counters.private_usage as u64,
+        )
+    }
+}
+
+/// Splits Windows counters. `PrivateUsage` (PROCESS_MEMORY_COUNTERS_EX) is the
+/// private commit charge, what Task Manager calls "Commit size". The shared
+/// figure is the part of the working set that is not private (mostly the
+/// mapped model file). It is an estimate: private commit can be paged out, in
+/// which case the shared figure is understated, never the private one.
+pub fn windows_memory(
+    working_set: u64,
+    peak_working_set: u64,
+    private_usage: u64,
+) -> ProcessMemory {
+    ProcessMemory {
+        resident_bytes: Some(working_set),
+        private_bytes: Some(private_usage),
+        shared_bytes: Some(working_set.saturating_sub(private_usage)),
+        peak_resident_bytes: Some(peak_working_set),
+        virtual_bytes: None,
     }
 }
 

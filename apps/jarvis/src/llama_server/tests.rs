@@ -32,11 +32,11 @@ impl ProcessBackend for FakeProcessBackend {
         _logs: DiagnosticLog,
         _secret: &str,
     ) -> Result<Box<dyn ChildProcess>> {
-        self.state
-            .lock()
-            .expect("process state")
-            .launches
-            .push(launch.clone());
+        let mut state = self.state.lock().expect("process state");
+        state.launches.push(launch.clone());
+        // A fresh child is running even if a previous one was killed.
+        state.exit_code = None;
+        drop(state);
         Ok(Box::new(FakeChild {
             state: Arc::clone(&self.state),
         }))
@@ -348,6 +348,16 @@ fn lifecycle_and_completion_capture_real_telemetry_fields() {
     assert_eq!(telemetry.last_predicted_tokens_per_second, 42.5);
     assert!(fixture.provider.usage().reporting_complete);
     assert!(fixture.provider.usage().private_bytes > 0);
+    #[cfg(target_os = "linux")]
+    {
+        let usage = fixture.provider.usage();
+        let resident = telemetry.resident_bytes.expect("resident telemetry");
+        assert!(usage.shared_bytes > 0, "file-backed pages are shared");
+        assert!(
+            usage.private_bytes < resident,
+            "private memory must not be the whole RSS"
+        );
+    }
     assert_eq!(
         fixture.provider.metrics()["llamacpp:tokens_predicted_total"],
         7.0
@@ -557,6 +567,8 @@ fn abnormal_finish_and_native_tool_calls_are_rejected() {
             .complete(&request(), &CancelToken::new())
             .expect_err("unsafe completion must fail");
         assert!(matches!(error, CoreError::InvalidModelOutput(_)));
+        assert!(!fixture.provider.is_loaded());
+        assert_eq!(fixture.process.lock().expect("process state").kills, 1);
     }
 }
 
@@ -586,6 +598,8 @@ fn missing_metrics_and_cancellation_are_visible() {
         .complete(&request(), &CancelToken::new())
         .expect_err("missing metrics must fail");
     assert!(matches!(error, CoreError::InvalidModelOutput(_)));
+    assert!(!fixture.provider.is_loaded());
+    assert_eq!(fixture.process.lock().expect("process state").kills, 1);
 
     let key = TempKey::new(&"a".repeat(64));
     let config = LlamaServerConfig::new(
@@ -713,4 +727,117 @@ fn tcp_factory_rejects_non_loopback_without_connecting() {
         Duration::from_secs(1),
     );
     assert!(matches!(result.err(), Some(CoreError::InvalidInput(_))));
+}
+
+fn loaded_fixture(completion_response: Result<HttpResponse>) -> Fixture {
+    let key = TempKey::new(&"a".repeat(64));
+    let config = LlamaServerConfig::new(
+        std::env::temp_dir().join("llama-server"),
+        std::env::temp_dir().join("model.gguf"),
+        key.path.clone(),
+        19331,
+    );
+    drop(key);
+    let mut responses = ready(&config);
+    responses.push(completion_response);
+    let mut fixture = make_fixture(responses);
+    fixture
+        .provider
+        .load(&spec(), &CancelToken::new())
+        .expect("load");
+    fixture
+}
+
+#[test]
+fn request_timeout_kills_server_and_unloads() {
+    let mut fixture = loaded_fixture(Err(CoreError::Timeout(
+        "llama-server request exceeded 120 seconds".to_string(),
+    )));
+    let error = fixture
+        .provider
+        .complete(&request(), &CancelToken::new())
+        .expect_err("timeout must propagate");
+    assert!(matches!(error, CoreError::Timeout(_)));
+    assert!(!fixture.provider.is_loaded());
+    assert_eq!(fixture.process.lock().expect("process state").kills, 1);
+    assert_eq!(fixture.provider.usage(), ResourceUsage::default());
+}
+
+#[test]
+fn transport_and_status_errors_kill_server() {
+    for failure in [
+        Err(CoreError::ModelUnavailable("connection reset".to_string())),
+        Err(CoreError::Internal("broken pipe".to_string())),
+        response(500, json!({"error": "out of memory"})),
+        Ok(HttpResponse {
+            status: 200,
+            body: b"not json".to_vec(),
+        }),
+    ] {
+        let mut fixture = loaded_fixture(failure);
+        fixture
+            .provider
+            .complete(&request(), &CancelToken::new())
+            .expect_err("failed request must error");
+        assert!(!fixture.provider.is_loaded());
+        assert_eq!(fixture.process.lock().expect("process state").kills, 1);
+    }
+}
+
+#[test]
+fn server_is_relaunched_after_a_timeout_kill() {
+    let mut fixture = loaded_fixture(Err(CoreError::Timeout("slow".to_string())));
+    let cancel = CancelToken::new();
+    fixture
+        .provider
+        .complete(&request(), &cancel)
+        .expect_err("timeout");
+    {
+        let mut http = fixture.http.lock().expect("http state");
+        http.responses.extend(ready(&fixture.config));
+        http.responses
+            .push_back(completion("{\"type\":\"noop\",\"text\":\"ok\"}"));
+        http.responses.push_back(metrics());
+    }
+    fixture.provider.load(&spec(), &cancel).expect("reload");
+    fixture
+        .provider
+        .complete(&request(), &cancel)
+        .expect("completion after reload");
+    let process = fixture.process.lock().expect("process state");
+    assert_eq!(process.launches.len(), 2);
+    assert_eq!(process.kills, 1);
+}
+
+#[test]
+fn not_loaded_error_does_not_touch_any_process() {
+    let mut fixture = make_fixture(Vec::new());
+    let error = fixture
+        .provider
+        .complete(&request(), &CancelToken::new())
+        .expect_err("not loaded");
+    assert!(matches!(error, CoreError::ModelUnavailable(_)));
+    assert_eq!(fixture.process.lock().expect("process state").kills, 0);
+}
+
+#[test]
+fn usage_counts_only_private_memory_against_budget() {
+    use crate::diagnostics::ProcessMemory;
+    let usage = usage_from_memory(ProcessMemory {
+        resident_bytes: Some(1_200),
+        private_bytes: Some(200),
+        shared_bytes: Some(1_000),
+        peak_resident_bytes: Some(1_300),
+        virtual_bytes: None,
+    });
+    assert_eq!(usage.private_bytes, 200);
+    assert_eq!(usage.shared_bytes, 1_000);
+    assert!(usage.reporting_complete);
+
+    let unknown = usage_from_memory(ProcessMemory {
+        resident_bytes: Some(1_200),
+        ..ProcessMemory::default()
+    });
+    assert!(!unknown.reporting_complete, "RSS alone must not pass as private");
+    assert_eq!(unknown.private_bytes, 0);
 }

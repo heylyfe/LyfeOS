@@ -92,7 +92,7 @@ Parent cancellation and timeout are distinct. Cooperative tools observe a per-ca
 
 ## Real local CPU inference
 
-The provider spawns a pinned-API-compatible `llama-server` child with an explicit local model, loopback-only HTTP, bearer authentication, one slot, JSON-schema output, metrics, no web UI/agent, no built-in tools, no context shifting, and CPU device placement. It verifies `/health` and `/props`, including model identity and context capacity. Cancelling generation kills the child. Normal unload and provider drop also terminate it.
+The provider spawns a pinned-API-compatible `llama-server` child with an explicit local model, loopback-only HTTP, bearer authentication, one slot, JSON-schema output, metrics, no web UI/agent, no built-in tools, no context shifting, and CPU device placement. It verifies `/health` and `/props`, including model identity and context capacity. Cancelling generation, a request timeout, or any other completion error kills the child; the next turn relaunches it after the reload cooldown. Normal unload and provider drop also terminate it.
 
 No runtime or model is bundled. The implementation targets the server API at `llama.cpp` commit `80d05b1e6341d6b2c40833417e9b9ce9ea82d3b7`; inspect that commit's current arguments before using another runtime version.
 
@@ -152,7 +152,7 @@ cargo run --release --locked --bin jarvis-inference-bench -- \
   --prompt 'Reply with a short greeting'
 ```
 
-The real benchmark never falls back to mocks. It reports cold load time, per-iteration wall time, server and wall-clock tokens/s, prompt/cache/generated/context tokens, child RSS/peak RSS, CPU utilisation where available, and Prometheus counters. It performs no download and makes no VRAM claim in CPU mode.
+The real benchmark never falls back to mocks. It reports cold load time, per-iteration wall time, server and wall-clock tokens/s, prompt/cache/generated/context tokens, child private/shared memory, RSS/peak RSS, CPU utilisation where available, and Prometheus counters. It performs no download and makes no VRAM claim in CPU mode.
 
 ## Synthetic demonstration
 
