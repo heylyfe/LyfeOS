@@ -1,0 +1,168 @@
+use lyfe_voice::asr::{AsrProvider, LanguageAsrRouter};
+use lyfe_voice::audio::{AudioData, CancellationToken};
+use lyfe_voice::contract::Language;
+use lyfe_voice::core_contract::{ContractSpeechToText, run_asr_stdio_worker};
+use lyfe_voice::error::{VoiceError, VoiceResult};
+use lyfe_voice::vad::{AudioSegment, SegmentEndReason};
+use std::path::PathBuf;
+use std::sync::Arc;
+use voice_tinyasr_worker::{TinyAsrDecodeMode, TinyAsrProvider};
+
+struct Config {
+    model: Option<PathBuf>,
+    french_model: Option<PathBuf>,
+    vad: Option<PathBuf>,
+    threads: usize,
+    beam: usize,
+    decode_mode: TinyAsrDecodeMode,
+    one_shot: bool,
+    input: Option<PathBuf>,
+    language: Option<Language>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            model: None,
+            french_model: None,
+            vad: None,
+            threads: 2,
+            beam: 4,
+            decode_mode: TinyAsrDecodeMode::Streaming,
+            one_shot: false,
+            input: None,
+            language: None,
+        }
+    }
+}
+
+fn parse_args() -> VoiceResult<Config> {
+    let mut config = Config::default();
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        let mut value = |name: &str| {
+            args.next()
+                .ok_or_else(|| VoiceError::InvalidConfig(format!("{name} requires a value")))
+        };
+        match arg.as_str() {
+            "--model" => config.model = Some(PathBuf::from(value("--model")?)),
+            "--french-model" => {
+                config.french_model = Some(PathBuf::from(value("--french-model")?))
+            }
+            "--vad" => config.vad = Some(PathBuf::from(value("--vad")?)),
+            "--threads" => {
+                config.threads = value("--threads")?
+                    .parse()
+                    .map_err(|_| VoiceError::InvalidConfig("invalid thread count".to_string()))?
+            }
+            "--beam" => {
+                config.beam = value("--beam")?
+                    .parse()
+                    .map_err(|_| VoiceError::InvalidConfig("invalid beam width".to_string()))?
+            }
+            "--decode-mode" => {
+                config.decode_mode = match value("--decode-mode")?.as_str() {
+                    "streaming" => TinyAsrDecodeMode::Streaming,
+                    "finished_recording" => TinyAsrDecodeMode::FinishedRecording,
+                    _ => {
+                        return Err(VoiceError::InvalidConfig(
+                            "decode mode must be streaming or finished_recording".to_string(),
+                        ))
+                    }
+                }
+            }
+            "--one-shot" => config.one_shot = true,
+            "--input" => config.input = Some(PathBuf::from(value("--input")?)),
+            "--language" => {
+                config.language = Some(match value("--language")?.as_str() {
+                    "en" => Language::English,
+                    "fr" => Language::French,
+                    _ => {
+                        return Err(VoiceError::InvalidConfig(
+                            "language must be en or fr".to_string(),
+                        ))
+                    }
+                })
+            }
+            _ => {
+                return Err(VoiceError::InvalidConfig(format!(
+                    "unknown argument {arg}"
+                )))
+            }
+        }
+    }
+    if config.model.is_none() || config.vad.is_none() || config.threads == 0 || config.beam == 0 {
+        return Err(VoiceError::InvalidConfig(
+            "--model, --vad, positive --threads and --beam are required".to_string(),
+        ));
+    }
+    if config.one_shot && (config.input.is_none() || config.language.is_none()) {
+        return Err(VoiceError::InvalidConfig(
+            "one-shot mode requires --input and --language".to_string(),
+        ));
+    }
+    Ok(config)
+}
+
+fn make_provider(config: &Config) -> VoiceResult<Arc<dyn AsrProvider>> {
+    let english: Arc<dyn AsrProvider> = Arc::new(
+        TinyAsrProvider::load(
+            config.model.as_ref().expect("validated model"),
+            config.vad.as_ref().expect("validated VAD"),
+            config.threads,
+            config.beam,
+        )?
+        .with_decode_mode(config.decode_mode),
+    );
+    if let Some(french_model) = &config.french_model {
+        let french: Arc<dyn AsrProvider> = Arc::new(
+            TinyAsrProvider::load(
+                french_model,
+                config.vad.as_ref().expect("validated VAD"),
+                config.threads,
+                config.beam,
+            )?
+            .with_decode_mode(config.decode_mode),
+        );
+        return Ok(Arc::new(LanguageAsrRouter::new(vec![
+            (Language::English, english),
+            (Language::French, french),
+        ])?));
+    }
+    Ok(english)
+}
+
+fn run() -> VoiceResult<()> {
+    let config = parse_args()?;
+    let provider = make_provider(&config)?;
+    if config.one_shot {
+        let audio = AudioData::read(config.input.as_ref().expect("validated input"))?
+            .resampled(16_000)?;
+        let samples = audio.to_mono();
+        let segment = AudioSegment {
+            id: 1,
+            end_sample: samples.len() as u64,
+            samples,
+            sample_rate: 16_000,
+            start_sample: 0,
+            reason: SegmentEndReason::EndOfStream,
+        };
+        let transcription = provider.transcribe(
+            &segment,
+            config.language.expect("validated language"),
+            &CancellationToken::new(),
+            &mut |_| {},
+        )?;
+        println!("{}", transcription.text);
+        return Ok(());
+    }
+    let mut handler = ContractSpeechToText::with_defaults(provider)?;
+    run_asr_stdio_worker(&mut handler)
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("tinyasr-worker: {error}");
+        std::process::exit(1);
+    }
+}

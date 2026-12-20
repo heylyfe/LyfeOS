@@ -1,0 +1,54 @@
+{
+  "schema_version": "1.0.0",
+  "description": "TEMPLATE ONLY: replace audio, references, licences, sources and hashes with an approved bilingual corpus",
+  "samples": [
+    {
+      "id": "en-clean-001",
+      "language": "en",
+      "audio": "audio/en-clean-001.wav",
+      "reference": "Open the Explorer window.",
+      "license": "REPLACE_WITH_VERIFIED_LICENSE",
+      "source_url": "https://example.invalid/replace-with-provenance",
+      "sha256": null,
+      "accuracy_evaluable": true,
+      "wake_word": "jarvis",
+      "expected_wake": false
+    },
+    {
+      "id": "fr-accented-001",
+      "language": "fr",
+      "audio": "audio/fr-accented-001.wav",
+      "reference": "Ouvrir l’explorateur, s’il te plaît.",
+      "license": "REPLACE_WITH_VERIFIED_LICENSE",
+      "source_url": "https://example.invalid/replace-with-provenance",
+      "sha256": null,
+      "accuracy_evaluable": true,
+      "wake_word": "jarvis",
+      "expected_wake": false
+    },
+    {
+      "id": "en-wake-001",
+      "language": "en",
+      "audio": "audio/en-wake-001.wav",
+      "reference": "Jarvis",
+      "license": "REPLACE_WITH_VERIFIED_LICENSE",
+      "source_url": "https://example.invalid/replace-with-provenance",
+      "sha256": null,
+      "accuracy_evaluable": false,
+      "wake_word": "jarvis",
+      "expected_wake": true
+    },
+    {
+      "id": "fr-noise-negative-001",
+      "language": "fr",
+      "audio": "audio/fr-noise-negative-001.wav",
+      "reference": "Le chat dort.",
+      "license": "REPLACE_WITH_VERIFIED_LICENSE",
+      "source_url": "https://example.invalid/replace-with-provenance",
+      "sha256": null,
+      "accuracy_evaluable": true,
+      "wake_word": "jarvis",
+      "expected_wake": false
+    }
+  ]
+}

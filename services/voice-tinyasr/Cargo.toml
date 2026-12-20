@@ -1,0 +1,16 @@
+[package]
+name = "voice-tinyasr-worker"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "GPL-3.0-or-later"
+publish = false
+description = "Separate GPL TinyASR worker for the canonical JARVIS voice contract"
+
+[dependencies]
+lyfe-voice = { path = "../voice", features = ["corpus-codecs"] }
+tinyasr = "=0.1.0"
+
+[[bin]]
+name = "tinyasr-worker"
+path = "src/main.rs"

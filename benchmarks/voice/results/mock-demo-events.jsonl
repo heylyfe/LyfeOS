@@ -1,0 +1,8 @@
+{"direction":"input","type":"listening_started","contract_version":"1.0.0","mode":"continuous"}
+{"direction":"input","type":"segment_started","contract_version":"1.0.0","segment_id":1,"start_ms":0}
+{"direction":"input","type":"transcription_partial","contract_version":"1.0.0","transcription":{"contract_version":"1.0.0","segment_id":1,"text":"Bonjour Jarvis","language":"fr","detected_language":"fr","language_confidence":null,"confidence":null,"words":[],"start_ms":0,"end_ms":720,"is_final":false,"provider":"mock-asr"}}
+{"direction":"input","type":"transcription_final","contract_version":"1.0.0","transcription":{"contract_version":"1.0.0","segment_id":1,"text":"Bonjour Jarvis","language":"fr","detected_language":"fr","language_confidence":null,"confidence":null,"words":[],"start_ms":0,"end_ms":720,"is_final":true,"provider":"mock-asr"}}
+{"direction":"output","type":"synthesis_started","contract_version":"1.0.0","request_id":1}
+{"direction":"output","type":"playback_started","contract_version":"1.0.0","request_id":1,"sample_rate":16000,"duration_ms":1085}
+{"direction":"output","type":"playback_finished","contract_version":"1.0.0","request_id":1}
+{"direction":"input","type":"listening_stopped","contract_version":"1.0.0","reason":"capture_ended"}
