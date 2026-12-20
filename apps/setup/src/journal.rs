@@ -19,6 +19,9 @@ pub(crate) enum Record {
         version: String,
         plan: String,
         entry: Option<PathBuf>,
+        /// Name shown to the user (component name or feature label).
+        #[serde(default)]
+        display: String,
     },
     Intent {
         action: Action,
@@ -42,6 +45,7 @@ pub(crate) struct Journal {
     pub version: String,
     pub plan: String,
     pub entry: Option<PathBuf>,
+    pub display: String,
     pub intents: Vec<Record>,
     pub committed: bool,
     pub removing: Option<bool>,
@@ -122,6 +126,7 @@ pub(crate) fn read(host: &dyn Host, path: &Path) -> Result<Journal, SetupError> 
                 version,
                 plan,
                 entry,
+                display,
                 ..
             } => {
                 if format != FORMAT {
@@ -133,6 +138,7 @@ pub(crate) fn read(host: &dyn Host, path: &Path) -> Result<Journal, SetupError> 
                 journal.version = version;
                 journal.plan = plan;
                 journal.entry = entry;
+                journal.display = display;
             }
             r @ Record::Intent { .. } => journal.intents.push(r),
             Record::Commit => journal.committed = true,

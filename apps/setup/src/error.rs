@@ -61,13 +61,15 @@ impl fmt::Display for SetupError {
             Self::Release { component, message } => write!(f, "{component}: {message}"),
             Self::NotEnoughSpace { needed, available } => write!(
                 f,
-                "not enough disk space: need {needed} bytes, {available} available"
+                "not enough disk space: needs {}, only {} free",
+                crate::plan::human_size(*needed),
+                crate::plan::human_size(*available)
             ),
             Self::PlanNotConfirmed => write!(f, "the confirmation does not match this plan"),
             Self::StalePlan(m) => write!(f, "the plan is out of date ({m}); plan again"),
             Self::NeedsRecovery(j) => write!(
                 f,
-                "interrupted operations need recovery first: {}",
+                "Setup was interrupted last time ({}); it tidies up first, then you can try again",
                 j.join(", ")
             ),
             Self::JournalCorrupt { journal, line } => {
