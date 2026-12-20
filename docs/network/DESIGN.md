@@ -4,7 +4,7 @@
 
 The P3 Network core provides point-in-time, read-only diagnostics for Windows 11. It reports adapter state and IP configuration, Network List Manager (NLM) connectivity, an active DNS health probe, and available per-adapter performance counters. It also produces a short list of findings; every finding retains the evidence that produced it.
 
-This is a library, not a resident service or a user interface. A caller decides when to take a sample. Rate counters can be unavailable in the first sample because Windows Performance Data Helper (PDH) needs two collections.
+This is a library with an optional command-line inspector, not a resident service or a desktop user interface. A caller decides when to take a sample. Rate counters remain unavailable during the first collection and until at least one second has elapsed since the previous successful collection, as required by PDH.
 
 ## Supported API boundary
 
@@ -14,7 +14,7 @@ This is a library, not a resident service or a user interface. A caller decides 
 | IP configuration | The linked lists returned by `GetAdaptersAddresses` | `FirstUnicastAddress`, `FirstGatewayAddress`, and `FirstDnsServerAddress`; IPv4 and IPv6 socket addresses | [IP_ADAPTER_ADDRESSES_LH](https://learn.microsoft.com/en-us/windows/win32/api/iptypes/ns-iptypes-ip_adapter_addresses_lh), [SOCKET_ADDRESS](https://learn.microsoft.com/en-us/windows/win32/api/ws2def/ns-ws2def-socket_address) |
 | Machine connection status | `INetworkListManager::GetConnectivity` | `NLM_CONNECTIVITY` flags for IPv4/IPv6 subnet, routed/local network, Internet, and no-traffic states | [GetConnectivity](https://learn.microsoft.com/en-us/windows/win32/api/netlistmgr/nf-netlistmgr-inetworklistmanager-getconnectivity), [NLM_CONNECTIVITY](https://learn.microsoft.com/en-us/windows/win32/api/netlistmgr/ne-netlistmgr-nlm_connectivity) |
 | DNS health | `DnsQuery_W` for an A record, followed by `DnsRecordListFree` | Success or a DNS status code for a caller-configured name; the default is the IANA-reserved `example.com`. Cache and hosts-file bypass flags prevent a cached or local answer from being presented as server health. | [DnsQuery_W](https://learn.microsoft.com/en-us/windows/win32/api/windns/nf-windns-dnsquery_w) |
-| Per-adapter performance | PDH `PdhOpenQuery`, `PdhMakeCounterPathW`, `PdhAddEnglishCounterW`, `PdhCollectQueryData`, `PdhGetFormattedCounterValue`, `PdhRemoveCounter`, and `PdhCloseQuery` | `Network Interface` instances for `Bytes Received/sec`, `Bytes Sent/sec`, and `Output Queue Length`; unavailable counters remain explicitly unavailable | [Performance Counters](https://learn.microsoft.com/en-us/windows/win32/perfctrs/performance-counters-portal), [PdhAddEnglishCounterW](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhaddenglishcounterw), [PdhCollectQueryData](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhcollectquerydata), [PdhGetFormattedCounterValue](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhgetformattedcountervalue) |
+| Per-adapter performance | PDH `PdhOpenQuery`, `PdhMakeCounterPathW`, `PdhAddEnglishCounterW`, `PdhCollectQueryData`, `PdhGetFormattedCounterValue`, `PdhRemoveCounter`, and `PdhCloseQuery` | `Network Interface` instances for `Bytes Received/sec`, `Bytes Sent/sec`, and `Output Queue Length`; unavailable counters remain explicitly unavailable | [Performance Counters](https://learn.microsoft.com/en-us/windows/win32/perfctrs/performance-counters-portal), [PdhAddEnglishCounterW](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhaddenglishcounterw), [PdhCollectQueryData](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhcollectquerydata), [PdhGetFormattedCounterValue](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhgetformattedcountervalue), [counter status codes](https://learn.microsoft.com/en-us/windows/win32/perfctrs/checking-pdh-interface-return-values), [collecting performance data](https://learn.microsoft.com/en-us/windows/win32/perfctrs/collecting-performance-data) |
 | COM lifetime and error reporting | `CoInitializeEx`, `CoCreateInstance`, `CoUninitialize`, and Windows `HRESULT`/system status codes | Apartment-lifetime management and operational error context | [COM initialization](https://learn.microsoft.com/en-us/windows/win32/api/combaseapi/nf-combaseapi-coinitializeex), [CoCreateInstance](https://learn.microsoft.com/en-us/windows/win32/api/combaseapi/nf-combaseapi-cocreateinstance) |
 
 No registry edits, Netsh commands, WMI method calls, driver changes, firewall changes, adapter resets, DNS changes, route changes, or undocumented NCSI interfaces are used. The DNS query is the only active network operation; all other collection is passive. The crate has no Linux production backend.
@@ -40,11 +40,11 @@ A `Snapshot` contains:
 
 Failure of `GetAdaptersAddresses`, COM/NLM initialization, or the NLM connectivity call returns `DiagnosticError` because a partial snapshot could misleadingly suggest that no adapter or network exists. PDH counter failures are recorded in `issues` and do not erase adapter, connectivity, or DNS evidence. Missing counters are never rendered as zero.
 
-PDH instance names are constructed from the adapter friendly name with `PdhMakeCounterPathW`. A counter that Windows cannot resolve is reported as unavailable; the implementation must not substitute aggregate counters or guess a different adapter's instance. Adapter/counter associations and counter behavior still require validation on physical Windows 11 hardware.
+PDH instance names are constructed from the adapter friendly name with `PdhMakeCounterPathW`. A counter that Windows cannot resolve is reported as unavailable; the implementation must not substitute aggregate counters or guess a different adapter's instance. Both `PDH_CSTATUS_VALID_DATA` and `PDH_CSTATUS_NEW_DATA` are accepted as valid values. Rate values are withheld until at least one second has elapsed between successful collections. Adapter/counter associations and counter behavior still require validation on physical Windows 11 hardware.
 
 ## Findings and evidence
 
-`summarize(&Snapshot)` returns structured findings. Each variant stores its evidence rather than only a human-readable string. Presentation text is derived from the variant.
+`summarize(&Snapshot)` returns structured findings. Each variant stores its evidence rather than only a human-readable string. `Finding::evidence_summary` formats that evidence, and `Summary::evidence_report` combines it with the finding message. `Summary::issue_count` reports non-fatal collection issues without claiming that all optional data is complete. The `inspect` example prints these reports for live Windows samples or explicitly synthetic `--fake` scenarios on any OS.
 
 | Finding | Required evidence and rule | Required qualification |
 |---|---|---|
@@ -54,7 +54,7 @@ PDH instance names are constructed from the adapter friendly name with `PdhMakeC
 | `DnsFailing` | The active query returned a non-success DNS status. Evidence includes the query name and raw status. | A single failed name/query does not prove every DNS name or server is broken. |
 | `CaptivePortalSuspected` | NLM reports local/subnet connectivity but no IPv4 or IPv6 Internet flag; at least one up adapter has a gateway; and the uncached DNS probe succeeded. Evidence includes raw NLM flags, gateway addresses, and the successful query. | This is only a heuristic. Upstream, routing, firewall, or NLM detection failures can produce the same evidence; the result must not be presented as confirmation. |
 
-If none of these rules match, the summary says only that no targeted fault was detected in this sample. It does not claim that Internet access is healthy. Non-fatal `issues` mark the summary incomplete and remain visible to callers.
+If none of these rules match, the summary says only that no targeted fault was detected in this sample. It does not claim that Internet access is healthy. Non-fatal `issues` increment `issue_count` and remain visible to callers; expected first-sample or short-interval rate unavailability is not counted as an error.
 
 ## Non-goals
 
@@ -62,15 +62,23 @@ If none of these rules match, the summary says only that no targeted fault was d
 - No captive-portal login, credential collection, browser automation, or arbitrary HTTP probing.
 - No claim that NLM Internet flags or one DNS query prove end-to-end application connectivity.
 - No historical database, background monitor, traffic content inspection, or per-process attribution.
-- No Linux implementation disguised as the Windows backend; Linux executes deterministic fake-backed tests only.
+- No Linux implementation disguised as the Windows backend; Linux executes deterministic fake-backed tests and explicitly synthetic inspector scenarios only.
+
+## Known limitations
+
+- IPv6 scope IDs are not retained in `IpAddr`, so link-local output is incomplete until a scoped-address model is added.
+- PDH friendly-name instance mapping, localized counter behavior, and values above counter scaling thresholds require physical Windows comparison; cross-compilation does not validate them.
+- Captive-portal suspicion is deliberately non-confirming and can be a false positive on a working network.
+- Live adapter parsing, COM/NLM calls, DNS FFI, PDH timing, and native MSVC linking require native Windows execution; the owner checklist separates these from synthetic tests.
 
 ## Validation
 
-1. Run `cargo test --manifest-path apps/network/Cargo.toml` on Linux. Tests cover the fake trait, all finding rules, contradictory captive-portal evidence, down adapters, partial counter failures, and ordered samples.
-2. Run `cargo clippy --manifest-path apps/network/Cargo.toml --all-targets -- -D warnings` and `cargo fmt --manifest-path apps/network/Cargo.toml -- --check`.
-3. Install the Rust `x86_64-pc-windows-gnu` standard library if needed, then run `cargo clippy --manifest-path apps/network/Cargo.toml --target x86_64-pc-windows-gnu --all-targets -- -D warnings` and `cargo check --manifest-path apps/network/Cargo.toml --target x86_64-pc-windows-gnu`. These compile-check the Windows-only module and its tests; they are not a substitute for running on Windows.
-4. Before release, validate on physical Windows 11 hardware: IPv4/IPv6, Ethernet/Wi-Fi, VPN and disconnected adapters, localized counter names, first and second PDH samples, DNS failure, captive portals, and collector errors. Record actual results separately; do not claim physical validation from cross-compilation.
+1. Run `cargo test --locked --manifest-path apps/network/Cargo.toml` on Linux. Tests cover the fake trait, all finding rules, contradictory captive-portal evidence, down adapters, injected collection issues, evidence formatting, and ordered samples. Run all six `inspect --fake` scenarios as smoke tests.
+2. Run `cargo clippy --locked --manifest-path apps/network/Cargo.toml --all-targets -- -D warnings` and `cargo fmt --manifest-path apps/network/Cargo.toml -- --check`.
+3. Cross-check both `x86_64-pc-windows-gnu` and `x86_64-pc-windows-msvc` with `cargo check --locked --all-targets` and Clippy. These checks do not link or run native Windows binaries.
+4. The pinned `.github/workflows/network.yml` workflow runs Linux tests and native Windows/MSVC tests, including constructor link/run coverage. It deliberately does not take live network samples.
+5. Before release, follow [the owner test checklist](OWNER-TEST.md) on physical Windows 11 hardware: IPv4/IPv6, Ethernet/Wi-Fi, VPN and disconnected adapters, localized counter names, first and second PDH samples, DNS failure, captive portals, and collector errors. Record actual results separately; do not claim physical validation from cross-compilation or CI constructor tests.
 
 ## Rollout and rollback
 
-The initial change adds an isolated library and design document only. Consumers opt in by calling `sample`; there is no installed service, startup hook, or system setting to roll back. Removing the crate and its dependency from a future consumer removes the functionality.
+The change adds an isolated library, an opt-in inspector example, documentation, and CI configuration. Consumers opt in by calling `sample` or running the example; there is no installed service, startup hook, or system setting to roll back. Removing the crate and its dependency from a future consumer removes the functionality.

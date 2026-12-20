@@ -1,0 +1,41 @@
+name: Network diagnostics
+
+on:
+  pull_request:
+    paths:
+      - "apps/network/**"
+      - "docs/network/**"
+      - ".github/workflows/network.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: apps/network
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: rustup component add rustfmt clippy
+      - run: cargo fmt -- --check
+      - run: cargo test --locked
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo run --locked --example inspect -- --fake captive-portal
+
+  windows-msvc:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: rustup component add rustfmt clippy
+      - run: rustup target add x86_64-pc-windows-msvc
+      - run: rustup show active-toolchain
+      - run: cargo fmt -- --check
+      - run: cargo test --locked --target x86_64-pc-windows-msvc
+      - run: cargo clippy --locked --target x86_64-pc-windows-msvc --all-targets -- -D warnings
+      - run: cargo check --locked --target x86_64-pc-windows-msvc --examples

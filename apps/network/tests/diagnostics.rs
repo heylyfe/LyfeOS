@@ -191,7 +191,7 @@ fn captive_portal_suspicion_rejects_contradictory_or_missing_evidence() {
 }
 
 #[test]
-fn collection_issues_make_the_summary_incomplete_without_inventing_a_fault() {
+fn collection_issues_are_counted_without_inventing_a_fault() {
     let mut snapshot = healthy_snapshot();
     snapshot.issues.push(CollectionIssue::new(
         Some("adapter-1".to_string()),
@@ -203,6 +203,37 @@ fn collection_issues_make_the_summary_incomplete_without_inventing_a_fault() {
     let summary = summarize(&snapshot);
 
     assert!(summary.findings.is_empty());
-    assert!(!summary.complete);
+    assert_eq!(summary.issue_count, 1);
     assert!(summary.headline().contains("unavailable"));
+    assert_eq!(
+        summary.evidence_report(),
+        vec!["Collection issues: 1; see Snapshot::issues for operation and status evidence."]
+    );
+}
+
+#[test]
+fn evidence_report_makes_captive_portal_evidence_visible() {
+    let mut snapshot = healthy_snapshot();
+    snapshot.connectivity =
+        Connectivity::new(Connectivity::IPV4_SUBNET | Connectivity::IPV4_LOCAL_NETWORK);
+
+    let summary = summarize(&snapshot);
+
+    assert_eq!(
+        summary.evidence_report(),
+        vec!["Captive portal suspected, but upstream, routing, firewall, or NLM detection failures are also possible. Evidence: NLM flags: 0x30; gateways: 192.168.1.1; successful DNS query: example.com."]
+    );
+}
+
+#[test]
+fn fake_no_adapter_report_does_not_claim_a_windows_api_call() {
+    let mut snapshot = healthy_snapshot();
+    snapshot.adapters.clear();
+
+    let summary = summarize(&snapshot);
+
+    assert_eq!(
+        summary.evidence_report(),
+        vec!["No network adapter was reported in this snapshot. Evidence: observed adapter count: 0."]
+    );
 }
