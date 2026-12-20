@@ -1,0 +1,3 @@
+Found JetBrains Toolbox [JetBrains.Toolbox]
+Starting package uninstall ...
+Successfully uninstalled
