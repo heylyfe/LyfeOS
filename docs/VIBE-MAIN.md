@@ -11,6 +11,9 @@
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
+| #35 | Connect Resource Engine to JARVIS residency | `959cca9` | Not yet. Opened after this pass started; next pass. |
+| #34 | Add constrained automation core | `4fcadc1` | Not yet. Opened after this pass started; next pass. |
+| #33 | Add reversible Settings core and specification | `93e5265` | Not yet. Opened after this pass started; next pass. |
 | #32 | Packages performance deep-dive and read-only benchmark | `d9e7836` | Yes |
 | #31 | Resource Engine record and replay bench | `ad1ff94` | Yes, without its vendored copy of the core (see below) |
 | #30 | Explorer, Search and Storage performance research | `b6b7849` | Yes |
