@@ -4,6 +4,7 @@ use std::fmt;
 pub enum Operation {
     Install,
     Uninstall,
+    Update,
 }
 
 impl fmt::Display for Operation {
@@ -11,6 +12,7 @@ impl fmt::Display for Operation {
         match self {
             Self::Install => formatter.write_str("install"),
             Self::Uninstall => formatter.write_str("uninstall"),
+            Self::Update => formatter.write_str("update"),
         }
     }
 }

@@ -327,7 +327,7 @@ pub fn parse_operation_output(
     let combined = format!("{}\n{}", output.stdout, output.stderr);
     let lower = combined.to_lowercase();
     let success_marker = match operation {
-        Operation::Install => "successfully installed",
+        Operation::Install | Operation::Update => "successfully installed",
         Operation::Uninstall => "successfully uninstalled",
     };
     let status = if !output.success {

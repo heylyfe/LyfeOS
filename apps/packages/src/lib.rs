@@ -6,6 +6,7 @@ pub mod model;
 pub mod pins;
 pub mod process;
 pub mod source;
+pub mod update;
 pub mod winget;
 
 pub use cache::{
@@ -21,4 +22,9 @@ pub use process::{
     CallControl, CancellationToken, CommandOutput, CommandRunner, SystemCommandRunner,
 };
 pub use source::SourceAdapter;
+pub use update::{
+    authorize_batch_update, check_updates, plan_batch_update, plan_updates, AuthorizedBatchUpdate,
+    AuthorizedUpdateCommand, BatchUpdatePlan, CommandPlan, PinStatus, PlannedUpdate, SkipReason,
+    SkippedUpdate, UpdateCandidate, UpdateCommandPlanner, UpdateRisk,
+};
 pub use winget::WingetAdapter;
