@@ -19,3 +19,4 @@ node_modules/
 *.pfx
 *.key
 *.log
+target/
