@@ -225,6 +225,48 @@ fn gaming_evicts_specialists_before_core_and_pressure_evicts_all() {
 }
 
 #[test]
+fn primary_residency_reuses_one_load_until_pressure_eviction() {
+    let mut manager = ModelManager::default();
+    let (provider, handle) = ScriptedProvider::repeating(
+        "{\"type\":\"noop\",\"text\":\"resident\"}".to_string(),
+    );
+    manager
+        .register(model_spec("core", ModelRole::Core, 1024), Box::new(provider))
+        .unwrap();
+    let cancel = CancelToken::new();
+    let now = Instant::now();
+    for input in ["first", "second"] {
+        manager
+            .complete(
+                "core",
+                &model_request(input),
+                ResourceState::Normal,
+                budget(10 * 1024 * 1024),
+                now,
+                &cancel,
+            )
+            .unwrap();
+    }
+    assert_eq!(handle.load_count(), 1);
+    assert_eq!(manager.load_count("core"), 1);
+    assert!(manager.load_duration("core").is_some());
+    assert_eq!(manager.loaded_models(), vec!["core"]);
+
+    let unloaded = manager
+        .synchronize(ResourceState::Gaming, budget(10 * 1024 * 1024), &cancel)
+        .unwrap();
+    assert!(unloaded.is_empty());
+    assert!(handle.is_loaded());
+
+    let unloaded = manager
+        .synchronize(ResourceState::Pressure, zero_budget(), &cancel)
+        .unwrap();
+    assert_eq!(unloaded, vec!["core"]);
+    assert_eq!(handle.unload_count(), 1);
+    assert!(!handle.is_loaded());
+}
+
+#[test]
 fn reported_usage_above_budget_is_unloaded() {
     let mut manager = ModelManager::default();
     let (provider, handle) = ScriptedProvider::repeating(
@@ -462,6 +504,7 @@ fn reload_cooldown_prevents_load_storms() {
         Err(CoreError::ModelUnavailable(_))
     ));
     assert_eq!(handle.load_count(), 1);
+    assert_eq!(manager.load_count("core"), 1);
     manager
         .complete(
             "core",
@@ -473,6 +516,7 @@ fn reload_cooldown_prevents_load_storms() {
         )
         .unwrap();
     assert_eq!(handle.load_count(), 2);
+    assert_eq!(manager.load_count("core"), 2);
 }
 
 #[test]

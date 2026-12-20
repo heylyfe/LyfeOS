@@ -13,13 +13,18 @@ use std::{
 
 use serde_json::{json, Map, Value};
 
+mod schema;
+mod streaming;
+use schema::intent_grammar;
+use streaming::{parse_chat_stream, FirstTokenParser};
+
 use crate::{
     cancellation::CancelToken,
     context::MessageRole,
     diagnostics::{process_cpu_time, process_memory, ProcessMemory},
     error::{CoreError, Result},
     input::Language,
-    model::{ModelProvider, ModelRequest, ModelSpec, ResourceUsage},
+    model::{ModelProvider, ModelRequest, ModelSpec, ModelTurnMetrics, ResourceUsage},
     tool::{ConfirmationRequirement, ToolDefinition},
 };
 
@@ -32,6 +37,12 @@ const MAX_LOG_BYTES: usize = 16 * 1024;
 pub enum LlamaDevice {
     Cpu,
     Auto,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IntentSchemaMode {
+    Legacy,
+    Gbnf,
 }
 
 #[derive(Clone, Debug)]
@@ -48,6 +59,10 @@ pub struct LlamaServerConfig {
     pub shutdown_timeout: Duration,
     pub retry_interval: Duration,
     pub max_output_tokens: usize,
+    pub measure_first_token: bool,
+    pub prompt_cache: bool,
+    pub cache_ram_mib: usize,
+    pub intent_schema_mode: IntentSchemaMode,
 }
 
 impl LlamaServerConfig {
@@ -70,6 +85,10 @@ impl LlamaServerConfig {
             shutdown_timeout: Duration::from_secs(5),
             retry_interval: Duration::from_millis(50),
             max_output_tokens: 256,
+            measure_first_token: false,
+            prompt_cache: true,
+            cache_ram_mib: 64,
+            intent_schema_mode: IntentSchemaMode::Gbnf,
         }
     }
 
@@ -129,6 +148,11 @@ impl LlamaServerConfig {
                 "Maximum output tokens must be between 1 and 1024".to_string(),
             ));
         }
+        if !(1..=1024).contains(&self.cache_ram_mib) {
+            return Err(CoreError::InvalidInput(
+                "Prompt-cache RAM must be between 1 and 1024 MiB".to_string(),
+            ));
+        }
         if self.device != LlamaDevice::Cpu {
             return Err(CoreError::ModelUnavailable(
                 "GPU offload is disabled until per-process VRAM telemetry is available; use explicit CPU mode".to_string(),
@@ -167,6 +191,13 @@ impl LlamaServerConfig {
             "--timeout".to_string(),
             self.request_timeout.as_secs().max(1).to_string(),
         ];
+        if self.prompt_cache {
+            args.push("--cache-prompt".to_string());
+            args.push("--cache-ram".to_string());
+            args.push(self.cache_ram_mib.to_string());
+        } else {
+            args.push("--no-cache-prompt".to_string());
+        }
         if let Some(threads) = self.threads {
             args.push("--threads".to_string());
             args.push(threads.to_string());
@@ -181,10 +212,16 @@ impl LlamaServerConfig {
 #[derive(Clone, Debug, Default)]
 pub struct InferenceTelemetry {
     pub load_duration: Duration,
+    pub total_loads: u64,
     pub last_request_duration: Duration,
+    pub last_turn_duration: Duration,
+    pub last_time_to_first_token: Option<Duration>,
+    pub last_prompt_duration: Option<Duration>,
+    pub last_predicted_duration: Option<Duration>,
     pub last_prompt_tokens: u64,
     pub last_cached_prompt_tokens: u64,
     pub last_predicted_tokens: u64,
+    pub last_prompt_tokens_per_second: Option<f64>,
     pub last_predicted_tokens_per_second: f64,
     pub last_context_tokens: u64,
     pub last_cpu_percent: Option<f64>,
@@ -193,7 +230,10 @@ pub struct InferenceTelemetry {
     pub total_requests: u64,
     pub total_repairs: u64,
     pub total_prompt_tokens: u64,
+    pub total_cached_prompt_tokens: u64,
     pub total_predicted_tokens: u64,
+    pub total_prompt_duration: Duration,
+    pub total_predicted_duration: Duration,
 }
 
 pub struct LlamaServerProvider {
@@ -398,6 +438,23 @@ impl LlamaServerProvider {
         Ok(response)
     }
 
+    fn request_stream(
+        &mut self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        cancel: &CancelToken,
+        on_first_token: &mut dyn FnMut(),
+    ) -> Result<HttpResponse> {
+        cancel.check()?;
+        let http = self.http.as_mut().ok_or_else(|| {
+            CoreError::ModelUnavailable("llama-server transport is not connected".to_string())
+        })?;
+        let response = http.request_stream(method, path, body, cancel, on_first_token)?;
+        cancel.check()?;
+        Ok(response)
+    }
+
     fn ensure_running(&mut self) -> Result<()> {
         if !self.loaded && self.child.is_none() {
             return Err(CoreError::ModelUnavailable(
@@ -566,6 +623,7 @@ impl ModelProvider for LlamaServerProvider {
             self.loaded = true;
             self.sample_usage()?;
             self.telemetry.load_duration = started.elapsed();
+            self.telemetry.total_loads = self.telemetry.total_loads.saturating_add(1);
             Ok(())
         })();
         self.reconcile_after_error(result)
@@ -578,6 +636,10 @@ impl ModelProvider for LlamaServerProvider {
     fn complete(&mut self, request: &ModelRequest, cancel: &CancelToken) -> Result<String> {
         let repairing = self.repair_schema.is_some();
         let schema_override = self.repair_schema.take();
+        let turn_started = Instant::now();
+        if !repairing {
+            self.telemetry.last_time_to_first_token = None;
+        }
         let result = (|| -> Result<String> {
             cancel.check()?;
             if !self.loaded {
@@ -586,13 +648,37 @@ impl ModelProvider for LlamaServerProvider {
                 ));
             }
             self.ensure_running()?;
-            let body = completion_request(request, &self.config, schema_override.as_ref());
+            let mut body = completion_request(request, &self.config, schema_override.as_ref())?;
+            let streaming = self.config.measure_first_token;
+            if streaming {
+                body["stream"] = json!(true);
+            }
             let pid = self.child.as_ref().expect("running child").id();
             let cpu_started = process_cpu_time(pid);
             let started = Instant::now();
-            let response = self.request("POST", "/v1/chat/completions", Some(&body), cancel)?;
+            let mut first_token = None;
+            let response = if streaming {
+                let mut observe = || {
+                    if first_token.is_none() {
+                        first_token = Some(started.elapsed());
+                    }
+                };
+                self.request_stream(
+                    "POST",
+                    "/v1/chat/completions",
+                    Some(&body),
+                    cancel,
+                    &mut observe,
+                )?
+            } else {
+                self.request("POST", "/v1/chat/completions", Some(&body), cancel)?
+            };
             let response_body = expect_status(response, 200)?;
-            let value = parse_json(&response_body)?;
+            let value = if streaming {
+                parse_chat_stream(&response_body)?
+            } else {
+                parse_json(&response_body)?
+            };
             let object = value.as_object().ok_or_else(|| {
                 CoreError::InvalidModelOutput("Chat completion must be a JSON object".to_string())
             })?;
@@ -665,6 +751,19 @@ impl ModelProvider for LlamaServerProvider {
                         "Chat completion omitted tokens/second".to_string(),
                     )
                 })?;
+            let prompt_per_second = optional_finite_f64(timings, "prompt_per_second")?;
+            let prompt_duration = optional_duration(timings, "prompt_ms")?;
+            let predicted_duration = optional_duration(timings, "predicted_ms")?;
+            if streaming {
+                let first = first_token.ok_or_else(|| {
+                    CoreError::InvalidModelOutput(
+                        "Streaming transport did not observe a content token".to_string(),
+                    )
+                })?;
+                if self.telemetry.last_time_to_first_token.is_none() {
+                    self.telemetry.last_time_to_first_token = Some(first);
+                }
+            }
             let context_tokens = prompt_tokens
                 .saturating_add(cached_tokens)
                 .saturating_add(predicted_tokens);
@@ -684,9 +783,12 @@ impl ModelProvider for LlamaServerProvider {
                 _ => None,
             };
             self.telemetry.last_request_duration = elapsed;
+            self.telemetry.last_prompt_duration = prompt_duration;
+            self.telemetry.last_predicted_duration = predicted_duration;
             self.telemetry.last_prompt_tokens = prompt_tokens;
             self.telemetry.last_cached_prompt_tokens = cached_tokens;
             self.telemetry.last_predicted_tokens = predicted_tokens;
+            self.telemetry.last_prompt_tokens_per_second = prompt_per_second;
             self.telemetry.last_predicted_tokens_per_second = predicted_per_second;
             self.telemetry.last_context_tokens = context_tokens;
             self.telemetry.last_cpu_percent = cpu_percent;
@@ -696,10 +798,20 @@ impl ModelProvider for LlamaServerProvider {
                 .total_prompt_tokens
                 .saturating_add(prompt_tokens)
                 .saturating_add(cached_tokens);
+            self.telemetry.total_cached_prompt_tokens = self
+                .telemetry
+                .total_cached_prompt_tokens
+                .saturating_add(cached_tokens);
             self.telemetry.total_predicted_tokens = self
                 .telemetry
                 .total_predicted_tokens
                 .saturating_add(predicted_tokens);
+            if let Some(duration) = prompt_duration {
+                self.telemetry.total_prompt_duration += duration;
+            }
+            if let Some(duration) = predicted_duration {
+                self.telemetry.total_predicted_duration += duration;
+            }
             self.sample_usage()?;
             self.refresh_metrics_inner(cancel)?;
             if let Some(missing) = missing_required_field(&parsed_content) {
@@ -728,6 +840,9 @@ impl ModelProvider for LlamaServerProvider {
             }
             Ok(content.to_string())
         })();
+        if !repairing {
+            self.telemetry.last_turn_duration = turn_started.elapsed();
+        }
         self.reconcile_after_error(result)
     }
 
@@ -741,6 +856,23 @@ impl ModelProvider for LlamaServerProvider {
 
     fn needs_cleanup(&self) -> bool {
         self.child.is_some()
+    }
+
+    fn turn_metrics(&self) -> Option<ModelTurnMetrics> {
+        let telemetry = &self.telemetry;
+        Some(ModelTurnMetrics {
+            last_turn_duration: telemetry.last_turn_duration,
+            last_time_to_first_token: telemetry.last_time_to_first_token,
+            last_prompt_duration: telemetry.last_prompt_duration,
+            last_predicted_duration: telemetry.last_predicted_duration,
+            last_predicted_tokens_per_second: Some(telemetry.last_predicted_tokens_per_second),
+            total_loads: telemetry.total_loads,
+            total_requests: telemetry.total_requests,
+            total_repairs: telemetry.total_repairs,
+            total_prompt_tokens: telemetry.total_prompt_tokens,
+            total_cached_prompt_tokens: telemetry.total_cached_prompt_tokens,
+            total_predicted_tokens: telemetry.total_predicted_tokens,
+        })
     }
 }
 
@@ -768,7 +900,7 @@ fn completion_request(
     request: &ModelRequest,
     config: &LlamaServerConfig,
     schema_override: Option<&Value>,
-) -> Value {
+) -> Result<Value> {
     let tools = request.tools.iter().map(tool_json).collect::<Vec<_>>();
     let mut instruction = if request.allow_escalation {
         "Priority rule: when the user mentions 'escalate' or 'specialist', select type escalate, not tool_call. Otherwise follow the required fields for the selected intent. Use only listed tools and never invent a tool name.".to_string()
@@ -829,26 +961,48 @@ fn completion_request(
         "role": "user",
         "content": format!("Language: {}\nInput:\n{}", request.language, request.input)
     }));
-    json!({
+    let mut body = json!({
         "messages": messages,
         "stream": false,
+        "id_slot": 0,
+        "cache_prompt": config.prompt_cache,
         "seed": 42,
         "temperature": 0.2,
         "top_k": 20,
         "top_p": 0.8,
         "n_predict": config.max_output_tokens.min(request.max_output_bytes.max(1) / 4).max(1),
-        "chat_template_kwargs": {"enable_thinking": false},
-        "response_format": {
+        "chat_template_kwargs": {"enable_thinking": false}
+    });
+    if let Some(schema) = schema_override {
+        body["response_format"] = json!({
             "type": "json_schema",
             "json_schema": {
-                "name": "jarvis_intent",
+                "name": "jarvis_intent_repair",
                 "strict": true,
-                "schema": schema_override.cloned().unwrap_or_else(|| {
-                    intent_schema(request.allow_escalation, &request.tools)
-                })
+                "schema": schema
+            }
+        });
+    } else {
+        match config.intent_schema_mode {
+            IntentSchemaMode::Legacy => {
+                body["response_format"] = json!({
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "jarvis_intent",
+                        "strict": true,
+                        "schema": intent_schema(request.allow_escalation, &request.tools)
+                    }
+                });
+            }
+            IntentSchemaMode::Gbnf => {
+                body["grammar"] = json!(intent_grammar(
+                    request.allow_escalation,
+                    &request.tools
+                )?);
             }
         }
-    })
+    }
+    Ok(body)
 }
 
 fn tool_json(tool: &ToolDefinition) -> Value {
@@ -1098,6 +1252,21 @@ fn required_u64(object: &Map<String, Value>, key: &str) -> Result<u64> {
         .ok_or_else(|| CoreError::InvalidModelOutput(format!("Server timing '{key}' is missing")))
 }
 
+fn optional_finite_f64(object: &Map<String, Value>, key: &str) -> Result<Option<f64>> {
+    let Some(value) = object.get(key) else {
+        return Ok(None);
+    };
+    value
+        .as_f64()
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .map(Some)
+        .ok_or_else(|| CoreError::InvalidModelOutput(format!("Server timing '{key}' is invalid")))
+}
+
+fn optional_duration(object: &Map<String, Value>, key: &str) -> Result<Option<Duration>> {
+    optional_finite_f64(object, key).map(|value| value.map(|milliseconds| Duration::from_secs_f64(milliseconds / 1000.0)))
+}
+
 fn paths_equal(expected: &Path, reported: &Path) -> bool {
     if expected == reported {
         return true;
@@ -1276,6 +1445,15 @@ trait HttpTransport: Send {
         body: Option<&Value>,
         cancel: &CancelToken,
     ) -> Result<HttpResponse>;
+
+    fn request_stream(
+        &mut self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        cancel: &CancelToken,
+        on_first_token: &mut dyn FnMut(),
+    ) -> Result<HttpResponse>;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1321,6 +1499,30 @@ impl HttpTransport for TcpHttpTransport {
         body: Option<&Value>,
         cancel: &CancelToken,
     ) -> Result<HttpResponse> {
+        self.request_inner(method, path, body, cancel, None)
+    }
+
+    fn request_stream(
+        &mut self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        cancel: &CancelToken,
+        on_first_token: &mut dyn FnMut(),
+    ) -> Result<HttpResponse> {
+        self.request_inner(method, path, body, cancel, Some(on_first_token))
+    }
+}
+
+impl TcpHttpTransport {
+    fn request_inner(
+        &mut self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        cancel: &CancelToken,
+        on_first_token: Option<&mut dyn FnMut()>,
+    ) -> Result<HttpResponse> {
         cancel.check()?;
         if !path.starts_with('/') || path.contains("..") {
             return Err(CoreError::InvalidInput(
@@ -1365,6 +1567,7 @@ impl HttpTransport for TcpHttpTransport {
             ))
             .map_err(io_error)?;
         stream.flush().map_err(io_error)?;
+        let mut first_token_parser = on_first_token.map(FirstTokenParser::new);
         let mut received = Vec::new();
         loop {
             cancel.check()?;
@@ -1391,7 +1594,12 @@ impl HttpTransport for TcpHttpTransport {
                         )
                     })
                 }
-                Ok(read) => received.extend_from_slice(&chunk[..read]),
+                Ok(read) => {
+                    if let Some(parser) = first_token_parser.as_mut() {
+                        parser.push(&chunk[..read])?;
+                    }
+                    received.extend_from_slice(&chunk[..read]);
+                }
                 Err(error)
                     if matches!(
                         error.kind(),

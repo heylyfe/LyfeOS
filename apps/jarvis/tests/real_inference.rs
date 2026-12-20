@@ -5,8 +5,8 @@ use std::{
 };
 
 use jarvis_core::{
-    CancelToken, CoreError, JarvisCore, LlamaServerConfig, LlamaServerProvider, ModelProvider,
-    ModelRequest, ModelRole, ModelSpec, ResourceUsage, Result, RouteSource,
+    CancelToken, CoreError, IntentSchemaMode, JarvisCore, LlamaServerConfig, LlamaServerProvider,
+    ModelProvider, ModelRequest, ModelRole, ModelSpec, ResourceUsage, Result, RouteSource,
 };
 
 fn required_path(name: &str) -> Result<PathBuf> {
@@ -15,6 +15,42 @@ fn required_path(name: &str) -> Result<PathBuf> {
             "{name} must name an existing user-supplied file; this test never downloads assets"
         ))
     })
+}
+
+fn env_enabled(name: &str) -> bool {
+    env::var(name).is_ok_and(|value| value != "0")
+}
+
+fn env_flag(name: &str, default: bool) -> bool {
+    match env::var(name) {
+        Ok(value) => value != "0",
+        Err(env::VarError::NotPresent) => default,
+        Err(_) => default,
+    }
+}
+
+fn env_usize(name: &str, default: usize) -> Result<usize> {
+    match env::var(name) {
+        Ok(value) => value
+            .parse()
+            .map_err(|_| CoreError::InvalidInput(format!("{name} must be an integer"))),
+        Err(env::VarError::NotPresent) => Ok(default),
+        Err(error) => Err(CoreError::InvalidInput(format!("{name}: {error}"))),
+    }
+}
+
+fn env_schema_mode() -> Result<IntentSchemaMode> {
+    match env::var("JARVIS_TEST_SCHEMA_MODE") {
+        Ok(value) if value == "legacy" => Ok(IntentSchemaMode::Legacy),
+        Ok(value) if value == "gbnf" => Ok(IntentSchemaMode::Gbnf),
+        Ok(value) => Err(CoreError::InvalidInput(format!(
+            "JARVIS_TEST_SCHEMA_MODE must be legacy or gbnf, not '{value}'"
+        ))),
+        Err(env::VarError::NotPresent) => Ok(IntentSchemaMode::Gbnf),
+        Err(error) => Err(CoreError::InvalidInput(format!(
+            "JARVIS_TEST_SCHEMA_MODE: {error}"
+        ))),
+    }
 }
 
 fn port(name: &str, default: u16) -> Result<u16> {
@@ -38,7 +74,7 @@ fn spec(id: &str, role: ModelRole, model_bytes: u64) -> ModelSpec {
     }
 }
 
-fn config(server: &Path, model: &Path, key_file: &Path, port: u16) -> LlamaServerConfig {
+fn config(server: &Path, model: &Path, key_file: &Path, port: u16) -> Result<LlamaServerConfig> {
     let mut config = LlamaServerConfig::new(
         server.to_path_buf(),
         model.to_path_buf(),
@@ -46,7 +82,11 @@ fn config(server: &Path, model: &Path, key_file: &Path, port: u16) -> LlamaServe
         port,
     );
     config.threads = Some(4);
-    config
+    config.measure_first_token = env_enabled("JARVIS_TEST_MEASURE_TTFT");
+    config.prompt_cache = env_flag("JARVIS_TEST_PROMPT_CACHE", true);
+    config.cache_ram_mib = env_usize("JARVIS_TEST_CACHE_RAM_MIB", 64)?;
+    config.intent_schema_mode = env_schema_mode()?;
+    Ok(config)
 }
 
 fn direct_request(input: &str) -> ModelRequest {
@@ -71,6 +111,39 @@ fn print_usage(label: &str, usage: ResourceUsage) {
     );
 }
 
+fn print_core_metrics(label: &str, core: &JarvisCore, model_id: &str) {
+    let Some(metrics) = core.models().turn_metrics(model_id) else {
+        println!("{label}_telemetry unavailable=true");
+        return;
+    };
+    println!(
+        "{label}_telemetry turn_ms={:.3} ttft_ms={} prompt_ms={} predicted_ms={} server_tps={} total_loads={} total_requests={} total_repairs={} total_prompt_tokens={} total_cached_tokens={} total_predicted_tokens={}",
+        metrics.last_turn_duration.as_secs_f64() * 1000.0,
+        metrics
+            .last_time_to_first_token
+            .map(|duration| format!("{:.3}", duration.as_secs_f64() * 1000.0))
+            .unwrap_or_else(|| "unknown".to_string()),
+        metrics
+            .last_prompt_duration
+            .map(|duration| format!("{:.3}", duration.as_secs_f64() * 1000.0))
+            .unwrap_or_else(|| "unknown".to_string()),
+        metrics
+            .last_predicted_duration
+            .map(|duration| format!("{:.3}", duration.as_secs_f64() * 1000.0))
+            .unwrap_or_else(|| "unknown".to_string()),
+        metrics
+            .last_predicted_tokens_per_second
+            .map(|value| format!("{value:.3}"))
+            .unwrap_or_else(|| "unknown".to_string()),
+        metrics.total_loads,
+        metrics.total_requests,
+        metrics.total_repairs,
+        metrics.total_prompt_tokens,
+        metrics.total_cached_prompt_tokens,
+        metrics.total_predicted_tokens
+    );
+}
+
 #[test]
 #[ignore = "requires explicit real llama-server, GGUF, and key-file environment"]
 fn real_cpu_core_escalation_timeout_and_unload() -> Result<()> {
@@ -80,6 +153,13 @@ fn real_cpu_core_escalation_timeout_and_unload() -> Result<()> {
     let primary_port = port("JARVIS_TEST_PRIMARY_PORT", 9941)?;
     let specialist_port = port("JARVIS_TEST_SPECIALIST_PORT", 9942)?;
     assert_ne!(primary_port, specialist_port);
+    println!(
+        "real_config prompt_cache={} cache_ram_mib={} measure_first_token={} schema_mode={:?}",
+        env_flag("JARVIS_TEST_PROMPT_CACHE", true),
+        env_usize("JARVIS_TEST_CACHE_RAM_MIB", 64)?,
+        env_enabled("JARVIS_TEST_MEASURE_TTFT"),
+        env_schema_mode()?
+    );
     let model_bytes = std::fs::metadata(&model)
         .map_err(|error| CoreError::InvalidInput(format!("Cannot inspect GGUF: {error}")))?
         .len();
@@ -92,7 +172,7 @@ fn real_cpu_core_escalation_timeout_and_unload() -> Result<()> {
             &model,
             &key_file,
             primary_port,
-        ))),
+        )?)),
     )?;
     builder.register_model(
         spec("specialist", ModelRole::Specialist, model_bytes),
@@ -101,7 +181,7 @@ fn real_cpu_core_escalation_timeout_and_unload() -> Result<()> {
             &model,
             &key_file,
             specialist_port,
-        ))),
+        )?)),
     )?;
     builder.set_core_model("primary")?;
     builder.set_specialist_model("specialist")?;
@@ -126,6 +206,17 @@ fn real_cpu_core_escalation_timeout_and_unload() -> Result<()> {
         normal.response
     );
     print_usage("real_normal_usage", core.models().usage());
+    print_core_metrics("real_normal", &core, "primary");
+    assert_eq!(core.status().loaded_models, vec!["primary"]);
+    println!(
+        "real_primary_load: count={} duration_ms={:.3}",
+        core.models().load_count("primary"),
+        core.models()
+            .load_duration("primary")
+            .unwrap_or_default()
+            .as_secs_f64()
+            * 1000.0
+    );
 
     let escalation_started = Instant::now();
     let escalated = core.handle_text(
@@ -146,13 +237,21 @@ fn real_cpu_core_escalation_timeout_and_unload() -> Result<()> {
         "real_escalation_usage_after_specialist_unload",
         core.models().usage(),
     );
+    print_core_metrics("real_escalation", &core, "specialist");
 
     let primary = core.handle_text("Reply with a short primary greeting.", &cancel)?;
     assert_eq!(primary.route, RouteSource::Model);
+    assert_eq!(core.models().load_count("primary"), 1);
+    assert_eq!(core.models().load_count("specialist"), 1);
+    assert_eq!(core.status().loaded_models, vec!["primary"]);
     println!(
-        "real_return_to_primary: route={:?} response={:?}",
-        primary.route, primary.response
+        "real_return_to_primary: route={:?} response={:?} primary_loads={} specialist_loads={}",
+        primary.route,
+        primary.response,
+        core.models().load_count("primary"),
+        core.models().load_count("specialist")
     );
+    print_core_metrics("real_return", &core, "primary");
 
     let unloaded = core.emergency_stop(&CancelToken::new())?;
     assert_eq!(unloaded, vec!["primary"]);
@@ -163,7 +262,7 @@ fn real_cpu_core_escalation_timeout_and_unload() -> Result<()> {
         core.models().usage()
     );
 
-    let mut timeout_config = config(&server, &model, &key_file, primary_port);
+    let mut timeout_config = config(&server, &model, &key_file, primary_port)?;
     timeout_config.request_timeout = Duration::from_millis(250);
     let timeout_spec = spec("timeout", ModelRole::Core, model_bytes);
     let mut provider = LlamaServerProvider::new(timeout_config);
@@ -202,6 +301,7 @@ fn real_cpu_core_escalation_timeout_and_unload() -> Result<()> {
         provider.needs_cleanup(),
         provider.usage()
     );
+    println!("real_timeout_telemetry: {:?}", provider.telemetry());
     provider.unload(&cancel)?;
     println!("real_timeout_unload: usage={:?}", provider.usage());
     Ok(())

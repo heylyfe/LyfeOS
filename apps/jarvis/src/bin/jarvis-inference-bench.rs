@@ -1,8 +1,8 @@
 use std::{path::PathBuf, time::Instant};
 
 use jarvis_core::{
-    model::parse_model_intent, CancelToken, CoreError, LlamaServerConfig, LlamaServerProvider,
-    ModelProvider, ModelRequest, ModelRole, ModelSpec, Result,
+    model::parse_model_intent, CancelToken, CoreError, IntentSchemaMode, LlamaServerConfig,
+    LlamaServerProvider, ModelProvider, ModelRequest, ModelRole, ModelSpec, Result,
 };
 
 struct Options {
@@ -38,6 +38,26 @@ fn run() -> Result<()> {
         options.port,
     );
     config.threads = options.threads;
+    config.measure_first_token = std::env::var("JARVIS_MEASURE_TTFT").is_ok_and(|value| value != "0");
+    if let Ok(value) = std::env::var("JARVIS_PROMPT_CACHE") {
+        config.prompt_cache = value != "0";
+    }
+    if let Ok(value) = std::env::var("JARVIS_CACHE_RAM_MIB") {
+        config.cache_ram_mib = value.parse().map_err(|_| {
+            CoreError::InvalidInput("JARVIS_CACHE_RAM_MIB must be an integer".to_string())
+        })?;
+    }
+    if let Ok(value) = std::env::var("JARVIS_SCHEMA_MODE") {
+        config.intent_schema_mode = match value.as_str() {
+            "legacy" => IntentSchemaMode::Legacy,
+            "gbnf" => IntentSchemaMode::Gbnf,
+            _ => {
+                return Err(CoreError::InvalidInput(
+                    "JARVIS_SCHEMA_MODE must be legacy or gbnf".to_string(),
+                ))
+            }
+        };
+    }
     let spec = ModelSpec {
         id: "real-inference-benchmark".to_string(),
         role: ModelRole::Core,
@@ -46,6 +66,12 @@ fn run() -> Result<()> {
         estimated_shared_vram_bytes: 0,
         context_tokens: options.context_tokens,
     };
+    let cache_config = (
+        config.prompt_cache,
+        config.cache_ram_mib,
+        config.measure_first_token,
+        config.intent_schema_mode,
+    );
     let mut provider = LlamaServerProvider::new(config);
     let cancel = CancelToken::new();
     let load_started = Instant::now();
@@ -65,6 +91,10 @@ fn run() -> Result<()> {
         std::env::consts::ARCH
     );
     println!("device=cpu; gpu_layers=0; op_offload=disabled");
+    println!(
+        "prompt_cache={} cache_ram_mib={} measure_first_token={} schema_mode={:?}",
+        cache_config.0, cache_config.1, cache_config.2, cache_config.3
+    );
     println!("vram_measurement=not-applicable-cpu-device-none");
     println!("model_bytes={model_bytes}");
     println!("context_capacity={}", spec.context_tokens);
@@ -88,21 +118,27 @@ fn run() -> Result<()> {
     let mut server_token_rates = Vec::new();
     let mut cpu_percentages = Vec::new();
     for iteration in 0..options.iterations {
+        let predicted_before = provider.telemetry().total_predicted_tokens;
         let started = Instant::now();
         let raw = provider.complete(&request, &cancel)?;
         let wall = started.elapsed();
         let intent = parse_model_intent(&raw)?;
         let telemetry = provider.telemetry();
-        let wall_rate = telemetry.last_predicted_tokens as f64 / wall.as_secs_f64();
+        let predicted_tokens = telemetry.total_predicted_tokens.saturating_sub(predicted_before);
+        let wall_rate = predicted_tokens as f64 / wall.as_secs_f64();
         wall_token_rates.push(wall_rate);
         server_token_rates.push(telemetry.last_predicted_tokens_per_second);
         if let Some(cpu) = telemetry.last_cpu_percent {
             cpu_percentages.push(cpu);
         }
         println!(
-            "iteration={} wall_ms={:.3} output_bytes={} output_kind={} prompt_tokens={} cached_tokens={} predicted_tokens={} context_tokens={} server_tokens_per_second={:.3} wall_tokens_per_second={:.3} cpu_percent={} resident_bytes={} peak_resident_bytes={} usage={:?}",
+            "iteration={} wall_ms={:.3} turn_ms={:.3} ttft_ms={} prompt_ms={} predicted_ms={} output_bytes={} output_kind={} prompt_tokens={} cached_tokens={} predicted_tokens={} context_tokens={} server_tokens_per_second={:.3} wall_tokens_per_second={:.3} total_loads={} cpu_percent={} resident_bytes={} peak_resident_bytes={} usage={:?}",
             iteration + 1,
             wall.as_secs_f64() * 1000.0,
+            telemetry.last_turn_duration.as_secs_f64() * 1000.0,
+            telemetry.last_time_to_first_token.map(|duration| format!("{:.3}", duration.as_secs_f64() * 1000.0)).unwrap_or_else(|| "unknown".to_string()),
+            telemetry.last_prompt_duration.map(|duration| format!("{:.3}", duration.as_secs_f64() * 1000.0)).unwrap_or_else(|| "unknown".to_string()),
+            telemetry.last_predicted_duration.map(|duration| format!("{:.3}", duration.as_secs_f64() * 1000.0)).unwrap_or_else(|| "unknown".to_string()),
             raw.len(),
             match intent {
                 jarvis_core::model::ModelIntent::ToolCall(_) => "tool_call",
@@ -112,10 +148,11 @@ fn run() -> Result<()> {
             },
             telemetry.last_prompt_tokens,
             telemetry.last_cached_prompt_tokens,
-            telemetry.last_predicted_tokens,
+            predicted_tokens,
             telemetry.last_context_tokens,
             telemetry.last_predicted_tokens_per_second,
             wall_rate,
+            telemetry.total_loads,
             telemetry.last_cpu_percent.map(|value| format!("{value:.2}")).unwrap_or_else(|| "unknown".to_string()),
             telemetry.resident_bytes.map(|value| value.to_string()).unwrap_or_else(|| "unknown".to_string()),
             telemetry.peak_resident_bytes.map(|value| value.to_string()).unwrap_or_else(|| "unknown".to_string()),

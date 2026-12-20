@@ -123,6 +123,8 @@ fn specialist_runs_once_and_primary_handles_the_next_turn() {
     assert_eq!(primary_turn.route, RouteSource::Model);
     assert_eq!(primary_turn.response, "primary again");
     assert_eq!(primary_handle.complete_count(), 2);
+    assert_eq!(primary_handle.load_count(), 1);
+    assert_eq!(core.models().load_count("primary"), 1);
     assert_eq!(specialist_handle.complete_count(), 1);
     assert_eq!(specialist_handle.load_count(), 1);
 }

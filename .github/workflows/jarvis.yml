@@ -1,0 +1,70 @@
+name: JARVIS Core
+
+on:
+  pull_request:
+    paths:
+      - "apps/jarvis/**"
+      - "docs/jarvis/**"
+      - ".github/workflows/jarvis.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jarvis-core-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  jarvis:
+    name: JARVIS core
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out this ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: apps/jarvis
+          key: apps/jarvis
+
+      - name: Build
+        working-directory: apps/jarvis
+        run: cargo build --locked --all-targets
+
+      - name: Test
+        working-directory: apps/jarvis
+        timeout-minutes: 15
+        run: |
+          set -o pipefail
+          cargo test --locked --no-fail-fast 2>&1 | tee ci-test.log
+          passed="$(sed 's/\x1b\[[0-9;]*m//g' ci-test.log | sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' | awk '{s+=$1} END {print s+0}')"
+          echo "Tests passed: ${passed}"
+          echo "Tests passed: ${passed}" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$passed" -eq 0 ]; then
+            echo "::error title=No tests ran::cargo test finished without running a single test"
+            exit 1
+          fi
+
+      - name: Clippy
+        working-directory: apps/jarvis
+        run: cargo clippy --locked --all-targets -- -D warnings

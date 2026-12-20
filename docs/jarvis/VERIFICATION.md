@@ -1,6 +1,6 @@
 # JARVIS Core verification
 
-Code-state checks: 2026-12-20 UTC. Branch: `vibe/jarvis-7c32a2`, targeting draft PR #13. The change set is based on `e6c954c675d8f547aa5bcb0ab98337b929d7b5b6` and preserves the earlier resource-accounting, cleanup and hierarchical-escalation work.
+Code-state checks: 2026-12-20 UTC. Current branch: `vibe/jarvis-speed-lowrisk-7c32a2`, based on Core `409a001f3d44cc005b823adc7c6f0f80a1918599` (`vibe/jarvis-7c32a2`) and targeting a separate draft PR. It preserves the earlier resource-accounting, cleanup, hierarchical-escalation and language work. Sections labelled as earlier or historical record the Core baseline; the speed A/B section below records the current branch.
 
 Evidence is separated below into scripted/unit tests, real Linux CPU inference, compile-only Windows checks and unverified behavior. No result from one category is presented as evidence for another.
 
@@ -19,7 +19,7 @@ Run from `apps/jarvis` against the final change set:
 
 | Command | Actual result |
 |---|---|
-| `cargo test --all-targets --locked` | **109 passed; 0 failed; 2 ignored.** The ignored tests are the explicitly enabled real-inference lifecycle and tool-visible evaluation tests. |
+| `cargo test --all-targets --locked` | **118 passed; 0 failed; 2 ignored.** The ignored tests are the explicitly enabled real-inference lifecycle and tool-visible evaluation tests. |
 | `RUSTFLAGS='-D warnings' cargo check --all-targets --locked` | Passed with warnings denied. |
 | `cargo clippy --all-targets --locked -- -D warnings` | Passed with warnings denied. |
 | `cargo build --release --locked --bins` | Passed for `jarvis`, `jarvis-bench` and `jarvis-inference-bench`. |
@@ -27,15 +27,15 @@ Run from `apps/jarvis` against the final change set:
 | `cargo clippy --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings` | Passed; compile-only. |
 | `git diff --check` | Passed. |
 
-The 109 normally running tests comprise:
+The 118 normally running tests comprise:
 
 | Target | Passed |
 |---|---:|
-| `src/lib.rs` unit tests | 32 |
+| `src/lib.rs` unit tests | 40 |
 | `tests/core_flow.rs` | 12 |
 | `tests/escalation.rs` | 15 |
 | `tests/memory.rs` | 8 |
-| `tests/model_resource.rs` | 15 |
+| `tests/model_resource.rs` | 16 |
 | `tests/process_memory.rs` | 4 |
 | `tests/resource_usage.rs` | 6 |
 | `tests/security.rs` | 7 |
@@ -55,7 +55,7 @@ The normal tests use scripted providers, synthetic resource samples, explicit pr
 - Explicit opt-in memory, no conversation persistence, monotonic IDs, full-store refusal, reload/deletion, corrupt/versioned input rejection, rollback, bounded untrusted context, audit redaction and Unix `0600` permissions.
 - Cooperative tool timeout, ignored-cancellation uncertainty and parent-cancellation distinction.
 - Primary-to-specialist routing, bounded context handoff, specialist release and return to primary, failed-load/inference fallback, resource refusal, gaming refusal, cooldown, cancellation, cleanup failure and forbidden specialist-to-specialist escalation.
-- A single intent `type` enum with escalation/tool authority restrictions, plus exactly one schema-constrained repair for a known intent missing a required field. Repair uses the selected tool's argument schema when applicable. Two malformed responses fail closed after two completion requests; both requests and `total_repairs` remain in telemetry.
+- Type-first GBNF requires per-type fields and typed tool arguments with escalation/tool authority restrictions; the Legacy single intent `type` enum remains a tested fallback. Exactly one JSON-schema-constrained repair is allowed for a known intent missing a required field, using the selected tool's argument schema when applicable. Two malformed responses fail closed after two completion requests; both requests and `total_repairs` remain in telemetry.
 - JSON-correct scripted tool fixtures for Windows paths, including a regression test that round-trips `C:\Temp\specialist-folder` through the strict intent parser.
 - French-only same-language prompt construction, an independent French example, unchanged English prompt construction, and conservative English/French/unknown reply-language detection.
 - Display-only Windows path normalization strips `\\?\` and maps `\\?\UNC\` to `\\` in user/model-facing outputs while resolvers retain canonical paths for permission checks and filesystem operations. Plain, spaced and UNC helper tests plus plain/spaced tool integration tests pass on Linux. The Windows-only canonical-internal and UNC Search-result tests compile with MSVC but still require execution on Windows CI.
@@ -230,9 +230,9 @@ Every final actual intent and tool matched the expected value. `—` means no to
 | 19 | Ask the specialist to debug this failure | escalate → escalate | — → — | — | 1 |
 | 20 | Escalate please | escalate → escalate | — → — | — | 1 |
 
-The 100% result is a small, fixed, single-model sample, not a general accuracy guarantee. The **75% repair rate remains a real latency/token cost** and is not hidden by the final accuracy. The single-enum schema and bounded repair were retained because they preserved strict validation and produced the best final result; no claim is made that repair is usually unnecessary or that other prompts will perform as well.
+The 100% result is a small, fixed, single-model sample, not a general accuracy guarantee. The **75% repair rate remains a real latency/token cost** and is not hidden by the final accuracy. The single-enum schema and bounded repair were retained for that Core baseline because they preserved strict validation and produced the best result at that point; no claim is made that repair is usually unnecessary or that other prompts will perform as well.
 
-## French reply-language regression — current 24+4 real-model evaluation
+## French reply-language regression — pre-speed 24+4 real-model evaluation
 
 The ignored `real_cpu_tool_visible_intent_evaluation` test now runs the original 20 prompts, four new French normal-response prompts, and the four exact French ASR transcripts from PR #16. The first 24 use visible `file_metadata`/`monitor`/`search` tools and allow escalation; the PR #16 reproduction hides tools and forbids escalation to match that integration run. Tools are validated but never executed by this evaluation.
 
@@ -291,6 +291,118 @@ The example uses `Bonjour, qui es-tu ?`, which is distinct from all evaluation p
 
 The conditional Core mismatch retry was **not added**: the final run had zero English replies in either the four new French prompts or the four exact PR #16 transcripts. The heuristic detector is used for evaluation and input-language detection, remains bounded and returns `unknown` when markers are tied or absent. These 28 fixed cases do not prove generalized bilingual quality, and no Windows/AMD/runtime claim is made.
 
+## Speed implementation A/B — current speed branch
+
+These are **single-run Linux CPU container measurements on one LFM3 1.7B Q4_K_M model**, not owner-hardware, Windows or AMD GPU results. Every row used the pinned assets above, 4 server threads, 1,024 context tokens, CPU `--device none`, zero GPU layers, one slot and the same fixed prompts and sampling settings. The same GGUF was the primary and stand-in specialist. No model or binary was downloaded by Core or the tests.
+
+The evaluation comprises the original 20 prompts, four French response prompts and four exact PR #16 French transcripts. The first 24 have `file_metadata`, `monitor` and `search` visible and allow escalation; the last four hide tools and forbid escalation. Requests are independent but share one server slot, so prefix reuse is measured without claiming to be a multi-turn conversation-quality test. Tools are validated, not executed. The real evaluation now asserts zero errors, 20/20 original intent, 24/24 total intent, 8/8 expected tools with valid arguments, 7/7 escalation, 9/9 response languages and 4/4 PR #16 French replies.
+
+`JARVIS_TEST_MEASURE_TTFT=1` opts into the streaming telemetry path. TTFT is the time to the first actual content token, not the first reasoning token or an estimate from a nonstreaming response. Production remains nonstreaming by default (`measure_first_token=false`), so these instrumented streaming runs are not a claim that production already streams tokens to Voice/TTS. Server tokens/s is the mean of final-request server rates. Wall tokens/s is generated tokens divided by summed turn wall time; it includes prompt processing, repair requests and other request overhead. Load time is spawn-plus-readiness wall time. Cache ratio is reported cached prompt tokens divided by prompt tokens.
+
+### 1. Primary residency
+
+Production Core already kept the primary loaded between ordinary turns. This change adds load/turn telemetry and regression proof; it does not claim to have introduced residency. Forced reload is an explicit A/B control, not a description of previous production behavior. Gaming, specialist-first eviction, pressure eviction, specialist return and reload cooldown remain enforced.
+
+| Legacy schema, server-default cache | Forced reload control | Resident primary |
+|---|---:|---:|
+| Model loads | 28 | **1** |
+| Load time | 1,143.846 ms mean over 28 | 1,645.176 ms single initial load |
+| Mean turn, all 28 | 7,349.898 ms | **2,920.356 ms** |
+| Mean TTFT, all 28 | 3,469.007 ms | **540.506 ms** |
+| Server / wall tokens/s | 19.058 / 5.160 | **18.783 / 12.890** |
+| Repairs / completion requests | 15 / 43 | 15 / 43 |
+| Quality gates | All passed | All passed |
+
+Mean turn was 60.3% lower and mean TTFT 84.4% lower with residency in this run. The single resident initial load is not a statistically comparable load-time sample. Unit/integration tests prove two ordinary turns share one load, gaming leaves an in-budget primary resident, pressure evicts it, and returning from a specialist reuses the primary without another load.
+
+### 2. Bounded prompt-prefix/KV-cache reuse
+
+The server already had prompt caching enabled by default. The change makes reuse explicit and deterministic: RAM-only cache, 64 MiB bound, slot `id_slot=0`, no disk cache, and CLI/config/test controls to disable it or change the bound. It therefore does not claim to have created reuse from nothing.
+
+| Legacy schema, resident primary | Cache disabled | Bounded 64 MiB slot-0 cache |
+|---|---:|---:|
+| Model loads / initial load | 1 / 1,183.139 ms | 1 / 1,139.598 ms |
+| Mean turn, all 28 | 7,741.195 ms | **2,955.273 ms** |
+| Mean TTFT, all 28 | 3,476.617 ms | **549.115 ms** |
+| Server / wall tokens/s | 18.865 / 4.900 | **18.759 / 12.738** |
+| Cached/prompt tokens | 0 / 26,184 (0%) | **22,558 / 26,183 (86.16%)** |
+| Repairs / completion requests | 15 / 43 | 15 / 43 |
+| Quality gates | All passed | All passed |
+
+Mean turn was 61.8% lower and mean TTFT 84.2% lower with the bounded cache. The earlier server-default-cache run had a similar 2,920.356 ms mean turn, so the measured win is from reuse, not from the new 64 MiB bound itself. The bound limits Core-configured RAM cache usage; it is not a promise about total server RSS.
+
+### 3. Constrained decoding without weaker validation
+
+Three constraint forms were measured. Only the type-first GBNF form was adopted. Strict JSON parsing, intent allowlists, typed tool-argument validation, permission checks, confirmation and the independent policy broker are unchanged. A repair request still uses a JSON schema constrained to the already selected intent; model output never grants permissions.
+
+| Resident, 64 MiB cache | Legacy schema | Top-level complete `oneOf` — rejected | Hybrid properties + `oneOf` — rejected | **Type-first GBNF — adopted** |
+|---|---:|---:|---:|---:|
+| Initial load | 1,139.598 ms | 1,180.178 ms | 1,134.093 ms | **1,087.097 ms** |
+| Mean turn, all 28 | 2,955.273 ms | 2,251.901 ms | 2,906.570 ms | **1,872.894 ms** |
+| Mean / median TTFT | 549.115 / 245.351 ms | 530.197 / 224.599 ms | 530.267 / 227.276 ms | **527.458 / 227.046 ms** |
+| Server / wall tokens/s | 18.759 / 12.738 | 18.475 / 14.401 | 18.965 / 12.951 | **19.622 / 14.245** |
+| Completion requests | 43 | 28 | 43 | **28** |
+| Repairs, original 20 / all 28 | 15 / 15 | 0 / 0 | 15 / 15 | **0 / 0** |
+| Original 20 intent | **20/20** | 11/20 | **20/20** | **20/20** |
+| All 24 intent | **24/24** | 15/24 | **24/24** | **24/24** |
+| Expected tool + valid arguments | **8/8** | 2/8 | **8/8** | **8/8** |
+| Escalation | **7/7** | 4/7 | **7/7** | **7/7** |
+| Response language / PR #16 French | **9/9 / 4/4** | **9/9 / 4/4** | **9/9 / 4/4** | **9/9 / 4/4** |
+| Errors / invalid emitted arguments | **0 / 0** | **0 / 0** | **0 / 0** | **0 / 0** |
+
+Two subsequent default-configuration repeats, with no schema environment override, also passed the new hard quality assertions. The final-code run measured one 1,132.306 ms load, 1,922.509 ms mean turn, 539.421/235.094 ms mean/median TTFT, 19.241 server and 13.877 wall tokens/s, 28 requests, zero repairs and 2,033,897,472 bytes peak RSS; its log is `target/real-inference/speed-final-head-gbnf-cache64.log`. The earlier repeat measured a 1,902.339 ms mean turn (`speed-final-default-gbnf-cache64.log`). The table retains the first matched A/B run; the repeats show normal run variance rather than hiding it.
+
+The top-level `oneOf` eliminated repairs but introduced severe branch bias, so it was rejected despite its lower mean turn. The hybrid form preserved quality but did not reduce repairs; the pinned llama.cpp guide documents that mixing `properties` with `oneOf` is unsupported and unsupported features can be skipped silently. Neither rejected form is the default.
+
+The grammar follows the pinned [GBNF guide](https://github.com/ggml-org/llama.cpp/blob/fae5626b739704da84f9f84f4a1fc9b287a0eccd/grammars/README.md) and [JSON string grammar](https://github.com/ggml-org/llama.cpp/blob/fae5626b739704da84f9f84f4a1fc9b287a0eccd/grammars/json.gbnf). The adopted hand-written GBNF emits the common `{"type":` prefix before branching. It then requires `text` for response/noop, the selected tool and its typed arguments for tool calls, or `task` and `reason` for escalation. Optional fields remain optional, unknown fields remain invalid, and unsupported tool-schema keywords fail closed instead of silently producing a weaker grammar. The current object/string-enum/bounded-string/integer subset covers the registered tools; unsupported future schemas require an explicit converter extension or the Legacy fallback.
+
+Against the matched Legacy bounded-cache row, type-first GBNF reduced mean turn by 36.6%, total test wall time from 83.93 s to 53.58 s (36.2%), and repairs from 15/20 to 0/20 while preserving every quality gate. Mean TTFT decreased only 3.9% and median TTFT 7.5%; constrained decoding primarily removes repair turns rather than guaranteeing a faster first token. Wall tokens/s increased 11.8%, but generated tokens also fell from 1,054 to 747 because repair requests and output mixes changed, so this is not a controlled decode-only speedup. GBNF is now the default; `--legacy-intent-schema` and `--specialist-legacy-intent-schema` retain the reversible fallback.
+
+### Real lifecycle A/B
+
+| Scenario | Test wall | Primary load | Return turn / TTFT | Requests / repairs | Timeout cleanup | Timeout-provider peak RSS |
+|---|---:|---:|---:|---:|---:|---:|
+| Legacy, server-default cache | 18.31 s | 1,142.812 ms | 1,133.119 / 599.767 ms | 4 / 1 | 317.548 ms | 1,915,617,280 bytes |
+| Legacy, cache disabled | 22.69 s | 1,138.135 ms | 3,321.989 / 2,762.019 ms | 4 / 1 | 324.629 ms | 1,915,781,120 bytes |
+| Legacy, bounded 64 MiB cache | 18.45 s | 1,131.701 ms | 1,246.750 / 696.093 ms | 4 / 1 | 317.633 ms | 1,915,682,816 bytes |
+| **GBNF, bounded 64 MiB cache** | **13.53 s** | **1,138.085 ms** | **1,207.198 / 628.607 ms** | **3 / 0** | **320.784 ms** | **1,915,551,744 bytes** |
+
+Every lifecycle run preserved one primary load and one stand-in specialist load, returned to the primary, unloaded cleanly and left no `llama-server` process. The final-code GBNF repeat took 13.75 s, loaded the primary in 1,187.836 ms, returned in 1,166.233/610.103 ms (turn/TTFT), used 3 requests with 0 repairs, cleaned up the timeout in 315.451 ms and recorded 1,915,670,528 bytes timeout-provider peak RSS (`speed-final-head-gbnf-lifecycle.log`). The timeout case returned a visible 250 ms deadline error, `is_loaded=false`, `needs_cleanup=false` and zero usage after confirmed direct-child cleanup. This is one successful Linux cleanup case, not a guarantee for every OS failure mode or a descendant/process-tree guarantee.
+
+### Reproduction
+
+Run from `apps/jarvis` with existing approved files; none of these commands downloads assets:
+
+```bash
+JARVIS_TEST_MEASURE_TTFT=1 \
+JARVIS_TEST_SCHEMA_MODE=gbnf \
+JARVIS_TEST_PROMPT_CACHE=1 \
+JARVIS_TEST_CACHE_RAM_MIB=64 \
+JARVIS_TEST_LLAMA_SERVER="$PWD/target/real-inference/llama-b13541/llama-server" \
+JARVIS_TEST_LLAMA_MODEL="$PWD/target/real-inference/LFM3-1.7B-Q4_K_M.gguf" \
+JARVIS_TEST_API_KEY_FILE="$PWD/target/real-inference/jarvis-smoke-key" \
+  cargo test --lib --locked real_cpu_tool_visible_intent_evaluation -- --ignored --nocapture
+
+JARVIS_TEST_MEASURE_TTFT=1 \
+JARVIS_TEST_SCHEMA_MODE=gbnf \
+JARVIS_TEST_PROMPT_CACHE=1 \
+JARVIS_TEST_CACHE_RAM_MIB=64 \
+JARVIS_TEST_LLAMA_SERVER="$PWD/target/real-inference/llama-b13541/llama-server" \
+JARVIS_TEST_LLAMA_MODEL="$PWD/target/real-inference/LFM3-1.7B-Q4_K_M.gguf" \
+JARVIS_TEST_API_KEY_FILE="$PWD/target/real-inference/jarvis-smoke-key" \
+  cargo test --test real_inference --locked -- --ignored --nocapture
+```
+
+For A/B controls, set `JARVIS_TEST_SCHEMA_MODE=legacy`, `JARVIS_TEST_PROMPT_CACHE=0`, or `JARVIS_TEST_EVAL_RELOAD_EACH=1` independently. Raw logs are in ignored `target/real-inference/speed-*.log`; they are evidence for these runs only and are not committed. One run per scenario does not establish variance, thermal effects or owner-PC gains.
+
+### Owner Ryzen/RX 9060 XT runbook — no GPU result claimed
+
+1. Supply pinned server/model paths and expected SHA-256 hashes locally. Record Windows version, CPU, RAM, AMD driver package, Vulkan loader/ICD manifests, device UUID and the server's selected-device log. Keep authenticated loopback only.
+2. Run the same 28-prompt quality gate and lifecycle on CPU first. Repeat at least 5 process-cold and 20 warm-resident blocks; record load, actual content TTFT, server/wall tokens/s, total turn, repairs, RSS/working set, private/shared measurements and all quality gates. Compare normal residency with the explicit reload control, then exercise gaming/pressure eviction and a fixed game replay while recording FPS and frame-time percentiles.
+3. Compare Legacy and type-first GBNF independently with the same cache/residency settings. Require the existing intent/tool/argument/escalation/language gates and add a larger held-out bilingual set before generalizing the 0/20 repair result.
+4. Only after a pinned Vulkan build passes `test-backend-ops` on the selected RX 9060 XT, compare CPU against Vulkan full offload, then partial offload if needed. Test flash attention `off`/`auto`/`on` separately and record shader/pipeline compilation apart from warm turns. Keep CPU fallback available.
+5. Measure dedicated/shared graphics memory with owner-verified DXGI or driver tooling before enabling any VRAM budget or offload default. Core's current CPU zeros are configuration facts, not AMD VRAM telemetry. If measurement is unavailable, mark the gate not run rather than claiming Vulkan, flash-attention or gaming safety.
+
 ## Scripted/deterministic baseline — not inference
 
 Final command: `target/release/jarvis-bench 2000`.
@@ -324,13 +436,15 @@ Using the final locked release binaries:
 
 ## GitHub CI status
 
-No CI workflow is present on this Core branch itself. Draft PR #15 separately proposes Windows CI and can select this Core branch through its fallback checkout. Run `50614973436`, JARVIS job `156201054621`, explicitly logged Core commit `9066d8545b095412f65fa16552ceca665194ce53` and failed two escalation fixtures. A follow-up PR #15 comment identified the same unescaped-Windows-path bug in `tests/model_resource.rs`. All three fixtures now serialize paths with `serde_json::json!`; a Windows-path parser regression test was added, the fixture audit finds no remaining raw `"path":"{}"` placeholders, and all 15 escalation tests, all 15 model-resource tests and MSVC check/Clippy pass locally. A subsequent Actions result for the new head is still required, and no green result is claimed here. Current run status is reported in PR #13 and the final delivery report.
+The Core base branch has no workflow of its own. Draft PR #15 separately proposes a multi-crate Windows workflow; its earlier run `50614973436`, JARVIS job `156201054621`, tested Core commit `9066d8545b095412f65fa16552ceca665194ce53` and failed two escalation fixtures. Those fixtures were subsequently fixed on the Core base, but that historical result is not evidence for this speed branch.
+
+This speed branch adds `.github/workflows/jarvis.yml`, a JARVIS-only Windows build/test/Clippy workflow using the same pinned Actions as PR #15. It does not modify PR #15 or trigger its unrelated crate matrix. Local MSVC check/Clippy is compile-only evidence, not GitHub CI; the actual head commit and check result are reported in the draft PR and final delivery rather than claimed in advance here.
 
 ## What remains unverified or incomplete
 
 - Windows execution, native launcher/memory behavior and MSVC-linked runtime behavior; only compile/lint checks passed.
 - AMD Radeon RX 9060 XT, Vulkan offload, dedicated/shared VRAM telemetry, gaming impact and all owner-hardware measurements.
-- Generalization beyond the fixed 24-prompt tool-visible sample and four-case PR #16 transcript language reproduction, a distinct specialist GGUF, broader bilingual/model quality, automatic confidence/failure detection and autonomous multi-step planning. The original 20-prompt sample's 75% repair rate also remains a cost to reduce.
+- Generalization beyond the fixed 24-prompt tool-visible sample and four-case PR #16 transcript language reproduction, a distinct specialist GGUF, broader bilingual/model quality, automatic confidence/failure detection and autonomous multi-step planning. Type-first GBNF measured 0/20 repairs on this one model/run, but other models, quants, tools and prompts remain unverified; production token streaming to Voice/TTS is not implemented by the opt-in telemetry path.
 - Network-blocked offline testing, packaging, installation, rollback and distribution/commercial license approval.
 - Operational Search, Monitor, Explorer or Storage integration; existing ports/adapters do not prove those applications are merged or operational.
 - Real ASR, TTS, wake word, audio devices, barge-in and speech accuracy.
@@ -340,8 +454,8 @@ No CI workflow is present on this Core branch itself. Draft PR #15 separately pr
 ## Next actions
 
 1. Test on Windows and the owner's Ryzen/Radeon hardware; add per-process AMD/Vulkan VRAM telemetry before enabling GPU offload.
-2. Evaluate a distinct specialist and real tool-visible intent accuracy with a larger held-out bilingual suite; reduce the 75% repair rate without weakening strict validation or policy.
+2. Evaluate a distinct specialist and real tool-visible intent accuracy with a larger held-out bilingual suite; re-run the Legacy/GBNF quality and repair comparison for every model, quant and tool-schema change without weakening strict validation or policy.
 3. Reduce context/model footprint or revisit the resident target using owner-hardware measurements rather than hiding memory or weakening accounting.
-4. Run the PR #15 workflow against the pushed Core branch and report only checks GitHub actually reports.
+4. Run the new branch's Windows JARVIS workflow and report only checks GitHub actually reports; keep PR #15's separate multi-crate workflow and ownership unchanged.
 5. Connect Search first through its typed API; keep Monitor read-only and unavailable integrations explicit.
 6. Complete Voice-owned hardware/ASR/TTS verification against the aligned contract without changing the Core/Voice ownership boundary.

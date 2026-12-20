@@ -142,6 +142,19 @@ impl HttpTransport for FakeHttp {
             ))
         })
     }
+
+    fn request_stream(
+        &mut self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        cancel: &CancelToken,
+        on_first_token: &mut dyn FnMut(),
+    ) -> Result<HttpResponse> {
+        let response = self.request(method, path, body, cancel)?;
+        on_first_token();
+        Ok(response)
+    }
 }
 
 struct TempKey {
@@ -192,6 +205,10 @@ fn fixture_with_key(responses: Vec<Result<HttpResponse>>, key: &str, pid: Option
         shutdown_timeout: Duration::from_millis(100),
         retry_interval: Duration::from_millis(1),
         max_output_tokens: 128,
+        measure_first_token: false,
+        prompt_cache: true,
+        cache_ram_mib: 64,
+        intent_schema_mode: IntentSchemaMode::Legacy,
     };
     let process = Arc::new(Mutex::new(FakeProcessState {
         pid,
@@ -280,6 +297,38 @@ fn completion(content: &str) -> Result<HttpResponse> {
     )
 }
 
+fn streamed_completion(content: &str) -> Result<HttpResponse> {
+    let mut split = content.len() / 2;
+    while !content.is_char_boundary(split) {
+        split -= 1;
+    }
+    let events = [
+        json!({"choices": [{"delta": {"role": "assistant", "content": null}, "finish_reason": null}]}),
+        json!({"choices": [{"delta": {"content": &content[..split]}, "finish_reason": null}]}),
+        json!({
+            "choices": [{"delta": {"content": &content[split..]}, "finish_reason": "stop"}],
+            "timings": {
+                "prompt_n": 10,
+                "cache_n": 5,
+                "prompt_ms": 12.5,
+                "prompt_per_second": 800.0,
+                "predicted_n": 7,
+                "predicted_ms": 70.0,
+                "predicted_per_second": 100.0
+            }
+        }),
+    ];
+    let mut body = String::new();
+    for event in events {
+        body.push_str(&format!("data: {}\n\n", serde_json::to_string(&event).unwrap()));
+    }
+    body.push_str("data: [DONE]\n\n");
+    Ok(HttpResponse {
+        status: 200,
+        body: body.into_bytes(),
+    })
+}
+
 fn metrics() -> Result<HttpResponse> {
     Ok(HttpResponse {
         status: 200,
@@ -306,7 +355,12 @@ fn request() -> ModelRequest {
             description: "Search approved content".to_string(),
             permission: PermissionLevel::Read,
             confirmation: ConfirmationRequirement::Never,
-            parameters: json!({"type": "object"}),
+            parameters: json!({
+                "type": "object",
+                "properties": {"query": {"type": "string", "minLength": 1}},
+                "required": ["query"],
+                "additionalProperties": false
+            }),
         }],
         max_output_bytes: 4096,
         allow_escalation: false,
@@ -316,7 +370,7 @@ fn request() -> ModelRequest {
 #[test]
 fn french_language_guidance_does_not_change_the_english_prompt() {
     let config = LlamaServerConfig::new("server".into(), "model".into(), "key".into(), 9943);
-    let english = completion_request(&request(), &config, None);
+    let english = completion_request(&request(), &config, None).expect("English request");
     let english_system = english["messages"][0]["content"].as_str().unwrap();
     assert!(!english_system.contains("same language as the user"));
     assert!(!english.to_string().contains("Bonjour, qui es-tu"));
@@ -324,7 +378,7 @@ fn french_language_guidance_does_not_change_the_english_prompt() {
     let mut french_request = request();
     french_request.language = Language::French;
     french_request.input = "Bonjour".to_string();
-    let french = completion_request(&french_request, &config, None);
+    let french = completion_request(&french_request, &config, None).expect("French request");
     let french_system = french["messages"][0]["content"].as_str().unwrap();
     assert!(french_system.contains("Reply in the same language as the user (en or fr)"));
     let messages = french["messages"].as_array().unwrap();
@@ -359,6 +413,10 @@ fn lifecycle_and_completion_capture_real_telemetry_fields() {
         shutdown_timeout: Duration::from_millis(100),
         retry_interval: Duration::from_millis(1),
         max_output_tokens: 128,
+        measure_first_token: false,
+        prompt_cache: true,
+        cache_ram_mib: 64,
+        intent_schema_mode: IntentSchemaMode::Legacy,
     };
     let mut responses = ready(&config);
     responses.push(completion("{\"type\":\"response\",\"text\":\"Hello\"}"));
@@ -442,6 +500,58 @@ fn lifecycle_and_completion_capture_real_telemetry_fields() {
     assert!(!fixture.provider.is_loaded());
     assert_eq!(fixture.process.lock().expect("process state").kills, 1);
     assert_eq!(fixture.provider.usage().resident_bytes, Some(0));
+}
+
+#[test]
+fn prompt_cache_is_bounded_pinned_and_can_be_disabled() {
+    let fixture = make_fixture(Vec::new());
+    let enabled = fixture.config.launch_spec(&spec());
+    assert!(enabled
+        .args
+        .windows(2)
+        .any(|args| args == ["--cache-ram", "64"]));
+    assert!(enabled.args.iter().any(|arg| arg == "--cache-prompt"));
+    let body = completion_request(&request(), &fixture.config, None).expect("cache request");
+    assert_eq!(body["id_slot"], 0);
+    assert_eq!(body["cache_prompt"], true);
+
+    let mut disabled_config = fixture.config.clone();
+    disabled_config.prompt_cache = false;
+    let disabled = disabled_config.launch_spec(&spec());
+    assert!(disabled.args.iter().any(|arg| arg == "--no-cache-prompt"));
+    assert!(!disabled.args.iter().any(|arg| arg == "--cache-ram"));
+    let body = completion_request(&request(), &disabled_config, None).expect("disabled cache request");
+    assert_eq!(body["cache_prompt"], false);
+
+    disabled_config.cache_ram_mib = 0;
+    assert!(disabled_config.validate(&spec()).is_err());
+}
+
+#[test]
+fn optional_streaming_records_first_token_and_preserves_validation() {
+    let raw = "{\"type\":\"response\",\"text\":\"Hello\"}";
+    let mut fixture = make_ready_fixture(vec![streamed_completion(raw), metrics()]);
+    fixture.provider.config.measure_first_token = true;
+    let cancel = CancelToken::new();
+    fixture.provider.load(&spec(), &cancel).expect("load");
+    let completed = fixture
+        .provider
+        .complete(&request(), &cancel)
+        .expect("streamed completion");
+    assert_eq!(completed, raw);
+    let telemetry = fixture.provider.telemetry();
+    assert_eq!(telemetry.total_loads, 1);
+    assert!(telemetry.last_time_to_first_token.is_some());
+    assert!(telemetry.last_turn_duration > Duration::ZERO);
+    assert_eq!(telemetry.last_prompt_duration, Some(Duration::from_secs_f64(0.0125)));
+    assert_eq!(telemetry.last_predicted_duration, Some(Duration::from_secs_f64(0.07)));
+    assert_eq!(telemetry.total_cached_prompt_tokens, 5);
+    let requests = fixture.http.lock().expect("http state").requests.clone();
+    let completion = requests
+        .iter()
+        .find(|request| request.path == "/v1/chat/completions")
+        .expect("completion request");
+    assert_eq!(completion.body.as_ref().unwrap()["stream"], true);
 }
 
 #[test]
@@ -962,6 +1072,48 @@ fn manager_retains_cleanup_pending_usage_and_retries_unload() {
         .unload("local-test", &CancelToken::new())
         .expect("retry cleanup"));
     assert_eq!(manager.usage().resident_bytes, Some(0));
+}
+
+#[test]
+fn gbnf_mode_is_explicit_and_rejects_unsupported_tool_schemas() {
+    let mut config = LlamaServerConfig::new("server".into(), "model".into(), "key".into(), 9943);
+    config.intent_schema_mode = IntentSchemaMode::Gbnf;
+    let mut constrained_request = request();
+    constrained_request.tools[0].parameters = json!({
+        "type": "object",
+        "properties": {"query": {"type": "string", "minLength": 1}},
+        "required": ["query"],
+        "additionalProperties": false
+    });
+    let constrained = completion_request(&constrained_request, &config, None).expect("GBNF request");
+    let grammar = constrained["grammar"].as_str().expect("grammar");
+    assert!(grammar.contains("root ::= \"{\" ws \"\\\"type\\\"\" ws \":\" ws intent"));
+    assert!(grammar.contains("tool-0-arguments"));
+    assert!(constrained.get("response_format").is_none());
+
+    let repair = completion_request(
+        &constrained_request,
+        &config,
+        Some(&json!({"type": "object", "required": ["type"]})),
+    )
+    .expect("repair request");
+    assert!(repair.get("grammar").is_none());
+    assert_eq!(
+        repair["response_format"]["json_schema"]["name"],
+        "jarvis_intent_repair"
+    );
+
+    config.intent_schema_mode = IntentSchemaMode::Legacy;
+    let legacy = completion_request(&request(), &config, None).expect("legacy request");
+    assert_eq!(
+        legacy["response_format"]["json_schema"]["schema"]["required"],
+        json!(["type"])
+    );
+
+    config.intent_schema_mode = IntentSchemaMode::Gbnf;
+    let mut unsupported = request();
+    unsupported.tools[0].parameters = json!({"type": "object", "pattern": "x"});
+    assert!(completion_request(&unsupported, &config, None).is_err());
 }
 
 #[test]
