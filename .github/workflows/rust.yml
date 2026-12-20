@@ -87,6 +87,9 @@ jobs:
           - name: JARVIS voice bridge
             path: apps/jarvis-voice-bridge
             branch: claude/project-thread-mfo6so
+          - name: Packages
+            path: apps/packages
+            branch: vibe/packages-core-c2378f
     defaults:
       run:
         shell: bash
