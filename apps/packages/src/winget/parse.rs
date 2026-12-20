@@ -98,10 +98,15 @@ fn has_column(columns: &[String], name: &str) -> bool {
         .any(|column| column.eq_ignore_ascii_case(name))
 }
 
+/// Start of each header, in characters: winget aligns columns by character,
+/// truncates long values with "…" and then leaves a single space, so rows
+/// are cut at these positions rather than split on runs of spaces.
+// shortcut: East Asian wide characters take two columns in winget; switch
+// to display width if such rows show up.
 fn column_positions(line: &str) -> Vec<usize> {
     let mut positions = Vec::new();
     let mut in_column = false;
-    for (index, character) in line.char_indices() {
+    for (index, character) in line.chars().enumerate() {
         if character.is_whitespace() {
             in_column = false;
         } else {
@@ -119,35 +124,29 @@ fn row_values(
     headers: &[String],
     positions: &[usize],
 ) -> Result<Vec<String>, SourceError> {
-    let values = split_columns(line);
-    let mut aligned = vec![String::new(); headers.len()];
-    let mut search_start = 0;
-    let mut previous_column = None;
-    for value in values {
-        let relative_start = line[search_start..].find(&value).ok_or_else(|| {
-            SourceError::Parse(format!("table value is not preserved in row: {value:?}"))
-        })?;
-        let start = search_start + relative_start;
-        let end = start + value.len();
-        search_start = end;
-        let mut assigned = None;
-        for (index, header_start) in positions.iter().enumerate() {
-            let region_end = positions.get(index + 1).copied().unwrap_or(line.len());
-            if start >= *header_start && end <= region_end {
-                assigned = Some(index);
-                break;
-            }
+    let chars: Vec<char> = line.chars().collect();
+    let is_text = |index: usize| chars.get(index).is_some_and(|c| !c.is_whitespace());
+    let mut aligned = Vec::with_capacity(headers.len());
+    for (index, &start) in positions.iter().enumerate() {
+        if start > 0 && is_text(start - 1) && is_text(start) {
+            return Err(SourceError::Parse(format!(
+                "table value crosses column boundaries: {:?}",
+                line.trim()
+            )));
         }
-        let column = assigned.ok_or_else(|| {
-            SourceError::Parse(format!("table value crosses column boundaries: {value:?}"))
-        })?;
-        if previous_column.is_some_and(|previous| column <= previous) {
-            return Err(SourceError::Parse(
-                "table values are duplicated or out of order".to_owned(),
-            ));
-        }
-        aligned[column] = value;
-        previous_column = Some(column);
+        let end = positions
+            .get(index + 1)
+            .copied()
+            .unwrap_or(chars.len())
+            .min(chars.len());
+        let start = start.min(end);
+        aligned.push(
+            chars[start..end]
+                .iter()
+                .collect::<String>()
+                .trim()
+                .to_owned(),
+        );
     }
     Ok(aligned)
 }
