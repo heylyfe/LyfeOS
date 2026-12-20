@@ -1,0 +1,59 @@
+{
+  "corpus": "corpus.example.json",
+  "output": "results/example-results.json",
+  "options": {
+    "repetitions": 5,
+    "warmup": 1,
+    "sample_rate": 16000,
+    "include_transcripts": false,
+    "voice": null
+  },
+  "gpu_model": null,
+  "notes": [
+    "TEMPLATE ONLY: replace every executable, argument, model, corpus asset and licence before running",
+    "Arguments are passed verbatim; use verified absolute paths in a real configuration"
+  ],
+  "asr": [
+    {
+      "name": "sherpa-onnx-example",
+      "executable": "sherpa-onnx-offline",
+      "args": [
+        "--tokens=/absolute/path/to/tokens.txt",
+        "--model=/absolute/path/to/model.int8.onnx",
+        "{audio}"
+      ],
+      "models": [
+        "models/sherpa/tokens.txt",
+        "models/sherpa/model.int8.onnx"
+      ],
+      "timeout_ms": 120000,
+      "configuration": {
+        "status": "illustrative_not_a_verified_sherpa_command"
+      }
+    }
+  ],
+  "tinyasr": [],
+  "tts": [
+    {
+      "name": "pocket-tts-example",
+      "executable": "pocket-tts",
+      "args": [
+        "generate",
+        "--text={text}",
+        "--language={language}",
+        "--voice={voice}",
+        "--output={output}"
+      ],
+      "models": [
+        "models/pocket-tts/model.gguf"
+      ],
+      "timeout_ms": 120000,
+      "configuration": {
+        "status": "illustrative_not_a_verified_pocket_tts_command"
+      }
+    }
+  ],
+  "wake_word": [],
+  "mock_asr": [],
+  "mock_tts": false
+}

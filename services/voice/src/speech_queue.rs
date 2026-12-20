@@ -1,0 +1,369 @@
+use crate::audio::CancellationToken;
+use crate::contract::{
+    AudioOutputEvent, TtsRequest, VoiceEvent, VOICE_CONTRACT_VERSION,
+};
+use crate::error::{ErrorInfo, VoiceError, VoiceResult};
+use crate::io::AudioOutput;
+use crate::metrics::PipelineMetrics;
+use crate::tts::TtsProvider;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Instant;
+
+enum SpeechCommand {
+    Speak {
+        request: TtsRequest,
+        generation: u64,
+        cancel: CancellationToken,
+    },
+    Stop,
+}
+
+pub struct SpeechQueue {
+    sender: Mutex<Option<SyncSender<SpeechCommand>>>,
+    worker: Mutex<Option<JoinHandle<()>>>,
+    generation: Arc<AtomicU64>,
+    current: Arc<Mutex<Option<CancellationToken>>>,
+}
+
+impl SpeechQueue {
+    pub fn start(
+        provider: Arc<dyn TtsProvider>,
+        output: Arc<dyn AudioOutput>,
+        device_id: Option<String>,
+        capacity: usize,
+        events: mpsc::Sender<VoiceEvent>,
+        metrics: PipelineMetrics,
+    ) -> VoiceResult<Self> {
+        if capacity == 0 {
+            return Err(VoiceError::InvalidConfig(
+                "speech queue capacity must be positive".to_string(),
+            ));
+        }
+        let (sender, receiver) = mpsc::sync_channel(capacity);
+        let generation = Arc::new(AtomicU64::new(1));
+        let current = Arc::new(Mutex::new(None));
+        let worker_generation = Arc::clone(&generation);
+        let worker_current = Arc::clone(&current);
+        let worker = thread::Builder::new()
+            .name("voice-speech".to_string())
+            .spawn(move || {
+                speech_worker(
+                    receiver,
+                    provider,
+                    output,
+                    device_id,
+                    events,
+                    metrics,
+                    worker_generation,
+                    worker_current,
+                );
+            })?;
+        Ok(Self {
+            sender: Mutex::new(Some(sender)),
+            worker: Mutex::new(Some(worker)),
+            generation,
+            current,
+        })
+    }
+
+    pub fn speak(&self, request: TtsRequest) -> VoiceResult<()> {
+        request.validate().map_err(VoiceError::InvalidConfig)?;
+        if request.interrupt_previous {
+            self.cancel_all();
+        }
+        let generation = self.generation.load(Ordering::Acquire);
+        let cancel = CancellationToken::new();
+        let sender = self
+            .sender
+            .lock()
+            .expect("speech sender lock")
+            .as_ref()
+            .cloned()
+            .ok_or(VoiceError::Disconnected)?;
+        match sender.try_send(SpeechCommand::Speak {
+            request,
+            generation,
+            cancel,
+        }) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(_)) => Err(VoiceError::QueueFull),
+            Err(TrySendError::Disconnected(_)) => Err(VoiceError::Disconnected),
+        }
+    }
+
+    pub fn cancel_all(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        if let Some(cancel) = self
+            .current
+            .lock()
+            .expect("current speech lock")
+            .as_ref()
+        {
+            cancel.cancel();
+        }
+    }
+
+    pub fn shutdown(&self) {
+        let sender = self
+            .sender
+            .lock()
+            .expect("speech sender lock")
+            .take();
+        if let Some(sender) = sender {
+            let _ = sender.send(SpeechCommand::Stop);
+        }
+        let worker = self.worker.lock().expect("speech worker lock").take();
+        if let Some(worker) = worker {
+            if worker.thread().id() != thread::current().id() {
+                let _ = worker.join();
+            }
+        }
+    }
+}
+
+impl Drop for SpeechQueue {
+    fn drop(&mut self) {
+        self.cancel_all();
+        self.shutdown();
+    }
+}
+
+fn speech_worker(
+    receiver: Receiver<SpeechCommand>,
+    provider: Arc<dyn TtsProvider>,
+    output: Arc<dyn AudioOutput>,
+    device_id: Option<String>,
+    events: mpsc::Sender<VoiceEvent>,
+    metrics: PipelineMetrics,
+    generation: Arc<AtomicU64>,
+    current: Arc<Mutex<Option<CancellationToken>>>,
+) {
+    while let Ok(command) = receiver.recv() {
+        match command {
+            SpeechCommand::Stop => break,
+            SpeechCommand::Speak {
+                request,
+                generation: command_generation,
+                cancel,
+            } => {
+                if command_generation != generation.load(Ordering::Acquire)
+                    || cancel.is_cancelled()
+                {
+                    continue;
+                }
+                *current.lock().expect("current speech lock") = Some(cancel.clone());
+                let request_id = request.request_id;
+                send_output(
+                    &events,
+                    AudioOutputEvent::SynthesisStarted {
+                        contract_version: VOICE_CONTRACT_VERSION.to_string(),
+                        request_id,
+                    },
+                );
+                let synthesis_started = Instant::now();
+                let synthesized = provider.synthesize(&request, &cancel);
+                metrics.synthesis(synthesis_started.elapsed());
+                match synthesized {
+                    Ok(audio) => {
+                        let sample_rate = audio.sample_rate;
+                        let duration_ms = audio.duration_ms();
+                        send_output(
+                            &events,
+                            AudioOutputEvent::PlaybackStarted {
+                                contract_version: VOICE_CONTRACT_VERSION.to_string(),
+                                request_id,
+                                sample_rate,
+                                duration_ms,
+                            },
+                        );
+                        let playback_started = Instant::now();
+                        let result = output.play(device_id.as_deref(), audio, &cancel);
+                        metrics.playback(playback_started.elapsed());
+                        match result {
+                            Ok(()) => send_output(
+                                &events,
+                                AudioOutputEvent::PlaybackFinished {
+                                    contract_version: VOICE_CONTRACT_VERSION.to_string(),
+                                    request_id,
+                                },
+                            ),
+                            Err(VoiceError::Cancelled) => {
+                                metrics.cancelled();
+                                send_output(
+                                    &events,
+                                    AudioOutputEvent::Cancelled {
+                                        contract_version: VOICE_CONTRACT_VERSION.to_string(),
+                                        request_id,
+                                    },
+                                );
+                            }
+                            Err(error) => {
+                                metrics.error();
+                                send_output(
+                                    &events,
+                                    AudioOutputEvent::Error {
+                                        contract_version: VOICE_CONTRACT_VERSION.to_string(),
+                                        request_id,
+                                        error: ErrorInfo::new(&error, request.segment_id),
+                                    },
+                                );
+                            }
+                        }
+                    }
+                    Err(VoiceError::Cancelled) => {
+                        metrics.cancelled();
+                        send_output(
+                            &events,
+                            AudioOutputEvent::Cancelled {
+                                contract_version: VOICE_CONTRACT_VERSION.to_string(),
+                                request_id,
+                            },
+                        );
+                    }
+                    Err(error) => {
+                        metrics.error();
+                        send_output(
+                            &events,
+                            AudioOutputEvent::Error {
+                                contract_version: VOICE_CONTRACT_VERSION.to_string(),
+                                request_id,
+                                error: ErrorInfo::new(&error, request.segment_id),
+                            },
+                        );
+                    }
+                }
+                *current.lock().expect("current speech lock") = None;
+            }
+        }
+    }
+}
+
+fn send_output(events: &mpsc::Sender<VoiceEvent>, event: AudioOutputEvent) {
+    let _ = events.send(VoiceEvent::Output(event));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::AudioData;
+    use crate::contract::Language;
+    use crate::io::MockAudioOutput;
+    use crate::tts::{MockTtsProvider, TtsCapabilities, TtsProvider};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Condvar;
+    use std::time::{Duration, Instant};
+
+    struct BlockingTts {
+        inner: MockTtsProvider,
+        started: Arc<AtomicBool>,
+        release: Arc<(Mutex<bool>, Condvar)>,
+    }
+
+    impl TtsProvider for BlockingTts {
+        fn name(&self) -> &str {
+            "blocking-test-tts"
+        }
+
+        fn capabilities(&self) -> TtsCapabilities {
+            self.inner.capabilities()
+        }
+
+        fn supported_languages(&self) -> Vec<Language> {
+            self.inner.supported_languages()
+        }
+
+        fn synthesize(
+            &self,
+            request: &TtsRequest,
+            cancel: &CancellationToken,
+        ) -> VoiceResult<AudioData> {
+            self.started.store(true, Ordering::Release);
+            let (lock, condition) = &*self.release;
+            let mut released = lock.lock().expect("test gate lock");
+            while !*released {
+                released = condition.wait(released).expect("test gate wait");
+            }
+            drop(released);
+            self.inner.synthesize(request, cancel)
+        }
+    }
+
+    #[test]
+    fn speech_is_synthesized_and_played() {
+        let (events, receiver) = mpsc::channel();
+        let output = Arc::new(MockAudioOutput::default());
+        let queue = SpeechQueue::start(
+            Arc::new(MockTtsProvider::default()),
+            output.clone(),
+            None,
+            2,
+            events,
+            PipelineMetrics::default(),
+        )
+        .unwrap();
+        queue
+            .speak(TtsRequest::new(
+                42,
+                "Bonjour".to_string(),
+                Language::French,
+            ))
+            .unwrap();
+        queue.shutdown();
+        assert_eq!(output.played().len(), 1);
+        let events: Vec<_> = receiver.try_iter().collect();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            VoiceEvent::Output(AudioOutputEvent::PlaybackFinished { request_id: 42, .. })
+        )));
+    }
+
+    #[test]
+    fn interruption_invalidates_queued_work() {
+        let (events, _) = mpsc::channel();
+        let output = Arc::new(MockAudioOutput::default());
+        let started = Arc::new(AtomicBool::new(false));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let queue = SpeechQueue::start(
+            Arc::new(BlockingTts {
+                inner: MockTtsProvider::default(),
+                started: started.clone(),
+                release: release.clone(),
+            }),
+            output.clone(),
+            None,
+            4,
+            events,
+            PipelineMetrics::default(),
+        )
+        .unwrap();
+        let mut first = TtsRequest::new(1, "first".to_string(), Language::English);
+        first.interrupt_previous = false;
+        queue.speak(first).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !started.load(Ordering::Acquire) {
+            assert!(Instant::now() < deadline, "TTS worker did not start");
+            thread::yield_now();
+        }
+        for id in 2..=3 {
+            let mut request = TtsRequest::new(id, "queued".to_string(), Language::English);
+            request.interrupt_previous = false;
+            queue.speak(request).unwrap();
+        }
+        queue.speak(TtsRequest::new(
+            4,
+            "nouveau".to_string(),
+            Language::French,
+        ))
+        .unwrap();
+        let (lock, condition) = &*release;
+        *lock.lock().expect("test gate lock") = true;
+        condition.notify_all();
+        queue.shutdown();
+        let played = output.played();
+        assert_eq!(played.len(), 1);
+        assert_eq!(played[0].duration_ms(), 245);
+    }
+}
