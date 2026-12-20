@@ -15,12 +15,12 @@ Generated 2026-12-20 from `cargo metadata --manifest-path apps/sandbox/Cargo.tom
 | `memchr` | 2.8.4 | Unlicense OR MIT | https://github.com/BurntSushi/memchr |
 | `proc-macro2` | 1.0.107 | MIT OR Apache-2.0 | https://github.com/dtolnay/proc-macro2 |
 | `quote` | 1.0.47 | MIT OR Apache-2.0 | https://github.com/dtolnay/quote |
-| `ryu` | 1.0.23 | Apache-2.0 OR BSL-1.0 | https://github.com/dtolnay/ryu |
-| `serde` | 1.0.210 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
-| `serde_derive` | 1.0.210 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
-| `serde_json` | 1.0.128 | MIT OR Apache-2.0 | https://github.com/serde-rs/json |
+| `serde` | 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
+| `serde_core` | 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
+| `serde_derive` | 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
+| `serde_json` | 1.0.157 | MIT OR Apache-2.0 | https://github.com/serde-rs/json |
 | `sha2` | 0.10.9 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes |
-| `syn` | 2.0.119 | MIT OR Apache-2.0 | https://github.com/dtolnay/syn |
+| `syn` | 3.0.10 | MIT OR Apache-2.0 | https://github.com/dtolnay/syn |
 | `typenum` | 1.20.1 | MIT OR Apache-2.0 | https://github.com/paholg/typenum |
 | `unicode-ident` | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | https://github.com/dtolnay/unicode-ident |
 | `version_check` | 0.9.5 | MIT/Apache-2.0 | https://github.com/SergioBenitez/version_check |
@@ -34,6 +34,7 @@ Generated 2026-12-20 from `cargo metadata --manifest-path apps/sandbox/Cargo.tom
 | `windows_x86_64_gnu` | 0.52.6 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | `windows_x86_64_gnullvm` | 0.52.6 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | `windows_x86_64_msvc` | 0.52.6 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
+| `zmij` | 1.0.23 | MIT | https://github.com/dtolnay/zmij |
 
 `windows-sys` and the `windows_*` packages are only compiled for Windows targets; `libc` comes in through `cpufeatures` on non-Windows targets only. No GPL, LGPL or AGPL code is linked. No upstream application code is copied or rebranded, and nothing is vendored.
 
