@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Hash used as `prev` for the first record of a chain.
 pub const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -87,6 +88,11 @@ pub enum AuditEvent {
         session: String,
         kind: String,
         name: String,
+    },
+    /// The log ended in a line cut off mid-write (crash or power loss). That
+    /// tail was dropped; everything before it verified.
+    RecoveredAfterTruncation {
+        dropped_bytes: u64,
     },
 }
 
@@ -175,22 +181,43 @@ pub struct FileSink {
 impl FileSink {
     /// Opens (or creates) a log and continues its chain. Fails if the existing
     /// file does not verify, so a tampered log is never silently extended.
+    ///
+    /// One exception: a last line with no newline was cut off mid-write by a
+    /// crash. If every complete line before it verifies, that tail is dropped
+    /// and a [`AuditEvent::RecoveredAfterTruncation`] record is appended, so
+    /// the loss stays visible. Damage anywhere else still fails.
     pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
         let path = path.as_ref().to_path_buf();
-        let (seq, prev) = match std::fs::read_to_string(&path) {
-            Ok(text) => {
-                let lines: Vec<&str> = text.lines().collect();
-                verify_chain(&lines)
-                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{e:?}")))?;
-                match lines.last() {
-                    Some(last) => (lines.len() as u64, line_hash(last)),
-                    None => (0, GENESIS.to_string()),
-                }
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (0, GENESIS.to_string()),
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(e),
         };
-        Ok(Self { path, seq, prev })
+        let complete = text.rfind('\n').map_or(0, |i| i + 1);
+        let lines: Vec<&str> = text[..complete].lines().collect();
+        verify_chain(&lines)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{e:?}")))?;
+        let (seq, prev) = match lines.last() {
+            Some(last) => (lines.len() as u64, line_hash(last)),
+            None => (0, GENESIS.to_string()),
+        };
+        let mut sink = Self { path, seq, prev };
+        let dropped = (text.len() - complete) as u64;
+        if dropped > 0 {
+            let file = OpenOptions::new().write(true).open(&sink.path)?;
+            file.set_len(complete as u64)?;
+            file.sync_data()?;
+            let now_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
+            sink.append(
+                now_ms,
+                AuditEvent::RecoveredAfterTruncation {
+                    dropped_bytes: dropped,
+                },
+            )?;
+        }
+        Ok(sink)
     }
 }
 

@@ -470,6 +470,9 @@ Full access, [S31]) as an extra layer, not as the boundary.
   write, owner read, `sandbox-agent` no access.
 - Append-only JSON Lines, each record carries `prev_sha256` of the previous record so tampering
   or truncation is detectable (V13). A daily file also stores the final hash in the next file.
+  A last line cut off mid-write (crash, power loss) is the one damage the broker repairs: if every
+  complete line before it verifies, it drops that tail and appends a `recovered_after_truncation`
+  record with the dropped byte count. Any other damage still refuses the log.
 - Events: session start/stop (tier, profile, caps), every grant request and decision, process
   start/exit (PID, parent, image path, exit code; from Job Object notifications), cap hits
   (CPU throttled, memory limit, process limit), GPU violations, network permission changes,
