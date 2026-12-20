@@ -17,6 +17,9 @@ pub enum CoreError {
     VerificationFailed(String),
     ResourceExceeded(String),
     Timeout(String),
+    /// The voice subsystem or another bounded component refused new work
+    /// because an equivalent request is already active (canonical `busy`).
+    Busy(String),
     LanguageRequired,
     Internal(String),
 }
@@ -39,6 +42,7 @@ impl CoreError {
             Self::VerificationFailed(_) => "verification_failed",
             Self::ResourceExceeded(_) => "resource_exceeded",
             Self::Timeout(_) => "timeout",
+            Self::Busy(_) => "busy",
             Self::LanguageRequired => "language_required",
             Self::Internal(_) => "internal",
         }
@@ -59,6 +63,7 @@ impl Display for CoreError {
             | Self::VerificationFailed(message)
             | Self::ResourceExceeded(message)
             | Self::Timeout(message)
+            | Self::Busy(message)
             | Self::Internal(message) => f.write_str(message),
             Self::Cancelled => f.write_str("The operation was cancelled"),
             Self::ConfirmationPending => {

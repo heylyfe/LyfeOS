@@ -1,0 +1,200 @@
+{
+  "contract": "JARVIS-VOICE-CONTRACT 1",
+  "environment": "Linux x86_64 CPU container (4 vCPU, 15 GiB RAM); not owner hardware, not Windows, no GPU",
+  "llama_cpp": "b13541 (fae5626b7), CPU --device none, 0 GPU layers, 4 threads, 1024 context",
+  "model": "LiquidAI/LFM3-1.7B-GGUF@cd0c74c575b5c416f3011b5b4c298077f26ca8c2 LFM3-1.7B-Q4_K_M.gguf sha256 3793e1e6e2266919d6e015287221b41100175a98eddaba92e111aed3b05c93c4",
+  "asr_worker": "tinyasr-worker (voice-tinyasr 0.1.0, tinyasr 0.1.0), finished_recording decoder, explicit en/fr routing",
+  "tts_worker": "espeak-ng-worker (voice-espeak 0.1.0, espeak-ng crate 0.3.0, bundled en/fr data)",
+  "tools_visible": false,
+  "reply_asr_note": "rough intelligibility back-check: same TinyASR worker in streaming one-shot mode on the eSpeak reply WAV; returned text for 3/8 and an empty-transcript error for 5/8; not a quality metric",
+  "negative_no_language_hint": {
+    "input": "en-6930-75918-0000.flac",
+    "exit": 1,
+    "stderr": "jarvis-voice-e2e: A supported final transcript language is required (language_required)"
+  },
+  "merged_heads": {
+    "core_pr13": "6b6ef4e",
+    "voice_pr14": "a21982a"
+  },
+  "peak_rss_note": "50 ms ps sampler summing RSS of llama-server + tinyasr-worker + espeak-ng-worker (ps comm name espeak-ng-worke); can double-count shared pages and miss short peaks",
+  "turns": [
+    {
+      "input": "en-1580-141083-0051.flac",
+      "lang": "en",
+      "asr": "Only for a minute or so...",
+      "route": "Model",
+      "status": "NoAction",
+      "reply": "I'm here. Just waiting.",
+      "chunks": 10,
+      "speech_ms": 1853.625,
+      "t": {
+        "asr_finish_ms": 80.878723,
+        "asr_push_ms": 12.282,
+        "asr_start_ms": 2678.646357,
+        "core_turn_ms": 4282.145044,
+        "end_to_end_ms": 7070.154168,
+        "tts_first_chunk_ms": 14.625905999999999,
+        "tts_total_ms": 16.198558
+      },
+      "reply_asr": "I hear not waiting...",
+      "peak_rss_kib": 2283332
+    },
+    {
+      "input": "en-260-123288-0018.flac",
+      "lang": "en",
+      "asr": "The raft bears on still to the southeast.",
+      "route": "Model",
+      "status": "NoAction",
+      "reply": "No action needed.",
+      "chunks": 7,
+      "speech_ms": 1298.6875,
+      "t": {
+        "asr_finish_ms": 126.767775,
+        "asr_push_ms": 20.676485000000003,
+        "asr_start_ms": 573.923695,
+        "core_turn_ms": 2851.738557,
+        "end_to_end_ms": 3589.047915,
+        "tts_first_chunk_ms": 15.143139999999999,
+        "tts_total_ms": 15.939462
+      },
+      "reply_asr": "tinyasr-worker: speech recognition: provider produced an empty final transcript",
+      "peak_rss_kib": 2305284
+    },
+    {
+      "input": "en-6930-75918-0000.flac",
+      "lang": "en",
+      "asr": "Concord returned to its place amidst the tents.",
+      "route": "Model",
+      "status": "NoAction",
+      "reply": "I have no actionable intent here. The input is a statement about Concord returning to its place amidst the tents, which doesn't require any tool or specific response.",
+      "chunks": 48,
+      "speech_ms": 9549.75,
+      "t": {
+        "asr_finish_ms": 180.66557699999998,
+        "asr_push_ms": 26.462134,
+        "asr_start_ms": 404.562829,
+        "core_turn_ms": 5567.6221860000005,
+        "end_to_end_ms": 6219.579434,
+        "tts_first_chunk_ms": 24.273798,
+        "tts_total_ms": 40.264137999999996
+      },
+      "reply_asr": "The input in a statement about returns which.",
+      "peak_rss_kib": 2310640
+    },
+    {
+      "input": "en-8455-210777-0029.flac",
+      "lang": "en",
+      "asr": "Thinking of all this, I went to sleep.",
+      "route": "Model",
+      "status": "NoAction",
+      "reply": "Sleep well!",
+      "chunks": 5,
+      "speech_ms": 943.625,
+      "t": {
+        "asr_finish_ms": 112.652986,
+        "asr_push_ms": 20.740331,
+        "asr_start_ms": 398.537245,
+        "core_turn_ms": 2763.044061,
+        "end_to_end_ms": 3317.213197,
+        "tts_first_chunk_ms": 21.520793,
+        "tts_total_ms": 22.235138000000003
+      },
+      "reply_asr": "tinyasr-worker: speech recognition: provider produced an empty final transcript",
+      "peak_rss_kib": 2283568
+    },
+    {
+      "input": "fr-1406_1028_000000.opus",
+      "lang": "fr",
+      "asr": "Pendant le second siècle Je fis serment d'ouvrir tous les trésors de la terre à quiconque me mettrait en liberté. Mais je ne suis pas plus heureux. Dans le troisième, je promis de faire puissant monarque, mon libérateur, d'être toujours près de lui en esprit.",
+      "route": "Model",
+      "status": "NoAction",
+      "reply": "I am JARVIS and I do not have a memory or context to interpret this statement. Please provide more details about what you need.",
+      "chunks": 34,
+      "speech_ms": 6604.0,
+      "t": {
+        "asr_finish_ms": 235.338416,
+        "asr_push_ms": 445.17069599999996,
+        "asr_start_ms": 387.79884599999997,
+        "core_turn_ms": 6279.85611,
+        "end_to_end_ms": 7404.958909,
+        "tts_first_chunk_ms": 48.697754,
+        "tts_total_ms": 56.787984
+      },
+      "reply_asr": "tinyasr-worker: speech recognition: provider produced an empty final transcript",
+      "peak_rss_kib": 2305820
+    },
+    {
+      "input": "fr-1406_1028_000019.opus",
+      "lang": "fr",
+      "asr": "Charia Rico Senti. Isheir Hazad, reprenant son discours poursuivi de cette manière. Histoire du pêcheur.",
+      "route": "Model",
+      "status": "NoAction",
+      "reply": "I don't have information about Charia Rico Senti or her case. Please provide more context or ask a different question.",
+      "chunks": 32,
+      "speech_ms": 6385.5,
+      "t": {
+        "asr_finish_ms": 9.355367999999999,
+        "asr_push_ms": 420.454303,
+        "asr_start_ms": 414.276398,
+        "core_turn_ms": 4527.446098,
+        "end_to_end_ms": 5405.257707,
+        "tts_first_chunk_ms": 27.315372,
+        "tts_total_ms": 33.720518
+      },
+      "reply_asr": "tinyasr-worker: speech recognition: provider produced an empty final transcript",
+      "peak_rss_kib": 2310556
+    },
+    {
+      "input": "fr-296_1028_000005.opus",
+      "lang": "fr",
+      "asr": "Si le sulton voulait me laisser vivre encore aujourd'hui Et me donner la permission de vous la raconter la nuit prochaine.",
+      "route": "Model",
+      "status": "NoAction",
+      "reply": "Je ne comprends pas cette phrase. Pouvez-vous la reformuler ou préciser le contexte ?",
+      "chunks": 22,
+      "speech_ms": 4374.3125,
+      "t": {
+        "asr_finish_ms": 3.329205,
+        "asr_push_ms": 317.735873,
+        "asr_start_ms": 353.37230800000003,
+        "core_turn_ms": 3861.312419,
+        "end_to_end_ms": 4555.359106,
+        "tts_first_chunk_ms": 14.999214,
+        "tts_total_ms": 19.605885
+      },
+      "reply_asr": "Je ne comprends pas, mais nous avons réinié le contexte.",
+      "peak_rss_kib": 2302156
+    },
+    {
+      "input": "fr-296_1028_000028.opus",
+      "lang": "fr",
+      "asr": "Dinarzade ne fout pas paraiseuse à réveiller la sultane sous la fin de cette nuit. Ma chère sœur, lui dit-elle.",
+      "route": "Model",
+      "status": "NoAction",
+      "reply": "Je suis désolée, je ne comprends pas ce texte en français. Pouvez-vous le reformuler ou préciser la demande?",
+      "chunks": 28,
+      "speech_ms": 5592.0,
+      "t": {
+        "asr_finish_ms": 91.97618,
+        "asr_push_ms": 322.708129,
+        "asr_start_ms": 591.6211770000001,
+        "core_turn_ms": 5301.166999,
+        "end_to_end_ms": 6338.697829,
+        "tts_first_chunk_ms": 21.763652,
+        "tts_total_ms": 31.220811
+      },
+      "reply_asr": "tinyasr-worker: speech recognition: provider produced an empty final transcript",
+      "peak_rss_kib": 2308380
+    }
+  ],
+  "cancel_during_core_turn": {
+    "cancel_after_ms": 1500,
+    "cleanup_pending_models": [],
+    "contract": "JARVIS-VOICE-CONTRACT 1",
+    "error": "The operation was cancelled",
+    "error_category": "cancelled",
+    "loaded_models_at_cancel_return": [],
+    "unloaded_at_shutdown": [],
+    "wall_ms": 1568.560856
+  }
+}
