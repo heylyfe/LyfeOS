@@ -52,11 +52,14 @@ cargo clippy --locked --features test-workers --all-targets -- -D warnings
 Expected:
 
 - Formatting reports no differences.
-- Across the integration suites, **34 tests pass, 0 fail, and 1 is ignored**. The ignored test is `owner_open_default_app`.
+- Across the integration suites, **48 tests pass, 0 fail, and 1 is ignored**. The ignored test is `owner_open_default_app`.
 - `process_worker_executes_a_typed_request`, `process_worker_failure_is_returned_to_the_engine`, and `process_worker_without_a_response_fails_safely` pass.
 - `copy_runs_in_the_real_worker_without_changing_the_source` and `move_runs_in_the_real_worker_without_overwriting` pass using temporary files and the real worker, including SHA-256 receipt verification.
 - Changed-content and recreated-source undo verification tests stop without modifying either file.
 - Recipe round-trip, oversize, envelope-tamper, and permission-tamper tests pass without execution.
+- All five example-library imports produce dry runs and read-aloud summaries with zero worker launches; unsigned warnings, manifest permission drift, safe paths, Ed25519 verification, unknown-field rejection, and signature-tamper rejection pass. Test keys are deterministic test data, not owner credentials.
+- Gaming, project-open, alert, JARVIS, end-of-day, and backup tests pass with fakes. Backup tests prove default-off settings, exact retention previews, and hash-mismatch stop-before-prune behavior. Logical-policy tests reject escalated capabilities, misleading prose, and protected gaming jobs.
+- No real game, sensor, scheduler, terminal, workspace, audio device, or Resource Engine/Settings adapter is contacted by these tests.
 - All built-in dry-run, exact-permission, no-overwrite, and text-rendering tests pass.
 - Clippy finishes with no warnings. The open test is compiled but not run in this step.
 

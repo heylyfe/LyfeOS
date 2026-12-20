@@ -6,6 +6,24 @@ pub const RECIPE_FORMAT: &str = "automation-recipe";
 pub const RECIPE_VERSION: u32 = 1;
 pub const MAX_RECIPE_BYTES: usize = 64 * 1024;
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RiskLabel {
+    Low,
+    Medium,
+    High,
+}
+
+impl RiskLabel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RecipeError {
     TooLarge,
@@ -69,6 +87,11 @@ impl Recipe {
         self.validate()?;
         serde_json::to_string_pretty(self)
             .map_err(|error| RecipeError::InvalidJson(error.to_string()))
+    }
+
+    pub fn canonical_bytes(&self) -> Result<Vec<u8>, RecipeError> {
+        self.validate()?;
+        serde_json::to_vec(self).map_err(|error| RecipeError::InvalidJson(error.to_string()))
     }
 
     pub fn format(&self) -> &str {

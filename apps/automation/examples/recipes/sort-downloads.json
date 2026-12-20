@@ -1,0 +1,45 @@
+{
+  "format": "automation-recipe",
+  "version": 1,
+  "description": "Preview sorting one downloads folder into reviewed categories without deleting any file.",
+  "plan": {
+    "id": "plan-sort-downloads",
+    "name": "Sort downloads",
+    "trigger": {
+      "id": "trigger-sort-downloads",
+      "name": "Review Sort downloads",
+      "kind": "Manual"
+    },
+    "actions": [
+      {
+        "id": "action-sort-downloads",
+        "kind": "example.sort_downloads",
+        "permission": {
+          "capability": "example.file.organize",
+          "resource": "/example/downloads"
+        },
+        "input": {
+          "capability": {
+            "Text": "example.file.organize"
+          },
+          "resource": {
+            "Text": "/example/downloads"
+          },
+          "summary": {
+            "Text": "Sort /example/downloads into reviewed categories while preserving every file"
+          },
+          "undo": {
+            "Text": "Move each categorized file back to its recorded original path."
+          },
+          "folder": {
+            "Text": "/example/downloads"
+          },
+          "by_type": {
+            "Bool": true
+          }
+        },
+        "reason": "Organize only the explicitly chosen downloads folder."
+      }
+    ]
+  }
+}

@@ -1,0 +1,48 @@
+{
+  "format": "automation-recipe",
+  "version": 1,
+  "description": "Preview copying one chosen file to a backup folder and verifying SHA-256 hashes; the source stays unchanged.",
+  "plan": {
+    "id": "plan-copy-to-backup",
+    "name": "Copy to backup",
+    "trigger": {
+      "id": "trigger-copy-to-backup",
+      "name": "Review Copy to backup",
+      "kind": "Manual"
+    },
+    "actions": [
+      {
+        "id": "action-copy-to-backup",
+        "kind": "example.copy_to_backup",
+        "permission": {
+          "capability": "example.file.copy",
+          "resource": "/example/documents/report.txt -> /example/backup"
+        },
+        "input": {
+          "capability": {
+            "Text": "example.file.copy"
+          },
+          "resource": {
+            "Text": "/example/documents/report.txt -> /example/backup"
+          },
+          "summary": {
+            "Text": "Copy /example/documents/report.txt to /example/backup and verify both SHA-256 hashes"
+          },
+          "undo": {
+            "Text": "Remove only the recorded destination copy after verifying its hash; never remove the source."
+          },
+          "source": {
+            "Text": "/example/documents/report.txt"
+          },
+          "destination": {
+            "Text": "/example/backup"
+          },
+          "verify_sha256": {
+            "Bool": true
+          }
+        },
+        "reason": "Create a reviewed backup copy without changing the source."
+      }
+    ]
+  }
+}

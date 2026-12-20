@@ -1,0 +1,51 @@
+{
+  "format": "automation-recipe",
+  "version": 1,
+  "description": "Preview opening one project folder, terminal, workspace layout, and audio output through separate exact permissions.",
+  "plan": {
+    "id": "plan-open-project-folders",
+    "name": "Open project folders",
+    "trigger": {
+      "id": "trigger-open-project-folders",
+      "name": "Review Open project folders",
+      "kind": "Manual"
+    },
+    "actions": [
+      {
+        "id": "action-open-project-folders",
+        "kind": "example.open_project",
+        "permission": {
+          "capability": "example.project.open",
+          "resource": "/example/project"
+        },
+        "input": {
+          "capability": {
+            "Text": "example.project.open"
+          },
+          "resource": {
+            "Text": "/example/project"
+          },
+          "summary": {
+            "Text": "Open /example/project with its reviewed terminal, workspace layout, and audio output"
+          },
+          "undo": {
+            "Text": "Close only newly created items and restore the recorded prior workspace and audio output where supported."
+          },
+          "folder": {
+            "Text": "/example/project"
+          },
+          "terminal": {
+            "Bool": true
+          },
+          "workspace": {
+            "Text": "/example/project.code-workspace"
+          },
+          "audio_output": {
+            "Text": "/example/audio/default"
+          }
+        },
+        "reason": "Open the explicitly reviewed project environment after UI approval."
+      }
+    ]
+  }
+}

@@ -1,0 +1,45 @@
+{
+  "format": "automation-recipe",
+  "version": 1,
+  "description": "Preview renaming files in one chosen folder with a date prefix; original names are recorded for undo.",
+  "plan": {
+    "id": "plan-rename-by-date",
+    "name": "Rename by date",
+    "trigger": {
+      "id": "trigger-rename-by-date",
+      "name": "Review Rename by date",
+      "kind": "Manual"
+    },
+    "actions": [
+      {
+        "id": "action-rename-by-date",
+        "kind": "example.rename_by_date",
+        "permission": {
+          "capability": "example.file.rename",
+          "resource": "/example/photos"
+        },
+        "input": {
+          "capability": {
+            "Text": "example.file.rename"
+          },
+          "resource": {
+            "Text": "/example/photos"
+          },
+          "summary": {
+            "Text": "Rename files in /example/photos with the reviewed date prefix"
+          },
+          "undo": {
+            "Text": "Restore every original file name from the action receipt; no files are deleted."
+          },
+          "folder": {
+            "Text": "/example/photos"
+          },
+          "date_prefix": {
+            "Text": "2026-12-20"
+          }
+        },
+        "reason": "Rename only the explicitly chosen photo folder after review."
+      }
+    ]
+  }
+}
