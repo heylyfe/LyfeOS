@@ -736,3 +736,27 @@ fn unknown_journal_format_is_flagged() {
         [Finding::JournalCorrupt { line: 1, .. }]
     ));
 }
+
+#[test]
+fn file_journal_appends_after_a_torn_last_line_are_not_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal.jsonl");
+    let mut journal = FileJournal::new(&path);
+    let outcome = |step| JournalEntry::Outcome {
+        format: recovery::JOURNAL_FORMAT.into(),
+        plan: "p".into(),
+        step,
+        outcome: "verified".into(),
+        observed: None,
+    };
+    journal.append(&outcome(0)).unwrap();
+    // A crash mid-write leaves a line without its newline.
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push_str("{\"entry\":\"outcome\",\"form");
+    std::fs::write(&path, text).unwrap();
+
+    journal.append(&outcome(1)).unwrap();
+    let contents = journal.read().unwrap();
+    assert_eq!(contents.entries, vec![outcome(0), outcome(1)]);
+    assert_eq!(contents.corrupt.len(), 1);
+}

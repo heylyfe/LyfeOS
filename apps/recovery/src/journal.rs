@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::fmt;
 use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 pub const JOURNAL_FORMAT: &str = "recovery-journal-v1";
@@ -144,11 +144,19 @@ impl Journal for FileJournal {
         }
         let mut file = OpenOptions::new()
             .create(true)
+            .read(true)
             .append(true)
             .open(&self.path)
             .map_err(|error| {
                 JournalError::new(format!("opening {}: {error}", self.path.display()))
             })?;
+        // A crash mid-write leaves a last line without '\n'; without this the
+        // next entry would be glued onto it and lost as one corrupt line.
+        if ends_without_newline(&mut file).map_err(|error| {
+            JournalError::new(format!("reading {}: {error}", self.path.display()))
+        })? {
+            line.insert(0, '\n');
+        }
         file.write_all(line.as_bytes())
             .and_then(|_| file.sync_all())
             .map_err(|error| JournalError::new(format!("writing {}: {error}", self.path.display())))
@@ -164,6 +172,16 @@ impl Journal for FileJournal {
             ))),
         }
     }
+}
+
+fn ends_without_newline(file: &mut fs::File) -> std::io::Result<bool> {
+    if file.metadata()?.len() == 0 {
+        return Ok(false);
+    }
+    let mut last = [0_u8; 1];
+    file.seek(SeekFrom::End(-1))?;
+    file.read_exact(&mut last)?;
+    Ok(last[0] != b'\n')
 }
 
 /// In-memory journal for tests and previews. Raw lines can be injected to
