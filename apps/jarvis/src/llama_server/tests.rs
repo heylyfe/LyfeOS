@@ -206,6 +206,8 @@ fn fixture_with_key(responses: Vec<Result<HttpResponse>>, key: &str, pid: Option
         retry_interval: Duration::from_millis(1),
         max_output_tokens: 128,
         measure_first_token: false,
+        prompt_cache: true,
+        cache_ram_mib: 64,
     };
     let process = Arc::new(Mutex::new(FakeProcessState {
         pid,
@@ -406,6 +408,8 @@ fn lifecycle_and_completion_capture_real_telemetry_fields() {
         retry_interval: Duration::from_millis(1),
         max_output_tokens: 128,
         measure_first_token: false,
+        prompt_cache: true,
+        cache_ram_mib: 64,
     };
     let mut responses = ready(&config);
     responses.push(completion("{\"type\":\"response\",\"text\":\"Hello\"}"));
@@ -489,6 +493,31 @@ fn lifecycle_and_completion_capture_real_telemetry_fields() {
     assert!(!fixture.provider.is_loaded());
     assert_eq!(fixture.process.lock().expect("process state").kills, 1);
     assert_eq!(fixture.provider.usage().resident_bytes, Some(0));
+}
+
+#[test]
+fn prompt_cache_is_bounded_pinned_and_can_be_disabled() {
+    let fixture = make_fixture(Vec::new());
+    let enabled = fixture.config.launch_spec(&spec());
+    assert!(enabled
+        .args
+        .windows(2)
+        .any(|args| args == ["--cache-ram", "64"]));
+    assert!(enabled.args.iter().any(|arg| arg == "--cache-prompt"));
+    let body = completion_request(&request(), &fixture.config, None);
+    assert_eq!(body["id_slot"], 0);
+    assert_eq!(body["cache_prompt"], true);
+
+    let mut disabled_config = fixture.config.clone();
+    disabled_config.prompt_cache = false;
+    let disabled = disabled_config.launch_spec(&spec());
+    assert!(disabled.args.iter().any(|arg| arg == "--no-cache-prompt"));
+    assert!(!disabled.args.iter().any(|arg| arg == "--cache-ram"));
+    let body = completion_request(&request(), &disabled_config, None);
+    assert_eq!(body["cache_prompt"], false);
+
+    disabled_config.cache_ram_mib = 0;
+    assert!(disabled_config.validate(&spec()).is_err());
 }
 
 #[test]

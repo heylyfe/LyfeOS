@@ -21,6 +21,24 @@ fn env_enabled(name: &str) -> bool {
     env::var(name).is_ok_and(|value| value != "0")
 }
 
+fn env_flag(name: &str, default: bool) -> bool {
+    match env::var(name) {
+        Ok(value) => value != "0",
+        Err(env::VarError::NotPresent) => default,
+        Err(_) => default,
+    }
+}
+
+fn env_usize(name: &str, default: usize) -> Result<usize> {
+    match env::var(name) {
+        Ok(value) => value
+            .parse()
+            .map_err(|_| CoreError::InvalidInput(format!("{name} must be an integer"))),
+        Err(env::VarError::NotPresent) => Ok(default),
+        Err(error) => Err(CoreError::InvalidInput(format!("{name}: {error}"))),
+    }
+}
+
 fn port(name: &str, default: u16) -> Result<u16> {
     match env::var(name) {
         Ok(value) => value
@@ -42,7 +60,7 @@ fn spec(id: &str, role: ModelRole, model_bytes: u64) -> ModelSpec {
     }
 }
 
-fn config(server: &Path, model: &Path, key_file: &Path, port: u16) -> LlamaServerConfig {
+fn config(server: &Path, model: &Path, key_file: &Path, port: u16) -> Result<LlamaServerConfig> {
     let mut config = LlamaServerConfig::new(
         server.to_path_buf(),
         model.to_path_buf(),
@@ -51,7 +69,9 @@ fn config(server: &Path, model: &Path, key_file: &Path, port: u16) -> LlamaServe
     );
     config.threads = Some(4);
     config.measure_first_token = env_enabled("JARVIS_TEST_MEASURE_TTFT");
-    config
+    config.prompt_cache = env_flag("JARVIS_TEST_PROMPT_CACHE", true);
+    config.cache_ram_mib = env_usize("JARVIS_TEST_CACHE_RAM_MIB", 64)?;
+    Ok(config)
 }
 
 fn direct_request(input: &str) -> ModelRequest {
@@ -118,6 +138,12 @@ fn real_cpu_core_escalation_timeout_and_unload() -> Result<()> {
     let primary_port = port("JARVIS_TEST_PRIMARY_PORT", 9941)?;
     let specialist_port = port("JARVIS_TEST_SPECIALIST_PORT", 9942)?;
     assert_ne!(primary_port, specialist_port);
+    println!(
+        "real_config prompt_cache={} cache_ram_mib={} measure_first_token={}",
+        env_flag("JARVIS_TEST_PROMPT_CACHE", true),
+        env_usize("JARVIS_TEST_CACHE_RAM_MIB", 64)?,
+        env_enabled("JARVIS_TEST_MEASURE_TTFT")
+    );
     let model_bytes = std::fs::metadata(&model)
         .map_err(|error| CoreError::InvalidInput(format!("Cannot inspect GGUF: {error}")))?
         .len();
@@ -130,7 +156,7 @@ fn real_cpu_core_escalation_timeout_and_unload() -> Result<()> {
             &model,
             &key_file,
             primary_port,
-        ))),
+        )?)),
     )?;
     builder.register_model(
         spec("specialist", ModelRole::Specialist, model_bytes),
@@ -139,7 +165,7 @@ fn real_cpu_core_escalation_timeout_and_unload() -> Result<()> {
             &model,
             &key_file,
             specialist_port,
-        ))),
+        )?)),
     )?;
     builder.set_core_model("primary")?;
     builder.set_specialist_model("specialist")?;
@@ -220,7 +246,7 @@ fn real_cpu_core_escalation_timeout_and_unload() -> Result<()> {
         core.models().usage()
     );
 
-    let mut timeout_config = config(&server, &model, &key_file, primary_port);
+    let mut timeout_config = config(&server, &model, &key_file, primary_port)?;
     timeout_config.request_timeout = Duration::from_millis(250);
     let timeout_spec = spec("timeout", ModelRole::Core, model_bytes);
     let mut provider = LlamaServerProvider::new(timeout_config);

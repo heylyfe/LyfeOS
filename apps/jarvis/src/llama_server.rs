@@ -52,6 +52,8 @@ pub struct LlamaServerConfig {
     pub retry_interval: Duration,
     pub max_output_tokens: usize,
     pub measure_first_token: bool,
+    pub prompt_cache: bool,
+    pub cache_ram_mib: usize,
 }
 
 impl LlamaServerConfig {
@@ -75,6 +77,8 @@ impl LlamaServerConfig {
             retry_interval: Duration::from_millis(50),
             max_output_tokens: 256,
             measure_first_token: false,
+            prompt_cache: true,
+            cache_ram_mib: 64,
         }
     }
 
@@ -134,6 +138,11 @@ impl LlamaServerConfig {
                 "Maximum output tokens must be between 1 and 1024".to_string(),
             ));
         }
+        if !(1..=1024).contains(&self.cache_ram_mib) {
+            return Err(CoreError::InvalidInput(
+                "Prompt-cache RAM must be between 1 and 1024 MiB".to_string(),
+            ));
+        }
         if self.device != LlamaDevice::Cpu {
             return Err(CoreError::ModelUnavailable(
                 "GPU offload is disabled until per-process VRAM telemetry is available; use explicit CPU mode".to_string(),
@@ -172,6 +181,13 @@ impl LlamaServerConfig {
             "--timeout".to_string(),
             self.request_timeout.as_secs().max(1).to_string(),
         ];
+        if self.prompt_cache {
+            args.push("--cache-prompt".to_string());
+            args.push("--cache-ram".to_string());
+            args.push(self.cache_ram_mib.to_string());
+        } else {
+            args.push("--no-cache-prompt".to_string());
+        }
         if let Some(threads) = self.threads {
             args.push("--threads".to_string());
             args.push(threads.to_string());
@@ -938,6 +954,8 @@ fn completion_request(
     json!({
         "messages": messages,
         "stream": false,
+        "id_slot": 0,
+        "cache_prompt": config.prompt_cache,
         "seed": 42,
         "temperature": 0.2,
         "top_k": 20,

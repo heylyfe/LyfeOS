@@ -230,6 +230,24 @@ fn env_enabled(name: &str) -> bool {
     env::var(name).is_ok_and(|value| value != "0")
 }
 
+fn env_flag(name: &str, default: bool) -> bool {
+    match env::var(name) {
+        Ok(value) => value != "0",
+        Err(env::VarError::NotPresent) => default,
+        Err(_) => default,
+    }
+}
+
+fn env_usize(name: &str, default: usize) -> Result<usize> {
+    match env::var(name) {
+        Ok(value) => value.parse().map_err(|_| {
+            CoreError::InvalidInput(format!("{name} must be an integer"))
+        }),
+        Err(env::VarError::NotPresent) => Ok(default),
+        Err(error) => Err(CoreError::InvalidInput(format!("{name}: {error}"))),
+    }
+}
+
 fn eval_port() -> Result<u16> {
     match env::var("JARVIS_TEST_EVAL_PORT") {
         Ok(value) => value.parse().map_err(|_| {
@@ -242,7 +260,7 @@ fn eval_port() -> Result<u16> {
     }
 }
 
-fn config(server: &Path, model: &Path, key_file: &Path, port: u16) -> LlamaServerConfig {
+fn config(server: &Path, model: &Path, key_file: &Path, port: u16) -> Result<LlamaServerConfig> {
     let mut config = LlamaServerConfig::new(
         server.to_path_buf(),
         model.to_path_buf(),
@@ -251,7 +269,9 @@ fn config(server: &Path, model: &Path, key_file: &Path, port: u16) -> LlamaServe
     );
     config.threads = Some(4);
     config.measure_first_token = env_enabled("JARVIS_TEST_MEASURE_TTFT");
-    config
+    config.prompt_cache = env_flag("JARVIS_TEST_PROMPT_CACHE", true);
+    config.cache_ram_mib = env_usize("JARVIS_TEST_CACHE_RAM_MIB", 64)?;
+    Ok(config)
 }
 
 #[test]
@@ -271,7 +291,12 @@ fn real_cpu_tool_visible_intent_evaluation() -> Result<()> {
         estimated_shared_vram_bytes: 0,
         context_tokens: 1024,
     };
-    let mut provider = LlamaServerProvider::new(config(&server, &model, &key_file, eval_port()?));
+    let config = config(&server, &model, &key_file, eval_port()?)?;
+    println!(
+        "eval_config prompt_cache={} cache_ram_mib={} measure_first_token={}",
+        config.prompt_cache, config.cache_ram_mib, config.measure_first_token
+    );
+    let mut provider = LlamaServerProvider::new(config);
     let cancel = CancelToken::new();
     let reload_each = env_enabled("JARVIS_TEST_EVAL_RELOAD_EACH");
     let initial_load_started = Instant::now();

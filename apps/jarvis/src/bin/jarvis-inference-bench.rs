@@ -39,6 +39,14 @@ fn run() -> Result<()> {
     );
     config.threads = options.threads;
     config.measure_first_token = std::env::var("JARVIS_MEASURE_TTFT").is_ok_and(|value| value != "0");
+    if let Ok(value) = std::env::var("JARVIS_PROMPT_CACHE") {
+        config.prompt_cache = value != "0";
+    }
+    if let Ok(value) = std::env::var("JARVIS_CACHE_RAM_MIB") {
+        config.cache_ram_mib = value.parse().map_err(|_| {
+            CoreError::InvalidInput("JARVIS_CACHE_RAM_MIB must be an integer".to_string())
+        })?;
+    }
     let spec = ModelSpec {
         id: "real-inference-benchmark".to_string(),
         role: ModelRole::Core,
@@ -47,6 +55,11 @@ fn run() -> Result<()> {
         estimated_shared_vram_bytes: 0,
         context_tokens: options.context_tokens,
     };
+    let cache_config = (
+        config.prompt_cache,
+        config.cache_ram_mib,
+        config.measure_first_token,
+    );
     let mut provider = LlamaServerProvider::new(config);
     let cancel = CancelToken::new();
     let load_started = Instant::now();
@@ -66,6 +79,10 @@ fn run() -> Result<()> {
         std::env::consts::ARCH
     );
     println!("device=cpu; gpu_layers=0; op_offload=disabled");
+    println!(
+        "prompt_cache={} cache_ram_mib={} measure_first_token={}",
+        cache_config.0, cache_config.1, cache_config.2
+    );
     println!("vram_measurement=not-applicable-cpu-device-none");
     println!("model_bytes={model_bytes}");
     println!("context_capacity={}", spec.context_tokens);
