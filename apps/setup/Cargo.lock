@@ -523,10 +523,20 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "setup-launcher",
  "sha2",
  "tempfile",
  "updater-core",
  "windows 0.101.0",
+]
+
+[[package]]
+name = "setup-launcher"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "windows",
 ]
 
 [[package]]

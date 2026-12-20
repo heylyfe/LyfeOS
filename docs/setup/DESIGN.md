@@ -61,6 +61,8 @@ Per user, no admin rights:
   .setup\journals\<unit>.jsonl         one journal per component or feature
   <id>\                                apps/updater Layout root
     current.json                       {"format":"app-current-v1","release":"<release id>"}
+    launch.exe                         stable launcher (copied from the signed setup release)
+    launch.json                        {"exe":"bin/<app>.exe"}
     releases\<release id>\release.json
     releases\<release id>\payload\...
     data\                              user data; never removed unless asked
@@ -69,6 +71,18 @@ HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\LyfeOS    (Apps & Featu
 ```
 
 The `<id>` folder is exactly the Updater's documented on-disk layout (docs/updates/DESIGN.md), so the Updater can update it later. After writing, Setup calls `Updater::inspect` on it, which re-verifies the signature, the complete file set, sizes and hashes; any mismatch fails the install. The Updater has no public "provision first release" call, so Setup writes the documented layout and lets `inspect` prove it. If the Updater later adds one, swap it into `src/releases.rs`.
+
+## Stable launcher
+
+Shortcuts, shell verbs and the Apps & Features entry all point at `<id>\launch.exe`, never into a release folder, so they keep working after the Updater activates a newer release or prunes old ones. `launch.exe` (crate `apps/setup/launcher`, std + serde_json, Windows GUI subsystem so no console flashes) reads `launch.json` and the Updater's `current.json`, refuses traversal, bad release ids, oversized files and non-regular targets, then starts `releases\<id>\payload\<exe>` with the same arguments and that folder as working directory, and exits. It writes nothing, needs no admin rights and changes no Windows setting. If it cannot start the app it shows one error box pointing to Setup.
+
+Why it cannot break anything:
+- The Updater never touches files in the app root other than `current.json` and its own temp pointers, and retention only deletes `releases\<id>` folders (checked in apps/updater and PR #50). The tests run the real `Updater::inspect` with the launcher files present.
+- Setup has never run on any machine yet, so there are no older installs to migrate.
+- It is ordinary journalled install content: uninstall and rollback remove it like any other file.
+- The launcher binary is part of the signed `setup` release and hash-checked when copied; planning refuses a release without it.
+
+It does not re-verify payload hashes on every start (that would read the whole app each launch); trust rests on the per-user folder ACLs, as in the Updater design.
 
 ## Plan, confirm, apply
 
@@ -120,11 +134,12 @@ No upstream installer code is copied or forked. Dependencies with versions and l
 
 ## Test plan
 
-Linux (`cargo test`, 15 tests against `FakeHost` and the real Updater verifier):
+Linux (`cargo test`: 16 Setup tests against `FakeHost` and the real Updater verifier, plus 3 launcher tests that run the real `launch` binary):
 
 - dependency closure, order, cycles, unknown ids, hostile catalogue paths and targets;
 - plan writes nothing; wrong or other plan's hash refused; install verified; shell integration off by default;
-- the installed layout passes the real `Updater::inspect` on disk;
+- the installed layout passes the real `Updater::inspect` on disk, and the real launcher resolves it; a setup release without the launcher is refused;
+- launcher: follows an Updater switch to a newer release, refuses traversal, bad ids, missing or oversized files, passes arguments with spaces and quotes unchanged;
 - features on and off one by one, previous registry values restored;
 - dependency in use refused; uninstall keeps `data`, removes newer Updater releases; full uninstall leaves nothing else;
 - disk full mid-install, not enough space, registry write refused, Updater check failing: all fully rolled back;
@@ -138,7 +153,9 @@ Windows: compile and clippy for `x86_64-pc-windows-msvc` only. Runtime checks ar
 
 ## Known limits and next steps
 
-- Shortcuts, verbs and the Apps & Features entry point at the release folder that was installed. After the Updater activates a newer release they still start the old one until a small stable launcher exists (`<id>\<app>.exe` that reads `current.json`). Next step.
+- A running app pinned from the taskbar pins the release exe, not the launcher; it needs an AppUserModelID with a relaunch command pointing at `launch.exe` (app-side work).
+- Shell-verb and shortcut icons show the launcher's icon until the launcher gets per-app icons.
+- The future `setup.exe` must embed an `asInvoker` manifest: Windows' installer-detection heuristic otherwise asks for admin rights for exes named like installers.
 - Uninstalling Setup itself from a running `setup.exe` cannot delete that exe; the front-end must copy itself to `%TEMP%` and run from there.
 - Data a component keeps outside its own `data` folder is not removed by "also remove my data". Data kept when an app was removed on its own is not cleaned by a later full uninstall.
 - `EstimatedSize` is not set in Apps & Features.

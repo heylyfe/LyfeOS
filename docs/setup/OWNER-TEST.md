@@ -5,7 +5,7 @@
 The library has no `setup.exe` yet, so the steps use the crate's own Windows build and tests. Nothing here needs admin rights, and everything it writes is under your user profile and HKCU.
 
 1. In Git Bash at the repo root: `git fetch origin && git checkout claude/project-thread-2hnfe9`
-2. `cargo test --manifest-path apps/setup/Cargo.toml` . Expected: 15 passed.
+2. `cargo test --manifest-path apps/setup/Cargo.toml` . Expected: 16 passed. Then `cargo test --manifest-path apps/setup/launcher/Cargo.toml` . Expected: 2 passed (the third test is Linux-only).
 3. `cargo clippy --manifest-path apps/setup/Cargo.toml --all-targets -- -D warnings` . Expected: no warnings.
 4. Before anything else, export HKCU as a backup: `reg export HKCU "%USERPROFILE%\Desktop\hkcu-before-setup.reg"` (PowerShell: `reg export HKCU "$env:USERPROFILE\Desktop\hkcu-before-setup.reg"`).
 5. `cargo test --manifest-path apps/setup/Cargo.toml -- --ignored --nocapture windows_smoke` . It installs three test components into a temp folder, adds a "LyfeOS test" Start menu folder, turns all three shell features on, then pauses.

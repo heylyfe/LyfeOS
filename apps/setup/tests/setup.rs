@@ -104,6 +104,7 @@ fn fixture() -> (Setup<FakeHost, TestReleases>, Catalogue) {
         &key,
         "setup",
         vec![
+            ("bin/launch.exe", b"launcher".to_vec()),
             ("bin/setup.exe", b"setup".to_vec()),
             ("catalogue.json", CATALOGUE.as_bytes().to_vec()),
         ],
@@ -242,7 +243,11 @@ fn install_is_planned_confirmed_and_verified() {
         .read(&app.join("current.json"))
         .unwrap()
         .starts_with(b"{\"format\":\"app-current-v1\""));
-    assert!(host.exists(&paths().start_menu.join("Explorer.lnk")));
+    // Shortcuts point at the stable launcher, not at a release folder.
+    let lnk = host.read(&paths().start_menu.join("Explorer.lnk")).unwrap();
+    assert_eq!(lnk, app.join("launch.exe").to_string_lossy().as_bytes());
+    let config = host.read(&app.join("launch.json")).unwrap();
+    assert_eq!(config, br#"{"exe":"bin/explorer.exe"}"#);
     assert_eq!(
         host.reg_get(UNINSTALL, "DisplayName").unwrap(),
         Some(RegValue::Sz("LyfeOS".into()))
@@ -274,13 +279,15 @@ fn updater_layout_is_compatible() {
             std::fs::write(out, bytes).unwrap();
         }
     }
-    // The real Updater re-verifies signature, file set, sizes and hashes.
-    let version = setup
-        .releases
-        .inner
-        .inspect(&dir.path().join("explorer"), "explorer")
-        .unwrap();
+    // The real Updater re-verifies signature, file set, sizes and hashes,
+    // and ignores the launcher files next to current.json.
+    let app = dir.path().join("explorer");
+    let version = setup.releases.inner.inspect(&app, "explorer").unwrap();
     assert_eq!(version, "1.0.0");
+    // The real launcher finds the active release's executable.
+    let exe = setup_launcher::resolve(&app).unwrap();
+    assert_eq!(std::fs::read(exe).unwrap(), b"explorer");
+    assert_eq!(std::fs::read(app.join("launch.exe")).unwrap(), b"launcher");
 }
 
 #[test]
@@ -302,7 +309,7 @@ fn features_toggle_independently_and_restore_previous_values() {
     let Some(RegValue::Sz(cmd)) = setup.host.reg_get(key, "").unwrap() else {
         panic!()
     };
-    assert!(cmd.ends_with("explorer.exe\" \"%V\""), "{cmd}");
+    assert!(cmd.ends_with("launch.exe\" \"%V\""), "{cmd}");
 
     let plan = setup
         .plan_features(&cat, "explorer", &[], &["context-menu"])
@@ -522,6 +529,34 @@ fn torn_journal_line_is_ignored_but_corruption_is_refused() {
         setup.installed(),
         Err(SetupError::JournalCorrupt { .. })
     ));
+}
+
+#[test]
+fn missing_launcher_is_refused() {
+    let (mut setup, cat) = fixture();
+    let mut secret = [0u8; 32];
+    OsRng.fill_bytes(&mut secret);
+    let key = SigningKey::from_bytes(&secret);
+    setup.releases.inner = UpdaterReleases::new(key.verifying_key());
+    for app in ["setup", "storage"] {
+        setup.host.remove_tree(&bundle().join(app)).unwrap();
+    }
+    add_release(
+        &mut setup.host,
+        &key,
+        "setup",
+        vec![("bin/setup.exe", b"setup".to_vec())],
+    );
+    add_release(
+        &mut setup.host,
+        &key,
+        "storage",
+        vec![("bin/storage.exe", b"storage".to_vec())],
+    );
+    let err = setup
+        .plan_install(&cat, &bundle(), &["storage"])
+        .unwrap_err();
+    assert!(err.to_string().contains("bin/launch.exe"), "{err}");
 }
 
 #[test]

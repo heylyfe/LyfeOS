@@ -2,7 +2,9 @@
 
 Generated 2026-12-20 from `cargo metadata --locked --format-version 1` (all targets, normal and dev dependencies). `Cargo.lock` is the exact package SBOM. Licence fields and direct manifests were reviewed, not every line of transitive source.
 
-Direct dependencies: `serde` 1.0, `serde_json` 1.0, `sha2` 0.10, `hex` 0.4 (all MIT OR Apache-2.0), `ed25519-dalek` 2.2 (BSD-3-Clause, verifying key type), `updater-core` (in-repo Updater crate, signature and layout checks). Windows only: `windows` =0.101.0 (MIT OR Apache-2.0, the same pin as Audio, Workspaces and Notifications). Dev only: `rand_core`, `semver`, `tempfile`.
+Direct dependencies: `serde` 1.0, `serde_json` 1.0, `sha2` 0.10, `hex` 0.4 (all MIT OR Apache-2.0), `ed25519-dalek` 2.2 (BSD-3-Clause, verifying key type), `updater-core` (in-repo Updater crate, signature and layout checks). Windows only: `windows` =0.101.0 (MIT OR Apache-2.0, the same pin as Audio, Workspaces and Notifications). Dev only: `rand_core`, `semver`, `tempfile`, `setup-launcher` (in-repo).
+
+`apps/setup/launcher` (the `launch.exe` binary): `serde` 1.0 and `serde_json` 1.0 (MIT OR Apache-2.0), `windows` =0.101.0 on Windows only (MIT OR Apache-2.0); dev only `tempfile`. Its own `Cargo.lock` is its exact SBOM.
 
 No GPL, LGPL-only or AGPL code. `r-efi` is offered under MIT OR Apache-2.0 OR LGPL-2.1-or-later and is used under MIT/Apache-2.0; it is only pulled in for UEFI targets through `getrandom` (a dev dependency). `updater-core` declares no licence field yet. Known inherited advisory: `curve25519-dalek` 4.1.3 (through `ed25519-dalek`, same as the Updater and Recovery; tracked in docs/TEST-REPORT.md). Upstream licences and notices must be kept when redistributing these packages.
 
