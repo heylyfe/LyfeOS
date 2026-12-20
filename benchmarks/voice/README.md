@@ -174,6 +174,19 @@ The recorded demo runs used the same pinned assets with separate real TinyASR â†
 
 Demo `playback_total_us` measures mock output handling only. Commands are recorded in [services/voice/README.md](../../services/voice/README.md) and the milestone report; generated WAV/JSONL evidence remains in ignored `target/voice-corpus` rather than Git.
 
+## French settings follow-up
+
+The same eight clips and pinned models were used to screen finished beams 1/4/8/16 and streaming beam/`low_cpu`/`decode_rtf` variants. The strongest challenger, streaming beam 1 with `low_cpu=true`, was then compared against the default over five measured repetitions plus one warmup per clip:
+
+| Metric | Default finished beam 4 | Streaming beam 1 challenger |
+|---|---:|---:|
+| French mean WER | 0.179960 | 0.167460 |
+| French exact-match rate | 0 | 0 |
+| French wall p50 / p95 | 614.777 / 849.076 ms | 1,664.638 / 2,717.066 ms |
+| Overall sampled CPU, 40 trials | 26,260 ms | 71,140 ms |
+
+The small WER movement leaves the main proper-name errors and exact-match rate unchanged while substantially increasing latency/CPU. **The default remains finished beam 4.** No alternate model was validated. See [the French accuracy investigation](../../docs/JARVIS-VOICE-FRENCH-ACCURACY.md), [before/after config](french-before-after.config.json), and [machine-readable results](results/french-before-after.json) for the complete evidence and screening configurations.
+
 ## Required production comparisons
 
 Compare TinyASR, Sherpa-ONNX, Moonshine only if French ASR is proven, and transcribe.cpp; use Whisper.cpp strictly as a baseline. Compare Pocket TTS, Kokoro, Piper and eSpeak NG with licensed voices. Record cold/warm load, first partial/audio, complete latency, p50/p95, total process-tree private commit/working set, dedicated/shared GPU memory, CPU idle/active, model bytes, exact configurations, and offline network-blocked behavior. On Windows, add gaming FPS/frame-time tests and do not treat Linux RSS as satisfying the 1 GB private-commit target.

@@ -18,6 +18,8 @@ pub struct TinyAsrProvider {
     available: Vec<String>,
     beam: usize,
     decode_mode: TinyAsrDecodeMode,
+    low_cpu: bool,
+    decode_rtf: f32,
 }
 
 impl TinyAsrProvider {
@@ -45,12 +47,29 @@ impl TinyAsrProvider {
             available,
             beam: beam.max(1),
             decode_mode: TinyAsrDecodeMode::Streaming,
+            low_cpu: true,
+            decode_rtf: 0.1,
         })
     }
 
     pub fn with_decode_mode(mut self, decode_mode: TinyAsrDecodeMode) -> Self {
         self.decode_mode = decode_mode;
         self
+    }
+
+    pub fn with_streaming_options(
+        mut self,
+        low_cpu: bool,
+        decode_rtf: f32,
+    ) -> VoiceResult<Self> {
+        if !decode_rtf.is_finite() || decode_rtf <= 0.0 {
+            return Err(VoiceError::InvalidConfig(
+                "TinyASR decode RTF must be finite and positive".to_string(),
+            ));
+        }
+        self.low_cpu = low_cpu;
+        self.decode_rtf = decode_rtf;
+        Ok(self)
     }
 
     fn language_codes(&self, requested: Language) -> VoiceResult<Vec<String>> {
@@ -94,7 +113,8 @@ impl TinyAsrProvider {
         let code_refs: Vec<&str> = codes.iter().map(String::as_str).collect();
         let mut options = Options::default();
         options.beam = self.beam;
-        options.low_cpu = true;
+        options.low_cpu = self.low_cpu;
+        options.decode_rtf = self.decode_rtf;
         options.start_lang = codes[0].clone();
         let mut session = Session::new(&self.models, &code_refs, options);
         let mut committed: Vec<Word> = Vec::new();

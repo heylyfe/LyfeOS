@@ -1,0 +1,335 @@
+{
+  "corpus": "real-speech.corpus.json",
+  "output": "results/french-settings-screening.json",
+  "options": {
+    "repetitions": 1,
+    "warmup": 0,
+    "sample_rate": 16000,
+    "include_transcripts": true,
+    "voice": null
+  },
+  "gpu_model": null,
+  "notes": [
+    "SETTING SCREENING, one measured trial per clip; same eight pinned CC BY 4.0 clips and same GPL-pinned TinyASR models for every provider.",
+    "Finished-recording and streaming beam widths 1/4/8/16; current streaming low_cpu=true. Screening is not a representative accuracy evaluation.",
+    "No alternate model was downloaded or validated; the upstream model inventory API was rate-limited."
+  ],
+  "asr": [
+    {
+      "name": "finished-b1",
+      "executable": "../../services/voice-tinyasr/target/release/tinyasr-worker",
+      "args": [
+        "--model",
+        "../../target/voice-models/en-ru-uk.tzf",
+        "--french-model",
+        "../../target/voice-models/fr-de.tzf",
+        "--vad",
+        "../../target/voice-models/silero_vad.onnx",
+        "--threads",
+        "2",
+        "--beam",
+        "1",
+        "--decode-mode",
+        "finished_recording",
+        "--one-shot",
+        "--input",
+        "{audio}",
+        "--language",
+        "{language}"
+      ],
+      "models": [
+        "../../target/voice-models/en-ru-uk.tzf",
+        "../../target/voice-models/fr-de.tzf",
+        "../../target/voice-models/silero_vad.onnx"
+      ],
+      "embedded_models": [],
+      "timeout_ms": 120000,
+      "configuration": {
+        "process_isolation": "separate_gpl_worker",
+        "language_router": true,
+        "threads": 2,
+        "beam": 1,
+        "decode_mode": "finished_recording",
+        "low_cpu": null,
+        "offline": true
+      }
+    },
+    {
+      "name": "finished-b4",
+      "executable": "../../services/voice-tinyasr/target/release/tinyasr-worker",
+      "args": [
+        "--model",
+        "../../target/voice-models/en-ru-uk.tzf",
+        "--french-model",
+        "../../target/voice-models/fr-de.tzf",
+        "--vad",
+        "../../target/voice-models/silero_vad.onnx",
+        "--threads",
+        "2",
+        "--beam",
+        "4",
+        "--decode-mode",
+        "finished_recording",
+        "--one-shot",
+        "--input",
+        "{audio}",
+        "--language",
+        "{language}"
+      ],
+      "models": [
+        "../../target/voice-models/en-ru-uk.tzf",
+        "../../target/voice-models/fr-de.tzf",
+        "../../target/voice-models/silero_vad.onnx"
+      ],
+      "embedded_models": [],
+      "timeout_ms": 120000,
+      "configuration": {
+        "process_isolation": "separate_gpl_worker",
+        "language_router": true,
+        "threads": 2,
+        "beam": 4,
+        "decode_mode": "finished_recording",
+        "low_cpu": null,
+        "offline": true
+      }
+    },
+    {
+      "name": "finished-b8",
+      "executable": "../../services/voice-tinyasr/target/release/tinyasr-worker",
+      "args": [
+        "--model",
+        "../../target/voice-models/en-ru-uk.tzf",
+        "--french-model",
+        "../../target/voice-models/fr-de.tzf",
+        "--vad",
+        "../../target/voice-models/silero_vad.onnx",
+        "--threads",
+        "2",
+        "--beam",
+        "8",
+        "--decode-mode",
+        "finished_recording",
+        "--one-shot",
+        "--input",
+        "{audio}",
+        "--language",
+        "{language}"
+      ],
+      "models": [
+        "../../target/voice-models/en-ru-uk.tzf",
+        "../../target/voice-models/fr-de.tzf",
+        "../../target/voice-models/silero_vad.onnx"
+      ],
+      "embedded_models": [],
+      "timeout_ms": 120000,
+      "configuration": {
+        "process_isolation": "separate_gpl_worker",
+        "language_router": true,
+        "threads": 2,
+        "beam": 8,
+        "decode_mode": "finished_recording",
+        "low_cpu": null,
+        "offline": true
+      }
+    },
+    {
+      "name": "finished-b16",
+      "executable": "../../services/voice-tinyasr/target/release/tinyasr-worker",
+      "args": [
+        "--model",
+        "../../target/voice-models/en-ru-uk.tzf",
+        "--french-model",
+        "../../target/voice-models/fr-de.tzf",
+        "--vad",
+        "../../target/voice-models/silero_vad.onnx",
+        "--threads",
+        "2",
+        "--beam",
+        "16",
+        "--decode-mode",
+        "finished_recording",
+        "--one-shot",
+        "--input",
+        "{audio}",
+        "--language",
+        "{language}"
+      ],
+      "models": [
+        "../../target/voice-models/en-ru-uk.tzf",
+        "../../target/voice-models/fr-de.tzf",
+        "../../target/voice-models/silero_vad.onnx"
+      ],
+      "embedded_models": [],
+      "timeout_ms": 120000,
+      "configuration": {
+        "process_isolation": "separate_gpl_worker",
+        "language_router": true,
+        "threads": 2,
+        "beam": 16,
+        "decode_mode": "finished_recording",
+        "low_cpu": null,
+        "offline": true
+      }
+    },
+    {
+      "name": "streaming-b1-lowcpu",
+      "executable": "../../services/voice-tinyasr/target/release/tinyasr-worker",
+      "args": [
+        "--model",
+        "../../target/voice-models/en-ru-uk.tzf",
+        "--french-model",
+        "../../target/voice-models/fr-de.tzf",
+        "--vad",
+        "../../target/voice-models/silero_vad.onnx",
+        "--threads",
+        "2",
+        "--beam",
+        "1",
+        "--decode-mode",
+        "streaming",
+        "--one-shot",
+        "--input",
+        "{audio}",
+        "--language",
+        "{language}"
+      ],
+      "models": [
+        "../../target/voice-models/en-ru-uk.tzf",
+        "../../target/voice-models/fr-de.tzf",
+        "../../target/voice-models/silero_vad.onnx"
+      ],
+      "embedded_models": [],
+      "timeout_ms": 120000,
+      "configuration": {
+        "process_isolation": "separate_gpl_worker",
+        "language_router": true,
+        "threads": 2,
+        "beam": 1,
+        "decode_mode": "streaming",
+        "low_cpu": true,
+        "offline": true
+      }
+    },
+    {
+      "name": "streaming-b4-lowcpu",
+      "executable": "../../services/voice-tinyasr/target/release/tinyasr-worker",
+      "args": [
+        "--model",
+        "../../target/voice-models/en-ru-uk.tzf",
+        "--french-model",
+        "../../target/voice-models/fr-de.tzf",
+        "--vad",
+        "../../target/voice-models/silero_vad.onnx",
+        "--threads",
+        "2",
+        "--beam",
+        "4",
+        "--decode-mode",
+        "streaming",
+        "--one-shot",
+        "--input",
+        "{audio}",
+        "--language",
+        "{language}"
+      ],
+      "models": [
+        "../../target/voice-models/en-ru-uk.tzf",
+        "../../target/voice-models/fr-de.tzf",
+        "../../target/voice-models/silero_vad.onnx"
+      ],
+      "embedded_models": [],
+      "timeout_ms": 120000,
+      "configuration": {
+        "process_isolation": "separate_gpl_worker",
+        "language_router": true,
+        "threads": 2,
+        "beam": 4,
+        "decode_mode": "streaming",
+        "low_cpu": true,
+        "offline": true
+      }
+    },
+    {
+      "name": "streaming-b8-lowcpu",
+      "executable": "../../services/voice-tinyasr/target/release/tinyasr-worker",
+      "args": [
+        "--model",
+        "../../target/voice-models/en-ru-uk.tzf",
+        "--french-model",
+        "../../target/voice-models/fr-de.tzf",
+        "--vad",
+        "../../target/voice-models/silero_vad.onnx",
+        "--threads",
+        "2",
+        "--beam",
+        "8",
+        "--decode-mode",
+        "streaming",
+        "--one-shot",
+        "--input",
+        "{audio}",
+        "--language",
+        "{language}"
+      ],
+      "models": [
+        "../../target/voice-models/en-ru-uk.tzf",
+        "../../target/voice-models/fr-de.tzf",
+        "../../target/voice-models/silero_vad.onnx"
+      ],
+      "embedded_models": [],
+      "timeout_ms": 120000,
+      "configuration": {
+        "process_isolation": "separate_gpl_worker",
+        "language_router": true,
+        "threads": 2,
+        "beam": 8,
+        "decode_mode": "streaming",
+        "low_cpu": true,
+        "offline": true
+      }
+    },
+    {
+      "name": "streaming-b16-lowcpu",
+      "executable": "../../services/voice-tinyasr/target/release/tinyasr-worker",
+      "args": [
+        "--model",
+        "../../target/voice-models/en-ru-uk.tzf",
+        "--french-model",
+        "../../target/voice-models/fr-de.tzf",
+        "--vad",
+        "../../target/voice-models/silero_vad.onnx",
+        "--threads",
+        "2",
+        "--beam",
+        "16",
+        "--decode-mode",
+        "streaming",
+        "--one-shot",
+        "--input",
+        "{audio}",
+        "--language",
+        "{language}"
+      ],
+      "models": [
+        "../../target/voice-models/en-ru-uk.tzf",
+        "../../target/voice-models/fr-de.tzf",
+        "../../target/voice-models/silero_vad.onnx"
+      ],
+      "embedded_models": [],
+      "timeout_ms": 120000,
+      "configuration": {
+        "process_isolation": "separate_gpl_worker",
+        "language_router": true,
+        "threads": 2,
+        "beam": 16,
+        "decode_mode": "streaming",
+        "low_cpu": true,
+        "offline": true
+      }
+    }
+  ],
+  "tts": [],
+  "wake_word": [],
+  "mock_asr": [],
+  "mock_tts": false
+}
