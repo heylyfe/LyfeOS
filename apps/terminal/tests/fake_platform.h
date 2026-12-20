@@ -15,6 +15,7 @@ public:
     std::string bootstrap = R"(C:\LyfeOS Tools\terminal_launcher.exe)";
     std::vector<std::string> distros;
     std::map<std::string, std::string, terminal::CaseInsensitiveLess> executables;
+    std::map<std::string, std::string, terminal::CaseInsensitiveLess> parent_environment;
     std::set<std::string, terminal::CaseInsensitiveLess> directories;
 
     FakePlatform()
@@ -47,6 +48,15 @@ public:
     {
         const auto iterator = executables.find(command);
         if (iterator == executables.end()) {
+            return std::nullopt;
+        }
+        return iterator->second;
+    }
+
+    std::optional<std::string> environment_variable(const std::string& name) const override
+    {
+        const auto iterator = parent_environment.find(name);
+        if (iterator == parent_environment.end()) {
             return std::nullopt;
         }
         return iterator->second;

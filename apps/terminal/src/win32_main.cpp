@@ -108,6 +108,8 @@ bool file_exists(const std::wstring& path)
     return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
 }
 
+terminal::Environment current_environment();
+
 class Win32Platform final : public terminal::Platform {
 public:
     std::optional<std::string> find_windows_terminal() const override
@@ -168,6 +170,16 @@ public:
         return std::nullopt;
     }
 
+    std::optional<std::string> environment_variable(const std::string& name) const override
+    {
+        const auto environment = current_environment();
+        const auto iterator = environment.find(name);
+        if (iterator == environment.end()) {
+            return std::nullopt;
+        }
+        return iterator->second;
+    }
+
     bool is_directory(const std::string& path) const override
     {
         const auto attributes = GetFileAttributesW(utf8_to_wide(path).c_str());
@@ -186,7 +198,7 @@ private:
             }
             const auto output = capture_wsl_output(*executable);
             return parse_wsl_distros(output);
-        } catch (const std::exception&) {
+        } catch (const terminal::Error&) {
             return {};
         }
     }
@@ -209,7 +221,7 @@ private:
             terminal::fail("wsl_discovery", win32_error("SetHandleInformation failed", error));
         }
         HANDLE nul_handle = CreateFileW(
-            L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &security, OPEN_EXISTING, 0, nullptr);
+            L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &security, OPEN_EXISTING, 0, nullptr);
         if (nul_handle == INVALID_HANDLE_VALUE) {
             const auto error = GetLastError();
             CloseHandle(read_handle);
@@ -227,7 +239,7 @@ private:
         startup.dwFlags = STARTF_USESTDHANDLES;
         startup.hStdInput = nul_handle;
         startup.hStdOutput = write_handle;
-        startup.hStdError = write_handle;
+        startup.hStdError = nul_handle;
         PROCESS_INFORMATION process{};
         const auto created = CreateProcessW(
             wide_executable.c_str(),
@@ -251,22 +263,35 @@ private:
         CloseHandle(write_handle);
         CloseHandle(process.hThread);
 
-        const auto wait_result = WaitForSingleObject(process.hProcess, 5000);
-        if (wait_result != WAIT_OBJECT_0) {
-            TerminateProcess(process.hProcess, 1);
-            WaitForSingleObject(process.hProcess, INFINITE);
-            CloseHandle(process.hProcess);
-            CloseHandle(read_handle);
-            terminal::fail("wsl_discovery", "wsl.exe discovery timed out or failed");
-        }
-
         std::string bytes;
         std::array<char, 4096> buffer{};
-        DWORD count = 0;
-        while (ReadFile(read_handle, buffer.data(), static_cast<DWORD>(buffer.size()), &count, nullptr) && count > 0) {
+        while (true) {
+            DWORD count = 0;
+            const auto read_succeeded = ReadFile(
+                read_handle, buffer.data(), static_cast<DWORD>(buffer.size()), &count, nullptr);
+            if (!read_succeeded) {
+                const auto error = GetLastError();
+                if (error == ERROR_BROKEN_PIPE) {
+                    break;
+                }
+                TerminateProcess(process.hProcess, 1);
+                WaitForSingleObject(process.hProcess, INFINITE);
+                CloseHandle(process.hProcess);
+                CloseHandle(read_handle);
+                terminal::fail("wsl_discovery", win32_error("ReadFile(wsl.exe) failed", error));
+            }
+            if (count == 0) {
+                break;
+            }
             bytes.append(buffer.data(), count);
         }
         CloseHandle(read_handle);
+        const auto wait_result = WaitForSingleObject(process.hProcess, INFINITE);
+        if (wait_result != WAIT_OBJECT_0) {
+            const auto error = GetLastError();
+            CloseHandle(process.hProcess);
+            terminal::fail("wsl_discovery", win32_error("WaitForSingleObject(wsl.exe) failed", error));
+        }
         DWORD exit_code = 1;
         const auto got_exit_code = GetExitCodeProcess(process.hProcess, &exit_code);
         CloseHandle(process.hProcess);
@@ -357,7 +382,6 @@ terminal::Environment current_environment()
 std::vector<wchar_t> environment_block(const terminal::Environment& overrides)
 {
     auto environment = current_environment();
-    environment.erase(terminal::bootstrap_environment_variable);
     for (const auto& entry : overrides) {
         environment.insert_or_assign(entry.first, entry.second);
     }
@@ -384,6 +408,9 @@ DWORD create_process(const terminal::ProcessSpec& specification, bool wait)
     const auto executable = utf8_to_wide(specification.executable);
     const auto working_directory = utf8_to_wide(specification.working_directory);
     auto environment = environment_block(specification.environment);
+    if (environment.size() > 32767) {
+        terminal::fail("environment_too_large", "environment block exceeds 32,767 characters");
+    }
     STARTUPINFOW startup{};
     startup.cb = static_cast<DWORD>(sizeof(startup));
     PROCESS_INFORMATION process{};

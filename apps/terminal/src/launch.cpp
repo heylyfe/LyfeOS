@@ -139,6 +139,85 @@ std::string base64url_decode(const std::string& input)
     return output;
 }
 
+bool portable_wsl_environment_name(const std::string& name)
+{
+    if (name.empty()) {
+        return false;
+    }
+    const auto is_alpha = [](char character) {
+        return (character >= 'A' && character <= 'Z') || (character >= 'a' && character <= 'z');
+    };
+    const auto is_digit = [](char character) {
+        return character >= '0' && character <= '9';
+    };
+    if (!is_alpha(name.front()) && name.front() != '_') {
+        return false;
+    }
+    return std::all_of(name.begin() + 1, name.end(), [&](char character) {
+        return is_alpha(character) || is_digit(character) || character == '_';
+    });
+}
+
+std::vector<std::string> split_wslenv(const std::string& value)
+{
+    std::vector<std::string> entries;
+    std::size_t start = 0;
+    while (start <= value.size()) {
+        const auto separator = value.find(':', start);
+        const auto length = (separator == std::string::npos ? value.size() : separator) - start;
+        if (length > 0) {
+            entries.push_back(value.substr(start, length));
+        }
+        if (separator == std::string::npos) {
+            break;
+        }
+        start = separator + 1;
+    }
+    return entries;
+}
+
+bool wslenv_contains(const std::vector<std::string>& entries, const std::string& name)
+{
+    return std::any_of(entries.begin(), entries.end(), [&](const std::string& entry) {
+        return case_insensitive_equal(entry.substr(0, entry.find('/')), name);
+    });
+}
+
+void configure_wsl_environment(ResolvedSession& resolved, const Platform& platform)
+{
+    const auto configured = resolved.environment.find("WSLENV");
+    std::string inherited;
+    if (configured != resolved.environment.end()) {
+        inherited = configured->second;
+    } else if (const auto parent = platform.environment_variable("WSLENV")) {
+        inherited = *parent;
+    }
+    auto entries = split_wslenv(inherited);
+    for (const auto& entry : resolved.environment) {
+        if (case_insensitive_equal(entry.first, "WSLENV")) {
+            continue;
+        }
+        if (!portable_wsl_environment_name(entry.first)) {
+            fail(
+                "invalid_wsl_environment_name",
+                "WSL environment names must match [A-Za-z_][A-Za-z0-9_]*: " + entry.first);
+        }
+        if (!wslenv_contains(entries, entry.first)) {
+            entries.push_back(entry.first);
+        }
+    }
+    if (configured != resolved.environment.end() || !entries.empty()) {
+        std::string combined;
+        for (const auto& entry : entries) {
+            if (!combined.empty()) {
+                combined.push_back(':');
+            }
+            combined += entry;
+        }
+        resolved.environment.insert_or_assign("WSLENV", combined);
+    }
+}
+
 }
 
 Launcher::Launcher(const Platform& platform) : platform_(platform)
@@ -153,13 +232,13 @@ LaunchPlan Launcher::plan(
     validate_configuration(configuration);
     const auto project = std::find_if(
         configuration.projects.begin(), configuration.projects.end(),
-        [&](const Project& candidate) { return candidate.id == project_id; });
+        [&](const Project& candidate) { return case_insensitive_equal(candidate.id, project_id); });
     if (project == configuration.projects.end()) {
         fail("project_not_found", "project not found: " + project_id);
     }
     const auto session = std::find_if(
         project->sessions.begin(), project->sessions.end(),
-        [&](const Session& candidate) { return candidate.id == session_id; });
+        [&](const Session& candidate) { return case_insensitive_equal(candidate.id, session_id); });
     if (session == project->sessions.end()) {
         fail("session_not_found", "session not found: " + project_id + "/" + session_id);
     }
@@ -173,7 +252,7 @@ LaunchPlan Launcher::plan(
     const auto profiles = available_profiles(configuration, platform_.wsl_distros());
     const auto profile = std::find_if(
         profiles.begin(), profiles.end(),
-        [&](const Profile& candidate) { return candidate.id == session->profile_id; });
+        [&](const Profile& candidate) { return case_insensitive_equal(candidate.id, session->profile_id); });
     if (profile == profiles.end()) {
         fail("profile_not_found", "profile not found: " + session->profile_id);
     }
@@ -199,6 +278,10 @@ LaunchPlan Launcher::plan(
     }
     for (const auto& entry : session->environment) {
         resolved.environment.insert_or_assign(entry.first, entry.second);
+    }
+    if (profile->kind == ProfileKind::wsl) {
+        resolved.command.insert(resolved.command.end(), { "--cd", resolved.working_directory });
+        configure_wsl_environment(resolved, platform_);
     }
 
     std::optional<std::string> windows_terminal;

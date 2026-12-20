@@ -28,6 +28,11 @@ void validate_name(const std::string& value, const std::string& field, bool allo
     }
 }
 
+bool has_wsl_prefix(const std::string& value)
+{
+    return value.size() >= 4 && case_insensitive_equal(value.substr(0, 4), "wsl:");
+}
+
 void validate_argument(const std::string& value, const std::string& field)
 {
     if (value.find('\0') != std::string::npos) {
@@ -168,6 +173,11 @@ void validate_environment(const Environment& environment)
         if (entry.first.find('=') != std::string::npos) {
             fail("invalid_environment_name", "environment names cannot contain '='");
         }
+        if (std::any_of(entry.first.begin(), entry.first.end(), [](unsigned char character) {
+            return character > 0x7f;
+        })) {
+            fail("invalid_environment_name", "environment names must contain only ASCII characters");
+        }
         if (case_insensitive_equal(entry.first, bootstrap_environment_variable)) {
             fail("reserved_environment_name", "environment uses reserved name: " + entry.first);
         }
@@ -184,7 +194,7 @@ Configuration default_configuration()
             "PowerShell",
             ProfileKind::power_shell,
             { "powershell.exe" },
-            "PowerShell",
+            "Windows PowerShell",
             {},
         },
         {
@@ -252,7 +262,7 @@ void validate_configuration(const Configuration& configuration)
         if (profile.kind == ProfileKind::wsl) {
             fail("reserved_profile_kind", "WSL profiles are discovered, not saved");
         }
-        if (profile.id.size() >= 4 && case_insensitive_equal(profile.id.substr(0, 4), "wsl:")) {
+        if (has_wsl_prefix(profile.id)) {
             fail("reserved_profile_id", "profile ID uses the reserved WSL prefix");
         }
         if (profile.command.empty()) {
@@ -280,6 +290,14 @@ void validate_configuration(const Configuration& configuration)
             validate_name(session.id, "session_id");
             validate_name(session.name, "session_name");
             validate_name(session.profile_id, "profile_id");
+            const auto known_profile = std::any_of(
+                configuration.profiles.begin(), configuration.profiles.end(),
+                [&](const Profile& profile) {
+                    return case_insensitive_equal(profile.id, session.profile_id);
+                });
+            if (!known_profile && (!has_wsl_prefix(session.profile_id) || session.profile_id.size() == 4)) {
+                fail("profile_not_found", "profile not found: " + session.profile_id);
+            }
             validate_windows_directory(session.working_directory, "working_directory");
             validate_environment(session.environment);
         }

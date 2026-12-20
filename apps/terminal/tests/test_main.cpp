@@ -220,6 +220,7 @@ void test_default_and_wsl_profiles()
     const auto configuration = terminal::default_configuration();
     CHECK(configuration.profiles.size() == 2);
     CHECK(configuration.profiles[0].kind == ProfileKind::power_shell);
+    CHECK(configuration.profiles[0].windows_terminal_profile == "Windows PowerShell");
     CHECK(configuration.profiles[1].command.at(0) == "cmd.exe");
     const auto profiles = terminal::available_profiles(configuration, { "Ubuntu 22.04", "Dev;Distro" });
     CHECK(profiles.size() == 4);
@@ -234,6 +235,8 @@ void test_configuration_round_trip_and_file_store()
     const auto serialized = terminal::serialize_configuration(configuration);
     const auto parsed = terminal::parse_configuration(serialized);
     CHECK(terminal::serialize_configuration(parsed) == serialized);
+    const std::string bom = "\xef\xbb\xbf";
+    CHECK(terminal::serialize_configuration(terminal::parse_configuration(bom + serialized)) == serialized);
     CHECK(parsed.profiles.at(2).command == configuration.profiles.at(2).command);
     CHECK(parsed.projects.at(0).sessions.at(0).environment.at("shared") == "session");
 
@@ -244,6 +247,11 @@ void test_configuration_round_trip_and_file_store()
     CHECK(std::filesystem::exists(path));
     CHECK(!std::filesystem::exists(path.string() + ".tmp"));
     CHECK(terminal::serialize_configuration(store.load()) == serialized);
+    auto updated = configuration;
+    updated.settings.prefer_windows_terminal = false;
+    store.save(updated);
+    CHECK(!store.load().settings.prefer_windows_terminal);
+    CHECK(!std::filesystem::exists(path.string() + ".tmp"));
 }
 
 void test_configuration_rejects_invalid_data()
@@ -284,6 +292,11 @@ void test_configuration_rejects_invalid_data()
     configuration = sample_configuration();
     configuration.profiles[2].id = "WSL:custom";
     check_error("reserved_profile_id", [&] {
+        terminal::validate_configuration(configuration);
+    });
+    configuration = sample_configuration();
+    configuration.settings.environment.emplace(std::string("\xC3\x89"), "bad");
+    check_error("invalid_environment_name", [&] {
         terminal::validate_configuration(configuration);
     });
 }
@@ -366,6 +379,7 @@ void test_conhost_fallback_and_preference()
     auto configuration = sample_configuration();
     auto platform = sample_platform();
     platform.windows_terminal.reset();
+    platform.parent_environment.emplace("WSLENV", "PARENT/u");
     terminal::Launcher launcher(platform);
     const auto fallback = launcher.plan(configuration, "project-one", "dev");
     CHECK(fallback.host == terminal::LaunchHost::conhost);
@@ -374,6 +388,7 @@ void test_conhost_fallback_and_preference()
         configuration.profiles[2].command.begin() + 1, configuration.profiles[2].command.end()));
     CHECK(fallback.process.environment.find(terminal::bootstrap_environment_variable)
         == fallback.process.environment.end());
+    CHECK(fallback.resolved.environment.find("WSLENV") == fallback.resolved.environment.end());
     CHECK(fallback.process.create_new_console);
     CHECK(fallback.process.arguments[5] == R"(; new-tab calc.exe & whoami | ^ %PATH% ! ` $)");
 
@@ -392,19 +407,41 @@ void test_wsl_launch()
     auto platform = sample_platform();
     platform.distros = { "Ubuntu 22.04" };
     platform.windows_terminal.reset();
+    platform.parent_environment.emplace("WSLENV", "EXISTING/p:PATH/l:SHARED/u");
     terminal::Launcher launcher(platform);
     const auto plan = launcher.plan(configuration, "project-one", "dev");
+    const auto expected_arguments = std::vector<std::string>{
+        "--distribution",
+        "Ubuntu 22.04",
+        "--cd",
+        R"(\\wsl$\Ubuntu 22.04\home\user)",
+    };
     CHECK(plan.resolved.command == std::vector<std::string>({
-        R"(C:\Windows\System32\wsl.exe)", "--distribution", "Ubuntu 22.04"
+        R"(C:\Windows\System32\wsl.exe)", "--distribution", "Ubuntu 22.04", "--cd", R"(\\wsl$\Ubuntu 22.04\home\user)"
     }));
     CHECK(plan.process.executable == R"(C:\Windows\System32\wsl.exe)");
-    CHECK(plan.process.arguments == std::vector<std::string>({ "--distribution", "Ubuntu 22.04" }));
+    CHECK(plan.process.arguments == expected_arguments);
+    CHECK(plan.resolved.environment.at("WSLENV")
+        == "EXISTING/p:PATH/l:SHARED/u:Case:GLOBAL_ONLY:SESSION_ONLY");
+    CHECK(plan.resolved.environment.at("WSLENV").find("session value") == std::string::npos);
+
+    auto overridden = configuration;
+    overridden.settings.environment.emplace("WSLENV", "CUSTOM/u");
+    const auto override_plan = launcher.plan(overridden, "project-one", "dev");
+    CHECK(override_plan.resolved.environment.at("WSLENV")
+        == "CUSTOM/u:Case:GLOBAL_ONLY:SESSION_ONLY:SHARED");
+
+    configuration.projects[0].sessions[0].environment.emplace("BAD:NAME", "bad");
+    check_error("invalid_wsl_environment_name", [&] {
+        launcher.plan(configuration, "project-one", "dev");
+    });
 }
 
 void test_project_selection()
 {
     const auto configuration = sample_configuration();
-    const auto parsed = terminal::parse_configuration(terminal::serialize_configuration(configuration));
+    auto parsed = terminal::parse_configuration(terminal::serialize_configuration(configuration));
+    parsed.projects[1].sessions[0].profile_id = "BUILTIN.CMD";
     CHECK(parsed.projects.size() == 2);
     CHECK(parsed.projects[0].sessions[0].id == parsed.projects[1].sessions[0].id);
 
@@ -412,7 +449,7 @@ void test_project_selection()
     platform.windows_terminal.reset();
     terminal::Launcher launcher(platform);
     const auto first = launcher.plan(parsed, "project-one", "dev");
-    const auto second = launcher.plan(parsed, "project-two", "dev");
+    const auto second = launcher.plan(parsed, "PROJECT-TWO", "DEV");
     CHECK(first.resolved.profile.id == "custom.tool");
     CHECK(second.resolved.profile.id == "builtin.cmd");
     CHECK(second.process.executable == R"(C:\Windows\System32\cmd.exe)");
