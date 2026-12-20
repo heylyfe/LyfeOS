@@ -26,3 +26,5 @@ target/
 *.log
 !services/voice/src/bin/
 !services/voice/src/bin/*.rs
+!apps/jarvis-voice-bridge/src/bin/
+!apps/jarvis-voice-bridge/src/bin/*.rs

@@ -2,6 +2,8 @@
 
 Status: Core reference aligned with the draft PR #14 voice adapter. The Rust traits in `apps/jarvis/src/voice.rs` are the executable Core reference; this document is the coordination contract. Voice implementation status and hardware verification remain owned by the voice agent.
 
+Integration: `apps/jarvis-voice-bridge` implements these traits over the voice crate's stdio worker transport and maps the `busy` category to `CoreError::Busy`. See [VOICE-INTEGRATION.md](VOICE-INTEGRATION.md).
+
 ## Ownership and transport
 
 The voice subsystem owns microphone capture, wake word/VAD, ASR and TTS implementation selection. JARVIS Core owns text interpretation, policy, tool execution and response text. Communication is in-process through Rust traits initially; a later process boundary must use authenticated per-user IPC and reject remote callers. No audio or screenshots are persisted by Core.
