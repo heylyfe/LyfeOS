@@ -2,6 +2,7 @@ bin/
 obj/
 build/
 dist/
+target/
 .cache/
 .vs/
 node_modules/
