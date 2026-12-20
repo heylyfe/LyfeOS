@@ -12,6 +12,12 @@ use std::time::{Duration, Instant};
 /// GUI tests are serialized so timings and focus transitions stay stable.
 static GUI_LOCK: Mutex<()> = Mutex::new(());
 
+/// Acquire the serialization lock, recovering from poisoning so one panicking
+/// test never cascades `PoisonError` into the tests that run after it.
+fn gui_lock() -> std::sync::MutexGuard<'static, ()> {
+    GUI_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 struct Workspace {
     dir: PathBuf,
 }
@@ -98,7 +104,7 @@ fn assert_passed(result: &RunResult) {
 
 #[test]
 fn keyboard_navigation_end_to_end() {
-    let _guard = GUI_LOCK.lock().unwrap();
+    let _guard = gui_lock();
     let workspace = Workspace::new("navigation");
 
     // Build a small file tree so file_roots has real content to scan.
