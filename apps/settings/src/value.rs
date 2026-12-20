@@ -1,3 +1,4 @@
+use serde::{Deserialize, Serialize};
 use std::fmt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -5,6 +6,7 @@ pub enum ValueType {
     Boolean,
     Integer,
     String,
+    StringList,
 }
 
 impl fmt::Display for ValueType {
@@ -13,15 +15,19 @@ impl fmt::Display for ValueType {
             Self::Boolean => formatter.write_str("boolean"),
             Self::Integer => formatter.write_str("integer"),
             Self::String => formatter.write_str("string"),
+            Self::StringList => formatter.write_str("string list"),
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum SettingValue {
+    #[serde(rename = "boolean")]
     Bool(bool),
     Integer(i64),
     String(String),
+    StringList(Vec<String>),
 }
 
 impl SettingValue {
@@ -30,6 +36,35 @@ impl SettingValue {
             Self::Bool(_) => ValueType::Boolean,
             Self::Integer(_) => ValueType::Integer,
             Self::String(_) => ValueType::String,
+            Self::StringList(_) => ValueType::StringList,
+        }
+    }
+
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            Self::Bool(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    pub fn as_integer(&self) -> Option<i64> {
+        match self {
+            Self::Integer(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::String(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn as_string_list(&self) -> Option<&[String]> {
+        match self {
+            Self::StringList(value) => Some(value),
+            _ => None,
         }
     }
 }
@@ -40,6 +75,7 @@ impl fmt::Display for SettingValue {
             Self::Bool(value) => write!(formatter, "{value}"),
             Self::Integer(value) => write!(formatter, "{value}"),
             Self::String(value) => write!(formatter, "{value:?}"),
+            Self::StringList(value) => write!(formatter, "{value:?}"),
         }
     }
 }
@@ -65,5 +101,17 @@ impl From<String> for SettingValue {
 impl From<&str> for SettingValue {
     fn from(value: &str) -> Self {
         Self::String(value.to_owned())
+    }
+}
+
+impl From<Vec<String>> for SettingValue {
+    fn from(value: Vec<String>) -> Self {
+        Self::StringList(value)
+    }
+}
+
+impl From<Vec<&str>> for SettingValue {
+    fn from(value: Vec<&str>) -> Self {
+        Self::StringList(value.into_iter().map(str::to_owned).collect())
     }
 }

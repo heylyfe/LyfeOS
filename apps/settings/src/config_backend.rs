@@ -1,0 +1,334 @@
+use crate::providers::{
+    clipboard_values, normalize_clipboard_hotkey, normalize_excluded_apps, schema_for_key,
+    ThemePreference, CLIPBOARD_EXCLUDED_APPS, CLIPBOARD_HOTKEY, REDUCED_MOTION_SETTING,
+    THEME_SETTING,
+};
+use crate::{BackendError, BackendKind, SettingValue, SettingsBackend};
+use clipboard_config::ClipboardConfig;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub const CONFIG_FILE_VERSION: u32 = 2;
+const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
+
+pub struct PerUserConfigBackend {
+    path: PathBuf,
+    values: BTreeMap<String, SettingValue>,
+    loaded: bool,
+}
+
+impl PerUserConfigBackend {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            values: BTreeMap::new(),
+            loaded: false,
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn default_path() -> Result<PathBuf, BackendError> {
+        #[cfg(windows)]
+        let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        #[cfg(not(windows))]
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")));
+        let base = base.ok_or_else(|| {
+            BackendError::new("cannot determine the per-user configuration directory")
+        })?;
+        Ok(base.join("LyfeOS").join("Settings").join("config.json"))
+    }
+
+    fn ensure_loaded(&mut self) -> Result<(), BackendError> {
+        if self.loaded {
+            return Ok(());
+        }
+        let metadata = match fs::metadata(&self.path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                self.values.clear();
+                self.loaded = true;
+                return Ok(());
+            }
+            Err(error) => return Err(self.io_error("read", error)),
+        };
+        if !metadata.is_file() || metadata.len() > MAX_CONFIG_BYTES {
+            return Err(self.decode_error("config is not a file or exceeds 1 MiB".to_owned()));
+        }
+        let bytes = fs::read(&self.path).map_err(|error| self.io_error("read", error))?;
+        if bytes.len() as u64 > MAX_CONFIG_BYTES {
+            return Err(self.decode_error("config exceeds 1 MiB".to_owned()));
+        }
+        let probe: VersionProbe =
+            serde_json::from_slice(&bytes).map_err(|error| self.decode_error(error.to_string()))?;
+        let version = probe
+            .version
+            .ok_or_else(|| self.decode_error("missing config version".to_owned()))?;
+        match version {
+            CONFIG_FILE_VERSION => {
+                let file: ConfigFileV2 = serde_json::from_slice(&bytes)
+                    .map_err(|error| self.decode_error(error.to_string()))?;
+                if file.version != CONFIG_FILE_VERSION {
+                    return Err(self.decode_error("inconsistent config version".to_owned()));
+                }
+                self.values = validate_values(file.values)?;
+            }
+            1 => {
+                let file: ConfigFileV1 = serde_json::from_slice(&bytes)
+                    .map_err(|error| self.decode_error(error.to_string()))?;
+                self.values = migrate_v1(file)?;
+                self.save_values()?;
+            }
+            version => {
+                return Err(self.decode_error(format!(
+                    "unsupported config version {version}; latest is {CONFIG_FILE_VERSION}"
+                )))
+            }
+        }
+        self.loaded = true;
+        Ok(())
+    }
+
+    fn save_values(&self) -> Result<(), BackendError> {
+        let file = ConfigFileV2 {
+            version: CONFIG_FILE_VERSION,
+            values: self.values.clone(),
+        };
+        let mut bytes = serde_json::to_vec_pretty(&file)
+            .map_err(|error| self.decode_error(error.to_string()))?;
+        bytes.push(b'\n');
+        atomic_write(&self.path, &bytes).map_err(|error| self.io_error("write", error))
+    }
+
+    fn io_error(&self, operation: &str, error: io::Error) -> BackendError {
+        BackendError::new(format!(
+            "could not {operation} per-user config {}: {error}",
+            self.path.display()
+        ))
+    }
+
+    fn decode_error(&self, message: String) -> BackendError {
+        BackendError::new(format!(
+            "invalid per-user config {}: {message}",
+            self.path.display()
+        ))
+    }
+}
+
+impl SettingsBackend for PerUserConfigBackend {
+    fn kind(&self) -> BackendKind {
+        BackendKind::AppPreferences
+    }
+
+    fn read(&mut self, key: &str) -> Result<Option<SettingValue>, BackendError> {
+        self.ensure_loaded()?;
+        Ok(self.values.get(key).cloned())
+    }
+
+    fn write(
+        &mut self,
+        key: &str,
+        value: &SettingValue,
+        privileged: bool,
+    ) -> Result<(), BackendError> {
+        if privileged {
+            return Err(BackendError::new(
+                "the per-user config backend never accepts privileged changes",
+            ));
+        }
+        self.ensure_loaded()?;
+        let value = normalize_value(key, value)?;
+        let previous = self.values.clone();
+        self.values.insert(key.to_owned(), value);
+        if let Err(error) = self.save_values() {
+            self.values = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+struct VersionProbe {
+    version: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConfigFileV2 {
+    version: u32,
+    values: BTreeMap<String, SettingValue>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConfigFileV1 {
+    version: u32,
+    theme: String,
+    reduced_motion: bool,
+    clipboard: ClipboardConfigV1,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClipboardConfigV1 {
+    max_entries: usize,
+    max_age_seconds: Option<u64>,
+    hotkey: String,
+    excluded_apps: BTreeSet<String>,
+}
+
+fn migrate_v1(file: ConfigFileV1) -> Result<BTreeMap<String, SettingValue>, BackendError> {
+    if file.version != 1 {
+        return Err(BackendError::new("invalid version-1 config header"));
+    }
+    let theme = match file.theme.as_str() {
+        "high_contrast" => "high-contrast",
+        theme => theme,
+    };
+    let theme =
+        ThemePreference::from_str(theme).map_err(|error| BackendError::new(error.message))?;
+    let mut clipboard = ClipboardConfig::default();
+    clipboard.history.max_entries = file.clipboard.max_entries;
+    clipboard.history.max_age_seconds = file.clipboard.max_age_seconds;
+    clipboard.hotkey = file.clipboard.hotkey;
+    clipboard.history.excluded_apps = file.clipboard.excluded_apps;
+    let mut values =
+        clipboard_values(&clipboard).map_err(|error| BackendError::new(error.message))?;
+    values.insert(
+        THEME_SETTING.to_owned(),
+        SettingValue::String(theme.as_str().to_owned()),
+    );
+    values.insert(
+        REDUCED_MOTION_SETTING.to_owned(),
+        SettingValue::Bool(file.reduced_motion),
+    );
+    validate_values(values)
+}
+
+fn validate_values(
+    values: BTreeMap<String, SettingValue>,
+) -> Result<BTreeMap<String, SettingValue>, BackendError> {
+    values
+        .iter()
+        .map(|(key, value)| Ok((key.clone(), normalize_value(key, value)?)))
+        .collect()
+}
+
+fn normalize_value(key: &str, value: &SettingValue) -> Result<SettingValue, BackendError> {
+    let schema = schema_for_key(key)
+        .ok_or_else(|| BackendError::new(format!("unsupported per-user setting: {key}")))?;
+    schema
+        .validate(value)
+        .map_err(|error| BackendError::new(error.to_string()))?;
+    match key {
+        THEME_SETTING => {
+            let theme = value
+                .as_str()
+                .ok_or_else(|| BackendError::new("theme must be a string"))?;
+            let theme = ThemePreference::from_str(theme)
+                .map_err(|error| BackendError::new(error.message))?;
+            Ok(SettingValue::String(theme.as_str().to_owned()))
+        }
+        CLIPBOARD_HOTKEY => {
+            let hotkey = value
+                .as_str()
+                .ok_or_else(|| BackendError::new("Clipboard hotkey must be a string"))?;
+            normalize_clipboard_hotkey(hotkey)
+                .map(SettingValue::String)
+                .map_err(|error| BackendError::new(error.message))
+        }
+        CLIPBOARD_EXCLUDED_APPS => {
+            let apps = value
+                .as_string_list()
+                .ok_or_else(|| BackendError::new("excluded apps must be a string list"))?;
+            let normalized = normalize_excluded_apps(apps);
+            if normalized.iter().any(|app| app.is_empty()) {
+                return Err(BackendError::new(
+                    "excluded app names must not be empty after normalization",
+                ));
+            }
+            Ok(SettingValue::StringList(normalized))
+        }
+        _ => Ok(value.clone()),
+    }
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let temporary = sibling_path(path, "tmp");
+    let result = write_new_file(&temporary, bytes).and_then(|_| replace_file(&temporary, path));
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result
+}
+
+fn sibling_path(path: &Path, kind: &str) -> PathBuf {
+    let id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
+    let mut name = path
+        .file_name()
+        .unwrap_or_else(|| OsStr::new("config.json"))
+        .to_os_string();
+    name.push(format!(".{kind}.{}.{id}", std::process::id()));
+    path.with_file_name(name)
+}
+
+fn write_new_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+#[cfg(unix)]
+fn replace_file(temporary: &Path, path: &Path) -> io::Result<()> {
+    fs::rename(temporary, path)?;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::File::open(parent)?.sync_all()?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn replace_file(temporary: &Path, path: &Path) -> io::Result<()> {
+    let backup = sibling_path(path, "bak");
+    let had_original = path.exists();
+    if had_original {
+        fs::rename(path, &backup)?;
+    }
+    if let Err(error) = fs::rename(temporary, path) {
+        if had_original {
+            fs::rename(&backup, path)?;
+        }
+        return Err(error);
+    }
+    if had_original {
+        let _ = fs::remove_file(backup);
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn replace_file(_temporary: &Path, _path: &Path) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "file replacement is unsupported on this platform",
+    ))
+}

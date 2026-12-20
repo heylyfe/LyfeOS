@@ -336,6 +336,13 @@ fn push_value(output: &mut Vec<u8>, value: &SettingValue) -> Result<(), Persiste
             output.push(2);
             push_string(output, value)?;
         }
+        SettingValue::StringList(values) => {
+            output.push(3);
+            push_len(output, values.len())?;
+            for value in values {
+                push_string(output, value)?;
+            }
+        }
     }
     Ok(())
 }
@@ -423,6 +430,14 @@ impl<'a> Decoder<'a> {
             0 => Ok(SettingValue::Bool(self.read_bool()?)),
             1 => Ok(SettingValue::Integer(self.read_u64()? as i64)),
             2 => Ok(SettingValue::String(self.read_string()?)),
+            3 => {
+                let length = self.read_len()?;
+                let mut values = Vec::with_capacity(length.min(4096));
+                for _ in 0..length {
+                    values.push(self.read_string()?);
+                }
+                Ok(SettingValue::StringList(values))
+            }
             value => Err(PersistenceError::new(format!(
                 "unknown setting value tag: {value}"
             ))),

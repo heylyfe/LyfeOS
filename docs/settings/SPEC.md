@@ -2,15 +2,16 @@
 
 ## Status and scope
 
-Settings is a P1 standalone app for detailed, persistent preferences. This change delivers the headless Rust settings-store core and its specification; it does not change Windows, install a service, elevate a process, or add a user interface. The core is a clean-room, std-only Rust crate with no GPL-licensed code or dependencies.
+Settings is a P1 standalone app for detailed, persistent preferences. This change delivers the headless Rust settings-store core, the first real providers, and a per-user JSON config backend. It does not change Windows system settings, install a service, elevate a process, or add a user interface. External Rust dependencies are limited to Serde and its JSON/transitive support crates; the dependency audit records no GPL-family license expressions.
 
-The first backend is a fake used by Linux tests. A Windows backend may be added only for a documented, supported API after a separate safety review. No registry backend is included or permitted by the core write policy.
+Linux tests use both a fake backend and the real file backend with temporary per-user files. `PerUserConfigBackend` writes only LyfeOS's own JSON config, defaulting to `%LOCALAPPDATA%\LyfeOS\Settings\config.json` on Windows. It declares `AppPreferences`, rejects every privileged request, and contains no registry or system-settings API. Any future system backend requires a separate supported-API safety review.
 
 ## Goals
 
 - Give each app a small registration trait and typed setting schemas.
+- Provide theme, reduced-motion, and Clipboard settings with defaults shared with their owning crates.
 - Validate schema, value, backend capability, safety class, and consent before applying a change.
-- Persist confirmed values and history across restarts.
+- Persist confirmed values and history across restarts, with explicit config-version migration.
 - Record the previous, requested, and actual value of every completed change.
 - Show the actual read-back result, including divergence from the requested value.
 - Undo changes in last-in, first-out order, with validation, safety checks, and fresh privileged consent.
@@ -46,7 +47,7 @@ Control Centre work starts only after Settings has a reviewed Windows backend an
 
 The crate is split into six boundaries:
 
-1. **Value and schema:** `SettingValue` supports booleans, signed integers, and strings. `SettingRule` defines boolean, bounded integer, bounded string, or choice validation. Every schema has a typed default, safety class, and privilege requirement.
+1. **Value and schema:** `SettingValue` supports booleans, signed integers, strings, and string lists. `SettingRule` defines boolean, bounded integer, bounded string, bounded string-list, or choice validation. Every schema has a typed default, safety class, and privilege requirement.
 2. **Registry:** apps implement `SettingsProvider` and return their schemas. The registry rejects invalid schemas and duplicate keys. Keys are lowercase, namespaced identifiers such as `explorer.show_hidden`.
 3. **Backend:** `SettingsBackend` reads a current value and applies a value. Its declared kind is `AppPreferences`, `SupportedSystemApi`, or `Registry`. The core returns the read-back value rather than assuming the requested value was applied.
 4. **Policy:** protected keys and classes, unsupported settings, registry writes, backend/class mismatches, and missing consent fail before a backend read or write.
@@ -61,7 +62,19 @@ pub trait SettingsProvider {
 }
 ```
 
-The host registers all providers before opening the store. Persisted values are checked against the registered schemas at open; unknown keys, wrong types, invalid ranges, and invalid choices reject the snapshot instead of being applied silently.
+The host registers all providers before opening the store. `register_providers` registers the three real providers below. Persisted values are checked against the registered schemas at open; unknown keys, wrong types, invalid ranges, and invalid choices reject the snapshot instead of being applied silently.
+
+## Real providers and defaults
+
+| Provider | Keys and behavior | Defaults |
+| --- | --- | --- |
+| `ThemeSettingsProvider` | `appearance.theme` is a choice derived from `design_tokens::TokenSet`: light, dark, high-contrast, plus system. `theme_background` resolves actual token colors. | System, with light fallback when the consumer cannot supply an OS theme. |
+| `ReducedMotionSettingsProvider` | `accessibility.reduced_motion` is an app override. `effective_reduced_motion` ORs it with the OS preference so the app cannot disable an OS accessibility request. | False (no additional app override). |
+| `ClipboardSettingsProvider` | Exposes entry count, per-entry bytes, total bytes, maximum age, sensitive filtering, hotkey, and excluded apps. `clipboard_config_from_values` produces the shared `ClipboardConfig`/`HistoryConfig`. | 100 entries, 4 MiB per entry, 16 MiB total, 30 days, sensitive filter on, Ctrl+Alt+V, and Clipboard's existing password-manager exclusions. |
+
+Clipboard age `0` means unlimited (`None` in `HistoryConfig`). Excluded apps use a typed string list and the Clipboard crate's normalization: basename, lowercase, and optional `.exe` removal. The backend sorts and deduplicates them; the read-back report shows the normalized actual value. Lists are capped at 256 items and 260 characters per item. Hotkeys require Ctrl or Alt, allow optional Shift, support one alphanumeric/function/named key, reject Windows-logo shortcuts, and are canonicalized before storage.
+
+The lightweight `clipboard-config` crate preserves the fields, defaults, validation, exclusions, and normalization from `clipboard-history` at commit `17ce9ff657dd12b5ec37dbdd26d0c16d4cdb3baa`. It deliberately excludes the Clipboard UI, capture, and cryptography. PR #22 still has a fixed Ctrl+Alt+V host and must consume this crate before non-default hotkeys can take effect there.
 
 ## Apply and result sequence
 
@@ -115,15 +128,19 @@ Undo is deliberately LIFO so reverting an older value cannot overwrite a newer u
 
 ## Persistence and recovery
 
-`FilePersistence` uses a versioned binary format with length limits and trailing-data checks. Saves write and sync a temporary file in the same directory before replacement. Unix replacement uses `rename`; Windows replacement uses a same-directory backup and restores it if installing the new file fails. The Windows host must still test crash recovery on the target filesystem before relying on the store for critical data.
+`FilePersistence` stores confirmed values and reversible history in a binary format with length limits and trailing-data checks. String lists use value tag 3; the format remains version 1 because the core has not been released outside the draft PR. Saves write and sync a temporary file in the same directory before replacement. Unix replacement uses `rename`; Windows replacement uses a same-directory backup and restores it if installing the new file fails.
 
-The caller chooses the storage path. The Windows app should use a per-user application-data location, check available space, and avoid credentials in setting values. File permissions and backup inclusion are host responsibilities. Invalid or unsupported snapshots fail open-time validation; the core never applies them to the backend automatically.
+`PerUserConfigBackend` separately stores actual provider values in typed, namespaced JSON. Version 2 is the first format written for these real providers. Its `values` map uses tagged `SettingValue` objects and rejects unknown fields, unknown keys, invalid values, and files over 1 MiB. The default Windows path is `%LOCALAPPDATA%\LyfeOS\Settings\config.json`; Linux tests always supply an explicit temporary path. The backend never reads or writes Clipboard history, the registry, or OS configuration.
+
+For migration compatibility, version 1 is defined as a flat prototype document with `theme`, `reduced_motion`, and a `clipboard` object containing `max_entries`, `max_age_seconds`, `hotkey`, and `excluded_apps`. On first access, a valid v1 file is upgraded immediately to v2: `high_contrast` becomes `high-contrast`, hotkeys and app names are normalized, null age becomes `0`, and newly introduced retention/sensitive-filter fields receive Clipboard defaults. Migration creates no user-change history entry. Invalid v1 data and unknown future versions fail without rewriting the file. No released per-user file exists on `main`; the v1 shape is an explicit compatibility decision for this draft, not a claim about a deployed format.
+
+Both file backends use same-directory temporary files and `sync_all`. The Windows host must test crash recovery, ACL inheritance, backup inclusion, and concurrent-process behavior on the target filesystem. The current backend is single-process and has no file locking. Callers must check available space and avoid credentials in setting values. Invalid snapshots are never applied to system settings automatically.
 
 The complete history is retained so every completed change remains reversible. A future export or compaction feature requires an explicit product decision and must not silently discard undo information.
 
 ## Verification
 
-Linux tests use a fake backend with call counts, selectable backend kind, read-back divergence, and privilege observation. They cover typed registration, validation before backend access, all protected security prefixes, unsupported and registry denial, privileged consent, actual-result reporting, persistence round trips, no-op behavior, and LIFO undo history.
+Linux tests cover the original fake backend and the real per-user file backend. Provider tests verify token-derived choices and colors, Clipboard defaults and conversions, normalization, restart persistence, LIFO undo, validation without file changes, privileged/unknown-write rejection, v1→v2 migration, and fail-closed handling of invalid or future files. Clipboard config and design-token suites run independently.
 
 Run from the repository root:
 
@@ -131,16 +148,18 @@ Run from the repository root:
 cargo fmt --manifest-path apps/settings/Cargo.toml -- --check
 cargo test --manifest-path apps/settings/Cargo.toml
 cargo clippy --manifest-path apps/settings/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path crates/clipboard-config/Cargo.toml
+cargo test --manifest-path crates/design-tokens/Cargo.toml
 cargo check --manifest-path apps/settings/Cargo.toml --target x86_64-pc-windows-msvc --all-targets
 ```
 
-The MSVC command is a compile-check, not a claim that Windows behavior has been run. Install the target with `rustup target add x86_64-pc-windows-msvc` when needed. Final Windows validation requires a real supported backend, physical Windows 11 testing, accessibility review, and explicit approval for any privileged or OS-integrated behavior.
+The MSVC command is a compile-check, not a claim that Windows behavior has been run. Install the target with `rustup target add x86_64-pc-windows-msvc` when needed. Final Windows validation requires physical Windows 11 testing of the per-user path, ACLs, file replacement and migration, plus accessibility review. Any future system backend or privileged behavior requires separate explicit approval.
 
 ## Milestones and acceptance criteria
 
-1. **Core prototype (this change):** typed provider registration, fail-closed policy, fake-backend tests, persistence, actual-result reports, reversible history, and MSVC compile-check.
+1. **Core and real providers (this change):** typed registration, fail-closed policy, theme/reduced-motion/Clipboard providers, per-user versioned config, migration, actual-result reports, reversible history, Linux tests, and MSVC compile-check.
 2. **Settings UI:** accessible detailed browser, schema explanations, apply reports, history, and undo; no OS integration.
-3. **Reviewed Windows backend:** one narrow supported API at a time, with partial-write recovery and physical tests.
-4. **Control Centre (later):** curated quick controls using only the reviewed shared core.
+3. **Owner-crate integration:** make Clipboard consume `clipboard-config` and register its configurable hotkey; make UI consumers resolve System theme and OR reduced motion with OS preferences.
+4. **Control Centre (later):** curated quick controls using only the reviewed shared core. Any system backend remains a separate approval gate.
 
-The core prototype is accepted when all Linux tests and lint checks pass, the MSVC all-target compile-check passes, protected and privileged tests prove no unapproved backend call occurs, and a reopened store reproduces values and history. No performance or Windows compatibility claim is made without measurements. The initial core-overhead budget to measure during UI integration is below 5 ms per operation excluding backend and storage I/O, with no idle resident process; this is a budget, not a benchmark result.
+This increment is accepted when all Linux tests and lint checks pass, the MSVC all-target compile-check passes, protected and privileged tests prove no unapproved backend call occurs, migration preserves valid v1 values without rewriting invalid files, and a reopened store reproduces values and history. No performance or Windows compatibility claim is made without measurements. The initial core-overhead budget to measure during UI integration is below 5 ms per operation excluding backend and storage I/O, with no idle resident process; this is a budget, not a benchmark result.
