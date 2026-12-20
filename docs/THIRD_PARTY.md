@@ -7,3 +7,6 @@ Clean-room safe-extraction library written for LyfeOS; no upstream code copied. 
 ## JARVIS prototype inventory
 
 The clean-room JARVIS prototype imports no upstream application, inference, ASR or TTS code/assets. Its locked Rust dependency license metadata and provenance limits are recorded in [apps/jarvis/THIRD_PARTY.md](../apps/jarvis/THIRD_PARTY.md). That inventory is not a completed legal audit or generated SBOM; distribution requires notice and license review.
+
+## App audits
+- [Preview](../apps/preview/DEPENDENCIES.md): clean-room bounded text, Markdown, JSON, image, and archive-listing parsers; exact crate versions and checksums are pinned in `apps/preview/Cargo.lock`.
