@@ -1,6 +1,6 @@
 #![cfg(feature = "test-workers")]
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use automation_core::Value;
 use automation_core::{
     Action, ActionError, ActionId, ActionKind, ActionPolicy, ActionPreview, Approval, Core,
@@ -8,15 +8,15 @@ use automation_core::{
 };
 use std::sync::Arc;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use std::fs;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use std::path::{Path, PathBuf};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use std::sync::atomic::{AtomicU64, Ordering};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use std::thread;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use std::time::{Duration, Instant};
 
 struct FakePolicy {
@@ -129,7 +129,18 @@ fn process_worker_without_a_response_fails_safely() {
 #[cfg(target_os = "linux")]
 #[test]
 fn emergency_stop_kills_the_worker_process_group() {
-    let directory = TestDirectory::new("process-group");
+    assert_emergency_stop_kills_worker_tree("process-group");
+}
+
+#[cfg(windows)]
+#[test]
+fn emergency_stop_kills_the_worker_job_object() {
+    assert_emergency_stop_kills_worker_tree("job-object");
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn assert_emergency_stop_kills_worker_tree(label: &str) {
+    let directory = TestDirectory::new(label);
     let pid_path = directory.path.join("pids");
     let core = core("fake.block");
     let plan = plan(action("action-1", "fake.block").with_input(
@@ -156,12 +167,12 @@ fn emergency_stop_kills_the_worker_process_group() {
     wait_for_process_exit(pids.1);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 struct TestDirectory {
     path: PathBuf,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 impl TestDirectory {
     fn new(label: &str) -> Self {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -175,14 +186,14 @@ impl TestDirectory {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 impl Drop for TestDirectory {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.path);
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn wait_for_pids(path: &Path) -> Result<(u32, u32), String> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -218,6 +229,37 @@ fn wait_for_process_exit(pid: u32) {
                 }
             }
             Err(_) => return,
+        }
+        if Instant::now() >= deadline {
+            panic!("process {pid} is still running after emergency stop");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(windows)]
+fn wait_for_process_exit(pid: u32) {
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+    };
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let exited = unsafe {
+            let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+            if process.is_null() {
+                GetLastError() == ERROR_INVALID_PARAMETER
+            } else {
+                let result = WaitForSingleObject(process, 0);
+                CloseHandle(process);
+                result == WAIT_OBJECT_0
+            }
+        };
+        if exited {
+            return;
         }
         if Instant::now() >= deadline {
             panic!("process {pid} is still running after emergency stop");

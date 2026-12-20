@@ -1,0 +1,60 @@
+name: Automation
+
+on:
+  pull_request:
+    paths:
+      - "apps/automation/**"
+      - "docs/automation/**"
+      - "docs/THIRD_PARTY.md"
+      - ".github/workflows/automation.yml"
+  push:
+    branches:
+      - "vibe/automation-workers-*"
+    paths:
+      - "apps/automation/**"
+      - "docs/automation/**"
+      - "docs/THIRD_PARTY.md"
+      - ".github/workflows/automation.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/automation
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+          rustup target add x86_64-pc-windows-msvc
+      - name: Format
+        run: cargo fmt -- --check
+      - name: Test
+        run: cargo test --locked --features test-workers
+      - name: Clippy
+        run: cargo clippy --locked --features test-workers --all-targets -- -D warnings
+      - name: MSVC compile check
+        run: cargo check --locked --target x86_64-pc-windows-msvc --features test-workers --all-targets
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: apps/automation
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install Rust
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+      - name: Test
+        run: cargo test --locked --features test-workers -- --test-threads=1
+      - name: Clippy
+        run: cargo clippy --locked --features test-workers --all-targets -- -D warnings

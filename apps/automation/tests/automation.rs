@@ -670,3 +670,20 @@ fn jarvis_adapter_proposes_dry_runs_without_executing() {
         .iter()
         .any(|entry| entry.event == AuditEvent::RunStarted));
 }
+
+#[test]
+fn dry_run_text_includes_reasons_permissions_previews_and_undo_notes() {
+    let fixture = Fixture::new(vec![("known", Behavior::Success)]);
+    let plan = plan(vec![action("action-1", "known")]);
+    let report = fixture.api.dry_run(&plan).unwrap();
+
+    let text = report.render_text();
+
+    assert!(text.contains("Plan: plan-1"));
+    assert!(text.contains("Reason for action-1"));
+    assert!(text.contains("Permission: capability:known:resource:known"));
+    assert!(text.contains("Summary: Fake action action-1"));
+    assert!(text.contains("Undo: Fake actions have no side effects to undo."));
+    assert!(text.contains("ALLOWED"));
+    assert!(fixture.calls().is_empty());
+}

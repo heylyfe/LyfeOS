@@ -1,8 +1,9 @@
 use automation_core::{
-    Action, ActionDecision, ActionError, ActionId, ActionKind, ActionOutput, ActionPolicy,
-    ActionWorker, Approval, BuiltinPolicy, CancellationToken, Core, ExplicitConsent, IssueCode,
-    MemoryAuditLog, Permission, Plan, ProcessWorkerLauncher, RunStatus, Trigger, Value,
-    WorkerLauncher, BUILTIN_ACTION_KINDS, COPY_ACTION_KIND, MOVE_ACTION_KIND, OPEN_ACTION_KIND,
+    verify_undo, Action, ActionDecision, ActionError, ActionId, ActionKind, ActionOutput,
+    ActionPolicy, ActionWorker, Approval, BuiltinPolicy, CancellationToken, Core, ExplicitConsent,
+    IssueCode, MemoryAuditLog, Permission, Plan, ProcessWorkerLauncher, RunStatus, Trigger,
+    UndoOperation, Value, WorkerLauncher, BUILTIN_ACTION_KINDS, COPY_ACTION_KIND, MOVE_ACTION_KIND,
+    OPEN_ACTION_KIND,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -228,6 +229,21 @@ fn copy_runs_in_the_real_worker_without_changing_the_source() {
     assert_eq!(report.status, RunStatus::Succeeded, "{:?}", report.error);
     assert_eq!(fs::read(&destination).unwrap(), b"payload");
     assert_eq!(fs::read(&source).unwrap(), b"payload");
+    let receipt = report.actions[0]
+        .output
+        .as_ref()
+        .unwrap()
+        .undo
+        .as_ref()
+        .unwrap();
+    assert_eq!(receipt.operation, UndoOperation::Copy);
+    assert_eq!(receipt.source_sha256, receipt.destination_sha256);
+    assert!(verify_undo(receipt)
+        .unwrap()
+        .message
+        .contains("identities verified"));
+    assert!(destination.exists());
+    assert!(source.exists());
 }
 
 #[test]
@@ -244,6 +260,74 @@ fn move_runs_in_the_real_worker_without_overwriting() {
 
     assert_eq!(report.status, RunStatus::Succeeded, "{:?}", report.error);
     assert!(!source.exists());
+    assert_eq!(fs::read(&destination).unwrap(), b"payload");
+    let receipt = report.actions[0]
+        .output
+        .as_ref()
+        .unwrap()
+        .undo
+        .as_ref()
+        .unwrap();
+    assert_eq!(receipt.operation, UndoOperation::Move);
+    assert!(verify_undo(receipt)
+        .unwrap()
+        .message
+        .contains("original source is absent"));
+    assert!(!source.exists());
+    assert!(destination.exists());
+}
+
+#[test]
+fn undo_verification_stops_when_copy_content_changes() {
+    let directory = TestDirectory::new("undo-copy-changed");
+    let source = directory.source();
+    let folder = directory.folder();
+    let destination = folder.join("source.txt");
+    let core = process_core();
+    let plan = plan(action(COPY_ACTION_KIND, &source, Some(&folder)));
+    let approval = approve(&core, &plan);
+    let report = core.api().start(approval).unwrap().wait();
+    let receipt = report.actions[0]
+        .output
+        .as_ref()
+        .unwrap()
+        .undo
+        .as_ref()
+        .unwrap()
+        .clone();
+    fs::write(&destination, b"changed").unwrap();
+
+    let error = verify_undo(&receipt).unwrap_err();
+
+    assert!(error.to_string().contains("identity mismatch"));
+    assert_eq!(fs::read(&destination).unwrap(), b"changed");
+    assert_eq!(fs::read(&source).unwrap(), b"payload");
+}
+
+#[test]
+fn undo_verification_stops_when_move_source_reappears() {
+    let directory = TestDirectory::new("undo-move-source-exists");
+    let source = directory.source();
+    let folder = directory.folder();
+    let destination = folder.join("source.txt");
+    let core = process_core();
+    let plan = plan(action(MOVE_ACTION_KIND, &source, Some(&folder)));
+    let approval = approve(&core, &plan);
+    let report = core.api().start(approval).unwrap().wait();
+    let receipt = report.actions[0]
+        .output
+        .as_ref()
+        .unwrap()
+        .undo
+        .as_ref()
+        .unwrap()
+        .clone();
+    fs::write(&source, b"new").unwrap();
+
+    let error = verify_undo(&receipt).unwrap_err();
+
+    assert!(error.to_string().contains("already exists"));
+    assert_eq!(fs::read(&source).unwrap(), b"new");
     assert_eq!(fs::read(&destination).unwrap(), b"payload");
 }
 
@@ -302,4 +386,26 @@ fn every_builtin_rejects_changed_exact_permissions() {
         ));
     }
     assert_eq!(launches.load(Ordering::SeqCst), 0);
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires explicit owner opt-in and a trusted text file"]
+fn owner_open_default_app() {
+    let path = std::env::var("AUTOMATION_OWNER_OPEN_FILE")
+        .expect("set AUTOMATION_OWNER_OPEN_FILE to a trusted plain text file");
+    let source = PathBuf::from(path);
+    let before = fs::read(&source).unwrap();
+    let core = process_core();
+    let plan = plan(action(OPEN_ACTION_KIND, &source, None));
+    let ids = vec![plan.actions[0].id.clone()];
+    let approval = core
+        .approval_authority()
+        .approve(&plan, &ids, ExplicitConsent::new("owner-manual-test"))
+        .unwrap();
+
+    let report = core.api().start(approval).unwrap().wait();
+
+    assert_eq!(report.status, RunStatus::Succeeded, "{:?}", report.error);
+    assert_eq!(fs::read(source).unwrap(), before);
 }

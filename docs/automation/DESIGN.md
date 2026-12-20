@@ -1,6 +1,6 @@
 # Automation core design
 
-Status: headless core prototype with isolated workers and three built-in file actions. JARVIS can propose dry runs only. No desktop automation, general shell, network access, elevation, or autonomous execution is included.
+Status: headless core prototype with isolated workers, three built-in file actions, shareable dry-run-only recipes, and identity-checked undo receipts. JARVIS can propose dry runs only. No desktop automation, general shell, network access, elevation, or autonomous execution is included.
 
 ## Goal and non-goals
 
@@ -24,7 +24,7 @@ Children inherit the host user's operating-system privileges. Exact-resource per
 
 A `Plan` has a stable ID, name, trigger, and bounded `Vec<Action>`. Each `Action` contains an ID, registered kind, exact `Permission`, typed `Value` inputs, and a human-readable reason. Limits remain 32 actions, 32 input fields, 32 collection items, four input levels, and 4096 characters per text value.
 
-`AutomationApi::dry_run` calls only side-effect-free `ActionPolicy` methods. It never calls `WorkerLauncher::launch`. Every planned action appears in order with its complete input, reason, requested permission, allow/deny decision, and, when valid, an `ActionPreview` containing a summary and undo notes. Global issues cover the plan, trigger, active run, and emergency stop. An allowed report still requires explicit approval.
+`AutomationApi::dry_run` calls only side-effect-free `ActionPolicy` methods. It never calls `WorkerLauncher::launch`. Every planned action appears in order with its complete input, reason, requested permission, allow/deny decision, and, when valid, an `ActionPreview` containing a summary and undo notes. `DryRunReport::render_text` formats those details for people and JARVIS reviewers without launching work. Global issues cover the plan, trigger, active run, and emergency stop. An allowed report still requires explicit approval.
 
 ## Policies, permissions, and approval
 
@@ -50,7 +50,7 @@ This is capability separation, not a sandbox. An out-of-process JARVIS connectio
 
 Every approved side-effecting action uses one new child process. In-process `ActionHandler` dispatch has been removed. The host explicitly supplies the worker executable path; the core does not search for or download executables. `automation-worker` is the production built-in worker. `automation-fake-worker` exists only with the `test-workers` feature.
 
-The protocol is one versioned JSON request and one JSON response per child, over stdin/stdout, with a 64 KiB message cap. A request contains only the protocol version and one typed `Action`. Responses contain either `ActionOutput` or an error string. Stderr is null. Protocol/setup failures kill the child and fail the action.
+The protocol is one versioned JSON request and one JSON response per child, over stdin/stdout, with a 64 KiB message cap. A request contains only the protocol version and one typed `Action`. Responses contain either `ActionOutput` or an error string. Stderr is null. Protocol/setup failures kill the child and fail the action. Trusted workers must respond before exiting and must not share protocol handles with descendants. If a worker exits without a response while a descendant keeps stdout open, missing-response detection can block until cancellation; this known limitation is not claimed to be safe.
 
 ### Windows
 
@@ -76,11 +76,17 @@ All built-ins reject extra or missing inputs, non-regular sources, symlink sourc
 
 | Action | Inputs | Exact resource | Behavior and dry-run/undo notes |
 |---|---|---|---|
-| `builtin.file.copy` | `source`, `folder` | `file.copy` with `[canonical source, canonical destination]` | Creates the destination with `create_new`, copies bytes, and calls `sync_all`. Source is unchanged. Normal copy/sync errors remove the new partial file; a hard kill can leave a partial file. Preview says to verify identity/content before deleting only the new destination. |
-| `builtin.file.move` | `source`, `folder` | `file.move` with `[canonical source, canonical destination]` | Uses `hard_link` followed by source unlink, requiring same-filesystem hard-link support and preventing overwrite races. Cross-filesystem moves fail. A kill or source-unlink failure can leave both names. Preview says to verify identity before moving back or removing either name. |
+| `builtin.file.copy` | `source`, `folder` | `file.copy` with `[canonical source, canonical destination]` | Creates the destination with `create_new`, copies bytes, and calls `sync_all`. Source is unchanged. Normal copy/sync errors remove the new partial file; a hard kill can leave a partial file. Source and destination SHA-256 hashes must match before a receipt is issued. `sync_all` on the file is not a directory-sync or crash-transaction guarantee. |
+| `builtin.file.move` | `source`, `folder` | `file.move` with `[canonical source, canonical destination]` | Uses `hard_link` followed by source unlink, requiring same-filesystem hard-link support and preventing overwrite races. Cross-filesystem moves fail. A kill or source-unlink failure can leave both names. Source and destination SHA-256 hashes are compared before a receipt is issued; hashing failure or a content change is reported as an uncertain completed move. |
 | `builtin.file.open` | `path` | `file.open` with `[canonical source]` | Uses `ShellExecuteW` on Windows and direct `xdg-open` execution on Linux, without a command shell. Preview warns about macros/add-ins and external effects. There is no reliable automatic undo; close the app and manually reverse app-side changes. Only trusted files should be opened. |
 
-The open action is dry-run tested only; tests never open a real application. Copy and move execution tests use temporary files and the real child worker.
+Automated tests never open a real application. An ignored Windows owner test opens a plain text file only when the owner explicitly sets its environment opt-in. Copy and move execution tests use temporary files and the real child worker.
+
+## Recipes and undo receipts
+
+`Recipe` wraps a typed `Plan` in the `automation-recipe` version 1 envelope documented in `RESEARCH.md`. Import caps input at 64 KiB, rejects unknown envelope fields and unsupported versions, and returns only a plan for dry-run review. Recipes contain no approvals or secrets and have no execute method. Export is not signing; absolute resources and policy results must be reviewed on the destination PC.
+
+Copy and move outputs can contain an `UndoReceipt` with action ID, operation, exact paths, SHA-256 identities, and manual instructions. `verify_undo` is read-only: copy requires both recorded identities to match; move requires the destination identity to match and the original source to be absent. Relative paths, symlinks, changed content, and unexpected files stop verification. Receipts are unsigned and must be reviewed as untrusted data. Verification is not approval and never deletes or moves a file; any future undo executor requires a new dry-run, exact permission, isolated worker, and audit trail. See `RESEARCH.md` for the full model.
 
 ## Audit log
 
@@ -93,9 +99,9 @@ Direct dependencies are exactly pinned; `Cargo.lock` records the complete depend
 From `apps/automation`:
 
 ```text
-cargo test --features test-workers
-cargo clippy --features test-workers --all-targets -- -D warnings
-cargo check --target x86_64-pc-windows-msvc --features test-workers --all-targets
+cargo test --locked --features test-workers
+cargo clippy --locked --features test-workers --all-targets -- -D warnings
+cargo check --locked --target x86_64-pc-windows-msvc --features test-workers --all-targets
 ```
 
-The 27 tests cover the original engine guarantees, compile-time and runtime JARVIS restrictions, built-in previews and exact permissions, real child-process copy/move in temporary directories, fake-worker success/failure/missing responses, and Linux process-group killing of a fake worker and its grandchild. Windows Job Object code is MSVC compile-checked but still requires native Windows runtime tests. The cross-check does not link or certify a Windows executable.
+The 34 Linux tests cover the original engine guarantees, JARVIS restrictions, text rendering, built-in previews and exact permissions, real child-process copy/move, undo receipt verification, recipe round trips and tamper rejection, fake-worker success/failure/missing responses, and Linux process-group killing of a fake worker and its grandchild. MSVC compile checks pass. A native Windows Job Object test and an ignored owner-open test are included, but no native Windows result is claimed until CI or the owner checklist actually runs them. The cross-check does not link or certify a Windows executable. `.github/workflows/automation.yml` defines the Linux and native Windows jobs; its results are reported separately rather than assumed.

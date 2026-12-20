@@ -322,12 +322,79 @@ impl DryRunReport {
                 .iter()
                 .all(|action| action.decision == ActionDecision::Allowed)
     }
+
+    pub fn render_text(&self) -> String {
+        let mut output = format!(
+            "Plan: {}\nTrigger: {} ({})\nIssues:\n",
+            self.plan_id, self.trigger.name, self.trigger.id
+        );
+        if self.issues.is_empty() {
+            output.push_str("- none\n");
+        } else {
+            for issue in &self.issues {
+                output.push_str(&format!("- {:?}: {}\n", issue.code, issue.message));
+            }
+        }
+        output.push_str("Actions:\n");
+        if self.actions.is_empty() {
+            output.push_str("- none\n");
+        }
+        for planned in &self.actions {
+            let decision = match &planned.decision {
+                ActionDecision::Allowed => "ALLOWED".to_owned(),
+                ActionDecision::Denied(issue) => {
+                    format!("DENIED ({:?}): {}", issue.code, issue.message)
+                }
+            };
+            output.push_str(&format!(
+                "{}. {} ({}): {}\n   Reason: {}\n   Permission: {}:{}\n",
+                planned.index + 1,
+                planned.action.id,
+                planned.action.kind,
+                decision,
+                planned.action.reason,
+                planned.action.permission.capability,
+                planned.action.permission.resource
+            ));
+            if let Some(preview) = &planned.preview {
+                output.push_str(&format!(
+                    "   Summary: {}\n   Undo: {}\n",
+                    preview.summary, preview.undo_notes
+                ));
+            } else {
+                output.push_str(
+                    "   Summary: No preview available.\n   Undo: No undo notes available.\n",
+                );
+            }
+        }
+        output
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UndoOperation {
+    Copy,
+    Move,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct UndoReceipt {
+    pub action_id: ActionId,
+    pub operation: UndoOperation,
+    pub source: String,
+    pub destination: String,
+    pub source_sha256: String,
+    pub destination_sha256: String,
+    pub instructions: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ActionOutput {
     pub value: Option<Value>,
     pub message: String,
+    #[serde(default)]
+    pub undo: Option<UndoReceipt>,
 }
 
 impl ActionOutput {
@@ -335,6 +402,7 @@ impl ActionOutput {
         Self {
             value: None,
             message: message.into(),
+            undo: None,
         }
     }
 
@@ -342,7 +410,13 @@ impl ActionOutput {
         Self {
             value: Some(value),
             message: String::new(),
+            undo: None,
         }
+    }
+
+    pub fn with_undo(mut self, receipt: UndoReceipt) -> Self {
+        self.undo = Some(receipt);
+        self
     }
 }
 

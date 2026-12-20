@@ -1,7 +1,7 @@
 use automation_core::protocol::{read_request, write_response, WorkerResponse};
 use automation_core::{ActionError, ActionOutput, Value};
 use std::io;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use std::process::{Command, Stdio};
 
 fn main() {
@@ -51,7 +51,21 @@ fn block(pid_file: Option<&Value>) {
         let _ = grandchild.wait();
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    if let Some(Value::Text(path)) = pid_file {
+        let mut grandchild = Command::new("ping")
+            .args(["-n", "60", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("fake grandchild should start");
+        std::fs::write(path, format!("{} {}", std::process::id(), grandchild.id()))
+            .expect("fake worker should write process IDs");
+        let _ = grandchild.wait();
+    }
+
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = pid_file;
     }
