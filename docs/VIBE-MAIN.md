@@ -17,7 +17,7 @@
 | #26 | Resource Engine design | `5576fce` | Yes |
 | #25 | Packages source core and refresh cache | `f8967d5` | Yes |
 | #24 | UI framework evaluation | `d41979b` | Yes |
-| #23 | Preview: design, isolated workers, Office/SVG | `0866cb8` | **No.** This head fails its own CI on Windows: `svg_is_rasterized_to_bounded_straight_alpha_rgba` and `huge_svg_dimensions_are_rejected_before_allocation` panic ([job](https://github.com/heylyfe/LyfeOS/actions/runs/50637847345/job/156253994493)). vibe/main keeps the earlier Preview head `4f643de`. Merge again once the SVG fix lands. |
+| #23 | Preview: design, isolated workers, Office/SVG, PDF | `f654a96` | **No.** Its CI failed twice on Windows at `0866cb8` (`svg_is_rasterized_to_bounded_straight_alpha_rgba` and `huge_svg_dimensions_are_rejected_before_allocation` panic, [job](https://github.com/heylyfe/LyfeOS/actions/runs/50640233728/job/156261175661)). The newer head `f654a96` adds PDF preview but does not touch the SVG code or tests, so the failure still stands. vibe/main keeps the earlier Preview head `4f643de`. Merge again once the SVG fix lands. |
 | #22 | Clipboard popup, pins, shared theming | `17ce9ff` | Yes |
 | #21 | Packages spec | `cc2dd93` | Yes |
 | #20 | Storage/Search/Explorer review fixes | `195272a` | Yes |
@@ -64,7 +64,7 @@
 | 21 | PR #28 | `vibe/packages-update-check-c2378f` | `7601f26` | `c01b5a0` | Packages update checks and dry-run plans |
 | 22 | PR #29 | `vibe/resource-engine-core-62ac8b` | `397c18b` | `e24702a` | `apps/resource-engine`, its own `resource-engine.yml` workflow |
 
-PR #13 and PR #15 had no new commits since the first pass. PR #23's new head was skipped (see the table above).
+PR #13 and PR #15 had no new commits since the first pass. PR #23's new heads (`0866cb8`, then `f654a96`) were skipped (see the table above).
 
 In the first pass, PR #25, Clipboard and Preview were requested after the first merges were done, so they were merged on top instead of rewriting history. They touch only their own folders (plus one line in `docs/THIRD_PARTY.md`), so the order makes no difference to the result.
 
