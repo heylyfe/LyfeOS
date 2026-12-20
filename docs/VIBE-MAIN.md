@@ -208,6 +208,8 @@ The JARVIS Core merged is PR #13 head **`409a001`**. If the Core chat pushes its
 
 ## CI minutes
 
+**Windows CI is paused (2026-12-20, 18:27 UTC).** Marie's GitHub Actions allowance reached 100%. Until she says otherwise, no CI run is started on vibe/main or on the side branch, by hand or otherwise. Later passes are checked locally only: `cargo test --locked`, `cargo clippy --all-targets`, and `cargo check --target x86_64-pc-windows-msvc` where the crate allows it. That is a compile check, not a Windows test result. Each later pass's table says which checks ran. Preview (PR #23) can't be merged while CI is paused, because its failures only show up on Windows.
+
 Marie's GitHub Actions allowance reached 90% on 2026-12-20. From the eighth pass on, vibe/main gets one full CI run per pass, after the last merge; documentation-only commits use `[skip ci]`, and heads that have not changed are not re-tested. Since PR #48, pushes to vibe/main start no workflow at all; the end-of-pass run is started by hand with `workflow_dispatch` on `rust.yml` and `crates: all` (about 55 billed minutes), plus the per-app workflows only for crates that changed in that pass. New crates go into the `CRATES` JSON list in `rust.yml`; the hygiene job fails if one is missing. A crate entry can also carry `"features"`: the job then runs a second `cargo test --features ...` step. Since the ninth pass, Automation runs with `test-workers,network-trigger` and Resource Engine with `network-adapter`, so the one full run also covers PR #49's optional features. Network's gaming scenarios are plain tests, so they need no extra step.
 
 ## Changes made only on vibe/main
