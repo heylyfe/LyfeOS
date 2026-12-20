@@ -1,0 +1,17 @@
+{
+  "Data": {
+    "Items": [
+      {
+        "PackageIdentifier": "Microsoft.PowerShell",
+        "DefaultLocale": {
+          "PackageName": "Microsoft PowerShell",
+          "Publisher": "Microsoft"
+        },
+        "Versions": [
+          { "PackageVersion": "7.5.0" }
+        ],
+        "Source": "winget"
+      }
+    ]
+  }
+}

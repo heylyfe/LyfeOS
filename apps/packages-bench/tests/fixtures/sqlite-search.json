@@ -1,0 +1,11 @@
+[
+  {
+    "id": "Microsoft.PowerShell",
+    "name": "Microsoft PowerShell",
+    "available_version": "7.5.0",
+    "source": "winget",
+    "publisher": "",
+    "current_version": "",
+    "update_available": 0
+  }
+]

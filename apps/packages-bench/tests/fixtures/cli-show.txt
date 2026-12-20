@@ -1,0 +1,4 @@
+Found Microsoft PowerShell [Microsoft.PowerShell]
+Version: 7.5.0
+Publisher: Microsoft
+Source: winget

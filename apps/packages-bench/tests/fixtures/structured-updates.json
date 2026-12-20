@@ -1,0 +1,23 @@
+{
+  "rows": [
+    {
+      "id": "Microsoft.PowerShell",
+      "name": "Microsoft PowerShell",
+      "current_version": "7.4.6",
+      "available_version": "7.5.0",
+      "source": "winget",
+      "publisher": "Microsoft",
+      "update_available": true
+    },
+    {
+      "id": "Git.Git",
+      "name": "Git",
+      "current_version": "2.48.1",
+      "available_version": "2.48.1",
+      "source": "winget",
+      "publisher": "Git Community",
+      "update_available": false
+    }
+  ],
+  "detail": "fixture-updates"
+}
