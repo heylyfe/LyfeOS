@@ -13,7 +13,9 @@ use std::{
 
 use serde_json::{json, Map, Value};
 
+mod schema;
 mod streaming;
+use schema::intent_grammar;
 use streaming::{parse_chat_stream, FirstTokenParser};
 
 use crate::{
@@ -37,6 +39,12 @@ pub enum LlamaDevice {
     Auto,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IntentSchemaMode {
+    Legacy,
+    Gbnf,
+}
+
 #[derive(Clone, Debug)]
 pub struct LlamaServerConfig {
     pub server_binary: PathBuf,
@@ -54,6 +62,7 @@ pub struct LlamaServerConfig {
     pub measure_first_token: bool,
     pub prompt_cache: bool,
     pub cache_ram_mib: usize,
+    pub intent_schema_mode: IntentSchemaMode,
 }
 
 impl LlamaServerConfig {
@@ -79,6 +88,7 @@ impl LlamaServerConfig {
             measure_first_token: false,
             prompt_cache: true,
             cache_ram_mib: 64,
+            intent_schema_mode: IntentSchemaMode::Gbnf,
         }
     }
 
@@ -638,7 +648,7 @@ impl ModelProvider for LlamaServerProvider {
                 ));
             }
             self.ensure_running()?;
-            let mut body = completion_request(request, &self.config, schema_override.as_ref());
+            let mut body = completion_request(request, &self.config, schema_override.as_ref())?;
             let streaming = self.config.measure_first_token;
             if streaming {
                 body["stream"] = json!(true);
@@ -890,7 +900,7 @@ fn completion_request(
     request: &ModelRequest,
     config: &LlamaServerConfig,
     schema_override: Option<&Value>,
-) -> Value {
+) -> Result<Value> {
     let tools = request.tools.iter().map(tool_json).collect::<Vec<_>>();
     let mut instruction = if request.allow_escalation {
         "Priority rule: when the user mentions 'escalate' or 'specialist', select type escalate, not tool_call. Otherwise follow the required fields for the selected intent. Use only listed tools and never invent a tool name.".to_string()
@@ -951,7 +961,7 @@ fn completion_request(
         "role": "user",
         "content": format!("Language: {}\nInput:\n{}", request.language, request.input)
     }));
-    json!({
+    let mut body = json!({
         "messages": messages,
         "stream": false,
         "id_slot": 0,
@@ -961,18 +971,38 @@ fn completion_request(
         "top_k": 20,
         "top_p": 0.8,
         "n_predict": config.max_output_tokens.min(request.max_output_bytes.max(1) / 4).max(1),
-        "chat_template_kwargs": {"enable_thinking": false},
-        "response_format": {
+        "chat_template_kwargs": {"enable_thinking": false}
+    });
+    if let Some(schema) = schema_override {
+        body["response_format"] = json!({
             "type": "json_schema",
             "json_schema": {
-                "name": "jarvis_intent",
+                "name": "jarvis_intent_repair",
                 "strict": true,
-                "schema": schema_override.cloned().unwrap_or_else(|| {
-                    intent_schema(request.allow_escalation, &request.tools)
-                })
+                "schema": schema
+            }
+        });
+    } else {
+        match config.intent_schema_mode {
+            IntentSchemaMode::Legacy => {
+                body["response_format"] = json!({
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "jarvis_intent",
+                        "strict": true,
+                        "schema": intent_schema(request.allow_escalation, &request.tools)
+                    }
+                });
+            }
+            IntentSchemaMode::Gbnf => {
+                body["grammar"] = json!(intent_grammar(
+                    request.allow_escalation,
+                    &request.tools
+                )?);
             }
         }
-    })
+    }
+    Ok(body)
 }
 
 fn tool_json(tool: &ToolDefinition) -> Value {

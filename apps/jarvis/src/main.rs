@@ -13,9 +13,9 @@ use jarvis_core::{
         SearchResult,
     },
     model::mock::ScriptedProvider,
-    CancelSource, CoreError, ForegroundClass, JarvisBuilder, JarvisCore, LlamaServerConfig,
-    LlamaServerProvider, MemoryStore, ModelRole, ModelSpec, PermissionPolicy, ResourcePolicy,
-    ResourceSample, Result, TurnResult,
+    CancelSource, CoreError, ForegroundClass, IntentSchemaMode, JarvisBuilder, JarvisCore,
+    LlamaServerConfig, LlamaServerProvider, MemoryStore, ModelRole, ModelSpec, PermissionPolicy,
+    ResourcePolicy, ResourceSample, Result, TurnResult,
 };
 
 #[derive(Default)]
@@ -41,6 +41,7 @@ struct LlamaOptions {
     context_tokens: usize,
     prompt_cache: bool,
     cache_ram_mib: usize,
+    intent_schema_mode: IntentSchemaMode,
 }
 
 impl Default for LlamaOptions {
@@ -55,6 +56,7 @@ impl Default for LlamaOptions {
             context_tokens: 4096,
             prompt_cache: true,
             cache_ram_mib: 64,
+            intent_schema_mode: IntentSchemaMode::Gbnf,
         }
     }
 }
@@ -216,6 +218,7 @@ fn register_llama_model(
     config.threads = options.threads;
     config.prompt_cache = options.prompt_cache;
     config.cache_ram_mib = options.cache_ram_mib;
+    config.intent_schema_mode = options.intent_schema_mode;
     builder.register_model(
         ModelSpec {
             id: id.to_string(),
@@ -468,6 +471,16 @@ fn parse_options() -> Result<Option<Options>> {
                     CoreError::InvalidInput("--cache-ram-mib needs an integer".to_string())
                 })?;
             }
+            "--legacy-intent-schema" => {
+                let llama = options.llama.get_or_insert_with(LlamaOptions::default);
+                llama.configured = true;
+                llama.intent_schema_mode = IntentSchemaMode::Legacy;
+            }
+            "--gbnf-intent-schema" => {
+                let llama = options.llama.get_or_insert_with(LlamaOptions::default);
+                llama.configured = true;
+                llama.intent_schema_mode = IntentSchemaMode::Gbnf;
+            }
             "--specialist-llama-server" => {
                 let llama = options
                     .specialist_llama
@@ -549,6 +562,20 @@ fn parse_options() -> Result<Option<Options>> {
                     )
                 })?;
             }
+            "--specialist-legacy-intent-schema" => {
+                let llama = options
+                    .specialist_llama
+                    .get_or_insert_with(LlamaOptions::specialist);
+                llama.configured = true;
+                llama.intent_schema_mode = IntentSchemaMode::Legacy;
+            }
+            "--specialist-gbnf-intent-schema" => {
+                let llama = options
+                    .specialist_llama
+                    .get_or_insert_with(LlamaOptions::specialist);
+                llama.configured = true;
+                llama.intent_schema_mode = IntentSchemaMode::Gbnf;
+            }
             "--help" | "-h" => return Ok(None),
             _ => return Err(CoreError::InvalidInput(format!("Unknown argument '{arg}'"))),
         }
@@ -580,7 +607,7 @@ fn next_value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<Str
 fn print_usage() {
     println!("jarvis [--demo] [--allow-root ABSOLUTE_PATH]... [--enable-write] [--enable-launch] [--once TEXT]");
     println!("       [--memory-file PATH] [--resident-budget-bytes N]");
-    println!("       [--llama-server PATH --llama-model PATH --api-key-file PATH [--port N] [--threads N] [--context-tokens N] [--cache-ram-mib N] [--no-prompt-cache]]");
-    println!("       [--specialist-llama-server PATH --specialist-llama-model PATH --specialist-api-key-file PATH [--specialist-port N] [--specialist-threads N] [--specialist-context-tokens N] [--specialist-cache-ram-mib N] [--specialist-no-prompt-cache]]");
+    println!("       [--llama-server PATH --llama-model PATH --api-key-file PATH [--port N] [--threads N] [--context-tokens N] [--cache-ram-mib N] [--no-prompt-cache] [--legacy-intent-schema | --gbnf-intent-schema]]");
+    println!("       [--specialist-llama-server PATH --specialist-llama-model PATH --specialist-api-key-file PATH [--specialist-port N] [--specialist-threads N] [--specialist-context-tokens N] [--specialist-cache-ram-mib N] [--specialist-no-prompt-cache] [--specialist-legacy-intent-schema | --specialist-gbnf-intent-schema]]");
     println!("Specialist flags require primary real inference and default to port 9932. Demo adapters are synthetic. Without real inference flags, --demo also uses a scripted model. Write and launch always require confirmation.");
 }

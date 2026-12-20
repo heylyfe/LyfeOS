@@ -5,8 +5,8 @@ use std::{
 };
 
 use jarvis_core::{
-    CancelToken, CoreError, JarvisCore, LlamaServerConfig, LlamaServerProvider, ModelProvider,
-    ModelRequest, ModelRole, ModelSpec, ResourceUsage, Result, RouteSource,
+    CancelToken, CoreError, IntentSchemaMode, JarvisCore, LlamaServerConfig, LlamaServerProvider,
+    ModelProvider, ModelRequest, ModelRole, ModelSpec, ResourceUsage, Result, RouteSource,
 };
 
 fn required_path(name: &str) -> Result<PathBuf> {
@@ -36,6 +36,20 @@ fn env_usize(name: &str, default: usize) -> Result<usize> {
             .map_err(|_| CoreError::InvalidInput(format!("{name} must be an integer"))),
         Err(env::VarError::NotPresent) => Ok(default),
         Err(error) => Err(CoreError::InvalidInput(format!("{name}: {error}"))),
+    }
+}
+
+fn env_schema_mode() -> Result<IntentSchemaMode> {
+    match env::var("JARVIS_TEST_SCHEMA_MODE") {
+        Ok(value) if value == "legacy" => Ok(IntentSchemaMode::Legacy),
+        Ok(value) if value == "gbnf" => Ok(IntentSchemaMode::Gbnf),
+        Ok(value) => Err(CoreError::InvalidInput(format!(
+            "JARVIS_TEST_SCHEMA_MODE must be legacy or gbnf, not '{value}'"
+        ))),
+        Err(env::VarError::NotPresent) => Ok(IntentSchemaMode::Gbnf),
+        Err(error) => Err(CoreError::InvalidInput(format!(
+            "JARVIS_TEST_SCHEMA_MODE: {error}"
+        ))),
     }
 }
 
@@ -71,6 +85,7 @@ fn config(server: &Path, model: &Path, key_file: &Path, port: u16) -> Result<Lla
     config.measure_first_token = env_enabled("JARVIS_TEST_MEASURE_TTFT");
     config.prompt_cache = env_flag("JARVIS_TEST_PROMPT_CACHE", true);
     config.cache_ram_mib = env_usize("JARVIS_TEST_CACHE_RAM_MIB", 64)?;
+    config.intent_schema_mode = env_schema_mode()?;
     Ok(config)
 }
 
@@ -139,10 +154,11 @@ fn real_cpu_core_escalation_timeout_and_unload() -> Result<()> {
     let specialist_port = port("JARVIS_TEST_SPECIALIST_PORT", 9942)?;
     assert_ne!(primary_port, specialist_port);
     println!(
-        "real_config prompt_cache={} cache_ram_mib={} measure_first_token={}",
+        "real_config prompt_cache={} cache_ram_mib={} measure_first_token={} schema_mode={:?}",
         env_flag("JARVIS_TEST_PROMPT_CACHE", true),
         env_usize("JARVIS_TEST_CACHE_RAM_MIB", 64)?,
-        env_enabled("JARVIS_TEST_MEASURE_TTFT")
+        env_enabled("JARVIS_TEST_MEASURE_TTFT"),
+        env_schema_mode()?
     );
     let model_bytes = std::fs::metadata(&model)
         .map_err(|error| CoreError::InvalidInput(format!("Cannot inspect GGUF: {error}")))?

@@ -10,8 +10,8 @@ use crate::{
     input::detect_language,
     model::parse_model_intent,
     tools::ToolAdapters,
-    CancelToken, CoreError, Language, LlamaServerConfig, LlamaServerProvider, ModelIntent,
-    ModelProvider, ModelRequest, ModelRole, ModelSpec, Result,
+    CancelToken, CoreError, IntentSchemaMode, Language, LlamaServerConfig, LlamaServerProvider,
+    ModelIntent, ModelProvider, ModelRequest, ModelRole, ModelSpec, Result,
 };
 
 use super::{model_system_prompt, JarvisCore};
@@ -248,6 +248,20 @@ fn env_usize(name: &str, default: usize) -> Result<usize> {
     }
 }
 
+fn env_schema_mode() -> Result<IntentSchemaMode> {
+    match env::var("JARVIS_TEST_SCHEMA_MODE") {
+        Ok(value) if value == "legacy" => Ok(IntentSchemaMode::Legacy),
+        Ok(value) if value == "gbnf" => Ok(IntentSchemaMode::Gbnf),
+        Ok(value) => Err(CoreError::InvalidInput(format!(
+            "JARVIS_TEST_SCHEMA_MODE must be legacy or gbnf, not '{value}'"
+        ))),
+        Err(env::VarError::NotPresent) => Ok(IntentSchemaMode::Gbnf),
+        Err(error) => Err(CoreError::InvalidInput(format!(
+            "JARVIS_TEST_SCHEMA_MODE: {error}"
+        ))),
+    }
+}
+
 fn eval_port() -> Result<u16> {
     match env::var("JARVIS_TEST_EVAL_PORT") {
         Ok(value) => value.parse().map_err(|_| {
@@ -271,6 +285,7 @@ fn config(server: &Path, model: &Path, key_file: &Path, port: u16) -> Result<Lla
     config.measure_first_token = env_enabled("JARVIS_TEST_MEASURE_TTFT");
     config.prompt_cache = env_flag("JARVIS_TEST_PROMPT_CACHE", true);
     config.cache_ram_mib = env_usize("JARVIS_TEST_CACHE_RAM_MIB", 64)?;
+    config.intent_schema_mode = env_schema_mode()?;
     Ok(config)
 }
 
@@ -293,8 +308,11 @@ fn real_cpu_tool_visible_intent_evaluation() -> Result<()> {
     };
     let config = config(&server, &model, &key_file, eval_port()?)?;
     println!(
-        "eval_config prompt_cache={} cache_ram_mib={} measure_first_token={}",
-        config.prompt_cache, config.cache_ram_mib, config.measure_first_token
+        "eval_config prompt_cache={} cache_ram_mib={} measure_first_token={} schema_mode={:?}",
+        config.prompt_cache,
+        config.cache_ram_mib,
+        config.measure_first_token,
+        config.intent_schema_mode
     );
     let mut provider = LlamaServerProvider::new(config);
     let cancel = CancelToken::new();
@@ -690,9 +708,10 @@ fn real_cpu_tool_visible_intent_evaluation() -> Result<()> {
     );
 
     println!(
-        "eval_telemetry total_requests={} total_repairs={} usage={:?}",
+        "eval_telemetry total_requests={} total_repairs={} peak_resident_bytes={:?} usage={:?}",
         provider.telemetry().total_requests,
         provider.telemetry().total_repairs,
+        provider.telemetry().peak_resident_bytes,
         provider.usage()
     );
     assert_eq!(summary.prompts, 24);
@@ -700,6 +719,13 @@ fn real_cpu_tool_visible_intent_evaluation() -> Result<()> {
     assert_eq!(summary.response_total, 9);
     assert_eq!(summary.tool_total, 8);
     assert_eq!(PR16_FRENCH_CASES.len(), 4);
+    assert_eq!(summary.errors, 0);
+    assert_eq!(summary.original20_intent_correct, summary.original20_prompts);
+    assert_eq!(summary.intent_correct, summary.prompts);
+    assert_eq!(summary.expected_tool_valid_arguments, summary.tool_total);
+    assert_eq!(summary.escalation_correct, summary.escalation_total);
+    assert_eq!(summary.language_correct, summary.language_total);
+    assert_eq!(pr16_correct, PR16_FRENCH_CASES.len());
     let expected_loads = if reload_each { 28 } else { 1 };
     assert_eq!(provider.telemetry().total_loads, expected_loads);
     println!(

@@ -24,7 +24,8 @@ pub use core::{
 pub use error::{CoreError, Result};
 pub use input::{InputProcessor, Language, ProcessedInput};
 pub use llama_server::{
-    InferenceTelemetry, LlamaDevice, LlamaServerConfig, LlamaServerProvider, LLAMA_CPP_PIN,
+    InferenceTelemetry, IntentSchemaMode, LlamaDevice, LlamaServerConfig, LlamaServerProvider,
+    LLAMA_CPP_PIN,
 };
 pub use memory::{MemoryEntry, MemoryStore};
 pub use model::{

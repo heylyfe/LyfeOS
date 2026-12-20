@@ -1,8 +1,8 @@
 use std::{path::PathBuf, time::Instant};
 
 use jarvis_core::{
-    model::parse_model_intent, CancelToken, CoreError, LlamaServerConfig, LlamaServerProvider,
-    ModelProvider, ModelRequest, ModelRole, ModelSpec, Result,
+    model::parse_model_intent, CancelToken, CoreError, IntentSchemaMode, LlamaServerConfig,
+    LlamaServerProvider, ModelProvider, ModelRequest, ModelRole, ModelSpec, Result,
 };
 
 struct Options {
@@ -47,6 +47,17 @@ fn run() -> Result<()> {
             CoreError::InvalidInput("JARVIS_CACHE_RAM_MIB must be an integer".to_string())
         })?;
     }
+    if let Ok(value) = std::env::var("JARVIS_SCHEMA_MODE") {
+        config.intent_schema_mode = match value.as_str() {
+            "legacy" => IntentSchemaMode::Legacy,
+            "gbnf" => IntentSchemaMode::Gbnf,
+            _ => {
+                return Err(CoreError::InvalidInput(
+                    "JARVIS_SCHEMA_MODE must be legacy or gbnf".to_string(),
+                ))
+            }
+        };
+    }
     let spec = ModelSpec {
         id: "real-inference-benchmark".to_string(),
         role: ModelRole::Core,
@@ -59,6 +70,7 @@ fn run() -> Result<()> {
         config.prompt_cache,
         config.cache_ram_mib,
         config.measure_first_token,
+        config.intent_schema_mode,
     );
     let mut provider = LlamaServerProvider::new(config);
     let cancel = CancelToken::new();
@@ -80,8 +92,8 @@ fn run() -> Result<()> {
     );
     println!("device=cpu; gpu_layers=0; op_offload=disabled");
     println!(
-        "prompt_cache={} cache_ram_mib={} measure_first_token={}",
-        cache_config.0, cache_config.1, cache_config.2
+        "prompt_cache={} cache_ram_mib={} measure_first_token={} schema_mode={:?}",
+        cache_config.0, cache_config.1, cache_config.2, cache_config.3
     );
     println!("vram_measurement=not-applicable-cpu-device-none");
     println!("model_bytes={model_bytes}");
