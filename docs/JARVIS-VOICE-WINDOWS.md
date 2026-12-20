@@ -40,8 +40,9 @@ Result: `alsa-sys 0.4.0` build script failed because `pkg-config`/ALSA metadata 
 |---|---|---|---|
 | WAV, FLAC/Opus decode, resampling, bounded buffer | Automated tests and eight real clips passed | All-target compile-check passed | Windows runtime not verified |
 | Energy VAD and segmentation | Automated tests and real file demos passed | Compile-check only | Energy VAD, not a standalone neural VAD; no device test |
-| Canonical contract and JSONL process transport | 51 default library tests + 11 process integration tests passed | Compile-check only | No direct build against Core on either OS |
+| Canonical contract and JSONL process transport | 54 default library tests + 11 process integration tests passed | Compile-check only | No direct build against Core on either OS |
 | Error/cancellation/incremental TTS | Cross-process `busy`, `timeout`, active/external `cancelled`, early-chunk, and descendant-tree regressions passed | Compile-check only | Linux process groups passed; Windows Job Objects and physical playback cancellation are unverified |
+| Push-to-talk and barge-in | Scripted press/release and active-playback interruption passed; 250 ms test bound, timeout branch, and stop metrics checked | Compile-check only | Console toggle, 100 ms demo bound, WASAPI acknowledgement, and audible stop are UNRUN on Windows |
 | TinyASR worker | Real English/French inference; 40 measured trials over four clips per language, zero errors | MSVC compile-check only | No Windows inference, SIMD validation, or owner-CPU measurement |
 | eSpeak NG worker | Real non-silent English/French synthesis; 40 measured trials and canonical streaming test passed | MSVC compile-check only | Robotic voice; no Windows synthesis/playback/listening test |
 | Rustpotter adapter | Compiled; no real wake model inference | MSVC compile-check only | No wake accuracy or idle-CPU measurement |
@@ -72,6 +73,7 @@ Run later on the owner's Windows 11 machine after reviewing/approving dependenci
 ```powershell
 $Repo = (Get-Location).Path
 $Assets = "C:\lyfeos-assets"
+New-Item -ItemType Directory -Force "$Repo\target\voice-windows" | Out-Null
 
 Set-Location "$Repo\services\voice"
 cargo build --locked --all-targets
@@ -121,16 +123,52 @@ $ESpeak = "$Repo\services\voice-espeak\target\release\espeak-ng-worker.exe"
 
 Expected: `Inputs: [...]` and `Outputs: [...]` JSON arrays containing the physical microphone and speaker, with `id`, `name`, and backend descriptions; exit code 0. Record the exact IDs. The current demo uses default devices; this enumeration does not prove end-to-end custom-ID selection.
 
-### 4. Physical speaker check with real eSpeak NG synthesis
+### 4. Physical push-to-talk microphone check with real ASR and TTS
+
+Create an ignored output directory, then run English push-to-talk capture. This step writes the real eSpeak response to a WAV through `MockAudioOutput`; it deliberately does not use the physical speaker, which is tested separately next.
+
+```powershell
+New-Item -ItemType Directory -Force "$Repo\target\voice-windows" | Out-Null
+& $Demo --microphone --language en `
+  --tinyasr-worker $TinyAsr `
+  --tinyasr-model "$Assets\en-ru-uk.tzf" `
+  --tinyasr-fr-model "$Assets\fr-de.tzf" `
+  --tinyasr-vad "$Assets\silero_vad.onnx" `
+  --tinyasr-finished --espeak-worker $ESpeak `
+  --output "$Repo\target\voice-windows\ptt-en-response.wav" `
+  --events "$Repo\target\voice-windows\ptt-en-events.jsonl" `
+  --threads 2 --beam 4
+```
+
+Expected initial output:
+
+```text
+Push-to-talk active; press Enter to start, Enter again to end, or type q then Enter to quit.
+```
+
+Perform these actions slowly, leaving the process running between them:
+
+1. Press Enter once. Expected: `Push-to-talk ON; speak now`.
+2. Say **“Show memory use.”** Wait one second, then press Enter again. Expected: `Push-to-talk OFF; utterance ended`.
+3. Wait three seconds for ASR/TTS, then type `q` and press Enter.
+
+Expected after quit: exit code 0; a `listening_started` event whose `mode` is `push_to_talk`; at least one `segment_started` and one final `transcription` event containing the spoken words; a real eSpeak `synthesis_started` event; final metrics with at least one started/completed segment, `"errors":0`, and `"dropped_segments":0`; and a non-empty `ptt-en-response.wav`. `cancelled` may increment when `q` intentionally stops capture. The initial press must not increment `barge_in_stops`, because no speech is active.
+
+Repeat with `--language fr`, say **« Affiche la mémoire. »**, and use `ptt-fr-response.wav` / `ptt-fr-events.jsonl`. Record the actual transcript; do not assume recognition accuracy. If no segment completes, record whether ON/OFF appeared, the physical input ID and permission state, and the complete event/metrics output. This remains a mock-Core test, not action execution.
+
+### 5. Physical speaker check with real eSpeak NG synthesis
 
 ```powershell
 & $Demo --text "This is a LyfeOS voice test." --language en `
-  --espeak-worker $ESpeak --playback
+  --espeak-worker $ESpeak --playback `
+  --events "$Repo\target\voice-windows\speaker-events.jsonl"
 ```
 
 Expected: the default physical speaker audibly plays a robotic English voice saying the test sentence; structured synthesis/playback events are printed; the final metrics JSON reports `"errors":0`; exit code 0. No microphone or ASR model is used in this step. If no audio is heard, record the selected output ID, Windows permission/state, and error output; do not mark playback as passing.
 
-### 5. Physical microphone → VAD → real ASR → mock Core → real TTS → speaker
+### 6. Physical barge-in check
+
+Use a short first utterance so the mock-Core echo is still playing when the second press occurs.
 
 ```powershell
 & $Demo --microphone --playback --language en `
@@ -139,15 +177,18 @@ Expected: the default physical speaker audibly plays a robotic English voice say
   --tinyasr-fr-model "$Assets\fr-de.tzf" `
   --tinyasr-vad "$Assets\silero_vad.onnx" `
   --tinyasr-finished --espeak-worker $ESpeak `
+  --events "$Repo\target\voice-windows\barge-in-events.jsonl" `
   --threads 2 --beam 4
 ```
 
-Expected: `Microphone active; press Enter to stop.` appears. Speak one short English sentence, pause, and verify that (1) a final transcript event contains the spoken words, (2) the mock Core echo is audibly synthesized on the default speaker, and (3) no error event appears. Press Enter to stop. Final metrics should show at least one started/completed segment and `"errors":0` and `"dropped_segments":0`; `cancelled` may increment when Enter intentionally stops capture, so record it separately from a provider failure. This is a mock-Core smoke test, not real action execution.
+1. Press Enter once (`ON`), say **“Show memory use.”**, then press Enter again (`OFF`).
+2. As soon as the audible answer starts, press Enter once more (`ON`) to begin a new utterance. Expected: playback stops promptly and `Push-to-talk ON; speak now` appears. The demo allows 100 ms for active synthesis/playback to acknowledge cancellation; this is not a hard real-time or measured WASAPI buffer-drain guarantee.
+3. Say **“Cancel.”**, press Enter (`OFF`), wait three seconds, then type `q` and press Enter.
 
-Repeat with `--language fr`, a short French sentence, and the same explicit French model routing. Expected: a French final transcript and audible robotic French echo. Record actual transcripts and errors; recognition accuracy is not assumed.
+Expected after quit: exit code 0; the interrupted request has `playback_started` followed by output `cancelled`, not `playback_finished`; final metrics have `"barge_in_stops":1` or greater, `"barge_in_timeouts":0`, `"errors":0`, and `"barge_in_stop_max_us"` at or below `100000`. Record the actual maximum and whether sound stopped when ON appeared. A metric below 100000 µs measures cancellation acknowledgement in the demo, not physical acoustic latency. If playback continues, a timeout/error appears, or the count is zero, mark barge-in as failed and paste the complete output.
 
-The Enter key stops only this demo process; it is not a global physical stop hotkey. A successful run still does not verify wake-word accuracy, concurrent barge-in, hard process-tree cancellation, or production device selection.
+The Enter key controls only this demo process; it is not a global hotkey. A successful run still does not verify wake-word accuracy, hard process-tree cancellation on Windows, or production device selection.
 
-### 6. Record the result
+### 7. Record the result
 
-Save the complete PowerShell transcript, Windows/build versions, device IDs, model hashes, physical permissions, cold/warm latency, process-tree private bytes/working set, dedicated/shared GPU memory, offline network-blocked behavior, and gaming frame-time comparison. Do not mark microphone, playback, or the subsystem Windows-ready until these checks pass. Do not relabel the recorded Linux JSON as Windows evidence.
+Start a transcript before step 1 with `Start-Transcript -Path "$Repo\target\voice-windows\windows-transcript.txt"` and stop it after the checks with `Stop-Transcript`. Paste back the complete transcript plus `ptt-en-events.jsonl`, `ptt-fr-events.jsonl`, `speaker-events.jsonl`, and `barge-in-events.jsonl`; also paste the final metrics line from each run, the generated WAV sizes from `Get-Item "$Repo\target\voice-windows\*.wav" | Select-Object Name,Length`, Windows/build versions, device IDs, model hashes, physical permissions, cold/warm latency, process-tree private bytes/working set, dedicated/shared GPU memory, offline network-blocked behavior, and gaming frame-time comparison. Redact usernames/profile paths if desired, but do not omit errors or event sequences. Do not mark microphone, playback, barge-in, or the subsystem Windows-ready until these checks pass. Do not relabel the recorded Linux JSON as Windows evidence.

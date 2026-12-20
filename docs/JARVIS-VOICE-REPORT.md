@@ -10,6 +10,17 @@ Date: 2026-12-20
 
 No work was done on `main`, no existing branch was overwritten, no force-push/merge was performed, and no Core/PR #13 or PR #15 file was modified. Approved pinned models/clips and locked Cargo dependencies were downloaded during the follow-up; all models, clips and generated media remain in ignored `target/` storage, not Git. No system package was installed.
 
+## Latest follow-up: push-to-talk, synthetic commands, and bounded barge-in
+
+- `PipelineConfig` retains push-to-talk as its default. Microphone `voice-demo` now uses an Enter-toggle console button: Enter starts, the next Enter ends the utterance, and `q` quits. Wake-word mode remains optional; `--continuous` explicitly opts out. Offline file/generated demos remain continuous so scripted evaluation does not depend on console timing. This is a demo button, not a global hotkey or production UI.
+- Scripted audio proves that pre-press/post-release audio is discarded and exactly one utterance reaches ASR/Core/TTS. A second scripted test releases the first push-to-talk utterance, holds playback open, and requires a second push-to-talk press to obtain cancellation acknowledgement within 250 ms. The demo default is 100 ms and exposes `barge_in_stops`, total/max microseconds, and `barge_in_timeouts`. These measure provider acknowledgement, not acoustic/WASAPI buffer-drain latency.
+- Speech-queue generation validation and active-worker registration now share a lock, closing the interruption/start race. Interruption waits for the invalidated active generation without waiting for newer speech. A gated-output regression proves an acknowledgement deadline returns `timeout`; all 11 process integration and descendant-tree tests still pass on Linux.
+- The reproducible benchmark configuration can explicitly regenerate corpus WAVs through a real TTS worker and reject pinned-hash mismatches. No Python, GPU, model download, or GPL code was added to the default crate.
+- Forty original command texts (20 English/20 French) were synthesized using real eSpeak NG and passed to real TinyASR. **This synthetic round trip failed operationally:** 39 empty-final provider errors and one measured hypothesis. Exact match is 0/40. A separately labelled diagnostic scores empty finals as empty hypotheses, yielding mean WER 0.983333 overall, 0.966667 English, and 1.0 French. The only non-empty result is `en-20`, `Stop speaking out...` for `Stop speaking now.` (WER 0.333333). These are not independent/natural-speech accuracy estimates; raw errors and the scoring convention are preserved in both JSON files.
+- [The Windows assessment](JARVIS-VOICE-WINDOWS.md) now has an explicitly **UNRUN** owner script for native build/tests, device enumeration, English/French push-to-talk, physical speaker output, and physical barge-in, with expected events/metrics and exact artifacts to paste back. No Windows runtime claim is made.
+
+Full commands and evidence: [benchmark protocol](../benchmarks/voice/README.md), [raw synthetic report](../benchmarks/voice/results/linux-synthetic-commands.json), and [labelled synthetic summary](../benchmarks/voice/results/linux-synthetic-commands-summary.json).
+
 ## Follow-up: French accuracy and process-tree cleanup
 
 ### French settings investigation
@@ -74,7 +85,7 @@ Closed voice-side gaps:
 - `TtsProvider::synthesize_streaming` and `ChunkConverter` incrementally convert/resample PCM. Complete-only providers retain a one-chunk fallback.
 - The eSpeak canonical worker flushes each chunk. A delayed-worker regression proves first audio arrives at least 300 ms before a later chunk; another regression checks sample equivalence with complete synthesis.
 
-Direct Core compilation, actual `CancelToken`/`CoreError` adaptation, duplicate-final tracking, per-session Core callback serialization, concurrent cancellation/barge-in, authenticated IPC, native Windows process-tree verification and physical playback stop remain open. Incremental worker chunks are not a physical first-audio measurement.
+Direct Core compilation, actual `CancelToken`/`CoreError` adaptation, duplicate-final tracking, per-session Core callback serialization, authenticated IPC, native Windows process-tree verification and physical playback stop remain open. The latest follow-up adds scripted bounded barge-in, but not physical playback verification. Incremental worker chunks are not a physical first-audio measurement.
 
 ### Reproducible evaluation and packaging
 
@@ -98,8 +109,12 @@ Direct Core compilation, actual `CancelToken`/`CoreError` adaptation, duplicate-
 | Command / check | Final result |
 |---|---|
 | Default `cargo build --locked --all-targets` and `cargo check --locked --all-targets` | Passed |
-| Default `cargo test --locked --all-targets` | **51 library + 11 process integration tests passed; 0 failed** |
-| `cargo test --locked --all-targets --features corpus-codecs,rustpotter-provider` | **52 library + 11 process integration tests passed; 0 failed** |
+| Default `cargo test --locked --all-targets` | **54 library + 11 process integration tests passed; 0 failed** |
+| `cargo test --locked --all-targets --features corpus-codecs,rustpotter-provider` | **55 library + 11 process integration tests passed; 0 failed** |
+| Scripted push-to-talk/barge-in and gated timeout regressions | Passed; active scripted playback acknowledged interruption within the 250 ms test bound; stop metrics and zero timeouts checked |
+| Release `voice-bench --config synthetic-commands.config.json` | All 40 pinned WAV hashes regenerated identically; **1 measured/39 empty-final errors, 0/40 exact match**; labelled empty-hypothesis diagnostic WER 0.983333 overall / 0.966667 English / 1.0 French |
+| `benchmarks/voice/summarize-synthetic-commands.sh` | Passed; `bash -n`, JSON/count assertions, summary reproducibility, and all 40 audio hashes passed |
+| Release offline `voice-demo --language en` smoke test | Passed; 1/1 segment, 0 errors/drops/cancellations, new barge-in metrics present and zero without active speech |
 | `cargo test --locked --test process_contract -- --test-threads=1` | **11 passed**, including six worker → child → grandchild cleanup cases; no fixture processes remained |
 | TinyASR worker `cargo test --locked --all-targets` | Passed; real-asset test ignored without explicit assets |
 | TinyASR real canonical test with explicit pinned model/VAD/audio | **Passed** from `services/voice-tinyasr` using `../../target/...` paths; an initial root-relative invocation failed with `Disconnected` because the test working directory resolves those paths differently |
@@ -157,25 +172,26 @@ Full evidence: [linux-synthetic-self-test.json](../benchmarks/voice/results/linu
 
 ## Files changed
 
-- Default crate: `services/voice/Cargo.toml`, `Cargo.lock`, `README.md`, `src/audio.rs`, `src/asr/mod.rs`, `src/tts.rs`, `src/benchmark.rs`, `src/core_contract.rs`, `src/core_contract/{asr,tts,process}.rs`, `src/{process,process_tree}.rs`, `src/bin/{voice-bench,voice-demo,voice-mock-worker}.rs`, `tests/process_contract.rs`, and `notices/`.
+- Default crate: `services/voice/Cargo.toml`, `Cargo.lock`, `README.md`, `src/audio.rs`, `src/asr/mod.rs`, `src/tts.rs`, `src/benchmark.rs`, `src/core_contract.rs`, `src/core_contract/{asr,tts,process}.rs`, `src/{process,process_tree,pipeline,speech_queue,metrics}.rs`, `src/bin/{voice-bench,voice-demo,voice-mock-worker}.rs`, `tests/process_contract.rs`, and `notices/`.
 - Removed from the default crate after moving implementations: `src/asr/tinyasr.rs` and `src/tts/espeak.rs`.
 - New separate GPL workers: `services/voice-tinyasr/{Cargo.toml,Cargo.lock,src/*,tests/*}` and `services/voice-espeak/{Cargo.toml,Cargo.lock,src/*,tests/*}`.
-- Benchmark/assets/evidence: `benchmarks/voice/{README.md,example.config.json,real-speech.config.json,real-speech.corpus.json,fetch-assets.sh,generate-inventory.sh}`, default/worker dependency trees and SBOMs, regenerated `results/linux-real-speech.json`, and new `french-*.config.json` / `results/french-*.json` comparisons.
+- Benchmark/assets/evidence: `benchmarks/voice/{README.md,example.config.json,real-speech.config.json,real-speech.corpus.json,fetch-assets.sh,generate-inventory.sh,summarize-synthetic-commands.sh,synthetic-commands.config.json,synthetic-commands.corpus.json}`, default/worker dependency trees and SBOMs, regenerated `results/linux-real-speech.json`, new `french-*.config.json` / `results/french-*.json` comparisons, and `results/linux-synthetic-commands{,-summary}.json`. Generated command WAVs remain ignored.
 - Documentation: `JARVIS-VOICE-API-v1.md`, `JARVIS-VOICE-COMPATIBILITY-pr13.md`, `JARVIS-VOICE-DEPENDENCIES.md`, `JARVIS-VOICE-FRENCH-ACCURACY.md`, `JARVIS-VOICE-SECURITY.md`, `JARVIS-VOICE-TECHNOLOGIES.md`, `JARVIS-VOICE-WINDOWS.md`, and this report.
 
 ## Licensing and Windows status
 
-The default crate/dependency graph contains no GPL provider code. TinyASR code/models and eSpeak NG code/data are GPL-3.0-or-later in separate workers; distributed workers or combined applications still require explicit copyleft/source/notice review. eSpeak archives lack standalone notices. Opus Decoder omits referenced licence files and carries a libopus BSD statement. Silero is MIT; evaluation clips are CC BY 4.0. See [the dependency inventory](JARVIS-VOICE-DEPENDENCIES.md) and [preserved notices](../services/voice/notices/README.md). No distribution approval is claimed.
+The default crate/dependency graph contains no GPL provider code. TinyASR code/models and eSpeak NG code/data are GPL-3.0-or-later in separate workers; distributed workers or combined applications still require explicit copyleft/source/notice review. eSpeak archives lack standalone notices. Opus Decoder omits referenced licence files and carries a libopus BSD statement. Silero is MIT; real evaluation clips are CC BY 4.0; original synthetic command texts/generated audio are marked CC0-1.0 while provider engine/model obligations remain unchanged. See [the dependency inventory](JARVIS-VOICE-DEPENDENCIES.md) and [preserved notices](../services/voice/notices/README.md). No distribution approval is claimed.
 
 Windows evidence is **MSVC compile-check only** until the native CI/run checklist is actually executed. No Windows link/run/test, WASAPI microphone/playback, AMD GPU or owner-hardware verification was performed locally. Linux CPAL remains build-blocked by missing ALSA/pkg-config metadata. A copy-paste, explicitly **UNRUN** owner checklist with exact build/test/device commands and expected output is in [the Windows assessment](JARVIS-VOICE-WINDOWS.md).
 
 ## Known limitations
 
 - No direct Core build/acceptance, authenticated IPC, physical stop, duplicate-final tracker or real Core retention audit.
-- Canonical cancellation is limited by `&mut self` and provider cooperation; actual concurrent barge-in/playback stop and confirmation cancellation remain open. Linux process-tree cleanup passed; Windows Job Object runtime behavior is unverified.
+- Canonical cancellation is limited by `&mut self` and provider cooperation. Scripted bounded barge-in and acknowledgement metrics are implemented; physical playback/acoustic stop and confirmation cancellation remain open. Linux process-tree cleanup passed; Windows Job Object runtime behavior is unverified.
 - Incremental canonical TTS exists, but natural TTS, physical first-audio latency, intelligibility and listening quality were not evaluated; the recorded real benchmark uses one-shot complete calls.
 - No real wake model, FAR/FRR, idle-CPU or physical microphone test.
 - Eight-clip real ASR evidence is not representative; French errors are substantial on some clips. GPU metrics were not collected.
+- The 40-command synthetic eSpeak→TinyASR round trip produced 39 empty-final errors and no exact matches. It is not independent accuracy evidence and does not demonstrate a reliable synthetic-command pipeline.
 - Whole-file audio decode has no duration cap; Opus is curated mono/stereo family-0 at 16 kHz with pre-skip but no final granule/multistream handling.
 - No native Windows runtime or physical audio verification; Linux CPAL build is blocked. PR #15 Actions dispatch was refused with HTTP 403, so no Windows CI result exists.
 - GPL/missing notice/model attribution issues block distribution; SBOMs are not binary-specific or vulnerability/licence audits.
@@ -188,6 +204,6 @@ Windows evidence is **MSVC compile-check only** until the native CI/run checklis
 3. Expand the licensed English/French corpus across more speakers, noise, accents and technical commands; compare a licensed pinned alternate French model/codec rather than further beam tuning, and benchmark a real wake model with FAR/FRR.
 4. Evaluate natural streaming TTS alternatives against eSpeak using licensed voices and true first-audio/cancellation/physical-playback measurements.
 5. Resolve GPL/source obligations and missing upstream/asset notices; produce binary-specific SBOMs before distribution.
-6. Add authenticated per-user IPC, a physical stop, concurrent barge-in and resource-pressure model unloading; verify the implemented process-tree cleanup in native Windows tests.
+6. Add authenticated per-user IPC, a physical stop and resource-pressure model unloading; run the scripted barge-in scenarios on physical WASAPI devices and verify the implemented process-tree cleanup in native Windows tests.
 
 Issue `#12` and production readiness are not claimed as completed by this voice milestone.

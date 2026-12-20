@@ -47,6 +47,7 @@ pub struct PipelineConfig {
     pub segment_queue_capacity: usize,
     pub speech_queue_capacity: usize,
     pub barge_in: bool,
+    pub barge_in_stop_timeout_ms: u64,
     pub vad: VadConfig,
 }
 
@@ -61,6 +62,7 @@ impl Default for PipelineConfig {
             segment_queue_capacity: 2,
             speech_queue_capacity: 2,
             barge_in: true,
+            barge_in_stop_timeout_ms: 100,
             vad: VadConfig::default(),
         }
     }
@@ -81,6 +83,11 @@ impl PipelineConfig {
         if self.segment_queue_capacity == 0 || self.speech_queue_capacity == 0 {
             return Err(VoiceError::InvalidConfig(
                 "pipeline queue capacities must be positive".to_string(),
+            ));
+        }
+        if self.barge_in_stop_timeout_ms == 0 {
+            return Err(VoiceError::InvalidConfig(
+                "barge-in stop timeout must be positive".to_string(),
             ));
         }
         if matches!(self.capture_mode, CaptureMode::WakeWord { listen_timeout_ms: 0 }) {
@@ -161,11 +168,26 @@ impl VoicePipeline {
     }
 
     pub fn set_push_to_talk(&self, pressed: bool) {
-        self.push_to_talk.store(pressed, Ordering::Release);
+        let was_pressed = self.push_to_talk.swap(pressed, Ordering::AcqRel);
+        if pressed && !was_pressed && self.config.barge_in {
+            self.interrupt_speech(None);
+        }
     }
 
     pub fn cancel_speech(&self) {
         self.speech.cancel_all();
+    }
+
+    fn interrupt_speech(&self, segment_id: Option<u64>) {
+        let timeout = Duration::from_millis(self.config.barge_in_stop_timeout_ms);
+        match self.speech.interrupt(timeout) {
+            Ok(Some(duration)) => self.metrics.barge_in_stop(duration),
+            Ok(None) => {}
+            Err(error) => {
+                self.metrics.barge_in_timeout();
+                self.report_error(&error, segment_id);
+            }
+        }
     }
 
     pub fn drain_speech(&self) {
@@ -302,7 +324,7 @@ impl VoicePipeline {
                 );
             }
             if self.config.barge_in {
-                self.speech.cancel_all();
+                self.interrupt_speech(None);
             }
             let input = VoiceInputEvent::WakeWord {
                 contract_version: VOICE_CONTRACT_VERSION.to_string(),
@@ -347,7 +369,7 @@ impl VoicePipeline {
                 } => {
                     self.metrics.segment_started();
                     if self.config.barge_in {
-                        self.speech.cancel_all();
+                        self.interrupt_speech(Some(segment_id));
                     }
                     let input = VoiceInputEvent::SegmentStarted {
                         contract_version: VOICE_CONTRACT_VERSION.to_string(),
@@ -548,6 +570,7 @@ mod tests {
     use crate::io::{FileAudioInput, MockAudioOutput};
     use crate::tts::MockTtsProvider;
     use crate::wake_word::DisabledWakeWord;
+    use std::sync::Weak;
 
     #[test]
     fn file_to_core_to_speech_pipeline_runs_end_to_end() {
@@ -683,5 +706,294 @@ mod tests {
         pipeline.run().unwrap();
         assert!(output.played().is_empty());
         assert_eq!(pipeline.metrics().snapshot().segments_started, 0);
+    }
+
+    struct ScriptedPushToTalkInput {
+        pipeline: Mutex<Weak<VoicePipeline>>,
+        script: Vec<(bool, Vec<f32>)>,
+    }
+
+    impl AudioInput for ScriptedPushToTalkInput {
+        fn name(&self) -> &str {
+            "scripted-push-to-talk-input"
+        }
+
+        fn list_devices(&self) -> VoiceResult<Vec<crate::io::AudioDeviceInfo>> {
+            Ok(Vec::new())
+        }
+
+        fn capture(
+            &self,
+            _device_id: Option<&str>,
+            target_sample_rate: u32,
+            cancel: &CancellationToken,
+            on_audio: &mut dyn FnMut(AudioData) -> VoiceResult<()>,
+        ) -> VoiceResult<()> {
+            let pipeline = self
+                .pipeline
+                .lock()
+                .expect("script pipeline lock")
+                .upgrade()
+                .ok_or(VoiceError::Disconnected)?;
+            for (pressed, samples) in &self.script {
+                cancel.check()?;
+                pipeline.set_push_to_talk(*pressed);
+                on_audio(AudioData::mono(samples.clone(), target_sample_rate))?;
+            }
+            Ok(())
+        }
+    }
+
+    fn short_vad_config() -> VadConfig {
+        VadConfig {
+            sample_rate: 16_000,
+            frame_ms: 30,
+            speech_threshold_dbfs: -38.0,
+            min_speech_ms: 60,
+            end_silence_ms: 60,
+            pre_roll_ms: 0,
+            end_padding_ms: 0,
+            max_segment_ms: 1_000,
+        }
+    }
+
+    #[test]
+    fn scripted_push_to_talk_starts_and_ends_one_utterance() {
+        let input = Arc::new(ScriptedPushToTalkInput {
+            pipeline: Mutex::new(Weak::new()),
+            script: vec![
+                (false, vec![0.4; 960]),
+                (true, vec![0.4; 960]),
+                (false, vec![0.0; 480]),
+                (false, vec![0.4; 960]),
+            ],
+        });
+        let output = Arc::new(MockAudioOutput::default());
+        let (events, receiver) = mpsc::channel();
+        let mut config = PipelineConfig::default();
+        assert_eq!(config.capture_mode, CaptureMode::PushToTalk);
+        config.vad = short_vad_config();
+        let pipeline = Arc::new(
+            VoicePipeline::new(
+                config,
+                input.clone(),
+                Arc::new(MockAsrProvider::new("test", Language::English)),
+                Arc::new(MockCoreAdapter::new()),
+                Arc::new(MockTtsProvider::default()),
+                output.clone(),
+                Box::new(DisabledWakeWord),
+                events,
+            )
+            .unwrap(),
+        );
+        *input.pipeline.lock().expect("script pipeline lock") = Arc::downgrade(&pipeline);
+        pipeline.run().unwrap();
+        let metrics = pipeline.metrics().snapshot();
+        assert_eq!(metrics.segments_started, 1);
+        assert_eq!(metrics.segments_completed, 1);
+        assert_eq!(metrics.dropped_segments, 0);
+        assert_eq!(metrics.barge_in_stops, 0);
+        assert_eq!(output.played().len(), 1);
+        let events: Vec<_> = receiver.try_iter().collect();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    VoiceEvent::Input(VoiceInputEvent::SegmentStarted { .. })
+                ))
+                .count(),
+            1
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    VoiceEvent::Input(VoiceInputEvent::TranscriptionFinal { .. })
+                ))
+                .count(),
+            1
+        );
+    }
+
+    #[derive(Default)]
+    struct BargeInObservation {
+        playback_started: (Mutex<bool>, std::sync::Condvar),
+        interrupt_started: Mutex<Option<Instant>>,
+        stop_latency: Mutex<Option<Duration>>,
+    }
+
+    struct BargeInScriptInput {
+        pipeline: Mutex<Weak<VoicePipeline>>,
+        observation: Arc<BargeInObservation>,
+    }
+
+    impl AudioInput for BargeInScriptInput {
+        fn name(&self) -> &str {
+            "scripted-barge-in-input"
+        }
+
+        fn list_devices(&self) -> VoiceResult<Vec<crate::io::AudioDeviceInfo>> {
+            Ok(Vec::new())
+        }
+
+        fn capture(
+            &self,
+            _device_id: Option<&str>,
+            target_sample_rate: u32,
+            cancel: &CancellationToken,
+            on_audio: &mut dyn FnMut(AudioData) -> VoiceResult<()>,
+        ) -> VoiceResult<()> {
+            let pipeline = self
+                .pipeline
+                .lock()
+                .expect("script pipeline lock")
+                .upgrade()
+                .ok_or(VoiceError::Disconnected)?;
+            cancel.check()?;
+            pipeline.set_push_to_talk(true);
+            on_audio(AudioData::mono(vec![0.4; 960], target_sample_rate))?;
+            pipeline.set_push_to_talk(false);
+            on_audio(AudioData::mono(vec![0.0; 960], target_sample_rate))?;
+            let (lock, condition) = &self.observation.playback_started;
+            let mut started = lock.lock().expect("playback started lock");
+            while !*started {
+                let (next, wait) = condition
+                    .wait_timeout(started, Duration::from_secs(2))
+                    .expect("playback started wait");
+                started = next;
+                if wait.timed_out() && !*started {
+                    return Err(VoiceError::Timeout(
+                        "scripted playback did not start".to_string(),
+                    ));
+                }
+            }
+            drop(started);
+            *self
+                .observation
+                .interrupt_started
+                .lock()
+                .expect("interrupt started lock") = Some(Instant::now());
+            pipeline.set_push_to_talk(true);
+            on_audio(AudioData::mono(
+                vec![0.4; 480],
+                target_sample_rate,
+            ))?;
+            pipeline.set_push_to_talk(false);
+            Ok(())
+        }
+    }
+
+    struct ScriptedBlockingOutput {
+        observation: Arc<BargeInObservation>,
+    }
+
+    impl AudioOutput for ScriptedBlockingOutput {
+        fn name(&self) -> &str {
+            "scripted-blocking-output"
+        }
+
+        fn list_devices(&self) -> VoiceResult<Vec<crate::io::AudioDeviceInfo>> {
+            Ok(Vec::new())
+        }
+
+        fn play(
+            &self,
+            _device_id: Option<&str>,
+            audio: AudioData,
+            cancel: &CancellationToken,
+        ) -> VoiceResult<()> {
+            audio.validate()?;
+            cancel.check()?;
+            let (lock, condition) = &self.observation.playback_started;
+            *lock.lock().expect("playback started lock") = true;
+            condition.notify_all();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                if cancel.is_cancelled() {
+                    let started = self
+                        .observation
+                        .interrupt_started
+                        .lock()
+                        .expect("interrupt started lock")
+                        .expect("interrupt timestamp");
+                    *self
+                        .observation
+                        .stop_latency
+                        .lock()
+                        .expect("stop latency lock") = Some(started.elapsed());
+                    return Err(VoiceError::Cancelled);
+                }
+                if Instant::now() >= deadline {
+                    return Err(VoiceError::AudioOutput(
+                        "scripted playback was not cancelled".to_string(),
+                    ));
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+
+    #[test]
+    fn scripted_new_utterance_stops_playback_within_bound() {
+        let observation = Arc::new(BargeInObservation::default());
+        let input = Arc::new(BargeInScriptInput {
+            pipeline: Mutex::new(Weak::new()),
+            observation: Arc::clone(&observation),
+        });
+        let output = Arc::new(ScriptedBlockingOutput {
+            observation: Arc::clone(&observation),
+        });
+        let (events, receiver) = mpsc::channel();
+        let mut config = PipelineConfig::default();
+        assert_eq!(config.capture_mode, CaptureMode::PushToTalk);
+        config.vad = short_vad_config();
+        config.barge_in_stop_timeout_ms = 250;
+        let pipeline = Arc::new(
+            VoicePipeline::new(
+                config,
+                input.clone(),
+                Arc::new(MockAsrProvider::new("first", Language::English)),
+                Arc::new(MockCoreAdapter::new()),
+                Arc::new(MockTtsProvider::default()),
+                output,
+                Box::new(DisabledWakeWord),
+                events,
+            )
+            .unwrap(),
+        );
+        *input.pipeline.lock().expect("script pipeline lock") = Arc::downgrade(&pipeline);
+        pipeline.run().unwrap();
+        let stop_latency = observation
+            .stop_latency
+            .lock()
+            .expect("stop latency lock")
+            .expect("playback stop measurement");
+        assert!(
+            stop_latency <= Duration::from_millis(250),
+            "playback stop took {stop_latency:?}"
+        );
+        let metrics = pipeline.metrics().snapshot();
+        assert_eq!(metrics.segments_started, 2);
+        assert_eq!(metrics.segments_completed, 1);
+        assert_eq!(metrics.dropped_segments, 1);
+        assert_eq!(metrics.errors, 0);
+        assert_eq!(metrics.barge_in_stops, 1);
+        assert!(metrics.barge_in_stop_max_us <= 250_000);
+        assert_eq!(metrics.barge_in_timeouts, 0);
+        let events: Vec<_> = receiver.try_iter().collect();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            VoiceEvent::Output(crate::contract::AudioOutputEvent::PlaybackStarted { .. })
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            VoiceEvent::Output(crate::contract::AudioOutputEvent::Cancelled { request_id: 1, .. })
+        )));
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            VoiceEvent::Output(crate::contract::AudioOutputEvent::PlaybackFinished { .. })
+        )));
     }
 }

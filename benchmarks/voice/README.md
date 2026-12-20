@@ -8,7 +8,8 @@ Schema: `1.0.0`. Harness: `services/voice/src/benchmark.rs` and `src/bin/voice-b
 - Upstream accuracy and performance claims are not copied into result files.
 - Missing metrics remain `null`. No latency, RAM, VRAM, GPU utilization, WER, intelligibility, or naturalness value is estimated.
 - The same corpus files, provider options, model hashes, and repetition counts must be used for comparisons.
-- Synthetic fixtures validate the harness only. Fixed transcripts and tones are not real speech functionality.
+- Synthetic tones and fixed mock transcripts validate the harness only; they are not real speech functionality.
+- eSpeak-generated command audio measures synthetic engine round-trip intelligibility only, not independent or natural-speech accuracy.
 - Real-provider file demos may still use mock Core and mock audio output; those mocks are identified separately and are not physical device evidence.
 
 ## Quick start
@@ -80,6 +81,7 @@ See [example.config.json](example.config.json) and [real-speech.config.json](rea
 - Config providers are exactly `asr`, `tts`, `wake_word`, `mock_asr`, and Boolean `mock_tts`; unknown fields are rejected.
 - The real ASR configuration records separate English/French models, `threads`, `beam`, `decode_mode: finished_recording`, explicit language routing, process isolation, and offline status.
 - The real TTS configuration identifies real offline formant synthesis, bundled compile-time data, supported languages, separate process isolation, and the scope of its model-byte total.
+- Optional `generate_audio` synthesizes every corpus `reference` to its declared WAV with a real `ProcessTtsProvider` before loading the corpus. It requires an explicit language and `.wav` path, creates only the configured output directories, and rejects a pinned SHA-256 mismatch. It does not download anything or add the generator to the measured TTS providers.
 
 Each provider report embeds its configuration, model hashes/bytes, hardware, trials and aggregate. Recorded hardware includes OS/architecture, logical cores, CPU model, total memory, rustc version, GPU metadata and collection status.
 
@@ -129,6 +131,33 @@ Each provider report embeds its configuration, model hashes/bytes, hardware, tri
 Both reported 0 ms total sampled CPU at host tick resolution. These tiny mock operations are not model benchmarks. The earlier `0.000294 ms` value was a 294 ns operation expressed in milliseconds, not 0.000294 seconds; the unit regression makes that conversion explicit. Timing values vary between runs.
 
 The recorded mock demo evidence is in [mock-demo-events.jsonl](results/mock-demo-events.jsonl) and [mock-demo-metrics.json](results/mock-demo-metrics.json). It is framework evidence only.
+
+## Synthetic command round-trip — not independent accuracy evidence
+
+[synthetic-commands.corpus.json](synthetic-commands.corpus.json) contains 20 original English and 20 original French short-command texts across open, search, memory, and cancel intents. Every sample is explicitly labelled synthetic and has a pinned SHA-256. The original texts and generated audio are marked CC0-1.0; the eSpeak NG engine/data and TinyASR code/models retain their separate GPL obligations. WAVs remain under ignored `target/voice-synthetic-commands`.
+
+After building the two real workers and installing the pinned models as above, regenerate all 40 clips and run TinyASR with:
+
+```bash
+cd services/voice
+cargo run --locked --release --bin voice-bench -- \
+  --config ../../benchmarks/voice/synthetic-commands.config.json
+../../benchmarks/voice/summarize-synthetic-commands.sh
+```
+
+The configuration uses default `en`/`fr` eSpeak voices, one measured trial and no warmup per command, then TinyASR finished-recording beam 4 with two threads and explicit language routing. Regeneration verifies every pinned hash; a different encoder/output hash is a failed reproducibility check, not a new result to mix into this report. The summary script requires `jq` and reads only the tracked corpus and raw JSON report.
+
+**Result: the round trip is not operational enough to estimate command accuracy.** The raw provider report has 1 measured call and 39 errors, all 39 saying `provider produced an empty final transcript`. English has 1 measured/19 errors; French has 0 measured/20 errors. The only non-empty hypothesis is English `en-20`: reference `Stop speaking now.`, hypothesis `Stop speaking out...`, WER 0.333333 and no exact match. Spot checks with explicit `en-us`, `en-gb`, `fr-fr`, and `fr-be` voices also produced empty finals; those spot checks are not a full voice comparison.
+
+For an explicitly labelled synthetic-intelligibility diagnostic only, [linux-synthetic-commands-summary.json](results/linux-synthetic-commands-summary.json) scores each specific empty-final error as an empty hypothesis: all reference words are deletions (WER 1) and exact match is false. The provider error remains stored on every trial. Other error types would remain unscored. Latency/resource aggregates in the raw report still include measured calls only.
+
+| Synthetic eSpeak → TinyASR diagnostic | Clips | Provider measured / errors | Exact match | Mean WER |
+|---|---:|---:|---:|---:|
+| Overall | 40 | 1 / 39 | 0/40 (0) | 0.983333 |
+| English | 20 | 1 / 19 | 0/20 (0) | 0.966667 |
+| French | 20 | 0 / 20 | 0/20 (0) | 1.000000 |
+
+The raw measured-only WER is 0.333333 but has a denominator of one and is not a meaningful accuracy estimate. These numbers contain no human speakers and do not measure independent recognition, natural speech, noise, accents, intent execution, wake words, Windows, or owner hardware. Do not compare them directly with the real-speech WER below.
 
 ## Current real-speech evidence
 

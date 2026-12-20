@@ -12,8 +12,9 @@ use lyfe_voice::wake_word::{DisabledWakeWord, WakeWordDetector};
 use lyfe_voice::wake_word::RustpotterWakeWord;
 use lyfe_voice::AudioData;
 use std::fs;
-use std::io::Read;
+use std::io::BufRead;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -22,6 +23,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 struct Args {
     input: Option<PathBuf>,
     microphone: bool,
+    continuous: bool,
     list_devices: bool,
     text: Option<String>,
     transcript: Option<String>,
@@ -86,11 +88,14 @@ fn run() -> VoiceResult<()> {
         CaptureMode::WakeWord {
             listen_timeout_ms: 5_000,
         }
-    } else {
+    } else if args.continuous || !args.microphone {
         CaptureMode::Continuous
+    } else {
+        CaptureMode::PushToTalk
     };
     config.language = language;
     config.barge_in = args.microphone;
+    let push_to_talk = matches!(config.capture_mode, CaptureMode::PushToTalk);
     let core: Arc<dyn CoreAdapter> = Arc::new(MockCoreAdapter::new().with_voice(args.voice.clone()));
     let pipeline = Arc::new(VoicePipeline::new(
         config,
@@ -103,13 +108,7 @@ fn run() -> VoiceResult<()> {
         event_sender,
     )?);
     if args.microphone {
-        let cancelled = Arc::clone(&pipeline);
-        std::thread::spawn(move || {
-            let mut buffer = [0_u8; 1];
-            let _ = std::io::stdin().read(&mut buffer);
-            cancelled.cancel();
-        });
-        eprintln!("Microphone active; press Enter to stop.");
+        spawn_console_controls(Arc::clone(&pipeline), push_to_talk);
     }
     if args.text.is_none() && uses_mock_asr(&args) {
         eprintln!("DEMO ONLY: mock ASR transcript; no recognition model is running.");
@@ -152,6 +151,42 @@ fn run() -> VoiceResult<()> {
             .map_err(|error| VoiceError::InvalidConfig(error.to_string()))?
     );
     Ok(())
+}
+
+fn spawn_console_controls(pipeline: Arc<VoicePipeline>, push_to_talk: bool) {
+    std::thread::spawn(move || {
+        let pressed = AtomicBool::new(false);
+        if push_to_talk {
+            eprintln!(
+                "Push-to-talk active; press Enter to start, Enter again to end, or type q then Enter to quit."
+            );
+        } else {
+            eprintln!("Microphone active; press Enter to stop.");
+        }
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else {
+                break;
+            };
+            let command = line.trim();
+            if push_to_talk && command.is_empty() {
+                let next = !pressed.load(Ordering::Acquire);
+                pipeline.set_push_to_talk(next);
+                pressed.store(next, Ordering::Release);
+                eprintln!(
+                    "Push-to-talk {}",
+                    if next { "ON; speak now" } else { "OFF; utterance ended" }
+                );
+            } else if command.is_empty()
+                || matches!(command, "q" | "quit" | "exit")
+                || (!push_to_talk && !command.is_empty())
+            {
+                break;
+            } else {
+                eprintln!("Use an empty line to toggle push-to-talk or q then Enter to quit.");
+            }
+        }
+        pipeline.cancel();
+    });
 }
 
 fn make_asr(args: &Args) -> VoiceResult<Arc<dyn AsrProvider>> {
@@ -360,6 +395,11 @@ fn validate(args: &Args) -> VoiceResult<()> {
             "choose either --input or --microphone".to_string(),
         ));
     }
+    if args.continuous && args.wake_model.is_some() {
+        return Err(VoiceError::InvalidConfig(
+            "choose either --continuous or --wake-model".to_string(),
+        ));
+    }
     if args.output.is_some() && args.playback {
         return Err(VoiceError::InvalidConfig(
             "choose either --output or --playback".to_string(),
@@ -451,6 +491,7 @@ fn parse_args() -> VoiceResult<Option<Args>> {
         match argument.as_str() {
             "--input" => args.input = Some(PathBuf::from(value("--input")?)),
             "--microphone" => args.microphone = true,
+            "--continuous" => args.continuous = true,
             "--list-devices" => args.list_devices = true,
             "--text" => args.text = Some(value("--text")?),
             "--transcript" => args.transcript = Some(value("--transcript")?),
@@ -534,7 +575,8 @@ fn numbered_path(path: &PathBuf, index: usize) -> PathBuf {
 fn print_help() {
     println!("voice-demo [OPTIONS]\n\
         --input FILE              WAV/FLAC/Opus → VAD → ASR → mock Core → TTS → output\n\
-        --microphone             Capture the default microphone (native-audio feature)\n\
+        --microphone             Capture the default microphone; push-to-talk is the default\n\
+        --continuous             Use continuous microphone capture instead of push-to-talk\n\
         --text TEXT              Send text directly to the Core contract\n\
         --language auto|en|fr    Requested language (default auto)\n\
         --transcript TEXT        Mock ASR transcript; never represents recognition\n\

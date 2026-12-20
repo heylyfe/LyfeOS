@@ -8,9 +8,9 @@ use crate::metrics::PipelineMetrics;
 use crate::tts::TtsProvider;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 enum SpeechCommand {
     Speak {
@@ -21,11 +21,17 @@ enum SpeechCommand {
     Stop,
 }
 
+struct ActiveSpeech {
+    generation: u64,
+    cancel: CancellationToken,
+}
+
 pub struct SpeechQueue {
     sender: Mutex<Option<SyncSender<SpeechCommand>>>,
     worker: Mutex<Option<JoinHandle<()>>>,
     generation: Arc<AtomicU64>,
-    current: Arc<Mutex<Option<CancellationToken>>>,
+    current: Arc<Mutex<Option<ActiveSpeech>>>,
+    state_changed: Arc<Condvar>,
 }
 
 impl SpeechQueue {
@@ -45,8 +51,10 @@ impl SpeechQueue {
         let (sender, receiver) = mpsc::sync_channel(capacity);
         let generation = Arc::new(AtomicU64::new(1));
         let current = Arc::new(Mutex::new(None));
+        let state_changed = Arc::new(Condvar::new());
         let worker_generation = Arc::clone(&generation);
         let worker_current = Arc::clone(&current);
+        let worker_state_changed = Arc::clone(&state_changed);
         let worker = thread::Builder::new()
             .name("voice-speech".to_string())
             .spawn(move || {
@@ -59,6 +67,7 @@ impl SpeechQueue {
                     metrics,
                     worker_generation,
                     worker_current,
+                    worker_state_changed,
                 );
             })?;
         Ok(Self {
@@ -66,6 +75,7 @@ impl SpeechQueue {
             worker: Mutex::new(Some(worker)),
             generation,
             current,
+            state_changed,
         })
     }
 
@@ -94,13 +104,58 @@ impl SpeechQueue {
 
     pub fn cancel_all(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
-        if let Some(cancel) = self
+        if let Some(active) = self
             .current
             .lock()
             .expect("current speech lock")
             .as_ref()
         {
-            cancel.cancel();
+            active.cancel.cancel();
+        }
+    }
+
+    pub fn interrupt(&self, timeout: Duration) -> VoiceResult<Option<Duration>> {
+        let started = Instant::now();
+        let invalidated_generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let mut current = self.current.lock().expect("current speech lock");
+        if let Some(active) = current
+            .as_ref()
+            .filter(|active| active.generation < invalidated_generation)
+        {
+            active.cancel.cancel();
+        }
+        if !current.as_ref().is_some_and(|active| {
+            active.generation < invalidated_generation
+        }) {
+            return Ok(None);
+        }
+        loop {
+            if !current.as_ref().is_some_and(|active| {
+                active.generation < invalidated_generation
+            }) {
+                return Ok(Some(started.elapsed()));
+            }
+            let remaining = timeout.checked_sub(started.elapsed()).ok_or_else(|| {
+                VoiceError::Timeout(format!(
+                    "speech did not stop within {} ms",
+                    timeout.as_millis()
+                ))
+            })?;
+            let (next, wait) = self
+                .state_changed
+                .wait_timeout(current, remaining)
+                .expect("current speech wait");
+            current = next;
+            if wait.timed_out()
+                && current.as_ref().is_some_and(|active| {
+                    active.generation < invalidated_generation
+                })
+            {
+                return Err(VoiceError::Timeout(format!(
+                    "speech did not stop within {} ms",
+                    timeout.as_millis()
+                )));
+            }
         }
     }
 
@@ -137,7 +192,8 @@ fn speech_worker(
     events: mpsc::Sender<VoiceEvent>,
     metrics: PipelineMetrics,
     generation: Arc<AtomicU64>,
-    current: Arc<Mutex<Option<CancellationToken>>>,
+    current: Arc<Mutex<Option<ActiveSpeech>>>,
+    state_changed: Arc<Condvar>,
 ) {
     while let Ok(command) = receiver.recv() {
         match command {
@@ -147,12 +203,18 @@ fn speech_worker(
                 generation: command_generation,
                 cancel,
             } => {
-                if command_generation != generation.load(Ordering::Acquire)
-                    || cancel.is_cancelled()
                 {
-                    continue;
+                    let mut active = current.lock().expect("current speech lock");
+                    if command_generation != generation.load(Ordering::Acquire)
+                        || cancel.is_cancelled()
+                    {
+                        continue;
+                    }
+                    *active = Some(ActiveSpeech {
+                        generation: command_generation,
+                        cancel: cancel.clone(),
+                    });
                 }
-                *current.lock().expect("current speech lock") = Some(cancel.clone());
                 let request_id = request.request_id;
                 send_output(
                     &events,
@@ -234,6 +296,7 @@ fn speech_worker(
                     }
                 }
                 *current.lock().expect("current speech lock") = None;
+                state_changed.notify_all();
             }
         }
     }
@@ -258,6 +321,38 @@ mod tests {
         inner: MockTtsProvider,
         started: Arc<AtomicBool>,
         release: Arc<(Mutex<bool>, Condvar)>,
+    }
+
+    struct GatedOutput {
+        started: Arc<AtomicBool>,
+        release: Arc<(Mutex<bool>, Condvar)>,
+    }
+
+    impl AudioOutput for GatedOutput {
+        fn name(&self) -> &str {
+            "gated-test-output"
+        }
+
+        fn list_devices(&self) -> VoiceResult<Vec<crate::io::AudioDeviceInfo>> {
+            Ok(Vec::new())
+        }
+
+        fn play(
+            &self,
+            _device_id: Option<&str>,
+            audio: AudioData,
+            cancel: &CancellationToken,
+        ) -> VoiceResult<()> {
+            audio.validate()?;
+            self.started.store(true, Ordering::Release);
+            let (lock, condition) = &*self.release;
+            let mut released = lock.lock().expect("test gate lock");
+            while !*released {
+                released = condition.wait(released).expect("test gate wait");
+            }
+            drop(released);
+            cancel.check()
+        }
     }
 
     impl TtsProvider for BlockingTts {
@@ -416,5 +511,42 @@ mod tests {
         queue.shutdown();
         assert!(third_finished.load(Ordering::Acquire));
         assert_eq!(output.played().len(), 3);
+    }
+
+    #[test]
+    fn interrupt_reports_when_cancellation_acknowledgement_exceeds_bound() {
+        let (events, _) = mpsc::channel();
+        let started = Arc::new(AtomicBool::new(false));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let queue = SpeechQueue::start(
+            Arc::new(MockTtsProvider::default()),
+            Arc::new(GatedOutput {
+                started: Arc::clone(&started),
+                release: Arc::clone(&release),
+            }),
+            None,
+            2,
+            events,
+            PipelineMetrics::default(),
+        )
+        .unwrap();
+        let mut request = TtsRequest::new(1, "speech".to_string(), Language::English);
+        request.interrupt_previous = false;
+        queue.speak(request).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !started.load(Ordering::Acquire) {
+            assert!(Instant::now() < deadline, "playback did not start");
+            thread::yield_now();
+        }
+        let interrupted = Instant::now();
+        assert!(matches!(
+            queue.interrupt(Duration::from_millis(20)),
+            Err(VoiceError::Timeout(_))
+        ));
+        assert!(interrupted.elapsed() >= Duration::from_millis(20));
+        let (lock, condition) = &*release;
+        *lock.lock().expect("test gate lock") = true;
+        condition.notify_all();
+        queue.shutdown();
     }
 }

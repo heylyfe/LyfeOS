@@ -17,9 +17,10 @@ Status: native Rust prototype, 2026-12-20. Real offline TinyASR ASR and eSpeak N
 - Native-process ASR/TTS adapters with argument templates, no implicit shell, timeouts, cancellation, capped diagnostics, and temporary-file cleanup.
 - Rustpotter wake-word adapter with buffered 16 kHz mono input. It compiles, but no real wake model or false-accept/reject measurement is included.
 - Optional CPAL 0.18 device enumeration, stable device IDs with legacy name fallback, capture, format conversion, and playback source. Windows compile checking passes; no physical device has been tested.
-- Continuous, push-to-talk, and wake-word capture gates; bounded segment/speech queues with backpressure; barge-in; structured errors; metrics; and text input.
+- Push-to-talk-by-default, optional continuous/wake-word capture gates, bounded segment/speech queues with backpressure, structured errors, metrics, and text input. Microphone demo controls are Enter to start/end and `q` to quit; offline file demos remain continuous.
+- Bounded barge-in invalidates queued work, closes the worker-start race, and waits up to 100 ms by default for active speech to acknowledge cancellation. Scripted tests cover press/release, playback interruption, and timeout. Stop count/total/max/timeouts are metrics; physical acoustic latency remains unverified.
 - End-to-end file demonstration: compressed audio → VAD → real TinyASR worker → mock Core → real eSpeak worker → mock output/WAV capture.
-- Reproducible ASR/TTS/wake-word benchmark harness with English/French corpus metadata, WER, exact match, latency percentiles, real-time factor, model/hardware configuration, and sampled CPU/RSS data.
+- Reproducible ASR/TTS/wake-word benchmark harness with English/French corpus metadata, WER, exact match, latency percentiles, real-time factor, model/hardware configuration, and sampled CPU/RSS data. Explicit corpus generation verifies pinned WAV hashes; the 40-command eSpeak→TinyASR run is labelled synthetic and currently has 39 empty-final errors.
 
 Whole-file WAV/FLAC/Opus decoding buffers the entire recording and has no duration cap. Opus is limited to curated mono/stereo family-0 streams at 16 kHz, with pre-skip handling but no final granule trimming or multistream/chained-stream support. Use trusted bounded inputs, not arbitrary untrusted streams.
 
@@ -27,7 +28,8 @@ Whole-file WAV/FLAC/Opus decoding buffers the entire recording and has no durati
 
 | Component | Linux evidence | Windows evidence | Current limitation |
 |---|---|---|---|
-| Audio conversion, VAD, queues, canonical/legacy contracts | 51 default library tests + 11 process integration tests passed | Compile-checked; not run | Energy VAD is not a neural VAD; direct Core build is absent |
+| Audio conversion, VAD, queues, canonical/legacy contracts | 54 default library tests + 11 process integration tests passed | Compile-checked; not run | Energy VAD is not a neural VAD; direct Core build is absent |
+| Push-to-talk and bounded barge-in | Scripted start/end, active-playback stop within 250 ms test bound, metrics, and timeout regressions passed; all process-tree tests still pass | Compile-checked; not run | Enter-toggle/WASAPI/physical acoustic stop and the 100 ms demo bound are unverified on Windows |
 | TinyASR English/French ASR | Real isolated-worker inference on four clips per language; 40/40 measured trials, zero errors; real file demos | `x86_64-pc-windows-msvc` compile-check only | Small clean/read corpus is not representative; no Windows inference or owner-hardware measurement |
 | eSpeak NG English/French TTS | Real non-silent PCM tests, 40/40 benchmark trials, canonical streaming test, and real file-demo synthesis | Compile-check only | Robotic voice; no listening test, physical playback, or Windows runtime test |
 | End-to-end file demo | Separate real ASR/TTS workers with mock Core and `MockAudioOutput`; English 1 segment, French 4, zero errors/drops | Not run | Not a physical audio or real Core demonstration |
@@ -112,7 +114,7 @@ cargo run --locked --release --features corpus-codecs --bin voice-demo -- \
 
 For French, use `--input ../../target/voice-corpus/fr-1406_1028_000000.opus`, `--language fr`, and French output/event paths. The asset fetcher is an explicit network operation on first use; repeat hash verification is offline. Models and generated audio remain outside Git.
 
-The real demo uses `MockCoreAdapter` and `MockAudioOutput`. It proves real ASR and TTS execution, not real Core actions or physical playback. Microphone mode is available only with `native-audio` and remains physically unverified. Run `voice-demo --help` for exact CLI options. The adapters do not download executables or models.
+The real demo uses `MockCoreAdapter` and `MockAudioOutput`. It proves real ASR and TTS execution, not real Core actions or physical playback. Microphone mode is available only with `native-audio` and remains physically unverified. Microphone capture defaults to push-to-talk: press Enter to start, Enter again to end, and type `q` then Enter to quit. `--continuous` explicitly selects continuous capture; supplying `--wake-model` selects optional wake-word mode. Offline `--input` and generated demos remain continuous for deterministic scripted evaluation. The console toggle is not a global hotkey or production UI. Run `voice-demo --help` for exact CLI options. The adapters do not download executables or models.
 
 ## Benchmark
 
@@ -130,7 +132,15 @@ cargo run --locked --release --features corpus-codecs --bin voice-bench -- \
   --repetitions 5 --warmup 1
 ```
 
-The real configuration launches the separate workers, so reported latency includes process startup/model loading. See the [benchmark protocol and latest measurements](../../benchmarks/voice/README.md), [canonical Core API](../../docs/JARVIS-VOICE-API-v1.md), [technology evaluation](../../docs/JARVIS-VOICE-TECHNOLOGIES.md), [dependencies and licences](../../docs/JARVIS-VOICE-DEPENDENCIES.md), [security limitations](../../docs/JARVIS-VOICE-SECURITY.md), [Windows assessment](../../docs/JARVIS-VOICE-WINDOWS.md), and [milestone report](../../docs/JARVIS-VOICE-REPORT.md).
+Regenerate and evaluate the explicitly synthetic 40-command set with the real workers:
+
+```bash
+cargo run --locked --release --bin voice-bench -- \
+  --config ../../benchmarks/voice/synthetic-commands.config.json
+../../benchmarks/voice/summarize-synthetic-commands.sh
+```
+
+That run currently produces 39 empty-final provider errors and one non-empty hypothesis; it is not independent accuracy evidence. See the [benchmark protocol and latest measurements](../../benchmarks/voice/README.md), [canonical Core API](../../docs/JARVIS-VOICE-API-v1.md), [technology evaluation](../../docs/JARVIS-VOICE-TECHNOLOGIES.md), [dependencies and licences](../../docs/JARVIS-VOICE-DEPENDENCIES.md), [security limitations](../../docs/JARVIS-VOICE-SECURITY.md), [Windows assessment](../../docs/JARVIS-VOICE-WINDOWS.md), and [milestone report](../../docs/JARVIS-VOICE-REPORT.md).
 
 ## Licensing and privacy
 

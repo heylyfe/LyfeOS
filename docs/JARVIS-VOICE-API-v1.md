@@ -175,7 +175,7 @@ Requirements:
 
 `TtsProvider::synthesize_streaming` now accepts an incremental PCM callback. `ChunkConverter` performs streaming conversion/resampling and emits each chunk as it arrives; providers that only implement complete synthesis use a one-chunk compatibility fallback. The eSpeak worker implements incremental synthesis and flushes every canonical JSONL audio chunk. A delayed-worker regression proves that first audio is forwarded before a later chunk rather than buffered until completion. This establishes incremental provider/process delivery, not natural-sounding TTS or measured physical playback latency.
 
-Because the mirrored traits use `&mut self`, concurrent `cancel_speech`/`cancel_session` calls cannot currently be made while the same adapter is mutably borrowed. In-flight process cancellation relies on the external cancellation token and kills the worker's process tree. Actual concurrent barge-in, pending-confirmation cancellation and physical playback stop remain integration work; native Windows process-tree behavior also needs runtime verification.
+Because the mirrored traits use `&mut self`, concurrent `cancel_speech`/`cancel_session` calls cannot currently be made while the same adapter is mutably borrowed. In-flight process cancellation relies on the external cancellation token and kills the worker's process tree. The voice pipeline now has scripted bounded barge-in, but Core-integrated concurrent barge-in, pending-confirmation cancellation and physical playback stop remain integration work; native Windows process-tree behavior also needs runtime verification.
 
 ### Worker transport
 

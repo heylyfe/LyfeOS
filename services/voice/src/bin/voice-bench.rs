@@ -1,15 +1,15 @@
 use lyfe_voice::asr::{MockAsrProvider, ProcessAsrProvider};
-use lyfe_voice::audio::AudioData;
+use lyfe_voice::audio::{AudioData, CancellationToken};
 use lyfe_voice::benchmark::{
-    BenchmarkOptions, BenchmarkReport, CorpusManifest, CorpusSample, ModelFileReport,
-    ProviderReport, benchmark_asr, benchmark_tts, file_sha256, hardware_report, load_corpus,
-    model_report,
+    BenchmarkOptions, BenchmarkReport, CORPUS_SCHEMA_VERSION, CorpusManifest, CorpusSample,
+    ModelFileReport, ProviderReport, benchmark_asr, benchmark_tts, file_sha256, hardware_report,
+    load_corpus, model_report,
 };
 #[cfg(feature = "rustpotter-provider")]
 use lyfe_voice::benchmark::benchmark_wake_word;
-use lyfe_voice::contract::Language;
+use lyfe_voice::contract::{Language, TtsRequest};
 use lyfe_voice::error::{VoiceError, VoiceResult};
-use lyfe_voice::tts::{MockTtsProvider, ProcessTtsProvider};
+use lyfe_voice::tts::{MockTtsProvider, ProcessTtsProvider, TtsProvider};
 #[cfg(feature = "rustpotter-provider")]
 use lyfe_voice::wake_word::RustpotterWakeWord;
 use serde::Deserialize;
@@ -28,6 +28,7 @@ struct Config {
     notes: Vec<String>,
     asr: Vec<ProcessConfig>,
     tts: Vec<ProcessConfig>,
+    generate_audio: Option<ProcessConfig>,
     wake_word: Vec<WakeConfig>,
     mock_asr: Vec<MockAsrConfig>,
     mock_tts: bool,
@@ -189,9 +190,72 @@ fn run_config(path: &Path, cli: &Cli) -> VoiceResult<()> {
         config.gpu_model = Some(gpu_model.clone());
     }
     validate_config(&config)?;
+    if let Some(generator) = &config.generate_audio {
+        generate_corpus_audio(&config.corpus, generator, &config.options)?;
+    }
     let output = config.output.clone();
     let report = build_report(&config)?;
     write_report(&output, &report)
+}
+
+fn generate_corpus_audio(
+    corpus_path: &Path,
+    config: &ProcessConfig,
+    options: &BenchmarkOptions,
+) -> VoiceResult<()> {
+    let bytes = fs::read(corpus_path)?;
+    let corpus: CorpusManifest = serde_json::from_slice(&bytes)
+        .map_err(|error| VoiceError::InvalidConfig(format!("invalid corpus JSON: {error}")))?;
+    if corpus.schema_version != CORPUS_SCHEMA_VERSION || corpus.samples.is_empty() {
+        return Err(VoiceError::InvalidConfig(
+            "audio generation requires a supported, non-empty corpus".to_string(),
+        ));
+    }
+    let provider = ProcessTtsProvider::new(
+        &config.name,
+        &config.executable,
+        config.args.clone(),
+        Duration::from_millis(config.timeout_ms),
+    )?;
+    let parent = corpus_path.parent().unwrap_or_else(|| Path::new("."));
+    for (index, sample) in corpus.samples.iter().enumerate() {
+        if sample.language == Language::Auto || sample.reference.trim().is_empty() {
+            return Err(VoiceError::InvalidConfig(format!(
+                "audio generation sample {} requires a reference and explicit language",
+                sample.id
+            )));
+        }
+        let path = resolve_path(&sample.audio, parent);
+        if path.extension().and_then(|value| value.to_str()) != Some("wav") {
+            return Err(VoiceError::InvalidConfig(format!(
+                "generated audio path must use .wav: {}",
+                path.display()
+            )));
+        }
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut request = TtsRequest::new(
+            index as u64 + 1,
+            sample.reference.clone(),
+            sample.language,
+        );
+        request.voice = options.voice.clone();
+        request.interrupt_previous = false;
+        let audio = provider.synthesize(&request, &CancellationToken::new())?;
+        audio.write_wav(&path)?;
+        let actual = file_sha256(&path)?;
+        if let Some(expected) = &sample.sha256 {
+            if !actual.eq_ignore_ascii_case(expected) {
+                return Err(VoiceError::InvalidConfig(format!(
+                    "generated SHA-256 mismatch for {}: expected {expected}, got {actual}",
+                    sample.id
+                )));
+            }
+        }
+        eprintln!("Generated {} with SHA-256 {actual}", sample.id);
+    }
+    Ok(())
 }
 
 fn build_report(config: &Config) -> VoiceResult<BenchmarkReport> {
@@ -482,6 +546,9 @@ fn resolve_config_paths(config: &mut Config, parent: &Path) {
     for provider in &mut config.tts {
         resolve_process_paths(provider, parent);
     }
+    if let Some(provider) = &mut config.generate_audio {
+        resolve_process_paths(provider, parent);
+    }
     for provider in &mut config.wake_word {
         provider.model = resolve_path(&provider.model, parent);
     }
@@ -523,7 +590,12 @@ fn validate_config(config: &Config) -> VoiceResult<()> {
         ));
     }
     config.options.validate()?;
-    for provider in config.asr.iter().chain(&config.tts) {
+    for provider in config
+        .asr
+        .iter()
+        .chain(&config.tts)
+        .chain(&config.generate_audio)
+    {
         if provider.name.trim().is_empty()
             || provider.executable.as_os_str().is_empty()
             || provider.timeout_ms == 0
@@ -600,6 +672,7 @@ fn print_help() {
 --help                 Show this help
 
 Config providers: asr, tts, wake_word, mock_asr, mock_tts. GPL providers are explicit worker executables.
+Optional generate_audio synthesizes each corpus reference to its pinned WAV before measurement.
 Native arguments support {audio}, {language}, {output}, {text}, and {voice} as applicable.
 No provider config downloads models or audio."#);
 }
