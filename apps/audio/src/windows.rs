@@ -18,11 +18,14 @@ use windows::Win32::System::Com::{
     CLSCTX_ALL, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     CoTaskMemFree, CoUninitialize, STGM_READ,
 };
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HRESULT, Interface, PCWSTR, PWSTR, Result as WindowsResult, implement};
 
 use crate::{
-    ApplicationId, ApplicationVolume, AudioBackend, AudioError, AudioEvent, AudioResult, DeviceId,
-    DeviceSnapshot, DeviceState, EventListener, EventSubscription, OutputDevice, Volume,
+    ApplicationId, ApplicationVolume, AudioBackend, AudioCapabilities, AudioError, AudioEvent,
+    AudioResult, DeviceId, DeviceSnapshot, DeviceState, EventListener, EventSubscription,
+    OutputDevice, SoundSettingsPage, Volume,
 };
 
 const POLICY_CONFIG_CLIENT: windows::core::GUID =
@@ -84,12 +87,29 @@ struct WindowsInner {
     _apartment: ComApartment,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DefaultDeviceControl {
+    SupportedOnly,
+    Undocumented,
+}
+
 pub struct WindowsAudioBackend {
     inner: Rc<WindowsInner>,
+    default_device_control: DefaultDeviceControl,
 }
 
 impl WindowsAudioBackend {
     pub fn new() -> AudioResult<Self> {
+        Self::with_default_device_control(DefaultDeviceControl::SupportedOnly)
+    }
+
+    pub fn new_with_undocumented_default_control() -> AudioResult<Self> {
+        Self::with_default_device_control(DefaultDeviceControl::Undocumented)
+    }
+
+    fn with_default_device_control(
+        default_device_control: DefaultDeviceControl,
+    ) -> AudioResult<Self> {
         let apartment = ComApartment::initialize()?;
         let enumerator =
             unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER) }
@@ -99,6 +119,7 @@ impl WindowsAudioBackend {
                 enumerator,
                 _apartment: apartment,
             }),
+            default_device_control,
         })
     }
 
@@ -244,6 +265,11 @@ impl AudioBackend for WindowsAudioBackend {
     }
 
     fn set_default_output(&self, device_id: &DeviceId) -> AudioResult<()> {
+        if self.default_device_control == DefaultDeviceControl::SupportedOnly {
+            return Err(AudioError::Unsupported(
+                "setting the default output requires explicit undocumented opt-in; open Sound Settings manually",
+            ));
+        }
         let _device = self.open_active_device(device_id)?;
         let policy: IPolicyConfig =
             unsafe { CoCreateInstance(&POLICY_CONFIG_CLIENT, None, CLSCTX_INPROC_SERVER) }
@@ -265,6 +291,18 @@ impl AudioBackend for WindowsAudioBackend {
             client,
             inner: Rc::clone(&self.inner),
         }))
+    }
+
+    fn capabilities(&self) -> AudioCapabilities {
+        AudioCapabilities {
+            can_set_default_output: self.default_device_control
+                == DefaultDeviceControl::Undocumented,
+            can_open_sound_settings: true,
+        }
+    }
+
+    fn open_sound_settings(&self, page: SoundSettingsPage) -> AudioResult<()> {
+        open_settings_page(page)
     }
 }
 
@@ -477,6 +515,32 @@ unsafe fn copy_co_task_string(value: PWSTR, operation: &'static str) -> AudioRes
 
 fn wide_null(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(core::iter::once(0)).collect()
+}
+
+fn open_settings_page(page: SoundSettingsPage) -> AudioResult<()> {
+    let uri = match page {
+        SoundSettingsPage::Sound => "ms-settings:sound",
+        SoundSettingsPage::VolumeMixer => "ms-settings:apps-volume",
+    };
+    let wide_uri = wide_null(uri);
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR::null(),
+            PCWSTR(wide_uri.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    let code = result.0 as isize;
+    if code <= 32 {
+        Err(AudioError::Backend(format!(
+            "opening Windows Sound Settings failed with code {code}"
+        )))
+    } else {
+        Ok(())
+    }
 }
 
 fn map_device_error(

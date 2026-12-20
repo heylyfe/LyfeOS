@@ -39,6 +39,7 @@ pub enum AudioError {
     DeviceNotFound(DeviceId),
     DeviceUnavailable(DeviceId),
     SessionNotFound(ApplicationId),
+    NoActiveOutput,
     AccessDenied(&'static str),
     Unsupported(&'static str),
     Backend(String),
@@ -57,6 +58,7 @@ impl fmt::Display for AudioError {
                 id.session_instance_id(),
                 id.process_id()
             ),
+            Self::NoActiveOutput => formatter.write_str("no active output device is available"),
             Self::AccessDenied(operation) => write!(formatter, "access denied: {operation}"),
             Self::Unsupported(operation) => write!(formatter, "unsupported operation: {operation}"),
             Self::Backend(message) => formatter.write_str(message),

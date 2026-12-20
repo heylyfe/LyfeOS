@@ -1,7 +1,7 @@
 #[cfg(windows)]
 use audio_core::{
-    ApplicationId, ApplicationVolume, AudioBackend, DeviceId, DeviceSnapshot, Volume,
-    WindowsAudioBackend,
+    ApplicationId, ApplicationPreset, ApplicationVolume, AudioBackend, DeviceId, DeviceSnapshot,
+    OutputFavorites, SoundSettingsPage, SwitchDirection, Volume, WindowsAudioBackend,
 };
 #[cfg(windows)]
 use std::sync::{Arc, mpsc};
@@ -33,8 +33,15 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let valid = match command {
-        "devices" => args.len() == 1,
-        "apps" | "set-default" => args.len() == 2,
+        "devices"
+        | "capabilities"
+        | "capabilities-undocumented"
+        | "open-settings"
+        | "open-volume-mixer" => args.len() == 1,
+        "apps" | "preset-apply" | "set-default" | "set-default-undocumented" => args.len() == 2,
+        "cycle" | "cycle-undocumented" => {
+            args.len() >= 3 && matches!(args[1].as_str(), "next" | "previous")
+        }
         "set-volume" | "set-mute" => args.len() == 5,
         "watch" => args.len() == 2,
         _ => false,
@@ -43,12 +50,43 @@ fn run() -> Result<(), String> {
         return Err(usage());
     }
 
-    let backend = WindowsAudioBackend::new().map_err(|error| error.to_string())?;
+    let backend = if matches!(
+        command,
+        "capabilities-undocumented" | "set-default-undocumented" | "cycle-undocumented"
+    ) {
+        WindowsAudioBackend::new_with_undocumented_default_control()
+    } else {
+        WindowsAudioBackend::new()
+    };
+    let backend = backend.map_err(|error| error.to_string())?;
     match command {
         "devices" => print_devices(&backend),
+        "capabilities" | "capabilities-undocumented" => {
+            let capabilities = backend.capabilities();
+            println!(
+                "can_set_default_output\t{}",
+                capabilities.can_set_default_output
+            );
+            println!(
+                "can_open_sound_settings\t{}",
+                capabilities.can_open_sound_settings
+            );
+            Ok(())
+        }
+        "open-settings" => backend
+            .open_sound_settings(SoundSettingsPage::Sound)
+            .map_err(|error| error.to_string()),
+        "open-volume-mixer" => backend
+            .open_sound_settings(SoundSettingsPage::VolumeMixer)
+            .map_err(|error| error.to_string()),
+        "cycle" | "cycle-undocumented" => cycle(&backend, &args),
         "apps" => {
             let device_id = parse_device_id(&args[1])?;
             print_applications(&backend, &device_id)
+        }
+        "preset-apply" => {
+            let device_id = parse_device_id(&args[1])?;
+            preset_apply(&backend, &device_id)
         }
         "set-volume" => {
             let id = parse_application_id(&args[1], &args[2], &args[3])?;
@@ -89,7 +127,7 @@ fn run() -> Result<(), String> {
                 Ok(())
             }
         }
-        "set-default" => {
+        "set-default" | "set-default-undocumented" => {
             let requested = parse_device_id(&args[1])?;
             backend
                 .set_default_output(&requested)
@@ -112,10 +150,18 @@ fn usage() -> String {
     concat!(
         "usage:\n",
         "  audio-probe devices\n",
+        "  audio-probe capabilities\n",
+        "  audio-probe capabilities-undocumented\n",
         "  audio-probe apps <device-id>\n",
+        "  audio-probe preset-apply <device-id>\n",
         "  audio-probe set-volume <device-id> <session-instance-id> <process-id> <0.0-1.0>\n",
         "  audio-probe set-mute <device-id> <session-instance-id> <process-id> <on|off>\n",
         "  audio-probe set-default <device-id>\n",
+        "  audio-probe set-default-undocumented <device-id>\n",
+        "  audio-probe cycle <next|previous> <device-id>...\n",
+        "  audio-probe cycle-undocumented <next|previous> <device-id>...\n",
+        "  audio-probe open-settings\n",
+        "  audio-probe open-volume-mixer\n",
         "  audio-probe watch <1-3600-seconds>"
     )
     .to_owned()
@@ -208,6 +254,65 @@ fn read_application(
         .into_iter()
         .find(|application| application.id == *id)
         .ok_or_else(|| "audio session disappeared during readback".to_owned())
+}
+
+#[cfg(windows)]
+fn preset_apply(backend: &WindowsAudioBackend, device_id: &DeviceId) -> Result<(), String> {
+    let preset = ApplicationPreset::capture_for_device(backend, device_id)
+        .map_err(|error| error.to_string())?;
+    let report = preset.apply(backend);
+    for entry in report.entries() {
+        println!(
+            "preset\t{}\t{:?}\t{:?}",
+            entry.application_id.session_instance_id(),
+            entry.volume_set,
+            entry.mute_set
+        );
+    }
+    if !report.is_success() {
+        return Err("preset apply reported one or more failures".to_owned());
+    }
+    let actual = ApplicationPreset::capture_for_device(backend, device_id)
+        .map_err(|error| error.to_string())?;
+    if actual.applications().len() != preset.applications().len() {
+        return Err("preset readback changed the session count".to_owned());
+    }
+    for expected in preset.applications() {
+        let actual = actual
+            .applications()
+            .iter()
+            .find(|candidate| candidate.id == expected.id)
+            .ok_or_else(|| "preset readback lost a session".to_owned())?;
+        if (actual.volume.get() - expected.volume.get()).abs() > 0.01
+            || actual.muted != expected.muted
+        {
+            return Err(format!(
+                "preset readback differed for {}",
+                expected.id.session_instance_id()
+            ));
+        }
+    }
+    println!("preset\tverified\t{}", report.len());
+    Ok(())
+}
+
+#[cfg(windows)]
+fn cycle(backend: &WindowsAudioBackend, args: &[String]) -> Result<(), String> {
+    let direction = match args[1].as_str() {
+        "next" => SwitchDirection::Next,
+        "previous" => SwitchDirection::Previous,
+        _ => return Err("cycle direction must be 'next' or 'previous'".to_owned()),
+    };
+    let ids = args[2..]
+        .iter()
+        .map(|value| parse_device_id(value))
+        .collect::<Result<Vec<_>, _>>()?;
+    let favorites = OutputFavorites::new(ids);
+    let target = backend
+        .cycle_default_output(&favorites, direction)
+        .map_err(|error| error.to_string())?;
+    println!("default\t{target}");
+    Ok(())
 }
 
 #[cfg(windows)]
