@@ -6,9 +6,9 @@ Status: **not run by the agent**. The library and `audio-probe` example are comp
 
 - Use a standard, non-elevated terminal. Do not install drivers, change endpoint visibility, disable devices in Settings, or alter enhancements.
 - These steps require two output devices, including one owner-approved USB audio device that can be disconnected without interrupting essential work. Keep the other output connected.
-- Use one desktop app playing through a shared-mode WASAPI session. Stop if the app uses exclusive mode, the session is missing, Windows requests elevation, or the device is required for an active meeting.
+- Use desktop apps playing through shared-mode WASAPI sessions. Basic mixer steps need one app; meeting-mode steps need one chosen call app and at least two other apps across the active outputs; the positive cross-output test places one other app on each of two outputs. Stop if an app uses exclusive mode, a required session is missing, Windows requests elevation, or any device/app is required for an active meeting.
 - `devices`, `apps`, `capabilities`, `capabilities-undocumented`, and `watch` are read-only. `open-settings` and `open-volume-mixer` only request explicit Settings navigation; they do not select a device.
-- `set-volume`, `set-mute`, and `preset-apply` invoke volume/mute setters. `preset-apply` is intended to be idempotent but is still a mutation command. `set-default` and `cycle` are supported-only calls and should reject before mutation. `set-default-undocumented` and `cycle-undocumented` can change Windows state and require separate explicit owner approval in step 4B.
+- `set-volume`, `set-mute`, `preset-apply`, `meeting-mute`, and `meeting-lower` invoke supported per-session volume/mute setters. `preset-apply` is intended to be idempotent but is still a mutation command. Meeting commands mute or lower every captured non-call app, hold for the requested duration, and then attempt restoration; they never mutate the call app or change the default device. Interrupting, killing, or losing power during the hold can prevent automatic restoration, so keep the recorded baseline available for manual restoration. `set-default` and `cycle` are supported-only calls and should reject before mutation. `set-default-undocumented` and `cycle-undocumented` can change Windows state and require separate explicit owner approval in step 4B; meeting-mode steps never use them.
 - `WindowsAudioBackend::new()` is supported-only. The legacy path targets only `eConsole`, uses a version-dependent undocumented interface, and may persist changes. Multimedia/communications roles may remain unchanged. Restoration in the final section is mandatory.
 
 ## 1. Check out and build
@@ -30,7 +30,7 @@ git rev-parse HEAD
 Expected:
 
 - `x86_64-pc-windows-msvc` is listed and the build exits `0`. If the target or MSVC linker is missing, stop and record the exact error; do not install anything during this test.
-- Help exits `0` and lists the device, capability, preset, default/cycle, Settings, and watch commands, including the separately named `*-undocumented` commands.
+- Help exits `0` and lists the device, capability, preset, meeting-mode, default/cycle, Settings, and watch commands, including `meeting-mute`, `meeting-lower`, and the separately named `*-undocumented` commands.
 - Record the `winver`, `rustc -vV`, and `git rev-parse HEAD` outputs.
 
 Run every remaining command from `apps/audio`. Replace quoted placeholders such as `"<device-id>"` with the actual value, retaining quotes. Process IDs and volumes are not quoted.
@@ -70,6 +70,57 @@ Expected after each command:
 - Mute readback is `true` then `false`, matching the app's mixer mute control. Other apps' volume/mute values do not change.
 - `preset-apply` prints one `preset` result per current session with `Ok(())` for volume and mute, then `preset\tverified\t<count>`. A second capture matches the first within `0.01` for volume and exactly for mute; the command should not intentionally change values even though it invokes setters.
 - Any setter/readback mismatch exits `1` and must be recorded as a failure. The library's preset report contains setter results, not proof of readback; the probe performs the separate readback.
+
+## 3B. Verify supported-only meeting mode, restoration, and failures
+
+Use three active shared-mode sessions on two outputs: a chosen call app and other app A on the primary output, and other app B on the second output. Record every original volume/mute value with `apps` on **each** output. For the positive tests, use Windows Settings > System > Sound > Volume mixer to set the call app to 70% and unmuted, app A to 80% and unmuted, and app B to 10% and unmuted. Confirm the values with fresh `apps` readbacks. Do not use an actual essential meeting for these mutation tests.
+
+The meeting commands use `WindowsAudioBackend::new()` and only per-session volume/mute APIs. They do not use either undocumented command. The command's `<device-id>` identifies the call app's output; capture and readback cover every active output, not just that device. Before starting, run `capabilities` and `devices`; expected capability is `can_set_default_output\tfalse`. Record both output IDs and the default ID for comparison after the positive tests.
+
+### Mute every non-call app and restore
+
+In terminal A, replace the call placeholders with its current identity from `apps`:
+
+```powershell
+cargo run --locked --target x86_64-pc-windows-msvc --example audio-probe -- meeting-mute "<call-device-id>" "<call-session-instance-id>" <call-process-id> 30
+```
+
+When `meeting\thold\t30` appears, run these in terminal B and observe Volume mixer without changing any control:
+
+```powershell
+cargo run --locked --target x86_64-pc-windows-msvc --example audio-probe -- apps "<call-device-id>"
+cargo run --locked --target x86_64-pc-windows-msvc --example audio-probe -- apps "<other-device-id>"
+```
+
+Expected:
+
+- Terminal A prints one `meeting-enter` line per captured non-call session and no enter line for the call app. Successful setter results are `Ok(())` for both volume and mute.
+- During the hold, the call app remains at its original volume/mute (70% and unmuted in this setup). Other apps A and B are muted while their volumes remain 80% and 10%. Terminal B and Volume mixer agree with terminal A's fresh `app` lines within `0.01` volume tolerance.
+- After 30 seconds, terminal A prints one `meeting-restore` line per captured non-call session, again with no call-app line. Other apps return to 80%/unmuted and 10%/unmuted; the call app remains unchanged.
+- Final readback matches the recorded baseline, `meeting\tverified\t<non-call-count>` appears (`2` when A and B are the only non-call sessions), and the command exits `0`. `meeting\thold\tskipped` or any setter/readback error is a failure to record; after a captured enter reports a setter/readback failure, the probe skips the hold and attempts immediate restoration; capture/validation errors return before any mutation.
+
+### Lower without raising quieter apps, then restore
+
+Reconfirm the 70%/80%/10% baseline, then mute app B in Volume mixer and confirm with `apps` that it remains at 10%. Record this lower-test baseline, then run in terminal A:
+
+```powershell
+cargo run --locked --target x86_64-pc-windows-msvc --example audio-probe -- meeting-lower "<call-device-id>" "<call-session-instance-id>" <call-process-id> 0.30 30
+cargo run --locked --target x86_64-pc-windows-msvc --example audio-probe -- devices
+```
+
+During the hold, run both terminal B `apps` commands. Expected: the call app remains 70%/unmuted; app A is capped at 30%/unmuted; app B remains 10%/muted rather than being raised to 30% or unmuted. After the hold, A returns to 80%/unmuted and B to 10%/muted, final readback matches the lower-test baseline, `meeting\tverified\t<non-call-count>` appears, and the meeting command exits `0`. The following `devices` command shows the same default ID as the baseline; meeting mode must not change it.
+
+### Partial restore failure with a stale session
+
+Keep the call app and both other apps running. Start `meeting-mute` with a 30-second hold as above. After `meeting\thold\t30` appears, close other app B only; leave the call app and app A running.
+
+Expected: enter initially reports both non-call sessions. Restore reports a session-not-found/backend-disappearance error for B and independent results for A; A and the call app remain running, A is restored to its original values, and the call app is not changed. The command exits `1` with the collected failures rather than panicking or claiming full success. This is the expected negative-test result. Restart B afterward, obtain its new session identity with `apps`, and restore its recorded baseline manually; a new session is not automatically added to the old preset. Independent enter-setter fault injection is covered by Linux fakes, not claimed as a Windows-tested case.
+
+### Unavailable output during meeting mode
+
+Keep the call app and app A on the primary output and app B on the owner-approved USB output, using simulated apps only. Start `meeting-mute` with the call app's identity and a 30-second hold. After `meeting\thold\t30` appears, disconnect only the USB device hosting app B. Do not use any device or app for an essential call.
+
+Expected: enter initially reports both non-call sessions. Restore reports independent `Ok(())` results for app A on the still-active primary output and device-unavailable/device-not-found/backend-disconnection errors for app B, plus any related readback errors. App A returns to its original values and the call app remains unchanged. The command exits `1` and does not panic or claim full restoration success. Windows may automatically select another default during hotplug; record that OS behavior separately rather than treating it as a meeting-mode default switch. Reconnect the USB device, restart app B, obtain its current identity, and manually restore every recorded value. Automatic restoration retry after the device becomes active again is covered by Linux fakes; the timed Windows probe does not claim a reconnect retry. If `meeting\thold\t30` never appears, record the enter error and mark the during-hold case blocked.
 
 ## 4. Verify supported-only rejection and manual Settings handoff
 
@@ -179,6 +230,10 @@ Then:
 | Read-only device/default/capability baseline | | |
 | Per-app volume/mute readback and Windows mixer | | |
 | Idempotent preset apply and independent readback | | |
+| Meeting mute, call-app exclusion, and restoration | | |
+| Meeting lower cap, no raising/unmuting, and restoration | | |
+| Meeting partial restore failure with stale session | | |
+| Meeting unavailable-output handling and manual recovery | | |
 | Supported-only default/cycle rejection | | |
 | Settings and Volume mixer manual handoff | | |
 | Optional legacy default/cycle and favourite fallback | | |

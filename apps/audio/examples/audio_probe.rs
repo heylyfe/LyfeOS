@@ -1,8 +1,11 @@
 #[cfg(windows)]
 use audio_core::{
     ApplicationId, ApplicationPreset, ApplicationVolume, AudioBackend, DeviceId, DeviceSnapshot,
-    OutputFavorites, SoundSettingsPage, SwitchDirection, Volume, WindowsAudioBackend,
+    MeetingModeAction, MeetingModePreset, OutputFavorites, PresetApplyReport, SoundSettingsPage,
+    SwitchDirection, Volume, WindowsAudioBackend,
 };
+#[cfg(windows)]
+use std::io::Write as _;
 #[cfg(windows)]
 use std::sync::{Arc, mpsc};
 #[cfg(windows)]
@@ -42,7 +45,8 @@ fn run() -> Result<(), String> {
         "cycle" | "cycle-undocumented" => {
             args.len() >= 3 && matches!(args[1].as_str(), "next" | "previous")
         }
-        "set-volume" | "set-mute" => args.len() == 5,
+        "set-volume" | "set-mute" | "meeting-mute" => args.len() == 5,
+        "meeting-lower" => args.len() == 6,
         "watch" => args.len() == 2,
         _ => false,
     };
@@ -88,6 +92,7 @@ fn run() -> Result<(), String> {
             let device_id = parse_device_id(&args[1])?;
             preset_apply(&backend, &device_id)
         }
+        "meeting-mute" | "meeting-lower" => meeting(&backend, &args),
         "set-volume" => {
             let id = parse_application_id(&args[1], &args[2], &args[3])?;
             let requested = parse_volume(&args[4])?;
@@ -154,6 +159,8 @@ fn usage() -> String {
         "  audio-probe capabilities-undocumented\n",
         "  audio-probe apps <device-id>\n",
         "  audio-probe preset-apply <device-id>\n",
+        "  audio-probe meeting-mute <device-id> <call-session-instance-id> <call-process-id> <1-3600-seconds>\n",
+        "  audio-probe meeting-lower <device-id> <call-session-instance-id> <call-process-id> <0.0-1.0> <1-3600-seconds>\n",
         "  audio-probe set-volume <device-id> <session-instance-id> <process-id> <0.0-1.0>\n",
         "  audio-probe set-mute <device-id> <session-instance-id> <process-id> <on|off>\n",
         "  audio-probe set-default <device-id>\n",
@@ -196,6 +203,26 @@ fn parse_volume(value: &str) -> Result<Volume, String> {
 #[cfg(windows)]
 fn read_devices(backend: &WindowsAudioBackend) -> Result<DeviceSnapshot, String> {
     backend.output_devices().map_err(|error| error.to_string())
+}
+
+#[cfg(windows)]
+fn read_meeting_applications(
+    backend: &WindowsAudioBackend,
+) -> Result<Vec<ApplicationVolume>, String> {
+    let snapshot = read_devices(backend)?;
+    let mut applications = Vec::new();
+    for device in snapshot
+        .devices
+        .iter()
+        .filter(|device| device.state.is_active())
+    {
+        applications.extend(
+            backend
+                .applications(&device.id)
+                .map_err(|error| error.to_string())?,
+        );
+    }
+    Ok(applications)
 }
 
 #[cfg(windows)]
@@ -257,18 +284,49 @@ fn read_application(
 }
 
 #[cfg(windows)]
-fn preset_apply(backend: &WindowsAudioBackend, device_id: &DeviceId) -> Result<(), String> {
-    let preset = ApplicationPreset::capture_for_device(backend, device_id)
-        .map_err(|error| error.to_string())?;
-    let report = preset.apply(backend);
+fn print_preset_report(operation: &str, report: &PresetApplyReport) {
     for entry in report.entries() {
         println!(
-            "preset\t{}\t{:?}\t{:?}",
+            "{operation}\t{}\t{:?}\t{:?}",
             entry.application_id.session_instance_id(),
             entry.volume_set,
             entry.mute_set
         );
     }
+}
+
+#[cfg(windows)]
+fn record_preset_mismatches(
+    actual: &[ApplicationVolume],
+    expected: &ApplicationPreset,
+    operation: &str,
+    failures: &mut Vec<String>,
+) {
+    for expected in expected.applications() {
+        match actual.iter().find(|candidate| candidate.id == expected.id) {
+            Some(actual)
+                if (actual.volume.get() - expected.volume.get()).abs() <= 0.01
+                    && actual.muted == expected.muted => {}
+            Some(actual) => failures.push(format!(
+                "{operation} readback differed for {} (volume {}, muted {})",
+                expected.id.session_instance_id(),
+                actual.volume.get(),
+                actual.muted
+            )),
+            None => failures.push(format!(
+                "{operation} readback lost session {}",
+                expected.id.session_instance_id()
+            )),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn preset_apply(backend: &WindowsAudioBackend, device_id: &DeviceId) -> Result<(), String> {
+    let preset = ApplicationPreset::capture_for_device(backend, device_id)
+        .map_err(|error| error.to_string())?;
+    let report = preset.apply(backend);
+    print_preset_report("preset", &report);
     if !report.is_success() {
         return Err("preset apply reported one or more failures".to_owned());
     }
@@ -294,6 +352,116 @@ fn preset_apply(backend: &WindowsAudioBackend, device_id: &DeviceId) -> Result<(
     }
     println!("preset\tverified\t{}", report.len());
     Ok(())
+}
+
+#[cfg(windows)]
+fn meeting(backend: &WindowsAudioBackend, args: &[String]) -> Result<(), String> {
+    let call_id = parse_application_id(&args[1], &args[2], &args[3])?;
+    let (action, hold_index) = match args[0].as_str() {
+        "meeting-mute" => (MeetingModeAction::Mute, 4),
+        "meeting-lower" => (MeetingModeAction::Lower(parse_volume(&args[4])?), 5),
+        _ => return Err(usage()),
+    };
+    let hold_seconds = args[hold_index]
+        .parse::<u64>()
+        .map_err(|error| format!("invalid meeting hold duration: {error}"))?;
+    if !(1..=3600).contains(&hold_seconds) {
+        return Err("meeting hold duration must be between 1 and 3600 seconds".to_owned());
+    }
+    let session =
+        MeetingModePreset::enter(backend, &call_id, action).map_err(|error| error.to_string())?;
+    let mut failures = Vec::new();
+    print_preset_report("meeting-enter", session.enter_report());
+    if !session.enter_report().is_success() {
+        failures.push("meeting enter reported one or more setter failures".to_owned());
+    }
+    match read_meeting_applications(backend) {
+        Ok(applications) => {
+            for application in &applications {
+                print_application(application);
+            }
+            record_preset_mismatches(
+                &applications,
+                session.preset().meeting_preset(),
+                "meeting enter",
+                &mut failures,
+            );
+            match applications
+                .iter()
+                .find(|application| application.id == call_id)
+            {
+                Some(actual)
+                    if (actual.volume.get() - session.preset().call_application().volume.get())
+                        .abs()
+                        > 0.01
+                        || actual.muted != session.preset().call_application().muted =>
+                {
+                    failures.push("meeting enter changed the call app".to_owned());
+                }
+                Some(_) => {}
+                None => failures.push("meeting enter readback lost the call app".to_owned()),
+            }
+        }
+        Err(error) => failures.push(format!("meeting enter readback failed: {error}")),
+    }
+
+    if failures.is_empty() {
+        println!("meeting\thold\t{hold_seconds}");
+        if let Err(error) = std::io::stdout().flush() {
+            failures.push(format!("flushing meeting output failed: {error}"));
+        }
+        std::thread::sleep(Duration::from_secs(hold_seconds));
+    } else {
+        println!("meeting\thold\tskipped");
+    }
+
+    let call_before_restore = read_application(backend, &call_id);
+    if let Err(error) = &call_before_restore {
+        failures.push(format!("call app readback before restore failed: {error}"));
+    }
+    let restore_report = session.restore(backend);
+    print_preset_report("meeting-restore", &restore_report);
+    if !restore_report.is_success() {
+        failures.push("meeting restore reported one or more setter failures".to_owned());
+    }
+    match read_meeting_applications(backend) {
+        Ok(applications) => {
+            for application in &applications {
+                print_application(application);
+            }
+            record_preset_mismatches(
+                &applications,
+                session.preset().restore_preset(),
+                "meeting restore",
+                &mut failures,
+            );
+            match (
+                call_before_restore,
+                applications
+                    .iter()
+                    .find(|application| application.id == call_id),
+            ) {
+                (Ok(before), Some(after))
+                    if (before.volume.get() - after.volume.get()).abs() > 0.01
+                        || before.muted != after.muted =>
+                {
+                    failures.push("meeting restore changed the call app".to_owned());
+                }
+                (Ok(_), None) => {
+                    failures.push("meeting restore readback lost the call app".to_owned());
+                }
+                _ => {}
+            }
+        }
+        Err(error) => failures.push(format!("meeting restore readback failed: {error}")),
+    }
+
+    if failures.is_empty() {
+        println!("meeting\tverified\t{}", restore_report.len());
+        Ok(())
+    } else {
+        Err(failures.join("; "))
+    }
 }
 
 #[cfg(windows)]
