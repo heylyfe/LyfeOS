@@ -121,6 +121,10 @@ jobs:
             path: apps/automation
           - name: Updater
             path: apps/updater
+          - name: Updater swap backend
+            path: apps/updater/swap
+          - name: Clipboard config
+            path: crates/clipboard-config
     defaults:
       run:
         shell: bash
