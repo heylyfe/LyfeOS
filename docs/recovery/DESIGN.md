@@ -15,7 +15,7 @@ Recovery is the LyfeOS reliability workstream: repair, verified rollback, recove
 In scope:
 
 - **Integrity checks** (`Recovery::scan`): settings whose current value fails its schema, settings whose real value drifted from the value Settings last recorded, history entries where Windows/the backend did not take the requested value, active application releases that fail signature or payload verification, and interrupted or corrupt Recovery journal entries.
-- **Repair**: re-apply the recorded value of a drifted setting; reset an invalid setting to its schema default (only where the source supports it); re-activate a verifying release when the active one is corrupt.
+- **Repair**: re-apply the recorded value of a drifted setting; reset an invalid setting to its schema default (through `SettingsStore::reset_to_default`); re-activate a verifying release when the active one is corrupt.
 - **Verified rollback**: revert one recorded Settings change; roll an application back to a retained earlier release.
 - **Failure reporting**: a structured `RecoveryReport` per execution with a plain-language `Display`, plus an append-only journal.
 
@@ -43,7 +43,7 @@ The engine only knows the two traits, so every behaviour is tested on Linux with
 
 Read the change history, read the current value (with validity), read the value the source last recorded, read the schema default, ask whether a key needs privilege, write a value, and revert a specific change. The write and revert results are informational only.
 
-The Settings adapter maps these to `SettingsStore::{history, get, state, registry, set, undo_last}`. To revert the newest change that is not yet undone it uses `undo_last`, which keeps Settings' own "undoes #id" link; for older changes it uses `set` with the recorded previous value. Settings refuses to write over a value that already fails validation, so the adapter declares that it cannot reset invalid values. Recovery then reports the finding without offering a fix instead of pretending one exists. A follow-up in apps/settings (a schema-default repair call) would close this gap.
+The Settings adapter maps these to `SettingsStore::{history, get, state, registry, set, undo_last, reset_to_default}`. To revert the newest change that is not yet undone it uses `undo_last`, which keeps Settings' own "undoes #id" link; for older changes it uses `set` with the recorded previous value. `SettingsStore::set` refuses to write over a value that already fails validation, so the trait separates `can_overwrite_invalid` (false for Settings) from `can_reset_invalid` (true). Resetting an invalid value goes through `SettingsStore::reset_to_default`, added to apps/settings in this PR for exactly this repair; re-applying or reverting over an invalid value is still refused at planning time.
 
 ### `ReleaseStore`
 
@@ -129,7 +129,7 @@ Linux, with fakes (`tests/engine.rs`):
 
 Linux, against the real crates (`tests/settings_adapter.rs`, `tests/updater_adapter.rs`):
 
-- Settings: revert a change through `undo_last` and through `set`, drift repair, invalid-value finding reported without a fix, backend that silently ignores writes.
+- Settings: revert a change through `undo_last` and through `set`, drift repair, invalid value repaired through `reset_to_default` and verified, a reset the backend ignores reported as not verified, privileged reset needing consent, backend that silently ignores writes.
 - Updater: roll back to a previous signed release, repair after corrupting the active payload, all retained releases corrupt (state unchanged and reported), a lying atomic swap (`Updater::with_atomic_swap`), user data untouched.
 
 Windows: `cargo check --target x86_64-pc-windows-msvc --all-targets` on Linux and the CI matrix job on `windows-latest`. Recovery has no Windows-only code, but nothing has been run on Marie's PC yet.

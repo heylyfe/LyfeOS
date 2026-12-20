@@ -238,7 +238,7 @@ impl<J: Journal> Recovery<J> {
                         "{name} {key} is already at its default"
                     )));
                 }
-                if now.problem.is_some() && !config.can_overwrite_invalid() {
+                if now.problem.is_some() && !config.can_reset_invalid() {
                     return Err(not_overwritable(&name, key));
                 }
                 let privileged = config.requires_privilege(key).map_err(wrap)?;
@@ -548,10 +548,18 @@ impl<J: Journal> Recovery<J> {
                     .map_err(|error| error.to_string());
                 (judge(step, result.err(), observed), Vec::new())
             }
-            Action::ReapplyRecorded { source, key, value }
-            | Action::ResetToDefault { source, key, value } => {
+            Action::ReapplyRecorded { source, key, value } => {
                 let config = self.config(source).expect("checked before execution");
                 let result = config.write(key, value, privilege);
+                let observed = config
+                    .read(key)
+                    .map(|read| Observation::from_config(&read))
+                    .map_err(|error| error.to_string());
+                (judge(step, result.err(), observed), Vec::new())
+            }
+            Action::ResetToDefault { source, key, .. } => {
+                let config = self.config(source).expect("checked before execution");
+                let result = config.reset_to_default(key, privilege);
                 let observed = config
                     .read(key)
                     .map(|read| Observation::from_config(&read))
@@ -746,7 +754,7 @@ fn scan_config(source: &mut dyn ConfigHistory, report: &mut HealthReport) {
             return;
         }
     };
-    let can_overwrite = source.can_overwrite_invalid();
+    let can_reset = source.can_reset_invalid();
     for key in keys {
         let read = match source.read(&key) {
             Ok(read) => read,
@@ -765,7 +773,7 @@ fn scan_config(source: &mut dyn ConfigHistory, report: &mut HealthReport) {
                 key: key.clone(),
                 value: read.value,
                 problem,
-                repair: can_overwrite.then(|| RecoveryRequest::ResetToDefault {
+                repair: can_reset.then(|| RecoveryRequest::ResetToDefault {
                     source: name.clone(),
                     key: key.clone(),
                 }),

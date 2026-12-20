@@ -150,9 +150,25 @@ impl<B: SettingsBackend, P: Persistence> ConfigHistory for SettingsHistory<B, P>
     }
 
     /// `SettingsStore::set` refuses to run when the current value already
-    /// fails validation, so this adapter cannot repair invalid values.
+    /// fails validation, so only `reset_to_default` can repair one.
     fn can_overwrite_invalid(&self) -> bool {
         false
+    }
+
+    fn can_reset_invalid(&self) -> bool {
+        true
+    }
+
+    fn reset_to_default(
+        &mut self,
+        key: &str,
+        privilege: PrivilegeConsent,
+    ) -> Result<(), SourceError> {
+        // The apply report is deliberately ignored: Recovery re-reads.
+        self.store
+            .reset_to_default(key, consent(privilege))
+            .map(|_| ())
+            .map_err(error)
     }
 
     fn write(

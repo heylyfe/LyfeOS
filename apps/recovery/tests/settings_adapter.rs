@@ -195,7 +195,7 @@ fn drift_is_found_and_reapplied() {
 }
 
 #[test]
-fn invalid_value_is_reported_without_a_fake_repair() {
+fn invalid_value_is_repaired_with_settings_reset_and_verified() {
     let (backend, store) = setup();
     backend
         .0
@@ -204,18 +204,81 @@ fn invalid_value_is_reported_without_a_fake_repair() {
         .insert("search.max_results".into(), SettingValue::Integer(9999));
     let mut recovery = engine(store);
     let scan = recovery.scan();
-    assert!(scan.findings.iter().any(|finding| matches!(
-        finding,
-        Finding::ConfigInvalid { key, repair: None, .. } if key == "search.max_results"
-    )));
+    let repair = scan
+        .findings
+        .iter()
+        .find_map(|finding| match finding {
+            Finding::ConfigInvalid { key, repair, .. } if key == "search.max_results" => {
+                repair.clone()
+            }
+            _ => None,
+        })
+        .expect("invalid value with a reset repair");
+    // No value was ever recorded for this key, so re-applying has nothing to offer.
     assert!(matches!(
-        recovery.plan(&[RecoveryRequest::ResetToDefault {
+        recovery.plan(&[RecoveryRequest::ReapplyRecorded {
             source: "settings".into(),
             key: "search.max_results".into(),
         }]),
-        Err(PlanError::NotSupported(_))
+        Err(PlanError::NothingToDo(_))
     ));
+    let plan = recovery.plan(&[repair]).unwrap();
+    assert_eq!(backend.0.borrow().writes, 0, "planning never writes");
+    let result = recovery.execute(&plan, &Confirmation::for_plan(&plan));
+    assert_eq!(result.status, RunStatus::Verified, "{result}");
+    assert_eq!(
+        backend.0.borrow().values.get("search.max_results"),
+        Some(&SettingValue::Integer(20))
+    );
+    assert!(recovery.scan().is_healthy());
+}
+
+#[test]
+fn reset_that_the_backend_ignores_is_not_verified() {
+    let (backend, store) = setup();
+    {
+        let mut state = backend.0.borrow_mut();
+        state
+            .values
+            .insert("search.max_results".into(), SettingValue::Integer(-3));
+        state.ignore_writes = true;
+    }
+    let mut recovery = engine(store);
+    let plan = recovery
+        .plan(&[RecoveryRequest::ResetToDefault {
+            source: "settings".into(),
+            key: "search.max_results".into(),
+        }])
+        .unwrap();
+    let result = recovery.execute(&plan, &Confirmation::for_plan(&plan));
+    assert_eq!(result.status, RunStatus::Failed, "{result}");
+    assert!(matches!(
+        result.steps[0].outcome,
+        StepOutcome::NotVerified { .. }
+    ));
+}
+
+#[test]
+fn privileged_reset_needs_privilege_consent() {
+    let (backend, store) = setup();
+    backend
+        .0
+        .borrow_mut()
+        .values
+        .insert("monitor.sample_ms".into(), SettingValue::Integer(5));
+    let mut recovery = engine(store);
+    let plan = recovery
+        .plan(&[RecoveryRequest::ResetToDefault {
+            source: "settings".into(),
+            key: "monitor.sample_ms".into(),
+        }])
+        .unwrap();
+    assert!(plan.needs_privilege());
+    let refused = recovery.execute(&plan, &Confirmation::for_plan(&plan));
+    assert_eq!(refused.status, RunStatus::Refused);
     assert_eq!(backend.0.borrow().writes, 0);
+    let result = recovery.execute(&plan, &Confirmation::for_plan(&plan).with_privilege());
+    assert_eq!(result.status, RunStatus::Verified, "{result}");
 }
 
 #[test]
