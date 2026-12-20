@@ -1,15 +1,36 @@
+#[cfg(windows)]
+mod app;
+mod content;
 mod history;
+mod pins;
 mod platform;
+mod search;
 mod sensitivity;
 mod storage;
 
+#[cfg(windows)]
+pub use app::{run_popup, PopupStores};
+pub use content::{
+    ClipboardContent, ContentError, FileListContent, ImageContent, RichTextContent,
+    MAX_FILE_LIST_BYTES, MAX_FILE_PATHS, MAX_IMAGE_BYTES, MAX_IMAGE_DIMENSION, MAX_IMAGE_PIXELS,
+    MAX_RTF_BYTES, MAX_TEXT_BYTES,
+};
 pub use history::{
-    CaptureOutcome, ClipboardEntry, ExclusionReason, History, HistoryConfig, HistoryError,
-    SensitiveKind,
+    normalize_app_name, CaptureOutcome, ClipboardEntry, ExclusionReason, History, HistoryConfig,
+    HistoryError, SensitiveKind,
+};
+pub use pins::{
+    Category, ImportReport, Pin, PinBundle, PinDraft, PinError, PinStore, GENERAL_CATEGORY_ID,
+    MAX_CATEGORY_CHARS, MAX_LABEL_CHARS, MAX_PINS, MAX_PIN_TOTAL_BYTES, MAX_USER_CATEGORIES,
+};
+pub use platform::{
+    platform_clipboard, platform_listener, ClipboardBackend, ClipboardError, ClipboardListener,
+    ClipboardSnapshot, UnsupportedClipboard, UnsupportedListener,
 };
 #[cfg(windows)]
-pub use platform::WindowsClipboard;
-pub use platform::{
-    platform_clipboard, ClipboardBackend, ClipboardError, ClipboardSnapshot, UnsupportedClipboard,
+pub use platform::{WindowsClipboard, WindowsClipboardListener};
+pub use search::{matches_query, MAX_QUERY_CHARS};
+pub use storage::{
+    default_history_path, default_pins_path, export_pin_bundle, import_pin_bundle, LoadedHistory,
+    LoadedPins, PinStorage, Storage, StorageError,
 };
-pub use storage::{default_history_path, LoadedHistory, Storage, StorageError};

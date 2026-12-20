@@ -5,12 +5,21 @@ use std::time::Duration;
 use zeroize::Zeroizing;
 
 use super::{ClipboardBackend, ClipboardError, ClipboardSnapshot};
+use crate::content::ClipboardContent;
 
+mod listener;
+
+pub use listener::WindowsClipboardListener;
+
+const CF_BITMAP: u32 = 2;
+const CF_DIB: u32 = 8;
 const CF_UNICODETEXT: u32 = 13;
+const CF_HDROP: u32 = 15;
 const GMEM_MOVEABLE: u32 = 0x0002;
 const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 const MAX_CLIPBOARD_BYTES: usize = 16 * 1024 * 1024;
 const OPEN_ATTEMPTS: usize = 5;
+const BI_RGB: u32 = 0;
 
 #[link(name = "user32")]
 extern "system" {
@@ -21,6 +30,8 @@ extern "system" {
     fn EmptyClipboard() -> i32;
     fn GetClipboardOwner() -> *mut c_void;
     fn GetWindowThreadProcessId(window: *mut c_void, process_id: *mut u32) -> u32;
+    fn IsClipboardFormatAvailable(format: u32) -> i32;
+    fn RegisterClipboardFormatW(name: *const u16) -> u32;
 }
 
 #[link(name = "kernel32")]
@@ -41,87 +52,132 @@ extern "system" {
     fn GetLastError() -> u32;
 }
 
+#[repr(C)]
+struct DropFiles {
+    files: u32,
+    x: i32,
+    y: i32,
+    non_client: i32,
+    wide: i32,
+}
+
+#[repr(C)]
+struct BitmapInfoHeader {
+    size: u32,
+    width: i32,
+    height: i32,
+    planes: u16,
+    bit_count: u16,
+    compression: u32,
+    size_image: u32,
+    x_pixels_per_meter: i32,
+    y_pixels_per_meter: i32,
+    colors_used: u32,
+    important_colors: u32,
+}
+
 #[derive(Debug, Default)]
 pub struct WindowsClipboard;
 
 impl ClipboardBackend for WindowsClipboard {
-    fn read_text(&mut self) -> Result<Option<ClipboardSnapshot>, ClipboardError> {
+    fn read(&mut self) -> Result<Option<ClipboardSnapshot>, ClipboardError> {
         let _clipboard = open_clipboard()?;
-        let memory = unsafe { GetClipboardData(CF_UNICODETEXT) };
-        if memory.is_null() {
-            return Ok(None);
+        if clipboard_format_available("ExcludeClipboardContentFromMonitorProcessing")? {
+            return Err(ClipboardError::ExcludedByOwner);
         }
-        let size = unsafe { GlobalSize(memory) };
-        if size < 2 || size % 2 != 0 {
+        let source_app = unsafe { clipboard_owner_path() };
+
+        if clipboard_format_available("Rich Text Format")? {
+            let format = register_clipboard_format("Rich Text Format")?;
+            if let Some(rtf) = read_global_bytes(format)? {
+                let plain_text = read_text()?;
+                let content = ClipboardContent::rich_text(plain_text, &rtf)?;
+                content.validate()?;
+                return Ok(Some(ClipboardSnapshot {
+                    content,
+                    source_app,
+                }));
+            }
+        }
+        if clipboard_format_available("PNG")? {
+            let format = register_clipboard_format("PNG")?;
+            if let Some(png) = read_global_bytes(format)? {
+                let image = image::load_from_memory(&png)
+                    .map_err(|_| ClipboardError::InvalidData("invalid PNG clipboard image"))?
+                    .to_rgba8();
+                let (width, height) = image.dimensions();
+                let content = ClipboardContent::image(width, height, image.as_raw())?;
+                content.validate()?;
+                return Ok(Some(ClipboardSnapshot {
+                    content,
+                    source_app,
+                }));
+            }
+        }
+        if unsafe { IsClipboardFormatAvailable(CF_HDROP) } != 0 {
+            if let Some(bytes) = read_global_bytes(CF_HDROP)? {
+                let paths = parse_file_list(&bytes)?;
+                let content = ClipboardContent::files(paths);
+                content.validate()?;
+                return Ok(Some(ClipboardSnapshot {
+                    content,
+                    source_app,
+                }));
+            }
+        }
+        if unsafe { IsClipboardFormatAvailable(CF_DIB) } != 0 {
+            if let Some(bytes) = read_global_bytes(CF_DIB)? {
+                let content = parse_dib(&bytes)?;
+                content.validate()?;
+                return Ok(Some(ClipboardSnapshot {
+                    content,
+                    source_app,
+                }));
+            }
+        }
+        if unsafe { IsClipboardFormatAvailable(CF_BITMAP) } != 0 {
             return Err(ClipboardError::InvalidData(
-                "invalid UTF-16 allocation size",
+                "bitmap-only clipboard data is unsupported; copy as DIB or PNG",
             ));
         }
-        if size > MAX_CLIPBOARD_BYTES {
-            return Err(ClipboardError::InvalidData("clipboard text exceeds 16 MiB"));
+        if unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) } != 0 {
+            let text = read_text()?;
+            let content = ClipboardContent::Text(text);
+            content.validate()?;
+            return Ok(Some(ClipboardSnapshot {
+                content,
+                source_app,
+            }));
         }
-        let pointer = unsafe { GlobalLock(memory) };
-        if pointer.is_null() {
-            return Err(last_error("lock"));
-        }
-        let _lock = GlobalLockGuard(memory);
-        let units = unsafe { std::slice::from_raw_parts(pointer.cast::<u16>(), size / 2) };
-        let length = units
-            .iter()
-            .position(|unit| *unit == 0)
-            .unwrap_or(units.len());
-        let text = String::from_utf16(&units[..length])
-            .map_err(|_| ClipboardError::InvalidData("clipboard text is not valid UTF-16"))?;
-        drop(_lock);
-        let source_app = unsafe { clipboard_owner_path() };
-        Ok(Some(ClipboardSnapshot { text, source_app }))
+        Ok(None)
     }
 
-    fn write_text(&mut self, text: &str) -> Result<(), ClipboardError> {
-        if text.contains('\0') {
-            return Err(ClipboardError::InvalidData(
-                "clipboard text contains a null character",
-            ));
-        }
-        let wide = Zeroizing::new(
-            text.encode_utf16()
-                .chain(std::iter::once(0))
-                .collect::<Vec<u16>>(),
-        );
-        let byte_length = wide
-            .len()
-            .checked_mul(std::mem::size_of::<u16>())
-            .ok_or(ClipboardError::InvalidData("clipboard text is too large"))?;
-        let memory = unsafe { GlobalAlloc(GMEM_MOVEABLE, byte_length) };
-        if memory.is_null() {
-            return Err(last_error("allocate"));
-        }
-        let mut allocation = GlobalAllocation {
-            memory,
-            armed: true,
+    fn write(&mut self, content: &ClipboardContent) -> Result<(), ClipboardError> {
+        content.validate()?;
+        let formats = match content {
+            ClipboardContent::Text(text) => vec![(CF_UNICODETEXT, wide_bytes(&wide_null(text)))],
+            ClipboardContent::RichText(rich) => {
+                let rtf = rich.decoded_rtf()?;
+                vec![
+                    (register_clipboard_format("Rich Text Format")?, rtf),
+                    (CF_UNICODETEXT, wide_bytes(&wide_null(&rich.plain_text))),
+                ]
+            }
+            ClipboardContent::Image(image) => {
+                let rgba = image.decoded_rgba()?;
+                vec![(CF_DIB, build_dib(image.width, image.height, &rgba)?)]
+            }
+            ClipboardContent::Files(files) => {
+                vec![(CF_HDROP, build_file_list(&files.paths)?)]
+            }
         };
-        {
-            let pointer = unsafe { GlobalLock(memory) };
-            if pointer.is_null() {
-                return Err(last_error("lock"));
-            }
-            let _lock = GlobalLockGuard(memory);
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    wide.as_ptr().cast::<u8>(),
-                    pointer.cast::<u8>(),
-                    byte_length,
-                );
-            }
-        }
         let _clipboard = open_clipboard()?;
         if unsafe { EmptyClipboard() } == 0 {
             return Err(last_error("empty"));
         }
-        if unsafe { SetClipboardData(CF_UNICODETEXT, memory) }.is_null() {
-            return Err(last_error("set"));
+        for (format, bytes) in formats {
+            set_global_bytes(format, &bytes)?;
         }
-        allocation.armed = false;
         Ok(())
     }
 }
@@ -193,6 +249,265 @@ fn last_error(operation: &'static str) -> ClipboardError {
         operation,
         code: unsafe { GetLastError() },
     }
+}
+
+fn wide_null(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn wide_bytes(value: &[u16]) -> Vec<u8> {
+    value.iter().flat_map(|unit| unit.to_le_bytes()).collect()
+}
+
+fn register_clipboard_format(name: &str) -> Result<u32, ClipboardError> {
+    let name = wide_null(name);
+    let format = unsafe { RegisterClipboardFormatW(name.as_ptr()) };
+    if format == 0 {
+        Err(last_error("register format"))
+    } else {
+        Ok(format)
+    }
+}
+
+fn clipboard_format_available(name: &str) -> Result<bool, ClipboardError> {
+    let format = register_clipboard_format(name)?;
+    Ok(unsafe { IsClipboardFormatAvailable(format) } != 0)
+}
+
+fn read_global_bytes(format: u32) -> Result<Option<Zeroizing<Vec<u8>>>, ClipboardError> {
+    let memory = unsafe { GetClipboardData(format) };
+    if memory.is_null() {
+        return Ok(None);
+    }
+    let size = unsafe { GlobalSize(memory) };
+    if size == 0 || size > MAX_CLIPBOARD_BYTES {
+        return Err(ClipboardError::InvalidData(
+            "clipboard format has an invalid or excessive size",
+        ));
+    }
+    let pointer = unsafe { GlobalLock(memory) };
+    if pointer.is_null() {
+        return Err(last_error("lock"));
+    }
+    let _lock = GlobalLockGuard(memory);
+    let bytes = unsafe { std::slice::from_raw_parts(pointer.cast::<u8>(), size) };
+    Ok(Some(Zeroizing::new(bytes.to_vec())))
+}
+
+fn read_text() -> Result<String, ClipboardError> {
+    let Some(bytes) = read_global_bytes(CF_UNICODETEXT)? else {
+        return Ok(String::new());
+    };
+    if bytes.len() % 2 != 0 {
+        return Err(ClipboardError::InvalidData("invalid UTF-16 byte length"));
+    }
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+        .collect();
+    let length = units
+        .iter()
+        .position(|unit| *unit == 0)
+        .unwrap_or(units.len());
+    String::from_utf16(&units[..length])
+        .map_err(|_| ClipboardError::InvalidData("clipboard text is not valid UTF-16"))
+}
+
+fn parse_file_list(bytes: &[u8]) -> Result<Vec<String>, ClipboardError> {
+    let header_size = std::mem::size_of::<DropFiles>();
+    if bytes.len() < header_size {
+        return Err(ClipboardError::InvalidData("HDROP header is truncated"));
+    }
+    let header = unsafe { std::ptr::read_unaligned(bytes.as_ptr().cast::<DropFiles>()) };
+    let offset = header.files as usize;
+    if offset < header_size || offset >= bytes.len() {
+        return Err(ClipboardError::InvalidData("HDROP path offset is invalid"));
+    }
+    let paths = if header.wide != 0 {
+        parse_wide_paths(&bytes[offset..])?
+    } else {
+        bytes[offset..]
+            .split(|byte| *byte == 0)
+            .filter(|path| !path.is_empty())
+            .map(|path| String::from_utf8_lossy(path).into_owned())
+            .collect()
+    };
+    if paths.is_empty() {
+        return Err(ClipboardError::InvalidData("HDROP contains no paths"));
+    }
+    Ok(paths)
+}
+
+fn parse_wide_paths(bytes: &[u8]) -> Result<Vec<String>, ClipboardError> {
+    if bytes.len() % 2 != 0 {
+        return Err(ClipboardError::InvalidData(
+            "HDROP UTF-16 data is misaligned",
+        ));
+    }
+    let mut paths = Vec::new();
+    let mut current = Vec::new();
+    for chunk in bytes.chunks_exact(2) {
+        let unit = u16::from_le_bytes([chunk[0], chunk[1]]);
+        if unit == 0 {
+            if current.is_empty() {
+                break;
+            }
+            paths.push(
+                String::from_utf16(&current)
+                    .map_err(|_| ClipboardError::InvalidData("HDROP path is not valid UTF-16"))?,
+            );
+            current.clear();
+        } else {
+            current.push(unit);
+        }
+    }
+    Ok(paths)
+}
+
+fn parse_dib(bytes: &[u8]) -> Result<ClipboardContent, ClipboardError> {
+    let header_size = std::mem::size_of::<BitmapInfoHeader>();
+    if bytes.len() < header_size {
+        return Err(ClipboardError::InvalidData("DIB header is truncated"));
+    }
+    let header = unsafe { std::ptr::read_unaligned(bytes.as_ptr().cast::<BitmapInfoHeader>()) };
+    if (header.size as usize) < header_size
+        || (header.size as usize) > bytes.len()
+        || header.width <= 0
+        || header.height == 0
+        || header.height == i32::MIN
+        || header.planes != 1
+        || !matches!(header.bit_count, 24 | 32)
+        || header.compression != BI_RGB
+    {
+        return Err(ClipboardError::InvalidData("unsupported DIB header"));
+    }
+    let width = header.width as u32;
+    let height = header.height.unsigned_abs();
+    let bytes_per_pixel = (header.bit_count / 8) as usize;
+    let row_bytes = width as usize * bytes_per_pixel;
+    let stride = row_bytes.div_ceil(4) * 4;
+    let pixel_bytes = stride
+        .checked_mul(height as usize)
+        .ok_or(ClipboardError::InvalidData("DIB dimensions overflow"))?;
+    let offset = header.size as usize;
+    if bytes.len() < offset.saturating_add(pixel_bytes) {
+        return Err(ClipboardError::InvalidData("DIB pixels are truncated"));
+    }
+    let mut rgba = vec![0_u8; width as usize * height as usize * 4];
+    for y in 0..height as usize {
+        let source_y = if header.height > 0 {
+            height as usize - 1 - y
+        } else {
+            y
+        };
+        let source = &bytes[offset + source_y * stride..offset + source_y * stride + row_bytes];
+        let target = &mut rgba[y * width as usize * 4..(y + 1) * width as usize * 4];
+        for x in 0..width as usize {
+            let source = &source[x * bytes_per_pixel..x * bytes_per_pixel + bytes_per_pixel];
+            let target = &mut target[x * 4..x * 4 + 4];
+            target[0] = source[2];
+            target[1] = source[1];
+            target[2] = source[0];
+            target[3] = if bytes_per_pixel == 4 { source[3] } else { 255 };
+        }
+    }
+    Ok(ClipboardContent::image(width, height, &rgba)?)
+}
+
+fn build_file_list(paths: &[String]) -> Result<Vec<u8>, ClipboardError> {
+    let header = DropFiles {
+        files: std::mem::size_of::<DropFiles>() as u32,
+        x: 0,
+        y: 0,
+        non_client: 0,
+        wide: 1,
+    };
+    let mut bytes = unsafe {
+        std::slice::from_raw_parts(
+            (&header as *const DropFiles).cast::<u8>(),
+            std::mem::size_of::<DropFiles>(),
+        )
+    }
+    .to_vec();
+    let mut wide = Vec::new();
+    for path in paths {
+        if path.contains('\0') {
+            return Err(ClipboardError::InvalidData(
+                "file path contains a null character",
+            ));
+        }
+        wide.extend(path.encode_utf16());
+        wide.push(0);
+    }
+    wide.push(0);
+    bytes.extend(wide_bytes(&wide));
+    Ok(bytes)
+}
+
+fn build_dib(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, ClipboardError> {
+    let row_bytes = width as usize * 4;
+    let image_bytes = row_bytes
+        .checked_mul(height as usize)
+        .ok_or(ClipboardError::InvalidData("image dimensions overflow"))?;
+    let header = BitmapInfoHeader {
+        size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+        width: width as i32,
+        height: height as i32,
+        planes: 1,
+        bit_count: 32,
+        compression: BI_RGB,
+        size_image: image_bytes as u32,
+        x_pixels_per_meter: 0,
+        y_pixels_per_meter: 0,
+        colors_used: 0,
+        important_colors: 0,
+    };
+    let mut bytes = unsafe {
+        std::slice::from_raw_parts(
+            (&header as *const BitmapInfoHeader).cast::<u8>(),
+            std::mem::size_of::<BitmapInfoHeader>(),
+        )
+    }
+    .to_vec();
+    bytes.reserve(image_bytes);
+    for y in (0..height as usize).rev() {
+        for x in 0..width as usize {
+            let index = (y * width as usize + x) * 4;
+            bytes.extend_from_slice(&[
+                rgba[index + 2],
+                rgba[index + 1],
+                rgba[index],
+                rgba[index + 3],
+            ]);
+        }
+    }
+    Ok(bytes)
+}
+
+fn set_global_bytes(format: u32, bytes: &[u8]) -> Result<(), ClipboardError> {
+    let memory = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len()) };
+    if memory.is_null() {
+        return Err(last_error("allocate"));
+    }
+    let mut allocation = GlobalAllocation {
+        memory,
+        armed: true,
+    };
+    {
+        let pointer = unsafe { GlobalLock(memory) };
+        if pointer.is_null() {
+            return Err(last_error("lock"));
+        }
+        let _lock = GlobalLockGuard(memory);
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), pointer.cast::<u8>(), bytes.len());
+        }
+    }
+    if unsafe { SetClipboardData(format, memory) }.is_null() {
+        return Err(last_error("set"));
+    }
+    allocation.armed = false;
+    Ok(())
 }
 
 unsafe fn clipboard_owner_path() -> Option<String> {

@@ -1,21 +1,29 @@
 use clap::{Parser, Subcommand};
 use clipboard_history::{
-    default_history_path, platform_clipboard, CaptureOutcome, History, Storage, StorageError,
+    default_history_path, default_pins_path, export_pin_bundle, import_pin_bundle,
+    platform_clipboard, CaptureOutcome, ClipboardContent, History, PinDraft, PinStorage, PinStore,
+    Storage, StorageError,
 };
 use std::error::Error;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 const MAX_INPUT_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Parser)]
-#[command(name = "clipboard", version, about = "Local-only clipboard history")]
+#[command(
+    name = "clipboard",
+    version,
+    about = "Local-only clipboard history and pins"
+)]
 struct Cli {
     #[arg(long, global = true, default_value_os_t = default_history_path())]
     file: PathBuf,
+    #[arg(long, global = true)]
+    pins_file: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -30,7 +38,10 @@ enum Command {
         #[arg(long)]
         encrypt: bool,
     },
-    List,
+    List {
+        #[arg(long, default_value = "")]
+        query: String,
+    },
     Show {
         id: u64,
     },
@@ -46,18 +57,101 @@ enum Command {
     },
     Exclusions,
     Encrypt,
+    Pin {
+        history_id: u64,
+        #[arg(long)]
+        label: Option<String>,
+        #[arg(long, default_value = "General")]
+        category: String,
+        #[arg(long)]
+        allow_sensitive: bool,
+    },
+    PinCurrent {
+        #[arg(long)]
+        label: Option<String>,
+        #[arg(long, default_value = "General")]
+        category: String,
+        #[arg(long)]
+        app: Option<String>,
+        #[arg(long)]
+        allow_sensitive: bool,
+    },
+    Pins {
+        #[arg(long, default_value = "")]
+        query: String,
+    },
+    PastePin {
+        id: u64,
+    },
+    EditPin {
+        id: u64,
+        #[arg(long)]
+        label: Option<String>,
+        #[arg(long)]
+        category: Option<String>,
+        #[arg(long)]
+        text: Option<String>,
+        #[arg(long)]
+        allow_sensitive: bool,
+    },
+    MovePin {
+        id: u64,
+        #[arg(long)]
+        category: String,
+        #[arg(long)]
+        position: usize,
+    },
+    DeletePin {
+        id: u64,
+    },
+    CategoryAdd {
+        name: String,
+    },
+    CategoryRename {
+        id: u64,
+        name: String,
+    },
+    CategoryMove {
+        id: u64,
+        position: usize,
+    },
+    CategoryDelete {
+        id: u64,
+    },
+    PinsExport {
+        path: PathBuf,
+        #[arg(long)]
+        encrypt: bool,
+    },
+    PinsImport {
+        path: PathBuf,
+        #[arg(long)]
+        allow_sensitive: bool,
+    },
+    Popup,
 }
 
-struct Session {
+struct Workspace {
     history: History,
-    passphrase: Option<String>,
+    pins: PinStore,
+    history_storage: Storage,
+    pin_storage: PinStorage,
+    passphrase: Option<Zeroizing<String>>,
 }
 
-impl Drop for Session {
-    fn drop(&mut self) {
-        if let Some(passphrase) = &mut self.passphrase {
-            passphrase.zeroize();
-        }
+impl Workspace {
+    fn passphrase(&self) -> Option<&str> {
+        self.passphrase
+            .as_ref()
+            .map(|passphrase| passphrase.as_str())
+    }
+
+    fn save_history(&self) -> Result<(), StorageError> {
+        self.history_storage.save(&self.history, self.passphrase())
+    }
+
+    fn save_pins(&self) -> Result<(), StorageError> {
+        self.pin_storage.save(&self.pins, self.passphrase())
     }
 }
 
@@ -73,172 +167,419 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), Box<dyn Error>> {
     let cli = Cli::parse();
-    let storage = Storage::new(&cli.file);
+    let pins_file = pins_file(&cli);
+    let history_storage = Storage::new(&cli.file);
+    let pin_storage = PinStorage::new(&pins_file);
     match cli.command {
         Command::Capture {
             app,
             stdin,
             encrypt,
         } => {
-            capture(&storage, app, stdin, encrypt)?;
+            let mut workspace = load_workspace(&history_storage, &pin_storage, true, encrypt)?;
+            let (content, detected_app) = if stdin {
+                (ClipboardContent::Text(read_stdin()?), None)
+            } else {
+                let snapshot = platform_clipboard()
+                    .read()?
+                    .ok_or_else(|| invalid_input("clipboard does not contain supported content"))?;
+                (snapshot.content, snapshot.source_app)
+            };
+            let source_app = app.or(detected_app);
+            let outcome = workspace.history.capture_content(
+                content,
+                source_app.as_deref(),
+                unix_time_ms()?,
+            )?;
+            match outcome {
+                CaptureOutcome::Captured(id) => {
+                    workspace.save_history()?;
+                    println!("captured entry {id}");
+                }
+                CaptureOutcome::Duplicate(id) => {
+                    workspace.save_history()?;
+                    println!("duplicate of entry {id}");
+                }
+                CaptureOutcome::Excluded(reason) => println!("excluded: {reason}"),
+            }
         }
-        Command::List => {
-            let session = load_session(&storage, false, false)?;
-            println!("{:<8} {:<20} {:<12} SOURCE", "ID", "CAPTURED_MS", "BYTES");
-            for entry in session.history.entries() {
+        Command::List { query } => {
+            let mut workspace = load_workspace(&history_storage, &pin_storage, true, false)?;
+            if workspace.history.apply_retention(unix_time_ms()?) > 0 {
+                workspace.save_history()?;
+            }
+            for id in workspace.history.search(&query) {
+                let entry = workspace.history.entry(id).expect("search result exists");
                 println!(
-                    "{:<8} {:<20} {:<12} {}",
+                    "{}\t{}\t{}\t{}",
                     entry.id,
-                    entry.captured_at_unix_ms,
+                    entry.content.kind(),
                     entry.len(),
                     entry.source_app.as_deref().unwrap_or("-")
                 );
             }
         }
         Command::Show { id } => {
-            let session = load_session(&storage, false, false)?;
-            let entry = find_entry(&session.history, id)?;
-            let mut stdout = std::io::stdout().lock();
-            stdout.write_all(entry.text.as_bytes())?;
-            stdout.write_all(b"\n")?;
+            let workspace = load_workspace(&history_storage, &pin_storage, true, false)?;
+            let entry = workspace
+                .history
+                .entry(id)
+                .ok_or_else(|| invalid_input(format!("history entry {id} does not exist")))?;
+            match &entry.content {
+                ClipboardContent::Text(text) => println!("{text}"),
+                ClipboardContent::RichText(rich) => println!("{}", rich.plain_text),
+                ClipboardContent::Files(files) => {
+                    for path in &files.paths {
+                        println!("{path}");
+                    }
+                }
+                ClipboardContent::Image(_) => {
+                    return Err(invalid_input("image content is binary; use copy instead").into())
+                }
+            }
         }
         Command::Copy { id } => {
-            let session = load_session(&storage, false, false)?;
-            let entry = find_entry(&session.history, id)?;
-            platform_clipboard().write_text(&entry.text)?;
+            let workspace = load_workspace(&history_storage, &pin_storage, true, false)?;
+            let entry = workspace
+                .history
+                .entry(id)
+                .ok_or_else(|| invalid_input(format!("history entry {id} does not exist")))?;
+            platform_clipboard().write(&entry.content)?;
             println!("copied entry {id}");
         }
         Command::Clear => {
-            if storage.clear()? {
-                println!("removed {}", storage.path().display());
+            if history_storage.clear()? {
+                println!(
+                    "removed {}; pins were preserved",
+                    history_storage.path().display()
+                );
             } else {
-                println!("history is already clear");
+                println!("history is already clear; pins were preserved");
             }
         }
         Command::ExcludeApp { name } => {
-            let mut session = load_session(&storage, true, false)?;
-            session.history.exclude_app(&name)?;
-            save_session(&storage, &session)?;
+            let mut workspace = load_workspace(&history_storage, &pin_storage, true, false)?;
+            workspace.history.exclude_app(&name)?;
+            workspace.save_history()?;
             println!("excluded application {name}");
         }
         Command::AllowApp { name } => {
-            let mut session = load_session(&storage, true, false)?;
-            if session.history.allow_app(&name) {
-                save_session(&storage, &session)?;
+            let mut workspace = load_workspace(&history_storage, &pin_storage, true, false)?;
+            if workspace.history.allow_app(&name) {
+                workspace.save_history()?;
                 println!("allowed application {name}");
             } else {
                 println!("application {name} was not excluded");
             }
         }
         Command::Exclusions => {
-            let session = load_session(&storage, true, false)?;
-            for app in &session.history.config().excluded_apps {
+            let workspace = load_workspace(&history_storage, &pin_storage, true, false)?;
+            for app in &workspace.history.config().excluded_apps {
                 println!("{app}");
             }
         }
         Command::Encrypt => {
-            let session = load_session(&storage, false, true)?;
-            save_session(&storage, &session)?;
-            println!("encrypted {}", storage.path().display());
+            let workspace = load_workspace(&history_storage, &pin_storage, true, true)?;
+            workspace.save_history()?;
+            workspace.save_pins()?;
+            println!("encrypted history and pins");
+        }
+        Command::Pin {
+            history_id,
+            label,
+            category,
+            allow_sensitive,
+        } => {
+            let mut workspace = load_workspace(&history_storage, &pin_storage, true, false)?;
+            let entry = workspace
+                .history
+                .entry(history_id)
+                .ok_or_else(|| invalid_input("history entry does not exist"))?;
+            let content = entry.content.clone();
+            let source_app = entry.source_app.clone();
+            let label = label.unwrap_or_else(|| content.summary(60));
+            let policy = workspace.history.config().clone();
+            let id = workspace.pins.create_pin(
+                PinDraft::new(
+                    content,
+                    &label,
+                    &category,
+                    source_app.as_deref(),
+                    unix_time_ms()?,
+                )
+                .allow_sensitive(allow_sensitive),
+                &policy,
+            )?;
+            workspace.save_pins()?;
+            println!("created pin {id}");
+        }
+        Command::PinCurrent {
+            label,
+            category,
+            app,
+            allow_sensitive,
+        } => {
+            let mut workspace = load_workspace(&history_storage, &pin_storage, true, false)?;
+            let snapshot = platform_clipboard()
+                .read()?
+                .ok_or_else(|| invalid_input("clipboard does not contain supported content"))?;
+            let source_app = app.or(snapshot.source_app);
+            let label = label.unwrap_or_else(|| snapshot.content.summary(60));
+            let policy = workspace.history.config().clone();
+            let id = workspace.pins.create_pin(
+                PinDraft::new(
+                    snapshot.content,
+                    &label,
+                    &category,
+                    source_app.as_deref(),
+                    unix_time_ms()?,
+                )
+                .allow_sensitive(allow_sensitive),
+                &policy,
+            )?;
+            workspace.save_pins()?;
+            println!("created pin {id}");
+        }
+        Command::Pins { query } => {
+            let workspace = load_workspace(&history_storage, &pin_storage, true, false)?;
+            for id in workspace.pins.search(&query) {
+                let pin = workspace.pins.pin(id).expect("search result exists");
+                let category = workspace
+                    .pins
+                    .category(pin.category_id)
+                    .map(|category| category.name.as_str())
+                    .unwrap_or("-");
+                println!(
+                    "{}\t{}\t{}\t{}\t{}",
+                    pin.id,
+                    category,
+                    pin.position,
+                    pin.content.kind(),
+                    pin.label
+                );
+            }
+        }
+        Command::PastePin { id } => {
+            let workspace = load_workspace(&history_storage, &pin_storage, true, false)?;
+            let pin = workspace
+                .pins
+                .pin(id)
+                .ok_or_else(|| invalid_input("pin does not exist"))?;
+            platform_clipboard().write(&pin.content)?;
+            println!("pasted pin {id}");
+        }
+        Command::EditPin {
+            id,
+            label,
+            category,
+            text,
+            allow_sensitive,
+        } => {
+            let mut workspace = load_workspace(&history_storage, &pin_storage, true, false)?;
+            let pin = workspace
+                .pins
+                .pin(id)
+                .ok_or_else(|| invalid_input("pin does not exist"))?;
+            let old_label = pin.label.clone();
+            let old_category = workspace
+                .pins
+                .category(pin.category_id)
+                .map(|category| category.name.clone())
+                .unwrap_or_else(|| "General".to_string());
+            let source_app = pin.source_app.clone();
+            let content = text
+                .map(ClipboardContent::Text)
+                .unwrap_or_else(|| pin.content.clone());
+            let policy = workspace.history.config().clone();
+            workspace.pins.update_pin(
+                id,
+                PinDraft::new(
+                    content,
+                    label.as_deref().unwrap_or(&old_label),
+                    category.as_deref().unwrap_or(&old_category),
+                    source_app.as_deref(),
+                    unix_time_ms()?,
+                )
+                .allow_sensitive(allow_sensitive),
+                &policy,
+            )?;
+            workspace.save_pins()?;
+            println!("updated pin {id}");
+        }
+        Command::MovePin {
+            id,
+            category,
+            position,
+        } => {
+            let mut workspace = load_workspace(&history_storage, &pin_storage, true, false)?;
+            let category_id = category_id(&workspace.pins, &category)?;
+            workspace
+                .pins
+                .move_pin(id, category_id, position, unix_time_ms()?)?;
+            workspace.save_pins()?;
+            println!("moved pin {id}");
+        }
+        Command::DeletePin { id } => {
+            let mut workspace = load_workspace(&history_storage, &pin_storage, true, false)?;
+            workspace.pins.delete_pin(id)?;
+            workspace.save_pins()?;
+            println!("deleted pin {id}");
+        }
+        Command::CategoryAdd { name } => {
+            let mut workspace = load_workspace(&history_storage, &pin_storage, true, false)?;
+            let id = workspace.pins.create_category(&name, unix_time_ms()?)?;
+            workspace.save_pins()?;
+            println!("created category {id}");
+        }
+        Command::CategoryRename { id, name } => {
+            let mut workspace = load_workspace(&history_storage, &pin_storage, true, false)?;
+            workspace.pins.rename_category(id, &name)?;
+            workspace.save_pins()?;
+            println!("renamed category {id}");
+        }
+        Command::CategoryMove { id, position } => {
+            let mut workspace = load_workspace(&history_storage, &pin_storage, true, false)?;
+            workspace.pins.move_category(id, position)?;
+            workspace.save_pins()?;
+            println!("moved category {id}");
+        }
+        Command::CategoryDelete { id } => {
+            let mut workspace = load_workspace(&history_storage, &pin_storage, true, false)?;
+            let moved = workspace.pins.delete_category(id)?;
+            workspace.save_pins()?;
+            println!("deleted category {id}; moved {moved} pins to General");
+        }
+        Command::PinsExport { path, encrypt } => {
+            let workspace = load_workspace(&history_storage, &pin_storage, true, false)?;
+            let bundle = workspace.pins.export_bundle()?;
+            let passphrase = if encrypt {
+                Some(Zeroizing::new(new_passphrase()?))
+            } else {
+                None
+            };
+            let passphrase_ref = passphrase.as_ref().map(|passphrase| passphrase.as_str());
+            export_pin_bundle(&bundle, &path, passphrase_ref)?;
+            if encrypt {
+                println!("exported encrypted pins to {}", path.display());
+            } else {
+                println!("warning: exported plaintext pins to {}", path.display());
+            }
+        }
+        Command::PinsImport {
+            path,
+            allow_sensitive,
+        } => {
+            let import_storage = PinStorage::new(&path);
+            let import_passphrase = if import_storage.is_encrypted()? {
+                Some(Zeroizing::new(prompt_passphrase("Import passphrase: ")?))
+            } else {
+                None
+            };
+            let import_passphrase_ref = import_passphrase
+                .as_ref()
+                .map(|passphrase| passphrase.as_str());
+            let bundle = import_pin_bundle(&path, import_passphrase_ref)?;
+            let mut workspace = load_workspace(&history_storage, &pin_storage, true, false)?;
+            let policy = workspace.history.config().clone();
+            let report =
+                workspace
+                    .pins
+                    .import_bundle(&bundle, unix_time_ms()?, &policy, allow_sensitive)?;
+            workspace.save_pins()?;
+            println!(
+                "imported {} pins and added {} categories",
+                report.pins_added, report.categories_added
+            );
+        }
+        Command::Popup => {
+            let workspace = load_workspace(&history_storage, &pin_storage, true, false)?;
+            popup(workspace)?;
         }
     }
     Ok(())
 }
 
-fn capture(
-    storage: &Storage,
-    app: Option<String>,
-    use_stdin: bool,
+fn load_workspace(
+    history_storage: &Storage,
+    pin_storage: &PinStorage,
+    create: bool,
     encrypt: bool,
-) -> Result<(), Box<dyn Error>> {
-    let (mut text, detected_app) = if use_stdin {
-        let mut text = Zeroizing::new(String::new());
-        let bytes_read = std::io::stdin()
-            .lock()
-            .take(MAX_INPUT_BYTES as u64 + 1)
-            .read_to_string(&mut text)?;
-        if bytes_read > MAX_INPUT_BYTES {
-            return Err(invalid_input("clipboard input exceeds 16 MiB").into());
-        }
-        (text, None)
+) -> Result<Workspace, Box<dyn Error>> {
+    let history_encrypted = history_storage.is_encrypted()?;
+    let pins_encrypted = pin_storage.is_encrypted()?;
+    let passphrase = if history_encrypted || pins_encrypted {
+        Some(Zeroizing::new(prompt_passphrase("Passphrase: ")?))
+    } else if encrypt {
+        Some(Zeroizing::new(new_passphrase()?))
     } else {
-        let snapshot = platform_clipboard()
-            .read_text()?
-            .ok_or_else(|| invalid_input("clipboard does not contain text"))?;
-        (Zeroizing::new(snapshot.text), snapshot.source_app)
+        None
     };
-    let mut session = load_session(storage, true, encrypt)?;
-    let source_app = app.or(detected_app);
-    let now = unix_time_ms()?;
-    let outcome =
-        session
-            .history
-            .capture(std::mem::take(&mut *text), source_app.as_deref(), now)?;
-    match outcome {
-        CaptureOutcome::Captured(id) => {
-            save_session(storage, &session)?;
-            println!("captured entry {id}");
+    let passphrase_ref = passphrase.as_ref().map(|passphrase| passphrase.as_str());
+    let history = match history_storage.load(passphrase_ref) {
+        Ok(loaded) => loaded.history,
+        Err(StorageError::Io { source, .. })
+            if create && source.kind() == std::io::ErrorKind::NotFound =>
+        {
+            History::default()
         }
-        CaptureOutcome::Duplicate(id) => {
-            save_session(storage, &session)?;
-            println!("duplicate of entry {id}");
+        Err(error) => return Err(error.into()),
+    };
+    let pins = match pin_storage.load(passphrase_ref) {
+        Ok(loaded) => loaded.pins,
+        Err(StorageError::Io { source, .. })
+            if create && source.kind() == std::io::ErrorKind::NotFound =>
+        {
+            PinStore::default()
         }
-        CaptureOutcome::Excluded(reason) => {
-            println!("excluded: {reason}");
-        }
+        Err(error) => return Err(error.into()),
+    };
+    let mut workspace = Workspace {
+        history,
+        pins,
+        history_storage: Storage::new(history_storage.path()),
+        pin_storage: PinStorage::new(pin_storage.path()),
+        passphrase,
+    };
+    if workspace.history.apply_retention(unix_time_ms()?) > 0 {
+        workspace.save_history()?;
     }
-    Ok(())
+    Ok(workspace)
 }
 
-fn load_session(storage: &Storage, create: bool, encrypt: bool) -> Result<Session, Box<dyn Error>> {
-    let session = if storage.is_encrypted()? {
-        let mut passphrase = Zeroizing::new(rpassword::prompt_password("Passphrase: ")?);
-        let loaded = storage.load(Some(&passphrase))?;
-        Session {
-            history: loaded.history,
-            passphrase: Some(std::mem::take(&mut *passphrase)),
-        }
+fn pins_file(cli: &Cli) -> PathBuf {
+    if let Some(path) = &cli.pins_file {
+        return path.clone();
+    }
+    if std::env::var_os("CLIPBOARD_PINS_FILE").is_some() {
+        default_pins_path()
     } else {
-        match storage.load(None) {
-            Ok(loaded) => {
-                let passphrase = if encrypt {
-                    Some(new_passphrase()?)
-                } else {
-                    None
-                };
-                Session {
-                    history: loaded.history,
-                    passphrase,
-                }
-            }
-            Err(StorageError::Io { source, .. })
-                if create && source.kind() == std::io::ErrorKind::NotFound =>
-            {
-                let passphrase = if encrypt {
-                    Some(new_passphrase()?)
-                } else {
-                    None
-                };
-                Session {
-                    history: History::default(),
-                    passphrase,
-                }
-            }
-            Err(error) => return Err(error.into()),
-        }
-    };
-    prune_session(storage, session)
-}
-
-fn prune_session(storage: &Storage, mut session: Session) -> Result<Session, Box<dyn Error>> {
-    if session.history.apply_retention(unix_time_ms()?) > 0 {
-        save_session(storage, &session)?;
+        cli.file.with_file_name("pins.json")
     }
-    Ok(session)
 }
 
-fn save_session(storage: &Storage, session: &Session) -> Result<(), StorageError> {
-    storage.save(&session.history, session.passphrase.as_deref())
+fn category_id(pins: &PinStore, name: &str) -> Result<u64, Box<dyn Error>> {
+    pins.categories()
+        .iter()
+        .find(|category| category.name.to_lowercase() == name.to_lowercase())
+        .map(|category| category.id)
+        .ok_or_else(|| invalid_input(format!("category {name} does not exist")).into())
+}
+
+fn read_stdin() -> Result<String, Box<dyn Error>> {
+    let mut text = Zeroizing::new(String::new());
+    let bytes_read = std::io::stdin()
+        .lock()
+        .take(MAX_INPUT_BYTES as u64 + 1)
+        .read_to_string(&mut text)?;
+    if bytes_read > MAX_INPUT_BYTES {
+        return Err(invalid_input("clipboard input exceeds 16 MiB").into());
+    }
+    Ok(std::mem::take(&mut *text))
+}
+
+fn prompt_passphrase(prompt: &str) -> Result<String, Box<dyn Error>> {
+    let mut passphrase = Zeroizing::new(rpassword::prompt_password(prompt)?);
+    Ok(std::mem::take(&mut *passphrase))
 }
 
 fn new_passphrase() -> Result<String, Box<dyn Error>> {
@@ -257,17 +598,6 @@ fn new_passphrase() -> Result<String, Box<dyn Error>> {
     Ok(std::mem::take(&mut *passphrase))
 }
 
-fn find_entry(
-    history: &History,
-    id: u64,
-) -> Result<&clipboard_history::ClipboardEntry, Box<dyn Error>> {
-    history
-        .entries()
-        .iter()
-        .find(|entry| entry.id == id)
-        .ok_or_else(|| invalid_input(format!("history entry {id} does not exist")).into())
-}
-
 fn unix_time_ms() -> Result<u64, Box<dyn Error>> {
     Ok(u64::try_from(
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis(),
@@ -276,4 +606,21 @@ fn unix_time_ms() -> Result<u64, Box<dyn Error>> {
 
 fn invalid_input(message: impl Into<String>) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidInput, message.into())
+}
+
+#[cfg(windows)]
+fn popup(workspace: Workspace) -> Result<(), Box<dyn Error>> {
+    clipboard_history::run_popup(clipboard_history::PopupStores {
+        history: workspace.history,
+        pins: workspace.pins,
+        history_storage: workspace.history_storage,
+        pin_storage: workspace.pin_storage,
+        passphrase: workspace.passphrase,
+    })?;
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn popup(_workspace: Workspace) -> Result<(), Box<dyn Error>> {
+    Err(invalid_input("the popup is supported only on Windows").into())
 }

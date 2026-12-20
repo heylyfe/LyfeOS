@@ -1,86 +1,112 @@
 # Clipboard
 
-Standalone, local-only text clipboard history for Windows 11, with a platform-neutral Rust core and a headless CLI. It has no network client, telemetry, updater, account, or background service. No upstream application code was imported.
+Standalone local clipboard history and pinned collections for Windows 11. The Rust core and storage run in Linux tests; the Windows build adds clipboard formats, a foreground-only listener, and an `egui` popup. There is no telemetry, account, updater, cloud sync, network client, or hidden clipboard collection.
 
-## Defaults
+The privacy and pin models are specified in [docs/clipboard/DESIGN.md](../../docs/clipboard/DESIGN.md). Every dependency in the supported Windows/Linux graphs and its declared license is recorded in [DEPENDENCIES.md](DEPENDENCIES.md); the license check rejects GPL/LGPL/AGPL/SSPL and missing declarations.
 
-| Setting | Default |
+## Privacy and capture defaults
+
+- Popup hotkey: **Ctrl+Alt+V**. The prototype hotkey is fixed in code.
+- The host window starts hidden. It does not read the clipboard while hidden.
+- Opening the popup starts the clipboard listener and captures the current item once. Changes are captured only while the popup remains visible.
+- Escape, Hide, or the window close button stops the listener and hidden rendering. Exit terminates the hotkey host.
+- There is no autostart, tray capture, startup registration, or resident history service.
+- CLI `capture` is always explicit and on demand.
+- `ExcludeClipboardContentFromMonitorProcessing` is honored before clipboard content is read. Default password-manager process exclusions and content heuristics run before history persistence.
+
+History and pins use separate files, so history clearing and retention cannot delete pins:
+
+- History: `%LOCALAPPDATA%\Clipboard\history.json`
+- Pins: `%LOCALAPPDATA%\Clipboard\pins.json`
+- Overrides: `--file`, `--pins-file`, `CLIPBOARD_HISTORY_FILE`, and `CLIPBOARD_PINS_FILE`
+- A custom `--file` without `--pins-file` uses a sibling `pins.json`.
+
+## Content and retention defaults
+
+| Content / store | Default limit |
 |---|---|
-| Capture | Text only, on demand |
-| History size | 100 entries |
-| Age retention | 30 days |
-| Maximum entry size | 64 KiB of UTF-8 text |
-| Maximum total text | 1 MiB |
-| Duplicates | Exact duplicates suppressed |
-| Sensitive filter | Enabled |
-| Encryption | Disabled; opt-in with a passphrase |
-| Storage | Per-user local application-data directory |
+| History | 100 entries, 30 days, 16 MiB total decoded content |
+| Text | 64 KiB UTF-8 |
+| Rich text | 1 MiB RTF plus 64 KiB plain-text fallback |
+| Image | RGBA, 4,096 per axis, 1,048,576 pixels, 4 MiB decoded |
+| File list | 1–1,024 absolute local paths, 64 KiB total |
+| Pins | 500 pins, 50 user categories, 32 MiB total; new items are rejected at the limit, never auto-evicted |
 
-Age, count, and total-byte retention are enforced whenever the CLI loads or captures history; the per-entry size limit is enforced on capture. Oldest entries are evicted first. There is no resident process to expire files while the app is not running. CLI stdin and the Windows backend each cap input at 16 MiB before policy checks.
+History deduplicates exact content and evicts oldest entries first. Age/count/total-byte retention is applied on capture and whenever the CLI or popup loads history. File lists store path metadata only: the app never opens the files and rejects relative, UNC, device, and URL paths.
 
-The default excluded applications are 1Password, Bitwarden, Dashlane, Enpass, Keeper, KeePass, KeePassXC, LastPass, NordPass, Password Safe, Proton Pass, Pwsafe, RoboForm, and Zoho Vault. Matching ignores case, executable paths, and a trailing `.exe`. Use `allow-app` to remove a default or `exclude-app` to add a custom process name.
+Encryption is optional and off by default. History and pins use independent salts/nonces and different authentication labels. Passphrases contain 12–1024 characters, are prompted interactively, and are not stored. History decryption also accepts the earlier draft's legacy encryption label.
 
-## Build and verify
+## Popup
 
-The crate is independent of any parent Cargo workspace. Rust 1.85 or newer is declared in `Cargo.toml`; current verification used Rust 1.100.1.
+Run `clipboard popup` on Windows. The popup contains searchable **Pinned** and **History** sections, category management, pin editing/reordering, explicit paste controls, and confirmed history clearing.
 
-```sh
-cd apps/clipboard
-cargo test --locked --all-targets
-cargo clippy --locked --all-targets -- -D warnings
-rustup target add x86_64-pc-windows-msvc
-cargo check --locked --all-targets --target x86_64-pc-windows-msvc
-cargo clippy --locked --all-targets --target x86_64-pc-windows-msvc -- -D warnings
-```
-
-The Windows checks compile the Win32 backend but do not replace runtime testing on Windows 11.
+- Type in the search field to filter. All whitespace-separated terms must match, case-insensitively.
+- Pin search covers label, category, and textual content. Image search uses label and category.
+- Click a result or use arrow keys to select it; Enter pastes it.
+- Press Tab to move focus from search to the results. With results focused, **1–9** immediately pastes the first nine visible pins. Search retains normal numeric input while focused.
+- **Pin current** assesses the current clipboard directly, including sensitive-content warnings that automatic history capture would block.
+- Editing rich text and saving changed text replaces it with plain text. Images and file lists retain their original content when only metadata is edited.
+- Image rows currently show dimensions and paste the image; thumbnails and OCR are not included.
 
 ## CLI
-
-Run commands from `apps/clipboard`. The global `--file` option overrides the history path. `CLIPBOARD_HISTORY_FILE` can also set that path.
 
 ```sh
 cargo run -- capture
 cargo run -- capture --stdin --app editor < input.txt
-cargo run -- list
+cargo run -- list --query needle
 cargo run -- show 1
 cargo run -- copy 1
 cargo run -- clear
-cargo run -- exclude-app PrivateNotes
-cargo run -- allow-app PrivateNotes
-cargo run -- exclusions
-cargo run -- encrypt
+
+cargo run -- pin 1 --label Email --category Emails
+cargo run -- pin-current --label "Current item" --category General
+cargo run -- pins --query email
+cargo run -- edit-pin 1 --label Updated --text "new text"
+cargo run -- move-pin 1 --category General --position 0
+cargo run -- paste-pin 1
+cargo run -- delete-pin 1
+
+cargo run -- category-add Addresses
+cargo run -- category-rename 2 Contacts
+cargo run -- category-move 2 1
+cargo run -- category-delete 2
+
+cargo run -- pins-export ./pins-export.json
+cargo run -- pins-export ./pins-export.json --encrypt
+cargo run -- pins-import ./pins-export.json
+cargo run -- popup
 ```
 
-`capture` reads the Windows clipboard and attempts to identify its owner process. `--stdin` is intended for headless use and tests; non-Windows clipboard access otherwise returns `Unsupported`. `list` prints metadata only. `show` and `copy` require an explicit entry ID. `clear` deletes the active history file without asking for its passphrase.
+`pin-current` and `pin` return a clear warning for token-like or credential-like content. `--allow-sensitive` is the explicit override. Excluded applications and password-manager formats remain hard blocks. Import applies the same policy and is atomic; `--allow-sensitive` acknowledges heuristic warnings for the whole import.
 
-For a new encrypted history, use `cargo run -- capture --encrypt`. For an existing plaintext history, `cargo run -- encrypt` migrates it. Passphrases are prompted interactively, must contain 12 to 1024 characters, and are not stored. A forgotten passphrase makes encrypted history unrecoverable.
+Export contains pins and categories only, never history or policy. Plaintext export prints a warning. Import merges without overwriting existing pins, matches category names case-insensitively, and assigns new local pin IDs. URLs, UNC paths, and device paths are rejected for exchange files.
 
-Default paths are:
+Other commands include `exclude-app`, `allow-app`, `exclusions`, and `encrypt`. `clear` deletes only history and does not require the pin passphrase. `copy` and `paste-pin` write only the explicitly selected content.
 
-- Windows: `%LOCALAPPDATA%\Clipboard\history.json`
-- Linux/other: `$XDG_DATA_HOME/Clipboard/history.json`, or `~/.local/share/Clipboard/history.json` when `XDG_DATA_HOME` is unset
+## Build and verify
 
-The JSON root contains `format_version`, `entries`, `next_id`, and `config`. Retention and filtering defaults can be changed by editing `config` while no command is using the file. The declared format version is 1; unsupported versions are rejected.
+```sh
+cd apps/clipboard
+cargo fmt --all -- --check
+cargo test --locked --all-targets
+cargo clippy --locked --all-targets -- -D warnings
+cargo build --locked
+python3 tools/check_licenses.py
+cargo check --locked --all-targets --target x86_64-pc-windows-msvc
+cargo clippy --locked --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+```
 
-## Storage and encryption
+Use `python3 tools/check_licenses.py --write` only when intentional dependency changes require regenerating the license report. The crate declares Rust 1.85; current verification used Rust 1.100.1.
 
-Writes use a temporary file in the same directory, `sync_all`, and atomic replacement. Unix history files are created with mode `0600`; Windows files inherit the per-user directory ACL. Plaintext history is JSON. Encrypted history uses this versioned binary layout:
+## Storage and security limits
 
-1. Eight-byte `CLIPHST1` marker, authenticated as associated data.
-2. Sixteen-byte random Argon2 salt.
-3. Twenty-four-byte random XChaCha20 nonce.
-4. Authenticated ciphertext and Poly1305 tag.
+Writes use same-directory temporary files, `sync_all`, and atomic replacement. Unix files use mode `0600`; Windows files inherit the per-user ACL. Encrypted files use Argon2id (19 MiB, two iterations, one lane) and XChaCha20-Poly1305 with random salts/nonces. History, pins, and exchange bundles use different associated-data labels.
 
-Keys are derived with Argon2id version 1.3, 19 MiB memory, two iterations, one lane, and a 32-byte output. Encryption uses XChaCha20-Poly1305. Random values come from the operating system. Wrong passphrases and tampering fail authentication. Temporary plaintext buffers and removed entry text are zeroized on a best-effort basis.
+- Sensitive detection is best-effort and can have false positives or false negatives. RTF scanning covers plain fallback and raw RTF, not every possible encoding.
+- Images are not OCR-scanned; the pin dialog warns about visible text in images.
+- Per-app identity can be unavailable for protected processes. The owner opt-out format and content heuristics still apply.
+- Windows reads HDROP, RTF, PNG, packed 24/32-bit BI_RGB DIB, and Unicode text. Bitmap-only `CF_BITMAP` without DIB/PNG is rejected. Image paste writes packed 32-bit DIB. Physical interoperability testing is still required.
+- Clearing and zeroization do not guarantee erasure from SSDs, memory, swap, crash dumps, backups, the system clipboard, or other processes. Power loss can leave a temporary file.
+- The popup and listener are compile-checked, not run on physical Windows hardware in this environment. Hotkey conflicts, accessibility, DPI, hidden-read behavior, and format interoperability remain validation items.
 
-## Security limits
-
-- Sensitive-data detection is best-effort, not a guarantee that every secret is recognized. It covers common password-manager CSV/XML/JSON/1PIF exports, credential assignments, private keys, known token formats, JWTs, authorization headers, and long mixed-case high-entropy tokens. It can reject benign high-entropy text.
-- Per-app exclusion depends on Windows revealing the clipboard owner process. Protected processes or permission restrictions can make the source unknown; content-based filters still run.
-- Images, files, and non-text clipboard formats are not captured.
-- Clearing and zeroization do not guarantee secure erasure from SSD wear leveling, backups, crash dumps, swap, or every copy made by the OS or caller.
-- Atomic temporary files are cleaned on handled errors, but a power loss can leave a temporary file. Clearing removes the active history file, not unrelated directory contents.
-- Encryption protects the file at rest, not text already placed on the system clipboard or revealed with `show`/`copy`.
-
-See [SPEC.md](SPEC.md) for scope, architecture, verification matrix, performance budgets, and rollback.
+See [SPEC.md](SPEC.md) for architecture, verification, performance budgets, risks, and rollback.

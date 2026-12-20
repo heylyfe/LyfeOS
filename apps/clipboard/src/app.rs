@@ -1,0 +1,900 @@
+use eframe::egui::{Button, Color32, Context, Event, Key, ScrollArea, TextEdit, ViewportCommand};
+use eframe::{App, NativeOptions};
+use global_hotkey::hotkey::{Code, HotKey, Modifiers};
+use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+use std::error::Error;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use zeroize::Zeroizing;
+
+use crate::content::ClipboardContent;
+use crate::history::{History, HistoryConfig};
+use crate::pins::{PinDraft, PinError, PinStore, GENERAL_CATEGORY_ID};
+use crate::platform::{
+    platform_clipboard, platform_listener, ClipboardBackend, ClipboardError, ClipboardListener,
+};
+use crate::storage::{PinStorage, Storage, StorageError};
+
+pub struct PopupStores {
+    pub history: History,
+    pub pins: PinStore,
+    pub history_storage: Storage,
+    pub pin_storage: PinStorage,
+    pub passphrase: Option<Zeroizing<String>>,
+}
+
+impl PopupStores {
+    fn passphrase(&self) -> Option<&str> {
+        self.passphrase
+            .as_ref()
+            .map(|passphrase| passphrase.as_str())
+    }
+
+    fn save_history(&self) -> Result<(), StorageError> {
+        self.history_storage.save(&self.history, self.passphrase())
+    }
+
+    fn save_pins(&self) -> Result<(), StorageError> {
+        self.pin_storage.save(&self.pins, self.passphrase())
+    }
+
+    fn policy(&self) -> HistoryConfig {
+        self.history.config().clone()
+    }
+}
+
+pub fn run_popup(stores: PopupStores) -> Result<(), Box<dyn Error>> {
+    let hotkey = HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyV);
+    let manager = GlobalHotKeyManager::new()?;
+    manager.register(hotkey)?;
+    let options = NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_inner_size([780.0, 560.0])
+            .with_min_inner_size([520.0, 360.0])
+            .with_visible(false)
+            .with_always_on_top(),
+        ..NativeOptions::default()
+    };
+    eframe::run_native(
+        "Clipboard",
+        options,
+        Box::new(move |creation| {
+            let hotkey_pressed = Arc::new(AtomicBool::new(false));
+            let flag = Arc::clone(&hotkey_pressed);
+            let context = creation.egui_ctx.clone();
+            GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
+                if event.state == HotKeyState::Pressed {
+                    flag.store(true, Ordering::Release);
+                    context.request_repaint();
+                }
+            }));
+            Ok(Box::new(PopupApp::new(stores, manager, hotkey_pressed)))
+        }),
+    )
+    .map_err(|error| std::io::Error::other(error.to_string()))?;
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Selection {
+    Pin(u64),
+    History(u64),
+}
+
+#[derive(Clone)]
+struct EditState {
+    pin_id: Option<u64>,
+    history_id: Option<u64>,
+    pending_content: Option<ClipboardContent>,
+    pending_source_app: Option<String>,
+    label: String,
+    category: String,
+    text: String,
+    content_editable: bool,
+    image_warning: bool,
+    allow_sensitive: bool,
+    warning: Option<String>,
+}
+
+enum UiAction {
+    PastePin(u64),
+    PasteHistory(u64),
+    NewPin(u64),
+    PinCurrent,
+    EditPin(u64),
+    SaveEdit(EditState),
+    MovePin(u64, i32),
+    DeletePin(u64),
+    AddCategory(String),
+    RenameCategory(u64, String),
+    MoveCategory(u64, i32),
+    DeleteCategory(u64),
+    ClearHistory,
+    Hide,
+    Exit,
+}
+
+struct PinRow {
+    id: u64,
+    label: String,
+    summary: String,
+    kind: &'static str,
+    category_name: String,
+}
+
+struct HistoryRow {
+    id: u64,
+    summary: String,
+    kind: &'static str,
+}
+
+struct PopupApp {
+    stores: PopupStores,
+    _hotkey_manager: GlobalHotKeyManager,
+    hotkey_pressed: Arc<AtomicBool>,
+    listener: Option<Box<dyn ClipboardListener>>,
+    backend: Box<dyn ClipboardBackend>,
+    visible: bool,
+    exiting: bool,
+    query: String,
+    search_focused: bool,
+    selected: Option<Selection>,
+    pin_results: Vec<u64>,
+    history_results: Vec<u64>,
+    status: Option<String>,
+    editing: Option<EditState>,
+    new_category: String,
+    managed_category: u64,
+    category_name_edit: String,
+    confirm_clear: bool,
+}
+
+impl PopupApp {
+    fn new(
+        stores: PopupStores,
+        manager: GlobalHotKeyManager,
+        hotkey_pressed: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            stores,
+            _hotkey_manager: manager,
+            hotkey_pressed,
+            listener: None,
+            backend: platform_clipboard(),
+            visible: false,
+            exiting: false,
+            query: String::new(),
+            search_focused: true,
+            selected: None,
+            pin_results: Vec::new(),
+            history_results: Vec::new(),
+            status: Some("Hidden: clipboard listening is stopped".to_string()),
+            editing: None,
+            new_category: String::new(),
+            managed_category: GENERAL_CATEGORY_ID,
+            category_name_edit: "General".to_string(),
+            confirm_clear: false,
+        }
+    }
+
+    fn set_visible(&mut self, context: &Context, visible: bool) {
+        if self.visible == visible {
+            return;
+        }
+        self.visible = visible;
+        context.send_viewport_cmd(ViewportCommand::Visible(visible));
+        self.editing = None;
+        self.confirm_clear = false;
+        if visible {
+            self.search_focused = true;
+            context.send_viewport_cmd(ViewportCommand::Focus);
+            let mut listener = platform_listener();
+            match listener.start() {
+                Ok(()) => {
+                    self.listener = Some(listener);
+                    self.status = Some("Listening only while this popup is visible".to_string());
+                }
+                Err(error) => self.status = Some(error.to_string()),
+            }
+            self.capture_current();
+            context.request_repaint_after(Duration::from_millis(100));
+        } else {
+            if let Some(mut listener) = self.listener.take() {
+                if let Err(error) = listener.stop() {
+                    self.status = Some(error.to_string());
+                }
+            }
+            self.status = Some("Hidden: clipboard listening is stopped".to_string());
+        }
+    }
+
+    fn capture_current(&mut self) {
+        match self.backend.read() {
+            Ok(Some(snapshot)) => {
+                let result = self.stores.history.capture_content(
+                    snapshot.content,
+                    snapshot.source_app.as_deref(),
+                    unix_time_ms(),
+                );
+                match result {
+                    Ok(outcome) => {
+                        if let Err(error) = self.stores.save_history() {
+                            self.status = Some(error.to_string());
+                        } else {
+                            self.status = Some(format!("History update: {outcome:?}"));
+                        }
+                    }
+                    Err(error) => self.status = Some(error.to_string()),
+                }
+            }
+            Ok(None) => self.status = Some("Clipboard has no supported content".to_string()),
+            Err(ClipboardError::ExcludedByOwner) => {
+                self.status = Some("Clipboard owner excluded this content".to_string())
+            }
+            Err(error) => self.status = Some(error.to_string()),
+        }
+    }
+
+    fn paste_pin(&mut self, id: u64) {
+        let content = self.stores.pins.pin(id).map(|pin| pin.content.clone());
+        if let Some(content) = content {
+            self.paste(content);
+        }
+    }
+
+    fn paste_history(&mut self, id: u64) {
+        let content = self
+            .stores
+            .history
+            .entry(id)
+            .map(|entry| entry.content.clone());
+        if let Some(content) = content {
+            self.paste(content);
+        }
+    }
+
+    fn paste(&mut self, content: ClipboardContent) {
+        let kind = content.kind();
+        match self.backend.write(&content) {
+            Ok(()) => self.status = Some(format!("Pasted {kind}")),
+            Err(error) => self.status = Some(error.to_string()),
+        }
+    }
+
+    fn paste_selection(&mut self) {
+        match self.selected {
+            Some(Selection::Pin(id)) => self.paste_pin(id),
+            Some(Selection::History(id)) => self.paste_history(id),
+            None => {}
+        }
+    }
+
+    fn move_selection(&mut self, delta: i32) {
+        let mut selections: Vec<Selection> = self
+            .pin_results
+            .iter()
+            .map(|id| Selection::Pin(*id))
+            .chain(
+                self.history_results
+                    .iter()
+                    .map(|id| Selection::History(*id)),
+            )
+            .collect();
+        if selections.is_empty() {
+            return;
+        }
+        let current = self
+            .selected
+            .and_then(|selected| selections.iter().position(|item| *item == selected))
+            .map(|position| position as i32)
+            .unwrap_or(if delta >= 0 { -1 } else { 0 });
+        let next = (current + delta).rem_euclid(selections.len() as i32) as usize;
+        self.selected = Some(selections.remove(next));
+    }
+
+    fn handle_keys(&mut self, context: &Context) {
+        if !self.visible || self.editing.is_some() {
+            return;
+        }
+        let (escape, enter, up, down, number, unmodified) = context.input(|input| {
+            let mut escape = false;
+            let mut enter = false;
+            let mut up = false;
+            let mut down = false;
+            let mut number = None;
+            for event in &input.events {
+                if let Event::Key {
+                    key,
+                    pressed: true,
+                    repeat: false,
+                    ..
+                } = event
+                {
+                    match key {
+                        Key::Escape => escape = true,
+                        Key::Enter => enter = true,
+                        Key::ArrowUp => up = true,
+                        Key::ArrowDown => down = true,
+                        Key::Num1 => number = Some(0),
+                        Key::Num2 => number = Some(1),
+                        Key::Num3 => number = Some(2),
+                        Key::Num4 => number = Some(3),
+                        Key::Num5 => number = Some(4),
+                        Key::Num6 => number = Some(5),
+                        Key::Num7 => number = Some(6),
+                        Key::Num8 => number = Some(7),
+                        Key::Num9 => number = Some(8),
+                        _ => {}
+                    }
+                }
+            }
+            (escape, enter, up, down, number, input.modifiers.is_none())
+        });
+        if escape {
+            self.set_visible(context, false);
+            return;
+        }
+        if up {
+            self.move_selection(-1);
+        }
+        if down {
+            self.move_selection(1);
+        }
+        if enter {
+            self.paste_selection();
+        }
+        if unmodified && !self.search_focused {
+            if let Some(index) = number {
+                if let Some(id) = self.pin_results.get(index).copied() {
+                    self.paste_pin(id);
+                }
+            }
+        }
+    }
+
+    fn open_new_pin(&mut self, history_id: u64) {
+        let Some(entry) = self.stores.history.entry(history_id) else {
+            return;
+        };
+        let content_editable = matches!(
+            entry.content,
+            ClipboardContent::Text(_) | ClipboardContent::RichText(_)
+        );
+        let image_warning = matches!(entry.content, ClipboardContent::Image(_));
+        self.editing = Some(EditState {
+            pin_id: None,
+            history_id: Some(history_id),
+            pending_content: None,
+            pending_source_app: None,
+            label: entry.content.summary(60),
+            category: "General".to_string(),
+            text: entry.text().unwrap_or("").to_string(),
+            content_editable,
+            image_warning,
+            allow_sensitive: false,
+            warning: None,
+        });
+    }
+
+    fn open_current_pin(&mut self) {
+        match self.backend.read() {
+            Ok(Some(snapshot)) => {
+                let content_editable = matches!(
+                    snapshot.content,
+                    ClipboardContent::Text(_) | ClipboardContent::RichText(_)
+                );
+                let image_warning = matches!(snapshot.content, ClipboardContent::Image(_));
+                let label = snapshot.content.summary(60);
+                let text = match &snapshot.content {
+                    ClipboardContent::Text(text) => text.clone(),
+                    ClipboardContent::RichText(rich) => rich.plain_text.clone(),
+                    _ => String::new(),
+                };
+                self.editing = Some(EditState {
+                    pin_id: None,
+                    history_id: None,
+                    pending_content: Some(snapshot.content),
+                    pending_source_app: snapshot.source_app,
+                    label,
+                    category: "General".to_string(),
+                    text,
+                    content_editable,
+                    image_warning,
+                    allow_sensitive: false,
+                    warning: None,
+                });
+            }
+            Ok(None) => self.status = Some("Clipboard has no supported content".to_string()),
+            Err(error) => self.status = Some(error.to_string()),
+        }
+    }
+
+    fn open_edit_pin(&mut self, pin_id: u64) {
+        let Some(pin) = self.stores.pins.pin(pin_id) else {
+            return;
+        };
+        let category = self
+            .stores
+            .pins
+            .category(pin.category_id)
+            .map(|category| category.name.clone())
+            .unwrap_or_else(|| "General".to_string());
+        let content_editable = matches!(
+            pin.content,
+            ClipboardContent::Text(_) | ClipboardContent::RichText(_)
+        );
+        let image_warning = matches!(pin.content, ClipboardContent::Image(_));
+        let text = match &pin.content {
+            ClipboardContent::Text(text) => text.clone(),
+            ClipboardContent::RichText(rich) => rich.plain_text.clone(),
+            _ => String::new(),
+        };
+        self.editing = Some(EditState {
+            pin_id: Some(pin_id),
+            history_id: None,
+            pending_content: None,
+            pending_source_app: None,
+            label: pin.label.clone(),
+            category,
+            text,
+            content_editable,
+            image_warning,
+            allow_sensitive: false,
+            warning: None,
+        });
+    }
+
+    fn save_edit(&mut self, state: EditState) {
+        let policy = self.stores.policy();
+        let result = if let Some(pin_id) = state.pin_id {
+            let Some(pin) = self.stores.pins.pin(pin_id) else {
+                self.status = Some("Pin no longer exists".to_string());
+                return;
+            };
+            let content = edited_content(&pin.content, &state.text, state.content_editable);
+            let source_app = pin.source_app.clone();
+            self.stores.pins.update_pin(
+                pin_id,
+                PinDraft::new(
+                    content,
+                    &state.label,
+                    &state.category,
+                    source_app.as_deref(),
+                    unix_time_ms(),
+                )
+                .allow_sensitive(state.allow_sensitive),
+                &policy,
+            )
+        } else if let Some(history_id) = state.history_id {
+            let Some(entry) = self.stores.history.entry(history_id) else {
+                self.status = Some("History entry no longer exists".to_string());
+                return;
+            };
+            let content = edited_content(&entry.content, &state.text, state.content_editable);
+            self.stores
+                .pins
+                .create_pin(
+                    PinDraft::new(
+                        content,
+                        &state.label,
+                        &state.category,
+                        entry.source_app.as_deref(),
+                        unix_time_ms(),
+                    )
+                    .allow_sensitive(state.allow_sensitive),
+                    &policy,
+                )
+                .map(|_| ())
+        } else if let Some(pending) = state.pending_content.clone() {
+            let content = edited_content(&pending, &state.text, state.content_editable);
+            self.stores
+                .pins
+                .create_pin(
+                    PinDraft::new(
+                        content,
+                        &state.label,
+                        &state.category,
+                        state.pending_source_app.as_deref(),
+                        unix_time_ms(),
+                    )
+                    .allow_sensitive(state.allow_sensitive),
+                    &policy,
+                )
+                .map(|_| ())
+        } else {
+            return;
+        };
+        match result {
+            Ok(_) => {
+                if let Err(error) = self.stores.save_pins() {
+                    self.status = Some(error.to_string());
+                } else {
+                    self.status = Some("Pins saved".to_string());
+                    self.editing = None;
+                }
+            }
+            Err(PinError::SensitiveWarning(kind)) => {
+                let mut state = state;
+                state.warning = Some(PinError::SensitiveWarning(kind).to_string());
+                self.editing = Some(state);
+            }
+            Err(error) => {
+                self.status = Some(error.to_string());
+                self.editing = Some(state);
+            }
+        }
+    }
+
+    fn handle_action(&mut self, context: &Context, action: UiAction) {
+        match action {
+            UiAction::PastePin(id) => self.paste_pin(id),
+            UiAction::PasteHistory(id) => self.paste_history(id),
+            UiAction::NewPin(id) => self.open_new_pin(id),
+            UiAction::PinCurrent => self.open_current_pin(),
+            UiAction::EditPin(id) => self.open_edit_pin(id),
+            UiAction::SaveEdit(state) => self.save_edit(state),
+            UiAction::MovePin(id, delta) => {
+                let Some(pin) = self.stores.pins.pin(id) else {
+                    return;
+                };
+                let position = if delta < 0 {
+                    pin.position.saturating_sub(1) as usize
+                } else {
+                    pin.position as usize + 1
+                };
+                let result =
+                    self.stores
+                        .pins
+                        .move_pin(id, pin.category_id, position, unix_time_ms());
+                self.finish_pin_mutation(result.map(|_| ()));
+            }
+            UiAction::DeletePin(id) => {
+                let result = self.stores.pins.delete_pin(id).map(|_| ());
+                self.finish_pin_mutation(result);
+            }
+            UiAction::AddCategory(name) => {
+                let result = self
+                    .stores
+                    .pins
+                    .create_category(&name, unix_time_ms())
+                    .map(|_| ());
+                self.finish_pin_mutation(result);
+                self.new_category.clear();
+            }
+            UiAction::RenameCategory(id, name) => {
+                let result = self.stores.pins.rename_category(id, &name);
+                self.finish_pin_mutation(result);
+            }
+            UiAction::MoveCategory(id, delta) => {
+                let Some(category) = self.stores.pins.category(id) else {
+                    return;
+                };
+                let position = if delta < 0 {
+                    category.position.saturating_sub(1) as usize
+                } else {
+                    category.position as usize + 1
+                };
+                let result = self.stores.pins.move_category(id, position);
+                self.finish_pin_mutation(result);
+            }
+            UiAction::DeleteCategory(id) => {
+                let result = self.stores.pins.delete_category(id).map(|_| ());
+                self.finish_pin_mutation(result);
+                self.managed_category = GENERAL_CATEGORY_ID;
+                self.category_name_edit = "General".to_string();
+            }
+            UiAction::ClearHistory => {
+                self.stores.history.clear();
+                match self.stores.save_history() {
+                    Ok(()) => {
+                        self.status = Some("History cleared; pins were preserved".to_string())
+                    }
+                    Err(error) => self.status = Some(error.to_string()),
+                }
+                self.confirm_clear = false;
+            }
+            UiAction::Hide => self.set_visible(context, false),
+            UiAction::Exit => {
+                self.exiting = true;
+                if let Some(mut listener) = self.listener.take() {
+                    let _ = listener.stop();
+                }
+                context.send_viewport_cmd(ViewportCommand::Close);
+            }
+        }
+    }
+
+    fn finish_pin_mutation(&mut self, result: Result<(), PinError>) {
+        match result {
+            Ok(()) => {
+                if let Err(error) = self.stores.save_pins() {
+                    self.status = Some(error.to_string());
+                }
+            }
+            Err(error) => self.status = Some(error.to_string()),
+        }
+    }
+
+    fn pin_rows(&self) -> Vec<PinRow> {
+        self.pin_results
+            .iter()
+            .filter_map(|id| {
+                let pin = self.stores.pins.pin(*id)?;
+                let category = self.stores.pins.category(pin.category_id)?;
+                Some(PinRow {
+                    id: pin.id,
+                    label: pin.label.clone(),
+                    summary: pin.content.summary(90),
+                    kind: pin.content.kind(),
+                    category_name: category.name.clone(),
+                })
+            })
+            .collect()
+    }
+
+    fn history_rows(&self) -> Vec<HistoryRow> {
+        self.history_results
+            .iter()
+            .filter_map(|id| {
+                let entry = self.stores.history.entry(*id)?;
+                Some(HistoryRow {
+                    id: entry.id,
+                    summary: entry.content.summary(100),
+                    kind: entry.content.kind(),
+                })
+            })
+            .collect()
+    }
+
+    fn show_edit_window(&mut self, context: &Context, actions: &mut Vec<UiAction>) {
+        let Some(mut state) = self.editing.clone() else {
+            return;
+        };
+        let mut open = true;
+        eframe::egui::Window::new("Pin")
+            .open(&mut open)
+            .show(context, |ui| {
+                ui.label("Label");
+                ui.add(TextEdit::singleline(&mut state.label).desired_width(360.0));
+                ui.label("Category");
+                ui.add(TextEdit::singleline(&mut state.category).desired_width(360.0));
+                ui.label("Text content");
+                ui.add_enabled(
+                    state.content_editable,
+                    TextEdit::multiline(&mut state.text)
+                        .desired_rows(5)
+                        .desired_width(360.0),
+                );
+                if state.content_editable {
+                    ui.label("Editing rich text replaces it with plain text when saved.");
+                }
+                if state.image_warning {
+                    ui.colored_label(
+                        Color32::from_rgb(156, 92, 0),
+                        "Warning: visible text in images is not scanned for secrets.",
+                    );
+                }
+                if let Some(warning) = &state.warning {
+                    ui.colored_label(Color32::from_rgb(156, 44, 44), warning);
+                    if ui.button("I understand; pin anyway").clicked() {
+                        state.allow_sensitive = true;
+                        actions.push(UiAction::SaveEdit(state.clone()));
+                    }
+                } else if ui.button("Save pin").clicked() {
+                    actions.push(UiAction::SaveEdit(state.clone()));
+                }
+            });
+        self.editing = if open { Some(state) } else { None };
+    }
+}
+
+impl App for PopupApp {
+    fn update(&mut self, context: &Context, _frame: &mut eframe::Frame) {
+        if self.hotkey_pressed.swap(false, Ordering::AcqRel) {
+            self.set_visible(context, !self.visible);
+        }
+        if context.input(|input| input.viewport().close_requested()) && !self.exiting {
+            context.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.set_visible(context, false);
+        }
+        self.handle_keys(context);
+        if self.visible {
+            if self
+                .listener
+                .as_mut()
+                .map(|listener| listener.take_changed())
+                .unwrap_or(false)
+            {
+                self.capture_current();
+            }
+            context.request_repaint_after(Duration::from_millis(100));
+        } else {
+            return;
+        }
+
+        self.pin_results = self.stores.pins.search(&self.query);
+        self.history_results = self.stores.history.search(&self.query);
+        let pin_rows = self.pin_rows();
+        let history_rows = self.history_rows();
+        let categories = self.stores.pins.categories().to_vec();
+        let mut actions = Vec::new();
+        eframe::egui::CentralPanel::default().show(context, |ui| {
+            ui.horizontal(|ui| {
+                ui.heading("Clipboard");
+                ui.label("Local only; capture stops when hidden");
+                if ui.button("Pin current").clicked() {
+                    actions.push(UiAction::PinCurrent);
+                }
+                if ui.button("Hide").clicked() {
+                    actions.push(UiAction::Hide);
+                }
+                if ui.button("Exit").clicked() {
+                    actions.push(UiAction::Exit);
+                }
+            });
+            let search = ui.add(
+                TextEdit::singleline(&mut self.query)
+                    .hint_text("Search pins and history")
+                    .desired_width(f32::INFINITY),
+            );
+            self.search_focused = search.has_focus();
+            if search.changed() {
+                self.selected = None;
+            }
+            ui.label("Tab to results, then press 1–9 to paste a visible pin. Enter pastes the selection.");
+            if let Some(status) = &self.status {
+                ui.label(status);
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label("New category");
+                ui.text_edit_singleline(&mut self.new_category);
+                if ui.button("Add").clicked() {
+                    actions.push(UiAction::AddCategory(self.new_category.clone()));
+                }
+            });
+            ui.horizontal(|ui| {
+                let selected = categories
+                    .iter()
+                    .find(|category| category.id == self.managed_category)
+                    .or_else(|| categories.first());
+                eframe::egui::ComboBox::from_label("Manage category")
+                    .selected_text(selected.map(|category| category.name.as_str()).unwrap_or(""))
+                    .show_ui(ui, |ui| {
+                        for category in &categories {
+                            if ui
+                                .selectable_value(
+                                    &mut self.managed_category,
+                                    category.id,
+                                    &category.name,
+                                )
+                                .changed()
+                            {
+                                self.category_name_edit = category.name.clone();
+                            }
+                        }
+                    });
+                ui.text_edit_singleline(&mut self.category_name_edit);
+                if ui.button("Rename").clicked() {
+                    actions.push(UiAction::RenameCategory(
+                        self.managed_category,
+                        self.category_name_edit.clone(),
+                    ));
+                }
+                if ui.button("Up").clicked() {
+                    actions.push(UiAction::MoveCategory(self.managed_category, -1));
+                }
+                if ui.button("Down").clicked() {
+                    actions.push(UiAction::MoveCategory(self.managed_category, 1));
+                }
+                if ui.button("Delete").clicked() {
+                    actions.push(UiAction::DeleteCategory(self.managed_category));
+                }
+            });
+            ui.separator();
+            ScrollArea::vertical().show(ui, |ui| {
+                ui.heading("Pinned");
+                for (index, row) in pin_rows.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(row.category_name.as_str());
+                        let selection = Selection::Pin(row.id);
+                        if ui
+                            .add(Button::selectable(
+                                self.selected == Some(selection),
+                                format!("{} [{}] {}", index + 1, row.kind, row.label),
+                            ))
+                            .clicked()
+                        {
+                            self.selected = Some(selection);
+                            self.search_focused = false;
+                        }
+                        ui.label(row.summary.as_str());
+                        if ui.button("Paste").clicked() {
+                            actions.push(UiAction::PastePin(row.id));
+                        }
+                        if ui.button("Edit").clicked() {
+                            actions.push(UiAction::EditPin(row.id));
+                        }
+                        if ui.button("↑").clicked() {
+                            actions.push(UiAction::MovePin(row.id, -1));
+                        }
+                        if ui.button("↓").clicked() {
+                            actions.push(UiAction::MovePin(row.id, 1));
+                        }
+                        if ui.button("Delete").clicked() {
+                            actions.push(UiAction::DeletePin(row.id));
+                        }
+                    });
+                    ui.separator();
+                }
+                ui.heading("History");
+                for row in &history_rows {
+                    ui.horizontal(|ui| {
+                        let selection = Selection::History(row.id);
+                        if ui
+                            .add(Button::selectable(
+                                self.selected == Some(selection),
+                                format!("[{}] {}", row.kind, row.summary),
+                            ))
+                            .clicked()
+                        {
+                            self.selected = Some(selection);
+                            self.search_focused = false;
+                        }
+                        if ui.button("Paste").clicked() {
+                            actions.push(UiAction::PasteHistory(row.id));
+                        }
+                        if ui.button("Pin").clicked() {
+                            actions.push(UiAction::NewPin(row.id));
+                        }
+                    });
+                }
+            });
+            ui.separator();
+            if self.confirm_clear {
+                ui.label("Clear all history? Pins and categories will be preserved.");
+                if ui.button("Confirm clear history").clicked() {
+                    actions.push(UiAction::ClearHistory);
+                }
+                if ui.button("Cancel").clicked() {
+                    self.confirm_clear = false;
+                }
+            } else if ui.button("Clear history").clicked() {
+                self.confirm_clear = true;
+            }
+        });
+        self.show_edit_window(context, &mut actions);
+        for action in actions {
+            self.handle_action(context, action);
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(mut listener) = self.listener.take() {
+            let _ = listener.stop();
+        }
+    }
+}
+
+fn edited_content(
+    original: &ClipboardContent,
+    text: &str,
+    content_editable: bool,
+) -> ClipboardContent {
+    if !content_editable {
+        return original.clone();
+    }
+    match original {
+        ClipboardContent::Text(current) if current == text => original.clone(),
+        ClipboardContent::RichText(rich) if rich.plain_text == text => original.clone(),
+        _ => ClipboardContent::Text(text.to_string()),
+    }
+}
+
+fn unix_time_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
