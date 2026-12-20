@@ -5,7 +5,7 @@ use crate::{Adapter, DnsOutcome, Snapshot};
 #[derive(Clone, Debug, PartialEq)]
 pub struct Summary {
     pub findings: Vec<Finding>,
-    pub complete: bool,
+    pub issue_count: usize,
 }
 
 impl Summary {
@@ -19,10 +19,31 @@ impl Summary {
                 .collect::<Vec<_>>()
                 .join(" ")
         };
-        if !self.complete {
+        if self.issue_count != 0 {
             headline.push_str(" Some diagnostic data is unavailable.");
         }
         headline
+    }
+
+    pub fn evidence_report(&self) -> Vec<String> {
+        let mut lines = self
+            .findings
+            .iter()
+            .map(|finding| {
+                format!(
+                    "{} Evidence: {}",
+                    finding.message(),
+                    finding.evidence_summary()
+                )
+            })
+            .collect::<Vec<_>>();
+        if self.issue_count != 0 {
+            lines.push(format!(
+                "Collection issues: {}; see Snapshot::issues for operation and status evidence.",
+                self.issue_count
+            ));
+        }
+        lines
     }
 }
 
@@ -53,7 +74,7 @@ impl Finding {
     pub fn message(&self) -> String {
         match self {
             Self::NoAdapter { .. } => {
-                "No network adapter was reported by GetAdaptersAddresses.".to_string()
+                "No network adapter was reported in this snapshot.".to_string()
             }
             Self::NoGateway { .. } => {
                 "No gateway is configured on any connected adapter.".to_string()
@@ -68,6 +89,36 @@ impl Finding {
                 "Captive portal suspected, but upstream, routing, firewall, or NLM detection failures are also possible."
                     .to_string()
             }
+        }
+    }
+
+    pub fn evidence_summary(&self) -> String {
+        match self {
+            Self::NoAdapter { adapter_count } => {
+                format!("observed adapter count: {adapter_count}.")
+            }
+            Self::NoGateway {
+                adapters,
+                gateway_count,
+            } => format!(
+                "up adapters: {}; gateway count: {gateway_count}.",
+                format_adapters(adapters)
+            ),
+            Self::DnsNotConfigured { adapters } => format!(
+                "up adapters with no DNS servers: {}.",
+                format_adapters(adapters)
+            ),
+            Self::DnsFailing { query, status } => {
+                format!("query name: {query}; raw DNS status: {status}.")
+            }
+            Self::CaptivePortalSuspected {
+                connectivity_flags,
+                gateways,
+                dns_query,
+            } => format!(
+                "NLM flags: 0x{connectivity_flags:X}; gateways: {}; successful DNS query: {dns_query}.",
+                format_addresses(gateways)
+            ),
         }
     }
 }
@@ -154,6 +205,28 @@ pub fn summarize(snapshot: &Snapshot) -> Summary {
 
     Summary {
         findings,
-        complete: snapshot.issues.is_empty(),
+        issue_count: snapshot.issues.len(),
     }
+}
+
+fn format_adapters(adapters: &[AdapterEvidence]) -> String {
+    if adapters.is_empty() {
+        return "none".to_string();
+    }
+    adapters
+        .iter()
+        .map(|adapter| format!("{} ({})", adapter.name, adapter.id))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn format_addresses(addresses: &[IpAddr]) -> String {
+    if addresses.is_empty() {
+        return "none".to_string();
+    }
+    addresses
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
 }

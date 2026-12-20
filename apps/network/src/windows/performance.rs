@@ -1,17 +1,20 @@
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::System::Performance::{
     PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterValue,
     PdhMakeCounterPathW, PdhOpenQueryW, PdhRemoveCounter, PDH_COUNTER_PATH_ELEMENTS_W,
-    PDH_FMT_COUNTERVALUE, PDH_FMT_DOUBLE, PDH_FMT_LONG, PDH_INVALID_DATA, PDH_MAX_COUNTER_PATH,
-    PDH_PATH_WBEM_NONE,
+    PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT_COUNTERVALUE, PDH_FMT_DOUBLE,
+    PDH_FMT_LONG, PDH_INVALID_DATA, PDH_MAX_COUNTER_PATH, PDH_PATH_WBEM_NONE,
 };
 
 use crate::{Adapter, AdapterPerformance, CollectionIssue};
 
 use super::collection_issue;
+
+const MIN_SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 
 pub(super) struct PerformanceCounters {
     counters: HashMap<String, AdapterCounters>,
@@ -62,12 +65,16 @@ impl PerformanceCounters {
             issues.push(collection_issue(None, "PdhCollectQueryData", status));
             return;
         }
+        let collected_at = Instant::now();
         for adapter in adapters.iter_mut() {
             let Some(counters) = self.counters.get_mut(&adapter.id) else {
                 continue;
             };
             let mut performance = AdapterPerformance::default();
-            if counters.primed {
+            let rates_ready = counters.last_collection.is_some_and(|last_collection| {
+                collected_at.duration_since(last_collection) >= MIN_SAMPLE_INTERVAL
+            });
+            if rates_ready {
                 performance.bytes_received_per_second =
                     match counters.read_double(CounterKind::BytesReceived, &adapter.id) {
                         Ok(value) => Some(value),
@@ -93,7 +100,7 @@ impl PerformanceCounters {
                 }
             };
             adapter.performance = performance;
-            counters.primed = true;
+            counters.last_collection = Some(collected_at);
         }
     }
 
@@ -170,7 +177,7 @@ struct AdapterCounters {
     bytes_received: PdhCounter,
     bytes_sent: PdhCounter,
     output_queue: PdhCounter,
-    primed: bool,
+    last_collection: Option<Instant>,
 }
 
 impl AdapterCounters {
@@ -187,7 +194,7 @@ impl AdapterCounters {
             bytes_received: add_counter(query, adapter, CounterKind::BytesReceived)?,
             bytes_sent: add_counter(query, adapter, CounterKind::BytesSent)?,
             output_queue: add_counter(query, adapter, CounterKind::OutputQueue)?,
-            primed: false,
+            last_collection: None,
         })
     }
 
@@ -208,7 +215,7 @@ impl AdapterCounters {
                 status,
             ));
         }
-        if value.CStatus != ERROR_SUCCESS.0 {
+        if value.CStatus != PDH_CSTATUS_VALID_DATA && value.CStatus != PDH_CSTATUS_NEW_DATA {
             return Err(collection_issue(
                 Some(adapter_id.to_string()),
                 kind.operation(),
@@ -238,7 +245,7 @@ impl AdapterCounters {
                 status,
             ));
         }
-        if value.CStatus != ERROR_SUCCESS.0 {
+        if value.CStatus != PDH_CSTATUS_VALID_DATA && value.CStatus != PDH_CSTATUS_NEW_DATA {
             return Err(collection_issue(
                 Some(adapter_id.to_string()),
                 CounterKind::OutputQueue.operation(),
