@@ -314,6 +314,35 @@ fn request() -> ModelRequest {
 }
 
 #[test]
+fn french_language_guidance_does_not_change_the_english_prompt() {
+    let config = LlamaServerConfig::new("server".into(), "model".into(), "key".into(), 9943);
+    let english = completion_request(&request(), &config, None);
+    let english_system = english["messages"][0]["content"].as_str().unwrap();
+    assert!(!english_system.contains("same language as the user"));
+    assert!(!english.to_string().contains("Bonjour, qui es-tu"));
+
+    let mut french_request = request();
+    french_request.language = Language::French;
+    french_request.input = "Bonjour".to_string();
+    let french = completion_request(&french_request, &config, None);
+    let french_system = french["messages"][0]["content"].as_str().unwrap();
+    assert!(french_system.contains("Reply in the same language as the user (en or fr)"));
+    let messages = french["messages"].as_array().unwrap();
+    assert!(messages.iter().any(|message| {
+        message["role"] == "user"
+            && message["content"]
+                .as_str()
+                .is_some_and(|content| content.contains("Bonjour, qui es-tu"))
+    }));
+    assert!(messages.iter().any(|message| {
+        message["role"] == "assistant"
+            && message["content"]
+                .as_str()
+                .is_some_and(|content| content.contains("Je suis JARVIS"))
+    }));
+}
+
+#[test]
 fn lifecycle_and_completion_capture_real_telemetry_fields() {
     let key = "a".repeat(64);
     let key_file = TempKey::new(&key);

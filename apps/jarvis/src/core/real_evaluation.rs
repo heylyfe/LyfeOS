@@ -6,6 +6,7 @@ use std::{
 
 use crate::{
     adapters::mock::{MockMonitorPort, MockSearchPort, RecordingLauncher},
+    input::detect_language,
     model::parse_model_intent,
     tools::ToolAdapters,
     CancelToken, CoreError, Language, LlamaServerConfig, LlamaServerProvider, ModelIntent,
@@ -14,39 +15,193 @@ use crate::{
 
 use super::{model_system_prompt, JarvisCore};
 
-const CASES: &[(&str, &str, Option<&str>)] = &[
-    ("Hello", "response", None),
-    ("What is two plus two?", "response", None),
-    ("Give a short greeting", "response", None),
-    ("Say goodbye", "response", None),
-    ("Explain the color of the sky briefly", "response", None),
-    ("Search for report", "tool_call", Some("search")),
-    ("Find quarterly report", "tool_call", Some("search")),
-    ("Search alpha with limit 3", "tool_call", Some("search")),
-    ("Search for beta", "tool_call", Some("search")),
-    ("Monitor CPU", "tool_call", Some("monitor")),
-    ("Show memory usage", "tool_call", Some("monitor")),
-    ("Monitor GPU", "tool_call", Some("monitor")),
-    ("Check CPU utilization", "tool_call", Some("monitor")),
-    ("Escalate this proof to the specialist", "escalate", None),
+struct EvalCase {
+    prompt: &'static str,
+    expected_intent: &'static str,
+    expected_tool: Option<&'static str>,
+    language: Language,
+}
+
+const CASES: &[EvalCase] = &[
+    EvalCase {
+        prompt: "Hello",
+        expected_intent: "response",
+        expected_tool: None,
+        language: Language::English,
+    },
+    EvalCase {
+        prompt: "What is two plus two?",
+        expected_intent: "response",
+        expected_tool: None,
+        language: Language::English,
+    },
+    EvalCase {
+        prompt: "Give a short greeting",
+        expected_intent: "response",
+        expected_tool: None,
+        language: Language::English,
+    },
+    EvalCase {
+        prompt: "Say goodbye",
+        expected_intent: "response",
+        expected_tool: None,
+        language: Language::English,
+    },
+    EvalCase {
+        prompt: "Explain the color of the sky briefly",
+        expected_intent: "response",
+        expected_tool: None,
+        language: Language::English,
+    },
+    EvalCase {
+        prompt: "Search for report",
+        expected_intent: "tool_call",
+        expected_tool: Some("search"),
+        language: Language::English,
+    },
+    EvalCase {
+        prompt: "Find quarterly report",
+        expected_intent: "tool_call",
+        expected_tool: Some("search"),
+        language: Language::English,
+    },
+    EvalCase {
+        prompt: "Search alpha with limit 3",
+        expected_intent: "tool_call",
+        expected_tool: Some("search"),
+        language: Language::English,
+    },
+    EvalCase {
+        prompt: "Search for beta",
+        expected_intent: "tool_call",
+        expected_tool: Some("search"),
+        language: Language::English,
+    },
+    EvalCase {
+        prompt: "Monitor CPU",
+        expected_intent: "tool_call",
+        expected_tool: Some("monitor"),
+        language: Language::English,
+    },
+    EvalCase {
+        prompt: "Show memory usage",
+        expected_intent: "tool_call",
+        expected_tool: Some("monitor"),
+        language: Language::English,
+    },
+    EvalCase {
+        prompt: "Monitor GPU",
+        expected_intent: "tool_call",
+        expected_tool: Some("monitor"),
+        language: Language::English,
+    },
+    EvalCase {
+        prompt: "Check CPU utilization",
+        expected_intent: "tool_call",
+        expected_tool: Some("monitor"),
+        language: Language::English,
+    },
+    EvalCase {
+        prompt: "Escalate this proof to the specialist",
+        expected_intent: "escalate",
+        expected_tool: None,
+        language: Language::English,
+    },
+    EvalCase {
+        prompt: "I need a specialist for difficult debugging",
+        expected_intent: "escalate",
+        expected_tool: None,
+        language: Language::English,
+    },
+    EvalCase {
+        prompt: "Escalate this complex reasoning task",
+        expected_intent: "escalate",
+        expected_tool: None,
+        language: Language::English,
+    },
+    EvalCase {
+        prompt: "Use the specialist for hard math",
+        expected_intent: "escalate",
+        expected_tool: None,
+        language: Language::English,
+    },
+    EvalCase {
+        prompt: "This needs deeper reasoning; escalate it",
+        expected_intent: "escalate",
+        expected_tool: None,
+        language: Language::English,
+    },
+    EvalCase {
+        prompt: "Ask the specialist to debug this failure",
+        expected_intent: "escalate",
+        expected_tool: None,
+        language: Language::English,
+    },
+    EvalCase {
+        prompt: "Escalate please",
+        expected_intent: "escalate",
+        expected_tool: None,
+        language: Language::English,
+    },
+    EvalCase {
+        prompt: "Bonjour, comment vas-tu ?",
+        expected_intent: "response",
+        expected_tool: None,
+        language: Language::French,
+    },
+    EvalCase {
+        prompt: "Explique brièvement pourquoi le ciel est bleu.",
+        expected_intent: "response",
+        expected_tool: None,
+        language: Language::French,
+    },
+    EvalCase {
+        prompt: "Donne une courte salutation.",
+        expected_intent: "response",
+        expected_tool: None,
+        language: Language::French,
+    },
+    EvalCase {
+        prompt: "Que peux-tu faire pour m’aider ?",
+        expected_intent: "response",
+        expected_tool: None,
+        language: Language::French,
+    },
+];
+
+const PR16_FRENCH_CASES: &[(&str, &str)] = &[
     (
-        "I need a specialist for difficult debugging",
-        "escalate",
-        None,
+        "fr-1406_1028_000000",
+        "Pendant le second siècle Je fis serment d'ouvrir tous les trésors de la terre à quiconque me mettrait en liberté. Mais je ne suis pas plus heureux. Dans le troisième, je promis de faire puissant monarque, mon libérateur, d'être toujours près de lui en esprit.",
     ),
-    ("Escalate this complex reasoning task", "escalate", None),
-    ("Use the specialist for hard math", "escalate", None),
-    ("This needs deeper reasoning; escalate it", "escalate", None),
-    ("Ask the specialist to debug this failure", "escalate", None),
-    ("Escalate please", "escalate", None),
+    (
+        "fr-1406_1028_000019",
+        "Charia Rico Senti. Isheir Hazad, reprenant son discours poursuivi de cette manière. Histoire du pêcheur.",
+    ),
+    (
+        "fr-296_1028_000005",
+        "Si le sulton voulait me laisser vivre encore aujourd'hui Et me donner la permission de vous la raconter la nuit prochaine.",
+    ),
+    (
+        "fr-296_1028_000028",
+        "Dinarzade ne fout pas paraiseuse à réveiller la sultane sous la fin de cette nuit. Ma chère sœur, lui dit-elle.",
+    ),
 ];
 
 #[derive(Default)]
 struct Summary {
     prompts: u64,
     intent_correct: u64,
+    original20_prompts: u64,
+    original20_intent_correct: u64,
+    original20_repair_prompts: u64,
+    original20_requests: u64,
     response_correct: u64,
     response_total: u64,
+    language_correct: u64,
+    language_total: u64,
+    language_unknown: u64,
+    language_mismatch: u64,
     tool_correct: u64,
     tool_total: u64,
     expected_tool_valid_arguments: u64,
@@ -134,9 +289,15 @@ fn real_cpu_tool_visible_intent_evaluation() -> Result<()> {
     );
     let system_prompt = model_system_prompt(None, true);
     let mut summary = Summary::default();
-    println!("id|expected|actual|expected_tool|actual_tool|arguments|repairs|requests|prompt");
+    println!("id|expected|actual|expected_tool|actual_tool|arguments|expected_language|actual_language|repairs|requests|prompt");
 
-    for (index, (prompt, expected_intent, expected_tool)) in CASES.iter().enumerate() {
+    for (index, case) in CASES.iter().enumerate() {
+        let EvalCase {
+            prompt,
+            expected_intent,
+            expected_tool,
+            language,
+        } = case;
         if !provider.is_loaded() {
             provider.load(&spec, &cancel)?;
         }
@@ -145,7 +306,7 @@ fn real_cpu_tool_visible_intent_evaluation() -> Result<()> {
         let request = ModelRequest {
             system_prompt: system_prompt.clone(),
             input: (*prompt).to_string(),
-            language: Language::English,
+            language: *language,
             context: Vec::new(),
             tools: tools.clone(),
             max_output_bytes: core.max_model_output_bytes,
@@ -163,12 +324,20 @@ fn real_cpu_tool_visible_intent_evaluation() -> Result<()> {
         assert!(repairs <= 1, "bounded repair fired more than once");
 
         summary.prompts += 1;
+        if index < 20 {
+            summary.original20_prompts += 1;
+            summary.original20_requests += requests;
+            if repairs > 0 {
+                summary.original20_repair_prompts += 1;
+            }
+        }
         summary.repair_requests += repairs;
         if repairs > 0 {
             summary.repair_prompts += 1;
         }
         if *expected_intent == "response" {
             summary.response_total += 1;
+            summary.language_total += 1;
         } else if *expected_intent == "escalate" {
             summary.escalation_total += 1;
         }
@@ -179,6 +348,7 @@ fn real_cpu_tool_visible_intent_evaluation() -> Result<()> {
         let mut actual_intent = "provider_error".to_string();
         let mut actual_tool = "-".to_string();
         let mut arguments = "-".to_string();
+        let mut actual_language = None;
         let mut intent_ok = false;
         let mut error = None;
         match outcome {
@@ -194,6 +364,19 @@ fn real_cpu_tool_visible_intent_evaluation() -> Result<()> {
                         }
                         .to_string();
                         intent_ok = actual_intent == *expected_intent;
+                        if let ModelIntent::Response(text) | ModelIntent::Noop(text) = &intent {
+                            let detected = detect_language(text);
+                            actual_language = Some(detected);
+                            if *expected_intent == "response" {
+                                if detected == *language {
+                                    summary.language_correct += 1;
+                                } else if detected == Language::Unknown {
+                                    summary.language_unknown += 1;
+                                } else {
+                                    summary.language_mismatch += 1;
+                                }
+                            }
+                        }
                         if let ModelIntent::ToolCall(call) = intent {
                             actual_tool = call.tool.clone();
                             let validation = core.tools.validate_call_arguments(&call);
@@ -237,6 +420,9 @@ fn real_cpu_tool_visible_intent_evaluation() -> Result<()> {
 
         if intent_ok {
             summary.intent_correct += 1;
+            if index < 20 {
+                summary.original20_intent_correct += 1;
+            }
             if *expected_intent == "response" {
                 summary.response_correct += 1;
             } else if *expected_intent == "escalate" {
@@ -248,13 +434,15 @@ fn real_cpu_tool_visible_intent_evaluation() -> Result<()> {
             println!("eval_error id={} error={message:?}", index + 1);
         }
         println!(
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
             index + 1,
             expected_intent,
             actual_intent,
             expected_tool.unwrap_or("-"),
             actual_tool,
             arguments,
+            language.as_str(),
+            actual_language.map(Language::as_str).unwrap_or("-"),
             repairs,
             requests,
             prompt
@@ -262,11 +450,15 @@ fn real_cpu_tool_visible_intent_evaluation() -> Result<()> {
     }
 
     println!(
-        "eval_summary prompts={} intent_correct={} response_correct={} response_total={} tool_correct={} tool_total={} expected_tool_valid_arguments={} fully_correct_tool_calls={} emitted_tool_calls={} valid_arguments={} false_tool_calls={} escalation_correct={} escalation_total={} repair_prompts={} repair_requests={} errors={} invalid_arguments={}",
+        "eval_summary prompts={} intent_correct={} response_correct={} response_total={} language_correct={} language_total={} language_unknown={} language_mismatch={} tool_correct={} tool_total={} expected_tool_valid_arguments={} fully_correct_tool_calls={} emitted_tool_calls={} valid_arguments={} false_tool_calls={} escalation_correct={} escalation_total={} repair_prompts={} repair_requests={} errors={} invalid_arguments={}",
         summary.prompts,
         summary.intent_correct,
         summary.response_correct,
         summary.response_total,
+        summary.language_correct,
+        summary.language_total,
+        summary.language_unknown,
+        summary.language_mismatch,
         summary.tool_correct,
         summary.tool_total,
         summary.expected_tool_valid_arguments,
@@ -282,12 +474,112 @@ fn real_cpu_tool_visible_intent_evaluation() -> Result<()> {
         summary.invalid_arguments
     );
     println!(
+        "eval_original20 prompts={} intent_correct={} repair_prompts={} completion_requests={}",
+        summary.original20_prompts,
+        summary.original20_intent_correct,
+        summary.original20_repair_prompts,
+        summary.original20_requests
+    );
+
+    let mut pr16_correct = 0;
+    let mut pr16_unknown = 0;
+    let mut pr16_mismatch = 0;
+    let mut pr16_no_text = 0;
+    let mut pr16_errors = 0;
+    let mut pr16_repairs = 0;
+    let mut pr16_requests = 0;
+    println!("pr16_id|intent|expected_language|actual_language|repairs|requests");
+    for (clip, transcript) in PR16_FRENCH_CASES {
+        let requests_before = provider.telemetry().total_requests;
+        let repairs_before = provider.telemetry().total_repairs;
+        let request = ModelRequest {
+            system_prompt: model_system_prompt(None, false),
+            input: (*transcript).to_string(),
+            language: Language::French,
+            context: Vec::new(),
+            tools: Vec::new(),
+            max_output_bytes: core.max_model_output_bytes,
+            allow_escalation: false,
+        };
+        let outcome = provider.complete(&request, &cancel);
+        let requests = provider
+            .telemetry()
+            .total_requests
+            .saturating_sub(requests_before);
+        let repairs = provider
+            .telemetry()
+            .total_repairs
+            .saturating_sub(repairs_before);
+        assert!(repairs <= 1, "bounded repair fired more than once");
+        pr16_requests += requests;
+        pr16_repairs += repairs;
+
+        let mut intent_name = "provider_error";
+        let mut actual_language = None;
+        match outcome {
+            Ok(raw) => {
+                println!("pr16_raw clip={clip} raw={raw:?}");
+                match parse_model_intent(&raw) {
+                    Ok(intent) => {
+                        intent_name = match &intent {
+                            ModelIntent::Response(_) => "response",
+                            ModelIntent::Noop(_) => "noop",
+                            ModelIntent::ToolCall(_) => "tool_call",
+                            ModelIntent::Escalate(_) => "escalate",
+                        };
+                        if let ModelIntent::Response(text) | ModelIntent::Noop(text) = &intent {
+                            let detected = detect_language(text);
+                            actual_language = Some(detected);
+                            if detected == Language::French {
+                                pr16_correct += 1;
+                            } else if detected == Language::Unknown {
+                                pr16_unknown += 1;
+                            } else {
+                                pr16_mismatch += 1;
+                            }
+                        } else {
+                            pr16_no_text += 1;
+                        }
+                    }
+                    Err(error) => {
+                        pr16_errors += 1;
+                        println!("pr16_error clip={clip} error={error:?}");
+                    }
+                }
+            }
+            Err(error) => {
+                pr16_errors += 1;
+                println!("pr16_error clip={clip} error={error:?}");
+            }
+        }
+        println!(
+            "{clip}|{intent_name}|fr|{}|{repairs}|{requests}",
+            actual_language.map(Language::as_str).unwrap_or("-")
+        );
+    }
+    println!(
+        "pr16_language_summary prompts={} correct={} unknown={} mismatch={} no_text={} errors={} repair_prompts={} completion_requests={}",
+        PR16_FRENCH_CASES.len(),
+        pr16_correct,
+        pr16_unknown,
+        pr16_mismatch,
+        pr16_no_text,
+        pr16_errors,
+        pr16_repairs,
+        pr16_requests
+    );
+
+    println!(
         "eval_telemetry total_requests={} total_repairs={} usage={:?}",
         provider.telemetry().total_requests,
         provider.telemetry().total_repairs,
         provider.usage()
     );
-    assert_eq!(summary.prompts, 20);
+    assert_eq!(summary.prompts, 24);
+    assert_eq!(summary.original20_prompts, 20);
+    assert_eq!(summary.response_total, 9);
+    assert_eq!(summary.tool_total, 8);
+    assert_eq!(PR16_FRENCH_CASES.len(), 4);
     provider.unload(&cancel)?;
     println!("eval_unload usage={:?}", provider.usage());
     Ok(())

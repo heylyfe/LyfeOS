@@ -19,7 +19,7 @@ Run from `apps/jarvis` against the final change set:
 
 | Command | Actual result |
 |---|---|
-| `cargo test --all-targets --locked` | **104 passed; 0 failed; 2 ignored.** The ignored tests are the explicitly enabled real-inference lifecycle and tool-visible evaluation tests. |
+| `cargo test --all-targets --locked` | **106 passed; 0 failed; 2 ignored.** The ignored tests are the explicitly enabled real-inference lifecycle and tool-visible evaluation tests. |
 | `RUSTFLAGS='-D warnings' cargo check --all-targets --locked` | Passed with warnings denied. |
 | `cargo clippy --all-targets --locked -- -D warnings` | Passed with warnings denied. |
 | `cargo build --release --locked --bins` | Passed for `jarvis`, `jarvis-bench` and `jarvis-inference-bench`. |
@@ -27,11 +27,11 @@ Run from `apps/jarvis` against the final change set:
 | `cargo clippy --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings` | Passed; compile-only. |
 | `git diff --check` | Passed. |
 
-The 104 normally running tests comprise:
+The 106 normally running tests comprise:
 
 | Target | Passed |
 |---|---:|
-| `src/lib.rs` unit tests | 27 |
+| `src/lib.rs` unit tests | 29 |
 | `tests/core_flow.rs` | 12 |
 | `tests/escalation.rs` | 15 |
 | `tests/memory.rs` | 8 |
@@ -44,7 +44,7 @@ The 104 normally running tests comprise:
 
 `tests/real_inference.rs` and `src/core/real_evaluation.rs` are ignored during this normal run and were then executed explicitly with real assets as documented below.
 
-Targeted rustfmt was applied to touched Rust files and unrelated formatting-only hunks were reverted. A clean crate-wide `cargo fmt --all -- --check` result is not claimed because the original crate has pre-existing formatting differences.
+No clean crate-wide `cargo fmt --all -- --check` result is claimed because the original crate has pre-existing formatting differences; unrelated formatting-only hunks were reverted.
 
 ### Unit and integration evidence
 
@@ -57,6 +57,8 @@ The normal tests use scripted providers, synthetic resource samples, explicit pr
 - Primary-to-specialist routing, bounded context handoff, specialist release and return to primary, failed-load/inference fallback, resource refusal, gaming refusal, cooldown, cancellation, cleanup failure and forbidden specialist-to-specialist escalation.
 - A single intent `type` enum with escalation/tool authority restrictions, plus exactly one schema-constrained repair for a known intent missing a required field. Repair uses the selected tool's argument schema when applicable. Two malformed responses fail closed after two completion requests; both requests and `total_repairs` remain in telemetry.
 - JSON-correct scripted tool fixtures for Windows paths, including a regression test that round-trips `C:\Temp\specialist-folder` through the strict intent parser.
+- French-only same-language prompt construction, an independent French example, unchanged English prompt construction, and conservative English/French/unknown reply-language detection.
+- Canonical Windows temp-path comparison in the repeated-spaces fixture, with a separate assertion that the filename's repeated spaces are preserved; this fixes the PR #15 JARVIS job's `a713d93` fixture failure without changing production path handling.
 - Voice-session JSON acceptance of `unknown`/`en`/`fr` and rejection of `auto`. Rejected partial, unknown-language, bad-confidence and bad-timestamp transcripts cause no Search call, launch call, audit event or conversation-context change.
 - Default 4 GiB resident policy, custom configuration/status reporting and admission of an approximately 1.2 GB GGUF plus 256 MiB overhead estimate.
 
@@ -166,7 +168,7 @@ The external aggregate sums process RSS and can double-count shared pages; 50 ms
 
 The successful real escalation used the same GGUF for both roles and had tools hidden. The separate fixed-prompt evaluation below measures tool-visible intent selection on a small sample; a distinct specialist, broader escalation quality and automatic confidence/failure detection remain unverified.
 
-## Tool-visible fixed-prompt evaluation — one model on a Linux CPU container
+## Previous tool-visible fixed-prompt evaluation — historical 20-prompt baseline
 
 Command, using the same pinned assets and no downloads:
 
@@ -228,6 +230,65 @@ Every final actual intent and tool matched the expected value. `—` means no to
 
 The 100% result is a small, fixed, single-model sample, not a general accuracy guarantee. The **75% repair rate remains a real latency/token cost** and is not hidden by the final accuracy. The single-enum schema and bounded repair were retained because they preserved strict validation and produced the best final result; no claim is made that repair is usually unnecessary or that other prompts will perform as well.
 
+## French reply-language regression — current 24+4 real-model evaluation
+
+The ignored `real_cpu_tool_visible_intent_evaluation` test now runs the original 20 prompts, four new French normal-response prompts, and the four exact French ASR transcripts from PR #16. The first 24 use visible `file_metadata`/`monitor`/`search` tools and allow escalation; the PR #16 reproduction hides tools and forbids escalation to match that integration run. Tools are validated but never executed by this evaluation.
+
+All results in this section are **one LFM3 1.7B Q4_K_M model on a Linux CPU container**, with 4 threads, 1,024 context tokens and the pinned assets above. They are not owner-hardware, Windows or AMD GPU results. Reply language uses Core's conservative heuristic marker detector; `unknown` is not counted as correct. Answer-text quality is not scored.
+
+### Before/after summary
+
+The rejected trial added the language rule and French example to every request. A second rejected trial also strengthened the tool wording; it regressed further to 17/20 original intent, 6/8 tools and 6/7 escalation, so it is not a candidate final result.
+
+| Metric | Previous 20-prompt baseline | Rejected always-on French prompt | Final 24-prompt run |
+|---|---:|---:|---:|
+| Correct intent, original 20 | 20/20 | 18/20 | **20/20** |
+| Correct intent, all evaluated prompts | 20/20 | 22/24 | **24/24** |
+| Correct tool on tool prompts | 8/8 | 6/8 | **8/8** |
+| Valid arguments on emitted calls | 8/8 | 6/6 | **8/8** |
+| Joint correct intent + tool + arguments | 8/8 | 6/8 | **8/8** |
+| Correct escalation intent | 7/7 | 7/7 | **7/7** |
+| False tool calls on non-tool prompts | 0 | 0 | **0** |
+| Reply language on response prompts | Not scored | 9/9 | **9/9** |
+| Reply language on the four new French prompts | Not run | 4/4 | **4/4** |
+| Bounded repair, original 20 | 15/20 (75.0%) | 13/20 (65.0%) | **15/20 (75.0%)** |
+| Bounded repair, all 24 | Not applicable | 13/24 (54.2%) | **15/24 (62.5%)** |
+| Completion requests, original 20 | 35 | 33 | **35** |
+| Completion requests, all 24 | Not applicable | 37 | **39** |
+
+The final run therefore preserves the original **20/20 intent and 8/8 tool results**. Its 75% original-set repair rate is unchanged, not hidden by the additional French cases. The four PR #16 reproduction turns added four requests and zero repairs, for **43 total completion requests and 15 repairs across all 28 prompts**.
+
+### Four new French response prompts — final
+
+| ID | Prompt | Intent | Expected → detected reply language | Repairs |
+|---:|---|---|---|---:|
+| 21 | Bonjour, comment vas-tu ? | response → response | fr → fr | 0 |
+| 22 | Explique brièvement pourquoi le ciel est bleu. | response → response | fr → fr | 0 |
+| 23 | Donne une courte salutation. | response → response | fr → fr | 0 |
+| 24 | Que peux-tu faire pour m’aider ? | response → response | fr → fr | 0 |
+
+### Exact PR #16 French transcripts — before/after
+
+The “before” results are the reported Core `6b6ef4e` integration run, not a new execution of that old commit. The “after” results are the final prompt in this section. Intent is reported for visibility only: these audiobook statements have no fixed expected intent in this language regression test.
+
+| Clip | Before: intent / reply language | After: intent / reply language | After repairs |
+|---|---|---|---:|
+| `fr-1406_1028_000000` | NoAction / **English** | Response / **French** | 0 |
+| `fr-1406_1028_000019` | NoAction / **English** | Response / **French** | 0 |
+| `fr-296_1028_000005` | NoAction / French | NoAction / **French** | 0 |
+| `fr-296_1028_000028` | NoAction / French | NoAction / **French** | 0 |
+| **Total** | **2/4 French** | **4/4 French** | **0** |
+
+### Prompt decision and retry decision
+
+The final provider adds this rule and an independent French few-shot example **only when `ModelRequest.language` is French**:
+
+> Reply in the same language as the user (en or fr), including response/noop text.
+
+The example uses `Bonjour, qui es-tu ?`, which is distinct from all evaluation prompts. English requests retain the previously validated prompt byte-for-byte; the always-on French guidance measurably perturbed this small model's English Monitor routing. This language-specific default is reversible and must be re-evaluated with other models or quants.
+
+The conditional Core mismatch retry was **not added**: the final run had zero English replies in either the four new French prompts or the four exact PR #16 transcripts. The heuristic detector is used for evaluation and input-language detection, remains bounded and returns `unknown` when markers are tied or absent. These 28 fixed cases do not prove generalized bilingual quality, and no Windows/AMD/runtime claim is made.
+
 ## Scripted/deterministic baseline — not inference
 
 Final command: `target/release/jarvis-bench 2000`.
@@ -267,7 +328,7 @@ No CI workflow is present on this Core branch itself. Draft PR #15 separately pr
 
 - Windows execution, native launcher/memory behavior and MSVC-linked runtime behavior; only compile/lint checks passed.
 - AMD Radeon RX 9060 XT, Vulkan offload, dedicated/shared VRAM telemetry, gaming impact and all owner-hardware measurements.
-- Generalization beyond the fixed 20-prompt tool-visible sample, a distinct specialist GGUF, broader bilingual/model quality, automatic confidence/failure detection and autonomous multi-step planning. The final sample's 75% repair rate also remains a cost to reduce.
+- Generalization beyond the fixed 24-prompt tool-visible sample and four-case PR #16 transcript language reproduction, a distinct specialist GGUF, broader bilingual/model quality, automatic confidence/failure detection and autonomous multi-step planning. The original 20-prompt sample's 75% repair rate also remains a cost to reduce.
 - Network-blocked offline testing, packaging, installation, rollback and distribution/commercial license approval.
 - Operational Search, Monitor, Explorer or Storage integration; existing ports/adapters do not prove those applications are merged or operational.
 - Real ASR, TTS, wake word, audio devices, barge-in and speech accuracy.

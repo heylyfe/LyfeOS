@@ -1,6 +1,6 @@
 mod common;
 
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 use common::{policy, TestDir};
 use jarvis_core::{
@@ -51,10 +51,10 @@ fn repeated_spaces_inside_paths_are_preserved() {
             &CancelToken::new(),
         )
         .unwrap();
-    assert_eq!(
-        turn.execution.unwrap().result.data["path"],
-        file.to_string_lossy().as_ref()
-    );
+    let execution = turn.execution.unwrap();
+    let reported = PathBuf::from(execution.result.data["path"].as_str().unwrap());
+    assert_eq!(reported, file.canonicalize().unwrap());
+    assert_eq!(reported.file_name(), file.file_name());
 }
 
 #[test]

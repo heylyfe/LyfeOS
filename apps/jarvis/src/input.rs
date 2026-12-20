@@ -85,27 +85,133 @@ impl InputProcessor {
     }
 }
 
-fn detect_language(text: &str) -> Language {
+pub(crate) fn detect_language(text: &str) -> Language {
     let lower = text.to_lowercase();
     let words = lower
         .split(|ch: char| !ch.is_alphabetic() && ch != '\'')
         .filter(|word| !word.is_empty())
         .collect::<Vec<_>>();
     let french_markers = [
-        "le", "la", "les", "des", "une", "pour", "avec", "dans", "est", "je", "nous",
-        "vous", "ouvre", "ouvrir", "cherche", "recherche", "rechercher", "trouve", "crée", "creer", "créer", "dossier",
-        "fichier", "utilisation", "mémoire", "bonjour", "merci", "comment", "pourquoi",
-        "quel", "quelle", "quels", "quelles",
+        "le",
+        "la",
+        "les",
+        "des",
+        "une",
+        "un",
+        "pour",
+        "avec",
+        "dans",
+        "est",
+        "suis",
+        "es",
+        "être",
+        "etre",
+        "je",
+        "nous",
+        "vous",
+        "peux",
+        "puis",
+        "ouvre",
+        "ouvrir",
+        "cherche",
+        "recherche",
+        "rechercher",
+        "trouve",
+        "crée",
+        "creer",
+        "créer",
+        "dossier",
+        "fichier",
+        "utilisation",
+        "mémoire",
+        "bonjour",
+        "merci",
+        "comment",
+        "pourquoi",
+        "quel",
+        "quelle",
+        "quels",
+        "quelles",
+        "aide",
+        "aider",
+        "voici",
+        "voila",
+        "voilà",
+        "oui",
+        "non",
+        "très",
+        "tres",
+        "et",
+        "du",
+        "au",
+        "aux",
+        "mon",
+        "ma",
+        "mes",
+        "ton",
+        "ta",
+        "tes",
+        "son",
+        "sa",
+        "ses",
+        "cela",
+        "cette",
+        "ceci",
     ];
     let english_markers = [
-        "the", "and", "for", "with", "please", "open", "find", "search", "create", "folder",
-        "file", "what", "how", "why", "hello", "show", "usage", "memory", "inspect",
+        "the",
+        "and",
+        "for",
+        "with",
+        "please",
+        "open",
+        "find",
+        "search",
+        "create",
+        "folder",
+        "file",
+        "what",
+        "how",
+        "why",
+        "hello",
+        "show",
+        "usage",
+        "memory",
+        "inspect",
+        "is",
+        "are",
+        "am",
+        "i",
+        "you",
+        "your",
+        "can",
+        "could",
+        "would",
+        "this",
+        "that",
+        "here",
+        "there",
+        "my",
+        "me",
+        "to",
+        "of",
+        "in",
+        "on",
+        "it",
+        "sure",
+        "certainly",
+        "goodbye",
+        "help",
+        "equals",
     ];
     let french = words
         .iter()
         .filter(|word| french_markers.contains(word))
         .count()
-        + lower.chars().filter(|ch| "àâçéèêëîïôûùüÿœ".contains(*ch)).count();
+        + lower
+            .chars()
+            .filter(|ch| "àâçéèêëîïôûùüÿœ".contains(*ch))
+            .count();
     let english = words
         .iter()
         .filter(|word| english_markers.contains(word))
@@ -116,5 +222,20 @@ fn detect_language(text: &str) -> Language {
         Language::English
     } else {
         Language::Unknown
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reply_language_detection_is_conservative() {
+        assert_eq!(detect_language("Hello! How can I help?"), Language::English);
+        assert_eq!(
+            detect_language("Bonjour ! Comment puis-je vous aider ?"),
+            Language::French
+        );
+        assert_eq!(detect_language("JARVIS"), Language::Unknown);
     }
 }

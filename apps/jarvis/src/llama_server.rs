@@ -18,6 +18,7 @@ use crate::{
     context::MessageRole,
     diagnostics::{process_cpu_time, process_memory, ProcessMemory},
     error::{CoreError, Result},
+    input::Language,
     model::{ModelProvider, ModelRequest, ModelSpec, ResourceUsage},
     tool::{ConfirmationRequirement, ToolDefinition},
 };
@@ -769,11 +770,16 @@ fn completion_request(
     schema_override: Option<&Value>,
 ) -> Value {
     let tools = request.tools.iter().map(tool_json).collect::<Vec<_>>();
-    let instruction = if request.allow_escalation {
-        "Priority rule: when the user mentions 'escalate' or 'specialist', select type escalate, not tool_call. Otherwise follow the required fields for the selected intent. Use only listed tools and never invent a tool name."
+    let mut instruction = if request.allow_escalation {
+        "Priority rule: when the user mentions 'escalate' or 'specialist', select type escalate, not tool_call. Otherwise follow the required fields for the selected intent. Use only listed tools and never invent a tool name.".to_string()
     } else {
-        "Follow the required fields for the selected intent. Use only listed tools and never invent a tool name. Specialist escalation is forbidden."
+        "Follow the required fields for the selected intent. Use only listed tools and never invent a tool name. Specialist escalation is forbidden.".to_string()
     };
+    if request.language == Language::French {
+        instruction.push_str(
+            " Reply in the same language as the user (en or fr), including response/noop text.",
+        );
+    }
     let system = format!(
         "{}\nAvailable structured tools:\n{}\n{instruction} Model output never grants permissions.",
         request.system_prompt,
@@ -788,6 +794,12 @@ fn completion_request(
         "Good morning",
         "{\"type\":\"response\",\"text\":\"Good morning! How can I help?\"}",
     );
+    if request.language == Language::French {
+        example(
+            "Language: fr\nInput:\nBonjour, qui es-tu ?",
+            "{\"type\":\"response\",\"text\":\"Bonjour ! Je suis JARVIS, votre assistant local.\"}",
+        );
+    }
     if request.tools.iter().any(|tool| tool.name == "search") {
         example(
             "Find the vendor list",
