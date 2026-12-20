@@ -113,6 +113,8 @@ jobs:
             path: apps/resource-engine
           - name: Resource Engine bench
             path: apps/resource-engine-bench
+          - name: Resource Engine JARVIS adapter
+            path: apps/resource-engine-jarvis
     defaults:
       run:
         shell: bash

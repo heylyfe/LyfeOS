@@ -56,6 +56,14 @@ The policy core is first-party code. On `vibe/main` the bench depends on the can
 
 Direct dependencies were selected for JSON serialization and supported Windows APIs. Transitive packages are build/runtime implementation details recorded here for provenance; no performance or security claim is inferred from license metadata. `windows` is used only for the Windows target. `serde` and `serde_json` are used on all targets for JSONL and summaries.
 
+## Resource-engine-JARVIS adapter provenance and license review
+
+The adapter is first-party code and imports no upstream application or inference runtime. Its normal dependencies are the canonical first-party `jarvis-core`, `resource-engine`, and `resource-engine-bench` path crates; `serde_json` 1.0.157 is a dev-only dependency for JSONL round-trip tests. It reuses the bench's supported Windows sensor implementation rather than adding another DXGI binding.
+
+`apps/resource-engine-jarvis/Cargo.lock` is the exact package SBOM. Its resolved third-party packages and versions are the union of the JARVIS and bench inventories above: `itoa`, `memchr`, `proc-macro2`, `quote`, `serde`, `serde_core`, `serde_derive`, `serde_json`, `syn` 2.0.119/3.0.10, `unicode-ident`, `zmij`, and the listed `windows` 0.61.3 family. No additional package family or copyleft license is introduced by the locked metadata. This is a manifest/license-metadata review, not a complete source security or legal audit; upstream notices remain required on redistribution.
+
+The external `llama-server` and GGUF remain user-supplied and are neither linked nor modified by this crate. The worker exporter does not inject into another process. Actual worker VRAM remains unmeasured until the intended worker explicitly hosts the export and its process identity is verified.
+
 ## Resource-engine-bench CI actions
 
 Manifests were reviewed at the recorded commits. This is a CI dependency and manifest review, not a claim of a line-by-line security audit. Both actions are CI-only integrations; no action source is vendored or redistributed, no fork is made, and no product performance claim is based on them. MIT license and notice obligations remain with any redistribution of the upstream action source.
