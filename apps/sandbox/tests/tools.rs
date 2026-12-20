@@ -79,6 +79,11 @@ fn obscura_gets_the_proxy_and_never_stealth() {
         "--allow-private-network",
         "--host=0.0.0.0",
         "--proxy",
+        "--proxy=socks5://example.com:1080",
+        "--identity=shop",
+        "--v8-flags",
+        "--http",
+        "--platform=macos",
     ] {
         assert!(
             matches!(

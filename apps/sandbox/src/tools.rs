@@ -42,8 +42,18 @@ const OBSCURA_FORBIDDEN: &[&str] = &[
     "--allow-private-network",
     // Would let it listen beyond loopback; its default is 127.0.0.1.
     "--host",
-    // The broker sets the proxy itself; the agent may not replace it.
+    // The broker sets the proxy itself; the agent may not replace it. The
+    // `mcp` and `serve` subcommands also take their own --proxy, which wins
+    // over the global one upstream, so it is refused in every position.
     "--proxy",
+    // A saved identity can switch stealth on and carry its own proxy.
+    "--identity",
+    // Raw V8 engine flags.
+    "--v8-flags",
+    // Serves MCP over HTTP; loopback is not firewalled, so stdio only.
+    "--http",
+    // Platform the stealth identity claims; only meaningful with stealth.
+    "--platform",
 ];
 
 const FS_MCP_FORBIDDEN: &[&str] = &[
