@@ -101,6 +101,10 @@ jobs:
             path: crates/design-tokens
           - name: Archive
             path: apps/archive
+          - name: Clipboard
+            path: apps/clipboard
+          - name: Preview
+            path: apps/preview
     defaults:
       run:
         shell: bash
