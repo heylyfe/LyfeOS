@@ -115,6 +115,12 @@ jobs:
             path: apps/resource-engine-bench
           - name: Resource Engine JARVIS adapter
             path: apps/resource-engine-jarvis
+          - name: Settings
+            path: apps/settings
+          - name: Automation
+            path: apps/automation
+          - name: Updater
+            path: apps/updater
     defaults:
       run:
         shell: bash
