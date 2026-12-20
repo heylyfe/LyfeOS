@@ -3,14 +3,16 @@
 `vibe/main` is `main` plus all the draft PRs and feature branches from the vibe work, combined with normal merge commits so that everything builds and tests together. Created 2026-12-20 at Marie's request.
 
 - `main` is untouched. Nothing was pushed to, merged into or changed on `main`.
-- The original PRs (#13 to #29) are still open drafts, unchanged. `vibe/main` only reads their branches.
+- The original PRs (#13 to #31) are still open drafts, unchanged. `vibe/main` only reads their branches.
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
-## Status of every open PR (second pass, 2026-12-20)
+## Status of every open PR (third pass, 2026-12-20)
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
+| #31 | Resource Engine record and replay bench | `ad1ff94` | Yes, without its vendored copy of the core (see below) |
+| #30 | Explorer, Search and Storage performance research | `b6b7849` | Yes |
 | #29 | Resource Engine policy core | `397c18b` | Yes |
 | #28 | Packages update checks and dry-run plans | `7601f26` | Yes (its cherry-picked copies of PR #25 kept once) |
 | #27 | JARVIS turn-time research | `f1fc144` | Yes |
@@ -66,6 +68,15 @@
 
 PR #13 and PR #15 had no new commits since the first pass. PR #23's new heads (`0866cb8`, then `f654a96`) were skipped (see the table above).
 
+### Third pass
+
+| # | Source | Branch | Commit merged | Merge commit | Adds |
+|---|---|---|---|---|---|
+| 23 | PR #31 | `vibe/resource-engine-bench-62ac8b` | `ad1ff94` | `8fd9135` | `apps/resource-engine-bench`, its own `resource-engine-bench.yml` workflow |
+| 24 | PR #30 | `vibe/storage-performance-research-7c32a2` | `b6b7849` | `463749b` | `docs/performance/EXPLORER-SEARCH-STORAGE-RESEARCH.md` |
+
+Follow-up commit `e808be3` removes PR #31's vendored core (see conflict 10). No other PR had new commits; PR #23 is still at `f654a96` without the SVG fix, so it was skipped again.
+
 In the first pass, PR #25, Clipboard and Preview were requested after the first merges were done, so they were merged on top instead of rewriting history. They touch only their own folders (plus one line in `docs/THIRD_PARTY.md`), so the order makes no difference to the result.
 
 The JARVIS Core merged is PR #13 head **`409a001`**. If the Core chat pushes its language fix after that, merge `vibe/jarvis-7c32a2` into `vibe/main` again (and then `claude/project-thread-mfo6so` if PR #16 is refreshed).
@@ -82,9 +93,12 @@ The JARVIS Core merged is PR #13 head **`409a001`**. If the Core chat pushes its
 7. **PR #28 vs PR #25** (9 add/add conflicts in `apps/packages`). PR #28 carries cherry-picked copies of PR #25's three commits plus one new commit (`7601f26`). PR #28's parent tree is identical to PR #25's head `f8967d5`, so the resolution takes `apps/packages` from `7601f26`: PR #25's code once, plus the update-check commit. `docs/packages/SPEC.md` from PR #21 is kept.
 8. **`docs/THIRD_PARTY.md`** (PR #29). Kept every section and added the Resource Engine CI actions review after them.
 
+9. **`docs/THIRD_PARTY.md`** (PR #31). Git interleaved PR #29's and PR #31's CI-action tables. Kept PR #29's sections whole and added PR #31's bench provenance and bench CI sections after them.
+10. **Duplicate resource-engine core** (PR #31). PR #31 was branched from `main`, where PR #29 is not merged, so it carried an exact copy of `apps/resource-engine` (commit `397c18b`) under `apps/resource-engine-bench/vendor/resource-engine`. `diff -r` showed the copy identical to PR #29's crate. Decision: keep PR #29's crate as the single copy. Commit `e808be3` deletes the vendored folder, points the bench at `resource-engine = { path = "../resource-engine" }` (`Cargo.lock` unchanged), updates the bench's own workflow, README, fixture notes, `VENDORED-CORE.md` and `docs/THIRD_PARTY.md` to match, and adds the bench to the `rust.yml` matrix.
+
 ## Changes made only on vibe/main
 
-- **CI workflow.** On `vibe/main` every crate is in the tree, so the "build from the feature branch if missing" fallback was removed and each job builds from the current ref. The matrix now covers all 14 crates (Resource Engine added in the PR #29 merge commit). PR #29's own `resource-engine.yml` is kept; it runs only for PRs and `main`, so on vibe/main the Resource Engine is tested by `rust.yml`. Pushes to `vibe/main` trigger it (plus `main`, PRs, weekly schedule and manual dispatch, as before).
+- **CI workflow.** On `vibe/main` every crate is in the tree, so the "build from the feature branch if missing" fallback was removed and each job builds from the current ref. The matrix now covers all 15 crates (Resource Engine added in the PR #29 merge commit, Resource Engine bench in `e808be3`). PR #29's `resource-engine.yml` and PR #31's `resource-engine-bench.yml` are kept; they run only for PRs and `main`, so on vibe/main both crates are tested by `rust.yml`. Pushes to `vibe/main` trigger it (plus `main`, PRs, weekly schedule and manual dispatch, as before).
 - **New CI job "Matrix covers every crate, no binaries or secrets".** Fails if any tracked `Cargo.toml` has no matrix entry, or if a binary, model, disk image, audio file, key or `.env` file is tracked.
 - **`services/voice-tinyasr/tests/cli_args.rs`.** The TinyASR worker's only test needs real models and is ignored, so CI's "no tests ran" check failed it. Added five model-free tests of the worker's command line (missing arguments, unknown flags, bad values, missing model files). They run the real binary and need no assets.
 - **`ROADMAP.md`.** Added a "Code on the vibe/main branch" section with what exists per app and its phase.
@@ -102,7 +116,7 @@ The JARVIS Core merged is PR #13 head **`409a001`**. If the Core chat pushes its
 
 ### Local tests (Linux, cargo 1.97)
 
-Every crate that builds on Linux passed `cargo test --locked`: design tokens, Archive, Voice, JARVIS Core, Voice TinyASR worker, Voice eSpeak worker, bridge, Clipboard, Preview, Packages (including the PR #28 update checks) and Resource Engine. Explorer, Search and Storage use Windows APIs and are tested in CI only.
+Every crate that builds on Linux passed `cargo test --locked`: design tokens, Archive, Voice, JARVIS Core, Voice TinyASR worker, Voice eSpeak worker, bridge, Clipboard, Preview, Packages (including the PR #28 update checks), Resource Engine and Resource Engine bench (against the canonical core). Explorer, Search and Storage use Windows APIs and are tested in CI only.
 
 ### GitHub Actions (windows-latest)
 
@@ -113,6 +127,7 @@ Every crate that builds on Linux passed `cargo test --locked`: design tokens, Ar
 | [50638147147](https://github.com/heylyfe/LyfeOS/actions/runs/50638147147) | `beed810` | All 13 crate jobs (Packages included) and the hygiene job passed |
 | [50641012903](https://github.com/heylyfe/LyfeOS/actions/runs/50641012903) | `1eb8554` | Second pass (Clipboard, Packages, PR #26, #27, Voice fix): all 13 crate jobs and the hygiene job passed |
 | [50641957191](https://github.com/heylyfe/LyfeOS/actions/runs/50641957191) | `e24702a` | Second pass final (plus PR #28 and #29): all 14 crate jobs and the hygiene job passed. PR #29's own workflow also passed on its head (Linux and MSVC). |
+| [50645123240](https://github.com/heylyfe/LyfeOS/actions/runs/50645123240) | `463749b` | Third pass (PR #31 without the vendored core, PR #30): all 15 crate jobs, Resource Engine bench included, and the hygiene job passed |
 
 `rustfmt` and `clippy -D warnings` are report-only. In the `92ec409` run, rustfmt reported differences in Archive, Design tokens, Explorer, JARVIS Core, Search, Storage and all three Voice crates; clippy reported lints in Archive, Design tokens, Explorer, Search, Storage and all three Voice crates. Clipboard, Preview and the bridge are clean.
 

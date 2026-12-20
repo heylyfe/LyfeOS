@@ -135,6 +135,6 @@ Research inputs, not approved requirements: five performance profiles, Control C
 | Preview | `apps/preview` | P2 | Bounded, non-executing preview library |
 | Clipboard | `apps/clipboard` | P2 | Local history with sensitive-data exclusions, popup, pins, shared theming |
 | Packages | `docs/packages/`, `apps/packages` | P2 | Spec, research, WinGet source adapter, refresh cache, update checks with dry-run plans |
-| Resource Engine | `docs/resource-engine/DESIGN.md`, `apps/resource-engine` | P4 | Design plus deterministic policy core (replay tests); no live sensors or actions yet |
+| Resource Engine | `docs/resource-engine/DESIGN.md`, `apps/resource-engine` | P4 | Design, deterministic policy core (replay tests) and a bench that records Windows signals and replays them; directives are never executed |
 | JARVIS Core, Voice, bridge | `apps/jarvis`, `services/voice*`, `apps/jarvis-voice-bridge` | P3 (active by owner decision) | Prototypes; GPL eSpeak stays in a separate worker process |
 
