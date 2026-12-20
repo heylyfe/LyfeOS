@@ -28,4 +28,7 @@ target/
 *.dll
 *.pfx
 *.key
+*.pem
+*.pub
 *.log
+target/
