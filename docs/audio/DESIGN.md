@@ -1,6 +1,6 @@
 # Audio core design
 
-Status: P2 core prototype. The Windows backend is compile-checked only until it is tested on physical Windows 11 hardware. This is a clean-room design inspired by EarTrumpet's mixer workflow; no EarTrumpet, decibar, or Sonora source is imported.
+Status: P2 core prototype. The Windows backend is compile-checked only until it is tested on physical Windows 11 hardware. This is an original Rust implementation inspired by EarTrumpet's mixer workflow; no EarTrumpet, decibar, or Sonora source code is copied or imported.
 
 ## Scope
 
@@ -53,26 +53,32 @@ The contract is intentionally apartment-thread-affine rather than `Send + Sync`,
 The Windows backend caches only COM infrastructure needed to issue queries, never audio values:
 
 - Every device snapshot re-enumerates render endpoints, reads each endpoint's current state/name, and separately queries the current default endpoint.
-- Every application listing reopens the requested endpoint, activates its current session manager, enumerates current sessions, and calls `GetMasterVolume`/`GetMute` for each session.
-- Every mutation reopens the endpoint and re-resolves the session before calling `SetMasterVolume`/`SetMute` or the default-endpoint policy method.
-- Device notifications carry no volume, mute, or availability snapshot. A UI responds by calling the trait again and tolerates IDs that vanished since its previous snapshot.
-- Unknown, disabled, not-present, and unplugged endpoints are rejected for session access and default switching. Partial enumeration failures are returned as errors rather than silently represented as successful empty state.
+- Every application listing reopens the requested endpoint, activates its current session manager, enumerates current sessions, queries `ISimpleAudioVolume` from each session control, and calls `GetMasterVolume`/`GetMute`. Sessions that do not expose `ISimpleAudioVolume` are omitted from the mixer; other enumeration failures are returned as errors rather than silently represented as successful empty state.
+- Every mutation reopens the endpoint and re-resolves the session before calling `SetMasterVolume`/`SetMute` or the default-endpoint policy method. A missing session and an unavailable endpoint produce distinct errors.
+- Device notifications carry no volume, mute, or availability snapshot. A UI responds by calling the trait again and tolerates IDs that vanished since its previous snapshot. Active transitions map to `DeviceConnected`; all non-active transitions map to `DeviceDisconnected`, meaning logically unavailable rather than necessarily physically removed.
+- Unknown, disabled, not-present, and unplugged endpoints are rejected for session access and default switching. `ISimpleAudioVolume` controls shared-mode sessions only; exclusive-mode streams are not modified and any resulting API error is returned.
 
 A successful mutation describes the API call, not a permanently cached value. A later read remains authoritative because Windows, another application, or the user may change the value at any time.
 
 ## Windows mapping and threading
 
-- `IMMDeviceEnumerator` + `EnumAudioEndpoints(eRender, DEVICE_STATE_MASK_ALL)` for output devices; `GetDefaultAudioEndpoint(eRender, eConsole)` for the default used by the mixer. The default role is explicit so the core does not implicitly change communications or other roles.
-- `IMMDevice::Activate(IAudioSessionManager2)`, `EnumAudioSessions`, `IAudioSessionControl2`, and `ISimpleAudioVolume` for per-session identity, volume, and mute.
-- `IMMNotificationClient` for endpoint added/removed/state/default notifications. Registration is tied to an `EventSubscription` and is unregistered on drop.
-- The default-output setter uses the user-mode Core Audio `IPolicyConfig` COM interface and calls only `SetDefaultEndpoint` for `eConsole`. This interface is not a driver interface. Its use is isolated because it is less formally documented than WASAPI; physical Windows validation and an upstream API review remain release gates. No visibility or other policy methods are called.
+- `IMMDeviceEnumerator` + `EnumAudioEndpoints(eRender, DEVICE_STATEMASK_ALL)` for output devices; `GetDefaultAudioEndpoint(eRender, eConsole)` for the default used by the mixer. The default role is explicit so the core does not implicitly change communications or other roles. Multimedia/communications role selection is a future API decision, not silently implied by this prototype.
+- `IMMDevice::Activate(IAudioSessionManager2)`, `GetSessionEnumerator`, `IAudioSessionControl2`, and `ISimpleAudioVolume` for per-session identity, volume, and mute. Volume controls are queried from the enumerated `IAudioSessionControl`; `GetSimpleAudioVolume` is not used because an unknown GUID can create a new empty session.
+- `IMMNotificationClient` for endpoint added/removed/state/default notifications. Registration is tied to an `EventSubscription` and is unregistered on drop. Only render/default-console notifications are forwarded as default-output changes.
+- The default-output setter uses the user-mode Core Audio `IPolicyConfig` COM interface (`f8679f50-850a-41cf-9c72-430f290290c8`, Windows 7/8 and Windows 10 RS1+ layout, including Windows 11) and calls only `SetDefaultEndpoint` for `eConsole`. The declaration explicitly reserves the eight preceding unused slots and two property slots so the call lands on the correct vtable entry. This interface is not a driver interface. Its use is isolated because it is less formally documented than WASAPI; physical Windows validation and an upstream API review remain release gates. No visibility or other policy methods are called or exposed.
 - COM is initialized for the backend's apartment and released after its last enumerator/subscription reference is gone. Backend and subscription types remain on that thread. Callback code performs no blocking enumeration or mutation; it only forwards an event hint.
 
 The implementation uses Rust FFI generated by the `windows` crates. Windows code is `cfg(windows)`-gated and the Windows dependency is target-specific, so Linux tests do not link to or emulate Windows system DLLs.
 
+## Provenance and dependencies
+
+- `windows` and `windows-core` are pinned to exactly `0.101.0`; both declare `MIT OR Apache-2.0`. `Cargo.lock` records the complete transitive dependency set and checksums. No other third-party crates are used.
+- The policy COM GUID and vtable order were cross-checked against [EarTrumpet's interface declaration](https://github.com/File-New-Project/EarTrumpet/blob/03f428d279b98eefb713349a09abe8c201c470c1/EarTrumpet/Interop/MMDeviceAPI/IPolicyConfig.cs) at commit `03f428d279b98eefb713349a09abe8c201c470c1`. Only interface facts were consulted; no source expression was copied. The upstream license API reports `NOASSERTION`, so this does not approve copying or adopting EarTrumpet code.
+- WASAPI session behavior was checked against Microsoft's `ISimpleAudioVolume` and `IAudioSessionManager::GetSimpleAudioVolume` documentation. Direct session-control querying avoids the documented new-empty-session behavior of an unknown session GUID.
+
 ## Fake backend and tests
 
-`FakeBackend` is an in-memory state machine, not a second production audio implementation. It supports adding/removing devices and sessions, changing device state/default selection, and inspecting emitted events. Its trait methods enforce the same unknown/unavailable-device and unknown-session rules as the Windows contract.
+`FakeBackend` is an in-memory state machine, not a second production audio implementation. It supports adding/removing devices and sessions, changing device state/default selection, and inspecting emitted events. `connect_device` marks the device active, while repeated unchanged state transitions emit no duplicate event. Its trait methods enforce the same unknown/unavailable-device and unknown-session rules as the Windows contract.
 
 Tests cover:
 
