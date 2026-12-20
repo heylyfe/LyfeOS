@@ -24,7 +24,7 @@ pub enum ModelRole {
 pub struct ModelSpec {
     pub id: String,
     pub role: ModelRole,
-    pub estimated_private_bytes: u64,
+    pub estimated_resident_bytes: u64,
     pub estimated_dedicated_vram_bytes: u64,
     pub estimated_shared_vram_bytes: u64,
     pub context_tokens: usize,
@@ -32,47 +32,151 @@ pub struct ModelSpec {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResourceUsage {
-    pub private_bytes: u64,
-    pub shared_bytes: u64,
-    pub dedicated_vram_bytes: u64,
-    pub shared_vram_bytes: u64,
-    pub reporting_complete: bool,
+    pub private_resident_bytes: Option<u64>,
+    pub shared_resident_bytes: Option<u64>,
+    pub resident_bytes: Option<u64>,
+    pub private_commit_bytes: Option<u64>,
+    pub virtual_bytes: Option<u64>,
+    pub dedicated_vram_bytes: Option<u64>,
+    pub shared_vram_bytes: Option<u64>,
 }
 
 impl Default for ResourceUsage {
     fn default() -> Self {
         Self {
-            private_bytes: 0,
-            shared_bytes: 0,
-            dedicated_vram_bytes: 0,
-            shared_vram_bytes: 0,
-            reporting_complete: true,
+            private_resident_bytes: Some(0),
+            shared_resident_bytes: Some(0),
+            resident_bytes: Some(0),
+            private_commit_bytes: Some(0),
+            virtual_bytes: Some(0),
+            dedicated_vram_bytes: Some(0),
+            shared_vram_bytes: Some(0),
         }
     }
 }
 
 impl ResourceUsage {
-    fn add_assign(&mut self, other: Self) {
-        self.private_bytes = self.private_bytes.saturating_add(other.private_bytes);
-        self.shared_bytes = self.shared_bytes.saturating_add(other.shared_bytes);
-        self.dedicated_vram_bytes = self
-            .dedicated_vram_bytes
-            .saturating_add(other.dedicated_vram_bytes);
-        self.shared_vram_bytes = self.shared_vram_bytes.saturating_add(other.shared_vram_bytes);
-        self.reporting_complete &= other.reporting_complete;
+    pub fn unavailable() -> Self {
+        Self {
+            private_resident_bytes: None,
+            shared_resident_bytes: None,
+            resident_bytes: None,
+            private_commit_bytes: None,
+            virtual_bytes: None,
+            dedicated_vram_bytes: None,
+            shared_vram_bytes: None,
+        }
     }
 
-    fn total_vram_bytes(self) -> u64 {
-        self.dedicated_vram_bytes.saturating_add(self.shared_vram_bytes)
+    fn add_assign(&mut self, other: Self) {
+        add_measurement(
+            &mut self.private_resident_bytes,
+            other.private_resident_bytes,
+        );
+        add_measurement(
+            &mut self.shared_resident_bytes,
+            other.shared_resident_bytes,
+        );
+        add_measurement(&mut self.resident_bytes, other.resident_bytes);
+        add_measurement(&mut self.private_commit_bytes, other.private_commit_bytes);
+        add_measurement(&mut self.virtual_bytes, other.virtual_bytes);
+        add_measurement(&mut self.dedicated_vram_bytes, other.dedicated_vram_bytes);
+        add_measurement(&mut self.shared_vram_bytes, other.shared_vram_bytes);
+    }
+
+    fn total_vram_bytes(self) -> Option<u64> {
+        match (self.dedicated_vram_bytes, self.shared_vram_bytes) {
+            (Some(dedicated), Some(shared)) => Some(dedicated.saturating_add(shared)),
+            _ => None,
+        }
+    }
+
+    pub fn reporting_complete(&self, budget: ResourceBudget) -> bool {
+        self.missing_for(budget).is_none()
+    }
+
+    pub fn missing_for(self, budget: ResourceBudget) -> Option<&'static str> {
+        if self.resident_bytes.is_none() {
+            return Some("total resident memory");
+        }
+        if self.dedicated_vram_bytes.is_none() {
+            return Some("dedicated VRAM");
+        }
+        if self.shared_vram_bytes.is_none() {
+            return Some("shared VRAM");
+        }
+        missing_measurement(self.private_resident_bytes, budget.private_resident_bytes)
+            .then_some("private resident memory")
+            .or_else(|| {
+                missing_measurement(self.shared_resident_bytes, budget.shared_resident_bytes)
+                    .then_some("shared resident memory")
+            })
+            .or_else(|| {
+                missing_measurement(self.private_commit_bytes, budget.private_commit_bytes)
+                    .then_some("private commit memory")
+            })
+            .or_else(|| {
+                missing_measurement(self.virtual_bytes, budget.virtual_bytes)
+                    .then_some("virtual memory")
+            })
+            .or_else(|| {
+                missing_measurement(self.total_vram_bytes(), budget.total_vram_bytes)
+                    .then_some("total VRAM")
+            })
     }
 
     pub fn exceeds(self, budget: ResourceBudget) -> bool {
-        !self.reporting_complete
-            || self.private_bytes > budget.private_bytes
-            || self.dedicated_vram_bytes > budget.dedicated_vram_bytes
-            || self.shared_vram_bytes > budget.shared_vram_bytes
-            || self.total_vram_bytes() > budget.total_vram_bytes
+        self.missing_for(budget).is_some()
+            || measurement_exceeds(self.private_resident_bytes, budget.private_resident_bytes)
+            || measurement_exceeds(self.shared_resident_bytes, budget.shared_resident_bytes)
+            || measurement_exceeds(self.resident_bytes, budget.resident_bytes)
+            || measurement_exceeds(self.private_commit_bytes, budget.private_commit_bytes)
+            || measurement_exceeds(self.virtual_bytes, budget.virtual_bytes)
+            || measurement_exceeds(self.dedicated_vram_bytes, budget.dedicated_vram_bytes)
+            || measurement_exceeds(self.shared_vram_bytes, budget.shared_vram_bytes)
+            || measurement_exceeds(self.total_vram_bytes(), budget.total_vram_bytes)
     }
+}
+
+fn add_measurement(target: &mut Option<u64>, other: Option<u64>) {
+    *target = match (*target, other) {
+        (Some(current), Some(other)) => Some(current.saturating_add(other)),
+        _ => None,
+    };
+}
+
+fn missing_measurement(value: Option<u64>, budget: u64) -> bool {
+    budget != u64::MAX && value.is_none()
+}
+
+fn measurement_exceeds(value: Option<u64>, budget: u64) -> bool {
+    budget != u64::MAX && value.is_none_or(|value| value > budget)
+}
+
+fn projected_exceeds(
+    current: ResourceUsage,
+    spec: &ModelSpec,
+    budget: ResourceBudget,
+) -> bool {
+    if current.exceeds(budget) {
+        return true;
+    }
+    let (Some(resident), Some(dedicated), Some(shared)) = (
+        current.resident_bytes,
+        current.dedicated_vram_bytes,
+        current.shared_vram_bytes,
+    ) else {
+        return true;
+    };
+    resident.saturating_add(spec.estimated_resident_bytes) > budget.resident_bytes
+        || dedicated.saturating_add(spec.estimated_dedicated_vram_bytes)
+            > budget.dedicated_vram_bytes
+        || shared.saturating_add(spec.estimated_shared_vram_bytes) > budget.shared_vram_bytes
+        || dedicated
+            .saturating_add(spec.estimated_dedicated_vram_bytes)
+            .saturating_add(shared)
+            .saturating_add(spec.estimated_shared_vram_bytes)
+            > budget.total_vram_bytes
 }
 
 #[derive(Clone, Debug)]
@@ -91,6 +195,10 @@ pub trait ModelProvider: Send {
     fn complete(&mut self, request: &ModelRequest, cancel: &CancelToken) -> Result<String>;
     fn usage(&self) -> ResourceUsage;
     fn is_loaded(&self) -> bool;
+
+    fn needs_cleanup(&self) -> bool {
+        false
+    }
 }
 
 pub struct ModelManager {
@@ -131,7 +239,7 @@ impl ModelManager {
                 spec.id
             )));
         }
-        if provider.is_loaded() {
+        if provider.is_loaded() || provider.needs_cleanup() {
             return Err(CoreError::InvalidInput(format!(
                 "Model '{}' must be registered before it is loaded",
                 spec.id
@@ -164,7 +272,9 @@ impl ModelManager {
     pub fn usage(&self) -> ResourceUsage {
         let mut total = ResourceUsage::default();
         for id in &self.loaded {
-            if let Some(provider) = self.providers.get(id).filter(|provider| provider.is_loaded()) {
+            if let Some(provider) = self.providers.get(id).filter(|provider| {
+                provider.is_loaded() || provider.needs_cleanup()
+            }) {
                 total.add_assign(provider.usage());
             }
         }
@@ -187,18 +297,16 @@ impl ModelManager {
             .get_mut(model_id)
             .ok_or_else(|| CoreError::ModelUnavailable(format!("Unknown model '{model_id}'")))?
             .complete(request, cancel);
-        if self
-            .providers
-            .get(model_id)
-            .is_some_and(|provider| !provider.is_loaded())
-        {
+        if self.providers.get(model_id).is_some_and(|provider| {
+            !provider.is_loaded() && !provider.needs_cleanup()
+        }) {
             self.loaded.remove(model_id);
         }
         let response = match result {
             Ok(response) => response,
             Err(error) => {
                 let usage = self.usage();
-                if !usage.reporting_complete || usage.exceeds(budget) {
+                if usage.exceeds(budget) {
                     return match self.synchronize(state, budget, cancel) {
                         Ok(_) => Err(error),
                         Err(eviction) => Err(CoreError::Internal(format!(
@@ -217,11 +325,11 @@ impl ModelManager {
             )));
         }
         let usage = self.usage();
-        if !usage.reporting_complete {
+        if let Some(missing) = usage.missing_for(budget) {
             self.synchronize(state, budget, cancel)?;
-            return Err(CoreError::ResourceExceeded(
-                "Model resource telemetry is incomplete; unknown usage cannot be treated as zero".to_string(),
-            ));
+            return Err(CoreError::ResourceExceeded(format!(
+                "Model resource telemetry is missing {missing}; unknown usage cannot be treated as zero"
+            )));
         }
         if usage.exceeds(budget) {
             self.synchronize(state, budget, cancel)?;
@@ -253,13 +361,14 @@ impl ModelManager {
                 .get(model_id)
                 .is_some_and(|provider| provider.is_loaded())
         {
-            if !self.usage().reporting_complete {
+            let usage = self.usage();
+            if let Some(missing) = usage.missing_for(budget) {
                 self.synchronize(state, budget, cancel)?;
                 return Err(CoreError::ResourceExceeded(format!(
-                    "Model '{model_id}' has incomplete resource telemetry; policy eviction ran"
+                    "Model '{model_id}' is missing {missing}; policy eviction ran"
                 )));
             }
-            if self.usage().exceeds(budget) {
+            if usage.exceeds(budget) {
                 self.synchronize(state, budget, cancel)?;
                 return Err(CoreError::ResourceExceeded(format!(
                     "Model '{}' exceeds the active resource budget; policy eviction ran",
@@ -268,6 +377,13 @@ impl ModelManager {
             }
             return Ok(());
         }
+        if self
+            .providers
+            .get(model_id)
+            .is_some_and(|provider| provider.needs_cleanup())
+        {
+            self.unload(model_id, cancel)?;
+        }
         self.loaded.remove(model_id);
         let spec = self
             .specs
@@ -275,16 +391,7 @@ impl ModelManager {
             .cloned()
             .ok_or_else(|| CoreError::ModelUnavailable(format!("Unknown model '{model_id}'")))?;
         let current = self.usage();
-        let estimated = ResourceUsage {
-            private_bytes: spec.estimated_private_bytes,
-            shared_bytes: 0,
-            dedicated_vram_bytes: spec.estimated_dedicated_vram_bytes,
-            shared_vram_bytes: spec.estimated_shared_vram_bytes,
-            reporting_complete: true,
-        };
-        let mut combined = current;
-        combined.add_assign(estimated);
-        if combined.exceeds(budget) {
+        if projected_exceeds(current, &spec, budget) {
             return Err(CoreError::ResourceExceeded(format!(
                 "Loading model '{}' would exceed the {} resource budget",
                 model_id,
@@ -299,24 +406,43 @@ impl ModelManager {
                 model_id
             )));
         }
-        self.providers
+        let load_result = self
+            .providers
             .get_mut(model_id)
             .ok_or_else(|| CoreError::ModelUnavailable(format!("Unknown model '{model_id}'")))?
-            .load(&spec, cancel)?;
-        self.loaded.insert(model_id.to_string());
+            .load(&spec, cancel);
         self.last_load.insert(model_id.to_string(), now);
-        if !self.usage().reporting_complete {
+        let needs_tracking = self.providers.get(model_id).is_some_and(|provider| {
+            provider.is_loaded() || provider.needs_cleanup()
+        });
+        if needs_tracking {
+            self.loaded.insert(model_id.to_string());
+        }
+        if let Err(error) = load_result {
+            if needs_tracking && self.usage().exceeds(budget) {
+                return match self.synchronize(state, budget, cancel) {
+                    Ok(_) => Err(error),
+                    Err(eviction) => Err(CoreError::Internal(format!(
+                        "Model load failed: {error}; cleanup or resource eviction also failed: {eviction}"
+                    ))),
+                };
+            }
+            return Err(error);
+        }
+        self.loaded.insert(model_id.to_string());
+        let usage = self.usage();
+        if let Some(missing) = usage.missing_for(budget) {
             let eviction = self.synchronize(state, budget, cancel);
             return match eviction {
                 Ok(_) => Err(CoreError::ResourceExceeded(format!(
-                    "Model '{model_id}' has incomplete resource telemetry; policy eviction ran"
+                    "Model '{model_id}' is missing {missing}; policy eviction ran"
                 ))),
                 Err(error) => Err(CoreError::Internal(format!(
-                    "Model telemetry was incomplete and policy eviction also failed: {error}"
+                    "Model telemetry was missing {missing} and policy eviction also failed: {error}"
                 ))),
             };
         }
-        if self.usage().exceeds(budget) {
+        if usage.exceeds(budget) {
             let eviction = self.synchronize(state, budget, cancel);
             return match eviction {
                 Ok(_) => Err(CoreError::ResourceExceeded(format!(
@@ -377,21 +503,28 @@ impl ModelManager {
             || self
                 .providers
                 .get(model_id)
-                .map(|provider| provider.is_loaded())
+                .map(|provider| provider.is_loaded() || provider.needs_cleanup())
                 .unwrap_or(false);
         if !should_unload {
             return Ok(false);
         }
-        self.providers
+        let provider = self
+            .providers
             .get_mut(model_id)
-            .ok_or_else(|| CoreError::ModelUnavailable(format!("Unknown model '{model_id}'")))?
-            .unload(cancel)?;
-        self.loaded.remove(model_id);
+            .ok_or_else(|| CoreError::ModelUnavailable(format!("Unknown model '{model_id}'")))?;
+        let result = provider.unload(cancel);
+        let provider_loaded = provider.is_loaded();
+        let needs_cleanup = provider.needs_cleanup();
+        if result.is_ok() || (!provider_loaded && !needs_cleanup) {
+            self.loaded.remove(model_id);
+        }
+        result?;
         Ok(true)
     }
 
     pub fn shutdown(&mut self, cancel: &CancelToken) -> Result<Vec<String>> {
-        let ids = self.loaded_models();
+        let mut ids = self.loaded.iter().cloned().collect::<Vec<_>>();
+        ids.sort();
         let mut unloaded = Vec::new();
         let mut first_error = None;
         for id in ids {

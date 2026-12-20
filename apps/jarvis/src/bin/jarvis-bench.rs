@@ -53,7 +53,7 @@ fn run() -> Result<()> {
         ModelSpec {
             id: "scripted-benchmark".to_string(),
             role: ModelRole::Core,
-            estimated_private_bytes: 1024 * 1024,
+            estimated_resident_bytes: 1024 * 1024,
             estimated_dedicated_vram_bytes: 0,
             estimated_shared_vram_bytes: 0,
             context_tokens: 2048,

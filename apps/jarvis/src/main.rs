@@ -126,7 +126,7 @@ fn run() -> std::result::Result<(), Box<dyn Error>> {
             ModelSpec {
                 id: "scripted-demo".to_string(),
                 role: ModelRole::Core,
-                estimated_private_bytes: 1024 * 1024,
+                estimated_resident_bytes: 1024 * 1024,
                 estimated_dedicated_vram_bytes: 0,
                 estimated_shared_vram_bytes: 0,
                 context_tokens: 2048,
@@ -153,7 +153,7 @@ fn run() -> std::result::Result<(), Box<dyn Error>> {
             ModelSpec {
                 id: "llama-server-cpu".to_string(),
                 role: ModelRole::Core,
-                estimated_private_bytes: model_bytes.saturating_add(256 * 1024 * 1024),
+                estimated_resident_bytes: model_bytes.saturating_add(256 * 1024 * 1024),
                 estimated_dedicated_vram_bytes: 0,
                 estimated_shared_vram_bytes: 0,
                 context_tokens: llama.context_tokens,

@@ -7,9 +7,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use jarvis_core::{
-    Language, ModelRequest, ModelRole, ModelSpec, PermissionPolicy, ResourceBudget,
-};
+use jarvis_core::{Language, ModelRequest, ModelRole, ModelSpec, PermissionPolicy, ResourceBudget};
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
 
@@ -57,11 +55,11 @@ pub fn policy(root: &Path, write: bool, launch: bool) -> PermissionPolicy {
     policy
 }
 
-pub fn model_spec(id: &str, role: ModelRole, private_bytes: u64) -> ModelSpec {
+pub fn model_spec(id: &str, role: ModelRole, resident_bytes: u64) -> ModelSpec {
     ModelSpec {
         id: id.to_string(),
         role,
-        estimated_private_bytes: private_bytes,
+        estimated_resident_bytes: resident_bytes,
         estimated_dedicated_vram_bytes: 0,
         estimated_shared_vram_bytes: 0,
         context_tokens: 2048,
@@ -79,9 +77,13 @@ pub fn model_request(input: &str) -> ModelRequest {
     }
 }
 
-pub fn budget(private_bytes: u64) -> ResourceBudget {
+pub fn budget(resident_bytes: u64) -> ResourceBudget {
     ResourceBudget {
-        private_bytes,
+        private_resident_bytes: resident_bytes,
+        shared_resident_bytes: u64::MAX,
+        resident_bytes,
+        private_commit_bytes: u64::MAX,
+        virtual_bytes: u64::MAX,
         dedicated_vram_bytes: u64::MAX,
         shared_vram_bytes: u64::MAX,
         total_vram_bytes: u64::MAX,

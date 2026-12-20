@@ -232,7 +232,7 @@ fn reported_usage_above_budget_is_unloaded() {
         .register(
             model_spec("large", ModelRole::Core, 1024),
             Box::new(provider.with_usage(ResourceUsage {
-                private_bytes: 20 * 1024 * 1024,
+                private_resident_bytes: Some(20 * 1024 * 1024),
                 ..ResourceUsage::default()
             })),
         )
@@ -262,7 +262,7 @@ fn incomplete_usage_is_not_treated_as_zero() {
         .register(
             model_spec("unknown-usage", ModelRole::Core, 1024),
             Box::new(provider.with_usage(ResourceUsage {
-                reporting_complete: false,
+                resident_bytes: None,
                 ..ResourceUsage::default()
             })),
         )
@@ -278,7 +278,7 @@ fn incomplete_usage_is_not_treated_as_zero() {
         )
         .unwrap_err();
     assert!(matches!(error, CoreError::ResourceExceeded(_)));
-    assert!(error.to_string().contains("telemetry"));
+    assert!(error.to_string().contains("total resident memory"));
     assert!(!handle.is_loaded());
     assert_eq!(handle.unload_count(), 1);
 }
@@ -307,7 +307,7 @@ impl ModelProvider for IncompleteOnComplete {
         _request: &jarvis_core::ModelRequest,
         _cancel: &CancelToken,
     ) -> jarvis_core::Result<String> {
-        self.usage.reporting_complete = false;
+        self.usage.resident_bytes = None;
         Err(CoreError::ModelUnavailable("memory sample failed".to_string()))
     }
 
@@ -382,7 +382,7 @@ fn over_budget_eviction_removes_specialists_before_core() {
             .unwrap();
     }
     specialist_handle.set_usage(ResourceUsage {
-        private_bytes: 20 * 1024 * 1024,
+        private_resident_bytes: Some(20 * 1024 * 1024),
         ..ResourceUsage::default()
     });
     assert!(matches!(
@@ -515,9 +515,80 @@ fn core_pressure_observation_unloads_models_and_blocks_inference() {
     ));
 }
 
+struct FailingUnload {
+    loaded: bool,
+    unloads: Arc<std::sync::Mutex<usize>>,
+}
+
+impl ModelProvider for FailingUnload {
+    fn load(&mut self, _spec: &jarvis_core::ModelSpec, _cancel: &CancelToken) -> jarvis_core::Result<()> {
+        self.loaded = true;
+        Ok(())
+    }
+
+    fn unload(&mut self, _cancel: &CancelToken) -> jarvis_core::Result<()> {
+        self.loaded = false;
+        *self.unloads.lock().expect("unload count") += 1;
+        Err(CoreError::Internal("injected cleanup failure".to_string()))
+    }
+
+    fn complete(
+        &mut self,
+        _request: &jarvis_core::ModelRequest,
+        _cancel: &CancelToken,
+    ) -> jarvis_core::Result<String> {
+        Ok("{\"type\":\"noop\",\"text\":\"noop\"}".to_string())
+    }
+
+    fn usage(&self) -> ResourceUsage {
+        ResourceUsage::default()
+    }
+
+    fn is_loaded(&self) -> bool {
+        self.loaded
+    }
+}
+
+#[test]
+fn failed_cleanup_does_not_leave_stale_manager_membership() {
+    let mut manager = ModelManager::default();
+    let unloads = Arc::new(std::sync::Mutex::new(0));
+    manager
+        .register(
+            model_spec("failing-unload", ModelRole::Core, 1024),
+            Box::new(FailingUnload {
+                loaded: false,
+                unloads: Arc::clone(&unloads),
+            }),
+        )
+        .unwrap();
+    manager
+        .complete(
+            "failing-unload",
+            &model_request("failing-unload"),
+            ResourceState::Normal,
+            budget(10 * 1024 * 1024),
+            Instant::now(),
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert!(manager.unload("failing-unload", &CancelToken::new()).is_err());
+    assert_eq!(*unloads.lock().expect("unload count"), 1);
+    assert!(manager.loaded_models().is_empty());
+    let unloaded = manager
+        .synchronize(ResourceState::Pressure, zero_budget(), &CancelToken::new())
+        .unwrap();
+    assert!(unloaded.is_empty());
+    assert_eq!(*unloads.lock().expect("unload count"), 1);
+}
+
 fn zero_budget() -> ResourceBudget {
     ResourceBudget {
-        private_bytes: 0,
+        private_resident_bytes: 0,
+        shared_resident_bytes: 0,
+        resident_bytes: 0,
+        private_commit_bytes: 0,
+        virtual_bytes: 0,
         dedicated_vram_bytes: 0,
         shared_vram_bytes: 0,
         total_vram_bytes: 0,

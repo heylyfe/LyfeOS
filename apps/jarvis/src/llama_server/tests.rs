@@ -9,7 +9,8 @@ use super::*;
 use crate::{
     context::ContextMessage,
     input::Language,
-    model::ModelRole,
+    model::{ModelManager, ModelRole},
+    resource::ResourceState,
     tool::{PermissionLevel, ToolDefinition},
 };
 
@@ -19,6 +20,9 @@ struct FakeProcessState {
     kills: usize,
     exit_code: Option<i32>,
     pid: Option<u32>,
+    fail_kill: bool,
+    fail_wait: bool,
+    stay_running_after_kill: bool,
 }
 
 struct FakeProcessBackend {
@@ -57,13 +61,23 @@ impl ChildProcess for FakeChild {
     }
 
     fn try_wait(&mut self) -> std::io::Result<Option<i32>> {
-        Ok(self.state.lock().expect("process state").exit_code)
+        let state = self.state.lock().expect("process state");
+        if state.fail_wait {
+            Err(std::io::Error::other("injected wait failure"))
+        } else {
+            Ok(state.exit_code)
+        }
     }
 
     fn kill(&mut self) -> std::io::Result<()> {
         let mut state = self.state.lock().expect("process state");
         state.kills += 1;
-        state.exit_code = Some(0);
+        if state.fail_kill {
+            return Err(std::io::Error::other("injected kill failure"));
+        }
+        if !state.stay_running_after_kill {
+            state.exit_code = Some(0);
+        }
         Ok(())
     }
 }
@@ -210,7 +224,7 @@ fn spec() -> ModelSpec {
     ModelSpec {
         id: "local-test".to_string(),
         role: ModelRole::Core,
-        estimated_private_bytes: 512 * 1024 * 1024,
+        estimated_resident_bytes: 512 * 1024 * 1024,
         estimated_dedicated_vram_bytes: 0,
         estimated_shared_vram_bytes: 0,
         context_tokens: 4096,
@@ -346,8 +360,11 @@ fn lifecycle_and_completion_capture_real_telemetry_fields() {
     assert_eq!(telemetry.total_predicted_tokens, 7);
     assert_eq!(telemetry.last_context_tokens, 22);
     assert_eq!(telemetry.last_predicted_tokens_per_second, 42.5);
-    assert!(fixture.provider.usage().reporting_complete);
-    assert!(fixture.provider.usage().private_bytes > 0);
+    assert!(fixture
+        .provider
+        .usage()
+        .resident_bytes
+        .is_some_and(|bytes| bytes > 0));
     assert_eq!(
         fixture.provider.metrics()["llamacpp:tokens_predicted_total"],
         7.0
@@ -378,7 +395,7 @@ fn lifecycle_and_completion_capture_real_telemetry_fields() {
     fixture.provider.unload(&cancel).expect("unload");
     assert!(!fixture.provider.is_loaded());
     assert_eq!(fixture.process.lock().expect("process state").kills, 1);
-    assert_eq!(fixture.provider.usage().private_bytes, 0);
+    assert_eq!(fixture.provider.usage().resident_bytes, Some(0));
 }
 
 #[test]
@@ -557,6 +574,9 @@ fn abnormal_finish_and_native_tool_calls_are_rejected() {
             .complete(&request(), &CancelToken::new())
             .expect_err("unsafe completion must fail");
         assert!(matches!(error, CoreError::InvalidModelOutput(_)));
+        assert!(!fixture.provider.is_loaded());
+        assert!(fixture.provider.child.is_none());
+        assert_eq!(fixture.process.lock().expect("process state").kills, 1);
     }
 }
 
@@ -609,6 +629,209 @@ fn missing_metrics_and_cancellation_are_visible() {
     assert_eq!(error, CoreError::Cancelled);
     assert!(!fixture.provider.is_loaded());
     assert_eq!(fixture.process.lock().expect("process state").kills, 1);
+}
+
+#[test]
+fn http_timeout_kills_child_and_marks_provider_unavailable() {
+    let key = TempKey::new(&"a".repeat(64));
+    let config = LlamaServerConfig::new(
+        std::env::temp_dir().join("llama-server"),
+        std::env::temp_dir().join("model.gguf"),
+        key.path.clone(),
+        19331,
+    );
+    drop(key);
+    let mut responses = ready(&config);
+    responses.push(Err(CoreError::Timeout("injected HTTP timeout".to_string())));
+    let mut fixture = make_fixture(responses);
+    fixture
+        .provider
+        .load(&spec(), &CancelToken::new())
+        .expect("load");
+    let error = fixture
+        .provider
+        .complete(&request(), &CancelToken::new())
+        .expect_err("timeout must propagate");
+    assert!(matches!(error, CoreError::Timeout(_)));
+    assert!(!fixture.provider.is_loaded());
+    assert!(fixture.provider.child.is_none());
+    assert_eq!(fixture.provider.cleanup_error(), None);
+    assert_eq!(fixture.provider.usage().resident_bytes, Some(0));
+    assert_eq!(fixture.process.lock().expect("process state").kills, 1);
+}
+
+#[test]
+fn model_manager_reconciles_provider_timeout() {
+    let key = TempKey::new(&"a".repeat(64));
+    let config = LlamaServerConfig::new(
+        std::env::temp_dir().join("llama-server"),
+        std::env::temp_dir().join("model.gguf"),
+        key.path.clone(),
+        19331,
+    );
+    drop(key);
+    let mut responses = ready(&config);
+    responses.push(Err(CoreError::Timeout("injected HTTP timeout".to_string())));
+    let fixture = make_fixture(responses);
+    let mut manager = ModelManager::default();
+    manager
+        .register(spec(), Box::new(fixture.provider))
+        .expect("register provider");
+    let budget = crate::ResourceBudget {
+        private_resident_bytes: u64::MAX,
+        shared_resident_bytes: u64::MAX,
+        resident_bytes: 1024 * 1024 * 1024,
+        private_commit_bytes: u64::MAX,
+        virtual_bytes: u64::MAX,
+        dedicated_vram_bytes: 0,
+        shared_vram_bytes: 0,
+        total_vram_bytes: 0,
+    };
+    let error = manager
+        .complete(
+            "local-test",
+            &request(),
+            ResourceState::Normal,
+            budget,
+            Instant::now(),
+            &CancelToken::new(),
+        )
+        .expect_err("timeout must propagate through manager");
+    assert!(matches!(error, CoreError::Timeout(_)));
+    assert!(manager.loaded_models().is_empty());
+    assert_eq!(manager.usage().resident_bytes, Some(0));
+    assert_eq!(fixture.process.lock().expect("process state").kills, 1);
+}
+
+#[test]
+fn server_crash_is_reaped_and_reconciled() {
+    let key = TempKey::new(&"a".repeat(64));
+    let config = LlamaServerConfig::new(
+        std::env::temp_dir().join("llama-server"),
+        std::env::temp_dir().join("model.gguf"),
+        key.path.clone(),
+        19331,
+    );
+    drop(key);
+    let mut fixture = make_fixture(ready(&config));
+    fixture
+        .provider
+        .load(&spec(), &CancelToken::new())
+        .expect("load");
+    fixture.process.lock().expect("process state").exit_code = Some(17);
+    let error = fixture
+        .provider
+        .complete(&request(), &CancelToken::new())
+        .expect_err("crash must be visible");
+    assert!(matches!(error, CoreError::ModelUnavailable(_)));
+    assert!(!fixture.provider.is_loaded());
+    assert!(fixture.provider.child.is_none());
+    assert_eq!(fixture.process.lock().expect("process state").kills, 0);
+}
+
+#[test]
+fn cleanup_failure_is_bounded_explicit_and_not_reported_as_zero_usage() {
+    let key = TempKey::new(&"a".repeat(64));
+    let config = LlamaServerConfig::new(
+        std::env::temp_dir().join("llama-server"),
+        std::env::temp_dir().join("model.gguf"),
+        key.path.clone(),
+        19331,
+    );
+    drop(key);
+    let mut responses = ready(&config);
+    responses.push(Err(CoreError::Timeout("injected HTTP timeout".to_string())));
+    let mut fixture = make_fixture(responses);
+    fixture.provider.config.shutdown_timeout = Duration::from_millis(20);
+    fixture
+        .provider
+        .load(&spec(), &CancelToken::new())
+        .expect("load");
+    {
+        let mut process = fixture.process.lock().expect("process state");
+        process.fail_kill = true;
+        process.stay_running_after_kill = true;
+    }
+    let started = Instant::now();
+    let error = fixture
+        .provider
+        .complete(&request(), &CancelToken::new())
+        .expect_err("cleanup failure must be visible");
+    assert!(started.elapsed() < Duration::from_millis(500));
+    assert!(matches!(error, CoreError::Internal(_)));
+    assert!(error.to_string().contains("injected HTTP timeout"));
+    assert!(error.to_string().contains("cleanup failed"));
+    assert!(!fixture.provider.is_loaded());
+    assert!(fixture.provider.child.is_some());
+    assert_eq!(fixture.provider.usage().private_resident_bytes, None);
+    assert_eq!(fixture.provider.usage().resident_bytes, None);
+    assert!(
+        fixture.provider.cleanup_error().is_some_and(
+            |message| message.contains("kill failed") && message.contains("did not exit")
+        )
+    );
+    {
+        let mut process = fixture.process.lock().expect("process state");
+        process.fail_kill = false;
+        process.stay_running_after_kill = false;
+    }
+}
+
+#[test]
+fn manager_retains_cleanup_pending_usage_and_retries_unload() {
+    let key = TempKey::new(&"a".repeat(64));
+    let config = LlamaServerConfig::new(
+        std::env::temp_dir().join("llama-server"),
+        std::env::temp_dir().join("model.gguf"),
+        key.path.clone(),
+        19331,
+    );
+    drop(key);
+    let mut responses = ready(&config);
+    responses.push(Err(CoreError::Timeout("injected HTTP timeout".to_string())));
+    let mut fixture = make_fixture(responses);
+    fixture.provider.config.shutdown_timeout = Duration::from_millis(20);
+    {
+        let mut process = fixture.process.lock().expect("process state");
+        process.fail_kill = true;
+        process.stay_running_after_kill = true;
+    }
+    let mut manager = ModelManager::default();
+    manager
+        .register(spec(), Box::new(fixture.provider))
+        .expect("register provider");
+    let budget = crate::ResourceBudget {
+        private_resident_bytes: u64::MAX,
+        shared_resident_bytes: u64::MAX,
+        resident_bytes: 1024 * 1024 * 1024,
+        private_commit_bytes: u64::MAX,
+        virtual_bytes: u64::MAX,
+        dedicated_vram_bytes: 0,
+        shared_vram_bytes: 0,
+        total_vram_bytes: 0,
+    };
+    let error = manager
+        .complete(
+            "local-test",
+            &request(),
+            ResourceState::Normal,
+            budget,
+            Instant::now(),
+            &CancelToken::new(),
+        )
+        .expect_err("cleanup failure must propagate");
+    assert!(error.to_string().contains("resource eviction"));
+    assert!(manager.loaded_models().is_empty());
+    assert_eq!(manager.usage().resident_bytes, None);
+    {
+        let mut process = fixture.process.lock().expect("process state");
+        process.fail_kill = false;
+        process.stay_running_after_kill = false;
+    }
+    assert!(manager
+        .unload("local-test", &CancelToken::new())
+        .expect("retry cleanup"));
+    assert_eq!(manager.usage().resident_bytes, Some(0));
 }
 
 #[test]
@@ -702,6 +925,66 @@ fn tcp_transport_authenticates_and_parses_loopback_response() {
         serde_json::from_slice::<Value>(&body).expect("request JSON"),
         json!({"x": 1})
     );
+}
+
+#[test]
+fn tcp_timeout_is_a_client_event_not_proof_of_server_exit() {
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind test server");
+    let address = listener.local_addr().expect("test server address");
+    let server = thread::spawn(move || {
+        let (_stream, _) = listener.accept().expect("accept");
+        thread::sleep(Duration::from_millis(100));
+    });
+    let mut transport = TcpHttpTransport {
+        address,
+        api_key: "test-secret".to_string(),
+        timeout: Duration::from_millis(20),
+    };
+    let error = transport
+        .request(
+            "POST",
+            "/v1/chat/completions",
+            Some(&json!({"x": 1})),
+            &CancelToken::new(),
+        )
+        .expect_err("client deadline must expire");
+    assert!(matches!(error, CoreError::Timeout(_)), "{error:?}");
+    server.join().expect("server thread");
+}
+
+#[test]
+fn memory_conversion_preserves_unavailable_measurements() {
+    let usage = usage_from_memory(ProcessMemory {
+        resident_bytes: Some(50 * 1024 * 1024),
+        peak_resident_bytes: Some(60 * 1024 * 1024),
+        private_resident_bytes: None,
+        shared_resident_bytes: None,
+        private_commit_bytes: Some(40 * 1024 * 1024),
+        virtual_bytes: None,
+    });
+    assert_eq!(usage.resident_bytes, Some(50 * 1024 * 1024));
+    assert_eq!(usage.private_commit_bytes, Some(40 * 1024 * 1024));
+    assert_eq!(usage.private_resident_bytes, None);
+    assert_eq!(usage.shared_resident_bytes, None);
+    assert_eq!(usage.virtual_bytes, None);
+    assert_eq!(usage.dedicated_vram_bytes, Some(0));
+    assert_eq!(usage.shared_vram_bytes, Some(0));
+
+    let cap = crate::ResourceBudget {
+        private_resident_bytes: 1024,
+        shared_resident_bytes: u64::MAX,
+        resident_bytes: 100 * 1024 * 1024,
+        private_commit_bytes: u64::MAX,
+        virtual_bytes: u64::MAX,
+        dedicated_vram_bytes: 0,
+        shared_vram_bytes: 0,
+        total_vram_bytes: 0,
+    };
+    assert_eq!(usage.missing_for(cap), Some("private resident memory"));
+    assert!(!usage.reporting_complete(cap));
+    let mut complete_cap = cap;
+    complete_cap.private_resident_bytes = u64::MAX;
+    assert!(usage.reporting_complete(complete_cap));
 }
 
 #[test]

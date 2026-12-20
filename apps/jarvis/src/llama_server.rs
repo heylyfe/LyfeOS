@@ -16,7 +16,7 @@ use serde_json::{json, Map, Value};
 use crate::{
     cancellation::CancelToken,
     context::MessageRole,
-    diagnostics::{process_cpu_time, process_memory},
+    diagnostics::{process_cpu_time, process_memory, ProcessMemory},
     error::{CoreError, Result},
     model::{ModelProvider, ModelRequest, ModelSpec, ResourceUsage},
     tool::{ConfirmationRequirement, ToolDefinition},
@@ -206,6 +206,7 @@ pub struct LlamaServerProvider {
     metrics: BTreeMap<String, f64>,
     context_tokens: usize,
     server_build: Option<String>,
+    cleanup_error: Option<String>,
 }
 
 impl Debug for LlamaServerProvider {
@@ -248,6 +249,7 @@ impl LlamaServerProvider {
             metrics: BTreeMap::new(),
             context_tokens: 0,
             server_build: None,
+            cleanup_error: None,
         }
     }
 
@@ -267,7 +269,16 @@ impl LlamaServerProvider {
         self.logs.render()
     }
 
+    pub fn cleanup_error(&self) -> Option<&str> {
+        self.cleanup_error.as_deref()
+    }
+
     pub fn refresh_metrics(&mut self, cancel: &CancelToken) -> Result<()> {
+        let result = self.refresh_metrics_inner(cancel);
+        self.reconcile_after_error(result)
+    }
+
+    fn refresh_metrics_inner(&mut self, cancel: &CancelToken) -> Result<()> {
         cancel.check()?;
         self.ensure_running()?;
         let response = self.request("GET", "/metrics", None, cancel)?;
@@ -421,61 +432,98 @@ impl LlamaServerProvider {
             .id();
         let memory = process_memory(pid);
         self.telemetry.peak_resident_bytes = memory.peak_resident_bytes;
-        self.usage = ResourceUsage {
-            private_bytes: memory.resident_bytes.unwrap_or(0),
-            shared_bytes: 0,
-            dedicated_vram_bytes: 0,
-            shared_vram_bytes: 0,
-            reporting_complete: memory.resident_bytes.is_some(),
-        };
-        if !self.usage.reporting_complete {
+        self.usage = usage_from_memory(memory);
+        if self.usage.resident_bytes.is_none() {
             return Err(CoreError::ResourceExceeded(
-                "Cannot measure llama-server resident memory; refusing to report unknown usage as zero".to_string(),
+                "Cannot measure llama-server total resident memory; refusing to report unknown usage as zero".to_string(),
             ));
         }
         Ok(())
     }
 
     fn terminate(&mut self) -> Result<()> {
+        self.loaded = false;
         self.http = None;
+        self.context_tokens = 0;
         let Some(mut child) = self.child.take() else {
-            self.loaded = false;
             self.usage = ResourceUsage::default();
+            self.cleanup_error = None;
             return Ok(());
         };
-        if child.try_wait().ok().flatten().is_none() {
-            if let Err(error) = child.kill() {
-                self.child = Some(child);
-                return Err(CoreError::Internal(format!(
-                    "Cannot stop llama-server: {error}"
-                )));
+        let mut errors = Vec::new();
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                self.usage = ResourceUsage::default();
+                self.cleanup_error = None;
+                return Ok(());
             }
+            Ok(None) => {}
+            Err(error) => errors.push(format!("initial status query failed: {error}")),
+        }
+        if let Err(error) = child.kill() {
+            errors.push(format!("kill failed: {error}"));
         }
         let started = Instant::now();
+        let mut last_wait_error = None;
         loop {
             match child.try_wait() {
                 Ok(Some(_)) => {
-                    self.loaded = false;
+                    if let Some(error) = last_wait_error {
+                        errors.push(format!("status query failed before exit: {error}"));
+                    }
                     self.usage = ResourceUsage::default();
-                    self.context_tokens = 0;
-                    return Ok(());
+                    if errors.is_empty() {
+                        self.cleanup_error = None;
+                        return Ok(());
+                    }
+                    let message = errors.join("; ");
+                    self.cleanup_error = Some(message.clone());
+                    return Err(CoreError::Internal(format!(
+                        "llama-server exited but cleanup errors were reported: {message}"
+                    )));
                 }
                 Ok(None) if started.elapsed() < self.config.shutdown_timeout => {
                     thread::sleep(Duration::from_millis(10));
                 }
                 Ok(None) => {
-                    self.child = Some(child);
-                    return Err(CoreError::Timeout(
-                        "llama-server did not exit after being killed".to_string(),
+                    errors.push(format!(
+                        "child did not exit within {} ms of cleanup starting",
+                        self.config.shutdown_timeout.as_millis()
                     ));
+                    let message = errors.join("; ");
+                    self.child = Some(child);
+                    self.usage = ResourceUsage::unavailable();
+                    self.cleanup_error = Some(message.clone());
+                    return Err(CoreError::Timeout(message));
                 }
                 Err(error) => {
-                    self.child = Some(child);
-                    return Err(CoreError::Internal(format!(
-                        "Cannot wait for llama-server: {error}"
-                    )));
+                    last_wait_error = Some(error);
+                    if started.elapsed() >= self.config.shutdown_timeout {
+                        errors.push(format!(
+                            "status query failed at cleanup deadline: {}",
+                            last_wait_error.expect("wait error was recorded")
+                        ));
+                        let message = errors.join("; ");
+                        self.child = Some(child);
+                        self.usage = ResourceUsage::unavailable();
+                        self.cleanup_error = Some(message.clone());
+                        return Err(CoreError::Internal(message));
+                    }
+                    thread::sleep(Duration::from_millis(10));
                 }
             }
+        }
+    }
+
+    fn reconcile_after_error<T>(&mut self, result: Result<T>) -> Result<T> {
+        match result {
+            Ok(value) => Ok(value),
+            Err(error) => match self.terminate() {
+                Ok(()) => Err(error),
+                Err(cleanup) => Err(CoreError::Internal(format!(
+                    "Inference operation failed: {error}; cleanup failed: {cleanup}"
+                ))),
+            },
         }
     }
 }
@@ -483,10 +531,15 @@ impl LlamaServerProvider {
 impl ModelProvider for LlamaServerProvider {
     fn load(&mut self, spec: &ModelSpec, cancel: &CancelToken) -> Result<()> {
         cancel.check()?;
-        if self.loaded {
+        if self.loaded && self.child.is_some() {
             return Ok(());
         }
         self.config.validate(spec)?;
+        if self.child.is_some() {
+            self.terminate().map_err(|error| {
+                CoreError::Internal(format!("Previous llama-server cleanup failed: {error}"))
+            })?;
+        }
         let api_key = read_api_key(&self.config.api_key_file)?;
         let launch = self.config.launch_spec(spec);
         self.logs = DiagnosticLog::default();
@@ -509,16 +562,7 @@ impl ModelProvider for LlamaServerProvider {
             self.telemetry.load_duration = started.elapsed();
             Ok(())
         })();
-        if let Err(error) = result {
-            let cleanup = self.terminate();
-            return match cleanup {
-                Ok(()) => Err(error),
-                Err(cleanup) => Err(CoreError::Internal(format!(
-                    "llama-server load failed: {error}; cleanup failed: {cleanup}"
-                ))),
-            };
-        }
-        Ok(())
+        self.reconcile_after_error(result)
     }
 
     fn unload(&mut self, _cancel: &CancelToken) -> Result<()> {
@@ -526,136 +570,133 @@ impl ModelProvider for LlamaServerProvider {
     }
 
     fn complete(&mut self, request: &ModelRequest, cancel: &CancelToken) -> Result<String> {
-        cancel.check()?;
-        if !self.loaded {
-            return Err(CoreError::ModelUnavailable(
-                "llama-server provider is not loaded".to_string(),
-            ));
-        }
-        self.ensure_running()?;
-        let body = completion_request(request, &self.config);
-        let pid = self.child.as_ref().expect("running child").id();
-        let cpu_started = process_cpu_time(pid);
-        let started = Instant::now();
-        let response = match self.request("POST", "/v1/chat/completions", Some(&body), cancel) {
-            Ok(response) => response,
-            Err(CoreError::Cancelled) => {
-                return match self.terminate() {
-                    Ok(()) => Err(CoreError::Cancelled),
-                    Err(cleanup) => Err(CoreError::Internal(format!(
-                        "Inference was cancelled but llama-server cleanup failed: {cleanup}"
-                    ))),
-                }
+        let result = (|| -> Result<String> {
+            cancel.check()?;
+            if !self.loaded {
+                return Err(CoreError::ModelUnavailable(
+                    "llama-server provider is not loaded".to_string(),
+                ));
             }
-            Err(error) => return Err(error),
-        };
-        let response_body = expect_status(response, 200)?;
-        let value = parse_json(&response_body)?;
-        let object = value.as_object().ok_or_else(|| {
-            CoreError::InvalidModelOutput("Chat completion must be a JSON object".to_string())
-        })?;
-        let choice = object
-            .get("choices")
-            .and_then(Value::as_array)
-            .and_then(|choices| choices.first())
-            .and_then(Value::as_object)
-            .ok_or_else(|| {
-                CoreError::InvalidModelOutput(
-                    "Chat completion omitted its first choice".to_string(),
-                )
+            self.ensure_running()?;
+            let body = completion_request(request, &self.config);
+            let pid = self.child.as_ref().expect("running child").id();
+            let cpu_started = process_cpu_time(pid);
+            let started = Instant::now();
+            let response = self.request("POST", "/v1/chat/completions", Some(&body), cancel)?;
+            let response_body = expect_status(response, 200)?;
+            let value = parse_json(&response_body)?;
+            let object = value.as_object().ok_or_else(|| {
+                CoreError::InvalidModelOutput("Chat completion must be a JSON object".to_string())
             })?;
-        if choice.contains_key("tool_calls")
-            || choice
+            let choice = object
+                .get("choices")
+                .and_then(Value::as_array)
+                .and_then(|choices| choices.first())
+                .and_then(Value::as_object)
+                .ok_or_else(|| {
+                    CoreError::InvalidModelOutput(
+                        "Chat completion omitted its first choice".to_string(),
+                    )
+                })?;
+            if choice.contains_key("tool_calls")
+                || choice
+                    .get("message")
+                    .is_some_and(|message| message.get("tool_calls").is_some())
+            {
+                return Err(CoreError::InvalidModelOutput(
+                    "Native model tool calls are forbidden; return the Core intent schema"
+                        .to_string(),
+                ));
+            }
+            if choice.get("finish_reason").and_then(Value::as_str) != Some("stop") {
+                return Err(CoreError::InvalidModelOutput(format!(
+                    "Model generation did not finish normally: {:?}",
+                    choice.get("finish_reason")
+                )));
+            }
+            let content = choice
                 .get("message")
-                .is_some_and(|message| message.get("tool_calls").is_some())
-        {
-            return Err(CoreError::InvalidModelOutput(
-                "Native model tool calls are forbidden; return the Core intent schema".to_string(),
-            ));
-        }
-        if choice.get("finish_reason").and_then(Value::as_str) != Some("stop") {
-            return Err(CoreError::InvalidModelOutput(format!(
-                "Model generation did not finish normally: {:?}",
-                choice.get("finish_reason")
-            )));
-        }
-        let content = choice
-            .get("message")
-            .and_then(|message| message.get("content"))
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                CoreError::InvalidModelOutput("Chat completion omitted message content".to_string())
-            })?;
-        if content.len() > request.max_output_bytes {
-            return Err(CoreError::InvalidModelOutput(format!(
-                "Model output exceeds the {} byte limit",
-                request.max_output_bytes
-            )));
-        }
-        let parsed_content: Value = serde_json::from_str(content).map_err(|error| {
-            CoreError::InvalidModelOutput(format!("Model content was not JSON: {error}"))
-        })?;
-        if !parsed_content.is_object() {
-            return Err(CoreError::InvalidModelOutput(
-                "Model content must be a JSON object".to_string(),
-            ));
-        }
-        let timings = object
-            .get("timings")
-            .and_then(Value::as_object)
-            .ok_or_else(|| {
-                CoreError::InvalidModelOutput(
-                    "Chat completion omitted real inference timings".to_string(),
-                )
-            })?;
-        let prompt_tokens = required_u64(timings, "prompt_n")?;
-        let cached_tokens = required_u64(timings, "cache_n")?;
-        let predicted_tokens = required_u64(timings, "predicted_n")?;
-        let predicted_per_second = timings
-            .get("predicted_per_second")
-            .and_then(Value::as_f64)
-            .filter(|value| value.is_finite() && *value >= 0.0)
-            .ok_or_else(|| {
-                CoreError::InvalidModelOutput("Chat completion omitted tokens/second".to_string())
-            })?;
-        let context_tokens = prompt_tokens
-            .saturating_add(cached_tokens)
-            .saturating_add(predicted_tokens);
-        if context_tokens as usize > self.context_tokens {
-            return Err(CoreError::ResourceExceeded(format!(
-                "Inference context {context_tokens} exceeds loaded capacity {}",
-                self.context_tokens
-            )));
-        }
-        let elapsed = started.elapsed();
-        let cpu_finished = process_cpu_time(pid);
-        let cpu_percent = match (cpu_started, cpu_finished) {
-            (Some(start), Some(end)) if elapsed.as_secs_f64() > 0.0 => {
-                let used = end.total().saturating_sub(start.total()).as_secs_f64();
-                Some((used / elapsed.as_secs_f64() * 100.0).min(25_600.0))
+                .and_then(|message| message.get("content"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    CoreError::InvalidModelOutput(
+                        "Chat completion omitted message content".to_string(),
+                    )
+                })?;
+            if content.len() > request.max_output_bytes {
+                return Err(CoreError::InvalidModelOutput(format!(
+                    "Model output exceeds the {} byte limit",
+                    request.max_output_bytes
+                )));
             }
-            _ => None,
-        };
-        self.telemetry.last_request_duration = elapsed;
-        self.telemetry.last_prompt_tokens = prompt_tokens;
-        self.telemetry.last_cached_prompt_tokens = cached_tokens;
-        self.telemetry.last_predicted_tokens = predicted_tokens;
-        self.telemetry.last_predicted_tokens_per_second = predicted_per_second;
-        self.telemetry.last_context_tokens = context_tokens;
-        self.telemetry.last_cpu_percent = cpu_percent;
-        self.telemetry.total_requests = self.telemetry.total_requests.saturating_add(1);
-        self.telemetry.total_prompt_tokens = self
-            .telemetry
-            .total_prompt_tokens
-            .saturating_add(prompt_tokens)
-            .saturating_add(cached_tokens);
-        self.telemetry.total_predicted_tokens = self
-            .telemetry
-            .total_predicted_tokens
-            .saturating_add(predicted_tokens);
-        self.sample_usage()?;
-        self.refresh_metrics(cancel)?;
-        Ok(content.to_string())
+            let parsed_content: Value = serde_json::from_str(content).map_err(|error| {
+                CoreError::InvalidModelOutput(format!("Model content was not JSON: {error}"))
+            })?;
+            if !parsed_content.is_object() {
+                return Err(CoreError::InvalidModelOutput(
+                    "Model content must be a JSON object".to_string(),
+                ));
+            }
+            let timings = object
+                .get("timings")
+                .and_then(Value::as_object)
+                .ok_or_else(|| {
+                    CoreError::InvalidModelOutput(
+                        "Chat completion omitted real inference timings".to_string(),
+                    )
+                })?;
+            let prompt_tokens = required_u64(timings, "prompt_n")?;
+            let cached_tokens = required_u64(timings, "cache_n")?;
+            let predicted_tokens = required_u64(timings, "predicted_n")?;
+            let predicted_per_second = timings
+                .get("predicted_per_second")
+                .and_then(Value::as_f64)
+                .filter(|value| value.is_finite() && *value >= 0.0)
+                .ok_or_else(|| {
+                    CoreError::InvalidModelOutput(
+                        "Chat completion omitted tokens/second".to_string(),
+                    )
+                })?;
+            let context_tokens = prompt_tokens
+                .saturating_add(cached_tokens)
+                .saturating_add(predicted_tokens);
+            if context_tokens as usize > self.context_tokens {
+                return Err(CoreError::ResourceExceeded(format!(
+                    "Inference context {context_tokens} exceeds loaded capacity {}",
+                    self.context_tokens
+                )));
+            }
+            let elapsed = started.elapsed();
+            let cpu_finished = process_cpu_time(pid);
+            let cpu_percent = match (cpu_started, cpu_finished) {
+                (Some(start), Some(end)) if elapsed.as_secs_f64() > 0.0 => {
+                    let used = end.total().saturating_sub(start.total()).as_secs_f64();
+                    Some((used / elapsed.as_secs_f64() * 100.0).min(25_600.0))
+                }
+                _ => None,
+            };
+            self.telemetry.last_request_duration = elapsed;
+            self.telemetry.last_prompt_tokens = prompt_tokens;
+            self.telemetry.last_cached_prompt_tokens = cached_tokens;
+            self.telemetry.last_predicted_tokens = predicted_tokens;
+            self.telemetry.last_predicted_tokens_per_second = predicted_per_second;
+            self.telemetry.last_context_tokens = context_tokens;
+            self.telemetry.last_cpu_percent = cpu_percent;
+            self.telemetry.total_requests = self.telemetry.total_requests.saturating_add(1);
+            self.telemetry.total_prompt_tokens = self
+                .telemetry
+                .total_prompt_tokens
+                .saturating_add(prompt_tokens)
+                .saturating_add(cached_tokens);
+            self.telemetry.total_predicted_tokens = self
+                .telemetry
+                .total_predicted_tokens
+                .saturating_add(predicted_tokens);
+            self.sample_usage()?;
+            self.refresh_metrics_inner(cancel)?;
+            Ok(content.to_string())
+        })();
+        self.reconcile_after_error(result)
     }
 
     fn usage(&self) -> ResourceUsage {
@@ -663,13 +704,31 @@ impl ModelProvider for LlamaServerProvider {
     }
 
     fn is_loaded(&self) -> bool {
-        self.loaded
+        self.loaded && self.child.is_some()
+    }
+
+    fn needs_cleanup(&self) -> bool {
+        self.child.is_some()
     }
 }
 
 impl Drop for LlamaServerProvider {
     fn drop(&mut self) {
-        let _ = self.terminate();
+        if let Err(error) = self.terminate() {
+            eprintln!("JARVIS llama-server cleanup failed during drop: {error}");
+        }
+    }
+}
+
+fn usage_from_memory(memory: ProcessMemory) -> ResourceUsage {
+    ResourceUsage {
+        private_resident_bytes: memory.private_resident_bytes,
+        shared_resident_bytes: memory.shared_resident_bytes,
+        resident_bytes: memory.resident_bytes,
+        private_commit_bytes: memory.private_commit_bytes,
+        virtual_bytes: memory.virtual_bytes,
+        dedicated_vram_bytes: Some(0),
+        shared_vram_bytes: Some(0),
     }
 }
 
@@ -1109,30 +1168,34 @@ impl HttpTransport for TcpHttpTransport {
         let connect_timeout = self.timeout.min(Duration::from_millis(250));
         let mut stream =
             TcpStream::connect_timeout(&self.address, connect_timeout).map_err(io_error)?;
-        stream
-            .set_read_timeout(Some(Duration::from_millis(200)))
-            .map_err(io_error)?;
-        stream
-            .set_write_timeout(Some(Duration::from_millis(200)))
-            .map_err(io_error)?;
         let header = format!(
             "{method} {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nAccept: application/json\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             self.address,
             self.api_key,
             body.len()
         );
+        stream
+            .set_write_timeout(Some(
+                remaining_request_time(started, self.timeout)?.min(Duration::from_millis(200)),
+            ))
+            .map_err(io_error)?;
         stream.write_all(header.as_bytes()).map_err(io_error)?;
+        stream
+            .set_write_timeout(Some(
+                remaining_request_time(started, self.timeout)?.min(Duration::from_millis(200)),
+            ))
+            .map_err(io_error)?;
         stream.write_all(&body).map_err(io_error)?;
+        stream
+            .set_write_timeout(Some(
+                remaining_request_time(started, self.timeout)?.min(Duration::from_millis(200)),
+            ))
+            .map_err(io_error)?;
         stream.flush().map_err(io_error)?;
         let mut received = Vec::new();
         loop {
             cancel.check()?;
-            if started.elapsed() >= self.timeout {
-                return Err(CoreError::Timeout(format!(
-                    "llama-server request exceeded {} seconds",
-                    self.timeout.as_secs()
-                )));
-            }
+            remaining_request_time(started, self.timeout)?;
             if received.len() > MAX_RESPONSE_BYTES + MAX_HEADER_BYTES {
                 return Err(CoreError::InvalidModelOutput(
                     "llama-server HTTP response exceeds the size limit".to_string(),
@@ -1141,6 +1204,11 @@ impl HttpTransport for TcpHttpTransport {
             if let Some(response) = parse_http_response(&received, false)? {
                 return Ok(response);
             }
+            stream
+                .set_read_timeout(Some(
+                    remaining_request_time(started, self.timeout)?.min(Duration::from_millis(200)),
+                ))
+                .map_err(io_error)?;
             let mut chunk = [0u8; 4096];
             match stream.read(&mut chunk) {
                 Ok(0) => {
@@ -1159,6 +1227,18 @@ impl HttpTransport for TcpHttpTransport {
                 Err(error) => return Err(io_error(error)),
             }
         }
+    }
+}
+
+fn remaining_request_time(started: Instant, timeout: Duration) -> Result<Duration> {
+    let remaining = timeout.saturating_sub(started.elapsed());
+    if remaining.is_zero() {
+        Err(CoreError::Timeout(format!(
+            "llama-server request exceeded {} ms",
+            timeout.as_millis()
+        )))
+    } else {
+        Ok(remaining)
     }
 }
 
