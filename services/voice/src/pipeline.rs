@@ -14,7 +14,7 @@ use crate::vad::{AudioSegment, VadConfig, VadEvent, VadSegmenter};
 use crate::wake_word::WakeWordDetector;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -46,7 +46,6 @@ pub struct PipelineConfig {
     pub output_device_id: Option<String>,
     pub segment_queue_capacity: usize,
     pub speech_queue_capacity: usize,
-    pub send_partials_to_core: bool,
     pub barge_in: bool,
     pub vad: VadConfig,
 }
@@ -61,7 +60,6 @@ impl Default for PipelineConfig {
             output_device_id: None,
             segment_queue_capacity: 2,
             speech_queue_capacity: 2,
-            send_partials_to_core: false,
             barge_in: true,
             vad: VadConfig::default(),
         }
@@ -96,7 +94,6 @@ impl PipelineConfig {
 
 enum WorkerCommand {
     Segment(AudioSegment),
-    CoreEvent(VoiceInputEvent),
 }
 
 pub struct VoicePipeline {
@@ -311,8 +308,7 @@ impl VoicePipeline {
                 contract_version: VOICE_CONTRACT_VERSION.to_string(),
                 event,
             };
-            send_input(&self.events, input.clone());
-            try_core_event(sender, input, &self.metrics);
+            send_input(&self.events, input);
         }
 
         let gate_open = match self.config.capture_mode {
@@ -358,20 +354,12 @@ impl VoicePipeline {
                         segment_id,
                         start_ms: start_sample * 1000 / u64::from(self.config.sample_rate),
                     };
-                    send_input(&self.events, input.clone());
-                    try_core_event(sender, input, &self.metrics);
+                    send_input(&self.events, input);
                 }
                 VadEvent::SegmentReady(segment) => {
-                    match sender.try_send(WorkerCommand::Segment(segment)) {
-                        Ok(()) => {}
-                        Err(TrySendError::Full(_)) => {
-                            self.metrics.segment_dropped();
-                            self.report_error(&VoiceError::QueueFull, None);
-                        }
-                        Err(TrySendError::Disconnected(_)) => {
-                            self.metrics.segment_dropped();
-                            self.report_error(&VoiceError::Disconnected, None);
-                        }
+                    if sender.send(WorkerCommand::Segment(segment)).is_err() {
+                        self.metrics.segment_dropped();
+                        self.report_error(&VoiceError::Disconnected, None);
                     }
                 }
                 VadEvent::SegmentDiscarded { .. } => self.metrics.segment_dropped(),
@@ -387,7 +375,6 @@ impl VoicePipeline {
         let metrics = self.metrics.clone();
         let cancel = self.cancel.clone();
         let language = self.config.language;
-        let send_partials = self.config.send_partials_to_core;
         thread::Builder::new()
             .name("voice-processing".to_string())
             .spawn(move || {
@@ -397,19 +384,6 @@ impl VoicePipeline {
                         continue;
                     }
                     match command {
-                        WorkerCommand::CoreEvent(event) => {
-                            if let Err(error) = handle_core_event_with(
-                                core.as_ref(),
-                                speech.as_ref(),
-                                &events,
-                                &metrics,
-                                event,
-                                None,
-                                &cancel,
-                            ) {
-                                report_error_with(&events, &metrics, &error, None);
-                            }
-                        }
                         WorkerCommand::Segment(segment) => {
                             process_segment(
                                 asr.as_ref(),
@@ -419,7 +393,6 @@ impl VoicePipeline {
                                 &metrics,
                                 segment,
                                 language,
-                                send_partials,
                                 &cancel,
                             );
                         }
@@ -458,38 +431,20 @@ fn process_segment(
     metrics: &PipelineMetrics,
     segment: AudioSegment,
     language: Language,
-    send_partials: bool,
     cancel: &CancellationToken,
 ) {
     let segment_id = segment.id;
     let started = Instant::now();
-    let mut partial_error = None;
     let mut on_partial = |transcription: Transcription| {
         metrics.partial();
         let event = VoiceInputEvent::TranscriptionPartial {
             contract_version: VOICE_CONTRACT_VERSION.to_string(),
             transcription,
         };
-        send_input(events, event.clone());
-        if send_partials {
-            if let Err(error) = handle_core_event_with(
-                core,
-                speech,
-                events,
-                metrics,
-                event,
-                Some(segment_id),
-                cancel,
-            ) {
-                partial_error = Some(error);
-            }
-        }
+        send_input(events, event);
     };
     let result = asr.transcribe(&segment, language, cancel, &mut on_partial);
     metrics.transcription(started.elapsed());
-    if let Some(error) = partial_error {
-        report_error_with(events, metrics, &error, Some(segment_id));
-    }
     match result {
         Ok(transcription) => {
             metrics.segment_completed();
@@ -551,19 +506,6 @@ fn handle_core_event_with(
                 },
             );
             Ok(())
-        }
-    }
-}
-
-fn try_core_event(
-    sender: &SyncSender<WorkerCommand>,
-    event: VoiceInputEvent,
-    metrics: &PipelineMetrics,
-) {
-    if let Err(error) = sender.try_send(WorkerCommand::CoreEvent(event)) {
-        match error {
-            TrySendError::Full(_) => metrics.segment_dropped(),
-            TrySendError::Disconnected(_) => metrics.error(),
         }
     }
 }
@@ -646,6 +588,75 @@ mod tests {
             event,
             VoiceEvent::Output(crate::contract::AudioOutputEvent::PlaybackFinished { .. })
         )));
+    }
+
+    struct SlowAsr {
+        inner: MockAsrProvider,
+    }
+
+    impl AsrProvider for SlowAsr {
+        fn name(&self) -> &str {
+            "slow-test-asr"
+        }
+
+        fn capabilities(&self) -> crate::asr::AsrCapabilities {
+            self.inner.capabilities()
+        }
+
+        fn supported_languages(&self) -> Vec<Language> {
+            self.inner.supported_languages()
+        }
+
+        fn transcribe(
+            &self,
+            segment: &AudioSegment,
+            language: Language,
+            cancel: &CancellationToken,
+            on_partial: &mut dyn FnMut(Transcription),
+        ) -> VoiceResult<Transcription> {
+            thread::sleep(Duration::from_millis(50));
+            self.inner
+                .transcribe(segment, language, cancel, on_partial)
+        }
+    }
+
+    #[test]
+    fn slow_asr_applies_backpressure_without_dropping_segments() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("input.wav");
+        let mut samples = Vec::new();
+        for _ in 0..3 {
+            samples.extend(vec![0.4; 4_800]);
+            samples.extend(vec![0.0; 9_600]);
+        }
+        AudioData::mono(samples, 16_000)
+            .write_wav(&path)
+            .unwrap();
+        let input = Arc::new(FileAudioInput::new(&path, 20, false).unwrap());
+        let output = Arc::new(MockAudioOutput::default());
+        let (events, _) = mpsc::channel();
+        let mut config = PipelineConfig::default();
+        config.capture_mode = CaptureMode::Continuous;
+        config.segment_queue_capacity = 1;
+        config.barge_in = false;
+        let mut mock = MockAsrProvider::new("test", Language::English);
+        mock.partial = false;
+        let pipeline = VoicePipeline::new(
+            config,
+            input,
+            Arc::new(SlowAsr { inner: mock }),
+            Arc::new(MockCoreAdapter::new()),
+            Arc::new(MockTtsProvider::default()),
+            output,
+            Box::new(DisabledWakeWord),
+            events,
+        )
+        .unwrap();
+        pipeline.run().unwrap();
+        let metrics = pipeline.metrics().snapshot();
+        assert_eq!(metrics.segments_started, 3);
+        assert_eq!(metrics.segments_completed, 3);
+        assert_eq!(metrics.dropped_segments, 0);
     }
 
     #[test]

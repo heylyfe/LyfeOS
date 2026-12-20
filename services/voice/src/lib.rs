@@ -3,6 +3,7 @@ pub mod audio;
 pub mod benchmark;
 pub mod contract;
 pub mod core;
+pub mod core_contract;
 pub mod error;
 pub mod io;
 pub mod metrics;

@@ -7,10 +7,17 @@ use std::fs;
 use std::path::Path;
 use tinyasr::{Event, Models, Options, Session, Word};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TinyAsrDecodeMode {
+    Streaming,
+    FinishedRecording,
+}
+
 pub struct TinyAsrProvider {
     models: Models,
     available: Vec<String>,
     beam: usize,
+    decode_mode: TinyAsrDecodeMode,
 }
 
 impl TinyAsrProvider {
@@ -37,12 +44,23 @@ impl TinyAsrProvider {
             models,
             available,
             beam: beam.max(1),
+            decode_mode: TinyAsrDecodeMode::Streaming,
         })
+    }
+
+    pub fn with_decode_mode(mut self, decode_mode: TinyAsrDecodeMode) -> Self {
+        self.decode_mode = decode_mode;
+        self
     }
 
     fn language_codes(&self, requested: Language) -> VoiceResult<Vec<String>> {
         let requested_codes: Vec<&str> = match requested {
-            Language::Auto => vec!["en", "fr"],
+            Language::Auto => {
+                return Err(VoiceError::Language(
+                    "automatic language identification is not configured; select en or fr"
+                        .to_string(),
+                ));
+            }
             Language::English => vec!["en"],
             Language::French => vec!["fr"],
         };
@@ -64,45 +82,15 @@ impl TinyAsrProvider {
         }
         Ok(codes)
     }
-}
 
-impl AsrProvider for TinyAsrProvider {
-    fn name(&self) -> &str {
-        "tinyasr/0.1.0"
-    }
-
-    fn capabilities(&self) -> AsrCapabilities {
-        AsrCapabilities {
-            offline: true,
-            streaming: true,
-            word_timestamps: true,
-            confidence: false,
-        }
-    }
-
-    fn supported_languages(&self) -> Vec<Language> {
-        self.available
-            .iter()
-            .map(|code| Language::from_code(code))
-            .filter(|language| *language != Language::Auto)
-            .collect()
-    }
-
-    fn transcribe(
+    fn transcribe_streaming(
         &self,
         segment: &AudioSegment,
         language: Language,
+        codes: &[String],
         cancel: &CancellationToken,
         on_partial: &mut dyn FnMut(Transcription),
     ) -> VoiceResult<Transcription> {
-        if segment.sample_rate != tinyasr::SAMPLE_RATE {
-            return Err(VoiceError::Asr(format!(
-                "TinyASR requires 16000 Hz mono audio, received {}",
-                segment.sample_rate
-            )));
-        }
-        cancel.check()?;
-        let codes = self.language_codes(language)?;
         let code_refs: Vec<&str> = codes.iter().map(String::as_str).collect();
         let mut options = Options::default();
         options.beam = self.beam;
@@ -112,7 +100,6 @@ impl AsrProvider for TinyAsrProvider {
         let mut committed: Vec<Word> = Vec::new();
         let mut latest_partial: Vec<Word> = Vec::new();
         let mut detected = codes[0].clone();
-
         for chunk in segment.samples.chunks(5_120) {
             cancel.check()?;
             let events = session.push(chunk);
@@ -151,6 +138,86 @@ impl AsrProvider for TinyAsrProvider {
             &committed,
             &detected,
         ))
+    }
+
+    fn transcribe_finished(
+        &self,
+        segment: &AudioSegment,
+        language: Language,
+        code_refs: &[&str],
+        cancel: &CancellationToken,
+    ) -> VoiceResult<Transcription> {
+        let mut finished =
+            tinyasr::Transcription::new(&self.models, &segment.samples, code_refs, self.beam);
+        let mut committed = Vec::new();
+        while let Some(words) = finished.next() {
+            cancel.check()?;
+            committed.extend(words);
+        }
+        let detected = finished.lang().to_string();
+        cancel.check()?;
+        Ok(final_transcription(
+            segment,
+            language,
+            self.name(),
+            &committed,
+            &detected,
+        ))
+    }
+}
+
+impl AsrProvider for TinyAsrProvider {
+    fn name(&self) -> &str {
+        "tinyasr/0.1.0"
+    }
+
+    fn capabilities(&self) -> AsrCapabilities {
+        AsrCapabilities {
+            offline: true,
+            streaming: self.decode_mode == TinyAsrDecodeMode::Streaming,
+            word_timestamps: true,
+            confidence: false,
+        }
+    }
+
+    fn supported_languages(&self) -> Vec<Language> {
+        self.available
+            .iter()
+            .map(|code| Language::from_code(code))
+            .filter(|language| *language != Language::Auto)
+            .collect()
+    }
+
+    fn transcribe(
+        &self,
+        segment: &AudioSegment,
+        language: Language,
+        cancel: &CancellationToken,
+        on_partial: &mut dyn FnMut(Transcription),
+    ) -> VoiceResult<Transcription> {
+        if segment.sample_rate != tinyasr::SAMPLE_RATE {
+            return Err(VoiceError::Asr(format!(
+                "TinyASR requires 16000 Hz mono audio, received {}",
+                segment.sample_rate
+            )));
+        }
+        cancel.check()?;
+        let codes = self.language_codes(language)?;
+        let code_refs: Vec<&str> = codes.iter().map(String::as_str).collect();
+        let transcription = match self.decode_mode {
+            TinyAsrDecodeMode::Streaming => {
+                self.transcribe_streaming(segment, language, &codes, cancel, on_partial)?
+            }
+            TinyAsrDecodeMode::FinishedRecording => {
+                self.transcribe_finished(segment, language, &code_refs, cancel)?
+            }
+        };
+        if transcription.text.trim().is_empty() {
+            return Err(VoiceError::Asr(
+                "provider produced an empty final transcript".to_string(),
+            ));
+        }
+        Ok(transcription)
     }
 }
 
@@ -217,7 +284,8 @@ fn build_transcription(
         requested,
         provider.to_string(),
     );
-    transcription.detected_language = (detected_language != Language::Auto).then_some(detected_language);
+    transcription.detected_language =
+        (detected_language != Language::Auto).then_some(detected_language);
     transcription.words = timings;
     transcription.start_ms = segment.start_ms();
     transcription.end_ms = segment.end_ms();

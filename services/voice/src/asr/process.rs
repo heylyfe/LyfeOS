@@ -114,6 +114,7 @@ impl AsrProvider for ProcessAsrProvider {
         let completed = run_command(&self.executable, &arguments, cancel, self.timeout).map_err(
             |error| match error {
                 ProcessError::Cancelled => VoiceError::Cancelled,
+                error @ ProcessError::Timeout(_) => VoiceError::Timeout(error.to_string()),
                 other => VoiceError::Asr(other.to_string()),
             },
         )?;
@@ -223,6 +224,39 @@ mod tests {
             Err(VoiceError::Cancelled)
         ));
         assert!(started.elapsed() < Duration::from_millis(1_500));
+    }
+
+    #[test]
+    fn running_process_timeout_has_a_distinct_error() {
+        let provider = ProcessAsrProvider::new(
+            "test-asr",
+            "/bin/sh",
+            vec![
+                "-c".to_string(),
+                "exec sleep 2".to_string(),
+                "voice-test".to_string(),
+                "{audio}".to_string(),
+            ],
+            Duration::from_millis(20),
+        )
+        .unwrap();
+        let segment = AudioSegment {
+            id: 3,
+            samples: vec![0.0; 160],
+            sample_rate: 16_000,
+            start_sample: 0,
+            end_sample: 160,
+            reason: SegmentEndReason::EndOfStream,
+        };
+        assert!(matches!(
+            provider.transcribe(
+                &segment,
+                Language::English,
+                &CancellationToken::new(),
+                &mut |_| {},
+            ),
+            Err(VoiceError::Timeout(_))
+        ));
     }
 
     #[test]

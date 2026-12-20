@@ -11,12 +11,17 @@ use crate::vad::{AudioSegment, SegmentEndReason};
 use crate::wake_word::WakeWordDetector;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const BENCHMARK_SCHEMA_VERSION: &str = "1.0.0";
+
+pub fn duration_to_ms(duration: Duration) -> f64 {
+    duration.as_secs_f64() * 1000.0
+}
 pub const CORPUS_SCHEMA_VERSION: &str = "1.0.0";
 
 fn default_accuracy() -> bool {
@@ -180,6 +185,8 @@ impl BenchmarkReport {
                 features: [
                     ("native-audio", cfg!(feature = "native-audio")),
                     ("tinyasr-provider", cfg!(feature = "tinyasr-provider")),
+                    ("espeak-ng-provider", cfg!(feature = "espeak-ng-provider")),
+                    ("corpus-codecs", cfg!(feature = "corpus-codecs")),
                     ("rustpotter-provider", cfg!(feature = "rustpotter-provider")),
                 ]
                 .into_iter()
@@ -380,8 +387,10 @@ pub fn file_sha256(path: impl AsRef<Path>) -> VoiceResult<String> {
 }
 
 pub fn model_report(paths: &[PathBuf]) -> VoiceResult<Vec<ModelFileReport>> {
+    let mut seen = HashSet::new();
     paths
         .iter()
+        .filter(|path| seen.insert((*path).clone()))
         .map(|path| {
             let metadata = fs::metadata(path)?;
             if !metadata.is_file() {
@@ -448,12 +457,14 @@ pub fn benchmark_asr(
         }
         for repetition in 1..=options.repetitions {
             let mut trial = TrialReport::new(sample, repetition);
+            let audio_duration_ms = segment.duration_ms();
+            trial.audio_duration_ms = Some(audio_duration_ms);
             let before = sample_process_tree(std::process::id());
             let started = Instant::now();
             let mut first_partial_ms = None;
-            let mut on_partial = |_| {
-                if first_partial_ms.is_none() {
-                    first_partial_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
+            let mut on_partial = |transcription: crate::contract::Transcription| {
+                if first_partial_ms.is_none() && !transcription.text.trim().is_empty() {
+                    first_partial_ms = Some(duration_to_ms(started.elapsed()));
                 }
             };
             let result = provider.transcribe(
@@ -462,10 +473,13 @@ pub fn benchmark_asr(
                 &CancellationToken::new(),
                 &mut on_partial,
             );
-            let wall_time_ms = started.elapsed().as_secs_f64() * 1000.0;
+            let wall_time_ms = duration_to_ms(started.elapsed());
             let after = sample_process_tree(std::process::id());
             trial.wall_time_ms = Some(wall_time_ms);
             trial.first_partial_ms = first_partial_ms;
+            if audio_duration_ms > 0 {
+                trial.real_time_factor = Some(wall_time_ms / audio_duration_ms as f64);
+            }
             trial.resources = provider
                 .last_resource_usage()
                 .unwrap_or_else(|| current_resources(before, after));
@@ -512,7 +526,7 @@ pub fn benchmark_tts(
             let before = sample_process_tree(std::process::id());
             let started = Instant::now();
             let result = provider.synthesize(&request, &CancellationToken::new());
-            let wall_time_ms = started.elapsed().as_secs_f64() * 1000.0;
+            let wall_time_ms = duration_to_ms(started.elapsed());
             let after = sample_process_tree(std::process::id());
             trial.wall_time_ms = Some(wall_time_ms);
             trial.resources = provider
@@ -580,6 +594,8 @@ fn run_wake_trial(
     repetition: usize,
 ) -> TrialReport {
     let mut trial = TrialReport::new(sample, repetition);
+    let audio_duration_ms = segment.duration_ms();
+    trial.audio_duration_ms = Some(audio_duration_ms);
     detector.reset();
     let before = sample_process_tree(std::process::id());
     let started = Instant::now();
@@ -604,10 +620,13 @@ fn run_wake_trial(
             }
         }
     }
-    let wall_time_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let wall_time_ms = duration_to_ms(started.elapsed());
     let after = sample_process_tree(std::process::id());
     let expected = sample.expected_wake.unwrap_or(false);
     trial.wall_time_ms = Some(wall_time_ms);
+    if audio_duration_ms > 0 {
+        trial.real_time_factor = Some(wall_time_ms / audio_duration_ms as f64);
+    }
     trial.resources = current_resources(before, after);
     trial.wake_expected = Some(expected);
     trial.wake_detected = Some(detected);
@@ -653,7 +672,7 @@ fn load_segment(
     index: usize,
     sample_rate: u32,
 ) -> VoiceResult<AudioSegment> {
-    let audio = AudioData::read_wav(&sample.audio)?.resampled(sample_rate)?;
+    let audio = AudioData::read(&sample.audio)?.resampled(sample_rate)?;
     let samples = audio.to_mono();
     let frames = samples.len() as u64;
     Ok(AudioSegment {
@@ -842,6 +861,7 @@ fn linux_total_memory() -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contract::Transcription;
 
     #[test]
     fn wer_counts_insertions_substitutions_and_deletions() {
@@ -864,7 +884,135 @@ mod tests {
     fn percentile_uses_nearest_rank() {
         assert_eq!(percentile(vec![4.0, 1.0, 3.0, 2.0], 50.0), Some(2.0));
         assert_eq!(percentile(vec![4.0, 1.0, 3.0, 2.0], 95.0), Some(4.0));
+        let values: Vec<f64> = (1..=10).map(|value| value as f64).collect();
+        assert_eq!(percentile(values.clone(), 0.0), Some(1.0));
+        assert_eq!(percentile(values.clone(), 50.0), Some(5.0));
+        assert_eq!(percentile(values.clone(), 95.0), Some(10.0));
+        assert_eq!(percentile(values.clone(), 100.0), Some(10.0));
+        assert_eq!(percentile(values.clone(), -1.0), Some(1.0));
+        assert_eq!(percentile(values, 101.0), Some(10.0));
         assert_eq!(percentile(Vec::new(), 95.0), None);
+    }
+
+    #[test]
+    fn duration_conversion_uses_milliseconds_without_unit_scaling_errors() {
+        assert!((duration_to_ms(Duration::from_nanos(294)) - 0.000294).abs() < 1e-12);
+        assert!((duration_to_ms(Duration::new(1, 234_567_890)) - 1234.56789).abs() < 1e-9);
+        assert_eq!(duration_to_ms(Duration::from_micros(2_000)), 2.0);
+    }
+
+    #[test]
+    fn json_fields_match_their_duration_units_and_aggregate_formulas() {
+        let (_directory, path) = corpus_with_license("CC0-1.0");
+        let corpus = load_corpus(&path).unwrap();
+        let mut trial = TrialReport::new(&corpus.samples[0], 1);
+        trial.wall_time_ms = Some(12.5);
+        trial.first_partial_ms = Some(3.25);
+        trial.audio_duration_ms = Some(1_000);
+        trial.real_time_factor = Some(0.0125);
+        let value = serde_json::to_value(&trial).unwrap();
+        assert_eq!(value["wall_time_ms"], 12.5);
+        assert_eq!(value["first_partial_ms"], 3.25);
+        assert_eq!(value["audio_duration_ms"], 1_000);
+        assert_eq!(value["real_time_factor"], 0.0125);
+        assert!(value.get("wall_time_us").is_none());
+        assert!(value.get("first_partial_seconds").is_none());
+        let aggregate = serde_json::to_value(aggregate(&[trial])).unwrap();
+        assert_eq!(aggregate["wall_time_ms_p50"], 12.5);
+        assert_eq!(aggregate["wall_time_ms_p95"], 12.5);
+        assert_eq!(aggregate["first_partial_ms_p50"], 3.25);
+        assert_eq!(aggregate["mean_real_time_factor"], 0.0125);
+        let report = serde_json::to_value(BenchmarkReport::new(
+            "corpus-hash".to_string(),
+            Vec::new(),
+        ))
+        .unwrap();
+        assert!(report["created_at_unix_ms"].is_u64());
+        assert!(report.get("created_at_unix_seconds").is_none());
+    }
+
+    struct DelayedAsr;
+
+    impl AsrProvider for DelayedAsr {
+        fn name(&self) -> &str {
+            "delayed-test-asr"
+        }
+
+        fn capabilities(&self) -> crate::asr::AsrCapabilities {
+            crate::asr::AsrCapabilities {
+                offline: true,
+                streaming: true,
+                word_timestamps: false,
+                confidence: false,
+            }
+        }
+
+        fn supported_languages(&self) -> Vec<Language> {
+            vec![Language::English]
+        }
+
+        fn transcribe(
+            &self,
+            segment: &AudioSegment,
+            language: Language,
+            cancel: &CancellationToken,
+            on_partial: &mut dyn FnMut(Transcription),
+        ) -> VoiceResult<Transcription> {
+            let empty = Transcription::new(
+                segment.id,
+                String::new(),
+                language,
+                self.name().to_string(),
+            );
+            on_partial(empty);
+            std::thread::sleep(Duration::from_millis(2));
+            cancel.check()?;
+            let mut transcription = Transcription::new(
+                segment.id,
+                "test".to_string(),
+                language,
+                self.name().to_string(),
+            );
+            transcription.detected_language = Some(language);
+            on_partial(transcription.clone());
+            transcription.is_final = true;
+            Ok(transcription)
+        }
+    }
+
+    #[test]
+    fn delayed_asr_is_reported_in_milliseconds() {
+        let (_directory, path) = corpus_with_license("CC0-1.0");
+        let corpus = load_corpus(&path).unwrap();
+        let options = BenchmarkOptions {
+            repetitions: 1,
+            warmup: 0,
+            ..BenchmarkOptions::default()
+        };
+        let report = benchmark_asr(
+            &DelayedAsr,
+            &corpus,
+            &options,
+            ProviderReport::new(
+                "delayed-test-asr",
+                "asr_test",
+                serde_json::json!({}),
+                Vec::new(),
+                hardware_report(None),
+            ),
+        )
+        .unwrap();
+        let trial = &report.trials[0];
+        assert!(trial.wall_time_ms.unwrap() >= 2.0);
+        assert!(trial.first_partial_ms.unwrap() >= 2.0);
+        assert_eq!(trial.audio_duration_ms, Some(10));
+        assert_eq!(
+            trial.real_time_factor,
+            Some(trial.wall_time_ms.unwrap() / 10.0)
+        );
+        assert_eq!(report.aggregate.wall_time_ms_p50, trial.wall_time_ms);
+        assert_eq!(report.aggregate.first_partial_ms_p50, trial.first_partial_ms);
+        assert_eq!(report.aggregate.mean_real_time_factor, trial.real_time_factor);
     }
 
     fn corpus_with_license(license: &str) -> (tempfile::TempDir, PathBuf) {
@@ -904,6 +1052,15 @@ mod tests {
         assert_eq!(report.corpus_samples.len(), 1);
         assert!(report.corpus_samples[0].bytes > 0);
         assert_eq!(report.corpus_samples[0].license, "CC0-1.0");
+    }
+
+    #[test]
+    fn duplicate_model_paths_are_counted_once() {
+        let (_directory, path) = corpus_with_license("CC0-1.0");
+        let corpus = load_corpus(&path).unwrap();
+        let audio = corpus.samples[0].audio.clone();
+        let reports = model_report(&[audio.clone(), audio]).unwrap();
+        assert_eq!(reports.len(), 1);
     }
 
     #[test]

@@ -1,4 +1,5 @@
-lyfe-voice v0.1.0
+lyfe-voice v0.1.0 (/workspace/github__heylyfe__LyfeOS/services/voice)
+claxon v0.4.3
 cpal v0.18.2
 alsa v0.11.0
 alsa-sys v0.4.0
@@ -9,6 +10,21 @@ cfg-if v1.0.5
 libc v0.2.192
 dasp_sample v0.11.0
 libc v0.2.192
+espeak-ng v0.3.0
+bitflags v2.13.2
+espeak-ng-data-dict-en v0.3.0
+espeak-ng-data-dict-fr v0.3.0
+espeak-ng-data-phonemes v0.3.0
+thiserror v1.0.69
+thiserror-impl v1.0.69 (proc-macro)
+proc-macro2 v1.0.107
+unicode-ident v1.0.27
+quote v1.0.47
+proc-macro2 v1.0.107 (*)
+syn v2.0.119
+proc-macro2 v1.0.107 (*)
+quote v1.0.47 (*)
+unicode-ident v1.0.27
 half v2.4.1
 cfg-if v1.0.5
 num-traits v0.2.19
@@ -28,6 +44,17 @@ rand_distr v0.4.3
 num-traits v0.2.19 (*)
 rand v0.8.8 (*)
 hound v3.5.1
+ogg v0.9.2
+byteorder v1.5.1
+opus-decoder v0.1.1
+thiserror v2.0.21
+thiserror-impl v2.0.21 (proc-macro)
+proc-macro2 v1.0.107 (*)
+quote v1.0.47 (*)
+syn v3.0.10
+proc-macro2 v1.0.107 (*)
+quote v1.0.47 (*)
+unicode-ident v1.0.27
 rustpotter v3.0.2
 candle-core v0.2.2
 byteorder v1.5.1
@@ -125,27 +152,15 @@ safetensors v0.3.3
 serde v1.0.230
 serde_core v1.0.230
 serde_derive v1.0.230 (proc-macro)
-proc-macro2 v1.0.107
-unicode-ident v1.0.27
-quote v1.0.47
-proc-macro2 v1.0.107 (*)
-syn v3.0.10
 proc-macro2 v1.0.107 (*)
 quote v1.0.47 (*)
-unicode-ident v1.0.27
+syn v3.0.10 (*)
 serde_json v1.0.149
 itoa v1.0.19
 memchr v2.8.4
 serde_core v1.0.230
 zmij v1.0.23
-thiserror v1.0.69
-thiserror-impl v1.0.69 (proc-macro)
-proc-macro2 v1.0.107 (*)
-quote v1.0.47 (*)
-syn v2.0.119
-proc-macro2 v1.0.107 (*)
-quote v1.0.47 (*)
-unicode-ident v1.0.27
+thiserror v1.0.69 (*)
 zip v0.6.6
 byteorder v1.5.1
 crc32fast v1.5.6

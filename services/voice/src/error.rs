@@ -7,6 +7,7 @@ pub enum VoiceError {
     AudioInput(String),
     AudioOutput(String),
     Asr(String),
+    Language(String),
     Tts(String),
     WakeWord(String),
     Core(String),
@@ -14,6 +15,7 @@ pub enum VoiceError {
     Io(std::io::Error),
     Wav(hound::Error),
     Cancelled,
+    Timeout(String),
     QueueFull,
     Disconnected,
 }
@@ -35,6 +37,7 @@ impl ErrorInfo {
             VoiceError::AudioInput(_) => ("audio_input", true),
             VoiceError::AudioOutput(_) => ("audio_output", true),
             VoiceError::Asr(_) => ("asr", true),
+            VoiceError::Language(_) => ("language", true),
             VoiceError::Tts(_) => ("tts", true),
             VoiceError::WakeWord(_) => ("wake_word", true),
             VoiceError::Core(_) => ("core", true),
@@ -42,6 +45,7 @@ impl ErrorInfo {
             VoiceError::Io(_) => ("io", true),
             VoiceError::Wav(_) => ("wav", false),
             VoiceError::Cancelled => ("cancelled", true),
+            VoiceError::Timeout(_) => ("timeout", true),
             VoiceError::QueueFull => ("queue_full", true),
             VoiceError::Disconnected => ("disconnected", false),
         };
@@ -61,6 +65,7 @@ impl Display for VoiceError {
             Self::AudioInput(message) => write!(f, "audio input: {message}"),
             Self::AudioOutput(message) => write!(f, "audio output: {message}"),
             Self::Asr(message) => write!(f, "speech recognition: {message}"),
+            Self::Language(message) => write!(f, "language: {message}"),
             Self::Tts(message) => write!(f, "speech synthesis: {message}"),
             Self::WakeWord(message) => write!(f, "wake word: {message}"),
             Self::Core(message) => write!(f, "core adapter: {message}"),
@@ -68,6 +73,7 @@ impl Display for VoiceError {
             Self::Io(error) => write!(f, "I/O: {error}"),
             Self::Wav(error) => write!(f, "WAV: {error}"),
             Self::Cancelled => write!(f, "cancelled"),
+            Self::Timeout(message) => write!(f, "timeout: {message}"),
             Self::QueueFull => write!(f, "queue full"),
             Self::Disconnected => write!(f, "worker disconnected"),
         }

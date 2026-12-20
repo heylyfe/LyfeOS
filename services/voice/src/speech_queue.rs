@@ -7,7 +7,7 @@ use crate::io::AudioOutput;
 use crate::metrics::PipelineMetrics;
 use crate::tts::TtsProvider;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
@@ -83,15 +83,13 @@ impl SpeechQueue {
             .as_ref()
             .cloned()
             .ok_or(VoiceError::Disconnected)?;
-        match sender.try_send(SpeechCommand::Speak {
-            request,
-            generation,
-            cancel,
-        }) {
-            Ok(()) => Ok(()),
-            Err(TrySendError::Full(_)) => Err(VoiceError::QueueFull),
-            Err(TrySendError::Disconnected(_)) => Err(VoiceError::Disconnected),
-        }
+        sender
+            .send(SpeechCommand::Speak {
+                request,
+                generation,
+                cancel,
+            })
+            .map_err(|_| VoiceError::Disconnected)
     }
 
     pub fn cancel_all(&self) {
@@ -365,5 +363,58 @@ mod tests {
         let played = output.played();
         assert_eq!(played.len(), 1);
         assert_eq!(played[0].duration_ms(), 245);
+    }
+
+    #[test]
+    fn full_speech_queue_applies_backpressure() {
+        let (events, _) = mpsc::channel();
+        let output = Arc::new(MockAudioOutput::default());
+        let started = Arc::new(AtomicBool::new(false));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let queue = Arc::new(
+            SpeechQueue::start(
+                Arc::new(BlockingTts {
+                    inner: MockTtsProvider::default(),
+                    started: started.clone(),
+                    release: release.clone(),
+                }),
+                output.clone(),
+                None,
+                1,
+                events,
+                PipelineMetrics::default(),
+            )
+            .unwrap(),
+        );
+        for id in 1..=2 {
+            let mut request = TtsRequest::new(id, "speech".to_string(), Language::English);
+            request.interrupt_previous = false;
+            queue.speak(request).unwrap();
+            if id == 1 {
+                let deadline = Instant::now() + Duration::from_secs(1);
+                while !started.load(Ordering::Acquire) {
+                    assert!(Instant::now() < deadline, "TTS worker did not start");
+                    thread::yield_now();
+                }
+            }
+        }
+        let third_finished = Arc::new(AtomicBool::new(false));
+        let sender = Arc::clone(&queue);
+        let finished = Arc::clone(&third_finished);
+        let handle = thread::spawn(move || {
+            let mut request = TtsRequest::new(3, "third".to_string(), Language::English);
+            request.interrupt_previous = false;
+            sender.speak(request).unwrap();
+            finished.store(true, Ordering::Release);
+        });
+        thread::sleep(Duration::from_millis(20));
+        assert!(!third_finished.load(Ordering::Acquire));
+        let (lock, condition) = &*release;
+        *lock.lock().expect("test gate lock") = true;
+        condition.notify_all();
+        handle.join().unwrap();
+        queue.shutdown();
+        assert!(third_finished.load(Ordering::Acquire));
+        assert_eq!(output.played().len(), 3);
     }
 }

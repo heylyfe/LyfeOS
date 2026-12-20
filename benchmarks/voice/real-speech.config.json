@@ -1,0 +1,32 @@
+{
+  "corpus": "real-speech.corpus.json",
+  "output": "results/linux-real-speech.json",
+  "options": {
+    "repetitions": 5,
+    "warmup": 1,
+    "sample_rate": 16000,
+    "include_transcripts": true,
+    "voice": null
+  },
+  "gpu_model": null,
+  "notes": [
+    "REAL SPEECH, LIMITED SAMPLE: one LibriSpeech English clip and one Multilingual LibriSpeech French clip, both CC BY 4.0; results are not representative accuracy estimates.",
+    "TinyASR uses separate pinned English and French models with explicit language routing and the finished-recording decoder; no automatic language identification is claimed.",
+    "eSpeak NG produces real but robotic formant speech; these trials measure synthesis latency/resources, not naturalness, intelligibility, or listener preference.",
+    "Hardware is the recorded Linux container, not the owner's Ryzen/Radeon Windows machine; GPU metrics are not collected.",
+    "RSS and CPU are sampled as documented; model files and audio remain outside Git and are verified by fetch-assets.sh."
+  ],
+  "tinyasr": [
+    {
+      "name": "tinyasr-0.1.0-en-fr",
+      "model": "../../target/voice-models/en-ru-uk.tzf",
+      "french_model": "../../target/voice-models/fr-de.tzf",
+      "vad": "../../target/voice-models/silero_vad.onnx",
+      "threads": 2,
+      "beam": 4,
+      "decode_mode": "finished_recording",
+      "models": []
+    }
+  ],
+  "espeak_tts": true
+}

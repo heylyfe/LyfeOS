@@ -1,6 +1,8 @@
 use lyfe_voice::asr::{AsrProvider, MockAsrProvider, ProcessAsrProvider};
 #[cfg(feature = "tinyasr-provider")]
-use lyfe_voice::asr::TinyAsrProvider;
+use lyfe_voice::asr::{LanguageAsrRouter, TinyAsrDecodeMode, TinyAsrProvider};
+#[cfg(feature = "espeak-ng-provider")]
+use lyfe_voice::tts::EspeakNgProvider;
 #[cfg(feature = "native-audio")]
 use lyfe_voice::cpal_io::{CpalAudioInput, CpalAudioOutput};
 use lyfe_voice::contract::{Language, VoiceEvent};
@@ -34,9 +36,12 @@ struct Args {
     asr_executable: Option<PathBuf>,
     asr_args: Vec<String>,
     tinyasr_model: Option<PathBuf>,
+    tinyasr_fr_model: Option<PathBuf>,
     tinyasr_vad: Option<PathBuf>,
+    tinyasr_finished: bool,
     tts_executable: Option<PathBuf>,
     tts_args: Vec<String>,
+    espeak_tts: bool,
     voice: Option<String>,
     wake_model: Option<PathBuf>,
     wake_name: Option<String>,
@@ -88,6 +93,7 @@ fn run() -> VoiceResult<()> {
         CaptureMode::Continuous
     };
     config.language = language;
+    config.barge_in = args.microphone;
     let core: Arc<dyn CoreAdapter> = Arc::new(MockCoreAdapter::new().with_voice(args.voice.clone()));
     let pipeline = Arc::new(VoicePipeline::new(
         config,
@@ -108,7 +114,7 @@ fn run() -> VoiceResult<()> {
         });
         eprintln!("Microphone active; press Enter to stop.");
     }
-    if uses_mock_asr(&args) {
+    if args.text.is_none() && uses_mock_asr(&args) {
         eprintln!("DEMO ONLY: mock ASR transcript; no recognition model is running.");
     }
     if uses_mock_tts(&args) {
@@ -163,12 +169,26 @@ fn make_asr(args: &Args) -> VoiceResult<Arc<dyn AsrProvider>> {
     if let (Some(model), Some(vad)) = (&args.tinyasr_model, &args.tinyasr_vad) {
         #[cfg(feature = "tinyasr-provider")]
         {
-            return Ok(Arc::new(TinyAsrProvider::load(
-                model,
-                vad,
-                args.threads,
-                args.beam,
-            )?));
+            let decode_mode = if args.tinyasr_finished {
+                TinyAsrDecodeMode::FinishedRecording
+            } else {
+                TinyAsrDecodeMode::Streaming
+            };
+            let english: Arc<dyn AsrProvider> = Arc::new(
+                TinyAsrProvider::load(model, vad, args.threads, args.beam)?
+                    .with_decode_mode(decode_mode),
+            );
+            if let Some(french_model) = &args.tinyasr_fr_model {
+                let french: Arc<dyn AsrProvider> = Arc::new(
+                    TinyAsrProvider::load(french_model, vad, args.threads, args.beam)?
+                        .with_decode_mode(decode_mode),
+                );
+                return Ok(Arc::new(LanguageAsrRouter::new(vec![
+                    (Language::English, english),
+                    (Language::French, french),
+                ])?));
+            }
+            return Ok(english);
         }
         #[cfg(not(feature = "tinyasr-provider"))]
         {
@@ -195,6 +215,18 @@ fn make_asr(args: &Args) -> VoiceResult<Arc<dyn AsrProvider>> {
 }
 
 fn make_tts(args: &Args) -> VoiceResult<Arc<dyn TtsProvider>> {
+    if args.espeak_tts {
+        #[cfg(feature = "espeak-ng-provider")]
+        {
+            return Ok(Arc::new(EspeakNgProvider::new()?));
+        }
+        #[cfg(not(feature = "espeak-ng-provider"))]
+        {
+            return Err(VoiceError::InvalidConfig(
+                "eSpeak NG requires rebuilding with --features espeak-ng-provider".to_string(),
+            ));
+        }
+    }
     if let Some(executable) = &args.tts_executable {
         return Ok(Arc::new(ProcessTtsProvider::new(
             "native-process-tts",
@@ -301,11 +333,13 @@ fn list_devices() -> VoiceResult<()> {
 }
 
 fn uses_mock_asr(args: &Args) -> bool {
-    args.asr_executable.is_none() && args.tinyasr_model.is_none()
+    args.asr_executable.is_none()
+        && args.tinyasr_model.is_none()
+        && args.tinyasr_fr_model.is_none()
 }
 
 fn uses_mock_tts(args: &Args) -> bool {
-    args.tts_executable.is_none()
+    args.tts_executable.is_none() && !args.espeak_tts
 }
 
 fn validate(args: &Args) -> VoiceResult<()> {
@@ -324,7 +358,9 @@ fn validate(args: &Args) -> VoiceResult<()> {
             "--text cannot be combined with audio input".to_string(),
         ));
     }
-    if args.asr_executable.is_some() && args.tinyasr_model.is_some() {
+    if args.asr_executable.is_some()
+        && (args.tinyasr_model.is_some() || args.tinyasr_fr_model.is_some())
+    {
         return Err(VoiceError::InvalidConfig(
             "choose one ASR provider".to_string(),
         ));
@@ -334,9 +370,31 @@ fn validate(args: &Args) -> VoiceResult<()> {
             "TinyASR requires both --tinyasr-model and --tinyasr-vad".to_string(),
         ));
     }
+    if args.tinyasr_fr_model.is_some() && args.tinyasr_model.is_none() {
+        return Err(VoiceError::InvalidConfig(
+            "--tinyasr-fr-model requires --tinyasr-model for English".to_string(),
+        ));
+    }
+    if args.tinyasr_finished && args.tinyasr_model.is_none() {
+        return Err(VoiceError::InvalidConfig(
+            "--tinyasr-finished requires --tinyasr-model".to_string(),
+        ));
+    }
+    if args.tinyasr_model.is_some()
+        && args.language.unwrap_or(Language::Auto) == Language::Auto
+    {
+        return Err(VoiceError::InvalidConfig(
+            "TinyASR requires --language en or fr; automatic language identification is not configured".to_string(),
+        ));
+    }
     if args.asr_executable.is_none() && !args.asr_args.is_empty() {
         return Err(VoiceError::InvalidConfig(
             "--asr-arg requires --asr-executable".to_string(),
+        ));
+    }
+    if args.tts_executable.is_some() && args.espeak_tts {
+        return Err(VoiceError::InvalidConfig(
+            "choose either --tts-executable or --espeak-tts".to_string(),
         ));
     }
     if args.tts_executable.is_none() && !args.tts_args.is_empty() {
@@ -344,7 +402,7 @@ fn validate(args: &Args) -> VoiceResult<()> {
             "--tts-arg requires --tts-executable".to_string(),
         ));
     }
-    if args.tts_executable.is_some()
+    if (args.tts_executable.is_some() || args.espeak_tts)
         && args.language.unwrap_or(Language::Auto) == Language::Auto
     {
         return Err(VoiceError::InvalidConfig(
@@ -401,6 +459,10 @@ fn parse_args() -> VoiceResult<Option<Args>> {
             "--tinyasr-model" => {
                 args.tinyasr_model = Some(PathBuf::from(value("--tinyasr-model")?));
             }
+            "--tinyasr-fr-model" => {
+                args.tinyasr_fr_model = Some(PathBuf::from(value("--tinyasr-fr-model")?));
+            }
+            "--tinyasr-finished" => args.tinyasr_finished = true,
             "--tinyasr-vad" => {
                 args.tinyasr_vad = Some(PathBuf::from(value("--tinyasr-vad")?));
             }
@@ -408,6 +470,7 @@ fn parse_args() -> VoiceResult<Option<Args>> {
                 args.tts_executable = Some(PathBuf::from(value("--tts-executable")?));
             }
             "--tts-arg" => args.tts_args.push(value("--tts-arg")?),
+            "--espeak-tts" => args.espeak_tts = true,
             "--voice" => args.voice = Some(value("--voice")?),
             "--wake-model" => args.wake_model = Some(PathBuf::from(value("--wake-model")?)),
             "--wake-name" => args.wake_name = Some(value("--wake-name")?),
@@ -448,7 +511,7 @@ fn numbered_path(path: &PathBuf, index: usize) -> PathBuf {
 
 fn print_help() {
     println!("voice-demo [OPTIONS]\n\
-        --input FILE.wav          Run file → VAD → ASR → mock Core → TTS → output\n\
+        --input FILE              WAV/FLAC/Opus → VAD → ASR → mock Core → TTS → output\n\
         --microphone             Capture the default microphone (native-audio feature)\n\
         --text TEXT              Send text directly to the Core contract\n\
         --language auto|en|fr    Requested language (default auto)\n\
@@ -458,10 +521,13 @@ fn print_help() {
         --playback               Use the default audio output (native-audio feature)\n\
         --asr-executable PATH    Trusted native ASR executable\n\
         --asr-arg ARG            ASR argument; supports {{audio}}, {{language}}, {{output}}\n\
-        --tinyasr-model FILE     TinyASR .tzf model (tinyasr-provider feature)\n\
+        --tinyasr-model FILE     TinyASR English .tzf model (tinyasr-provider feature)\n\
+        --tinyasr-fr-model FILE  Optional separate TinyASR French .tzf model\n\
+        --tinyasr-finished       Use finished-recording decoder instead of streaming\n\
         --tinyasr-vad FILE       Silero VAD .onnx model\n\
         --tts-executable PATH    Trusted native TTS executable\n\
         --tts-arg ARG            TTS argument; supports {{text}}, {{language}}, {{voice}}, {{output}}\n\
+        --espeak-tts             Real offline English/French TTS (espeak-ng-provider feature)\n\
         --wake-model FILE        Rustpotter model (rustpotter-provider feature)\n\
         --list-devices           Enumerate CPAL devices\n\
         --threads N              TinyASR worker threads (default 2)\n\

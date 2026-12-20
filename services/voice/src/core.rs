@@ -93,6 +93,7 @@ impl CoreAdapter for MockCoreAdapter {
         let mut request = TtsRequest::new(request_id, text, language);
         request.segment_id = Some(transcription.segment_id);
         request.voice = self.voice.clone();
+        request.interrupt_previous = false;
         Ok(CoreDirective::Speak(request))
     }
 }

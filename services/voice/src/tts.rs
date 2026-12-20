@@ -7,6 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[cfg(feature = "espeak-ng-provider")]
+mod espeak;
+#[cfg(feature = "espeak-ng-provider")]
+pub use espeak::EspeakNgProvider;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TtsCapabilities {
     pub offline: bool,
@@ -197,6 +202,7 @@ impl TtsProvider for ProcessTtsProvider {
 fn map_process_error(error: ProcessError) -> VoiceError {
     match error {
         ProcessError::Cancelled => VoiceError::Cancelled,
+        error @ ProcessError::Timeout(_) => VoiceError::Timeout(error.to_string()),
         other => VoiceError::Tts(other.to_string()),
     }
 }
@@ -204,7 +210,7 @@ fn map_process_error(error: ProcessError) -> VoiceError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::process::TempDirectory;
+    use crate::process::{ProcessError, TempDirectory};
 
     #[test]
     fn process_arguments_are_not_shell_interpreted() {
@@ -252,6 +258,14 @@ mod tests {
             .unwrap();
         assert_eq!(audio.samples.len(), 3);
         assert!(provider.last_resource_usage().is_some());
+    }
+
+    #[test]
+    fn process_timeout_maps_to_a_distinct_error() {
+        assert!(matches!(
+            map_process_error(ProcessError::Timeout(Duration::from_millis(20))),
+            VoiceError::Timeout(_)
+        ));
     }
 
     #[test]

@@ -1,204 +1,237 @@
-# JARVIS voice ↔ Core API contract v1.0.0
+# JARVIS voice ↔ Core API — canonical contract 1
 
-Status: proposed stable interface for Core-agent review. At the 2026-12-20 audit, no `Jarvis` branch or Core implementation was visible in the remote refs or open PRs. This document is the coordination artifact; it is not evidence that the Core agent has accepted the contract.
+Status: proposed canonical interface, assessed 2026-12-20 against [Core PR #13](https://github.com/heylyfe/LyfeOS/pull/13) at `bac868a597242255a6d55ce7b4e65b336a982395`.
 
-The Rust traits are in `services/voice/src/core.rs`, `asr/mod.rs`, `tts.rs`, `io.rs`, and `wake_word.rs`. JSON types are in `services/voice/src/contract.rs`. `VOICE_CONTRACT_VERSION` is `1.0.0`.
+**Canonical ID: `JARVIS-VOICE-CONTRACT 1`.** PR #13's executable Rust types are authoritative where its prose differs. The voice-side mirror and adapters are in `services/voice/src/core_contract.rs` and `core_contract/{asr,tts}.rs`.
 
-## Design rules
+This is not a claim that Core has accepted the contract or that the two crates have been built together. See the [complete compatibility report](JARVIS-VOICE-COMPATIBILITY-pr13.md) for every difference and remaining blocker.
 
-- Voice supplies events and speech requests, not permission to execute actions.
-- Core remains responsible for intent routing, policy, approvals, tool execution, and verification.
-- All providers are local/offline by default. No automatic cloud fallback is permitted.
-- English (`en`), French (`fr`), and automatic selection (`auto`) are explicit. Unsupported languages must return an error, not silent translation.
-- Nullable confidence fields mean “not supplied by this provider”; they must not be replaced with invented values.
-- Raw audio is not included in events and is not retained by default.
+## 1. Ownership and transport
 
-## Envelope
+- Voice owns microphone capture, wake word/VAD, ASR, TTS, audio conversion and playback.
+- Core owns text interpretation, policy, approvals, tool execution, response text and verification.
+- Voice input never grants permission to execute an action.
+- The initial boundary is in-process Rust traits. A later process boundary requires authenticated per-user IPC and must reject remote callers.
+- Core must not retain raw audio or screenshots. Voice file input, explicit WAV output and benchmark assets are separate from Core retention.
 
-Every UI/Core event has one `direction` and one `type`:
+## 2. Language rules
 
-```json
-{
-  "direction": "input",
-  "type": "listening_started",
-  "contract_version": "1.0.0",
-  "mode": "continuous"
-}
+Canonical `Language` JSON values are exactly:
+
+```text
+unknown | en | fr
 ```
 
-`direction` is `input` or `output`. Input types are `listening_started`, `listening_stopped`, `wake_word`, `segment_started`, `transcription_partial`, `transcription_final`, `cancelled`, and `error`. Output types are `synthesis_started`, `playback_started`, `playback_finished`, `cancelled`, and `error`.
+`auto` is **not** a canonical `Language` value. PR #13's prose mentions `auto`, but its executable `Language` enum does not.
 
-`listening_started.mode` is `continuous`, `push_to_talk`, or `wake_word`. `listening_stopped.reason` is diagnostic text such as `capture_ended` or `cancelled`.
+The legacy provider API may accept local `auto`. Before producing a canonical final transcript:
 
-## Voice input events
+1. Use provider-detected `en`/`fr` when available.
+2. Otherwise use an explicitly configured `en`/`fr`.
+3. Otherwise emit `unknown` and a visible language error on final validation. Never send literal `auto` to Core and never silently translate.
 
-### Wake word
+TTS requires `en` or `fr`; `unknown` is rejected. Nullable confidence means “not supplied”; no confidence value may be invented.
 
-```json
-{
-  "direction": "input",
-  "type": "wake_word",
-  "contract_version": "1.0.0",
-  "event": {
-    "name": "jarvis",
-    "score": 0.82,
-    "timestamp_ms": 12340
-  }
-}
-```
-
-The score is provider-specific. It is not a calibrated probability.
-
-### Segment start
-
-```json
-{
-  "direction": "input",
-  "type": "segment_started",
-  "contract_version": "1.0.0",
-  "segment_id": 42,
-  "start_ms": 12110
-}
-```
-
-### Partial and final transcription
-
-```json
-{
-  "direction": "input",
-  "type": "transcription_final",
-  "contract_version": "1.0.0",
-  "transcription": {
-    "contract_version": "1.0.0",
-    "segment_id": 42,
-    "text": "Ouvrir l’explorateur",
-    "language": "fr",
-    "detected_language": "fr",
-    "language_confidence": null,
-    "confidence": null,
-    "words": [
-      {
-        "text": "Ouvrir",
-        "start_ms": 12220,
-        "end_ms": 12480,
-        "confidence": null
-      }
-    ],
-    "start_ms": 12110,
-    "end_ms": 14210,
-    "is_final": true,
-    "provider": "tinyasr/0.1.0"
-  }
-}
-```
-
-| Field | Meaning |
-|---|---|
-| `segment_id` | Monotonic ID for one captured segment; text input uses a separate high ID range |
-| `text` | Current partial hypothesis or final transcript |
-| `language` | Requested language: `en`, `fr`, or `auto` |
-| `detected_language` | Provider-selected language, or `null` when unavailable |
-| `language_confidence` | Provider language-score metadata, or `null` |
-| `confidence` | Overall recognition confidence, or `null` |
-| `words` | Available word text/timings; empty when unsupported |
-| `start_ms`, `end_ms` | Segment bounds on the capture timeline; text input uses zero |
-| `is_final` | `false` for partials and `true` for final results |
-| `provider` | Provider name and version where available |
-
-Partial text can change. Final text for a segment is emitted once by the pipeline. `send_partials_to_core` is false by default; enabling it lets Core handle partial events on the processing worker.
-
-### Cancellation and errors
-
-```json
-{
-  "direction": "input",
-  "type": "cancelled",
-  "contract_version": "1.0.0",
-  "segment_id": 42,
-  "reason": "transcription cancelled"
-}
-```
-
-```json
-{
-  "direction": "input",
-  "type": "error",
-  "contract_version": "1.0.0",
-  "error": {
-    "code": "audio_input",
-    "message": "audio input: capture queue overflow; audio was dropped",
-    "segment_id": null,
-    "recoverable": true
-  }
-}
-```
-
-Error codes are `invalid_config`, `audio_input`, `audio_output`, `asr`, `tts`, `wake_word`, `core`, `model`, `io`, `wav`, `cancelled`, `queue_full`, and `disconnected`.
-
-## Core adapter
+## 3. Speech-to-text structures
 
 ```rust
-pub trait CoreAdapter: Send + Sync {
-    fn name(&self) -> &str;
-    fn handle_event(
-        &self,
-        event: &VoiceInputEvent,
+pub struct VoiceSession {
+    pub session_id: u64,
+    pub requested_language: Option<Language>,
+    pub streaming: bool,
+    pub wake_word_enabled: bool,
+    pub push_to_talk: bool,
+}
+
+pub struct AudioFrame<'a> {
+    pub session_id: u64,
+    pub sequence: u64,
+    pub timestamp_ms: u64,
+    pub sample_rate_hz: u32,
+    pub channels: u16,
+    pub samples: &'a [i16],
+}
+
+pub struct TranscriptionResult {
+    pub session_id: u64,
+    pub segment_id: u64,
+    pub text: String,
+    pub language: Language,
+    pub language_confidence: Option<f32>,
+    pub is_final: bool,
+    pub start_ms: u64,
+    pub end_ms: u64,
+}
+
+pub enum TranscriptionEvent {
+    Partial(TranscriptionResult),
+    Final(TranscriptionResult),
+    Cancelled { session_id: u64, segment_id: u64 },
+    Error {
+        session_id: u64,
+        segment_id: Option<u64>,
+        category: String,
+        message: String,
+    },
+}
+```
+
+The integrating session owner defines the timestamp origin. `start_ms <= end_ms` is required. Overall recognition confidence, word timings, provider name and detected-language metadata from the legacy provider schema do not cross this canonical boundary.
+
+### Trait
+
+```rust
+pub trait SpeechToText: Send {
+    fn start_session(&mut self, session: VoiceSession, cancel: &CancellationToken)
+        -> VoiceResult<()>;
+    fn push_audio(&mut self, frame: AudioFrame<'_>, cancel: &CancellationToken)
+        -> VoiceResult<Vec<TranscriptionEvent>>;
+    fn finish_session(&mut self, session_id: u64, cancel: &CancellationToken)
+        -> VoiceResult<Vec<TranscriptionEvent>>;
+    fn cancel_session(&mut self, session_id: u64) -> VoiceResult<()>;
+}
+```
+
+A direct Core integration must map Core's `CancelToken`, `CoreError` and `Result` to the voice implementation's types explicitly.
+
+### Validation and ordering
+
+Canonical frame validation rejects:
+
+- session ID, sample rate or channel count equal to zero;
+- empty samples or more than 1,000,000 samples;
+- a sample count not divisible by the channel count.
+
+The initial output of the voice conversion stage is mono, 16 kHz, signed 16-bit PCM. `ContractSpeechToText` also accepts other valid input rates/channel counts and performs resampling/downmixing before its 16 kHz VAD.
+
+Sequence numbers must be **strictly increasing** within a session. Unknown sessions, duplicate sequences and regressions are errors. `AudioFrame.timestamp_ms` is mirrored but currently unused by the voice adapter; transcript bounds come from the VAD sample timeline, and clock/timestamp mapping remains integration work. Each segment may produce at most one accepted final. Final delivery must be serialized per session so a second final is not sent until the previous Core callback returns.
+
+A final transcript is accepted for Core routing only when:
+
+- `is_final` is true;
+- session and segment IDs are nonzero and belong to the active session;
+- trimmed text is nonempty;
+- language is `en` or `fr`;
+- language confidence, when present, is finite and in `0.0..=1.0`;
+- timestamps are ordered;
+- the `(session_id, segment_id)` final has not already been accepted.
+
+Partial results are callbacks only and never reach the command router. ASR failure or an empty final must not become an empty user command.
+
+### Voice adapter status
+
+`ContractSpeechToText` implements session start/push/finish/cancel, bounded i16 frame validation, strict sequence checks, i16→f32 conversion, 16 kHz conversion, mono downmixing, VAD segmentation, partial/final/cancel/error events, and final metadata validation.
+
+`wake_word_enabled` and `push_to_talk` are mirrored session fields, but capture-gate orchestration is not implemented by this standalone adapter. Duplicate-final tracking across delivered Core callbacks and direct Core crate integration remain open.
+
+## 4. Text-to-speech structures
+
+```rust
+pub struct SpeechRequest {
+    pub utterance_id: u64,
+    pub session_id: u64,
+    pub text: String,
+    pub language: Language,
+    pub voice_id: Option<String>,
+    pub interruptible: bool,
+}
+
+pub enum SpeechEvent {
+    Started { utterance_id: u64 },
+    AudioChunk {
+        utterance_id: u64,
+        sequence: u64,
+        sample_rate_hz: u32,
+        channels: u16,
+        pcm_i16: Vec<i16>,
+    },
+    Finished { utterance_id: u64 },
+    Cancelled { utterance_id: u64 },
+}
+
+pub trait TextToSpeech: Send {
+    fn speak(
+        &mut self,
+        request: SpeechRequest,
         cancel: &CancellationToken,
-    ) -> VoiceResult<CoreDirective>;
-}
-
-pub enum CoreDirective {
-    None,
-    Speak(TtsRequest),
-    CancelSpeech { reason: String },
+        sink: &mut dyn FnMut(SpeechEvent),
+    ) -> VoiceResult<()>;
+    fn cancel_speech(&mut self, utterance_id: u64) -> VoiceResult<()>;
 }
 ```
 
-Core implementations must be thread-safe and return promptly. Normal audio events are handled on the processing worker, not the real-time capture callback. `submit_text` calls the adapter on its caller thread. A slow Core implementation can therefore apply backpressure to segment processing; bounded queues drop and report overflow instead of blocking microphone capture indefinitely.
+Requirements:
 
-`MockCoreAdapter` only produces an English/French echo response. It performs no action and is the documented fallback until Core is ready.
+- Utterance and session IDs are nonzero; trimmed text is nonempty. Utterance IDs must be unique within the session, including completed utterances. The adapter rejects duplicate active IDs only, so Core must track completed IDs.
+- Audio chunks are ordered from sequence zero and use mono, 16 kHz, signed 16-bit PCM.
+- Voice converts provider sample rates/channel layouts; Core supplies text, never audio device access.
+- `interruptible` declares whether the utterance may be interrupted; it is not the legacy queue's `interrupt_previous` command.
+- `SpeechEvent` has no `Error` variant. Synthesis/conversion failures return `Err`; UI error presentation must be defined by the integration.
 
-## TTS request
+### Voice adapter status and streaming limit
 
-```json
-{
-  "contract_version": "1.0.0",
-  "request_id": 7,
-  "segment_id": 42,
-  "text": "J’ai bien reçu : Ouvrir l’explorateur",
-  "language": "fr",
-  "voice": "estelle",
-  "interrupt_previous": true
-}
+`ContractTextToSpeech` validates requests, maps voice/language, emits `Started`, resamples complete provider output to mono 16 kHz, emits ordered i16 chunks, and emits `Finished` or `Cancelled`. It supports per-utterance child tokens and `cancel_interruptible`.
+
+**The current adapter is not true first-audio streaming.** Providers finish synthesis before chunking begins. Cancellation is checked before/after synthesis and between chunks, and depends on provider cooperation during synthesis. The adapter does not own or stop a separate Core audio player.
+
+Because the mirrored traits use `&mut self`, concurrent `cancel_speech`/`cancel_session` calls cannot currently be made while the same adapter is mutably borrowed. In-flight cancellation currently relies on the external cancellation token and provider support. Actual concurrent barge-in, pending-confirmation cancellation and physical playback stop remain integration work.
+
+## 5. Errors and cancellation
+
+Canonical voice error categories are exactly:
+
+```text
+audio | asr | language | cancelled | timeout | tts | busy | internal
 ```
 
-- `request_id` is unique within the producing Core adapter instance.
-- `segment_id` links speech to the source segment when applicable.
-- `language` must be `en` or `fr` for synthesis; `auto` is rejected.
-- `voice` is optional and provider-specific. No voice cloning or impersonation is implied.
-- Text is limited to 8,000 Unicode scalar values and must not be empty.
-- `interrupt_previous: true` invalidates active and queued older speech before enqueueing the new request. `false` uses the bounded FIFO queue.
+Current voice mapping:
 
-## Audio output events
+| Voice error | Canonical category |
+|---|---|
+| `AudioInput`, `Io`, `Wav` | `audio` |
+| `Asr`, `Model` | `asr` |
+| `Language` | `language` |
+| `Cancelled` | `cancelled` |
+| `Timeout` | `timeout` |
+| `AudioOutput`, `Tts` | `tts` |
+| `QueueFull` | `busy` |
+| `InvalidConfig`, `WakeWord`, `Core`, `Disconnected` | `internal` |
 
-`synthesis_started` and `playback_started` include `request_id`. `playback_started` also includes `sample_rate` and `duration_ms`. `playback_finished` and `cancelled` include `request_id`. Output `error` additionally contains the structured `ErrorInfo`.
+This mapping is context-free and needs integration tests for edge cases. Core's own `CoreError::category()` values are a different layer and require deliberate mapping; they must not be silently rewritten as provider failures.
 
-The current process TTS adapter returns complete WAV audio, so it does not emit true first-audio streaming events. `PlaybackStarted` means synthesized audio is about to be sent to the output provider, not that the first sample has already been heard.
+Cancellation is cooperative. `cancel_session` invalidates subsequent work for that session, and `cancel_speech` signals the matching utterance. Already returned events cannot be retracted, and cancellation never rolls back an already committed external side effect. Core must report actual execution and verification state.
 
-## Cancellation and shutdown
+A global physical stop control and authenticated Core IPC are not implemented.
 
-- `CancellationToken` is cooperative. Native child processes are killed on cancellation; TinyASR checks between audio chunks; CPAL playback checks on its control thread.
-- `VoicePipeline::cancel` stops capture and invalidates current speech.
-- `SpeechQueue::cancel_all` advances a generation counter, preventing stale queued requests from starting.
-- `VoicePipeline::drain_speech` and normal end-of-capture shutdown drain accepted work. Dropping the queue cancels instead.
-- A `VoicePipeline` run is one-shot. Create a new pipeline for a new capture session after shutdown.
-- A global physical stop hotkey and authenticated Core IPC are not implemented in this branch.
+## 6. Backpressure and threading
 
-## Versioning and integration
+- Canonical calls and callbacks are synchronous and ordered. The integration owns worker threads and UI marshalling.
+- Audio, Core-event and speech queues must be bounded. Slow Core/callback consumers must apply backpressure rather than grow queues without limit.
+- The legacy pipeline's bounded segment and speech submission now blocks instead of dropping work when full.
+- Real-time CPAL capture uses a bounded try-send queue and reports overflow; it must not block the OS audio callback indefinitely.
+- Final Core delivery must be serialized per session. Actual Core callback behavior has not yet been integration-tested.
 
-1. Core implements `CoreAdapter` without changing the voice branch.
-2. Core validates `contract_version` and rejects unknown required fields.
-3. Add contract round-trip tests for every event used by Core.
-4. Test final/partial ordering, empty transcripts, `auto` language, unsupported language, cancellation, queue overflow, and TTS interruption.
-5. Keep action execution and approvals in Core; do not add shell or automation directives to this voice contract.
-6. Breaking field/type changes require a new major version. Additive optional fields may use a minor version with explicit default handling.
+## 7. Legacy UI/provider schema
+
+`services/voice/src/contract.rs` retains `VOICE_CONTRACT_VERSION = 1.0.0` for legacy diagnostics. Its direction/type envelopes include listening, wake-word, segment-start, partial/final transcription, synthesis/playback, cancellation and error events.
+
+These envelopes are **not** canonical Core messages. The legacy pipeline sends partials and UI-only wake/segment-start events only to diagnostics, not to its Core adapter. Legacy `request_id`/`segment_id`/`voice`/`interrupt_previous` TTS fields likewise do not replace canonical `utterance_id`/`session_id`/`voice_id`/`interruptible`.
+
+## 8. Integration and verification gate
+
+Before calling integration complete:
+
+1. Build against Core and map cancellation/errors explicitly.
+2. Define session ownership, timestamp origin, duplicate-final tracking and per-session callback serialization.
+3. Test English/French partial and final transcripts, accents and technical names.
+4. Test unsupported language, empty finals, sequence gaps/duplicates and duplicate finals.
+5. Test cancellation before/during ASR, Core execution and TTS; test barge-in and confirmation behavior.
+6. Test ASR/TTS errors, timeout/busy mapping, callback backpressure and actual playback stop.
+7. Prove Core retains no raw audio; add authenticated IPC and a physical stop before deployment.
+8. Run physical Windows microphone/playback tests and owner-hardware resource/latency measurements.
+
+Real TinyASR/eSpeak file demonstrations and limited Linux measurements exist, but they do not satisfy the direct-Core, wake-word, physical-device, Windows-runtime or representative-accuracy gates.
+
+## 9. Versioning
+
+Breaking canonical field, type, event or semantic changes require a new explicit contract ID/version and negotiation. Additive changes must have documented default handling. The legacy UI `1.0.0` version does not version this Core contract.

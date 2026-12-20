@@ -7,15 +7,27 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(feature = "corpus-codecs")]
+mod codecs;
+
 #[derive(Clone, Debug)]
 pub struct CancellationToken {
     cancelled: Arc<AtomicBool>,
+    parent: Option<Arc<CancellationToken>>,
 }
 
 impl CancellationToken {
     pub fn new() -> Self {
         Self {
             cancelled: Arc::new(AtomicBool::new(false)),
+            parent: None,
+        }
+    }
+
+    pub fn child(&self) -> Self {
+        Self {
+            cancelled: Arc::new(AtomicBool::new(false)),
+            parent: Some(Arc::new(self.clone())),
         }
     }
 
@@ -25,6 +37,10 @@ impl CancellationToken {
 
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Acquire)
+            || self
+                .parent
+                .as_ref()
+                .is_some_and(|parent| parent.is_cancelled())
     }
 
     pub fn check(&self) -> VoiceResult<()> {
@@ -121,6 +137,25 @@ impl AudioData {
         let mono = self.to_mono();
         let samples = resample(&mono, self.sample_rate, target_rate)?;
         Ok(Self::mono(samples, target_rate))
+    }
+
+    pub fn read(path: impl AsRef<Path>) -> VoiceResult<Self> {
+        let path = path.as_ref();
+        let extension = path
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        match extension.as_str() {
+            "wav" => Self::read_wav(path),
+            #[cfg(feature = "corpus-codecs")]
+            "flac" => Self::read_flac(path),
+            #[cfg(feature = "corpus-codecs")]
+            "opus" | "ogg" => Self::read_opus(path),
+            _ => Err(VoiceError::InvalidConfig(format!(
+                "unsupported audio format {extension:?}; WAV is always supported, and FLAC/Opus require the corpus-codecs feature"
+            ))),
+        }
     }
 
     pub fn read_wav(path: impl AsRef<Path>) -> VoiceResult<Self> {
@@ -327,6 +362,19 @@ impl BoundedAudioBuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn child_cancellation_tracks_parent_without_cancelling_siblings() {
+        let parent = CancellationToken::new();
+        let child = parent.child();
+        let sibling = parent.child();
+        child.cancel();
+        assert!(child.is_cancelled());
+        assert!(!parent.is_cancelled());
+        assert!(!sibling.is_cancelled());
+        parent.cancel();
+        assert!(sibling.is_cancelled());
+    }
 
     #[test]
     fn resampler_preserves_duration_and_streaming_matches_batch() {

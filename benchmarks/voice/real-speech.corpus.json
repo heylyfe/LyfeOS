@@ -1,0 +1,30 @@
+{
+  "schema_version": "1.0.0",
+  "description": "Two independent CC BY 4.0 real-speech clips for limited English/French functionality and WER checks; not a representative accuracy corpus",
+  "samples": [
+    {
+      "id": "6930-75918-0000",
+      "language": "en",
+      "audio": "../../target/voice-corpus/en-6930-75918-0000.flac",
+      "reference": "CONCORD RETURNED TO ITS PLACE AMIDST THE TENTS",
+      "license": "CC-BY-4.0",
+      "source_url": "https://huggingface.co/datasets/openslr/librispeech_asr",
+      "sha256": "9ce35224156f071ab58eb7feb8a5ceae600f6f9f353da2a6cbf797b6b1ac8a23",
+      "accuracy_evaluable": true,
+      "wake_word": null,
+      "expected_wake": null
+    },
+    {
+      "id": "1406_1028_000000",
+      "language": "fr",
+      "audio": "../../target/voice-corpus/fr-1406_1028_000000.opus",
+      "reference": "pendant le second siècle je fis serment d'ouvrir tous les trésors de la terre à quiconque me mettrait en liberté mais je ne fus pas plus heureux dans le troisième je promis de faire puissant monarque mon libérateur d'être toujours près de lui en esprit",
+      "license": "CC-BY-4.0",
+      "source_url": "https://huggingface.co/datasets/facebook/multilingual_librispeech",
+      "sha256": "d23790461cd6c2d451c00385fc960db094ca0628754c56f991b507d2b63fcdc1",
+      "accuracy_evaluable": true,
+      "wake_word": null,
+      "expected_wake": null
+    }
+  ]
+}

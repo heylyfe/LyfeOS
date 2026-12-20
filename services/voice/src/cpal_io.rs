@@ -23,7 +23,6 @@ enum CaptureMessage {
 struct PlaybackState {
     samples: Vec<f32>,
     position: usize,
-    channels: usize,
     finished: bool,
 }
 
@@ -34,22 +33,18 @@ impl AudioInput for CpalAudioInput {
 
     fn list_devices(&self) -> VoiceResult<Vec<AudioDeviceInfo>> {
         let host = cpal::default_host();
-        let default_name = host
+        let default_id = host
             .default_input_device()
-            .and_then(|device| device.name().ok());
+            .and_then(|device| device.id().ok())
+            .map(|id| id.to_string());
         let devices = host
             .input_devices()
             .map_err(|error| VoiceError::AudioInput(error.to_string()))?;
         let mut result = Vec::new();
         for device in devices {
-            let name = device
-                .name()
-                .map_err(|error| VoiceError::AudioInput(error.to_string()))?;
-            result.push(AudioDeviceInfo {
-                is_default: default_name.as_deref() == Some(name.as_str()),
-                id: name.clone(),
-                name,
-            });
+            let mut info = device_info(&device).map_err(VoiceError::AudioInput)?;
+            info.is_default = default_id.as_deref() == Some(info.id.as_str());
+            result.push(info);
         }
         Ok(result)
     }
@@ -130,22 +125,18 @@ impl AudioOutput for CpalAudioOutput {
 
     fn list_devices(&self) -> VoiceResult<Vec<AudioDeviceInfo>> {
         let host = cpal::default_host();
-        let default_name = host
+        let default_id = host
             .default_output_device()
-            .and_then(|device| device.name().ok());
+            .and_then(|device| device.id().ok())
+            .map(|id| id.to_string());
         let devices = host
             .output_devices()
             .map_err(|error| VoiceError::AudioOutput(error.to_string()))?;
         let mut result = Vec::new();
         for device in devices {
-            let name = device
-                .name()
-                .map_err(|error| VoiceError::AudioOutput(error.to_string()))?;
-            result.push(AudioDeviceInfo {
-                is_default: default_name.as_deref() == Some(name.as_str()),
-                id: name.clone(),
-                name,
-            });
+            let mut info = device_info(&device).map_err(VoiceError::AudioOutput)?;
+            info.is_default = default_id.as_deref() == Some(info.id.as_str());
+            result.push(info);
         }
         Ok(result)
     }
@@ -170,11 +161,10 @@ impl AudioOutput for CpalAudioOutput {
             .map_err(|error| VoiceError::AudioOutput(error.to_string()))?;
         let sample_format = supported.sample_format();
         let config: StreamConfig = supported.config();
-        let converted = audio.resampled(config.sample_rate.0)?;
+        let converted = audio.resampled(config.sample_rate)?;
         let state = Arc::new(Mutex::new(PlaybackState {
             samples: converted.to_mono(),
             position: 0,
-            channels: usize::from(config.channels),
             finished: false,
         }));
         let stream_cancel = CancellationToken::new();
@@ -212,13 +202,45 @@ impl AudioOutput for CpalAudioOutput {
     }
 }
 
+fn device_info(device: &Device) -> Result<AudioDeviceInfo, String> {
+    let id = device
+        .id()
+        .map_err(|error| error.to_string())?
+        .to_string();
+    let name = device
+        .description()
+        .map_err(|error| error.to_string())?
+        .name()
+        .to_string();
+    Ok(AudioDeviceInfo {
+        id,
+        name,
+        is_default: false,
+    })
+}
+
 fn select_input(host: &Host, device_id: Option<&str>) -> VoiceResult<Device> {
     match device_id {
-        Some(id) => host
-            .input_devices()
-            .map_err(|error| VoiceError::AudioInput(error.to_string()))?
-            .find(|device| device.name().ok().as_deref() == Some(id))
-            .ok_or_else(|| VoiceError::AudioInput(format!("input device not found: {id}"))),
+        Some(selector) => {
+            let mut name_match = None;
+            for device in host
+                .input_devices()
+                .map_err(|error| VoiceError::AudioInput(error.to_string()))?
+            {
+                let Ok(info) = device_info(&device) else {
+                    continue;
+                };
+                if info.id == selector {
+                    return Ok(device);
+                }
+                if name_match.is_none() && info.name == selector {
+                    name_match = Some(device);
+                }
+            }
+            name_match.ok_or_else(|| {
+                VoiceError::AudioInput(format!("input device not found: {selector}"))
+            })
+        }
         None => host.default_input_device().ok_or_else(|| {
             VoiceError::AudioInput("no default input device is available".to_string())
         }),
@@ -227,11 +249,26 @@ fn select_input(host: &Host, device_id: Option<&str>) -> VoiceResult<Device> {
 
 fn select_output(host: &Host, device_id: Option<&str>) -> VoiceResult<Device> {
     match device_id {
-        Some(id) => host
-            .output_devices()
-            .map_err(|error| VoiceError::AudioOutput(error.to_string()))?
-            .find(|device| device.name().ok().as_deref() == Some(id))
-            .ok_or_else(|| VoiceError::AudioOutput(format!("output device not found: {id}"))),
+        Some(selector) => {
+            let mut name_match = None;
+            for device in host
+                .output_devices()
+                .map_err(|error| VoiceError::AudioOutput(error.to_string()))?
+            {
+                let Ok(info) = device_info(&device) else {
+                    continue;
+                };
+                if info.id == selector {
+                    return Ok(device);
+                }
+                if name_match.is_none() && info.name == selector {
+                    name_match = Some(device);
+                }
+            }
+            name_match.ok_or_else(|| {
+                VoiceError::AudioOutput(format!("output device not found: {selector}"))
+            })
+        }
         None => host.default_output_device().ok_or_else(|| {
             VoiceError::AudioOutput("no default output device is available".to_string())
         }),
@@ -253,14 +290,14 @@ fn build_input_stream(
     let error_cancel = stream_cancel;
     device
         .build_input_stream_raw(
-            config,
+            stream_config,
             sample_format,
             move |data, _| {
                 match data_to_f32(data) {
                     Ok(samples) => {
                         let audio = AudioData {
                             samples,
-                            sample_rate: stream_config.sample_rate.0,
+                            sample_rate: stream_config.sample_rate,
                             channels: stream_config.channels,
                         };
                         if sender.try_send(CaptureMessage::Audio(audio)).is_err() {
@@ -297,7 +334,7 @@ fn build_output_stream(
     let error_cancel = stream_cancel;
     device
         .build_output_stream_raw(
-            config,
+            stream_config,
             sample_format,
             move |data, _| {
                 let channels = stream_config.channels as usize;

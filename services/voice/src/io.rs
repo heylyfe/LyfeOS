@@ -80,10 +80,11 @@ impl AudioInput for FileAudioInput {
         cancel: &CancellationToken,
         on_audio: &mut dyn FnMut(AudioData) -> VoiceResult<()>,
     ) -> VoiceResult<()> {
-        let audio = AudioData::read_wav(&self.path)?.resampled(target_sample_rate)?;
+        let audio = AudioData::read(&self.path)?.resampled(target_sample_rate)?;
+        let mono = audio.to_mono();
         let chunk_samples = (u64::from(target_sample_rate) * u64::from(self.chunk_ms) / 1000)
             .max(1) as usize;
-        for chunk in audio.samples.chunks(chunk_samples) {
+        for chunk in mono.chunks(chunk_samples) {
             cancel.check()?;
             on_audio(AudioData::mono(chunk.to_vec(), target_sample_rate))?;
             if self.real_time {
@@ -153,5 +154,40 @@ impl AudioOutput for MockAudioOutput {
         self.played.lock().expect("mock output lock").push(audio);
         cancel.check()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stereo_file_input_is_downmixed_before_chunking() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("stereo.wav");
+        let samples = (0..320).flat_map(|_| [1.0, 0.0]).collect();
+        AudioData::new(samples, 16_000, 2)
+            .unwrap()
+            .write_wav(&path)
+            .unwrap();
+        let input = FileAudioInput::new(&path, 10, false).unwrap();
+        let mut chunk_lengths = Vec::new();
+        let mut captured = Vec::new();
+        input
+            .capture(
+                None,
+                16_000,
+                &CancellationToken::new(),
+                &mut |audio| {
+                    assert_eq!(audio.channels, 1);
+                    chunk_lengths.push(audio.samples.len());
+                    captured.extend(audio.samples);
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(chunk_lengths, vec![160, 160]);
+        assert_eq!(captured.len(), 320);
+        assert!(captured.iter().all(|sample| (*sample - 0.5).abs() < 0.0001));
     }
 }
