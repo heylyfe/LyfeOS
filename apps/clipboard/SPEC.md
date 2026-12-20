@@ -1,83 +1,82 @@
 # Clipboard specification
 
-## Status and scope
+## Scope
 
-P2 standalone prototype requested for `apps/clipboard`. This change implements a clean-room Rust crate and headless CLI; it does not integrate with the OS shell, install a service, change clipboard policy, or modify Windows settings.
-
-### Goals
-
-- Store bounded local text clipboard history.
-- Exclude common password-manager exports, credential/token-like content, and excluded source applications.
-- Support count, age, entry-size, and total-size retention plus manual clear.
-- Offer optional authenticated encryption at rest.
-- Keep policy and storage testable without Windows or a clipboard device.
-- Isolate Win32 clipboard calls behind a trait and compile-check the MSVC target.
-- Make no network requests and require no resident process.
+P2 standalone prototype in `apps/clipboard`, expanding draft PR #22. The required design was written first at `docs/clipboard/DESIGN.md`. The implementation provides local text, RTF, image, and file-list history; a searchable Windows popup and global hotkey; bounded retention; manual history clear; optional encryption; and a separate pinned-collection store. It has no network behavior, telemetry, autostart, or background clipboard collection.
 
 ### Non-goals
 
-- Images, files, rich text, clipboard monitoring, hotkeys, sync, cloud backup, or a GUI.
-- Password-manager functionality or credential collection.
-- Guaranteed detection of every possible secret.
-- Secure deletion guarantees for SSDs, memory, crash dumps, or backups.
-- Shell integration, startup registration, elevation, or system optimization.
-
-### Differentiators
-
-The crate is intentionally small and local-only, with sensitive-data policy in the capture path rather than after persistence. It combines per-process exclusions with content filtering, bounded retention, explicit reveal/copy operations, optional passphrase encryption, and a headless testable core. No candidate upstream code was copied or rebranded.
+- Cloud sync, accounts, telemetry, crash reporting, updates, or network file access.
+- Reading copied file contents, OCR, thumbnails, or guaranteed secret detection.
+- Password-manager functionality or automatic pin capture.
+- Installer, shell replacement, elevation, startup registration, or OS optimization.
+- Physical Windows compatibility claims without owner-hardware testing.
 
 ## Architecture
 
-- `src/history.rs`: entries, capture decisions, deduplication, app normalization, retention, clear, and redacted debug output.
-- `src/sensitivity.rs`: password-manager format recognition and credential/token heuristics.
-- `src/storage.rs`: versioned JSON persistence, atomic replacement, optional Argon2id/XChaCha20-Poly1305 encryption, and clear.
-- `src/platform/mod.rs`: `ClipboardBackend` trait and unsupported-platform implementation.
-- `src/platform/windows.rs`: bounded Win32 UTF-16 read/write, retrying clipboard open, and clipboard-owner process lookup.
-- `src/main.rs`: on-demand CLI, interactive passphrase handling, metadata listing, explicit reveal/copy, exclusion management, encryption, and clear.
-- `tests/`: core policy, fake-backend, storage, encryption, tamper, permissions, and CLI coverage.
-
-The core accepts timestamps and text from callers, so Linux tests do not access a real clipboard or wall clock. Production CLI supplies the current Unix timestamp in milliseconds.
+- `content.rs`: tagged text/RTF/RGBA-image/file-list values, validation, summaries, search text, Base64 JSON representation, and redaction.
+- `history.rs`: format-1 history, legacy text-entry decoding, capture policy, deduplication, retention, clear, and search.
+- `pins.rs`: independent format-1 pin store, categories, `PinDraft`, editing, compact ordering, sensitive-pin policy, search/shortcuts, and atomic bundle merge.
+- `search.rs` and `sensitivity.rs`: shared case-insensitive all-term search and credential/token/password-manager heuristics.
+- `storage.rs`: separate history/pin codecs, domain-separated encryption, legacy-history decryption, atomic files, and local pin exchange.
+- `platform/mod.rs`: whole-content backend and start/stop/notification listener traits with unsupported-platform implementations.
+- `platform/windows.rs`: owner opt-out handling, source process lookup, HDROP/RTF/PNG/DIB/Unicode readers, HDROP/RTF/DIB/Unicode writers, primary work-area queries, and animation preferences.
+- `platform/windows/listener.rs`: message-only clipboard notification window; it never reads clipboard data.
+- `theme.rs` and `tokens/design-tokens.json`: canonical token loading, alias resolution, WCAG math, light/dark/high-contrast `egui::Style` mapping, theme resolution, reduced motion, and DPI fitting/readability logic.
+- `app.rs`: hidden-by-default `egui`/`eframe` popup, Ctrl+Alt+V host, AccessKit, foreground listener lifecycle, search, pin/category editing, numbered paste, confirmed clear, and session-local theme selection.
+- `main.rs`: two-store CLI workspace, whole-content commands, pin/category management, local exchange, encryption, and popup startup.
+- `tools/check_licenses.py`: supported-target metadata license check and `DEPENDENCIES.md` generator.
 
 ## Defaults and decisions
 
-- Text-only, on-demand capture avoids a persistent monitor and excludes unrelated clipboard formats.
-- Defaults are 100 entries, 30 days, 64 KiB per entry, and 1 MiB total UTF-8 text.
-- Exact duplicates are suppressed without changing the original timestamp or source.
-- Newest entries are retained first when count or byte limits require eviction.
-- Future timestamps caused by clock skew remain until their timestamp plus the retention age.
-- Sensitive filtering and default password-manager app exclusions are enabled; encryption is opt-in.
-- Default app exclusions can be removed individually; custom exclusions use normalized process names.
-- Plaintext is the initial format for usability. Encryption requires an interactive 12-to-1024-character passphrase and has no recovery mechanism.
-- Age, count, and total-byte retention are reapplied before every CLI operation that loads history, including reveal and copy; per-entry size is checked on capture. Stdin and Win32 input are capped at 16 MiB before policy checks.
-- Clear deletes the active file without requiring decryption.
-- The history format is version 1. Encrypted files carry `CLIPHST1`; plaintext JSON carries `format_version: 1`.
+- Ctrl+Alt+V opens the popup. The host can wait hidden but does not read the clipboard while hidden. Opening captures once; listening and rendering occur only while visible. Exit is explicit and there is no autostart.
+- History defaults to 100 entries, 30 days, and 16 MiB. Text/RTF/image/file-list limits are 64 KiB, 1 MiB, 4 MiB RGBA, and 64 KiB/1,024 paths respectively.
+- History and pins are separate files. Clear deletes only history; retention never mutates pins. A custom history path defaults to a sibling `pins.json`.
+- Pins default to 500 items, 50 user categories, and 32 MiB. Limits reject new items rather than evicting existing pins. `General` remains first and cannot be renamed, moved, or deleted.
+- Pins are manual only. Excluded apps and password-manager formats are hard blocks. Other sensitive heuristics require an explicit warning override. Image pin dialogs warn that pixels are not OCR-scanned.
+- Search is case-insensitive and requires all terms. The first nine visible pins map to 1–9 when results have focus, preserving numeric input in search.
+- Import is atomic and non-destructive: matching categories are reused, incoming pins receive new IDs, and existing pins are not overwritten.
+- Encryption is off by default. History, pins, and exchange bundles use different authentication labels. Export without `--encrypt` prints a plaintext warning.
+- Exchange is local only; URLs, UNC paths, and device paths are rejected. File lists are metadata and are never opened.
+- Popup theme defaults to System with a light fallback. Manual System/Light/Dark/High contrast overrides last for the current session only.
+- The canonical PR #18 JSON is embedded from a reviewed byte-for-byte snapshot because that draft has no root Cargo workspace and is not a stable standalone dependency. Provenance and hashes are in `tokens/PROVENANCE.md`; there is no runtime download.
+- Token font sizes are exact, but the JSON supplies font stacks rather than font files, so egui proportional/monospace families are the fallback. Native DPI scaling is not multiplied again. The 700×460 initial and 480×320 minimum logical sizes fit within 90% of primary work-area width and 85% of height using egui's creation-time scale.
+- Reduced motion zeroes egui animation/scroll durations and disables spinners when either Windows animation flag is off. Focus rings are 2 logical pixels, or 3 for high contrast. Active/selected controls use raised surfaces and selection uses accent text so focused and selected states retain visible, tested contrast.
 
-## Dependencies
+## Dependencies and licenses
 
-Direct runtime dependencies are Serde/Serde JSON for versioned persistence, Clap for CLI parsing, Regex for bounded sensitive-data patterns, Argon2 and XChaCha20-Poly1305 for encryption, Rand/OS randomness for salts and nonces, Zeroize for best-effort buffer clearing, Rpassword for non-echoed prompts, and Tempfile for atomic replacement. `Cargo.lock` pins the complete dependency graph. There are no network, telemetry, updater, or UI dependencies.
+Core dependencies cover serialization, Base64, regular expressions, Argon2id, XChaCha20-Poly1305, OS randomness, zeroization, prompts, atomic files, and cross-platform `egui` style mapping tests. Windows-only dependencies provide `eframe`, AccessKit, global hotkeys, and image decoding. No Chromium or upstream application source is used.
+
+`DEPENDENCIES.md` is generated from Cargo metadata for the union of the actual `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-gnu` graphs. It records every built package's version, direct/transitive scope, declared license, and targets. The checker fails on missing licenses, GPL/LGPL/AGPL/SSPL expressions (including dual licenses), lockfile changes, and stale reports. Unused packages for other targets can remain in Cargo's lockfile and are identified as outside the supported graphs.
 
 ## Verification matrix
 
-- Core: benign capture, exact duplicates, empty/oversized input, default and custom app exclusions, CSV/XML/JSON/1PIF exports, private keys, assignments, known tokens, JWTs, generic high-entropy tokens, false-positive examples, count/byte/age retention on capture and load, clear, invalid config, and debug redaction.
-- Platform boundary: fake clipboard backend reads and writes through `ClipboardBackend` on Linux.
-- Storage: plaintext and encrypted round trips, wrong passphrase, missing passphrase, weak passphrase, random re-encryption, tamper detection, malformed JSON, atomic replacement, temporary-file cleanup, clear without passphrase, and Unix `0600` permissions.
-- CLI: stdin capture, metadata-only list, explicit show, clear, sensitive-input exclusion, app exclusion management, and expiry before reveal.
-- Windows: `cargo check` and Clippy for all targets on `x86_64-pc-windows-msvc` with warnings denied.
+- Content: text/RTF/image/file validation, exact RGBA lengths, local-path rejection, summaries, redaction, and search.
+- History: all content deduplication, sensitive apps/content, custom exclusions, count/byte/age retention, clear, legacy plain JSON, legacy encrypted data, and debug redaction.
+- Pins: categories, edit/move/reorder, General safeguards, delete-with-move, search and shortcut order, hard sensitive blocks, warning overrides, non-destructive merge, and atomic warning rejection.
+- Storage: plaintext/encrypted round trips, wrong passphrases, tampering, domain separation, local exchange, history clear/retention preserving pins, atomic replacement, malformed input, and Unix `0600` permissions.
+- Platform: fake whole-content backend and start/stop/notification listener traits on Linux.
+- Theme: canonical aliases and sizes, actual `egui::Style` mapping for all three themes, every declared and popup-used WCAG pair, focus over active/selected controls, system/manual resolution, zero reduced motion, and 100/150/200% DPI fitting/readability on Linux.
+- CLI: capture/list/show/clear, pin creation/edit/search, sensitive warnings, local export/import, and expiry before reveal.
+- Windows: all targets compile and pass Clippy with warnings denied for `x86_64-pc-windows-msvc`, including the actual popup and listener.
+- Licenses: `python3 tools/check_licenses.py` passes for the supported-target union.
 
-Physical Windows 11 clipboard-owner lookup, protected-process behavior, UTF-16 interoperability, ACL inheritance, and read/write runtime behavior remain owner-hardware validation items. No GUI exists, so screenshots and GUI accessibility review are not applicable to this prototype.
+Physical Windows validation remains for hotkey registration/conflicts, hidden-read absence, listener shutdown, AccessKit/screen readers, DPI/contrast, numeric paste focus, HDROP/RTF/PNG/DIB interoperability, bitmap-only sources, ACLs, and gaming/anticheat compatibility. No screenshots or runtime accessibility claims are made in the headless environment.
 
 ## Performance budgets
 
-No benchmarks are claimed. Before shell/UI integration, measure on the repository's Ryzen 5 9600X target with release builds and report variance:
+No benchmarks are claimed. Measure release builds on the repository's Ryzen 5 9600X target before integration and report variance:
 
-- Core capture of a 64 KiB text item: p95 below 25 ms, excluding process startup and storage.
-- Plaintext atomic save at the 1 MiB default cap: p95 below 50 ms.
-- Encrypted save: p95 below 750 ms, including Argon2id.
-- Resident idle memory and CPU: zero because no background process is installed; verify that no command remains running after exit.
-- Windows clipboard open under contention: five attempts over approximately 200 ms, then a visible error rather than an indefinite wait.
+- Text capture policy: p95 below 25 ms, excluding storage and process startup.
+- Maximum 4 MiB image validation: p95 below 100 ms.
+- Visible popup capture: p95 below 150 ms, excluding encryption and storage.
+- Hidden clipboard reads and hidden rendering: zero, verified with OS instrumentation.
+- Listener shutdown: below 250 ms after Hide/Escape.
+- Clipboard open contention: five attempts over approximately 200 ms, then a visible error.
+- Memory: remain within the configured 16 MiB history and 32 MiB pin decoded-content budgets plus documented JSON/UI overhead; measure actual working set rather than assuming it.
 
 ## Risks and rollback
 
-The main risks are false-positive/false-negative sensitive-data detection, unavailable source-process identity, passphrase loss, and untested physical Windows behavior. This PR is draft and must not be merged as evidence of runtime validation.
+Primary risks are heuristic false positives/negatives, unavailable source identity, image/RTF format gaps, passphrase loss, global-hotkey conflicts, and untested physical Windows behavior. This remains a draft and is not evidence of runtime validation.
 
-Code rollback is removal of `apps/clipboard`; no other repository files are required for the crate. User-data rollback is `clipboard clear` or deletion of the selected history file. There is no installer, service, startup entry, driver, or OS configuration to roll back.
+Code rollback removes `apps/clipboard` and `docs/clipboard`. User rollback deletes the selected history/pin files and explicit export files. `clear` removes history while preserving pins. There is no installer, service, startup entry, driver, or OS configuration to roll back.
