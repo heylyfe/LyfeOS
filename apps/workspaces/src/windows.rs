@@ -1,7 +1,7 @@
 //! Windows backend: documented user32 / dwmapi / shcore calls only. No
 //! hooks, no injection, nothing that touches another process's memory.
 
-use crate::desktop::{Desktop, DesktopError, Monitor, MoveError, Window, WindowId};
+use crate::desktop::{Desktop, DesktopError, Monitor, MoveError, Window, WindowId, WindowState};
 use crate::geometry::Rect;
 use crate::workspace::Hotkey;
 use std::ffi::c_void;
@@ -40,10 +40,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect,
-    GetWindowTextW, GetWindowThreadProcessId, IsWindow, IsWindowVisible, SetWindowPlacement,
-    SetWindowPos, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
-    SWP_NOZORDER, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SW_SHOWNORMAL, WINDOWPLACEMENT, WS_CAPTION,
-    WS_EX_TOOLWINDOW,
+    GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible,
+    IsZoomed, SetWindowPlacement, SetWindowPos, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, SWP_NOACTIVATE,
+    SWP_NOOWNERZORDER, SWP_NOZORDER, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SW_SHOWMINNOACTIVE,
+    SW_SHOWNORMAL, WINDOWPLACEMENT, WS_CAPTION, WS_EX_TOOLWINDOW,
 };
 
 /// The real desktop. Every call runs per-monitor-DPI-aware (v2) so all
@@ -297,6 +297,8 @@ impl Desktop for WindowsDesktop {
                     frame,
                     fullscreen,
                     elevated,
+                    state: state_of(h),
+                    responding: !IsHungAppWindow(h).as_bool(),
                 })
             })
             .collect())
@@ -352,6 +354,49 @@ impl Desktop for WindowsDesktop {
             return Err(MoveError::Gone);
         }
         frame_of(h).ok_or(MoveError::Gone)
+    }
+
+    fn state(&self, id: WindowId) -> Result<WindowState, MoveError> {
+        let h = hwnd(id);
+        if !unsafe { IsWindow(Some(h)) }.as_bool() {
+            return Err(MoveError::Gone);
+        }
+        Ok(state_of(h))
+    }
+
+    fn set_state(&mut self, id: WindowId, state: WindowState) -> Result<(), MoveError> {
+        let _dpi = DpiScope::enter();
+        let h = hwnd(id);
+        unsafe {
+            if !IsWindow(Some(h)).as_bool() {
+                return Err(MoveError::Gone);
+            }
+            let mut wp = WINDOWPLACEMENT {
+                length: size_of::<WINDOWPLACEMENT>() as u32,
+                ..Default::default()
+            };
+            GetWindowPlacement(h, &mut wp).map_err(move_err)?;
+            wp.showCmd = match state {
+                WindowState::Normal => SW_SHOWNORMAL,
+                WindowState::Maximized => SW_SHOWMAXIMIZED,
+                // Minimise without stealing focus.
+                WindowState::Minimized => SW_SHOWMINNOACTIVE,
+            }
+            .0 as u32;
+            SetWindowPlacement(h, &wp).map_err(move_err)
+        }
+    }
+}
+
+fn state_of(h: HWND) -> WindowState {
+    unsafe {
+        if IsIconic(h).as_bool() {
+            WindowState::Minimized
+        } else if IsZoomed(h).as_bool() {
+            WindowState::Maximized
+        } else {
+            WindowState::Normal
+        }
     }
 }
 

@@ -13,6 +13,10 @@ pub struct Workspace {
     /// e.g. "Ctrl+Alt+1". Registered with RegisterHotKey by the app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hotkey: Option<String>,
+    /// Apply automatically when the connected monitors change to the ones
+    /// this workspace lists. Off by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_apply: bool,
     pub monitors: Vec<MonitorSlot>,
     #[serde(default)]
     pub rules: Vec<Rule>,
@@ -55,6 +59,13 @@ pub enum WorkspaceError {
     EmptyName,
     NoMonitors,
     DuplicateMonitor(String),
+    EmptyDevicePath(String),
+    DuplicateName(String),
+    DuplicateHotkey {
+        hotkey: String,
+        first: String,
+        second: String,
+    },
     Layout {
         monitor: String,
         error: LayoutError,
@@ -80,7 +91,21 @@ impl fmt::Display for WorkspaceError {
             Self::Toml(e) => write!(f, "workspace file is not valid TOML: {e}"),
             Self::EmptyName => write!(f, "workspace name is empty"),
             Self::NoMonitors => write!(f, "workspace lists no monitors"),
-            Self::DuplicateMonitor(id) => write!(f, "monitor id {id:?} is used twice"),
+            Self::DuplicateMonitor(id) => {
+                write!(f, "monitor id or device path {id:?} is used twice")
+            }
+            Self::EmptyDevicePath(id) => write!(f, "monitor {id:?} has an empty device_path"),
+            Self::DuplicateName(n) => write!(f, "two workspaces are called {n:?}"),
+            Self::DuplicateHotkey {
+                hotkey,
+                first,
+                second,
+            } => {
+                write!(
+                    f,
+                    "workspaces {first:?} and {second:?} both use hotkey {hotkey}"
+                )
+            }
             Self::Layout { monitor, error } => write!(f, "monitor {monitor:?}: {error}"),
             Self::UnknownMonitor { rule, monitor } => {
                 write!(
@@ -121,9 +146,16 @@ impl Workspace {
             return Err(WorkspaceError::NoMonitors);
         }
         let mut ids = HashSet::new();
+        let mut paths = HashSet::new();
         for m in &self.monitors {
+            if m.device_path.trim().is_empty() {
+                return Err(WorkspaceError::EmptyDevicePath(m.id.clone()));
+            }
             if !ids.insert(m.id.as_str()) {
                 return Err(WorkspaceError::DuplicateMonitor(m.id.clone()));
+            }
+            if !paths.insert(m.device_path.to_lowercase()) {
+                return Err(WorkspaceError::DuplicateMonitor(m.device_path.clone()));
             }
             m.layout
                 .validate()
@@ -153,6 +185,30 @@ impl Workspace {
         }
         if let Some(h) = &self.hotkey {
             Hotkey::parse(h).map_err(WorkspaceError::Hotkey)?;
+        }
+        Ok(())
+    }
+
+    /// Check a whole set: each valid, unique names, no shared hotkey.
+    pub fn validate_set(all: &[Workspace]) -> Result<(), WorkspaceError> {
+        let mut names = HashSet::new();
+        let mut keys: Vec<(Hotkey, &str, &str)> = Vec::new();
+        for ws in all {
+            ws.validate()?;
+            if !names.insert(ws.name.to_lowercase()) {
+                return Err(WorkspaceError::DuplicateName(ws.name.clone()));
+            }
+            if let Some(h) = &ws.hotkey {
+                let k = Hotkey::parse(h).map_err(WorkspaceError::Hotkey)?;
+                if let Some((_, first, _)) = keys.iter().find(|(o, ..)| *o == k) {
+                    return Err(WorkspaceError::DuplicateHotkey {
+                        hotkey: h.clone(),
+                        first: first.to_string(),
+                        second: ws.name.clone(),
+                    });
+                }
+                keys.push((k, &ws.name, h));
+            }
         }
         Ok(())
     }

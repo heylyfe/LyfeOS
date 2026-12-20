@@ -1,27 +1,42 @@
 //! Workspaces core: FancyZones-inspired window layouts across monitors.
 //!
-//! Layouts are applied only on explicit user action. The engine moves
-//! windows through the [`Desktop`] trait, re-reads every window afterwards
-//! and reports what really happened. See docs/workspaces/DESIGN.md.
+//! Layouts are applied on explicit user action, or when the monitors
+//! change and the workspace opted in. The engine moves windows through the
+//! [`Desktop`] trait, re-reads every window afterwards and reports what
+//! really happened. See docs/workspaces/DESIGN.md.
 
 mod apply;
 mod desktop;
 mod fake;
 mod geometry;
 mod layout;
+mod profiles;
+mod project;
+mod rescue;
 mod safety;
+mod snapshot;
 mod topology;
 mod workspace;
 
 #[cfg(windows)]
 mod windows;
 
-pub use apply::{apply, ApplyError, ApplyReport, Outcome, SkipReason, WindowResult, TOLERANCE_PX};
-pub use desktop::{Desktop, DesktopError, Monitor, MoveError, Window, WindowId};
+pub use apply::{
+    apply, execute, plan, ApplyError, ApplyReport, Outcome, Plan, PlannedMove, SkipReason,
+    WindowResult, TOLERANCE_PX,
+};
+pub use desktop::{Desktop, DesktopError, Monitor, MoveError, Window, WindowId, WindowState};
 pub use fake::{FakeDesktop, FakeWindow};
 pub use geometry::Rect;
 pub use layout::{nearest_zone, Layout, LayoutError, ZoneFrac};
+pub use profiles::{pick_workspace, TopologyWatcher};
+pub use project::{
+    validate_projects, AudioPresets, Integrations, Project, ProjectReport, StepResult,
+    TerminalSessions,
+};
+pub use rescue::{is_offscreen, rescue_offscreen, rescue_target};
 pub use safety::DenyList;
+pub use snapshot::{capture, History, SavedWindow, Snapshot};
 pub use topology::{resolve, Remap, Resolved};
 pub use workspace::{Hotkey, MonitorSlot, Rule, Workspace, WorkspaceError};
 

@@ -18,6 +18,14 @@ pub struct Monitor {
     pub primary: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum WindowState {
+    #[default]
+    Normal,
+    Maximized,
+    Minimized,
+}
+
 /// A top-level, visible app window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Window {
@@ -32,6 +40,10 @@ pub struct Window {
     pub fullscreen: bool,
     /// Runs elevated; UIPI blocks moving it from a normal process.
     pub elevated: bool,
+    pub state: WindowState,
+    /// False when Windows reports the app as hung. Moving a hung window
+    /// can block the caller, so it is skipped.
+    pub responding: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,4 +80,7 @@ pub trait Desktop {
     fn move_window(&mut self, id: WindowId, frame: Rect) -> Result<(), MoveError>;
     /// Re-read the visible frame.
     fn frame(&self, id: WindowId) -> Result<Rect, MoveError>;
+    fn state(&self, id: WindowId) -> Result<WindowState, MoveError>;
+    /// Minimise, maximise or restore (used by undo).
+    fn set_state(&mut self, id: WindowId, state: WindowState) -> Result<(), MoveError>;
 }
