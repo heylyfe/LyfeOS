@@ -7,7 +7,7 @@
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
-## Status of every open PR (seventh pass, 2026-12-20, vibe/main at `e7243f0`)
+## Status of every open PR (eighth pass, 2026-12-20, vibe/main at `b01d888`)
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
@@ -17,7 +17,7 @@
 | #44 | Terminal profile and project session core (C++17) | `1ca4709` | Yes. vibe/main's `apps/terminal` now matches PR #44 exactly; the vibe/main-only script change was dropped |
 | #43 | Recovery core: verified repair and rollback | `6063975` | Yes (based on vibe/main, plus a build fix, see conflict 14) |
 | #42 | Read-only Windows network diagnostics core | `3151ad7` | Yes |
-| #41 | Audio core mixer backends | `5d890e7` | Yes (supported-only by default now; the undocumented default-device switch is opt-in) |
+| #41 | Audio core mixer backends | `079c479` | Yes (supported-only by default; meeting mode added in `079c479`) |
 | #40 | Sandbox architecture and verification plan (docs) | `30cf553` | Yes |
 | #39 | Isolated automation workers and safe built-ins | `06dfaac` | Yes. Only its own commits; its cherry-picked copy of the Automation core was dropped for the identical vibe/main copy |
 | #38 | Settings providers and per-user config | `87b87a8` | Yes. Only its own commit `87b87a8`; its cherry-picked copies of the Settings core and design tokens were dropped for the identical vibe/main copies |
@@ -149,6 +149,7 @@ PRs #37, #39, #41, #42 and #44 got new commits from their chats after the sixth 
 | 48 | PR #41 update | `vibe/audio-core-a34902` | `5d890e7` | `2c3a95f` | Audio research, supported-only default, output favourites and session presets (16 tests) |
 | 49 | PR #42 update | `vibe/network-diagnostics-9016cf` | `3151ad7` | `756bb01` | Network research, latency/timeout graphs, per-app usage reconciliation |
 | 50 | PR #47 | `claude/project-thread-nb54zv-sandbox-core` | `e6d84c5` | `e7243f0` | `apps/sandbox` (policy model, launcher trait, audit log, Job Object backend), `sandbox.yml`, sandbox docs |
+| 51 | PR #41 update (eighth pass) | `vibe/audio-core-a34902` | `079c479` | `b01d888` | Audio meeting mode: capture all outputs, mute or cap every app except the call app, restore (24 tests) |
 
 The vibe/main-only Recovery fix (`717a42c`) is kept. The vibe/main-only Terminal script change (`31445b9`) was dropped in `27e5b83`: PR #44 now fixes the same problem itself (UTF-8, `windows-2022` runner with Visual Studio 2022), so `apps/terminal` matches PR #44 exactly. PR #46 is based on PR #13's head `409a001`, which vibe/main already had. Preview's newest head was tested on a side branch (`claude/project-thread-i4q6vq`, Preview job only) before merging, and failed, so vibe/main was not touched.
 
@@ -180,6 +181,10 @@ The JARVIS Core merged is PR #13 head **`409a001`**. If the Core chat pushes its
 15. **PR #44 MSVC check** (`31445b9`). PR #44's own CI failed before compiling anything: `msvc-compile-check.bat` hard-codes the `Visual Studio 17 2022` CMake generator, and the `windows-latest` runner no longer has Visual Studio 2022 ("could not find any instance of Visual Studio"). Its Linux job passed. It was merged and fixed on vibe/main in two steps. `31445b9` drops `-G` so CMake picks the newest Visual Studio on the runner (Visual Studio 18 2026). That exposed a real build error: the tests use UTF-8 string literals, and MSVC on the runner's code page 1252 turned warning C4566 into an error under `/WX`. `16ac8b0` adds `/utf-8` to every MSVC target in `apps/terminal/CMakeLists.txt`, since the core treats all strings as UTF-8. PR #44 later fixed both itself (seventh pass), and vibe/main now uses PR #44's version. Terminal is C++, so it is not in the Rust matrix; its own `terminal.yml` (Linux CMake tests and the MSVC job) runs on vibe/main pushes that touch `apps/terminal`. 
 
 16. **`docs/jarvis/ARCHITECTURE.md`** (PR #46 vs PR #35). PR #46 rewrote the telemetry paragraph; PR #35 had added that GPU Auto mode is refused because the provider does not yet consume worker-hosted VRAM telemetry from the DXGI exporter. Kept PR #46's new prompt-cache and telemetry text with PR #35's GPU Auto sentence.
+
+## CI minutes
+
+Marie's GitHub Actions allowance reached 90% on 2026-12-20. From the eighth pass on, vibe/main gets one full CI run per pass, after the last merge; documentation-only commits use `[skip ci]`, and heads that have not changed are not re-tested.
 
 ## Changes made only on vibe/main
 
@@ -226,6 +231,7 @@ Every crate that builds on Linux passed `cargo test --locked`: design tokens, Ar
 | [50652160644](https://github.com/heylyfe/LyfeOS/actions/runs/50652160644) | `7c8f28b` | Seventh pass, first half (PR #37, #39, #41, #42, #44 updates, PR #46): all 25 crate jobs and the hygiene job passed. Terminal, RE-JARVIS, and the per-app Automation, Network, Updater swap and JARVIS Core workflows (started by hand on vibe/main) all passed too |
 | [50653868268](https://github.com/heylyfe/LyfeOS/actions/runs/50653868268) | `e7243f0` | Seventh pass final (plus PR #39/#44 final heads, PR #41/#42 research updates, PR #47): all 26 crate jobs (Audio: 16 tests, Sandbox included) and the hygiene job passed. Sandbox, Terminal (Linux and MSVC) and Automation workflows passed too |
 | [50653895212](https://github.com/heylyfe/LyfeOS/actions/runs/50653895212) | side branch | Preview `9bc3c71` tested alone: failed, so it was not merged (the hygiene failure in that run is expected, since that test branch lists only Preview) |
+| [50655441483](https://github.com/heylyfe/LyfeOS/actions/runs/50655441483) | `b01d888` | Eighth pass (PR #41 meeting mode): all 26 crate jobs (Audio: 24 tests) and the hygiene job passed |
 
 `rustfmt` and `clippy -D warnings` are report-only. In the `92ec409` run, rustfmt reported differences in Archive, Design tokens, Explorer, JARVIS Core, Search, Storage and all three Voice crates; clippy reported lints in Archive, Design tokens, Explorer, Search, Storage and all three Voice crates. Clipboard, Preview and the bridge are clean.
 
