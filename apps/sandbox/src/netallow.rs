@@ -81,13 +81,26 @@ fn is_private_v4(ip: Ipv4Addr) -> bool {
 
 fn is_private_v6(ip: Ipv6Addr) -> bool {
     let s = ip.segments();
+    // An IPv4 address carried inside IPv6: well-known NAT64 (64:ff9b::/96) or
+    // the old IPv4-compatible ::/96. Judge the IPv4 part, or
+    // "64:ff9b::192.168.1.1" reaches the LAN on a NAT64 network.
+    let embedded = Ipv4Addr::new((s[6] >> 8) as u8, s[6] as u8, (s[7] >> 8) as u8, s[7] as u8);
+    let nat64 = s[0] == 0x64 && s[1] == 0xff9b && s[2..6] == [0; 4];
+    let v4_compatible = s[..6] == [0; 6] && !ip.is_loopback() && !ip.is_unspecified();
+    if (nat64 || v4_compatible) && is_private_v4(embedded) {
+        return true;
+    }
     ip.is_loopback()
+        // 64:ff9b:1::/48 local-use NAT64: only ever a local translator
+        || (s[0] == 0x64 && s[1] == 0xff9b && s[2] == 1)
         || ip.is_unspecified()
         || ip.is_multicast()
         // fc00::/7 unique local
         || (s[0] & 0xFE00) == 0xFC00
         // fe80::/10 link local
         || (s[0] & 0xFFC0) == 0xFE80
+        // fec0::/10 site local (deprecated)
+        || (s[0] & 0xFFC0) == 0xFEC0
 }
 
 /// Decide whether the proxy may connect `host` (already resolved to `ip`).
