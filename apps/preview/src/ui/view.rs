@@ -1,0 +1,454 @@
+use crate::{
+    ArchiveEntry, ArchivePreview, DocumentBlock, DocumentPreview, ImagePreview, PdfPreview,
+    Preview, TextPreview, Thumbnail,
+};
+use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
+
+use super::tokens::ThemeColors;
+
+pub enum ViewAction {
+    PagePrevious,
+    PageNext,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+}
+
+pub enum UiPreview {
+    Text(TextView),
+    Image(ImageView),
+    Pdf(PdfView),
+    Document(DocumentView),
+    Archive(ArchivePreview),
+    Unsupported(String),
+}
+
+pub struct TextView {
+    pub text: String,
+    pub truncated: bool,
+    pub monospace: bool,
+    pub label: String,
+}
+
+pub struct ImageView {
+    pub preview: ImagePreview,
+    pub texture: TextureHandle,
+    pub zoom: f32,
+}
+
+pub struct PdfView {
+    pub preview: PdfPreview,
+    pub texture: TextureHandle,
+    pub zoom: f32,
+}
+
+pub struct DocumentView {
+    pub preview: DocumentPreview,
+    pub pages: Vec<DocumentPageView>,
+}
+
+pub struct DocumentPageView {
+    pub label: String,
+    pub blocks: Vec<DocumentBlockView>,
+}
+
+pub enum DocumentBlockView {
+    Text(String),
+    Image(ImageView),
+}
+
+impl UiPreview {
+    pub fn new(ctx: &egui::Context, generation: u64, preview: Preview) -> Result<Self, String> {
+        Ok(match preview {
+            Preview::Text(preview) => Self::Text(TextView::new("Text", preview, false)),
+            Preview::Code(preview) => Self::Text(TextView::new("Code", preview, true)),
+            Preview::Markdown(preview) => Self::Text(TextView::new("Markdown", preview, false)),
+            Preview::Json(preview) => Self::Text(TextView {
+                text: preview.text,
+                truncated: preview.truncated,
+                monospace: true,
+                label: format!("JSON {:?}", preview.root).to_lowercase(),
+            }),
+            Preview::Csv(preview) => Self::Text(TextView::new("CSV", preview, true)),
+            Preview::Image(preview) => Self::Image(ImageView::new(
+                ctx,
+                format!("preview-{generation}-image"),
+                preview,
+            )?),
+            Preview::Pdf(preview) => {
+                let page = preview.page;
+                Self::Pdf(PdfView {
+                    texture: load_thumbnail(
+                        ctx,
+                        &format!("preview-{generation}-pdf-{page}"),
+                        &preview.thumbnail,
+                    )?,
+                    preview,
+                    zoom: 1.0,
+                })
+            }
+            Preview::Document(preview) => {
+                Self::Document(DocumentView::new(ctx, generation, preview)?)
+            }
+            Preview::Archive(preview) => Self::Archive(preview),
+            Preview::Unsupported(preview) => Self::Unsupported(preview.reason),
+        })
+    }
+
+    pub fn format_label(&self) -> String {
+        match self {
+            Self::Text(view) => view.label.clone(),
+            Self::Image(view) => format!("{:?} image", view.preview.format),
+            Self::Pdf(_) => "PDF".to_string(),
+            Self::Document(view) => format!("{:?}", view.preview.format),
+            Self::Archive(view) => format!("{:?} archive list", view.format),
+            Self::Unsupported(_) => "Unsupported".to_string(),
+        }
+    }
+
+    pub fn page_count(&self) -> usize {
+        match self {
+            Self::Pdf(view) => view.preview.total_pages as usize,
+            Self::Document(view) => view.pages.len(),
+            _ => 1,
+        }
+    }
+
+    pub fn adjust_zoom(&mut self, amount: f32) {
+        let zoom = match self {
+            Self::Image(view) => &mut view.zoom,
+            Self::Pdf(view) => &mut view.zoom,
+            _ => return,
+        };
+        *zoom = (*zoom + amount).clamp(0.25, 4.0);
+    }
+
+    pub fn reset_zoom(&mut self) {
+        match self {
+            Self::Image(view) => view.zoom = 1.0,
+            Self::Pdf(view) => view.zoom = 1.0,
+            _ => {}
+        }
+    }
+
+    pub fn draw(&mut self, ui: &mut egui::Ui, page: usize, colors: ThemeColors) -> Vec<ViewAction> {
+        match self {
+            Self::Text(view) => {
+                view.draw(ui);
+                Vec::new()
+            }
+            Self::Image(view) => {
+                let mut actions = zoom_controls(ui, view.zoom);
+                egui::ScrollArea::both()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.add(egui::Image::new(&view.texture).fit_to_original_size(view.zoom));
+                    });
+                actions.extend(view.metadata(ui));
+                actions
+            }
+            Self::Pdf(view) => {
+                let mut actions = page_controls(ui, page, view.preview.total_pages as usize);
+                actions.extend(zoom_controls(ui, view.zoom));
+                egui::ScrollArea::both()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.add(egui::Image::new(&view.texture).fit_to_original_size(view.zoom));
+                    });
+                actions
+            }
+            Self::Document(view) => view.draw(ui, page),
+            Self::Archive(view) => {
+                draw_archive(ui, view, colors);
+                Vec::new()
+            }
+            Self::Unsupported(reason) => {
+                ui.label("No preview renderer is available for this file type.");
+                ui.label(reason.as_str());
+                ui.label("Nothing was opened, extracted, or executed.");
+                Vec::new()
+            }
+        }
+    }
+}
+
+impl TextView {
+    fn new(label: &str, preview: TextPreview, monospace: bool) -> Self {
+        Self {
+            text: preview.text,
+            truncated: preview.truncated,
+            monospace,
+            label: label.to_string(),
+        }
+    }
+
+    fn draw(&self, ui: &mut egui::Ui) {
+        if self.truncated {
+            ui.label("Text is truncated at the configured safety limit.");
+        }
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let text = if self.monospace {
+                    egui::RichText::new(&self.text).monospace()
+                } else {
+                    egui::RichText::new(&self.text)
+                };
+                ui.add(egui::Label::new(text).selectable(true).wrap());
+            });
+    }
+}
+
+impl ImageView {
+    fn new(ctx: &egui::Context, name: String, preview: ImagePreview) -> Result<Self, String> {
+        let texture = load_thumbnail(ctx, &name, &preview.thumbnail)?;
+        Ok(Self {
+            preview,
+            texture,
+            zoom: 1.0,
+        })
+    }
+
+    fn metadata(&self, ui: &mut egui::Ui) -> Vec<ViewAction> {
+        ui.label(format!(
+            "Original dimensions: {} × {}; bounded thumbnail: {} × {}",
+            self.preview.width,
+            self.preview.height,
+            self.preview.thumbnail.width,
+            self.preview.thumbnail.height
+        ));
+        Vec::new()
+    }
+}
+
+impl DocumentView {
+    fn new(ctx: &egui::Context, generation: u64, preview: DocumentPreview) -> Result<Self, String> {
+        let mut pages = Vec::with_capacity(preview.pages.len());
+        for (page_index, page) in preview.pages.iter().enumerate() {
+            let mut blocks = Vec::with_capacity(page.blocks.len());
+            for (block_index, block) in page.blocks.iter().enumerate() {
+                blocks.push(match block {
+                    DocumentBlock::Text(text) => DocumentBlockView::Text(text.clone()),
+                    DocumentBlock::Image(image) => DocumentBlockView::Image(ImageView::new(
+                        ctx,
+                        format!("preview-{generation}-document-{page_index}-{block_index}"),
+                        image.clone(),
+                    )?),
+                });
+            }
+            pages.push(DocumentPageView {
+                label: page.label.clone(),
+                blocks,
+            });
+        }
+        Ok(Self { preview, pages })
+    }
+
+    fn draw(&mut self, ui: &mut egui::Ui, page: usize) -> Vec<ViewAction> {
+        let actions = page_controls(ui, page, self.pages.len());
+        if self.preview.truncated {
+            ui.label("Document output is truncated at the configured safety limit.");
+        }
+        for warning in &self.preview.warnings {
+            ui.label(format!("Warning: {warning}"));
+        }
+        let Some(page) = self.pages.get(page) else {
+            ui.label("This document has no displayable pages.");
+            return actions;
+        };
+        ui.heading(&page.label);
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for block in &page.blocks {
+                    match block {
+                        DocumentBlockView::Text(text) => {
+                            ui.add(egui::Label::new(text).selectable(true).wrap());
+                        }
+                        DocumentBlockView::Image(image) => {
+                            ui.add(
+                                egui::Image::new(&image.texture)
+                                    .fit_to_original_size(1.0)
+                                    .max_width(ui.available_width()),
+                            );
+                        }
+                    }
+                    ui.add_space(8.0);
+                }
+            });
+        actions
+    }
+}
+
+fn load_thumbnail(
+    ctx: &egui::Context,
+    name: &str,
+    thumbnail: &Thumbnail,
+) -> Result<TextureHandle, String> {
+    let width = usize::try_from(thumbnail.width).map_err(|_| "image width is invalid")?;
+    let height = usize::try_from(thumbnail.height).map_err(|_| "image height is invalid")?;
+    if width == 0 || height == 0 {
+        return Err("worker returned an empty image".to_string());
+    }
+    let pixels = width
+        .checked_mul(height)
+        .ok_or_else(|| "worker image dimensions overflow".to_string())?;
+    if pixels > 16_777_216 {
+        return Err("worker image exceeds the UI pixel cap".to_string());
+    }
+    let expected_bytes = pixels
+        .checked_mul(4)
+        .ok_or_else(|| "worker image byte count overflows".to_string())?;
+    if thumbnail.rgba.len() != expected_bytes {
+        return Err("worker image dimensions do not match its RGBA bytes".to_string());
+    }
+    let max_texture_side = ctx.input(|input| input.max_texture_side);
+    if max_texture_side > 0 && (width > max_texture_side || height > max_texture_side) {
+        return Err("worker image exceeds the graphics texture limit".to_string());
+    }
+    let image = ColorImage::from_rgba_unmultiplied([width, height], &thumbnail.rgba);
+    Ok(ctx.load_texture(name, image, TextureOptions::LINEAR))
+}
+
+fn zoom_controls(ui: &mut egui::Ui, zoom: f32) -> Vec<ViewAction> {
+    let mut actions = Vec::new();
+    ui.horizontal(|ui| {
+        if ui.button("Zoom out").clicked() {
+            actions.push(ViewAction::ZoomOut);
+        }
+        if ui.button("Zoom in").clicked() {
+            actions.push(ViewAction::ZoomIn);
+        }
+        if ui.button("Reset zoom").clicked() {
+            actions.push(ViewAction::ZoomReset);
+        }
+        ui.label(format!("{:.0}%", zoom * 100.0));
+    });
+    actions
+}
+
+fn page_controls(ui: &mut egui::Ui, page: usize, total: usize) -> Vec<ViewAction> {
+    let mut actions = Vec::new();
+    if total > 1 {
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(page > 0, egui::Button::new("Previous page"))
+                .clicked()
+            {
+                actions.push(ViewAction::PagePrevious);
+            }
+            if ui
+                .add_enabled(page + 1 < total, egui::Button::new("Next page"))
+                .clicked()
+            {
+                actions.push(ViewAction::PageNext);
+            }
+            ui.label(format!("Page {} of {total}", page + 1));
+        });
+    }
+    actions
+}
+
+fn draw_archive(ui: &mut egui::Ui, preview: &ArchivePreview, colors: ThemeColors) {
+    if preview.truncated {
+        ui.label("Archive list is truncated at the configured safety limit.");
+    }
+    if let Some(total) = preview.total_entries {
+        ui.label(format!("{} of {total} entries", preview.entries.len()));
+    }
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show_rows(ui, 24.0, preview.entries.len(), |ui, rows| {
+            for index in rows {
+                let entry = &preview.entries[index];
+                draw_archive_entry(ui, entry, colors);
+            }
+        });
+}
+
+fn draw_archive_entry(ui: &mut egui::Ui, entry: &ArchiveEntry, colors: ThemeColors) {
+    ui.horizontal(|ui| {
+        ui.label(format!("{:?}", entry.kind));
+        ui.label(&entry.name);
+        ui.label(format!("{} bytes", entry.size));
+        if entry.unsafe_path {
+            ui.colored_label(colors.accent, "unsafe path; not extracted");
+        }
+        if entry.name_truncated {
+            ui.colored_label(colors.accent, "name truncated");
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ImageFormat, JsonRoot};
+
+    #[test]
+    fn invalid_worker_images_are_rejected_before_allocation() {
+        let ctx = egui::Context::default();
+        let preview = Preview::Image(ImagePreview {
+            format: ImageFormat::Png,
+            width: 16_384,
+            height: 16_384,
+            thumbnail: Thumbnail {
+                width: 16_384,
+                height: 16_384,
+                rgba: Vec::new(),
+            },
+        });
+        assert!(UiPreview::new(&ctx, 1, preview).is_err());
+    }
+
+    #[test]
+    fn image_zoom_is_bounded() {
+        let ctx = egui::Context::default();
+        let preview = Preview::Image(ImagePreview {
+            format: ImageFormat::Png,
+            width: 1,
+            height: 1,
+            thumbnail: Thumbnail {
+                width: 1,
+                height: 1,
+                rgba: vec![255, 255, 255, 255],
+            },
+        });
+        let mut preview = UiPreview::new(&ctx, 1, preview).unwrap();
+        preview.adjust_zoom(100.0);
+        let UiPreview::Image(view) = &preview else {
+            panic!("wrong preview");
+        };
+        assert_eq!(view.zoom, 4.0);
+        preview.adjust_zoom(-100.0);
+        let UiPreview::Image(view) = &preview else {
+            panic!("wrong preview");
+        };
+        assert_eq!(view.zoom, 0.25);
+    }
+
+    #[test]
+    fn text_view_renders_headlessly() {
+        let ctx = egui::Context::default();
+        let tokens = super::super::tokens::TokenSet::embedded().unwrap();
+        let colors = tokens
+            .colors(super::super::tokens::ResolvedTheme::Light)
+            .unwrap();
+        let mut preview = UiPreview::new(
+            &ctx,
+            1,
+            Preview::Json(crate::JsonPreview {
+                text: "{\"url\":\"https://invalid.example\"}".to_string(),
+                truncated: false,
+                root: JsonRoot::Object,
+            }),
+        )
+        .unwrap();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                preview.draw(ui, 0, colors);
+            });
+        });
+        assert!(output.platform_output.commands.is_empty());
+    }
+}

@@ -4,6 +4,7 @@ mod archive;
 mod budget;
 mod detect;
 mod error;
+mod explorer;
 mod image_preview;
 mod json;
 mod markdown;
@@ -12,6 +13,8 @@ mod pdf;
 mod renderer;
 mod sandbox;
 mod text;
+#[cfg(feature = "ui")]
+mod ui;
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)]
 mod windows_sandbox;
@@ -19,8 +22,18 @@ mod worker;
 
 pub use detect::detect_format;
 pub use error::PreviewError;
-pub use renderer::{render_path, render_path_page, LocalRenderer, Renderer};
-pub use worker::{worker_main, ProcessRenderer};
+pub use explorer::{
+    parse_explorer_message, ExplorerEnvelope, ExplorerRequest, FileIdentity, NavigationDirection,
+    PreviewEnvelope, PreviewEvent, EXPLORER_IPC_VERSION, MAX_EXPLORER_MESSAGE_BYTES,
+};
+pub use renderer::{
+    render_path, render_path_page, render_path_page_cancellable, LocalRenderer, Renderer,
+};
+#[cfg(feature = "ui")]
+pub use ui::{
+    PreviewApp, ResolvedTheme, ThemeChoice, CANONICAL_TOKENS, TOKEN_SHA256, TOKEN_SOURCE_COMMIT,
+};
+pub use worker::{worker_main, ProcessRenderer, RenderCancellation};
 
 use budget::{read_bounded, Deadline};
 use serde::{Deserialize, Serialize};

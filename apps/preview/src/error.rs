@@ -9,6 +9,7 @@ pub enum PreviewError {
     InputTooLarge { limit: usize },
     LimitExceeded(&'static str),
     Timeout,
+    Cancelled,
     InvalidData(String),
     Worker(String),
     WorkerTimeout,
@@ -32,6 +33,7 @@ impl fmt::Display for PreviewError {
             }
             Self::LimitExceeded(limit) => write!(formatter, "preview limit exceeded: {limit}"),
             Self::Timeout => formatter.write_str("preview deadline exceeded"),
+            Self::Cancelled => formatter.write_str("preview cancelled"),
             Self::InvalidData(message) => write!(formatter, "invalid preview data: {message}"),
             Self::Worker(message) => write!(formatter, "worker error: {message}"),
             Self::WorkerTimeout => formatter.write_str("worker wall-clock deadline exceeded"),

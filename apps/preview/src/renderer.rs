@@ -65,6 +65,31 @@ pub fn render_path_page(
     page: u32,
     options: &PreviewOptions,
 ) -> Result<Preview, PreviewError> {
+    let (kind, bytes) = read_path(path, options)?;
+    renderer.render_page(kind, &bytes, page, options)
+}
+
+pub fn render_path_page_cancellable(
+    renderer: &crate::worker::ProcessRenderer,
+    path: impl AsRef<Path>,
+    page: u32,
+    options: &PreviewOptions,
+    cancellation: &crate::worker::RenderCancellation,
+) -> Result<Preview, PreviewError> {
+    if cancellation.is_cancelled() {
+        return Err(PreviewError::Cancelled);
+    }
+    let (kind, bytes) = read_path(path, options)?;
+    if cancellation.is_cancelled() {
+        return Err(PreviewError::Cancelled);
+    }
+    renderer.render_page_cancellable(kind, &bytes, page, options, cancellation)
+}
+
+fn read_path(
+    path: impl AsRef<Path>,
+    options: &PreviewOptions,
+) -> Result<(PreviewKind, Vec<u8>), PreviewError> {
     options.validate()?;
     let deadline = Deadline::new(options.timeout);
     let path = path.as_ref();
@@ -94,5 +119,5 @@ pub fn render_path_page(
     }
     let bytes = read_bounded(file, options.max_input_bytes, &deadline)?;
     let kind = detect_format(path, &bytes);
-    renderer.render_page(kind, &bytes, page, options)
+    Ok((kind, bytes))
 }

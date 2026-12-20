@@ -1,8 +1,8 @@
 # Preview
 
-Bounded, data-only preview core for the P2 Preview app. The Explorer interaction, named-pipe protocol, window behavior, parser licenses, and integration gates are specified in [docs/preview/DESIGN.md](../../docs/preview/DESIGN.md).
+Bounded, data-only previews for the P2 Preview app. The Explorer interaction, target named-pipe protocol, window behavior, parser licenses, and integration gates are specified in [docs/preview/DESIGN.md](../../docs/preview/DESIGN.md). The implemented versioned JSON request format is in [EXPLORER_IPC.md](../../docs/preview/EXPLORER_IPC.md), and PR #18 token provenance is in [UI_TOKENS.md](UI_TOKENS.md).
 
-This increment provides format detection, a page-aware renderer trait, local parsers, a Linux isolated worker, PDF page rendering, and a compile-checked Windows Job Object/restricted-token/WFP backend. It does **not** provide the Explorer hook or Preview window. Windows runtime verification is still required. No code or dependency is reused from `apps/archive`.
+This increment provides format detection, a page-aware renderer trait, local parsers, isolated Linux and compile-checked Windows workers, PDF page rendering, and a minimal optional egui window. The window uses `ProcessRenderer` only, with asynchronous cancellation and stale-generation checks. The Explorer hook and production named-pipe transport are **not** implemented; a bounded JSON-lines stdin/stdout adapter is provided for isolated testing. Windows sandbox and physical UI runtime verification are still required. No code or dependency is reused from `apps/archive`.
 
 ## Supported previews
 
@@ -29,8 +29,8 @@ Office output contains `DocumentPage` values with `DocumentBlock::Text` and `Doc
 - `detect_format(path, bytes)` adds fixed magic checks without decompressing or decoding content. ZIP-based Office kinds still require valid required parts in the worker.
 - `Renderer` accepts a kind, bounded bytes, and `PreviewOptions` and returns a bounded `Preview`; `render_page` adds a zero-based page index.
 - `LocalRenderer`, `preview_bytes`, `preview_reader`, and `preview_file` parse in process. They are for tests and explicitly trusted input, **not hostile files in the UI process**.
-- `ProcessRenderer` sends a version 2 request to `preview-worker`, enforces a hard wall-clock kill/reap, and decodes only bounded responses.
-- `render_path` validates a regular file, applies the input cap, detects its kind, and calls the selected renderer; `render_path_page` adds page navigation.
+- `ProcessRenderer` sends a version 2 request to `preview-worker`, enforces a hard wall-clock kill/reap, supports explicit cancellation, and decodes only bounded responses.
+- `render_path` validates a regular file, applies the input cap, detects its kind, and calls the selected renderer; `render_path_page` adds page navigation, and `render_path_page_cancellable` is the UI's `ProcessRenderer`-only path.
 
 ```rust
 let renderer = preview::ProcessRenderer::new("preview-worker");
@@ -40,13 +40,31 @@ let preview = preview::render_path(&renderer, "document.docx", &options)?;
 
 Unknown types return `Preview::Unsupported`. Malformed input, sandbox failure, crashes, and timeouts return errors for the UI's fallback view.
 
+## Minimal egui window
+
+Build the worker without GUI dependencies and the optional UI separately, then place both executables in the same directory:
+
+```bash
+cargo build --locked --bin preview-worker
+cargo build --locked --features ui --bin preview
+cargo run --locked --features ui --bin preview
+```
+
+The UI uses eframe/egui 0.35 with the Glow backend and AccessKit, not WGPU or a WebView. It starts at 640 × 480 logical pixels. Space emits an open request while idle and closes while active; Esc closes; Left/Up and Right/Down ask Explorer for adjacent files; PageUp/PageDown change PDF/document pages; `+`/`-` zoom images and PDF pages; `0` resets zoom. Visible buttons provide the same open, file-navigation, page, zoom, theme, and close actions.
+
+The temporary adapter reads versioned Explorer envelopes from stdin JSON lines and writes Preview events to stdout JSON lines. It does not hook Explorer or enumerate directories. See [EXPLORER_IPC.md](../../docs/preview/EXPLORER_IPC.md) for exact messages and generation rules. The production named pipe and ACL remain integration work.
+
+Every file and PDF page render runs on a background thread through `render_path_page_cancellable` and the existing worker protocol version 2. `LocalRenderer` is never used by the window. Navigation and close signal cancellation, the parent kills/reaps the worker, and stale results are discarded. Worker-provided image dimensions and RGBA lengths are checked again before UI texture allocation. Text, archive entries, errors, and file names are plain selectable labels; no link or external-open command is emitted.
+
+Colors, spacing, radii, and type sizes use the reviewed PR #18 token snapshot documented in [UI_TOKENS.md](UI_TOKENS.md). System/light/dark/high-contrast choices are available. Physical font fallback, screen-reader, DPI, 200% scaling, and performance validation remain owner gates.
+
 ## Worker isolation
 
 On Linux each render starts a fresh `preview-worker` with no path, Explorer handle, or inherited user-file handle. The parent sends a small bincode header followed by raw input bytes over stdin and receives a bounded bincode response over stdout.
 
 The worker applies `RLIMIT_AS` and `RLIMIT_CPU`, loads only trusted system-font directories into in-memory font sources, and installs a seccomp-BPF allowlist **before reading untrusted input**. File opening, filesystem mutation, sockets, process creation, and unrelated IPC syscalls are denied. User-writable font directories, fontconfig, and memory-mapped fonts are not used.
 
-The parent writes and reads on scoped threads while polling the child. It kills and reaps on timeout, caps responses, rejects trailing or malformed data, and discards partial output. The `--self-test` diagnostic verifies the configured rlimits and proves that file reads and UDP socket creation fail after lockdown.
+The parent writes and reads on scoped threads while polling the child. It kills and reaps on timeout or explicit UI cancellation, caps responses, rejects trailing or malformed data, and discards partial output. The `--self-test` diagnostic verifies the configured rlimits and proves that file reads, process creation, and socket creation fail after lockdown.
 
 PDF uses hayro only after this lockdown. Page content alone is interpreted; annotations are excluded and only embedded font/CMap resolvers are available. The cooperative deadline cannot interrupt hayro, so the external kill/reap and rlimits are mandatory. See [the PDF engine audit](../../docs/preview/PDF_ENGINE_AUDIT.md) for known upstream issues and containment tests.
 
@@ -99,6 +117,6 @@ Office reads check declared sizes, actual streaming bytes, total extracted bytes
 - Office rendering extracts text and supported images, not exact layout, styling, charts, SmartArt, or pagination. EMF/WMF and other unsupported embedded images are skipped with warnings.
 - XLSX reads only the first worksheet. PPTX skips notes and non-slide content.
 - PDF rendering is a bounded page thumbnail, not a full viewer: no text selection, forms, annotations, links, attachments, or JavaScript. Hayro has known robustness issues and a measured 5,962,760-byte Linux worker delta; see the engine audit before any release.
-- Explorer IPC, the native window, keyboard/focus behavior, accessibility, and performance benchmarks remain integration milestones. Windows sandbox code is present but must pass the owner runtime runbook before untrusted use; restricted-token file access and the inherited desktop remain documented limitations.
+- The minimal egui window and JSON-lines request adapter are present, but the Explorer hook, production named-pipe ACL, physical keyboard/focus behavior, exact font fallback, screen readers, DPI, 200% scaling, and performance benchmarks remain integration milestones. Windows sandbox code must pass the owner runtime runbook before untrusted use; restricted-token file access and the inherited desktop remain documented limitations.
 
 See [DEPENDENCIES.md](DEPENDENCIES.md) for exact versions, licenses, MPL obligations, and the security-audit status. `Cargo.lock` pins all versions and checksums.

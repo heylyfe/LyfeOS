@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 #[cfg(target_os = "linux")]
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const PROTOCOL_VERSION: u32 = 2;
@@ -39,6 +41,21 @@ impl ProcessRenderer {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct RenderCancellation {
+    cancelled: Arc<AtomicBool>,
+}
+
+impl RenderCancellation {
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+}
+
 impl Renderer for ProcessRenderer {
     fn render(
         &self,
@@ -56,6 +73,22 @@ impl Renderer for ProcessRenderer {
         page: u32,
         options: &PreviewOptions,
     ) -> Result<Preview, PreviewError> {
+        self.render_page_cancellable(kind, bytes, page, options, &RenderCancellation::default())
+    }
+}
+
+impl ProcessRenderer {
+    pub fn render_page_cancellable(
+        &self,
+        kind: PreviewKind,
+        bytes: &[u8],
+        page: u32,
+        options: &PreviewOptions,
+        cancellation: &RenderCancellation,
+    ) -> Result<Preview, PreviewError> {
+        if cancellation.is_cancelled() {
+            return Err(PreviewError::Cancelled);
+        }
         options.validate()?;
         if bytes.len() > options.max_input_bytes {
             return Err(PreviewError::InputTooLarge {
@@ -102,7 +135,8 @@ impl Renderer for ProcessRenderer {
                 stdout.take(limit).read_to_end(&mut response)?;
                 Ok(response)
             });
-            let wait_result = wait_for_child(&mut child, options.worker_timeout);
+            let wait_result =
+                wait_for_child(&mut child, options.worker_timeout, Some(cancellation));
             let write_result = writer
                 .join()
                 .map_err(|_| PreviewError::WorkerProtocol("writer thread panicked".to_string()));
@@ -250,9 +284,18 @@ fn unsupported_sandbox() -> PreviewError {
     )
 }
 
-fn wait_for_child(child: &mut WorkerChild, timeout: Duration) -> Result<ExitStatus, PreviewError> {
+fn wait_for_child(
+    child: &mut WorkerChild,
+    timeout: Duration,
+    cancellation: Option<&RenderCancellation>,
+) -> Result<ExitStatus, PreviewError> {
     let start = Instant::now();
     loop {
+        if cancellation.is_some_and(RenderCancellation::is_cancelled) {
+            child.kill()?;
+            let _ = child.wait();
+            return Err(PreviewError::Cancelled);
+        }
         if let Some(status) = child.try_wait()? {
             return Ok(status);
         }
@@ -411,7 +454,7 @@ fn parent_self_test() -> Result<(), PreviewError> {
         stdout,
     } = spawn_worker(&worker_path, &arguments, &options)?;
     drop(stdin);
-    let status = wait_for_child(&mut child, options.worker_timeout)?;
+    let status = wait_for_child(&mut child, options.worker_timeout, None)?;
     let mut output = Vec::new();
     stdout.take(4097).read_to_end(&mut output)?;
     if output.len() > 4096 {
@@ -529,8 +572,31 @@ mod tests {
             .unwrap();
         let mut child = WorkerChild::Standard(child);
         let started = Instant::now();
-        let result = wait_for_child(&mut child, Duration::from_millis(20));
+        let result = wait_for_child(&mut child, Duration::from_millis(20), None);
         assert!(matches!(result, Err(PreviewError::WorkerTimeout)));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(child.try_wait().unwrap().is_some());
+    }
+
+    #[test]
+    fn cancellation_kills_and_reaps_the_child() {
+        let child = Command::new("sleep")
+            .arg("30")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut child = WorkerChild::Standard(child);
+        let cancellation = RenderCancellation::default();
+        let trigger = cancellation.clone();
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            trigger.cancel();
+        });
+        let started = Instant::now();
+        let result = wait_for_child(&mut child, Duration::from_secs(5), Some(&cancellation));
+        thread.join().unwrap();
+        assert!(matches!(result, Err(PreviewError::Cancelled)));
         assert!(started.elapsed() < Duration::from_secs(2));
         assert!(child.try_wait().unwrap().is_some());
     }
