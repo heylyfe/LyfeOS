@@ -58,10 +58,8 @@ pub struct Palette {
     pub accent_soft: u32,
     pub selection: u32,
     pub selection_text: u32,
-    pub border: u32,
     pub border_strong: u32,
     pub danger: u32,
-    pub periwinkle: u32,
     pub categories: [u32; 6],
 }
 impl Palette {
@@ -92,11 +90,9 @@ pub fn light() -> Palette {
         accent_soft: Accent::Cobalt.soft_tint(PAPER),
         selection: SKY,
         selection_text: INK,
-        border: mix(PAPER, SLATE, 29),
         border_strong: SLATE,
         danger: mix(ROSE, INK, 32),
         categories: CARDS,
-        periwinkle: PERIWINKLE,
     }
 }
 pub fn dark() -> Palette {
@@ -112,11 +108,9 @@ pub fn dark() -> Palette {
         accent_soft: Accent::Periwinkle.soft_tint(surface),
         selection: mix(surface, PERIWINKLE, 30),
         selection_text: WHITE,
-        border: mix(INK, SLATE, 42),
         border_strong: SLATE,
         danger: ROSE,
         categories: CARDS.map(|c| mix(surface, c, 25)),
-        periwinkle: PERIWINKLE,
     }
 }
 pub fn high_contrast() -> Palette {
@@ -132,11 +126,9 @@ pub fn high_contrast() -> Palette {
         accent_soft: rgb(0, 64, 64),
         selection: accent,
         selection_text: 0,
-        border: WHITE,
         border_strong: WHITE,
         danger: rgb(255, 150, 150),
         categories: [0; 6],
-        periwinkle: PERIWINKLE,
     }
 }
 
