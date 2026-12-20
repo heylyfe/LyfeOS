@@ -1,8 +1,11 @@
 # Sandbox — architecture (P3)
 
-Status: **proposal, docs only, nothing implemented or tested.** Written 2026-12-20 from
+Status: **design plus a first core crate; nothing tested on the owner's PC.** The Rust core
+(`apps/sandbox`) implements the policy model, planning, audit log, agent-tool rules and the
+emergency-stop flow, tested on Linux with fakes; its Windows backend so far applies only the
+Job Object part, for the current user, without administrator rights. Written 2026-12-20 from
 `ROADMAP.md` (P3 Sandbox row), `AGENTS.md`, `docs/ARCHITECTURE.md` and section 10 of the
-owner's roadmap update. Sources were read on 2026-12-20 and are listed in [§13](#13-sources).
+owner's roadmap update. Sources were read on 2026-12-20 and are listed in [§14](#14-sources).
 
 Every statement that has not been checked on the owner's PC or in a cited primary source is
 tagged **[A-n]** and collected in the [assumption register](#11-assumption-register). Nothing
@@ -222,7 +225,7 @@ What each tier actually isolates (Strict profile differences are in §5.7):
 | Input (both directions) | **Isolated** by non-interactive station ([S18]) [A-2] | **Isolated** by guest input stack [A-1] |
 | Visual | **Nothing shown** on the owner's desktop | Viewer window only when she opens it |
 | Clipboard | Blocked by Job UI limits ([S16]) | Disabled in config ([S3]) |
-| Network | Shared host stack; blocked or allowed per account SID by firewall rules ([S38]), bandwidth cap per §7 | Separate virtual NIC, on/off ([S3]) |
+| Network | Shared host stack; non-loopback traffic blocked per account SID by firewall block rules ([S38]) unless granted; loopback not firewalled [A-32]; bandwidth cap per §7 | Separate virtual NIC, on/off ([S3]) |
 | CPU, RAM | Hard caps (Job Object) | RAM cap only; CPU via in-guest job **[A-15]** |
 | GPU | Assigned by preference, verified by counters (§5.5) | None by default (WARP) |
 | Survives stop | Profile and workspace | Only mapped writable workspace |
@@ -357,7 +360,7 @@ must not be claimed for Tier 1:
 |---|---|---|---|
 | **Separate kernel** | A Windows kernel or driver privilege-escalation bug lets sandboxed code become SYSTEM and escape every Tier 1 control | Strict profile for untrusted code; sandbox never runs as admin; all privileges stripped from Strict tokens (`DISABLE_MAX_PRIVILEGE`, [S39]); Strict refuses to start if real-time Defender protection is off and warns if security updates are pending; existing Memory Integrity / vulnerable-driver protections are never changed **[A-31]** | **Accepted and stated to the owner**: a local privilege-escalation 0-day defeats Tier 1. Untrusted code is safest in Tier 2 where available |
 | **Disposability** (clean OS every run) | Malware can persist in the account profile or plant scheduled tasks | Strict uses a **throwaway account per session**, created and deleted by the broker with its profile; post-session persistence scan before deletion **[A-28]** | Persistence outside the profile needs a privilege escalation (row above) |
-| **Separate network stack** | Sandboxed code shares host networking, LAN and loopback services | Outbound and inbound **blocked by default** with Windows Firewall rules scoped to the sandbox account SIDs (`-LocalUser`, [S38]); Strict cannot get a network grant at all, except the token-protected inference endpoint **[A-32]** | Loopback services on the host that trust "anything local" are reachable in Standard if granted; Strict blocks them **[A-32]** |
+| **Separate network stack** | Sandboxed code shares host networking, LAN and loopback services | All **non-loopback** traffic, both directions, blocked by Windows Firewall **block** rules scoped to the sandbox account SIDs (`-LocalUser`, [S38]). Only block rules are used, because a matching block rule wins over an allow rule, so "block all, allow one" cannot be expressed per SID. Allow-listed hosts go through the broker's egress proxy on loopback, which runs under the broker's account (`apps/sandbox/src/netallow.rs`). Strict cannot get a network grant at all | **Loopback is not firewalled** [A-32]: host services on 127.0.0.1 are reachable from both profiles unless they require a token. Every LyfeOS loopback service (inference, T3 server, egress proxy) must require a per-session token. Strict tools that pass the AppContainer test also lose loopback access [A-34] |
 | **Separate filesystem** | Any ACL mistake on the host is reachable | Strict runs at **Low integrity**: "a principal with a low integrity level cannot write to an object with a medium integrity level, even if that object's DACL allows write access" ([S37]); unlabeled objects count as medium ([S37]). So even a too-open `D:\` ACL ([A-9]) cannot be written. Source is shared **read-only**; work happens in a Low-labelled scratch copy; results come back only as a patch the owner reviews | Read access follows DACLs: a too-open ACL can still be *read*. V10 must pass on the owner's disks |
 | **Full-desktop GUI automation** (synthetic input into a real desktop) | Computer-use agents that need a visible desktop cannot run safely in Tier 1 | Headless automation (headless browsers, UI Automation inside the sandbox's own desktop) **[A-29]**; full computer-use only offered when Tier 2 exists | Feature gap on Home, not a security gap |
 | **Hardware-enforced memory isolation** | Shared host memory; a speculative-execution class issue is more relevant | OS mitigations stay as Windows ships them | Accepted |
@@ -394,6 +397,7 @@ privacy (microphone, camera, screen, clipboard).
 | T5 | Exfiltration | Uploading files or tokens over the network or clipboard |
 | T6 | Persistence | Scheduled task, Run key, startup item created by `sandbox-agent` that survives stop |
 | T7 | Escalation | Kernel/driver exploit, broker bug, misconfigured ACL |
+| T8 | Tool abuse | A headless browser loads a hostile page; a tool flag runs arbitrary commands |
 
 **Out of scope.** An attacker who is already administrator on the host ([S1]: admin-to-kernel
 is not a boundary); physical access; hypervisor zero-days (accepted residual risk for Tier 2);
@@ -408,10 +412,35 @@ the agents' cloud providers.
 | T5 | Network blocked by per-SID firewall rules unless granted ([S38]), bandwidth cap ([S15]), clipboard blocked ([S16]), separate credentials | Networking and clipboard disabled ([S3]) | Hostname allow-lists are not enforceable with built-in firewall (IP-based) **[A-22]**; phase S5 |
 | T6 | Post-session persistence scan of `sandbox-agent` (scheduled tasks, Run/RunOnce, Startup folder, services it could not create but checks anyway); findings shown and logged. Strict: account deleted | Disposal | Scan is detection, not prevention |
 | T7 | Broker small, no network, DACL'd pipes; ACL audit at setup (V10) | Hypervisor | Broker is LocalSystem: a broker bug is high impact → code review + fuzzing gate. Tier 1 code shares Session 0 with services [A-25] |
+| T8 | A tool turned against the owner (browser fetching attacker pages, tool flags that run commands) | Tools are pinned by SHA-256, started by the broker inside the session job, dangerous flags refused (`--stealth`, `--allow-private-network`, `--host`, `fd -x`, `rg --pre`, filesystem MCP `--allow-write`), network tools only through the egress proxy; see [AGENT-TOOLS.md](AGENT-TOOLS.md) | Same, inside the guest | A browser runs untrusted JavaScript: its own sandbox is the first line, ours the second |
+
+### 6.1 What each mode stops, and what it does not
+
+This is the short answer for the owner. "Stops" means a control in this design is meant to
+prevent it; every row still needs its test on her PC before it can be called verified.
+
+| Situation | Standard (own repos) | Strict (untrusted code) | Only a VM extra |
+|---|---|---|---|
+| Agent edits files outside its worktree | **Stops** (separate account, ACLs) | **Stops** (also Low integrity, so a too-open ACL still cannot be written) | — |
+| Agent deletes or breaks files *inside* its worktree | **Does not stop.** Git history and review are the undo | Source is read-only; only the scratch copy changes | — |
+| Agent reads the owner's documents, browser profile, SSH keys, tokens | **Stops** if ACLs are default (V10) | **Stops** | — |
+| Agent reads world-readable files (e.g. a too-open `D:\` folder) | **Does not stop** | **Does not stop** (Low integrity blocks writes, not reads) | Stops (only mapped folders exist) |
+| Agent types into the owner's apps, clicks prompts, steals focus | **Stops** (non-interactive window station) | **Stops** | — |
+| Agent uploads data to the internet | **Stops** while network is off; with a grant, only to allow-listed hosts | **Stops** (no network grant possible) | — |
+| Agent talks to services on 127.0.0.1 | **Does not stop** (loopback not firewalled); LyfeOS services need tokens | **Does not stop** unless the tool runs in AppContainer [A-34] | Stops |
+| Runaway build, fork bomb, memory leak | **Stops** (CPU hard cap, memory and process limits) | **Stops** (tighter caps) | — |
+| Heavy GPU use during a game | **Stops** by assignment (iGPU only, counters verify); VRAM has no quota | **Stops** (no GPU) | — |
+| Malware persisting after the session | Detected by the post-session scan, not prevented | **Stops** (account deleted) unless it escalated | Stops (disposable) |
+| Malware exploiting a Windows kernel or driver bug | **Does not stop** | **Does not stop** | Stops (separate kernel) |
+| Anything already running as administrator on the host | **Does not stop** (out of scope) | **Does not stop** | **Does not stop** |
+
+Rule of thumb for the Sandbox app: anything cloned from somewhere the owner does not control,
+any `install` script, and any binary downloaded by the agent starts in **Strict**. The owner can
+promote a session to Standard; the agent cannot.
 
 ## 7. Permission model
 
-Default deny. Each sandbox **profile** (TOML, stored under `D:\LyfeOS\sandbox\profiles\`,
+Default deny. Each sandbox **profile** (JSON, the serde form of `sandbox_core::Profile`, stored under `D:\LyfeOS\sandbox\profiles\`,
 writable only by the owner) lists grants. Grants are **session-scoped** by default, shown in a
 consent prompt in the owner's session with the exact paths/hosts, and recorded in the audit log.
 "Remember for this project" is allowed for everything except the items marked *never persistent*.
@@ -420,7 +449,7 @@ consent prompt in the owner's session with the exact paths/hosts, and recorded i
 |---|---|---|---|
 | `fs.write` | list of paths | the project worktree only | Applied as explicit ACL grants to `sandbox-agent`, removed at stop |
 | `fs.read` | list of paths | toolchain dirs | Read-only ACL grants |
-| `net.outbound` | `off` / `on` | `off` | Enforced by firewall rules scoped to the account SID ([S38]). Needed for cloud agents and package installs. Not grantable in Strict |
+| `net.outbound` | `off` / `allowlist` / `on` | `off` | `off` and `allowlist`: firewall block rule for all non-loopback traffic of the account SID ([S38]); `allowlist` hosts are reached through the broker's egress proxy, which refuses private and loopback addresses even for allowed names (DNS rebinding). Needed for cloud agents and package installs. Not grantable in Strict |
 | `net.listen` | loopback port list | T3 port on 127.0.0.1 | LAN / Tailscale / T3 Connect exposure is *never persistent* |
 | `inference` | `off` / `on` | `on` (loopback, token) | Host AI service only |
 | `gpu` | `none` / `igpu` / `dgpu` | Standard: `igpu` if present, else `none`. Strict: `none` | `dgpu` is *never persistent* and refused in gaming mode |
@@ -589,7 +618,8 @@ from "maybe" to "planned":
 | A-29 | Headless browsers and UI Automation work inside a non-interactive window station | S2b spike |
 | A-30 | WSL2's GPU projection can be turned off for a hardened profile | Only if the WSL2 extra is pursued |
 | A-31 | Memory Integrity and the vulnerable-driver blocklist are available on Home as on Pro | V1 on a Home install (Q11) |
-| A-32 | `-LocalUser`-scoped firewall rules match all traffic, including loopback, of processes running as the sandbox SIDs | V11 |
+| A-32 | `-LocalUser`-scoped block rules match all non-loopback traffic of processes running as the sandbox SIDs; Windows Firewall does not filter loopback for desktop processes | V11, OWNER-TESTS N1–N3 |
+| A-34 | AppContainer processes cannot reach loopback unless a loopback exemption is configured | S5 compatibility test |
 | A-33 | Common dev tools tolerate deny-only group SIDs and Low integrity with a Low-labelled scratch dir | Q12, S2b |
 
 ## 12. Decisions taken by default (owner asked for decisions, not questions)
@@ -605,7 +635,14 @@ from "maybe" to "planned":
 9. Stop hotkey **Ctrl+Alt+Shift+X**; target ≤ 2 s; fail-closed on broker crash.
 10. Audit log hash-chained JSONL in `D:\LyfeOS\sandbox\audit`, 90 days / 100 MB.
 
-## 13. Sources
+## 13. Related documents
+
+- [PRIOR-ART.md](PRIOR-ART.md) — how existing Windows sandboxes isolate apps without Pro, and what we take from each.
+- [AGENT-TOOLS.md](AGENT-TOOLS.md) — agent-friendly tools (Obscura and others): records, keep/skip calls and how they are exposed safely.
+- [OWNER-TESTS.md](OWNER-TESTS.md) — the step-by-step test list for the owner's Windows PC.
+- `apps/sandbox` — the Rust core (`sandbox-core`): policy model, plan, launcher trait, fakes, audit log, emergency stop, Job Object backend.
+
+## 14. Sources
 
 All read 2026-12-20. Microsoft and vendor pages are primary sources.
 

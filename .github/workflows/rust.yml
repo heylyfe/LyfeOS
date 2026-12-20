@@ -131,6 +131,8 @@ jobs:
             path: apps/audio
           - name: Network diagnostics
             path: apps/network
+          - name: Sandbox core
+            path: apps/sandbox
     defaults:
       run:
         shell: bash
