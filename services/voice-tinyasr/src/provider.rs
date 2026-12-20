@@ -1,8 +1,8 @@
-use super::{AsrCapabilities, AsrProvider};
-use crate::audio::CancellationToken;
-use crate::contract::{Language, Transcription, WordTiming};
-use crate::error::{VoiceError, VoiceResult};
-use crate::vad::AudioSegment;
+use lyfe_voice::asr::{AsrCapabilities, AsrProvider};
+use lyfe_voice::audio::CancellationToken;
+use lyfe_voice::contract::{Language, Transcription, WordTiming};
+use lyfe_voice::error::{VoiceError, VoiceResult};
+use lyfe_voice::vad::AudioSegment;
 use std::fs;
 use std::path::Path;
 use tinyasr::{Event, Models, Options, Session, Word};

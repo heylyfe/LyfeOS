@@ -1,5 +1,5 @@
 use super::{Language, SpeechEvent, SpeechRequest, TextToSpeech};
-use crate::audio::CancellationToken;
+use crate::audio::{AudioData, CancellationToken, StreamingResampler};
 use crate::contract::{Language as VoiceLanguage, TtsRequest};
 use crate::error::{VoiceError, VoiceResult};
 use crate::tts::TtsProvider;
@@ -92,22 +92,17 @@ impl TextToSpeech for ContractTextToSpeech {
         sink(SpeechEvent::Started { utterance_id });
         let result = (|| {
             local_cancel.check()?;
-            let audio = self
-                .provider
-                .synthesize(&internal, &local_cancel)?
-                .resampled(16_000)?;
-            let mono = audio.to_mono();
-            for (sequence, chunk) in mono.chunks(self.chunk_frames).enumerate() {
-                local_cancel.check()?;
-                sink(SpeechEvent::AudioChunk {
-                    utterance_id,
-                    sequence: sequence as u64,
-                    sample_rate_hz: 16_000,
-                    channels: 1,
-                    pcm_i16: chunk.iter().map(|sample| float_to_i16(*sample)).collect(),
-                });
-            }
-            Ok(())
+            let mut converter = ChunkConverter::new(self.chunk_frames);
+            self.provider.synthesize_streaming(
+                &internal,
+                &local_cancel,
+                &mut |audio| {
+                    local_cancel.check()?;
+                    converter.push(audio, utterance_id, sink)
+                },
+            )?;
+            local_cancel.check()?;
+            converter.finish(utterance_id, sink)
         })();
         self.active.remove(&utterance_id);
         match result {
@@ -131,6 +126,115 @@ impl TextToSpeech for ContractTextToSpeech {
     }
 }
 
+struct ChunkConverter {
+    chunk_frames: usize,
+    source_rate: Option<u32>,
+    resampler: Option<StreamingResampler>,
+    pending: Vec<f32>,
+    sequence: u64,
+    received_audio: bool,
+}
+
+impl ChunkConverter {
+    fn new(chunk_frames: usize) -> Self {
+        Self {
+            chunk_frames,
+            source_rate: None,
+            resampler: None,
+            pending: Vec::new(),
+            sequence: 0,
+            received_audio: false,
+        }
+    }
+
+    fn push(
+        &mut self,
+        audio: AudioData,
+        utterance_id: u64,
+        sink: &mut dyn FnMut(SpeechEvent),
+    ) -> VoiceResult<()> {
+        audio.validate()?;
+        if audio.samples.is_empty() {
+            return Ok(());
+        }
+        if self.source_rate.is_some_and(|rate| rate != audio.sample_rate) {
+            return Err(VoiceError::Tts(
+                "streaming TTS changed sample rate within one utterance".to_string(),
+            ));
+        }
+        self.source_rate = Some(audio.sample_rate);
+        self.received_audio = true;
+        let mono = audio.to_mono();
+        let converted = if audio.sample_rate == 16_000 {
+            mono
+        } else {
+            if self.resampler.is_none() {
+                self.resampler = Some(StreamingResampler::new(audio.sample_rate, 16_000)?);
+            }
+            self.resampler
+                .as_mut()
+                .expect("streaming resampler initialized")
+                .push(&mono)
+        };
+        self.emit(converted, utterance_id, sink);
+        Ok(())
+    }
+
+    fn finish(
+        &mut self,
+        utterance_id: u64,
+        sink: &mut dyn FnMut(SpeechEvent),
+    ) -> VoiceResult<()> {
+        if !self.received_audio {
+            return Err(VoiceError::Tts(
+                "streaming TTS produced no audio samples".to_string(),
+            ));
+        }
+        let converted = self
+            .resampler
+            .as_mut()
+            .map(|resampler| resampler.finish())
+            .unwrap_or_default();
+        self.emit(converted, utterance_id, sink);
+        if !self.pending.is_empty() {
+            let chunk = std::mem::take(&mut self.pending);
+            self.emit_chunk(chunk, utterance_id, sink);
+        }
+        Ok(())
+    }
+
+    fn emit(
+        &mut self,
+        samples: Vec<f32>,
+        utterance_id: u64,
+        sink: &mut dyn FnMut(SpeechEvent),
+    ) {
+        self.pending.extend(samples);
+        while self.pending.len() >= self.chunk_frames {
+            let remainder = self.pending.split_off(self.chunk_frames);
+            let chunk = std::mem::replace(&mut self.pending, remainder);
+            self.emit_chunk(chunk, utterance_id, sink);
+        }
+    }
+
+    fn emit_chunk(
+        &mut self,
+        chunk: Vec<f32>,
+        utterance_id: u64,
+        sink: &mut dyn FnMut(SpeechEvent),
+    ) {
+        let sequence = self.sequence;
+        self.sequence += 1;
+        sink(SpeechEvent::AudioChunk {
+            utterance_id,
+            sequence,
+            sample_rate_hz: 16_000,
+            channels: 1,
+            pcm_i16: chunk.iter().map(|sample| float_to_i16(*sample)).collect(),
+        });
+    }
+}
+
 fn float_to_i16(sample: f32) -> i16 {
     if sample <= -1.0 {
         i16::MIN
@@ -146,6 +250,7 @@ mod tests {
     use super::*;
     use crate::audio::AudioData;
     use crate::tts::{MockTtsProvider, TtsCapabilities};
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     fn request() -> SpeechRequest {
         SpeechRequest {
@@ -193,6 +298,118 @@ mod tests {
         }
     }
 
+    struct IncrementalTts {
+        first_emitted: Arc<AtomicBool>,
+        samples: Vec<f32>,
+    }
+
+    impl TtsProvider for IncrementalTts {
+        fn name(&self) -> &str {
+            "incremental-test-tts"
+        }
+
+        fn capabilities(&self) -> TtsCapabilities {
+            TtsCapabilities {
+                offline: true,
+                streaming: true,
+            }
+        }
+
+        fn supported_languages(&self) -> Vec<VoiceLanguage> {
+            vec![VoiceLanguage::French]
+        }
+
+        fn synthesize(
+            &self,
+            _request: &TtsRequest,
+            _cancel: &CancellationToken,
+        ) -> VoiceResult<AudioData> {
+            Ok(AudioData::mono(self.samples.clone(), 22_050))
+        }
+
+        fn synthesize_streaming(
+            &self,
+            _request: &TtsRequest,
+            _cancel: &CancellationToken,
+            on_chunk: &mut dyn FnMut(AudioData) -> VoiceResult<()>,
+        ) -> VoiceResult<()> {
+            for chunk in self.samples.chunks(2_048) {
+                on_chunk(AudioData::mono(chunk.to_vec(), 22_050))?;
+                if !self.first_emitted.load(Ordering::Acquire) {
+                    return Err(VoiceError::Tts(
+                        "first audio was buffered until synthesis returned".to_string(),
+                    ));
+                }
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn incremental_provider_emits_early_and_matches_complete_audio() {
+        let samples: Vec<f32> = (0..8_000)
+            .map(|index| (index as f32 / 97.0).sin() * 0.25)
+            .collect();
+        let first_emitted = Arc::new(AtomicBool::new(false));
+        let provider = Arc::new(IncrementalTts {
+            first_emitted: Arc::clone(&first_emitted),
+            samples: samples.clone(),
+        });
+        let mut adapter = ContractTextToSpeech::with_chunk_frames(provider, 1_000).unwrap();
+        let flag = Arc::clone(&first_emitted);
+        let mut streaming_pcm = Vec::new();
+        adapter
+            .speak(request(), &CancellationToken::new(), &mut |event| {
+                if let SpeechEvent::AudioChunk { pcm_i16, .. } = event {
+                    flag.store(true, Ordering::Release);
+                    streaming_pcm.extend(pcm_i16);
+                }
+            })
+            .unwrap();
+
+        struct CompleteTts(Vec<f32>);
+        impl TtsProvider for CompleteTts {
+            fn name(&self) -> &str {
+                "complete-test-tts"
+            }
+
+            fn capabilities(&self) -> TtsCapabilities {
+                TtsCapabilities {
+                    offline: true,
+                    streaming: false,
+                }
+            }
+
+            fn supported_languages(&self) -> Vec<VoiceLanguage> {
+                vec![VoiceLanguage::French]
+            }
+
+            fn synthesize(
+                &self,
+                _request: &TtsRequest,
+                _cancel: &CancellationToken,
+            ) -> VoiceResult<AudioData> {
+                Ok(AudioData::mono(self.0.clone(), 22_050))
+            }
+        }
+
+        let mut complete = ContractTextToSpeech::with_chunk_frames(
+            Arc::new(CompleteTts(samples)),
+            1_000,
+        )
+        .unwrap();
+        let mut complete_pcm = Vec::new();
+        complete
+            .speak(request(), &CancellationToken::new(), &mut |event| {
+                if let SpeechEvent::AudioChunk { pcm_i16, .. } = event {
+                    complete_pcm.extend(pcm_i16);
+                }
+            })
+            .unwrap();
+        assert_eq!(streaming_pcm, complete_pcm);
+        assert!(streaming_pcm.iter().any(|sample| *sample != 0));
+    }
+
     struct CancelDuringSynthesis;
 
     impl TtsProvider for CancelDuringSynthesis {
@@ -235,23 +452,4 @@ mod tests {
         assert!(matches!(events[1], SpeechEvent::Cancelled { utterance_id: 9 }));
     }
 
-    #[cfg(feature = "espeak-ng-provider")]
-    #[test]
-    fn real_french_provider_emits_non_silent_canonical_audio() {
-        let mut adapter =
-            ContractTextToSpeech::new(Arc::new(crate::tts::EspeakNgProvider::new().unwrap()))
-                .unwrap();
-        let mut events = Vec::new();
-        adapter
-            .speak(request(), &CancellationToken::new(), &mut |event| {
-                events.push(event);
-            })
-            .unwrap();
-        assert!(events.iter().any(|event| matches!(
-            event,
-            SpeechEvent::AudioChunk { pcm_i16, .. }
-                if pcm_i16.iter().any(|sample| sample.abs() > 327)
-        )));
-        assert!(matches!(events.last(), Some(SpeechEvent::Finished { utterance_id: 9 })));
-    }
 }

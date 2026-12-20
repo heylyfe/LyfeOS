@@ -448,37 +448,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "espeak-ng"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77cfecfb115abbc618f27c9b7f6d520d65e6a99f1f8d42e0f45f2b651fd32f01"
-dependencies = [
- "bitflags 2.13.2",
- "espeak-ng-data-dict-en",
- "espeak-ng-data-dict-fr",
- "espeak-ng-data-phonemes",
- "thiserror 1.0.69",
-]
-
-[[package]]
-name = "espeak-ng-data-dict-en"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e68c36e5f6fa31d0da74b66bd356478540ae87dba31a3f43fe24966797f5aa0f"
-
-[[package]]
-name = "espeak-ng-data-dict-fr"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69ad3bcfac67a80ad1254850f477cb5e0b9ed4a19ce83d1e9cd460fda40389f4"
-
-[[package]]
-name = "espeak-ng-data-phonemes"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2316cb62b29064ff7cfdde58c1562630a85f9d0bdd44d5c07bfe5a07840a7553"
-
-[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -691,7 +660,6 @@ version = "0.1.0"
 dependencies = [
  "claxon",
  "cpal",
- "espeak-ng",
  "half",
  "hound",
  "ogg",
@@ -701,7 +669,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
- "tinyasr",
 ]
 
 [[package]]
@@ -1338,12 +1305,6 @@ dependencies = [
  "quote",
  "syn 3.0.10",
 ]
-
-[[package]]
-name = "tinyasr"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "535bb570b41437c9e33f180bcd2a36182c0c6a312b115cfb6cdaa7f48ab85a22"
 
 [[package]]
 name = "toml_datetime"

@@ -7,12 +7,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 mod process;
-#[cfg(feature = "tinyasr-provider")]
-mod tinyasr;
 
 pub use process::ProcessAsrProvider;
-#[cfg(feature = "tinyasr-provider")]
-pub use tinyasr::{TinyAsrDecodeMode, TinyAsrProvider};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AsrCapabilities {

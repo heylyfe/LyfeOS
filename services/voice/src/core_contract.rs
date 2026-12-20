@@ -5,6 +5,80 @@ use serde::{Deserialize, Serialize};
 
 pub const CORE_CONTRACT_ID: &str = "JARVIS-VOICE-CONTRACT 1";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCategory {
+    Audio,
+    Asr,
+    Language,
+    Cancelled,
+    Timeout,
+    Tts,
+    Busy,
+    Internal,
+}
+
+impl ErrorCategory {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Audio => "audio",
+            Self::Asr => "asr",
+            Self::Language => "language",
+            Self::Cancelled => "cancelled",
+            Self::Timeout => "timeout",
+            Self::Tts => "tts",
+            Self::Busy => "busy",
+            Self::Internal => "internal",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContractError {
+    pub session_id: u64,
+    pub segment_id: Option<u64>,
+    pub category: ErrorCategory,
+    pub message: String,
+}
+
+impl ContractError {
+    pub fn new(
+        session_id: u64,
+        segment_id: Option<u64>,
+        category: ErrorCategory,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            session_id,
+            segment_id,
+            category,
+            message: message.into(),
+        }
+    }
+
+    pub fn from_voice(session_id: u64, segment_id: Option<u64>, error: &VoiceError) -> Self {
+        Self::new(
+            session_id,
+            segment_id,
+            error_category(error),
+            error.to_string(),
+        )
+    }
+
+    pub fn into_voice_error(self) -> VoiceError {
+        match self.category {
+            ErrorCategory::Audio => VoiceError::AudioInput(self.message),
+            ErrorCategory::Asr => VoiceError::Asr(self.message),
+            ErrorCategory::Language => VoiceError::Language(self.message),
+            ErrorCategory::Cancelled => VoiceError::Cancelled,
+            ErrorCategory::Timeout => VoiceError::Timeout(self.message),
+            ErrorCategory::Tts => VoiceError::Tts(self.message),
+            ErrorCategory::Busy => VoiceError::QueueFull,
+            ErrorCategory::Internal => VoiceError::Core(self.message),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Language {
@@ -100,7 +174,8 @@ impl TranscriptionResult {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum TranscriptionEvent {
     Partial(TranscriptionResult),
     Final(TranscriptionResult),
@@ -142,7 +217,8 @@ pub struct SpeechRequest {
     pub interruptible: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum SpeechEvent {
     Started {
         utterance_id: u64,
@@ -228,19 +304,19 @@ fn validate_transcription_metadata(transcript: &TranscriptionResult) -> VoiceRes
     Ok(())
 }
 
-pub fn error_category(error: &VoiceError) -> &'static str {
+pub fn error_category(error: &VoiceError) -> ErrorCategory {
     match error {
-        VoiceError::AudioInput(_) | VoiceError::Io(_) | VoiceError::Wav(_) => "audio",
-        VoiceError::Asr(_) | VoiceError::Model(_) => "asr",
-        VoiceError::Language(_) => "language",
-        VoiceError::Cancelled => "cancelled",
-        VoiceError::Timeout(_) => "timeout",
-        VoiceError::QueueFull => "busy",
-        VoiceError::AudioOutput(_) | VoiceError::Tts(_) => "tts",
+        VoiceError::AudioInput(_) | VoiceError::Io(_) | VoiceError::Wav(_) => ErrorCategory::Audio,
+        VoiceError::Asr(_) | VoiceError::Model(_) => ErrorCategory::Asr,
+        VoiceError::Language(_) => ErrorCategory::Language,
+        VoiceError::Cancelled => ErrorCategory::Cancelled,
+        VoiceError::Timeout(_) => ErrorCategory::Timeout,
+        VoiceError::QueueFull => ErrorCategory::Busy,
+        VoiceError::AudioOutput(_) | VoiceError::Tts(_) => ErrorCategory::Tts,
         VoiceError::InvalidConfig(_)
         | VoiceError::WakeWord(_)
         | VoiceError::Core(_)
-        | VoiceError::Disconnected => "internal",
+        | VoiceError::Disconnected => ErrorCategory::Internal,
     }
 }
 
@@ -252,7 +328,7 @@ pub(crate) fn transcription_error(
     TranscriptionEvent::Error {
         session_id,
         segment_id,
-        category: error_category(error).to_string(),
+        category: error_category(error).as_str().to_string(),
         message: error.to_string(),
     }
 }
@@ -266,9 +342,15 @@ pub(crate) fn requested_voice_language(language: Option<Language>) -> VoiceLangu
 }
 
 mod asr;
+mod process;
 mod tts;
 
 pub use asr::ContractSpeechToText;
+pub use process::{
+    OwnedAudioFrame, ProcessSpeechToText, ProcessTextToSpeech, WorkerCommand,
+    WorkerProcessConfig, WorkerResponseBody, WireRequest, WireResponse, run_asr_stdio_worker,
+    run_tts_stdio_worker,
+};
 pub use tts::ContractTextToSpeech;
 
 #[cfg(test)]
@@ -321,12 +403,26 @@ mod tests {
     }
 
     #[test]
-    fn error_categories_include_timeout_and_busy() {
-        assert_eq!(
-            error_category(&VoiceError::Timeout("deadline".to_string())),
-            "timeout"
-        );
-        assert_eq!(error_category(&VoiceError::QueueFull), "busy");
+    fn canonical_errors_round_trip_timeout_busy_and_cancellation() {
+        for (error, category) in [
+            (VoiceError::Timeout("deadline".to_string()), ErrorCategory::Timeout),
+            (VoiceError::QueueFull, ErrorCategory::Busy),
+            (VoiceError::Cancelled, ErrorCategory::Cancelled),
+        ] {
+            let contract = ContractError::from_voice(7, Some(11), &error);
+            assert_eq!(contract.category, category);
+            assert_eq!(contract.session_id, 7);
+            assert_eq!(contract.segment_id, Some(11));
+            let encoded = serde_json::to_string(&contract).unwrap();
+            assert!(encoded.contains(category.as_str()));
+            let decoded: ContractError = serde_json::from_str(&encoded).unwrap();
+            assert!(matches!(
+                (decoded.into_voice_error(), error),
+                (VoiceError::Timeout(_), VoiceError::Timeout(_))
+                    | (VoiceError::QueueFull, VoiceError::QueueFull)
+                    | (VoiceError::Cancelled, VoiceError::Cancelled)
+            ));
+        }
         let info = ErrorInfo::new(&VoiceError::Timeout("deadline".to_string()), None);
         assert_eq!(info.code, "timeout");
     }

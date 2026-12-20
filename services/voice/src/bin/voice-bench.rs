@@ -1,30 +1,21 @@
 use lyfe_voice::asr::{MockAsrProvider, ProcessAsrProvider};
-#[cfg(feature = "tinyasr-provider")]
-use lyfe_voice::asr::{
-    AsrProvider, LanguageAsrRouter, TinyAsrDecodeMode, TinyAsrProvider,
-};
 use lyfe_voice::audio::AudioData;
 use lyfe_voice::benchmark::{
-    BenchmarkOptions, BenchmarkReport, CorpusManifest, CorpusSample, ProviderReport,
-    benchmark_asr, benchmark_tts, file_sha256, hardware_report, load_corpus, model_report,
+    BenchmarkOptions, BenchmarkReport, CorpusManifest, CorpusSample, ModelFileReport,
+    ProviderReport, benchmark_asr, benchmark_tts, file_sha256, hardware_report, load_corpus,
+    model_report,
 };
 #[cfg(feature = "rustpotter-provider")]
 use lyfe_voice::benchmark::benchmark_wake_word;
-#[cfg(feature = "espeak-ng-provider")]
-use lyfe_voice::benchmark::ModelFileReport;
 use lyfe_voice::contract::Language;
 use lyfe_voice::error::{VoiceError, VoiceResult};
 use lyfe_voice::tts::{MockTtsProvider, ProcessTtsProvider};
-#[cfg(feature = "espeak-ng-provider")]
-use lyfe_voice::tts::EspeakNgProvider;
 #[cfg(feature = "rustpotter-provider")]
 use lyfe_voice::wake_word::RustpotterWakeWord;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
-#[cfg(feature = "tinyasr-provider")]
-use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Deserialize, Default)]
@@ -36,9 +27,7 @@ struct Config {
     gpu_model: Option<String>,
     notes: Vec<String>,
     asr: Vec<ProcessConfig>,
-    tinyasr: Vec<TinyConfig>,
     tts: Vec<ProcessConfig>,
-    espeak_tts: bool,
     wake_word: Vec<WakeConfig>,
     mock_asr: Vec<MockAsrConfig>,
     mock_tts: bool,
@@ -51,8 +40,16 @@ struct ProcessConfig {
     executable: PathBuf,
     args: Vec<String>,
     models: Vec<PathBuf>,
+    embedded_models: Vec<EmbeddedModel>,
     timeout_ms: u64,
     configuration: Value,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct EmbeddedModel {
+    path: PathBuf,
+    bytes: u64,
+    sha256: String,
 }
 
 impl Default for ProcessConfig {
@@ -62,36 +59,9 @@ impl Default for ProcessConfig {
             executable: PathBuf::new(),
             args: Vec::new(),
             models: Vec::new(),
+            embedded_models: Vec::new(),
             timeout_ms: 120_000,
             configuration: json!({}),
-        }
-    }
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct TinyConfig {
-    name: String,
-    model: PathBuf,
-    french_model: Option<PathBuf>,
-    vad: PathBuf,
-    threads: usize,
-    beam: usize,
-    decode_mode: String,
-    models: Vec<PathBuf>,
-}
-
-impl Default for TinyConfig {
-    fn default() -> Self {
-        Self {
-            name: "tinyasr".to_string(),
-            model: PathBuf::new(),
-            french_model: None,
-            vad: PathBuf::new(),
-            threads: 2,
-            beam: 4,
-            decode_mode: "streaming".to_string(),
-            models: Vec::new(),
         }
     }
 }
@@ -249,7 +219,12 @@ fn build_report(config: &Config) -> VoiceResult<BenchmarkReport> {
             "timeout_ms": provider.timeout_ms,
             "provider": provider.configuration,
         });
-        let models = model_report(&provider.models)?;
+        let mut models = model_report(&provider.models)?;
+        models.extend(provider.embedded_models.iter().map(|model| ModelFileReport {
+            path: model.path.clone(),
+            bytes: model.bytes,
+            sha256: model.sha256.clone(),
+        }));
         let provider_report = ProviderReport::new(
             &provider.name,
             "asr_native_process",
@@ -264,111 +239,6 @@ fn build_report(config: &Config) -> VoiceResult<BenchmarkReport> {
             provider_report,
         )?);
     }
-    for provider in &config.tinyasr {
-        #[cfg(feature = "tinyasr-provider")]
-        {
-            let decode_mode = match provider.decode_mode.as_str() {
-                "streaming" => TinyAsrDecodeMode::Streaming,
-                "finished_recording" => TinyAsrDecodeMode::FinishedRecording,
-                other => {
-                    return Err(VoiceError::InvalidConfig(format!(
-                        "unsupported TinyASR decode mode {other}; use streaming or finished_recording"
-                    )));
-                }
-            };
-            let english: Arc<dyn AsrProvider> = Arc::new(
-                TinyAsrProvider::load(
-                    &provider.model,
-                    &provider.vad,
-                    provider.threads,
-                    provider.beam,
-                )?
-                .with_decode_mode(decode_mode),
-            );
-            let mut model_paths = vec![provider.model.clone(), provider.vad.clone()];
-            let native: Arc<dyn AsrProvider> = if let Some(french_model) = &provider.french_model {
-                let french: Arc<dyn AsrProvider> = Arc::new(
-                    TinyAsrProvider::load(
-                        french_model,
-                        &provider.vad,
-                        provider.threads,
-                        provider.beam,
-                    )?
-                    .with_decode_mode(decode_mode),
-                );
-                model_paths.push(french_model.clone());
-                Arc::new(LanguageAsrRouter::new(vec![
-                    (Language::English, english),
-                    (Language::French, french),
-                ])?)
-            } else {
-                english
-            };
-            model_paths.extend(provider.models.clone());
-            let models = model_report(&model_paths)?;
-            let kind = if provider.french_model.is_some() {
-                "asr_tinyasr_language_router"
-            } else {
-                "asr_tinyasr"
-            };
-            let provider_report = ProviderReport::new(
-                &provider.name,
-                kind,
-                json!({
-                    "threads": provider.threads,
-                    "beam": provider.beam,
-                    "decode_mode": provider.decode_mode,
-                    "language_router": provider.french_model.is_some(),
-                }),
-                models,
-                hardware.clone(),
-            );
-            report.providers.push(benchmark_asr(
-                native.as_ref(),
-                &corpus,
-                &config.options,
-                provider_report,
-            )?);
-        }
-        #[cfg(not(feature = "tinyasr-provider"))]
-        {
-            let _ = provider;
-            return Err(VoiceError::InvalidConfig(
-                "config contains TinyASR; rebuild with --features tinyasr-provider".to_string(),
-            ));
-        }
-    }
-    if config.espeak_tts {
-        #[cfg(feature = "espeak-ng-provider")]
-        {
-            let native = EspeakNgProvider::new()?;
-            let provider_report = ProviderReport::new(
-                "espeak-ng/0.3.0-pure-rust",
-                "tts_espeak_ng",
-                json!({
-                    "offline": true,
-                    "languages": ["en", "fr"],
-                    "audio": "real_formant_synthesis",
-                    "bundled_data": "compile_time_crates",
-                    "model_bytes_scope": "engine_and_data_crate_archives"
-                }),
-                espeak_model_report(),
-                hardware.clone(),
-            );
-            report.providers.push(benchmark_tts(
-                &native,
-                &corpus,
-                &config.options,
-                provider_report,
-            )?);
-        }
-        #[cfg(not(feature = "espeak-ng-provider"))]
-        {
-            return Err(VoiceError::InvalidConfig(
-                "config contains eSpeak NG; rebuild with --features espeak-ng-provider".to_string(),
-            ));
-        }
-    }
     for provider in &config.tts {
         let native = ProcessTtsProvider::new(
             &provider.name,
@@ -382,7 +252,12 @@ fn build_report(config: &Config) -> VoiceResult<BenchmarkReport> {
             "timeout_ms": provider.timeout_ms,
             "provider": provider.configuration,
         });
-        let models = model_report(&provider.models)?;
+        let mut models = model_report(&provider.models)?;
+        models.extend(provider.embedded_models.iter().map(|model| ModelFileReport {
+            path: model.path.clone(),
+            bytes: model.bytes,
+            sha256: model.sha256.clone(),
+        }));
         let provider_report = ProviderReport::new(
             &provider.name,
             "tts_native_process",
@@ -607,14 +482,6 @@ fn resolve_config_paths(config: &mut Config, parent: &Path) {
     for provider in &mut config.tts {
         resolve_process_paths(provider, parent);
     }
-    for provider in &mut config.tinyasr {
-        provider.model = resolve_path(&provider.model, parent);
-        if let Some(french_model) = provider.french_model.take() {
-            provider.french_model = Some(resolve_path(&french_model, parent));
-        }
-        provider.vad = resolve_path(&provider.vad, parent);
-        resolve_models(&mut provider.models, parent);
-    }
     for provider in &mut config.wake_word {
         provider.model = resolve_path(&provider.model, parent);
     }
@@ -624,7 +491,15 @@ fn resolve_process_paths(provider: &mut ProcessConfig, parent: &Path) {
     if provider.executable.is_relative() && provider.executable.components().count() > 1 {
         provider.executable = parent.join(&provider.executable);
     }
+    let unresolved_models = provider.models.clone();
     resolve_models(&mut provider.models, parent);
+    for (index, unresolved) in unresolved_models.iter().enumerate() {
+        for argument in &mut provider.args {
+            if Path::new(argument.as_str()) == unresolved.as_path() {
+                *argument = provider.models[index].to_string_lossy().into_owned();
+            }
+        }
+    }
 }
 
 fn resolve_models(models: &mut [PathBuf], parent: &Path) {
@@ -652,24 +527,10 @@ fn validate_config(config: &Config) -> VoiceResult<()> {
         if provider.name.trim().is_empty()
             || provider.executable.as_os_str().is_empty()
             || provider.timeout_ms == 0
-            || provider.models.is_empty()
+            || (provider.models.is_empty() && provider.embedded_models.is_empty())
         {
             return Err(VoiceError::InvalidConfig(
-                "native providers require name, executable, timeout and at least one model file"
-                    .to_string(),
-            ));
-        }
-    }
-    for provider in &config.tinyasr {
-        if provider.model.as_os_str().is_empty()
-            || provider.vad.as_os_str().is_empty()
-            || provider.threads == 0
-            || provider.beam == 0
-            || !matches!(provider.decode_mode.as_str(), "streaming" | "finished_recording")
-        {
-            return Err(VoiceError::InvalidConfig(
-                "TinyASR requires model, VAD, positive threads/beam and a valid decode_mode"
-                    .to_string(),
+                "native providers require name, executable, timeout and model metadata".to_string(),
             ));
         }
     }
@@ -722,39 +583,6 @@ fn parse_args() -> VoiceResult<Option<Cli>> {
     Ok(Some(cli))
 }
 
-#[cfg(feature = "espeak-ng-provider")]
-fn espeak_model_report() -> Vec<ModelFileReport> {
-    [
-        (
-            "crate:espeak-ng@0.3.0",
-            943_042,
-            "77cfecfb115abbc618f27c9b7f6d520d65e6a99f1f8d42e0f45f2b651fd32f01",
-        ),
-        (
-            "crate:espeak-ng-data-phonemes@0.3.0",
-            412_796,
-            "2316cb62b29064ff7cfdde58c1562630a85f9d0bdd44d5c07bfe5a07840a7553",
-        ),
-        (
-            "crate:espeak-ng-data-dict-en@0.3.0",
-            115_099,
-            "e68c36e5f6fa31d0da74b66bd356478540ae87dba31a3f43fe24966797f5aa0f",
-        ),
-        (
-            "crate:espeak-ng-data-dict-fr@0.3.0",
-            41_234,
-            "69ad3bcfac67a80ad1254850f477cb5e0b9ed4a19ce83d1e9cd460fda40389f4",
-        ),
-    ]
-    .into_iter()
-    .map(|(path, bytes, sha256)| ModelFileReport {
-        path: PathBuf::from(path),
-        bytes,
-        sha256: sha256.to_string(),
-    })
-    .collect()
-}
-
 fn json_error(error: serde_json::Error) -> VoiceError {
     VoiceError::InvalidConfig(error.to_string())
 }
@@ -771,7 +599,7 @@ fn print_help() {
 --gpu-model TEXT       Record user-supplied GPU metadata; does not collect GPU metrics
 --help                 Show this help
 
-Config providers: asr, tinyasr, tts, espeak_tts, wake_word, mock_asr, mock_tts.
+Config providers: asr, tts, wake_word, mock_asr, mock_tts. GPL providers are explicit worker executables.
 Native arguments support {audio}, {language}, {output}, {text}, and {voice} as applicable.
 No provider config downloads models or audio."#);
 }

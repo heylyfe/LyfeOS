@@ -10,10 +10,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(feature = "corpus-codecs")]
 mod codecs;
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct CancellationToken {
     cancelled: Arc<AtomicBool>,
     parent: Option<Arc<CancellationToken>>,
+    external: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+}
+
+impl std::fmt::Debug for CancellationToken {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CancellationToken")
+            .field("cancelled", &self.is_cancelled())
+            .finish_non_exhaustive()
+    }
 }
 
 impl CancellationToken {
@@ -21,6 +31,15 @@ impl CancellationToken {
         Self {
             cancelled: Arc::new(AtomicBool::new(false)),
             parent: None,
+            external: None,
+        }
+    }
+
+    pub fn from_check(check: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self {
+            cancelled: Arc::new(AtomicBool::new(false)),
+            parent: None,
+            external: Some(Arc::new(check)),
         }
     }
 
@@ -28,6 +47,7 @@ impl CancellationToken {
         Self {
             cancelled: Arc::new(AtomicBool::new(false)),
             parent: Some(Arc::new(self.clone())),
+            external: None,
         }
     }
 
@@ -41,6 +61,7 @@ impl CancellationToken {
                 .parent
                 .as_ref()
                 .is_some_and(|parent| parent.is_cancelled())
+            || self.external.as_ref().is_some_and(|check| check())
     }
 
     pub fn check(&self) -> VoiceResult<()> {
@@ -374,6 +395,16 @@ mod tests {
         assert!(!sibling.is_cancelled());
         parent.cancel();
         assert!(sibling.is_cancelled());
+    }
+
+    #[test]
+    fn external_cancellation_can_map_a_core_token() {
+        let core_cancelled = Arc::new(AtomicBool::new(false));
+        let core_flag = Arc::clone(&core_cancelled);
+        let token = CancellationToken::from_check(move || core_flag.load(Ordering::Acquire));
+        assert!(!token.is_cancelled());
+        core_cancelled.store(true, Ordering::Release);
+        assert!(matches!(token.check(), Err(crate::error::VoiceError::Cancelled)));
     }
 
     #[test]

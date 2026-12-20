@@ -184,8 +184,6 @@ impl BenchmarkReport {
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 features: [
                     ("native-audio", cfg!(feature = "native-audio")),
-                    ("tinyasr-provider", cfg!(feature = "tinyasr-provider")),
-                    ("espeak-ng-provider", cfg!(feature = "espeak-ng-provider")),
                     ("corpus-codecs", cfg!(feature = "corpus-codecs")),
                     ("rustpotter-provider", cfg!(feature = "rustpotter-provider")),
                 ]

@@ -7,11 +7,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-#[cfg(feature = "espeak-ng-provider")]
-mod espeak;
-#[cfg(feature = "espeak-ng-provider")]
-pub use espeak::EspeakNgProvider;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TtsCapabilities {
     pub offline: bool,
@@ -30,6 +25,16 @@ pub trait TtsProvider: Send + Sync {
         request: &TtsRequest,
         cancel: &CancellationToken,
     ) -> VoiceResult<AudioData>;
+
+    fn synthesize_streaming(
+        &self,
+        request: &TtsRequest,
+        cancel: &CancellationToken,
+        on_chunk: &mut dyn FnMut(AudioData) -> VoiceResult<()>,
+    ) -> VoiceResult<()> {
+        let audio = self.synthesize(request, cancel)?;
+        on_chunk(audio)
+    }
 }
 
 #[derive(Clone, Debug)]
