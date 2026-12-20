@@ -306,6 +306,64 @@ ResolvedSession open_project(
     return resolve_project_session(configuration, platform, project->id, project->startup_session_id);
 }
 
+namespace {
+
+// WezTerm and Alacritty receive only `<bootstrap> --bootstrap`; the bootstrap
+// restores the exact argv, so no session argument passes through their own
+// command-line rebuilding. Alacritty (alacritty_terminal tty/windows cmdline)
+// appends the program unquoted, so the bootstrap path must need no quoting.
+LaunchPlan make_external_host_plan(
+    const Configuration& configuration,
+    const Platform& platform,
+    ResolvedSession resolved)
+{
+    const auto host = configuration.settings.host;
+    const std::string default_executable = host == HostPreference::wezterm ? "wezterm.exe" : "alacritty.exe";
+    const auto& requested = configuration.settings.host_executable.empty()
+        ? default_executable
+        : configuration.settings.host_executable;
+    const auto executable = platform.find_executable(requested);
+    if (!executable) {
+        fail("host_not_found", std::string(to_string(host)) + " executable not found: " + requested);
+    }
+    if (!is_windows_absolute_path(*executable)) {
+        fail("invalid_host_executable", "host executable path is not absolute");
+    }
+    const auto bootstrap = platform.bootstrap_executable();
+    if (!is_windows_absolute_path(bootstrap)) {
+        fail("invalid_bootstrap", "bootstrap executable must be an absolute Windows path");
+    }
+    if (bootstrap.find_first_of(" \t\"") != std::string::npos) {
+        fail("bootstrap_path_needs_quoting",
+            "WezTerm and Alacritty hosts need a bootstrap path without spaces, tabs or quotes");
+    }
+
+    LaunchPlan plan;
+    plan.host = host == HostPreference::wezterm ? LaunchHost::wezterm : LaunchHost::alacritty;
+    plan.process.executable = *executable;
+    plan.process.working_directory = resolved.working_directory;
+    plan.process.environment = resolved.environment;
+    plan.process.environment.emplace(
+        bootstrap_environment_variable, encode_bootstrap_request(make_bootstrap_request(resolved)));
+    if (host == HostPreference::wezterm) {
+        // --always-new-process: a running WezTerm GUI would otherwise spawn the
+        // tab with its own environment and lose the bootstrap request.
+        plan.process.arguments = {
+            "start", "--always-new-process", "--cwd", resolved.working_directory, "--", bootstrap, "--bootstrap",
+        };
+    } else {
+        plan.process.arguments = {
+            "--working-directory", resolved.working_directory, "--title", resolved.session.name,
+            "-e", bootstrap, "--bootstrap",
+        };
+    }
+    plan.process.create_new_console = false;
+    plan.resolved = std::move(resolved);
+    return plan;
+}
+
+}
+
 LaunchPlan make_launch_plan(
     const Configuration& configuration,
     const Platform& platform_,
@@ -313,6 +371,9 @@ LaunchPlan make_launch_plan(
 {
     const auto* profile = &resolved.profile;
     const auto* session = &resolved.session;
+    if (configuration.settings.host != HostPreference::automatic) {
+        return make_external_host_plan(configuration, platform_, std::move(resolved));
+    }
     std::optional<std::string> windows_terminal;
     if (configuration.settings.prefer_windows_terminal) {
         windows_terminal = configuration.settings.windows_terminal_executable.empty()

@@ -11,7 +11,8 @@ In scope:
 - Named projects containing named sessions. A session stores a profile ID, an absolute working directory, and environment overrides; an optional startup session supports one-call project opening.
 - Read-only import of existing Windows Terminal profiles into new custom profiles and an imported project.
 - A capped, explicitly clearable recent-session list and injectable launch-timing hooks.
-- Windows Terminal launch through `wt.exe`, with a conhost-backed console fallback.
+- Windows Terminal launch through `wt.exe`, with a conhost-backed console fallback, plus optional WezTerm or Alacritty hosts.
+- A command-palette model that lists and fuzzy-filters launch actions.
 - An explicit-trigger agent-helper core with selectable/redacted context, headless provider argv, local provider entries, and metadata-only logs.
 - A platform-independent C++17 core, fake-platform Linux tests, and an MSVC compile/test job.
 
@@ -83,6 +84,8 @@ Example:
   "settings": {
     "prefer_windows_terminal": true,
     "windows_terminal_executable": "",
+    "host": "auto",
+    "host_executable": "",
     "environment": {
       "PROJECT_NAME": "Example"
     },
@@ -227,9 +230,24 @@ If Windows Terminal is disabled or not found, the launcher starts the resolved e
 
 If Windows Terminal is detected but its process cannot be created, the error is reported; the launcher does not silently run a different host after an arbitrary Windows Terminal failure.
 
+### WezTerm and Alacritty
+
+`settings.host` (`auto`, `wezterm`, `alacritty`) selects the host; `auto` keeps the behavior above. An explicit host is resolved through `find_executable` (`wezterm.exe`, `alacritty.exe`, or `settings.host_executable`), must be absolute, and fails with `host_not_found` instead of falling back. The process environment carries the session environment plus the same bootstrap request as the Windows Terminal path, and the host receives only fixed arguments:
+
+```text
+wezterm.exe start --always-new-process --cwd <working directory> -- <launcher> --bootstrap
+alacritty.exe --working-directory <working directory> --title <session name> -e <launcher> --bootstrap
+```
+
+`--always-new-process` stops an already-running WezTerm GUI from spawning the tab with its own environment, which would lose the bootstrap request. Alacritty's Windows PTY code appends the program to the command line without quoting ([alacritty_terminal `tty/windows/mod.rs`](https://github.com/alacritty/alacritty/blob/master/alacritty_terminal/src/tty/windows/mod.rs), read 2026-12-20, Apache-2.0, no code copied), so both hosts reject a launcher path containing spaces, tabs, or quotes with `bootstrap_path_needs_quoting`. Arbitrary session arguments never pass through either host's command-line rebuilding. Neither host is bundled, linked, or installed by LyfeOS. Ideas come from the comparison in PR #53 (`docs/terminal/ALTERNATIVES.md`).
+
 ### WSL resolution
 
 Both hosts receive the same resolved `wsl.exe --distribution <name> --cd <working-directory>` vector and environment overrides. The explicit `--cd` avoids relying on Windows Terminal or the parent process to infer the Linux directory. The planner constructs `WSLENV` so saved variables reach Linux; existing user entries and translation flags are retained. Non-WSL profiles do not gain or lose `WSLENV` entries in the core plan, and the Win32 environment merge preserves unrelated parent variables.
+
+## Command palette
+
+`palette_entries()` builds launch actions from configuration: valid recent sessions first, then `Open <project>` for projects with a startup session, then remaining sessions, deduplicated case-insensitively. `filter_palette()` lowercases ASCII, splits the query on whitespace, and keeps entries where every word matches the label or `project/session` IDs. A word scores 3 for a word-start substring, 2 for any substring, 1 for letters in order; ties keep the original order, and an optional limit caps results. The model only lists entries; launching still goes through `Launcher`. `terminal_config palette --config <path> [--query <text>]` prints the result.
 
 ## Path, argument, and injection safety
 
@@ -244,7 +262,7 @@ Both hosts receive the same resolved `wsl.exe --distribution <name> --cd <workin
 
 ## Verification and delivery gates
 
-Linux verification uses a fake platform and real temporary configuration files. Tests cover default and WSL profiles, per-project persistence, repeated replacement, BOM input, environment precedence, WSL `--cd` and `WSLENV`, host selection, missing resources, spaces, quotes, empty arguments, trailing backslashes, Unicode, shell metacharacters, Windows Terminal semicolons, bootstrap round trips, and exhaustive short Windows quoting round trips. Extension tests cover startup resolution, JSONC/read-only import, dynamic/hidden profile skipping, recent-list caps/clearing, and deterministic timing. Agent tests cover argv, explicit triggers, context selection, redaction, size limits, metadata-only logs, and provider configuration. The six-test CTest suite also exercises the offline validator, CLI import source-hash preservation, same-file rejection, recent display/clearing, and accepted/rejected outputs.
+Linux verification uses a fake platform and real temporary configuration files. Tests cover default and WSL profiles, per-project persistence, repeated replacement, BOM input, environment precedence, WSL `--cd` and `WSLENV`, host selection, missing resources, spaces, quotes, empty arguments, trailing backslashes, Unicode, shell metacharacters, Windows Terminal semicolons, bootstrap round trips, and exhaustive short Windows quoting round trips. Extension tests cover startup resolution, JSONC/read-only import, dynamic/hidden profile skipping, recent-list caps/clearing, and deterministic timing. Agent tests cover argv, explicit triggers, context selection, redaction, size limits, metadata-only logs, and provider configuration. Host/palette tests cover WezTerm and Alacritty argv, bootstrap round trips through those hosts, missing/relative host executables, launcher paths that would need quoting, host configuration round trips and legacy files, palette ordering, deduplication, stale recent entries, word-start ranking, multi-word and fuzzy matching, and limits. The seven-test CTest suite also exercises the offline validator, CLI import source-hash preservation, same-file rejection, recent display/clearing, palette ranking, and accepted/rejected outputs.
 
 `tools/msvc-compile-check.bat` configures a Visual Studio 2022 x64 build with warnings as errors and UTF-8 source/execution encoding. It builds the core, config tool, Win32 adapter, all test executables, and owner probe. `.github/workflows/terminal.yml` runs Ubuntu and matching `windows-2022` MSVC jobs. Compilation does not prove runtime integration.
 

@@ -1,5 +1,6 @@
 #include "terminal/config.h"
 #include "terminal/history.h"
+#include "terminal/palette.h"
 #include "terminal/wt_import.h"
 
 #include <cstddef>
@@ -22,6 +23,7 @@ struct Arguments {
     std::string config;
     std::string source;
     std::string project_root;
+    std::string query;
     bool include_hidden = false;
 };
 
@@ -32,6 +34,7 @@ void print_usage()
         << "  terminal_config validate --config <path>\n"
         << "  terminal_config recent --config <path>\n"
         << "  terminal_config clear-recent --config <path>\n"
+        << "  terminal_config palette --config <path> [--query <text>]\n"
         << "  terminal_config import-wt --source <settings.json> --config <destination> --project-root <path> [--include-hidden]\n";
 }
 
@@ -48,7 +51,7 @@ Arguments parse_arguments(int argc, const std::vector<std::string>& arguments)
             parsed.include_hidden = true;
             continue;
         }
-        if (argument != "--config" && argument != "--source" && argument != "--project-root") {
+        if (argument != "--config" && argument != "--source" && argument != "--project-root" && argument != "--query") {
             throw UsageError("unknown argument: " + argument);
         }
         if (index + 1 >= argc) {
@@ -57,6 +60,8 @@ Arguments parse_arguments(int argc, const std::vector<std::string>& arguments)
         const auto& value = arguments[++index];
         if (argument == "--config") {
             parsed.config = value;
+        } else if (argument == "--query") {
+            parsed.query = value;
         } else if (argument == "--source") {
             parsed.source = value;
         } else {
@@ -72,6 +77,9 @@ Arguments parse_arguments(int argc, const std::vector<std::string>& arguments)
         }
     } else if (!parsed.source.empty() || !parsed.project_root.empty() || parsed.include_hidden) {
         throw UsageError("source options are only valid for import-wt");
+    }
+    if (!parsed.query.empty() && parsed.command != "palette") {
+        throw UsageError("--query is only valid for palette");
     }
     return parsed;
 }
@@ -133,6 +141,15 @@ int run(const Arguments& arguments)
         terminal::clear_recent_sessions(configuration);
         store.save(configuration);
         std::cout << "OK: recent_sessions=0\n";
+        return 0;
+    }
+    if (arguments.command == "palette") {
+        const auto matches = terminal::filter_palette(terminal::palette_entries(store.load()), arguments.query);
+        for (const auto& entry : matches) {
+            std::cout << terminal::to_string(entry.action) << '\t' << entry.project_id
+                      << (entry.session_id.empty() ? "" : "/" + entry.session_id) << '\t' << entry.label << '\n';
+        }
+        std::cout << "OK: matches=" << matches.size() << '\n';
         return 0;
     }
     if (arguments.command == "import-wt") {

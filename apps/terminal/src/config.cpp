@@ -188,11 +188,13 @@ Settings parse_settings(const Json::Object& root)
         return settings;
     }
     const auto& object = value->as_object();
-    allow_fields(object, { "prefer_windows_terminal", "windows_terminal_executable", "environment", "recent_session_limit" });
+    allow_fields(object, { "prefer_windows_terminal", "windows_terminal_executable", "host", "host_executable", "environment", "recent_session_limit" });
     if (const auto* preference = optional(object, "prefer_windows_terminal")) {
         settings.prefer_windows_terminal = preference->as_bool();
     }
     settings.windows_terminal_executable = optional_string(object, "windows_terminal_executable");
+    settings.host = host_preference_from_string(optional_string(object, "host", "auto"));
+    settings.host_executable = optional_string(object, "host_executable");
     settings.environment = parse_environment(object, "environment");
     if (const auto* limit = optional(object, "recent_session_limit")) {
         const auto limit_value = limit->as_number();
@@ -210,6 +212,8 @@ Json settings_json(const Settings& settings)
     auto& object = result.as_object();
     object.emplace("prefer_windows_terminal", Json(settings.prefer_windows_terminal));
     object.emplace("windows_terminal_executable", Json(settings.windows_terminal_executable));
+    object.emplace("host", Json(std::string(to_string(settings.host))));
+    object.emplace("host_executable", Json(settings.host_executable));
     object.emplace("environment", environment_json(settings.environment));
     object.emplace("recent_session_limit", Json(static_cast<std::int64_t>(settings.recent_session_limit)));
     return result;

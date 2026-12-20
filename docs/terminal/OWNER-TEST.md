@@ -18,8 +18,8 @@ $configTool = Join-Path $build 'terminal_config.exe'
 
 Expected:
 
-- `terminal_core`, `terminal_config`, `terminal_tests`, `terminal_extension_tests`, `terminal_agent_tests`, `terminal_launcher`, and `terminal_owner_probe` compile with MSVC `/W4 /WX`.
-- CTest reports `100% tests passed, 0 tests failed out of 6`.
+- `terminal_core`, `terminal_config`, `terminal_tests`, `terminal_extension_tests`, `terminal_agent_tests`, `terminal_host_palette_tests`, `terminal_launcher`, and `terminal_owner_probe` compile with MSVC `/W4 /WX`.
+- CTest reports `100% tests passed, 0 tests failed out of 7`.
 - `$launcher`, `$configTool`, and `$build\terminal_owner_probe.exe` exist.
 
 Actual: ______  Result: ______
@@ -376,16 +376,54 @@ Expected:
 
 Actual: ______  Result: ______
 
-## 16. Cleanup and report
+## 16. Launch in WezTerm and Alacritty (optional)
+
+Mark this section blocked if neither is installed; do not install anything during the test. WezTerm and Alacritty hosts refuse a launcher path containing spaces, tabs or quotes (Alacritty passes the program to Windows unquoted), so copy the launcher to a plain path first:
+
+```powershell
+$plain = 'D:\TerminalHostTest'
+New-Item -ItemType Directory -Force -Path $plain | Out-Null
+Copy-Item -LiteralPath $launcher -Destination $plain
+$plainLauncher = Join-Path $plain 'terminal_launcher.exe'
+Get-Command wezterm.exe, alacritty.exe -ErrorAction SilentlyContinue | Select-Object Name, Source
+```
+
+For each host that was found, set it and launch the probe session. If a host is installed but not on `PATH`, also add `host_executable` with its absolute path the same way as `host`.
+
+```powershell
+$hostName = 'wezterm'   # then repeat with 'alacritty'
+$data = Get-Content -Raw -LiteralPath $config | ConvertFrom-Json
+$data.settings | Add-Member -NotePropertyName host -NotePropertyValue $hostName -Force
+$data | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $config -Encoding utf8
+& $configTool validate --config $config
+& $plainLauncher launch --config $config --project owner --session probe
+$LASTEXITCODE
+```
+
+Expected:
+
+- Validation returns `0`; the launch exit code is `0`.
+- A new WezTerm (or Alacritty) window opens at `D:\Terminal Owner Tests\project ; one` and the probe prints exactly the same `argv`, `cwd` and `TERMINAL_TEST_*` lines as section 5. No extra tab, Calculator or `whoami` output.
+- With WezTerm already open before the launch, a separate WezTerm process still opens and the environment lines are still present (this checks `--always-new-process`).
+- Running the original `$launcher` (path with spaces) instead prints `bootstrap_path_needs_quoting` and starts nothing.
+
+Finally set `host` back to `auto`, then run `& $configTool palette --config $config --query "own cmd"`. Expected first line: `launch`, `owner/cmd`, `Owner acceptance / Owner Cmd`, then `OK: matches=1`.
+
+Actual WezTerm: ______  Result: ______
+Actual Alacritty: ______  Result: ______
+Actual palette: ______  Result: ______
+
+## 17. Cleanup and report
 
 Close every window created by the checklist, then run:
 
 ```powershell
 Remove-Item -LiteralPath $config -Force
 Remove-Item -LiteralPath $testRoot -Recurse -Force
+Remove-Item -LiteralPath 'D:\TerminalHostTest' -Recurse -Force -ErrorAction SilentlyContinue
 ```
 
-Expected: only the copied configuration and `D:\Terminal Owner Tests` are removed; the repository and build output remain.
+Expected: only the copied configuration, `D:\Terminal Owner Tests` and `D:\TerminalHostTest` are removed; the repository and build output remain.
 
 For any failure, include the actual output plus `wt.exe --version` when Windows Terminal is involved and `wsl.exe --status` when WSL is involved. Do not include credentials or unrelated environment values.
 
