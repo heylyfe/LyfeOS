@@ -51,13 +51,15 @@ A model can propose only a tool call, response, or no-op. It cannot execute a to
 | `resource.rs` | Manual telemetry samples, pressure/hysteresis state machine and active budgets |
 | `tool.rs` | Tool definitions, policy availability, confirmation lifecycle, dispatch and cooperative watchdog |
 | `tools.rs` | Scoped file tools and Search/Monitor/launcher tool adapters |
-| `security.rs` | Canonical root and link validation |
+| `security.rs` | Canonical root/link validation and display-only Windows path normalization |
 | `core.rs` | Lifecycle, primary/specialist orchestration, bounded handoff/fallback, response generation, status and emergency stop |
 | `audit.rs` | Bounded structured diagnostics |
 | `voice.rs` | Streaming ASR/TTS traits and final-transcript entry point |
 | `main.rs` | Interactive and one-shot text client with optional real CPU inference |
 | `bin/jarvis-bench.rs` | Scripted/deterministic latency/RSS harness |
 | `bin/jarvis-inference-bench.rs` | Real user-supplied server/GGUF load, token, context, RAM and CPU harness |
+
+Path resolution keeps `fs::canonicalize` output internally for root authorization and filesystem operations. Before paths appear in errors, confirmations, verification details, tool summaries, structured tool data or Search results, `display_path` removes the Windows `\\?\` verbatim prefix and maps `\\?\UNC\` to `\\`. This presentation normalization is never used for permission checks or file operations.
 
 ## Existing LyfeOS integration contracts
 

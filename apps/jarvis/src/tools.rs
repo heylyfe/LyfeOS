@@ -1,6 +1,6 @@
 use std::{
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -14,7 +14,7 @@ use crate::{
         SearchResult, UnavailableLauncher, UnavailableMonitor, UnavailableSearch,
     },
     error::{CoreError, Result},
-    security::{resolve_existing_path, resolve_new_path},
+    security::{display_path, resolve_existing_path, resolve_new_path},
     tool::{
         ConfirmationRequirement, PermissionLevel, Tool, ToolContext, ToolDefinition, ToolRegistry,
         ToolResult, Verification,
@@ -120,7 +120,10 @@ impl Tool for FileMetadataTool {
 
     fn describe_call(&self, arguments: &Value) -> Result<String> {
         let args = parse_path_args(arguments)?;
-        Ok(format!("Inspect metadata for {}", args.path))
+        Ok(format!(
+            "Inspect metadata for {}",
+            display_path(Path::new(&args.path))
+        ))
     }
 
     fn execute(&self, arguments: &Value, context: &ToolContext<'_>) -> Result<ToolResult> {
@@ -136,14 +139,14 @@ impl Tool for FileMetadataTool {
             .map(|duration| duration.as_millis().min(u64::MAX as u128) as u64)
             .unwrap_or(0);
         let kind = if metadata.is_dir() { "folder" } else { "file" };
+        let shown_path = display_path(&path);
         Ok(ToolResult {
             summary: format!(
-                "Inspected {kind} {}: {} bytes",
-                path.display(),
+                "Inspected {kind} {shown_path}: {} bytes",
                 metadata.len()
             ),
             data: json!({
-                "path": path.to_string_lossy(),
+                "path": shown_path,
                 "size_bytes": metadata.len(),
                 "is_directory": metadata.is_dir(),
                 "modified_unix_ms": modified_unix_ms,
@@ -219,7 +222,10 @@ impl Tool for CreateFolderTool {
 
     fn describe_call(&self, arguments: &Value) -> Result<String> {
         let args = parse_path_args(arguments)?;
-        Ok(format!("Create one folder at {}", args.path))
+        Ok(format!(
+            "Create one folder at {}",
+            display_path(Path::new(&args.path))
+        ))
     }
 
     fn execute(&self, arguments: &Value, context: &ToolContext<'_>) -> Result<ToolResult> {
@@ -228,9 +234,10 @@ impl Tool for CreateFolderTool {
         context.cancel.check()?;
         fs::create_dir(&path)
             .map_err(|error| CoreError::ToolFailed(format!("Folder creation failed: {error}")))?;
+        let shown_path = display_path(&path);
         Ok(ToolResult {
-            summary: format!("Created folder {}", path.display()),
-            data: json!({ "path": path.to_string_lossy(), "is_directory": true }),
+            summary: format!("Created folder {shown_path}"),
+            data: json!({ "path": shown_path, "is_directory": true }),
             synthetic: false,
         })
     }
@@ -246,12 +253,12 @@ impl Tool for CreateFolderTool {
             Ok(path) if fs::metadata(&path).map(|metadata| metadata.is_dir()).unwrap_or(false) => {
                 Ok(Verification::verified(format!(
                     "Verified that {} exists and is a folder",
-                    path.display()
+                    display_path(&path)
                 )))
             }
             Ok(path) => Ok(Verification::failed(format!(
                 "{} exists but is not a folder",
-                path.display()
+                display_path(&path)
             ))),
             Err(_) => Ok(Verification::failed(
                 "The new folder could not be verified after creation",
@@ -306,9 +313,14 @@ impl Tool for SearchTool {
         let args = parse_args::<SearchArgs>(arguments)?;
         self.validate_arguments(arguments)?;
         context.cancel.check()?;
-        let results = self
+        let mut results = self
             .port
             .search(&args.query, args.limit, context.cancel)?;
+        for result in &mut results {
+            if let Some(path) = &result.path {
+                result.path = Some(PathBuf::from(display_path(path)));
+            }
+        }
         context.cancel.check()?;
         if results.iter().any(|result| result.id.trim().is_empty()) {
             return Err(CoreError::ToolFailed(
@@ -470,7 +482,10 @@ impl Tool for OpenPathTool {
 
     fn describe_call(&self, arguments: &Value) -> Result<String> {
         let args = parse_path_args(arguments)?;
-        Ok(format!("Open existing path {}", args.path))
+        Ok(format!(
+            "Open existing path {}",
+            display_path(Path::new(&args.path))
+        ))
     }
 
     fn execute(&self, arguments: &Value, context: &ToolContext<'_>) -> Result<ToolResult> {
@@ -479,14 +494,15 @@ impl Tool for OpenPathTool {
         context.cancel.check()?;
         let receipt = self.port.open(&path, context.cancel)?;
         validate_receipt(&receipt)?;
+        let shown_path = display_path(&path);
         let summary = if receipt.synthetic {
-            format!("Synthetic launcher recorded {}", path.display())
+            format!("Synthetic launcher recorded {shown_path}")
         } else {
-            format!("Launcher accepted {}; window state is unknown", path.display())
+            format!("Launcher accepted {shown_path}; window state is unknown")
         };
         Ok(ToolResult {
             summary,
-            data: json!({ "path": path.to_string_lossy(), "receipt": receipt }),
+            data: json!({ "path": shown_path, "receipt": receipt }),
             synthetic: receipt.synthetic,
         })
     }

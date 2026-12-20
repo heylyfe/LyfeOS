@@ -19,7 +19,7 @@ Run from `apps/jarvis` against the final change set:
 
 | Command | Actual result |
 |---|---|
-| `cargo test --all-targets --locked` | **106 passed; 0 failed; 2 ignored.** The ignored tests are the explicitly enabled real-inference lifecycle and tool-visible evaluation tests. |
+| `cargo test --all-targets --locked` | **109 passed; 0 failed; 2 ignored.** The ignored tests are the explicitly enabled real-inference lifecycle and tool-visible evaluation tests. |
 | `RUSTFLAGS='-D warnings' cargo check --all-targets --locked` | Passed with warnings denied. |
 | `cargo clippy --all-targets --locked -- -D warnings` | Passed with warnings denied. |
 | `cargo build --release --locked --bins` | Passed for `jarvis`, `jarvis-bench` and `jarvis-inference-bench`. |
@@ -27,11 +27,11 @@ Run from `apps/jarvis` against the final change set:
 | `cargo clippy --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings` | Passed; compile-only. |
 | `git diff --check` | Passed. |
 
-The 106 normally running tests comprise:
+The 109 normally running tests comprise:
 
 | Target | Passed |
 |---|---:|
-| `src/lib.rs` unit tests | 29 |
+| `src/lib.rs` unit tests | 32 |
 | `tests/core_flow.rs` | 12 |
 | `tests/escalation.rs` | 15 |
 | `tests/memory.rs` | 8 |
@@ -58,7 +58,7 @@ The normal tests use scripted providers, synthetic resource samples, explicit pr
 - A single intent `type` enum with escalation/tool authority restrictions, plus exactly one schema-constrained repair for a known intent missing a required field. Repair uses the selected tool's argument schema when applicable. Two malformed responses fail closed after two completion requests; both requests and `total_repairs` remain in telemetry.
 - JSON-correct scripted tool fixtures for Windows paths, including a regression test that round-trips `C:\Temp\specialist-folder` through the strict intent parser.
 - French-only same-language prompt construction, an independent French example, unchanged English prompt construction, and conservative English/French/unknown reply-language detection.
-- Canonical Windows temp-path comparison in the repeated-spaces fixture, with a separate assertion that the filename's repeated spaces are preserved; this fixes the PR #15 JARVIS job's `a713d93` fixture failure without changing production path handling.
+- Display-only Windows path normalization strips `\\?\` and maps `\\?\UNC\` to `\\` in user/model-facing outputs while resolvers retain canonical paths for permission checks and filesystem operations. Plain, spaced and UNC helper tests plus plain/spaced tool integration tests pass on Linux. The Windows-only canonical-internal and UNC Search-result tests compile with MSVC but still require execution on Windows CI.
 - Voice-session JSON acceptance of `unknown`/`en`/`fr` and rejection of `auto`. Rejected partial, unknown-language, bad-confidence and bad-timestamp transcripts cause no Search call, launch call, audit event or conversation-context change.
 - Default 4 GiB resident policy, custom configuration/status reporting and admission of an approximately 1.2 GB GGUF plus 256 MiB overhead estimate.
 

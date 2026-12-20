@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     cancellation::CancelToken,
     error::{CoreError, Result},
+    security::display_path,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -212,7 +213,7 @@ pub mod mock {
                 .map_err(|_| CoreError::Internal("Mock launcher lock failed".to_string()))?
                 .push(path.to_path_buf());
             Ok(LaunchReceipt {
-                detail: format!("Synthetic launch recorded for {}", path.display()),
+                detail: format!("Synthetic launch recorded for {}", display_path(path)),
                 synthetic: true,
             })
         }

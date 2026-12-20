@@ -1,3 +1,5 @@
+#[cfg(any(windows, test))]
+use std::borrow::Cow;
 use std::{
     fs,
     path::{Component, Path, PathBuf},
@@ -5,14 +7,42 @@ use std::{
 
 use crate::error::{CoreError, Result};
 
+pub fn display_path(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    #[cfg(windows)]
+    {
+        normalize_windows_verbatim(&path).into_owned()
+    }
+    #[cfg(not(windows))]
+    {
+        path.into_owned()
+    }
+}
+
+#[cfg(any(windows, test))]
+fn normalize_windows_verbatim(path: &str) -> Cow<'_, str> {
+    const VERBATIM_PREFIX: &str = "\\\\?\\";
+    const VERBATIM_UNC_PREFIX: &str = "\\\\?\\UNC\\";
+
+    if path
+        .get(..VERBATIM_UNC_PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(VERBATIM_UNC_PREFIX))
+    {
+        return Cow::Owned(format!("\\\\{}", &path[VERBATIM_UNC_PREFIX.len()..]));
+    }
+    path.strip_prefix(VERBATIM_PREFIX)
+        .map(Cow::Borrowed)
+        .unwrap_or(Cow::Borrowed(path))
+}
+
 pub fn resolve_existing_path(path: &Path, roots: &[PathBuf]) -> Result<PathBuf> {
     validate_absolute(path)?;
     let metadata = fs::symlink_metadata(path).map_err(|error| {
-        CoreError::InvalidArguments(format!("Cannot inspect {}: {error}", path.display()))
+        CoreError::InvalidArguments(format!("Cannot inspect {}: {error}", display_path(path)))
     })?;
     reject_link(&metadata, path)?;
     let canonical = fs::canonicalize(path).map_err(|error| {
-        CoreError::InvalidArguments(format!("Cannot resolve {}: {error}", path.display()))
+        CoreError::InvalidArguments(format!("Cannot resolve {}: {error}", display_path(path)))
     })?;
     ensure_within_roots(&canonical, roots)?;
     Ok(canonical)
@@ -26,14 +56,14 @@ pub fn resolve_new_path(path: &Path, roots: &[PathBuf]) -> Result<PathBuf> {
     if fs::symlink_metadata(path).is_ok() {
         return Err(CoreError::InvalidArguments(format!(
             "Target already exists: {}",
-            path.display()
+            display_path(path)
         )));
     }
     let parent = path.parent().ok_or_else(|| {
         CoreError::InvalidArguments("The target has no parent directory".to_string())
     })?;
     let parent_metadata = fs::symlink_metadata(parent).map_err(|error| {
-        CoreError::InvalidArguments(format!("Cannot inspect parent {}: {error}", parent.display()))
+        CoreError::InvalidArguments(format!("Cannot inspect parent {}: {error}", display_path(parent)))
     })?;
     reject_link(&parent_metadata, parent)?;
     if !parent_metadata.is_dir() {
@@ -42,7 +72,7 @@ pub fn resolve_new_path(path: &Path, roots: &[PathBuf]) -> Result<PathBuf> {
         ));
     }
     let canonical_parent = fs::canonicalize(parent).map_err(|error| {
-        CoreError::InvalidArguments(format!("Cannot resolve parent {}: {error}", parent.display()))
+        CoreError::InvalidArguments(format!("Cannot resolve parent {}: {error}", display_path(parent)))
     })?;
     ensure_within_roots(&canonical_parent, roots)?;
     Ok(canonical_parent.join(name))
@@ -116,15 +146,50 @@ fn reject_link(metadata: &fs::Metadata, path: &Path) -> Result<()> {
         if metadata.file_attributes() & 0x400 != 0 {
             return Err(CoreError::PermissionDenied(format!(
                 "Reparse points are not allowed: {}",
-                path.display()
+                display_path(path)
             )));
         }
     }
     if metadata.file_type().is_symlink() {
         return Err(CoreError::PermissionDenied(format!(
             "Symbolic links are not allowed: {}",
-            path.display()
+            display_path(path)
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_display_path_leaves_plain_paths_unchanged() {
+        for path in [r"C:\Users\plain.txt", r"\\server\share\plain.txt"] {
+            assert_eq!(normalize_windows_verbatim(path).as_ref(), path);
+        }
+        assert_eq!(
+            normalize_windows_verbatim(r"\\?\C:\Users\plain.txt").as_ref(),
+            r"C:\Users\plain.txt"
+        );
+    }
+
+    #[test]
+    fn windows_display_path_preserves_spaces_when_stripping_verbatim_prefix() {
+        assert_eq!(
+            normalize_windows_verbatim(r"\\?\C:\Users\Test\double  space.txt").as_ref(),
+            r"C:\Users\Test\double  space.txt"
+        );
+    }
+
+    #[test]
+    fn windows_display_path_maps_verbatim_unc_to_network_path() {
+        for prefix in [r"\\?\UNC\", r"\\?\unc\"] {
+            let input = format!("{prefix}server\\share\\double  space.txt");
+            assert_eq!(
+                normalize_windows_verbatim(&input).as_ref(),
+                r"\\server\share\double  space.txt"
+            );
+        }
+    }
 }

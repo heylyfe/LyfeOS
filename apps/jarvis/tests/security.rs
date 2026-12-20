@@ -5,6 +5,7 @@ use std::{path::PathBuf, sync::Arc};
 use common::{policy, TestDir};
 use jarvis_core::{
     adapters::{mock::{MockMonitorPort, MockSearchPort, RecordingLauncher}, SearchResult},
+    security::display_path,
     tools::ToolAdapters,
     CancelToken, CoreError, JarvisCore,
 };
@@ -27,6 +28,10 @@ fn metadata_is_limited_to_explicit_roots() {
         .unwrap();
     let execution = turn.execution.unwrap();
     assert_eq!(execution.result.data["size_bytes"], 4);
+    assert_eq!(
+        execution.result.data["path"].as_str().unwrap(),
+        display_path(&allowed_file.canonicalize().unwrap())
+    );
     assert!(!execution.result.synthetic);
     assert!(matches!(
         core.handle_text(
@@ -53,8 +58,52 @@ fn repeated_spaces_inside_paths_are_preserved() {
         .unwrap();
     let execution = turn.execution.unwrap();
     let reported = PathBuf::from(execution.result.data["path"].as_str().unwrap());
-    assert_eq!(reported, file.canonicalize().unwrap());
+    let canonical = file.canonicalize().unwrap();
+    assert_eq!(reported, PathBuf::from(display_path(&canonical)));
+    assert!(!reported.to_string_lossy().starts_with(r"\\?\"));
+    assert!(!execution.result.summary.contains(r"\\?\"));
     assert_eq!(reported.file_name(), file.file_name());
+}
+
+#[cfg(windows)]
+#[test]
+fn internal_resolution_keeps_the_verbatim_canonical_path() {
+    use jarvis_core::security::resolve_existing_path;
+
+    let root = TestDir::new("canonical-display");
+    let file = root.write("plain.txt", "contents");
+    let canonical = resolve_existing_path(&file, &[root.path().to_path_buf()]).unwrap();
+    assert!(canonical.to_string_lossy().starts_with(r"\\?\"));
+    assert!(!display_path(&canonical).starts_with(r"\\?\"));
+}
+
+#[cfg(windows)]
+#[test]
+fn search_results_expose_normalized_unc_paths() {
+    let result = SearchResult {
+        id: "synthetic:unc".to_string(),
+        title: "Unc fixture".to_string(),
+        subtitle: "Fixture".to_string(),
+        path: Some(PathBuf::from(r"\\?\UNC\server\share\double  space.txt")),
+        synthetic: true,
+    };
+    let adapters = ToolAdapters::new(
+        Arc::new(MockSearchPort::new(vec![result])),
+        Arc::new(MockMonitorPort),
+        Arc::new(RecordingLauncher::default()),
+    );
+    let mut core = JarvisCore::builder()
+        .with_adapters(adapters)
+        .build()
+        .unwrap();
+    let turn = core
+        .handle_text("find report", &CancelToken::new())
+        .unwrap();
+    let execution = turn.execution.unwrap();
+    assert_eq!(
+        execution.result.data["results"][0]["path"],
+        r"\\server\share\double  space.txt"
+    );
 }
 
 #[test]
