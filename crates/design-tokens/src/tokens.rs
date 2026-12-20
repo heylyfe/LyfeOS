@@ -104,6 +104,17 @@ impl TokenSet {
         self.color_at(&format!("themes.{theme}.colors.{role}"))
     }
 
+    /// Colour for a code-highlighting scope (see [`crate::SYNTAX_SCOPES`]).
+    pub fn syntax_color(&self, theme: &str, scope: &str) -> Result<Rgb, TokenError> {
+        self.color_at(&format!("themes.{theme}.syntax.{scope}"))
+    }
+
+    /// Colour for a terminal scheme slot (see [`crate::TERMINAL_SLOTS`]);
+    /// `scheme` is `dark` or `light`.
+    pub fn terminal_color(&self, scheme: &str, slot: &str) -> Result<Rgb, TokenError> {
+        self.color_at(&format!("terminal.{scheme}.{slot}"))
+    }
+
     pub fn color_at(&self, pointer: &str) -> Result<Rgb, TokenError> {
         let alias = if pointer.starts_with('{') {
             pointer.to_string()

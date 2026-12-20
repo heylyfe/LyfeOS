@@ -1,0 +1,9 @@
+[package]
+name = "syntax-highlight"
+version = "0.1.0"
+edition = "2021"
+description = "Small dependency-free code highlighter for LyfeOS code and log views (Rust, JSON, TOML, shell, PowerShell, Markdown)"
+publish = false
+
+[dependencies]
+design-tokens = { path = "../design-tokens" }

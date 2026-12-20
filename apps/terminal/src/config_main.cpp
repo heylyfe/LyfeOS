@@ -1,3 +1,4 @@
+#include "terminal/color_scheme.h"
 #include "terminal/command_history.h"
 #include "terminal/config.h"
 #include "terminal/history.h"
@@ -7,6 +8,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <iostream>
 #include <stdexcept>
@@ -42,7 +44,8 @@ void print_usage()
         << "  terminal_config history-add --history <path> --command <text> [--cwd <dir>] [--project <id>] [--exit <code>] [--time <unix-seconds>]\n"
         << "  terminal_config history-search --history <path> [--query <text>]\n"
         << "  terminal_config predict --history <path> [--prefix <text>] [--previous <command>] [--project <id>]\n"
-        << "  terminal_config check-command --command <text>\n";
+        << "  terminal_config check-command --command <text>\n"
+        << "  terminal_config scheme --format wt|wezterm|alacritty [--theme dark|light] [--output <new file>]\n";
 }
 
 Arguments parse_arguments(int argc, const std::vector<std::string>& arguments)
@@ -300,6 +303,47 @@ int run_history_command(const std::vector<std::string>& arguments)
     return 0;
 }
 
+// Prints (or writes to a new file) the LyfeOS colour schemes for a terminal host.
+int run_scheme_command(const std::vector<std::string>& arguments)
+{
+    const auto options = parse_options(arguments, { "--format", "--theme", "--output" }, { "--format" });
+    const auto format = option(options, "--format");
+    const auto theme = options.count("--theme") ? option(options, "--theme") : std::string("dark");
+    std::string text;
+    if (format == "wt") {
+        if (options.count("--theme")) {
+            throw UsageError("--theme is not used with --format wt (the fragment holds both schemes)");
+        }
+        text = terminal::windows_terminal_fragment();
+    } else if (format == "wezterm") {
+        text = terminal::wezterm_scheme(theme);
+    } else if (format == "alacritty") {
+        text = terminal::alacritty_scheme(theme);
+    } else {
+        throw UsageError("--format must be wt, wezterm or alacritty");
+    }
+    const auto output = option(options, "--output");
+    if (output.empty()) {
+        std::cout << text;
+        return 0;
+    }
+    // Written as UTF-8 bytes (PowerShell redirection would write UTF-16, which
+    // Windows Terminal cannot read). Never overwrites, so nothing is lost.
+    const auto path = std::filesystem::u8path(output);
+    std::error_code error;
+    if (std::filesystem::exists(path, error) || error) {
+        terminal::fail("scheme_output_exists", "refusing to overwrite " + output + "; delete it first");
+    }
+    std::ofstream file(path, std::ios::binary);
+    file << text;
+    file.close();
+    if (!file) {
+        terminal::fail("scheme_output_write", "cannot write " + output);
+    }
+    std::cout << "OK: wrote " << output << '\n';
+    return 0;
+}
+
 template <typename Char>
 int main_impl(int argc, Char* argv[])
 {
@@ -312,6 +356,9 @@ int main_impl(int argc, Char* argv[])
             && (arguments[1] == "history-add" || arguments[1] == "history-search" || arguments[1] == "predict"
                 || arguments[1] == "check-command")) {
             return run_history_command(arguments);
+        }
+        if (argc >= 2 && arguments[1] == "scheme") {
+            return run_scheme_command(arguments);
         }
         return run(parse_arguments(argc, arguments));
     } catch (const UsageError& error) {
