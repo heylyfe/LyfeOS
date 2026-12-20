@@ -1,0 +1,11 @@
+[
+  {"approach":"cli","operation":"search","run":0,"phase":"cold","status":"success","elapsed_ms":500.0,"parse_ms":8.0,"exit_code":0,"bytes":1000,"rows":2,"result_hash":"aaaaaaaaaaaaaaaa","proxy":false},
+  {"approach":"cli","operation":"search","run":1,"phase":"warm","status":"success","elapsed_ms":100.0,"parse_ms":4.0,"exit_code":0,"bytes":1000,"rows":2,"result_hash":"aaaaaaaaaaaaaaaa","proxy":false},
+  {"approach":"cli","operation":"search","run":2,"phase":"warm","status":"success","elapsed_ms":120.0,"parse_ms":6.0,"exit_code":0,"bytes":1000,"rows":2,"result_hash":"aaaaaaaaaaaaaaaa","proxy":false},
+  {"approach":"cli","operation":"search","run":3,"phase":"warm","status":"success","elapsed_ms":110.0,"parse_ms":5.0,"exit_code":0,"bytes":1000,"rows":2,"result_hash":"aaaaaaaaaaaaaaaa","proxy":false},
+  {"approach":"cli","operation":"search","run":4,"phase":"warm","status":"success","elapsed_ms":130.0,"parse_ms":7.0,"exit_code":0,"bytes":1000,"rows":2,"result_hash":"aaaaaaaaaaaaaaaa","proxy":false},
+  {"approach":"cli","operation":"search","run":5,"phase":"warm","status":"success","elapsed_ms":125.0,"parse_ms":5.0,"exit_code":0,"bytes":1000,"rows":2,"result_hash":"aaaaaaaaaaaaaaaa","proxy":false},
+  {"approach":"cli","operation":"search","run":6,"phase":"warm","status":"success","elapsed_ms":115.0,"parse_ms":4.0,"exit_code":0,"bytes":1000,"rows":2,"result_hash":"aaaaaaaaaaaaaaaa","proxy":false},
+  {"approach":"cli","operation":"search","run":7,"phase":"warm","status":"failed","elapsed_ms":1.0,"exit_code":1,"bytes":20,"rows":0,"proxy":false,"error":"synthetic failure"},
+  {"approach":"rest","operation":"list-installed","run":0,"phase":"cold","status":"unsupported","bytes":0,"rows":0,"proxy":false,"error":"remote source has no installed inventory"}
+]

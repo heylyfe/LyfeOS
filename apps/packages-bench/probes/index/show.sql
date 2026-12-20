@@ -1,0 +1,1 @@
+SELECT ids.id AS id, names.name AS name, versions.version AS available_version, '{{source}}' AS source, '' AS publisher, '' AS current_version, 0 AS update_available FROM manifest JOIN ids ON manifest.id = ids.rowid JOIN names ON manifest.name = names.rowid JOIN versions ON manifest.version = versions.rowid WHERE ids.id = '{{id}}' LIMIT 1

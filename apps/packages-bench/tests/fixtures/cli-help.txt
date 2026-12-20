@@ -1,0 +1,3 @@
+Usage: winget install [options] [query]
+
+The install command installs an application.

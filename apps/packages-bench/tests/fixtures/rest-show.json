@@ -1,0 +1,14 @@
+{
+  "Data": {
+    "PackageIdentifier": "Microsoft.PowerShell",
+    "Versions": [
+      {
+        "PackageVersion": "7.5.0",
+        "DefaultLocale": {
+          "PackageName": "Microsoft PowerShell",
+          "Publisher": "Microsoft"
+        }
+      }
+    ]
+  }
+}
