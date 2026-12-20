@@ -3,8 +3,11 @@ use crate::{preview_bytes_page, Preview, PreviewError, PreviewKind, PreviewOptio
 use bincode::Options as _;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::ExitStatus;
+#[cfg(target_os = "linux")]
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 const PROTOCOL_VERSION: u32 = 2;
@@ -53,12 +56,6 @@ impl Renderer for ProcessRenderer {
         page: u32,
         options: &PreviewOptions,
     ) -> Result<Preview, PreviewError> {
-        if !cfg!(target_os = "linux") {
-            return Err(PreviewError::SandboxUnavailable(
-                "the Windows Job Object/WFP backend is not implemented in this core increment"
-                    .to_string(),
-            ));
-        }
         options.validate()?;
         if bytes.len() > options.max_input_bytes {
             return Err(PreviewError::InputTooLarge {
@@ -79,22 +76,12 @@ impl Renderer for ProcessRenderer {
                 "request header exceeds 4096 bytes".to_string(),
             ));
         }
-
-        let mut child = Command::new(&self.worker_path)
-            .arg("--memory-limit")
-            .arg(options.max_worker_memory_bytes.to_string())
-            .arg("--cpu-seconds")
-            .arg(options.worker_cpu_seconds.to_string())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let mut stdin = child.stdin.take().ok_or_else(|| {
-            PreviewError::WorkerProtocol("worker stdin was not captured".to_string())
-        })?;
-        let stdout = child.stdout.take().ok_or_else(|| {
-            PreviewError::WorkerProtocol("worker stdout was not captured".to_string())
-        })?;
+        let arguments = worker_arguments(options, None);
+        let SpawnedWorker {
+            mut child,
+            mut stdin,
+            stdout,
+        } = spawn_worker(&self.worker_path, &arguments, options)?;
         let input = bytes.to_vec();
         let response_limit = options.max_worker_response_bytes;
 
@@ -142,7 +129,128 @@ impl Renderer for ProcessRenderer {
     }
 }
 
-fn wait_for_child(child: &mut Child, timeout: Duration) -> Result<ExitStatus, PreviewError> {
+enum WorkerChild {
+    #[cfg(target_os = "linux")]
+    Standard(Child),
+    #[cfg(target_os = "windows")]
+    Windows(crate::windows_sandbox::WindowsChild),
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    Unsupported,
+}
+
+impl WorkerChild {
+    fn try_wait(&mut self) -> Result<Option<ExitStatus>, PreviewError> {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Standard(child) => Ok(child.try_wait()?),
+            #[cfg(target_os = "windows")]
+            Self::Windows(child) => child.try_wait(),
+            #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+            Self::Unsupported => Err(unsupported_sandbox()),
+        }
+    }
+
+    fn kill(&mut self) -> Result<(), PreviewError> {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Standard(child) => Ok(child.kill()?),
+            #[cfg(target_os = "windows")]
+            Self::Windows(child) => child.kill(),
+            #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+            Self::Unsupported => Err(unsupported_sandbox()),
+        }
+    }
+
+    fn wait(&mut self) -> Result<ExitStatus, PreviewError> {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Standard(child) => Ok(child.wait()?),
+            #[cfg(target_os = "windows")]
+            Self::Windows(child) => child.wait(),
+            #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+            Self::Unsupported => Err(unsupported_sandbox()),
+        }
+    }
+}
+
+struct SpawnedWorker {
+    child: WorkerChild,
+    stdin: Box<dyn Write + Send>,
+    stdout: Box<dyn Read + Send>,
+}
+
+fn spawn_worker(
+    worker_path: &Path,
+    arguments: &[String],
+    _options: &PreviewOptions,
+) -> Result<SpawnedWorker, PreviewError> {
+    #[cfg(target_os = "linux")]
+    {
+        spawn_linux_worker(worker_path, arguments)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        spawn_windows_worker(worker_path, arguments, _options)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        let _ = (worker_path, arguments, _options);
+        Err(unsupported_sandbox())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn spawn_linux_worker(
+    worker_path: &Path,
+    arguments: &[String],
+) -> Result<SpawnedWorker, PreviewError> {
+    let mut child = Command::new(worker_path)
+        .args(arguments)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| PreviewError::WorkerProtocol("worker stdin was not captured".to_string()))?;
+    let stdout = child.stdout.take().ok_or_else(|| {
+        PreviewError::WorkerProtocol("worker stdout was not captured".to_string())
+    })?;
+    Ok(SpawnedWorker {
+        child: WorkerChild::Standard(child),
+        stdin: Box::new(stdin),
+        stdout: Box::new(stdout),
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn spawn_windows_worker(
+    worker_path: &Path,
+    arguments: &[String],
+    options: &PreviewOptions,
+) -> Result<SpawnedWorker, PreviewError> {
+    let spawned = crate::windows_sandbox::spawn(
+        worker_path,
+        arguments,
+        options.max_worker_memory_bytes,
+        options.worker_cpu_seconds,
+    )?;
+    Ok(SpawnedWorker {
+        child: WorkerChild::Windows(spawned.child),
+        stdin: Box::new(spawned.stdin),
+        stdout: Box::new(spawned.stdout),
+    })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+fn unsupported_sandbox() -> PreviewError {
+    PreviewError::SandboxUnavailable(
+        "this target has no Preview worker sandbox backend".to_string(),
+    )
+}
+
+fn wait_for_child(child: &mut WorkerChild, timeout: Duration) -> Result<ExitStatus, PreviewError> {
     let start = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
@@ -164,23 +272,54 @@ fn codec() -> impl bincode::Options {
         .reject_trailing_bytes()
 }
 
+struct WorkerArgs {
+    memory_bytes: u64,
+    cpu_seconds: u64,
+    self_test: bool,
+    network_target: Option<SocketAddr>,
+}
+
 pub fn worker_main() -> i32 {
-    let (memory_bytes, cpu_seconds, self_test) = match parse_args() {
+    let arguments = std::env::args().skip(1).collect::<Vec<_>>();
+    if arguments.len() == 1 && arguments[0] == "--parent-self-test" {
+        return match parent_self_test() {
+            Ok(()) => {
+                println!("Preview sandbox parent self-test passed");
+                0
+            }
+            Err(error) => {
+                eprintln!("Preview sandbox parent self-test failed: {error}");
+                4
+            }
+        };
+    }
+    let arguments = match parse_args(&arguments) {
         Ok(arguments) => arguments,
         Err(error) => {
             eprintln!("{error}");
             return 2;
         }
     };
-    if let Err(error) = crate::sandbox::initialize(memory_bytes, cpu_seconds) {
-        eprintln!("{error}");
+    if let Err(error) = crate::sandbox::initialize(arguments.memory_bytes, arguments.cpu_seconds) {
+        if arguments.self_test {
+            println!("sandbox initialization failed: {error}");
+        } else {
+            eprintln!("{error}");
+        }
         return 3;
     }
-    if self_test {
-        return match crate::sandbox::self_test(memory_bytes, cpu_seconds) {
-            Ok(()) => 0,
+    if arguments.self_test {
+        return match crate::sandbox::self_test(
+            arguments.memory_bytes,
+            arguments.cpu_seconds,
+            arguments.network_target,
+        ) {
+            Ok(()) => {
+                println!("sandbox self-test passed");
+                0
+            }
             Err(error) => {
-                eprintln!("{error}");
+                println!("sandbox self-test failed: {error}");
                 4
             }
         };
@@ -194,11 +333,12 @@ pub fn worker_main() -> i32 {
     }
 }
 
-fn parse_args() -> Result<(u64, u64, bool), String> {
+fn parse_args(arguments: &[String]) -> Result<WorkerArgs, String> {
     let mut memory = None;
     let mut cpu = None;
     let mut self_test = false;
-    let mut arguments = std::env::args().skip(1);
+    let mut network_target = None;
+    let mut arguments = arguments.iter();
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
             "--memory-limit" => {
@@ -222,14 +362,86 @@ fn parse_args() -> Result<(u64, u64, bool), String> {
                 );
             }
             "--self-test" => self_test = true,
+            "--network-target" => {
+                let value = arguments
+                    .next()
+                    .ok_or_else(|| "missing network target".to_string())?;
+                network_target = Some(
+                    value
+                        .parse::<SocketAddr>()
+                        .map_err(|_| "invalid network target".to_string())?,
+                );
+            }
             _ => return Err(format!("unknown argument: {argument}")),
         }
     }
-    Ok((
-        memory.ok_or_else(|| "missing memory limit".to_string())?,
-        cpu.ok_or_else(|| "missing CPU limit".to_string())?,
+    Ok(WorkerArgs {
+        memory_bytes: memory.ok_or_else(|| "missing memory limit".to_string())?,
+        cpu_seconds: cpu.ok_or_else(|| "missing CPU limit".to_string())?,
         self_test,
-    ))
+        network_target,
+    })
+}
+
+fn worker_arguments(options: &PreviewOptions, network_target: Option<SocketAddr>) -> Vec<String> {
+    let mut arguments = vec![
+        "--memory-limit".to_string(),
+        options.max_worker_memory_bytes.to_string(),
+        "--cpu-seconds".to_string(),
+        options.worker_cpu_seconds.to_string(),
+    ];
+    if let Some(target) = network_target {
+        arguments.push("--self-test".to_string());
+        arguments.push("--network-target".to_string());
+        arguments.push(target.to_string());
+    }
+    arguments
+}
+
+fn parent_self_test() -> Result<(), PreviewError> {
+    let options = PreviewOptions::default();
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let target = listener.local_addr()?;
+    let arguments = worker_arguments(&options, Some(target));
+    let worker_path = std::env::current_exe()?;
+    let SpawnedWorker {
+        mut child,
+        stdin,
+        stdout,
+    } = spawn_worker(&worker_path, &arguments, &options)?;
+    drop(stdin);
+    let status = wait_for_child(&mut child, options.worker_timeout)?;
+    let mut output = Vec::new();
+    stdout.take(4097).read_to_end(&mut output)?;
+    if output.len() > 4096 {
+        return Err(PreviewError::SandboxUnavailable(
+            "self-test output exceeded 4096 bytes".to_string(),
+        ));
+    }
+    if !status.success() {
+        return Err(PreviewError::SandboxUnavailable(format!(
+            "worker self-test failed with {status}: {}",
+            String::from_utf8_lossy(&output).trim()
+        )));
+    }
+    match listener.accept() {
+        Ok(_) => {
+            return Err(PreviewError::SandboxUnavailable(
+                "worker connected to the parent loopback listener".to_string(),
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+        Err(error) => return Err(error.into()),
+    }
+    let preview =
+        ProcessRenderer::new(worker_path).render(PreviewKind::Text, b"sandbox smoke", &options)?;
+    match preview {
+        Preview::Text(text) if text.text == "sandbox smoke" => Ok(()),
+        _ => Err(PreviewError::WorkerProtocol(
+            "worker returned the wrong self-test response".to_string(),
+        )),
+    }
 }
 
 fn run_worker() -> Result<(), PreviewError> {
@@ -309,12 +521,13 @@ mod tests {
 
     #[test]
     fn hard_timeout_kills_and_reaps_the_child() {
-        let mut child = Command::new("sleep")
+        let child = Command::new("sleep")
             .arg("30")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
+        let mut child = WorkerChild::Standard(child);
         let started = Instant::now();
         let result = wait_for_child(&mut child, Duration::from_millis(20));
         assert!(matches!(result, Err(PreviewError::WorkerTimeout)));

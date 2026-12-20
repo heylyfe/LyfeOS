@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod archive;
 mod budget;
@@ -12,6 +12,9 @@ mod pdf;
 mod renderer;
 mod sandbox;
 mod text;
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+mod windows_sandbox;
 mod worker;
 
 pub use detect::detect_format;

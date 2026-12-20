@@ -2,7 +2,7 @@
 
 Bounded, data-only preview core for the P2 Preview app. The Explorer interaction, named-pipe protocol, window behavior, parser licenses, and integration gates are specified in [docs/preview/DESIGN.md](../../docs/preview/DESIGN.md).
 
-This increment provides format detection, a page-aware renderer trait, local parsers, a Linux isolated worker, and PDF page rendering. It does **not** provide the Explorer hook, Preview window, or Windows Job Object/WFP sandbox. No code or dependency is reused from `apps/archive`.
+This increment provides format detection, a page-aware renderer trait, local parsers, a Linux isolated worker, PDF page rendering, and a compile-checked Windows Job Object/restricted-token/WFP backend. It does **not** provide the Explorer hook or Preview window. Windows runtime verification is still required. No code or dependency is reused from `apps/archive`.
 
 ## Supported previews
 
@@ -40,9 +40,9 @@ let preview = preview::render_path(&renderer, "document.docx", &options)?;
 
 Unknown types return `Preview::Unsupported`. Malformed input, sandbox failure, crashes, and timeouts return errors for the UI's fallback view.
 
-## Linux worker isolation
+## Worker isolation
 
-`ProcessRenderer` currently fails closed with `SandboxUnavailable` on non-Linux targets. On Linux each render starts a fresh `preview-worker` with no path, Explorer handle, or inherited user-file handle. The parent sends a small bincode header followed by raw input bytes over stdin and receives a bounded bincode response over stdout.
+On Linux each render starts a fresh `preview-worker` with no path, Explorer handle, or inherited user-file handle. The parent sends a small bincode header followed by raw input bytes over stdin and receives a bounded bincode response over stdout.
 
 The worker applies `RLIMIT_AS` and `RLIMIT_CPU`, loads only trusted system-font directories into in-memory font sources, and installs a seccomp-BPF allowlist **before reading untrusted input**. File opening, filesystem mutation, sockets, process creation, and unrelated IPC syscalls are denied. User-writable font directories, fontconfig, and memory-mapped fonts are not used.
 
@@ -50,7 +50,7 @@ The parent writes and reads on scoped threads while polling the child. It kills 
 
 PDF uses hayro only after this lockdown. Page content alone is interpreted; annotations are excluded and only embedded font/CMap resolvers are available. The cooperative deadline cannot interrupt hayro, so the external kill/reap and rlimits are mandatory. See [the PDF engine audit](../../docs/preview/PDF_ENGINE_AUDIT.md) for known upstream issues and containment tests.
 
-The required Windows backend remains a restricted token, kill-on-close Job Object with memory limits, and Windows Filtering Platform no-network rules. It is not implemented in this increment; an MSVC compile-check is not a Windows security validation.
+On Windows the parent now uses a suspended restricted-token spawn, a kill-on-close Job Object with memory/CPU/one-process/UI limits, an explicit stdin/stdout/NUL handle list, and dynamic per-worker WFP network blocks. Parent and worker both verify the job before untrusted input. Any failure fails closed. This path is compile-checked but not runtime-verified; follow [the Windows owner runbook](../../docs/preview/WINDOWS_SANDBOX.md), including `preview-worker.exe --parent-self-test` and the real Windows worker tests. The restricted token is not AppContainer or a complete filesystem sandbox.
 
 ## Default budgets
 
@@ -75,8 +75,8 @@ The required Windows backend remains a restricted token, kill-on-close Job Objec
 | `max_office_images` | 16 |
 | `max_office_image_bytes` | 8 MiB compressed bytes each |
 | `max_pdf_pages` | 1,000 |
-| `max_worker_memory_bytes` | 512 MiB address space |
-| `worker_cpu_seconds` | 5 seconds |
+| `max_worker_memory_bytes` | 512 MiB (Linux address space; Windows job/process commit) |
+| `worker_cpu_seconds` | 5 seconds (user-mode CPU for Windows job limits) |
 | `worker_timeout` | 5 seconds wall clock |
 | `max_worker_response_bytes` | 32 MiB |
 | `timeout` | 2 seconds, cooperative parser deadline |
@@ -99,6 +99,6 @@ Office reads check declared sizes, actual streaming bytes, total extracted bytes
 - Office rendering extracts text and supported images, not exact layout, styling, charts, SmartArt, or pagination. EMF/WMF and other unsupported embedded images are skipped with warnings.
 - XLSX reads only the first worksheet. PPTX skips notes and non-slide content.
 - PDF rendering is a bounded page thumbnail, not a full viewer: no text selection, forms, annotations, links, attachments, or JavaScript. Hayro has known robustness issues and a measured 5,962,760-byte Linux worker delta; see the engine audit before any release.
-- Explorer IPC, the native window, keyboard/focus behavior, accessibility, Windows runtime sandboxing, and performance benchmarks remain integration milestones.
+- Explorer IPC, the native window, keyboard/focus behavior, accessibility, and performance benchmarks remain integration milestones. Windows sandbox code is present but must pass the owner runtime runbook before untrusted use; restricted-token file access and the inherited desktop remain documented limitations.
 
 See [DEPENDENCIES.md](DEPENDENCIES.md) for exact versions, licenses, MPL obligations, and the security-audit status. `Cargo.lock` pins all versions and checksums.

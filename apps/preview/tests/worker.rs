@@ -1,4 +1,4 @@
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "windows"))]
 
 mod common;
 
@@ -16,6 +16,7 @@ fn worker() -> ProcessRenderer {
     ProcessRenderer::new(env!("CARGO_BIN_EXE_preview-worker"))
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn sandbox_diagnostic_verifies_limits_and_denied_syscalls() {
     let status = Command::new(env!("CARGO_BIN_EXE_preview-worker"))
@@ -24,6 +25,15 @@ fn sandbox_diagnostic_verifies_limits_and_denied_syscalls() {
         .arg("--cpu-seconds")
         .arg("5")
         .arg("--self-test")
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
+fn parent_self_test_checks_loopback_and_process_lockdown() {
+    let status = Command::new(env!("CARGO_BIN_EXE_preview-worker"))
+        .arg("--parent-self-test")
         .status()
         .unwrap();
     assert!(status.success());

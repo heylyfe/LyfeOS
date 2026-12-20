@@ -1,66 +1,107 @@
 use crate::PreviewError;
+use std::net::SocketAddr;
 
 pub(crate) fn initialize(memory_bytes: u64, cpu_seconds: u64) -> Result<(), PreviewError> {
     #[cfg(target_os = "linux")]
     {
-        rlimit::Resource::AS
-            .set(memory_bytes, memory_bytes)
-            .map_err(|error| PreviewError::SandboxUnavailable(error.to_string()))?;
-        rlimit::Resource::CPU
-            .set(cpu_seconds, cpu_seconds.saturating_add(1))
-            .map_err(|error| PreviewError::SandboxUnavailable(error.to_string()))?;
-        crate::image_preview::initialize_svg_fonts();
-        apply_seccomp()?;
-        Ok(())
+        initialize_linux(memory_bytes, cpu_seconds)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        crate::windows_sandbox::initialize_worker(memory_bytes, cpu_seconds)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         let _ = (memory_bytes, cpu_seconds);
         Err(PreviewError::SandboxUnavailable(
-            "the Windows Job Object/WFP backend is not implemented in this core increment"
-                .to_string(),
+            "this target has no Preview worker sandbox backend".to_string(),
         ))
     }
 }
 
-pub(crate) fn self_test(memory_bytes: u64, cpu_seconds: u64) -> Result<(), PreviewError> {
+#[cfg(target_os = "linux")]
+fn initialize_linux(memory_bytes: u64, cpu_seconds: u64) -> Result<(), PreviewError> {
+    rlimit::Resource::AS
+        .set(memory_bytes, memory_bytes)
+        .map_err(|error| PreviewError::SandboxUnavailable(error.to_string()))?;
+    rlimit::Resource::CPU
+        .set(cpu_seconds, cpu_seconds.saturating_add(1))
+        .map_err(|error| PreviewError::SandboxUnavailable(error.to_string()))?;
+    crate::image_preview::initialize_svg_fonts();
+    apply_seccomp()
+}
+
+pub(crate) fn self_test(
+    memory_bytes: u64,
+    cpu_seconds: u64,
+    network_target: Option<SocketAddr>,
+) -> Result<(), PreviewError> {
     #[cfg(target_os = "linux")]
     {
-        let memory = rlimit::Resource::AS
-            .get()
-            .map_err(|error| PreviewError::SandboxUnavailable(error.to_string()))?;
-        if memory != (memory_bytes, memory_bytes) {
-            return Err(PreviewError::SandboxUnavailable(
-                "address-space limit was not applied".to_string(),
-            ));
-        }
-        let cpu = rlimit::Resource::CPU
-            .get()
-            .map_err(|error| PreviewError::SandboxUnavailable(error.to_string()))?;
-        if cpu.0 != cpu_seconds {
-            return Err(PreviewError::SandboxUnavailable(
-                "CPU limit was not applied".to_string(),
-            ));
-        }
-        if std::fs::read("/etc/passwd").is_ok() {
-            return Err(PreviewError::SandboxUnavailable(
-                "file read succeeded after lockdown".to_string(),
-            ));
-        }
-        if std::net::UdpSocket::bind("127.0.0.1:0").is_ok() {
-            return Err(PreviewError::SandboxUnavailable(
-                "socket creation succeeded after lockdown".to_string(),
-            ));
-        }
-        Ok(())
+        self_test_linux(memory_bytes, cpu_seconds, network_target)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
     {
-        let _ = (memory_bytes, cpu_seconds);
+        crate::windows_sandbox::self_test(memory_bytes, cpu_seconds, network_target)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        let _ = (memory_bytes, cpu_seconds, network_target);
         Err(PreviewError::SandboxUnavailable(
-            "sandbox self-test is only available on Linux".to_string(),
+            "sandbox self-test is unavailable on this target".to_string(),
         ))
     }
+}
+
+#[cfg(target_os = "linux")]
+fn self_test_linux(
+    memory_bytes: u64,
+    cpu_seconds: u64,
+    network_target: Option<SocketAddr>,
+) -> Result<(), PreviewError> {
+    let memory = rlimit::Resource::AS
+        .get()
+        .map_err(|error| PreviewError::SandboxUnavailable(error.to_string()))?;
+    if memory != (memory_bytes, memory_bytes) {
+        return Err(PreviewError::SandboxUnavailable(
+            "address-space limit was not applied".to_string(),
+        ));
+    }
+    let cpu = rlimit::Resource::CPU
+        .get()
+        .map_err(|error| PreviewError::SandboxUnavailable(error.to_string()))?;
+    if cpu.0 != cpu_seconds {
+        return Err(PreviewError::SandboxUnavailable(
+            "CPU limit was not applied".to_string(),
+        ));
+    }
+    if let Ok(mut child) = std::process::Command::new("/bin/true").spawn() {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(PreviewError::SandboxUnavailable(
+            "child process creation succeeded after lockdown".to_string(),
+        ));
+    }
+    if std::fs::read("/etc/passwd").is_ok() {
+        return Err(PreviewError::SandboxUnavailable(
+            "file read succeeded after lockdown".to_string(),
+        ));
+    }
+    if std::net::UdpSocket::bind("127.0.0.1:0").is_ok() {
+        return Err(PreviewError::SandboxUnavailable(
+            "socket creation succeeded after lockdown".to_string(),
+        ));
+    }
+    if let Some(target) = network_target {
+        if std::net::TcpStream::connect_timeout(&target, std::time::Duration::from_millis(250))
+            .is_ok()
+        {
+            return Err(PreviewError::SandboxUnavailable(
+                "loopback TCP connection succeeded after lockdown".to_string(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]

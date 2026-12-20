@@ -183,7 +183,7 @@ fn pixel_and_allocation_caps_bound_the_returned_page() {
     assert_eq!(preview.thumbnail.rgba.len(), 4);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 mod worker_tests {
     use super::*;
     use preview::{ProcessRenderer, Renderer};

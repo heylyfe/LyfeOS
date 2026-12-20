@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-Preview is a P2 standalone app that opens a quick, read-only view of the file selected in Explorer. This document is the interface and security contract for the app. The current implementation increment contains the design, format detection, renderer trait, local parser library, isolated worker core, and page-aware PDF rendering. The Explorer hook, Preview window, and Windows no-network sandbox backend are later integration milestones; they are not claimed as working in the core increment.
+Preview is a P2 standalone app that opens a quick, read-only view of the file selected in Explorer. This document is the interface and security contract for the app. The current implementation increment contains the design, format detection, renderer trait, local parser library, isolated worker core, page-aware PDF rendering, and a compile-checked Windows sandbox backend. The Explorer hook and Preview window are later integration milestones. Windows runtime verification is still required and is not claimed from the MSVC compile-check.
 
 Non-goals are editing, conversion, thumbnail caching on disk, content indexing, automatic file opening, macro or formula execution, script execution, network retrieval, and archive extraction.
 
@@ -54,6 +54,7 @@ All direct dependencies are exact-version crates with lockfile checksums; the cr
 | Archive lists | `tar` 0.4.43, `sevenz-rust` 0.6.1, `zip` 2.2 | MIT OR Apache-2.0; Apache-2.0; MIT. Metadata only. |
 | Worker IPC | `serde` 1.0, `bincode` 1.3.3 with response limits | MIT OR Apache-2.0; MIT. |
 | Linux sandbox | `seccompiler` 0.5, `rlimit` 0.10.2, `libc` 0.2 | Apache-2.0 OR BSD-3-Clause; MIT; MIT OR Apache-2.0. |
+| Windows sandbox | `windows-sys` 0.52.0, Job Objects/restricted token/dynamic WFP | MIT OR Apache-2.0. Unsafe FFI is confined to `src/windows_sandbox/`; runtime verification is mandatory. |
 | PDF | `hayro` 0.10.0, pure-Rust CPU rasterizer, embedded fonts/CMaps | Apache-2.0 OR MIT; retain applicable notices and upstream `NOTICE.md`. Requested pages only, annotations excluded, glyph caching disabled. See [PDF_ENGINE_AUDIT.md](PDF_ENGINE_AUDIT.md) for alternatives, exact measured size, and security limitations. |
 
 SVG uses `roxmltree` directly with DTD disabled and a node cap before `usvg::Tree::from_xmltree`. All string/image href resolvers are disabled, including file, HTTP, data, nested SVG, and SVGZ references. Scripts and `foreignObject` are never executed. Only vector content and text using preloaded, trusted system fonts are rendered. Font files are converted to in-memory sources before Linux lockdown; fontconfig and memory-mapped font files are not used.
@@ -70,7 +71,7 @@ Each navigation starts a fresh worker with stdin/stdout IPC, null stderr, a fixe
 
 On Linux the worker applies `RLIMIT_AS` and `RLIMIT_CPU`, preloads trusted in-memory fonts, then installs a seccomp-BPF allowlist before reading untrusted input. The allowlist permits only the runtime, memory, stdin/stdout, and exit syscalls needed by the parsers; socket, open/openat/openat2, filesystem mutation, process creation, and IPC-creation syscalls are denied. A built-in diagnostic mode verifies that file reads and socket creation fail after lockdown.
 
-On Windows the required backend is a restricted, non-elevated token in a kill-on-close Job Object with process/job memory limits, plus Windows Filtering Platform rules that deny all outbound and inbound network access. The worker must receive bytes over the same stdin/stdout channel and must not inherit user files or the Explorer pipe. **That Windows backend is not implemented in the core increment; `ProcessRenderer` fails closed as `SandboxUnavailable` on non-Linux targets until it is implemented and tested.** A virtual display, suspended window, or process boundary alone is not accepted as a sandbox.
+On Windows the parent now starts each worker suspended with a restricted/LUA primary token, a kill-on-close Job Object, an explicit three-handle allowlist, and dynamic per-worker WFP block filters. Job limits cover memory, user-mode CPU, one active process, terminate-on-expiry, and UI restrictions; no breakaway is allowed. The parent verifies assignment and exact limits before resume, and the worker re-checks its job and non-elevated token before reading input. Any failure fails closed. The backend is compile-checked but **not runtime-verified**; the owner must complete [WINDOWS_SANDBOX.md](WINDOWS_SANDBOX.md). The restricted token is not AppContainer or a complete filesystem sandbox, and the default desktop is inherited; those limitations are explicit rather than hidden.
 
 ### Default limits
 
@@ -93,8 +94,8 @@ On Windows the required backend is a restricted, non-elevated token in a kill-on
 | Office images | 16 total, 8 MiB compressed bytes each |
 | PDF pages / source page axis | 1,000 / 16,384 (conservative image-dimension cap) |
 | PDF output | Requested page only, existing thumbnail/pixel/allocation caps |
-| Worker address space | 512 MiB |
-| Worker CPU / parent wall clock | 5 seconds / 5 seconds |
+| Worker memory | 512 MiB (Linux address space; Windows job/process commit) |
+| Worker CPU / parent wall clock | 5 seconds user-mode CPU on Windows / 5 seconds |
 | Worker response IPC | 32 MiB |
 
 Every compressed read has both declared-size and actual-streaming checks. A high compression ratio, truncated stream, CRC failure, excess entries, excess XML nodes/depth, or output cap fails closed or returns an explicitly truncated preview. Irrelevant Office parts are not decompressed. Caps are defense in depth, not a substitute for process isolation.
@@ -121,10 +122,10 @@ For an unsupported type, missing renderer, malformed file, timeout, or sandbox f
 
 The core test suite includes valid round trips and hostile cases for malformed/truncated ZIPs, false relationship targets, traversal and external relationships, XML DTD/entities/depth, required-part decompression bombs, compression-ratio and actual-stream caps, huge raster dimensions, huge SVG dimensions/nodes, embedded SVG references, corrupt images, excess slides/images/text, and worker response corruption. PDF tests cover multipage navigation, active-content exclusion, malformed/truncated files, huge page boxes and aspect ratios, page/pixel caps, huge inline images, inline-image stack exhaustion, and the locked-Kurbo negative-dash regression. Tests must prove that macros, formulas, scripts, and archive entries are not executed or written.
 
-Linux tests run the real worker and verify hard timeout/reaping, memory limits, response caps, and denied file/socket syscalls. `x86_64-pc-windows-msvc` compile-checks all library, worker, and test targets; it is not a Windows runtime or sandbox validation. Before Explorer integration, Windows Job Object/WFP tests, named-pipe ACL tests, keyboard/focus/screen-reader/DPI tests, navigation cancellation tests, and measured performance budgets are mandatory.
+Linux tests run the real worker and verify hard timeout/reaping, memory limits, response caps, and denied file/socket/process syscalls. The same parent-mode self-test and real-worker test targets compile for Windows and must be executed by the owner using [WINDOWS_SANDBOX.md](WINDOWS_SANDBOX.md). `x86_64-pc-windows-msvc` compile-checks all library, worker, and test targets; it is not a Windows runtime or sandbox validation. Before Explorer integration, Windows Job Object/WFP runtime tests, named-pipe ACL tests, keyboard/focus/screen-reader/DPI tests, navigation cancellation tests, and measured performance budgets are mandatory.
 
 ## Delivery milestones
 
-1. **Current core increment:** this design, detector/renderer API, bounded local parsers, Linux isolated worker, image/SVG/text/OOXML extractors, page-aware hayro PDF rendering, hostile tests, dependency audit, exact size measurement, and Windows compile-check.
-2. **Windows sandbox:** restricted token, Job Object, WFP no-network policy, owner runbook, and runtime tests.
+1. **Current core increment:** this design, detector/renderer API, bounded local parsers, Linux isolated worker, image/SVG/text/OOXML extractors, page-aware hayro PDF rendering, hostile tests, dependency audit, exact size measurement, and the compile-checked Windows restricted-token/Job Object/WFP backend with owner runbook.
+2. **Windows runtime gate:** the owner executes the self-test, real-worker tests, and manual resource checks on her PC; failures remain fail-closed.
 3. **Explorer/UI integration:** named-pipe ACL and versioning, Space/Esc/arrows, cancellation, accessible native window, fallback UI, and performance measurements.

@@ -10,7 +10,7 @@ use std::sync::{Arc, OnceLock};
 
 static SVG_FONTS: OnceLock<Arc<fontdb::Database>> = OnceLock::new();
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(crate) fn initialize_svg_fonts() {
     let _ = svg_fonts();
 }

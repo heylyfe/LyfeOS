@@ -923,6 +923,7 @@ dependencies = [
  "serde_json",
  "sevenz-rust",
  "tar",
+ "windows-sys 0.52.0",
  "zip",
 ]
 

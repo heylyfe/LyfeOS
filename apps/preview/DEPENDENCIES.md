@@ -29,6 +29,7 @@
 | `libc` | 0.2.192 | MIT OR Apache-2.0 | https://github.com/rust-lang/libc | Linux syscall constants only; Linux target dependency. |
 | `rlimit` | 0.10.2 | MIT | https://github.com/Nugine/rlimit/ | Linux address-space and CPU limits; Linux target dependency. |
 | `seccompiler` | 0.5.0 | Apache-2.0 OR BSD-3-Clause | https://github.com/rust-vmm/seccompiler | Linux seccomp-BPF allowlist; Linux target dependency. |
+| `windows-sys` | 0.52.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | Windows Job Object, restricted token, explicit handle list, process mitigations, and dynamic WFP filters; Windows target dependency. |
 
 Important transitive parser crates include `usvg` 0.44.0 (**MPL-2.0**), `tiny-skia` 0.11.4 (BSD-3-Clause), `rustybuzz` 0.18.0 (MIT), `svgtypes` 0.15.3 (Apache-2.0 OR MIT), `kurbo` 0.11.3 (Apache-2.0 OR MIT), `simplecss` 0.2.2 (Apache-2.0 OR MIT), and `zopfli` 0.8.4 (Apache-2.0). PDF adds hayro sub-crates (Apache-2.0 OR MIT), `vello_cpu`/`vello_common` 0.4.0 (Apache-2.0 OR MIT), `kurbo` 0.13.2 (Apache-2.0 OR MIT), `pic-scale` 0.7.17 (BSD-3-Clause OR Apache-2.0), and `fearless_simd` 1.3.0 (Apache-2.0 OR MIT), all locked with checksums.
 
@@ -64,8 +65,8 @@ Full sources, issue links, exact hashes/flags, NOTICE obligations, alternatives,
 
 ## Security and maintenance review
 
-- Own crate: `#![forbid(unsafe_code)]`. Process creation is confined to `ProcessRenderer` and the worker binary; parsers have no shell, dynamic-loading, network, extraction, or evaluation API.
-- Linux workers add rlimits and seccomp before reading input. Third-party parsers still require that process boundary and can contain unsafe code. Hayro is never approved for untrusted input in `LocalRenderer` or the UI process.
-- Non-Linux `ProcessRenderer` fails closed until the Windows restricted-token/Job Object/WFP backend is implemented and tested.
+- Own crate: `#![deny(unsafe_code)]`, with a targeted allowance only in `src/windows_sandbox/` for Win32 FFI. Process creation is confined to `ProcessRenderer`, the platform backend, and the worker binary; parsers have no shell, dynamic-loading, network, extraction, or evaluation API.
+- Linux workers add rlimits and seccomp before reading input. Windows workers use a restricted/LUA token, job limits, an explicit handle list, and dynamic WFP filters. Third-party parsers still require those process boundaries and can contain unsafe code. Hayro is never approved for untrusted input in `LocalRenderer` or the UI process.
+- The Windows backend is compile-checked but not runtime-verified. It fails closed on API/self-test errors and must pass [the owner runbook](../../docs/preview/WINDOWS_SANDBOX.md) before untrusted use. Restricted-token file permissions and the inherited desktop remain explicit limitations.
 - Exact older versions are intentional for reproducible review, not a claim that they are the latest releases. Update deliberately with tests and a new license/security audit.
 - `cargo audit` is not installed and was not run. Upstream maintainer/security-response review, fuzzing, Windows runtime testing, and measured memory/CPU baselines remain required.
