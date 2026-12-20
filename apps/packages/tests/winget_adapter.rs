@@ -1,11 +1,13 @@
 use packages::{
-    CommandOutput, CommandRunner, ConsentApproval, ConsentDecision, ConsentError, ConsentPrompt,
-    Operation, OperationStatus, Package, PackageDetails, SourceAdapter, SourceError, WingetAdapter,
+    CallControl, CommandOutput, CommandRunner, ConsentApproval, ConsentDecision, ConsentError,
+    ConsentPrompt, Operation, OperationStatus, Package, PackageDetails, SourceAdapter, SourceError,
+    WingetAdapter,
 };
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io;
 use std::rc::Rc;
+use std::time::Duration;
 
 const LIST: &str = include_str!("fixtures/winget/list.txt");
 const SEARCH: &str = include_str!("fixtures/winget/search.txt");
@@ -17,6 +19,7 @@ const UNINSTALL: &str = include_str!("fixtures/winget/uninstall.txt");
 struct Call {
     program: String,
     args: Vec<String>,
+    control: Option<Duration>,
 }
 
 #[derive(Default)]
@@ -43,11 +46,17 @@ impl RecordingRunner {
 }
 
 impl CommandRunner for RecordingRunner {
-    fn run(&mut self, program: &str, args: &[String]) -> io::Result<CommandOutput> {
+    fn run(
+        &mut self,
+        program: &str,
+        args: &[String],
+        control: Option<&CallControl>,
+    ) -> io::Result<CommandOutput> {
         let mut state = self.state.borrow_mut();
         state.calls.push(Call {
             program: program.to_owned(),
             args: args.to_vec(),
+            control: control.map(CallControl::timeout),
         });
         state
             .outputs
@@ -108,6 +117,9 @@ fn read_commands_use_winget_and_parse_recorded_output() {
     let calls = runner.calls();
     assert_eq!(calls.len(), 3);
     assert!(calls.iter().all(|call| call.program == "winget"));
+    assert!(calls
+        .iter()
+        .all(|call| call.control == Some(Duration::from_secs(30))));
     assert_eq!(
         calls[0].args,
         strings(&["list", "--source", "winget", "--disable-interactivity"])
@@ -174,6 +186,7 @@ fn install_and_uninstall_use_the_approved_exact_version() {
     assert_eq!(uninstall.status, OperationStatus::ReportedSuccess);
 
     let calls = runner.calls();
+    assert!(calls.iter().all(|call| call.control.is_none()));
     assert_eq!(
         calls[0].args,
         strings(&[
