@@ -1,11 +1,11 @@
 use crate::audit::{AuditEntry, AuditError, AuditEvent, AuditLog};
-use crate::handler::{ActionContext, ActionHandler, CancellationToken};
 use crate::model::{
     Action, ActionDecision, ActionGrant, ActionId, ActionKind, ActionReportStatus, ApprovalId,
     DryRunReport, IssueCode, Permission, Plan, PlanId, PlannedAction, RunId, RunReport, RunStatus,
     TriggerKind, ValidationIssue, Value, MAX_ACTIONS, MAX_COLLECTION_ITEMS, MAX_NAME_LENGTH,
     MAX_PARAMETERS, MAX_PARAMETER_DEPTH, MAX_TEXT_LENGTH,
 };
+use crate::worker::{ActionPolicy, CancellationToken, WorkerLauncher};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -34,7 +34,7 @@ impl fmt::Display for CoreError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidRegistration(message) => {
-                write!(formatter, "Invalid handler registration: {message}")
+                write!(formatter, "Invalid action registration: {message}")
             }
             Self::DuplicateHandler(kind) => {
                 write!(formatter, "Action kind already registered: {kind}")
@@ -96,8 +96,8 @@ impl ExplicitConsent {
 }
 
 struct Registration {
-    permission: Permission,
-    handler: Arc<dyn ActionHandler>,
+    policy: Arc<dyn ActionPolicy>,
+    launcher: Arc<dyn WorkerLauncher>,
 }
 
 #[derive(Clone)]
@@ -134,26 +134,19 @@ pub struct CoreBuilder {
 }
 
 impl CoreBuilder {
-    pub fn register_handler(
+    pub fn register_action(
         &mut self,
         kind: ActionKind,
-        permission: Permission,
-        handler: Arc<dyn ActionHandler>,
+        policy: Arc<dyn ActionPolicy>,
+        launcher: Arc<dyn WorkerLauncher>,
     ) -> Result<(), CoreError> {
         validate_identifier(kind.as_str(), "action kind")
-            .map_err(|issue| CoreError::InvalidRegistration(issue.message))?;
-        validate_permission(&permission)
             .map_err(|issue| CoreError::InvalidRegistration(issue.message))?;
         if self.registry.contains_key(&kind) {
             return Err(CoreError::DuplicateHandler(kind));
         }
-        self.registry.insert(
-            kind,
-            Registration {
-                permission,
-                handler,
-            },
-        );
+        self.registry
+            .insert(kind, Registration { policy, launcher });
         Ok(())
     }
 
@@ -375,6 +368,26 @@ impl ApprovalAuthority {
     }
 }
 
+pub trait PlanApprover: Send + Sync {
+    fn approve(
+        &self,
+        plan: &Plan,
+        action_ids: &[ActionId],
+        consent: ExplicitConsent,
+    ) -> Result<Approval, CoreError>;
+}
+
+impl PlanApprover for ApprovalAuthority {
+    fn approve(
+        &self,
+        plan: &Plan,
+        action_ids: &[ActionId],
+        consent: ExplicitConsent,
+    ) -> Result<Approval, CoreError> {
+        ApprovalAuthority::approve(self, plan, action_ids, consent)
+    }
+}
+
 #[derive(Clone)]
 pub struct SafetyController {
     inner: Arc<Inner>,
@@ -418,6 +431,16 @@ impl SafetyController {
             return Err(error);
         }
         Ok(())
+    }
+}
+
+pub trait EmergencyStopReset: Send + Sync {
+    fn reset_emergency_stop(&self) -> Result<(), CoreError>;
+}
+
+impl EmergencyStopReset for SafetyController {
+    fn reset_emergency_stop(&self) -> Result<(), CoreError> {
+        SafetyController::reset_emergency_stop(self)
     }
 }
 
@@ -630,13 +653,19 @@ fn execute_run(
             .iter()
             .find(|grant| grant.action_id() == &action.id && grant.matches(action));
         let registration = inner.registry.get(&action.kind);
-        let (grant, registration) = match (grant, registration) {
-            (Some(grant), Some(registration)) if registration.permission == action.permission => {
-                (grant, registration)
+        let registration = match (grant, registration) {
+            (Some(_), Some(registration))
+                if registration
+                    .policy
+                    .required_permission(action)
+                    .map(|required| required == action.permission)
+                    .unwrap_or(false) =>
+            {
+                registration
             }
             _ => {
                 report.actions[index].message =
-                    "Dispatch rejected: exact grant or handler binding changed".to_owned();
+                    "Dispatch rejected: exact grant or worker policy binding changed".to_owned();
                 report.status = RunStatus::Failed;
                 report.error = Some(format!("Permission revalidation failed for {}", action.id));
                 mark_remaining(
@@ -671,27 +700,25 @@ fn execute_run(
             return report;
         }
 
-        let context = ActionContext {
-            action,
-            grant,
-            cancellation,
-        };
-        let outcome = catch_unwind(AssertUnwindSafe(|| registration.handler.execute(context)));
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            let mut worker = registration.launcher.launch(action.clone(), cancellation)?;
+            worker.wait(cancellation)
+        }));
         let stopped = stop_status(inner, cancellation);
 
         if let Some(status) = stopped {
             let (message, output) = match outcome {
                 Ok(Ok(output)) => (
-                    "Handler returned after stop; side effects are indeterminate".to_owned(),
+                    "Worker returned after stop; side effects are indeterminate".to_owned(),
                     Some(output),
                 ),
                 Ok(Err(error)) => (
-                    format!("Handler failed after stop; side effects are indeterminate: {error}"),
+                    format!("Worker failed after stop; side effects are indeterminate: {error}"),
                     None,
                 ),
                 Err(panic) => (
                     format!(
-                        "Handler panicked after stop; side effects are indeterminate: {}",
+                        "Worker panicked after stop; side effects are indeterminate: {}",
                         panic_message(panic)
                     ),
                     None,
@@ -721,7 +748,7 @@ fn execute_run(
         match outcome {
             Ok(Ok(output)) => {
                 report.actions[index].status = ActionReportStatus::Succeeded;
-                report.actions[index].message = "Handler completed".to_owned();
+                report.actions[index].message = "Worker completed".to_owned();
                 report.actions[index].output = Some(output);
                 if let Err(error) = append_audit(
                     inner,
@@ -729,7 +756,7 @@ fn execute_run(
                     Some(run_id),
                     Some(&plan.id),
                     Some(action),
-                    "Handler completed",
+                    "Worker completed",
                 ) {
                     report.status = RunStatus::AuditFailed;
                     report.error = Some(format!(
@@ -772,7 +799,7 @@ fn execute_run(
                 return report;
             }
             Err(panic) => {
-                let message = format!("Handler panicked: {}", panic_message(panic));
+                let message = format!("Worker panicked: {}", panic_message(panic));
                 report.actions[index].status = ActionReportStatus::Failed;
                 report.actions[index].message = message.clone();
                 report.status = RunStatus::Failed;
@@ -796,7 +823,7 @@ fn execute_run(
                     Some(run_id),
                     Some(&plan.id),
                     Some(action),
-                    "Run stopped on handler panic",
+                    "Run stopped on worker panic",
                 );
                 if let Err(audit_error) = action_audit.and(run_audit) {
                     report.status = RunStatus::AuditFailed;
@@ -956,24 +983,41 @@ fn evaluate(inner: &Inner, plan: &Plan, state: &State) -> DryRunReport {
                     format!("Duplicate action ID: {}", action.id),
                 ));
             }
+            let mut preview = None;
             match inner.registry.get(&action.kind) {
                 None => action_issues.push(ValidationIssue::new(
                     IssueCode::UnknownAction,
-                    format!("No handler registered for {}", action.kind),
+                    format!("No action registered for {}", action.kind),
                 )),
-                Some(registration) if registration.permission != action.permission => {
-                    action_issues.push(ValidationIssue::new(
-                        IssueCode::PermissionMismatch,
-                        format!(
-                            "Action permission {}:{} does not match handler permission {}:{}",
-                            action.permission.capability,
-                            action.permission.resource,
-                            registration.permission.capability,
-                            registration.permission.resource
-                        ),
-                    ));
+                Some(registration) => {
+                    match registration.policy.required_permission(action) {
+                        Ok(required) => {
+                            if required != action.permission {
+                                action_issues.push(ValidationIssue::new(
+                                    IssueCode::PermissionMismatch,
+                                    format!(
+                                        "Action permission {}:{} does not match required permission {}:{}",
+                                        action.permission.capability,
+                                        action.permission.resource,
+                                        required.capability,
+                                        required.resource
+                                    ),
+                                ));
+                            }
+                            match registration.policy.describe(action) {
+                                Ok(description) => preview = Some(description),
+                                Err(error) => action_issues.push(ValidationIssue::new(
+                                    IssueCode::InvalidInput,
+                                    format!("Could not prepare dry-run output: {error}"),
+                                )),
+                            }
+                        }
+                        Err(error) => action_issues.push(ValidationIssue::new(
+                            IssueCode::InvalidInput,
+                            error.to_string(),
+                        )),
+                    }
                 }
-                Some(_) => {}
             }
             if state.emergency_stopped && action_issues.is_empty() {
                 action_issues.push(ValidationIssue::new(
@@ -989,6 +1033,7 @@ fn evaluate(inner: &Inner, plan: &Plan, state: &State) -> DryRunReport {
                 index,
                 action: action.clone(),
                 decision,
+                preview,
             }
         })
         .collect();

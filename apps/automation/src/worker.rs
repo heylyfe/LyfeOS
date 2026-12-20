@@ -1,4 +1,4 @@
-use crate::{Action, ActionGrant, ActionOutput, Value};
+use crate::{Action, ActionOutput, ActionPreview, Permission};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -57,30 +57,31 @@ impl fmt::Display for ActionError {
 
 impl std::error::Error for ActionError {}
 
-pub struct ActionContext<'a> {
-    pub(crate) action: &'a Action,
-    pub(crate) grant: &'a ActionGrant,
-    pub(crate) cancellation: &'a CancellationToken,
-}
-
-impl<'a> ActionContext<'a> {
-    pub fn action(&self) -> &Action {
-        self.action
-    }
-
-    pub fn grant(&self) -> &ActionGrant {
-        self.grant
-    }
-
-    pub fn cancellation(&self) -> &CancellationToken {
-        self.cancellation
-    }
-
-    pub fn input(&self, key: &str) -> Option<&Value> {
-        self.action.input.get(key)
+impl From<std::io::Error> for ActionError {
+    fn from(error: std::io::Error) -> Self {
+        Self::new(error.to_string())
     }
 }
 
-pub trait ActionHandler: Send + Sync {
-    fn execute(&self, context: ActionContext<'_>) -> Result<ActionOutput, ActionError>;
+impl From<serde_json::Error> for ActionError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::new(error.to_string())
+    }
+}
+
+pub trait ActionPolicy: Send + Sync {
+    fn required_permission(&self, action: &Action) -> Result<Permission, ActionError>;
+    fn describe(&self, action: &Action) -> Result<ActionPreview, ActionError>;
+}
+
+pub trait WorkerLauncher: Send + Sync {
+    fn launch(
+        &self,
+        action: Action,
+        cancellation: &CancellationToken,
+    ) -> Result<Box<dyn ActionWorker>, ActionError>;
+}
+
+pub trait ActionWorker: Send {
+    fn wait(&mut self, cancellation: &CancellationToken) -> Result<ActionOutput, ActionError>;
 }

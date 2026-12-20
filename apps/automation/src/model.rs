@@ -1,3 +1,4 @@
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -10,7 +11,7 @@ pub const MAX_NAME_LENGTH: usize = 256;
 
 macro_rules! string_id {
     ($name:ident) => {
-        #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+        #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
         pub struct $name(String);
 
         impl $name {
@@ -50,7 +51,7 @@ string_id!(ActionKind);
 string_id!(CapabilityId);
 string_id!(ResourceId);
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub struct RunId(u64);
 
 impl RunId {
@@ -69,7 +70,7 @@ impl fmt::Display for RunId {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub struct ApprovalId(u64);
 
 impl ApprovalId {
@@ -88,7 +89,7 @@ impl fmt::Display for ApprovalId {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Permission {
     pub capability: CapabilityId,
     pub resource: ResourceId,
@@ -103,7 +104,7 @@ impl Permission {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct UserTrigger {
     pub source: String,
     pub event: String,
@@ -118,13 +119,13 @@ impl UserTrigger {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum TriggerKind {
     Manual,
     UserDefined(UserTrigger),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Trigger {
     pub id: TriggerId,
     pub name: String,
@@ -153,7 +154,7 @@ impl Trigger {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum Value {
     Bool(bool),
     Integer(i64),
@@ -162,7 +163,7 @@ pub enum Value {
     Map(BTreeMap<String, Value>),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Action {
     pub id: ActionId,
     pub kind: ActionKind,
@@ -193,7 +194,7 @@ impl Action {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Plan {
     pub id: PlanId,
     pub name: String,
@@ -217,7 +218,7 @@ impl Plan {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ActionGrant {
     action_id: ActionId,
     action_kind: ActionKind,
@@ -252,7 +253,7 @@ impl ActionGrant {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum IssueCode {
     InvalidPlan,
     InvalidTrigger,
@@ -269,7 +270,7 @@ pub enum IssueCode {
     RunAlreadyActive,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ValidationIssue {
     pub code: IssueCode,
     pub message: String,
@@ -284,20 +285,27 @@ impl ValidationIssue {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum ActionDecision {
     Allowed,
     Denied(ValidationIssue),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ActionPreview {
+    pub summary: String,
+    pub undo_notes: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct PlannedAction {
     pub index: usize,
     pub action: Action,
     pub decision: ActionDecision,
+    pub preview: Option<ActionPreview>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct DryRunReport {
     pub plan_id: PlanId,
     pub trigger: Trigger,
@@ -316,7 +324,7 @@ impl DryRunReport {
     }
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ActionOutput {
     pub value: Option<Value>,
     pub message: String,
@@ -338,7 +346,7 @@ impl ActionOutput {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum ActionReportStatus {
     Succeeded,
     Failed,
@@ -346,7 +354,7 @@ pub enum ActionReportStatus {
     Indeterminate,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ActionReport {
     pub action_id: ActionId,
     pub action_kind: ActionKind,
@@ -367,7 +375,7 @@ impl ActionReport {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum RunStatus {
     Running,
     Succeeded,
@@ -377,7 +385,7 @@ pub enum RunStatus {
     AuditFailed,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct RunReport {
     pub run_id: RunId,
     pub plan_id: PlanId,
