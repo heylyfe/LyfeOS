@@ -1,0 +1,11 @@
+[package]
+name = "automation-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "automation_core"
+path = "src/lib.rs"
+
+[dependencies]
