@@ -2,7 +2,7 @@
 
 ## Read first
 
-This runbook is for the owner to perform on her own Windows 11 PC. It is not an agent procedure and must not be automated on her desktop. The standalone swap crate does not include an updater CLI, release signer, or production HTTPS adapter. Replace every angle-bracket placeholder with the integrated test build’s real value before starting; do not paste the commands unchanged.
+This runbook is for the owner to perform on the test Windows 11 PC. It is not an agent procedure and must not be automated on the owner’s desktop. The standalone swap crate does not include an updater CLI, release signer, or production HTTPS adapter. Replace every angle-bracket placeholder with the integrated test build’s real value before starting; do not paste the commands unchanged. For a checkbox form with explicit exit-code checks, use [the Windows owner checklist](WINDOWS-CHECKLIST.md).
 
 Default test scope is a per-user standalone app, not Windows, a driver, a Store app, firmware, or another security component. Use a valid-HTTPS test endpoint controlled by the owner. Never disable certificate validation, Defender, SmartScreen, Windows Update, Secure Boot, TPM, or application control. Do not run the updater elevated unless the app’s normal authenticated installer explicitly requires it.
 
@@ -18,7 +18,7 @@ The test build must provide the following commands. These are acceptance require
 | `updater update --manifest-url <HTTPS-URL> --json` | Download and verify a newer signed release, activate it, and report `Updated` only after post-activation verification. Report `RolledBack` only after the old release passes verification again. |
 | `updater rollback --release-id <ID> --json` | Verify the retained target before restoration and again afterward; return nonzero rather than claiming success when either check fails. |
 
-The JSON `active` object is present only when it came from a fresh successful inspection. Logs and evidence must not contain private keys, seeds, passphrases, URL credentials, or signed URL query strings.
+The JSON `active` object is present only when it came from a fresh successful inspection. For the examples below, `status --json` wraps the install state in a top-level `active` object; update and rollback reports contain `status` and the same `active` field. Explicit rollback reports `RolledBack` only after post-restoration verification. Logs and evidence must not contain private keys, seeds, passphrases, URL credentials, or signed URL query strings.
 
 ## 1. Prepare the test
 
@@ -42,8 +42,11 @@ New-Item -ItemType Directory -Force -Path $Evidence | Out-Null
 ## 2. Record and verify the baseline
 
 ```powershell
-& $Updater status --json | Tee-Object "$Evidence\baseline-status.json"
-$Baseline = & $Updater status --json | ConvertFrom-Json
+$BaselineJson = & $Updater status --json
+$BaselineExit = $LASTEXITCODE
+$BaselineJson | Out-File "$Evidence\baseline-status.json"
+if ($BaselineExit -ne 0) { throw "Baseline status failed with exit code $BaselineExit" }
+$Baseline = ($BaselineJson | Out-String) | ConvertFrom-Json
 $BaselineReleaseId = $Baseline.active.release_id
 $BaselineVersion = $Baseline.active.version
 $BeforeHash = (Get-FileHash -LiteralPath $DataFile -Algorithm SHA256).Hash
@@ -55,16 +58,20 @@ Confirm that status succeeds, the version is `1.0.0`, and the release ID is a fu
 ## 3. Perform the real update
 
 ```powershell
-& $Updater update --manifest-url $ManifestUrl --json |
-  Tee-Object "$Evidence\update-report.json"
-& $Updater status --json | Tee-Object "$Evidence\updated-status.json"
+$UpdateJson = & $Updater update --manifest-url $ManifestUrl --json
+$UpdateExit = $LASTEXITCODE
+$UpdateJson | Out-File "$Evidence\update-report.json"
+$UpdatedStatusJson = & $Updater status --json
+$UpdatedStatusExit = $LASTEXITCODE
+$UpdatedStatusJson | Out-File "$Evidence\updated-status.json"
+if ($UpdatedStatusExit -ne 0) { throw "Updated status failed with exit code $UpdatedStatusExit" }
 $AfterUpdateHash = (Get-FileHash -LiteralPath $DataFile -Algorithm SHA256).Hash
 $AfterUpdateHash | Out-File "$Evidence\user-data-after-update.sha256"
 ```
 
 Expected result:
 
-- The update report is `Updated`, with target and active version `2.0.0`.
+- `$UpdateExit` and `$UpdatedStatusExit` are both `0`; the update report is `Updated`, with target and active version `2.0.0`.
 - A separate status command verifies version `2.0.0` and a release ID different from `$BaselineReleaseId`.
 - The report does not claim success solely because a download or rename completed.
 - `$AfterUpdateHash` equals `$BeforeHash`; settings and user files still work after launching version `2.0.0` normally.
@@ -75,16 +82,20 @@ If the report is `Unchanged`, inspect the target version and signature rather th
 ## 4. Perform the real rollback
 
 ```powershell
-& $Updater rollback --release-id $BaselineReleaseId --json |
-  Tee-Object "$Evidence\rollback-report.json"
-& $Updater status --json | Tee-Object "$Evidence\rollback-status.json"
+$RollbackJson = & $Updater rollback --release-id $BaselineReleaseId --json
+$RollbackExit = $LASTEXITCODE
+$RollbackJson | Out-File "$Evidence\rollback-report.json"
+$RollbackStatusJson = & $Updater status --json
+$RollbackStatusExit = $LASTEXITCODE
+$RollbackStatusJson | Out-File "$Evidence\rollback-status.json"
+if ($RollbackStatusExit -ne 0) { throw "Rollback status failed with exit code $RollbackStatusExit" }
 $AfterRollbackHash = (Get-FileHash -LiteralPath $DataFile -Algorithm SHA256).Hash
 $AfterRollbackHash | Out-File "$Evidence\user-data-after-rollback.sha256"
 ```
 
 Expected result:
 
-- Rollback returns success only after restoring and re-verifying `$BaselineReleaseId`.
+- `$RollbackExit` and `$RollbackStatusExit` are both `0`; rollback returns success only after restoring and re-verifying `$BaselineReleaseId`.
 - Independent status reports version `$BaselineVersion` and release ID `$BaselineReleaseId`.
 - `$AfterRollbackHash` equals `$BeforeHash`.
 - The baseline app launches normally and the version `2.0.0` release remains inactive and retained for diagnosis.
@@ -95,7 +106,7 @@ The fake tests cover `ERROR_SHARING_VIOLATION` and `ERROR_LOCK_VIOLATION`; do no
 
 1. Save the sanitized report, including operation, error kind, and attempt count.
 2. Close the test app and any owner-approved test helper holding the pointer file. Wait two minutes and retry the update once.
-3. The expected backend policy is at most three attempts with 50 ms and 100 ms backoff. A persistent lock must return an error, not loop forever.
+3. The default backend policy is at most three attempts per call with 50 ms and 100 ms backoff. A persistent lock must return an error, not loop forever.
 4. Never “fix” the error with a Defender exclusion, disabled real-time protection, elevated ownership changes, or certificate bypass. `ERROR_LOCK_VIOLATION` can come from antivirus or Search Indexer; the error alone does not identify the holder.
 
 A deliberate open-handle test is optional and only valid with an integrated, owner-approved test helper that locks the test app’s pointer without risking user data. It is not required for the basic update and rollback acceptance test.

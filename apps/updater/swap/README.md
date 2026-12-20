@@ -4,10 +4,11 @@
 
 ## Replacement sequence
 
-1. Call `ReplaceFileW(target, replacement, null, REPLACEFILE_WRITE_THROUGH, null, null)`.
-2. Retry `ERROR_SHARING_VIOLATION` and `ERROR_LOCK_VIOLATION` up to three total attempts, sleeping 50 ms and then 100 ms. Other errors return immediately.
-3. Only when `ReplaceFileW` returns `ERROR_FILE_NOT_FOUND`, call `MoveFileExW(replacement, target, MOVEFILE_WRITE_THROUGH)` to support initial pointer creation. It deliberately omits `MOVEFILE_REPLACE_EXISTING`.
-4. If the move reports `ERROR_ALREADY_EXISTS`, another creator won the race. Retry the complete operation so `ReplaceFileW` handles the now-existing target instead of overwriting it through the move fallback.
+1. Reject empty paths and paths containing embedded NUL bytes before any Win32 call, preventing wide-string truncation.
+2. Call `ReplaceFileW(target, replacement, null, REPLACEFILE_WRITE_THROUGH, null, null)`.
+3. Retry `ERROR_SHARING_VIOLATION` and `ERROR_LOCK_VIOLATION` up to three total attempts, sleeping 50 ms and then 100 ms. Other errors return immediately. Custom retry policies are clamped to 1–8 attempts.
+4. Only when `ReplaceFileW` returns `ERROR_FILE_NOT_FOUND`, call `MoveFileExW(replacement, target, MOVEFILE_WRITE_THROUGH)` to support initial pointer creation. It deliberately omits `MOVEFILE_REPLACE_EXISTING`.
+5. If the move reports `ERROR_ALREADY_EXISTS`, another creator won the race. Retry the complete operation so `ReplaceFileW` handles the now-existing target instead of overwriting it through the move fallback.
 
 `ERROR_LOCK_VIOLATION` is reported as a possible antivirus or indexer lock, not proof of which program holds the file. `ERROR_ACCESS_DENIED` is not retried and never triggers elevation, ownership changes, exclusions, or security-setting changes. The backend has no API for disabling Defender, SmartScreen, Windows Update, or application control.
 
@@ -28,4 +29,4 @@ cargo check --manifest-path apps/updater/swap/Cargo.toml --target x86_64-pc-wind
 cargo clippy --manifest-path apps/updater/swap/Cargo.toml --target x86_64-pc-windows-msvc --all-targets -- -D warnings
 ```
 
-Fake tests do not replace physical Windows 11 tests with real antivirus, Search Indexer, open-file handles, ACLs, and power-loss recovery.
+The pull-request workflow defines these checks on `ubuntu-latest` with Rust 1.85.0 and the MSVC target, so CI does not require a Windows host. Fake tests do not replace physical Windows 11 tests with real antivirus, Search Indexer, open-file handles, ACLs, and power-loss recovery.

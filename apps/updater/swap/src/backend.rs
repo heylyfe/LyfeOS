@@ -36,6 +36,7 @@ impl Sleeper for StdSleeper {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SwapErrorKind {
+    InvalidPath,
     SharingViolation,
     LockViolation,
     AccessDenied,
@@ -47,7 +48,7 @@ pub enum SwapErrorKind {
 impl SwapErrorKind {
     fn from_error(error: &io::Error) -> Self {
         match error.raw_os_error() {
-            Some(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) => Self::NotFound,
+            Some(ERROR_FILE_NOT_FOUND) | Some(ERROR_PATH_NOT_FOUND) => Self::NotFound,
             Some(ERROR_ACCESS_DENIED) => Self::AccessDenied,
             Some(ERROR_SHARING_VIOLATION) => Self::SharingViolation,
             Some(ERROR_LOCK_VIOLATION) => Self::LockViolation,
@@ -62,6 +63,7 @@ impl SwapErrorKind {
 
     fn description(self) -> &'static str {
         match self {
+            Self::InvalidPath => "empty path or embedded null byte",
             Self::SharingViolation => "sharing violation",
             Self::LockViolation => "lock violation (possible antivirus or indexer)",
             Self::AccessDenied => "access denied",
@@ -74,6 +76,7 @@ impl SwapErrorKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SwapOperation {
+    Validate,
     ReplaceFile,
     MoveFile,
 }
@@ -81,6 +84,7 @@ pub enum SwapOperation {
 impl fmt::Display for SwapOperation {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Validate => formatter.write_str("path validation"),
             Self::ReplaceFile => formatter.write_str("ReplaceFileW"),
             Self::MoveFile => formatter.write_str("MoveFileExW"),
         }
@@ -117,14 +121,24 @@ impl SwapError {
 
 impl fmt::Display for SwapError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "{} failed after {} attempt(s): {}: {}",
-            self.operation,
-            self.attempts,
-            self.kind.description(),
-            self.source
-        )
+        if self.attempts == 0 {
+            write!(
+                formatter,
+                "{} failed: {}: {}",
+                self.operation,
+                self.kind.description(),
+                self.source
+            )
+        } else {
+            write!(
+                formatter,
+                "{} failed after {} attempt(s): {}: {}",
+                self.operation,
+                self.attempts,
+                self.kind.description(),
+                self.source
+            )
+        }
     }
 }
 
@@ -201,6 +215,14 @@ impl<A: ReplaceApi, S: Sleeper> WindowsSwap<A, S> {
     }
 
     pub fn replace(&self, replacement: &Path, target: &Path) -> Result<(), SwapError> {
+        if let Err(error) = validate_path(replacement).and_then(|_| validate_path(target)) {
+            return Err(SwapError::new(
+                SwapErrorKind::InvalidPath,
+                SwapOperation::Validate,
+                0,
+                error,
+            ));
+        }
         let mut attempt = 1u32;
         loop {
             match self.api.replace_file(target, replacement, true) {
@@ -287,6 +309,18 @@ impl ReplaceApi for Win32Api {
     }
 }
 
+fn validate_path(path: &Path) -> io::Result<()> {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    if bytes.is_empty() || bytes.contains(&0) {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path is empty or contains an embedded null byte",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 #[cfg(not(windows))]
 fn unsupported() -> io::Error {
     io::Error::new(
@@ -296,14 +330,16 @@ fn unsupported() -> io::Error {
 }
 
 #[cfg(windows)]
-fn wide(path: &Path) -> Vec<u16> {
+fn wide(path: &Path) -> io::Result<Vec<u16>> {
     use std::iter;
     use std::os::windows::ffi::OsStrExt;
 
-    path.as_os_str()
+    validate_path(path)?;
+    Ok(path
+        .as_os_str()
         .encode_wide()
         .chain(iter::once(0))
-        .collect()
+        .collect())
 }
 
 #[cfg(windows)]
@@ -312,8 +348,8 @@ fn windows_replace_file(target: &Path, replacement: &Path, write_through: bool) 
 
     use windows_sys::Win32::Storage::FileSystem::{ReplaceFileW, REPLACEFILE_WRITE_THROUGH};
 
-    let target = wide(target);
-    let replacement = wide(replacement);
+    let target = wide(target)?;
+    let replacement = wide(replacement)?;
     let flags = if write_through {
         REPLACEFILE_WRITE_THROUGH
     } else {
@@ -340,8 +376,8 @@ fn windows_replace_file(target: &Path, replacement: &Path, write_through: bool) 
 fn windows_move_file(replacement: &Path, target: &Path, write_through: bool) -> io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
 
-    let replacement = wide(replacement);
-    let target = wide(target);
+    let replacement = wide(replacement)?;
+    let target = wide(target)?;
     let flags = if write_through {
         MOVEFILE_WRITE_THROUGH
     } else {
