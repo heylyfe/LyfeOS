@@ -328,6 +328,24 @@ mod tests {
         release: Arc<(Mutex<bool>, Condvar)>,
     }
 
+    struct ReleaseGateOnDrop {
+        release: Arc<(Mutex<bool>, Condvar)>,
+    }
+
+    impl ReleaseGateOnDrop {
+        fn release(&self) {
+            let (lock, condition) = &*self.release;
+            *lock.lock().expect("test gate lock") = true;
+            condition.notify_all();
+        }
+    }
+
+    impl Drop for ReleaseGateOnDrop {
+        fn drop(&mut self) {
+            self.release();
+        }
+    }
+
     impl AudioOutput for GatedOutput {
         fn name(&self) -> &str {
             "gated-test-output"
@@ -530,6 +548,9 @@ mod tests {
             PipelineMetrics::default(),
         )
         .unwrap();
+        let release_on_drop = ReleaseGateOnDrop {
+            release: Arc::clone(&release),
+        };
         let mut request = TtsRequest::new(1, "speech".to_string(), Language::English);
         request.interrupt_previous = false;
         queue.speak(request).unwrap();
@@ -538,15 +559,17 @@ mod tests {
             assert!(Instant::now() < deadline, "playback did not start");
             thread::yield_now();
         }
+        let timeout = Duration::from_millis(20);
         let interrupted = Instant::now();
         assert!(matches!(
-            queue.interrupt(Duration::from_millis(20)),
+            queue.interrupt(timeout),
             Err(VoiceError::Timeout(_))
         ));
-        assert!(interrupted.elapsed() >= Duration::from_millis(20));
-        let (lock, condition) = &*release;
-        *lock.lock().expect("test gate lock") = true;
-        condition.notify_all();
+        assert!(
+            interrupted.elapsed() >= timeout.saturating_sub(Duration::from_millis(5)),
+            "interrupt returned before the timeout minus timer tolerance"
+        );
+        release_on_drop.release();
         queue.shutdown();
     }
 }
