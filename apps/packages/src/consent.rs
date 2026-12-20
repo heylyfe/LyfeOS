@@ -40,6 +40,13 @@ impl ConsentPrompt {
         Self::new(Operation::Uninstall, details, version)
     }
 
+    pub fn for_update(
+        details: &PackageDetails,
+        available_version: &str,
+    ) -> Result<Self, ConsentError> {
+        Self::new(Operation::Update, details, available_version)
+    }
+
     fn new(
         operation: Operation,
         details: &PackageDetails,
@@ -70,7 +77,7 @@ impl ConsentPrompt {
     }
 
     pub fn requires_large_consent(&self) -> bool {
-        if self.operation != Operation::Install {
+        if !matches!(self.operation, Operation::Install | Operation::Update) {
             return false;
         }
         match (self.download_size_bytes, self.installed_size_bytes) {
@@ -129,6 +136,8 @@ pub enum ConsentError {
     MissingPrivilegedAcknowledgement,
     MissingPackageId,
     MissingVersion,
+    MissingDecision(String),
+    PinBlocked(String),
 }
 
 impl fmt::Display for ConsentError {
@@ -146,6 +155,10 @@ impl fmt::Display for ConsentError {
             }
             Self::MissingPackageId => formatter.write_str("package ID is required"),
             Self::MissingVersion => formatter.write_str("an exact package version is required"),
+            Self::MissingDecision(key) => {
+                write!(formatter, "consent decision is missing for {key}")
+            }
+            Self::PinBlocked(key) => write!(formatter, "update is blocked by a pin for {key}"),
         }
     }
 }

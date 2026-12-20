@@ -24,9 +24,18 @@ An empty dependency list means that no dependency data was parsed. Callers must 
 - WinGet list/search/show default to a 30-second `CallControl`. `SystemCommandRunner` drains stdout and stderr concurrently, then kills and waits the direct read child on timeout or cancellation. Install/uninstall pass `None` and are not killed by this layer.
 - Process control targets the direct child, not an arbitrary descendant tree. WinGet process-tree cleanup and real installer behaviour still require owner-PC validation.
 
+## Update checks and dry-run planning
+
+- `check_updates` reads list and details through `CachedSource` and returns current/available versions, source, publisher, pin status, cache status, and full details for consent. Already-current packages are omitted.
+- Risk scores are deterministic: pinned 100, numeric major-version increase 40, unknown publisher 20, and unknown current version 10. Higher scores sort first, with source, package ID, and available version as tie-breakers. Non-numeric versions are not guessed to be major updates.
+- Dry-run plans skip stale/error cache results, pins that block the current version, and unknown current versions. Major-version and unknown-publisher candidates remain plannable with their flags visible.
+- `UpdateCommandPlanner` keeps command construction source-specific. WinGet plans use structured `winget upgrade --id … --exact --version … --source winget --disable-interactivity` arguments; fake commands exist only for tests. No silent, force, or agreement-acceptance flags are added.
+- `CommandPlan` stores the authoritative program and argument array. `render()` is display-only and is never parsed back into a command.
+- `authorize_batch_update` requires one decision keyed by `source/package-id` for every planned package and rejects missing, extra, denied, or mismatched decisions. It verifies the exact `Update` consent prompt and rechecks pins before returning approved command data. It never executes a command.
+
 ## Local version pins
 
-`PinStore` persists source-scoped package IDs, exact versions, and optional reasons in a versioned local file. `update_allowed` applies the Packages-local hold only when the current version matches the pin. These pins do not control WinGet run elsewhere, Microsoft Store, vendor updaters, or Windows Update. The first slice stores and evaluates pins but does not yet execute updates.
+`PinStore` persists source-scoped package IDs, exact versions, and optional reasons in a versioned local file. `update_allowed` applies the Packages-local hold only when the current version matches the pin. These pins do not control WinGet run elsewhere, Microsoft Store, vendor updaters, or Windows Update. Update execution is not included; checking and dry-run planning do not change installed state.
 
 The store rejects malformed data and rolls back in-memory changes if a save fails. It does not coordinate concurrent writers or provide atomic replacement; those are later hardening items.
 

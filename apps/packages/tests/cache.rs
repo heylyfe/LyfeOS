@@ -38,6 +38,7 @@ fn approval(operation: Operation) -> ConsentDecision {
     let prompt = match operation {
         Operation::Install => ConsentPrompt::for_install(&details()),
         Operation::Uninstall => ConsentPrompt::for_uninstall(&details()),
+        Operation::Update => unreachable!("update prompts are built by update plans"),
     }
     .expect("consent prompt");
     ConsentDecision::Approved(ConsentApproval::new(prompt, true, true))

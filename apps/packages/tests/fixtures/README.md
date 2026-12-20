@@ -14,3 +14,7 @@ These UTF-8 text files are transcriptions of recorded output in the `microsoft/w
 The install and uninstall success markers were checked against `InstallFlowInstallSuccess` and `UninstallFlowUninstallSuccess` in the same [resource file](https://github.com/microsoft/winget-cli/blob/3cd30920bb9b603bf350f92ec8578a9be9d68543/src/AppInstallerCLIPackage/Shared/Strings/en-us/winget.resw). Dependency parsing tests use synthetic inline package data following the [upstream show-dependencies format](https://github.com/microsoft/winget-cli/blob/3cd30920bb9b603bf350f92ec8578a9be9d68543/doc/specs/%231012%20-%20Show%20dependencies.md); that synthetic data is not represented as a recording.
 
 The upstream repository is [MIT licensed](https://github.com/microsoft/winget-cli/blob/3cd30920bb9b603bf350f92ec8578a9be9d68543/LICENSE). Package names, logos, and metadata remain the property of their respective owners.
+
+## Update-flow fixture
+
+`updates.txt` is synthetic pipe-delimited test data, not a WinGet recording. Its columns are package ID, name, publisher, source, current version, available version, and optional pin version. It covers major-version, pinned, unknown-publisher, unknown-current, stable, and already-current cases for the fake-source update tests.

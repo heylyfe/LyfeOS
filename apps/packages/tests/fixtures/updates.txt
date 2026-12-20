@@ -1,0 +1,7 @@
+id|name|publisher|source|current|available|pin_version
+Contoso.Editor|Contoso Editor|Contoso Ltd.|fake|1.9.0|2.0.0|
+Contoso.Pinned|Contoso Pinned|Contoso Ltd.|fake|1.0.0|1.1.0|1.0.0
+Contoso.Unknown|Contoso Unknown||fake|1.0.0|1.1.0|
+Contoso.UnknownCurrent|Contoso Unknown Current|Contoso Ltd.|fake||2.0.0|
+Contoso.Stable|Contoso Stable|Contoso Ltd.|fake|1.0.0|1.0.1|
+Contoso.Current|Contoso Current|Contoso Ltd.|fake|1.0.0|1.0.0|
