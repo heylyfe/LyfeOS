@@ -14,6 +14,13 @@ use common::FakeServer;
 /// GUI tests are serialized so timings and focus transitions stay stable.
 static GUI_LOCK: Mutex<()> = Mutex::new(());
 
+/// Acquire the serialization lock. The lock guards only ordering, not data,
+/// so a test that panics while holding it must not poison every later test:
+/// recover the guard instead of propagating `PoisonError`.
+fn gui_lock() -> std::sync::MutexGuard<'static, ()> {
+    GUI_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 struct Workspace {
     dir: PathBuf,
 }
@@ -100,7 +107,7 @@ fn assert_passed(result: &RunResult) {
 
 #[test]
 fn keyboard_first_flow_with_real_controls() {
-    let _guard = GUI_LOCK.lock().unwrap();
+    let _guard = gui_lock();
     let workspace = Workspace::new("keyboard");
     let tree = workspace.path("tree");
     std::fs::create_dir_all(tree.join("photos")).unwrap();
@@ -175,7 +182,7 @@ quit
 
 #[test]
 fn dark_theme_renders() {
-    let _guard = GUI_LOCK.lock().unwrap();
+    let _guard = gui_lock();
     let workspace = Workspace::new("dark");
     let shot = workspace.path("dark.bmp");
     let config = "tray=0\nhide_on_blur=0\nshow_on_start=1\nrecent=0\ntheme=dark\nscan_budget_ms=100\n";
@@ -198,7 +205,7 @@ fn real_t3_code_nightly_icon() {
         eprintln!("skipping: T3 Code Nightly is not installed on this machine");
         return;
     }
-    let _guard = GUI_LOCK.lock().unwrap();
+    let _guard = gui_lock();
     let workspace = Workspace::new("t3icon");
     let shot = workspace.path("t3-icon.bmp");
     let config = "tray=0\nhide_on_blur=0\nrecent=0\nscan_budget_ms=100\n";
@@ -222,7 +229,7 @@ quit
 
 #[test]
 fn dpi_scaling_renders_at_150_and_200_percent() {
-    let _guard = GUI_LOCK.lock().unwrap();
+    let _guard = gui_lock();
     let workspace = Workspace::new("dpi");
     let config = "tray=0\nhide_on_blur=0\nrecent=0\nscan_budget_ms=100\n";
     for (dpi, min_row_h) in [(150, 70), (200, 92)] {
@@ -249,7 +256,7 @@ quit
 
 #[test]
 fn empty_query_history_and_clear() {
-    let _guard = GUI_LOCK.lock().unwrap();
+    let _guard = gui_lock();
     let workspace = Workspace::new("history");
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -298,7 +305,7 @@ quit
 
 #[test]
 fn history_can_be_disabled_by_config() {
-    let _guard = GUI_LOCK.lock().unwrap();
+    let _guard = gui_lock();
     let workspace = Workspace::new("history-off");
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -321,7 +328,7 @@ fn history_can_be_disabled_by_config() {
 
 #[test]
 fn storage_feed_path_through_the_gui() {
-    let _guard = GUI_LOCK.lock().unwrap();
+    let _guard = gui_lock();
     let workspace = Workspace::new("storage");
     let target = workspace.path("docs").join("quarterly.pdf");
     std::fs::create_dir_all(target.parent().unwrap()).unwrap();
@@ -357,7 +364,7 @@ quit
 
 #[test]
 fn everything_index_path_through_the_gui() {
-    let _guard = GUI_LOCK.lock().unwrap();
+    let _guard = gui_lock();
     let server = FakeServer::start();
     let workspace = Workspace::new("everything");
     let shots = workspace.path("shots");
@@ -389,7 +396,7 @@ quit
 #[test]
 fn deferred_hotkey_history_and_repeated_dismissal() {
     use search_core::{SearchConfig, SearchRequest, SearchService, Source};
-    let _guard = GUI_LOCK.lock().unwrap();
+    let _guard = gui_lock();
     let workspace = Workspace::new("deferred");
     let history = workspace.path("history.txt");
     workspace.write("FixtureLauncher.lnk", "");
@@ -426,7 +433,7 @@ fn deferred_hotkey_history_and_repeated_dismissal() {
 
 #[test]
 fn deferred_script_first_empty_catalog_stays_empty() {
-    let _guard = GUI_LOCK.lock().unwrap();
+    let _guard = gui_lock();
     let workspace = Workspace::new("script-first");
     let script = "assert count == 0\nassert visible == false\nfilter apps\nfilter all\ntoggle\nassert count == 0\ntoggle\nassert count == 0\ntoggle\nassert visible == true\nassert count == 0\nquit\n";
     let result = run_app(&workspace, "history=1\nrecent=1\ntray=0\nhide_on_blur=0\n",
@@ -434,4 +441,24 @@ fn deferred_script_first_empty_catalog_stays_empty() {
     assert_passed(&result);
     assert_eq!(result.log.matches("CONTROLS ready").count(), 1);
     assert_eq!(result.log.matches("HISTORY path=").count(), 1);
+}
+
+#[test]
+fn poisoned_serialization_lock_does_not_cascade() {
+    let _guard = gui_lock();
+    // A mutex poisoned by a panicking holder must still be acquirable through
+    // the tolerate-poisoning pattern gui_lock() uses, so one failed GUI test
+    // never masks the real result of every test that runs after it.
+    let mutex = Mutex::new(());
+    let previous_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _held = mutex.lock().unwrap();
+        panic!("simulated GUI test failure");
+    }))
+    .is_err();
+    std::panic::set_hook(previous_hook);
+    assert!(panicked, "the simulated failure should panic");
+    assert!(mutex.lock().is_err(), "the mutex should now be poisoned");
+    let _recovered = mutex.lock().unwrap_or_else(|e| e.into_inner());
 }
