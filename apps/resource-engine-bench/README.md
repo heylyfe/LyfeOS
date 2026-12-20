@@ -56,7 +56,7 @@ Unknown optional values remain JSON `null`, never zero. Sensor warnings are reta
 
 **DXGI video-memory information is per-process.** A separate `resource-engine-bench.exe` records its own process identity and VRAM, not JARVIS or another worker's VRAM. Every GPU record therefore includes `process_id` and `process_name`.
 
-For JARVIS model-load measurement, the same `WindowsSensorSource` must be hosted inside the relevant inference worker and export the same JSONL schema, or the worker must provide equivalent DXGI samples through the versioned app/JARVIS contract. Do not inject the bench into JARVIS and do not interpret bench-process VRAM as worker VRAM. See [RUNBOOK.md](RUNBOOK.md) for the owner procedure and current limitation.
+For JARVIS model-load measurement, the same `WindowsSensorSource` must be hosted inside the relevant inference worker and export the same JSONL schema, or the worker must provide equivalent DXGI samples through the versioned app/JARVIS contract. `apps/resource-engine-jarvis` supplies a worker-hosted exporter with process-identity checks and explicit `not measured:` error records. It does not automatically instrument an external `llama-server`; until the intended worker hosts the export, JARVIS VRAM remains not measured. Do not inject the bench into JARVIS and do not interpret bench-process VRAM as worker VRAM. See [RUNBOOK.md](RUNBOOK.md) for the owner procedure and current limitation.
 
 ## Replay and fixtures
 

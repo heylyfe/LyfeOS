@@ -71,7 +71,13 @@ This recording is valid for system CPU, commit/RAM, foreground, idle, and power 
 
 For actual model VRAM, host `WindowsSensorSource` inside the relevant inference worker and export the same JSONL schema, or provide equivalent worker DXGI samples through the versioned app/JARVIS contract. Verify that each `gpu_memory.process_id` and `process_name` identifies the intended worker. No injection is permitted.
 
-That worker integration is not implemented by this PR. If no worker-hosted export is available, report **JARVIS local/non-local VRAM: not measured**. Do not substitute bench-process values, allocated VRAM as compute load, or a global-free-VRAM estimate.
+`apps/resource-engine-jarvis` provides `windows_worker_exporter` and `WorkerSensorExporter` for a Rust worker or Core provider to do this at 1 Hz. The exporter writes the bench JSONL schema, checks the calling process identity against every record, and emits `not measured:` error records on sensor or identity failure. A complete measured file can be replayed directly:
+
+```powershell
+& $bench replay --input runs/jarvis-worker.jsonl --output runs/jarvis-worker.replay.json
+```
+
+The adapter does not modify or automatically instrument an existing external `llama-server`. The owner/integrator must explicitly link and call the exporter inside the intended worker, or provide an equivalent native worker-hosted export. Do not run a separate exporter and relabel its output as JARVIS. If that worker-hosted integration is unavailable or unverified, report **JARVIS local/non-local VRAM: not measured**. Do not substitute bench-process values, allocated VRAM as compute load, or a global-free-VRAM estimate. See [the adapter contract](../resource-engine-jarvis/README.md#worker-hosted-vram-export) for the API and limits.
 
 ## 6. Capped memory-pressure session
 
@@ -110,7 +116,7 @@ Paste the following small artifacts and notes, not an unreviewed dump:
 2. The exact commands, UTC start/end times, and any early termination.
 3. Windows build, AMD driver versions, Rust version, power mode, display settings, and background-app notes.
 4. For games: executable/build, anti-cheat presence, route, preset, resolution, refresh rate, warnings, and crashes.
-5. For JARVIS: model/runtime versions, context and offload settings, load timestamps, and explicit confirmation of worker identity for any VRAM data. If worker-hosted DXGI is unavailable, state `JARVIS VRAM: not measured`.
+5. For JARVIS: model/runtime versions, context and offload settings, load timestamps, explicit confirmation of worker identity for any VRAM data, and the worker JSONL/replay summary when a complete measured export exists. If worker-hosted DXGI is unavailable or any `not measured:` record occurs, state `JARVIS VRAM: not measured` and include the error summary rather than claiming a partial measurement.
 6. For pressure: requested bytes, cap, release result, and before/after commit and available RAM.
 7. The allowlist entry count and adapter index/name/LUID/node. Redact executable paths if desired; retain `process_id` and `process_name` so DXGI ownership is unambiguous.
 8. Every sensor warning/error and `replay_error`, or state explicitly that none occurred.
