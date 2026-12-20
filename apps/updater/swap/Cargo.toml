@@ -1,0 +1,9 @@
+[package]
+name = "updater-swap"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem"] }
