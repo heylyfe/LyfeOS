@@ -1,4 +1,4 @@
-use crate::desktop::{Desktop, DesktopError, Monitor, MoveError, Window, WindowId};
+use crate::desktop::{Desktop, DesktopError, Monitor, MoveError, Window, WindowId, WindowState};
 use crate::geometry::Rect;
 use std::collections::BTreeMap;
 
@@ -27,6 +27,8 @@ impl FakeWindow {
                 frame,
                 fullscreen: false,
                 elevated: false,
+                state: WindowState::Normal,
+                responding: true,
             },
             min_size: None,
             refuse: false,
@@ -46,6 +48,8 @@ pub struct FakeDesktop {
     pub unplug_after: Option<(usize, String)>,
     /// Every successful `move_window` call, in order.
     pub moves: Vec<(WindowId, Rect)>,
+    /// Set once `unplug_after` fired.
+    pub unplugged: bool,
 }
 
 impl FakeDesktop {
@@ -57,7 +61,8 @@ impl FakeDesktop {
         self.windows.get(&WindowId(id)).map(|w| w.window.frame)
     }
 
-    /// Windows that end up on no monitor are pulled onto the primary.
+    /// After an unplug, windows on no monitor are pulled onto the primary
+    /// (a simplification of what Windows does).
     fn pull_onscreen(&mut self) {
         let Some(home) = self
             .monitors
@@ -117,15 +122,19 @@ impl Desktop for FakeDesktop {
             frame.left + dx + wd,
             frame.top + dy + ht,
         );
+        w.window.state = WindowState::Normal;
         self.moves.push((id, frame));
         if let Some((n, path)) = &self.unplug_after {
             if self.moves.len() == *n {
                 let path = path.clone();
                 self.monitors.retain(|m| m.device_path != path);
                 self.unplug_after = None;
+                self.unplugged = true;
             }
         }
-        self.pull_onscreen();
+        if self.unplugged {
+            self.pull_onscreen();
+        }
         Ok(())
     }
     fn frame(&self, id: WindowId) -> Result<Rect, MoveError> {
@@ -133,5 +142,29 @@ impl Desktop for FakeDesktop {
             .get(&id)
             .map(|w| w.window.frame)
             .ok_or(MoveError::Gone)
+    }
+    fn state(&self, id: WindowId) -> Result<WindowState, MoveError> {
+        self.windows
+            .get(&id)
+            .map(|w| w.window.state)
+            .ok_or(MoveError::Gone)
+    }
+    fn set_state(&mut self, id: WindowId, state: WindowState) -> Result<(), MoveError> {
+        let w = self.windows.get_mut(&id).ok_or(MoveError::Gone)?;
+        if w.refuse {
+            return Err(MoveError::AccessDenied);
+        }
+        if state == WindowState::Maximized {
+            let f = w.window.frame;
+            if let Some(m) = self
+                .monitors
+                .iter()
+                .max_by_key(|m| m.bounds.intersection_area(&f))
+            {
+                w.window.frame = m.work_area;
+            }
+        }
+        w.window.state = state;
+        Ok(())
     }
 }

@@ -1,7 +1,8 @@
-use crate::desktop::{Desktop, DesktopError, MoveError, WindowId};
+use crate::desktop::{Desktop, DesktopError, Monitor, MoveError, WindowId};
 use crate::geometry::Rect;
 use crate::layout::LayoutError;
 use crate::safety::DenyList;
+use crate::snapshot::Snapshot;
 use crate::topology::{resolve, Remap};
 use crate::workspace::Workspace;
 
@@ -16,11 +17,13 @@ pub enum SkipReason {
     Fullscreen,
     /// Elevated window; UIPI would refuse the move.
     Elevated,
+    /// Windows reports the app as hung; moving it could block us.
+    NotResponding,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// Re-read frame matches the zone.
+    /// Re-read frame matches the target.
     Placed {
         frame: Rect,
     },
@@ -42,8 +45,30 @@ pub struct WindowResult {
     pub id: WindowId,
     pub exe: String,
     pub title: String,
+    /// Index of the matching rule (0 for rescue and undo).
     pub rule: usize,
     pub outcome: Outcome,
+}
+
+/// What apply would do, without moving anything. Automation shows this as
+/// its dry run.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Plan {
+    pub blocked_by_fullscreen_game: bool,
+    pub remaps: Vec<Remap>,
+    pub moves: Vec<PlannedMove>,
+    /// Monitors seen while planning, to spot changes during apply.
+    pub monitors: Vec<Monitor>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlannedMove {
+    pub id: WindowId,
+    pub exe: String,
+    pub title: String,
+    pub rule: usize,
+    /// Target frame, or why the window will be left alone.
+    pub target: Result<Rect, SkipReason>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -55,6 +80,8 @@ pub struct ApplyReport {
     pub windows: Vec<WindowResult>,
     /// Monitors were added or removed while applying; apply again.
     pub topology_changed: bool,
+    /// Where the moved windows were before; pass to [`Snapshot::restore`].
+    pub undo: Snapshot,
 }
 
 impl ApplyReport {
@@ -90,17 +117,28 @@ impl From<DesktopError> for ApplyError {
     }
 }
 
-/// Move every window that matches a rule into its zone, then re-read where
-/// it really is. Call only on explicit user action.
-pub fn apply(
-    ws: &Workspace,
-    desk: &mut dyn Desktop,
-    deny: &DenyList,
-) -> Result<ApplyReport, ApplyError> {
-    let mut report = ApplyReport::default();
+/// Why a window must not be touched, if any.
+pub(crate) fn skip_reason(w: &crate::Window, deny: &DenyList) -> Option<SkipReason> {
+    if deny.denies(&w.exe) {
+        Some(SkipReason::DenyList)
+    } else if w.fullscreen {
+        Some(SkipReason::Fullscreen)
+    } else if w.elevated {
+        Some(SkipReason::Elevated)
+    } else if !w.responding {
+        Some(SkipReason::NotResponding)
+    } else {
+        None
+    }
+}
+
+/// Work out every move without touching a window.
+pub fn plan(ws: &Workspace, desk: &dyn Desktop, deny: &DenyList) -> Result<Plan, ApplyError> {
     if desk.exclusive_fullscreen_active()? {
-        report.blocked_by_fullscreen_game = true;
-        return Ok(report);
+        return Ok(Plan {
+            blocked_by_fullscreen_game: true,
+            ..Default::default()
+        });
     }
     let monitors = desk.monitors()?;
     let resolved = resolve(ws, &monitors).ok_or(ApplyError::NoMonitors)?;
@@ -117,65 +155,107 @@ pub fn apply(
                 })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    report.remaps = resolved.remaps;
-
+    let remaps = resolved.remaps;
+    let mut moves = Vec::new();
     for w in desk.windows()? {
-        let Some(rule_ix) = ws.rule_for(&w) else {
+        let Some(rule) = ws.rule_for(&w) else {
             continue;
         };
-        let rule = &ws.rules[rule_ix];
-        let slot_ix = ws
+        let r = &ws.rules[rule];
+        let slot = ws
             .monitors
             .iter()
-            .position(|m| m.id == rule.monitor)
+            .position(|m| m.id == r.monitor)
             .expect("validated");
-        let target = zones[slot_ix][rule.zone];
-        let outcome = if deny.denies(&w.exe) {
-            Outcome::Skipped(SkipReason::DenyList)
-        } else if w.fullscreen {
-            Outcome::Skipped(SkipReason::Fullscreen)
-        } else if w.elevated {
-            Outcome::Skipped(SkipReason::Elevated)
-        } else {
-            place(desk, w.id, target)
+        let target = match skip_reason(&w, deny) {
+            Some(s) => Err(s),
+            None => Ok(zones[slot][r.zone]),
         };
-        report.windows.push(WindowResult {
+        moves.push(PlannedMove {
             id: w.id,
             exe: w.exe,
             title: w.title,
-            rule: rule_ix,
+            rule,
+            target,
+        });
+    }
+    Ok(Plan {
+        blocked_by_fullscreen_game: false,
+        remaps,
+        moves,
+        monitors,
+    })
+}
+
+/// Carry out a plan, re-reading every window afterwards.
+pub fn execute(plan: Plan, desk: &mut dyn Desktop) -> ApplyReport {
+    let mut report = ApplyReport {
+        blocked_by_fullscreen_game: plan.blocked_by_fullscreen_game,
+        remaps: plan.remaps,
+        ..Default::default()
+    };
+    if report.blocked_by_fullscreen_game {
+        return report;
+    }
+    let ids: Vec<WindowId> = plan
+        .moves
+        .iter()
+        .filter(|m| m.target.is_ok())
+        .map(|m| m.id)
+        .collect();
+    report.undo = Snapshot::take(&*desk, &ids);
+    for m in plan.moves {
+        let outcome = match m.target {
+            Err(s) => Outcome::Skipped(s),
+            Ok(target) => place(desk, m.id, target),
+        };
+        report.windows.push(WindowResult {
+            id: m.id,
+            exe: m.exe,
+            title: m.title,
+            rule: m.rule,
             outcome,
         });
     }
+    report.topology_changed = desk
+        .monitors()
+        .map(|now| !same_monitors(&now, &plan.monitors))
+        .unwrap_or(true);
+    report
+}
 
-    let paths = |ms: &[crate::Monitor]| {
+/// Move every window that matches a rule into its zone, then re-read where
+/// it really is. Call only on explicit user action (or an opted-in
+/// monitor change, see [`crate::pick_workspace`]).
+pub fn apply(
+    ws: &Workspace,
+    desk: &mut dyn Desktop,
+    deny: &DenyList,
+) -> Result<ApplyReport, ApplyError> {
+    let p = plan(ws, &*desk, deny)?;
+    Ok(execute(p, desk))
+}
+
+pub(crate) fn same_monitors(a: &[Monitor], b: &[Monitor]) -> bool {
+    let key = |ms: &[Monitor]| {
         let mut v: Vec<String> = ms.iter().map(|m| m.device_path.to_lowercase()).collect();
         v.sort();
         v
     };
-    report.topology_changed = desk
-        .monitors()
-        .map(|now| paths(&now) != paths(&monitors))
-        .unwrap_or(true);
-    Ok(report)
+    key(a) == key(b)
 }
 
 /// Move, re-read, and try once more if it missed: a window crossing to a
 /// monitor with another DPI rescales itself after the first move.
-fn place(desk: &mut dyn Desktop, id: WindowId, target: Rect) -> Outcome {
+pub(crate) fn place(desk: &mut dyn Desktop, id: WindowId, target: Rect) -> Outcome {
     let mut actual = target;
     for _ in 0..2 {
         if let Err(e) = desk.move_window(id, target) {
-            return match e {
-                MoveError::Gone => Outcome::WindowClosed,
-                MoveError::AccessDenied => Outcome::Refused,
-                MoveError::Other(m) => Outcome::Failed(m),
-            };
+            return move_failed(e);
         }
         actual = match desk.frame(id) {
             Ok(r) => r,
-            Err(MoveError::Gone) => return Outcome::WindowClosed,
-            Err(e) => return Outcome::Failed(format!("could not re-read the window: {e:?}")),
+            Err(e) => return move_failed(e),
         };
         if actual.close_to(&target, TOLERANCE_PX) {
             return Outcome::Placed { frame: actual };
@@ -184,5 +264,13 @@ fn place(desk: &mut dyn Desktop, id: WindowId, target: Rect) -> Outcome {
     Outcome::Elsewhere {
         wanted: target,
         actual,
+    }
+}
+
+pub(crate) fn move_failed(e: MoveError) -> Outcome {
+    match e {
+        MoveError::Gone => Outcome::WindowClosed,
+        MoveError::AccessDenied => Outcome::Refused,
+        MoveError::Other(m) => Outcome::Failed(m),
     }
 }
