@@ -2,14 +2,17 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use crate::{
-    ApplicationId, ApplicationVolume, AudioBackend, AudioError, AudioEvent, AudioResult, DeviceId,
-    DeviceSnapshot, DeviceState, EventListener, EventSubscription, OutputDevice, Volume,
+    ApplicationId, ApplicationVolume, AudioBackend, AudioCapabilities, AudioError, AudioEvent,
+    AudioResult, DeviceId, DeviceSnapshot, DeviceState, EventListener, EventSubscription,
+    OutputDevice, SoundSettingsPage, Volume,
 };
 
 struct FakeState {
     devices: BTreeMap<DeviceId, OutputDevice>,
     applications: BTreeMap<ApplicationId, ApplicationVolume>,
     default_output_id: Option<DeviceId>,
+    capabilities: AudioCapabilities,
+    opened_settings_pages: Vec<SoundSettingsPage>,
     listeners: BTreeMap<u64, EventListener>,
     next_listener_id: u64,
 }
@@ -31,6 +34,11 @@ impl FakeBackend {
                     devices: BTreeMap::new(),
                     applications: BTreeMap::new(),
                     default_output_id: None,
+                    capabilities: AudioCapabilities {
+                        can_set_default_output: true,
+                        can_open_sound_settings: true,
+                    },
+                    opened_settings_pages: Vec::new(),
                     listeners: BTreeMap::new(),
                     next_listener_id: 1,
                 }),
@@ -127,6 +135,14 @@ impl FakeBackend {
         self.lock_state().listeners.len()
     }
 
+    pub fn set_capabilities(&self, capabilities: AudioCapabilities) {
+        self.lock_state().capabilities = capabilities;
+    }
+
+    pub fn opened_settings_pages(&self) -> Vec<SoundSettingsPage> {
+        self.lock_state().opened_settings_pages.clone()
+    }
+
     fn lock_state(&self) -> MutexGuard<'_, FakeState> {
         self.inner
             .state
@@ -197,7 +213,27 @@ impl AudioBackend for FakeBackend {
     }
 
     fn set_default_output(&self, device_id: &DeviceId) -> AudioResult<()> {
+        if !self.capabilities().can_set_default_output {
+            return Err(AudioError::Unsupported(
+                "setting the default output is disabled in the fake capabilities",
+            ));
+        }
         self.set_default_device(Some(device_id.clone()))
+    }
+
+    fn capabilities(&self) -> AudioCapabilities {
+        self.lock_state().capabilities
+    }
+
+    fn open_sound_settings(&self, page: SoundSettingsPage) -> AudioResult<()> {
+        let mut state = self.lock_state();
+        if !state.capabilities.can_open_sound_settings {
+            return Err(AudioError::Unsupported(
+                "opening Sound Settings is disabled in the fake capabilities",
+            ));
+        }
+        state.opened_settings_pages.push(page);
+        Ok(())
     }
 
     fn subscribe(&self, listener: EventListener) -> AudioResult<Box<dyn EventSubscription>> {

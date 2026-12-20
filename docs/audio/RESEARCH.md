@@ -88,6 +88,13 @@ SoundSwitch's [hotkey fallback design](https://github.com/Belphemur/SoundSwitch/
 - Return per-entry results and an aggregate success flag; never claim atomic application or readback that was not performed.
 - Do not include global default/per-app routing in the supported preset and do not add automatic triggers. Callers can capture a new preset to verify or restore state.
 
+## Implemented in this PR
+
+- `OutputFavorites`, `SwitchDirection`, and `AudioBackend::cycle_default_output` implement ordered deduplication, active-only next/previous selection, wraparound, `NoActiveOutput`, capability checks, and default readback.
+- `AudioCapabilities` and `SoundSettingsPage` expose conservative capabilities and explicit Settings handoff. `WindowsAudioBackend::new()` is supported-only; `new_with_undocumented_default_control()` is the separate legacy opt-in. The Windows handoff uses the documented Sound and Volume mixer URIs but has not been launched.
+- `ApplicationPreset` and `PresetApplyReport` implement explicit capture/apply with independent per-session volume/mute results and continuation after errors. No default/routing field or automatic trigger was added.
+- `audio-probe` exposes capability, preset, supported-only, Settings, and separately named legacy commands. [OWNER_TEST_WINDOWS.md](OWNER_TEST_WINDOWS.md) now distinguishes the supported-only path from optional legacy evaluation.
+
 ## Verification boundary
 
-The implementation accompanying this research is tested with the fake backend on Linux and compile-checked for `x86_64-pc-windows-msvc`. No product was installed or run, no Bluetooth hardware was tested, no Settings URI was launched, and no undocumented interface was executed. Physical Windows validation remains in [OWNER_TEST_WINDOWS.md](OWNER_TEST_WINDOWS.md) and must cover both the supported-only handoff and any explicitly enabled legacy-opt-in path.
+Sixteen fake-backend tests pass on Linux, including the six new research-feature tests. `cargo fmt --check`, Linux all-target Clippy with warnings denied, `cargo check --all-targets --target x86_64-pc-windows-msvc`, and Windows-target all-target Clippy with warnings denied also pass. No product was installed or run, no Bluetooth hardware was tested, no Settings URI was launched, and no undocumented interface was executed. Physical Windows validation remains in [OWNER_TEST_WINDOWS.md](OWNER_TEST_WINDOWS.md) and must cover both the supported-only handoff and any explicitly enabled legacy-opt-in path.

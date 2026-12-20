@@ -1,14 +1,15 @@
 # Windows owner test checklist
 
-Status: **not run by the agent**. The library and `audio-probe` example are compile-checked for `x86_64-pc-windows-msvc`; physical Windows behavior is unverified. Record actual output rather than treating a successful build or API call as a pass.
+Status: **not run by the agent**. The library and `audio-probe` example are compile-checked for `x86_64-pc-windows-msvc`; physical Windows behavior is unverified. Record actual output rather than treating a successful build, API call, or Settings launch as a pass.
 
 ## Safety and stop conditions
 
 - Use a standard, non-elevated terminal. Do not install drivers, change endpoint visibility, disable devices in Settings, or alter enhancements.
 - These steps require two output devices, including one owner-approved USB audio device that can be disconnected without interrupting essential work. Keep the other output connected.
 - Use one desktop app playing through a shared-mode WASAPI session. Stop if the app uses exclusive mode, the session is missing, Windows requests elevation, or the device is required for an active meeting.
-- `devices`, `apps`, and `watch` are read-only. Only `set-volume`, `set-mute`, and `set-default` request changes. Windows may persist volume/default changes; restoration in the final section is mandatory.
-- Default switching in this prototype targets only the `eConsole` role. Multimedia and communications roles may remain unchanged; record that limitation instead of assuming all playback moved.
+- `devices`, `apps`, `capabilities`, `capabilities-undocumented`, and `watch` are read-only. `open-settings` and `open-volume-mixer` only request explicit Settings navigation; they do not select a device.
+- `set-volume`, `set-mute`, and `preset-apply` invoke volume/mute setters. `preset-apply` is intended to be idempotent but is still a mutation command. `set-default` and `cycle` are supported-only calls and should reject before mutation. `set-default-undocumented` and `cycle-undocumented` can change Windows state and require separate explicit owner approval in step 4B.
+- `WindowsAudioBackend::new()` is supported-only. The legacy path targets only `eConsole`, uses a version-dependent undocumented interface, and may persist changes. Multimedia/communications roles may remain unchanged. Restoration in the final section is mandatory.
 
 ## 1. Check out and build
 
@@ -29,8 +30,8 @@ git rev-parse HEAD
 Expected:
 
 - `x86_64-pc-windows-msvc` is listed and the build exits `0`. If the target or MSVC linker is missing, stop and record the exact error; do not install anything during this test.
-- Help exits `0` and lists `devices`, `apps`, `set-volume`, `set-mute`, `set-default`, and `watch`.
-- Record `winver`, `rustc -vV`, and the fetched commit with `git rev-parse HEAD`.
+- Help exits `0` and lists the device, capability, preset, default/cycle, Settings, and watch commands, including the separately named `*-undocumented` commands.
+- Record the `winver`, `rustc -vV`, and `git rev-parse HEAD` outputs.
 
 Run every remaining command from `apps/audio`. Replace quoted placeholders such as `"<device-id>"` with the actual value, retaining quotes. Process IDs and volumes are not quoted.
 
@@ -39,17 +40,19 @@ Run every remaining command from `apps/audio`. Replace quoted placeholders such 
 ```powershell
 cargo run --locked --target x86_64-pc-windows-msvc --example audio-probe -- devices
 cargo run --locked --target x86_64-pc-windows-msvc --example audio-probe -- apps "<device-id>"
+cargo run --locked --target x86_64-pc-windows-msvc --example audio-probe -- capabilities
 ```
 
 Expected:
 
-- Both commands exit `0` without changing Windows settings.
+- All commands exit `0` without changing Windows settings.
 - `default\t<device-id>` matches the current console output shown in Windows Settings. `<none>` is valid only when Windows has no default output.
 - Each `device` line shows an endpoint ID, current state, and name consistent with Settings.
 - Each `app` line has this field order: `app`, device ID, session instance ID, process ID, volume, muted, display name.
-- Record the original default ID and, for every app to be changed, its original session ID, process ID, volume, and mute value. Sessions without `ISimpleAudioVolume` can be omitted; if the selected app is absent, stop and record that limitation.
+- Capabilities report `can_set_default_output\tfalse` and `can_open_sound_settings\ttrue` for the default constructor. A different result is a failure to record.
+- Record the original default ID, a second active output ID, the USB output ID, and every app's original session ID, process ID, volume, and mute value. Sessions without `ISimpleAudioVolume` can be omitted; if the selected app is absent, stop and record that limitation.
 
-## 3. Verify per-application volume and mute
+## 3. Verify per-application volume, mute, and preset application
 
 Start audio in the selected app, then run:
 
@@ -57,29 +60,54 @@ Start audio in the selected app, then run:
 cargo run --locked --target x86_64-pc-windows-msvc --example audio-probe -- set-volume "<device-id>" "<session-instance-id>" <process-id> 0.35
 cargo run --locked --target x86_64-pc-windows-msvc --example audio-probe -- set-mute "<device-id>" "<session-instance-id>" <process-id> on
 cargo run --locked --target x86_64-pc-windows-msvc --example audio-probe -- set-mute "<device-id>" "<session-instance-id>" <process-id> off
+cargo run --locked --target x86_64-pc-windows-msvc --example audio-probe -- preset-apply "<device-id>"
 ```
 
 Expected after each command:
 
-- Exit code is `0`; the printed `app` line is a fresh readback, not a cached value.
+- Exit code is `0`; printed `app` lines are fresh readbacks, not cached values.
 - Volume readback is within `0.01` of `0.35`, and Windows Settings > System > Sound > Volume mixer shows approximately 35% for that app.
 - Mute readback is `true` then `false`, matching the app's mixer mute control. Other apps' volume/mute values do not change.
-- A readback mismatch exits `1` and must be recorded as a failure, even if the setter itself returned success.
+- `preset-apply` prints one `preset` result per current session with `Ok(())` for volume and mute, then `preset\tverified\t<count>`. A second capture matches the first within `0.01` for volume and exactly for mute; the command should not intentionally change values even though it invokes setters.
+- Any setter/readback mismatch exits `1` and must be recorded as a failure. The library's preset report contains setter results, not proof of readback; the probe performs the separate readback.
 
-## 4. Verify default output switching
+## 4. Verify supported-only rejection and manual Settings handoff
 
-Choose a different **Active** device ID from step 2:
+Use the original default and second active device IDs from step 2:
 
 ```powershell
 cargo run --locked --target x86_64-pc-windows-msvc --example audio-probe -- set-default "<other-active-device-id>"
+cargo run --locked --target x86_64-pc-windows-msvc --example audio-probe -- cycle next "<current-default-id>" "<other-active-device-id>"
+cargo run --locked --target x86_64-pc-windows-msvc --example audio-probe -- devices
+cargo run --locked --target x86_64-pc-windows-msvc --example audio-probe -- open-settings
+cargo run --locked --target x86_64-pc-windows-msvc --example audio-probe -- open-volume-mixer
+```
+
+Expected:
+
+- `set-default` and `cycle` exit `1` with `Unsupported` before changing the default. The following `devices` readback still shows the original default. Supported-only mode stops before favourite selection, so active-favourite skipping is covered by Linux fake tests unless step 4B is approved.
+- `open-settings` exits `0` only if Windows accepts the URI and opens Settings > System > Sound. It does not select an output. `open-volume-mixer` similarly opens Volume mixer. URI availability varies by Windows version/SKU; record any error instead of claiming the handoff works.
+- As a separate manual action, select the second output in Settings and, if desired, choose an app's output in Volume mixer. Re-run `devices` and `apps`. Expected: the fresh readback matches the manual choices. This validates the fallback workflow, not automatic switching.
+
+## 4B. Optional undocumented evaluation — only with explicit owner approval
+
+Skip this section unless the owner accepts the version-dependent interface, possible persisted changes, and restoration risk. It is not evidence for a supported-only implementation.
+
+```powershell
+cargo run --locked --target x86_64-pc-windows-msvc --example audio-probe -- capabilities-undocumented
+cargo run --locked --target x86_64-pc-windows-msvc --example audio-probe -- set-default-undocumented "<other-active-device-id>"
+cargo run --locked --target x86_64-pc-windows-msvc --example audio-probe -- cycle-undocumented next "<current-default-id>" "<other-active-device-id>" "<usb-device-id>"
+cargo run --locked --target x86_64-pc-windows-msvc --example audio-probe -- cycle-undocumented previous "<current-default-id>" "<other-active-device-id>" "<usb-device-id>"
 cargo run --locked --target x86_64-pc-windows-msvc --example audio-probe -- devices
 ```
 
 Expected:
 
-- `set-default` exits `0` only when a fresh readback reports the requested default ID; otherwise it exits `1` and prints the actual default.
-- Windows Settings reflects the console default change. Observe which app sounds move and record the result.
-- Multimedia/communications roles can remain on the original device because they are outside this prototype's scope. Do not claim those roles were tested or changed.
+- Capabilities report `can_set_default_output\ttrue` and `can_open_sound_settings\ttrue` for this explicitly selected constructor.
+- `set-default-undocumented` exits `0` only when fresh readback reports the requested ID; otherwise it exits `1` and prints the actual default.
+- Next/previous cycling exits `0` only after readback confirms the selected favourite, wraps at the ends, and leaves the actual default matching the printed ID.
+- Disconnect the USB device, then run `cycle-undocumented next "<current-default-id>" "<usb-device-id>" "<other-active-device-id>"`. Expected: the unavailable USB favourite is skipped and the other active favourite is selected after readback. If no favourite is active, the expected error is `NoActiveOutput`. Reconnect the USB device afterward.
+- Only `eConsole` is targeted. Record actual routing for multimedia/communications separately. Stop on a crash, wrong vtable behavior, or readback mismatch and proceed to restoration.
 
 ## 5. Verify hotplug and default-change notifications
 
@@ -105,6 +133,8 @@ Expected:
 - Duplicate events and events for non-render endpoints are possible hints; filter them using fresh `devices` output rather than treating every event as authoritative.
 - After 180 seconds, terminal A prints `subscription-dropped` and exits `0` without a crash. No events, a crash, or disagreement with fresh state is a failure to record.
 
+For Bluetooth specifically, record whether Windows 11 presents one unified endpoint or separate/profile-changing endpoints, and whether opening a microphone changes the output. Do not change drivers or profiles and do not claim codec/quality behavior from this checklist.
+
 ## 6. Verify stale and unavailable IDs fail safely
 
 Close the selected app so its session disappears, then reuse its old identity:
@@ -119,10 +149,10 @@ Disconnect the USB output again and confirm with `devices` that it is absent or 
 
 ```powershell
 cargo run --locked --target x86_64-pc-windows-msvc --example audio-probe -- apps "<disconnected-device-id>"
-cargo run --locked --target x86_64-pc-windows-msvc --example audio-probe -- set-default "<disconnected-device-id>"
+cargo run --locked --target x86_64-pc-windows-msvc --example audio-probe -- set-default-undocumented "<disconnected-device-id>"
 ```
 
-Expected: both exit `1` with device-not-found/unavailable or backend-disconnection errors, without a panic or settings change. Reconnect the USB device afterward.
+Expected: `apps` exits `1` with device-not-found/unavailable or backend-disconnection errors. The second command is only for owners who approved step 4B; it should likewise exit `1` without a panic or settings change. Without that approval, mark the legacy unavailable-device case blocked rather than running it. Reconnect the USB device afterward.
 
 ## 7. Restore and compare
 
@@ -136,7 +166,7 @@ cargo run --locked --target x86_64-pc-windows-msvc --example audio-probe -- set-
 
 Then:
 
-1. In Windows Settings, restore the original default output for **all** roles, since the probe restores only `eConsole` if used.
+1. In Windows Settings, restore the original default output for **all** roles, since any legacy probe path restores only `eConsole` if used.
 2. Reconnect all originally connected devices and close any remaining `watch` command.
 3. Re-run `devices` and `apps` for each changed endpoint. Expected: exit `0`, original default/volume/mute values restored, and device states matching the baseline.
 4. Record any value Windows persisted or failed to restore. Do not delete the crate or logs as a substitute for restoring settings.
@@ -146,15 +176,18 @@ Then:
 | Case | Pass/Fail/Blocked | Actual output and notes |
 |---|---|---|
 | MSVC build and help | | |
-| Read-only device/default baseline | | |
-| Per-app volume readback and Windows mixer | | |
-| Per-app mute readback and Windows mixer | | |
-| Default `eConsole` switch and actual routing | | |
+| Read-only device/default/capability baseline | | |
+| Per-app volume/mute readback and Windows mixer | | |
+| Idempotent preset apply and independent readback | | |
+| Supported-only default/cycle rejection | | |
+| Settings and Volume mixer manual handoff | | |
+| Optional legacy default/cycle and favourite fallback | | |
 | Connect/disconnect/reconnect events | | |
+| Bluetooth endpoint/profile observation | | |
 | External default-change event | | |
 | Subscription drop and clean exit | | |
 | Stale session rejection | | |
 | Unavailable device rejection | | |
 | Restoration and baseline comparison | | |
 
-Report the commit, Windows version, commands, exit codes, relevant output, and every mismatch. A compile-only result is not a runtime pass.
+Report the commit, Windows version, commands, exit codes, relevant output, and every mismatch. A compile-only result, a Settings page opening, or a setter returning success is not a runtime pass.
