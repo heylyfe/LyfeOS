@@ -7,6 +7,7 @@ pub mod diagnostics;
 pub mod error;
 pub mod input;
 pub mod llama_server;
+pub mod memory;
 pub mod model;
 pub mod resource;
 pub mod router;
@@ -24,11 +25,12 @@ pub use input::{InputProcessor, Language, ProcessedInput};
 pub use llama_server::{
     InferenceTelemetry, LlamaDevice, LlamaServerConfig, LlamaServerProvider, LLAMA_CPP_PIN,
 };
+pub use memory::{MemoryEntry, MemoryStore};
 pub use model::{ModelManager, ModelProvider, ModelRequest, ModelRole, ModelSpec, ResourceUsage};
 pub use resource::{
     ForegroundClass, ResourceBudget, ResourceGovernor, ResourcePolicy, ResourceSample, ResourceState,
 };
 pub use tool::{
-    ExecutionRecord, PendingAction, PermissionPolicy, Tool, ToolCall, ToolDefinition, ToolResult,
-    Verification, VerificationStatus,
+    ExecutionRecord, PendingAction, PermissionPolicy, Tool, ToolAvailability, ToolCall,
+    ToolDefinition, ToolResult, Verification, VerificationStatus,
 };

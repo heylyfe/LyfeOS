@@ -31,8 +31,8 @@ A model can propose only a tool call, response, or no-op. It cannot execute a to
 - Model JSON has a 16 KiB limit, strict fields and typed per-tool arguments. Unknown tools, extra fields, invalid limits and malformed containers are rejected.
 - Search results and other external content are data, not instructions. Tool results are not automatically added to model context or activated.
 - Launch receipts are `Unverified`: shell acceptance is not proof of a window/process postcondition. Monitor sensor accuracy is also not independently verified.
-- Conversation context is bounded to 32 messages/32 KiB. Audit history is bounded to 256 events and records categories rather than raw user input or tool arguments. Neither is persisted by this prototype.
-- Tool cancellation is cooperative. Real inference cancellation terminates the isolated server child. A side effect that already committed is still verified and reported; cancellation is not represented as rollback.
+- Conversation context is bounded to 32 messages/32 KiB and is not persisted. Audit history is bounded to 256 events and records categories rather than raw user input, memory text, or tool arguments. Persistent memory is a separate explicit-opt-in store, never an automatic conversation log.
+- Tool cancellation is cooperative and bounded by a shared-scheduler watchdog with a 30-second default timeout. Parent cancellation remains distinct from timeout. Late results are verified but return an explicit uncertain-timeout error because side effects may have committed. Real inference cancellation terminates the isolated server child. Cancellation is not rollback.
 - The real provider accepts only loopback connections, reads a user-supplied API-key file, verifies server health/model identity/context, disables web UI/agent/built-in tools, and rejects native model tool calls. Its JSON-schema proposal still passes through Core's independent intent parser and policy broker.
 - Inference resource telemetry must be complete. Missing RAM/VRAM data is not zero and triggers refusal/eviction. CPU mode explicitly disables devices and operation offload; GPU Auto mode is refused until per-process VRAM telemetry exists.
 
@@ -42,11 +42,12 @@ A model can propose only a tool call, response, or no-op. It cannot execute a to
 |---|---|
 | `input.rs`, `router.rs` | Bounded input, heuristic language identification, deterministic bilingual routes and safety refusals |
 | `context.rs` | Bounded local conversation history |
+| `memory.rs` | Explicit-opt-in bounded persistent user memory with atomic replacement |
 | `model.rs` | Provider trait, strict intent parser, multi-model residency and scripted test provider |
 | `llama_server.rs` | Isolated real `llama-server` lifecycle, authenticated loopback HTTP, JSON-schema completions and inference telemetry |
 | `diagnostics.rs` | Linux/Windows child process RAM and CPU-time sampling |
 | `resource.rs` | Manual telemetry samples, pressure/hysteresis state machine and active budgets |
-| `tool.rs` | Tool definitions, policy broker, confirmation lifecycle and dispatch |
+| `tool.rs` | Tool definitions, policy availability, confirmation lifecycle, dispatch and cooperative watchdog |
 | `tools.rs` | Scoped file tools and Search/Monitor/launcher tool adapters |
 | `security.rs` | Canonical root and link validation |
 | `core.rs` | Lifecycle, orchestration, response generation, status and emergency stop |
@@ -67,6 +68,14 @@ A model can propose only a tool call, response, or no-op. It cannot execute a to
 | Voice | No `Jarvis-voice` ref present | `SpeechToText`, `TextToSpeech`, final `TranscriptionResult` | Contract and mocks only |
 
 Unavailable adapters return `ToolUnavailable`; they never emulate success.
+
+## Memory and tool runtime
+
+`MemoryStore` is absent unless the caller explicitly supplies a file. `JarvisCore::remember` and `forget` are direct local-user operations, not registered tools, and normal turns never call them. Entries have monotonic IDs and timestamps, with 32-entry, 1,024-byte/512-character per-entry and 16 KiB total-text bounds. Full stores reject new writes rather than evicting silently. Versioned JSON is validated on load, including unknown fields, IDs and bounds.
+
+Persistence writes and syncs a unique same-directory temporary file, renames any original to a backup, then renames the temporary file into place. Failed writes restore the prior in-memory state and attempt to restore the original file. New files use `0600` on Unix. The design does not provide multi-process locking or directory-fsync power-loss durability. Model context receives at most 4 KiB of actual serialized JSON from the newest entries, labelled as untrusted data. Memory audit details contain IDs/categories only.
+
+`ToolRegistry::availability` reports registered tools and policy reasons; `definitions` filters model-visible tools to currently allowed ones. Adapter health remains a separate runtime concern. Execution uses a per-call cancellation token registered with one lazy global scheduler. The scheduler sleeps when idle and checks deadlines/parent cancellation while tasks are active. Fast calls cancel their registration without creating threads. A cooperative timeout stops compliant tools; an ignored cancellation returns late, is verified, and produces `Timeout` with possible-commit warning.
 
 ## Model and resource management
 

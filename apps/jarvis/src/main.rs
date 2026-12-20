@@ -14,7 +14,7 @@ use jarvis_core::{
     },
     model::mock::ScriptedProvider,
     CancelSource, CoreError, ForegroundClass, JarvisCore, LlamaServerConfig, LlamaServerProvider,
-    ModelRole, ModelSpec, PermissionPolicy, ResourceSample, Result, TurnResult,
+    MemoryStore, ModelRole, ModelSpec, PermissionPolicy, ResourceSample, Result, TurnResult,
 };
 
 #[derive(Default)]
@@ -25,6 +25,7 @@ struct Options {
     enable_launch: bool,
     once: Option<String>,
     llama: Option<LlamaOptions>,
+    memory_file: Option<PathBuf>,
 }
 
 struct LlamaOptions {
@@ -161,6 +162,9 @@ fn run() -> std::result::Result<(), Box<dyn Error>> {
         )?;
         builder.set_core_model("llama-server-cpu")?;
     }
+    if let Some(path) = options.memory_file.as_ref() {
+        builder = builder.with_memory_store(MemoryStore::open(path)?);
+    }
     let real_model = options.llama.is_some();
     let mut core = builder.build()?;
     if let Some(input) = options.once {
@@ -202,11 +206,53 @@ fn run_interactive(
             break;
         }
         if trimmed == ":help" {
-            println!(":status | :confirm <id> | :deny <id> | :normal | :gaming | :pressure | :standby | :stop | :quit");
+            println!(":status | :tools | :memories | :remember <text> | :forget <id> | :confirm <id> | :deny <id>");
+            println!(":normal | :gaming | :pressure | :standby | :stop | :quit");
             continue;
         }
         if trimmed == ":status" {
             println!("{:#?}", core.status());
+            continue;
+        }
+        if trimmed == ":tools" {
+            for tool in core.tool_availability() {
+                match tool.unavailable_reason {
+                    Some(reason) => println!("{} unavailable: {reason}", tool.definition.name),
+                    None => println!("{} available", tool.definition.name),
+                }
+            }
+            continue;
+        }
+        if trimmed == ":memories" {
+            match core.memory() {
+                Some(memory) => {
+                    for entry in memory.entries() {
+                        println!("{} {} {}", entry.id, entry.created_unix_ms, entry.text);
+                    }
+                }
+                None => eprintln!("Persistent memory is disabled; pass --memory-file to opt in"),
+            }
+            continue;
+        }
+        if matches!(trimmed, ":remember" | ":forget") {
+            eprintln!("error [invalid_input]: :remember needs text and :forget needs a numeric ID");
+            continue;
+        }
+        if let Some(text) = trimmed.strip_prefix(":remember ") {
+            match core.remember(text, &cancel.token()) {
+                Ok(entry) => println!("Remembered memory entry {}", entry.id),
+                Err(error) => eprintln!("error [{}]: {error}", error.category()),
+            }
+            continue;
+        }
+        if let Some(id) = trimmed.strip_prefix(":forget ") {
+            match id.trim().parse::<u64>() {
+                Ok(id) => match core.forget(id, &cancel.token()) {
+                    Ok(entry) => println!("Forgot memory entry {}", entry.id),
+                    Err(error) => eprintln!("error [{}]: {error}", error.category()),
+                },
+                Err(_) => eprintln!("error [invalid_input]: :forget needs a numeric memory ID"),
+            }
             continue;
         }
         if let Some(id) = trimmed.strip_prefix(":confirm ") {
@@ -305,6 +351,9 @@ fn parse_options() -> Result<Option<Options>> {
                 options.roots.push(path);
             }
             "--once" => options.once = Some(next_value(&mut args, "--once")?),
+            "--memory-file" => {
+                options.memory_file = Some(PathBuf::from(next_value(&mut args, "--memory-file")?));
+            }
             "--llama-server" => {
                 let llama = options.llama.get_or_insert_with(LlamaOptions::default);
                 llama.configured = true;
@@ -361,6 +410,7 @@ fn next_value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<Str
 
 fn print_usage() {
     println!("jarvis [--demo] [--allow-root ABSOLUTE_PATH]... [--enable-write] [--enable-launch] [--once TEXT]");
+    println!("       [--memory-file PATH]");
     println!("       [--llama-server PATH --llama-model PATH --api-key-file PATH [--port N] [--threads N] [--context-tokens N]]");
     println!("Demo adapters are synthetic. Without real inference flags, --demo also uses a scripted model. Write and launch always require confirmation.");
 }

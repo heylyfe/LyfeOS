@@ -72,7 +72,8 @@ fn run() -> Result<()> {
     println!("scripted_model_loads={} completions={}", handle.load_count(), handle.complete_count());
     println!("memory_after_deterministic={memory_after_deterministic:?}");
     println!("memory_after_scripted_model={memory_after_model:?}");
-    println!("memory_scope=current-process-only; no child processes; scripted model usage is not measured inference; VRAM unavailable");
+    println!("execution_watchdog=shared-global-scheduler; one lazy thread after first tool execution");
+    println!("memory_scope=current-process-all-threads; no child processes; virtual size includes thread/runtime reservations; scripted model usage is not measured inference; VRAM unavailable");
     Ok(())
 }
 

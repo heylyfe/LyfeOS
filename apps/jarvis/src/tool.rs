@@ -1,7 +1,12 @@
 use std::{
-    collections::{BTreeSet, HashMap},
+    cmp::Reverse,
+    collections::{BTreeSet, BinaryHeap, HashMap},
     path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Condvar, Mutex, MutexGuard, OnceLock,
+    },
+    thread,
     time::{Duration, Instant, SystemTime},
 };
 
@@ -33,6 +38,13 @@ pub struct ToolDefinition {
     pub permission: PermissionLevel,
     pub confirmation: ConfirmationRequirement,
     pub parameters: Value,
+}
+
+#[derive(Clone, Debug)]
+pub struct ToolAvailability {
+    pub definition: ToolDefinition,
+    pub available: bool,
+    pub unavailable_reason: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -266,6 +278,7 @@ pub struct ToolRegistry {
     tools: HashMap<String, Box<dyn Tool>>,
     policy: PermissionPolicy,
     confirmation_timeout: Duration,
+    execution_timeout: Duration,
     next_pending: AtomicU64,
 }
 
@@ -275,12 +288,18 @@ impl ToolRegistry {
             tools: HashMap::new(),
             policy,
             confirmation_timeout: Duration::from_secs(60),
+            execution_timeout: Duration::from_secs(30),
             next_pending: AtomicU64::new(1),
         }
     }
 
     pub fn with_confirmation_timeout(mut self, timeout: Duration) -> Self {
         self.confirmation_timeout = timeout;
+        self
+    }
+
+    pub fn with_execution_timeout(mut self, timeout: Duration) -> Self {
+        self.execution_timeout = timeout.clamp(Duration::from_millis(1), Duration::from_secs(300));
         self
     }
 
@@ -312,10 +331,30 @@ impl ToolRegistry {
         Ok(())
     }
 
+    pub fn availability(&self) -> Vec<ToolAvailability> {
+        let mut availability = self
+            .tools
+            .values()
+            .map(|tool| {
+                let definition = tool.definition();
+                let authorization = self.policy.authorize(&definition);
+                ToolAvailability {
+                    available: authorization.is_ok(),
+                    unavailable_reason: authorization.err().map(|error| error.to_string()),
+                    definition,
+                }
+            })
+            .collect::<Vec<_>>();
+        availability.sort_by(|left, right| left.definition.name.cmp(&right.definition.name));
+        availability
+    }
+
     pub fn definitions(&self) -> Vec<ToolDefinition> {
-        let mut definitions = self.tools.values().map(|tool| tool.definition()).collect::<Vec<_>>();
-        definitions.sort_by(|left, right| left.name.cmp(&right.name));
-        definitions
+        self.availability()
+            .into_iter()
+            .filter(|tool| tool.available)
+            .map(|tool| tool.definition)
+            .collect()
     }
 
     pub fn policy(&self) -> &PermissionPolicy {
@@ -338,13 +377,13 @@ impl ToolRegistry {
         validate_object(&call.arguments)?;
         tool.validate_arguments(&call.arguments)?;
         let confirmation_required = self.policy.authorize(&definition)?;
-        let context = ToolContext {
-            request_id,
-            cancel,
-            allowed_roots: self.policy.allowed_roots(),
-        };
-        tool.validate_context(&call.arguments, &context)?;
         if confirmation_required {
+            let context = ToolContext {
+                request_id,
+                cancel,
+                allowed_roots: self.policy.allowed_roots(),
+            };
+            tool.validate_context(&call.arguments, &context)?;
             let sequence = self.next_pending.fetch_add(1, Ordering::Relaxed);
             let summary = tool.describe_call(&call.arguments)?;
             return Ok(Dispatch::ConfirmationRequired(PendingAction {
@@ -384,18 +423,35 @@ impl ToolRegistry {
         cancel: &CancelToken,
     ) -> Result<ExecutionRecord> {
         cancel.check()?;
+        let tool_cancel = CancelToken::new();
+        let watchdog = spawn_watchdog(cancel.clone(), tool_cancel.clone(), self.execution_timeout);
+        let started = Instant::now();
         let context = ToolContext {
             request_id,
-            cancel,
+            cancel: &tool_cancel,
             allowed_roots: self.policy.allowed_roots(),
         };
-        tool.validate_context(&call.arguments, &context)?;
-        let started = Instant::now();
-        let result = tool.execute(&call.arguments, &context)?;
-        let verification = tool.verify(&call.arguments, &result, &context)?;
-        if verification.status == VerificationStatus::Failed {
-            return Err(CoreError::VerificationFailed(verification.detail));
+        let outcome = (|| -> Result<(ToolResult, Verification)> {
+            tool.validate_context(&call.arguments, &context)?;
+            let result = tool.execute(&call.arguments, &context)?;
+            let verification = tool.verify(&call.arguments, &result, &context)?;
+            if verification.status == VerificationStatus::Failed {
+                return Err(CoreError::VerificationFailed(verification.detail));
+            }
+            Ok((result, verification))
+        })();
+        watchdog.cancel();
+        if cancel.is_cancelled() {
+            return Err(CoreError::Cancelled);
         }
+        if tool_cancel.is_cancelled() {
+            return Err(CoreError::Timeout(format!(
+                "Tool '{}' exceeded {} ms; its result is uncertain and side effects may have committed",
+                call.tool,
+                self.execution_timeout.as_millis()
+            )));
+        }
+        let (result, verification) = outcome?;
         Ok(ExecutionRecord {
             tool: call.tool.clone(),
             result,
@@ -410,6 +466,134 @@ impl ToolRegistry {
             .map(Box::as_ref)
             .ok_or_else(|| CoreError::ToolNotFound(format!("Unknown tool '{name}'")))
     }
+}
+
+struct WatchTask {
+    id: u64,
+    deadline: Instant,
+    parent: CancelToken,
+    local: CancelToken,
+}
+
+impl PartialEq for WatchTask {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.deadline == other.deadline
+    }
+}
+
+impl Eq for WatchTask {}
+
+impl PartialOrd for WatchTask {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for WatchTask {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.deadline
+            .cmp(&other.deadline)
+            .then_with(|| self.id.cmp(&other.id))
+    }
+}
+
+#[derive(Default)]
+struct WatchState {
+    tasks: BinaryHeap<Reverse<WatchTask>>,
+}
+
+#[derive(Default)]
+struct WatchdogScheduler {
+    state: Mutex<WatchState>,
+    wake: Condvar,
+}
+
+struct WatchdogRegistration {
+    scheduler: Arc<WatchdogScheduler>,
+    id: u64,
+}
+
+impl WatchdogScheduler {
+    fn global() -> Arc<Self> {
+        static GLOBAL: OnceLock<Arc<WatchdogScheduler>> = OnceLock::new();
+        Arc::clone(GLOBAL.get_or_init(|| {
+            let scheduler = Arc::new(Self::default());
+            let worker = Arc::clone(&scheduler);
+            thread::Builder::new()
+                .name("jarvis-tool-watchdog".to_string())
+                .stack_size(256 * 1024)
+                .spawn(move || worker.run())
+                .expect("spawn JARVIS tool watchdog");
+            scheduler
+        }))
+    }
+
+    fn lock_state(&self) -> MutexGuard<'_, WatchState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn run(self: Arc<Self>) {
+        let mut state = self.lock_state();
+        loop {
+            let now = Instant::now();
+            state.tasks.retain(|task| {
+                let trigger = task.0.parent.is_cancelled() || task.0.deadline <= now;
+                if trigger {
+                    task.0.local.cancel();
+                }
+                !trigger
+            });
+            if state.tasks.is_empty() {
+                state = self
+                    .wake
+                    .wait(state)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                continue;
+            }
+            let wait = state
+                .tasks
+                .peek()
+                .map(|task| task.0.deadline.saturating_duration_since(now))
+                .unwrap_or_else(|| Duration::from_millis(2))
+                .min(Duration::from_millis(2));
+            state = match self.wake.wait_timeout(state, wait) {
+                Ok((state, _)) => state,
+                Err(poisoned) => poisoned.into_inner().0,
+            };
+        }
+    }
+}
+
+impl WatchdogRegistration {
+    fn cancel(self) {
+        let mut state = self.scheduler.lock_state();
+        state.tasks.retain(|task| task.0.id != self.id);
+        drop(state);
+        self.scheduler.wake.notify_one();
+    }
+}
+
+fn spawn_watchdog(
+    parent: CancelToken,
+    local: CancelToken,
+    timeout: Duration,
+) -> WatchdogRegistration {
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    let scheduler = WatchdogScheduler::global();
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    {
+        let mut state = scheduler.lock_state();
+        state.tasks.push(Reverse(WatchTask {
+            id,
+            deadline: Instant::now() + timeout,
+            parent,
+            local,
+        }));
+    }
+    scheduler.wake.notify_one();
+    WatchdogRegistration { scheduler, id }
 }
 
 fn validate_object(arguments: &Value) -> Result<()> {

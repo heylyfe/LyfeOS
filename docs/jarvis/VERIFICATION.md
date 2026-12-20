@@ -19,11 +19,13 @@ RUSTFLAGS='-D warnings' cargo check --all-targets --locked
 Result: passed, no warnings.
 
 cargo test --all-targets --locked
-Result: 50 passed; 0 failed; 0 ignored.
+Result: 62 passed; 0 failed; 0 ignored.
   src/llama_server.rs unit tests: 12 passed
   tests/core_flow.rs:            12 passed
+  tests/memory.rs:                8 passed
   tests/model_resource.rs:       14 passed
   tests/security.rs:              7 passed
+  tests/tool_runtime.rs:          4 passed
   tests/voice_context.rs:         5 passed
 
 cargo clippy --all-targets --locked -- -D warnings
@@ -35,14 +37,17 @@ Result: passed, including jarvis, jarvis-bench and jarvis-inference-bench.
 
 The 12 provider tests use explicit process/HTTP test doubles, plus a real loopback test HTTP server for socket authentication/framing. They cover readiness retry, launch arguments, model identity, one-slot/context checks, request schemas, conversation roles, token/context telemetry fields, Prometheus requirements, weak-key and non-loopback refusal, unmeasured GPU refusal, wrong-model cleanup, abnormal finish, native-tool-call rejection, cancellation cleanup, missing RAM telemetry, bounded/redacted logs, and HTTP content-length/chunked framing. These are not inference quality or speed tests.
 
-Existing coverage includes deterministic English/French routing, real scoped metadata/folder operations, approval/denial/expiry/revalidation, disabled launch, honest unverified receipts, shell/destructive refusal, unavailable adapters, traversal/parent/link rejection, prompt-injection containment, bounded audit/context, strict model JSON/arguments, model self-approval prevention, budgets, specialist-first eviction, pressure, reload cooldown, final/partial voice transcripts, mock TTS and audio validation. New manager tests prove incomplete usage is not zero and telemetry failure after inference evicts immediately.
+Existing coverage includes deterministic English/French routing, real scoped metadata/folder operations, approval/denial/expiry/revalidation, disabled launch, honest unverified receipts, shell/destructive refusal, unavailable adapters, traversal/parent/link rejection, prompt-injection containment, bounded audit/context, strict model JSON/arguments, model self-approval prevention, budgets, specialist-first eviction, pressure, reload cooldown, final/partial voice transcripts, mock TTS and audio validation. Manager tests prove incomplete usage is not zero and telemetry failure after inference evicts immediately.
+
+Memory tests cover explicit opt-in, no conversation persistence, monotonic IDs, full-store refusal without eviction, reload, deletion, corrupt/versioned input rejection, rollback after failed remember/forget, actual serialized context bounds, untrusted prompt labelling, audit redaction and Unix `0600` permissions. Tool runtime tests cover policy-filtered model definitions, explained availability, cooperative timeout, ignored-cancellation verification/uncertainty and parent-cancellation distinction.
 
 Formatting:
 
 ```text
 rustfmt --edition 2021 src/llama_server.rs src/llama_server/tests.rs \
-  src/bin/jarvis-inference-bench.rs src/diagnostics.rs src/main.rs
-Result: passed.
+  src/bin/jarvis-inference-bench.rs src/diagnostics.rs src/main.rs \
+  src/memory.rs src/audit.rs src/lib.rs tests/memory.rs tests/tool_runtime.rs
+Result: passed for the listed new/rewritten files.
 
 cargo fmt --all -- --check
 Result: reports pre-existing formatting differences across the original crate; unrelated files were not reformatted.
@@ -51,6 +56,7 @@ Result: reports pre-existing formatting differences across the original crate; u
 ## Direct smoke tests
 
 - `jarvis --help` and `jarvis-inference-bench --help`: passed and show explicit local-path requirements.
+- Disposable CLI memory session: disabled remember was refused; `:tools` reported policy availability; explicit remember/list/status/forget worked; the versioned file persisted across restart with the expected empty entries after deletion.
 - `jarvis --port 9931` without the required server/model/key flags: rejected with exit status `2`; no provider was selected.
 - Earlier real scoped `file info` against a disposable Linux file: passed with deterministic execution and point-in-time verification.
 - Earlier `--demo --once 'please find the synthetic report'`: passed through scripted intent to mock Search and labelled the data synthetic.
@@ -69,13 +75,14 @@ One fresh Linux-sandbox run after the inference-provider changes:
 
 | Measurement | Mean | p50 | p95 | Max |
 |---|---:|---:|---:|---:|
-| 2,000 deterministic mock-Search turns (µs) | 5.50 | 5.28 | 6.37 | 43.81 |
-| 500 scripted-model no-op turns (µs) | 14.86 | 14.20 | 17.48 | 71.50 |
+| 2,000 deterministic mock-Search turns (µs) | 22.11 | 21.26 | 35.24 | 446.32 |
+| 500 scripted-model no-op turns (µs) | 14.18 | 13.53 | 16.34 | 41.16 |
 
 - Scripted provider: one load and 510 completions including warmups.
-- RSS after deterministic turns: 2,572,288 bytes; after scripted model: 2,764,800 bytes.
-- Virtual size after scripted model: 3,813,376 bytes.
-- Memory scope is current process only, from Linux `/proc/self/status`; no child process or inference is involved.
+- RSS after deterministic turns: 2,699,264 bytes; after scripted model: 2,826,240 bytes.
+- Virtual size after scripted model: 71,245,824 bytes. This includes thread/runtime address-space reservations and is not resident RAM.
+- Memory scope is the current process including its lazy shared watchdog thread, from Linux `/proc/self/status`; no child process or inference is involved.
+- The first per-call-thread watchdog measured 50.66 µs deterministic p50. Replacing it with the shared scheduler measured 20.70–21.26 µs p50 in two runs while preserving timeout tests. The safety boundary retains a measurable latency cost over the pre-watchdog 5.28 µs baseline.
 
 These numbers are real measurements of deterministic/scripted code on this sandbox, not model inference, owner-hardware, Windows, RAM-budget, VRAM or gaming evidence. Earlier three-run baseline measurements remain in commit `7f55228` and are not represented as current results.
 
@@ -99,13 +106,13 @@ Not established: actual GGUF loading, generated-token correctness, model tool-se
 - Real ASR, TTS, wake word, audio devices, barge-in and bilingual speech accuracy.
 - Windows compilation/execution and the `cfg(windows)` native launcher.
 - DXGI/Windows available-memory/foreground telemetry and per-process VRAM accounting.
-- Persistent user-approved memory, autonomous multi-step planning and autonomous error recovery.
+- Autonomous multi-step planning, autonomous memory writes and autonomous error recovery. Persistent memory is explicit-local-user-only and has no multi-process locking.
 - Owner-hardware targets, packaging, installation, rollback and distribution license review.
 
 ## Next actions
 
 1. Run `jarvis-inference-bench` on the owner-approved pinned runtime and a reviewed small GGUF; record actual hardware, runtime build, model hash/license and all output.
 2. Add per-process AMD/Vulkan VRAM telemetry before enabling GPU offload; establish a Windows test worktree.
-3. Implement explicit-opt-in persistent memory and tool availability/timeout tests without weakening policy.
+3. Measure shared-watchdog latency on owner hardware; add memory multi-process locking only if a real multi-writer use case requires it.
 4. Connect Search first through its typed API; keep Monitor read-only and Argus MCP off without separate approval.
 5. Put any Core/voice JSON endpoint change to the owner and voice agent before implementation; do not edit the voice branch from Core.

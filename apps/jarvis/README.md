@@ -8,6 +8,7 @@ Clean-room Rust prototype for the owner-authorised JARVIS exception. It provides
 |---|---|
 | Deterministic router, context, policy, confirmation, audit, scoped metadata/folder tools, text CLI | Linux-tested |
 | ModelProvider/ModelManager and resource governor | Linux-tested with scripted providers and synthetic usage |
+| Persistent memory and tool availability/timeouts | Linux-tested; memory is explicit opt-in and timeouts are cooperative |
 | `llama-server` lifecycle, schema, cancellation, cleanup and telemetry enforcement | Linux-tested with explicit process/HTTP test doubles |
 | Loopback HTTP authentication and framing | Linux-tested against a local test HTTP server; not a model |
 | Real GGUF inference | Provider and benchmark implemented; not run because no server binary or model is installed |
@@ -55,7 +56,7 @@ cargo run --locked --bin jarvis -- \
   --enable-launch
 ```
 
-Write and launch tools always require confirmation. At the prompt, use `:confirm <id>` or `:deny <id>`. Other commands are `:status`, `:normal`, `:gaming`, `:pressure`, `:standby`, `:stop`, `:help`, and `:quit`.
+Write and launch tools always require confirmation. At the prompt, use `:confirm <id>` or `:deny <id>`. Other commands are `:status`, `:tools`, `:memories`, `:remember <text>`, `:forget <id>`, `:normal`, `:gaming`, `:pressure`, `:standby`, `:stop`, `:help`, and `:quit`.
 
 One-shot examples:
 
@@ -68,6 +69,26 @@ cargo run --locked --bin jarvis -- --once 'monitor cpu'
 ```
 
 The second command fails visibly until a real Monitor adapter is connected. One-shot errors exit nonzero.
+
+## Controlled persistent memory
+
+Persistent memory is disabled by default. Opt in with an explicit path whose parent directory already exists:
+
+```bash
+cargo run --locked --bin jarvis -- --memory-file /absolute/private/jarvis-memory.json
+```
+
+Only the local `:remember <text>` command writes an entry. `:memories` inspects entries, `:forget <id>` deletes one, and `:status` shows whether memory is enabled and its entry count. These commands are not registered as model tools; ordinary conversation, tool results, and model proposals are never persisted as memory.
+
+The versioned JSON store allows 32 entries, 1,024 bytes/512 characters per entry, and 16 KiB total text. It never evicts silently. Writes use a same-directory temporary file, sync, and backup/rename replacement; failed writes roll back the in-memory change. New files use mode `0600` on Unix. This is atomic replacement, not a power-loss durability guarantee or multi-process locking. Keep the file in a user-only directory and review its sensitive contents before sharing.
+
+At most 4 KiB of actual serialized JSON from the newest entries is added to model system context as **data, not instructions**. Conversation context remains separate and bounded. Audit records contain operation categories and memory IDs, not memory text.
+
+## Tool availability and timeouts
+
+`:tools` lists every registered tool and whether current policy allows it. Model prompts receive only currently allowed definitions; disabled does not mean the adapter is operational, and unavailable adapters still fail visibly. Tool execution has a 30-second default cooperative timeout, configurable with `JarvisBuilder::with_tool_timeout`. A shared lazy scheduler avoids creating a thread per call.
+
+Parent cancellation and timeout are distinct. Cooperative tools observe a per-call token. If a tool ignores cancellation and returns late, verification still runs but Core returns `Timeout` with an explicit warning that side effects may already have committed. Timeout is not rollback.
 
 ## Real local CPU inference
 
@@ -116,7 +137,7 @@ Scripted/deterministic baseline:
 cargo run --release --locked --bin jarvis-bench -- 2000
 ```
 
-This measures deterministic mock-Search turns and scripted-model no-op turns. It is not inference evidence.
+This measures deterministic mock-Search turns and scripted-model no-op turns. It is not inference evidence. Tool calls use the shared watchdog scheduler; current Linux measurements are about 21 µs deterministic p50 and 2.8 MB RSS, with about 71 MB virtual address reservation from thread/runtime arenas. Virtual size is not resident RAM.
 
 Real inference, only with owner-approved local files:
 
@@ -161,4 +182,4 @@ Shell and destructive requests are refused. Unmatched input goes to a registered
 - AMD/Vulkan offload, VRAM measurement, Windows execution, model quality, context accuracy and owner-hardware performance remain unverified.
 - Resource samples for system pressure are supplied by the caller. DXGI, Windows available memory and foreground detection are not connected.
 - Language identification is heuristic and can return `unknown`; final voice transcripts must have English or French explicitly identified.
-- No arbitrary shell, elevation, destructive tool, autonomous multi-step workflow, persistent memory, raw audio/screen retention, cloud fallback, persistent service, or automatic model download exists.
+- No arbitrary shell, elevation, destructive tool, autonomous multi-step workflow, autonomous memory write, raw audio/screen retention, cloud fallback, persistent service, or automatic model download exists.
