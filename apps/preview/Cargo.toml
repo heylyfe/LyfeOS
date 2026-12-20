@@ -1,0 +1,19 @@
+[package]
+name = "preview"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+description = "Bounded, data-only file previews"
+
+[dependencies]
+flate2 = { version = "=1.0.35", default-features = false, features = ["rust_backend"] }
+image = { version = "=0.25.5", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+pulldown-cmark = { version = "=0.12.2", default-features = false }
+sevenz-rust = { version = "=0.6.1", default-features = false }
+serde_json = "=1.0.132"
+tar = "=0.4.43"
+zip = { version = "=2.2.0", default-features = false }
+
+[dev-dependencies]
+sevenz-rust = { version = "=0.6.1", features = ["compress"] }
