@@ -3,7 +3,7 @@
 `vibe/main` is `main` plus all the draft PRs and feature branches from the vibe work, combined with normal merge commits so that everything builds and tests together. Created 2026-12-20 at Marie's request.
 
 - `main` is untouched. Nothing was pushed to, merged into or changed on `main`.
-- The original PRs (#13 to #47) are still open drafts, unchanged. `vibe/main` only reads their branches.
+- The original PRs (#13 to #48) are still open drafts, unchanged. `vibe/main` only reads their branches.
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
@@ -11,6 +11,7 @@
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
+| #48 | CI cost cut: no push or schedule runs, changed crates only on PRs, manual full run (base vibe/main) | `9889ab6` | Yes |
 | #47 | Sandbox core and agent tools (base vibe/main) | `e6d84c5` | Yes |
 | #46 | JARVIS turn latency: prompt cache reuse, GBNF intent decoding, timing telemetry (stacked on PR #13) | `93c8b55` | Yes |
 | #45 | Settings reset_to_default and Recovery repair of invalid settings | `6063975` | Yes. Same branch as PR #43 (two new commits on top), merged as the PR #43 update |
@@ -150,6 +151,7 @@ PRs #37, #39, #41, #42 and #44 got new commits from their chats after the sixth 
 | 49 | PR #42 update | `vibe/network-diagnostics-9016cf` | `3151ad7` | `756bb01` | Network research, latency/timeout graphs, per-app usage reconciliation |
 | 50 | PR #47 | `claude/project-thread-nb54zv-sandbox-core` | `e6d84c5` | `e7243f0` | `apps/sandbox` (policy model, launcher trait, audit log, Job Object backend), `sandbox.yml`, sandbox docs |
 | 51 | PR #41 update (eighth pass) | `vibe/audio-core-a34902` | `079c479` | `b01d888` | Audio meeting mode: capture all outputs, mute or cap every app except the call app, restore (24 tests) |
+| 52 | PR #48 | `claude/project-thread-1b0zvk-ci-cost` | `9889ab6` | `d9daef2` | `rust.yml` runs only on PRs (changed crates and their path dependencies) or by hand (`crates: all` or a list); other per-app workflows lose their push triggers |
 
 The vibe/main-only Recovery fix (`717a42c`) is kept. The vibe/main-only Terminal script change (`31445b9`) was dropped in `27e5b83`: PR #44 now fixes the same problem itself (UTF-8, `windows-2022` runner with Visual Studio 2022), so `apps/terminal` matches PR #44 exactly. PR #46 is based on PR #13's head `409a001`, which vibe/main already had. Preview's newest head was tested on a side branch (`claude/project-thread-i4q6vq`, Preview job only) before merging, and failed, so vibe/main was not touched.
 
@@ -184,7 +186,7 @@ The JARVIS Core merged is PR #13 head **`409a001`**. If the Core chat pushes its
 
 ## CI minutes
 
-Marie's GitHub Actions allowance reached 90% on 2026-12-20. From the eighth pass on, vibe/main gets one full CI run per pass, after the last merge; documentation-only commits use `[skip ci]`, and heads that have not changed are not re-tested.
+Marie's GitHub Actions allowance reached 90% on 2026-12-20. From the eighth pass on, vibe/main gets one full CI run per pass, after the last merge; documentation-only commits use `[skip ci]`, and heads that have not changed are not re-tested. Since PR #48, pushes to vibe/main start no workflow at all; the end-of-pass run is started by hand with `workflow_dispatch` on `rust.yml` and `crates: all` (about 55 billed minutes), plus the per-app workflows only for crates that changed in that pass. New crates go into the `CRATES` JSON list in `rust.yml`; the hygiene job fails if one is missing.
 
 ## Changes made only on vibe/main
 
