@@ -6,6 +6,9 @@
 //!   capture <name> <out.toml>   save the current arrangement (Windows)
 //!   rescue                      bring off-screen windows back (Windows)
 //!   watch <file.toml>...        auto-apply on monitor change (Windows)
+//!   snap <file.toml> <left|right|up|down>  move the focused window after 3 s (Windows)
+//!   game                        game-safe state (Windows)
+//!   preview <file.toml>         print the layout-preview frames, moves nothing (Windows)
 use workspaces_core::Workspace;
 
 fn main() {
@@ -85,6 +88,36 @@ mod win {
                 "{:#?}",
                 rescue_offscreen(&mut d, &deny).unwrap_or_else(|e| fail(&e.to_string()))
             ),
+            "snap" => {
+                let ws = load_all(&args[..1.min(args.len())]).remove(0);
+                let dir = match args.get(1).map(String::as_str) {
+                    Some("left") => Direction::Left,
+                    Some("right") => Direction::Right,
+                    Some("up") => Direction::Up,
+                    Some("down") => Direction::Down,
+                    _ => fail("snap <file.toml> <left|right|up|down>"),
+                };
+                println!("Click the window to move; snapping in 3 s.");
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                let r =
+                    snap_focused(&ws, &mut d, &deny, dir).unwrap_or_else(|e| fail(&e.to_string()));
+                println!("{r:#?}");
+            }
+            "game" => match game_pause(&d, &deny) {
+                Ok(Some(p)) => println!("{}", p.label()),
+                Ok(None) => println!("clear: no game detected"),
+                Err(e) => fail(&e.to_string()),
+            },
+            "preview" => {
+                let ws = load_all(&args[..1.min(args.len())]).remove(0);
+                let p = plan(&ws, &d, &deny).unwrap_or_else(|e| fail(&e.to_string()));
+                let ms = d.monitors().unwrap_or_else(|e| fail(&e.to_string()));
+                let (zones, _) = zone_rects(&ws, &ms).unwrap_or_else(|e| fail(&e.to_string()));
+                let zones: Vec<Rect> = zones.into_iter().flatten().collect();
+                for f in layout_preview(&zones, &plan_motion(&p, &d), &MotionSpec::default()) {
+                    println!("{f:?}");
+                }
+            }
             "watch" => watch(&mut d, &load_all(args), &deny),
             _ => fail("unknown command"),
         }

@@ -1,4 +1,5 @@
 use crate::desktop::{Desktop, DesktopError, Monitor, MoveError, WindowId};
+use crate::game::{game_pause, PauseReason};
 use crate::geometry::Rect;
 use crate::layout::LayoutError;
 use crate::safety::DenyList;
@@ -54,7 +55,8 @@ pub struct WindowResult {
 /// its dry run.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Plan {
-    pub blocked_by_fullscreen_game: bool,
+    /// Game-safe mode: set, and nothing else filled in, while a game runs.
+    pub paused: Option<PauseReason>,
     pub remaps: Vec<Remap>,
     pub moves: Vec<PlannedMove>,
     /// Monitors seen while planning, to spot changes during apply.
@@ -73,8 +75,8 @@ pub struct PlannedMove {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ApplyReport {
-    /// Nothing was moved because a game holds exclusive fullscreen.
-    pub blocked_by_fullscreen_game: bool,
+    /// Nothing was moved because a game is running (game-safe mode).
+    pub paused: Option<PauseReason>,
     pub remaps: Vec<Remap>,
     /// Only windows that matched a rule. Others are never touched.
     pub windows: Vec<WindowResult>,
@@ -86,7 +88,7 @@ pub struct ApplyReport {
 
 impl ApplyReport {
     pub fn all_placed(&self) -> bool {
-        !self.blocked_by_fullscreen_game
+        self.paused.is_none()
             && self
                 .windows
                 .iter()
@@ -134,28 +136,14 @@ pub(crate) fn skip_reason(w: &crate::Window, deny: &DenyList) -> Option<SkipReas
 
 /// Work out every move without touching a window.
 pub fn plan(ws: &Workspace, desk: &dyn Desktop, deny: &DenyList) -> Result<Plan, ApplyError> {
-    if desk.exclusive_fullscreen_active()? {
+    if let Some(p) = game_pause(desk, deny)? {
         return Ok(Plan {
-            blocked_by_fullscreen_game: true,
+            paused: Some(p),
             ..Default::default()
         });
     }
     let monitors = desk.monitors()?;
-    let resolved = resolve(ws, &monitors).ok_or(ApplyError::NoMonitors)?;
-    let zones = ws
-        .monitors
-        .iter()
-        .zip(&resolved.targets)
-        .map(|(slot, m)| {
-            slot.layout
-                .rects(m.work_area, m.dpi)
-                .map_err(|error| ApplyError::Layout {
-                    slot: slot.id.clone(),
-                    error,
-                })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let remaps = resolved.remaps;
+    let (zones, remaps) = zone_rects(ws, &monitors)?;
     let mut moves = Vec::new();
     for w in desk.windows()? {
         let Some(rule) = ws.rule_for(&w) else {
@@ -180,7 +168,7 @@ pub fn plan(ws: &Workspace, desk: &dyn Desktop, deny: &DenyList) -> Result<Plan,
         });
     }
     Ok(Plan {
-        blocked_by_fullscreen_game: false,
+        paused: None,
         remaps,
         moves,
         monitors,
@@ -190,11 +178,11 @@ pub fn plan(ws: &Workspace, desk: &dyn Desktop, deny: &DenyList) -> Result<Plan,
 /// Carry out a plan, re-reading every window afterwards.
 pub fn execute(plan: Plan, desk: &mut dyn Desktop) -> ApplyReport {
     let mut report = ApplyReport {
-        blocked_by_fullscreen_game: plan.blocked_by_fullscreen_game,
+        paused: plan.paused,
         remaps: plan.remaps,
         ..Default::default()
     };
-    if report.blocked_by_fullscreen_game {
+    if report.paused.is_some() {
         return report;
     }
     let ids: Vec<WindowId> = plan
@@ -273,4 +261,27 @@ pub(crate) fn move_failed(e: MoveError) -> Outcome {
         MoveError::AccessDenied => Outcome::Refused,
         MoveError::Other(m) => Outcome::Failed(m),
     }
+}
+
+/// Zone rectangles per workspace slot, on the monitor each slot resolves
+/// to, plus the slots that had to move to a stand-in monitor.
+pub fn zone_rects(
+    ws: &Workspace,
+    monitors: &[Monitor],
+) -> Result<(Vec<Vec<Rect>>, Vec<Remap>), ApplyError> {
+    let resolved = resolve(ws, monitors).ok_or(ApplyError::NoMonitors)?;
+    let zones = ws
+        .monitors
+        .iter()
+        .zip(&resolved.targets)
+        .map(|(slot, m)| {
+            slot.layout
+                .rects(m.work_area, m.dpi)
+                .map_err(|error| ApplyError::Layout {
+                    slot: slot.id.clone(),
+                    error,
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((zones, resolved.remaps))
 }

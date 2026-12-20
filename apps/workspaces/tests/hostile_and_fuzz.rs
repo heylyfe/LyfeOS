@@ -342,7 +342,7 @@ fn fuzz_rescue_leaves_nothing_offscreen_that_it_could_move() {
             d.add(w);
         }
         let r = rescue_offscreen(&mut d, &DenyList::default()).unwrap();
-        for w in &r {
+        for w in &r.windows {
             if let Outcome::Placed { frame } = w.outcome {
                 let fw = d.windows[&w.id].window.clone();
                 assert_eq!(fw.frame, frame);
@@ -351,6 +351,82 @@ fn fuzz_rescue_leaves_nothing_offscreen_that_it_could_move() {
                     "case {case}: still off-screen after rescue"
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn fuzz_smart_zone_and_preview() {
+    let mut rng = Rng(77);
+    let dirs = [
+        Direction::Left,
+        Direction::Right,
+        Direction::Up,
+        Direction::Down,
+    ];
+    let kinds = [
+        WindowKind::Browser,
+        WindowKind::Terminal,
+        WindowKind::Editor,
+        WindowKind::Side,
+        WindowKind::Other,
+    ];
+    for case in 0..3000 {
+        let ms = random_monitors(&mut rng);
+        let ws = random_workspace(&mut rng);
+        let zones: Vec<Vec<Rect>> = match resolve(&ws, &ms) {
+            Some(r) => ws
+                .monitors
+                .iter()
+                .zip(&r.targets)
+                .filter_map(|(s, m)| s.layout.rects(m.work_area, m.dpi).ok())
+                .collect(),
+            None => continue,
+        };
+        let (l, t) = (rng.range(-4000, 8000) as i32, rng.range(-1000, 3000) as i32);
+        let w = Rect::new(
+            l,
+            t,
+            l + rng.range(1, 2000) as i32,
+            t + rng.range(1, 2000) as i32,
+        );
+        let dir = dirs[rng.range(0, 3) as usize];
+        if let Some(z) = smart_zone(&zones, &w, kinds[rng.range(0, 4) as usize], dir) {
+            let ((wx, wy), (zx, zy)) = (w.center2(), z.center2());
+            let ahead = match dir {
+                Direction::Left => zx < wx,
+                Direction::Right => zx > wx,
+                Direction::Up => zy < wy,
+                Direction::Down => zy > wy,
+            };
+            assert!(ahead, "case {case}: {z:?} is not {dir:?} of {w:?}");
+            assert!(zones.iter().flatten().any(|x| *x == z));
+        }
+        let flat: Vec<Rect> = zones.into_iter().flatten().collect();
+        let spec = MotionSpec {
+            duration_ms: rng.range(0, 1000) as u32,
+            max_fps: rng.range(0, 240) as u32,
+            stagger_ms: rng.range(0, 200) as u32,
+            reduced_motion: rng.chance(10),
+        };
+        let frames = layout_preview(
+            &flat,
+            &[(WindowId(1), w, flat.first().copied().unwrap_or(w))],
+            &spec,
+        );
+        let last = frames.last().unwrap();
+        assert_eq!(
+            last.zones, flat,
+            "case {case}: preview must end on the real layout"
+        );
+        assert!(frames.windows(2).all(|p| p[0].t_ms < p[1].t_ms));
+        if spec.max_fps > 0 && frames.len() > 1 {
+            assert!(
+                frames
+                    .windows(2)
+                    .all(|p| (p[1].t_ms - p[0].t_ms) * spec.max_fps >= 1000 - spec.max_fps),
+                "case {case}: fps cap"
+            );
         }
     }
 }

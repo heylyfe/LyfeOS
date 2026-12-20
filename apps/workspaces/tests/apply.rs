@@ -219,7 +219,11 @@ fn exclusive_fullscreen_game_blocks_everything() {
     d.exclusive_fullscreen = true;
     d.add(win(1, r"C:\Program Files\Microsoft VS Code\Code.exe"));
     let r = run(&mut d);
-    assert!(r.blocked_by_fullscreen_game && r.windows.is_empty() && !r.all_placed());
+    assert!(
+        r.paused == Some(PauseReason::ExclusiveFullscreen)
+            && r.windows.is_empty()
+            && !r.all_placed()
+    );
     assert!(d.moves.is_empty());
 }
 

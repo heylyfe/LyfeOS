@@ -1,5 +1,6 @@
 use crate::apply::{move_failed, place, skip_reason, Outcome, WindowResult};
 use crate::desktop::{Desktop, DesktopError, Monitor, WindowId, WindowState};
+use crate::game::{game_pause, PauseReason};
 use crate::geometry::Rect;
 use crate::layout::{nearest_zone, Layout};
 use crate::safety::DenyList;
@@ -106,9 +107,17 @@ impl History {
     pub fn is_empty(&self) -> bool {
         self.stack.is_empty()
     }
-    /// Restore the newest snapshot. `None` when there is nothing to undo.
-    pub fn undo(&mut self, desk: &mut dyn Desktop) -> Option<Vec<WindowResult>> {
-        Some(self.stack.pop_back()?.restore(desk))
+    /// Restore the newest snapshot. `Ok(None)` when there is nothing to
+    /// undo; `Err` while a game runs (the snapshot stays for later).
+    pub fn undo(
+        &mut self,
+        desk: &mut dyn Desktop,
+        deny: &DenyList,
+    ) -> Result<Option<Vec<WindowResult>>, PauseReason> {
+        if let Ok(Some(p)) = game_pause(&*desk, deny) {
+            return Err(p);
+        }
+        Ok(self.stack.pop_back().map(|s| s.restore(desk)))
     }
 }
 
