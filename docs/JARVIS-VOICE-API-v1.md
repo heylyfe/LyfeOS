@@ -175,13 +175,13 @@ Requirements:
 
 `TtsProvider::synthesize_streaming` now accepts an incremental PCM callback. `ChunkConverter` performs streaming conversion/resampling and emits each chunk as it arrives; providers that only implement complete synthesis use a one-chunk compatibility fallback. The eSpeak worker implements incremental synthesis and flushes every canonical JSONL audio chunk. A delayed-worker regression proves that first audio is forwarded before a later chunk rather than buffered until completion. This establishes incremental provider/process delivery, not natural-sounding TTS or measured physical playback latency.
 
-Because the mirrored traits use `&mut self`, concurrent `cancel_speech`/`cancel_session` calls cannot currently be made while the same adapter is mutably borrowed. In-flight process cancellation relies on the external cancellation token and kills the direct worker. Actual concurrent barge-in, pending-confirmation cancellation, descendant cleanup and physical playback stop remain integration work.
+Because the mirrored traits use `&mut self`, concurrent `cancel_speech`/`cancel_session` calls cannot currently be made while the same adapter is mutably borrowed. In-flight process cancellation relies on the external cancellation token and kills the worker's process tree. Actual concurrent barge-in, pending-confirmation cancellation and physical playback stop remain integration work; native Windows process-tree behavior also needs runtime verification.
 
 ### Worker transport
 
 `ProcessSpeechToText` and `ProcessTextToSpeech` implement the canonical traits over one JSON object per newline. Commands are `start_session`, `audio_frame`, `finish_session`, `cancel_session`, `speak`, and `cancel_speech`; responses are `transcription`, `speech`, `complete`, or `error`. Streaming events are forwarded immediately and `complete` terminates the request. Unknown protocols/request IDs, malformed JSON, oversized frames, disconnected workers, and callback failures are visible errors.
 
-Each connection serializes requests. Request deadlines and external cancellation terminate the direct child; worker `busy`, deadline `timeout`, and active/external `cancelled` categories have cross-process regressions. Standard error is disabled for canonical workers so diagnostics cannot corrupt the protocol. The transport does not authenticate arbitrary Core callers, sandbox a malicious worker, or kill descendants.
+Each connection serializes requests. Request deadlines, external cancellation, and connection drop terminate the worker's process tree: a dedicated process group on Unix and a kill-on-close Job Object on Windows. Worker `busy`, deadline `timeout`, and active/external `cancelled` categories have cross-process regressions, including descendant-tree tests. Standard error is disabled for canonical workers so diagnostics cannot corrupt the protocol. The transport does not authenticate arbitrary Core callers or sandbox a malicious worker; Windows Job Object runtime behavior remains unverified.
 
 ## 5. Errors and cancellation
 
@@ -206,7 +206,7 @@ Current voice mapping:
 
 `ContractError` and `ErrorCategory` preserve these categories through serde and the worker protocol. Cross-process tests cover `busy`, `timeout`, and active/external `cancelled`; this mapping is otherwise context-free and needs direct-Core integration tests for edge cases. Core's own `CoreError::category()` values are a different layer and require deliberate mapping; they must not be silently rewritten as provider failures.
 
-Cancellation is cooperative for in-process providers. `CancellationToken::from_check` explicitly adapts a Core-style external token check. `cancel_session` invalidates subsequent work for that session, and `cancel_speech` signals the matching utterance; process requests also kill the direct worker on external cancellation or deadline. Already returned events cannot be retracted, descendants are not recursively killed, and cancellation never rolls back an already committed external side effect. Core must report actual execution and verification state.
+Cancellation is cooperative for in-process providers. `CancellationToken::from_check` explicitly adapts a Core-style external token check. `cancel_session` invalidates subsequent work for that session, and `cancel_speech` signals the matching utterance; process requests also kill the worker's process tree on external cancellation, deadline, or connection drop. Already returned events cannot be retracted, and cancellation never rolls back an already committed external side effect. Core must report actual execution and verification state.
 
 A global physical stop control and authenticated Core IPC are not implemented.
 

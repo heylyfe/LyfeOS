@@ -2,7 +2,7 @@
   "schema_version": "1.0.0",
   "generator": "cargo tree --locked --edges normal,build + cargo metadata --locked --format-version 1",
   "scope": "Host default-feature normal/build dependency graph; development, test, inactive optional and other-target packages are excluded. Not a binary-specific distribution manifest or vulnerability/licence audit.",
-  "cargo_lock_sha256": "3b5e7e44a1a66a0fbe70780890ce4f1403176185823e22beca4af3a4693c3913",
+  "cargo_lock_sha256": "fac4a4c67ea378ed59c8db0d463a94c0e20c829e3020f6bb7a8ce63b5e91bf1d",
   "application": {
     "name": "lyfe-voice",
     "version": "0.1.0",

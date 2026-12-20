@@ -9,6 +9,7 @@ pub mod io;
 pub mod metrics;
 pub mod pipeline;
 mod process;
+mod process_tree;
 pub mod resources;
 pub mod speech_queue;
 pub mod tts;

@@ -1,0 +1,111 @@
+{
+  "corpus": "real-speech.corpus.json",
+  "output": "results/french-before-after.json",
+  "options": {
+    "repetitions": 5,
+    "warmup": 1,
+    "sample_rate": 16000,
+    "include_transcripts": true,
+    "voice": null
+  },
+  "gpu_model": null,
+  "notes": [
+    "BEFORE/AFTER on the identical eight pinned clips, five measured repetitions plus one excluded warmup per clip and provider.",
+    "Before: finished_recording beam 4. Challenger: streaming beam 1, low_cpu=true, decode_rtf=0.1, the best screening WER.",
+    "Adoption requires a repeated meaningful accuracy benefit, not merely a small WER movement with worse latency or persistent proper-name errors."
+  ],
+  "asr": [
+    {
+      "name": "before-finished-b4",
+      "executable": "../../services/voice-tinyasr/target/release/tinyasr-worker",
+      "args": [
+        "--model",
+        "../../target/voice-models/en-ru-uk.tzf",
+        "--french-model",
+        "../../target/voice-models/fr-de.tzf",
+        "--vad",
+        "../../target/voice-models/silero_vad.onnx",
+        "--threads",
+        "2",
+        "--beam",
+        "4",
+        "--decode-mode",
+        "finished_recording",
+        "--low-cpu",
+        "true",
+        "--decode-rtf",
+        "0.1",
+        "--one-shot",
+        "--input",
+        "{audio}",
+        "--language",
+        "{language}"
+      ],
+      "models": [
+        "../../target/voice-models/en-ru-uk.tzf",
+        "../../target/voice-models/fr-de.tzf",
+        "../../target/voice-models/silero_vad.onnx"
+      ],
+      "embedded_models": [],
+      "timeout_ms": 120000,
+      "configuration": {
+        "process_isolation": "separate_gpl_worker",
+        "language_router": true,
+        "threads": 2,
+        "beam": 4,
+        "decode_mode": "finished_recording",
+        "low_cpu": null,
+        "decode_rtf": null,
+        "offline": true
+      }
+    },
+    {
+      "name": "after-streaming-b1-lowcpu",
+      "executable": "../../services/voice-tinyasr/target/release/tinyasr-worker",
+      "args": [
+        "--model",
+        "../../target/voice-models/en-ru-uk.tzf",
+        "--french-model",
+        "../../target/voice-models/fr-de.tzf",
+        "--vad",
+        "../../target/voice-models/silero_vad.onnx",
+        "--threads",
+        "2",
+        "--beam",
+        "1",
+        "--decode-mode",
+        "streaming",
+        "--low-cpu",
+        "true",
+        "--decode-rtf",
+        "0.1",
+        "--one-shot",
+        "--input",
+        "{audio}",
+        "--language",
+        "{language}"
+      ],
+      "models": [
+        "../../target/voice-models/en-ru-uk.tzf",
+        "../../target/voice-models/fr-de.tzf",
+        "../../target/voice-models/silero_vad.onnx"
+      ],
+      "embedded_models": [],
+      "timeout_ms": 120000,
+      "configuration": {
+        "process_isolation": "separate_gpl_worker",
+        "language_router": true,
+        "threads": 2,
+        "beam": 1,
+        "decode_mode": "streaming",
+        "low_cpu": true,
+        "decode_rtf": 0.1,
+        "offline": true
+      }
+    }
+  ],
+  "tts": [],
+  "wake_word": [],
+  "mock_asr": [],
+  "mock_tts": false
+}

@@ -8,10 +8,11 @@ Status: native Rust prototype, 2026-12-20. Real offline TinyASR ASR and eSpeak N
 - Adjustable energy VAD with arbitrary chunk sizes, pre-roll, minimum speech duration, end padding, silence segmentation, short-noise rejection, and maximum-segment splitting.
 - Object-safe ASR, TTS, wake-word, audio input/output, and Core interfaces.
 - Canonical `JARVIS-VOICE-CONTRACT 1` types and STT/TTS adapters mirroring Core PR #13 head `e6c954c675d8f547aa5bcb0ab98337b929d7b5b6`, plus separate legacy UI/provider diagnostics. See [the API](../../docs/JARVIS-VOICE-API-v1.md) and [compatibility report](../../docs/JARVIS-VOICE-COMPATIBILITY-pr13.md).
-- GPL-free canonical JSONL stdio transport with request IDs, protocol validation, a 16 MiB frame cap, request deadlines, direct-child cleanup, external cancellation mapping, and immediate event forwarding.
+- GPL-free canonical JSONL stdio transport with request IDs, protocol validation, a 16 MiB frame cap, request deadlines, external cancellation mapping, and immediate event forwarding.
+- Shared process-tree cleanup for canonical and legacy workers: dedicated Unix process groups and Windows kill-on-close Job Objects. Eleven descendant-tree regressions cover cancellation, timeout, connection drop, and normal exit; Linux passed and Windows is compile-checked only.
 - Canonical `timeout`, `busy`, and `cancelled` error round trips with cross-process regressions.
 - Incremental canonical TTS conversion/resampling and per-chunk worker flushes. Complete-only providers retain a one-chunk fallback; the legacy one-shot file demo still measures complete synthesis.
-- Real offline TinyASR 0.1.0 ASR in `services/voice-tinyasr`, with streaming and finished-recording decode modes, word timings, explicit English/French model routing, cooperative cancellation, and visible empty-final/language errors. Automatic language identification is not configured.
+- Real offline TinyASR 0.1.0 ASR in `services/voice-tinyasr`, with streaming and finished-recording decode modes, word timings, explicit English/French model routing, cooperative cancellation, and visible empty-final/language errors. Streaming exposes `low_cpu` and `decode_rtf`; defaults are unchanged after the [French settings investigation](../../docs/JARVIS-VOICE-FRENCH-ACCURACY.md). Automatic language identification is not configured.
 - Real offline eSpeak NG 0.3.0 pure-Rust TTS in `services/voice-espeak`, with compile-time English/French data, 22,050 Hz mono PCM, non-silent output tests, incremental canonical chunks, and cancellation checks. The voice is robotic/formant; no naturalness or intelligibility claim is made.
 - Native-process ASR/TTS adapters with argument templates, no implicit shell, timeouts, cancellation, capped diagnostics, and temporary-file cleanup.
 - Rustpotter wake-word adapter with buffered 16 kHz mono input. It compiles, but no real wake model or false-accept/reject measurement is included.
@@ -26,11 +27,11 @@ Whole-file WAV/FLAC/Opus decoding buffers the entire recording and has no durati
 
 | Component | Linux evidence | Windows evidence | Current limitation |
 |---|---|---|---|
-| Audio conversion, VAD, queues, canonical/legacy contracts | 51 default library tests + 5 process integration tests passed | Compile-checked; not run | Energy VAD is not a neural VAD; direct Core build is absent |
+| Audio conversion, VAD, queues, canonical/legacy contracts | 51 default library tests + 11 process integration tests passed | Compile-checked; not run | Energy VAD is not a neural VAD; direct Core build is absent |
 | TinyASR English/French ASR | Real isolated-worker inference on four clips per language; 40/40 measured trials, zero errors; real file demos | `x86_64-pc-windows-msvc` compile-check only | Small clean/read corpus is not representative; no Windows inference or owner-hardware measurement |
 | eSpeak NG English/French TTS | Real non-silent PCM tests, 40/40 benchmark trials, canonical streaming test, and real file-demo synthesis | Compile-check only | Robotic voice; no listening test, physical playback, or Windows runtime test |
 | End-to-end file demo | Separate real ASR/TTS workers with mock Core and `MockAudioOutput`; English 1 segment, French 4, zero errors/drops | Not run | Not a physical audio or real Core demonstration |
-| Canonical process transport | ASR round trip, `busy`, `timeout`, active/external `cancelled`, and first-chunk-before-later-chunk regressions | Compile-check only | Direct-child cleanup only; Windows process trees and authenticated Core IPC are unimplemented |
+| Canonical process transport | ASR round trip, `busy`, `timeout`, active/external `cancelled`, first-chunk, and descendant-tree regressions | Compile-check only | Linux process groups passed; Windows Job Object runtime is unverified and authenticated Core IPC is unimplemented |
 | Rustpotter adapter | Compiled with crate 3.0.2 and `half = 2.4.1` | Compile-check only | No wake model, FAR/FRR, idle-CPU, or physical microphone test |
 | CPAL microphone/playback | Native Linux build remains blocked by missing ALSA development metadata | MSVC all-target compile-check passed with native audio | Compile-only; WASAPI negotiation, permissions, hotplug, capture and playback unverified |
 | Benchmark timing/units | Regressions for ns→ms, delayed ASR, non-empty first partial, nearest-rank percentiles, JSON labels, RTF and model deduplication | Not run | Sampled Linux RSS is not Windows private commit; GPU not collected |

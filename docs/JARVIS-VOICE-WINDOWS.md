@@ -22,6 +22,8 @@ cargo check --locked --target x86_64-pc-windows-msvc --all-targets
 
 Classification: **cross-compile-type checking only** (`cargo check`), not a linked Windows binary and not a runtime test. The default crate's normal/build dependency tree contains no TinyASR/eSpeak packages. CI must not enable optional audio/ASR/TTS features or download models.
 
+The 11 process integration tests, including worker → child → grandchild cleanup cases, also compile for MSVC. They passed on Linux using dedicated process groups. Windows uses kill-on-close Job Objects, but no Windows test was executed and nested-job/runtime behavior remains unverified.
+
 Earlier CPAL 0.18.2 checking exposed API errors in voice code. Fixes included stable `DeviceId`/`DeviceDescription` names, plain `u32` sample rates, `StreamConfig` by value, Linux-only resource import gates, and removal of an unused playback field. Device enumeration reports a backend-qualified stable ID and display name. Selection accepts the ID first, then display name; duplicate-name fallback remains ambiguous. CPAL describes IDs as stable across restarts/disconnections/reboots only where the backend supports it.
 
 The equivalent native Linux command remains blocked before voice/CPAL code compilation:
@@ -38,8 +40,8 @@ Result: `alsa-sys 0.4.0` build script failed because `pkg-config`/ALSA metadata 
 |---|---|---|---|
 | WAV, FLAC/Opus decode, resampling, bounded buffer | Automated tests and eight real clips passed | All-target compile-check passed | Windows runtime not verified |
 | Energy VAD and segmentation | Automated tests and real file demos passed | Compile-check only | Energy VAD, not a standalone neural VAD; no device test |
-| Canonical contract and JSONL process transport | 51 default library tests + 5 process integration tests passed | Compile-check only | No direct build against Core on either OS |
-| Error/cancellation/incremental TTS | Cross-process `busy`, `timeout`, active/external `cancelled`, and early-chunk regressions passed | Compile-check only | Direct-child cleanup only; no physical playback cancellation |
+| Canonical contract and JSONL process transport | 51 default library tests + 11 process integration tests passed | Compile-check only | No direct build against Core on either OS |
+| Error/cancellation/incremental TTS | Cross-process `busy`, `timeout`, active/external `cancelled`, early-chunk, and descendant-tree regressions passed | Compile-check only | Linux process groups passed; Windows Job Objects and physical playback cancellation are unverified |
 | TinyASR worker | Real English/French inference; 40 measured trials over four clips per language, zero errors | MSVC compile-check only | No Windows inference, SIMD validation, or owner-CPU measurement |
 | eSpeak NG worker | Real non-silent English/French synthesis; 40 measured trials and canonical streaming test passed | MSVC compile-check only | Robotic voice; no Windows synthesis/playback/listening test |
 | Rustpotter adapter | Compiled; no real wake model inference | MSVC compile-check only | No wake accuracy or idle-CPU measurement |
@@ -56,7 +58,7 @@ Result: `alsa-sys 0.4.0` build script failed because `pkg-config`/ALSA metadata 
 - eSpeak NG data extraction paths, non-ASCII Windows profile paths, temporary-file ACLs, voice loading, incremental synthesis, and playback.
 - Rustpotter's old Candle dependency stack and `half = 2.4.1` pin under MSVC; real wake-model behavior remains untested.
 - FLAC/Ogg Opus decoding and path handling on Windows; pure-Rust compilation is not codec conformance evidence.
-- Native `.exe` resolution, process-tree cancellation, output ACLs, and temporary cleanup. Unix mode `0700` is not a Windows ACL test; Windows Job Objects/process groups remain required for hard process-tree cancellation.
+- Native `.exe` resolution, output ACLs, and temporary cleanup. Unix mode `0700` is not a Windows ACL test. Job Object assignment, nested-job restrictions, kill-on-close behavior, linking, and descendant termination require native Windows runtime tests.
 - CPU-first behavior on AMD. No NVIDIA CUDA assumption is made. Vulkan/DirectML/ROCm support is provider/build-specific and unverified.
 - Process-tree private commit, working set, shared GPU memory, dedicated VRAM, idle CPU, and gaming impact. Linux RSS values do not satisfy these Windows measurements.
 - GPL worker/model packaging and missing upstream notices, libopus notices, model/voice redistribution rights, and binary-specific SBOMs.
@@ -85,7 +87,7 @@ cargo build --locked --release
 cargo test --locked
 ```
 
-Expected: each Cargo command exits with code 0; every default voice test suite reports `test result: ok`; the TinyASR real-asset integration test remains `ignored` unless explicit test assets are supplied; the eSpeak worker's bundled-data test may run without a model download. No audio device is opened by the default voice tests. Any failure must be recorded rather than relabelled as a pass.
+Expected: each Cargo command exits with code 0; every default voice test suite reports `test result: ok`, including all 11 process integration tests and their six descendant-tree cases; the TinyASR real-asset integration test remains `ignored` unless explicit test assets are supplied; the eSpeak worker's bundled-data test may run without a model download. No audio device is opened by the default voice tests. Any failure must be recorded rather than relabelled as a pass.
 
 ### 2. Verify the explicitly installed models
 

@@ -10,6 +10,28 @@ Date: 2026-12-20
 
 No work was done on `main`, no existing branch was overwritten, no force-push/merge was performed, and no Core/PR #13 or PR #15 file was modified. Approved pinned models/clips and locked Cargo dependencies were downloaded during the follow-up; all models, clips and generated media remain in ignored `target/` storage, not Git. No system package was installed.
 
+## Follow-up: French accuracy and process-tree cleanup
+
+### French settings investigation
+
+The same eight pinned clips and GPL-pinned models were used for every comparison. Finished beams 1/4/8/16 and streaming beam/`low_cpu`/`decode_rtf` variants were screened, followed by five measured repetitions plus one excluded warmup for the baseline and strongest challenger. No alternate model was validated because the upstream inventory API was rate-limited after one retry.
+
+| Metric | Before: finished beam 4 | Challenger: streaming beam 1, low CPU |
+|---|---:|---:|
+| French mean WER | 0.179960 | 0.167460 |
+| French exact-match rate | 0 | 0 |
+| French wall p50 / p95 | 614.777 / 849.076 ms | 1,664.638 / 2,717.066 ms |
+| Overall mean WER | 0.117758 | 0.111508 |
+| Sampled CPU total, 40 trials | 26,260 ms | 71,140 ms |
+
+The small WER movement changes only one clip from 0.25 to 0.20; principal proper-name errors remain and exact match does not improve. **The default remains finished beam 4 with two threads.** Streaming now exposes `--low-cpu true|false` and `--decode-rtf <positive-finite>` with unchanged defaults (`true`, `0.1`) for further evaluation. Full evidence and per-clip transcripts are in [the French accuracy report](JARVIS-VOICE-FRENCH-ACCURACY.md) and `benchmarks/voice/results/french-*.json`.
+
+### Process-tree cleanup
+
+`services/voice/src/process_tree.rs` is now shared by canonical connections and legacy one-shot adapters. Unix workers start in dedicated process groups and cleanup signals the group; Windows workers use Job Objects with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, followed by direct-child kill/wait as a fallback. Normal process exit and connection drop are covered as well as cancellation and timeout.
+
+Eleven process integration tests now include six descendant-tree cases spanning canonical cancellation/timeout/drop and legacy cancellation/timeout/normal exit. **All 11 passed on Linux**, and no fixture processes remained afterward. The same tests compile for MSVC; Windows Job Object runtime behavior, nested-job restrictions, and linking remain unverified. `windows-sys 0.61.2` and transitive `windows-link 0.2.1` license texts were added to the preserved notices.
+
 ## Actual implementation
 
 ### Voice pipeline and real providers
@@ -34,10 +56,10 @@ The default `lyfe-voice` crate no longer has `tinyasr-provider` or `espeak-ng-pr
 - `JARVIS-VOICE-CONTRACT 1` protocol and request-ID validation;
 - canonical commands/events/errors over JSONL, with a 16 MiB frame cap;
 - immediate streaming-event forwarding and per-response flushes;
-- request deadlines, external cancellation, direct-child kill/wait, and partial-spawn cleanup;
+- request deadlines, external cancellation, process-tree kill/wait, and partial-spawn cleanup;
 - explicit one-shot worker modes for the existing file demo/benchmark adapters.
 
-Provider stdio is not authenticated general Core IPC, a sandbox, or hard process-tree cancellation.
+Provider stdio is not authenticated general Core IPC or a sandbox; native Windows process-tree behavior remains unverified.
 
 ### Canonical Core contract and closed boundary gaps
 
@@ -52,7 +74,7 @@ Closed voice-side gaps:
 - `TtsProvider::synthesize_streaming` and `ChunkConverter` incrementally convert/resample PCM. Complete-only providers retain a one-chunk fallback.
 - The eSpeak canonical worker flushes each chunk. A delayed-worker regression proves first audio arrives at least 300 ms before a later chunk; another regression checks sample equivalence with complete synthesis.
 
-Direct Core compilation, actual `CancelToken`/`CoreError` adaptation, duplicate-final tracking, per-session Core callback serialization, concurrent cancellation/barge-in, authenticated IPC, hard process-tree cleanup and physical playback stop remain open. Incremental worker chunks are not a physical first-audio measurement.
+Direct Core compilation, actual `CancelToken`/`CoreError` adaptation, duplicate-final tracking, per-session Core callback serialization, concurrent cancellation/barge-in, authenticated IPC, native Windows process-tree verification and physical playback stop remain open. Incremental worker chunks are not a physical first-audio measurement.
 
 ### Reproducible evaluation and packaging
 
@@ -76,8 +98,9 @@ Direct Core compilation, actual `CancelToken`/`CoreError` adaptation, duplicate-
 | Command / check | Final result |
 |---|---|
 | Default `cargo build --locked --all-targets` and `cargo check --locked --all-targets` | Passed |
-| Default `cargo test --locked --all-targets` | **51 library + 5 process integration tests passed; 0 failed** |
-| `cargo test --locked --all-targets --features corpus-codecs,rustpotter-provider` | **52 library + 5 process integration tests passed; 0 failed** |
+| Default `cargo test --locked --all-targets` | **51 library + 11 process integration tests passed; 0 failed** |
+| `cargo test --locked --all-targets --features corpus-codecs,rustpotter-provider` | **52 library + 11 process integration tests passed; 0 failed** |
+| `cargo test --locked --test process_contract -- --test-threads=1` | **11 passed**, including six worker → child → grandchild cleanup cases; no fixture processes remained |
 | TinyASR worker `cargo test --locked --all-targets` | Passed; real-asset test ignored without explicit assets |
 | TinyASR real canonical test with explicit pinned model/VAD/audio | **Passed** from `services/voice-tinyasr` using `../../target/...` paths; an initial root-relative invocation failed with `Disconnected` because the test working directory resolves those paths differently |
 | eSpeak worker `cargo test --locked --all-targets` | **2 provider + 1 real canonical streaming test passed** |
@@ -91,6 +114,7 @@ Direct Core compilation, actual `CancelToken`/`CoreError` adaptation, duplicate-
 | `benchmarks/voice/fetch-assets.sh` | Passed; all model/eight clip hashes verified, and all six new clips were forcibly re-downloaded identically from their pinned row offsets |
 | `benchmarks/voice/generate-inventory.sh` | Passed; three trees/SBOMs regenerated; default GPL scan empty and SBOM local-path scan empty |
 | `bash -n benchmarks/voice/fetch-assets.sh benchmarks/voice/generate-inventory.sh` | Passed |
+| `sha256sum --check SHA256SUMS` in `services/voice/notices` | All 25 preserved files passed, including new Windows dependency notices |
 | PR #15 Windows CI dispatch | **Blocked before a run was created**: `gh workflow run rust.yml --repo heylyfe/LyfeOS --ref claude/project-thread-1b0zvk` returned `HTTP 403: Resource not accessible by integration`; this session lacks Actions dispatch permission and did not retry or use another route |
 | `cargo fmt --all -- --check` | Not run: `rustfmt` component is not installed |
 | `cargo clippy --version` | Not available: `cargo-clippy` component is not installed |
@@ -133,11 +157,11 @@ Full evidence: [linux-synthetic-self-test.json](../benchmarks/voice/results/linu
 
 ## Files changed
 
-- Default crate: `services/voice/Cargo.toml`, `Cargo.lock`, `README.md`, `src/audio.rs`, `src/asr/mod.rs`, `src/tts.rs`, `src/benchmark.rs`, `src/core_contract.rs`, `src/core_contract/{asr,tts,process}.rs`, `src/bin/{voice-bench,voice-demo,voice-mock-worker}.rs`, and `tests/process_contract.rs`.
+- Default crate: `services/voice/Cargo.toml`, `Cargo.lock`, `README.md`, `src/audio.rs`, `src/asr/mod.rs`, `src/tts.rs`, `src/benchmark.rs`, `src/core_contract.rs`, `src/core_contract/{asr,tts,process}.rs`, `src/{process,process_tree}.rs`, `src/bin/{voice-bench,voice-demo,voice-mock-worker}.rs`, `tests/process_contract.rs`, and `notices/`.
 - Removed from the default crate after moving implementations: `src/asr/tinyasr.rs` and `src/tts/espeak.rs`.
 - New separate GPL workers: `services/voice-tinyasr/{Cargo.toml,Cargo.lock,src/*,tests/*}` and `services/voice-espeak/{Cargo.toml,Cargo.lock,src/*,tests/*}`.
-- Benchmark/assets/evidence: `benchmarks/voice/{README.md,example.config.json,real-speech.config.json,real-speech.corpus.json,fetch-assets.sh,generate-inventory.sh}`, default/worker dependency trees and SBOMs, and regenerated `results/linux-real-speech.json`.
-- Documentation: `JARVIS-VOICE-API-v1.md`, `JARVIS-VOICE-COMPATIBILITY-pr13.md`, `JARVIS-VOICE-DEPENDENCIES.md`, `JARVIS-VOICE-SECURITY.md`, `JARVIS-VOICE-TECHNOLOGIES.md`, `JARVIS-VOICE-WINDOWS.md`, and this report.
+- Benchmark/assets/evidence: `benchmarks/voice/{README.md,example.config.json,real-speech.config.json,real-speech.corpus.json,fetch-assets.sh,generate-inventory.sh}`, default/worker dependency trees and SBOMs, regenerated `results/linux-real-speech.json`, and new `french-*.config.json` / `results/french-*.json` comparisons.
+- Documentation: `JARVIS-VOICE-API-v1.md`, `JARVIS-VOICE-COMPATIBILITY-pr13.md`, `JARVIS-VOICE-DEPENDENCIES.md`, `JARVIS-VOICE-FRENCH-ACCURACY.md`, `JARVIS-VOICE-SECURITY.md`, `JARVIS-VOICE-TECHNOLOGIES.md`, `JARVIS-VOICE-WINDOWS.md`, and this report.
 
 ## Licensing and Windows status
 
@@ -148,7 +172,7 @@ Windows evidence is **MSVC compile-check only** until the native CI/run checklis
 ## Known limitations
 
 - No direct Core build/acceptance, authenticated IPC, physical stop, duplicate-final tracker or real Core retention audit.
-- Canonical cancellation is limited by `&mut self` and provider cooperation; actual concurrent barge-in/playback stop and confirmation cancellation remain open. Process cleanup kills only the direct child.
+- Canonical cancellation is limited by `&mut self` and provider cooperation; actual concurrent barge-in/playback stop and confirmation cancellation remain open. Linux process-tree cleanup passed; Windows Job Object runtime behavior is unverified.
 - Incremental canonical TTS exists, but natural TTS, physical first-audio latency, intelligibility and listening quality were not evaluated; the recorded real benchmark uses one-shot complete calls.
 - No real wake model, FAR/FRR, idle-CPU or physical microphone test.
 - Eight-clip real ASR evidence is not representative; French errors are substantial on some clips. GPU metrics were not collected.
@@ -160,10 +184,10 @@ Windows evidence is **MSVC compile-check only** until the native CI/run checklis
 ## Next actions
 
 1. Run the PR #15 Windows CI job and the owner's native checklist; fix actual Windows build/test/device failures without enabling GPU, Python, hardware, or model downloads in CI.
-2. Core owner reviews the canonical contract; build both crates together and connect actual cancellation/errors, session ordering, duplicate finals and UI events.
-3. Expand the licensed English/French corpus across more speakers, noise, accents and technical commands; investigate the observed French errors and benchmark streaming TinyASR/a real wake model with FAR/FRR.
+2. Leave Core crate wiring to the separate integration thread; this branch supplies the canonical contract and process evidence without modifying Core.
+3. Expand the licensed English/French corpus across more speakers, noise, accents and technical commands; compare a licensed pinned alternate French model/codec rather than further beam tuning, and benchmark a real wake model with FAR/FRR.
 4. Evaluate natural streaming TTS alternatives against eSpeak using licensed voices and true first-audio/cancellation/physical-playback measurements.
 5. Resolve GPL/source obligations and missing upstream/asset notices; produce binary-specific SBOMs before distribution.
-6. Add authenticated per-user IPC, a physical stop, concurrent barge-in, hard process-tree cancellation and resource-pressure model unloading.
+6. Add authenticated per-user IPC, a physical stop, concurrent barge-in and resource-pressure model unloading; verify the implemented process-tree cleanup in native Windows tests.
 
 Issue `#12` and production readiness are not claimed as completed by this voice milestone.

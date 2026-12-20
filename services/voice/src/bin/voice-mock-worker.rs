@@ -6,6 +6,9 @@ use lyfe_voice::core_contract::{
 };
 use lyfe_voice::error::{VoiceError, VoiceResult};
 use lyfe_voice::tts::{TtsCapabilities, TtsProvider};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -52,9 +55,36 @@ impl TtsProvider for DelayedTts {
     }
 }
 
+fn descendant_pid_file(base: &Path, depth: usize) -> PathBuf {
+    let mut path = base.as_os_str().to_os_string();
+    path.push(format!(".{depth}.pid"));
+    PathBuf::from(path)
+}
+
+fn spawn_descendant(base: &Path, depth: usize) -> VoiceResult<Option<Child>> {
+    if depth == 0 {
+        return Ok(None);
+    }
+    let child = Command::new(std::env::current_exe()?)
+        .arg("--descendant")
+        .arg("--tree-depth")
+        .arg((depth - 1).to_string())
+        .arg("--pid-file")
+        .arg(descendant_pid_file(base, depth))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    Ok(Some(child))
+}
+
 fn run() -> VoiceResult<()> {
     let mut mode = None;
     let mut delay_ms = 0;
+    let mut startup_delay_ms = 0;
+    let mut descendant = false;
+    let mut tree_depth = 0_usize;
+    let mut pid_file: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -67,9 +97,57 @@ fn run() -> VoiceResult<()> {
                     .parse()
                     .map_err(|_| VoiceError::InvalidConfig("invalid delay".to_string()))?;
             }
+            "--startup-delay-ms" => {
+                startup_delay_ms = args
+                    .next()
+                    .ok_or_else(|| VoiceError::InvalidConfig("missing startup delay".to_string()))?
+                    .parse()
+                    .map_err(|_| VoiceError::InvalidConfig("invalid startup delay".to_string()))?;
+            }
+            "--descendant" => descendant = true,
+            "--tree-depth" => {
+                tree_depth = args
+                    .next()
+                    .ok_or_else(|| VoiceError::InvalidConfig("missing tree depth".to_string()))?
+                    .parse()
+                    .map_err(|_| VoiceError::InvalidConfig("invalid tree depth".to_string()))?;
+            }
+            "--pid-file" => {
+                pid_file = Some(PathBuf::from(args.next().ok_or_else(|| {
+                    VoiceError::InvalidConfig("missing PID file".to_string())
+                })?));
+            }
+            "--input" | "--output" => {
+                args.next().ok_or_else(|| {
+                    VoiceError::InvalidConfig("missing adapter path".to_string())
+                })?;
+            }
             _ => return Err(VoiceError::InvalidConfig("unknown worker argument".to_string())),
         }
     }
+    if tree_depth > 8
+        || (tree_depth > 0 && pid_file.is_none())
+        || (descendant && pid_file.is_none())
+    {
+        return Err(VoiceError::InvalidConfig(
+            "tree depth must be at most 8 and require a PID file".to_string(),
+        ));
+    }
+    if descendant {
+        let pid_file = pid_file.expect("validated PID file");
+        fs::write(&pid_file, format!("{}\n", std::process::id()))?;
+        let _child = spawn_descendant(&pid_file, tree_depth)?;
+        std::thread::sleep(Duration::from_secs(60));
+        return Ok(());
+    }
+    let _tree_child = match &pid_file {
+        Some(path) => {
+            fs::write(path, format!("{}\n", std::process::id()))?;
+            spawn_descendant(path, tree_depth)?
+        }
+        None => None,
+    };
+    std::thread::sleep(Duration::from_millis(startup_delay_ms));
     match mode {
         Some("asr") => {
             let provider = Arc::new(MockAsrProvider::new(

@@ -4,7 +4,7 @@ use lyfe_voice::contract::Language;
 use lyfe_voice::core_contract::{ContractSpeechToText, run_asr_stdio_worker};
 use lyfe_voice::error::{VoiceError, VoiceResult};
 use lyfe_voice::vad::{AudioSegment, SegmentEndReason};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use voice_tinyasr_worker::{TinyAsrDecodeMode, TinyAsrProvider};
 
@@ -15,6 +15,8 @@ struct Config {
     threads: usize,
     beam: usize,
     decode_mode: TinyAsrDecodeMode,
+    low_cpu: bool,
+    decode_rtf: f32,
     one_shot: bool,
     input: Option<PathBuf>,
     language: Option<Language>,
@@ -29,6 +31,8 @@ impl Default for Config {
             threads: 2,
             beam: 4,
             decode_mode: TinyAsrDecodeMode::Streaming,
+            low_cpu: true,
+            decode_rtf: 0.1,
             one_shot: false,
             input: None,
             language: None,
@@ -71,6 +75,27 @@ fn parse_args() -> VoiceResult<Config> {
                     }
                 }
             }
+            "--low-cpu" => {
+                config.low_cpu = match value("--low-cpu")?.as_str() {
+                    "true" => true,
+                    "false" => false,
+                    _ => {
+                        return Err(VoiceError::InvalidConfig(
+                            "--low-cpu must be true or false".to_string(),
+                        ))
+                    }
+                }
+            }
+            "--decode-rtf" => {
+                config.decode_rtf = value("--decode-rtf")?
+                    .parse()
+                    .map_err(|_| VoiceError::InvalidConfig("invalid decode RTF".to_string()))?;
+                if !config.decode_rtf.is_finite() || config.decode_rtf <= 0.0 {
+                    return Err(VoiceError::InvalidConfig(
+                        "decode RTF must be finite and positive".to_string(),
+                    ));
+                }
+            }
             "--one-shot" => config.one_shot = true,
             "--input" => config.input = Some(PathBuf::from(value("--input")?)),
             "--language" => {
@@ -104,26 +129,23 @@ fn parse_args() -> VoiceResult<Config> {
     Ok(config)
 }
 
-fn make_provider(config: &Config) -> VoiceResult<Arc<dyn AsrProvider>> {
-    let english: Arc<dyn AsrProvider> = Arc::new(
+fn load_provider(config: &Config, model: &Path) -> VoiceResult<Arc<dyn AsrProvider>> {
+    Ok(Arc::new(
         TinyAsrProvider::load(
-            config.model.as_ref().expect("validated model"),
+            model,
             config.vad.as_ref().expect("validated VAD"),
             config.threads,
             config.beam,
         )?
-        .with_decode_mode(config.decode_mode),
-    );
+        .with_decode_mode(config.decode_mode)
+        .with_streaming_options(config.low_cpu, config.decode_rtf)?,
+    ))
+}
+
+fn make_provider(config: &Config) -> VoiceResult<Arc<dyn AsrProvider>> {
+    let english = load_provider(config, config.model.as_ref().expect("validated model"))?;
     if let Some(french_model) = &config.french_model {
-        let french: Arc<dyn AsrProvider> = Arc::new(
-            TinyAsrProvider::load(
-                french_model,
-                config.vad.as_ref().expect("validated VAD"),
-                config.threads,
-                config.beam,
-            )?
-            .with_decode_mode(config.decode_mode),
-        );
+        let french = load_provider(config, french_model)?;
         return Ok(Arc::new(LanguageAsrRouter::new(vec![
             (Language::English, english),
             (Language::French, french),
