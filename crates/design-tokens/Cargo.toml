@@ -1,0 +1,9 @@
+[package]
+name = "design-tokens"
+version = "0.1.0"
+edition = "2021"
+description = "Framework-neutral LyfeOS design tokens: canonical JSON plus a Rust reader with WCAG contrast checks"
+publish = false
+
+[dependencies]
+serde_json = "1"
