@@ -2,7 +2,7 @@
 
 ## Status
 
-The Windows backend is implemented behind `ProcessRenderer` and compile-checked for `x86_64-pc-windows-msvc`. **It has not been executed on Windows in the Linux build sandbox.** Do not treat the compile-check as a security validation. The owner must complete the runbook below on her Windows 11 PC before Preview opens untrusted files there.
+The Windows backend is implemented behind `ProcessRenderer`, compile-checked for `x86_64-pc-windows-msvc`, and exercised by the PR-local `windows-latest` workflow. PR #23 records the observed CI results. Neither the compile-check nor CI is a substitute for security validation on the owner's physical Windows 11 PC. The owner must complete the runbook below before Preview opens untrusted files there.
 
 Any API, privilege, job-assignment, WFP, token, or self-test failure returns `SandboxUnavailable` or a worker error. Preview must fail closed; do not add an unsandboxed fallback and do not run the whole app elevated as a workaround.
 
@@ -21,7 +21,7 @@ Each open or page navigation creates a fresh worker using the existing protocol 
 3. The parent creates a restricted/LUA token with `DISABLE_MAX_PRIVILEGE | LUA_TOKEN` and marks the built-in Administrators SID deny-only where present. It does **not** use `SANDBOX_INERT` or bypass AppLocker.
 4. `CreateProcessAsUserW` starts the worker **suspended** with the restricted primary token, the Job Object supplied through `PROC_THREAD_ATTRIBUTE_JOB_LIST`, and `PROCESS_CREATION_CHILD_PROCESS_RESTRICTED`.
 5. `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` allows exactly three inherited handles: worker stdin, worker stdout, and `NUL` for stderr. No Explorer pipe, user-file handle, job handle, token handle, or arbitrary inheritable handle is included. The environment contains only `SYSTEMROOT`; the working directory is the worker's install directory.
-6. Before the first resume, the parent verifies job membership and queries the exact memory, CPU, active-process, and UI limits. The worker then re-queries its current job and token, checks that it is not elevated, preloads trusted fonts, and applies child-process and extension-point-disable mitigations before reading untrusted input.
+6. Before the first resume, the parent verifies job membership and queries the exact memory, CPU, active-process, and UI limits. The worker then re-queries its current job and token, checks that it is not elevated, preloads trusted in-memory fonts for SVG requests only, and applies child-process and extension-point-disable mitigations before reading untrusted input.
 7. The existing parent wall-clock timeout terminates and reaps the whole job. Closing the parent handles also kills the job and removes dynamic WFP rules.
 
 Unsafe Win32 FFI is confined to `src/windows_sandbox/`; the rest of the crate denies unsafe code. `windows-sys` 0.52.0 is exact-pinned under MIT OR Apache-2.0.

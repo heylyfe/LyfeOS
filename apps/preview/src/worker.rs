@@ -109,7 +109,7 @@ impl ProcessRenderer {
                 "request header exceeds 4096 bytes".to_string(),
             ));
         }
-        let arguments = worker_arguments(options, None);
+        let arguments = worker_arguments(options, kind, None);
         let SpawnedWorker {
             mut child,
             mut stdin,
@@ -320,6 +320,7 @@ struct WorkerArgs {
     cpu_seconds: u64,
     self_test: bool,
     network_target: Option<SocketAddr>,
+    svg_fonts: bool,
 }
 
 pub fn worker_main() -> i32 {
@@ -343,7 +344,11 @@ pub fn worker_main() -> i32 {
             return 2;
         }
     };
-    if let Err(error) = crate::sandbox::initialize(arguments.memory_bytes, arguments.cpu_seconds) {
+    if let Err(error) = crate::sandbox::initialize(
+        arguments.memory_bytes,
+        arguments.cpu_seconds,
+        arguments.svg_fonts,
+    ) {
         if arguments.self_test {
             println!("sandbox initialization failed: {error}");
         } else {
@@ -367,7 +372,7 @@ pub fn worker_main() -> i32 {
             }
         };
     }
-    match run_worker() {
+    match run_worker(arguments.svg_fonts) {
         Ok(()) => 0,
         Err(error) => {
             eprintln!("{error}");
@@ -381,6 +386,7 @@ fn parse_args(arguments: &[String]) -> Result<WorkerArgs, String> {
     let mut cpu = None;
     let mut self_test = false;
     let mut network_target = None;
+    let mut svg_fonts = false;
     let mut arguments = arguments.iter();
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
@@ -405,6 +411,7 @@ fn parse_args(arguments: &[String]) -> Result<WorkerArgs, String> {
                 );
             }
             "--self-test" => self_test = true,
+            "--svg-fonts" => svg_fonts = true,
             "--network-target" => {
                 let value = arguments
                     .next()
@@ -423,16 +430,24 @@ fn parse_args(arguments: &[String]) -> Result<WorkerArgs, String> {
         cpu_seconds: cpu.ok_or_else(|| "missing CPU limit".to_string())?,
         self_test,
         network_target,
+        svg_fonts,
     })
 }
 
-fn worker_arguments(options: &PreviewOptions, network_target: Option<SocketAddr>) -> Vec<String> {
+fn worker_arguments(
+    options: &PreviewOptions,
+    kind: PreviewKind,
+    network_target: Option<SocketAddr>,
+) -> Vec<String> {
     let mut arguments = vec![
         "--memory-limit".to_string(),
         options.max_worker_memory_bytes.to_string(),
         "--cpu-seconds".to_string(),
         options.worker_cpu_seconds.to_string(),
     ];
+    if kind == PreviewKind::Svg {
+        arguments.push("--svg-fonts".to_string());
+    }
     if let Some(target) = network_target {
         arguments.push("--self-test".to_string());
         arguments.push("--network-target".to_string());
@@ -446,7 +461,7 @@ fn parent_self_test() -> Result<(), PreviewError> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     listener.set_nonblocking(true)?;
     let target = listener.local_addr()?;
-    let arguments = worker_arguments(&options, Some(target));
+    let arguments = worker_arguments(&options, PreviewKind::Text, Some(target));
     let worker_path = std::env::current_exe()?;
     let SpawnedWorker {
         mut child,
@@ -487,10 +502,20 @@ fn parent_self_test() -> Result<(), PreviewError> {
     }
 }
 
-fn run_worker() -> Result<(), PreviewError> {
+fn validate_font_mode(kind: PreviewKind, svg_fonts: bool) -> Result<(), PreviewError> {
+    if (kind == PreviewKind::Svg) != svg_fonts {
+        return Err(PreviewError::WorkerProtocol(
+            "worker font mode does not match the request kind".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn run_worker(svg_fonts: bool) -> Result<(), PreviewError> {
     let stdin = std::io::stdin();
     let mut stdin = stdin.lock();
     let (kind, page, options, input) = read_request(&mut stdin)?;
+    validate_font_mode(kind, svg_fonts)?;
     let response = WorkerResponse {
         result: preview_bytes_page(kind, &input, page, &options).map_err(|error| error.to_string()),
     };
@@ -599,5 +624,31 @@ mod tests {
         assert!(matches!(result, Err(PreviewError::Cancelled)));
         assert!(started.elapsed() < Duration::from_secs(2));
         assert!(child.try_wait().unwrap().is_some());
+    }
+}
+
+#[cfg(test)]
+mod argument_tests {
+    use super::*;
+
+    #[test]
+    fn svg_font_flag_is_only_added_for_svg() {
+        let options = PreviewOptions::default();
+        assert!(!worker_arguments(&options, PreviewKind::Text, None)
+            .iter()
+            .any(|argument| argument == "--svg-fonts"));
+        assert!(worker_arguments(&options, PreviewKind::Svg, None)
+            .iter()
+            .any(|argument| argument == "--svg-fonts"));
+        let arguments = worker_arguments(&options, PreviewKind::Svg, None);
+        assert!(parse_args(&arguments).unwrap().svg_fonts);
+    }
+
+    #[test]
+    fn request_kind_must_match_font_mode() {
+        assert!(validate_font_mode(PreviewKind::Svg, true).is_ok());
+        assert!(validate_font_mode(PreviewKind::Text, false).is_ok());
+        assert!(validate_font_mode(PreviewKind::Svg, false).is_err());
+        assert!(validate_font_mode(PreviewKind::Text, true).is_err());
     }
 }

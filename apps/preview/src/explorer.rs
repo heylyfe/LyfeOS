@@ -215,9 +215,19 @@ mod tests {
     use super::*;
 
     fn open_json(version: u32) -> String {
-        format!(
-            "{{\"version\":{version},\"request\":{{\"type\":\"open\",\"request_id\":1,\"generation\":2,\"file\":{{\"path\":\"/tmp/a.txt\",\"size\":3,\"modified_unix_ms\":4}}}}}}"
-        )
+        serde_json::to_string(&ExplorerEnvelope {
+            version,
+            request: ExplorerRequest::Open {
+                request_id: 1,
+                generation: 2,
+                file: FileIdentity {
+                    path: std::env::temp_dir().join("a.txt"),
+                    size: 3,
+                    modified_unix_ms: 4,
+                },
+            },
+        })
+        .unwrap()
     }
 
     #[test]

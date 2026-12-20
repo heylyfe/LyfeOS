@@ -4,13 +4,13 @@ use crate::{
 };
 use image::{DynamicImage, ImageReader, Limits};
 use resvg::{tiny_skia, usvg};
+#[cfg(not(target_os = "windows"))]
 use std::collections::HashSet;
 use std::io::Cursor;
 use std::sync::{Arc, OnceLock};
 
 static SVG_FONTS: OnceLock<Arc<fontdb::Database>> = OnceLock::new();
 
-#[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(crate) fn initialize_svg_fonts() {
     let _ = svg_fonts();
 }
@@ -67,6 +67,21 @@ fn raster_preview(
     thumbnail_preview(format, width, height, thumbnail)
 }
 
+fn validate_explicit_dimensions(
+    document: &roxmltree::Document,
+    options: &PreviewOptions,
+) -> Result<(), PreviewError> {
+    let root = document.root_element();
+    for value in [root.attribute("width"), root.attribute("height")] {
+        if let Some(value) = value.and_then(|value| value.parse::<f32>().ok()) {
+            if value.is_finite() && value > options.max_image_dimension as f32 {
+                return Err(PreviewError::LimitExceeded("image dimension cap"));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn svg_preview(
     bytes: &[u8],
     options: &PreviewOptions,
@@ -83,6 +98,10 @@ fn svg_preview(
     )
     .map_err(|error| PreviewError::InvalidData(format!("invalid SVG XML: {error}")))?;
     deadline.check()?;
+    validate_explicit_dimensions(&document, options)?;
+    let remaining = deadline.remaining();
+    initialize_svg_fonts();
+    let deadline = Deadline::new(remaining);
 
     let parse_options = usvg::Options {
         resources_dir: None,
@@ -154,36 +173,52 @@ fn svg_preview(
 }
 
 fn svg_fonts() -> Arc<fontdb::Database> {
-    Arc::clone(SVG_FONTS.get_or_init(|| {
-        let mut scanned = fontdb::Database::new();
-        scan_trusted_fonts(&mut scanned);
-        let mut paths = HashSet::new();
-        for face in scanned.faces() {
-            if let Some((fontdb::Source::File(path), _)) = scanned.face_source(face.id) {
-                paths.insert(path);
-            }
-        }
-        let mut database = fontdb::Database::new();
-        for path in paths {
-            if let Ok(data) = std::fs::read(path) {
-                database.load_font_data(data);
-            }
-        }
-        Arc::new(database)
-    }))
+    Arc::clone(SVG_FONTS.get_or_init(build_svg_fonts))
 }
 
+#[cfg(target_os = "windows")]
+fn build_svg_fonts() -> Arc<fontdb::Database> {
+    let mut database = fontdb::Database::new();
+    if let Some(root) = std::env::var_os("SYSTEMROOT") {
+        let directory = std::path::PathBuf::from(root).join("Fonts");
+        if let Ok(entries) = std::fs::read_dir(directory) {
+            for entry in entries.flatten() {
+                if entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                    if let Ok(data) = std::fs::read(entry.path()) {
+                        database.load_font_data(data);
+                    }
+                }
+            }
+        }
+    }
+    Arc::new(database)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn build_svg_fonts() -> Arc<fontdb::Database> {
+    let mut scanned = fontdb::Database::new();
+    scan_trusted_fonts(&mut scanned);
+    let mut paths = HashSet::new();
+    for face in scanned.faces() {
+        if let Some((fontdb::Source::File(path), _)) = scanned.face_source(face.id) {
+            paths.insert(path);
+        }
+    }
+    let mut database = fontdb::Database::new();
+    for path in paths {
+        if let Ok(data) = std::fs::read(path) {
+            database.load_font_data(data);
+        }
+    }
+    Arc::new(database)
+}
+
+#[cfg(not(target_os = "windows"))]
 fn scan_trusted_fonts(database: &mut fontdb::Database) {
     #[cfg(target_os = "linux")]
     {
         database.load_fonts_dir("/usr/share/fonts");
         database.load_fonts_dir("/usr/local/share/fonts");
-    }
-    #[cfg(target_os = "windows")]
-    {
-        if let Some(root) = std::env::var_os("SYSTEMROOT") {
-            database.load_fonts_dir(std::path::PathBuf::from(root).join("Fonts"));
-        }
     }
     #[cfg(target_os = "macos")]
     {
@@ -267,5 +302,25 @@ fn map_format(format: image::ImageFormat) -> Result<ImageFormat, PreviewError> {
         other => Err(PreviewError::UnsupportedFormat(format!(
             "image format {other:?} is disabled"
         ))),
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_fonts_are_present_and_loaded_into_memory() {
+        let database = build_svg_fonts();
+        assert!(
+            database.faces().next().is_some(),
+            "Windows trusted font directory contained no usable fonts"
+        );
+        for face in database.faces() {
+            assert!(matches!(
+                database.face_source(face.id),
+                Some((fontdb::Source::Binary(_), _))
+            ));
+        }
     }
 }
