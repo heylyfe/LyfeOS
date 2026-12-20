@@ -1,0 +1,23 @@
+[package]
+name = "sandbox-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Sandbox policy model, launcher trait, audit log and emergency stop for LyfeOS (P3). Works on every Windows edition; no Pro-only features."
+
+[lib]
+name = "sandbox_core"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "=1.0.210", features = ["derive"] }
+serde_json = "=1.0.128"
+sha2 = "=0.10.9"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.59.0", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }

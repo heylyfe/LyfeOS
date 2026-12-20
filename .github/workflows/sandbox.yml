@@ -1,0 +1,61 @@
+# Sandbox core (apps/sandbox).
+#
+# The Windows MSVC build and test run in the main Rust matrix
+# (.github/workflows/rust.yml, "Sandbox core", windows-latest). This workflow
+# adds what that matrix does not cover: the Linux fake-backed tests, and a
+# type check of the Windows backend for the MSVC target from Linux, so a
+# Windows-only compile error shows up even when the Windows job is queued.
+# No GPU, no network services, no Python, no administrator steps.
+
+name: Sandbox
+
+on:
+  push:
+    branches: [vibe/main]
+    paths:
+      - 'apps/sandbox/**'
+      - '.github/workflows/sandbox.yml'
+  pull_request:
+    paths:
+      - 'apps/sandbox/**'
+      - 'docs/sandbox/**'
+      - '.github/workflows/sandbox.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sandbox-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  linux-and-msvc-check:
+    name: Linux tests and MSVC type check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/sandbox
+    steps:
+      - name: Check out this ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+          rustup target add x86_64-pc-windows-msvc
+      - name: Format
+        run: cargo fmt --check
+      - name: Test (Linux, fake launcher)
+        run: cargo test --locked --no-fail-fast
+      - name: Clippy (Linux)
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Type check and clippy for x86_64-pc-windows-msvc
+        run: cargo clippy --locked --all-targets --target x86_64-pc-windows-msvc -- -D warnings
