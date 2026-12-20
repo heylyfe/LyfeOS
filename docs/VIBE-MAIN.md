@@ -253,6 +253,8 @@ Every crate that builds on Linux passed `cargo test --locked`: design tokens, Ar
 | [50653868268](https://github.com/heylyfe/LyfeOS/actions/runs/50653868268) | `e7243f0` | Seventh pass final (plus PR #39/#44 final heads, PR #41/#42 research updates, PR #47): all 26 crate jobs (Audio: 16 tests, Sandbox included) and the hygiene job passed. Sandbox, Terminal (Linux and MSVC) and Automation workflows passed too |
 | [50653895212](https://github.com/heylyfe/LyfeOS/actions/runs/50653895212) | side branch | Preview `9bc3c71` tested alone: failed, so it was not merged (the hygiene failure in that run is expected, since that test branch lists only Preview) |
 | [50655441483](https://github.com/heylyfe/LyfeOS/actions/runs/50655441483) | `b01d888` | Eighth pass (PR #41 meeting mode): all 26 crate jobs (Audio: 24 tests) and the hygiene job passed |
+| [50657280910](https://github.com/heylyfe/LyfeOS/actions/runs/50657280910) | `35bb65e` | Ninth pass, one manual run with `crates: all` (PR #39, #44, #15 updates, PR #49): all 26 crate jobs and the hygiene job passed, including the new feature-enabled test steps for Automation (`test-workers,network-trigger`) and Resource Engine (`network-adapter`) |
+| [50657283155](https://github.com/heylyfe/LyfeOS/actions/runs/50657283155) (Terminal) | `35bb65e` | Ninth pass, started by hand for the PR #44 update: Linux CMake tests and MSVC build and tests passed |
 
 `rustfmt` and `clippy -D warnings` are report-only. In the `92ec409` run, rustfmt reported differences in Archive, Design tokens, Explorer, JARVIS Core, Search, Storage and all three Voice crates; clippy reported lints in Archive, Design tokens, Explorer, Search, Storage and all three Voice crates. Clipboard, Preview and the bridge are clean.
 
