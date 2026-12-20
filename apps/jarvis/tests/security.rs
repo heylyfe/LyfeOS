@@ -82,7 +82,7 @@ fn internal_resolution_keeps_the_verbatim_canonical_path() {
 fn search_results_expose_normalized_unc_paths() {
     let result = SearchResult {
         id: "synthetic:unc".to_string(),
-        title: "Unc fixture".to_string(),
+        title: "Report fixture".to_string(),
         subtitle: "Fixture".to_string(),
         path: Some(PathBuf::from(r"\\?\UNC\server\share\double  space.txt")),
         synthetic: true,
@@ -100,10 +100,15 @@ fn search_results_expose_normalized_unc_paths() {
         .handle_text("find report", &CancelToken::new())
         .unwrap();
     let execution = turn.execution.unwrap();
+    let results = execution.result.data["results"]
+        .as_array()
+        .expect("Search results must be an array");
     assert_eq!(
-        execution.result.data["results"][0]["path"],
-        r"\\server\share\double  space.txt"
+        results.len(),
+        1,
+        "the Report fixture must match the query and return exactly one result"
     );
+    assert_eq!(results[0]["path"], r"\\server\share\double  space.txt");
 }
 
 #[test]
