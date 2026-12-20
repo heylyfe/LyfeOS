@@ -3,14 +3,17 @@
 `vibe/main` is `main` plus all the draft PRs and feature branches from the vibe work, combined with normal merge commits so that everything builds and tests together. Created 2026-12-20 at Marie's request.
 
 - `main` is untouched. Nothing was pushed to, merged into or changed on `main`.
-- The original PRs (#13 to #36) are still open drafts, unchanged. `vibe/main` only reads their branches.
+- The original PRs (#13 to #39) are still open drafts, unchanged. `vibe/main` only reads their branches.
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
-## Status of every open PR (fourth pass, 2026-12-20, vibe/main at `e6dc66c`)
+## Status of every open PR (fifth pass, 2026-12-20, vibe/main at `987bb77`)
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
+| #39 | Isolated automation workers and safe built-ins | `a54b718` | Not yet. Opened during this pass; next pass. |
+| #38 | Settings providers and per-user config | `87b87a8` | Yes. Only its own commit `87b87a8`; its cherry-picked copies of the Settings core and design tokens were dropped for the identical vibe/main copies |
+| #37 | Windows updater swap backend and signing runbooks | `fad4d82` | Yes |
 | #36 | Signed updater core with verified rollback | `e74e9de` | Yes |
 | #35 | Connect Resource Engine to JARVIS residency | `959cca9` | Yes (based on vibe/main; merged last) |
 | #34 | Constrained automation core | `4fcadc1` | Yes |
@@ -24,7 +27,7 @@
 | #26 | Resource Engine design | `5576fce` | Yes |
 | #25 | Packages source core and refresh cache | `f8967d5` | Yes |
 | #24 | UI framework evaluation | `d41979b` | Yes |
-| #23 | Preview: design, isolated workers, Office/SVG, PDF, Windows sandbox | `0187885` | **No.** Merged as `d84a53e`, then reverted in `78d4b08` because it fails on Windows CI ([run 50645586493](https://github.com/heylyfe/LyfeOS/actions/runs/50645586493/job/156276386559)): the two SVG tests still fail, and so do three new PDF worker tests and the sandbox self-test (`parent_self_test_checks_loopback_and_process_lockdown`). vibe/main keeps the earlier Preview head `4f643de`. Fourth pass: no new commits since `0187885`, so it stays out. |
+| #23 | Preview: design, isolated workers, Office/SVG, PDF, Windows sandbox | `0187885` | **No.** Merged as `d84a53e`, then reverted in `78d4b08` because it fails on Windows CI ([run 50645586493](https://github.com/heylyfe/LyfeOS/actions/runs/50645586493/job/156276386559)): the two SVG tests still fail, and so do three new PDF worker tests and the sandbox self-test (`parent_self_test_checks_loopback_and_process_lockdown`). vibe/main keeps the earlier Preview head `4f643de`. Fourth and fifth pass: no new commits since `0187885`, so it stays out. |
 | #22 | Clipboard popup, pins, shared theming | `17ce9ff` | Yes |
 | #21 | Packages spec | `cc2dd93` | Yes |
 | #20 | Storage/Search/Explorer review fixes | `195272a` | Yes |
@@ -98,6 +101,15 @@ Because `78d4b08` reverts a merge, git treats PR #23's earlier commits as alread
 
 No conflicts. Commit `e6dc66c` adds Settings, Automation and Updater to the CI matrix (PR #35 added its own entry). Preview was left out again (see the status table).
 
+### Fifth pass
+
+| # | Source | Branch | Commit merged | Merge commit | Adds |
+|---|---|---|---|---|---|
+| 31 | PR #38 | `vibe/settings-providers-82bd84` | `87b87a8` | `858e9c5` | Settings theme and Clipboard providers, per-user config backend, `crates/clipboard-config` |
+| 32 | PR #37 | `vibe/updater-win32-signing-56ff59` | `fad4d82` | `fdbd9f9` | `apps/updater/swap` (Windows swap backend), `docs/updates/RUNBOOK.md`, `docs/updates/SIGNING.md` |
+
+Commit `987bb77` adds the Updater swap backend and Clipboard config to the CI matrix. The Recovery PR (base vibe/main) had not been opened yet, so it is for the next pass.
+
 In the first pass, PR #25, Clipboard and Preview were requested after the first merges were done, so they were merged on top instead of rewriting history. They touch only their own folders (plus one line in `docs/THIRD_PARTY.md`), so the order makes no difference to the result.
 
 The JARVIS Core merged is PR #13 head **`409a001`**. If the Core chat pushes its language fix after that, merge `vibe/jarvis-7c32a2` into `vibe/main` again (and then `claude/project-thread-mfo6so` if PR #16 is refreshed).
@@ -117,9 +129,12 @@ The JARVIS Core merged is PR #13 head **`409a001`**. If the Core chat pushes its
 9. **`docs/THIRD_PARTY.md`** (PR #31). Git interleaved PR #29's and PR #31's CI-action tables. Kept PR #29's sections whole and added PR #31's bench provenance and bench CI sections after them.
 10. **Duplicate resource-engine core** (PR #31). PR #31 was branched from `main`, where PR #29 is not merged, so it carried an exact copy of `apps/resource-engine` (commit `397c18b`) under `apps/resource-engine-bench/vendor/resource-engine`. `diff -r` showed the copy identical to PR #29's crate. Decision: keep PR #29's crate as the single copy. Commit `e808be3` deletes the vendored folder, points the bench at `resource-engine = { path = "../resource-engine" }` (`Cargo.lock` unchanged), updates the bench's own workflow, README, fixture notes, `VENDORED-CORE.md` and `docs/THIRD_PARTY.md` to match, and adds the bench to the `rust.yml` matrix.
 
+11. **PR #38 vs PR #33 and PR #18** (8 add/add conflicts in `apps/settings` and `docs/settings/SPEC.md`, plus `docs/DESIGN.md`). PR #38 was branched from `main` and carries cherry-picked snapshots of the Settings core (`a12ffea`, same patch as PR #33's `93e5265`) and the design tokens (`cb9efde`, same patch as PR #18's `af1105c`). Its parent tree matches vibe/main exactly for `apps/settings`, `crates/design-tokens` and `docs/settings`. Decision: keep the vibe/main copies and apply only PR #38's own commit `87b87a8` on top, recorded as a normal merge commit (`858e9c5`, parents vibe/main and `87b87a8`).
+12. **`crates/clipboard-config`** (PR #38). This is a new crate, not a copy of the Clipboard app: it extracts `HistoryConfig` and the hotkey setting from PR #22 at `17ce9ff`, so Settings can read Clipboard policy without depending on the Clipboard UI. `apps/clipboard` still has its own `HistoryConfig`, so that policy is defined twice for now. Decision: keep vibe/main's Clipboard code identical to PR #22, so later PR #22 updates merge cleanly. The follow-up belongs in PR #22: make `apps/clipboard` use `clipboard-config` and delete its own copy.
+
 ## Changes made only on vibe/main
 
-- **CI workflow.** On `vibe/main` every crate is in the tree, so the "build from the feature branch if missing" fallback was removed and each job builds from the current ref. The matrix now covers all 20 crates (Resource Engine added in the PR #29 merge commit, Resource Engine bench in `e808be3`, Packages bench in `dd5bbeb`, Resource Engine JARVIS adapter by PR #35, Settings, Automation and Updater in `e6dc66c`). PR #29's `resource-engine.yml` and PR #31's `resource-engine-bench.yml` are kept; they run only for PRs and `main`, so on vibe/main both crates are tested by `rust.yml`. Pushes to `vibe/main` trigger it (plus `main`, PRs, weekly schedule and manual dispatch, as before).
+- **CI workflow.** On `vibe/main` every crate is in the tree, so the "build from the feature branch if missing" fallback was removed and each job builds from the current ref. The matrix now covers all 22 crates (Updater swap backend and Clipboard config added in `987bb77`; Resource Engine added in the PR #29 merge commit, Resource Engine bench in `e808be3`, Packages bench in `dd5bbeb`, Resource Engine JARVIS adapter by PR #35, Settings, Automation and Updater in `e6dc66c`). PR #29's `resource-engine.yml` and PR #31's `resource-engine-bench.yml` are kept; they run only for PRs and `main`, so on vibe/main both crates are tested by `rust.yml`. Pushes to `vibe/main` trigger it (plus `main`, PRs, weekly schedule and manual dispatch, as before).
 - **New CI job "Matrix covers every crate, no binaries or secrets".** Fails if any tracked `Cargo.toml` has no matrix entry, or if a binary, model, disk image, audio file, key or `.env` file is tracked.
 - **`services/voice-tinyasr/tests/cli_args.rs`.** The TinyASR worker's only test needs real models and is ignored, so CI's "no tests ran" check failed it. Added five model-free tests of the worker's command line (missing arguments, unknown flags, bad values, missing model files). They run the real binary and need no assets.
 - **`ROADMAP.md`.** Added a "Code on the vibe/main branch" section with what exists per app and its phase.
@@ -137,7 +152,7 @@ The JARVIS Core merged is PR #13 head **`409a001`**. If the Core chat pushes its
 
 ### Local tests (Linux, cargo 1.97)
 
-Every crate that builds on Linux passed `cargo test --locked`: design tokens, Archive, Voice, JARVIS Core, Voice TinyASR worker, Voice eSpeak worker, bridge, Clipboard, Preview, Packages (including the PR #28 update checks), Resource Engine, Resource Engine bench (against the canonical core), Packages bench, and in the fourth pass Settings, Automation, Updater and the Resource Engine JARVIS adapter. Explorer, Search and Storage use Windows APIs and are tested in CI only.
+Every crate that builds on Linux passed `cargo test --locked`: design tokens, Archive, Voice, JARVIS Core, Voice TinyASR worker, Voice eSpeak worker, bridge, Clipboard, Preview, Packages (including the PR #28 update checks), Resource Engine, Resource Engine bench (against the canonical core), Packages bench, in the fourth pass Settings, Automation, Updater and the Resource Engine JARVIS adapter, and in the fifth pass Settings with providers, Clipboard config and Updater swap. Explorer, Search and Storage use Windows APIs and are tested in CI only.
 
 ### GitHub Actions (windows-latest)
 
@@ -153,6 +168,7 @@ Every crate that builds on Linux passed `cargo test --locked`: design tokens, Ar
 | [50645586493](https://github.com/heylyfe/LyfeOS/actions/runs/50645586493) | `dd5bbeb` | Same Preview failure; Packages bench and every other job passed. Preview merge reverted next |
 | [50646453717](https://github.com/heylyfe/LyfeOS/actions/runs/50646453717) | `78d4b08` | Third pass final (Preview back at `4f643de`): all 16 crate jobs and the hygiene job passed |
 | [50647618363](https://github.com/heylyfe/LyfeOS/actions/runs/50647618363) | `e6dc66c` | Fourth pass (PR #33, #34, #35, #36): all 20 crate jobs and the hygiene job passed. PR #35's own `resource-engine-jarvis` workflow also passed on vibe/main ([run 50647618317](https://github.com/heylyfe/LyfeOS/actions/runs/50647618317)) |
+| [50648840361](https://github.com/heylyfe/LyfeOS/actions/runs/50648840361) | `987bb77` | Fifth pass (PR #38 de-duplicated, PR #37): all 22 crate jobs and the hygiene job passed |
 
 `rustfmt` and `clippy -D warnings` are report-only. In the `92ec409` run, rustfmt reported differences in Archive, Design tokens, Explorer, JARVIS Core, Search, Storage and all three Voice crates; clippy reported lints in Archive, Design tokens, Explorer, Search, Storage and all three Voice crates. Clipboard, Preview and the bridge are clean.
 
