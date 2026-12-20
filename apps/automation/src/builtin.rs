@@ -1,6 +1,10 @@
-use crate::{Action, ActionError, ActionOutput, ActionPolicy, ActionPreview, Permission};
+use crate::{
+    Action, ActionError, ActionOutput, ActionPolicy, ActionPreview, Permission, UndoOperation,
+    UndoReceipt,
+};
+use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
 use std::process::{Command, Stdio};
@@ -248,6 +252,136 @@ pub(crate) fn execute_builtin(action: &Action) -> Result<ActionOutput, ActionErr
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UndoVerification {
+    pub message: String,
+}
+
+pub fn verify_undo(receipt: &UndoReceipt) -> Result<UndoVerification, ActionError> {
+    let source = Path::new(&receipt.source);
+    let destination = Path::new(&receipt.destination);
+    match receipt.operation {
+        UndoOperation::Copy => {
+            verify_file_identity(source, &receipt.source_sha256, "source")?;
+            verify_file_identity(destination, &receipt.destination_sha256, "destination")?;
+            Ok(UndoVerification {
+                message: format!(
+                    "Copy identities verified. After a new explicit approval, manual undo may delete only {}; no file was changed by verification.",
+                    destination.display()
+                ),
+            })
+        }
+        UndoOperation::Move => {
+            verify_file_identity(destination, &receipt.destination_sha256, "destination")?;
+            ensure_absolute(source)?;
+            match fs::symlink_metadata(source) {
+                Ok(_) => {
+                    return Err(ActionError::new(format!(
+                        "Undo stopped: original source {} already exists. No files changed.",
+                        source.display()
+                    )));
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(ActionError::new(format!(
+                        "Undo stopped: could not inspect original source {}: {error}",
+                        source.display()
+                    )));
+                }
+            }
+            Ok(UndoVerification {
+                message: format!(
+                    "Move identity verified and original source is absent. After a new explicit approval, manual undo may move {} back to {}; no file was changed by verification.",
+                    destination.display(),
+                    source.display()
+                ),
+            })
+        }
+    }
+}
+
+fn verify_file_identity(path: &Path, expected: &str, label: &str) -> Result<(), ActionError> {
+    ensure_absolute(path)?;
+    let metadata = fs::symlink_metadata(path).map_err(|error| {
+        ActionError::new(format!(
+            "Undo stopped: could not inspect {label} {}: {error}. No files changed.",
+            path.display()
+        ))
+    })?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(ActionError::new(format!(
+            "Undo stopped: {label} {} is not a regular non-symlink file. No files changed.",
+            path.display()
+        )));
+    }
+    let actual = file_sha256(path)?;
+    if actual != expected {
+        return Err(ActionError::new(format!(
+            "Undo stopped: {label} identity mismatch for {}. No files changed.",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn ensure_absolute(path: &Path) -> Result<(), ActionError> {
+    if path.is_absolute() {
+        Ok(())
+    } else {
+        Err(ActionError::new(format!(
+            "Undo stopped: receipt path {} is not absolute. No files changed.",
+            path.display()
+        )))
+    }
+}
+
+fn file_sha256(path: &Path) -> Result<String, ActionError> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buffer[..count]);
+    }
+    let mut output = String::with_capacity(64);
+    for byte in hasher.finalize() {
+        output.push_str(&format!("{byte:02x}"));
+    }
+    Ok(output)
+}
+
+fn undo_receipt(
+    action: &Action,
+    operation: UndoOperation,
+    paths: &FilePaths,
+    source_sha256: String,
+    destination_sha256: String,
+) -> UndoReceipt {
+    let instructions = match operation {
+        UndoOperation::Copy => format!(
+            "Call verify_undo and review both paths. After a new explicit approval, delete only {} if both identities still match; verification does not delete anything.",
+            paths.destination.display()
+        ),
+        UndoOperation::Move => format!(
+            "Call verify_undo and review both paths. After a new explicit approval, move {} back to {} only if the destination identity matches and the source is absent; verification does not move anything.",
+            paths.destination.display(),
+            paths.source.display()
+        ),
+    };
+    UndoReceipt {
+        action_id: action.id.clone(),
+        operation,
+        source: paths.source.to_string_lossy().into_owned(),
+        destination: paths.destination.to_string_lossy().into_owned(),
+        source_sha256,
+        destination_sha256,
+        instructions,
+    }
+}
+
 struct RemoveFileOnDrop {
     path: PathBuf,
     armed: bool,
@@ -280,16 +414,36 @@ fn copy_file(action: &Action, paths: &FilePaths) -> Result<ActionOutput, ActionE
     let mut guard = RemoveFileOnDrop::new(paths.destination.clone());
     io::copy(&mut source, &mut destination)?;
     destination.sync_all()?;
+    let source_sha256 = file_sha256(&paths.source)?;
+    let destination_sha256 = file_sha256(&paths.destination)?;
+    if source_sha256 != destination_sha256 {
+        return Err(ActionError::new(
+            "Copy source and destination hashes differ; the new destination was removed",
+        ));
+    }
+    let receipt = undo_receipt(
+        action,
+        UndoOperation::Copy,
+        paths,
+        source_sha256,
+        destination_sha256,
+    );
     guard.disarm();
     Ok(ActionOutput::new(format!(
         "Action {} copied {} to {}",
         action.id,
         paths.source.display(),
         paths.destination.display()
-    )))
+    ))
+    .with_undo(receipt))
 }
 
 fn move_file(action: &Action, paths: &FilePaths) -> Result<ActionOutput, ActionError> {
+    let source_sha256 = file_sha256(&paths.source).map_err(|error| {
+        ActionError::new(format!(
+            "Move not started because source hashing failed: {error}"
+        ))
+    })?;
     fs::hard_link(&paths.source, &paths.destination).map_err(|error| {
         ActionError::new(format!(
             "Move requires a same-filesystem hard-link support and an absent destination: {error}"
@@ -302,12 +456,32 @@ fn move_file(action: &Action, paths: &FilePaths) -> Result<ActionOutput, ActionE
             paths.source.display()
         )));
     }
+    let destination_sha256 = file_sha256(&paths.destination).map_err(|error| {
+        ActionError::new(format!(
+            "Move completed but receipt hashing failed: {error}. Verify {} manually before any undo.",
+            paths.destination.display()
+        ))
+    })?;
+    if source_sha256 != destination_sha256 {
+        return Err(ActionError::new(format!(
+            "Move completed but content changed during the operation. Verify {} manually before any undo.",
+            paths.destination.display()
+        )));
+    }
+    let receipt = undo_receipt(
+        action,
+        UndoOperation::Move,
+        paths,
+        source_sha256,
+        destination_sha256,
+    );
     Ok(ActionOutput::new(format!(
         "Action {} moved {} to {}",
         action.id,
         paths.source.display(),
         paths.destination.display()
-    )))
+    ))
+    .with_undo(receipt))
 }
 
 #[cfg(windows)]
