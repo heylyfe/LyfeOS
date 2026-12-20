@@ -128,7 +128,8 @@ jobs:
               {"name": "Recovery", "path": "apps/recovery"},
               {"name": "Audio", "path": "apps/audio"},
               {"name": "Network diagnostics", "path": "apps/network"},
-              {"name": "Sandbox core", "path": "apps/sandbox"}
+              {"name": "Sandbox core", "path": "apps/sandbox"},
+              {"name": "Workspaces", "path": "apps/workspaces"}
             ]
         run: |
           set -euo pipefail
