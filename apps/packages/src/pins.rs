@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 const FORMAT_HEADER: &str = "packages-pins-v1";
@@ -194,7 +194,21 @@ impl PinStore {
             }
         }
         contents.push('\n');
-        fs::write(&self.path, contents)?;
+        // Write aside, then rename over: a crash mid-write must not leave a
+        // shortened pin list, since a lost pin lets an upgrade through.
+        let mut name = self.path.file_name().unwrap_or_default().to_os_string();
+        name.push(".tmp");
+        let temp = self.path.with_file_name(name);
+        let result = fs::File::create(&temp)
+            .and_then(|mut file| {
+                file.write_all(contents.as_bytes())?;
+                file.sync_all()
+            })
+            .and_then(|()| fs::rename(&temp, &self.path));
+        if result.is_err() {
+            let _ = fs::remove_file(&temp);
+        }
+        result?;
         Ok(())
     }
 

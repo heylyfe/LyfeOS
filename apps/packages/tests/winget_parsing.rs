@@ -187,3 +187,21 @@ fn misaligned_table_values_are_rejected() {
 
     assert!(parse_list_output(output).is_err());
 }
+
+#[test]
+fn non_ascii_names_and_truncation_ellipsis_keep_columns_aligned() {
+    // winget aligns columns by character, and truncates long names with "…"
+    // (3 bytes in UTF-8). Byte offsets would push the Id into the Name column.
+    let output = "Name                Id                  Version     Available   Source\n-----------------------------------------------------------------------\nMicrosoft Visual C… Microsoft.VCRedist  14.38       14.40       winget\nCafé Désign         Cafe.Design         1.0                     winget\n";
+
+    let packages = parse_list_output(output).expect("non-ASCII rows");
+
+    assert_eq!(packages.len(), 2);
+    assert_eq!(packages[0].name, "Microsoft Visual C…");
+    assert_eq!(packages[0].id, "Microsoft.VCRedist");
+    assert_eq!(packages[0].available_version.as_deref(), Some("14.40"));
+    assert_eq!(packages[1].name, "Café Désign");
+    assert_eq!(packages[1].id, "Cafe.Design");
+    assert_eq!(packages[1].available_version, None);
+    assert_eq!(packages[1].source, "winget");
+}

@@ -1264,7 +1264,11 @@ fn optional_finite_f64(object: &Map<String, Value>, key: &str) -> Result<Option<
 }
 
 fn optional_duration(object: &Map<String, Value>, key: &str) -> Result<Option<Duration>> {
-    optional_finite_f64(object, key).map(|value| value.map(|milliseconds| Duration::from_secs_f64(milliseconds / 1000.0)))
+    // try_from: a finite but huge value (1e300 ms) would make from_secs_f64 panic.
+    optional_finite_f64(object, key)?
+        .map(|milliseconds| Duration::try_from_secs_f64(milliseconds / 1000.0))
+        .transpose()
+        .map_err(|_| CoreError::InvalidModelOutput(format!("Server timing '{key}' is invalid")))
 }
 
 fn paths_equal(expected: &Path, reported: &Path) -> bool {

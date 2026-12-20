@@ -413,3 +413,39 @@ fn activation_only_opens_screens() {
         assert_eq!(parse_activation(bad), None, "{bad}");
     }
 }
+
+#[test]
+fn a_rate_limited_notification_is_not_held_back_as_a_duplicate() {
+    let mut n = notifier();
+    for i in 0..5 {
+        n.notify(info(&format!("run {i}")), at(i)).unwrap();
+    }
+    assert_eq!(
+        n.notify(info("disk full"), at(5)).unwrap().outcome,
+        Outcome::Dropped(DropReason::RateLimited)
+    );
+    // The rate window has passed: the same message must now be shown.
+    assert_eq!(
+        n.notify(info("disk full"), at(70)).unwrap().outcome,
+        Outcome::Shown
+    );
+}
+
+#[test]
+fn a_retry_after_backend_failure_is_not_a_duplicate() {
+    let mut n = Notifier::new(
+        default_config(),
+        FakeBackend {
+            fail_next: Some("toast service busy".into()),
+            ..FakeBackend::default()
+        },
+        Box::new(FixedActivity(PolicyState::Normal)),
+        Box::new(FixedPresence::default()),
+    );
+    assert!(matches!(
+        n.notify(info("x"), NOON).unwrap().outcome,
+        Outcome::Failed(_)
+    ));
+    assert_eq!(n.notify(info("x"), at(1)).unwrap().outcome, Outcome::Shown);
+    assert_eq!(n.backend().shown.len(), 1);
+}

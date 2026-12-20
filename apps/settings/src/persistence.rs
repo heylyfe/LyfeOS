@@ -177,21 +177,10 @@ fn replace_file(temporary: &Path, path: &Path) -> io::Result<()> {
 
 #[cfg(windows)]
 fn replace_file(temporary: &Path, path: &Path) -> io::Result<()> {
-    let backup = sibling_path(path, "bak");
-    let had_original = path.exists();
-    if had_original {
-        fs::rename(path, &backup)?;
-    }
-    if let Err(error) = fs::rename(temporary, path) {
-        if had_original {
-            fs::rename(&backup, path)?;
-        }
-        return Err(error);
-    }
-    if had_original {
-        let _ = fs::remove_file(backup);
-    }
-    Ok(())
+    // std's rename replaces the target in one step on Windows
+    // (MOVEFILE_REPLACE_EXISTING). Moving the old file aside first left a
+    // window where a crash lost the file and the next load saw no settings.
+    fs::rename(temporary, path)
 }
 
 #[cfg(not(any(unix, windows)))]

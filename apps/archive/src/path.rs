@@ -3,8 +3,9 @@
 //! Both `/` and `\` are treated as separators on every platform so that an
 //! archive behaves identically on Linux and Windows. A name is rejected when
 //! it is absolute, contains `..`, uses drive/UNC syntax, contains `:` (drive
-//! letters and NTFS alternate data streams), contains NUL bytes, or is not
-//! valid UTF-8.
+//! letters and NTFS alternate data streams), contains NUL bytes, is not
+//! valid UTF-8, names a Windows device (`CON`, `nul.txt`, `COM1`) or ends a
+//! component with `.` or space.
 
 use std::path::PathBuf;
 
@@ -49,13 +50,38 @@ pub(crate) fn validate_entry_name(name: &str) -> Result<PathBuf, ArchiveError> {
                     "'..' path traversal component",
                 ))
             }
-            c => result.push(c),
+            c => {
+                if let Some(reason) = windows_unsafe_component(c) {
+                    return Err(ArchiveError::invalid_path(name, reason));
+                }
+                result.push(c)
+            }
         }
     }
     if result.as_os_str().is_empty() {
         return Err(ArchiveError::invalid_path(name, "empty name"));
     }
     Ok(result)
+}
+
+/// Names Windows silently rewrites or maps to a device: "CON", "nul.txt",
+/// "COM1" open the device instead of a file, and a trailing dot or space is
+/// dropped, so "a." and "a" would be the same file there.
+fn windows_unsafe_component(component: &str) -> Option<&'static str> {
+    if component.ends_with('.') || component.ends_with(' ') {
+        return Some("trailing '.' or ' ' (Windows drops it)");
+    }
+    let stem = component.split('.').next().unwrap_or(component).trim_end();
+    let upper = stem.to_ascii_uppercase();
+    let device = matches!(
+        upper.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ((upper.starts_with("COM") || upper.starts_with("LPT"))
+        && matches!(
+            &stem[3..],
+            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+        ));
+    device.then_some("Windows device name")
 }
 
 /// Converts raw name bytes from an archive header into a string. Non-UTF-8
@@ -84,7 +110,10 @@ mod tests {
             validate_entry_name("a\\b\\c.txt").unwrap(),
             PathBuf::from("a/b/c.txt")
         );
-        assert_eq!(validate_entry_name("file.txt").unwrap(), PathBuf::from("file.txt"));
+        assert_eq!(
+            validate_entry_name("file.txt").unwrap(),
+            PathBuf::from("file.txt")
+        );
         assert_eq!(
             validate_entry_name("./file.txt").unwrap(),
             PathBuf::from("file.txt")
@@ -93,10 +122,7 @@ mod tests {
             validate_entry_name("a//b.txt").unwrap(),
             PathBuf::from("a/b.txt")
         );
-        assert_eq!(
-            validate_entry_name("dir/").unwrap(),
-            PathBuf::from("dir")
-        );
+        assert_eq!(validate_entry_name("dir/").unwrap(), PathBuf::from("dir"));
     }
 
     #[test]
@@ -151,6 +177,44 @@ mod tests {
                     Err(ArchiveError::InvalidEntryPath { .. })
                 ),
                 "expected rejection of {name:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_windows_device_names_and_trailing_dots() {
+        for name in [
+            "CON",
+            "dir/nul.txt",
+            "aux.tar.gz",
+            "Com1",
+            "lpt9.log",
+            "COM\u{b9}.txt",
+            "conout$",
+            "file.",
+            "dir./x",
+            "a/b ",
+            "nul .txt",
+        ] {
+            assert!(
+                matches!(
+                    validate_entry_name(name),
+                    Err(ArchiveError::InvalidEntryPath { .. })
+                ),
+                "expected rejection of {name:?}"
+            );
+        }
+        for name in [
+            "console.txt",
+            "com10",
+            "lpt",
+            "auxiliary/x",
+            "nul_x",
+            ".hidden",
+        ] {
+            assert!(
+                validate_entry_name(name).is_ok(),
+                "expected {name:?} accepted"
             );
         }
     }

@@ -50,10 +50,23 @@ fn private_and_local_addresses() {
         "fd00::1",
         "::ffff:192.168.0.1",
         "224.0.0.1",
+        // NAT64 and IPv4-compatible forms of private IPv4 addresses
+        "64:ff9b::192.168.1.1",
+        "64:ff9b::7f00:1",
+        "64:ff9b:1::808:808",
+        "::127.0.0.1",
+        // deprecated site-local, still routed locally by some stacks
+        "fec0::1",
     ] {
         assert!(is_private_or_local(ip(a)), "{a}");
     }
-    for a in ["1.1.1.1", "140.82.112.3", "2606:4700::1111", "100.128.0.1"] {
+    for a in [
+        "1.1.1.1",
+        "140.82.112.3",
+        "2606:4700::1111",
+        "100.128.0.1",
+        "64:ff9b::101:101",
+    ] {
         assert!(!is_private_or_local(ip(a)), "{a}");
     }
 }

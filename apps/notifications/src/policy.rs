@@ -151,6 +151,15 @@ pub(crate) struct Memory {
 }
 
 impl Memory {
+    /// Forgets a notification that never reached Windows, so a retry is
+    /// not dropped as its own duplicate.
+    pub(crate) fn forget(&mut self, notification: &Notification) {
+        self.last_seen.remove(&(
+            notification.source.as_str().to_owned(),
+            notification.effective_dedup_key().to_owned(),
+        ));
+    }
+
     pub(crate) fn decide(
         &mut self,
         config: &NotificationConfig,
@@ -187,7 +196,6 @@ impl Memory {
         }
         self.last_seen
             .retain(|_, seen| now.unix_secs.saturating_sub(*seen) < config.dedup_window_secs);
-        self.last_seen.insert(key, now.unix_secs);
 
         let critical = notification.severity == Severity::Critical;
         if !critical {
@@ -206,6 +214,8 @@ impl Memory {
             }
             recent.push_back(now.unix_secs);
         }
+        // Only now: a rate-limited message must not block its own resend.
+        self.last_seen.insert(key, now.unix_secs);
 
         let breaks_through = critical && config.critical_breaks_through;
         let silent = match presence {
