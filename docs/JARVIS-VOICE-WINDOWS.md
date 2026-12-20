@@ -2,93 +2,150 @@
 
 Assessment date: 2026-12-20. Target: Windows 11 x64 on Ryzen 5 9600X, Radeon RX 9060 XT 16 GB, 16 GB RAM. Development container: x86_64 Linux, rustc/cargo 1.100.1, with `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-msvc` Rust targets installed.
 
-**Windows MSVC compile checking passes. No Windows application was linked or run, no Windows test was executed, and no physical microphone, speaker, WASAPI, AMD GPU, or owner-hardware test was performed.** Linux real-provider inference is not Windows verification.
+**Windows MSVC compile checking passes for the default crate, its permissive native/codec/wake features, and both separate GPL workers. No Windows application was linked or run, no Windows test was executed, and no physical microphone, speaker, WASAPI, AMD GPU, or owner-hardware test was performed.** The owner is away from her Windows PC; the checklist below is deliberately marked **UNRUN**. Linux real-provider inference is not Windows verification.
 
 ## Exact compile evidence
 
-From `services/voice`, both commands completed successfully with no warnings on the final run:
+From `services/voice`, these commands completed successfully:
 
 ```bash
-cargo check --locked --target x86_64-pc-windows-msvc \
-  --all-targets --features native-audio
-
-cargo check --locked --target x86_64-pc-windows-msvc \
-  --all-targets --features native-audio,tinyasr-provider,espeak-ng-provider,corpus-codecs,rustpotter-provider
+cargo check --locked --target x86_64-pc-windows-msvc --all-targets
+cargo check --locked --target x86_64-pc-windows-msvc --all-targets \
+  --features native-audio,corpus-codecs,rustpotter-provider
 ```
 
-Classification: **cross-compile-type checking only** (`cargo check`), not a linked Windows binary and not a runtime test.
+From each of `services/voice-tinyasr` and `services/voice-espeak`:
 
-The first CPAL 0.18.2 check exposed ten API errors in voice code. Fixes were:
+```bash
+cargo check --locked --target x86_64-pc-windows-msvc --all-targets
+```
 
-- replaced removed `Device::name()` with stable `DeviceId` plus `DeviceDescription::name()`;
-- changed sample-rate access from `sample_rate.0` to the CPAL 0.18 plain `u32`;
-- passed `StreamConfig` by value to raw input/output stream builders;
-- gated Linux-only resource imports with `#[cfg(target_os = "linux")]`;
-- removed an unused playback-state field and feature-gated a demo import.
+Classification: **cross-compile-type checking only** (`cargo check`), not a linked Windows binary and not a runtime test. The default crate's normal/build dependency tree contains no TinyASR/eSpeak packages. CI must not enable optional audio/ASR/TTS features or download models.
 
-Device enumeration now reports a backend-qualified stable ID and display name. Selection accepts that ID first, then falls back to the display name for compatibility. Duplicate-name fallback remains ambiguous; production callers should persist and use the ID. CPAL describes IDs as stable across restarts/disconnections/reboots **where the backend supports it**, not as an unconditional hardware-independent guarantee.
+Earlier CPAL 0.18.2 checking exposed API errors in voice code. Fixes included stable `DeviceId`/`DeviceDescription` names, plain `u32` sample rates, `StreamConfig` by value, Linux-only resource import gates, and removal of an unused playback field. Device enumeration reports a backend-qualified stable ID and display name. Selection accepts the ID first, then display name; duplicate-name fallback remains ambiguous. CPAL describes IDs as stable across restarts/disconnections/reboots only where the backend supports it.
 
-The equivalent native Linux command was rerun and remains blocked before voice/CPAL code compilation:
+The equivalent native Linux command remains blocked before voice/CPAL code compilation:
 
 ```bash
 cargo check --locked --all-targets --features native-audio
 ```
 
-Result: `alsa-sys 0.4.0` build script failed because `pkg-config` could not be found while querying `alsa`. No ALSA/pkg-config system package was installed. Classification for Linux CPAL: **build blocked; not compiled or device-tested in this container**.
+Result: `alsa-sys 0.4.0` build script failed because `pkg-config`/ALSA metadata was unavailable. No ALSA/pkg-config system package was installed. Classification for Linux CPAL: **build blocked; not compiled or device-tested in this container**.
 
 ## Component status
 
 | Component | Linux evidence | Windows evidence | Classification / limitation |
 |---|---|---|---|
-| WAV, FLAC/Opus decode, resampling, bounded buffer | Automated tests and real clips passed | All-target compile-check passed | Windows runtime not verified |
-| Energy VAD and segmentation | Automated tests and real file demos passed | Compile-check only | Not a neural VAD; no Windows audio-device test |
-| Canonical Core contract and adapters | 52 provider-feature tests passed, including canonical STT/TTS and stereo file input | Compile-check only | No direct build against Core on either OS |
-| Segment/speech workers and cancellation | Automated Linux tests, including backpressure/interruption | Compile-check only | Concurrent canonical adapter cancellation and physical stop remain limited |
-| Native-process ASR/TTS adapters | `/bin/echo` and `/bin/cp`, including running-child cancellation | Compile-check only | Mock process integration, not speech models or Windows process-tree cancellation |
-| TinyASR adapter | Real English/French inference and two-clip measurements | MSVC compile-check only | No Windows inference, SIMD validation, or owner-CPU measurement |
-| eSpeak NG adapter | Real English/French non-silent synthesis and measurements | MSVC compile-check only | No Windows synthesis/playback or listening test |
+| WAV, FLAC/Opus decode, resampling, bounded buffer | Automated tests and eight real clips passed | All-target compile-check passed | Windows runtime not verified |
+| Energy VAD and segmentation | Automated tests and real file demos passed | Compile-check only | Energy VAD, not a standalone neural VAD; no device test |
+| Canonical contract and JSONL process transport | 51 default library tests + 5 process integration tests passed | Compile-check only | No direct build against Core on either OS |
+| Error/cancellation/incremental TTS | Cross-process `busy`, `timeout`, active/external `cancelled`, and early-chunk regressions passed | Compile-check only | Direct-child cleanup only; no physical playback cancellation |
+| TinyASR worker | Real English/French inference; 40 measured trials over four clips per language, zero errors | MSVC compile-check only | No Windows inference, SIMD validation, or owner-CPU measurement |
+| eSpeak NG worker | Real non-silent English/French synthesis; 40 measured trials and canonical streaming test passed | MSVC compile-check only | Robotic voice; no Windows synthesis/playback/listening test |
 | Rustpotter adapter | Compiled; no real wake model inference | MSVC compile-check only | No wake accuracy or idle-CPU measurement |
 | CPAL input/output | Build blocked by missing `pkg-config`/ALSA metadata | MSVC all-target compile-check passed | **No physical capture/playback evidence on either OS** |
-| Real end-to-end file demo | Real TinyASR/eSpeak with mock Core/output passed | Not run | Not physical audio or real Core integration |
+| Real end-to-end file demo | Separate real TinyASR/eSpeak workers with mock Core/output passed | Not run | Not physical audio or real Core integration |
 | AMD Radeon acceleration | Not measured | Not measured | No GPU collector or compatible runtime test |
 
 ## Windows-specific risks still to test
 
-- WASAPI default format negotiation, raw stream callbacks, sample-format conversion, channel downmix/upmix, buffer latency, device hotplug and disconnect handling.
+- Actual MSVC linking and the complete dependency graph; `cargo check` does not prove linker success.
+- WASAPI default-format negotiation, raw stream callbacks, sample-format conversion, channel conversion, buffer latency, hotplug/disconnect, and device selection.
 - Microphone permission, default non-admin operation, visible activity indication, physical stop, and output device selection by stable ID.
-- Actual linking with MSVC and the complete dependency graph; `cargo check` does not prove linker success.
-- TinyASR SIMD dispatch on Ryzen 5 9600X, French/English inference, cold/warm latency and resident memory under MSVC.
-- eSpeak NG data extraction paths, non-ASCII Windows profile paths, temporary-file ACLs, voice loading, synthesis and playback.
-- Rustpotter's old Candle dependency stack and the `half = 2.4.1` compatibility pin under MSVC; real wake-model behavior remains untested.
-- FLAC/Ogg Opus decoding and path handling on Windows; pure-Rust compilation is not a codec conformance test on Windows.
-- Native executable `.exe` resolution, process-tree cancellation, output ACLs and temporary cleanup. Unix mode `0700` is not a Windows ACL test; Windows Job Objects/process groups remain required for hard process-tree cancellation.
-- CPU-first behavior on AMD. No NVIDIA CUDA assumption is made. Vulkan/DirectML/ROCm support is provider- and build-specific and remains unverified.
-- Process-tree private commit, working set, shared GPU memory, dedicated VRAM, idle CPU and gaming impact. Linux RSS values do not satisfy these Windows acceptance measurements.
-- GPL licence/notice packaging for TinyASR and eSpeak NG, libopus notices for the Opus decoder, model/voice redistribution rights, and a binary-specific SBOM.
+- TinyASR SIMD dispatch on Ryzen 5 9600X, English/French inference, cold/warm latency, and resident memory under MSVC.
+- eSpeak NG data extraction paths, non-ASCII Windows profile paths, temporary-file ACLs, voice loading, incremental synthesis, and playback.
+- Rustpotter's old Candle dependency stack and `half = 2.4.1` pin under MSVC; real wake-model behavior remains untested.
+- FLAC/Ogg Opus decoding and path handling on Windows; pure-Rust compilation is not codec conformance evidence.
+- Native `.exe` resolution, process-tree cancellation, output ACLs, and temporary cleanup. Unix mode `0700` is not a Windows ACL test; Windows Job Objects/process groups remain required for hard process-tree cancellation.
+- CPU-first behavior on AMD. No NVIDIA CUDA assumption is made. Vulkan/DirectML/ROCm support is provider/build-specific and unverified.
+- Process-tree private commit, working set, shared GPU memory, dedicated VRAM, idle CPU, and gaming impact. Linux RSS values do not satisfy these Windows measurements.
+- GPL worker/model packaging and missing upstream notices, libopus notices, model/voice redistribution rights, and binary-specific SBOMs.
 
-## Required native Windows verification
+## Owner's native Windows checklist — UNRUN
 
-Run on the owner's Windows 11 machine after reviewing/approving dependencies, model storage, microphone consent and licences. Use the MSVC Rust toolchain and a physical input/output device.
+Run later on the owner's Windows 11 machine after reviewing/approving dependencies, model storage, microphone consent, and licences. Use PowerShell with the stable MSVC Rust toolchain, a physical input/output device, and the repository root as the current directory. These commands build and test locally; they do not merge or push anything.
 
-```powershell
-cd services/voice
-cargo test --locked --all-targets --features native-audio,tinyasr-provider,espeak-ng-provider,corpus-codecs,rustpotter-provider
-cargo run --locked --release --features native-audio --bin voice-demo -- --list-devices
-```
-
-Then run a real microphone→ASR→mock Core→eSpeak→speaker smoke test with approved local asset paths:
+### 1. Native default build and test suite (no hardware or model downloads)
 
 ```powershell
-$EnglishModel = "C:\lyfeos-assets\en-ru-uk.tzf"
-$VadModel = "C:\lyfeos-assets\silero_vad.onnx"
-cargo run --locked --release --features native-audio,tinyasr-provider,espeak-ng-provider,corpus-codecs --bin voice-demo -- `
-  --microphone --playback --language en `
-  --tinyasr-model $EnglishModel --tinyasr-vad $VadModel --tinyasr-finished `
-  --espeak-tts --threads 2 --beam 4
+$Repo = (Get-Location).Path
+$Assets = "C:\lyfeos-assets"
+
+Set-Location "$Repo\services\voice"
+cargo build --locked --all-targets
+cargo test --locked
+cargo build --locked --release --features native-audio --bin voice-demo
+
+Set-Location "$Repo\services\voice-tinyasr"
+cargo build --locked --release
+cargo test --locked
+
+Set-Location "$Repo\services\voice-espeak"
+cargo build --locked --release
+cargo test --locked
 ```
 
-Repeat with the approved French model and `--language fr`. The demo's Enter key stops that demo process only; it is not a global physical stop hotkey. `--list-devices` must be used to record stable IDs, but the current demo captures/plays default devices; trait-level custom device selection still needs an end-to-end CLI/application test.
+Expected: each Cargo command exits with code 0; every default voice test suite reports `test result: ok`; the TinyASR real-asset integration test remains `ignored` unless explicit test assets are supplied; the eSpeak worker's bundled-data test may run without a model download. No audio device is opened by the default voice tests. Any failure must be recorded rather than relabelled as a pass.
 
-For benchmarks, create a Windows-specific config from `real-speech.config.json`, change its output name/notes and use approved Windows asset paths. Do not relabel the recorded Linux result as Windows evidence.
+### 2. Verify the explicitly installed models
 
-Record build/link logs, exact runtime/model hashes, physical device IDs, permission results, cold/warm latency, process-tree private bytes and working set, dedicated/shared GPU memory, offline network-blocked operation, and gaming frame-time comparisons. Do not mark microphone, playback, or the subsystem Windows-ready until those checks pass.
+Place the already approved files `en-ru-uk.tzf`, `fr-de.tzf`, and `silero_vad.onnx` in `C:\lyfeos-assets`. This checklist does not download them.
+
+```powershell
+Get-FileHash "$Assets\en-ru-uk.tzf" -Algorithm SHA256
+Get-FileHash "$Assets\fr-de.tzf" -Algorithm SHA256
+Get-FileHash "$Assets\silero_vad.onnx" -Algorithm SHA256
+```
+
+Expected hashes, respectively:
+
+```text
+78ab8bfdf294829dcc804ec9403283bb9ce4e69483ea59812c49ea5934b7ee69
+18d414e8063fc51930fde88790432d1072043f8a23962c494371471d3cdbb4dc
+f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31
+```
+
+Stop if a file is missing or a hash differs. Do not substitute an unverified model.
+
+### 3. Enumerate the physical WASAPI devices
+
+```powershell
+$Demo = "$Repo\services\voice\target\release\voice-demo.exe"
+$TinyAsr = "$Repo\services\voice-tinyasr\target\release\tinyasr-worker.exe"
+$ESpeak = "$Repo\services\voice-espeak\target\release\espeak-ng-worker.exe"
+
+& $Demo --list-devices
+```
+
+Expected: `Inputs: [...]` and `Outputs: [...]` JSON arrays containing the physical microphone and speaker, with `id`, `name`, and backend descriptions; exit code 0. Record the exact IDs. The current demo uses default devices; this enumeration does not prove end-to-end custom-ID selection.
+
+### 4. Physical speaker check with real eSpeak NG synthesis
+
+```powershell
+& $Demo --text "This is a LyfeOS voice test." --language en `
+  --espeak-worker $ESpeak --playback
+```
+
+Expected: the default physical speaker audibly plays a robotic English voice saying the test sentence; structured synthesis/playback events are printed; the final metrics JSON reports `"errors":0`; exit code 0. No microphone or ASR model is used in this step. If no audio is heard, record the selected output ID, Windows permission/state, and error output; do not mark playback as passing.
+
+### 5. Physical microphone → VAD → real ASR → mock Core → real TTS → speaker
+
+```powershell
+& $Demo --microphone --playback --language en `
+  --tinyasr-worker $TinyAsr `
+  --tinyasr-model "$Assets\en-ru-uk.tzf" `
+  --tinyasr-fr-model "$Assets\fr-de.tzf" `
+  --tinyasr-vad "$Assets\silero_vad.onnx" `
+  --tinyasr-finished --espeak-worker $ESpeak `
+  --threads 2 --beam 4
+```
+
+Expected: `Microphone active; press Enter to stop.` appears. Speak one short English sentence, pause, and verify that (1) a final transcript event contains the spoken words, (2) the mock Core echo is audibly synthesized on the default speaker, and (3) no error event appears. Press Enter to stop. Final metrics should show at least one started/completed segment and `"errors":0` and `"dropped_segments":0`; `cancelled` may increment when Enter intentionally stops capture, so record it separately from a provider failure. This is a mock-Core smoke test, not real action execution.
+
+Repeat with `--language fr`, a short French sentence, and the same explicit French model routing. Expected: a French final transcript and audible robotic French echo. Record actual transcripts and errors; recognition accuracy is not assumed.
+
+The Enter key stops only this demo process; it is not a global physical stop hotkey. A successful run still does not verify wake-word accuracy, concurrent barge-in, hard process-tree cancellation, or production device selection.
+
+### 6. Record the result
+
+Save the complete PowerShell transcript, Windows/build versions, device IDs, model hashes, physical permissions, cold/warm latency, process-tree private bytes/working set, dedicated/shared GPU memory, offline network-blocked behavior, and gaming frame-time comparison. Do not mark microphone, playback, or the subsystem Windows-ready until these checks pass. Do not relabel the recorded Linux JSON as Windows evidence.

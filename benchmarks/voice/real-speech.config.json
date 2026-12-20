@@ -10,23 +10,101 @@
   },
   "gpu_model": null,
   "notes": [
-    "REAL SPEECH, LIMITED SAMPLE: one LibriSpeech English clip and one Multilingual LibriSpeech French clip, both CC BY 4.0; results are not representative accuracy estimates.",
+    "REAL SPEECH, LIMITED SAMPLE: eight pinned CC BY 4.0 clips (four English/four French, multiple speakers); results are not representative accuracy estimates.",
+    "TinyASR and eSpeak NG run in separate GPL worker processes; the default lyfe-voice crate and benchmark harness contain no GPL provider code.",
     "TinyASR uses separate pinned English and French models with explicit language routing and the finished-recording decoder; no automatic language identification is claimed.",
     "eSpeak NG produces real but robotic formant speech; these trials measure synthesis latency/resources, not naturalness, intelligibility, or listener preference.",
     "Hardware is the recorded Linux container, not the owner's Ryzen/Radeon Windows machine; GPU metrics are not collected.",
     "RSS and CPU are sampled as documented; model files and audio remain outside Git and are verified by fetch-assets.sh."
   ],
-  "tinyasr": [
+  "asr": [
     {
-      "name": "tinyasr-0.1.0-en-fr",
-      "model": "../../target/voice-models/en-ru-uk.tzf",
-      "french_model": "../../target/voice-models/fr-de.tzf",
-      "vad": "../../target/voice-models/silero_vad.onnx",
-      "threads": 2,
-      "beam": 4,
-      "decode_mode": "finished_recording",
-      "models": []
+      "name": "tinyasr-0.1.0-en-fr-worker",
+      "executable": "../../services/voice-tinyasr/target/release/tinyasr-worker",
+      "args": [
+        "--model",
+        "../../target/voice-models/en-ru-uk.tzf",
+        "--french-model",
+        "../../target/voice-models/fr-de.tzf",
+        "--vad",
+        "../../target/voice-models/silero_vad.onnx",
+        "--threads",
+        "2",
+        "--beam",
+        "4",
+        "--decode-mode",
+        "finished_recording",
+        "--one-shot",
+        "--input",
+        "{audio}",
+        "--language",
+        "{language}"
+      ],
+      "models": [
+        "../../target/voice-models/en-ru-uk.tzf",
+        "../../target/voice-models/fr-de.tzf",
+        "../../target/voice-models/silero_vad.onnx"
+      ],
+      "embedded_models": [],
+      "timeout_ms": 120000,
+      "configuration": {
+        "process_isolation": "separate_gpl_worker",
+        "language_router": true,
+        "threads": 2,
+        "beam": 4,
+        "decode_mode": "finished_recording",
+        "offline": true
+      }
     }
   ],
-  "espeak_tts": true
+  "tts": [
+    {
+      "name": "espeak-ng-0.3.0-worker",
+      "executable": "../../services/voice-espeak/target/release/espeak-ng-worker",
+      "args": [
+        "--one-shot",
+        "--text",
+        "{text}",
+        "--language",
+        "{language}",
+        "--output",
+        "{output}"
+      ],
+      "models": [],
+      "embedded_models": [
+        {
+          "path": "crate:espeak-ng@0.3.0",
+          "bytes": 943042,
+          "sha256": "77cfecfb115abbc618f27c9b7f6d520d65e6a99f1f8d42e0f45f2b651fd32f01"
+        },
+        {
+          "path": "crate:espeak-ng-data-phonemes@0.3.0",
+          "bytes": 412796,
+          "sha256": "2316cb62b29064ff7cfdde58c1562630a85f9d0bdd44d5c07bfe5a07840a7553"
+        },
+        {
+          "path": "crate:espeak-ng-data-dict-en@0.3.0",
+          "bytes": 115099,
+          "sha256": "e68c36e5f6fa31d0da74b66bd356478540ae87dba31a3f43fe24966797f5aa0f"
+        },
+        {
+          "path": "crate:espeak-ng-data-dict-fr@0.3.0",
+          "bytes": 41234,
+          "sha256": "69ad3bcfac67a80ad1254850f477cb5e0b9ed4a19ce83d1e9cd460fda40389f4"
+        }
+      ],
+      "timeout_ms": 120000,
+      "configuration": {
+        "process_isolation": "separate_gpl_worker",
+        "audio": "real_formant_synthesis",
+        "bundled_data": "compile_time_crates",
+        "languages": ["en", "fr"],
+        "model_bytes_scope": "engine_and_data_crate_archives",
+        "offline": true
+      }
+    }
+  ],
+  "wake_word": [],
+  "mock_asr": [],
+  "mock_tts": false
 }

@@ -1,8 +1,8 @@
 # JARVIS voice ↔ Core API — canonical contract 1
 
-Status: proposed canonical interface, assessed 2026-12-20 against [Core PR #13](https://github.com/heylyfe/LyfeOS/pull/13) at `bac868a597242255a6d55ce7b4e65b336a982395`.
+Status: proposed canonical interface, re-assessed 2026-12-20 against [Core PR #13](https://github.com/heylyfe/LyfeOS/pull/13) at current head `e6c954c675d8f547aa5bcb0ab98337b929d7b5b6`.
 
-**Canonical ID: `JARVIS-VOICE-CONTRACT 1`.** PR #13's executable Rust types are authoritative where its prose differs. The voice-side mirror and adapters are in `services/voice/src/core_contract.rs` and `core_contract/{asr,tts}.rs`.
+**Canonical ID: `JARVIS-VOICE-CONTRACT 1`.** PR #13's executable Rust types are authoritative where its prose differs. The voice-side mirror and adapters are in `services/voice/src/core_contract.rs` and `core_contract/{asr,tts,process}.rs`.
 
 This is not a claim that Core has accepted the contract or that the two crates have been built together. See the [complete compatibility report](JARVIS-VOICE-COMPATIBILITY-pr13.md) for every difference and remaining blocker.
 
@@ -11,7 +11,8 @@ This is not a claim that Core has accepted the contract or that the two crates h
 - Voice owns microphone capture, wake word/VAD, ASR, TTS, audio conversion and playback.
 - Core owns text interpretation, policy, approvals, tool execution, response text and verification.
 - Voice input never grants permission to execute an action.
-- The initial boundary is in-process Rust traits. A later process boundary requires authenticated per-user IPC and must reject remote callers.
+- The canonical boundary is available as in-process Rust traits and as versioned JSONL stdio between the default GPL-free crate and explicit provider workers. Every wire request/response carries `protocol: "JARVIS-VOICE-CONTRACT 1"` and a request ID; frames are capped at 16 MiB.
+- Provider stdio is not authenticated general Core IPC. A later Core process boundary requires authenticated per-user IPC and must reject remote callers.
 - Core must not retain raw audio or screenshots. Voice file input, explicit WAV output and benchmark assets are separate from Core retention.
 
 ## 2. Language rules
@@ -168,13 +169,19 @@ Requirements:
 - `interruptible` declares whether the utterance may be interrupted; it is not the legacy queue's `interrupt_previous` command.
 - `SpeechEvent` has no `Error` variant. Synthesis/conversion failures return `Err`; UI error presentation must be defined by the integration.
 
-### Voice adapter status and streaming limit
+### Voice adapter status and streaming
 
-`ContractTextToSpeech` validates requests, maps voice/language, emits `Started`, resamples complete provider output to mono 16 kHz, emits ordered i16 chunks, and emits `Finished` or `Cancelled`. It supports per-utterance child tokens and `cancel_interruptible`.
+`ContractTextToSpeech` validates requests, maps voice/language, emits `Started`, converts provider audio to mono 16 kHz, emits ordered i16 chunks, and emits `Finished` or `Cancelled`. It supports per-utterance child tokens and `cancel_interruptible`.
 
-**The current adapter is not true first-audio streaming.** Providers finish synthesis before chunking begins. Cancellation is checked before/after synthesis and between chunks, and depends on provider cooperation during synthesis. The adapter does not own or stop a separate Core audio player.
+`TtsProvider::synthesize_streaming` now accepts an incremental PCM callback. `ChunkConverter` performs streaming conversion/resampling and emits each chunk as it arrives; providers that only implement complete synthesis use a one-chunk compatibility fallback. The eSpeak worker implements incremental synthesis and flushes every canonical JSONL audio chunk. A delayed-worker regression proves that first audio is forwarded before a later chunk rather than buffered until completion. This establishes incremental provider/process delivery, not natural-sounding TTS or measured physical playback latency.
 
-Because the mirrored traits use `&mut self`, concurrent `cancel_speech`/`cancel_session` calls cannot currently be made while the same adapter is mutably borrowed. In-flight cancellation currently relies on the external cancellation token and provider support. Actual concurrent barge-in, pending-confirmation cancellation and physical playback stop remain integration work.
+Because the mirrored traits use `&mut self`, concurrent `cancel_speech`/`cancel_session` calls cannot currently be made while the same adapter is mutably borrowed. In-flight process cancellation relies on the external cancellation token and kills the direct worker. Actual concurrent barge-in, pending-confirmation cancellation, descendant cleanup and physical playback stop remain integration work.
+
+### Worker transport
+
+`ProcessSpeechToText` and `ProcessTextToSpeech` implement the canonical traits over one JSON object per newline. Commands are `start_session`, `audio_frame`, `finish_session`, `cancel_session`, `speak`, and `cancel_speech`; responses are `transcription`, `speech`, `complete`, or `error`. Streaming events are forwarded immediately and `complete` terminates the request. Unknown protocols/request IDs, malformed JSON, oversized frames, disconnected workers, and callback failures are visible errors.
+
+Each connection serializes requests. Request deadlines and external cancellation terminate the direct child; worker `busy`, deadline `timeout`, and active/external `cancelled` categories have cross-process regressions. Standard error is disabled for canonical workers so diagnostics cannot corrupt the protocol. The transport does not authenticate arbitrary Core callers, sandbox a malicious worker, or kill descendants.
 
 ## 5. Errors and cancellation
 
@@ -197,9 +204,9 @@ Current voice mapping:
 | `QueueFull` | `busy` |
 | `InvalidConfig`, `WakeWord`, `Core`, `Disconnected` | `internal` |
 
-This mapping is context-free and needs integration tests for edge cases. Core's own `CoreError::category()` values are a different layer and require deliberate mapping; they must not be silently rewritten as provider failures.
+`ContractError` and `ErrorCategory` preserve these categories through serde and the worker protocol. Cross-process tests cover `busy`, `timeout`, and active/external `cancelled`; this mapping is otherwise context-free and needs direct-Core integration tests for edge cases. Core's own `CoreError::category()` values are a different layer and require deliberate mapping; they must not be silently rewritten as provider failures.
 
-Cancellation is cooperative. `cancel_session` invalidates subsequent work for that session, and `cancel_speech` signals the matching utterance. Already returned events cannot be retracted, and cancellation never rolls back an already committed external side effect. Core must report actual execution and verification state.
+Cancellation is cooperative for in-process providers. `CancellationToken::from_check` explicitly adapts a Core-style external token check. `cancel_session` invalidates subsequent work for that session, and `cancel_speech` signals the matching utterance; process requests also kill the direct worker on external cancellation or deadline. Already returned events cannot be retracted, descendants are not recursively killed, and cancellation never rolls back an already committed external side effect. Core must report actual execution and verification state.
 
 A global physical stop control and authenticated Core IPC are not implemented.
 
@@ -230,7 +237,7 @@ Before calling integration complete:
 7. Prove Core retains no raw audio; add authenticated IPC and a physical stop before deployment.
 8. Run physical Windows microphone/playback tests and owner-hardware resource/latency measurements.
 
-Real TinyASR/eSpeak file demonstrations and limited Linux measurements exist, but they do not satisfy the direct-Core, wake-word, physical-device, Windows-runtime or representative-accuracy gates.
+Real isolated TinyASR/eSpeak worker demonstrations, incremental canonical TTS tests, and limited Linux measurements over eight clips exist, but they do not satisfy the direct-Core, wake-word, physical-device, Windows-runtime or representative-accuracy gates.
 
 ## 9. Versioning
 

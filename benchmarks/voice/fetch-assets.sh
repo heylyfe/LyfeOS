@@ -69,28 +69,32 @@ fetch_row() {
     local row_id=$5
     local extension=$6
     local expected=$7
+    local row_offset=$8
     local destination="$corpus/$language-$row_id.$extension"
     local response
     local url
     local actual_id
+    local actual_offset
     if [[ -f "$destination" ]]; then
         verify "$destination" "$expected"
         return
     fi
-    response=$(curl --fail --silent --show-error --get 'https://datasets-server.huggingface.co/rows' \
+    response=$(curl --fail --silent --show-error --retry 3 --get 'https://datasets-server.huggingface.co/rows' \
         --data-urlencode "dataset=$dataset" \
         --data-urlencode "config=$config" \
         --data-urlencode "split=$split" \
-        --data-urlencode 'offset=0' \
+        --data-urlencode "offset=$row_offset" \
         --data-urlencode 'length=1')
     actual_id=$(printf '%s' "$response" | jq -r '.rows[0].row.id')
-    if [[ "$actual_id" != "$row_id" ]]; then
-        printf 'dataset row mismatch for %s: expected %s, got %s\n' "$language" "$row_id" "$actual_id" >&2
+    actual_offset=$(printf '%s' "$response" | jq -r '.rows[0].row_idx')
+    if [[ "$actual_id" != "$row_id" || "$actual_offset" != "$row_offset" ]]; then
+        printf 'dataset row mismatch for %s: expected %s at offset %s, got %s at offset %s\n' \
+            "$language" "$row_id" "$row_offset" "$actual_id" "$actual_offset" >&2
         return 1
     fi
     printf '%s' "$response" | jq --arg dataset "$dataset" --arg config "$config" --arg split "$split" \
-        '{dataset:$dataset,config:$config,split:$split,row_idx:.rows[0].row_idx,row:(.rows[0].row|del(.audio))}' \
-        > "$corpus/$language-metadata.json"
+        '{dataset:$dataset,config:$config,split:$split,row_idx:.rows[0].row_idx,row:(.rows[0].row|del(.audio,.file,.original_path))}' \
+        > "$corpus/$language-$row_id.metadata.json"
     url=$(printf '%s' "$response" | jq -r '.rows[0].row.audio[0].src')
     local partial="$destination.partial"
     curl --fail --location --silent --show-error --retry 2 \
@@ -100,8 +104,14 @@ fetch_row() {
     mv "$partial" "$destination"
 }
 
-fetch_row openslr/librispeech_asr clean test en 6930-75918-0000 flac 9ce35224156f071ab58eb7feb8a5ceae600f6f9f353da2a6cbf797b6b1ac8a23
-fetch_row facebook/multilingual_librispeech french test fr 1406_1028_000000 opus d23790461cd6c2d451c00385fc960db094ca0628754c56f991b507d2b63fcdc1
+fetch_row openslr/librispeech_asr clean test en 6930-75918-0000 flac 9ce35224156f071ab58eb7feb8a5ceae600f6f9f353da2a6cbf797b6b1ac8a23 0
+fetch_row openslr/librispeech_asr clean test en 260-123288-0018 flac 0ed15058018063a7fc8c7707fc24686919c0dfbfe8cc21276e5d121a4ff9f7d9 250
+fetch_row openslr/librispeech_asr clean test en 8455-210777-0029 flac 289ad7e37196db91419a006a00b121b4ccb7eba5980b02be4941e174c3d201c4 1001
+fetch_row openslr/librispeech_asr clean test en 1580-141083-0051 flac 3f7d90044d1a1ec56c95e9f0ec7a5bd1f1914259b6441148ea2991a341950b77 2000
+fetch_row facebook/multilingual_librispeech french test fr 1406_1028_000000 opus d23790461cd6c2d451c00385fc960db094ca0628754c56f991b507d2b63fcdc1 0
+fetch_row facebook/multilingual_librispeech french test fr 1406_1028_000019 opus c5e9b36ba07460b15c226a1f572790627543af6c647785dbaca05dfc25fa2c63 19
+fetch_row facebook/multilingual_librispeech french test fr 296_1028_000005 opus 22f4b9815684f199c685dea6ba152338745154f32aac696e950b018b40b2ab9e 69
+fetch_row facebook/multilingual_librispeech french test fr 296_1028_000028 opus e5e29c05305c667aca82ace757cdd7954aa91259f38e0fde59daa79edebacc87 92
 
 printf 'Assets are ready outside Git. TinyASR/models: GPL-3.0-or-later; Silero VAD: MIT; speech clips: CC-BY-4.0.\n'
-printf 'Run the benchmark with tinyasr-provider,espeak-ng-provider,corpus-codecs features.\n'
+printf 'Build the separate GPL workers, then run the default-features voice-bench with corpus-codecs.\n'

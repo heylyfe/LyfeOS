@@ -32,7 +32,6 @@
       }
     }
   ],
-  "tinyasr": [],
   "tts": [
     {
       "name": "pocket-tts-example",
@@ -53,7 +52,6 @@
       }
     }
   ],
-  "espeak_tts": false,
   "wake_word": [],
   "mock_asr": [],
   "mock_tts": false

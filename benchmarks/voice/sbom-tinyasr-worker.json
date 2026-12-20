@@ -1,0 +1,254 @@
+{
+  "schema_version": "1.0.0",
+  "generator": "cargo tree --locked --edges normal,build + cargo metadata --locked --format-version 1",
+  "scope": "Host default-feature normal/build dependency graph; development, test, inactive optional and other-target packages are excluded. Not a binary-specific distribution manifest or vulnerability/licence audit.",
+  "cargo_lock_sha256": "51ddfb990f046be3de9459336644cf5337be96ad3abca2d60a76cd7c97a11cee",
+  "application": {
+    "name": "voice-tinyasr-worker",
+    "version": "0.1.0",
+    "license": "GPL-3.0-or-later",
+    "features": {}
+  },
+  "packages": [
+    {
+      "name": "block-buffer",
+      "version": "0.10.4",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/RustCrypto/utils",
+      "package_url": "pkg:cargo/block-buffer@0.10.4"
+    },
+    {
+      "name": "byteorder",
+      "version": "1.5.1",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Unlicense OR MIT",
+      "repository": "https://github.com/BurntSushi/byteorder",
+      "package_url": "pkg:cargo/byteorder@1.5.1"
+    },
+    {
+      "name": "cfg-if",
+      "version": "1.0.5",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/rust-lang/cfg-if",
+      "package_url": "pkg:cargo/cfg-if@1.0.5"
+    },
+    {
+      "name": "claxon",
+      "version": "0.4.3",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0",
+      "repository": "https://github.com/ruuda/claxon",
+      "package_url": "pkg:cargo/claxon@0.4.3"
+    },
+    {
+      "name": "cpufeatures",
+      "version": "0.2.17",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/RustCrypto/utils",
+      "package_url": "pkg:cargo/cpufeatures@0.2.17"
+    },
+    {
+      "name": "crypto-common",
+      "version": "0.1.7",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/RustCrypto/traits",
+      "package_url": "pkg:cargo/crypto-common@0.1.7"
+    },
+    {
+      "name": "digest",
+      "version": "0.10.7",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/RustCrypto/traits",
+      "package_url": "pkg:cargo/digest@0.10.7"
+    },
+    {
+      "name": "generic-array",
+      "version": "0.14.7",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT",
+      "repository": "https://github.com/fizyk20/generic-array.git",
+      "package_url": "pkg:cargo/generic-array@0.14.7"
+    },
+    {
+      "name": "hound",
+      "version": "3.5.1",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Apache-2.0",
+      "repository": "https://github.com/ruuda/hound",
+      "package_url": "pkg:cargo/hound@3.5.1"
+    },
+    {
+      "name": "itoa",
+      "version": "1.0.19",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/dtolnay/itoa",
+      "package_url": "pkg:cargo/itoa@1.0.19"
+    },
+    {
+      "name": "lyfe-voice",
+      "version": "0.1.0",
+      "source": null,
+      "license": "UNLICENSED",
+      "repository": null,
+      "package_url": "pkg:cargo/lyfe-voice@0.1.0"
+    },
+    {
+      "name": "memchr",
+      "version": "2.8.4",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "Unlicense OR MIT",
+      "repository": "https://github.com/BurntSushi/memchr",
+      "package_url": "pkg:cargo/memchr@2.8.4"
+    },
+    {
+      "name": "ogg",
+      "version": "0.9.2",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "BSD-3-Clause",
+      "repository": "https://github.com/RustAudio/ogg",
+      "package_url": "pkg:cargo/ogg@0.9.2"
+    },
+    {
+      "name": "opus-decoder",
+      "version": "0.1.1",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/TadeuszWolfGang/Rusopus",
+      "package_url": "pkg:cargo/opus-decoder@0.1.1"
+    },
+    {
+      "name": "proc-macro2",
+      "version": "1.0.107",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/dtolnay/proc-macro2",
+      "package_url": "pkg:cargo/proc-macro2@1.0.107"
+    },
+    {
+      "name": "quote",
+      "version": "1.0.47",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/dtolnay/quote",
+      "package_url": "pkg:cargo/quote@1.0.47"
+    },
+    {
+      "name": "serde",
+      "version": "1.0.230",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/serde-rs/serde",
+      "package_url": "pkg:cargo/serde@1.0.230"
+    },
+    {
+      "name": "serde_core",
+      "version": "1.0.230",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/serde-rs/serde",
+      "package_url": "pkg:cargo/serde_core@1.0.230"
+    },
+    {
+      "name": "serde_derive",
+      "version": "1.0.230",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/serde-rs/serde",
+      "package_url": "pkg:cargo/serde_derive@1.0.230"
+    },
+    {
+      "name": "serde_json",
+      "version": "1.0.149",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/serde-rs/json",
+      "package_url": "pkg:cargo/serde_json@1.0.149"
+    },
+    {
+      "name": "sha2",
+      "version": "0.10.9",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/RustCrypto/hashes",
+      "package_url": "pkg:cargo/sha2@0.10.9"
+    },
+    {
+      "name": "syn",
+      "version": "3.0.10",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/dtolnay/syn",
+      "package_url": "pkg:cargo/syn@3.0.10"
+    },
+    {
+      "name": "thiserror",
+      "version": "2.0.21",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/dtolnay/thiserror",
+      "package_url": "pkg:cargo/thiserror@2.0.21"
+    },
+    {
+      "name": "thiserror-impl",
+      "version": "2.0.21",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/dtolnay/thiserror",
+      "package_url": "pkg:cargo/thiserror-impl@2.0.21"
+    },
+    {
+      "name": "tinyasr",
+      "version": "0.1.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "GPL-3.0-or-later",
+      "repository": "https://github.com/dkaraush/tinyasr",
+      "package_url": "pkg:cargo/tinyasr@0.1.0"
+    },
+    {
+      "name": "typenum",
+      "version": "1.20.1",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/paholg/typenum",
+      "package_url": "pkg:cargo/typenum@1.20.1"
+    },
+    {
+      "name": "unicode-ident",
+      "version": "1.0.27",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "(MIT OR Apache-2.0) AND Unicode-3.0",
+      "repository": "https://github.com/dtolnay/unicode-ident",
+      "package_url": "pkg:cargo/unicode-ident@1.0.27"
+    },
+    {
+      "name": "version_check",
+      "version": "0.9.5",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT/Apache-2.0",
+      "repository": "https://github.com/SergioBenitez/version_check",
+      "package_url": "pkg:cargo/version_check@0.9.5"
+    },
+    {
+      "name": "voice-tinyasr-worker",
+      "version": "0.1.0",
+      "source": null,
+      "license": "GPL-3.0-or-later",
+      "repository": null,
+      "package_url": "pkg:cargo/voice-tinyasr-worker@0.1.0"
+    },
+    {
+      "name": "zmij",
+      "version": "1.0.23",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "license": "MIT",
+      "repository": "https://github.com/dtolnay/zmij",
+      "package_url": "pkg:cargo/zmij@1.0.23"
+    }
+  ]
+}

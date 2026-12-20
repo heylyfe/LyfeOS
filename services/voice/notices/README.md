@@ -6,7 +6,7 @@ These text files were copied verbatim from the exact direct-crate archives ident
 sha256sum --check SHA256SUMS
 ```
 
-README copies preserve upstream attribution/license statements; they are not substitute licence texts or independent proof of upstream claims.
+README copies preserve upstream attribution/license statements; they are not substitute licence texts or independent proof of upstream claims. TinyASR/eSpeak notice texts are preserved here for the separate GPL worker packages; their presence does not make those providers dependencies of the default `lyfe-voice` crate.
 
 ## Preserved direct-crate material
 
