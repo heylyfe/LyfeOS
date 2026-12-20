@@ -142,7 +142,26 @@ impl<B: SettingsBackend, P: Persistence> SettingsStore<B, P> {
         value: SettingValue,
         consent: Consent,
     ) -> Result<ApplyReport, SettingsError> {
-        self.apply_change(key, value, consent, ChangeKind::Set, None)
+        self.apply_change(key, value, consent, ChangeKind::Set, None, false)
+    }
+
+    /// Reset a setting to its schema default.
+    ///
+    /// Unlike `set`, this also works when the current stored value fails
+    /// validation, which is the repair path for a corrupted value. Every
+    /// other rule still applies: protected, unsupported, registry and
+    /// mismatched settings are refused, and privileged settings need consent.
+    /// The reset is recorded as a normal change and can be undone with
+    /// `undo_last`, except that undo refuses to restore a previous value
+    /// that fails validation.
+    pub fn reset_to_default(
+        &mut self,
+        key: &str,
+        consent: Consent,
+    ) -> Result<ApplyReport, SettingsError> {
+        let schema = self.registered_schema(key)?;
+        let default = schema.default_value().clone();
+        self.apply_change(key, default, consent, ChangeKind::Set, None, true)
     }
 
     pub fn undo_last(&mut self, consent: Consent) -> Result<Option<ApplyReport>, SettingsError> {
@@ -173,6 +192,7 @@ impl<B: SettingsBackend, P: Persistence> SettingsStore<B, P> {
             consent,
             ChangeKind::Undo,
             Some(candidate.id),
+            false,
         )
         .map(Some)
     }
@@ -204,6 +224,7 @@ impl<B: SettingsBackend, P: Persistence> SettingsStore<B, P> {
         consent: Consent,
         kind: ChangeKind,
         undoes: Option<u64>,
+        allow_invalid_previous: bool,
     ) -> Result<ApplyReport, SettingsError> {
         let schema = self.registered_schema(key)?;
         schema.validate(&requested_value)?;
@@ -215,13 +236,15 @@ impl<B: SettingsBackend, P: Persistence> SettingsStore<B, P> {
             .read(key)?
             .unwrap_or_else(|| schema.default_value().clone());
         if kind == ChangeKind::Set {
-            schema.validate(&previous_value).map_err(|error| {
-                SettingsError::InvalidBackendValue {
-                    key: key.to_owned(),
-                    value: previous_value.clone(),
-                    error,
-                }
-            })?;
+            if !allow_invalid_previous {
+                schema.validate(&previous_value).map_err(|error| {
+                    SettingsError::InvalidBackendValue {
+                        key: key.to_owned(),
+                        value: previous_value.clone(),
+                        error,
+                    }
+                })?;
+            }
             if previous_value == requested_value {
                 return Ok(ApplyReport {
                     change_id: None,

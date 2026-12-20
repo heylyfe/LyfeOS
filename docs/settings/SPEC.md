@@ -15,6 +15,7 @@ Linux tests use both a fake backend and the real file backend with temporary per
 - Record the previous, requested, and actual value of every completed change.
 - Show the actual read-back result, including divergence from the requested value.
 - Undo changes in last-in, first-out order, with validation, safety checks, and fresh privileged consent.
+- Reset a setting to its schema default, including when the stored value is invalid (the repair path used by Recovery).
 - Keep detailed Settings separate from a future Control Centre.
 
 ## Non-goals
@@ -121,6 +122,8 @@ Each completed set appends a `Set` record with:
 - an optional link to the set record being undone.
 
 Records are immutable; undo appends a new record instead of rewriting history. `undo_last` selects the newest set record that has no confirmed undo record. It validates the old value against the current schema, repeats all safety and consent checks, applies the old value, reads back the result, and appends an `Undo` record. The undo record itself stores its own previous, requested, and actual values. It links to the original set, and counts as confirmed only when its actual result is valid and matches the restoration request. Divergence remains visible and leaves the original set eligible for a later undo attempt.
+
+`reset_to_default` applies the schema default through the same sequence as a set, with one difference: it does not require the current stored value to pass validation, so a corrupted value can be repaired. Protected, unsupported, registry and mismatched settings are still refused before any backend access, and privileged settings still need consent. The reset is recorded as a `Set` record whose previous value may be invalid. Undo of such a record is refused by validation, so an invalid value is never restored; undo of a reset from a valid value works normally. Resetting a value that is already the default is a no-op with no write and no history.
 
 Undo is deliberately LIFO so reverting an older value cannot overwrite a newer unrelated change unnoticed. Redo, history deletion, and silent log compaction are not supported. If a schema has been removed or changed so the old value is no longer valid, undo fails closed.
 
