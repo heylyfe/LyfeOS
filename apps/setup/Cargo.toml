@@ -1,0 +1,32 @@
+[package]
+name = "setup"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+publish = false
+description = "Modular per-user install, uninstall and reversible shell integration for LyfeOS (P5)"
+readme = "README.md"
+
+[dependencies]
+ed25519-dalek = "2.2"
+hex = "0.4"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+updater-core = { path = "../updater" }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "=0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Registry",
+    "Win32_UI_Shell",
+] }
+
+[dev-dependencies]
+rand_core = { version = "0.6", features = ["getrandom"] }
+semver = "1.0"
+tempfile = "3.23"

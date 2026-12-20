@@ -1,0 +1,145 @@
+# Setup core design (P5)
+
+Status: library and design. Linux tests pass; the Windows backend is compile-checked only. Nothing here has run on a real Windows PC yet (see [OWNER-TEST.md](OWNER-TEST.md)).
+
+## Scope
+
+- Install only the LyfeOS apps the user picks, plus their dependencies.
+- Remove any app on its own, refusing while another installed app still needs it.
+- Optional shell integration (context-menu verbs, "Open with" entries, start with Windows), each item off by default and switched on and off on its own.
+- Show the full plan before writing anything; verify the result by re-reading the disk and registry.
+- Survive power loss: the machine ends up fully rolled back or finishable from the journal.
+
+## Non-goals
+
+- Replacing or changing the Windows shell. Explorer.exe stays the shell; Setup never touches Start, the taskbar, `Winlogon\Shell`, default-app choices (`UserChoice`) or anything outside HKCU.
+- Machine-wide installs, services, scheduled tasks, drivers, elevation. No component needs admin rights in v1; a future one that does must get a separate, explicit approval step.
+- Updating apps. That is `apps/updater`; Setup only provisions the first release in the Updater's layout.
+- The installer UI and the `setup.exe` front-end. This is the library they call.
+- Changing Explorer, Search or Storage themselves. They are just components here.
+- Repair (reinstall in place) and settings import. Later.
+
+## Component catalogue
+
+`catalogue.json` ships inside the signed `setup` release, so the release signature covers it. `load_catalogue` refuses it if its size or SHA-256 differs from the signed manifest.
+
+```json
+{"format":"lyfeos-catalogue-v1","components":[
+ {"id":"setup","name":"Setup","exe":"bin/setup.exe"},
+ {"id":"storage","name":"Storage","exe":"bin/storage.exe"},
+ {"id":"search","name":"Search","depends":["storage"],"exe":"bin/search.exe"},
+ {"id":"explorer","name":"Explorer","depends":["storage"],"exe":"bin/explorer.exe","features":[
+   {"id":"context-menu","label":"Open in Explorer","kind":{"context_menu":{"targets":["Directory","Directory\\Background"]}}},
+   {"id":"open-with","label":"Open with Explorer","kind":{"open_with":{"extensions":[".zip"]}}},
+   {"id":"startup","label":"Start with Windows","kind":"startup"}]}]}
+```
+
+- `id`: `[a-z0-9-]`, 1 to 32 characters. It is also the Updater application name and the install folder.
+- `name`: display and Start menu shortcut name. No path characters.
+- `depends`: other ids. Closure and cycle detection happen at load and at plan time. `setup` is implicit for everyone and may not be listed.
+- `exe`: a path inside the component's signed release. Plan time checks that it is really there.
+- Version and size are not in the catalogue: they come from each component's signed release manifest.
+- Feature registry values are generated from fixed templates in `src/plan.rs`. The catalogue cannot name arbitrary keys or command lines, only the kind and its targets (`*`, `Directory`, `Directory\Background`, or `.ext`).
+
+## Offline bundle and signatures
+
+Input is a local folder (the installer media; no mandatory cloud):
+
+```text
+<bundle>/<id>/release.json        signed app-release-v1 envelope (apps/updater format)
+<bundle>/<id>/payload/<path>      the files it lists
+```
+
+`UpdaterReleases` calls `updater_core::verify_release` with the pinned key (Ed25519, canonical JSON, path rules, HTTPS URLs). Setup never checks signatures itself. Every payload file is re-hashed against the signed SHA-256 as it is copied. A bundle file changed between planning and applying fails the install, which is then rolled back.
+
+## Install layout
+
+Per user, no admin rights:
+
+```text
+%LOCALAPPDATA%\Programs\LyfeOS\
+  .setup\journals\<unit>.jsonl         one journal per component or feature
+  <id>\                                apps/updater Layout root
+    current.json                       {"format":"app-current-v1","release":"<release id>"}
+    releases\<release id>\release.json
+    releases\<release id>\payload\...
+    data\                              user data; never removed unless asked
+%APPDATA%\Microsoft\Windows\Start Menu\Programs\LyfeOS\<Name>.lnk
+HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\LyfeOS    (Apps & Features)
+```
+
+The `<id>` folder is exactly the Updater's documented on-disk layout (docs/updates/DESIGN.md), so the Updater can update it later. After writing, Setup calls `Updater::inspect` on it, which re-verifies the signature, the complete file set, sizes and hashes; any mismatch fails the install. The Updater has no public "provision first release" call, so Setup writes the documented layout and lets `inspect` prove it. If the Updater later adds one, swap it into `src/releases.rs`.
+
+## Plan, confirm, apply
+
+1. `plan_install` / `plan_features` / `plan_uninstall` return a `Plan`: units in order, each with every action (folder, file with size and SHA-256, registry value, shortcut) and the total bytes. Nothing is written. Free space is checked here and again at apply.
+2. The UI shows the plan and the user confirms.
+3. `apply(&plan, confirmation)` requires `confirmation == plan.hash()` (SHA-256 of the plan's canonical JSON). Any other plan, including one re-made after something changed, needs its own confirmation. Apply also re-checks that every step is inside the per-user area and HKCU allow-list, and that the machine still matches (no journal appeared or changed since planning).
+
+## Journal, uninstall and rollback
+
+One append-only JSON-lines journal per unit. Records: `begin` (version, plan hash, main exe), one `intent` per change (written and flushed before the change; registry intents carry the previous value and the keys the write creates), `commit` (only after verification), `removing`.
+
+- Things that already existed with the right content are skipped and never journalled, so undo cannot remove what Setup did not create.
+- Undo replays intents in reverse: delete created files and shortcuts, restore previous registry values or delete new ones, delete created keys if empty, remove created folders if empty. A component's root is emptied except `data` (also removing any newer releases the Updater added), unless the user ticked "also remove my data".
+- After undo, every intent is re-checked. The journal is deleted only when all of it verified; otherwise it stays and the removal can be repeated.
+- A failed install rolls back that unit and every unit the same plan installed before it.
+
+## Interrupted install
+
+A crash or power loss leaves a journal without `commit`, or with `removing`. Every later plan refuses with `NeedsRecovery` until `recover` runs (the installer runs it at start). `recover` rolls back every unit of an interrupted install plan, including its already-committed units, and finishes interrupted removals. A torn last journal line (power lost mid-append) is ignored, since its change never started. Damage anywhere else is reported as `JournalCorrupt` and nothing is guessed. Tests cut power after each of the first 12 file writes and check the machine comes back clean.
+
+## Shell integration
+
+All under `HKCU\Software\Classes` or the HKCU `Run` key. Off by default; one unit per feature, so each turns on and off on its own and restores any value it replaced.
+
+- Context menu: classic static verb `Software\Classes\<target>\shell\LyfeOS.<app>.<feature>` with a `command` subkey. On Windows 11 it appears under "Show more options"; the top-level menu needs an `IExplorerCommand` COM handler plus package identity, which is out of scope for v1.
+- Open with: a `LyfeOS.<app>` ProgID plus `Software\Classes\.<ext>\OpenWithProgids`. It never sets the default app; Windows protects that choice and the user makes it in Settings.
+- Start with Windows: one HKCU `Run` value, only if ticked.
+- After any change under `Software\Classes`, `SHChangeNotify(SHCNE_ASSOCCHANGED)` tells Explorer to refresh.
+
+## Privileges and safety
+
+- No elevation anywhere. The registry API in `Host` cannot name any hive except HKCU, and apply refuses keys outside `Software\Classes\...`, the `Run` key and the LyfeOS Uninstall key.
+- File actions must sit under the two LyfeOS folders above, with no `..`.
+- Defender, SmartScreen, Windows Update, Secure Boot, TPM, Store, Xbox and anti-cheat are not touched. Unsigned payloads are refused by the Updater's signature check; Authenticode signing of the binaries is a release step, not this library.
+
+## Packaging formats
+
+| Option | Fit | Verdict |
+|---|---|---|
+| MSIX | Clean per-user install and removal, Store-ready, auto-update. But the app runs with package identity and a virtualised registry and AppData; classic context-menu registry entries are not supported; shell extensions need `IExplorerCommand` declared in the manifest; every package must be signed. | Later, as an extra channel for the Store, once the apps are stable. |
+| MSI via WiX | Mature, enterprise-friendly, transactional rollback. Per-user MSI is awkward (ALLUSERS/MSIINSTALLPERUSER quirks), per-component optional installs need a bootstrapper (Burn), and the WiX Toolset is MS-RL, with v6 and later adding the paid Open Source Maintenance Fee for commercial users. | Not now. Reconsider only for managed or enterprise deployment. |
+| Own per-user installer (this crate) | Exactly the modular, per-user, HKCU-only, journalled model the roadmap asks for; reuses the Updater's signing and layout; no third-party toolchain or licence fee. Costs: we own rollback correctness and Windows edge cases, and SmartScreen reputation needs an Authenticode-signed `setup.exe`. | Recommended for v1. |
+
+Sources: Microsoft Learn, [Integrate a packaged desktop app with File Explorer](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/integrate-packaged-app-with-file-explorer) and [Support legacy context menus for packaged apps](https://learn.microsoft.com/windows/msix/packaging-tool/support-legacy-context-menus); FireGiant, [About the WiX Toolset](https://docs.firegiant.com/wix/) and [Open Source Maintenance Fee](https://docs.firegiant.com/wix/osmf/). No WiX or MSIX code is used.
+
+## Upstreams
+
+No upstream installer code is copied or forked. Dependencies with versions and licences: [apps/setup/DEPENDENCIES.md](../../apps/setup/DEPENDENCIES.md); summary in [docs/THIRD_PARTY.md](../THIRD_PARTY.md). All are MIT, Apache-2.0 or BSD-3-Clause; no GPL.
+
+## Test plan
+
+Linux (`cargo test`, 15 tests against `FakeHost` and the real Updater verifier):
+
+- dependency closure, order, cycles, unknown ids, hostile catalogue paths and targets;
+- plan writes nothing; wrong or other plan's hash refused; install verified; shell integration off by default;
+- the installed layout passes the real `Updater::inspect` on disk;
+- features on and off one by one, previous registry values restored;
+- dependency in use refused; uninstall keeps `data`, removes newer Updater releases; full uninstall leaves nothing else;
+- disk full mid-install, not enough space, registry write refused, Updater check failing: all fully rolled back;
+- file locked during uninstall: reported, journal kept, `recover` finishes after unlock;
+- power loss after each of the first 12 writes, then `recover`: clean, and install works again;
+- torn journal line ignored; corruption refused;
+- swapped payload, edited catalogue, foreign signature: refused;
+- steps outside the user area refused.
+
+Windows: compile and clippy for `x86_64-pc-windows-msvc` only. Runtime checks are in OWNER-TEST.md.
+
+## Known limits and next steps
+
+- Shortcuts, verbs and the Apps & Features entry point at the release folder that was installed. After the Updater activates a newer release they still start the old one until a small stable launcher exists (`<id>\<app>.exe` that reads `current.json`). Next step.
+- Uninstalling Setup itself from a running `setup.exe` cannot delete that exe; the front-end must copy itself to `%TEMP%` and run from there.
+- Data a component keeps outside its own `data` folder is not removed by "also remove my data". Data kept when an app was removed on its own is not cleaned by a later full uninstall.
+- `EstimatedSize` is not set in Apps & Features.
+- `SystemHost` reads only REG_SZ and REG_DWORD values; any other type already at a name Setup writes fails safely.

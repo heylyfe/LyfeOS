@@ -132,7 +132,8 @@ jobs:
               {"name": "Sandbox core", "path": "apps/sandbox"},
               {"name": "Workspaces", "path": "apps/workspaces"},
               {"name": "Cross-crate smoke test", "path": "tests/cross-crate-smoke"},
-              {"name": "Notifications", "path": "apps/notifications"}
+              {"name": "Notifications", "path": "apps/notifications"},
+              {"name": "Setup", "path": "apps/setup"}
             ]
         run: |
           set -euo pipefail
