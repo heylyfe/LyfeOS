@@ -3,17 +3,10 @@
 # The crates are Windows 11 apps (they use std::os::windows, NTFS MFT/USN and
 # Win32 calls), so everything runs on windows-latest.
 #
-# Today the code lives on feature branches, not on main. Each matrix entry
-# therefore builds the crate from the current checkout when it is present
-# there, and otherwise from its source branch. Once a crate lands on main the
-# fallback stops being used, with no change to this file. Every job prints the
-# exact commit it tested in the job summary, so a green check is never ambiguous
-# about which code it covered.
-#
-# While a crate is only on a feature branch, any PR (even a docs-only one) also
-# tests that branch, so a break on one feature branch shows up red on unrelated
-# PRs. That goes away as the crates land on main; drop the `branch:` entry for a
-# crate when it does.
+# On vibe/main every crate lives in the checkout itself, so every job builds the
+# crate from the current ref. Each job prints the exact commit it tested in the
+# job summary. The matrix lists every crate with a Cargo.toml in the tree; the
+# "Matrix covers every crate" job fails if a crate is added without an entry.
 #
 # No GPU work, no model downloads and no Python: the jobs only build and run
 # `cargo test`. Optional native features (audio, eSpeak, wake word, ASR) are
@@ -23,7 +16,7 @@ name: Rust
 
 on:
   push:
-    branches: [main]
+    branches: [main, vibe/main]
   pull_request:
   workflow_dispatch:
   schedule:
@@ -49,6 +42,37 @@ env:
   RUST_BACKTRACE: "1"
 
 jobs:
+  # Fails when a crate has no matrix entry, or a binary, model, installer or
+  # secret-looking file is tracked. Cheap, so it runs on Linux.
+  hygiene:
+    name: Matrix covers every crate, no binaries or secrets
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out this ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every Cargo.toml has a matrix entry
+        run: |
+          missing=0
+          while IFS= read -r toml; do
+            dir="$(dirname "$toml")"
+            if ! grep -q "path: ${dir}\$" .github/workflows/rust.yml; then
+              echo "::error title=Crate not in CI matrix::${dir} has a Cargo.toml but no entry in .github/workflows/rust.yml"
+              missing=1
+            fi
+          done < <(git ls-files | grep -E '(^|/)Cargo\.toml$' | grep -v '^Cargo.toml$')
+          exit $missing
+      - name: No binaries, models, media images or secrets tracked
+        run: |
+          bad="$(git ls-files | grep -Ei '\.(exe|dll|msi|iso|vhdx?|gguf|onnx|safetensors|pfx|key|pem|so|dylib|rlib|7z|zip|wav|mp3|bin)$|(^|/)\.env($|\.)' | grep -v '\.env\.example$' || true)"
+          if [ -n "$bad" ]; then
+            echo "::error title=Forbidden files tracked::binaries, models, media or secrets must not be committed"
+            echo "$bad"
+            exit 1
+          fi
+
   crate:
     name: ${{ matrix.name }}
     runs-on: windows-latest
@@ -59,31 +83,24 @@ jobs:
         include:
           - name: JARVIS core
             path: apps/jarvis
-            branch: vibe/jarvis-7c32a2
           - name: Voice
             path: services/voice
-            branch: vibe/jarvis-voice-ab58a0
+          - name: Voice eSpeak worker
+            path: services/voice-espeak
+          - name: Voice TinyASR worker
+            path: services/voice-tinyasr
+          - name: JARVIS Voice bridge
+            path: apps/jarvis-voice-bridge
           - name: Storage
             path: apps/storage
-            branch: feature/storage-search-live
           - name: Search
             path: apps/search
-            branch: feature/storage-search-live
           - name: Explorer
             path: apps/explorer
-            branch: feature/storage-search-live
           - name: Design tokens
             path: crates/design-tokens
-            branch: vibe/design-tokens-298350
           - name: Archive
             path: apps/archive
-            branch: vibe/archive-crate-ffbcc0
-          - name: Clipboard
-            path: apps/clipboard
-            branch: vibe/clipboard-64f74d
-          - name: Preview
-            path: apps/preview
-            branch: vibe/preview-crate-b9d737
     defaults:
       run:
         shell: bash
@@ -91,42 +108,17 @@ jobs:
       - name: Check out this ref
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: self
           persist-credentials: false
 
       # Matrix values go through env, never straight into the script text.
-      - name: Pick source
-        id: src
-        env:
-          CRATE_PATH: ${{ matrix.path }}
-          FALLBACK_BRANCH: ${{ matrix.branch }}
-        run: |
-          if [ -f "self/${CRATE_PATH}/Cargo.toml" ]; then
-            echo "root=self" >> "$GITHUB_OUTPUT"
-            echo "Building ${CRATE_PATH} from this ref"
-          else
-            echo "root=branch" >> "$GITHUB_OUTPUT"
-            echo "${CRATE_PATH} is not on this ref; building it from ${FALLBACK_BRANCH}"
-          fi
-
-      - name: Check out source branch
-        if: steps.src.outputs.root == 'branch'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ matrix.branch }}
-          path: branch
-          persist-credentials: false
-
       - name: Set crate directory
         env:
-          ROOT: ${{ steps.src.outputs.root }}
           CRATE_PATH: ${{ matrix.path }}
-          FALLBACK_BRANCH: ${{ matrix.branch }}
           CRATE_NAME: ${{ matrix.name }}
         run: |
-          dir="${ROOT}/${CRATE_PATH}"
+          dir="${CRATE_PATH}"
           if [ ! -f "${dir}/Cargo.toml" ]; then
-            echo "::error title=Crate missing::${CRATE_PATH} has no Cargo.toml on ${FALLBACK_BRANCH}; fix the matrix entry"
+            echo "::error title=Crate missing::${CRATE_PATH} has no Cargo.toml on this ref; fix the matrix entry"
             exit 1
           fi
           if [ ! -f "${dir}/Cargo.lock" ]; then
@@ -134,15 +126,11 @@ jobs:
             exit 1
           fi
           echo "CRATE_DIR=$dir" >> "$GITHUB_ENV"
-          commit="$(git -C "$ROOT" rev-parse HEAD)"
+          commit="$(git rev-parse HEAD)"
           echo "Commit: $commit"
           {
             echo "### ${CRATE_NAME}"
-            if [ "$ROOT" = "self" ]; then
-              echo "Tested \`${CRATE_PATH}\` from this ref at \`${commit}\`."
-            else
-              echo "Tested \`${CRATE_PATH}\` from branch \`${FALLBACK_BRANCH}\` at \`${commit}\` (not on this ref)."
-            fi
+            echo "Tested \`${CRATE_PATH}\` from this ref at \`${commit}\`."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Install Rust
