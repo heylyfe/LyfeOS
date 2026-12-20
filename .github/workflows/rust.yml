@@ -105,6 +105,8 @@ jobs:
             path: apps/clipboard
           - name: Preview
             path: apps/preview
+          - name: Packages
+            path: apps/packages
     defaults:
       run:
         shell: bash
