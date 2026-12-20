@@ -1,0 +1,30 @@
+pub mod adapters;
+pub mod audit;
+pub mod cancellation;
+pub mod context;
+pub mod core;
+pub mod diagnostics;
+pub mod error;
+pub mod input;
+pub mod model;
+pub mod resource;
+pub mod router;
+pub mod security;
+pub mod tool;
+pub mod tools;
+pub mod voice;
+
+pub use cancellation::{CancelSource, CancelToken};
+pub use core::{
+    CoreStatus, JarvisBuilder, JarvisCore, ResourceUpdate, RouteSource, TurnResult, TurnStatus,
+};
+pub use error::{CoreError, Result};
+pub use input::{InputProcessor, Language, ProcessedInput};
+pub use model::{ModelManager, ModelProvider, ModelRequest, ModelRole, ModelSpec, ResourceUsage};
+pub use resource::{
+    ForegroundClass, ResourceBudget, ResourceGovernor, ResourcePolicy, ResourceSample, ResourceState,
+};
+pub use tool::{
+    ExecutionRecord, PendingAction, PermissionPolicy, Tool, ToolCall, ToolDefinition, ToolResult,
+    Verification, VerificationStatus,
+};
