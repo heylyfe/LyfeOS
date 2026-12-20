@@ -11,6 +11,7 @@
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
+| #61 | Notifications formatting fix (base vibe/main) | `8003d38` | Yes (fourteenth pass) |
 | #60 | Notifications: shared core crate and design (base vibe/main) | `e2fa82c` | Yes (fourteenth pass) |
 | #58 | Local checks script, `deny.toml`, cross-crate smoke test, `docs/TEST-REPORT.md` (base vibe/main) | `6a20379` | Yes (twelfth pass) |
 | #57 | Terminal: WezTerm/Alacritty hosts and command palette (base vibe/main) | `0045ab6` | Yes (twelfth pass) |
@@ -195,7 +196,7 @@ Checked locally only, as described in [TEST-REPORT.md](TEST-REPORT.md): tests wi
 | 63 | PR #57 | `claude/project-thread-2ya4zf-hosts` | `0045ab6` | `73addc7` | Terminal WezTerm/Alacritty hosts and command palette (7 CTest suites) |
 | 64 | PR #58 | `claude/project-thread-i4q6vq-local-checks` | `6a20379` | `d150ab0` | `scripts/local-checks.sh`, `deny.toml`, `tests/cross-crate-smoke` (28th crate in CRATES), `docs/TEST-REPORT.md` |
 
-Fourteenth pass: PR #60 (notifications core, `apps/notifications`, 17 tests) merged with one conflict in `rust.yml`'s CRATES list (kept both the smoke test and Notifications; 29 crates). Local checks: tests, clippy for Linux and MSVC, MSVC/GNU check, deny and audit pass; `cargo fmt --check` reports one import-order difference in `tests/notifier.rs` (report-only, left for PR #60).
+Fourteenth pass: PR #60 (notifications core, `apps/notifications`, 17 tests) merged with one conflict in `rust.yml`'s CRATES list (kept both the smoke test and Notifications; 29 crates). Local checks: tests, clippy for Linux and MSVC, MSVC/GNU check, deny and audit pass; `cargo fmt --check` reported one import-order difference in `tests/notifier.rs`, fixed by PR #61 (`8003d38`, merged right after; Notifications is now fmt-clean).
 
 Thirteenth pass: Workspaces round 3 `08a1350` (57 tests) merged as `253de51`, no conflicts. The Workspaces chat then moved round 3 into its own PR #59 (`6bd36ac`, the same commit rebased onto vibe/main, identical Workspaces files); merging it changed no files and only records the PR. All nine local checks pass for Workspaces (tests, clippy on Linux and MSVC, fmt, MSVC/GNU check, deny, audit).
 
