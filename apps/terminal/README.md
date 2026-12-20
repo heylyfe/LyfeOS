@@ -22,7 +22,7 @@ On a machine with Visual Studio 2022 and CMake:
 apps\terminal\tools\msvc-compile-check.bat
 ```
 
-This builds `terminal_core`, `terminal_tests`, and `terminal_launcher` as x64 with `/W4 /WX /permissive-`, then runs the tests. The GitHub Actions workflow runs the same script on Windows.
+This builds `terminal_core`, `terminal_tests`, and `terminal_launcher` as x64 with `/W4 /WX /permissive- /utf-8`, then runs the tests. The GitHub Actions workflow runs the same script on Windows.
 
 ## Launcher
 
