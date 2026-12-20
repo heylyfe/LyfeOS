@@ -90,6 +90,7 @@ impl fmt::Display for ApprovalId {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Permission {
     pub capability: CapabilityId,
     pub resource: ResourceId,
@@ -105,6 +106,7 @@ impl Permission {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct UserTrigger {
     pub source: String,
     pub event: String,
@@ -126,6 +128,7 @@ pub enum TriggerKind {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Trigger {
     pub id: TriggerId,
     pub name: String,
@@ -164,6 +167,7 @@ pub enum Value {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Action {
     pub id: ActionId,
     pub kind: ActionKind,
@@ -195,6 +199,7 @@ impl Action {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Plan {
     pub id: PlanId,
     pub name: String,
@@ -389,12 +394,45 @@ pub struct UndoReceipt {
     pub instructions: String,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct IdeaUndoReceipt {
+    pub action_id: ActionId,
+    pub kind: String,
+    pub summary: String,
+    pub instructions: String,
+    pub state: BTreeMap<String, String>,
+}
+
+impl IdeaUndoReceipt {
+    pub fn new(
+        action_id: ActionId,
+        kind: impl Into<String>,
+        summary: impl Into<String>,
+        instructions: impl Into<String>,
+    ) -> Self {
+        Self {
+            action_id,
+            kind: kind.into(),
+            summary: summary.into(),
+            instructions: instructions.into(),
+            state: BTreeMap::new(),
+        }
+    }
+
+    pub fn with_state(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.state.insert(key.into(), value.into());
+        self
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ActionOutput {
     pub value: Option<Value>,
     pub message: String,
     #[serde(default)]
     pub undo: Option<UndoReceipt>,
+    #[serde(default)]
+    pub idea_undo: Option<Box<IdeaUndoReceipt>>,
 }
 
 impl ActionOutput {
@@ -403,6 +441,7 @@ impl ActionOutput {
             value: None,
             message: message.into(),
             undo: None,
+            idea_undo: None,
         }
     }
 
@@ -411,11 +450,17 @@ impl ActionOutput {
             value: Some(value),
             message: String::new(),
             undo: None,
+            idea_undo: None,
         }
     }
 
     pub fn with_undo(mut self, receipt: UndoReceipt) -> Self {
         self.undo = Some(receipt);
+        self
+    }
+
+    pub fn with_idea_undo(mut self, receipt: IdeaUndoReceipt) -> Self {
+        self.idea_undo = Some(Box::new(receipt));
         self
     }
 }

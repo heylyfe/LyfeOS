@@ -1,0 +1,48 @@
+{
+  "format": "automation-recipe",
+  "version": 1,
+  "description": "Preview moving files older than a chosen age into an archive folder; nothing is deleted.",
+  "plan": {
+    "id": "plan-archive-old-files",
+    "name": "Archive old files",
+    "trigger": {
+      "id": "trigger-archive-old-files",
+      "name": "Review Archive old files",
+      "kind": "Manual"
+    },
+    "actions": [
+      {
+        "id": "action-archive-old-files",
+        "kind": "example.archive_old_files",
+        "permission": {
+          "capability": "example.file.archive",
+          "resource": "/example/documents -> /example/archive"
+        },
+        "input": {
+          "capability": {
+            "Text": "example.file.archive"
+          },
+          "resource": {
+            "Text": "/example/documents -> /example/archive"
+          },
+          "summary": {
+            "Text": "Move files older than 30 days from /example/documents to /example/archive"
+          },
+          "undo": {
+            "Text": "Move every archived file back to its recorded original path; no retention deletion is included."
+          },
+          "folder": {
+            "Text": "/example/documents"
+          },
+          "destination": {
+            "Text": "/example/archive"
+          },
+          "older_than_days": {
+            "Integer": 30
+          }
+        },
+        "reason": "Archive only old files in the reviewed folder after approval."
+      }
+    ]
+  }
+}

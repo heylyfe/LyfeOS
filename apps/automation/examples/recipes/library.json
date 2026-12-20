@@ -1,0 +1,68 @@
+{
+  "format": "automation-recipe-library",
+  "version": 1,
+  "name": "Automation starter examples",
+  "description": "Five logical example recipes for fake-worker tests; import is always dry-run-only.",
+  "recipes": [
+    {
+      "file": "rename-by-date.json",
+      "name": "Rename by date",
+      "description": "Preview renaming files in one chosen folder with a date prefix; original names are recorded for undo.",
+      "required_permissions": [
+        {
+          "capability": "example.file.rename",
+          "resource": "/example/photos"
+        }
+      ],
+      "risk": "medium"
+    },
+    {
+      "file": "sort-downloads.json",
+      "name": "Sort downloads",
+      "description": "Preview sorting one downloads folder into reviewed categories without deleting any file.",
+      "required_permissions": [
+        {
+          "capability": "example.file.organize",
+          "resource": "/example/downloads"
+        }
+      ],
+      "risk": "medium"
+    },
+    {
+      "file": "copy-to-backup.json",
+      "name": "Copy to backup",
+      "description": "Preview copying one chosen file to a backup folder and verifying SHA-256 hashes; the source stays unchanged.",
+      "required_permissions": [
+        {
+          "capability": "example.file.copy",
+          "resource": "/example/documents/report.txt -> /example/backup"
+        }
+      ],
+      "risk": "low"
+    },
+    {
+      "file": "archive-old-files.json",
+      "name": "Archive old files",
+      "description": "Preview moving files older than a chosen age into an archive folder; nothing is deleted.",
+      "required_permissions": [
+        {
+          "capability": "example.file.archive",
+          "resource": "/example/documents -> /example/archive"
+        }
+      ],
+      "risk": "medium"
+    },
+    {
+      "file": "open-project-folders.json",
+      "name": "Open project folders",
+      "description": "Preview opening one project folder, terminal, workspace layout, and audio output through separate exact permissions.",
+      "required_permissions": [
+        {
+          "capability": "example.project.open",
+          "resource": "/example/project"
+        }
+      ],
+      "risk": "high"
+    }
+  ]
+}

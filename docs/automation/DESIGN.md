@@ -1,6 +1,6 @@
 # Automation core design
 
-Status: headless core prototype with isolated workers, three built-in file actions, shareable dry-run-only recipes, and identity-checked undo receipts. JARVIS can propose dry runs only. No desktop automation, general shell, network access, elevation, or autonomous execution is included.
+Status: headless core prototype with isolated workers, three built-in file actions, shareable dry-run-only recipe libraries with optional Ed25519 identity signatures, identity-checked undo receipts, and six logical idea planners with fake adapters. JARVIS can propose and read back dry runs only. No desktop automation, general shell, network access, elevation, autonomous execution, or real idea adapter is included.
 
 ## Goal and non-goals
 
@@ -8,7 +8,7 @@ The automation core executes a finite, ordered plan only after explicit user app
 
 Non-goals:
 
-- No schedules, listeners, file watchers, hotkey hooks, or autonomous triggers.
+- No schedules, listeners, file watchers, hotkey hooks, game monitors, sensor drivers, or autonomous triggers. Typed schedule/detector inputs in `IDEAS.md` only propose plans for separate approval.
 - No loops, conditional branches, dynamic action generation, or planner-selected execution.
 - No general shell, arbitrary process execution, broad file access, clipboard access, credentials, elevation, or UI injection.
 - No implicit continuation, automatic retry, or automatic undo after failure.
@@ -43,6 +43,8 @@ The immutable registry binds each action kind to an `ActionPolicy` and a `Worker
 `JarvisCoreAdapter` exposes only `propose_plan`, through both an inherent method and the object-safe `JarvisPlanner` trait. Its `Api` field is private and has no accessor. It has no start, cancel, emergency-stop, approval, handler-registration, audit-reading, or stop-reset method.
 
 The host-only `AutomationApi` retains execution and stop operations. `PlanApprover` and `EmergencyStopReset` are separate capability traits implemented by `ApprovalAuthority` and `SafetyController`. A compile-time `static_assertions` test proves `JarvisCoreAdapter` implements none of `AutomationApi`, `PlanApprover`, or `EmergencyStopReset`; a runtime test proves proposals produce only dry-run audit events and no worker calls.
+
+`JarvisFrontEnd` adds only proposal and `JarvisRecipeSummary::read_aloud` generation. Summaries list every action, reason, exact permission, decision, undo note, signature warning, and the fact that nothing ran. `ApprovalUiPort` belongs to the host UI, not JARVIS. A second compile-time test proves `JarvisFrontEnd` also lacks execution, approval, and reset traits; a fake-UI test records read-back before UI approval before any fake effect.
 
 This is capability separation, not a sandbox. An out-of-process JARVIS connection must use authenticated per-user IPC and serialize only the planner operation and typed plan/report types. Approval and run IDs are not worker protocol messages.
 
@@ -84,13 +86,23 @@ Automated tests never open a real application. An ignored Windows owner test ope
 
 ## Recipes and undo receipts
 
-`Recipe` wraps a typed `Plan` in the `automation-recipe` version 1 envelope documented in `RESEARCH.md`. Import caps input at 64 KiB, rejects unknown envelope fields and unsupported versions, and returns only a plan for dry-run review. Recipes contain no approvals or secrets and have no execute method. Export is not signing; absolute resources and policy results must be reviewed on the destination PC.
+`Recipe` wraps a typed `Plan` in the `automation-recipe` version 1 envelope documented in `RESEARCH.md`. Import caps input at 64 KiB, rejects unknown envelope fields and unsupported versions, and returns only a plan for dry-run review. Recipes contain no approvals or secrets and have no execute method. Absolute resources and policy results must be reviewed on the destination PC.
+
+`RecipeLibrary` adds a versioned `library.json` manifest and flat recipe files. Each entry declares name, description, exact permissions, risk label, and an optional signature. Import rejects traversal, duplicates, description drift, and permission-set drift, then calls only `JarvisCoreAdapter::propose_plan`. It returns a dry-run report and plain-language summary, never an execution handle. Five logical `example.*` recipes cover rename by date, sort downloads, copy to backup, archive old files, and open project folders; tests use fakes on both platforms rather than claiming real adapters.
+
+`RecipeSigner` and `RecipeSignatureVerifier` abstract optional signing. The Ed25519 implementation signs canonical recipe bytes and uses `verify_strict`; verified imports record key ID and SHA-256 recipe ID. Invalid signatures, wrong keys, missing verifiers, and tampering fail closed. Unsigned imports remain dry-run-only and always carry `UNSIGNED_RECIPE_WARNING`. Signatures establish identity, not safety or approval, and no private keys are committed. See `IDEAS.md` and `THIRD_PARTY.md` for format decisions and provenance.
 
 Copy and move outputs can contain an `UndoReceipt` with action ID, operation, exact paths, SHA-256 identities, and manual instructions. `verify_undo` is read-only: copy requires both recorded identities to match; move requires the destination identity to match and the original source to be absent. Relative paths, symlinks, changed content, and unexpected files stop verification. Receipts are unsigned and must be reviewed as untrusted data. Verification is not approval and never deletes or moves a file; any future undo executor requires a new dry-run, exact permission, isolated worker, and audit trail. See `RESEARCH.md` for the full model.
 
+Logical idea workers use the separate optional `ActionOutput::idea_undo`/`IdeaUndoReceipt` so file-specific hash fields are not stretched to app, sensor, or job state. `IdeaUndoVerifier` is read-only. Backup pruning and external effects explicitly state when automatic undo is impossible.
+
+## Logical idea cores
+
+`IDEAS.md` specifies six proposal-only cores: owned-job gaming pause/restore, four-part project open, default-off scheduled backups with SHA-256 and retention previews, notification-only sensor alerts, JARVIS read-back with UI-only approval, and read-only end-of-day audit summaries. Their detector, sensor, device, settings, fingerprint, and Resource Engine ports have fake tests. Planners never call effect ports, and real future effects must remain inside approved isolated workers. `IdeaPolicy` derives permissions and previews from typed targets rather than recipe-supplied prose and rejects capability substitution or protected gaming jobs. Scheduled backups are default off and every occurrence requires fresh approval. Gaming cannot name Defender, Windows Update services, anti-cheat, or any job outside LyfeOS updates/backups/indexing.
+
 ## Audit log
 
-Audit events retain dry run, approval, run lifecycle, action dispatch/result, cancellation, emergency stop, and reset. Entries include sequence, UTC Unix timestamp, optional run/plan/action IDs, exact permission, event kind, and bounded diagnostic detail. Action inputs, outputs, credentials, and approval tokens are not logged. `MemoryAuditLog` is bounded and fails when full rather than dropping history. Production requires durable, append-only, access-controlled storage with retention and redaction policy. Audit failures fail closed before side effects and stop later actions afterward.
+Audit events retain dry run, approval, run lifecycle, action dispatch/result, cancellation, emergency stop, and reset. Entries include sequence, UTC Unix timestamp, optional run/plan/action IDs, exact permission, event kind, and bounded diagnostic detail. Action inputs, outputs, credentials, and approval tokens are not logged. `MemoryAuditLog` is bounded and fails when full rather than dropping history. Production requires durable, append-only, access-controlled storage with retention and redaction policy. Audit failures fail closed before side effects and stop later actions afterward. `EndOfDaySummary` only reads entries in a host-supplied range and produces a bounded friendly summary; it does not alter the trail.
 
 ## Dependencies and verification
 
@@ -104,6 +116,6 @@ cargo clippy --locked --features test-workers --all-targets -- -D warnings
 cargo check --locked --target x86_64-pc-windows-msvc --features test-workers --all-targets
 ```
 
-The 34 Linux tests cover the original engine guarantees, JARVIS restrictions, text rendering, built-in previews and exact permissions, real child-process copy/move, undo receipt verification, recipe round trips and tamper rejection, fake-worker success/failure/missing responses, and Linux process-group killing of a fake worker and its grandchild. MSVC compile checks pass.
+The current head passes 48 Linux tests, Clippy with warnings denied, formatting, and the MSVC all-target compile-check. Coverage includes the original engine guarantees, JARVIS restrictions, real child-process copy/move, process-group termination, recipe/library validation, five fake examples, Ed25519 tamper rejection, authoritative logical-policy previews, all six idea cores, default-off backups, and hash-mismatch stop-before-prune behavior. The new idea effects are fakes; no real game, sensor, scheduler, project device, or Resource Engine/Settings adapter was contacted.
 
-[CI run 50652046465](https://github.com/heylyfe/LyfeOS/actions/runs/50652046465), completed 2026-12-20, reports success for both jobs. Its `windows-latest` log records 34 passed and 1 ignored, including `emergency_stop_kills_the_worker_job_object ... ok` and the real copy/move tests. This is evidence from GitHub's Windows runner, not from the owner's Windows 11 PC. `owner_open_default_app` remained ignored and has not run. The cross-check does not link or certify a Windows executable, and the owner checklist remains a separate gate.
+[Previous-head CI run 50652046465](https://github.com/heylyfe/LyfeOS/actions/runs/50652046465), completed 2026-12-20, reported success for both jobs at the earlier 34-test head. Its `windows-latest` log recorded 34 passed and 1 ignored, including `emergency_stop_kills_the_worker_job_object ... ok` and the real copy/move tests. This is historical evidence, not a Windows runtime result for the current head. `owner_open_default_app` remained ignored and has not run. The MSVC cross-check does not link or certify a Windows executable, and the owner checklist remains a separate gate.

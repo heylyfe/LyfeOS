@@ -80,8 +80,8 @@ Rules:
 - `format` and `version` are mandatory and validated. Input is capped at 64 KiB and unknown envelope fields are rejected.
 - Recipes contain no approvals, credentials, connection secrets, run IDs, audit entries, or worker handles.
 - Absolute paths and exact resources remain visible for review. A recipe is untrusted input, not portable proof that the same resource is safe on another PC.
-- Import returns only a `Plan`. The host must call dry-run, inspect `render_text()`, resolve any policy mismatch, and obtain a new explicit approval. `Recipe` has no execute method.
-- Export is for review and sharing, not signing. A future signed-recipe format needs a separate identity and trust design.
+- Basic `Recipe::from_json` returns only a `Plan`. `RecipeLibrary` import additionally returns only a dry-run report and JARVIS-readable summary; neither type has an execute method. The host must inspect the report, resolve any policy mismatch, and obtain a new explicit approval.
+- Basic export is unsigned. The optional `SignedRecipe` and library-signature format uses canonical recipe bytes and Ed25519 strict verification, with key IDs, SHA-256 recipe IDs, and a prominent unsigned warning. A signature establishes signer identity, not safety or approval; see `IDEAS.md`.
 
 ## Safe undo model
 
@@ -96,11 +96,11 @@ Use explicit, identity-checked receipts:
 5. **Handle dependencies:** independent actions are reviewed in reverse order; dependent or external effects are marked blocked rather than guessed.
 6. **Audit:** record receipt creation, verification success/failure, and any later manually approved outcome. Never log file contents or credentials.
 
-The implemented increment provides receipts and read-only verification only. It deliberately does not delete or move files during verification and does not claim crash-proof transactions.
+The implemented file-action increment provides receipts and read-only verification only. It deliberately does not delete or move files during verification and does not claim crash-proof transactions. Logical idea actions use `IdeaUndoReceipt` for explicit manual notes and read-only verification; retention pruning and external app effects are marked as not automatically reversible.
 
 ## Top two platform-independent increments
 
 1. **Versioned recipe export/import with dry-run-only use.** This adapts the sharing benefits of Power Automate templates and Keyboard Maestro export while adding explicit format validation, visible resources, and no embedded approval.
 2. **SHA-256 identity-checked undo receipts.** This addresses the common undo gap without pretending that verification is execution or that every action is reversible.
 
-Hotkeys, schedules, file watchers, and app monitors are intentionally not in the increment: they need OS-specific ownership, lifecycle, and consent work and must not appear implicitly through a shared recipe.
+Hotkeys, file watchers, and app monitors are intentionally not implemented: they need OS-specific ownership, lifecycle, and consent work and must not appear implicitly through a shared recipe. `IDEAS.md` adds scheduled-backup and game-detection proposal planners only; neither installs a listener or executes without the existing approval path.
