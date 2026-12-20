@@ -1,12 +1,12 @@
-//! 7z backend (LZMA/LZMA2 and copy codecs, via the pure-Rust sevenz-rust
-//! crate). Encrypted archives, BCJ2 and other unsupported codecs are rejected
-//! with clear errors.
+//! 7z backend (LZMA/LZMA2 and copy codecs, via the pure-Rust sevenz-rust2
+//! crate, the maintained fork of sevenz-rust). Encrypted archives, BCJ2 and
+//! other unsupported codecs are rejected with clear errors.
 
 use std::collections::HashMap;
 use std::fs::File;
 use std::path::Path;
 
-use sevenz_rust::{Password, SevenZArchiveEntry, SevenZReader};
+use sevenz_rust2::{ArchiveEntry, ArchiveReader, Password};
 
 use super::{plan_entries, Extractor, PlannedEntry, RawEntry};
 use crate::error::ArchiveError;
@@ -17,8 +17,8 @@ const FORMAT: &str = "7z";
 /// Windows FILE_ATTRIBUTE_REPARSE_POINT: symlinks and other reparse points.
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
-fn map_sevenz_error(e: sevenz_rust::Error, entry: &str) -> ArchiveError {
-    use sevenz_rust::Error as E;
+fn map_sevenz_error(e: sevenz_rust2::Error, entry: &str) -> ArchiveError {
+    use sevenz_rust2::Error as E;
     match e {
         E::ChecksumVerificationFailed => ArchiveError::ChecksumMismatch {
             entry: entry.to_string(),
@@ -39,6 +39,16 @@ fn map_sevenz_error(e: sevenz_rust::Error, entry: &str) -> ArchiveError {
             limit_value: max_kb as u64,
             actual: actaul_kb as u64,
         },
+        E::EntryLimitExceeded { max, actual } => ArchiveError::LimitExceeded {
+            limit: "7z entry count",
+            limit_value: max as u64,
+            actual: actual as u64,
+        },
+        E::TotalSizeLimitExceeded { max, actual } => ArchiveError::LimitExceeded {
+            limit: "7z total size (bytes)",
+            limit_value: max,
+            actual,
+        },
         E::Unsupported(msg) | E::Other(msg) => {
             let lower = msg.to_ascii_lowercase();
             if lower.contains("encrypt") || lower.contains("password") || lower.contains("aes") {
@@ -54,12 +64,12 @@ fn map_sevenz_error(e: sevenz_rust::Error, entry: &str) -> ArchiveError {
     }
 }
 
-/// Maps a streaming read failure, unwrapping sevenz-rust's CRC error which is
+/// Maps a streaming read failure, unwrapping sevenz-rust2's CRC error which is
 /// carried inside an `io::Error`.
 fn map_sevenz_read_error(e: std::io::Error, entry: &str) -> ArchiveError {
     if let Some(inner) = e.get_ref() {
-        if let Some(sevenz_err) = inner.downcast_ref::<sevenz_rust::Error>() {
-            if matches!(sevenz_err, sevenz_rust::Error::ChecksumVerificationFailed) {
+        if let Some(sevenz_err) = inner.downcast_ref::<sevenz_rust2::Error>() {
+            if matches!(sevenz_err, sevenz_rust2::Error::ChecksumVerificationFailed) {
                 return ArchiveError::ChecksumMismatch {
                     entry: entry.to_string(),
                 };
@@ -74,7 +84,7 @@ fn map_sevenz_read_error(e: std::io::Error, entry: &str) -> ArchiveError {
     }
 }
 
-fn raw_entry(entry: &SevenZArchiveEntry) -> RawEntry {
+fn raw_entry(entry: &ArchiveEntry) -> RawEntry {
     let is_link = entry.has_windows_attributes
         && entry.windows_attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
     RawEntry {
@@ -96,9 +106,8 @@ pub(crate) fn extract(
     // Pass 1: validate every entry name before writing anything.
     let plan = {
         let file = File::open(path)?;
-        let len = file.metadata()?.len();
-        let reader = SevenZReader::new(file, len, Password::empty())
-            .map_err(|e| map_sevenz_error(e, ""))?;
+        let reader =
+            ArchiveReader::new(file, Password::empty()).map_err(|e| map_sevenz_error(e, ""))?;
         let raw: Vec<RawEntry> = reader.archive().files.iter().map(raw_entry).collect();
         plan_entries(raw, options)?
     };
@@ -110,9 +119,8 @@ pub(crate) fn extract(
         .map(|p| (p.name.as_str(), p))
         .collect();
     let file = File::open(path)?;
-    let len = file.metadata()?.len();
     let mut reader =
-        SevenZReader::new(file, len, Password::empty()).map_err(|e| map_sevenz_error(e, ""))?;
+        ArchiveReader::new(file, Password::empty()).map_err(|e| map_sevenz_error(e, ""))?;
 
     let mut failure: Option<ArchiveError> = None;
     let mut current_entry = String::new();
