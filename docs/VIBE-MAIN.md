@@ -7,7 +7,7 @@
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
-## Status of every open PR (ninth pass, 2026-12-20, vibe/main at `35bb65e`)
+## Status of every open PR (tenth pass, 2026-12-20, vibe/main at `35bb65e` plus docs)
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
@@ -37,7 +37,7 @@
 | #26 | Resource Engine design | `5576fce` | Yes |
 | #25 | Packages source core and refresh cache | `f8967d5` | Yes |
 | #24 | UI framework evaluation | `d41979b` | Yes |
-| #23 | Preview: design, isolated workers, Office/SVG, PDF, Windows sandbox, egui window | `9bc3c71` | **No.** Every head since `0866cb8` fails on Windows. `0187885` was merged as `d84a53e` and reverted in `78d4b08`. The newest head `9bc3c71` was tested on a side branch first ([run 50653895212](https://github.com/heylyfe/LyfeOS/actions/runs/50653895212/job/156301396946)): the 2 SVG tests, 3 PDF worker tests, the sandbox self-test and worker fallback/timeout tests, and a new Explorer open-request test fail. vibe/main keeps Preview `4f643de`. |
+| #23 | Preview: design, isolated workers, Office/SVG, PDF, Windows sandbox, egui window | `7f34858` | **No.** Every head since `0866cb8` fails on Windows. `0187885` was merged as `d84a53e` and reverted in `78d4b08`. Newer heads are tested on a side branch first. Tenth pass: `36dbc5e` ([run 50660379005](https://github.com/heylyfe/LyfeOS/actions/runs/50660379005)) and `7f34858` ([run 50661508636](https://github.com/heylyfe/LyfeOS/actions/runs/50661508636), [Preview Windows 50661510493](https://github.com/heylyfe/LyfeOS/actions/runs/50661510493)) both fail the same 6 tests: 3 PDF worker tests in `tests/pdf.rs` (`WorkerCrashed`) and the sandbox self-test plus 2 worker tests in `tests/worker.rs`. PR #23's own Preview Windows run on `7f34858` fails too. vibe/main keeps Preview `4f643de`. |
 | #22 | Clipboard popup, pins, shared theming | `17ce9ff` | Yes |
 | #21 | Packages spec | `cc2dd93` | Yes |
 | #20 | Storage/Search/Explorer review fixes | `195272a` | Yes |
@@ -255,6 +255,7 @@ Every crate that builds on Linux passed `cargo test --locked`: design tokens, Ar
 | [50655441483](https://github.com/heylyfe/LyfeOS/actions/runs/50655441483) | `b01d888` | Eighth pass (PR #41 meeting mode): all 26 crate jobs (Audio: 24 tests) and the hygiene job passed |
 | [50657280910](https://github.com/heylyfe/LyfeOS/actions/runs/50657280910) | `35bb65e` | Ninth pass, one manual run with `crates: all` (PR #39, #44, #15 updates, PR #49): all 26 crate jobs and the hygiene job passed, including the new feature-enabled test steps for Automation (`test-workers,network-trigger`) and Resource Engine (`network-adapter`) |
 | [50657283155](https://github.com/heylyfe/LyfeOS/actions/runs/50657283155) (Terminal) | `35bb65e` | Ninth pass, started by hand for the PR #44 update: Linux CMake tests and MSVC build and tests passed |
+| [50661508636](https://github.com/heylyfe/LyfeOS/actions/runs/50661508636) | side branch | Tenth pass: Preview `7f34858` alone failed (6 tests), so it was not merged. Updater PRs #36 and #37 had no new commits, so vibe/main did not change and no full run was needed |
 
 `rustfmt` and `clippy -D warnings` are report-only. In the `92ec409` run, rustfmt reported differences in Archive, Design tokens, Explorer, JARVIS Core, Search, Storage and all three Voice crates; clippy reported lints in Archive, Design tokens, Explorer, Search, Storage and all three Voice crates. Clipboard, Preview and the bridge are clean.
 
