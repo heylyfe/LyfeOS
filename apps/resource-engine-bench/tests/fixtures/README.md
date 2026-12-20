@@ -2,7 +2,7 @@
 
 `session.jsonl` is synthetic test data, not an owner-PC measurement and not evidence of sensor accuracy or performance.
 
-Its 12 records exercise this sequence using the vendored policy defaults:
+Its 12 records exercise this sequence using the policy defaults of `apps/resource-engine`:
 
 1. Initial `normal` at 0 ms.
 2. `gaming` at 6,000 ms after five seconds of allowlisted exclusive-D3D evidence; `UnloadSpecialists` would fire.

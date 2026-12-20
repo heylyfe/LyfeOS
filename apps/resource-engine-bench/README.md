@@ -8,7 +8,7 @@ A small Windows recorder and deterministic replayer for the resource-engine poli
 cargo fmt --check
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked --manifest-path vendor/resource-engine/Cargo.toml
+cargo test --locked --manifest-path ../resource-engine/Cargo.toml
 cargo check --locked --target x86_64-pc-windows-msvc
 ```
 
@@ -60,7 +60,7 @@ For JARVIS model-load measurement, the same `WindowsSensorSource` must be hosted
 
 ## Replay and fixtures
 
-Replay converts each JSONL record back into the core `SignalSample` and runs the unmodified vendored policy core. It validates schema version, sequence numbers, gaming evidence, GPU maxima, and monotonic timestamps. Summaries include every transition, the directive at that transition, action counts, and final state. No sensor is called and no directive is executed during replay.
+Replay converts each JSONL record back into the core `SignalSample` and runs the policy core from `apps/resource-engine`. It validates schema version, sequence numbers, gaming evidence, GPU maxima, and monotonic timestamps. Summaries include every transition, the directive at that transition, action counts, and final state. No sensor is called and no directive is executed during replay.
 
 `vendor/resource-engine` is an exact snapshot of PR #29 commit `397c18bbd0ebf69e781a47e74d7462b5688676e0`; see [VENDORED-CORE.md](VENDORED-CORE.md). It exists because this independent PR is based on `main` while #29 is unmerged. Replace it with the canonical sibling dependency after #29 is available on the target base.
 

@@ -4,12 +4,14 @@ on:
   pull_request:
     paths:
       - apps/resource-engine-bench/**
+      - apps/resource-engine/**
       - .github/workflows/resource-engine-bench.yml
   push:
     branches:
       - main
     paths:
       - apps/resource-engine-bench/**
+      - apps/resource-engine/**
       - .github/workflows/resource-engine-bench.yml
   workflow_dispatch:
 
@@ -29,11 +31,11 @@ jobs:
           toolchain: 1.100.1
           components: rustfmt, clippy
       - run: cargo fmt --check --manifest-path apps/resource-engine-bench/Cargo.toml
-      - run: cargo fmt --check --manifest-path apps/resource-engine-bench/vendor/resource-engine/Cargo.toml
+      - run: cargo fmt --check --manifest-path apps/resource-engine/Cargo.toml
       - run: cargo test --locked --manifest-path apps/resource-engine-bench/Cargo.toml
       - run: cargo clippy --locked --manifest-path apps/resource-engine-bench/Cargo.toml --all-targets -- -D warnings
-      - run: cargo test --locked --manifest-path apps/resource-engine-bench/vendor/resource-engine/Cargo.toml
-      - run: cargo clippy --locked --manifest-path apps/resource-engine-bench/vendor/resource-engine/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --locked --manifest-path apps/resource-engine/Cargo.toml
+      - run: cargo clippy --locked --manifest-path apps/resource-engine/Cargo.toml --all-targets -- -D warnings
 
   msvc:
     runs-on: windows-latest

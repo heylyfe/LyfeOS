@@ -109,6 +109,8 @@ jobs:
             path: apps/packages
           - name: Resource Engine
             path: apps/resource-engine
+          - name: Resource Engine bench
+            path: apps/resource-engine-bench
     defaults:
       run:
         shell: bash

@@ -24,7 +24,7 @@ The crate's `Cargo.lock` contains only `resource-engine`; its third-party packag
 
 ## Resource-engine-bench provenance and license review
 
-The policy core is first-party code vendored exactly from commit `397c18bbd0ebf69e781a47e74d7462b5688676e0`; see `apps/resource-engine-bench/VENDORED-CORE.md` for the archive and diff procedure. It is not an external dependency and no new license is asserted for it or the bench crate. Both crates use `publish = false`; repository licensing remains an owner decision.
+The policy core is first-party code. On `vibe/main` the bench depends on the canonical `apps/resource-engine` crate (PR #29) by path; PR #31's identical vendored snapshot of commit `397c18bbd0ebf69e781a47e74d7462b5688676e0` was removed there. See `apps/resource-engine-bench/VENDORED-CORE.md`. It is not an external dependency and no new license is asserted for it or the bench crate. Both crates use `publish = false`; repository licensing remains an owner decision.
 
 `Cargo.lock` is the exact package SBOM. The table below was generated from `cargo metadata --locked --format-version 1`. License fields and direct manifests were reviewed, not every line of transitive source. No copyleft license was present in the locked metadata. MIT, Apache-2.0, Unlicense, and Unicode-3.0 terms are permissive for this use. Upstream licenses and notices must be retained when redistributing the corresponding packages. Cargo downloads those packages and their notices rather than this repository vendoring them.
 

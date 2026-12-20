@@ -13,7 +13,7 @@ name = "resource-engine-bench"
 path = "src/main.rs"
 
 [dependencies]
-resource-engine = { path = "vendor/resource-engine" }
+resource-engine = { path = "../resource-engine" }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 
