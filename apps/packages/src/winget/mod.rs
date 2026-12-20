@@ -7,16 +7,32 @@ pub use parse::{
 use crate::consent::{verify_consent, ConsentDecision, ConsentPrompt};
 use crate::error::SourceError;
 use crate::model::{Operation, OperationReport, Package, PackageDetails};
-use crate::process::{CommandOutput, CommandRunner};
+use crate::process::{CallControl, CancellationToken, CommandOutput, CommandRunner};
 use crate::source::SourceAdapter;
+use std::time::Duration;
+
+pub const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct WingetAdapter<R> {
     runner: R,
+    read_control: CallControl,
 }
 
 impl<R: CommandRunner> WingetAdapter<R> {
     pub fn new(runner: R) -> Self {
-        Self { runner }
+        Self {
+            runner,
+            read_control: CallControl::new(DEFAULT_READ_TIMEOUT, CancellationToken::new()),
+        }
+    }
+
+    pub fn with_read_timeout(mut self, timeout: Duration) -> Self {
+        self.read_control = CallControl::new(timeout, self.read_control.cancellation().clone());
+        self
+    }
+
+    pub fn cancellation_token(&self) -> CancellationToken {
+        self.read_control.cancellation().clone()
     }
 
     pub fn into_runner(self) -> R {
@@ -27,14 +43,11 @@ impl<R: CommandRunner> WingetAdapter<R> {
         &mut self,
         operation: &'static str,
         args: &[String],
+        control: Option<&CallControl>,
     ) -> Result<CommandOutput, SourceError> {
         self.runner
-            .run("winget", args)
-            .map_err(|error| SourceError::CommandFailed {
-                operation,
-                code: None,
-                message: error.to_string(),
-            })
+            .run("winget", args, control)
+            .map_err(|error| map_run_error(operation, control, error))
     }
 
     fn run_checked(
@@ -42,7 +55,8 @@ impl<R: CommandRunner> WingetAdapter<R> {
         operation: &'static str,
         args: &[String],
     ) -> Result<CommandOutput, SourceError> {
-        let output = self.run(operation, args)?;
+        let control = self.read_control.clone();
+        let output = self.run(operation, args, Some(&control))?;
         if output.success {
             return Ok(output);
         }
@@ -150,7 +164,7 @@ impl<R: CommandRunner> SourceAdapter for WingetAdapter<R> {
             "winget",
             "--disable-interactivity",
         ]);
-        let output = self.run("install", &args)?;
+        let output = self.run("install", &args, None)?;
         Ok(parse_operation_output(
             Operation::Install,
             id,
@@ -180,13 +194,31 @@ impl<R: CommandRunner> SourceAdapter for WingetAdapter<R> {
             "winget",
             "--disable-interactivity",
         ]);
-        let output = self.run("uninstall", &args)?;
+        let output = self.run("uninstall", &args, None)?;
         Ok(parse_operation_output(
             Operation::Uninstall,
             id,
             version,
             &output,
         ))
+    }
+}
+
+fn map_run_error(
+    operation: &'static str,
+    control: Option<&CallControl>,
+    error: std::io::Error,
+) -> SourceError {
+    match error.kind() {
+        std::io::ErrorKind::TimedOut => SourceError::Timeout { operation },
+        std::io::ErrorKind::Interrupted if control.is_some_and(CallControl::is_cancelled) => {
+            SourceError::Cancelled { operation }
+        }
+        _ => SourceError::CommandFailed {
+            operation,
+            code: None,
+            message: error.to_string(),
+        },
     }
 }
 

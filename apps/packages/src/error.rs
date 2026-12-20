@@ -12,6 +12,13 @@ pub enum SourceError {
         code: Option<i32>,
         message: String,
     },
+    Timeout {
+        operation: &'static str,
+    },
+    Cancelled {
+        operation: &'static str,
+    },
+    Unavailable(String),
     Consent(ConsentError),
     Io(io::Error),
 }
@@ -30,6 +37,13 @@ impl fmt::Display for SourceError {
                 formatter,
                 "WinGet {operation} failed with exit code {code:?}: {message}"
             ),
+            Self::Timeout { operation } => {
+                write!(formatter, "source operation {operation} timed out")
+            }
+            Self::Cancelled { operation } => {
+                write!(formatter, "source operation {operation} was cancelled")
+            }
+            Self::Unavailable(message) => write!(formatter, "source unavailable: {message}"),
             Self::Consent(error) => error.fmt(formatter),
             Self::Io(error) => error.fmt(formatter),
         }

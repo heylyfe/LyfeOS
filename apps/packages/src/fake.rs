@@ -4,11 +4,23 @@ use crate::model::{Operation, OperationReport, OperationStatus, Package, Package
 use crate::source::SourceAdapter;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FakeReadFailure {
+    Offline,
+    Cancelled,
+    Parse,
+}
+
+type ReadHook = dyn FnMut(&str);
+
 #[derive(Default)]
 pub struct FakeSource {
     packages: BTreeMap<String, PackageDetails>,
     installed: BTreeSet<String>,
     operations: Vec<OperationReport>,
+    read_counts: BTreeMap<String, usize>,
+    read_failure: Option<FakeReadFailure>,
+    read_hook: Option<Box<ReadHook>>,
 }
 
 impl FakeSource {
@@ -21,6 +33,9 @@ impl FakeSource {
             packages,
             installed: BTreeSet::new(),
             operations: Vec::new(),
+            read_counts: BTreeMap::new(),
+            read_failure: None,
+            read_hook: None,
         }
     }
 
@@ -38,6 +53,51 @@ impl FakeSource {
 
     pub fn operations(&self) -> &[OperationReport] {
         &self.operations
+    }
+
+    pub fn set_fail_reads(&mut self, fail_reads: bool) {
+        self.read_failure = fail_reads.then_some(FakeReadFailure::Offline);
+    }
+
+    pub fn set_read_failure(&mut self, failure: Option<FakeReadFailure>) {
+        self.read_failure = failure;
+    }
+
+    pub fn set_read_hook<F>(&mut self, hook: F)
+    where
+        F: FnMut(&str) + 'static,
+    {
+        self.read_hook = Some(Box::new(hook));
+    }
+
+    pub fn clear_read_hook(&mut self) {
+        self.read_hook = None;
+    }
+
+    pub fn read_count(&self, operation: &str) -> usize {
+        self.read_counts.get(operation).copied().unwrap_or(0)
+    }
+
+    fn before_read(&mut self, operation: &'static str) -> Result<(), SourceError> {
+        *self.read_counts.entry(operation.to_owned()).or_insert(0) += 1;
+        match self.read_failure {
+            Some(FakeReadFailure::Offline) => {
+                return Err(SourceError::Unavailable(
+                    "fake source is offline".to_owned(),
+                ));
+            }
+            Some(FakeReadFailure::Cancelled) => {
+                return Err(SourceError::Cancelled { operation });
+            }
+            Some(FakeReadFailure::Parse) => {
+                return Err(SourceError::Parse("fake parse error".to_owned()));
+            }
+            None => {}
+        }
+        if let Some(hook) = self.read_hook.as_mut() {
+            hook(operation);
+        }
+        Ok(())
     }
 
     fn details(&self, id: &str) -> Result<&PackageDetails, SourceError> {
@@ -71,6 +131,7 @@ impl SourceAdapter for FakeSource {
     }
 
     fn list(&mut self) -> Result<Vec<Package>, SourceError> {
+        self.before_read("list")?;
         Ok(self
             .installed
             .iter()
@@ -85,6 +146,7 @@ impl SourceAdapter for FakeSource {
                 "search query is required".to_owned(),
             ));
         }
+        self.before_read("search")?;
         let query = query.to_lowercase();
         Ok(self
             .packages
@@ -103,6 +165,7 @@ impl SourceAdapter for FakeSource {
     }
 
     fn show(&mut self, id: &str) -> Result<PackageDetails, SourceError> {
+        self.before_read("show")?;
         self.details(id).cloned()
     }
 
