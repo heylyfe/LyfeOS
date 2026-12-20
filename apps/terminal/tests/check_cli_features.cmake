@@ -88,4 +88,42 @@ execute_process(
 if(NOT result EQUAL 0 OR NOT output MATCHES "^launch\towner/cmd\tOwner acceptance / Owner Cmd\n")
     message(FATAL_ERROR "palette ranking failed: ${output}${error}")
 endif()
+set(fragment "${WORK_DIR}/lyfeos-schemes.json")
+execute_process(
+    COMMAND "${CONFIG_TOOL}" scheme --format wt --output "${fragment}"
+    RESULT_VARIABLE result
+    OUTPUT_VARIABLE output
+    ERROR_VARIABLE error
+)
+file(READ "${fragment}" fragment_text)
+if(NOT result EQUAL 0 OR NOT fragment_text MATCHES "\"name\": \"LyfeOS Dark\"" OR NOT fragment_text MATCHES "\"name\": \"LyfeOS Light\"")
+    message(FATAL_ERROR "scheme fragment failed: ${output}${error}")
+endif()
+execute_process(
+    COMMAND "${CONFIG_TOOL}" scheme --format wt --output "${fragment}"
+    RESULT_VARIABLE result
+    OUTPUT_VARIABLE output
+    ERROR_VARIABLE error
+)
+if(result EQUAL 0 OR NOT error MATCHES "refusing to overwrite")
+    message(FATAL_ERROR "scheme overwrote an existing file: ${output}${error}")
+endif()
+execute_process(
+    COMMAND "${CONFIG_TOOL}" scheme --format alacritty --theme light
+    RESULT_VARIABLE result
+    OUTPUT_VARIABLE output
+    ERROR_VARIABLE error
+)
+if(NOT result EQUAL 0 OR NOT output MATCHES "\\[colors.bright\\]")
+    message(FATAL_ERROR "alacritty scheme failed: ${output}${error}")
+endif()
+execute_process(
+    COMMAND "${CONFIG_TOOL}" scheme --format vscode
+    RESULT_VARIABLE result
+    OUTPUT_VARIABLE output
+    ERROR_VARIABLE error
+)
+if(NOT result EQUAL 2)
+    message(FATAL_ERROR "unknown scheme format was accepted: ${output}${error}")
+endif()
 message(STATUS "CLI feature checks passed")

@@ -13,6 +13,7 @@ add_library(terminal_core
     src/agent.cpp
     src/agent_pane.cpp
     src/benchmark.cpp
+    src/color_scheme.cpp
     src/command_history.cpp
     src/config.cpp
     src/history.cpp
@@ -65,6 +66,11 @@ if(BUILD_TESTING)
     target_compile_features(terminal_picks_tests PRIVATE cxx_std_17)
     terminal_compile_options(terminal_picks_tests)
     add_test(NAME terminal_picks_tests COMMAND terminal_picks_tests)
+    add_executable(terminal_color_scheme_tests tests/test_color_scheme.cpp)
+    target_link_libraries(terminal_color_scheme_tests PRIVATE terminal_core)
+    target_compile_features(terminal_color_scheme_tests PRIVATE cxx_std_17)
+    terminal_compile_options(terminal_color_scheme_tests)
+    add_test(NAME terminal_color_scheme_tests COMMAND terminal_color_scheme_tests)
     add_test(
         NAME terminal_config_valid
         COMMAND terminal_config validate --config ${CMAKE_CURRENT_SOURCE_DIR}/examples/owner-config.json

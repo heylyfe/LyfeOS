@@ -63,6 +63,11 @@ are not and are tested at 3:1 (AAA in high contrast).
 The authoritative, always-current list is the `contrastPairs` data in the JSON file; the table
 above is a summary, and the tests are the enforcement.
 
+## Syntax colours
+
+Code, config and log views use `themes.<theme>.syntax` scopes, and terminals use `terminal.dark` /
+`terminal.light`. Values, contrast and rules: [syntax-colours.md](syntax-colours.md).
+
 ## Typography
 
 | Token | Value |

@@ -12,7 +12,7 @@ cmake --build build/terminal-linux --parallel 2
 ctest --test-dir build/terminal-linux --output-on-failure
 ```
 
-The unit tests use a fake platform and do not start processes, contact agents, or require Windows. The eight-test CTest suite covers the original core, startup/import/history/timing extensions, agent-helper logic, WezTerm/Alacritty host plans and the command palette, layouts/history/prediction/safety/agent pane/startup line, valid/invalid configuration, and CLI import/recent-session/palette behavior.
+The unit tests use a fake platform and do not start processes, contact agents, or require Windows. The nine-test CTest suite covers the original core, startup/import/history/timing extensions, agent-helper logic, WezTerm/Alacritty host plans and the command palette, layouts/history/prediction/safety/agent pane/startup line, colour schemes, valid/invalid configuration, and CLI import/recent-session/palette/scheme behavior.
 
 ## Offline configuration
 
@@ -77,6 +77,19 @@ History is local JSON lines, capped, and redacted before storage; commands start
 ## Agent pane, error explainer, startup line
 
 `AgentPane` (quick questions) and `explain_error` (last failed command to a local provider: `local-jarvis`, then `local-lfm`, never cloud) reuse the agent helper's trigger, redaction and size caps and return copy-only, safety-checked suggestions. They run providers only through the `AgentRunner` trait; no Windows runner exists yet. `settings.startup_line` (`off`, `unicode`, `ascii`) prints one original seasonal line when a session starts through the bootstrap.
+
+## Colour schemes
+
+`LyfeOS Dark` and `LyfeOS Light` give shells, git and cargo output editor-style colours (red errors, green success, yellow warnings, blue commands, purple keywords, cyan types, grey comments). They come from `terminal.*` in the [design tokens](../../docs/design/syntax-colours.md); a design-tokens test keeps the C++ copy identical.
+
+```cmd
+mkdir "%LOCALAPPDATA%\Microsoft\Windows Terminal\Fragments\LyfeOS"
+terminal_config.exe scheme --format wt --output "%LOCALAPPDATA%\Microsoft\Windows Terminal\Fragments\LyfeOS\schemes.json"
+terminal_config.exe scheme --format wezterm --theme dark
+terminal_config.exe scheme --format alacritty --theme light
+```
+
+The Windows Terminal fragment only adds the two schemes; pick one under Settings > Profile > Appearance > Color scheme. Delete the file to remove them. `--output` writes UTF-8 and never overwrites an existing file. Not yet checked on a physical Windows Terminal.
 
 ## Read-only Windows Terminal import
 
