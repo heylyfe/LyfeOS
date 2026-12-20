@@ -54,7 +54,7 @@ pub struct FakeHost {
     pub locked: BTreeSet<PathBuf>,
     /// Keys (and their subkeys) where writes are refused.
     pub denied_keys: BTreeSet<String>,
-    /// After this many more `write_new` calls the machine "loses power":
+    /// After this many more file writes or deletes the machine "loses power":
     /// every change fails until `crashed` is cleared.
     pub crash_after_writes: Option<usize>,
     pub crashed: bool,
@@ -68,6 +68,19 @@ impl FakeHost {
     fn check_alive(&self) -> io::Result<()> {
         if self.crashed {
             return Err(fail(ErrorKind::Other, "simulated power loss"));
+        }
+        Ok(())
+    }
+
+    /// Counts one file write or delete towards `crash_after_writes`.
+    fn tick(&mut self) -> io::Result<()> {
+        self.check_alive()?;
+        if let Some(n) = self.crash_after_writes.as_mut() {
+            if *n == 0 {
+                self.crashed = true;
+                return Err(fail(ErrorKind::Other, "simulated power loss"));
+            }
+            *n -= 1;
         }
         Ok(())
     }
@@ -107,14 +120,7 @@ impl Host for FakeHost {
     }
 
     fn write_new(&mut self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        self.check_alive()?;
-        if let Some(n) = self.crash_after_writes.as_mut() {
-            if *n == 0 {
-                self.crashed = true;
-                return Err(fail(ErrorKind::Other, "simulated power loss"));
-            }
-            *n -= 1;
-        }
+        self.tick()?;
         if self.locked.contains(path) {
             return Err(fail(ErrorKind::PermissionDenied, "file is in use"));
         }
@@ -139,7 +145,7 @@ impl Host for FakeHost {
     }
 
     fn remove_file(&mut self, path: &Path) -> io::Result<()> {
-        self.check_alive()?;
+        self.tick()?;
         if self.locked.contains(path) {
             return Err(fail(ErrorKind::PermissionDenied, "file is in use"));
         }

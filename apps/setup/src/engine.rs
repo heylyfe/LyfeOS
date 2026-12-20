@@ -150,6 +150,30 @@ impl<H: Host, R: Releases> Setup<H, R> {
         Catalogue::from_json(&bytes)
     }
 
+    /// Setup never adopts a folder it did not create: undoing an app root
+    /// empties it. Only a `data` folder kept from an earlier uninstall is allowed.
+    fn refuse_foreign(&self, app: &Path) -> Result<(), SetupError> {
+        if !self.host.exists(app) {
+            return Ok(());
+        }
+        let foreign: Vec<String> = self
+            .host
+            .list_dir(app)
+            .map_err(|e| io_err(app, e))?
+            .into_iter()
+            .filter(|n| n != "data")
+            .collect();
+        if foreign.is_empty() {
+            Ok(())
+        } else {
+            Err(SetupError::Unsafe(format!(
+                "{} already holds files Setup did not install ({}); move them first",
+                app.display(),
+                foreign.join(", ")
+            )))
+        }
+    }
+
     fn check_space(&self, bytes: u64) -> Result<(), SetupError> {
         match self.host.free_space(&self.paths.root) {
             Some(available) if available < bytes => Err(SetupError::NotEnoughSpace {
@@ -186,6 +210,7 @@ impl<H: Host, R: Releases> Setup<H, R> {
             }
             let (envelope, info) = self.release(bundle, &c.id)?;
             let app = self.paths.app_root(&c.id);
+            self.refuse_foreign(&app)?;
             let release_dir = app.join("releases").join(&info.release_id);
             let payload = release_dir.join("payload");
             let bundle_payload = bundle.join(&c.id).join("payload");
@@ -269,12 +294,17 @@ impl<H: Host, R: Releases> Setup<H, R> {
                     _ => 0,
                 })
                 .sum::<u64>();
+            let mut requires = c.depends.clone();
+            if c.id != CORE {
+                requires.push(CORE.to_owned());
+            }
             units.push(Unit {
                 name: c.id.clone(),
                 op: Op::Install,
                 version: info.version,
                 actions,
                 entry,
+                requires,
             });
         }
         self.check_space(bytes)?;
@@ -295,9 +325,6 @@ impl<H: Host, R: Releases> Setup<H, R> {
         disable: &[&str],
     ) -> Result<Plan, SetupError> {
         let installed = self.committed()?;
-        let c = catalogue
-            .get(component)
-            .ok_or_else(|| SetupError::UnknownComponent(component.to_owned()))?;
         let journal = installed
             .get(component)
             .ok_or_else(|| SetupError::NotInstalled(component.to_owned()))?;
@@ -310,6 +337,9 @@ impl<H: Host, R: Releases> Setup<H, R> {
             units.push(remove_unit(name, j));
         }
         for f in enable {
+            let c = catalogue
+                .get(component)
+                .ok_or_else(|| SetupError::UnknownComponent(component.to_owned()))?;
             let feature = c.features.iter().find(|x| x.id == *f).ok_or_else(|| {
                 SetupError::UnknownFeature {
                     component: component.to_owned(),
@@ -330,6 +360,7 @@ impl<H: Host, R: Releases> Setup<H, R> {
                 version: journal.version.clone(),
                 actions: feature_actions(c, feature, entry),
                 entry: None,
+                requires: vec![component.to_owned()],
             });
         }
         Ok(Plan {
@@ -370,19 +401,23 @@ impl<H: Host, R: Releases> Setup<H, R> {
                 });
             }
         }
-        let mut units = Vec::new();
-        // Dependents before their dependencies; Setup itself last.
-        for c in catalogue
-            .resolve(ids)?
+        // Dependents before their dependencies; Setup itself last. Components a
+        // newer catalogue no longer lists go first, so they can still be removed.
+        let (known, dropped): (Vec<&str>, Vec<&str>) =
+            ids.iter().partition(|id| catalogue.get(id).is_some());
+        let ordered = catalogue
+            .resolve(&known)?
             .into_iter()
             .rev()
-            .filter(|c| ids.contains(&c.id.as_str()))
-        {
-            let prefix = format!("{}.", c.id);
+            .map(|c| c.id.as_str())
+            .filter(|id| ids.contains(id));
+        let mut units = Vec::new();
+        for id in dropped.into_iter().chain(ordered) {
+            let prefix = format!("{id}.");
             for (name, j) in installed.iter().filter(|(n, _)| n.starts_with(&prefix)) {
                 units.push(remove_unit(name.clone(), j));
             }
-            units.push(remove_unit(c.id.clone(), &installed[&c.id]));
+            units.push(remove_unit(id.to_owned(), &installed[id]));
         }
         Ok(Plan {
             units,
@@ -417,6 +452,23 @@ impl<H: Host, R: Releases> Setup<H, R> {
                 return Err(SetupError::StalePlan(format!("{} changed", unit.name)));
             }
         }
+        let journals = self.journals()?;
+        for (i, unit) in plan.units.iter().enumerate() {
+            for required in unit.requires.iter().filter(|_| unit.op == Op::Install) {
+                let present = journals
+                    .get(required)
+                    .is_some_and(|j| j.committed && j.removing.is_none());
+                let earlier = plan.units[..i]
+                    .iter()
+                    .any(|u| u.op == Op::Install && &u.name == required);
+                if !present && !earlier {
+                    return Err(SetupError::StalePlan(format!(
+                        "{} needs {required}, which is not installed",
+                        unit.name
+                    )));
+                }
+            }
+        }
         self.check_space(plan.bytes)?;
 
         let mut report = Report::default();
@@ -430,7 +482,7 @@ impl<H: Host, R: Releases> Setup<H, R> {
                     }
                     Err(problems) => {
                         report.problems.extend(problems);
-                        report.done.clear();
+                        report.done.retain(|n| !installed_now.contains(n));
                         let undo = std::iter::once(unit.name.clone())
                             .chain(installed_now.into_iter().rev());
                         for name in undo {
@@ -562,6 +614,7 @@ impl<H: Host, R: Releases> Setup<H, R> {
                 self.host.create_dir_all(path).map_err(|e| io_err(path, e))
             }
             Action::AppRoot { path } => {
+                self.refuse_foreign(path)?;
                 journal::append(&mut self.host, jp, &intent(None, vec![]))?;
                 self.host.create_dir_all(path).map_err(|e| io_err(path, e))
             }
@@ -654,7 +707,14 @@ impl<H: Host, R: Releases> Setup<H, R> {
             Ok(j) => j,
             Err(e) => return vec![e.to_string()],
         };
-        if let Err(e) = journal::append(&mut self.host, &jp, &Record::Removing { remove_data }) {
+        let sealed = if journal.torn {
+            journal::seal_torn(&mut self.host, &jp)
+        } else {
+            Ok(())
+        };
+        if let Err(e) = sealed
+            .and_then(|()| journal::append(&mut self.host, &jp, &Record::Removing { remove_data }))
+        {
             return vec![e.to_string()];
         }
         let remove_data = remove_data || journal.removing == Some(true);
@@ -761,11 +821,13 @@ impl<H: Host, R: Releases> Setup<H, R> {
             Action::SetRegistry { key, name, .. } => {
                 self.host.reg_get(key, name).ok().as_ref() == Some(previous)
             }
-            Action::AppRoot { path } => self
-                .host
-                .list_dir(path)
-                .map(|children| children.iter().all(|c| c == "data" && !remove_data))
-                .unwrap_or(true),
+            Action::AppRoot { path } => {
+                !self.host.exists(path)
+                    || self
+                        .host
+                        .list_dir(path)
+                        .is_ok_and(|children| children.iter().all(|c| c == "data" && !remove_data))
+            }
         };
         (!ok).then(|| format!("still present after removal: {action:?}"))
     }
@@ -778,5 +840,6 @@ fn remove_unit(name: String, j: &Journal) -> Unit {
         version: j.version.clone(),
         actions: j.actions(),
         entry: j.entry.clone(),
+        requires: Vec::new(),
     }
 }

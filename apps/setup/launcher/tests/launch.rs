@@ -37,6 +37,8 @@ fn refuses_damaged_or_hostile_state() {
     let root = dir.path();
     app(root, "bin/app.exe");
     for exe in [
+        "bin/app.bat",
+        "bin/app.cmd",
         "../app.exe",
         "bin/../../x.exe",
         "/bin/app.exe",
