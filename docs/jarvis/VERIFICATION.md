@@ -111,6 +111,8 @@ target/release/jarvis-inference-bench \
   --iterations 1 --prompt 'Reply with a short greeting'
 ```
 
+These direct-provider benchmark values were recorded at `a713d93`; the next section records the final-head lifecycle repeat at `b18a898`.
+
 | Measurement | Result |
 |---|---:|
 | Load wall / provider time | 1,186.487 ms / 1,185.586 ms |
@@ -143,22 +145,22 @@ JARVIS_TEST_API_KEY_FILE="$PWD/target/real-inference/jarvis-smoke-key" \
 
 Default ports are 9941/9942 and can be overridden with `JARVIS_TEST_PRIMARY_PORT` and `JARVIS_TEST_SPECIALIST_PORT`. The test requires existing user-supplied files and disables model-visible tools through the normal policy interface to isolate model routing and escalation from tool-selection quality.
 
-Final result: **1 passed; 0 failed**.
+Final result at `b18a8983c50e7db9752d0b3627497de5495779b8`: **1 passed; 0 failed**.
 
 | Step | Actual evidence |
 |---|---|
-| Normal Core turn | `RouteSource::Model`; wall 4,302.264 ms; resident 1,960,853,504 bytes |
-| Escalation | `RouteSource::Specialist`; wall 13,062.914 ms; specialist response returned |
+| Normal Core turn | `RouteSource::Model`; wall 3,728.345 ms; resident 1,963,298,816 bytes |
+| Escalation | `RouteSource::Specialist`; wall 11,430.025 ms; specialist response returned |
 | Specialist cleanup | Loaded models afterward were exactly `["primary"]`; no cleanup-pending model |
-| Resident after specialist unload | 2,009,706,496 bytes |
+| Resident after specialist unload | 2,010,894,336 bytes |
 | Next ordinary turn | Returned to `RouteSource::Model` |
 | Core shutdown | Unloaded `["primary"]`; aggregate reported usage zero |
-| Timeout-provider load | 1,133.815 ms; resident 1,912,778,752 bytes |
-| Real HTTP timeout | 250 ms request deadline; cleanup returned after 308.574 ms with the visible timeout error |
+| Timeout-provider load | 1,130.083 ms; resident 1,913,880,576 bytes |
+| Real HTTP timeout | 250 ms request deadline; cleanup returned after 316.346 ms with the visible timeout error |
 | Timeout state | `is_loaded=false`, `needs_cleanup=false`, cleanup error absent, all usage fields zero |
-| Final unload | All usage fields zero; a subsequent `ps -C llama-server` listed no remaining server |
+| Final unload | All usage fields zero; `pgrep -x llama-server` found no remaining server |
 
-An independent 50 ms `ps -C llama-server` sampler observed:
+An earlier independent 50 ms `ps -C llama-server` sampler at `a713d93` observed:
 
 - Peak aggregate RSS: **3,984,252,928 bytes** with two server processes.
 - Peak individual RSS: **2,011,586,560 bytes**.
