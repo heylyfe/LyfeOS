@@ -1,0 +1,83 @@
+mod adapters;
+mod connectivity;
+mod dns;
+mod performance;
+
+use windows::core::Error;
+
+use crate::{CollectionIssue, DiagnosticError, DnsProbe, NetworkDiagnostics, Snapshot};
+
+use performance::PerformanceCounters;
+
+pub struct WindowsDiagnostics {
+    dns_query: String,
+    performance: PerformanceCounters,
+}
+
+impl WindowsDiagnostics {
+    pub fn new() -> Self {
+        Self::with_dns_query("example.com").expect("the static DNS query name is valid")
+    }
+
+    pub fn with_dns_query(name: impl Into<String>) -> Result<Self, DiagnosticError> {
+        let name = name.into();
+        if name.is_empty() || name.contains('\0') {
+            return Err(DiagnosticError::new(
+                "WindowsDiagnostics::with_dns_query",
+                87,
+                "DNS query name must be non-empty and contain no null characters",
+            ));
+        }
+        Ok(Self {
+            dns_query: name,
+            performance: PerformanceCounters::new(),
+        })
+    }
+}
+
+impl Default for WindowsDiagnostics {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl NetworkDiagnostics for WindowsDiagnostics {
+    fn sample(&mut self) -> Result<Snapshot, DiagnosticError> {
+        let mut adapters = adapters::collect()?;
+        let connectivity = connectivity::collect()?;
+        let has_dns_server = adapters
+            .iter()
+            .filter(|adapter| adapter.is_up())
+            .any(|adapter| !adapter.dns_servers.is_empty());
+        let dns = if has_dns_server {
+            dns::probe(&self.dns_query)
+        } else {
+            DnsProbe::not_configured()
+        };
+        let mut issues = Vec::new();
+        self.performance.sample(&mut adapters, &mut issues);
+        Ok(Snapshot {
+            adapters,
+            connectivity,
+            dns,
+            issues,
+        })
+    }
+}
+
+fn win32_error(operation: &str, status: u32) -> DiagnosticError {
+    DiagnosticError::new(operation, status, format!("Windows status {status}"))
+}
+
+fn hresult_error(operation: &str, error: Error) -> DiagnosticError {
+    DiagnosticError::new(operation, error.code().0 as u32, error.to_string())
+}
+
+fn collection_issue(adapter_id: Option<String>, operation: &str, status: u32) -> CollectionIssue {
+    CollectionIssue::new(
+        adapter_id,
+        operation,
+        status,
+        format!("Windows status {status}"),
+    )
+}
