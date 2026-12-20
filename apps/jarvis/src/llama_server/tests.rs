@@ -364,6 +364,7 @@ fn lifecycle_and_completion_capture_real_telemetry_fields() {
     assert_eq!(raw, "{\"type\":\"response\",\"text\":\"Hello\"}");
     let telemetry = fixture.provider.telemetry();
     assert_eq!(telemetry.total_requests, 1);
+    assert_eq!(telemetry.total_repairs, 0);
     assert_eq!(telemetry.total_prompt_tokens, 15);
     assert_eq!(telemetry.total_predicted_tokens, 7);
     assert_eq!(telemetry.last_context_tokens, 22);
@@ -393,9 +394,16 @@ fn lifecycle_and_completion_capture_real_telemetry_fields() {
             body["response_format"]["json_schema"]["name"],
             "jarvis_intent"
         );
-        assert_eq!(body["messages"][0]["role"], "system");
-        assert_eq!(body["messages"][1]["role"], "assistant");
-        assert_eq!(body["messages"][2]["role"], "user");
+        let messages = body["messages"].as_array().expect("messages");
+        assert_eq!(messages[0]["role"], "system");
+        assert_eq!(messages.last().expect("last message")["role"], "user");
+        assert!(messages.iter().any(|message| {
+            message["role"] == "assistant" && message["content"] == "Earlier answer"
+        }));
+        assert!(messages.last().expect("last message")["content"]
+            .as_str()
+            .expect("input")
+            .contains("hello there"));
         assert!(body["messages"][0]["content"]
             .as_str()
             .expect("system prompt")
@@ -428,6 +436,7 @@ fn malformed_intent_gets_one_schema_constrained_repair() {
         .expect("repaired completion");
     assert_eq!(raw, repaired);
     assert_eq!(fixture.provider.telemetry().total_requests, 2);
+    assert_eq!(fixture.provider.telemetry().total_repairs, 1);
     assert_eq!(fixture.provider.telemetry().total_predicted_tokens, 14);
     let http = fixture.http.lock().expect("http state");
     let completions = http
@@ -474,6 +483,7 @@ fn malformed_intent_repair_is_bounded_and_fails_closed() {
         .contains("still omitted required field 'reason'"));
     assert!(!fixture.provider.is_loaded());
     assert!(!fixture.provider.needs_cleanup());
+    assert_eq!(fixture.provider.telemetry().total_repairs, 1);
     assert_eq!(fixture.provider.usage().resident_bytes, Some(0));
     assert_eq!(fixture.process.lock().expect("process state").kills, 1);
     assert_eq!(
@@ -932,7 +942,12 @@ fn intent_schema_matches_escalation_authority_and_available_tools() {
         description: "Search approved content".to_string(),
         permission: PermissionLevel::Read,
         confirmation: ConfirmationRequirement::Never,
-        parameters: json!({"type": "object"}),
+        parameters: json!({
+            "type": "object",
+            "properties": {"query": {"type": "string", "minLength": 1}},
+            "required": ["query"],
+            "additionalProperties": false
+        }),
     }];
     let primary = intent_schema(true, &tools);
     let specialist = intent_schema(false, &tools);
@@ -951,6 +966,15 @@ fn intent_schema_matches_escalation_authority_and_available_tools() {
     );
     assert!(specialist["properties"].get("task").is_none());
     assert!(specialist["properties"].get("reason").is_none());
+    let repair = repair_intent_schema(
+        &json!({"type": "tool_call", "tool": "search", "arguments": {}}),
+        &tools,
+    )
+    .expect("repair schema");
+    assert_eq!(
+        repair["properties"]["arguments"],
+        tools[0].parameters.clone()
+    );
 
     let without_tools = intent_schema(true, &[]);
     assert_eq!(

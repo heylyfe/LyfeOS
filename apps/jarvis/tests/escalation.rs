@@ -25,6 +25,15 @@ fn response(text: &str) -> String {
     format!("{{\"type\":\"response\",\"text\":\"{text}\"}}")
 }
 
+fn create_folder_call(target: &std::path::Path) -> String {
+    serde_json::json!({
+        "type": "tool_call",
+        "tool": "create_folder",
+        "arguments": {"path": target.display().to_string()}
+    })
+    .to_string()
+}
+
 fn model_builder(
     primary: ScriptedProvider,
     specialist: ScriptedProvider,
@@ -168,10 +177,7 @@ fn handoff_is_bounded_and_does_not_copy_persistent_memory() {
 fn specialist_sensitive_tool_still_requires_local_confirmation() {
     let root = TestDir::new("escalation-confirmation");
     let target = root.path().join("specialist-folder");
-    let tool_call = format!(
-        "{{\"type\":\"tool_call\",\"tool\":\"create_folder\",\"arguments\":{{\"path\":\"{}\"}}}}",
-        target.display()
-    );
+    let tool_call = create_folder_call(&target);
     let (builder, primary_handle, specialist_handle) = repeating_pair(&escalation(), &tool_call);
     let mut core = builder
         .with_policy(policy(root.path(), true, false))
@@ -520,10 +526,7 @@ impl ModelProvider for FailingCleanupSpecialist {
 fn specialist_cleanup_failure_blocks_tool_dispatch_and_fallback() {
     let root = TestDir::new("escalation-cleanup-failure");
     let target = root.path().join("must-not-exist");
-    let intent = format!(
-        "{{\"type\":\"tool_call\",\"tool\":\"create_folder\",\"arguments\":{{\"path\":\"{}\"}}}}",
-        target.display()
-    );
+    let intent = create_folder_call(&target);
     let (primary, primary_handle) = ScriptedProvider::repeating(escalation());
     let mut builder = JarvisCore::builder()
         .with_model_reload_cooldown(Duration::ZERO)
@@ -564,6 +567,18 @@ fn specialist_cleanup_failure_blocks_tool_dispatch_and_fallback() {
     assert!(!target.exists());
     assert_eq!(primary_handle.complete_count(), 1);
     assert_eq!(core.status().cleanup_pending_models, vec!["specialist"]);
+}
+
+#[test]
+fn scripted_tool_calls_escape_windows_paths() {
+    let windows_path = r"C:\Temp\specialist-folder";
+    let raw = create_folder_call(std::path::Path::new(windows_path));
+    assert!(raw.contains(r"C:\\Temp\\specialist-folder"));
+    let intent = parse_model_intent(&raw).expect("Windows path must remain valid JSON");
+    let jarvis_core::ModelIntent::ToolCall(call) = intent else {
+        panic!("expected a tool call");
+    };
+    assert_eq!(call.arguments["path"], windows_path);
 }
 
 #[test]
