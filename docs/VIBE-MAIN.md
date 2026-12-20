@@ -3,14 +3,20 @@
 `vibe/main` is `main` plus all the draft PRs and feature branches from the vibe work, combined with normal merge commits so that everything builds and tests together. Created 2026-12-20 at Marie's request.
 
 - `main` is untouched. Nothing was pushed to, merged into or changed on `main`.
-- The original PRs (#13 to #58) are still open drafts, unchanged. `vibe/main` only reads their branches.
+- The original PRs (#9, #13 to #67) are still open drafts, unchanged. `vibe/main` only reads their branches.
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
-## Status of every open PR (twelfth pass, 2026-12-20, vibe/main at `d150ab0`)
+## Status of every open PR (fifteenth pass, 2026-12-20, vibe/main at `adb6c61`)
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
+| #67 | Sandbox: recover an audit log whose last line was cut off (base vibe/main) | `69aeb66` | Yes (fifteenth pass) |
+| #66 | Setup core (P5): modular per-user install/uninstall, reversible shell integration (base vibe/main) | `79012a5` | Yes (fifteenth pass) |
+| #65 | Syntax colours: token scopes, `crates/syntax-highlight`, terminal schemes (base vibe/main) | `1862279` | Yes (fifteenth pass) |
+| #64 | Bug hunt: 10 fixes across Packages, JARVIS, Voice, Notifications, Archive, Recovery, Settings, Sandbox (base vibe/main) | `3621363` | Yes (fifteenth pass) |
+| #63 | Voice: in-tree wake-word matcher replaces Rustpotter (base vibe/main) | `fd1c2d6` | Yes (fifteenth pass) |
+| #50 | Updater delta updates and safety controls (base vibe/main) | `8c2fbd0` | Yes (fifteenth pass; open since 18:12 and missed in the tenth pass, which only checked #36/#37) |
 | #62 | Terminal round 3: saved splits, history and prediction, safety check, error explainer, agent pane, startup line (base vibe/main, builds on #57) | `ffd41e7` | Yes (fourteenth pass) |
 | #61 | Notifications formatting fix (base vibe/main) | `8003d38` | Yes (fourteenth pass) |
 | #60 | Notifications: shared core crate and design (base vibe/main) | `e2fa82c` | Yes (fourteenth pass) |
@@ -49,7 +55,7 @@
 | #26 | Resource Engine design | `5576fce` | Yes |
 | #25 | Packages source core and refresh cache | `f8967d5` | Yes |
 | #24 | UI framework evaluation | `d41979b` | Yes |
-| #23 | Preview: design, isolated workers, Office/SVG, PDF, Windows sandbox, egui window | `7f34858` | **No.** Every head since `0866cb8` fails on Windows. `0187885` was merged as `d84a53e` and reverted in `78d4b08`. Newer heads are tested on a side branch first. Tenth pass: `36dbc5e` ([run 50660379005](https://github.com/heylyfe/LyfeOS/actions/runs/50660379005)) and `7f34858` ([run 50661508636](https://github.com/heylyfe/LyfeOS/actions/runs/50661508636), [Preview Windows 50661510493](https://github.com/heylyfe/LyfeOS/actions/runs/50661510493)) both fail the same 6 tests: 3 PDF worker tests in `tests/pdf.rs` (`WorkerCrashed`) and the sandbox self-test plus 2 worker tests in `tests/worker.rs`. PR #23's own Preview Windows run on `7f34858` fails too. vibe/main keeps Preview `4f643de`. |
+| #23 | Preview: design, isolated workers, Office/SVG, PDF, Windows sandbox, egui window | `fc7d338` | **No.** Newer head `fc7d338` can't be checked on Windows while Actions is paused, so it stays out. `cargo audit` on its lock file still lists 13 vulnerabilities (zip 2.2, tar 0.4.43, serde_json 1.0.132, sevenz-rust, quick-xml, bincode and rustybuzz), so it needs the dependency bumps from the Preview prompt as well. Every head since `0866cb8` fails on Windows. `0187885` was merged as `d84a53e` and reverted in `78d4b08`. Newer heads are tested on a side branch first. Tenth pass: `36dbc5e` ([run 50660379005](https://github.com/heylyfe/LyfeOS/actions/runs/50660379005)) and `7f34858` ([run 50661508636](https://github.com/heylyfe/LyfeOS/actions/runs/50661508636), [Preview Windows 50661510493](https://github.com/heylyfe/LyfeOS/actions/runs/50661510493)) both fail the same 6 tests: 3 PDF worker tests in `tests/pdf.rs` (`WorkerCrashed`) and the sandbox self-test plus 2 worker tests in `tests/worker.rs`. PR #23's own Preview Windows run on `7f34858` fails too. vibe/main keeps Preview `4f643de`. |
 | #22 | Clipboard popup, pins, shared theming | `17ce9ff` | Yes |
 | #21 | Packages spec | `cc2dd93` | Yes |
 | #20 | Storage/Search/Explorer review fixes | `195272a` | Yes |
@@ -60,7 +66,7 @@
 | #15 | CI workflow (with the CI cost cut since `c956e56`) | `c956e56` | Yes (vibe/main keeps its PR #48 version of the workflow) |
 | #14 | Voice | `d0d3c21` | Yes (includes the flaky interrupt-timeout test fix) |
 | #13 | JARVIS Core | `409a001` | Yes. The Core language fix has not been pushed to PR #13 yet, so it is not in vibe/main. |
-| #9 | Desktop workflows (ROADMAP additions) | `bcb93fc` | No. Not vibe work and not requested; it edits the roadmap PR #17 rewrote, so it needs a manual merge. |
+| #9 | Desktop workflows (ROADMAP additions) | `bcb93fc` | Yes (fifteenth pass, merged by hand; see below) |
 
 ## What was merged, in order
 
@@ -196,6 +202,10 @@ Checked locally only, as described in [TEST-REPORT.md](TEST-REPORT.md): tests wi
 | 62 | PR #54 | `claude/project-thread-ln9gz0` | `b9e0b72` | `4465edc` | Workspaces round 2 (43 tests) |
 | 63 | PR #57 | `claude/project-thread-2ya4zf-hosts` | `0045ab6` | `73addc7` | Terminal WezTerm/Alacritty hosts and command palette (7 CTest suites) |
 | 64 | PR #58 | `claude/project-thread-i4q6vq-local-checks` | `6a20379` | `d150ab0` | `scripts/local-checks.sh`, `deny.toml`, `tests/cross-crate-smoke` (28th crate in CRATES), `docs/TEST-REPORT.md` |
+
+Fifteenth pass (no CI): merged PR #50 `8c2fbd0` (`a388b6b`), PR #63 `fd1c2d6` (`331d1be`), PR #64 `3621363` (`fee02ec`) and PR #65 `1862279` (`aa4de5c`), all without conflicts; `crates/syntax-highlight` is the 30th crate in CRATES. The full local sweep found that Recovery no longer built with `--locked`: PR #50 gave `updater-core` path dependencies on Resource Engine and Network, and Recovery reaches `updater-core` by path. Fixed on vibe/main only in `7bacc96` (lock additions only). Results: [TEST-REPORT.md](TEST-REPORT.md). A check of every branch and commit message found no Setup work before PR #66.
+
+Later in the fifteenth pass (Marie: merge what passes local checks): PR #66 Setup `79012a5` (`36dd23b`) and PR #67 Sandbox audit log `69aeb66` (`bef1587`) merged without conflicts. Setup is the 31st crate in CRATES. Setup's lock was stale for the same reason as Recovery's (it reaches `updater-core` by path): fixed on vibe/main only in `e323964` (lock additions only). PR #9 `bcb93fc` (docs only) merged as `adb6c61` with one conflict in `ROADMAP.md`: PR #17 had rewritten the roadmap after #9 was written, so the PR #17 roadmap was kept whole and #9's two new sections (desktop workflows review #8, FlowOS research) were added before the V1 priorities; #9's one-line gates/benchmarks summary was dropped because the existing sections already cover it. Local sweep after these merges: Setup 15 tests and Sandbox 47 tests, all nine checks ok; every other result unchanged. Still out: PR #23 Preview (see its row).
 
 Fourteenth pass: PR #62 (Terminal round 3, `ffd41e7`, on top of #57) merged with no conflicts; Terminal builds with GCC `-Wall -Wextra -Werror` and passes all 8 CTest suites, also under ASan+UBSan. PR #60 (notifications core, `apps/notifications`, 17 tests) merged with one conflict in `rust.yml`'s CRATES list (kept both the smoke test and Notifications; 29 crates). Local checks: tests, clippy for Linux and MSVC, MSVC/GNU check, deny and audit pass; `cargo fmt --check` reported one import-order difference in `tests/notifier.rs`, fixed by PR #61 (`8003d38`, merged right after; Notifications is now fmt-clean).
 

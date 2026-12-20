@@ -2,7 +2,7 @@
 
 Date: 2026-12-20. GitHub Actions is paused because Marie's included minutes ran out, so every check below ran locally on a Linux machine (Ubuntu 24.04, Rust 1.97 stable, nightly for Miri and AddressSanitizer). **None of this is a Windows runtime result.** The Windows lines are compile checks and lints against the Windows targets, not tests on Windows.
 
-Tree tested: `vibe/main` at `3ca76e9` plus the fix PRs #52 (Automation/Sandbox serde pins), #55 (Archive zip/7z upgrade), #56 (Voice serde_json), and PR #53 (terminal docs), #54 (Workspaces round 2), and this PR (script, `deny.toml`, smoke test).
+Tree tested: `vibe/main` at `adb6c61` (2026-12-20 evening rerun), which adds PRs #9 (roadmap only), #50 (Updater delta updates), #60/#61 (Notifications), #62 (Terminal round 3), #63 (Voice wake word), #64 (bug fixes), #65 (syntax highlighting), #66 (Setup) and #67 (Sandbox audit log) to the first sweep's tree (`3ca76e9` plus PRs #52 to #58). The first sweep's numbers are in this file's history.
 
 ## How to rerun (on Marie's PC or anywhere)
 
@@ -56,35 +56,38 @@ Numbers are tests passed (0 failed everywhere). `fail` means the check reported 
 
 | Crate | test | test --all-features | clippy | fmt | MSVC check | GNU check | clippy (MSVC) | deny | audit |
 |---|---|---|---|---|---|---|---|---|---|
-| `apps/jarvis` | 118 | 118 | ok | fail | ok | ok | ok | ok | ok |
-| `services/voice` | 74 | 75 | fail | fail | ok | ok | fail | ok | ok |
+| `apps/jarvis` | 119 | 119 | ok | fail | ok | ok | ok | ok | ok |
+| `services/voice` | 75 | 76 | fail | fail | ok | ok | fail | ok | ok |
 | `services/voice-espeak` | 3 | 3 | fail | fail | ok | ok | fail | ok | ok |
 | `services/voice-tinyasr` | 5 | 5 | fail | fail | ok | ok | fail | ok | ok |
 | `apps/jarvis-voice-bridge` | 13 | 13 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/storage` | fail | fail | fail | fail | ok | ok | fail | ok | ok |
 | `apps/search` | fail | fail | fail | fail | ok | ok | fail | ok | ok |
 | `apps/explorer` | fail | fail | fail | fail | ok | ok | fail | ok | ok |
-| `crates/design-tokens` | 17 | 17 | fail | fail | ok | ok | fail | ok | ok |
-| `apps/archive` | 36 | 36 | fail | fail | ok | ok | fail | ok | ok |
+| `crates/design-tokens` | 22 | 22 | fail | fail | ok | ok | fail | ok | ok |
+| `crates/syntax-highlight` | 11 | 11 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/archive` | 37 | 37 | fail | fail | ok | ok | fail | ok | ok |
 | `apps/clipboard` | 44 | 44 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/preview` | 30 | 30 | ok | ok | ok | ok | ok | fail | fail |
-| `apps/packages` | 45 | 45 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/packages` | 46 | 46 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/packages-bench` | 16 | 16 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/resource-engine` | 16 | 18 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/resource-engine-bench` | 8 | 8 | ok | ok | ok | ok | fail | ok | ok |
 | `apps/resource-engine-jarvis` | 9 | 9 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/settings` | 28 | 28 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/automation` | 44 | 51 | ok | ok | ok | ok | ok | ok | ok |
-| `apps/updater` | 10 | 10 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/updater` | 37 | 37 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/updater/swap` | 8 | 8 | ok | ok | ok | ok | ok | ok | ok |
 | `crates/clipboard-config` | 3 | 3 | ok | ok | ok | ok | ok | ok | ok |
-| `apps/recovery` | 49 | 49 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/recovery` | 50 | 50 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/audio` | 24 | 24 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/network` | 35 | 35 | ok | ok | ok | ok | ok | ok | ok |
-| `apps/sandbox` | 46 | 46 | ok | ok | ok | ok | ok | ok | ok |
-| `apps/workspaces` | 43 | 43 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/sandbox` | 47 | 47 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/workspaces` | 57 | 57 | ok | ok | ok | ok | ok | ok | ok |
 | `tests/cross-crate-smoke` | 1 | 1 | ok | ok | ok | ok | ok | ok | ok |
-| `apps/terminal` (C++, PR #57 head) | 7 CTest suites | n/a | GCC `-Wall -Wextra -Werror`: ok | n/a | not run (no MSVC here) | n/a | ASan+UBSan: 0 errors | n/a | n/a |
+| `apps/notifications` | 19 | 19 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/setup` | 15 | 15 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/terminal` (C++) | 9 CTest suites | n/a | GCC `-Wall -Wextra -Werror`: ok | n/a | not run (no MSVC here) | n/a | ASan+UBSan: 0 errors | n/a | n/a |
 
 Notes:
 
@@ -96,6 +99,8 @@ Notes:
 6. **RUSTSEC-2026-0620** (`curve25519-dalek` 4.1.3, via `ed25519-dalek` 2.2 in Updater, Recovery and Automation) is ignored with a reason in `deny.toml` and the script. The wrong results happen only in the AVX-512 backend, which 4.x selects only when built with a **nightly** compiler. LyfeOS builds with stable. The real fix (`curve25519-dalek` 5.1) needs `ed25519-dalek` 3. That's a follow-up, and until then don't build those crates with nightly.
 
 Unmaintained-crate notices (no fix available, reported by `cargo audit` as warnings): `chrono` (Preview), `ttf-parser`, `zbus_names`, `zvariant`, `zvariant_derive` (Clipboard's UI stack, Linux-only accessibility parts), `sevenz-rust` (Preview).
+
+**Evening rerun (2026-12-20, `7bacc96`):** the sweep found one new break. PR #50 made `updater-core` depend on `resource-engine` and `network-diagnostics`, so Recovery's lock file (Recovery reaches the Updater by path) went stale and every `--locked` Recovery build failed. Fixed on vibe/main in `7bacc96` (lock additions only); Recovery passes all nine checks with 50 tests. Voice now passes `deny` and `audit` (PR #63). After PRs #66 and #67, the same thing happened to Setup (it also reaches `updater-core` by path): fixed in `e323964` (lock additions only), after which Setup passes all nine checks with 15 tests. Sandbox passes all nine with 47 tests (PR #67 adds the torn-line test). Every other result is unchanged from the first sweep.
 
 ## Fixed by this sweep (draft PRs against vibe/main)
 
