@@ -17,7 +17,7 @@ mod releases;
 mod system;
 
 pub use catalogue::{Catalogue, Component, Feature, FeatureKind, CATALOGUE_FORMAT, CORE};
-pub use engine::{Installed, Report, Setup};
+pub use engine::{Installed, Report, Setup, LAUNCHER};
 pub use error::SetupError;
 pub use host::{FakeHost, Host, RegValue};
 pub use plan::{Action, Op, Paths, Plan, Source, Unit};

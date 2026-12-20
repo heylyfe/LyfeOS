@@ -11,6 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use updater_core::MAX_MANIFEST_BYTES;
 
+/// The launcher binary inside the signed `setup` release (apps/setup/launcher).
+pub const LAUNCHER: &str = "bin/launch.exe";
+
 /// One journalled unit on this machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installed {
@@ -168,9 +171,18 @@ impl<H: Host, R: Releases> Setup<H, R> {
         let installed = self.committed()?;
         let mut units = Vec::new();
         let mut bytes = 0;
+        let mut launcher = None;
         for c in catalogue.resolve(selection)? {
             if installed.contains_key(&c.id) {
                 continue;
+            }
+            if c.exe.is_some() && launcher.is_none() {
+                let (_, setup) = self.release(bundle, CORE)?;
+                let file = setup.files.into_iter().find(|f| f.path == LAUNCHER);
+                launcher = Some(file.ok_or_else(|| SetupError::Release {
+                    component: CORE.to_owned(),
+                    message: format!("the signed release has no {LAUNCHER}"),
+                })?);
             }
             let (envelope, info) = self.release(bundle, &c.id)?;
             let app = self.paths.app_root(&c.id);
@@ -210,7 +222,25 @@ impl<H: Host, R: Releases> Setup<H, R> {
             });
             let entry = match &c.exe {
                 Some(exe) if info.files.iter().any(|f| &f.path == exe) => {
-                    Some(join_rel(&payload, exe))
+                    // Stable entry point: shortcuts and verbs keep working after updates.
+                    let file = launcher.as_ref().expect("loaded above");
+                    let config = serde_json::json!({ "exe": exe }).to_string();
+                    actions.push(Action::WriteFile {
+                        path: app.join("launch.exe"),
+                        source: Source::Bundle(join_rel(
+                            &bundle.join(CORE).join("payload"),
+                            LAUNCHER,
+                        )),
+                        size: file.size,
+                        sha256: file.sha256.clone(),
+                    });
+                    actions.push(Action::WriteFile {
+                        path: app.join("launch.json"),
+                        size: config.len() as u64,
+                        sha256: sha_hex(config.as_bytes()),
+                        source: Source::Text(config),
+                    });
+                    Some(app.join("launch.exe"))
                 }
                 Some(exe) => {
                     return Err(SetupError::Release {

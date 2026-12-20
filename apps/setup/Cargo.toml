@@ -27,6 +27,7 @@ windows = { version = "=0.101.0", features = [
 ] }
 
 [dev-dependencies]
+setup-launcher = { path = "launcher" }
 rand_core = { version = "0.6", features = ["getrandom"] }
 semver = "1.0"
 tempfile = "3.23"
