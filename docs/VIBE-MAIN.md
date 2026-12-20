@@ -3,15 +3,19 @@
 `vibe/main` is `main` plus all the draft PRs and feature branches from the vibe work, combined with normal merge commits so that everything builds and tests together. Created 2026-12-20 at Marie's request.
 
 - `main` is untouched. Nothing was pushed to, merged into or changed on `main`.
-- The original PRs (#13 to #39) are still open drafts, unchanged. `vibe/main` only reads their branches.
+- The original PRs (#13 to #43) are still open drafts, unchanged. `vibe/main` only reads their branches.
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
-## Status of every open PR (fifth pass, 2026-12-20, vibe/main at `987bb77`)
+## Status of every open PR (sixth pass, 2026-12-20)
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
-| #39 | Isolated automation workers and safe built-ins | `a54b718` | Not yet. Opened during this pass; next pass. |
+| #43 | Recovery core: verified repair and rollback | `1a9a572` | Yes (based on vibe/main; merged last, plus a build fix, see conflict 14) |
+| #42 | Read-only Windows network diagnostics core | `544c8c4` | Yes |
+| #41 | Audio core mixer backends | `701b8a2` | Yes |
+| #40 | Sandbox architecture and verification plan (docs) | `30cf553` | Yes |
+| #39 | Isolated automation workers and safe built-ins | `a54b718` | Yes. Only its own commit; its cherry-picked copy of the Automation core was dropped for the identical vibe/main copy |
 | #38 | Settings providers and per-user config | `87b87a8` | Yes. Only its own commit `87b87a8`; its cherry-picked copies of the Settings core and design tokens were dropped for the identical vibe/main copies |
 | #37 | Windows updater swap backend and signing runbooks | `fad4d82` | Yes |
 | #36 | Signed updater core with verified rollback | `e74e9de` | Yes |
@@ -27,7 +31,7 @@
 | #26 | Resource Engine design | `5576fce` | Yes |
 | #25 | Packages source core and refresh cache | `f8967d5` | Yes |
 | #24 | UI framework evaluation | `d41979b` | Yes |
-| #23 | Preview: design, isolated workers, Office/SVG, PDF, Windows sandbox | `0187885` | **No.** Merged as `d84a53e`, then reverted in `78d4b08` because it fails on Windows CI ([run 50645586493](https://github.com/heylyfe/LyfeOS/actions/runs/50645586493/job/156276386559)): the two SVG tests still fail, and so do three new PDF worker tests and the sandbox self-test (`parent_self_test_checks_loopback_and_process_lockdown`). vibe/main keeps the earlier Preview head `4f643de`. Fourth and fifth pass: no new commits since `0187885`, so it stays out. |
+| #23 | Preview: design, isolated workers, Office/SVG, PDF, Windows sandbox | `0187885` | **No.** Merged as `d84a53e`, then reverted in `78d4b08` because it fails on Windows CI ([run 50645586493](https://github.com/heylyfe/LyfeOS/actions/runs/50645586493/job/156276386559)): the two SVG tests still fail, and so do three new PDF worker tests and the sandbox self-test (`parent_self_test_checks_loopback_and_process_lockdown`). vibe/main keeps the earlier Preview head `4f643de`. Fourth to sixth pass: no new commits since `0187885`, so it stays out. |
 | #22 | Clipboard popup, pins, shared theming | `17ce9ff` | Yes |
 | #21 | Packages spec | `cc2dd93` | Yes |
 | #20 | Storage/Search/Explorer review fixes | `195272a` | Yes |
@@ -110,6 +114,18 @@ No conflicts. Commit `e6dc66c` adds Settings, Automation and Updater to the CI m
 
 Commit `987bb77` adds the Updater swap backend and Clipboard config to the CI matrix. The Recovery PR (base vibe/main) had not been opened yet, so it is for the next pass.
 
+### Sixth pass
+
+| # | Source | Branch | Commit merged | Merge commit | Adds |
+|---|---|---|---|---|---|
+| 33 | PR #39 | `vibe/automation-workers-d8da91` | `a54b718` | `0931f3e` | Isolated automation workers and built-in actions |
+| 34 | PR #40 | `claude/project-thread-nb54zv` | `30cf553` | `c20895b` | `docs/sandbox/ARCHITECTURE.md` |
+| 35 | PR #41 | `vibe/audio-core-a34902` | `701b8a2` | `e1124cd` | `apps/audio`, `docs/audio/DESIGN.md` |
+| 36 | PR #42 | `vibe/network-diagnostics-9016cf` | `544c8c4` | `d7fca35` | `apps/network`, `docs/network/DESIGN.md` |
+| 37 | PR #43 | `claude/project-thread-bkmuao` | `1a9a572` | `fb9fd0f` | `apps/recovery`, `docs/recovery/` |
+
+PR #41 and #42 were not in the request but are new vibe work with no conflicts, so they were merged too. Commit `717a42c` fixes the Recovery build (conflict 14). The Settings reset-to-default PR had not been opened yet, so it is for the next pass.
+
 In the first pass, PR #25, Clipboard and Preview were requested after the first merges were done, so they were merged on top instead of rewriting history. They touch only their own folders (plus one line in `docs/THIRD_PARTY.md`), so the order makes no difference to the result.
 
 The JARVIS Core merged is PR #13 head **`409a001`**. If the Core chat pushes its language fix after that, merge `vibe/jarvis-7c32a2` into `vibe/main` again (and then `claude/project-thread-mfo6so` if PR #16 is refreshed).
@@ -132,9 +148,12 @@ The JARVIS Core merged is PR #13 head **`409a001`**. If the Core chat pushes its
 11. **PR #38 vs PR #33 and PR #18** (8 add/add conflicts in `apps/settings` and `docs/settings/SPEC.md`, plus `docs/DESIGN.md`). PR #38 was branched from `main` and carries cherry-picked snapshots of the Settings core (`a12ffea`, same patch as PR #33's `93e5265`) and the design tokens (`cb9efde`, same patch as PR #18's `af1105c`). Its parent tree matches vibe/main exactly for `apps/settings`, `crates/design-tokens` and `docs/settings`. Decision: keep the vibe/main copies and apply only PR #38's own commit `87b87a8` on top, recorded as a normal merge commit (`858e9c5`, parents vibe/main and `87b87a8`).
 12. **`crates/clipboard-config`** (PR #38). This is a new crate, not a copy of the Clipboard app: it extracts `HistoryConfig` and the hotkey setting from PR #22 at `17ce9ff`, so Settings can read Clipboard policy without depending on the Clipboard UI. `apps/clipboard` still has its own `HistoryConfig`, so that policy is defined twice for now. Decision: keep vibe/main's Clipboard code identical to PR #22, so later PR #22 updates merge cleanly. The follow-up belongs in PR #22: make `apps/clipboard` use `clipboard-config` and delete its own copy.
 
+13. **PR #39 vs PR #34** (Automation core). PR #39 carries a cherry-picked copy of the Automation core (`3c37182`, same patch as PR #34's `4fcadc1`); its parent tree matches vibe/main exactly. Kept the vibe/main copy and applied only `a54b718` (merge commit `0931f3e`). `docs/THIRD_PARTY.md`: kept every section and appended the Automation dependency review.
+14. **PR #40 `docs/ARCHITECTURE.md`**: kept both the Sandbox design link and the JARVIS Core prototype section. **PR #43 `rust.yml`**: kept every matrix entry from both sides and added Audio and Network. **PR #43 build fix** (`717a42c`): PR #43 was written before PR #38 changed Settings, so on vibe/main its `Cargo.lock` was stale and `SettingValue::StringList` was not handled. Added `Value::TextList` to Recovery's value model, mapped it both ways with a round-trip test, and refreshed `apps/recovery/Cargo.lock` (adds only the `clipboard-config` and `design-tokens` path crates). Recovery tests pass with default and no features.
+
 ## Changes made only on vibe/main
 
-- **CI workflow.** On `vibe/main` every crate is in the tree, so the "build from the feature branch if missing" fallback was removed and each job builds from the current ref. The matrix now covers all 22 crates (Updater swap backend and Clipboard config added in `987bb77`; Resource Engine added in the PR #29 merge commit, Resource Engine bench in `e808be3`, Packages bench in `dd5bbeb`, Resource Engine JARVIS adapter by PR #35, Settings, Automation and Updater in `e6dc66c`). PR #29's `resource-engine.yml` and PR #31's `resource-engine-bench.yml` are kept; they run only for PRs and `main`, so on vibe/main both crates are tested by `rust.yml`. Pushes to `vibe/main` trigger it (plus `main`, PRs, weekly schedule and manual dispatch, as before).
+- **CI workflow.** On `vibe/main` every crate is in the tree, so the "build from the feature branch if missing" fallback was removed and each job builds from the current ref. The matrix now covers all 25 crates (Recovery, Audio and Network added in `fb9fd0f`; Updater swap backend and Clipboard config added in `987bb77`; Resource Engine added in the PR #29 merge commit, Resource Engine bench in `e808be3`, Packages bench in `dd5bbeb`, Resource Engine JARVIS adapter by PR #35, Settings, Automation and Updater in `e6dc66c`). PR #29's `resource-engine.yml` and PR #31's `resource-engine-bench.yml` are kept; they run only for PRs and `main`, so on vibe/main both crates are tested by `rust.yml`. Pushes to `vibe/main` trigger it (plus `main`, PRs, weekly schedule and manual dispatch, as before).
 - **New CI job "Matrix covers every crate, no binaries or secrets".** Fails if any tracked `Cargo.toml` has no matrix entry, or if a binary, model, disk image, audio file, key or `.env` file is tracked.
 - **`services/voice-tinyasr/tests/cli_args.rs`.** The TinyASR worker's only test needs real models and is ignored, so CI's "no tests ran" check failed it. Added five model-free tests of the worker's command line (missing arguments, unknown flags, bad values, missing model files). They run the real binary and need no assets.
 - **`ROADMAP.md`.** Added a "Code on the vibe/main branch" section with what exists per app and its phase.
@@ -148,11 +167,12 @@ The JARVIS Core merged is PR #13 head **`409a001`**. If the Core chat pushes its
 ## Checks
 
 - No binaries, models, secrets or Windows media: the hygiene job passes, and a scan for common key and token patterns found nothing. The largest tracked files are source and JSON benchmark results (under 240 KB).
+- Supported APIs: `apps/audio` (PR #41) sets the default output device through `IPolicyConfig`, a user-mode Core Audio COM interface that Microsoft does not formally document. Its design doc isolates it and lists physical Windows validation and an API review as release gates. Flagged here because the project rule is supported APIs only; it is not used anywhere else.
 - GPL: the eSpeak worker (`services/voice-espeak`) stays a separate worker process, as decided. CI only builds and tests it.
 
 ### Local tests (Linux, cargo 1.97)
 
-Every crate that builds on Linux passed `cargo test --locked`: design tokens, Archive, Voice, JARVIS Core, Voice TinyASR worker, Voice eSpeak worker, bridge, Clipboard, Preview, Packages (including the PR #28 update checks), Resource Engine, Resource Engine bench (against the canonical core), Packages bench, in the fourth pass Settings, Automation, Updater and the Resource Engine JARVIS adapter, and in the fifth pass Settings with providers, Clipboard config and Updater swap. Explorer, Search and Storage use Windows APIs and are tested in CI only.
+Every crate that builds on Linux passed `cargo test --locked`: design tokens, Archive, Voice, JARVIS Core, Voice TinyASR worker, Voice eSpeak worker, bridge, Clipboard, Preview, Packages (including the PR #28 update checks), Resource Engine, Resource Engine bench (against the canonical core), Packages bench, in the fourth pass Settings, Automation, Updater and the Resource Engine JARVIS adapter, in the fifth pass Settings with providers, Clipboard config and Updater swap, and in the sixth pass Automation workers, Audio, Network and Recovery. Explorer, Search and Storage use Windows APIs and are tested in CI only.
 
 ### GitHub Actions (windows-latest)
 

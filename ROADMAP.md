@@ -134,10 +134,14 @@ Research inputs, not approved requirements: five performance profiles, Control C
 | Settings | `apps/settings`, `docs/settings/SPEC.md` | P1 | Typed, reversible settings core with safety policy, theme and Clipboard providers, per-user config file; no registry or Windows security backend yet |
 | Archive | `apps/archive` | P2 | Safe extraction and integrity library |
 | Preview | `apps/preview` | P2 | Bounded, non-executing preview library |
+| Audio | `apps/audio`, `docs/audio/DESIGN.md` | P2 | Mixer core: per-app volume/mute, output devices, fake backend for tests; Windows backend compile-checked only. Default-output switching uses the less formally documented `IPolicyConfig` interface, a release gate |
 | Clipboard | `apps/clipboard` | P2 | Local history with sensitive-data exclusions, popup, pins, shared theming |
 | Packages | `docs/packages/`, `apps/packages` | P2 | Spec, research, WinGet source adapter, refresh cache, update checks with dry-run plans, read-only performance benchmark (`apps/packages-bench`) |
 | Resource Engine | `docs/resource-engine/DESIGN.md`, `apps/resource-engine`, `apps/resource-engine-bench`, `apps/resource-engine-jarvis` | P4 | Design, deterministic policy core (replay tests) and a bench that records Windows signals and replays them (directives never executed), and an adapter that gates JARVIS model residency |
-| Automation | `apps/automation`, `docs/automation/DESIGN.md` | P3 | Headless core: approved, finite plans only; no OS actions, triggers or JARVIS link yet |
+| Automation | `apps/automation`, `docs/automation/DESIGN.md` | P3 | Core plus isolated worker processes and safe built-in actions; approved, finite plans only, no autonomous triggers |
+| Sandbox | `docs/sandbox/ARCHITECTURE.md` | P3 | Architecture, threat model and verification plan only |
+| Network | `apps/network`, `docs/network/DESIGN.md` | P3 | Read-only diagnostics core (adapters, connectivity, DNS probe, counters) |
+| Recovery | `apps/recovery`, `docs/recovery/` | P4 | Verified repair and rollback core for Settings changes and Updater releases; read-only scan and plan, confirmed execution |
 | Updates | `apps/updater`, `docs/updates/DESIGN.md` | P4 | Signed (Ed25519) app-only updater core with verified rollback, Windows swap backend and signing runbooks; no keys or releases in Git |
 | JARVIS Core, Voice, bridge | `apps/jarvis`, `services/voice*`, `apps/jarvis-voice-bridge` | P3 (active by owner decision) | Prototypes; GPL eSpeak stays in a separate worker process |
 
