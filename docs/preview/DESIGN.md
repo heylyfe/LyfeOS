@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-Preview is a P2 standalone app that opens a quick, read-only view of the file selected in Explorer. This document is the interface and security contract for the app. The current implementation increment contains the design, format detection, renderer trait, local parser library, and isolated worker core. The Explorer hook, Preview window, PDF engine, and Windows no-network sandbox backend are later integration milestones; they are not claimed as working in the core increment.
+Preview is a P2 standalone app that opens a quick, read-only view of the file selected in Explorer. This document is the interface and security contract for the app. The current implementation increment contains the design, format detection, renderer trait, local parser library, isolated worker core, and page-aware PDF rendering. The Explorer hook, Preview window, and Windows no-network sandbox backend are later integration milestones; they are not claimed as working in the core increment.
 
 Non-goals are editing, conversion, thumbnail caching on disk, content indexing, automatic file opening, macro or formula execution, script execution, network retrieval, and archive extraction.
 
@@ -36,13 +36,13 @@ Target budgets to measure on the supported Ryzen 5 9600X/RX 9060 XT/16 GB machin
 
 `apps/preview` exposes a `PreviewKind` detector and a `Renderer` trait. Detection uses a small extension allowlist plus fixed magic-byte checks; it does not decompress archives, parse XML, decode images, or evaluate content in Explorer. ZIP-based Office kinds come from the Office extension and are authenticated by required parts inside the worker. Unknown types and known types without a renderer produce an `Unsupported` preview rather than a parser call.
 
-The trait accepts a kind, bounded bytes, and `PreviewOptions`, and returns a bounded `Preview`. `LocalRenderer` is for tests and explicitly trusted input. `ProcessRenderer` serializes a versioned request to a disposable worker and enforces a hard external timeout. UI code must use `ProcessRenderer` for every untrusted file.
+The trait accepts a kind, bounded bytes, and `PreviewOptions`, and returns a bounded `Preview`. `render_page` adds a zero-based page index; existing `render` callers request page zero. `LocalRenderer` is for tests and explicitly trusted input. `ProcessRenderer` serializes worker protocol version 2, including the page index, to a disposable worker and enforces a hard external timeout. UI code must use `ProcessRenderer` for every untrusted file.
 
-Rendered output consists only of plain text, structured lists, document pages/blocks, and straight-alpha RGBA thumbnails. Document pages represent a DOCX document, PPTX slides in presentation order, or the first XLSX sheet. Images embedded in Office files are decoded inside the worker; original Office media bytes are not returned to the UI.
+Rendered output consists only of plain text, structured lists, document pages/blocks, PDF page metadata, and straight-alpha RGBA thumbnails. Document pages represent a DOCX document, PPTX slides in presentation order, or the first XLSX sheet. Images embedded in Office files are decoded inside the worker; original Office media bytes are not returned to the UI. Each PDF navigation starts a fresh worker and renders only the requested page.
 
 ## Parser choices and licenses
 
-All dependencies are exact-version crates with lockfile checksums. No GPL, LGPL, AGPL, SSPL, or commercial-only parser is permitted in the Preview binary. MPL-2.0 is accepted only for the unmodified `resvg`/`usvg` crates; release packaging must include their notices, MPL text, corresponding-source offer, and unmodified source availability. MuPDF/AGPL is explicitly rejected.
+All direct dependencies are exact-version crates with lockfile checksums; the crate MSRV is now Rust 1.92 because of hayro. No GPL, LGPL, AGPL, SSPL, or commercial-only parser is permitted in the Preview binary. MPL-2.0 is accepted only for the unmodified `resvg`/`usvg` crates; release packaging must include their notices, MPL text, corresponding-source offer, and unmodified source availability. MuPDF/AGPL is explicitly rejected.
 
 | Capability | Choice | License and obligations |
 |---|---|---|
@@ -54,9 +54,11 @@ All dependencies are exact-version crates with lockfile checksums. No GPL, LGPL,
 | Archive lists | `tar` 0.4.43, `sevenz-rust` 0.6.1, `zip` 2.2 | MIT OR Apache-2.0; Apache-2.0; MIT. Metadata only. |
 | Worker IPC | `serde` 1.0, `bincode` 1.3.3 with response limits | MIT OR Apache-2.0; MIT. |
 | Linux sandbox | `seccompiler` 0.5, `rlimit` 0.10.2, `libc` 0.2 | Apache-2.0 OR BSD-3-Clause; MIT; MIT OR Apache-2.0. |
-| PDF | **Not bundled in the core increment: 0 bytes of PDF engine added** | PDFium (BSD-3-Clause) is the candidate for a separately approved later audit. Its exact binary size must be measured and recorded before adoption; no download or size claim is made here. MuPDF/AGPL is not an option. |
+| PDF | `hayro` 0.10.0, pure-Rust CPU rasterizer, embedded fonts/CMaps | Apache-2.0 OR MIT; retain applicable notices and upstream `NOTICE.md`. Requested pages only, annotations excluded, glyph caching disabled. See [PDF_ENGINE_AUDIT.md](PDF_ENGINE_AUDIT.md) for alternatives, exact measured size, and security limitations. |
 
 SVG uses `roxmltree` directly with DTD disabled and a node cap before `usvg::Tree::from_xmltree`. All string/image href resolvers are disabled, including file, HTTP, data, nested SVG, and SVGZ references. Scripts and `foreignObject` are never executed. Only vector content and text using preloaded, trusted system fonts are rendered. Font files are converted to in-memory sources before Linux lockdown; fontconfig and memory-mapped font files are not used.
+
+PDF uses hayro only inside the disposable worker. The interpreter is configured with `RenderContent::PAGE`, so annotations and links are not rendered or opened. Only embedded font and CMap resolvers are enabled; there is no filesystem or network resolver. JavaScript, forms, attachments, embedded files, and external actions are never invoked. Invalid, encrypted, unsupported, or over-budget documents use the error/fallback view. Hayro has known robustness issues; the process boundary is mandatory and the audit records the exact regressions tested.
 
 DOCX, PPTX, and XLSX are clean-room streaming OOXML readers, not Office automation. They read only required document, slide, sheet, relationship, shared-string, drawing, and media parts. Relationship targets must remain inside the package; external targets, macros, ActiveX, OLE objects, embedded scripts, and VBA projects are ignored. XLSX formulas are never evaluated; only cached cell values are displayed as text.
 
@@ -89,6 +91,8 @@ On Windows the required backend is a restricted, non-elevated token in a kill-on
 | Office extracted text | 1 MiB total |
 | Office pages/slides | 100 |
 | Office images | 16 total, 8 MiB compressed bytes each |
+| PDF pages / source page axis | 1,000 / 16,384 (conservative image-dimension cap) |
+| PDF output | Requested page only, existing thumbnail/pixel/allocation caps |
 | Worker address space | 512 MiB |
 | Worker CPU / parent wall clock | 5 seconds / 5 seconds |
 | Worker response IPC | 32 MiB |
@@ -101,7 +105,7 @@ Every compressed read has both declared-size and actual-streaming checks. A high
 |---|---|
 | PNG, JPEG, GIF, WebP | Bounded RGBA thumbnail and dimensions. |
 | SVG | Bounded vector/text rasterization; DTD, scripts, external references, and embedded image hrefs disabled. |
-| PDF | Unsupported fallback in the core increment; never automatically opened in another application. |
+| PDF | Zero-based requested page, total page count, and bounded straight-alpha RGBA thumbnail; previous/next page uses a fresh worker. JavaScript, links, annotations, forms, and attachments are not executed or opened. |
 | DOCX | Paragraph text and supported embedded images in document order. |
 | PPTX | Up to 100 slides in presentation order, with text and supported images. |
 | XLSX | First sheet only, cached cell values as plain-text rows and supported drawing images; formulas are not evaluated. |
@@ -115,13 +119,12 @@ For an unsupported type, missing renderer, malformed file, timeout, or sandbox f
 
 ## Hostile-file and integration tests
 
-The core test suite must include valid round trips and hostile cases for malformed/truncated ZIPs, false relationship targets, traversal and external relationships, XML DTD/entities/depth, required-part decompression bombs, compression-ratio and actual-stream caps, huge raster dimensions, huge SVG dimensions/nodes, embedded SVG references, corrupt images, excess slides/images/text, and worker response corruption. Tests must prove that macros, formulas, scripts, and archive entries are not executed or written.
+The core test suite includes valid round trips and hostile cases for malformed/truncated ZIPs, false relationship targets, traversal and external relationships, XML DTD/entities/depth, required-part decompression bombs, compression-ratio and actual-stream caps, huge raster dimensions, huge SVG dimensions/nodes, embedded SVG references, corrupt images, excess slides/images/text, and worker response corruption. PDF tests cover multipage navigation, active-content exclusion, malformed/truncated files, huge page boxes and aspect ratios, page/pixel caps, huge inline images, inline-image stack exhaustion, and the locked-Kurbo negative-dash regression. Tests must prove that macros, formulas, scripts, and archive entries are not executed or written.
 
 Linux tests run the real worker and verify hard timeout/reaping, memory limits, response caps, and denied file/socket syscalls. `x86_64-pc-windows-msvc` compile-checks all library, worker, and test targets; it is not a Windows runtime or sandbox validation. Before Explorer integration, Windows Job Object/WFP tests, named-pipe ACL tests, keyboard/focus/screen-reader/DPI tests, navigation cancellation tests, and measured performance budgets are mandatory.
 
 ## Delivery milestones
 
-1. **Current core increment:** this design, detector/renderer API, bounded local parsers, Linux isolated worker, image/SVG/text/OOXML extractors, hostile tests, dependency audit, and Windows compile-check.
-2. **Windows sandbox:** restricted token, Job Object, WFP no-network policy, and runtime tests.
-3. **PDF decision:** measure and audit PDFium or another no-GPL engine, record exact license/binary size, then add its isolated renderer or retain fallback.
-4. **Explorer/UI integration:** named-pipe ACL and versioning, Space/Esc/arrows, cancellation, accessible native window, fallback UI, and performance measurements.
+1. **Current core increment:** this design, detector/renderer API, bounded local parsers, Linux isolated worker, image/SVG/text/OOXML extractors, page-aware hayro PDF rendering, hostile tests, dependency audit, exact size measurement, and Windows compile-check.
+2. **Windows sandbox:** restricted token, Job Object, WFP no-network policy, owner runbook, and runtime tests.
+3. **Explorer/UI integration:** named-pipe ACL and versioning, Space/Esc/arrows, cancellation, accessible native window, fallback UI, and performance measurements.

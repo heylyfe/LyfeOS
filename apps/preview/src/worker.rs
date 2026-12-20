@@ -1,5 +1,5 @@
 use crate::renderer::Renderer;
-use crate::{Preview, PreviewError, PreviewKind, PreviewOptions};
+use crate::{preview_bytes_page, Preview, PreviewError, PreviewKind, PreviewOptions};
 use bincode::Options as _;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
@@ -7,13 +7,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-const PROTOCOL_VERSION: u32 = 1;
+const PROTOCOL_VERSION: u32 = 2;
 const MAX_HEADER_BYTES: usize = 4096;
 
 #[derive(Debug, Serialize, Deserialize)]
 struct WorkerHeader {
     version: u32,
     kind: PreviewKind,
+    page: u32,
     options: PreviewOptions,
 }
 
@@ -42,6 +43,16 @@ impl Renderer for ProcessRenderer {
         bytes: &[u8],
         options: &PreviewOptions,
     ) -> Result<Preview, PreviewError> {
+        self.render_page(kind, bytes, 0, options)
+    }
+
+    fn render_page(
+        &self,
+        kind: PreviewKind,
+        bytes: &[u8],
+        page: u32,
+        options: &PreviewOptions,
+    ) -> Result<Preview, PreviewError> {
         if !cfg!(target_os = "linux") {
             return Err(PreviewError::SandboxUnavailable(
                 "the Windows Job Object/WFP backend is not implemented in this core increment"
@@ -57,6 +68,7 @@ impl Renderer for ProcessRenderer {
         let header = WorkerHeader {
             version: PROTOCOL_VERSION,
             kind,
+            page,
             options: options.clone(),
         };
         let header = codec()
@@ -223,9 +235,9 @@ fn parse_args() -> Result<(u64, u64, bool), String> {
 fn run_worker() -> Result<(), PreviewError> {
     let stdin = std::io::stdin();
     let mut stdin = stdin.lock();
-    let (kind, options, input) = read_request(&mut stdin)?;
+    let (kind, page, options, input) = read_request(&mut stdin)?;
     let response = WorkerResponse {
-        result: crate::preview_bytes(kind, &input, &options).map_err(|error| error.to_string()),
+        result: preview_bytes_page(kind, &input, page, &options).map_err(|error| error.to_string()),
     };
     let mut encoded = codec()
         .serialize(&response)
@@ -249,7 +261,7 @@ fn run_worker() -> Result<(), PreviewError> {
 
 fn read_request(
     reader: &mut impl Read,
-) -> Result<(PreviewKind, PreviewOptions, Vec<u8>), PreviewError> {
+) -> Result<(PreviewKind, u32, PreviewOptions, Vec<u8>), PreviewError> {
     let mut length = [0_u8; 4];
     reader.read_exact(&mut length)?;
     let length = u32::from_le_bytes(length) as usize;
@@ -288,7 +300,7 @@ fn read_request(
             "trailing request bytes".to_string(),
         ));
     }
-    Ok((header.kind, header.options, input))
+    Ok((header.kind, header.page, header.options, input))
 }
 
 #[cfg(all(test, target_os = "linux"))]

@@ -50,11 +50,14 @@ fn magic_and_office_extensions_drive_detection() {
 }
 
 #[test]
-fn unsupported_and_pdf_return_explicit_fallbacks() {
-    for kind in [PreviewKind::Unsupported, PreviewKind::Pdf] {
-        let preview = preview_bytes(kind, b"data", &PreviewOptions::default()).unwrap();
-        assert!(matches!(preview, Preview::Unsupported(_)));
-    }
+fn unsupported_returns_explicit_fallback() {
+    let preview = preview_bytes(
+        PreviewKind::Unsupported,
+        b"data",
+        &PreviewOptions::default(),
+    )
+    .unwrap();
+    assert!(matches!(preview, Preview::Unsupported(_)));
 }
 
 #[test]

@@ -5,7 +5,7 @@
 - Clean-room Rust implementation under `apps/preview`; no source was copied from QuickLook, `apps/archive`, or another preview application.
 - No Git dependencies, vendored source, binaries, install scripts, network services, or runtime downloads are used.
 - Exact crate versions are pinned with `=` in `Cargo.toml`; all direct and transitive versions and checksums are pinned in `Cargo.lock`.
-- License and repository evidence comes from `cargo metadata --locked`. The current graph contains **142 packages**, including development and target-specific packages.
+- License and repository evidence comes from `cargo metadata --locked`. The current graph contains **196 packages**, including development and target-specific packages.
 - No GPL, LGPL, AGPL, SSPL, or proprietary license was declared in the locked metadata. The only MPL-2.0 packages are `resvg` and `usvg`. This is a provenance record, not a substitute for legal or vulnerability review.
 
 ## Direct dependencies
@@ -15,6 +15,7 @@
 | `bincode` | 1.3.3 | MIT | https://github.com/servo/bincode | Versioned worker IPC with fixed-width encoding, trailing-byte rejection, and response limits. |
 | `flate2` | 1.0.35 | MIT OR Apache-2.0 | https://github.com/rust-lang/flate2-rs | TAR.GZ and OOXML deflate streaming; pure-Rust backend. |
 | `fontdb` | 0.22.0 | MIT | https://github.com/RazrFalcon/fontdb | Trusted system-font loading; `fs`/`std` only, no fontconfig or memmap. Files are converted to in-memory sources before lockdown. |
+| `hayro` | 0.10.0 | Apache-2.0 OR MIT | https://github.com/LaurenzV/hayro | Pure-Rust CPU PDF page rasterizer; embedded fonts/CMaps, requested page only, annotations excluded. Rust 1.92 MSRV. See the PDF audit below. |
 | `image` | 0.25.5 | MIT OR Apache-2.0 | https://github.com/image-rs/image | PNG/JPEG/GIF/WebP decode and thumbnails; only those formats enabled. |
 | `pulldown-cmark` | 0.12.2 | MIT | https://github.com/raphlinus/pulldown-cmark | Markdown event stream flattened to plain text. |
 | `quick-xml` | 0.37.5 | MIT | https://github.com/tafia/quick-xml | Streaming OOXML parser; DTDs rejected and depth/part sizes capped. |
@@ -29,7 +30,7 @@
 | `rlimit` | 0.10.2 | MIT | https://github.com/Nugine/rlimit/ | Linux address-space and CPU limits; Linux target dependency. |
 | `seccompiler` | 0.5.0 | Apache-2.0 OR BSD-3-Clause | https://github.com/rust-vmm/seccompiler | Linux seccomp-BPF allowlist; Linux target dependency. |
 
-Important transitive parser crates include `usvg` 0.44.0 (**MPL-2.0**), `tiny-skia` 0.11.4 (BSD-3-Clause), `rustybuzz` 0.18.0 (MIT), `svgtypes` 0.15.3 (Apache-2.0 OR MIT), `kurbo` 0.11.3 (Apache-2.0 OR MIT), `simplecss` 0.2.2 (Apache-2.0 OR MIT), and `zopfli` 0.8.4 (Apache-2.0).
+Important transitive parser crates include `usvg` 0.44.0 (**MPL-2.0**), `tiny-skia` 0.11.4 (BSD-3-Clause), `rustybuzz` 0.18.0 (MIT), `svgtypes` 0.15.3 (Apache-2.0 OR MIT), `kurbo` 0.11.3 (Apache-2.0 OR MIT), `simplecss` 0.2.2 (Apache-2.0 OR MIT), and `zopfli` 0.8.4 (Apache-2.0). PDF adds hayro sub-crates (Apache-2.0 OR MIT), `vello_cpu`/`vello_common` 0.4.0 (Apache-2.0 OR MIT), `kurbo` 0.13.2 (Apache-2.0 OR MIT), `pic-scale` 0.7.17 (BSD-3-Clause OR Apache-2.0), and `fearless_simd` 1.3.0 (Apache-2.0 OR MIT), all locked with checksums.
 
 `sevenz-rust` enables `compress` only as a dev-dependency for fixture generation. Test builds unify that encoder; normal library builds do not enable it.
 
@@ -53,12 +54,18 @@ cargo tree --locked --edges normal
 
 ## PDF decision
 
-No PDF engine is included, so this increment adds **0 bytes of PDF engine**. PDFium (BSD-3-Clause) is only a candidate for a separately approved later audit. Its exact binary size, redistributable notices, sandbox behavior, and runtime dependencies must be measured and recorded before adoption. MuPDF/AGPL is rejected.
+`hayro` 0.10.0 is adopted under **Apache-2.0 OR MIT**, with embedded fonts/CMaps and no external PDFium runtime. The exact optimized Linux worker measurement is **9,588,608 bytes**, up from **3,625,848 bytes** at baseline `0866cb8`: a **5,962,760-byte (5.687 MiB) delta**. These are `x86_64-unknown-linux-gnu` measurements with rustc 1.100.1 and the recorded size-optimized flags, not a final Windows size.
+
+PDFium/BSD-3-Clause and `pdfium-render`/MIT OR Apache-2.0 were reviewed but not adopted: they require an external native C++ runtime and third-party DLL provenance. No PDFium binary was downloaded or sized. The pure-Rust `pdf` 0.10.0 crate is a parser, not a complete rasterizer. MuPDF/AGPL is rejected.
+
+Hayro has no SECURITY.md or published GitHub advisories at review time, and its README explicitly says timeouts/OOM remain possible. Public issues document prior hangs, stack exhaustion, and overflows. The lockfile's kurbo 0.13.2 passes the negative-dash regression; the post-0.10.0 inline-image issue still crashes the disposable worker in the containment test. No RustSec-clean or vulnerability-free claim is made; `cargo audit` was not installed or run.
+
+Full sources, issue links, exact hashes/flags, NOTICE obligations, alternatives, and test evidence are in [docs/preview/PDF_ENGINE_AUDIT.md](../../docs/preview/PDF_ENGINE_AUDIT.md). Release packaging must retain the selected license branches and hayro `NOTICE.md` attributions.
 
 ## Security and maintenance review
 
 - Own crate: `#![forbid(unsafe_code)]`. Process creation is confined to `ProcessRenderer` and the worker binary; parsers have no shell, dynamic-loading, network, extraction, or evaluation API.
-- Linux workers add rlimits and seccomp before reading input. Third-party parsers still require that process boundary and can contain unsafe code.
+- Linux workers add rlimits and seccomp before reading input. Third-party parsers still require that process boundary and can contain unsafe code. Hayro is never approved for untrusted input in `LocalRenderer` or the UI process.
 - Non-Linux `ProcessRenderer` fails closed until the Windows restricted-token/Job Object/WFP backend is implemented and tested.
 - Exact older versions are intentional for reproducible review, not a claim that they are the latest releases. Update deliberately with tests and a new license/security audit.
 - `cargo audit` is not installed and was not run. Upstream maintainer/security-response review, fuzzing, Windows runtime testing, and measured memory/CPU baselines remain required.

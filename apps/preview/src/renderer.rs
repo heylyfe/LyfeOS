@@ -9,6 +9,22 @@ pub trait Renderer {
         bytes: &[u8],
         options: &PreviewOptions,
     ) -> Result<Preview, PreviewError>;
+
+    fn render_page(
+        &self,
+        kind: PreviewKind,
+        bytes: &[u8],
+        page: u32,
+        options: &PreviewOptions,
+    ) -> Result<Preview, PreviewError> {
+        if page == 0 {
+            self.render(kind, bytes, options)
+        } else {
+            Err(PreviewError::InvalidData(
+                "page navigation is only available for paged formats".to_string(),
+            ))
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -23,11 +39,30 @@ impl Renderer for LocalRenderer {
     ) -> Result<Preview, PreviewError> {
         crate::preview_bytes(kind, bytes, options)
     }
+
+    fn render_page(
+        &self,
+        kind: PreviewKind,
+        bytes: &[u8],
+        page: u32,
+        options: &PreviewOptions,
+    ) -> Result<Preview, PreviewError> {
+        crate::preview_bytes_page(kind, bytes, page, options)
+    }
 }
 
 pub fn render_path(
     renderer: &impl Renderer,
     path: impl AsRef<Path>,
+    options: &PreviewOptions,
+) -> Result<Preview, PreviewError> {
+    render_path_page(renderer, path, 0, options)
+}
+
+pub fn render_path_page(
+    renderer: &impl Renderer,
+    path: impl AsRef<Path>,
+    page: u32,
     options: &PreviewOptions,
 ) -> Result<Preview, PreviewError> {
     options.validate()?;
@@ -59,5 +94,5 @@ pub fn render_path(
     }
     let bytes = read_bounded(file, options.max_input_bytes, &deadline)?;
     let kind = detect_format(path, &bytes);
-    renderer.render(kind, &bytes, options)
+    renderer.render_page(kind, &bytes, page, options)
 }

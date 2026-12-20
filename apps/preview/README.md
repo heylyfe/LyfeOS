@@ -2,7 +2,7 @@
 
 Bounded, data-only preview core for the P2 Preview app. The Explorer interaction, named-pipe protocol, window behavior, parser licenses, and integration gates are specified in [docs/preview/DESIGN.md](../../docs/preview/DESIGN.md).
 
-This increment provides format detection, a renderer trait, local parsers, and a Linux isolated worker. It does **not** provide the Explorer hook, Preview window, PDF renderer, or Windows Job Object/WFP sandbox. No code or dependency is reused from `apps/archive`.
+This increment provides format detection, a page-aware renderer trait, local parsers, a Linux isolated worker, and PDF page rendering. It does **not** provide the Explorer hook, Preview window, or Windows Job Object/WFP sandbox. No code or dependency is reused from `apps/archive`.
 
 ## Supported previews
 
@@ -18,18 +18,19 @@ This increment provides format detection, a renderer trait, local parsers, and a
 | PPTX | Up to 100 slide pages in presentation order | Text and supported images per slide; notes, macros, and external content are ignored. |
 | XLSX | First sheet with text rows and drawing images | Shared/inline strings and cached values only; formulas are not evaluated; other sheets are ignored. |
 | ZIP/TAR/TAR.GZ/7z | Bounded entry metadata list | No extraction; unsafe names are flagged and sanitized. |
-| PDF and unknown types | `Unsupported` fallback | No automatic external open and no silent in-process fallback. No PDF engine is bundled. |
+| PDF | Zero-based page index, total pages, and bounded RGBA thumbnail | Hayro 0.10.0 renders only the requested page in a fresh worker; annotations, JavaScript, links, forms, and attachments are not executed or opened. |
+| Unknown types | `Unsupported` fallback | No automatic external open and no silent in-process fallback. |
 
-Office output contains `DocumentPage` values with `DocumentBlock::Text` and `DocumentBlock::Image` values. Embedded media is decoded inside the worker; original Office media bytes are not returned. Unsupported or corrupt embedded images produce bounded warnings, while resource-limit and timeout failures fail closed.
+Office output contains `DocumentPage` values with `DocumentBlock::Text` and `DocumentBlock::Image` values. Embedded media is decoded inside the worker; original Office media bytes are not returned. Unsupported or corrupt embedded images produce bounded warnings, while resource-limit and timeout failures fail closed. PDF output contains `PdfPreview`; page navigation uses `render_page`/`preview_bytes_page` and worker protocol version 2.
 
 ## Detection and renderer API
 
 - `PreviewKind::from_path` applies the extension allowlist.
 - `detect_format(path, bytes)` adds fixed magic checks without decompressing or decoding content. ZIP-based Office kinds still require valid required parts in the worker.
-- `Renderer` accepts a kind, bounded bytes, and `PreviewOptions` and returns a bounded `Preview`.
+- `Renderer` accepts a kind, bounded bytes, and `PreviewOptions` and returns a bounded `Preview`; `render_page` adds a zero-based page index.
 - `LocalRenderer`, `preview_bytes`, `preview_reader`, and `preview_file` parse in process. They are for tests and explicitly trusted input, **not hostile files in the UI process**.
-- `ProcessRenderer` sends a versioned request to `preview-worker`, enforces a hard wall-clock kill/reap, and decodes only bounded responses.
-- `render_path` validates a regular file, applies the input cap, detects its kind, and calls the selected renderer.
+- `ProcessRenderer` sends a version 2 request to `preview-worker`, enforces a hard wall-clock kill/reap, and decodes only bounded responses.
+- `render_path` validates a regular file, applies the input cap, detects its kind, and calls the selected renderer; `render_path_page` adds page navigation.
 
 ```rust
 let renderer = preview::ProcessRenderer::new("preview-worker");
@@ -37,7 +38,7 @@ let options = preview::PreviewOptions::default();
 let preview = preview::render_path(&renderer, "document.docx", &options)?;
 ```
 
-Unknown types and PDF return `Preview::Unsupported`. Malformed input, sandbox failure, crashes, and timeouts return errors for the UI's fallback view.
+Unknown types return `Preview::Unsupported`. Malformed input, sandbox failure, crashes, and timeouts return errors for the UI's fallback view.
 
 ## Linux worker isolation
 
@@ -46,6 +47,8 @@ Unknown types and PDF return `Preview::Unsupported`. Malformed input, sandbox fa
 The worker applies `RLIMIT_AS` and `RLIMIT_CPU`, loads only trusted system-font directories into in-memory font sources, and installs a seccomp-BPF allowlist **before reading untrusted input**. File opening, filesystem mutation, sockets, process creation, and unrelated IPC syscalls are denied. User-writable font directories, fontconfig, and memory-mapped fonts are not used.
 
 The parent writes and reads on scoped threads while polling the child. It kills and reaps on timeout, caps responses, rejects trailing or malformed data, and discards partial output. The `--self-test` diagnostic verifies the configured rlimits and proves that file reads and UDP socket creation fail after lockdown.
+
+PDF uses hayro only after this lockdown. Page content alone is interpreted; annotations are excluded and only embedded font/CMap resolvers are available. The cooperative deadline cannot interrupt hayro, so the external kill/reap and rlimits are mandatory. See [the PDF engine audit](../../docs/preview/PDF_ENGINE_AUDIT.md) for known upstream issues and containment tests.
 
 The required Windows backend remains a restricted token, kill-on-close Job Object with memory limits, and Windows Filtering Platform no-network rules. It is not implemented in this increment; an MSVC compile-check is not a Windows security validation.
 
@@ -71,6 +74,7 @@ The required Windows backend remains a restricted token, kill-on-close Job Objec
 | `max_office_pages` | 100 |
 | `max_office_images` | 16 |
 | `max_office_image_bytes` | 8 MiB compressed bytes each |
+| `max_pdf_pages` | 1,000 |
 | `max_worker_memory_bytes` | 512 MiB address space |
 | `worker_cpu_seconds` | 5 seconds |
 | `worker_timeout` | 5 seconds wall clock |
@@ -85,6 +89,7 @@ Office reads check declared sizes, actual streaming bytes, total extracted bytes
 - XLSX formulas and CSV formulas are never evaluated. Only cached values or plain text are shown.
 - SVG scripts, `foreignObject`, file/HTTP/data/nested-SVG/SVGZ image references, and external fonts are not executed or fetched.
 - Markdown is flattened to text. Code is not compiled. Archive entries are never written to disk.
+- PDF JavaScript, links, annotations, forms, attachments, embedded files, and external actions are never executed or opened; only page content is rasterized with embedded resolvers.
 - Unsupported content is never automatically opened in another application.
 
 ## Limitations
@@ -93,7 +98,7 @@ Office reads check declared sizes, actual streaming bytes, total extracted bytes
 - SVG embedded raster images and nested SVG images are disabled in this increment. Text depends on available trusted system fonts.
 - Office rendering extracts text and supported images, not exact layout, styling, charts, SmartArt, or pagination. EMF/WMF and other unsupported embedded images are skipped with warnings.
 - XLSX reads only the first worksheet. PPTX skips notes and non-slide content.
-- PDF rendering is deferred. PDFium/BSD-3-Clause is only a candidate for a later audited download; its binary size has not been measured and no engine bytes are added here.
+- PDF rendering is a bounded page thumbnail, not a full viewer: no text selection, forms, annotations, links, attachments, or JavaScript. Hayro has known robustness issues and a measured 5,962,760-byte Linux worker delta; see the engine audit before any release.
 - Explorer IPC, the native window, keyboard/focus behavior, accessibility, Windows runtime sandboxing, and performance benchmarks remain integration milestones.
 
 See [DEPENDENCIES.md](DEPENDENCIES.md) for exact versions, licenses, MPL obligations, and the security-audit status. `Cargo.lock` pins all versions and checksums.

@@ -8,6 +8,7 @@ mod image_preview;
 mod json;
 mod markdown;
 mod office;
+mod pdf;
 mod renderer;
 mod sandbox;
 mod text;
@@ -15,7 +16,7 @@ mod worker;
 
 pub use detect::detect_format;
 pub use error::PreviewError;
-pub use renderer::{render_path, LocalRenderer, Renderer};
+pub use renderer::{render_path, render_path_page, LocalRenderer, Renderer};
 pub use worker::{worker_main, ProcessRenderer};
 
 use budget::{read_bounded, Deadline};
@@ -105,6 +106,7 @@ pub struct PreviewOptions {
     pub max_office_pages: usize,
     pub max_office_images: usize,
     pub max_office_image_bytes: usize,
+    pub max_pdf_pages: usize,
     pub max_worker_memory_bytes: u64,
     pub worker_cpu_seconds: u64,
     pub worker_timeout: Duration,
@@ -133,6 +135,7 @@ impl Default for PreviewOptions {
             max_office_pages: 100,
             max_office_images: 16,
             max_office_image_bytes: 8 * 1024 * 1024,
+            max_pdf_pages: 1000,
             max_worker_memory_bytes: 512 * 1024 * 1024,
             worker_cpu_seconds: 5,
             worker_timeout: Duration::from_secs(5),
@@ -234,6 +237,11 @@ impl PreviewOptions {
                 "max_office_image_bytes must be positive",
             ));
         }
+        if self.max_pdf_pages == 0 || self.max_pdf_pages > u32::MAX as usize {
+            return Err(PreviewError::InvalidOptions(
+                "max_pdf_pages must be between 1 and u32::MAX",
+            ));
+        }
         if self.max_worker_memory_bytes == 0 {
             return Err(PreviewError::InvalidOptions(
                 "max_worker_memory_bytes must be positive",
@@ -297,6 +305,13 @@ pub struct ImagePreview {
     pub format: ImageFormat,
     pub width: u32,
     pub height: u32,
+    pub thumbnail: Thumbnail,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PdfPreview {
+    pub page: u32,
+    pub total_pages: u32,
     pub thumbnail: Thumbnail,
 }
 
@@ -375,6 +390,7 @@ pub enum Preview {
     Json(JsonPreview),
     Csv(TextPreview),
     Image(ImagePreview),
+    Pdf(PdfPreview),
     Document(DocumentPreview),
     Archive(ArchivePreview),
     Unsupported(UnsupportedPreview),
@@ -395,12 +411,21 @@ pub fn preview_reader(
     options.validate()?;
     let deadline = Deadline::new(options.timeout);
     let bytes = read_bounded(reader, options.max_input_bytes, &deadline)?;
-    dispatch(kind, &bytes, options, &deadline)
+    dispatch(kind, &bytes, 0, options, &deadline)
 }
 
 pub fn preview_bytes(
     kind: PreviewKind,
     bytes: &[u8],
+    options: &PreviewOptions,
+) -> Result<Preview, PreviewError> {
+    preview_bytes_page(kind, bytes, 0, options)
+}
+
+pub fn preview_bytes_page(
+    kind: PreviewKind,
+    bytes: &[u8],
+    page: u32,
     options: &PreviewOptions,
 ) -> Result<Preview, PreviewError> {
     options.validate()?;
@@ -410,16 +435,22 @@ pub fn preview_bytes(
         });
     }
     let deadline = Deadline::new(options.timeout);
-    dispatch(kind, bytes, options, &deadline)
+    dispatch(kind, bytes, page, options, &deadline)
 }
 
 pub(crate) fn dispatch(
     kind: PreviewKind,
     bytes: &[u8],
+    page: u32,
     options: &PreviewOptions,
     deadline: &Deadline,
 ) -> Result<Preview, PreviewError> {
     deadline.check()?;
+    if page != 0 && kind != PreviewKind::Pdf {
+        return Err(PreviewError::InvalidData(
+            "page navigation is only available for PDF".to_string(),
+        ));
+    }
     match kind {
         PreviewKind::Text => {
             text::preview(bytes, options.max_text_bytes, deadline).map(Preview::Text)
@@ -443,6 +474,7 @@ pub(crate) fn dispatch(
         PreviewKind::Image | PreviewKind::Svg => {
             image_preview::preview(bytes, options, deadline).map(Preview::Image)
         }
+        PreviewKind::Pdf => pdf::preview(bytes, page, options, deadline).map(Preview::Pdf),
         PreviewKind::Docx | PreviewKind::Pptx | PreviewKind::Xlsx => {
             office::preview(kind, bytes, options, deadline).map(Preview::Document)
         }
@@ -450,9 +482,6 @@ pub(crate) fn dispatch(
         PreviewKind::Tar => archive::tar(bytes, options, deadline).map(Preview::Archive),
         PreviewKind::TarGz => archive::tar_gz(bytes, options, deadline).map(Preview::Archive),
         PreviewKind::SevenZip => archive::seven_zip(bytes, options, deadline).map(Preview::Archive),
-        PreviewKind::Pdf => Ok(Preview::Unsupported(UnsupportedPreview {
-            reason: "PDF rendering is not bundled in this build".to_string(),
-        })),
         PreviewKind::Unsupported => Ok(Preview::Unsupported(UnsupportedPreview {
             reason: "No preview renderer is available for this file type".to_string(),
         })),
