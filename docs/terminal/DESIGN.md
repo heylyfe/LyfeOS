@@ -24,12 +24,15 @@ Out of scope:
 ```text
 apps/terminal/
   include/terminal/       Public model, configuration, platform, and launch APIs
-  src/                    Pure core, JSON/file storage, and Win32 adapter
-  tests/                  Linux tests and fake platform
+  src/                    Pure core, JSON/file storage, config tool, and Win32 adapter
+  examples/               Owner configuration template
+  tests/                  Linux tests, fake platform, fixtures, and owner probe
   tools/                  Repeatable MSVC compile-check entry point
 ```
 
-`terminal_core` has no Windows header or process-creation dependency. `Platform` supplies executable discovery, directory checks, WSL distribution names, the Windows Terminal path, and the bootstrap executable path. Linux tests supply a fake; Windows supplies a Win32 implementation.
+`terminal_core` has no Windows header or process-creation dependency. `Platform` supplies executable discovery, directory checks, WSL distribution names, inherited environment lookup, the Windows Terminal path, and the bootstrap executable path. Linux tests supply a fake; Windows supplies a Win32 implementation.
+
+`terminal_config` is a cross-platform offline validator. It checks syntax, schema, and session references without launching processes or claiming that machine-local paths and programs exist.
 
 `terminal_launcher.exe` contains the Win32 adapter. It has two entry modes:
 
@@ -44,10 +47,10 @@ The default configuration contains:
 
 | ID | Profile | Command | Windows Terminal profile |
 | --- | --- | --- | --- |
-| `builtin.powershell` | PowerShell | `powershell.exe` | `PowerShell` |
+| `builtin.powershell` | PowerShell | `powershell.exe` | `Windows PowerShell` |
 | `builtin.cmd` | Command Prompt | `cmd.exe` | `Command Prompt` |
 
-The Win32 adapter resolves these known executables under the Windows system directory rather than searching a user-writable directory first. Custom commands use `SearchPathW` or an absolute executable path. WSL uses the system `wsl.exe` with `--distribution <name>`; distribution names come from `wsl.exe --list --quiet` and are generated at load time rather than duplicated into saved configuration.
+The Win32 adapter resolves these known executables under the Windows system directory rather than searching a user-writable directory first. Custom commands use `SearchPathW` or an absolute executable path. WSL uses the system `wsl.exe` with `--distribution <name>` and an explicit `--cd <working-directory>`; distribution names come from `wsl.exe --list --quiet` and are generated at load time rather than duplicated into saved configuration. Discovery reads stdout separately from stderr and drains the pipe while the process runs.
 
 A custom profile stores an argument vector, including the executable as element zero. For example, `["C:\\Tools With Spaces\\tool.exe", "--label", "a value with \"quotes\""]` is data, not a command line to be evaluated. Profile names map to existing Windows Terminal profiles for appearance and defaults; the explicit bootstrap command remains authoritative for the executable and arguments.
 
@@ -59,9 +62,11 @@ Environment overrides merge in this order, with later values winning case-insens
 2. Profile `environment`.
 3. Session `environment`.
 
+Environment names are ASCII so the core's case-insensitive merge has deterministic behavior. WSL sessions additionally require names matching `[A-Za-z_][A-Za-z0-9_]*`. The planner appends those names to `WSLENV`, preserving existing entries and flags and suppressing duplicates case-insensitively. Values never become `WSLENV` syntax. This is required because arbitrary Windows environment variables do not reach Linux by default.
+
 ## Configuration
 
-The default per-user location is `%LOCALAPPDATA%\LyfeOS\Terminal\config.json`. This is small per-user state, not a shared cache or model artifact. A caller can supply another path explicitly. Writes use a sibling temporary file and atomic replacement; the current format permits one writer at a time.
+`%LOCALAPPDATA%\LyfeOS\Terminal\config.json` is the documented per-user example, not an implicit default; every CLI caller supplies `--config` explicitly. This is small per-user state, not a shared cache or model artifact. Writes use a sibling temporary file and atomic replacement; the current format permits one writer at a time.
 
 Example:
 
@@ -81,7 +86,7 @@ Example:
       "name": "PowerShell",
       "kind": "powershell",
       "command": ["powershell.exe"],
-      "windows_terminal_profile": "PowerShell",
+      "windows_terminal_profile": "Windows PowerShell",
       "environment": {}
     },
     {
@@ -128,7 +133,7 @@ Example:
 }
 ```
 
-The parser rejects unsupported versions, unknown fields, duplicate IDs, invalid environment names, malformed JSON, and invalid path shapes instead of silently applying a partial configuration. Serialization is deterministic. Environment names may not be empty, contain `=`, or use the reserved bootstrap variable `TERMINAL_CORE_BOOTSTRAP_V1`.
+The parser accepts one leading UTF-8 BOM and rejects unsupported versions, unknown fields, duplicate IDs, dangling non-WSL profile references, invalid environment names, malformed JSON, and invalid path shapes instead of silently applying a partial configuration. WSL references are checked against discovered distributions only at launch. Serialization is deterministic and omits the BOM. Environment names may not be empty, contain `=`, use non-ASCII characters, or use the reserved bootstrap variable `TERMINAL_CORE_BOOTSTRAP_V1`. IDs are unique and resolved case-insensitively.
 
 ## Launch behavior
 
@@ -149,7 +154,7 @@ The launcher starts `wt.exe` directly with `CreateProcessW`. The session environ
 
 Only the fixed bootstrap path and `--bootstrap` occupy Windows Terminal's positional `commandline` field. Arbitrary profile arguments do not pass through that field because Windows Terminal reconstructs it as text and can otherwise alter embedded quotes. Option values and the bootstrap path have Windows Terminal semicolons escaped as `\;`; Windows Terminal removes that escape before use. A new window is requested rather than targeting an arbitrary existing window.
 
-The encoded request is limited to 16,000 ASCII characters to remain below the Windows environment-block limit. Larger sessions fail explicitly instead of being truncated.
+The encoded request is limited to 16,000 ASCII characters, leaving headroom for ordinary parent variables. The Win32 adapter also measures the complete UTF-16 environment block and rejects it above the 32,767-character system limit; larger sessions fail explicitly instead of being truncated or relying on a generic process-creation error.
 
 ### conhost fallback
 
@@ -158,6 +163,10 @@ If Windows Terminal is disabled or not found, the launcher starts the resolved e
 `conhost.exe` is not launched as though it were a shell and is not given the profile arguments. The fallback receives the same resolved executable, argument vector, working directory, and environment as the Windows Terminal path.
 
 If Windows Terminal is detected but its process cannot be created, the error is reported; the launcher does not silently run a different host after an arbitrary Windows Terminal failure.
+
+### WSL resolution
+
+Both hosts receive the same resolved `wsl.exe --distribution <name> --cd <working-directory>` vector and environment overrides. The explicit `--cd` avoids relying on Windows Terminal or the parent process to infer the Linux directory. The planner constructs `WSLENV` so saved variables reach Linux; existing user entries and translation flags are retained. Non-WSL profiles do not gain or lose `WSLENV` entries in the core plan, and the Win32 environment merge preserves unrelated parent variables.
 
 ## Path, argument, and injection safety
 
@@ -172,11 +181,11 @@ If Windows Terminal is detected but its process cannot be created, the error is 
 
 ## Verification and delivery gates
 
-Linux verification uses a fake platform and real temporary configuration files. Tests cover default and WSL profiles, per-project persistence, environment precedence, host selection, missing resources, spaces, quotes, empty arguments, trailing backslashes, Unicode, shell metacharacters, Windows Terminal semicolons, bootstrap round trips, and Windows quoting round trips.
+Linux verification uses a fake platform and real temporary configuration files. Tests cover default and WSL profiles, per-project persistence, repeated atomic replacement, BOM input, environment precedence, WSL `--cd` and `WSLENV`, host selection, missing resources, spaces, quotes, empty arguments, trailing backslashes, Unicode, shell metacharacters, Windows Terminal semicolons, bootstrap round trips, and exhaustive short Windows quoting round trips. CTest also exercises the offline validator's accepted and rejected outputs.
 
-`tools/msvc-compile-check.bat` configures a Visual Studio 2022 x64 build with warnings as errors, builds the core and Win32 adapter, and runs the same tests. `.github/workflows/terminal.yml` runs both Ubuntu and Windows MSVC jobs.
+`tools/msvc-compile-check.bat` configures a Visual Studio 2022 x64 build with warnings as errors and UTF-8 source/execution encoding. It builds the core, config tool, Win32 adapter, tests, and owner probe. `.github/workflows/terminal.yml` runs Ubuntu and matching `windows-2022` MSVC jobs. Compilation does not prove runtime integration.
 
-A physical Windows 11 pass remains required before UI integration: verify Store and unpackaged Windows Terminal discovery, PowerShell/cmd/WSL launch, environment inheritance, paths containing semicolons and spaces, embedded-quote arguments, Ctrl+C behavior, and conhost fallback. No physical Windows result or performance benchmark is claimed by the headless core tests. Future UI work must separately satisfy keyboard, screen-reader, DPI, contrast, reduced-motion, and focus behavior gates.
+The [owner test checklist](OWNER-TEST.md) provides exact physical Windows 11 steps and expected results for Store/unpackaged Windows Terminal discovery, PowerShell/cmd/WSL launch, environment inheritance, paths containing semicolons and spaces, embedded-quote arguments, and conhost fallback. It is explicitly unexecuted by the agent; no physical Windows result, Ctrl+C result, or performance benchmark is claimed by headless tests. Future UI work must separately satisfy keyboard, screen-reader, DPI, contrast, reduced-motion, and focus behavior gates.
 
 ## References
 
@@ -184,3 +193,5 @@ A physical Windows 11 pass remains required before UI integration: verify Store 
 - [Windows Terminal general profile settings](https://learn.microsoft.com/en-us/windows/terminal/customize-settings/profile-general)
 - [Windows Terminal advanced profile settings](https://learn.microsoft.com/en-us/windows/terminal/customize-settings/profile-advanced)
 - [Windows Terminal FAQ: conhost behavior](https://learn.microsoft.com/en-us/windows/terminal/faq)
+- [WSL interop and WSLENV](https://learn.microsoft.com/en-us/windows/dev-environment/wsl-interop)
+- [WSL basic commands, including --cd](https://learn.microsoft.com/en-us/windows/wsl/basic-commands)

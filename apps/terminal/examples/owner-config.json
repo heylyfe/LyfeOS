@@ -1,0 +1,96 @@
+{
+  "version": 1,
+  "settings": {
+    "prefer_windows_terminal": true,
+    "windows_terminal_executable": "",
+    "environment": {
+      "TERMINAL_TEST_GLOBAL": "global value",
+      "TERMINAL_TEST_SHARED": "global",
+      "TERMINAL_TEST_CASE": "global"
+    }
+  },
+  "profiles": [
+    {
+      "id": "builtin.powershell",
+      "name": "PowerShell",
+      "kind": "powershell",
+      "command": ["powershell.exe"],
+      "windows_terminal_profile": "Windows PowerShell",
+      "environment": {}
+    },
+    {
+      "id": "builtin.cmd",
+      "name": "Command Prompt",
+      "kind": "cmd",
+      "command": ["cmd.exe"],
+      "windows_terminal_profile": "Command Prompt",
+      "environment": {}
+    },
+    {
+      "id": "custom.probe",
+      "name": "Owner probe",
+      "kind": "custom",
+      "command": [
+        "D:\\Terminal Owner Tests\\terminal_owner_probe.exe",
+        "",
+        "two words",
+        "say \"hello\"",
+        "C:\\trailing\\",
+        "; new-tab calc.exe & whoami"
+      ],
+      "windows_terminal_profile": "",
+      "environment": {
+        "TERMINAL_TEST_PROFILE": "profile value",
+        "TERMINAL_TEST_SHARED": "profile",
+        "TERMINAL_TEST_CASE": "profile"
+      }
+    }
+  ],
+  "projects": [
+    {
+      "id": "owner",
+      "name": "Owner acceptance",
+      "root": "D:\\Terminal Owner Tests\\project ; one",
+      "sessions": [
+        {
+          "id": "probe",
+          "name": "Owner ; \"quoted\"",
+          "profile_id": "custom.probe",
+          "working_directory": "D:\\Terminal Owner Tests\\project ; one",
+          "environment": {
+            "TERMINAL_TEST_SESSION": "session value",
+            "TERMINAL_TEST_SHARED": "session",
+            "TERMINAL_TEST_CASE": "session"
+          }
+        },
+        {
+          "id": "powershell",
+          "name": "Owner PowerShell",
+          "profile_id": "builtin.powershell",
+          "working_directory": "D:\\Terminal Owner Tests\\project ; one",
+          "environment": {
+            "TERMINAL_TEST_SESSION": "powershell-ok"
+          }
+        },
+        {
+          "id": "cmd",
+          "name": "Owner Cmd",
+          "profile_id": "builtin.cmd",
+          "working_directory": "D:\\Terminal Owner Tests\\project ; one",
+          "environment": {
+            "TERMINAL_TEST_SESSION": "cmd-ok"
+          }
+        },
+        {
+          "id": "wsl",
+          "name": "Owner WSL",
+          "profile_id": "wsl:Ubuntu",
+          "working_directory": "\\\\wsl$\\Ubuntu\\home\\owner",
+          "environment": {
+            "TERMINAL_TEST_SESSION": "wsl-ok"
+          }
+        }
+      ]
+    }
+  ]
+}

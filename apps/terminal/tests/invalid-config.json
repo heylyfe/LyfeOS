@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "profiles": [],
+  "projects": [
+    {
+      "id": "invalid",
+      "name": "Invalid reference",
+      "root": "D:\\",
+      "sessions": [
+        {
+          "id": "invalid",
+          "name": "Invalid reference",
+          "profile_id": "missing",
+          "working_directory": "D:\\",
+          "environment": {}
+        }
+      ]
+    }
+  ]
+}
