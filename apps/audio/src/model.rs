@@ -126,6 +126,14 @@ impl Volume {
     pub const fn get(self) -> f32 {
         self.0
     }
+
+    pub fn step_up(self, amount: Self) -> Self {
+        Self((self.0 + amount.0).min(1.0))
+    }
+
+    pub fn step_down(self, amount: Self) -> Self {
+        Self((self.0 - amount.0).max(0.0))
+    }
 }
 
 impl TryFrom<f32> for Volume {

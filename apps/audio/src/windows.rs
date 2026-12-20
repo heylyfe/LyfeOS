@@ -3,7 +3,7 @@ use core::ptr;
 use std::rc::Rc;
 
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
-use windows::Win32::Foundation::{E_ACCESSDENIED, E_NOINTERFACE, S_OK};
+use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL, E_NOINTERFACE, S_OK};
 use windows::Win32::Media::Audio::{
     DEVICE_STATE, DEVICE_STATE_ACTIVE, DEVICE_STATE_DISABLED, DEVICE_STATE_NOTPRESENT,
     DEVICE_STATE_UNPLUGGED, DEVICE_STATEMASK_ALL, EDataFlow, ERole, IAudioSessionControl,
@@ -15,8 +15,8 @@ use windows::Win32::System::Com::StructuredStorage::{
     PROPVARIANT, PropVariantClear, PropVariantToStringAlloc,
 };
 use windows::Win32::System::Com::{
-    CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
-    CoUninitialize, STGM_READ,
+    CLSCTX_ALL, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+    CoTaskMemFree, CoUninitialize, STGM_READ,
 };
 use windows::core::{HRESULT, Interface, PCWSTR, PWSTR, Result as WindowsResult, implement};
 
@@ -91,8 +91,9 @@ pub struct WindowsAudioBackend {
 impl WindowsAudioBackend {
     pub fn new() -> AudioResult<Self> {
         let apartment = ComApartment::initialize()?;
-        let enumerator = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
-            .map_err(|error| map_error("creating IMMDeviceEnumerator", error))?;
+        let enumerator =
+            unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER) }
+                .map_err(|error| map_error("creating IMMDeviceEnumerator", error))?;
         Ok(Self {
             inner: Rc::new(WindowsInner {
                 enumerator,
@@ -245,7 +246,7 @@ impl AudioBackend for WindowsAudioBackend {
     fn set_default_output(&self, device_id: &DeviceId) -> AudioResult<()> {
         let _device = self.open_active_device(device_id)?;
         let policy: IPolicyConfig =
-            unsafe { CoCreateInstance(&POLICY_CONFIG_CLIENT, None, CLSCTX_ALL) }
+            unsafe { CoCreateInstance(&POLICY_CONFIG_CLIENT, None, CLSCTX_INPROC_SERVER) }
                 .map_err(|error| map_error("creating audio policy config", error))?;
         let wide_id = wide_null(device_id.as_str());
         unsafe { policy.set_default_endpoint(PCWSTR(wide_id.as_ptr()), eConsole) }
@@ -290,8 +291,9 @@ struct NotificationClient {
 }
 
 impl NotificationClient {
-    fn emit(&self, event: AudioEvent) {
-        (self.listener)(event);
+    fn emit(&self, event: AudioEvent) -> WindowsResult<()> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.listener)(event)))
+            .map_err(|_| windows::core::Error::from(E_FAIL))
     }
 }
 
@@ -307,21 +309,21 @@ impl IMMNotificationClient_Impl for NotificationClient_Impl {
             } else {
                 AudioEvent::DeviceDisconnected(id)
             };
-            self.emit(event);
+            self.emit(event)?;
         }
         Ok(())
     }
 
     fn OnDeviceAdded(&self, device_id: &PCWSTR) -> WindowsResult<()> {
         if let Some(id) = callback_device_id(device_id) {
-            self.emit(AudioEvent::DeviceConnected(id));
+            self.emit(AudioEvent::DeviceConnected(id))?;
         }
         Ok(())
     }
 
     fn OnDeviceRemoved(&self, device_id: &PCWSTR) -> WindowsResult<()> {
         if let Some(id) = callback_device_id(device_id) {
-            self.emit(AudioEvent::DeviceDisconnected(id));
+            self.emit(AudioEvent::DeviceDisconnected(id))?;
         }
         Ok(())
     }
@@ -334,7 +336,7 @@ impl IMMNotificationClient_Impl for NotificationClient_Impl {
     ) -> WindowsResult<()> {
         if flow == eRender && role == eConsole {
             let id = callback_device_id(device_id);
-            self.emit(AudioEvent::DefaultOutputChanged(id));
+            self.emit(AudioEvent::DefaultOutputChanged(id))?;
         }
         Ok(())
     }

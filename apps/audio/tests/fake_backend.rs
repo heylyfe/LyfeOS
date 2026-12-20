@@ -35,6 +35,18 @@ fn validates_volume_and_identity_values() {
 }
 
 #[test]
+fn volume_steps_are_clamped_for_keyboard_controls() {
+    let step = Volume::new(0.25).unwrap();
+    let volume = Volume::new(0.5).unwrap();
+    assert_eq!(volume.step_up(step).get(), 0.75);
+    assert_eq!(volume.step_down(step).get(), 0.25);
+    assert_eq!(Volume::MAX.step_up(step), Volume::MAX);
+    assert_eq!(Volume::MIN.step_down(step), Volume::MIN);
+    assert_eq!(Volume::new(0.9).unwrap().step_up(step), Volume::MAX);
+    assert_eq!(Volume::new(0.1).unwrap().step_down(step), Volume::MIN);
+}
+
+#[test]
 fn lists_devices_and_round_trips_application_mixer_state() {
     let backend = FakeBackend::new();
     backend.connect_device(device("speakers", DeviceState::Active));
