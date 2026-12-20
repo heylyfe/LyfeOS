@@ -91,7 +91,7 @@ Direct Core compilation, actual `CancelToken`/`CoreError` adaptation, duplicate-
 | `benchmarks/voice/fetch-assets.sh` | Passed; all model/eight clip hashes verified, and all six new clips were forcibly re-downloaded identically from their pinned row offsets |
 | `benchmarks/voice/generate-inventory.sh` | Passed; three trees/SBOMs regenerated; default GPL scan empty and SBOM local-path scan empty |
 | `bash -n benchmarks/voice/fetch-assets.sh benchmarks/voice/generate-inventory.sh` | Passed |
-| PR #15 Windows CI | Not yet run at this revision; see final PR #14 update for the dispatched result |
+| PR #15 Windows CI dispatch | **Blocked before a run was created**: `gh workflow run rust.yml --repo heylyfe/LyfeOS --ref claude/project-thread-1b0zvk` returned `HTTP 403: Resource not accessible by integration`; this session lacks Actions dispatch permission and did not retry or use another route |
 | `cargo fmt --all -- --check` | Not run: `rustfmt` component is not installed |
 | `cargo clippy --version` | Not available: `cargo-clippy` component is not installed |
 
@@ -153,7 +153,7 @@ Windows evidence is **MSVC compile-check only** until the native CI/run checklis
 - No real wake model, FAR/FRR, idle-CPU or physical microphone test.
 - Eight-clip real ASR evidence is not representative; French errors are substantial on some clips. GPU metrics were not collected.
 - Whole-file audio decode has no duration cap; Opus is curated mono/stereo family-0 at 16 kHz with pre-skip but no final granule/multistream handling.
-- No native Windows runtime or physical audio verification; Linux CPAL build is blocked.
+- No native Windows runtime or physical audio verification; Linux CPAL build is blocked. PR #15 Actions dispatch was refused with HTTP 403, so no Windows CI result exists.
 - GPL/missing notice/model attribution issues block distribution; SBOMs are not binary-specific or vulnerability/licence audits.
 - `rustfmt` and Clippy were unavailable; formatting and Clippy cleanliness are unverified locally.
 
