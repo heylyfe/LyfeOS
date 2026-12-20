@@ -1,19 +1,19 @@
 # Rust CI for the LyfeOS crates.
 #
 # The crates are Windows 11 apps (they use std::os::windows, NTFS MFT/USN and
-# Win32 calls), so everything runs on windows-latest.
+# Win32 calls), so the build and test jobs run on windows-latest.
 #
-# Today the code lives on feature branches, not on main. Each matrix entry
-# therefore builds the crate from the current checkout when it is present
-# there, and otherwise from its source branch. Once a crate lands on main the
-# fallback stops being used, with no change to this file. Every job prints the
-# exact commit it tested in the job summary, so a green check is never ambiguous
-# about which code it covered.
+# Cost: private-repo Windows minutes are billed at 2x. So this workflow never
+# runs on push or on a schedule. It runs:
+#   - on pull requests, and then only for the crates whose files changed
+#     (plus crates that depend on them through a path dependency);
+#   - by hand (Actions > Rust > Run workflow), for the crates you list, or "all".
+# A cheap Linux "plan" job works out the list first; when nothing relevant
+# changed, no Windows job starts at all.
 #
-# While a crate is only on a feature branch, any PR (even a docs-only one) also
-# tests that branch, so a break on one feature branch shows up red on unrelated
-# PRs. That goes away as the crates land on main; drop the `branch:` entry for a
-# crate when it does.
+# Today some code lives on feature branches, not on main. A crate is built from
+# the current checkout when it is there, and otherwise from its source branch.
+# Every job prints the exact commit it tested in the job summary.
 #
 # No GPU work, no model downloads and no Python: the jobs only build and run
 # `cargo test`. Optional native features (audio, eSpeak, wake word, ASR) are
@@ -22,26 +22,26 @@
 name: Rust
 
 on:
-  push:
-    branches: [main]
   pull_request:
+    paths:
+      - "apps/**"
+      - "services/**"
+      - "crates/**"
+      - ".github/workflows/rust.yml"
   workflow_dispatch:
-  schedule:
-    # Weekly (Monday, UTC), so the feature branches get checked even before this
-    # file reaches them. Private-repo Windows minutes are billed at 2x, so a
-    # daily run of this matrix would use a large part of a free-plan allowance.
-    # Use workflow_dispatch for an extra run.
-    - cron: "17 5 * * 1"
+    inputs:
+      crates:
+        description: 'Crate paths to test, comma separated (e.g. "apps/jarvis,services/voice"), or "all"'
+        required: true
+        default: "apps/jarvis"
 
 permissions:
   contents: read
 
 concurrency:
-  # The event name keeps the weekly schedule run and a push to main from
-  # cancelling each other. Only superseded pull request runs are cancelled; a
-  # run on main always finishes.
+  # A newer push to the same pull request cancels the older run.
   group: rust-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -49,47 +49,77 @@ env:
   RUST_BACKTRACE: "1"
 
 jobs:
+  plan:
+    name: Pick crates to test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.pick.outputs.matrix }}
+      count: ${{ steps.pick.outputs.count }}
+    steps:
+      - name: Check out this ref
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Pick crates
+        id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REQUESTED: ${{ github.event.inputs.crates }}
+          # name, path, fallback branch, and the other crate paths it depends on.
+          CRATES: |
+            [
+              {"name": "JARVIS core", "path": "apps/jarvis", "branch": "vibe/jarvis-7c32a2", "deps": []},
+              {"name": "Voice", "path": "services/voice", "branch": "vibe/jarvis-voice-ab58a0", "deps": []},
+              {"name": "Storage", "path": "apps/storage", "branch": "feature/storage-search-live", "deps": []},
+              {"name": "Search", "path": "apps/search", "branch": "feature/storage-search-live", "deps": []},
+              {"name": "Explorer", "path": "apps/explorer", "branch": "feature/storage-search-live", "deps": ["apps/storage"]},
+              {"name": "Design tokens", "path": "crates/design-tokens", "branch": "vibe/design-tokens-298350", "deps": []},
+              {"name": "Archive", "path": "apps/archive", "branch": "vibe/archive-crate-ffbcc0", "deps": []},
+              {"name": "Clipboard", "path": "apps/clipboard", "branch": "vibe/clipboard-64f74d", "deps": []},
+              {"name": "Preview", "path": "apps/preview", "branch": "vibe/preview-crate-b9d737", "deps": []},
+              {"name": "JARVIS voice bridge", "path": "apps/jarvis-voice-bridge", "branch": "claude/project-thread-mfo6so", "deps": ["apps/jarvis", "services/voice"]},
+              {"name": "Packages", "path": "apps/packages", "branch": "vibe/packages-core-c2378f", "deps": []}
+            ]
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = "pull_request" ]; then
+            git diff --name-only "$BASE_SHA...$HEAD_SHA" > changed.txt
+            echo "Changed files:"; cat changed.txt
+            # A crate runs when a file under it, or under one of its deps, changed.
+            selected="$(jq -c --rawfile changed changed.txt '
+              ($changed | split("\n") | map(select(length > 0))) as $files
+              | map(. as $c
+                  | select(any(([$c.path] + $c.deps)[]; . as $dir
+                      | any($files[]; startswith($dir + "/")))))' <<< "$CRATES")"
+          else
+            selected="$(jq -c --arg req "$REQUESTED" '
+              ($req | gsub(" "; "") | split(",") | map(rtrimstr("/"))) as $want
+              | if ($want | index("all")) then . else map(select(.path as $p | $want | index($p))) end' <<< "$CRATES")"
+          fi
+          count="$(jq 'length' <<< "$selected")"
+          echo "Selected ${count} crate(s): $(jq -r 'map(.name) | join(", ")' <<< "$selected")"
+          {
+            echo "### Crates selected: ${count}"
+            jq -r '.[] | "- \(.name) (`\(.path)`)"' <<< "$selected"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "matrix=$(jq -c '{include: .}' <<< "$selected")" >> "$GITHUB_OUTPUT"
+          echo "count=${count}" >> "$GITHUB_OUTPUT"
+
   crate:
     name: ${{ matrix.name }}
+    needs: plan
+    if: needs.plan.outputs.count != '0'
     runs-on: windows-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - name: JARVIS core
-            path: apps/jarvis
-            branch: vibe/jarvis-7c32a2
-          - name: Voice
-            path: services/voice
-            branch: vibe/jarvis-voice-ab58a0
-          - name: Storage
-            path: apps/storage
-            branch: feature/storage-search-live
-          - name: Search
-            path: apps/search
-            branch: feature/storage-search-live
-          - name: Explorer
-            path: apps/explorer
-            branch: feature/storage-search-live
-          - name: Design tokens
-            path: crates/design-tokens
-            branch: vibe/design-tokens-298350
-          - name: Archive
-            path: apps/archive
-            branch: vibe/archive-crate-ffbcc0
-          - name: Clipboard
-            path: apps/clipboard
-            branch: vibe/clipboard-64f74d
-          - name: Preview
-            path: apps/preview
-            branch: vibe/preview-crate-b9d737
-          - name: JARVIS voice bridge
-            path: apps/jarvis-voice-bridge
-            branch: claude/project-thread-mfo6so
-          - name: Packages
-            path: apps/packages
-            branch: vibe/packages-core-c2378f
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     defaults:
       run:
         shell: bash
