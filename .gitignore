@@ -1,6 +1,8 @@
 bin/
 !apps/jarvis/src/bin/
 !apps/jarvis/src/bin/*.rs
+!services/voice/src/bin/
+!services/voice/src/bin/*.rs
 obj/
 build/
 dist/
@@ -8,6 +10,11 @@ target/
 .cache/
 .vs/
 node_modules/
+target/
+*.wav
+*.onnx
+*.tzf
+*.rpw
 .env
 .env.*
 !.env.example
@@ -20,4 +27,3 @@ node_modules/
 *.pfx
 *.key
 *.log
-target/

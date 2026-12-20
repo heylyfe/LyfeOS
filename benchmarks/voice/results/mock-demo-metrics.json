@@ -1,0 +1,13 @@
+{
+  "description": "Metrics printed by the recorded mock release demo; ASR, TTS and Core were mocks",
+  "segments_started": 1,
+  "segments_completed": 1,
+  "dropped_segments": 0,
+  "partial_transcripts": 1,
+  "errors": 0,
+  "cancelled": 0,
+  "audio_samples": 20800,
+  "transcription_total_us": 3,
+  "synthesis_total_us": 121,
+  "playback_total_us": 4
+}

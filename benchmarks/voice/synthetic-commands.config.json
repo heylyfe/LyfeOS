@@ -1,0 +1,93 @@
+{
+  "corpus": "synthetic-commands.corpus.json",
+  "output": "results/linux-synthetic-commands.json",
+  "options": {
+    "repetitions": 1,
+    "warmup": 0,
+    "sample_rate": 16000,
+    "include_transcripts": true,
+    "voice": null
+  },
+  "gpu_model": null,
+  "notes": [
+    "SYNTHETIC ENGINE ROUND TRIP ONLY: original command texts are synthesized by the real eSpeak NG worker and recognized by the real TinyASR worker.",
+    "These 40 short commands are not independent accuracy evidence: the same synthetic engine family produces the evaluation audio, there are no human speakers, and natural speech, noise, accents, intent execution, and wake-word accuracy are not measured.",
+    "Exact match and WER compare TinyASR hypotheses with the eSpeak input texts using the documented normalization; they measure synthetic intelligibility only.",
+    "generate_audio regenerates every WAV with explicit en/fr eSpeak voices and rejects any pinned SHA-256 mismatch; generated audio remains under ignored target/.",
+    "TinyASR uses the pinned English/French models, explicit language routing, finished-recording beam 4 and two threads; eSpeak and TinyASR remain separate GPL workers.",
+    "One measured trial per command and zero warmups are used; latency and sampled resource fields are local Linux container measurements, not owner-hardware or Windows results. GPU metrics are not collected."
+  ],
+  "generate_audio": {
+    "name": "espeak-ng-0.3.0-synthetic-command-generator",
+    "executable": "../../services/voice-espeak/target/release/espeak-ng-worker",
+    "args": [
+      "--one-shot",
+      "--text",
+      "{text}",
+      "--language",
+      "{language}",
+      "--output",
+      "{output}"
+    ],
+    "models": [],
+    "embedded_models": [
+      {"path":"crate:espeak-ng@0.3.0","bytes":943042,"sha256":"77cfecfb115abbc618f27c9b7f6d520d65e6a99f1f8d42e0f45f2b651fd32f01"},
+      {"path":"crate:espeak-ng-data-phonemes@0.3.0","bytes":412796,"sha256":"2316cb62b29064ff7cfdde58c1562630a85f9d0bdd44d5c07bfe5a07840a7553"},
+      {"path":"crate:espeak-ng-data-dict-en@0.3.0","bytes":115099,"sha256":"e68c36e5f6fa31d0da74b66bd356478540ae87dba31a3f43fe24966797f5aa0f"},
+      {"path":"crate:espeak-ng-data-dict-fr@0.3.0","bytes":41234,"sha256":"69ad3bcfac67a80ad1254850f477cb5e0b9ed4a19ce83d1e9cd460fda40389f4"}
+    ],
+    "timeout_ms": 120000,
+    "configuration": {
+      "process_isolation": "separate_gpl_worker",
+      "audio": "real_formant_synthesis",
+      "voices": {"en":"en","fr":"fr"},
+      "offline": true,
+      "purpose": "synthetic_command_audio_generation_only"
+    }
+  },
+  "asr": [
+    {
+      "name": "tinyasr-0.1.0-en-fr-worker-synthetic-commands",
+      "executable": "../../services/voice-tinyasr/target/release/tinyasr-worker",
+      "args": [
+        "--model",
+        "../../target/voice-models/en-ru-uk.tzf",
+        "--french-model",
+        "../../target/voice-models/fr-de.tzf",
+        "--vad",
+        "../../target/voice-models/silero_vad.onnx",
+        "--threads",
+        "2",
+        "--beam",
+        "4",
+        "--decode-mode",
+        "finished_recording",
+        "--one-shot",
+        "--input",
+        "{audio}",
+        "--language",
+        "{language}"
+      ],
+      "models": [
+        "../../target/voice-models/en-ru-uk.tzf",
+        "../../target/voice-models/fr-de.tzf",
+        "../../target/voice-models/silero_vad.onnx"
+      ],
+      "embedded_models": [],
+      "timeout_ms": 120000,
+      "configuration": {
+        "process_isolation": "separate_gpl_worker",
+        "language_router": true,
+        "threads": 2,
+        "beam": 4,
+        "decode_mode": "finished_recording",
+        "offline": true,
+        "evaluation_label": "synthetic_espeak_to_tinyasr_not_independent_accuracy"
+      }
+    }
+  ],
+  "tts": [],
+  "wake_word": [],
+  "mock_asr": [],
+  "mock_tts": false
+}
