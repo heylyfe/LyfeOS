@@ -5,15 +5,18 @@
 //! [`Desktop`] trait, re-reads every window afterwards and reports what
 //! really happened. See docs/workspaces/DESIGN.md.
 
+mod animation;
 mod apply;
 mod desktop;
 mod fake;
+mod game;
 mod geometry;
 mod layout;
 mod profiles;
 mod project;
 mod rescue;
 mod safety;
+mod smart;
 mod snapshot;
 mod topology;
 mod workspace;
@@ -21,21 +24,24 @@ mod workspace;
 #[cfg(windows)]
 mod windows;
 
+pub use animation::{ease_standard, layout_preview, plan_motion, MotionSpec, PreviewFrame};
 pub use apply::{
-    apply, execute, plan, ApplyError, ApplyReport, Outcome, Plan, PlannedMove, SkipReason,
-    WindowResult, TOLERANCE_PX,
+    apply, execute, plan, zone_rects, ApplyError, ApplyReport, Outcome, Plan, PlannedMove,
+    SkipReason, WindowResult, TOLERANCE_PX,
 };
 pub use desktop::{Desktop, DesktopError, Monitor, MoveError, Window, WindowId, WindowState};
-pub use fake::{FakeDesktop, FakeWindow};
+pub use fake::{FakeDesktop, FakeWindow, HeadlessDesktop};
+pub use game::{game_pause, PauseReason};
 pub use geometry::Rect;
 pub use layout::{nearest_zone, Layout, LayoutError, ZoneFrac};
 pub use profiles::{pick_workspace, TopologyWatcher};
 pub use project::{
-    validate_projects, AudioPresets, Integrations, Project, ProjectReport, StepResult,
-    TerminalSessions,
+    validate_projects, AudioPresets, FolderOpener, Integrations, Project, ProjectReport,
+    StepResult, TerminalSessions,
 };
-pub use rescue::{is_offscreen, rescue_offscreen, rescue_target};
+pub use rescue::{is_offscreen, rescue_offscreen, rescue_target, RescueReport};
 pub use safety::DenyList;
+pub use smart::{smart_zone, snap_focused, Direction, WindowKind};
 pub use snapshot::{capture, History, SavedWindow, Snapshot};
 pub use topology::{resolve, Remap, Resolved};
 pub use workspace::{Hotkey, MonitorSlot, Rule, Workspace, WorkspaceError};

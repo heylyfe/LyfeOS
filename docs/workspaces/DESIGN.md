@@ -43,6 +43,24 @@ Zone edges are rounded to pixels first, then each zone is inset by half the gap 
 | `Project` | `workspace` + optional `terminal_session` + `audio_preset`. `TerminalSessions` and `AudioPresets` traits are implemented by adapters in those apps, so this crate depends on neither. Steps run layout, terminal, audio; each reports `Done`, `Failed`, `NotConnected` or `NotUsed`. |
 | `Workspace::validate_set` | Unique names, no hotkey used twice (`Ctrl+Alt+1` = `alt+ctrl+1`). Device paths must be non-empty and unique within a workspace. |
 
+### Round 3 additions
+| Type | Meaning |
+|---|---|
+| `game_pause` / `PauseReason` | Game-safe mode. Paused when a D3D exclusive-fullscreen app runs, a fullscreen window comes from a game folder, or the window in front is fullscreen (borderless games, videos). `label()` gives the badge text ("Paused for game: game.exe"). Apply, snap, rescue, undo, auto-apply and the context switch all check it first and do nothing while paused. Minimised games and background fullscreen videos do not pause. |
+| `snap_focused` / `smart_zone` / `WindowKind` | A hotkey moves the focused window one zone left, right, up or down, crossing to the next monitor at the edge. When several zones qualify, the app kind decides: browsers take the widest, editors the largest, terminals the tallest and narrowest, chat and media the smallest. Same checks and undo as apply. |
+| `Project` (context switch) | One action: layout, then terminal session, then folders (`FolderOpener`, an Explorer adapter), then audio preset. Paused while a game runs, because launching apps would steal focus. |
+| `HeadlessDesktop`, `Monitor::virtual_screen`, `HeadlessDesktop::mirror` | The engine with no real display: tests, previews, dry runs, and planning for a screen that is not connected (`virtual:` device paths never match a real monitor). |
+| `layout_preview`, `MotionSpec` | Animation model; spec in [ANIMATION.md](ANIMATION.md). |
+
+### Decision: "headless or on a virtual screen"
+Workspaces never moves a window to another desktop, session or screen that the user can't see. Options considered:
+| Option | Verdict |
+|---|---|
+| Windows virtual desktops (Task View) | Rejected. The documented `IVirtualDesktopManager` can only move a process's *own* windows; moving other apps needs undocumented COM that breaks between Windows builds (RESEARCH.md). It is also not isolation: same session, same input, same clipboard. |
+| A separate Win32 desktop object (`CreateDesktop`) in the user's session | Not in Workspaces. Moving an existing window between desktops is impossible (a window belongs to its thread's desktop). Only processes started there run there, which is a launch decision, not a layout one. |
+| Virtual display driver (IddCx) | Rejected, matching the Sandbox design (docs/sandbox/ARCHITECTURE.md §5.1, A-11): a virtual monitor is part of the same desktop, so it is visual only, needs a driver, and some anti-cheat reacts to virtual display devices. |
+| **Chosen:** agent and sandbox windows run headless inside Sandbox's own non-interactive window station (Sandbox Tier 1, PR #40/#47). They never appear on Marie's desktop, so Workspaces can't and doesn't touch them. Workspaces itself is headless-capable: `HeadlessDesktop` runs the same engine with virtual screens for tests, previews and dry runs. A future Sandbox viewer window is a normal window, so a Workspaces rule can place it on a secondary monitor. |
+
 ## Windows APIs (documented only)
 | Need | API |
 |---|---|
@@ -53,6 +71,7 @@ Zone edges are rounded to pixels first, then each zone is inset by half the gap 
 | Moving | `GetWindowPlacement` / `SetWindowPlacement` (restore min/max), `GetWindowRect`, `SetWindowPos(SWP_NOZORDER|SWP_NOACTIVATE)` |
 | Games | `SHQueryUserNotificationState` (`QUNS_RUNNING_D3D_FULL_SCREEN`) |
 | Hotkey | `RegisterHotKey` / `UnregisterHotKey` (thread-bound guard) |
+| Focused window (round 3) | `GetForegroundWindow` |
 | Window state, hung apps (round 2) | `IsIconic`, `IsZoomed`, `IsHungAppWindow`, `SetWindowPlacement` (`SW_SHOWMAXIMIZED`, `SW_SHOWMINNOACTIVE`, `SW_SHOWNORMAL`) |
 
 Every backend call runs under `SetThreadDpiAwarenessContext(PER_MONITOR_AWARE_V2)` so all rectangles are physical pixels. Zones are the visible frame; the backend adds back the invisible resize borders before `SetWindowPos`.
@@ -60,6 +79,7 @@ Every backend call runs under `SetThreadDpiAwarenessContext(PER_MONITOR_AWARE_V2
 ## Game and anti-cheat safety
 - If a Direct3D exclusive-fullscreen app is running, apply does nothing and says so.
 - Fullscreen windows (no caption, covering their monitor) are skipped.
+- Game-safe mode (round 3) pauses every action; see "Round 3 additions".
 - Hung windows are skipped (`IsHungAppWindow`): moving them could block the caller.
 - Auto-apply on a monitor change goes through the same checks, so a running fullscreen game blocks it too.
 - Elevated windows are skipped (UIPI would refuse); if the process cannot be queried at all it is treated as elevated.

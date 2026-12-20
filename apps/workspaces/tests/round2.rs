@@ -66,14 +66,17 @@ fn undo_puts_windows_back_including_maximised() {
     assert!(r.all_placed());
     assert_eq!(d.state(WindowId(1)).unwrap(), WindowState::Normal);
     history.push(r.undo);
-    let back = history.undo(&mut d).unwrap();
+    let back = history.undo(&mut d, &DenyList::default()).unwrap().unwrap();
     assert!(
         matches!(back[0].outcome, Outcome::Placed { .. }),
         "{back:?}"
     );
     assert_eq!(d.state(WindowId(1)).unwrap(), WindowState::Maximized);
     assert_eq!(d.frame_of(1), Some(before));
-    assert!(history.undo(&mut d).is_none());
+    assert!(history
+        .undo(&mut d, &DenyList::default())
+        .unwrap()
+        .is_none());
 }
 
 #[test]
@@ -103,8 +106,14 @@ fn history_is_bounded_and_ignores_empty_snapshots() {
     assert_eq!(h.len(), 2);
     let mut d = desk(&[A]);
     // Oldest (1) was dropped: the next undo restores 3 (gone -> closed).
-    assert_eq!(h.undo(&mut d).unwrap()[0].id, WindowId(3));
-    assert_eq!(h.undo(&mut d).unwrap()[0].id, WindowId(2));
+    assert_eq!(
+        h.undo(&mut d, &DenyList::default()).unwrap().unwrap()[0].id,
+        WindowId(3)
+    );
+    assert_eq!(
+        h.undo(&mut d, &DenyList::default()).unwrap().unwrap()[0].id,
+        WindowId(2)
+    );
 }
 
 // ---------- hung apps ----------
@@ -238,7 +247,8 @@ fn rescue_brings_lost_windows_home_and_skips_games() {
     d.add(refused);
     let r = rescue_offscreen(&mut d, &DenyList::default()).unwrap();
     let get = |id| {
-        r.iter()
+        r.windows
+            .iter()
             .find(|w| w.id == WindowId(id))
             .map(|w| w.outcome.clone())
     };
@@ -330,6 +340,7 @@ fn project(t: Option<&str>, a: Option<&str>) -> Project {
         workspace: "w".into(),
         terminal_session: t.map(Into::into),
         audio_preset: a.map(Into::into),
+        folders: Vec::new(),
     }
 }
 
@@ -356,6 +367,7 @@ fn project_runs_every_step_and_reports_each() {
         Integrations {
             terminal: Some(&mut t),
             audio: Some(&mut a),
+            folders: None,
         },
     );
     assert!(r.layout.unwrap().all_placed());
@@ -405,7 +417,7 @@ fn project_preview_says_when_a_game_blocks_the_layout() {
     let (_, steps) = project(None, None)
         .preview(&all, &d, &DenyList::default())
         .unwrap();
-    assert!(steps[0].contains("fullscreen game"));
+    assert!(steps[0].contains("Paused for game"), "{steps:?}");
 }
 
 // ---------- workspace sets ----------

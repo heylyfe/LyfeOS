@@ -1,5 +1,6 @@
 use crate::apply::{place, skip_reason, Outcome, WindowResult};
 use crate::desktop::{Desktop, DesktopError, Monitor, Window, WindowState};
+use crate::game::{game_pause, PauseReason};
 use crate::geometry::Rect;
 use crate::safety::DenyList;
 
@@ -51,10 +52,17 @@ pub fn rescue_target(frame: Rect, home: Rect) -> Rect {
 
 /// Bring every off-screen window back to the primary monitor, verified.
 /// The same safety skips as apply: games, anti-cheat, elevated, hung.
+/// While a game runs, nothing is touched and `paused` says why.
 pub fn rescue_offscreen(
     desk: &mut dyn Desktop,
     deny: &DenyList,
-) -> Result<Vec<WindowResult>, DesktopError> {
+) -> Result<RescueReport, DesktopError> {
+    if let Some(p) = game_pause(&*desk, deny)? {
+        return Ok(RescueReport {
+            paused: Some(p),
+            windows: Vec::new(),
+        });
+    }
     let monitors = desk.monitors()?;
     let Some(home) = monitors
         .iter()
@@ -62,7 +70,7 @@ pub fn rescue_offscreen(
         .or(monitors.first())
         .map(|m| m.work_area)
     else {
-        return Ok(Vec::new());
+        return Ok(RescueReport::default());
     };
     let mut out = Vec::new();
     for w in desk.windows()? {
@@ -81,5 +89,15 @@ pub fn rescue_offscreen(
             outcome,
         });
     }
-    Ok(out)
+    Ok(RescueReport {
+        paused: None,
+        windows: out,
+    })
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RescueReport {
+    /// Game-safe mode: nothing was checked or moved.
+    pub paused: Option<PauseReason>,
+    pub windows: Vec<WindowResult>,
 }
