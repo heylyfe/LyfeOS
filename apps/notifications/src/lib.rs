@@ -163,7 +163,10 @@ impl<B: DeliveryBackend> Notifier<B> {
                     popup,
                 };
                 match (self.backend.show(&delivery), decision) {
-                    (Err(error), _) => Outcome::Failed(error.0),
+                    (Err(error), _) => {
+                        self.memory.forget(&notification);
+                        Outcome::Failed(error.0)
+                    }
                     (Ok(()), Decision::Silent(reason)) => Outcome::Silent(reason),
                     (Ok(()), _) => Outcome::Shown,
                 }
