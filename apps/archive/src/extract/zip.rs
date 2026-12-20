@@ -61,7 +61,7 @@ fn raw_entry<R: Read>(entry: &zip::read::ZipFile<'_, R>) -> Result<RawEntry, Arc
         None => false,
     };
     Ok(RawEntry {
-        name: entry.name().to_string(),
+        name: entry.name().map_err(map_zip_error)?.into_owned(),
         is_dir: entry.is_dir(),
         is_link: entry.is_symlink(),
         is_special,
@@ -95,7 +95,7 @@ pub(crate) fn extract(
         let mut entry = archive.by_index(i).map_err(map_zip_error)?;
         // Re-validate the name against the plan so a file swapped between
         // passes cannot smuggle in an unvalidated entry.
-        if entry.name() != planned.name {
+        if entry.name().map_err(map_zip_error)?.as_ref() != planned.name.as_str() {
             return Err(ArchiveError::corrupt(
                 FORMAT,
                 "archive changed between validation and extraction",

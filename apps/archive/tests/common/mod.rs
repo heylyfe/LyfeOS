@@ -251,9 +251,9 @@ pub fn write_tar_gz(path: &Path, specs: &[TarSpec]) {
 }
 
 pub fn write_7z(path: &Path, entries: &[(&str, &[u8])]) {
-    let mut writer = sevenz_rust::SevenZWriter::create(path).expect("create 7z");
+    let mut writer = sevenz_rust2::ArchiveWriter::create(path).expect("create 7z");
     for (name, data) in entries {
-        let mut entry = sevenz_rust::SevenZArchiveEntry::default();
+        let mut entry = sevenz_rust2::ArchiveEntry::default();
         entry.name = name.to_string();
         entry.has_stream = true;
         writer
