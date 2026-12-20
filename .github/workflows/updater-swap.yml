@@ -1,0 +1,30 @@
+name: Updater swap
+
+on:
+  pull_request:
+    paths:
+      - "apps/updater/swap/**"
+      - ".github/workflows/updater-swap.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/updater/swap
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: 1.85.0
+          targets: x86_64-pc-windows-msvc
+          components: rustfmt, clippy
+      - run: cargo fmt --check
+      - run: cargo test --locked
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo check --locked --target x86_64-pc-windows-msvc --all-targets
+      - run: cargo clippy --locked --target x86_64-pc-windows-msvc --all-targets -- -D warnings

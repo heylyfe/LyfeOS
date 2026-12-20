@@ -232,6 +232,29 @@ fn access_denied_is_not_retried_or_bypassed() {
     assert!(sleeper.delays().is_empty());
 }
 
+#[test]
+fn invalid_paths_are_rejected_before_any_win32_call() {
+    let cases = [
+        (Path::new("next\0.json"), Path::new("current.json")),
+        (Path::new("next.json"), Path::new("current\0.json")),
+        (Path::new(""), Path::new("current.json")),
+    ];
+
+    for (replacement, target) in cases {
+        let api = FakeApi::default();
+        let sleeper = FakeSleeper::default();
+        let swap = WindowsSwap::with_backend(api.clone(), sleeper.clone());
+
+        let error = swap.replace(replacement, target).unwrap_err();
+
+        assert_eq!(error.kind, SwapErrorKind::InvalidPath);
+        assert_eq!(error.operation, SwapOperation::Validate);
+        assert_eq!(error.attempts, 0);
+        assert_eq!(api.calls(), (0, 0));
+        assert!(sleeper.delays().is_empty());
+    }
+}
+
 fn windows_error(code: i32) -> io::Result<()> {
     Err(io::Error::from_raw_os_error(code))
 }
