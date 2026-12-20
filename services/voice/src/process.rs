@@ -1,4 +1,5 @@
 use crate::audio::CancellationToken;
+use crate::process_tree::ProcessTree;
 use crate::resources::{ResourceSampler, ResourceUsage};
 use std::fmt::{Display, Formatter};
 use std::fs;
@@ -40,18 +41,18 @@ pub(crate) fn run_command(
     cancel: &CancellationToken,
     timeout: Duration,
 ) -> Result<CommandOutput, ProcessError> {
-    let mut child = Command::new(executable)
+    let mut command = Command::new(executable);
+    command
         .args(arguments)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| {
-            ProcessError::Spawn(format!(
-                "failed to start {}: {error}",
-                executable.display()
-            ))
-        })?;
+        .stderr(Stdio::piped());
+    let mut child = ProcessTree::spawn(&mut command).map_err(|error| {
+        ProcessError::Spawn(format!(
+            "failed to start {}: {error}",
+            executable.display()
+        ))
+    })?;
     let stdout = child.stdout.take().map(|pipe| {
         thread::spawn(move || read_capped(pipe))
     });
@@ -65,12 +66,12 @@ pub(crate) fn run_command(
     let status = loop {
         resource_sampler.sample(child.id());
         if cancel.is_cancelled() {
-            let _ = child.kill();
+            child.kill();
             failure = Some(ProcessError::Cancelled);
             break child.wait().ok();
         }
         if started.elapsed() >= timeout {
-            let _ = child.kill();
+            child.kill();
             failure = Some(ProcessError::Timeout(timeout));
             break child.wait().ok();
         }
@@ -78,7 +79,7 @@ pub(crate) fn run_command(
             Ok(Some(status)) => break Some(status),
             Ok(None) => thread::sleep(Duration::from_millis(10)),
             Err(error) => {
-                let _ = child.kill();
+                child.kill();
                 let _ = child.wait();
                 failure = Some(ProcessError::Wait(format!(
                     "failed to wait for {}: {error}",

@@ -4,11 +4,12 @@ use super::{
 };
 use crate::audio::CancellationToken;
 use crate::error::{VoiceError, VoiceResult};
+use crate::process_tree::ProcessTree;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -129,7 +130,7 @@ impl WorkerProcessConfig {
 }
 
 struct ProcessConnection {
-    child: Child,
+    child: ProcessTree,
     stdin: ChildStdin,
     responses: Receiver<VoiceResult<WireResponse>>,
     next_request_id: u64,
@@ -138,18 +139,18 @@ struct ProcessConnection {
 
 impl ProcessConnection {
     fn spawn(config: &WorkerProcessConfig) -> VoiceResult<Self> {
-        let mut child = Command::new(&config.executable)
+        let mut command = Command::new(&config.executable);
+        command
             .args(&config.args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|error| {
-                VoiceError::Core(format!(
-                    "failed to start voice worker {}: {error}",
-                    config.executable.display()
-                ))
-            })?;
+            .stderr(Stdio::null());
+        let mut child = ProcessTree::spawn(&mut command).map_err(|error| {
+            VoiceError::Core(format!(
+                "failed to start voice worker {}: {error}",
+                config.executable.display()
+            ))
+        })?;
         let initialized = (|| {
             let stdin = child.stdin.take().ok_or_else(|| {
                 VoiceError::Core("voice worker stdin is unavailable".to_string())
@@ -192,8 +193,7 @@ impl ProcessConnection {
         let (stdin, responses) = match initialized {
             Ok(initialized) => initialized,
             Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                child.kill();
                 return Err(error);
             }
         };
@@ -271,8 +271,7 @@ impl ProcessConnection {
     }
 
     fn kill(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.child.kill();
     }
 }
 

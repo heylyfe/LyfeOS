@@ -18,6 +18,8 @@ README copies preserve upstream attribution/license statements; they are not sub
 | Rustpotter 3.0.2 | Apache license |
 | half 2.4.1 | License identifier, Apache/MIT texts and REUSE `dep5` copyright information |
 | CPAL 0.18.2 | Apache license |
+| `windows-sys` 0.61.2 | Apache and MIT licenses; Windows Job Object process-tree cleanup |
+| `windows-link` 0.2.1 | Apache and MIT licenses; transitive Windows linkage support |
 | Hound 3.5.1 | Apache license |
 | Serde 1.0.230 | Apache and MIT licenses |
 | Serde JSON 1.0.149 | Apache and MIT licenses |

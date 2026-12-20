@@ -16,6 +16,12 @@ Each worker has its own manifest and lockfile. The default crate communicates wi
 
 Process separation is an engineering and packaging boundary, **not** a legal conclusion that copyleft obligations disappear. Distributing either worker, its models/data, or a combined application still requires the GPL/source/notice review below.
 
+## Process-tree cleanup
+
+All canonical and legacy worker spawns use `src/process_tree.rs`. Unix workers start in a new process group and cancellation/shutdown signals the whole group with `SIGKILL`. Windows workers are assigned to a Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`; termination and job-handle closure kill the job tree. The direct child is also killed/waited as a fallback.
+
+Eleven cross-process integration tests cover canonical cancellation, timeout and connection drop, plus legacy adapter cancellation, timeout and normal exit. Each establishes a worker → child → grandchild chain and checks descendant liveness. All 11 passed on Linux. The same tests compile for `x86_64-pc-windows-msvc`, but Windows Job Object runtime behavior, nested-job restrictions, and handle/link behavior have not been executed on Windows.
+
 ## Direct Rust dependencies
 
 Versions are exact in each `Cargo.toml` and resolved in its committed `Cargo.lock`.
@@ -30,6 +36,7 @@ Versions are exact in each `Cargo.toml` and resolved in its committed `Cargo.loc
 | `rustpotter` | 3.0.2 | Apache-2.0 | Optional wake-word adapter; compiled, no real wake model run |
 | `half` | 2.4.1 | MIT OR Apache-2.0 | Compatibility pin for Rustpotter/Candle/rand |
 | `cpal` | 0.18.2 | Apache-2.0 | Optional native audio; MSVC compile-check only, no physical device test |
+| `windows-sys` | 0.61.2 | MIT OR Apache-2.0 | Windows-target Job Object process-tree cleanup; `windows-link` 0.2.1 is transitive |
 | `hound` | 3.5.1 | Apache-2.0 | WAV decode/encode; tested |
 | `serde` | 1.0.230 | MIT OR Apache-2.0 | Contract/config serialization |
 | `serde_json` | 1.0.149 | MIT OR Apache-2.0 | JSON events, worker protocol, and benchmark reports |
