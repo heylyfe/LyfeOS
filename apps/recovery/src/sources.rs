@@ -51,12 +51,26 @@ pub trait ConfigHistory {
     fn can_overwrite_invalid(&self) -> bool {
         true
     }
+    /// Whether `reset_to_default` works when the current value fails its
+    /// schema. Defaults to `can_overwrite_invalid`.
+    fn can_reset_invalid(&self) -> bool {
+        self.can_overwrite_invalid()
+    }
     fn write(
         &mut self,
         key: &str,
         value: &Value,
         privilege: PrivilegeConsent,
     ) -> Result<(), SourceError>;
+    /// Reset a key to its default. The default writes `default_value`.
+    fn reset_to_default(
+        &mut self,
+        key: &str,
+        privilege: PrivilegeConsent,
+    ) -> Result<(), SourceError> {
+        let value = self.default_value(key)?;
+        self.write(key, &value, privilege)
+    }
     /// Revert one recorded change. The default writes the previous value.
     fn revert(
         &mut self,

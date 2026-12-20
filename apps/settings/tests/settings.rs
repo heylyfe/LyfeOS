@@ -823,3 +823,130 @@ fn file_persistence_round_trips_and_rejects_corruption() {
     assert!(matches!(corrupted, Err(SettingsError::Persistence(_))));
     fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn reset_to_default_repairs_an_invalid_stored_value() {
+    let backend = FakeBackend::new(BackendKind::AppPreferences)
+        .with_value("search.max_results", SettingValue::Integer(9999));
+    let mut store = open_store(
+        vec![integer_schema("search.max_results", 20, 1, 100)],
+        backend,
+    );
+
+    // `set` refuses while the stored value is invalid.
+    assert!(matches!(
+        store.set(
+            "search.max_results",
+            SettingValue::Integer(30),
+            Consent::NotGranted
+        ),
+        Err(SettingsError::InvalidBackendValue { .. })
+    ));
+    assert!(store.backend().writes.is_empty());
+
+    let report = store
+        .reset_to_default("search.max_results", Consent::NotGranted)
+        .unwrap();
+    assert!(report.is_success());
+    assert_eq!(report.previous_value, SettingValue::Integer(9999));
+    assert_eq!(report.actual_value, SettingValue::Integer(20));
+    assert_eq!(
+        store.get("search.max_results").unwrap(),
+        SettingValue::Integer(20)
+    );
+    let record = &store.history()[0];
+    assert_eq!(record.kind, ChangeKind::Set);
+    assert_eq!(record.previous_value, SettingValue::Integer(9999));
+    assert!(record.actual_matches_request && record.actual_valid);
+
+    // Undo must not put the invalid value back.
+    let writes = store.backend().writes.len();
+    assert!(matches!(
+        store.undo_last(Consent::NotGranted),
+        Err(SettingsError::Validation(_))
+    ));
+    assert_eq!(store.backend().writes.len(), writes);
+    assert_eq!(
+        store.get("search.max_results").unwrap(),
+        SettingValue::Integer(20)
+    );
+}
+
+#[test]
+fn reset_to_default_of_a_valid_value_can_be_undone() {
+    let mut store = open_store(
+        vec![choice_schema(
+            "appearance.theme",
+            "paper",
+            &["paper", "sky"],
+        )],
+        FakeBackend::new(BackendKind::AppPreferences),
+    );
+    store
+        .set("appearance.theme", "sky".into(), Consent::NotGranted)
+        .unwrap();
+    let reset = store
+        .reset_to_default("appearance.theme", Consent::NotGranted)
+        .unwrap();
+    assert_eq!(reset.actual_value, SettingValue::from("paper"));
+    let undone = store.undo_last(Consent::NotGranted).unwrap().unwrap();
+    assert_eq!(undone.actual_value, SettingValue::from("sky"));
+    assert_eq!(store.history()[2].undoes, reset.change_id);
+
+    // Already at default: a no-op with no write and no history.
+    store
+        .reset_to_default("appearance.theme", Consent::NotGranted)
+        .unwrap();
+    let writes = store.backend().writes.len();
+    let history = store.history().len();
+    let noop = store
+        .reset_to_default("appearance.theme", Consent::NotGranted)
+        .unwrap();
+    assert_eq!(noop.change_id, None);
+    assert_eq!(store.backend().writes.len(), writes);
+    assert_eq!(store.history().len(), history);
+}
+
+#[test]
+fn reset_to_default_keeps_privilege_and_protection_rules() {
+    let privileged = boolean_schema("system.game_mode", false)
+        .with_safety(SafetyClass::SupportedSystem)
+        .with_privilege(Privilege::Required);
+    let backend = FakeBackend::new(BackendKind::SupportedSystemApi)
+        .with_value("system.game_mode", SettingValue::Bool(true));
+    let mut store = open_store(vec![privileged], backend);
+    assert!(matches!(
+        store.reset_to_default("system.game_mode", Consent::NotGranted),
+        Err(SettingsError::ConsentRequired(_))
+    ));
+    assert_untouched(store.backend());
+    let report = store
+        .reset_to_default("system.game_mode", Consent::Granted)
+        .unwrap();
+    assert!(report.is_success());
+    assert!(store.backend().writes[0].privileged);
+
+    let mut protected = open_store(
+        vec![
+            boolean_schema("windows.defender.real_time", true),
+            boolean_schema("game.anticheat", true).with_safety(SafetyClass::ProtectedSecurity),
+            boolean_schema("explorer.unsupported", false).with_safety(SafetyClass::Unsupported),
+        ],
+        FakeBackend::new(BackendKind::AppPreferences),
+    );
+    for key in ["windows.defender.real_time", "game.anticheat"] {
+        assert!(matches!(
+            protected.reset_to_default(key, Consent::Granted),
+            Err(SettingsError::ProtectedSetting(_))
+        ));
+    }
+    assert!(matches!(
+        protected.reset_to_default("explorer.unsupported", Consent::Granted),
+        Err(SettingsError::UnsupportedSetting(_))
+    ));
+    assert!(matches!(
+        protected.reset_to_default("explorer.missing", Consent::Granted),
+        Err(SettingsError::UnknownSetting(_))
+    ));
+    assert_untouched(protected.backend());
+}
