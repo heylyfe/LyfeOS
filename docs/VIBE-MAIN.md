@@ -3,14 +3,21 @@
 `vibe/main` is `main` plus all the draft PRs and feature branches from the vibe work, combined with normal merge commits so that everything builds and tests together. Created 2026-12-20 at Marie's request.
 
 - `main` is untouched. Nothing was pushed to, merged into or changed on `main`.
-- The original PRs (#13 to #51) are still open drafts, unchanged. `vibe/main` only reads their branches.
+- The original PRs (#13 to #58) are still open drafts, unchanged. `vibe/main` only reads their branches.
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
-## Status of every open PR (eleventh pass, 2026-12-20, vibe/main at `31b2d14`)
+## Status of every open PR (twelfth pass, 2026-12-20, vibe/main at `d150ab0`)
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
+| #58 | Local checks script, `deny.toml`, cross-crate smoke test, `docs/TEST-REPORT.md` (base vibe/main) | `6a20379` | Yes (twelfth pass) |
+| #57 | Terminal: WezTerm/Alacritty hosts and command palette (base vibe/main) | `0045ab6` | Yes (twelfth pass) |
+| #56 | Voice: `serde_json` 1.0.157, RustSec fixes (base vibe/main) | `5b3502e` | Yes (twelfth pass) |
+| #55 | Archive: `zip` 9.10 and `sevenz-rust2` 0.28, RustSec fixes (base vibe/main) | `f665ad4` | Yes (twelfth pass) |
+| #54 | Workspaces round 2: auto-switch, undo, capture, rescue, projects (base vibe/main) | `b9e0b72` | Yes (twelfth pass) |
+| #53 | Terminal alternatives research, docs (base vibe/main) | `65ba6e6` | Yes (twelfth pass) |
+| #52 | Align Automation/Sandbox serde pins (base vibe/main) | `4359087` | Yes (twelfth pass) |
 | #51 | Workspaces core: multi-monitor layouts (base vibe/main) | `f5b0d28` | Yes (eleventh pass; its own checks were green first) |
 | #49 | Gaming ping monitor: network-diagnostics gaming core, Resource Engine network adapter, Automation network trigger (base vibe/main) | `041ae01` | Yes (ninth pass) |
 | #48 | CI cost cut: no push or schedule runs, changed crates only on PRs, manual full run (base vibe/main) | `9889ab6` | Yes |
@@ -171,6 +178,22 @@ PR #39, #44 and #15 got new heads and PR #49 is new.
 | # | Source | Branch | Commit merged | Merge commit | Adds |
 |---|---|---|---|---|---|
 | 57 | PR #51 | `claude/project-thread-ln9gz0` | `f5b0d28` | `31b2d14` | `apps/workspaces` (layout engine, TOML workspaces, verified apply, Windows backend), its `rust.yml` entry (27 crates), workspaces docs. No conflicts |
+
+### Twelfth pass (no CI: Actions minutes used up)
+
+Checked locally only, as described in [TEST-REPORT.md](TEST-REPORT.md): tests with default and all features, clippy and compile checks for Linux and both Windows targets, `cargo deny`, `cargo audit`, Miri, AddressSanitizer, and a new cross-crate smoke test. Terminal (C++) was checked with GCC `-Werror`, CTest, and ASan+UBSan. PRs #52, #55, #56 and #58 came out of that sweep.
+
+| # | Source | Branch | Commit merged | Merge commit | Adds |
+|---|---|---|---|---|---|
+| 58 | PR #52 | `claude/project-thread-i4q6vq-dep-pins` | `4359087` | `ae51b62` | Automation and Sandbox use the same `serde`/`serde_json`/`sha2` pins as the rest, so they can link with Resource Engine/JARVIS (and drop 3 `serde_json` advisories) |
+| 59 | PR #55 | `claude/project-thread-i4q6vq-archive-deps` | `f665ad4` | `f0e5e45` | Archive on `zip` 9.10 and `sevenz-rust2` 0.28 (8 advisories gone) |
+| 60 | PR #56 | `claude/project-thread-i4q6vq-voice-json` | `5b3502e` | `20eb9a4` | `serde_json` 1.0.157 in Voice, both workers and the bridge |
+| 61 | PR #53 | `claude/project-thread-2ya4zf` | `65ba6e6` | `5448a05` | `docs/terminal/ALTERNATIVES.md` |
+| 62 | PR #54 | `claude/project-thread-ln9gz0` | `b9e0b72` | `4465edc` | Workspaces round 2 (43 tests) |
+| 63 | PR #57 | `claude/project-thread-2ya4zf-hosts` | `0045ab6` | `73addc7` | Terminal WezTerm/Alacritty hosts and command palette (7 CTest suites) |
+| 64 | PR #58 | `claude/project-thread-i4q6vq-local-checks` | `6a20379` | `d150ab0` | `scripts/local-checks.sh`, `deny.toml`, `tests/cross-crate-smoke` (28th crate in CRATES), `docs/TEST-REPORT.md` |
+
+No conflicts. On the merged tree, every crate passes `cargo test` (Linux) and the MSVC check, except the expected ones: Storage, Search and Explorer build only on Windows; Voice's optional wake-word feature and vibe/main's old Preview still carry advisories with no fix on vibe/main (see TEST-REPORT notes 4 and 5).
 
 The vibe/main-only Recovery fix (`717a42c`) is kept. The vibe/main-only Terminal script change (`31445b9`) was dropped in `27e5b83`: PR #44 now fixes the same problem itself (UTF-8, `windows-2022` runner with Visual Studio 2022), so `apps/terminal` matches PR #44 exactly. PR #46 is based on PR #13's head `409a001`, which vibe/main already had. Preview's newest head was tested on a side branch (`claude/project-thread-i4q6vq`, Preview job only) before merging, and failed, so vibe/main was not touched.
 
