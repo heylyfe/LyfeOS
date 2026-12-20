@@ -479,8 +479,8 @@ saved log. Each runs 3× minimum unless stated; report mean and spread.
 
 | ID | Question | Why it matters |
 |---|---|---|
-| Q1 | Windows edition and build (Home or Pro; 24H2 or later?) | Tier 2 and Hyper-V need Pro ([S2], [S7]); `wsb` CLI needs 24H2 ([S5]) |
-| Q2 | Is the 9600X iGPU enabled in UEFI, visible in Device Manager, and how much RAM does it reserve? Any monitor on the motherboard output? | iGPU preference is impossible if disabled; reserved RAM comes out of 16 GB |
+| Q1 | Windows edition and build (Home or Pro; 24H2 or later?). *Owner reported 2026-12-20, from memory: "Pro, I think" — [A-26], still checked by V1* | Tier 2 and Hyper-V need Pro ([S2], [S7]); `wsb` CLI needs 24H2 ([S5]) |
+| Q2 | Is the 9600X iGPU enabled in UEFI, visible in Device Manager, and how much RAM does it reserve? Any monitor on the motherboard output? *Owner reported 2026-12-20, from memory: iGPU "working, I think" — [A-27], still checked by V2* | iGPU preference is impossible if disabled; reserved RAM comes out of 16 GB |
 | Q3 | Current VBS / Memory Integrity / Virtual Machine Platform / WSL state | Decides whether Tier 2 changes anything system-wide; feeds V3 |
 | Q4 | Which anti-cheat games are played (Vanguard, EAC, BattlEye, FACEIT …)? | V15; Vanguard may require TPM, Secure Boot, Memory Integrity and IOMMU ([S29]) — none of which we may weaken |
 | Q5 | ACLs on `D:\` and where repositories live | Default ACLs on secondary drives may give every local user access [A-9] |
@@ -489,6 +489,18 @@ saved log. Each runs 3× minimum unless stated; report mean and spread.
 | Q8 | Does the installed AMD driver honour Windows GPU preference for Vulkan/OpenCL? | [A-4]; otherwise per-tool device selection only |
 | Q9 | Monitor count and which GPU drives each | Viewer placement; virtual display question |
 | Q10 | Free space on C: and whether Windows Sandbox's base image fits the C: 250 MB per-task cap | Windows Sandbox stores its state on the system drive [A-24]; may need an explicit exception |
+
+### 10.3 What the owner's report unlocks (if V1 and V2 confirm it)
+
+On 2026-12-20 the owner reported, from memory and away from the PC, that she has Windows Pro
+and that the iGPU works ([A-26], [A-27]). The design does not change; this only moves options
+from "maybe" to "planned":
+
+| If confirmed | Becomes available | Still gated by |
+|---|---|---|
+| Windows 11 **Pro** (V1) | Tier 2 Windows Sandbox (S4) and the `wsb` CLI if the build is 24H2 or later ([S2], [S5]); a persistent Hyper-V VM stays possible later ([S7]) but is still not chosen | V3 and V15 (gaming and anti-cheat with the Windows Sandbox feature on), Q10 (C: space cap) |
+| **iGPU** listed next to the RX 9060 XT (V2) | `gpu = igpu` default for Tier 1 (S3); a Tier 2 viewer or monitor driven by the iGPU | V8 (counters prove zero dGPU use by sandbox processes), Q8 (Vulkan/OpenCL preference), Q2 (reserved RAM size) |
+| Either one **not** confirmed | Tier 1 only (Home), or `gpu = none` / WARP for sandbox work (no iGPU); the rest of the design is unchanged | — |
 
 ## 11. Assumption register
 
@@ -518,6 +530,8 @@ saved log. Each runs 3× minimum unless stated; report mean and spread.
 | A-22 | Built-in firewall cannot enforce hostname allow-lists for one account | S5 |
 | A-23 | Process-creation and connection auditing need a system-wide audit-policy change | S5 |
 | A-24 | Windows Sandbox stores its runtime image on the system drive | Q10 |
+| A-26 | Owner-reported: the PC runs Windows 11 **Pro** (not verified; owner away from the PC) | V1, Q1 |
+| A-27 | Owner-reported: the 9600X **iGPU is enabled and working** alongside the RX 9060 XT (not verified) | V2, V8, Q2 |
 | A-25 | Running Tier 1 in a Session 0 non-interactive station adds no practical risk to services beyond what the user boundary already covers | S2 security review; S4U fallback |
 
 ## 12. Decisions taken by default (owner asked for decisions, not questions)
