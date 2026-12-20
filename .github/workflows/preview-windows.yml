@@ -41,6 +41,15 @@ jobs:
           rustc --version
           cargo --version
           git rev-parse HEAD
+      - name: Verify canonical token bytes
+        working-directory: .
+        run: |
+          git check-attr text eol -- apps/preview/design-tokens.json
+          if LC_ALL=C grep -q $'\r' apps/preview/design-tokens.json; then
+            echo "::error title=CRLF token snapshot::apps/preview/design-tokens.json must checkout with LF bytes"
+            exit 1
+          fi
+          echo "5c510a57f051a670a9eacaa64087fbf5397f18e25d6b8bf4898ce0a20afd2a36  apps/preview/design-tokens.json" | sha256sum --check -
       - name: Run worker-only and UI suites
         run: |
           set -o pipefail

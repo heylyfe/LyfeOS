@@ -178,16 +178,29 @@ fn svg_fonts() -> Arc<fontdb::Database> {
 
 #[cfg(target_os = "windows")]
 fn build_svg_fonts() -> Arc<fontdb::Database> {
+    const CORE_FONTS: &[&str] = &[
+        "arial.ttf",
+        "arialbd.ttf",
+        "ariali.ttf",
+        "arialbi.ttf",
+        "cour.ttf",
+        "courbd.ttf",
+        "couri.ttf",
+        "courbi.ttf",
+        "segoeui.ttf",
+        "segoeuib.ttf",
+        "times.ttf",
+        "timesbd.ttf",
+        "timesi.ttf",
+        "timesbi.ttf",
+    ];
+
     let mut database = fontdb::Database::new();
     if let Some(root) = std::env::var_os("SYSTEMROOT") {
         let directory = std::path::PathBuf::from(root).join("Fonts");
-        if let Ok(entries) = std::fs::read_dir(directory) {
-            for entry in entries.flatten() {
-                if entry.file_type().is_ok_and(|kind| kind.is_file()) {
-                    if let Ok(data) = std::fs::read(entry.path()) {
-                        database.load_font_data(data);
-                    }
-                }
+        for name in CORE_FONTS {
+            if let Ok(data) = std::fs::read(directory.join(name)) {
+                database.load_font_data(data);
             }
         }
     }

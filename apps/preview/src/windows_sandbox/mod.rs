@@ -128,7 +128,7 @@ impl Job {
 
     pub(super) fn verify_assignment(&self, process: HANDLE) -> Result<(), PreviewError> {
         let mut assigned = 0;
-        if unsafe { IsProcessInJob(self.raw(), process, &mut assigned) } == 0 {
+        if unsafe { IsProcessInJob(process, self.raw(), &mut assigned) } == 0 {
             return Err(last_error("IsProcessInJob"));
         }
         if assigned == 0 {
