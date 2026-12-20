@@ -28,6 +28,7 @@ Roadmap requirements (section 10 and `ROADMAP.md`), and where this document answ
 | Audit logs | §8 |
 | Emergency stop | §9, V9 |
 | Verified GPU assignment, verified iGPU preference | §5.5, V8 |
+| Works without Windows Pro (owner, 2026-12-20) | §5.1, §5.7, V21 |
 | State what is isolated vs only visually separated | §3, §4 table |
 
 **Non-goals.**
@@ -37,6 +38,7 @@ Roadmap requirements (section 10 and `ROADMAP.md`), and where this document answ
 - No arbitrary session time limits (owner rule); stop is always owner-initiated or caused by a cap.
 - No mandatory cloud. Cloud agents are allowed only when the owner grants network access.
 - No Python runtime. Probes and tooling are PowerShell (built-in) or Rust.
+- No required Pro-only feature. Windows Sandbox, Hyper-V and WSL2 are optional extras only.
 
 ## 2. What runs in the sandbox
 
@@ -175,28 +177,43 @@ Notes on the rows:
 
 ### 5.1 Decision
 
-Two tiers, one broker, one permission and audit model:
+**Owner requirement (2026-12-20): the sandbox must not need Windows Pro.** LyfeOS may be shared
+or shipped, so the whole required design uses only mechanisms present on **every Windows 11
+edition, including Home**. Anything Pro-only is an optional extra that is detected at run time
+and never required.
 
-| Tier | Mechanism | Use it for | Default? |
+One broker, one permission and audit model, two tiers:
+
+| Tier | Mechanism | Use it for | Editions |
 |---|---|---|---|
-| **Tier 1 — Account sandbox** | Dedicated standard local account `sandbox-agent`, processes in a broker-owned non-interactive window station, inside a broker-owned Job Object | T3 Code server and agents working on the owner's own repositories | **Yes** (works on every edition, sub-second start, persistent toolchains) |
-| **Tier 2 — Disposable VM** | Windows Sandbox, configured by the broker through `wsb` | Running untrusted code (unknown repos, install scripts), GUI automation / computer-use, anything that needs a separate kernel | On demand, **only if the edition is Pro or higher** (open question Q1) |
+| **Tier 1 — Core sandbox** (required) | Separate standard local account(s), processes in a broker-owned non-interactive window station, inside a broker-owned Job Object, per-account firewall rules; optional restricted token / Low integrity / AppContainer layers | Everything by default, through two profiles (below) | **All, including Home** |
+| **Tier 2 — VM extra** (optional) | Windows Sandbox via `wsb`; hardened WSL2 for Linux-only toolchains | Untrusted code when a separate kernel is available; full-desktop GUI automation | Windows Sandbox: Pro and up ([S2]). WSL2: all editions **[A-8]** |
+
+Tier 1 profiles:
+
+| Profile | For | What it adds |
+|---|---|---|
+| **Standard** | T3 Code and agents on the owner's own repositories | Persistent `sandbox-agent` account with its own signed-in agent CLIs; writable worktree; network per grant |
+| **Strict** | Untrusted code (unknown repos, install scripts, dependencies) when no VM extra is available or chosen | Throwaway account per session, read-only source, scratch copy, Low integrity, network blocked, no GPU, smaller caps (§5.7) |
+
+The broker picks Strict automatically when a session is marked untrusted. If Tier 2 is available
+the owner can choose it instead; if not, nothing is lost except what §5.7 lists.
 
 Not chosen now, with the reason:
 
 - **Persistent Hyper-V VM** — needs install media and a VM image (forbidden for now by
   `AGENTS.md`), Pro edition, and has no supported GPU on client Windows ([S8]). Revisit after
   P4 if Tier 2's disposability becomes a real limitation.
-- **WSL2** — optional later profile for Linux-only toolchains, only with `automount` and
-  `interop` disabled and `guiApplications=false` ([S10]); never the default, because GPU
-  assignment cannot be verified ([S9]).
-- **AppContainer** — kept as an opt-in hardening layer *inside* Tier 1 for individual tools that
-  pass a compatibility test (phase S5), not as the main boundary.
+- **WSL2 as a default** — kept only as an optional Tier 2 extra for Linux-only toolchains, with
+  `automount` and `interop` disabled and `guiApplications=false` ([S10]), because GPU
+  assignment cannot be verified there ([S9]) and it changes a system-wide Windows feature.
+- **AppContainer as the main boundary** — used as an extra layer *inside* Tier 1 (Strict profile
+  first) for tools that pass a compatibility test, not as the boundary everything relies on.
 - **Virtual display** — at most a viewing surface for a Tier 2 viewer window. Never isolation.
 
-What each tier actually isolates:
+What each tier actually isolates (Strict profile differences are in §5.7):
 
-| Property | Tier 1 Account sandbox | Tier 2 Disposable VM |
+| Property | Tier 1 Core sandbox (Standard) | Tier 2 VM extra (Windows Sandbox) |
 |---|---|---|
 | Owner's files | **Isolated** by the user boundary, *if* ACLs are correct (V10, [A-9]) | **Isolated** except mapped folders |
 | Owner's credentials, browser sessions, SSH keys, tokens | **Isolated** (separate profile and DPAPI) **[A-14]** | **Isolated** |
@@ -205,7 +222,7 @@ What each tier actually isolates:
 | Input (both directions) | **Isolated** by non-interactive station ([S18]) [A-2] | **Isolated** by guest input stack [A-1] |
 | Visual | **Nothing shown** on the owner's desktop | Viewer window only when she opens it |
 | Clipboard | Blocked by Job UI limits ([S16]) | Disabled in config ([S3]) |
-| Network | Shared host stack; on/off and bandwidth per §7 | Separate virtual NIC, on/off ([S3]) |
+| Network | Shared host stack; blocked or allowed per account SID by firewall rules ([S38]), bandwidth cap per §7 | Separate virtual NIC, on/off ([S3]) |
 | CPU, RAM | Hard caps (Job Object) | RAM cap only; CPU via in-guest job **[A-15]** |
 | GPU | Assigned by preference, verified by counters (§5.5) | None by default (WARP) |
 | Survives stop | Profile and workspace | Only mapped writable workspace |
@@ -262,8 +279,9 @@ What each tier actually isolates:
   `DISPLAYSETTINGS`, `SYSTEMPARAMETERS`, `EXITWINDOWS`, `GLOBALATOMS`, `READCLIPBOARD`,
   `WRITECLIPBOARD` ([S16]), so even if a process reached another desktop it could not switch
   desktops, read the clipboard or change display settings.
-- Agents that need a GUI to automate (browser testing, computer-use) run in **Tier 2**, where
-  synthetic input lands in the guest. The owner opens the viewer with `wsb connect` only when she
+- GUI automation: headless browsers and UI Automation run inside Tier 1's own hidden desktop
+  **[A-29]**. Full-desktop computer-use (synthetic input into a visible desktop) is offered only
+  when the optional Tier 2 extra exists, where synthetic input lands in the guest. The owner opens the viewer with `wsb connect` only when she
   wants to watch ([S4]); it can sit on any monitor, including one driven by the iGPU.
 - Focus stealing: Tier 1 has no windows on the owner's desktop at all; Tier 2's viewer is opened
   by the owner. V5 measures foreground changes during a game.
@@ -330,6 +348,34 @@ Policy:
   `sandbox-agent` profile, signed in by the owner, so a compromised agent cannot reach her
   personal browser sessions or tokens.
 
+### 5.7 Windows Home: what is lost without a VM, and how it is compensated
+
+Without Windows Sandbox or Hyper-V there is **no separate kernel**. These guarantees are lost and
+must not be claimed for Tier 1:
+
+| Lost without a VM | Consequence | Compensation in Tier 1 | Residual risk |
+|---|---|---|---|
+| **Separate kernel** | A Windows kernel or driver privilege-escalation bug lets sandboxed code become SYSTEM and escape every Tier 1 control | Strict profile for untrusted code; sandbox never runs as admin; all privileges stripped from Strict tokens (`DISABLE_MAX_PRIVILEGE`, [S39]); Strict refuses to start if real-time Defender protection is off and warns if security updates are pending; existing Memory Integrity / vulnerable-driver protections are never changed **[A-31]** | **Accepted and stated to the owner**: a local privilege-escalation 0-day defeats Tier 1. Untrusted code is safest in Tier 2 where available |
+| **Disposability** (clean OS every run) | Malware can persist in the account profile or plant scheduled tasks | Strict uses a **throwaway account per session**, created and deleted by the broker with its profile; post-session persistence scan before deletion **[A-28]** | Persistence outside the profile needs a privilege escalation (row above) |
+| **Separate network stack** | Sandboxed code shares host networking, LAN and loopback services | Outbound and inbound **blocked by default** with Windows Firewall rules scoped to the sandbox account SIDs (`-LocalUser`, [S38]); Strict cannot get a network grant at all, except the token-protected inference endpoint **[A-32]** | Loopback services on the host that trust "anything local" are reachable in Standard if granted; Strict blocks them **[A-32]** |
+| **Separate filesystem** | Any ACL mistake on the host is reachable | Strict runs at **Low integrity**: "a principal with a low integrity level cannot write to an object with a medium integrity level, even if that object's DACL allows write access" ([S37]); unlabeled objects count as medium ([S37]). So even a too-open `D:\` ACL ([A-9]) cannot be written. Source is shared **read-only**; work happens in a Low-labelled scratch copy; results come back only as a patch the owner reviews | Read access follows DACLs: a too-open ACL can still be *read*. V10 must pass on the owner's disks |
+| **Full-desktop GUI automation** (synthetic input into a real desktop) | Computer-use agents that need a visible desktop cannot run safely in Tier 1 | Headless automation (headless browsers, UI Automation inside the sandbox's own desktop) **[A-29]**; full computer-use only offered when Tier 2 exists | Feature gap on Home, not a security gap |
+| **Hardware-enforced memory isolation** | Shared host memory; a speculative-execution class issue is more relevant | OS mitigations stay as Windows ships them | Accepted |
+
+Strict profile, all on every edition:
+
+- Throwaway standard account `sandbox-strict-<n>`, never an administrator, deleted at stop.
+- Restricted token: all privileges removed except change-notify ([S39]); `Users`-type group SIDs
+  set deny-only where that does not break the run **[A-33]**; Low integrity level ([S37]).
+- AppContainer when the specific tool passes the S5 compatibility test (keyboard and mouse are
+  still reachable inside AppContainer [S12], so it never replaces the window-station isolation).
+- Non-interactive window station; Job Object with every UI restriction ([S16]); restricted
+  tokens must run on a non-default desktop anyway ([S39]).
+- Network: blocked; only `inference` (loopback, token) may be granted.
+- GPU: `none` (software rendering only); `fs.write`: scratch copy only; clipboard off.
+- Caps: CPU 25 %, RAM 2 GiB, 128 processes; gaming mode 5 %.
+- Emergency stop identical to §9, plus account deletion.
+
 ## 6. Threat model
 
 **Assets.** Owner files (`C:\Users\<owner>`, `D:\`), credentials (browser sessions, SSH keys,
@@ -356,11 +402,11 @@ the agents' cloud providers.
 | Threat | Tier 1 control | Tier 2 control | Residual risk |
 |---|---|---|---|
 | T1 | Writable paths limited to one workspace (worktree; git history lets the owner diff and revert); network off unless granted | Same, plus disposable guest | Damage inside the granted workspace and granted network destinations |
-| T2 | User boundary, no admin, Job caps, Defender scanning untouched | Separate kernel | Tier 1: kernel/driver exploits escape → use Tier 2 for untrusted code |
+| T2 | Strict profile: throwaway account, Low integrity, no privileges, no network, read-only source (§5.7); Defender untouched | Separate kernel | Tier 1: a kernel/driver privilege escalation escapes (no separate kernel on Home). Prefer Tier 2 for untrusted code when it exists |
 | T3 | Hard CPU cap, memory limit, process limit, gaming-mode throttle, GPU verification | RAM cap, in-guest CPU cap [A-15] | VRAM not quota-limited [A-19]; Tier 2 CPU cap unverified |
 | T4 | Non-interactive station ([S18]), Job UI limits ([S16]), consent UI in WinSta0 | Guest input stack | Must be proven by V4/V5 |
-| T5 | Network grant default off, bandwidth cap ([S15]), clipboard blocked ([S16]), separate credentials | Networking and clipboard disabled ([S3]) | Hostname allow-lists are not enforceable with built-in firewall (IP-based) **[A-22]**; phase S5 |
-| T6 | Post-session persistence scan of `sandbox-agent` (scheduled tasks, Run/RunOnce, Startup folder, services it could not create but checks anyway); findings shown and logged | Disposal | Scan is detection, not prevention |
+| T5 | Network blocked by per-SID firewall rules unless granted ([S38]), bandwidth cap ([S15]), clipboard blocked ([S16]), separate credentials | Networking and clipboard disabled ([S3]) | Hostname allow-lists are not enforceable with built-in firewall (IP-based) **[A-22]**; phase S5 |
+| T6 | Post-session persistence scan of `sandbox-agent` (scheduled tasks, Run/RunOnce, Startup folder, services it could not create but checks anyway); findings shown and logged. Strict: account deleted | Disposal | Scan is detection, not prevention |
 | T7 | Broker small, no network, DACL'd pipes; ACL audit at setup (V10) | Hypervisor | Broker is LocalSystem: a broker bug is high impact → code review + fuzzing gate. Tier 1 code shares Session 0 with services [A-25] |
 
 ## 7. Permission model
@@ -374,10 +420,10 @@ consent prompt in the owner's session with the exact paths/hosts, and recorded i
 |---|---|---|---|
 | `fs.write` | list of paths | the project worktree only | Applied as explicit ACL grants to `sandbox-agent`, removed at stop |
 | `fs.read` | list of paths | toolchain dirs | Read-only ACL grants |
-| `net.outbound` | `off` / `on` | `off` | Needed for cloud agents and package installs |
+| `net.outbound` | `off` / `on` | `off` | Enforced by firewall rules scoped to the account SID ([S38]). Needed for cloud agents and package installs. Not grantable in Strict |
 | `net.listen` | loopback port list | T3 port on 127.0.0.1 | LAN / Tailscale / T3 Connect exposure is *never persistent* |
 | `inference` | `off` / `on` | `on` (loopback, token) | Host AI service only |
-| `gpu` | `none` / `igpu` / `dgpu` | `igpu` | `dgpu` is *never persistent* and refused in gaming mode |
+| `gpu` | `none` / `igpu` / `dgpu` | Standard: `igpu` if present, else `none`. Strict: `none` | `dgpu` is *never persistent* and refused in gaming mode |
 | `secrets` | named secret handles | none | e.g. a fine-grained repo token; injected as env var for one process tree |
 | `clipboard` | `off` / `to-host` / `both` | `off` | |
 | `tier2.vgpu`, `tier2.network` | `off` / `on` | `off` | Warning text from [S3] shown |
@@ -436,9 +482,10 @@ app being responsive, or on T3 Code.
 |---|---|---|---|
 | **S0** (this PR) | Architecture, threat model, verification plan | Reviewed by owner | No |
 | **S1** Probe | Read-only PowerShell probe script (edition, build, adapters, VBS/hypervisor state, Secure Boot/TPM state, D:\ ACLs, free space); no changes to the system | Q1–Q10 answered, baseline saved | Yes, after ~2027-01-03 |
-| **S2** Tier 1 MVP | Broker service, `sandbox-agent` account, Job Object caps, non-interactive station, audit log, emergency stop, T3 Code `t3 serve` on loopback. Setup and uninstall are one consented, reversible step each | V4–V7, V9–V14, V17–V18 pass | Build/tests in CI; acceptance on PC |
+| **S2** Tier 1 Standard | Broker service, `sandbox-agent` account, Job Object caps, non-interactive station, per-SID firewall rules, audit log, emergency stop, T3 Code `t3 serve` on loopback. Uses no Pro-only feature. Setup and uninstall are one consented, reversible step each | V4–V7, V9–V14, V17–V18, V21 pass | Build/tests in CI; acceptance on PC |
+| **S2b** Tier 1 Strict | Throwaway accounts, restricted token, Low integrity scratch copy, patch-out review | V19, V20 pass; V4, V9, V10 repeated in Strict | Yes |
 | **S3** GPU | iGPU preference, counter-based verification, gaming-mode throttle (manual toggle, later Resource Engine signal) | V8 and V3/V5 pass | Yes |
-| **S4** Tier 2 | Windows Sandbox profile via `wsb`, workspace share, in-guest cap | V4, V8b, V9, V16 pass on Tier 2 | Yes, Pro only |
+| **S4** Tier 2 extra (optional) | Detect Windows Sandbox at run time; profile via `wsb`, workspace share, in-guest cap. Hidden when absent | V4, V8b, V9, V16 pass on Tier 2 | Only where Pro is present |
 | **S5** Hardening | Per-tool AppContainer mode, outbound allow-list via local proxy, persistence clean-up with consent, optional OS audit policy | Threat table residuals re-reviewed | Partly |
 | **S6** Optional | Hardened WSL2 profile; viewer on iGPU monitor or audited virtual display | Separate approval | Yes |
 
@@ -473,13 +520,16 @@ saved log. Each runs 3× minimum unless stated; report mean and spread.
 | V15 | Anti-cheat | Launch each anti-cheat game the owner plays with Windows Sandbox feature enabled and with Tier 1 idle | Launches and plays; any failure documented, never assumed |
 | V16 | Start-up cost and idle overhead | Tier 1 start → T3 ready; `wsb start` → `exec` ready; 10 runs each; idle RAM | Reported; target Tier 1 < 2 s, Tier 2 measured only |
 | V17 | No security weakening | Repeat V1 after setup | Identical VBS, Memory Integrity, Secure Boot, TPM, Defender states |
+| V19 | Strict disposability | Strict session creates files, a scheduled task and a Run key, then stops | Account, profile, task and Run key gone; audit lists what was removed |
+| V20 | Low-integrity write block | From Strict, try writing to a `D:\` folder whose DACL deliberately allows the account | Denied by integrity level; only the Low-labelled scratch copy is writable |
+| V21 | No Pro dependency | Run V4–V7, V9–V14 with Windows Sandbox, Hyper-V and Virtual Machine Platform features **off**; repeat once on a Home installation when one is available | All pass; the Sandbox app shows Tier 2 as "not available", nothing errors |
 | V18 | Reversibility | Uninstall | Account, service, ACL grants, firewall rules, hotkey gone; V1 identical; no files left outside `D:\LyfeOS\sandbox` |
 
 ### 10.2 Open questions only the owner's PC can answer
 
 | ID | Question | Why it matters |
 |---|---|---|
-| Q1 | Windows edition and build (Home or Pro; 24H2 or later?). *Owner reported 2026-12-20, from memory: "Pro, I think" — [A-26], still checked by V1* | Tier 2 and Hyper-V need Pro ([S2], [S7]); `wsb` CLI needs 24H2 ([S5]) |
+| Q1 | Windows edition and build (Home or Pro; 24H2 or later?). *Owner reported 2026-12-20, from memory: "Pro, I think" — [A-26], still checked by V1* | Only decides whether the optional Tier 2 extra appears on her PC ([S2], [S5]). Tier 1 does not depend on it |
 | Q2 | Is the 9600X iGPU enabled in UEFI, visible in Device Manager, and how much RAM does it reserve? Any monitor on the motherboard output? *Owner reported 2026-12-20, from memory: iGPU "working, I think" — [A-27], still checked by V2* | iGPU preference is impossible if disabled; reserved RAM comes out of 16 GB |
 | Q3 | Current VBS / Memory Integrity / Virtual Machine Platform / WSL state | Decides whether Tier 2 changes anything system-wide; feeds V3 |
 | Q4 | Which anti-cheat games are played (Vanguard, EAC, BattlEye, FACEIT …)? | V15; Vanguard may require TPM, Secure Boot, Memory Integrity and IOMMU ([S29]) — none of which we may weaken |
@@ -488,7 +538,9 @@ saved log. Each runs 3× minimum unless stated; report mean and spread.
 | Q7 | How is T3 Code used today (desktop app, `t3 serve`, which agents, where credentials are) | Migration into `sandbox-agent` |
 | Q8 | Does the installed AMD driver honour Windows GPU preference for Vulkan/OpenCL? | [A-4]; otherwise per-tool device selection only |
 | Q9 | Monitor count and which GPU drives each | Viewer placement; virtual display question |
-| Q10 | Free space on C: and whether Windows Sandbox's base image fits the C: 250 MB per-task cap | Windows Sandbox stores its state on the system drive [A-24]; may need an explicit exception |
+| Q10 | Free space on C: and whether Windows Sandbox's base image fits the C: 250 MB per-task cap | Windows Sandbox stores its state on the system drive [A-24]; may need an explicit exception (only relevant if the optional Tier 2 extra is used) |
+| Q11 | Can a Home installation be borrowed for V21 (spare PC, or a Home VM once VMs are allowed)? | Proves the no-Pro requirement on real Home, not just with features off |
+| Q12 | Do her usual dev tools (Node, Rust, git, agent CLIs) run at Low integrity / in AppContainer? | Decides how much of Strict is usable for real work [A-13], [A-33] |
 
 ### 10.3 What the owner's report unlocks (if V1 and V2 confirm it)
 
@@ -498,9 +550,9 @@ from "maybe" to "planned":
 
 | If confirmed | Becomes available | Still gated by |
 |---|---|---|
-| Windows 11 **Pro** (V1) | Tier 2 Windows Sandbox (S4) and the `wsb` CLI if the build is 24H2 or later ([S2], [S5]); a persistent Hyper-V VM stays possible later ([S7]) but is still not chosen | V3 and V15 (gaming and anti-cheat with the Windows Sandbox feature on), Q10 (C: space cap) |
+| Windows 11 **Pro** (V1) | The *optional* Tier 2 Windows Sandbox extra on her PC (S4) and the `wsb` CLI if the build is 24H2 or later ([S2], [S5]). Not required: Tier 1 is built and tested as if Pro did not exist (V21) | V3 and V15 (gaming and anti-cheat with the Windows Sandbox feature on), Q10 (C: space cap) |
 | **iGPU** listed next to the RX 9060 XT (V2) | `gpu = igpu` default for Tier 1 (S3); a Tier 2 viewer or monitor driven by the iGPU | V8 (counters prove zero dGPU use by sandbox processes), Q8 (Vulkan/OpenCL preference), Q2 (reserved RAM size) |
-| Either one **not** confirmed | Tier 1 only (Home), or `gpu = none` / WARP for sandbox work (no iGPU); the rest of the design is unchanged | — |
+| Either one **not** confirmed | Tier 1 only (the design's baseline anyway), or `gpu = none` for sandbox work (no iGPU); nothing else changes | — |
 
 ## 11. Assumption register
 
@@ -533,17 +585,23 @@ from "maybe" to "planned":
 | A-25 | Running Tier 1 in a Session 0 non-interactive station adds no practical risk to services beyond what the user boundary already covers | S2 security review; S4U fallback |
 | A-26 | Owner-reported: the PC runs Windows 11 **Pro** (not verified; owner away from the PC) | V1, Q1 |
 | A-27 | Owner-reported: the 9600X **iGPU is enabled and working** alongside the RX 9060 XT (not verified) | V2, V8, Q2 |
+| A-28 | The broker (LocalSystem) can create and fully delete a throwaway account and its profile each session without residue beyond SID entries in ACLs it cleans up | V19 |
+| A-29 | Headless browsers and UI Automation work inside a non-interactive window station | S2b spike |
+| A-30 | WSL2's GPU projection can be turned off for a hardened profile | Only if the WSL2 extra is pursued |
+| A-31 | Memory Integrity and the vulnerable-driver blocklist are available on Home as on Pro | V1 on a Home install (Q11) |
+| A-32 | `-LocalUser`-scoped firewall rules match all traffic, including loopback, of processes running as the sandbox SIDs | V11 |
+| A-33 | Common dev tools tolerate deny-only group SIDs and Low integrity with a Low-labelled scratch dir | Q12, S2b |
 
 ## 12. Decisions taken by default (owner asked for decisions, not questions)
 
-1. Two tiers: **account sandbox by default**, Windows Sandbox for untrusted code and GUI automation.
-2. Hyper-V VM, WSL2, AppContainer-as-main-boundary and virtual displays **not chosen** now (§5.1).
+1. **No Windows Pro needed.** Tier 1 (Standard + Strict profiles) uses only features on every edition, including Home. Windows Sandbox and WSL2 are optional extras, detected at run time.
+2. Untrusted code goes to the **Strict profile** (throwaway account, Low integrity, read-only source, no network, no GPU) unless the owner chooses an available VM extra. Hyper-V VM, AppContainer-as-main-boundary and virtual displays **not chosen** now (§5.1).
 3. Broker is a **demand-start LocalSystem service**, the only privileged component; no resident service.
 4. T3 Code runs as `t3 serve` on **loopback**, viewed in the owner's browser; LAN/Tailscale/Connect off.
 5. T3 Code permission mode **Supervised** inside the sandbox (its default is Full access).
 6. Budgets: CPU 50 % (10 % gaming), RAM 4 GiB, 256 processes, Tier 2 4096 MB.
 7. GPU: iGPU by default, dGPU only by session grant and never in gaming mode; verified by counters.
-8. Network **off** by default; clipboard **off**; vGPU in Tier 2 **off**.
+8. Network **off** by default (per-account firewall rules); clipboard **off**; vGPU in Tier 2 **off**. Strict: CPU 25 %, RAM 2 GiB, network not grantable.
 9. Stop hotkey **Ctrl+Alt+Shift+X**; target ≤ 2 s; fail-closed on broker crash.
 10. Audit log hash-chained JSONL in `D:\LyfeOS\sandbox\audit`, 90 days / 100 MB.
 
@@ -587,3 +645,6 @@ All read 2026-12-20. Microsoft and vendor pages are primary sources.
 - [S34] VirtualDrivers Virtual-Display-Driver — https://github.com/VirtualDrivers/Virtual-Display-Driver
 - [S35] Impact of Session 0 isolation on services and drivers — https://learn.microsoft.com/en-us/previous-versions/windows/hardware/design/dn653293(v=vs.85)
 - [S36] Fast user switching — https://learn.microsoft.com/en-us/windows/win32/shell/fast-user-switching
+- [S37] Mandatory Integrity Control — https://learn.microsoft.com/en-us/windows/win32/secauthz/mandatory-integrity-control
+- [S38] New-NetFirewallRule (`-LocalUser`) — https://learn.microsoft.com/en-us/powershell/module/netsecurity/new-netfirewallrule
+- [S39] CreateRestrictedToken — https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-createrestrictedtoken
