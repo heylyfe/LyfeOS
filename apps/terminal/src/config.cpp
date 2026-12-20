@@ -1,0 +1,317 @@
+#include "terminal/config.h"
+
+#include "json.h"
+
+#include <fstream>
+#include <initializer_list>
+#include <string_view>
+#include <system_error>
+#include <utility>
+
+namespace terminal {
+namespace {
+
+using detail::Json;
+
+const Json& required(const Json::Object& object, const char* key)
+{
+    const auto iterator = object.find(key);
+    if (iterator == object.end()) {
+        fail("missing_field", std::string("missing configuration field: ") + key);
+    }
+    return iterator->second;
+}
+
+const Json* optional(const Json::Object& object, const std::string& key) noexcept
+{
+    const auto iterator = object.find(key);
+    return iterator == object.end() ? nullptr : &iterator->second;
+}
+
+void allow_fields(const Json::Object& object, std::initializer_list<std::string_view> fields)
+{
+    for (const auto& entry : object) {
+        bool allowed = false;
+        for (const auto field : fields) {
+            if (entry.first == field) {
+                allowed = true;
+                break;
+            }
+        }
+        if (!allowed) {
+            fail("unknown_field", "unknown configuration field: " + entry.first);
+        }
+    }
+}
+
+std::string string_field(const Json::Object& object, const char* key)
+{
+    return required(object, key).as_string();
+}
+
+std::string optional_string(const Json::Object& object, const std::string& key, const std::string& fallback = {})
+{
+    const auto* value = optional(object, key);
+    return value == nullptr ? fallback : value->as_string();
+}
+
+Environment parse_environment(const Json::Object& object, const std::string& key)
+{
+    Environment environment;
+    const auto* value = optional(object, key);
+    if (value == nullptr) {
+        return environment;
+    }
+    for (const auto& entry : value->as_object()) {
+        if (!environment.emplace(entry.first, entry.second.as_string()).second) {
+            fail("duplicate_environment_name", "duplicate environment name: " + entry.first);
+        }
+    }
+    return environment;
+}
+
+Json environment_json(const Environment& environment)
+{
+    auto result = Json::object();
+    for (const auto& entry : environment) {
+        result.as_object().emplace(entry.first, Json(entry.second));
+    }
+    return result;
+}
+
+Profile parse_profile(const Json& value)
+{
+    const auto& object = value.as_object();
+    allow_fields(object, { "id", "name", "kind", "command", "windows_terminal_profile", "environment" });
+    Profile profile;
+    profile.id = string_field(object, "id");
+    profile.name = string_field(object, "name");
+    profile.kind = profile_kind_from_string(string_field(object, "kind"));
+    const auto& command = required(object, "command");
+    for (const auto& argument : command.as_array()) {
+        profile.command.push_back(argument.as_string());
+    }
+    profile.windows_terminal_profile = optional_string(object, "windows_terminal_profile");
+    profile.environment = parse_environment(object, "environment");
+    return profile;
+}
+
+Json profile_json(const Profile& profile)
+{
+    auto result = Json::object();
+    auto& object = result.as_object();
+    object.emplace("id", Json(profile.id));
+    object.emplace("name", Json(profile.name));
+    object.emplace("kind", Json(std::string(to_string(profile.kind))));
+    auto command = Json::array();
+    for (const auto& argument : profile.command) {
+        command.as_array().emplace_back(argument);
+    }
+    object.emplace("command", std::move(command));
+    object.emplace("windows_terminal_profile", Json(profile.windows_terminal_profile));
+    object.emplace("environment", environment_json(profile.environment));
+    return result;
+}
+
+Session parse_session(const Json& value)
+{
+    const auto& object = value.as_object();
+    allow_fields(object, { "id", "name", "profile_id", "working_directory", "environment" });
+    Session session;
+    session.id = string_field(object, "id");
+    session.name = string_field(object, "name");
+    session.profile_id = string_field(object, "profile_id");
+    session.working_directory = string_field(object, "working_directory");
+    session.environment = parse_environment(object, "environment");
+    return session;
+}
+
+Json session_json(const Session& session)
+{
+    auto result = Json::object();
+    auto& object = result.as_object();
+    object.emplace("id", Json(session.id));
+    object.emplace("name", Json(session.name));
+    object.emplace("profile_id", Json(session.profile_id));
+    object.emplace("working_directory", Json(session.working_directory));
+    object.emplace("environment", environment_json(session.environment));
+    return result;
+}
+
+Project parse_project(const Json& value)
+{
+    const auto& object = value.as_object();
+    allow_fields(object, { "id", "name", "root", "sessions" });
+    Project project;
+    project.id = string_field(object, "id");
+    project.name = string_field(object, "name");
+    project.root = string_field(object, "root");
+    const auto& sessions = required(object, "sessions");
+    for (const auto& session : sessions.as_array()) {
+        project.sessions.push_back(parse_session(session));
+    }
+    return project;
+}
+
+Json project_json(const Project& project)
+{
+    auto result = Json::object();
+    auto& object = result.as_object();
+    object.emplace("id", Json(project.id));
+    object.emplace("name", Json(project.name));
+    object.emplace("root", Json(project.root));
+    auto sessions = Json::array();
+    for (const auto& session : project.sessions) {
+        sessions.as_array().push_back(session_json(session));
+    }
+    object.emplace("sessions", std::move(sessions));
+    return result;
+}
+
+Settings parse_settings(const Json::Object& root)
+{
+    Settings settings;
+    const auto* value = optional(root, "settings");
+    if (value == nullptr) {
+        return settings;
+    }
+    const auto& object = value->as_object();
+    allow_fields(object, { "prefer_windows_terminal", "windows_terminal_executable", "environment" });
+    if (const auto* preference = optional(object, "prefer_windows_terminal")) {
+        settings.prefer_windows_terminal = preference->as_bool();
+    }
+    settings.windows_terminal_executable = optional_string(object, "windows_terminal_executable");
+    settings.environment = parse_environment(object, "environment");
+    return settings;
+}
+
+Json settings_json(const Settings& settings)
+{
+    auto result = Json::object();
+    auto& object = result.as_object();
+    object.emplace("prefer_windows_terminal", Json(settings.prefer_windows_terminal));
+    object.emplace("windows_terminal_executable", Json(settings.windows_terminal_executable));
+    object.emplace("environment", environment_json(settings.environment));
+    return result;
+}
+
+}
+
+Configuration parse_configuration(const std::string& json)
+{
+    const auto root = detail::parse_json(json);
+    const auto& object = root.as_object();
+    allow_fields(object, { "version", "settings", "profiles", "projects" });
+    Configuration configuration;
+    const auto version = required(object, "version").as_number();
+    if (version < 0 || version > 0x7fffffff) {
+        fail("unsupported_version", "configuration version is out of range");
+    }
+    configuration.version = static_cast<int>(version);
+    configuration.settings = parse_settings(object);
+    const auto& profiles = required(object, "profiles");
+    for (const auto& profile : profiles.as_array()) {
+        configuration.profiles.push_back(parse_profile(profile));
+    }
+    const auto& projects = required(object, "projects");
+    for (const auto& project : projects.as_array()) {
+        configuration.projects.push_back(parse_project(project));
+    }
+    validate_configuration(configuration);
+    return configuration;
+}
+
+std::string serialize_configuration(const Configuration& configuration)
+{
+    validate_configuration(configuration);
+    auto root = Json::object();
+    auto& object = root.as_object();
+    object.emplace("version", Json(static_cast<std::int64_t>(configuration.version)));
+    object.emplace("settings", settings_json(configuration.settings));
+    auto profiles = Json::array();
+    for (const auto& profile : configuration.profiles) {
+        profiles.as_array().push_back(profile_json(profile));
+    }
+    object.emplace("profiles", std::move(profiles));
+    auto projects = Json::array();
+    for (const auto& project : configuration.projects) {
+        projects.as_array().push_back(project_json(project));
+    }
+    object.emplace("projects", std::move(projects));
+    auto result = detail::stringify_json(root);
+    result.push_back('\n');
+    return result;
+}
+
+FileConfigStore::FileConfigStore(std::filesystem::path path) : path_(std::move(path))
+{
+    if (path_.empty()) {
+        fail("invalid_config_path", "configuration path must not be empty");
+    }
+}
+
+Configuration FileConfigStore::load() const
+{
+    std::ifstream stream(path_, std::ios::binary);
+    if (!stream) {
+        fail("config_open_failed", "cannot open configuration: " + path_.string());
+    }
+    constexpr std::size_t maximum_size = 1024 * 1024;
+    std::string content;
+    char buffer[4096];
+    while (stream) {
+        stream.read(buffer, sizeof(buffer));
+        const auto count = stream.gcount();
+        if (count > 0) {
+            content.append(buffer, static_cast<std::size_t>(count));
+        }
+        if (content.size() > maximum_size) {
+            fail("config_too_large", "configuration exceeds 1 MiB");
+        }
+    }
+    if (!stream.eof()) {
+        fail("config_read_failed", "cannot read configuration: " + path_.string());
+    }
+    return parse_configuration(content);
+}
+
+void FileConfigStore::save(const Configuration& configuration) const
+{
+    const auto content = serialize_configuration(configuration);
+    std::error_code error;
+    const auto parent = path_.parent_path();
+    if (!parent.empty()) {
+        std::filesystem::create_directories(parent, error);
+        if (error) {
+            fail("config_directory_failed", "cannot create configuration directory: " + error.message());
+        }
+    }
+    auto temporary = path_;
+    temporary += ".tmp";
+    {
+        std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
+        if (!stream) {
+            fail("config_open_failed", "cannot open temporary configuration: " + temporary.string());
+        }
+        stream.write(content.data(), static_cast<std::streamsize>(content.size()));
+        stream.flush();
+        if (!stream) {
+            stream.close();
+            std::filesystem::remove(temporary, error);
+            fail("config_write_failed", "cannot write temporary configuration: " + temporary.string());
+        }
+    }
+    std::filesystem::rename(temporary, path_, error);
+    if (error) {
+        std::error_code remove_error;
+        std::filesystem::remove(temporary, remove_error);
+        fail("config_replace_failed", "cannot replace configuration: " + error.message());
+    }
+}
+
+const std::filesystem::path& FileConfigStore::path() const noexcept
+{
+    return path_;
+}
+
+}
