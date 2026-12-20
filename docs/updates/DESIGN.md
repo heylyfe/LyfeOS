@@ -2,97 +2,91 @@
 
 ## Scope and trust boundaries
 
-The updater core updates one app-owned installation without elevation. It does not update Windows, drivers, Store apps, firmware, Secure Boot, TPM, Defender, or other security components. Windows Update, Store policy, SmartScreen, Defender, Authenticode, and application control remain enabled and authoritative. An updater signature supplements rather than replaces those protections.
+The updater updates one app-owned installation without elevation. It does not update Windows, drivers, Store apps, firmware, Secure Boot, TPM, Defender, or other security components. Windows Update, Store policy, SmartScreen, Defender, Authenticode, and application control remain enabled and authoritative. Updater signatures supplement rather than replace those protections.
 
-The core is a Rust library, not a service or UI. An embedding app supplies an HTTPS `ReleaseSource`, a pinned Ed25519 verifying key, and an installer-provisioned current release. The private signing key must remain in an offline or appropriately protected release-signing system. No private keys, public keys, signatures, release payloads, or binaries are stored in Git. Tests generate keys and fake releases only in temporary directories at runtime.
+The core is a Rust library, not a service or GUI. An embedding app supplies HTTPS transport, verifying configuration, consent UI, health checks, and scheduling. Private keys and release binaries are not stored in Git. Tests generate keys and fake releases only in temporary directories at runtime.
 
-Ed25519 authenticates the application name, semantic version, file URLs, sizes, and SHA-256 hashes. SHA-256 detects accidental or malicious payload changes. HTTPS is required for every downloaded URL; credentials in URLs are rejected. The installation state, release, and staging directories must be on one volume and protected by ACLs so unprivileged users cannot replace payloads or verifying configuration. The core rejects symlinks in managed payload and state entries but does not replace local ACL administration.
+Ed25519 authenticates release manifests, delta sidecars, release indexes, and key rings. SHA-256 authenticates complete files and individual chunks. HTTPS is required for manifest, index, sidecar, notes, chunk, and full-download URLs; URL credentials are rejected. Managed directories must be on one volume and protected by ACLs. Symlinks and path traversal are rejected.
 
-## Signed manifest format
+## Signed artifacts
 
-`app-release-v1` uses compact, canonical JSON. Struct field order is fixed, object keys are not arbitrary, unknown fields are rejected, file entries are strictly sorted by path, hashes and signatures are lowercase hex, and the signed bytes are the canonical serialization of the `manifest` object. The envelope itself must also have a unique canonical serialization.
+`app-release-v1` remains the canonical full-release manifest. It authenticates application, semantic version, file paths, HTTPS URLs, sizes, and whole-file SHA-256 hashes. The envelope and manifest have unique compact JSON serializations, unknown fields are rejected, and files are strictly sorted.
 
-The following schematic envelope shows the field layout; angle-bracket values are placeholders, not key material or valid signatures:
+Three versioned sidecars add functionality without silently changing that manifest:
 
-```json
-{
-  "manifest": {
-    "format": "app-release-v1",
-    "application": "Example",
-    "version": "2.0.0",
-    "files": [
-      {
-        "path": "bin/example.exe",
-        "url": "https://releases.example.test/2.0.0/bin/example.exe",
-        "size": 12345,
-        "sha256": "<64 lowercase hex characters>"
-      }
-    ]
-  },
-  "signature": "<128 lowercase hex characters>"
-}
-```
+- `app-delta-v1` signs chunk parameters and per-chunk offset, length, URL, and SHA-256. `verify_delta` also requires the sidecar’s release ID, application, version, file set, sizes, whole-file hashes, and URLs to match the verified full release. See [DELTA-RESEARCH.md](DELTA-RESEARCH.md).
+- `app-release-index-v1` signs stable/beta candidates and a nonzero sequence. `verify_release_index` validates canonical JSON, signatures, sorting, and HTTPS URLs. The embedding app must persist the highest accepted sequence and reject replayed indexes.
+- `app-key-ring-v1` signs rotation state, release-key status, and a monotonic sequence. Normal rings require the current rotation key; emergency rings require the pinned offline recovery key. See [SIGNING.md](SIGNING.md).
 
-The signature covers only the canonical `manifest` bytes. The signature is a sibling of `manifest`, not a manifest field.
+These APIs are portable verification and planning boundaries. The existing `Updater` still accepts one pinned `VerifyingKey`; dynamic key-ring selection and signed-index retrieval must be wired into the embedding application before those features are considered active.
 
-Validation rejects empty file sets, more than 4096 files, manifests over 1 MiB, duplicate or unsorted paths, absolute paths, parent traversal, backslashes, Windows device names, alternate data stream syntax, non-HTTPS URLs, URL credentials, invalid semantic versions, wrong applications, malformed hashes, and invalid signatures. Payload paths are resolved only beneath the staged payload directory. Downloads larger than the signed size are rejected, and shorter responses fail size verification even when the transport reports success.
+## Channels and Settings
 
-## On-disk layout
+Settings registers these app-preference keys through `UpdaterSettingsProvider`:
 
-```text
-<state-root>/
-  current.json                 atomically replaced activation pointer
-  releases/
-    <sha256-of-canonical-manifest>/
-      release.json             canonical signed envelope
-      payload/                 immutable verified files
-  staging/
-    <unique-operation>/        incomplete downloads; never active
-  data/                        app user data; updater never writes here
-```
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `updates.channel` | `stable` | `stable`, `beta`, or `pinned` |
+| `updates.pinned_version` | empty | Exact semantic version required by the pinned choice |
+| `updates.automatic` | `false` | Automatic updates are opt-in |
 
-The release ID is the SHA-256 digest of the canonical manifest, not a user-supplied path. `current.json` contains only the format and release ID; it does not assert a version. Version and status reports come from a signed manifest whose signature, release ID, complete file set, sizes, and hashes have just been verified.
+`SettingsChannel` reads the typed store. `save_channel_preference` writes a new pin before selecting pinned mode, and selects stable/beta before clearing an old pin, so a failed second write cannot silently select an unintended channel. Stable selects the highest non-prerelease stable candidate, beta selects the highest signed candidate, and pinned requires exactly one candidate with the exact requested semver. `CHANNEL_MENU` and `render_channel_menu` provide clear labels and descriptions for Stable, Beta, and Pinned version.
 
-Release directories are immutable and retained. The core removes only its own incomplete staging directories and temporary pointer files. It never prunes releases automatically, so retention policy must preserve at least the active and previous successful releases. The `data` directory is outside every rename, verification, and cleanup operation.
+The menu renderer is a platform-neutral text model, not a completed Windows UI. Accessible UI, screenshots, keyboard behavior, and screen-reader testing remain integration work.
 
-## Download, activation, and rollback
+## Scheduling safety
 
-1. Inspect the active release and verify its signed manifest and complete payload.
-2. Download the envelope through `ReleaseSource` into a bounded memory writer, then parse and verify it. Reject downgrades and releases for another application.
-3. Create a unique staging directory on the state volume. Download each file to a separate `.part` location while counting bytes and computing SHA-256. Sync each completed file, enforce its signed size and hash, and move it into the staged payload.
-4. Re-read the staged envelope and recursively verify the complete payload. Missing files, extra files, symlinks, size changes, and hash changes fail verification.
-5. Rename the staged directory to its immutable release ID. Write and sync a temporary `current.json`, then atomically replace the active pointer. Linux uses `rename`; Windows uses `ReplaceFileW` with write-through, with `MoveFileExW` only when no current file exists.
-6. Re-read `current.json` and verify the now-active release. Report `Updated` only when its release ID and semantic version match the verified target.
+`UpdateScheduler` asks `GamingMode` and `MeteredNetwork` immediately before an automatic attempt. `PolicyEngine` supplies gaming state through the Resource Engine adapter. `NetworkDiagnostics::Snapshot` now carries `MeteredStatus::{Metered, Unmetered, Unknown}` through the Network adapter.
 
-Only the pointer is activated, so observers see either the complete old release or the complete new release, never a mixture of payload files. A process crash can leave orphan staging data or an inactive new release, but cannot expose a partial payload as current. Startup status must call `inspect`; orphan staging is not considered active. The core does not automatically roll back on startup. For explicit recovery, `rollback_to` accepts a retained release ID, verifies that release before activation, and repeats the complete verification afterward.
+The scheduler allows an attempt only when Resource Engine reports a known non-gaming state and Network reports a known unmetered state. Gaming, metered networking, missing samples, and adapter errors all defer the attempt. Automatic scheduling must evaluate again before every retry; a previous allowance is not cached as permission.
 
-On activation or post-activation verification failure, rollback writes a pointer to the previous release and atomically replaces `current.json`. It then re-reads the pointer, verifies the previous signature and release ID, recursively checks every payload file, and confirms the previous version. Only that successful check permits a `RolledBack` report. If pointer replacement or any subsequent verification fails, the report is `Failed`, not `RolledBack`; any reported active version comes from a fresh successful inspection.
+`WindowsDiagnostics` currently reports `MeteredStatus::Unknown` because it does not collect connection-cost data. Automatic updates therefore fail closed on Windows until a real supported metered-data source is implemented and tested. The low-level `Updater::update` API is not a scheduler; service code must not call it for automatic work without this gate and the `updates.automatic` opt-in.
 
-## Status model
+## Download, delta, and resume
 
-| Status | Meaning |
-| --- | --- |
-| `Updated` | The target release is active and passed full post-activation verification. |
-| `Unchanged` | No activation occurred, or the target was not newer, and a fresh inspection verified the original release. |
-| `RolledBack` | Activation was attempted, and the previous release passed full verification after restoration. |
-| `Failed` | The active state is unknown, changed unexpectedly, or rollback did not complete verification. |
+The existing full path inspects the active release, verifies the target manifest, downloads files into same-volume staging, verifies every size and hash, recursively checks the complete payload, and only then activates it.
 
-Reports also include the failure stage (`Check`, `Download`, `Verify`, `Activate`, `Rollback`, or `Complete`), an optional target version, and an optional freshly verified active state. Progress events distinguish manifest verification, file download, file verification, activation, and rollback. No event or report treats a requested version as installed merely because a download or rename returned successfully.
+The portable delta API adds:
 
-## Transport and platform integration
+1. Signed sidecar verification bound to the full release.
+2. Deterministic content-defined chunks and old/new chunk matching by length and SHA-256.
+3. Whole-file reuse only after actual old-data hash verification.
+4. Range downloads only for missing chunks, with per-chunk size and hash checks.
+5. A cache keyed by chunk hash; every hit is re-read and re-verified, corrupt entries are discarded, and incomplete `.part` files are never trusted.
+6. Resume at completed-chunk/file granularity: existing outputs are skipped only after their signed size and whole-file hash pass; invalid outputs are rejected rather than overwritten.
+7. Bounded retries and verified full-file fallback. Assembly verifies the complete file before atomic output rename. The caller must choose the full release when a sidecar is absent or invalid.
 
-`ReleaseSource` is deliberately transport-neutral so the core can be tested without network access. The production adapter must provide HTTPS with platform certificate validation, timeouts, bounded responses, redirect validation, and sanitized errors. It must not disable certificate checks, proxy authentication, Defender, SmartScreen, or application control. File URLs and the manifest URL are validated as HTTPS before the source is called.
+The delta engine is not yet selected by `Updater::update`. Its current `OldFile` interface is memory-backed for tests, so production streaming, cache-size limits, free-space checks, and service integration are required before enabling it for large apps. Full download remains the default and fallback. No bandwidth or memory savings are claimed without measurements.
 
-The Windows build uses supported file APIs and requires no administrator privileges for an app-owned per-user installation. Machine-wide installations must use their normal authenticated installer and ACL model. This core does not bypass Windows Update or any security boundary.
+## Release-note consent
+
+A release can include the reserved signed payload file `updater/release-notes.txt`. Before staging, the updater downloads only that file, enforces its signed size and SHA-256, and parses at most five plain-text lines (4 KiB and 1000 characters total). `UpdateConsent` receives the verified notes before any payload staging or activation.
+
+`NoopConsent` accepts legacy releases without notes and declines releases with notes until an embedding app supplies a reviewer. Accepting and declining are tested, as is tampered-note rejection. The trait is the UI boundary; no consent dialog is claimed to exist.
+
+## Activation, health, rollback, and retention
+
+Activation still atomically replaces only `current.json`; observers see the complete old or new immutable release. After activation, the core re-reads and verifies the target, then calls the configured `HealthCheck`.
+
+A health-check error enters the existing rollback path. Rollback restores the previous pointer and re-verifies the previous signature, release ID, complete payload, and version before reporting `RolledBack`. `PayloadHealth` is only the default no-additional-check implementation; application launch and runtime health require an injected adapter and physical testing.
+
+After a healthy activation, `apply_retention` runs with the default policy of two versions and a 4 GiB reported cap. Active and previous releases are always protected, even when their combined size exceeds the cap; the report includes `over_cap_bytes` rather than deleting rollback safety. Older releases are removed only after the complete plan and every path are validated. Corrupt metadata or an invalid plan defers cleanup and adds a warning to the update report. User data is never in the retention path.
+
+## Status and evidence
+
+`Updated` requires post-activation payload verification and the configured health check. `Unchanged` requires a fresh inspection of the original release. `RolledBack` requires full verification after restoration. `Failed` means active state is unknown, changed unexpectedly, or rollback did not verify. Retention warnings do not convert a healthy update into a false rollback claim.
+
+Linux tests use runtime-generated keys and fakes for signed manifests, indexes, delta sidecars, key rings, transport, range requests, cache corruption, scheduling, consent, health, and retention. MSVC commands are compile-checks only. Physical Windows 11, real metered-network, gaming, antivirus, PowerShell, and owner acceptance results are not claimed without executing them.
 
 ## Verification
-
-Linux tests use runtime-generated Ed25519 keys and fake HTTPS releases. They cover successful update, accurate version inspection, automatic and explicit rollback, tampered manifests, truncated downloads, injected activation failures, rollback verification failure, downgrade rejection, payload traversal, extra payload detection, transport failure, and user-data preservation.
 
 ```sh
 cargo test --manifest-path apps/updater/Cargo.toml
 cargo clippy --manifest-path apps/updater/Cargo.toml --all-targets -- -D warnings
 cargo check --manifest-path apps/updater/Cargo.toml --target x86_64-pc-windows-msvc --all-targets
+cargo test --manifest-path apps/settings/Cargo.toml
+cargo test --manifest-path apps/network/Cargo.toml
+cargo test --manifest-path apps/resource-engine/Cargo.toml
 ```
 
-The MSVC command is a compile-check, not a substitute for running failure-injection and antivirus compatibility tests on Windows 11. `Cargo.lock` pins the dependency graph. Direct dependency metadata identifies `ed25519-dalek` as BSD-3-Clause and the other direct dependencies as MIT OR Apache-2.0. Transitive licenses, notices, and security advisories must be reviewed again before release packaging. No dependency supplies updater signatures or trusted keys.
+See [WINDOWS-CHECKLIST.md](WINDOWS-CHECKLIST.md) and [ADVANCED-CHECKLIST.md](ADVANCED-CHECKLIST.md) for owner-executed tests. All advanced owner checks remain unchecked until the integrated UI, service, transport, and real metered-data source exist.

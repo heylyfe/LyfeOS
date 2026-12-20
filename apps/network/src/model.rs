@@ -2,12 +2,21 @@ use std::error::Error;
 use std::fmt;
 use std::net::IpAddr;
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum MeteredStatus {
+    Metered,
+    Unmetered,
+    #[default]
+    Unknown,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
     pub adapters: Vec<Adapter>,
     pub connectivity: Connectivity,
     pub dns: DnsProbe,
     pub issues: Vec<CollectionIssue>,
+    pub metered: MeteredStatus,
 }
 
 impl Snapshot {
@@ -17,7 +26,13 @@ impl Snapshot {
             connectivity,
             dns,
             issues: Vec::new(),
+            metered: MeteredStatus::Unknown,
         }
+    }
+
+    pub fn with_metered(mut self, metered: MeteredStatus) -> Self {
+        self.metered = metered;
+        self
     }
 }
 

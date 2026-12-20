@@ -56,6 +56,12 @@ pub enum UpdateError {
     },
     #[error("payload set differs from the manifest: {0}")]
     PayloadSet(String),
+    #[error("post-update health check failed: {0}")]
+    HealthCheck(String),
+    #[error("release-note consent failed: {0}")]
+    Consent(String),
+    #[error("retention failed: {0}")]
+    Retention(String),
     #[error("atomic swap failed: {0}")]
     Swap(#[source] io::Error),
 }
