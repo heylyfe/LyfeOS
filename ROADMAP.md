@@ -131,10 +131,13 @@ Research inputs, not approved requirements: five performance profiles, Control C
 | Design tokens | `crates/design-tokens` | P0 | JSON + Rust tokens, WCAG-checked themes |
 | UI framework evaluation | `docs/design/UI-FRAMEWORK-EVALUATION.md` | P0 | Evaluation only; no stack chosen yet |
 | Explorer, Search, Storage | `apps/explorer`, `apps/search`, `apps/storage` | P1 | Working Windows prototypes with tests |
+| Settings | `apps/settings`, `docs/settings/SPEC.md` | P1 | Typed, reversible settings core with safety policy; no registry or Windows security backend yet |
 | Archive | `apps/archive` | P2 | Safe extraction and integrity library |
 | Preview | `apps/preview` | P2 | Bounded, non-executing preview library |
 | Clipboard | `apps/clipboard` | P2 | Local history with sensitive-data exclusions, popup, pins, shared theming |
 | Packages | `docs/packages/`, `apps/packages` | P2 | Spec, research, WinGet source adapter, refresh cache, update checks with dry-run plans, read-only performance benchmark (`apps/packages-bench`) |
-| Resource Engine | `docs/resource-engine/DESIGN.md`, `apps/resource-engine` | P4 | Design, deterministic policy core (replay tests) and a bench that records Windows signals and replays them; directives are never executed |
+| Resource Engine | `docs/resource-engine/DESIGN.md`, `apps/resource-engine`, `apps/resource-engine-bench`, `apps/resource-engine-jarvis` | P4 | Design, deterministic policy core (replay tests) and a bench that records Windows signals and replays them (directives never executed), and an adapter that gates JARVIS model residency |
+| Automation | `apps/automation`, `docs/automation/DESIGN.md` | P3 | Headless core: approved, finite plans only; no OS actions, triggers or JARVIS link yet |
+| Updates | `apps/updater`, `docs/updates/DESIGN.md` | P4 | Signed (Ed25519) app-only updater core with verified rollback; no keys or releases in Git |
 | JARVIS Core, Voice, bridge | `apps/jarvis`, `services/voice*`, `apps/jarvis-voice-bridge` | P3 (active by owner decision) | Prototypes; GPL eSpeak stays in a separate worker process |
 
