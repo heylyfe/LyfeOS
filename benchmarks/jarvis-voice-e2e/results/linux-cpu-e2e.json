@@ -6,8 +6,17 @@
   "asr_worker": "tinyasr-worker (voice-tinyasr 0.1.0, tinyasr 0.1.0), finished_recording decoder, explicit en/fr routing",
   "tts_worker": "espeak-ng-worker (voice-espeak 0.1.0, espeak-ng crate 0.3.0, bundled en/fr data)",
   "tools_visible": false,
-  "peak_rss_note": "50 ms ps sampler summing RSS of llama-server + tinyasr-worker + espeak-ng-worker (espeak name truncated by ps in this run, so its ~8 MB is not counted); can double-count shared pages and miss short peaks; en-6930 sample lost (overwritten by the no-language run in this script revision; fixed since)",
   "reply_asr_note": "rough intelligibility back-check: same TinyASR worker in streaming one-shot mode on the eSpeak reply WAV; returned text for 3/8 and an empty-transcript error for 5/8; not a quality metric",
+  "negative_no_language_hint": {
+    "input": "en-6930-75918-0000.flac",
+    "exit": 1,
+    "stderr": "jarvis-voice-e2e: A supported final transcript language is required (language_required)"
+  },
+  "merged_heads": {
+    "core_pr13": "6b6ef4e",
+    "voice_pr14": "a21982a"
+  },
+  "peak_rss_note": "50 ms ps sampler summing RSS of llama-server + tinyasr-worker + espeak-ng-worker (ps comm name espeak-ng-worke); can double-count shared pages and miss short peaks",
   "turns": [
     {
       "input": "en-1580-141083-0051.flac",
@@ -15,174 +24,169 @@
       "asr": "Only for a minute or so...",
       "route": "Model",
       "status": "NoAction",
-      "reply": "Understood. I'll keep things brief for the next few minutes.",
-      "chunks": 18,
-      "speech_ms": 3585.25,
+      "reply": "I'm here. Just waiting.",
+      "chunks": 10,
+      "speech_ms": 1853.625,
       "t": {
-        "asr_finish_ms": 91.405388,
-        "asr_push_ms": 12.281749,
-        "asr_start_ms": 368.657396,
-        "core_turn_ms": 4222.004205,
-        "end_to_end_ms": 4719.469539000001,
-        "tts_first_chunk_ms": 17.703703,
-        "tts_total_ms": 25.117175
+        "asr_finish_ms": 80.878723,
+        "asr_push_ms": 12.282,
+        "asr_start_ms": 2678.646357,
+        "core_turn_ms": 4282.145044,
+        "end_to_end_ms": 7070.154168,
+        "tts_first_chunk_ms": 14.625905999999999,
+        "tts_total_ms": 16.198558
       },
-      "reply_asr": "tinyasr-worker: speech recognition: provider produced an empty final transcript",
-      "peak_rss_kib": 2288444
+      "reply_asr": "I hear not waiting...",
+      "peak_rss_kib": 2283332
     },
     {
       "input": "en-260-123288-0018.flac",
       "lang": "en",
       "asr": "The raft bears on still to the southeast.",
       "route": "Model",
-      "status": "Completed",
-      "reply": "The sentence 'The raft bears on still to the southeast.' appears to contain a grammatical error or unclear phrasing. It likely means: \"The raft is bearing (or rests) on the still water toward the southeast.\" If you intended something else, please clarify.",
-      "chunks": 72,
-      "speech_ms": 14250.125,
+      "status": "NoAction",
+      "reply": "No action needed.",
+      "chunks": 7,
+      "speech_ms": 1298.6875,
       "t": {
-        "asr_finish_ms": 134.84748299999998,
-        "asr_push_ms": 22.139039,
-        "asr_start_ms": 517.131923,
-        "core_turn_ms": 7718.358404,
-        "end_to_end_ms": 8448.850646,
-        "tts_first_chunk_ms": 31.924768999999998,
-        "tts_total_ms": 56.371143
+        "asr_finish_ms": 126.767775,
+        "asr_push_ms": 20.676485000000003,
+        "asr_start_ms": 573.923695,
+        "core_turn_ms": 2851.738557,
+        "end_to_end_ms": 3589.047915,
+        "tts_first_chunk_ms": 15.143139999999999,
+        "tts_total_ms": 15.939462
       },
       "reply_asr": "tinyasr-worker: speech recognition: provider produced an empty final transcript",
-      "peak_rss_kib": 2288552
+      "peak_rss_kib": 2305284
     },
     {
       "input": "en-6930-75918-0000.flac",
       "lang": "en",
       "asr": "Concord returned to its place amidst the tents.",
       "route": "Model",
-      "status": "Completed",
-      "reply": "Concord has returned to its original location, surrounded by tents.",
-      "chunks": 21,
-      "speech_ms": 4117.5625,
+      "status": "NoAction",
+      "reply": "I have no actionable intent here. The input is a statement about Concord returning to its place amidst the tents, which doesn't require any tool or specific response.",
+      "chunks": 48,
+      "speech_ms": 9549.75,
       "t": {
-        "asr_finish_ms": 122.291332,
-        "asr_push_ms": 28.0236,
-        "asr_start_ms": 386.895926,
-        "core_turn_ms": 4358.754504,
-        "end_to_end_ms": 4917.192370999999,
-        "tts_first_chunk_ms": 17.95778,
-        "tts_total_ms": 21.224756
+        "asr_finish_ms": 180.66557699999998,
+        "asr_push_ms": 26.462134,
+        "asr_start_ms": 404.562829,
+        "core_turn_ms": 5567.6221860000005,
+        "end_to_end_ms": 6219.579434,
+        "tts_first_chunk_ms": 24.273798,
+        "tts_total_ms": 40.264137999999996
       },
-      "reply_asr": "Control the return to its surrounding.",
-      "peak_rss_kib": null
+      "reply_asr": "The input in a statement about returns which.",
+      "peak_rss_kib": 2310640
     },
     {
       "input": "en-8455-210777-0029.flac",
       "lang": "en",
       "asr": "Thinking of all this, I went to sleep.",
       "route": "Model",
-      "status": "Completed",
-      "reply": "Good night! Hope you have a restful sleep and feel well tomorrow.",
-      "chunks": 20,
-      "speech_ms": 3847.4375,
+      "status": "NoAction",
+      "reply": "Sleep well!",
+      "chunks": 5,
+      "speech_ms": 943.625,
       "t": {
-        "asr_finish_ms": 95.493702,
-        "asr_push_ms": 24.563998,
-        "asr_start_ms": 455.354903,
-        "core_turn_ms": 4098.493933000001,
-        "end_to_end_ms": 4716.348084,
-        "tts_first_chunk_ms": 35.187441,
-        "tts_total_ms": 42.438705999999996
+        "asr_finish_ms": 112.652986,
+        "asr_push_ms": 20.740331,
+        "asr_start_ms": 398.537245,
+        "core_turn_ms": 2763.044061,
+        "end_to_end_ms": 3317.213197,
+        "tts_first_chunk_ms": 21.520793,
+        "tts_total_ms": 22.235138000000003
       },
       "reply_asr": "tinyasr-worker: speech recognition: provider produced an empty final transcript",
-      "peak_rss_kib": 2288444
+      "peak_rss_kib": 2283568
     },
     {
       "input": "fr-1406_1028_000000.opus",
       "lang": "fr",
       "asr": "Pendant le second siècle Je fis serment d'ouvrir tous les trésors de la terre à quiconque me mettrait en liberté. Mais je ne suis pas plus heureux. Dans le troisième, je promis de faire puissant monarque, mon libérateur, d'être toujours près de lui en esprit.",
       "route": "Model",
-      "status": "Completed",
-      "reply": "Votre passage évoque un ancien serment de liberté et l'ambition personnelle du IIIe siècle. Il semble que vous cherchiez à partager une histoire ou un texte historique. Pourriez-vous me donner plus de contexte sur ce qu'il faut faire avec cette information ? Par exemple, souhaitez‑vous que je rédige une continuation, que j'identifie le personnage, ou que je vous aide à analyser le serment et ses implications ?",
-      "chunks": 100,
-      "speech_ms": 19902.5,
+      "status": "NoAction",
+      "reply": "I am JARVIS and I do not have a memory or context to interpret this statement. Please provide more details about what you need.",
+      "chunks": 34,
+      "speech_ms": 6604.0,
       "t": {
-        "asr_finish_ms": 210.230585,
-        "asr_push_ms": 428.17988,
-        "asr_start_ms": 360.348309,
-        "core_turn_ms": 9475.989972000001,
-        "end_to_end_ms": 10538.817938999999,
-        "tts_first_chunk_ms": 28.377676,
-        "tts_total_ms": 64.062537
+        "asr_finish_ms": 235.338416,
+        "asr_push_ms": 445.17069599999996,
+        "asr_start_ms": 387.79884599999997,
+        "core_turn_ms": 6279.85611,
+        "end_to_end_ms": 7404.958909,
+        "tts_first_chunk_ms": 48.697754,
+        "tts_total_ms": 56.787984
       },
       "reply_asr": "tinyasr-worker: speech recognition: provider produced an empty final transcript",
-      "peak_rss_kib": 2314008
+      "peak_rss_kib": 2305820
     },
     {
       "input": "fr-1406_1028_000019.opus",
       "lang": "fr",
       "asr": "Charia Rico Senti. Isheir Hazad, reprenant son discours poursuivi de cette manière. Histoire du pêcheur.",
       "route": "Model",
-      "status": "Completed",
-      "reply": "Bonjour Charia Rico Senti. Je suis désolé, mais je ne peux pas trouver d'informations sur l'histoire du pêcheur ou le discours de votre personne dans mes données actuelles. Pourriez-vous préciser le contexte ou fournir plus de détails ?",
-      "chunks": 57,
-      "speech_ms": 11217.9375,
+      "status": "NoAction",
+      "reply": "I don't have information about Charia Rico Senti or her case. Please provide more context or ask a different question.",
+      "chunks": 32,
+      "speech_ms": 6385.5,
       "t": {
-        "asr_finish_ms": 3.898895,
-        "asr_push_ms": 327.955583,
-        "asr_start_ms": 360.440649,
-        "core_turn_ms": 6468.058682,
-        "end_to_end_ms": 7203.002349,
-        "tts_first_chunk_ms": 20.602004,
-        "tts_total_ms": 42.643944000000005
+        "asr_finish_ms": 9.355367999999999,
+        "asr_push_ms": 420.454303,
+        "asr_start_ms": 414.276398,
+        "core_turn_ms": 4527.446098,
+        "end_to_end_ms": 5405.257707,
+        "tts_first_chunk_ms": 27.315372,
+        "tts_total_ms": 33.720518
       },
-      "reply_asr": "Nous n'avons jamais arrivé sentis. Je ne suis même pas réuni à nous mettre information d'une histoire du méchant ouvrant du tout de mon temps et en même temps.",
-      "peak_rss_kib": 2288780
+      "reply_asr": "tinyasr-worker: speech recognition: provider produced an empty final transcript",
+      "peak_rss_kib": 2310556
     },
     {
       "input": "fr-296_1028_000005.opus",
       "lang": "fr",
       "asr": "Si le sulton voulait me laisser vivre encore aujourd'hui Et me donner la permission de vous la raconter la nuit prochaine.",
       "route": "Model",
-      "status": "Completed",
-      "reply": "Je ne comprends pas cette phrase. Pourriez-vous la reformuler ou préciser votre demande ?",
-      "chunks": 23,
-      "speech_ms": 4454.125,
+      "status": "NoAction",
+      "reply": "Je ne comprends pas cette phrase. Pouvez-vous la reformuler ou préciser le contexte ?",
+      "chunks": 22,
+      "speech_ms": 4374.3125,
       "t": {
-        "asr_finish_ms": 3.540927,
-        "asr_push_ms": 346.500247,
-        "asr_start_ms": 407.882668,
-        "core_turn_ms": 5282.923831,
-        "end_to_end_ms": 6088.948635000001,
-        "tts_first_chunk_ms": 39.978363,
-        "tts_total_ms": 47.92651
+        "asr_finish_ms": 3.329205,
+        "asr_push_ms": 317.735873,
+        "asr_start_ms": 353.37230800000003,
+        "core_turn_ms": 3861.312419,
+        "end_to_end_ms": 4555.359106,
+        "tts_first_chunk_ms": 14.999214,
+        "tts_total_ms": 19.605885
       },
-      "reply_asr": "Je ne comprendrai pas le mourir et nous revendiquer nous demander",
-      "peak_rss_kib": 2294740
+      "reply_asr": "Je ne comprends pas, mais nous avons réinié le contexte.",
+      "peak_rss_kib": 2302156
     },
     {
       "input": "fr-296_1028_000028.opus",
       "lang": "fr",
       "asr": "Dinarzade ne fout pas paraiseuse à réveiller la sultane sous la fin de cette nuit. Ma chère sœur, lui dit-elle.",
       "route": "Model",
-      "status": "Completed",
-      "reply": "Votre phrase semble incomplète ou contenir une erreur de formulation. Pourriez-vous la reformuler ou préciser le contexte ? Par exemple : « Dinarzade ne fait pas pour la sultane réveiller sous la fin de cette nuit. Ma chère sœur, lui dit-elle. »",
-      "chunks": 61,
-      "speech_ms": 12133.75,
+      "status": "NoAction",
+      "reply": "Je suis désolée, je ne comprends pas ce texte en français. Pouvez-vous le reformuler ou préciser la demande?",
+      "chunks": 28,
+      "speech_ms": 5592.0,
       "t": {
-        "asr_finish_ms": 93.007331,
-        "asr_push_ms": 255.26515700000002,
-        "asr_start_ms": 349.0011,
-        "core_turn_ms": 7613.7497969999995,
-        "end_to_end_ms": 8341.096923000001,
-        "tts_first_chunk_ms": 17.487688000000002,
-        "tts_total_ms": 30.067376
+        "asr_finish_ms": 91.97618,
+        "asr_push_ms": 322.708129,
+        "asr_start_ms": 591.6211770000001,
+        "core_turn_ms": 5301.166999,
+        "end_to_end_ms": 6338.697829,
+        "tts_first_chunk_ms": 21.763652,
+        "tts_total_ms": 31.220811
       },
       "reply_asr": "tinyasr-worker: speech recognition: provider produced an empty final transcript",
-      "peak_rss_kib": 2307008
+      "peak_rss_kib": 2308380
     }
   ],
-  "negative_no_language_hint": {
-    "input": "en-6930-75918-0000.flac",
-    "exit": 1,
-    "stderr": "jarvis-voice-e2e: A supported final transcript language is required (language_required)"
-  },
   "cancel_during_core_turn": {
     "cancel_after_ms": 1500,
     "cleanup_pending_models": [],
@@ -191,6 +195,6 @@
     "error_category": "cancelled",
     "loaded_models_at_cancel_return": [],
     "unloaded_at_shutdown": [],
-    "wall_ms": 1552.658772
+    "wall_ms": 1568.560856
   }
 }
