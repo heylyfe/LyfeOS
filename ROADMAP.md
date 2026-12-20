@@ -135,6 +135,7 @@ Research inputs, not approved requirements: five performance profiles, Control C
 | Archive | `apps/archive` | P2 | Safe extraction and integrity library |
 | Preview | `apps/preview` | P2 | Bounded, non-executing preview library |
 | Audio | `apps/audio`, `docs/audio/DESIGN.md` | P2 | Mixer core: per-app volume/mute, output devices, favourite-output cycling, per-app presets, meeting mode, fake backend for tests. Supported APIs only by default (default-output changes hand off to Windows Settings); the undocumented `IPolicyConfig` switch is opt-in. Windows backend checked in CI only |
+| Workspaces | `apps/workspaces`, `docs/workspaces/DESIGN.md` | P2 | Multi-monitor layout core (grid and custom zones), named TOML workspaces, apply on explicit action only with verified per-window results, fake backend for tests; Windows backend checked in CI only, no hooks or injection |
 | Clipboard | `apps/clipboard` | P2 | Local history with sensitive-data exclusions, popup, pins, shared theming |
 | Packages | `docs/packages/`, `apps/packages` | P2 | Spec, research, WinGet source adapter, refresh cache, update checks with dry-run plans, read-only performance benchmark (`apps/packages-bench`) |
 | Resource Engine | `docs/resource-engine/DESIGN.md`, `apps/resource-engine`, `apps/resource-engine-bench`, `apps/resource-engine-jarvis` | P4 | Design, deterministic policy core (replay tests) and a bench that records Windows signals and replays them (directives never executed), and an adapter that gates JARVIS model residency |

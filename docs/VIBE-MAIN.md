@@ -3,14 +3,15 @@
 `vibe/main` is `main` plus all the draft PRs and feature branches from the vibe work, combined with normal merge commits so that everything builds and tests together. Created 2026-12-20 at Marie's request.
 
 - `main` is untouched. Nothing was pushed to, merged into or changed on `main`.
-- The original PRs (#13 to #49) are still open drafts, unchanged. `vibe/main` only reads their branches.
+- The original PRs (#13 to #51) are still open drafts, unchanged. `vibe/main` only reads their branches.
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
-## Status of every open PR (tenth pass, 2026-12-20, vibe/main at `35bb65e` plus docs)
+## Status of every open PR (eleventh pass, 2026-12-20, vibe/main at `31b2d14`)
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
+| #51 | Workspaces core: multi-monitor layouts (base vibe/main) | `f5b0d28` | Yes (eleventh pass; its own checks were green first) |
 | #49 | Gaming ping monitor: network-diagnostics gaming core, Resource Engine network adapter, Automation network trigger (base vibe/main) | `041ae01` | Yes (ninth pass) |
 | #48 | CI cost cut: no push or schedule runs, changed crates only on PRs, manual full run (base vibe/main) | `9889ab6` | Yes |
 | #47 | Sandbox core and agent tools (base vibe/main) | `e6d84c5` | Yes |
@@ -165,6 +166,12 @@ PR #39, #44 and #15 got new heads and PR #49 is new.
 | 55 | PR #15 update | `claude/project-thread-1b0zvk` | `c956e56` | `b1cf863` | PR #15's own copy of the CI cost cut; vibe/main keeps its PR #48 `rust.yml` (conflict 17) |
 | 56 | PR #49 | `vibe/gaming-ping-9016cf` | `041ae01` | `35bb65e` | Gaming ping monitor in `apps/network` (fake good/unstable/bad scenarios), optional `network-adapter` in Resource Engine, optional `network-trigger` in Automation |
 
+### Eleventh pass
+
+| # | Source | Branch | Commit merged | Merge commit | Adds |
+|---|---|---|---|---|---|
+| 57 | PR #51 | `claude/project-thread-ln9gz0` | `f5b0d28` | `31b2d14` | `apps/workspaces` (layout engine, TOML workspaces, verified apply, Windows backend), its `rust.yml` entry (27 crates), workspaces docs. No conflicts |
+
 The vibe/main-only Recovery fix (`717a42c`) is kept. The vibe/main-only Terminal script change (`31445b9`) was dropped in `27e5b83`: PR #44 now fixes the same problem itself (UTF-8, `windows-2022` runner with Visual Studio 2022), so `apps/terminal` matches PR #44 exactly. PR #46 is based on PR #13's head `409a001`, which vibe/main already had. Preview's newest head was tested on a side branch (`claude/project-thread-i4q6vq`, Preview job only) before merging, and failed, so vibe/main was not touched.
 
 In the first pass, PR #25, Clipboard and Preview were requested after the first merges were done, so they were merged on top instead of rewriting history. They touch only their own folders (plus one line in `docs/THIRD_PARTY.md`), so the order makes no difference to the result.
@@ -205,7 +212,7 @@ Marie's GitHub Actions allowance reached 90% on 2026-12-20. From the eighth pass
 
 ## Changes made only on vibe/main
 
-- **CI workflow.** On `vibe/main` every crate is in the tree, so the "build from the feature branch if missing" fallback was removed and each job builds from the current ref. The matrix now covers all 26 crates (Sandbox added by PR #47; Recovery, Audio and Network added in `fb9fd0f`; Updater swap backend and Clipboard config added in `987bb77`; Resource Engine added in the PR #29 merge commit, Resource Engine bench in `e808be3`, Packages bench in `dd5bbeb`, Resource Engine JARVIS adapter by PR #35, Settings, Automation and Updater in `e6dc66c`). Per-app workflows from the PRs are kept (`resource-engine*.yml`, `terminal.yml`, `automation.yml`, `network.yml`, `updater-swap.yml`, `jarvis.yml`). Some also run on vibe/main pushes; the others were started by hand on vibe/main (workflow_dispatch) in the seventh pass. `rust.yml` tests every Rust crate either way. Pushes to `vibe/main` trigger it (plus `main`, PRs, weekly schedule and manual dispatch, as before).
+- **CI workflow.** On `vibe/main` every crate is in the tree, so the "build from the feature branch if missing" fallback was removed and each job builds from the current ref. The matrix now covers all 27 crates (Workspaces added by PR #51; Sandbox added by PR #47; Recovery, Audio and Network added in `fb9fd0f`; Updater swap backend and Clipboard config added in `987bb77`; Resource Engine added in the PR #29 merge commit, Resource Engine bench in `e808be3`, Packages bench in `dd5bbeb`, Resource Engine JARVIS adapter by PR #35, Settings, Automation and Updater in `e6dc66c`). Per-app workflows from the PRs are kept (`resource-engine*.yml`, `terminal.yml`, `automation.yml`, `network.yml`, `updater-swap.yml`, `jarvis.yml`). Since PR #48 (eighth pass) none of them runs on pushes: they run on pull requests, and on vibe/main only when started by hand (see "CI minutes").
 - **New CI job "Matrix covers every crate, no binaries or secrets".** Fails if any tracked `Cargo.toml` has no matrix entry, or if a binary, model, disk image, audio file, key or `.env` file is tracked.
 - **`services/voice-tinyasr/tests/cli_args.rs`.** The TinyASR worker's only test needs real models and is ignored, so CI's "no tests ran" check failed it. Added five model-free tests of the worker's command line (missing arguments, unknown flags, bad values, missing model files). They run the real binary and need no assets.
 - **`ROADMAP.md`.** Added a "Code on the vibe/main branch" section with what exists per app and its phase.
@@ -256,6 +263,7 @@ Every crate that builds on Linux passed `cargo test --locked`: design tokens, Ar
 | [50657280910](https://github.com/heylyfe/LyfeOS/actions/runs/50657280910) | `35bb65e` | Ninth pass, one manual run with `crates: all` (PR #39, #44, #15 updates, PR #49): all 26 crate jobs and the hygiene job passed, including the new feature-enabled test steps for Automation (`test-workers,network-trigger`) and Resource Engine (`network-adapter`) |
 | [50657283155](https://github.com/heylyfe/LyfeOS/actions/runs/50657283155) (Terminal) | `35bb65e` | Ninth pass, started by hand for the PR #44 update: Linux CMake tests and MSVC build and tests passed |
 | [50661508636](https://github.com/heylyfe/LyfeOS/actions/runs/50661508636) | side branch | Tenth pass: Preview `7f34858` alone failed (6 tests), so it was not merged. Updater PRs #36 and #37 had no new commits, so vibe/main did not change and no full run was needed |
+| [50662620269](https://github.com/heylyfe/LyfeOS/actions/runs/50662620269) | `31b2d14` | Eleventh pass (PR #51 Workspaces), one manual run with `crates: all`: all 27 crate jobs and the hygiene job passed |
 
 `rustfmt` and `clippy -D warnings` are report-only. In the `92ec409` run, rustfmt reported differences in Archive, Design tokens, Explorer, JARVIS Core, Search, Storage and all three Voice crates; clippy reported lints in Archive, Design tokens, Explorer, Search, Storage and all three Voice crates. Clipboard, Preview and the bridge are clean.
 
