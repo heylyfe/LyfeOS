@@ -16,4 +16,7 @@ node_modules/
 *.dll
 *.pfx
 *.key
+*.pem
+*.pub
 *.log
+target/
