@@ -224,10 +224,11 @@ Launcher::Launcher(const Platform& platform) : platform_(platform)
 {
 }
 
-LaunchPlan Launcher::plan(
+ResolvedSession resolve_project_session(
     const Configuration& configuration,
+    const Platform& platform_,
     const std::string& project_id,
-    const std::string& session_id) const
+    const std::string& session_id)
 {
     validate_configuration(configuration);
     const auto project = std::find_if(
@@ -284,6 +285,34 @@ LaunchPlan Launcher::plan(
         configure_wsl_environment(resolved, platform_);
     }
 
+    return resolved;
+}
+
+ResolvedSession open_project(
+    const Configuration& configuration,
+    const Platform& platform,
+    const std::string& project_id)
+{
+    validate_configuration(configuration);
+    const auto project = std::find_if(
+        configuration.projects.begin(), configuration.projects.end(),
+        [&](const Project& candidate) { return case_insensitive_equal(candidate.id, project_id); });
+    if (project == configuration.projects.end()) {
+        fail("project_not_found", "project not found: " + project_id);
+    }
+    if (project->startup_session_id.empty()) {
+        fail("startup_session_not_configured", "project has no startup session: " + project_id);
+    }
+    return resolve_project_session(configuration, platform, project->id, project->startup_session_id);
+}
+
+LaunchPlan make_launch_plan(
+    const Configuration& configuration,
+    const Platform& platform_,
+    ResolvedSession resolved)
+{
+    const auto* profile = &resolved.profile;
+    const auto* session = &resolved.session;
     std::optional<std::string> windows_terminal;
     if (configuration.settings.prefer_windows_terminal) {
         windows_terminal = configuration.settings.windows_terminal_executable.empty()
@@ -339,6 +368,24 @@ LaunchPlan Launcher::plan(
     plan.process.environment = resolved.environment;
     plan.process.create_new_console = true;
     return plan;
+}
+
+LaunchPlan Launcher::plan(
+    const Configuration& configuration,
+    const std::string& project_id,
+    const std::string& session_id) const
+{
+    return make_launch_plan(
+        configuration,
+        platform_,
+        resolve_project_session(configuration, platform_, project_id, session_id));
+}
+
+LaunchPlan Launcher::open_project(
+    const Configuration& configuration,
+    const std::string& project_id) const
+{
+    return make_launch_plan(configuration, platform_, terminal::open_project(configuration, platform_, project_id));
 }
 
 BootstrapRequest make_bootstrap_request(const ResolvedSession& resolved)

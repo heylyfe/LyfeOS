@@ -10,10 +10,14 @@ function(terminal_compile_options target)
 endfunction()
 
 add_library(terminal_core
+    src/agent.cpp
+    src/benchmark.cpp
     src/config.cpp
+    src/history.cpp
     src/json.cpp
     src/launch.cpp
     src/model.cpp
+    src/wt_import.cpp
 )
 target_include_directories(terminal_core
     PUBLIC
@@ -36,6 +40,16 @@ if(BUILD_TESTING)
     target_compile_features(terminal_tests PRIVATE cxx_std_17)
     terminal_compile_options(terminal_tests)
     add_test(NAME terminal_tests COMMAND terminal_tests)
+    add_executable(terminal_extension_tests tests/test_extensions.cpp)
+    target_link_libraries(terminal_extension_tests PRIVATE terminal_core)
+    target_compile_features(terminal_extension_tests PRIVATE cxx_std_17)
+    terminal_compile_options(terminal_extension_tests)
+    add_test(NAME terminal_extension_tests COMMAND terminal_extension_tests)
+    add_executable(terminal_agent_tests tests/test_agent.cpp)
+    target_link_libraries(terminal_agent_tests PRIVATE terminal_core)
+    target_compile_features(terminal_agent_tests PRIVATE cxx_std_17)
+    terminal_compile_options(terminal_agent_tests)
+    add_test(NAME terminal_agent_tests COMMAND terminal_agent_tests)
     add_test(
         NAME terminal_config_valid
         COMMAND terminal_config validate --config ${CMAKE_CURRENT_SOURCE_DIR}/examples/owner-config.json
@@ -49,6 +63,14 @@ if(BUILD_TESTING)
             -DCONFIG_TOOL=$<TARGET_FILE:terminal_config>
             -DCONFIG_FILE=${CMAKE_CURRENT_SOURCE_DIR}/tests/invalid-config.json
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_invalid_config.cmake
+    )
+    add_test(
+        NAME terminal_cli_features
+        COMMAND ${CMAKE_COMMAND}
+            -DCONFIG_TOOL=$<TARGET_FILE:terminal_config>
+            -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+            -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/cli-feature-test
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_cli_features.cmake
     )
 endif()
 

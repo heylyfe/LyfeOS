@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "settings": {
+    "recent_session_limit": 2
+  },
+  "profiles": [
+    {
+      "id": "builtin.cmd",
+      "name": "Command Prompt",
+      "kind": "cmd",
+      "command": ["cmd.exe"],
+      "windows_terminal_profile": "Command Prompt",
+      "environment": {}
+    }
+  ],
+  "projects": [
+    {
+      "id": "p",
+      "name": "Project",
+      "root": "D:\\",
+      "startup_session_id": "dev",
+      "sessions": [
+        {
+          "id": "dev",
+          "name": "Development",
+          "profile_id": "builtin.cmd",
+          "working_directory": "D:\\",
+          "environment": {}
+        }
+      ]
+    }
+  ],
+  "recent_sessions": [
+    { "project_id": "p2", "session_id": "s2" },
+    { "project_id": "p1", "session_id": "s1" }
+  ]
+}

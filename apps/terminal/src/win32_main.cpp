@@ -1,4 +1,6 @@
+#include "terminal/benchmark.h"
 #include "terminal/config.h"
+#include "terminal/history.h"
 #include "terminal/launch.h"
 
 #include <windows.h>
@@ -398,7 +400,11 @@ std::vector<wchar_t> environment_block(const terminal::Environment& overrides)
     return block;
 }
 
-DWORD create_process(const terminal::ProcessSpec& specification, bool wait)
+DWORD create_process(
+    const terminal::ProcessSpec& specification,
+    bool wait,
+    terminal::LaunchTimer* timer = nullptr,
+    const char* created_event = nullptr)
 {
     std::vector<std::string> command{ specification.executable };
     command.insert(command.end(), specification.arguments.begin(), specification.arguments.end());
@@ -433,6 +439,9 @@ DWORD create_process(const terminal::ProcessSpec& specification, bool wait)
         terminal::fail("process_create_failed", win32_error("CreateProcessW failed for " + specification.executable, error));
     }
     CloseHandle(process.hThread);
+    if (timer != nullptr && created_event != nullptr) {
+        timer->mark(created_event);
+    }
     if (!wait) {
         CloseHandle(process.hProcess);
         return 0;
@@ -454,12 +463,30 @@ DWORD create_process(const terminal::ProcessSpec& specification, bool wait)
     return exit_code;
 }
 
+bool benchmark_enabled()
+{
+    std::array<wchar_t, 2> value{};
+    const auto length = GetEnvironmentVariableW(L"TERMINAL_BENCHMARK", value.data(), static_cast<DWORD>(value.size()));
+    return length == 1 && value[0] == L'1';
+}
+
+void emit_benchmark_marks(const terminal::LaunchTimer& timer)
+{
+    if (!benchmark_enabled()) {
+        return;
+    }
+    std::cerr << "event,since_start_us,since_previous_us\n";
+    for (const auto& mark : timer.marks()) {
+        std::cerr << mark.event << ',' << mark.since_start.count() << ',' << mark.since_previous.count() << '\n';
+    }
+}
+
 std::wstring bootstrap_variable_name()
 {
     return utf8_to_wide(terminal::bootstrap_environment_variable);
 }
 
-int run_bootstrap()
+int run_bootstrap(terminal::LaunchTimer& timer)
 {
     const auto variable = bootstrap_variable_name();
     const auto required = GetEnvironmentVariableW(variable.c_str(), nullptr, 0);
@@ -479,6 +506,7 @@ int run_bootstrap()
         terminal::fail("bootstrap_environment", win32_error("cannot remove bootstrap environment variable", error));
     }
     const auto request = terminal::decode_bootstrap_request(wide_to_utf8(encoded));
+    timer.mark("bootstrap_decoded");
     for (const auto& entry : request.environment) {
         if (!SetEnvironmentVariableW(utf8_to_wide(entry.first).c_str(), utf8_to_wide(entry.second).c_str())) {
             const auto error = GetLastError();
@@ -497,7 +525,10 @@ int run_bootstrap()
     specification.working_directory = request.working_directory;
     specification.environment = request.environment;
     specification.create_new_console = false;
-    return static_cast<int>(create_process(specification, true));
+    timer.mark("bootstrap_ready");
+    const auto exit_code = create_process(specification, true, &timer, "child_process_created");
+    timer.mark("child_process_exited");
+    return static_cast<int>(exit_code);
 }
 
 struct Options {
@@ -537,16 +568,20 @@ void print_usage()
     std::cerr
         << "Usage:\n"
         << "  terminal_launcher.exe init --config <path>\n"
-        << "  terminal_launcher.exe launch --config <path> --project <id> --session <id>\n";
+        << "  terminal_launcher.exe launch --config <path> --project <id> --session <id>\n"
+        << "  terminal_launcher.exe open --config <path> --project <id>\n";
 }
 
 }
 
 int wmain(int argc, wchar_t* argv[])
 {
+    terminal::LaunchTimer timer;
     try {
         if (argc == 2 && std::wstring(argv[1]) == L"--bootstrap") {
-            return run_bootstrap();
+            const auto result = run_bootstrap(timer);
+            emit_benchmark_marks(timer);
+            return result;
         }
         if (argc < 2) {
             print_usage();
@@ -570,14 +605,34 @@ int wmain(int argc, wchar_t* argv[])
             store.save(terminal::default_configuration());
             return 0;
         }
-        if (command == "launch") {
-            if (options.project.empty() || options.session.empty()) {
-                terminal::fail("invalid_arguments", "launch requires --project and --session");
+        if (command == "launch" || command == "open") {
+            if (options.project.empty() || (command == "launch" && options.session.empty())
+                || (command == "open" && !options.session.empty())) {
+                terminal::fail(
+                    "invalid_arguments",
+                    command == "launch"
+                        ? "launch requires --project and --session"
+                        : "open requires --project and does not accept --session");
             }
             Win32Platform platform;
             terminal::Launcher launcher(platform);
-            const auto plan = launcher.plan(store.load(), options.project, options.session);
-            create_process(plan.process, false);
+            auto configuration = store.load();
+            timer.mark("config_loaded");
+            const auto plan = command == "open"
+                ? launcher.open_project(configuration, options.project)
+                : launcher.plan(configuration, options.project, options.session);
+            timer.mark("session_resolved");
+            create_process(plan.process, false, &timer, "host_process_created");
+            try {
+                terminal::record_recent_session(
+                    configuration, plan.resolved.project_id, plan.resolved.session.id);
+                store.save(configuration);
+                timer.mark("recent_session_saved");
+            } catch (const std::exception& error) {
+                std::cerr << "terminal_launcher: process started but recent session was not saved: "
+                          << error.what() << '\n';
+            }
+            emit_benchmark_marks(timer);
             return 0;
         }
         terminal::fail("invalid_arguments", "unknown command: " + command);
