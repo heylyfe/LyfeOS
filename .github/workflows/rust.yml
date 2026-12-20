@@ -114,7 +114,7 @@ jobs:
 
       - name: Test
         working-directory: ${{ env.CRATE_DIR }}
-        run: cargo test --locked
+        run: cargo test --locked --no-fail-fast
 
       # Formatting and lints report only for now: none of the crates are clean
       # yet, and failing on them would hide real build and test failures.
