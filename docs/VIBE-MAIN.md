@@ -68,8 +68,7 @@ Every crate that builds on Linux passed `cargo test --locked`: design tokens, Ar
 |---|---|---|
 | [50637431944](https://github.com/heylyfe/LyfeOS/actions/runs/50637431944) | `89c5a4a` | 12 of 13 crates passed; Voice TinyASR worker failed "No tests ran" (fixed next) |
 | [50637547751](https://github.com/heylyfe/LyfeOS/actions/runs/50637547751) | `92ec409` | All 12 crate jobs and the hygiene job passed |
-
-Packages was added after those runs; see the latest run on `vibe/main` for it.
+| [50638147147](https://github.com/heylyfe/LyfeOS/actions/runs/50638147147) | `beed810` | All 13 crate jobs (Packages included) and the hygiene job passed |
 
 `rustfmt` and `clippy -D warnings` are report-only. In the `92ec409` run, rustfmt reported differences in Archive, Design tokens, Explorer, JARVIS Core, Search, Storage and all three Voice crates; clippy reported lints in Archive, Design tokens, Explorer, Search, Storage and all three Voice crates. Clipboard, Preview and the bridge are clean.
 
