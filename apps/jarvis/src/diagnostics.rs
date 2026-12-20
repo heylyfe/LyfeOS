@@ -1,4 +1,6 @@
-use std::{fs, time::Duration};
+#[cfg(target_os = "linux")]
+use std::fs;
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ProcessMemory {

@@ -1,0 +1,208 @@
+use std::{
+    env,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use jarvis_core::{
+    CancelToken, CoreError, JarvisCore, LlamaServerConfig, LlamaServerProvider, ModelProvider,
+    ModelRequest, ModelRole, ModelSpec, ResourceUsage, Result, RouteSource,
+};
+
+fn required_path(name: &str) -> Result<PathBuf> {
+    env::var_os(name).map(PathBuf::from).ok_or_else(|| {
+        CoreError::InvalidInput(format!(
+            "{name} must name an existing user-supplied file; this test never downloads assets"
+        ))
+    })
+}
+
+fn port(name: &str, default: u16) -> Result<u16> {
+    match env::var(name) {
+        Ok(value) => value
+            .parse()
+            .map_err(|_| CoreError::InvalidInput(format!("{name} must be an integer"))),
+        Err(env::VarError::NotPresent) => Ok(default),
+        Err(error) => Err(CoreError::InvalidInput(format!("{name}: {error}"))),
+    }
+}
+
+fn spec(id: &str, role: ModelRole, model_bytes: u64) -> ModelSpec {
+    ModelSpec {
+        id: id.to_string(),
+        role,
+        estimated_resident_bytes: model_bytes.saturating_add(256 * 1024 * 1024),
+        estimated_dedicated_vram_bytes: 0,
+        estimated_shared_vram_bytes: 0,
+        context_tokens: 1024,
+    }
+}
+
+fn config(server: &Path, model: &Path, key_file: &Path, port: u16) -> LlamaServerConfig {
+    let mut config = LlamaServerConfig::new(
+        server.to_path_buf(),
+        model.to_path_buf(),
+        key_file.to_path_buf(),
+        port,
+    );
+    config.threads = Some(4);
+    config
+}
+
+fn direct_request(input: &str) -> ModelRequest {
+    ModelRequest {
+        system_prompt: "Return only one JSON intent. Use type response with concise text when no tool is needed. Never claim to execute tools.".to_string(),
+        input: input.to_string(),
+        language: jarvis_core::Language::English,
+        context: Vec::new(),
+        tools: Vec::new(),
+        max_output_bytes: 4096,
+        allow_escalation: false,
+    }
+}
+
+fn print_usage(label: &str, usage: ResourceUsage) {
+    println!(
+        "{label}: resident={:?} private_resident={:?} shared_resident={:?} virtual={:?}",
+        usage.resident_bytes,
+        usage.private_resident_bytes,
+        usage.shared_resident_bytes,
+        usage.virtual_bytes
+    );
+}
+
+#[test]
+#[ignore = "requires explicit real llama-server, GGUF, and key-file environment"]
+fn real_cpu_core_escalation_timeout_and_unload() -> Result<()> {
+    let server = required_path("JARVIS_TEST_LLAMA_SERVER")?;
+    let model = required_path("JARVIS_TEST_LLAMA_MODEL")?;
+    let key_file = required_path("JARVIS_TEST_API_KEY_FILE")?;
+    let primary_port = port("JARVIS_TEST_PRIMARY_PORT", 9941)?;
+    let specialist_port = port("JARVIS_TEST_SPECIALIST_PORT", 9942)?;
+    assert_ne!(primary_port, specialist_port);
+    let model_bytes = std::fs::metadata(&model)
+        .map_err(|error| CoreError::InvalidInput(format!("Cannot inspect GGUF: {error}")))?
+        .len();
+
+    let mut builder = JarvisCore::builder();
+    builder.register_model(
+        spec("primary", ModelRole::Core, model_bytes),
+        Box::new(LlamaServerProvider::new(config(
+            &server,
+            &model,
+            &key_file,
+            primary_port,
+        ))),
+    )?;
+    builder.register_model(
+        spec("specialist", ModelRole::Specialist, model_bytes),
+        Box::new(LlamaServerProvider::new(config(
+            &server,
+            &model,
+            &key_file,
+            specialist_port,
+        ))),
+    )?;
+    builder.set_core_model("primary")?;
+    builder.set_specialist_model("specialist")?;
+    let mut core = builder.build()?;
+    let tool_names = core
+        .tool_availability()
+        .into_iter()
+        .map(|tool| tool.definition.name)
+        .collect::<Vec<_>>();
+    for name in tool_names {
+        core.tools_mut().policy_mut().deny_tool(&name);
+    }
+
+    let cancel = CancelToken::new();
+    let normal_started = Instant::now();
+    let normal = core.handle_text("Reply with a short greeting.", &cancel)?;
+    assert_eq!(normal.route, RouteSource::Model);
+    println!(
+        "real_normal: wall_ms={:.3} route={:?} response={:?}",
+        normal_started.elapsed().as_secs_f64() * 1000.0,
+        normal.route,
+        normal.response
+    );
+    print_usage("real_normal_usage", core.models().usage());
+
+    let escalation_started = Instant::now();
+    let escalated = core.handle_text(
+        "Escalate this task to the specialist for complex reasoning. Task: answer with a short specialist greeting.",
+        &cancel,
+    )?;
+    println!(
+        "real_escalation: wall_ms={:.3} route={:?} response={:?} loaded_after={:?}",
+        escalation_started.elapsed().as_secs_f64() * 1000.0,
+        escalated.route,
+        escalated.response,
+        core.status().loaded_models
+    );
+    assert_eq!(escalated.route, RouteSource::Specialist);
+    assert_eq!(core.status().loaded_models, vec!["primary"]);
+    assert!(core.status().cleanup_pending_models.is_empty());
+    print_usage(
+        "real_escalation_usage_after_specialist_unload",
+        core.models().usage(),
+    );
+
+    let primary = core.handle_text("Reply with a short primary greeting.", &cancel)?;
+    assert_eq!(primary.route, RouteSource::Model);
+    println!(
+        "real_return_to_primary: route={:?} response={:?}",
+        primary.route, primary.response
+    );
+
+    let unloaded = core.emergency_stop(&CancelToken::new())?;
+    assert_eq!(unloaded, vec!["primary"]);
+    assert!(core.status().loaded_models.is_empty());
+    assert_eq!(core.models().usage().resident_bytes, Some(0));
+    println!(
+        "real_core_unload: unloaded={unloaded:?} usage={:?}",
+        core.models().usage()
+    );
+
+    let mut timeout_config = config(&server, &model, &key_file, primary_port);
+    timeout_config.request_timeout = Duration::from_millis(250);
+    let timeout_spec = spec("timeout", ModelRole::Core, model_bytes);
+    let mut provider = LlamaServerProvider::new(timeout_config);
+    provider.load(&timeout_spec, &cancel)?;
+    println!(
+        "real_timeout_load: load_ms={:.3} usage={:?}",
+        provider.telemetry().load_duration.as_secs_f64() * 1000.0,
+        provider.usage()
+    );
+    let timeout_started = Instant::now();
+    let error = match provider.complete(
+        &direct_request(
+            "Write a detailed multi-part explanation with many sentences and examples.",
+        ),
+        &cancel,
+    ) {
+        Ok(output) => {
+            return Err(CoreError::Internal(format!(
+                "Timeout probe unexpectedly completed: {output}"
+            )))
+        }
+        Err(error) => error,
+    };
+    assert!(
+        matches!(&error, CoreError::Timeout(_)),
+        "timeout probe returned an unexpected error: {error}"
+    );
+    assert!(!provider.is_loaded());
+    assert!(!provider.needs_cleanup());
+    assert!(provider.cleanup_error().is_none());
+    assert_eq!(provider.usage().resident_bytes, Some(0));
+    println!(
+        "real_timeout_cleanup: wall_ms={:.3} error={error} is_loaded={} needs_cleanup={} usage={:?}",
+        timeout_started.elapsed().as_secs_f64() * 1000.0,
+        provider.is_loaded(),
+        provider.needs_cleanup(),
+        provider.usage()
+    );
+    provider.unload(&cancel)?;
+    println!("real_timeout_unload: usage={:?}", provider.usage());
+    Ok(())
+}

@@ -1,6 +1,6 @@
 # JARVIS dependency and provenance inventory
 
-Checked 2026-12-20 with `cargo metadata --locked --format-version 1`. The JARVIS prototype is clean-room code. No Explorer, Search, Monitor, Argus, llama.cpp, Strata, Unsloth, POK-Agent, V-Agent, ASR or TTS upstream source, binary or model was imported into the crate, linked, or executed. Upstream `llama.cpp` documentation and public model cards were inspected to define an external process boundary.
+Checked 2026-12-20 with `cargo metadata --locked --format-version 1`. The JARVIS prototype is clean-room code. No Explorer, Search, Monitor, Argus, llama.cpp, Strata, Unsloth, POK-Agent, V-Agent, ASR or TTS upstream source was imported into or linked with the crate. For the owner-approved Linux CPU smoke only, an external llama.cpp binary and LFM3 GGUF were placed in ignored `target/` storage and executed; neither is committed or bundled. Upstream documentation, license texts and public model cards were inspected to define the external process boundary and record provenance.
 
 ## Rust packages
 
@@ -31,4 +31,11 @@ These assets are not included or downloaded by Core. The owner must supply and r
 | Granite-4.0-1B | Official IBM model card | Apache-2.0 | Alternative candidate; runtime compatibility not verified |
 | SmolLM2-1.7B-Instruct | Official Hugging Face model card | Apache-2.0 | Comparison candidate; not preferred for routing |
 
-Preserve upstream copyright/license notices and review redistribution obligations before packaging any runtime or model. Model license review does not establish tool-calling quality, hardware compatibility, or performance. No model or voice asset is included.
+### Executed Linux CPU smoke assets
+
+| Asset | Exact provenance | License/terms | Storage and verification |
+|---|---|---|---|
+| llama.cpp `b13541` Ubuntu x64 `llama-server` | Release `b13541`, commit `fae5626b739704da84f9f84f4a1fc9b287a0eccd`; distinct from the newer API-reference pin above | MIT; upstream copyright notice retained in the ignored runtime directory | Ignored `target/real-inference/`; SHA-256 and size recorded in `docs/jarvis/VERIFICATION.md` |
+| `LiquidAI/LFM3-1.7B-GGUF` `LFM3-1.7B-Q4_K_M.gguf` | Official repository revision `cd0c74c575b5c416f3011b5b4c298077f26ca8c2` | `lfm1.0`; commercial use is conditioned on the documented annual-revenue threshold and other terms | Ignored `target/real-inference/`; SHA-256 and size recorded in `docs/jarvis/VERIFICATION.md`; used as primary and same-model stand-in specialist only |
+
+The LFM license text includes redistribution notice requirements and a commercial-use limitation; this inventory is not legal approval for distribution or commercial use. Preserve upstream copyright/license notices and review redistribution obligations before packaging any runtime or model. Model license review does not establish tool-calling quality, hardware compatibility, or performance. No model, runtime binary or voice asset is included in Git.

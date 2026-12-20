@@ -11,7 +11,7 @@ use jarvis_core::{
     tools::ToolAdapters,
     voice::{
         validate_audio_frame, AudioFrame, SpeechEvent, SpeechRequest, TextToSpeech,
-        TranscriptionResult,
+        TranscriptionResult, VoiceSession,
     },
     CancelToken, CoreError, InputProcessor, JarvisCore, Language, Result, RouteSource,
 };
@@ -104,8 +104,26 @@ fn final_french_transcript_reaches_core_and_mock_tts() {
 }
 
 #[test]
-fn partial_unknown_and_invalid_transcripts_are_rejected() {
-    let mut core = JarvisCore::builder().build().unwrap();
+fn partial_unknown_and_invalid_transcripts_are_rejected_without_side_effects() {
+    let search = MockSearchPort::new(vec![SearchResult {
+        id: "synthetic:report".to_string(),
+        title: "Synthetic report".to_string(),
+        subtitle: "Fixture".to_string(),
+        path: None,
+        synthetic: true,
+    }]);
+    let search_calls = search.calls();
+    let launcher = RecordingLauncher::default();
+    let launch_calls = launcher.calls();
+    let adapters = ToolAdapters::new(
+        Arc::new(search),
+        Arc::new(MockMonitorPort),
+        Arc::new(launcher),
+    );
+    let mut core = JarvisCore::builder()
+        .with_adapters(adapters)
+        .build()
+        .unwrap();
     assert!(matches!(
         core.handle_transcription(
             &transcript("find report", Language::English, false),
@@ -133,6 +151,33 @@ fn partial_unknown_and_invalid_transcripts_are_rejected() {
         core.handle_transcription(&bad_times, &CancelToken::new()),
         Err(CoreError::InvalidInput(_))
     ));
+    assert!(search_calls.lock().unwrap().is_empty());
+    assert!(launch_calls.lock().unwrap().is_empty());
+    assert!(core.context().is_empty());
+    assert_eq!(core.status().audit_events, 0);
+}
+
+#[test]
+fn voice_session_language_json_rejects_auto() {
+    for (encoded, expected) in [
+        ("unknown", Language::Unknown),
+        ("en", Language::English),
+        ("fr", Language::French),
+    ] {
+        let json = format!(
+            "{{\"session_id\":7,\"requested_language\":\"{encoded}\",\"streaming\":true,\"wake_word_enabled\":false,\"push_to_talk\":true}}"
+        );
+        let session: VoiceSession = serde_json::from_str(&json).unwrap();
+        assert_eq!(session.requested_language, Some(expected));
+        assert_eq!(
+            serde_json::from_str::<VoiceSession>(&serde_json::to_string(&session).unwrap())
+                .unwrap()
+                .requested_language,
+            Some(expected)
+        );
+    }
+    let auto = "{\"session_id\":7,\"requested_language\":\"auto\",\"streaming\":true,\"wake_word_enabled\":false,\"push_to_talk\":true}";
+    assert!(serde_json::from_str::<VoiceSession>(auto).is_err());
 }
 
 #[test]
@@ -164,7 +209,13 @@ fn conversation_context_enforces_message_and_byte_bounds() {
     assert!(context.bytes() <= 32 * 1024);
     let recent = context.recent(250);
     assert!(recent.len() <= 2);
-    assert!(recent.iter().map(|message| message.text.len()).sum::<usize>() <= 250);
+    assert!(
+        recent
+            .iter()
+            .map(|message| message.text.len())
+            .sum::<usize>()
+            <= 250
+    );
     context.clear();
     assert!(context.is_empty());
     assert_eq!(context.bytes(), 0);

@@ -1,6 +1,6 @@
 # Proposed voice integration contract — JARVIS-VOICE-CONTRACT 1
 
-Status: proposed early interface for the owner and voice agent. No `Jarvis-voice` branch was present when this contract was written. The Rust traits in `apps/jarvis/src/voice.rs` are the executable reference; this document is the coordination contract.
+Status: Core reference aligned with the draft PR #14 voice adapter. The Rust traits in `apps/jarvis/src/voice.rs` are the executable Core reference; this document is the coordination contract. Voice implementation status and hardware verification remain owned by the voice agent.
 
 ## Ownership and transport
 
@@ -11,7 +11,7 @@ The voice subsystem owns microphone capture, wake word/VAD, ASR and TTS implemen
 ```text
 VoiceSession {
   session_id: u64,
-  requested_language: Optional<Language>,  // en, fr, or auto
+  requested_language: Optional<Language>,  // unknown, en, or fr; never auto
   streaming: bool,
   wake_word_enabled: bool,
   push_to_talk: bool
@@ -39,6 +39,8 @@ TranscriptionResult {
 ```
 
 `SpeechToText::push_audio` accepts one frame and returns zero or more transcription events. `finish_session` flushes a final result or returns an error. Partial results are callbacks only and never reach the command router. The voice agent must reject mismatched session/segment IDs and duplicate finals before invoking Core. Core accepts a transcript only when `is_final` is true, text is non-empty, language is English or French, confidence is valid when supplied, and timestamps are ordered. Unsupported or uncertain language produces a visible language error; it is not silently translated.
+
+Core `Language` JSON accepts only `unknown`, `en` and `fr`; `auto` is rejected. Voice-internal automatic language selection maps to Core `unknown` (or an absent requested-language hint), never to a Core `auto` value. Only a final transcript with a resolved, detected or explicitly confirmed provider language of `en`/`fr` may trigger actions. Automatic selection without a detected language remains `unknown` and is rejected before routing, tool execution or conversation-context changes.
 
 ## Streaming, ordering and backpressure
 

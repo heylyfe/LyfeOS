@@ -85,15 +85,15 @@ Persistence writes and syncs a unique same-directory temporary file, renames any
 
 | State | Default total resident budget | Default total VRAM budget | Model behavior |
 |---|---:|---:|---|
-| Normal | 1,000,000,000 bytes | 6 GiB | Load on demand; loaded models may remain resident |
-| Heavy app | 1,000,000,000 bytes | 4 GiB | Refuse specialist inference; evict specialists and enforce aggregate budget |
-| Gaming | 1,000,000,000 bytes | 2 GiB | Refuse specialist inference; evict specialists and enforce aggregate budget |
+| Normal | 4 GiB | 6 GiB | Load on demand; loaded models may remain resident |
+| Heavy app | 4 GiB | 4 GiB | Refuse specialist inference; evict specialists and enforce aggregate budget |
+| Gaming | 4 GiB | 2 GiB | Refuse specialist inference; evict specialists and enforce aggregate budget |
 | Pressure | 0 | 0 | Evict all and block inference |
 | Standby | 0 | 0 | Evict all and block inference |
 
 Dedicated and shared VRAM have separate caps as well as the total cap. State transitions use two-sample hysteresis, three-sample normal recovery and a 30-second recovery cooldown; pressure takes one sample. Resource eviction still runs when the originating request token is already cancelled.
 
-These are policy defaults, not measured hardware capabilities. The normal 1 GB aggregate resident cap includes every tracked primary, specialist and cleanup-pending provider; it can refuse a real primary-plus-specialist combination rather than silently relaxing the budget. `ResourceSample` is caller-supplied. DXGI, available-memory/foreground integration and Monitor telemetry are not connected.
+These are policy defaults, not measured hardware capabilities. The 4 GiB aggregate resident cap in normal, heavy-app and gaming states includes every tracked primary, specialist and cleanup-pending provider; it can refuse a real primary-plus-specialist combination rather than silently relaxing the budget. Pressure and standby remain zero. Set `--resident-budget-bytes N` in the CLI or `ResourcePolicy::with_resident_budget_bytes(N)` in configuration to override those three states. Specialist-first eviction and the independent VRAM caps are unchanged. `ResourceSample` is caller-supplied. DXGI, available-memory/foreground integration and Monitor telemetry are not connected.
 
 `ResourceUsage` keeps total resident, private resident, shared resident, private commit, virtual memory, dedicated VRAM and shared VRAM as separate `Option<u64>` measurements. Unknown values and unknown aggregates remain `None`. Total resident memory and dedicated/shared VRAM are mandatory for provider reporting. Private/shared/commit/virtual measurements are required only when their finite caps are enabled; `u64::MAX` disables those optional caps. `reporting_complete(budget)` and enforcement use the active budget, and missing required telemetry fails closed.
 
@@ -105,9 +105,11 @@ On Linux, total/peak resident and virtual size come from `/proc/<pid>/status` (`
 
 The child receives explicit model/context/port/thread arguments, one inference slot, `--metrics`, `--no-webui`, `--no-agent`, `--no-context-shift`, and CPU-only `--device none --gpu-layers 0 --no-op-offload`. Built-in server tools and MCP remain disabled. Stdout/stderr are captured into a bounded 16 KiB operational log with API-key redaction and per-line limits.
 
-The provider polls authenticated loopback `/health`, then validates `/props` model path, one slot, sleeping state and context capacity. Completion requests carry bounded conversation history and tool definitions, disable thinking where supported, and require the Core intent JSON schema. The schema includes `escalate` only when `ModelRequest::allow_escalation` is true. Native `tool_calls`, abnormal finish reasons, malformed JSON, oversized output, missing timings and missing Prometheus counters are errors. Every post-attempt error enters bounded cleanup; an HTTP deadline is only a client event until direct-child exit is confirmed. `ModelManager` keeps cleanup-pending providers in aggregate accounting and retries their cleanup before reload.
+The provider polls authenticated loopback `/health`, then validates `/props` model path, one slot, sleeping state and context capacity. Completion requests carry bounded conversation history and tool definitions, disable thinking where supported, and require the Core intent JSON schema. The schema includes `escalate` only when `ModelRequest::allow_escalation` is true and lists only currently allowed tool names. Native `tool_calls`, abnormal finish reasons, malformed JSON, oversized output, missing timings and missing Prometheus counters are errors. Every post-attempt error enters bounded cleanup; an HTTP deadline is only a client event until direct-child exit is confirmed. `ModelManager` keeps cleanup-pending providers in aggregate accounting and retries their cleanup before reload.
 
-`InferenceTelemetry` records load/wall time, prompt/cache/generated/context tokens, server tokens/s and CPU utilisation where available. Memory semantics are the explicit measurements described above rather than a single RSS-as-private value. CPU mode has zero VRAM consumption by configuration, not by measurement. GPU Auto mode is refused because no per-process dedicated/shared VRAM sampler exists. Real model execution, Windows behavior, AMD/Vulkan offload and owner-hardware measurements remain unverified.
+The generation schema uses one intent `type` enum rather than branch-biased `anyOf` variants. Core's strict parser remains authoritative for per-type required fields and rejects unexpected fields; typed tools independently validate their arguments. If a known intent omits a required field, the provider makes at most one repair request with a dedicated schema for that same intent type. The previous output is labelled untrusted data, both requests remain in telemetry, and a second malformed response fails closed through normal cleanup. This is bounded structured-output repair, not permission to retry a tool or escalate repeatedly.
+
+`InferenceTelemetry` records load/wall time, prompt/cache/generated/context tokens, server tokens/s and CPU utilisation where available. Memory semantics are the explicit measurements described above rather than a single RSS-as-private value. CPU mode has zero VRAM consumption by configuration, not by measurement. GPU Auto mode is refused because no per-process dedicated/shared VRAM sampler exists. Linux CPU container smoke measurements are recorded in `VERIFICATION.md`; Windows runtime behavior, AMD/Vulkan offload and owner-hardware measurements remain unverified.
 
 ## Hierarchical model escalation
 
@@ -129,7 +131,7 @@ Specialist load, inference or output-parse failure can fall back once to the ori
 
 Specialist loading and inference are refused in gaming and heavy-app states, and resource synchronization evicts specialists first. Pressure and standby block all models. Loading projects aggregate resident and VRAM estimates, while post-load/inference checks use actual optional measurements. A refused specialist falls back to the primary when safe; it never causes silent budget relaxation.
 
-The current turn engine still executes at most one typed tool per model intent. It does not provide an autonomous multi-step tool-planning loop, and real LFM/specialist escalation quality remains unverified until real GGUF tests are run.
+The current turn engine still executes at most one typed tool per model intent. It does not provide an autonomous multi-step tool-planning loop. One real Linux CPU Core route using the same LFM3 GGUF as a stand-in specialist is recorded in `VERIFICATION.md`; this is not evidence of broader model quality, a distinct specialist model, bilingual tool accuracy or owner-hardware behavior.
 
 ## Voice boundary
 

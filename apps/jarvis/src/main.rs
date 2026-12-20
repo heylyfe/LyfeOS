@@ -14,8 +14,8 @@ use jarvis_core::{
     },
     model::mock::ScriptedProvider,
     CancelSource, CoreError, ForegroundClass, JarvisBuilder, JarvisCore, LlamaServerConfig,
-    LlamaServerProvider, MemoryStore, ModelRole, ModelSpec, PermissionPolicy, ResourceSample,
-    Result, TurnResult,
+    LlamaServerProvider, MemoryStore, ModelRole, ModelSpec, PermissionPolicy, ResourcePolicy,
+    ResourceSample, Result, TurnResult,
 };
 
 #[derive(Default)]
@@ -28,6 +28,7 @@ struct Options {
     llama: Option<LlamaOptions>,
     specialist_llama: Option<LlamaOptions>,
     memory_file: Option<PathBuf>,
+    resident_budget_bytes: Option<u64>,
 }
 
 struct LlamaOptions {
@@ -129,6 +130,11 @@ fn run() -> std::result::Result<(), Box<dyn Error>> {
     let mut builder = JarvisCore::builder()
         .with_policy(policy)
         .with_adapters(adapters);
+    if let Some(resident_bytes) = options.resident_budget_bytes {
+        builder = builder.with_resource_policy(
+            ResourcePolicy::default().with_resident_budget_bytes(resident_bytes),
+        );
+    }
     if options.demo && options.llama.is_none() && options.specialist_llama.is_none() {
         let (provider, _) = ScriptedProvider::new(vec![
             "{\"type\":\"tool_call\",\"tool\":\"search\",\"arguments\":{\"query\":\"report\",\"limit\":3}}".to_string(),
@@ -391,6 +397,14 @@ fn parse_options() -> Result<Option<Options>> {
             "--memory-file" => {
                 options.memory_file = Some(PathBuf::from(next_value(&mut args, "--memory-file")?));
             }
+            "--resident-budget-bytes" => {
+                let value = next_value(&mut args, "--resident-budget-bytes")?;
+                options.resident_budget_bytes = Some(value.parse().map_err(|_| {
+                    CoreError::InvalidInput(
+                        "--resident-budget-bytes needs an unsigned integer".to_string(),
+                    )
+                })?);
+            }
             "--llama-server" => {
                 let llama = options.llama.get_or_insert_with(LlamaOptions::default);
                 llama.configured = true;
@@ -522,7 +536,7 @@ fn next_value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<Str
 
 fn print_usage() {
     println!("jarvis [--demo] [--allow-root ABSOLUTE_PATH]... [--enable-write] [--enable-launch] [--once TEXT]");
-    println!("       [--memory-file PATH]");
+    println!("       [--memory-file PATH] [--resident-budget-bytes N]");
     println!("       [--llama-server PATH --llama-model PATH --api-key-file PATH [--port N] [--threads N] [--context-tokens N]]");
     println!("       [--specialist-llama-server PATH --specialist-llama-model PATH --specialist-api-key-file PATH [--specialist-port N] [--specialist-threads N] [--specialist-context-tokens N]]");
     println!("Specialist flags require primary real inference and default to port 9932. Demo adapters are synthetic. Without real inference flags, --demo also uses a scripted model. Write and launch always require confirmation.");

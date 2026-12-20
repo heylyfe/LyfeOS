@@ -1,5 +1,7 @@
 use std::time::{Duration, Instant};
 
+pub const DEFAULT_RESIDENT_BUDGET_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ForegroundClass {
     Normal,
@@ -68,7 +70,7 @@ impl Default for ResourcePolicy {
             normal: ResourceBudget {
                 private_resident_bytes: u64::MAX,
                 shared_resident_bytes: u64::MAX,
-                resident_bytes: 1_000_000_000,
+                resident_bytes: DEFAULT_RESIDENT_BUDGET_BYTES,
                 private_commit_bytes: u64::MAX,
                 virtual_bytes: u64::MAX,
                 dedicated_vram_bytes: 6 * gib,
@@ -78,7 +80,7 @@ impl Default for ResourcePolicy {
             heavy_app: ResourceBudget {
                 private_resident_bytes: u64::MAX,
                 shared_resident_bytes: u64::MAX,
-                resident_bytes: 1_000_000_000,
+                resident_bytes: DEFAULT_RESIDENT_BUDGET_BYTES,
                 private_commit_bytes: u64::MAX,
                 virtual_bytes: u64::MAX,
                 dedicated_vram_bytes: 4 * gib,
@@ -88,7 +90,7 @@ impl Default for ResourcePolicy {
             gaming: ResourceBudget {
                 private_resident_bytes: u64::MAX,
                 shared_resident_bytes: u64::MAX,
-                resident_bytes: 1_000_000_000,
+                resident_bytes: DEFAULT_RESIDENT_BUDGET_BYTES,
                 private_commit_bytes: u64::MAX,
                 virtual_bytes: u64::MAX,
                 dedicated_vram_bytes: 2 * gib,
@@ -123,6 +125,13 @@ impl Default for ResourcePolicy {
 }
 
 impl ResourcePolicy {
+    pub fn with_resident_budget_bytes(mut self, resident_bytes: u64) -> Self {
+        self.normal.resident_bytes = resident_bytes;
+        self.heavy_app.resident_bytes = resident_bytes;
+        self.gaming.resident_bytes = resident_bytes;
+        self
+    }
+
     pub fn budget(&self, state: ResourceState) -> ResourceBudget {
         match state {
             ResourceState::Normal => self.normal,

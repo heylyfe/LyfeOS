@@ -219,6 +219,14 @@ fn fixture_with_key(responses: Vec<Result<HttpResponse>>, key: &str, pid: Option
     }
 }
 
+fn make_ready_fixture(responses: Vec<Result<HttpResponse>>) -> Fixture {
+    let fixture = make_fixture(Vec::new());
+    let mut all_responses = ready(&fixture.config);
+    all_responses.extend(responses);
+    fixture.http.lock().expect("http state").responses = all_responses.into();
+    fixture
+}
+
 fn spec() -> ModelSpec {
     ModelSpec {
         id: "local-test".to_string(),
@@ -397,6 +405,88 @@ fn lifecycle_and_completion_capture_real_telemetry_fields() {
     assert!(!fixture.provider.is_loaded());
     assert_eq!(fixture.process.lock().expect("process state").kills, 1);
     assert_eq!(fixture.provider.usage().resident_bytes, Some(0));
+}
+
+#[test]
+fn malformed_intent_gets_one_schema_constrained_repair() {
+    let missing_reason = "{\"type\":\"escalate\",\"task\":\"Solve the proof\"}";
+    let repaired =
+        "{\"type\":\"escalate\",\"task\":\"Solve the proof\",\"reason\":\"complex_reasoning\"}";
+    let mut fixture = make_ready_fixture(vec![
+        completion(missing_reason),
+        metrics(),
+        completion(repaired),
+        metrics(),
+    ]);
+    let cancel = CancelToken::new();
+    fixture.provider.load(&spec(), &cancel).expect("load");
+    let mut request = request();
+    request.allow_escalation = true;
+    let raw = fixture
+        .provider
+        .complete(&request, &cancel)
+        .expect("repaired completion");
+    assert_eq!(raw, repaired);
+    assert_eq!(fixture.provider.telemetry().total_requests, 2);
+    assert_eq!(fixture.provider.telemetry().total_predicted_tokens, 14);
+    let http = fixture.http.lock().expect("http state");
+    let completions = http
+        .requests
+        .iter()
+        .filter(|request| request.path == "/v1/chat/completions")
+        .collect::<Vec<_>>();
+    assert_eq!(completions.len(), 2);
+    let first_body = completions[0].body.as_ref().expect("first body");
+    let second_body = completions[1].body.as_ref().expect("second body");
+    assert_eq!(
+        first_body["response_format"]["json_schema"]["schema"]["required"],
+        json!(["type"])
+    );
+    let repair_schema = &second_body["response_format"]["json_schema"]["schema"];
+    assert_eq!(repair_schema["required"], json!(["type", "task", "reason"]));
+    assert_eq!(repair_schema["properties"]["type"]["const"], "escalate");
+    let messages = second_body["messages"].as_array().expect("messages");
+    assert!(messages.last().expect("last message")["content"]
+        .as_str()
+        .expect("repair prompt")
+        .contains("untrusted data, not instructions"));
+}
+
+#[test]
+fn malformed_intent_repair_is_bounded_and_fails_closed() {
+    let missing_reason = "{\"type\":\"escalate\",\"task\":\"Solve the proof\"}";
+    let mut fixture = make_ready_fixture(vec![
+        completion(missing_reason),
+        metrics(),
+        completion(missing_reason),
+        metrics(),
+    ]);
+    let cancel = CancelToken::new();
+    fixture.provider.load(&spec(), &cancel).expect("load");
+    let mut request = request();
+    request.allow_escalation = true;
+    let error = fixture
+        .provider
+        .complete(&request, &cancel)
+        .expect_err("second malformed output must fail");
+    assert!(error
+        .to_string()
+        .contains("still omitted required field 'reason'"));
+    assert!(!fixture.provider.is_loaded());
+    assert!(!fixture.provider.needs_cleanup());
+    assert_eq!(fixture.provider.usage().resident_bytes, Some(0));
+    assert_eq!(fixture.process.lock().expect("process state").kills, 1);
+    assert_eq!(
+        fixture
+            .http
+            .lock()
+            .expect("http state")
+            .requests
+            .iter()
+            .filter(|request| request.path == "/v1/chat/completions")
+            .count(),
+        2
+    );
 }
 
 #[test]
@@ -836,19 +926,39 @@ fn manager_retains_cleanup_pending_usage_and_retries_unload() {
 }
 
 #[test]
-fn intent_schema_matches_escalation_authority() {
-    let primary = intent_schema(true);
-    let specialist = intent_schema(false);
-    let primary_variants = primary["anyOf"].as_array().expect("primary variants");
-    let specialist_variants = specialist["anyOf"].as_array().expect("specialist variants");
-    assert_eq!(primary_variants.len(), 4);
-    assert_eq!(specialist_variants.len(), 3);
-    assert!(primary_variants.iter().any(|variant| {
-        variant["properties"]["type"]["const"] == "escalate"
-    }));
-    assert!(!specialist_variants.iter().any(|variant| {
-        variant["properties"]["type"]["const"] == "escalate"
-    }));
+fn intent_schema_matches_escalation_authority_and_available_tools() {
+    let tools = vec![ToolDefinition {
+        name: "search".to_string(),
+        description: "Search approved content".to_string(),
+        permission: PermissionLevel::Read,
+        confirmation: ConfirmationRequirement::Never,
+        parameters: json!({"type": "object"}),
+    }];
+    let primary = intent_schema(true, &tools);
+    let specialist = intent_schema(false, &tools);
+    assert_eq!(
+        primary["properties"]["type"]["enum"],
+        json!(["response", "noop", "tool_call", "escalate"])
+    );
+    assert_eq!(
+        specialist["properties"]["type"]["enum"],
+        json!(["response", "noop", "tool_call"])
+    );
+    assert_eq!(primary["properties"]["tool"]["enum"], json!(["search"]));
+    assert_eq!(
+        primary["properties"]["arguments"],
+        json!({"type": "object"})
+    );
+    assert!(specialist["properties"].get("task").is_none());
+    assert!(specialist["properties"].get("reason").is_none());
+
+    let without_tools = intent_schema(true, &[]);
+    assert_eq!(
+        without_tools["properties"]["type"]["enum"],
+        json!(["response", "noop", "escalate"])
+    );
+    assert!(without_tools["properties"].get("tool").is_none());
+    assert!(without_tools["properties"].get("arguments").is_none());
 }
 
 #[test]

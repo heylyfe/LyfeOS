@@ -95,6 +95,8 @@ Parent cancellation and timeout are distinct. Cooperative tools observe a per-ca
 
 Each configured provider spawns a pinned-API-compatible `llama-server` child with an explicit local model, loopback-only HTTP, bearer authentication, one slot, JSON-schema output, metrics, no web UI/agent, no built-in tools, no context shifting, and CPU device placement. It verifies `/health` and `/props`, including model identity and context capacity. Cancellation, HTTP timeout, malformed responses and detected crashes enter bounded direct-child cleanup. Cleanup failure is explicit and remains resource-tracked for retry; an HTTP timeout alone is not treated as proof of process exit.
 
+The intent schema restricts model-selected types and tool names, while Core strictly validates required fields and tool arguments. A known intent missing a required field receives at most one schema-constrained repair request; a second malformed response fails closed. Repair never retries a tool or grants permissions, and both inference requests remain in telemetry.
+
 No runtime or model is bundled. The implementation targets the server API at `llama.cpp` commit `80d05b1e6341d6b2c40833417e9b9ce9ea82d3b7`; inspect that commit's current arguments before using another runtime version.
 
 1. Build or obtain `llama-server` yourself from the pinned `llama.cpp` source. CPU and Vulkan build instructions are in the upstream `docs/build.md`. A Vulkan build does not enable GPU offload in Core yet.
@@ -149,7 +151,7 @@ cargo run --release --locked --bin jarvis -- \
 
 Specialist flags require a configured real primary and a distinct port. Each model has independent server binary, GGUF, key file, port, thread and context settings. Create and protect the specialist key file by the same local process described above. Core performs no model download and accepts no cloud fallback.
 
-GPU `Auto` mode currently fails closed because per-process VRAM telemetry is unavailable. CPU mode passes `--device none`, `--gpu-layers 0`, and `--no-op-offload`, so zero VRAM is a configuration fact rather than an unknown measurement. Windows RAM/CPU sampling uses native process APIs but has not been compiled or run on Windows.
+GPU `Auto` mode currently fails closed because per-process VRAM telemetry is unavailable. CPU mode passes `--device none`, `--gpu-layers 0`, and `--no-op-offload`, so zero VRAM is a configuration fact rather than an unknown measurement. `x86_64-pc-windows-msvc` all-target check and Clippy pass with warnings denied; this is compile-only evidence, and Windows RAM/CPU sampling and launching have not been run on Windows.
 
 ## Controlled specialist escalation
 
@@ -159,7 +161,7 @@ GPU `Auto` mode currently fails closed because per-process VRAM telemetry is una
 - Specialist tools use the same typed validation, independent policy broker, confirmation and verification path. Neither model can approve its own sensitive action. The current engine executes at most one typed tool per turn; it is not an autonomous multi-step planning loop.
 - The specialist is unloaded by default after its model work and before tool dispatch. Cleanup failure blocks dispatch and fallback. Load, inference or parse failure can fall back once to the primary with escalation disabled and a visible notice; cancellation and tool execution failures do not fall back. The next ordinary turn uses the primary.
 - A 30-second escalation cooldown and the manager's reload-attempt cooldown suppress loading loops. Gaming and heavy-app states refuse specialists and evict them first; pressure and standby block all models. Aggregate resident/VRAM budgets are enforced before and after loading.
-- CLI residency estimates are GGUF file size plus 256 MiB per model. The default aggregate resident budget is 1 GB, so a real primary-plus-specialist pair may be refused. Embedders can deliberately configure `ResourcePolicy` and `EscalationPolicy` through `JarvisBuilder`; do not raise limits without measurements.
+- CLI residency estimates are GGUF file size plus 256 MiB per model. The default aggregate resident budget is 4 GiB in normal, heavy-app and gaming states; pressure and standby remain zero. Override it with `--resident-budget-bytes N` or `ResourcePolicy::with_resident_budget_bytes(N)` through `JarvisBuilder`. Specialist-first eviction and independent VRAM caps are unchanged; do not raise limits without measurements.
 
 ## Benchmarks
 
@@ -210,8 +212,8 @@ Shell and destructive requests are refused. Unmatched input goes to a registered
 ## Scope and limitations
 
 - Search, Monitor and Explorer remain on separate feature branches. Their ports are integration contracts, not operational integrations.
-- Real inference has not been executed in this sandbox. Protocol tests and loopback HTTP tests are not model-quality or performance evidence.
-- AMD/Vulkan offload, VRAM measurement, Windows execution, model quality, real LFM/specialist escalation quality, context accuracy and owner-hardware performance remain unverified.
+- Real Linux CPU container inference, a same-GGUF stand-in specialist route, timeout cleanup and unload were executed with pinned local assets; exact measurements and limitations are in `docs/jarvis/VERIFICATION.md`. Protocol tests and loopback HTTP tests are not model-quality evidence.
+- AMD/Vulkan offload, VRAM measurement, Windows runtime behavior, broader model/tool quality, a distinct specialist model, context accuracy and owner-hardware performance remain unverified.
 - Resource samples for system pressure are supplied by the caller. DXGI, Windows available memory and foreground detection are not connected. Memory fields are optional and semantically distinct; RSS is not reported as private memory, and missing required telemetry fails closed. See the architecture document for exact Linux/Windows semantics.
 - Language identification is heuristic and can return `unknown`; final voice transcripts must have English or French explicitly identified.
 - No arbitrary shell, elevation, destructive tool, autonomous multi-step workflow, autonomous memory write, raw audio/screen retention, cloud fallback, persistent service, or automatic model download exists.

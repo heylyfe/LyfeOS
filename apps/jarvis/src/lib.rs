@@ -34,6 +34,7 @@ pub use model::{
 pub use resource::{
     ForegroundClass, ResourceBudget, ResourceGovernor, ResourcePolicy, ResourceSample, ResourceState,
 };
+pub use resource::DEFAULT_RESIDENT_BUDGET_BYTES;
 pub use tool::{
     ExecutionRecord, PendingAction, PermissionPolicy, Tool, ToolAvailability, ToolCall,
     ToolDefinition, ToolResult, Verification, VerificationStatus,
