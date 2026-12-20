@@ -1,4 +1,6 @@
 bin/
+!apps/jarvis/src/bin/
+!apps/jarvis/src/bin/*.rs
 obj/
 build/
 dist/
@@ -18,3 +20,4 @@ node_modules/
 *.pfx
 *.key
 *.log
+target/
