@@ -10,11 +10,6 @@ pub enum PreviewError {
     LimitExceeded(&'static str),
     Timeout,
     InvalidData(String),
-    Worker(String),
-    WorkerTimeout,
-    WorkerCrashed,
-    WorkerProtocol(String),
-    SandboxUnavailable(String),
 }
 
 impl fmt::Display for PreviewError {
@@ -33,13 +28,6 @@ impl fmt::Display for PreviewError {
             Self::LimitExceeded(limit) => write!(formatter, "preview limit exceeded: {limit}"),
             Self::Timeout => formatter.write_str("preview deadline exceeded"),
             Self::InvalidData(message) => write!(formatter, "invalid preview data: {message}"),
-            Self::Worker(message) => write!(formatter, "worker error: {message}"),
-            Self::WorkerTimeout => formatter.write_str("worker wall-clock deadline exceeded"),
-            Self::WorkerCrashed => formatter.write_str("worker exited without a valid response"),
-            Self::WorkerProtocol(message) => write!(formatter, "worker protocol error: {message}"),
-            Self::SandboxUnavailable(message) => {
-                write!(formatter, "sandbox unavailable: {message}")
-            }
         }
     }
 }

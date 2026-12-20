@@ -1,56 +1,21 @@
 # Preview
 
-Bounded, data-only preview core for the P2 Preview app. The Explorer interaction, named-pipe protocol, window behavior, parser licenses, and integration gates are specified in [docs/preview/DESIGN.md](../../docs/preview/DESIGN.md).
-
-This increment provides format detection, a page-aware renderer trait, local parsers, a Linux isolated worker, PDF page rendering, and a compile-checked Windows Job Object/restricted-token/WFP backend. It does **not** provide the Explorer hook or Preview window. Windows runtime verification is still required. No code or dependency is reused from `apps/archive`.
+Standalone Rust library for bounded, data-only file previews. It has no UI, shell integration, background service, Python runtime, or dependency on `apps/archive`. The implementation is clean-room; no archive extraction code is shared or reused.
 
 ## Supported previews
 
 | Input | Output | Safety behavior |
 |---|---|---|
-| Text and code | UTF-8 `String` | Controls except tab/CR/LF are replaced; output is truncated on character boundaries. Code is never compiled or executed. |
-| CSV | Plain-text rows | No formula evaluation or spreadsheet automation. |
-| Markdown | Plain text | Raw HTML and link/image targets are omitted; code remains text. |
-| JSON | Root kind and pretty text | Bounded input/output; recursion limit remains enabled. |
-| PNG/JPEG/GIF/WebP | Dimensions and straight-alpha RGBA8 thumbnail | Dimension, pixel, and allocation caps; downscale only; GIF first frame. |
-| SVG | Dimensions and straight-alpha RGBA8 thumbnail | DTD disabled, node/dimension caps, all image hrefs disabled, scripts ignored, trusted in-memory system fonts only. |
-| DOCX | One document page with text/image blocks | Required OOXML parts only; paragraph text and supported embedded images. VBA and field instructions are ignored. |
-| PPTX | Up to 100 slide pages in presentation order | Text and supported images per slide; notes, macros, and external content are ignored. |
-| XLSX | First sheet with text rows and drawing images | Shared/inline strings and cached values only; formulas are not evaluated; other sheets are ignored. |
-| ZIP/TAR/TAR.GZ/7z | Bounded entry metadata list | No extraction; unsafe names are flagged and sanitized. |
-| PDF | Zero-based page index, total pages, and bounded RGBA thumbnail | Hayro 0.10.0 renders only the requested page in a fresh worker; annotations, JavaScript, links, forms, and attachments are not executed or opened. |
-| Unknown types | `Unsupported` fallback | No automatic external open and no silent in-process fallback. |
+| Text | UTF-8 `String` | UTF-8 only; optional BOM removed; control characters except tab, CR, and LF replaced with U+FFFD; output truncated on a character boundary and marked. |
+| Markdown | Plain-text `String` | Raw HTML events omitted; link and image targets omitted; alt text and code retained only as text; no HTML rendering, network access, or code execution. |
+| JSON | Root kind plus pretty-printed `String` | UTF-8 only; `serde_json` recursion limit remains enabled; malformed input rejected; output truncated and marked. Truncated JSON is display text, not valid JSON to reuse. |
+| Images | Source format and dimensions plus RGBA8 thumbnail | PNG, JPEG, GIF, and WebP; dimension, pixel, and allocation budgets; thumbnails only downscale and never exceed the configured bounding box. GIF decodes the first frame only. |
+| ZIP | Entry metadata list | Central-directory metadata only; entry contents are not decompressed or extracted. |
+| TAR | Entry metadata list | Headers only; links are classified but never resolved or followed. |
+| TAR.GZ | Entry metadata list | Gzip stream is read incrementally with separate compressed-input and uncompressed-stream caps; no entry is extracted. |
+| 7z | Entry metadata list | Metadata only; file contents are not extracted. Encrypted headers and unsupported coders are rejected. |
 
-Office output contains `DocumentPage` values with `DocumentBlock::Text` and `DocumentBlock::Image` values. Embedded media is decoded inside the worker; original Office media bytes are not returned. Unsupported or corrupt embedded images produce bounded warnings, while resource-limit and timeout failures fail closed. PDF output contains `PdfPreview`; page navigation uses `render_page`/`preview_bytes_page` and worker protocol version 2.
-
-## Detection and renderer API
-
-- `PreviewKind::from_path` applies the extension allowlist.
-- `detect_format(path, bytes)` adds fixed magic checks without decompressing or decoding content. ZIP-based Office kinds still require valid required parts in the worker.
-- `Renderer` accepts a kind, bounded bytes, and `PreviewOptions` and returns a bounded `Preview`; `render_page` adds a zero-based page index.
-- `LocalRenderer`, `preview_bytes`, `preview_reader`, and `preview_file` parse in process. They are for tests and explicitly trusted input, **not hostile files in the UI process**.
-- `ProcessRenderer` sends a version 2 request to `preview-worker`, enforces a hard wall-clock kill/reap, and decodes only bounded responses.
-- `render_path` validates a regular file, applies the input cap, detects its kind, and calls the selected renderer; `render_path_page` adds page navigation.
-
-```rust
-let renderer = preview::ProcessRenderer::new("preview-worker");
-let options = preview::PreviewOptions::default();
-let preview = preview::render_path(&renderer, "document.docx", &options)?;
-```
-
-Unknown types return `Preview::Unsupported`. Malformed input, sandbox failure, crashes, and timeouts return errors for the UI's fallback view.
-
-## Worker isolation
-
-On Linux each render starts a fresh `preview-worker` with no path, Explorer handle, or inherited user-file handle. The parent sends a small bincode header followed by raw input bytes over stdin and receives a bounded bincode response over stdout.
-
-The worker applies `RLIMIT_AS` and `RLIMIT_CPU`, loads only trusted system-font directories into in-memory font sources, and installs a seccomp-BPF allowlist **before reading untrusted input**. File opening, filesystem mutation, sockets, process creation, and unrelated IPC syscalls are denied. User-writable font directories, fontconfig, and memory-mapped fonts are not used.
-
-The parent writes and reads on scoped threads while polling the child. It kills and reaps on timeout, caps responses, rejects trailing or malformed data, and discards partial output. The `--self-test` diagnostic verifies the configured rlimits and proves that file reads and UDP socket creation fail after lockdown.
-
-PDF uses hayro only after this lockdown. Page content alone is interpreted; annotations are excluded and only embedded font/CMap resolvers are available. The cooperative deadline cannot interrupt hayro, so the external kill/reap and rlimits are mandatory. See [the PDF engine audit](../../docs/preview/PDF_ENGINE_AUDIT.md) for known upstream issues and containment tests.
-
-On Windows the parent now uses a suspended restricted-token spawn, a kill-on-close Job Object with memory/CPU/one-process/UI limits, an explicit stdin/stdout/NUL handle list, and dynamic per-worker WFP network blocks. Parent and worker both verify the job before untrusted input. Any failure fails closed. This path is compile-checked but not runtime-verified; follow [the Windows owner runbook](../../docs/preview/WINDOWS_SANDBOX.md), including `preview-worker.exe --parent-self-test` and the real Windows worker tests. The restricted token is not AppContainer or a complete filesystem sandbox.
+Archive names are treated as untrusted display text, not paths. Absolute paths, drive/ADS colons, UNC prefixes, NULs, and `..` components across either slash direction set `unsafe_path`. Invalid UTF-8 is replaced lossily, controls are replaced with U+FFFD, and long names are truncated with `name_truncated` set. Links and special files are classified when the format exposes their type. `encrypted` is `Some(bool)` where known and `None` when the listing format does not establish it.
 
 ## Default budgets
 
@@ -63,42 +28,60 @@ On Windows the parent now uses a suspended restricted-token spawn, a kill-on-clo
 | `max_image_pixels` | 16,777,216 |
 | `max_image_alloc_bytes` | 64 MiB |
 | `max_thumbnail_dimension` | 256 per axis |
-| `max_svg_nodes` | 100,000 |
-| `max_archive_entries` | 10,000 |
-| `max_archive_entry_name_bytes` | 4,096 |
-| `max_archive_uncompressed_bytes` | 256 MiB for TAR.GZ |
-| `max_office_uncompressed_bytes` | 64 MiB total extracted parts |
-| `max_office_xml_bytes` | 4 MiB per XML/relationship part |
-| `max_office_xml_depth` | 64 |
-| `max_office_text_bytes` | 1 MiB total |
-| `max_office_pages` | 100 |
-| `max_office_images` | 16 |
-| `max_office_image_bytes` | 8 MiB compressed bytes each |
-| `max_pdf_pages` | 1,000 |
-| `max_worker_memory_bytes` | 512 MiB (Linux address space; Windows job/process commit) |
-| `worker_cpu_seconds` | 5 seconds (user-mode CPU for Windows job limits) |
-| `worker_timeout` | 5 seconds wall clock |
-| `max_worker_response_bytes` | 32 MiB |
-| `timeout` | 2 seconds, cooperative parser deadline |
+| `max_archive_entries` | 10,000 returned entries |
+| `max_archive_entry_name_bytes` | 4,096 UTF-8 bytes |
+| `max_archive_uncompressed_bytes` | 256 MiB for streamed TAR.GZ input |
+| `timeout` | 2 seconds, cooperative |
 
-Office reads check declared sizes, actual streaming bytes, total extracted bytes, and a 1000:1 ratio for entries over 1 MiB. A raw central-directory pass rejects duplicate names, count/bounds mismatches, multi-disk archives, and ZIP64 Office files before `ZipArchive` can normalize them. Only required parts are decompressed.
+Every returned text, JSON, Markdown, thumbnail, and archive list is bounded. `truncated` distinguishes a complete preview from a partial one. ZIP and 7z provide `total_entries` when their metadata declares it; streamed TAR and TAR.GZ return `None`.
 
-## No-execution rules
+## API
 
-- OOXML VBA, ActiveX, OLE objects, external relationships, embedded scripts, and field instructions are ignored. Relationships are normalized as package data and must remain inside the package.
-- XLSX formulas and CSV formulas are never evaluated. Only cached values or plain text are shown.
-- SVG scripts, `foreignObject`, file/HTTP/data/nested-SVG/SVGZ image references, and external fonts are not executed or fetched.
-- Markdown is flattened to text. Code is not compiled. Archive entries are never written to disk.
-- PDF JavaScript, links, annotations, forms, attachments, embedded files, and external actions are never executed or opened; only page content is rasterized with embedded resolvers.
-- Unsupported content is never automatically opened in another application.
+- `preview_file(path, options)` selects a kind from an allowlisted extension, rejects symlinks and non-regular files, enforces the metadata and streaming input caps, and parses the file.
+- `preview_reader(kind, reader, options)` applies the same input cap and deadline to a caller-provided stream.
+- `preview_bytes(kind, bytes, options)` parses an already bounded in-memory input.
+- `PreviewOptions::validate()` rejects zero-sized budgets. A zero timeout is valid and expires immediately.
+
+Binary formats are validated by their parsers rather than trusted from their extensions. Text-like formats use an extension allowlist; unknown executable and document formats are not opened implicitly.
+
+## Required isolation for untrusted files
+
+This crate is **not a sandbox**. It contains no `unsafe` code and never intentionally executes input, but third-party decoders run in the caller's process and may contain their own unsafe code or vulnerabilities.
+
+The timeout is cooperative. It is checked during streaming reads and between parser operations; it cannot preempt a CPU-heavy image decode, a ZIP central-directory parse, or a 7z metadata parse. The crate does not spawn a thread that continues after a timeout. Image allocation limits are dependency-enforced and the image crate documents some limits as non-strict. ZIP and 7z can allocate parser-internal metadata before the returned-entry cap is applied, and 7z encoded headers can require metadata decompression. Source-byte caps therefore do not prove a hard bound on every parser-internal allocation.
+
+For hostile or unknown files, call the crate only in a disposable worker process with:
+
+- a non-elevated, least-privilege token and read-only access to the specific input;
+- no network access, UI automation, shell execution, or access to unrelated user data;
+- external memory/address-space and CPU limits appropriate to the host;
+- an external wall-clock timer that terminates and recycles the worker on expiry;
+- a bounded IPC response and plain-text/plain-RGBA rendering in the UI process;
+- a fresh worker or reusable worker recycled after crashes, timeouts, and malformed input.
+
+On Windows, use a restricted worker and an appropriate Job Object/external supervisor rather than relying on a virtual display. Kill the process for a hard timeout; do not attempt to terminate a Rust thread. Recycle after parser crashes. These process controls are integration requirements, not implemented by this library PR.
+
+`preview_file` checks symlinks before opening, but path replacement races remain possible. A worker should open inputs in a directory it controls, avoid elevated privileges, and treat the file as untrusted even after validation.
+
+## UI rules
+
+Render text, Markdown, JSON, and archive names with a plain-text control, never an HTML view or a terminal that interprets escapes. Do not turn archive names into paths, open Markdown links, fetch images, or run code blocks. Render the returned RGBA buffer as image data. Keep the original file closed after the worker returns.
 
 ## Limitations
 
-- Text, Markdown, JSON, CSV, and OOXML XML are UTF-8 only; legacy text encodings and UTF-16 XML are rejected.
-- SVG embedded raster images and nested SVG images are disabled in this increment. Text depends on available trusted system fonts.
-- Office rendering extracts text and supported images, not exact layout, styling, charts, SmartArt, or pagination. EMF/WMF and other unsupported embedded images are skipped with warnings.
-- XLSX reads only the first worksheet. PPTX skips notes and non-slide content.
-- PDF rendering is a bounded page thumbnail, not a full viewer: no text selection, forms, annotations, links, attachments, or JavaScript. Hayro has known robustness issues and a measured 5,962,760-byte Linux worker delta; see the engine audit before any release.
-- Explorer IPC, the native window, keyboard/focus behavior, accessibility, and performance benchmarks remain integration milestones. Windows sandbox code is present but must pass the owner runtime runbook before untrusted use; restricted-token file access and the inherited desktop remain documented limitations.
+- UTF-16 and legacy encodings are not detected; invalid UTF-8 is rejected for text, Markdown, and JSON.
+- Image EXIF orientation, ICC color management, animation, and formats beyond PNG/JPEG/GIF/WebP are not handled.
+- Markdown formatting is intentionally flattened; omitted HTML is not an HTML sanitizer for reuse elsewhere.
+- JSON duplicate-key semantics and number handling are `serde_json` defaults. Its fixed recursion limit is not configurable here.
+- Archive listing does not verify content CRCs, hashes, authenticity, or declared sizes. It is not an extraction safety check.
+- No Windows shell extension, UI, accessibility review, performance benchmark, or physical Windows 11 runtime validation is included yet.
 
-See [DEPENDENCIES.md](DEPENDENCIES.md) for exact versions, licenses, MPL obligations, and the security-audit status. `Cargo.lock` pins all versions and checksums.
+## Verification
+
+```bash
+cargo test --locked --all-targets
+cargo clippy --locked --all-targets -- -D warnings
+cargo fmt --check
+```
+
+See `DEPENDENCIES.md` for provenance and license notes and `Cargo.lock` for exact versions and checksums.

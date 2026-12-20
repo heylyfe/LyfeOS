@@ -8,17 +8,9 @@ fn arbitrary_and_truncated_inputs_do_not_panic() {
     };
     let kinds = [
         PreviewKind::Text,
-        PreviewKind::Code,
         PreviewKind::Markdown,
         PreviewKind::Json,
-        PreviewKind::Csv,
         PreviewKind::Image,
-        PreviewKind::Svg,
-        PreviewKind::Pdf,
-        PreviewKind::Docx,
-        PreviewKind::Pptx,
-        PreviewKind::Xlsx,
-        PreviewKind::Unsupported,
         PreviewKind::Zip,
         PreviewKind::Tar,
         PreviewKind::TarGz,
