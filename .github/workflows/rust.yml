@@ -84,6 +84,9 @@ jobs:
           - name: Preview
             path: apps/preview
             branch: vibe/preview-crate-b9d737
+          - name: JARVIS voice bridge
+            path: apps/jarvis-voice-bridge
+            branch: claude/project-thread-mfo6so
     defaults:
       run:
         shell: bash
