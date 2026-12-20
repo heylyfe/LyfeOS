@@ -29,7 +29,7 @@ pub use llama_server::{
 pub use memory::{MemoryEntry, MemoryStore};
 pub use model::{
     EscalationReason, EscalationRequest, ModelIntent, ModelManager, ModelProvider, ModelRequest,
-    ModelRole, ModelSpec, ResourceUsage,
+    ModelRole, ModelSpec, ModelTurnMetrics, ResourceUsage,
 };
 pub use resource::{
     ForegroundClass, ResourceBudget, ResourceGovernor, ResourcePolicy, ResourceSample, ResourceState,

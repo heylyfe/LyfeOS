@@ -225,6 +225,21 @@ pub struct ModelRequest {
     pub allow_escalation: bool,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct ModelTurnMetrics {
+    pub last_turn_duration: Duration,
+    pub last_time_to_first_token: Option<Duration>,
+    pub last_prompt_duration: Option<Duration>,
+    pub last_predicted_duration: Option<Duration>,
+    pub last_predicted_tokens_per_second: Option<f64>,
+    pub total_loads: u64,
+    pub total_requests: u64,
+    pub total_repairs: u64,
+    pub total_prompt_tokens: u64,
+    pub total_cached_prompt_tokens: u64,
+    pub total_predicted_tokens: u64,
+}
+
 pub trait ModelProvider: Send {
     fn load(&mut self, spec: &ModelSpec, cancel: &CancelToken) -> Result<()>;
     fn unload(&mut self, cancel: &CancelToken) -> Result<()>;
@@ -234,6 +249,10 @@ pub trait ModelProvider: Send {
 
     fn needs_cleanup(&self) -> bool {
         false
+    }
+
+    fn turn_metrics(&self) -> Option<ModelTurnMetrics> {
+        None
     }
 }
 
@@ -326,6 +345,10 @@ impl ModelManager {
             .collect::<Vec<_>>();
         loaded.sort();
         loaded
+    }
+
+    pub fn turn_metrics(&self, model_id: &str) -> Option<ModelTurnMetrics> {
+        self.providers.get(model_id)?.turn_metrics()
     }
 
     pub fn load_count(&self, model_id: &str) -> u64 {

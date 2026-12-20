@@ -17,6 +17,10 @@ fn required_path(name: &str) -> Result<PathBuf> {
     })
 }
 
+fn env_enabled(name: &str) -> bool {
+    env::var(name).is_ok_and(|value| value != "0")
+}
+
 fn port(name: &str, default: u16) -> Result<u16> {
     match env::var(name) {
         Ok(value) => value
@@ -46,6 +50,7 @@ fn config(server: &Path, model: &Path, key_file: &Path, port: u16) -> LlamaServe
         port,
     );
     config.threads = Some(4);
+    config.measure_first_token = env_enabled("JARVIS_TEST_MEASURE_TTFT");
     config
 }
 
@@ -68,6 +73,39 @@ fn print_usage(label: &str, usage: ResourceUsage) {
         usage.private_resident_bytes,
         usage.shared_resident_bytes,
         usage.virtual_bytes
+    );
+}
+
+fn print_core_metrics(label: &str, core: &JarvisCore, model_id: &str) {
+    let Some(metrics) = core.models().turn_metrics(model_id) else {
+        println!("{label}_telemetry unavailable=true");
+        return;
+    };
+    println!(
+        "{label}_telemetry turn_ms={:.3} ttft_ms={} prompt_ms={} predicted_ms={} server_tps={} total_loads={} total_requests={} total_repairs={} total_prompt_tokens={} total_cached_tokens={} total_predicted_tokens={}",
+        metrics.last_turn_duration.as_secs_f64() * 1000.0,
+        metrics
+            .last_time_to_first_token
+            .map(|duration| format!("{:.3}", duration.as_secs_f64() * 1000.0))
+            .unwrap_or_else(|| "unknown".to_string()),
+        metrics
+            .last_prompt_duration
+            .map(|duration| format!("{:.3}", duration.as_secs_f64() * 1000.0))
+            .unwrap_or_else(|| "unknown".to_string()),
+        metrics
+            .last_predicted_duration
+            .map(|duration| format!("{:.3}", duration.as_secs_f64() * 1000.0))
+            .unwrap_or_else(|| "unknown".to_string()),
+        metrics
+            .last_predicted_tokens_per_second
+            .map(|value| format!("{value:.3}"))
+            .unwrap_or_else(|| "unknown".to_string()),
+        metrics.total_loads,
+        metrics.total_requests,
+        metrics.total_repairs,
+        metrics.total_prompt_tokens,
+        metrics.total_cached_prompt_tokens,
+        metrics.total_predicted_tokens
     );
 }
 
@@ -126,6 +164,7 @@ fn real_cpu_core_escalation_timeout_and_unload() -> Result<()> {
         normal.response
     );
     print_usage("real_normal_usage", core.models().usage());
+    print_core_metrics("real_normal", &core, "primary");
     assert_eq!(core.status().loaded_models, vec!["primary"]);
     println!(
         "real_primary_load: count={} duration_ms={:.3}",
@@ -156,6 +195,7 @@ fn real_cpu_core_escalation_timeout_and_unload() -> Result<()> {
         "real_escalation_usage_after_specialist_unload",
         core.models().usage(),
     );
+    print_core_metrics("real_escalation", &core, "specialist");
 
     let primary = core.handle_text("Reply with a short primary greeting.", &cancel)?;
     assert_eq!(primary.route, RouteSource::Model);
@@ -169,6 +209,7 @@ fn real_cpu_core_escalation_timeout_and_unload() -> Result<()> {
         core.models().load_count("primary"),
         core.models().load_count("specialist")
     );
+    print_core_metrics("real_return", &core, "primary");
 
     let unloaded = core.emergency_stop(&CancelToken::new())?;
     assert_eq!(unloaded, vec!["primary"]);
@@ -218,6 +259,7 @@ fn real_cpu_core_escalation_timeout_and_unload() -> Result<()> {
         provider.needs_cleanup(),
         provider.usage()
     );
+    println!("real_timeout_telemetry: {:?}", provider.telemetry());
     provider.unload(&cancel)?;
     println!("real_timeout_unload: usage={:?}", provider.usage());
     Ok(())

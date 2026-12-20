@@ -2,6 +2,7 @@ use std::{
     env,
     path::{Path, PathBuf},
     sync::Arc,
+    time::Instant,
 };
 
 use crate::{
@@ -225,6 +226,10 @@ fn required_path(name: &str) -> Result<PathBuf> {
     })
 }
 
+fn env_enabled(name: &str) -> bool {
+    env::var(name).is_ok_and(|value| value != "0")
+}
+
 fn eval_port() -> Result<u16> {
     match env::var("JARVIS_TEST_EVAL_PORT") {
         Ok(value) => value.parse().map_err(|_| {
@@ -245,6 +250,7 @@ fn config(server: &Path, model: &Path, key_file: &Path, port: u16) -> LlamaServe
         port,
     );
     config.threads = Some(4);
+    config.measure_first_token = env_enabled("JARVIS_TEST_MEASURE_TTFT");
     config
 }
 
@@ -267,7 +273,15 @@ fn real_cpu_tool_visible_intent_evaluation() -> Result<()> {
     };
     let mut provider = LlamaServerProvider::new(config(&server, &model, &key_file, eval_port()?));
     let cancel = CancelToken::new();
+    let reload_each = env_enabled("JARVIS_TEST_EVAL_RELOAD_EACH");
+    let initial_load_started = Instant::now();
     provider.load(&spec, &cancel)?;
+    println!(
+        "eval_load id=0 wall_ms={:.3} total_loads={} reload_each={}",
+        initial_load_started.elapsed().as_secs_f64() * 1000.0,
+        provider.telemetry().total_loads,
+        reload_each
+    );
 
     let adapters = ToolAdapters::new(
         Arc::new(MockSearchPort::new(Vec::new())),
@@ -298,11 +312,22 @@ fn real_cpu_tool_visible_intent_evaluation() -> Result<()> {
             expected_tool,
             language,
         } = case;
+        let loads_before = provider.telemetry().total_loads;
+        let load_started = Instant::now();
         if !provider.is_loaded() {
             provider.load(&spec, &cancel)?;
+            println!(
+                "eval_load id={} wall_ms={:.3} total_loads={}",
+                index + 1,
+                load_started.elapsed().as_secs_f64() * 1000.0,
+                provider.telemetry().total_loads
+            );
         }
         let requests_before = provider.telemetry().total_requests;
         let repairs_before = provider.telemetry().total_repairs;
+        let prompt_tokens_before = provider.telemetry().total_prompt_tokens;
+        let cached_tokens_before = provider.telemetry().total_cached_prompt_tokens;
+        let predicted_tokens_before = provider.telemetry().total_predicted_tokens;
         let request = ModelRequest {
             system_prompt: system_prompt.clone(),
             input: (*prompt).to_string(),
@@ -312,7 +337,9 @@ fn real_cpu_tool_visible_intent_evaluation() -> Result<()> {
             max_output_bytes: core.max_model_output_bytes,
             allow_escalation: true,
         };
+        let turn_started = Instant::now();
         let outcome = provider.complete(&request, &cancel);
+        let turn_wall = turn_started.elapsed();
         let requests = provider
             .telemetry()
             .total_requests
@@ -322,6 +349,33 @@ fn real_cpu_tool_visible_intent_evaluation() -> Result<()> {
             .total_repairs
             .saturating_sub(repairs_before);
         assert!(repairs <= 1, "bounded repair fired more than once");
+        let telemetry = provider.telemetry();
+        let predicted_tokens = telemetry
+            .total_predicted_tokens
+            .saturating_sub(predicted_tokens_before);
+        let wall_tokens_per_second = predicted_tokens as f64 / turn_wall.as_secs_f64().max(0.000_001);
+        println!(
+            "eval_metrics id={} wall_ms={:.3} ttft_ms={} server_tps={:.3} wall_tps={:.3} prompt_tokens={} cached_tokens={} predicted_tokens={} loads={} requests={} repairs={}",
+            index + 1,
+            turn_wall.as_secs_f64() * 1000.0,
+            telemetry
+                .last_time_to_first_token
+                .map(|duration| format!("{:.3}", duration.as_secs_f64() * 1000.0))
+                .unwrap_or_else(|| "unknown".to_string()),
+            telemetry.last_predicted_tokens_per_second,
+            wall_tokens_per_second,
+            telemetry.total_prompt_tokens.saturating_sub(prompt_tokens_before),
+            telemetry
+                .total_cached_prompt_tokens
+                .saturating_sub(cached_tokens_before),
+            predicted_tokens,
+            telemetry.total_loads.saturating_sub(loads_before),
+            requests,
+            repairs
+        );
+        if reload_each && provider.is_loaded() {
+            provider.unload(&cancel)?;
+        }
 
         summary.prompts += 1;
         if index < 20 {
@@ -490,8 +544,21 @@ fn real_cpu_tool_visible_intent_evaluation() -> Result<()> {
     let mut pr16_requests = 0;
     println!("pr16_id|intent|expected_language|actual_language|repairs|requests");
     for (clip, transcript) in PR16_FRENCH_CASES {
+        let loads_before = provider.telemetry().total_loads;
+        let load_started = Instant::now();
+        if !provider.is_loaded() {
+            provider.load(&spec, &cancel)?;
+            println!(
+                "eval_load id={clip} wall_ms={:.3} total_loads={}",
+                load_started.elapsed().as_secs_f64() * 1000.0,
+                provider.telemetry().total_loads
+            );
+        }
         let requests_before = provider.telemetry().total_requests;
         let repairs_before = provider.telemetry().total_repairs;
+        let prompt_tokens_before = provider.telemetry().total_prompt_tokens;
+        let cached_tokens_before = provider.telemetry().total_cached_prompt_tokens;
+        let predicted_tokens_before = provider.telemetry().total_predicted_tokens;
         let request = ModelRequest {
             system_prompt: model_system_prompt(None, false),
             input: (*transcript).to_string(),
@@ -501,7 +568,9 @@ fn real_cpu_tool_visible_intent_evaluation() -> Result<()> {
             max_output_bytes: core.max_model_output_bytes,
             allow_escalation: false,
         };
+        let turn_started = Instant::now();
         let outcome = provider.complete(&request, &cancel);
+        let turn_wall = turn_started.elapsed();
         let requests = provider
             .telemetry()
             .total_requests
@@ -511,6 +580,32 @@ fn real_cpu_tool_visible_intent_evaluation() -> Result<()> {
             .total_repairs
             .saturating_sub(repairs_before);
         assert!(repairs <= 1, "bounded repair fired more than once");
+        let telemetry = provider.telemetry();
+        let predicted_tokens = telemetry
+            .total_predicted_tokens
+            .saturating_sub(predicted_tokens_before);
+        let wall_tokens_per_second = predicted_tokens as f64 / turn_wall.as_secs_f64().max(0.000_001);
+        println!(
+            "eval_metrics id={clip} wall_ms={:.3} ttft_ms={} server_tps={:.3} wall_tps={:.3} prompt_tokens={} cached_tokens={} predicted_tokens={} loads={} requests={} repairs={}",
+            turn_wall.as_secs_f64() * 1000.0,
+            telemetry
+                .last_time_to_first_token
+                .map(|duration| format!("{:.3}", duration.as_secs_f64() * 1000.0))
+                .unwrap_or_else(|| "unknown".to_string()),
+            telemetry.last_predicted_tokens_per_second,
+            wall_tokens_per_second,
+            telemetry.total_prompt_tokens.saturating_sub(prompt_tokens_before),
+            telemetry
+                .total_cached_prompt_tokens
+                .saturating_sub(cached_tokens_before),
+            predicted_tokens,
+            telemetry.total_loads.saturating_sub(loads_before),
+            requests,
+            repairs
+        );
+        if reload_each && provider.is_loaded() {
+            provider.unload(&cancel)?;
+        }
         pr16_requests += requests;
         pr16_repairs += repairs;
 
@@ -580,6 +675,14 @@ fn real_cpu_tool_visible_intent_evaluation() -> Result<()> {
     assert_eq!(summary.response_total, 9);
     assert_eq!(summary.tool_total, 8);
     assert_eq!(PR16_FRENCH_CASES.len(), 4);
+    let expected_loads = if reload_each { 28 } else { 1 };
+    assert_eq!(provider.telemetry().total_loads, expected_loads);
+    println!(
+        "eval_residency reload_each={} total_loads={} expected_loads={}",
+        reload_each,
+        provider.telemetry().total_loads,
+        expected_loads
+    );
     provider.unload(&cancel)?;
     println!("eval_unload usage={:?}", provider.usage());
     Ok(())

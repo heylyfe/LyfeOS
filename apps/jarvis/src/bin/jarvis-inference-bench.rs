@@ -38,6 +38,7 @@ fn run() -> Result<()> {
         options.port,
     );
     config.threads = options.threads;
+    config.measure_first_token = std::env::var("JARVIS_MEASURE_TTFT").is_ok_and(|value| value != "0");
     let spec = ModelSpec {
         id: "real-inference-benchmark".to_string(),
         role: ModelRole::Core,
@@ -88,21 +89,27 @@ fn run() -> Result<()> {
     let mut server_token_rates = Vec::new();
     let mut cpu_percentages = Vec::new();
     for iteration in 0..options.iterations {
+        let predicted_before = provider.telemetry().total_predicted_tokens;
         let started = Instant::now();
         let raw = provider.complete(&request, &cancel)?;
         let wall = started.elapsed();
         let intent = parse_model_intent(&raw)?;
         let telemetry = provider.telemetry();
-        let wall_rate = telemetry.last_predicted_tokens as f64 / wall.as_secs_f64();
+        let predicted_tokens = telemetry.total_predicted_tokens.saturating_sub(predicted_before);
+        let wall_rate = predicted_tokens as f64 / wall.as_secs_f64();
         wall_token_rates.push(wall_rate);
         server_token_rates.push(telemetry.last_predicted_tokens_per_second);
         if let Some(cpu) = telemetry.last_cpu_percent {
             cpu_percentages.push(cpu);
         }
         println!(
-            "iteration={} wall_ms={:.3} output_bytes={} output_kind={} prompt_tokens={} cached_tokens={} predicted_tokens={} context_tokens={} server_tokens_per_second={:.3} wall_tokens_per_second={:.3} cpu_percent={} resident_bytes={} peak_resident_bytes={} usage={:?}",
+            "iteration={} wall_ms={:.3} turn_ms={:.3} ttft_ms={} prompt_ms={} predicted_ms={} output_bytes={} output_kind={} prompt_tokens={} cached_tokens={} predicted_tokens={} context_tokens={} server_tokens_per_second={:.3} wall_tokens_per_second={:.3} total_loads={} cpu_percent={} resident_bytes={} peak_resident_bytes={} usage={:?}",
             iteration + 1,
             wall.as_secs_f64() * 1000.0,
+            telemetry.last_turn_duration.as_secs_f64() * 1000.0,
+            telemetry.last_time_to_first_token.map(|duration| format!("{:.3}", duration.as_secs_f64() * 1000.0)).unwrap_or_else(|| "unknown".to_string()),
+            telemetry.last_prompt_duration.map(|duration| format!("{:.3}", duration.as_secs_f64() * 1000.0)).unwrap_or_else(|| "unknown".to_string()),
+            telemetry.last_predicted_duration.map(|duration| format!("{:.3}", duration.as_secs_f64() * 1000.0)).unwrap_or_else(|| "unknown".to_string()),
             raw.len(),
             match intent {
                 jarvis_core::model::ModelIntent::ToolCall(_) => "tool_call",
@@ -112,10 +119,11 @@ fn run() -> Result<()> {
             },
             telemetry.last_prompt_tokens,
             telemetry.last_cached_prompt_tokens,
-            telemetry.last_predicted_tokens,
+            predicted_tokens,
             telemetry.last_context_tokens,
             telemetry.last_predicted_tokens_per_second,
             wall_rate,
+            telemetry.total_loads,
             telemetry.last_cpu_percent.map(|value| format!("{value:.2}")).unwrap_or_else(|| "unknown".to_string()),
             telemetry.resident_bytes.map(|value| value.to_string()).unwrap_or_else(|| "unknown".to_string()),
             telemetry.peak_resident_bytes.map(|value| value.to_string()).unwrap_or_else(|| "unknown".to_string()),

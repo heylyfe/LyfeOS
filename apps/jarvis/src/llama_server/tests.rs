@@ -142,6 +142,19 @@ impl HttpTransport for FakeHttp {
             ))
         })
     }
+
+    fn request_stream(
+        &mut self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        cancel: &CancelToken,
+        on_first_token: &mut dyn FnMut(),
+    ) -> Result<HttpResponse> {
+        let response = self.request(method, path, body, cancel)?;
+        on_first_token();
+        Ok(response)
+    }
 }
 
 struct TempKey {
@@ -192,6 +205,7 @@ fn fixture_with_key(responses: Vec<Result<HttpResponse>>, key: &str, pid: Option
         shutdown_timeout: Duration::from_millis(100),
         retry_interval: Duration::from_millis(1),
         max_output_tokens: 128,
+        measure_first_token: false,
     };
     let process = Arc::new(Mutex::new(FakeProcessState {
         pid,
@@ -280,6 +294,38 @@ fn completion(content: &str) -> Result<HttpResponse> {
     )
 }
 
+fn streamed_completion(content: &str) -> Result<HttpResponse> {
+    let mut split = content.len() / 2;
+    while !content.is_char_boundary(split) {
+        split -= 1;
+    }
+    let events = [
+        json!({"choices": [{"delta": {"role": "assistant", "content": null}, "finish_reason": null}]}),
+        json!({"choices": [{"delta": {"content": &content[..split]}, "finish_reason": null}]}),
+        json!({
+            "choices": [{"delta": {"content": &content[split..]}, "finish_reason": "stop"}],
+            "timings": {
+                "prompt_n": 10,
+                "cache_n": 5,
+                "prompt_ms": 12.5,
+                "prompt_per_second": 800.0,
+                "predicted_n": 7,
+                "predicted_ms": 70.0,
+                "predicted_per_second": 100.0
+            }
+        }),
+    ];
+    let mut body = String::new();
+    for event in events {
+        body.push_str(&format!("data: {}\n\n", serde_json::to_string(&event).unwrap()));
+    }
+    body.push_str("data: [DONE]\n\n");
+    Ok(HttpResponse {
+        status: 200,
+        body: body.into_bytes(),
+    })
+}
+
 fn metrics() -> Result<HttpResponse> {
     Ok(HttpResponse {
         status: 200,
@@ -359,6 +405,7 @@ fn lifecycle_and_completion_capture_real_telemetry_fields() {
         shutdown_timeout: Duration::from_millis(100),
         retry_interval: Duration::from_millis(1),
         max_output_tokens: 128,
+        measure_first_token: false,
     };
     let mut responses = ready(&config);
     responses.push(completion("{\"type\":\"response\",\"text\":\"Hello\"}"));
@@ -442,6 +489,33 @@ fn lifecycle_and_completion_capture_real_telemetry_fields() {
     assert!(!fixture.provider.is_loaded());
     assert_eq!(fixture.process.lock().expect("process state").kills, 1);
     assert_eq!(fixture.provider.usage().resident_bytes, Some(0));
+}
+
+#[test]
+fn optional_streaming_records_first_token_and_preserves_validation() {
+    let raw = "{\"type\":\"response\",\"text\":\"Hello\"}";
+    let mut fixture = make_ready_fixture(vec![streamed_completion(raw), metrics()]);
+    fixture.provider.config.measure_first_token = true;
+    let cancel = CancelToken::new();
+    fixture.provider.load(&spec(), &cancel).expect("load");
+    let completed = fixture
+        .provider
+        .complete(&request(), &cancel)
+        .expect("streamed completion");
+    assert_eq!(completed, raw);
+    let telemetry = fixture.provider.telemetry();
+    assert_eq!(telemetry.total_loads, 1);
+    assert!(telemetry.last_time_to_first_token.is_some());
+    assert!(telemetry.last_turn_duration > Duration::ZERO);
+    assert_eq!(telemetry.last_prompt_duration, Some(Duration::from_secs_f64(0.0125)));
+    assert_eq!(telemetry.last_predicted_duration, Some(Duration::from_secs_f64(0.07)));
+    assert_eq!(telemetry.total_cached_prompt_tokens, 5);
+    let requests = fixture.http.lock().expect("http state").requests.clone();
+    let completion = requests
+        .iter()
+        .find(|request| request.path == "/v1/chat/completions")
+        .expect("completion request");
+    assert_eq!(completion.body.as_ref().unwrap()["stream"], true);
 }
 
 #[test]
