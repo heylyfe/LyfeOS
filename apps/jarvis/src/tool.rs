@@ -365,6 +365,12 @@ impl ToolRegistry {
         &mut self.policy
     }
 
+    pub(crate) fn validate_call_arguments(&self, call: &ToolCall) -> Result<()> {
+        let tool = self.tool(&call.tool)?;
+        validate_object(&call.arguments)?;
+        tool.validate_arguments(&call.arguments)
+    }
+
     pub(crate) fn dispatch(
         &self,
         call: ToolCall,
@@ -372,10 +378,9 @@ impl ToolRegistry {
         cancel: &CancelToken,
     ) -> Result<Dispatch> {
         cancel.check()?;
+        self.validate_call_arguments(&call)?;
         let tool = self.tool(&call.tool)?;
         let definition = tool.definition();
-        validate_object(&call.arguments)?;
-        tool.validate_arguments(&call.arguments)?;
         let confirmation_required = self.policy.authorize(&definition)?;
         if confirmation_required {
             let context = ToolContext {
