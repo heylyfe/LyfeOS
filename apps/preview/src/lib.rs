@@ -2,29 +2,45 @@
 
 mod archive;
 mod budget;
+mod detect;
 mod error;
 mod image_preview;
 mod json;
 mod markdown;
+mod office;
+mod renderer;
+mod sandbox;
 mod text;
+mod worker;
 
+pub use detect::detect_format;
 pub use error::PreviewError;
+pub use renderer::{render_path, LocalRenderer, Renderer};
+pub use worker::{worker_main, ProcessRenderer};
 
 use budget::{read_bounded, Deadline};
-use std::fs::File;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::Duration;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PreviewKind {
     Text,
+    Code,
     Markdown,
     Json,
+    Csv,
     Image,
+    Svg,
+    Pdf,
+    Docx,
+    Pptx,
+    Xlsx,
     Zip,
     Tar,
     TarGz,
     SevenZip,
+    Unsupported,
 }
 
 impl PreviewKind {
@@ -48,11 +64,19 @@ impl PreviewKind {
             .unwrap_or_default()
             .to_ascii_lowercase();
         match extension.as_str() {
-            "txt" | "log" | "csv" | "rs" | "toml" | "yaml" | "yml" | "ini" | "cfg" | "c" | "h"
-            | "cpp" | "hpp" | "cs" | "js" | "ts" | "xml" | "html" | "css" => Ok(Self::Text),
+            "txt" | "log" => Ok(Self::Text),
+            "rs" | "toml" | "yaml" | "yml" | "ini" | "cfg" | "c" | "h" | "cpp" | "hpp" | "cs"
+            | "js" | "ts" | "xml" | "html" | "css" | "py" | "java" | "go" | "rb" | "php" | "sh"
+            | "ps1" | "sql" => Ok(Self::Code),
+            "csv" => Ok(Self::Csv),
             "md" | "markdown" => Ok(Self::Markdown),
             "json" => Ok(Self::Json),
             "png" | "jpg" | "jpeg" | "gif" | "webp" => Ok(Self::Image),
+            "svg" => Ok(Self::Svg),
+            "pdf" => Ok(Self::Pdf),
+            "docx" => Ok(Self::Docx),
+            "pptx" => Ok(Self::Pptx),
+            "xlsx" => Ok(Self::Xlsx),
             "zip" => Ok(Self::Zip),
             "tar" => Ok(Self::Tar),
             "7z" => Ok(Self::SevenZip),
@@ -61,7 +85,7 @@ impl PreviewKind {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PreviewOptions {
     pub max_input_bytes: usize,
     pub max_text_bytes: usize,
@@ -70,9 +94,21 @@ pub struct PreviewOptions {
     pub max_image_pixels: u64,
     pub max_image_alloc_bytes: u64,
     pub max_thumbnail_dimension: u32,
+    pub max_svg_nodes: u32,
     pub max_archive_entries: usize,
     pub max_archive_entry_name_bytes: usize,
     pub max_archive_uncompressed_bytes: u64,
+    pub max_office_uncompressed_bytes: u64,
+    pub max_office_xml_bytes: usize,
+    pub max_office_xml_depth: usize,
+    pub max_office_text_bytes: usize,
+    pub max_office_pages: usize,
+    pub max_office_images: usize,
+    pub max_office_image_bytes: usize,
+    pub max_worker_memory_bytes: u64,
+    pub worker_cpu_seconds: u64,
+    pub worker_timeout: Duration,
+    pub max_worker_response_bytes: usize,
     pub timeout: Duration,
 }
 
@@ -86,9 +122,21 @@ impl Default for PreviewOptions {
             max_image_pixels: 16 * 1024 * 1024,
             max_image_alloc_bytes: 64 * 1024 * 1024,
             max_thumbnail_dimension: 256,
+            max_svg_nodes: 100_000,
             max_archive_entries: 10_000,
             max_archive_entry_name_bytes: 4096,
             max_archive_uncompressed_bytes: 256 * 1024 * 1024,
+            max_office_uncompressed_bytes: 64 * 1024 * 1024,
+            max_office_xml_bytes: 4 * 1024 * 1024,
+            max_office_xml_depth: 64,
+            max_office_text_bytes: 1024 * 1024,
+            max_office_pages: 100,
+            max_office_images: 16,
+            max_office_image_bytes: 8 * 1024 * 1024,
+            max_worker_memory_bytes: 512 * 1024 * 1024,
+            worker_cpu_seconds: 5,
+            worker_timeout: Duration::from_secs(5),
+            max_worker_response_bytes: 32 * 1024 * 1024,
             timeout: Duration::from_secs(2),
         }
     }
@@ -131,6 +179,11 @@ impl PreviewOptions {
                 "max_thumbnail_dimension must be positive",
             ));
         }
+        if self.max_svg_nodes == 0 {
+            return Err(PreviewError::InvalidOptions(
+                "max_svg_nodes must be positive",
+            ));
+        }
         if self.max_archive_entries == 0 {
             return Err(PreviewError::InvalidOptions(
                 "max_archive_entries must be positive",
@@ -146,17 +199,67 @@ impl PreviewOptions {
                 "max_archive_uncompressed_bytes must be positive",
             ));
         }
+        if self.max_office_uncompressed_bytes == 0 {
+            return Err(PreviewError::InvalidOptions(
+                "max_office_uncompressed_bytes must be positive",
+            ));
+        }
+        if self.max_office_xml_bytes == 0 {
+            return Err(PreviewError::InvalidOptions(
+                "max_office_xml_bytes must be positive",
+            ));
+        }
+        if self.max_office_xml_depth == 0 {
+            return Err(PreviewError::InvalidOptions(
+                "max_office_xml_depth must be positive",
+            ));
+        }
+        if self.max_office_text_bytes == 0 {
+            return Err(PreviewError::InvalidOptions(
+                "max_office_text_bytes must be positive",
+            ));
+        }
+        if self.max_office_pages == 0 {
+            return Err(PreviewError::InvalidOptions(
+                "max_office_pages must be positive",
+            ));
+        }
+        if self.max_office_images == 0 {
+            return Err(PreviewError::InvalidOptions(
+                "max_office_images must be positive",
+            ));
+        }
+        if self.max_office_image_bytes == 0 {
+            return Err(PreviewError::InvalidOptions(
+                "max_office_image_bytes must be positive",
+            ));
+        }
+        if self.max_worker_memory_bytes == 0 {
+            return Err(PreviewError::InvalidOptions(
+                "max_worker_memory_bytes must be positive",
+            ));
+        }
+        if self.worker_cpu_seconds == 0 {
+            return Err(PreviewError::InvalidOptions(
+                "worker_cpu_seconds must be positive",
+            ));
+        }
+        if self.max_worker_response_bytes == 0 {
+            return Err(PreviewError::InvalidOptions(
+                "max_worker_response_bytes must be positive",
+            ));
+        }
         Ok(())
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TextPreview {
     pub text: String,
     pub truncated: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum JsonRoot {
     Null,
     Boolean,
@@ -166,29 +269,30 @@ pub enum JsonRoot {
     Object,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JsonPreview {
     pub text: String,
     pub truncated: bool,
     pub root: JsonRoot,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ImageFormat {
     Png,
     Jpeg,
     Gif,
     WebP,
+    Svg,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Thumbnail {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImagePreview {
     pub format: ImageFormat,
     pub width: u32,
@@ -196,7 +300,39 @@ pub struct ImagePreview {
     pub thumbnail: Thumbnail,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DocumentFormat {
+    Docx,
+    Pptx,
+    Xlsx,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DocumentBlock {
+    Text(String),
+    Image(ImagePreview),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentPage {
+    pub label: String,
+    pub blocks: Vec<DocumentBlock>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentPreview {
+    pub format: DocumentFormat,
+    pub pages: Vec<DocumentPage>,
+    pub truncated: bool,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnsupportedPreview {
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ArchiveFormat {
     Zip,
     Tar,
@@ -204,7 +340,7 @@ pub enum ArchiveFormat {
     SevenZip,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ArchiveEntryKind {
     File,
     Directory,
@@ -212,7 +348,7 @@ pub enum ArchiveEntryKind {
     Other,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArchiveEntry {
     pub name: String,
     pub kind: ArchiveEntryKind,
@@ -223,7 +359,7 @@ pub struct ArchiveEntry {
     pub name_truncated: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArchivePreview {
     pub format: ArchiveFormat,
     pub entries: Vec<ArchiveEntry>,
@@ -231,48 +367,24 @@ pub struct ArchivePreview {
     pub truncated: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Preview {
     Text(TextPreview),
+    Code(TextPreview),
     Markdown(TextPreview),
     Json(JsonPreview),
+    Csv(TextPreview),
     Image(ImagePreview),
+    Document(DocumentPreview),
     Archive(ArchivePreview),
+    Unsupported(UnsupportedPreview),
 }
 
 pub fn preview_file(
     path: impl AsRef<Path>,
     options: &PreviewOptions,
 ) -> Result<Preview, PreviewError> {
-    options.validate()?;
-    let deadline = Deadline::new(options.timeout);
-    let path = path.as_ref();
-    let kind = PreviewKind::from_path(path)?;
-    let metadata = std::fs::symlink_metadata(path)?;
-    deadline.check()?;
-    if !metadata.file_type().is_file() {
-        return Err(PreviewError::InvalidData(
-            "preview input must be a regular file, not a symlink or special file".to_string(),
-        ));
-    }
-    if metadata.len() > options.max_input_bytes as u64 {
-        return Err(PreviewError::InputTooLarge {
-            limit: options.max_input_bytes,
-        });
-    }
-    let file = File::open(path)?;
-    let opened_metadata = file.metadata()?;
-    if !opened_metadata.file_type().is_file() {
-        return Err(PreviewError::InvalidData(
-            "preview input is not a regular file".to_string(),
-        ));
-    }
-    if opened_metadata.len() > options.max_input_bytes as u64 {
-        return Err(PreviewError::InputTooLarge {
-            limit: options.max_input_bytes,
-        });
-    }
-    preview_reader_at(kind, file, options, &deadline)
+    render_path(&LocalRenderer, path, options)
 }
 
 pub fn preview_reader(
@@ -282,7 +394,8 @@ pub fn preview_reader(
 ) -> Result<Preview, PreviewError> {
     options.validate()?;
     let deadline = Deadline::new(options.timeout);
-    preview_reader_at(kind, reader, options, &deadline)
+    let bytes = read_bounded(reader, options.max_input_bytes, &deadline)?;
+    dispatch(kind, &bytes, options, &deadline)
 }
 
 pub fn preview_bytes(
@@ -300,17 +413,7 @@ pub fn preview_bytes(
     dispatch(kind, bytes, options, &deadline)
 }
 
-fn preview_reader_at(
-    kind: PreviewKind,
-    reader: impl std::io::Read,
-    options: &PreviewOptions,
-    deadline: &Deadline,
-) -> Result<Preview, PreviewError> {
-    let bytes = read_bounded(reader, options.max_input_bytes, deadline)?;
-    dispatch(kind, &bytes, options, deadline)
-}
-
-fn dispatch(
+pub(crate) fn dispatch(
     kind: PreviewKind,
     bytes: &[u8],
     options: &PreviewOptions,
@@ -320,6 +423,12 @@ fn dispatch(
     match kind {
         PreviewKind::Text => {
             text::preview(bytes, options.max_text_bytes, deadline).map(Preview::Text)
+        }
+        PreviewKind::Code => {
+            text::preview(bytes, options.max_text_bytes, deadline).map(Preview::Code)
+        }
+        PreviewKind::Csv => {
+            text::preview(bytes, options.max_text_bytes, deadline).map(Preview::Csv)
         }
         PreviewKind::Markdown => {
             markdown::preview(bytes, options.max_text_bytes, deadline).map(Preview::Markdown)
@@ -331,10 +440,21 @@ fn dispatch(
             deadline,
         )
         .map(Preview::Json),
-        PreviewKind::Image => image_preview::preview(bytes, options, deadline).map(Preview::Image),
+        PreviewKind::Image | PreviewKind::Svg => {
+            image_preview::preview(bytes, options, deadline).map(Preview::Image)
+        }
+        PreviewKind::Docx | PreviewKind::Pptx | PreviewKind::Xlsx => {
+            office::preview(kind, bytes, options, deadline).map(Preview::Document)
+        }
         PreviewKind::Zip => archive::zip(bytes, options, deadline).map(Preview::Archive),
         PreviewKind::Tar => archive::tar(bytes, options, deadline).map(Preview::Archive),
         PreviewKind::TarGz => archive::tar_gz(bytes, options, deadline).map(Preview::Archive),
         PreviewKind::SevenZip => archive::seven_zip(bytes, options, deadline).map(Preview::Archive),
+        PreviewKind::Pdf => Ok(Preview::Unsupported(UnsupportedPreview {
+            reason: "PDF rendering is not bundled in this build".to_string(),
+        })),
+        PreviewKind::Unsupported => Ok(Preview::Unsupported(UnsupportedPreview {
+            reason: "No preview renderer is available for this file type".to_string(),
+        })),
     }
 }

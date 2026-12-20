@@ -47,7 +47,7 @@ All dependencies are exact-version crates with lockfile checksums. No GPL, LGPL,
 | Capability | Choice | License and obligations |
 |---|---|---|
 | PNG/JPEG/GIF/WebP | `image` 0.25.5, limited features | MIT OR Apache-2.0; retain notices. GIF is first-frame only. |
-| SVG parse/raster | `resvg`/`usvg` 0.44.0, `roxmltree` 0.20, `fontdb` 0.22, `tiny-skia` 0.11 | resvg/usvg MPL-2.0; roxmltree/fontdb MIT; tiny-skia BSD-3-Clause. Preserve MPL source and notice obligations. |
+| SVG parse/raster | `resvg`/`usvg` 0.44.0, `roxmltree` 0.20, `fontdb` 0.22, `tiny-skia` 0.11 | resvg/usvg MPL-2.0; roxmltree MIT OR Apache-2.0; fontdb MIT; tiny-skia BSD-3-Clause. Preserve MPL source and notice obligations. |
 | OOXML ZIP | `zip` 2.2 with deflate only, `flate2` 1.0.35 Rust backend | MIT; MIT OR Apache-2.0. No extraction to disk. |
 | OOXML XML | `quick-xml` 0.37.5 streaming reader | MIT. DTDs and custom entity references are rejected; depth and part sizes are capped. |
 | Markdown/JSON | `pulldown-cmark` 0.12.2, `serde_json` 1.0.132 | MIT; MIT OR Apache-2.0. Output is plain display text. |
