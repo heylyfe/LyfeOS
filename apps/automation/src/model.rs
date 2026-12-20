@@ -1,0 +1,399 @@
+use std::collections::BTreeMap;
+use std::fmt;
+
+pub const MAX_ACTIONS: usize = 32;
+pub const MAX_PARAMETERS: usize = 32;
+pub const MAX_COLLECTION_ITEMS: usize = 32;
+pub const MAX_PARAMETER_DEPTH: usize = 4;
+pub const MAX_TEXT_LENGTH: usize = 4096;
+pub const MAX_NAME_LENGTH: usize = 256;
+
+macro_rules! string_id {
+    ($name:ident) => {
+        #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+        pub struct $name(String);
+
+        impl $name {
+            pub fn new(value: impl Into<String>) -> Self {
+                Self(value.into())
+            }
+
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl From<&str> for $name {
+            fn from(value: &str) -> Self {
+                Self::new(value)
+            }
+        }
+
+        impl From<String> for $name {
+            fn from(value: String) -> Self {
+                Self::new(value)
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str(&self.0)
+            }
+        }
+    };
+}
+
+string_id!(PlanId);
+string_id!(ActionId);
+string_id!(TriggerId);
+string_id!(ActionKind);
+string_id!(CapabilityId);
+string_id!(ResourceId);
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct RunId(u64);
+
+impl RunId {
+    pub(crate) fn from_raw(value: u64) -> Self {
+        Self(value)
+    }
+
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for RunId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}", self.0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct ApprovalId(u64);
+
+impl ApprovalId {
+    pub(crate) fn from_raw(value: u64) -> Self {
+        Self(value)
+    }
+
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for ApprovalId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}", self.0)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Permission {
+    pub capability: CapabilityId,
+    pub resource: ResourceId,
+}
+
+impl Permission {
+    pub fn new(capability: impl Into<CapabilityId>, resource: impl Into<ResourceId>) -> Self {
+        Self {
+            capability: capability.into(),
+            resource: resource.into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UserTrigger {
+    pub source: String,
+    pub event: String,
+}
+
+impl UserTrigger {
+    pub fn new(source: impl Into<String>, event: impl Into<String>) -> Self {
+        Self {
+            source: source.into(),
+            event: event.into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TriggerKind {
+    Manual,
+    UserDefined(UserTrigger),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Trigger {
+    pub id: TriggerId,
+    pub name: String,
+    pub kind: TriggerKind,
+}
+
+impl Trigger {
+    pub fn manual(id: impl Into<TriggerId>, name: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            kind: TriggerKind::Manual,
+        }
+    }
+
+    pub fn user_defined(
+        id: impl Into<TriggerId>,
+        name: impl Into<String>,
+        trigger: UserTrigger,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            kind: TriggerKind::UserDefined(trigger),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Value {
+    Bool(bool),
+    Integer(i64),
+    Text(String),
+    List(Vec<Value>),
+    Map(BTreeMap<String, Value>),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Action {
+    pub id: ActionId,
+    pub kind: ActionKind,
+    pub permission: Permission,
+    pub input: BTreeMap<String, Value>,
+    pub reason: String,
+}
+
+impl Action {
+    pub fn new(
+        id: impl Into<ActionId>,
+        kind: impl Into<ActionKind>,
+        permission: Permission,
+        reason: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            kind: kind.into(),
+            permission,
+            input: BTreeMap::new(),
+            reason: reason.into(),
+        }
+    }
+
+    pub fn with_input(mut self, key: impl Into<String>, value: Value) -> Self {
+        self.input.insert(key.into(), value);
+        self
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Plan {
+    pub id: PlanId,
+    pub name: String,
+    pub trigger: Trigger,
+    pub actions: Vec<Action>,
+}
+
+impl Plan {
+    pub fn new(
+        id: impl Into<PlanId>,
+        name: impl Into<String>,
+        trigger: Trigger,
+        actions: Vec<Action>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            trigger,
+            actions,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ActionGrant {
+    action_id: ActionId,
+    action_kind: ActionKind,
+    permission: Permission,
+}
+
+impl ActionGrant {
+    pub(crate) fn new(action: &Action) -> Self {
+        Self {
+            action_id: action.id.clone(),
+            action_kind: action.kind.clone(),
+            permission: action.permission.clone(),
+        }
+    }
+
+    pub fn action_id(&self) -> &ActionId {
+        &self.action_id
+    }
+
+    pub fn action_kind(&self) -> &ActionKind {
+        &self.action_kind
+    }
+
+    pub fn permission(&self) -> &Permission {
+        &self.permission
+    }
+
+    pub(crate) fn matches(&self, action: &Action) -> bool {
+        self.action_id == action.id
+            && self.action_kind == action.kind
+            && self.permission == action.permission
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IssueCode {
+    InvalidPlan,
+    InvalidTrigger,
+    EmptyPlan,
+    TooManyActions,
+    InvalidAction,
+    DuplicateActionId,
+    EmptyReason,
+    UnknownAction,
+    PermissionMismatch,
+    InvalidPermission,
+    InvalidInput,
+    EmergencyStopped,
+    RunAlreadyActive,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ValidationIssue {
+    pub code: IssueCode,
+    pub message: String,
+}
+
+impl ValidationIssue {
+    pub(crate) fn new(code: IssueCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ActionDecision {
+    Allowed,
+    Denied(ValidationIssue),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PlannedAction {
+    pub index: usize,
+    pub action: Action,
+    pub decision: ActionDecision,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DryRunReport {
+    pub plan_id: PlanId,
+    pub trigger: Trigger,
+    pub actions: Vec<PlannedAction>,
+    pub issues: Vec<ValidationIssue>,
+}
+
+impl DryRunReport {
+    pub fn is_executable(&self) -> bool {
+        self.issues.is_empty()
+            && !self.actions.is_empty()
+            && self
+                .actions
+                .iter()
+                .all(|action| action.decision == ActionDecision::Allowed)
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ActionOutput {
+    pub value: Option<Value>,
+    pub message: String,
+}
+
+impl ActionOutput {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            value: None,
+            message: message.into(),
+        }
+    }
+
+    pub fn with_value(value: Value) -> Self {
+        Self {
+            value: Some(value),
+            message: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ActionReportStatus {
+    Succeeded,
+    Failed,
+    NotRun,
+    Indeterminate,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ActionReport {
+    pub action_id: ActionId,
+    pub action_kind: ActionKind,
+    pub status: ActionReportStatus,
+    pub message: String,
+    pub output: Option<ActionOutput>,
+}
+
+impl ActionReport {
+    pub(crate) fn not_run(action: &Action) -> Self {
+        Self {
+            action_id: action.id.clone(),
+            action_kind: action.kind.clone(),
+            status: ActionReportStatus::NotRun,
+            message: "Not run.".to_owned(),
+            output: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RunStatus {
+    Running,
+    Succeeded,
+    Failed,
+    Cancelled,
+    EmergencyStopped,
+    AuditFailed,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RunReport {
+    pub run_id: RunId,
+    pub plan_id: PlanId,
+    pub status: RunStatus,
+    pub actions: Vec<ActionReport>,
+    pub error: Option<String>,
+}
+
+impl RunReport {
+    pub(crate) fn new(run_id: RunId, plan: &Plan) -> Self {
+        Self {
+            run_id,
+            plan_id: plan.id.clone(),
+            status: RunStatus::Running,
+            actions: plan.actions.iter().map(ActionReport::not_run).collect(),
+            error: None,
+        }
+    }
+}
