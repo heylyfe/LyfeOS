@@ -62,6 +62,12 @@ impl Default for DenyList {
 }
 
 impl DenyList {
+    /// Installed under a known game folder (not just a launcher).
+    pub fn is_game(&self, exe: &str) -> bool {
+        let path = exe.replace('/', "\\").to_lowercase();
+        self.path_parts.iter().any(|p| path.contains(p.as_str()))
+    }
+
     pub fn denies(&self, exe: &str) -> bool {
         let path = exe.replace('/', "\\").to_lowercase();
         let name = path.rsplit('\\').next().unwrap_or("");

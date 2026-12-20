@@ -74,6 +74,8 @@ pub trait Desktop {
     /// A Direct3D exclusive-fullscreen app (usually a game) is running.
     fn exclusive_fullscreen_active(&self) -> Result<bool, DesktopError>;
     fn monitors(&self) -> Result<Vec<Monitor>, DesktopError>;
+    /// The window with keyboard focus, if it is a normal app window.
+    fn foreground(&self) -> Option<WindowId>;
     fn windows(&self) -> Result<Vec<Window>, DesktopError>;
     /// Restore the window if minimised or maximised and put its visible
     /// frame at `frame`.

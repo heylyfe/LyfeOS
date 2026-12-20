@@ -21,3 +21,9 @@ Run on the Ryzen PC with all monitors connected. Nothing here needs admin. Run c
 14. **Auto-switch:** make `laptop.toml` (one monitor) and `desk.toml` (all monitors), both with `auto_apply = true`. Run `ws watch laptop.toml desk.toml`, then unplug and replug a monitor. About 2-4 s after the change settles, the matching workspace applies once. Try it with a fullscreen game running too: it must say blocked.
 15. Note whether Windows' own "Remember window locations based on monitor connection" setting is on, because it moves windows at the same time as step 14.
 16. Paste the outputs of steps 2, 6, 8-14 into the PR.
+
+## Round 3: game-safe, smart zones, preview
+17. **Game-safe:** with no game open, `ws game` prints `clear`. Start a game fullscreen (Steam library), Alt+Tab to a terminal on another screen, `ws game`: expect `Paused for game: <game>.exe`. Then `ws apply my.toml` and `ws rescue`: both report `paused` and nothing moves. Also try a borderless-window game and a fullscreen YouTube video in front.
+18. **Smart zones:** `ws snap my.toml right`, then click a browser window within 3 s: it lands in the widest zone to its right. Repeat with Windows Terminal (expect the narrow, tall zone) and at the right edge of the last screen (expect no move).
+19. **Preview:** `ws preview my.toml` prints about 5 frames ending on the real zones. Nothing moves.
+20. Paste the outputs of 17-19 into the PR.

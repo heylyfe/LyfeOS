@@ -50,9 +50,54 @@ pub struct FakeDesktop {
     pub moves: Vec<(WindowId, Rect)>,
     /// Set once `unplug_after` fired.
     pub unplugged: bool,
+    pub foreground: Option<WindowId>,
+}
+
+/// The same in-memory desktop, named for what it is used for outside
+/// tests: running the engine with no real display (previews, dry runs,
+/// planning for a monitor that is not connected).
+pub type HeadlessDesktop = FakeDesktop;
+
+impl Monitor {
+    /// A monitor that exists only in a headless desktop. Its device path
+    /// starts with `virtual:` so it can never match a real monitor.
+    pub fn virtual_screen(name: &str, left: i32, width: i32, height: i32, dpi: u32) -> Self {
+        let bounds = Rect::new(left, 0, left + width, height);
+        Self {
+            device_path: format!("virtual:{name}"),
+            bounds,
+            work_area: bounds,
+            dpi,
+            primary: false,
+        }
+    }
 }
 
 impl FakeDesktop {
+    /// Copy what a real desktop looks like now, so plans, snaps and
+    /// previews can run on the copy without moving anything.
+    pub fn mirror(real: &dyn Desktop) -> Result<Self, DesktopError> {
+        let mut d = Self {
+            monitors: real.monitors()?,
+            exclusive_fullscreen: real.exclusive_fullscreen_active()?,
+            foreground: real.foreground(),
+            ..Default::default()
+        };
+        for w in real.windows()? {
+            d.windows.insert(
+                w.id,
+                FakeWindow {
+                    window: w,
+                    min_size: None,
+                    refuse: false,
+                    close_on_move: false,
+                    first_move_offset: None,
+                },
+            );
+        }
+        Ok(d)
+    }
+
     pub fn add(&mut self, w: FakeWindow) {
         self.windows.insert(w.window.id, w);
     }
@@ -97,6 +142,9 @@ impl Desktop for FakeDesktop {
     }
     fn monitors(&self) -> Result<Vec<Monitor>, DesktopError> {
         Ok(self.monitors.clone())
+    }
+    fn foreground(&self) -> Option<WindowId> {
+        self.foreground.filter(|id| self.windows.contains_key(id))
     }
     fn windows(&self) -> Result<Vec<Window>, DesktopError> {
         Ok(self.windows.values().map(|w| w.window.clone()).collect())

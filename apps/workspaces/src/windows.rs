@@ -39,11 +39,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect,
-    GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible,
-    IsZoomed, SetWindowPlacement, SetWindowPos, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, SWP_NOACTIVATE,
-    SWP_NOOWNERZORDER, SWP_NOZORDER, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SW_SHOWMINNOACTIVE,
-    SW_SHOWNORMAL, WINDOWPLACEMENT, WS_CAPTION, WS_EX_TOOLWINDOW,
+    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
+    GetWindowPlacement, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow,
+    IsIconic, IsWindow, IsWindowVisible, IsZoomed, SetWindowPlacement, SetWindowPos, GWL_EXSTYLE,
+    GWL_STYLE, GW_OWNER, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SW_SHOWMAXIMIZED,
+    SW_SHOWMINIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNORMAL, WINDOWPLACEMENT, WS_CAPTION,
+    WS_EX_TOOLWINDOW,
 };
 
 /// The real desktop. Every call runs per-monitor-DPI-aware (v2) so all
@@ -245,6 +246,11 @@ impl Desktop for WindowsDesktop {
                 })
             })
             .collect())
+    }
+
+    fn foreground(&self) -> Option<WindowId> {
+        let h = unsafe { GetForegroundWindow() };
+        (!h.is_invalid()).then_some(WindowId(h.0 as usize as u64))
     }
 
     fn windows(&self) -> Result<Vec<Window>, DesktopError> {

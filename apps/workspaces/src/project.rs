@@ -1,9 +1,10 @@
-//! Per-project workspaces: one action that arranges windows and asks
-//! other LyfeOS apps to do their part. The other apps plug in through
-//! these traits, so this crate depends on none of them.
+//! Context switch: one action that arranges windows and asks the other
+//! LyfeOS apps to do their part for a project. The other apps plug in
+//! through these traits, so this crate depends on none of them.
 
 use crate::apply::{execute, plan, ApplyReport, Plan};
 use crate::desktop::Desktop;
+use crate::game::{game_pause, PauseReason};
 use crate::safety::DenyList;
 use crate::workspace::Workspace;
 use serde::{Deserialize, Serialize};
@@ -14,9 +15,16 @@ pub trait TerminalSessions {
     fn launch(&mut self, session: &str) -> Result<String, String>;
 }
 
-/// Implemented by an adapter over the Audio app (application presets).
+/// Implemented by an adapter over the Audio app. A preset sets per-app
+/// volumes; switching the default output device has no documented
+/// Windows API, so the Audio adapter opens Sound settings for that.
 pub trait AudioPresets {
     fn apply_preset(&mut self, preset: &str) -> Result<String, String>;
+}
+
+/// Implemented by an adapter over Explorer (or the shell): open a folder.
+pub trait FolderOpener {
+    fn open(&mut self, folder: &str) -> Result<String, String>;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +37,9 @@ pub struct Project {
     pub terminal_session: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_preset: Option<String>,
+    /// Folders to open, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,8 +63,12 @@ impl From<Result<String, String>> for StepResult {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectReport {
+    /// Game-safe mode: set, and no step ran (launching apps would steal
+    /// focus from the game).
+    pub paused: Option<PauseReason>,
     pub layout: Result<ApplyReport, String>,
     pub terminal: StepResult,
+    pub folders: Vec<(String, StepResult)>,
     pub audio: StepResult,
 }
 
@@ -61,6 +76,19 @@ pub struct ProjectReport {
 pub struct Integrations<'a> {
     pub terminal: Option<&'a mut dyn TerminalSessions>,
     pub audio: Option<&'a mut dyn AudioPresets>,
+    pub folders: Option<&'a mut dyn FolderOpener>,
+}
+
+fn run<T: ?Sized>(
+    want: Option<&str>,
+    with: &mut Option<&mut T>,
+    f: impl FnOnce(&mut T, &str) -> Result<String, String>,
+) -> StepResult {
+    match (want, with) {
+        (None, _) => StepResult::NotUsed,
+        (Some(_), None) => StepResult::NotConnected,
+        (Some(w), Some(t)) => f(t, w).into(),
+    }
 }
 
 impl Project {
@@ -75,8 +103,9 @@ impl Project {
             })
     }
 
-    /// Dry run for Automation: the layout plan plus the other steps, in
-    /// plain words. Moves nothing and calls no adapter.
+    /// Dry run for Automation and the switch button's tooltip: the layout
+    /// plan plus every other step, in plain words. Moves nothing and calls
+    /// no adapter.
     pub fn preview(
         &self,
         all: &[Workspace],
@@ -85,16 +114,22 @@ impl Project {
     ) -> Result<(Plan, Vec<String>), String> {
         let ws = self.workspace(all)?;
         let p = plan(ws, desk, deny).map_err(|e| e.to_string())?;
+        if let Some(reason) = &p.paused {
+            return Ok((
+                p.clone(),
+                vec![format!("{}: nothing will change", reason.label())],
+            ));
+        }
+        let n = p.moves.iter().filter(|m| m.target.is_ok()).count();
         let mut steps = vec![format!(
-            "arrange {} window(s) with workspace {:?}",
-            p.moves.iter().filter(|m| m.target.is_ok()).count(),
+            "arrange {n} window(s) with workspace {:?}",
             ws.name
         )];
-        if p.blocked_by_fullscreen_game {
-            steps[0] = "skip the layout: a fullscreen game is running".into();
-        }
         if let Some(s) = &self.terminal_session {
             steps.push(format!("launch terminal session {s:?}"));
+        }
+        for f in &self.folders {
+            steps.push(format!("open folder {f:?}"));
         }
         if let Some(a) = &self.audio_preset {
             steps.push(format!("apply audio preset {a:?}"));
@@ -102,39 +137,59 @@ impl Project {
         Ok((p, steps))
     }
 
-    /// Arrange windows first, then terminal, then audio. A failed step does
-    /// not stop the others; every step reports on its own.
+    /// The context switch. Order: layout, terminal, folders, audio. A
+    /// failed step does not stop the others; each reports on its own. The
+    /// layout's undo snapshot is in `layout.undo`. Paused while a game runs.
     pub fn activate(
         &self,
         all: &[Workspace],
         desk: &mut dyn Desktop,
         deny: &DenyList,
-        with: Integrations<'_>,
+        mut with: Integrations<'_>,
     ) -> ProjectReport {
+        if let Ok(Some(reason)) = game_pause(&*desk, deny) {
+            return ProjectReport {
+                paused: Some(reason),
+                layout: Err("paused for game".into()),
+                terminal: StepResult::NotUsed,
+                folders: Vec::new(),
+                audio: StepResult::NotUsed,
+            };
+        }
         let layout = self
             .workspace(all)
             .and_then(|ws| plan(ws, &*desk, deny).map_err(|e| e.to_string()))
             .map(|p| execute(p, desk));
-        let terminal = match (&self.terminal_session, with.terminal) {
-            (None, _) => StepResult::NotUsed,
-            (Some(_), None) => StepResult::NotConnected,
-            (Some(s), Some(t)) => t.launch(s).into(),
-        };
-        let audio = match (&self.audio_preset, with.audio) {
-            (None, _) => StepResult::NotUsed,
-            (Some(_), None) => StepResult::NotConnected,
-            (Some(s), Some(a)) => a.apply_preset(s).into(),
-        };
+        let terminal = run(
+            self.terminal_session.as_deref(),
+            &mut with.terminal,
+            |t, s| t.launch(s),
+        );
+        let folders = self
+            .folders
+            .iter()
+            .map(|f| {
+                (
+                    f.clone(),
+                    run(Some(f.as_str()), &mut with.folders, |o, f| o.open(f)),
+                )
+            })
+            .collect();
+        let audio = run(self.audio_preset.as_deref(), &mut with.audio, |a, s| {
+            a.apply_preset(s)
+        });
         ProjectReport {
+            paused: None,
             layout,
             terminal,
+            folders,
             audio,
         }
     }
 }
 
 /// Check projects against the workspace set: unique names, each names an
-/// existing workspace.
+/// existing workspace, no empty folder entries.
 pub fn validate_projects(projects: &[Project], all: &[Workspace]) -> Result<(), String> {
     let mut seen = std::collections::HashSet::new();
     for p in projects {
@@ -143,6 +198,9 @@ pub fn validate_projects(projects: &[Project], all: &[Workspace]) -> Result<(), 
         }
         if !seen.insert(p.name.to_lowercase()) {
             return Err(format!("two projects are called {:?}", p.name));
+        }
+        if p.folders.iter().any(|f| f.trim().is_empty()) {
+            return Err(format!("project {:?} has an empty folder entry", p.name));
         }
         p.workspace(all)?;
     }
