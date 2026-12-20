@@ -1,0 +1,261 @@
+# Terminal owner test checklist
+
+Status: **not executed by the agent**. Every result below is an expected result, not an observation. Run on a Windows 11 PC and record the actual result. Stop at the first mismatch and report the command, expected result, and actual result; do not change OS, Defender, WSL, or Windows Terminal settings to make a test pass.
+
+## 1. Prerequisites and build
+
+Required: Visual Studio 2022 with the C++ workload, CMake, and the repository at any path. Windows Terminal and one WSL distribution are optional; mark their cases blocked if absent rather than installing anything during this test.
+
+From the repository root in PowerShell:
+
+```powershell
+apps\terminal\tools\msvc-compile-check.bat
+$root = (Get-Location).Path
+$build = Join-Path $root 'build\terminal-msvc\Debug'
+$launcher = Join-Path $build 'terminal_launcher.exe'
+$configTool = Join-Path $build 'terminal_config.exe'
+```
+
+Expected:
+
+- `terminal_core`, `terminal_config`, `terminal_tests`, `terminal_launcher`, and `terminal_owner_probe` compile with MSVC `/W4 /WX`.
+- CTest reports `100% tests passed, 0 tests failed out of 3`.
+- `$launcher`, `$configTool`, and `$build\terminal_owner_probe.exe` exist.
+
+Actual: ______  Result: ______
+
+## 2. Create isolated test inputs
+
+```powershell
+$testRoot = 'D:\Terminal Owner Tests'
+$project = 'D:\Terminal Owner Tests\project ; one'
+New-Item -ItemType Directory -Force -Path $project | Out-Null
+Copy-Item (Join-Path $build 'terminal_owner_probe.exe') (Join-Path $testRoot 'terminal_owner_probe.exe') -Force
+$config = Join-Path $env:LOCALAPPDATA 'LyfeOS\Terminal\owner-config.json'
+New-Item -ItemType Directory -Force -Path (Split-Path $config) | Out-Null
+Copy-Item (Join-Path $root 'apps\terminal\examples\owner-config.json') $config -Force
+```
+
+If `D:` is unavailable, use another existing drive and replace `D:` consistently in the configuration’s project root, every non-WSL working directory, and the probe executable path.
+
+Expected: the project directory with spaces and a semicolon exists, the probe is at `D:\Terminal Owner Tests\terminal_owner_probe.exe`, and the copied configuration is `%LOCALAPPDATA%\LyfeOS\Terminal\owner-config.json`.
+
+Actual: ______  Result: ______
+
+## 3. Select the installed WSL distribution
+
+Skip this section and mark both WSL cases blocked if `wsl.exe` or a distribution is unavailable.
+
+```powershell
+wsl.exe --list --quiet
+```
+
+Expected: at least one distribution name. Choose one and substitute its exact name for `<distro>` below.
+
+```powershell
+wsl.exe --distribution <distro> --cd '~' pwd
+```
+
+Expected: the distribution’s Linux home directory, such as `/home/owner`.
+
+Open `$config` in Notepad. In the session whose `id` is `wsl` only:
+
+1. Replace `"profile_id": "wsl:Ubuntu"` with `"profile_id": "wsl:<distro>"`.
+2. Replace `"working_directory": "\\\\wsl$\\Ubuntu\\home\\owner"` with the JSON-escaped UNC form of the home path from the previous command. For `/home/owner` on `Ubuntu`, the value is `"\\\\wsl$\\Ubuntu\\home\\owner"`.
+3. Save the file.
+
+Expected: the WSL profile ID exactly matches `wsl --list --quiet`, and the working directory points to the selected Linux home. Section 10 verifies the actual launch directory.
+
+Actual distro/home: ______  Result: ______
+
+## 4. Validate configuration offline
+
+```powershell
+& $configTool validate --config $config
+$LASTEXITCODE
+```
+
+Expected output and exit code:
+
+```text
+OK: saved_profiles=3 projects=1 sessions=4
+0
+```
+
+Then verify rejection of the supplied dangling profile reference:
+
+```powershell
+& $configTool validate --config (Join-Path $root 'apps\terminal\tests\invalid-config.json')
+$LASTEXITCODE
+```
+
+Expected output and exit code:
+
+```text
+terminal_config: profile not found: missing
+1
+```
+
+Actual: ______  Result: ______
+
+## 5. Probe Windows Terminal argv, cwd, and environment
+
+```powershell
+Get-Command wt.exe -ErrorAction Stop | Select-Object -ExpandProperty Source
+```
+
+Expected: the path to `wt.exe`. If this fails, mark this section blocked and continue with the conhost section; do not install Windows Terminal during the test.
+
+```powershell
+& $launcher launch --config $config --project owner --session probe
+$LASTEXITCODE
+```
+
+Expected:
+
+- Exit code `0` and a new Windows Terminal window titled `Owner ; "quoted"`.
+- The probe remains open at `press Enter to close...` and prints the following, except that `argv[0]` may be normalized to the actual executable path:
+
+```text
+argv[1]=
+argv[2]=two words
+argv[3]=say "hello"
+argv[4]=C:\trailing\
+argv[5]=; new-tab calc.exe & whoami
+cwd=D:\Terminal Owner Tests\project ; one
+TERMINAL_TEST_GLOBAL=global value
+TERMINAL_TEST_PROFILE=profile value
+TERMINAL_TEST_SESSION=session value
+TERMINAL_TEST_SHARED=session
+TERMINAL_TEST_CASE=session
+press Enter to close...
+```
+
+- The semicolon argument is printed literally. No additional tab, Calculator, or `whoami` output appears.
+- Press Enter in the probe tab after recording the result.
+
+Actual: ______  Result: ______
+
+## 6. Probe the conhost fallback
+
+Open `$config` in Notepad, change `"prefer_windows_terminal": true` to `false`, and save.
+
+```powershell
+& $configTool validate --config $config
+& $launcher launch --config $config --project owner --session probe
+$LASTEXITCODE
+```
+
+Expected:
+
+- Validation still reports `OK: saved_profiles=3 projects=1 sessions=4`; launch returns `0`.
+- A new console window opens outside Windows Terminal. While the probe waits, Task Manager shows its console hosted by `conhost.exe`.
+- Every probe line is identical to section 5, including the literal semicolon argument and environment precedence.
+- Press Enter after recording the result.
+
+Open `$config` again and restore `"prefer_windows_terminal": true` for the remaining Windows Terminal cases.
+
+Actual: ______  Result: ______
+
+## 7. Check Ctrl+C behavior
+
+With `prefer_windows_terminal` set to `true`, launch the `probe` session again. When it prints `press Enter to close...`, press Ctrl+C in that tab.
+
+Expected: the probe and bootstrap exit, the tab closes under the default `closeOnExit` behavior, and no Calculator or extra tab appears. Record any leftover process or tab as a mismatch.
+
+Change `prefer_windows_terminal` to `false`, repeat the probe launch, and press Ctrl+C in the console window.
+
+Expected: the probe and its conhost-backed console close. Restore `prefer_windows_terminal` to `true` afterward.
+
+Actual Windows Terminal: ______  Result: ______
+Actual conhost: ______  Result: ______
+
+## 8. Launch Windows PowerShell
+
+```powershell
+& $launcher launch --config $config --project owner --session powershell
+```
+
+Expected: a new Windows Terminal window titled `Owner PowerShell`, running Windows PowerShell rather than PowerShell 7. At its prompt, run:
+
+```powershell
+Get-Location
+$env:TERMINAL_TEST_SESSION
+$PSVersionTable.PSVersion.Major
+```
+
+Expected, in order:
+
+```text
+D:\Terminal Owner Tests\project ; one
+powershell-ok
+5
+```
+
+Actual: ______  Result: ______
+
+## 9. Launch Command Prompt
+
+```powershell
+& $launcher launch --config $config --project owner --session cmd
+```
+
+Expected: a new Windows Terminal window titled `Owner Cmd`. At its prompt, run:
+
+```cmd
+cd
+echo %TERMINAL_TEST_SESSION%
+```
+
+Expected, in order:
+
+```text
+D:\Terminal Owner Tests\project ; one
+cmd-ok
+```
+
+Actual: ______  Result: ______
+
+## 10. Launch WSL in both hosts
+
+Run this first with `prefer_windows_terminal` set to `true`:
+
+```powershell
+& $launcher launch --config $config --project owner --session wsl
+```
+
+Expected: a new Windows Terminal window titled `Owner WSL`, using the selected distribution. At the Linux prompt, run:
+
+```bash
+pwd
+printenv TERMINAL_TEST_SESSION
+```
+
+Expected, in order:
+
+```text
+<the Linux home path selected in section 3>
+wsl-ok
+```
+
+Close that window, change `prefer_windows_terminal` to `false`, and repeat the launch and the two Linux commands.
+
+Expected: the same distribution, working directory, and `wsl-ok` value in a new conhost-backed console. Restore `prefer_windows_terminal` to `true` afterward.
+
+Actual Windows Terminal: ______  Result: ______
+Actual conhost: ______  Result: ______
+
+## 11. Cleanup and report
+
+Close every window created by the checklist, then run:
+
+```powershell
+Remove-Item -LiteralPath $config -Force
+Remove-Item -LiteralPath $testRoot -Recurse -Force
+```
+
+Expected: only the copied configuration and `D:\Terminal Owner Tests` are removed; the repository and build output remain.
+
+For any failure, include the actual output plus `wt.exe --version` when Windows Terminal is involved and `wsl.exe --status` when WSL is involved. Do not include credentials or unrelated environment values.
+
+Actual cleanup: ______  Result: ______

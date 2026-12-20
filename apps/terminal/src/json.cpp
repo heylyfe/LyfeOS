@@ -35,6 +35,12 @@ public:
 
     Json parse()
     {
+        if (text_.size() >= 3
+            && static_cast<unsigned char>(text_[0]) == 0xef
+            && static_cast<unsigned char>(text_[1]) == 0xbb
+            && static_cast<unsigned char>(text_[2]) == 0xbf) {
+            position_ = 3;
+        }
         skip_whitespace();
         auto result = parse_value(0);
         skip_whitespace();

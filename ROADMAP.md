@@ -144,5 +144,5 @@ Research inputs, not approved requirements: five performance profiles, Control C
 | Network | `apps/network`, `docs/network/DESIGN.md` | P3 | Read-only diagnostics core (adapters, connectivity, DNS probe, counters) |
 | Recovery | `apps/recovery`, `docs/recovery/` | P4 | Verified repair and rollback core for Settings changes and Updater releases; read-only scan and plan, confirmed execution |
 | Updates | `apps/updater`, `docs/updates/DESIGN.md` | P4 | Signed (Ed25519) app-only updater core with verified rollback, Windows swap backend and signing runbooks; no keys or releases in Git |
-| JARVIS Core, Voice, bridge | `apps/jarvis`, `services/voice*`, `apps/jarvis-voice-bridge` | P3 (active by owner decision) | Prototypes; GPL eSpeak stays in a separate worker process |
+| JARVIS Core, Voice, bridge | `apps/jarvis`, `services/voice*`, `apps/jarvis-voice-bridge` | P3 (active by owner decision) | Prototypes, including prompt-cache reuse and constrained intent decoding for faster turns (PR #46); GPL eSpeak stays in a separate worker process |
 

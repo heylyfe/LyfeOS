@@ -3,23 +3,24 @@
 `vibe/main` is `main` plus all the draft PRs and feature branches from the vibe work, combined with normal merge commits so that everything builds and tests together. Created 2026-12-20 at Marie's request.
 
 - `main` is untouched. Nothing was pushed to, merged into or changed on `main`.
-- The original PRs (#13 to #45) are still open drafts, unchanged. `vibe/main` only reads their branches.
+- The original PRs (#13 to #46) are still open drafts, unchanged. `vibe/main` only reads their branches.
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
-## Status of every open PR (sixth pass, 2026-12-20, vibe/main at `16ac8b0`)
+## Status of every open PR (seventh pass, 2026-12-20)
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
+| #46 | JARVIS turn latency: prompt cache reuse, GBNF intent decoding, timing telemetry (stacked on PR #13) | `93c8b55` | Yes |
 | #45 | Settings reset_to_default and Recovery repair of invalid settings | `6063975` | Yes. Same branch as PR #43 (two new commits on top), merged as the PR #43 update |
-| #44 | Terminal profile and project session core (C++17) | `d40dfd1` | Yes, with a fix to its MSVC check script (see conflict 15) |
+| #44 | Terminal profile and project session core (C++17) | `a6c127e` | Yes. Its own fixes now match vibe/main's (UTF-8, Visual Studio); vibe/main keeps its script without a fixed Visual Studio version |
 | #43 | Recovery core: verified repair and rollback | `6063975` | Yes (based on vibe/main, plus a build fix, see conflict 14) |
-| #42 | Read-only Windows network diagnostics core | `544c8c4` | Yes |
-| #41 | Audio core mixer backends | `701b8a2` | Yes |
+| #42 | Read-only Windows network diagnostics core | `7e74b8c` | Yes |
+| #41 | Audio core mixer backends | `1def476` | Yes |
 | #40 | Sandbox architecture and verification plan (docs) | `30cf553` | Yes |
-| #39 | Isolated automation workers and safe built-ins | `a54b718` | Yes. Only its own commit; its cherry-picked copy of the Automation core was dropped for the identical vibe/main copy |
+| #39 | Isolated automation workers and safe built-ins | `66fa163` | Yes. Only its own commits; its cherry-picked copy of the Automation core was dropped for the identical vibe/main copy |
 | #38 | Settings providers and per-user config | `87b87a8` | Yes. Only its own commit `87b87a8`; its cherry-picked copies of the Settings core and design tokens were dropped for the identical vibe/main copies |
-| #37 | Windows updater swap backend and signing runbooks | `fad4d82` | Yes |
+| #37 | Windows updater swap backend and signing runbooks | `a3cf79f` | Yes |
 | #36 | Signed updater core with verified rollback | `e74e9de` | Yes |
 | #35 | Connect Resource Engine to JARVIS residency | `959cca9` | Yes (based on vibe/main; merged last) |
 | #34 | Constrained automation core | `4fcadc1` | Yes |
@@ -33,7 +34,7 @@
 | #26 | Resource Engine design | `5576fce` | Yes |
 | #25 | Packages source core and refresh cache | `f8967d5` | Yes |
 | #24 | UI framework evaluation | `d41979b` | Yes |
-| #23 | Preview: design, isolated workers, Office/SVG, PDF, Windows sandbox | `0187885` | **No.** Merged as `d84a53e`, then reverted in `78d4b08` because it fails on Windows CI ([run 50645586493](https://github.com/heylyfe/LyfeOS/actions/runs/50645586493/job/156276386559)): the two SVG tests still fail, and so do three new PDF worker tests and the sandbox self-test (`parent_self_test_checks_loopback_and_process_lockdown`). vibe/main keeps the earlier Preview head `4f643de`. Fourth to sixth pass: no new commits since `0187885`, so it stays out. |
+| #23 | Preview: design, isolated workers, Office/SVG, PDF, Windows sandbox | `0187885` | **No.** Merged as `d84a53e`, then reverted in `78d4b08` because it fails on Windows CI ([run 50645586493](https://github.com/heylyfe/LyfeOS/actions/runs/50645586493/job/156276386559)): the two SVG tests still fail, and so do three new PDF worker tests and the sandbox self-test (`parent_self_test_checks_loopback_and_process_lockdown`). vibe/main keeps the earlier Preview head `4f643de`. Fourth to seventh pass: no new commits since `0187885`, so it stays out. |
 | #22 | Clipboard popup, pins, shared theming | `17ce9ff` | Yes |
 | #21 | Packages spec | `cc2dd93` | Yes |
 | #20 | Storage/Search/Explorer review fixes | `195272a` | Yes |
@@ -130,6 +131,21 @@ Commit `987bb77` adds the Updater swap backend and Clipboard config to the CI ma
 
 Commit `717a42c` fixes the Recovery build (conflict 14); `31445b9` and `16ac8b0` fix the Terminal MSVC build (conflict 15). The PR #43 update adds commits to `apps/settings` (owned by PR #33/#38): it was based on vibe/main, so it merged cleanly.
 
+### Seventh pass
+
+PRs #37, #39, #41, #42 and #44 got new commits from their chats after the sixth pass, and PR #46 is new.
+
+| # | Source | Branch | Commit merged | Merge commit | Adds |
+|---|---|---|---|---|---|
+| 40 | PR #39 update | `vibe/automation-workers-d8da91` | `66fa163` | `7d0ba6a` | Automation research recipes, safety validation, `automation.yml` |
+| 41 | PR #41 update | `vibe/audio-core-a34902` | `1def476` | `d5a99a2` | Audio owner-testing checklist, volume stepping |
+| 42 | PR #42 update | `vibe/network-diagnostics-9016cf` | `7e74b8c` | `bcdfacb` | PDH sampling hardening, diagnostics inspector, Windows owner checklist, `network.yml` |
+| 43 | PR #37 update | `vibe/updater-win32-signing-56ff59` | `a3cf79f` | `fcaefc8` | Updater swap hardening, owner test checklist, `updater-swap.yml` |
+| 44 | PR #44 update | `vibe/terminal-core-69c7a8` | `a6c127e` | `5175901` | `/utf-8`, a test tweak for MSVC, MSVC job pinned to `windows-2022` |
+| 45 | PR #46 | `vibe/jarvis-speed-lowrisk-7c32a2` | `93c8b55` | `7c8f28b` | JARVIS prompt-cache reuse, type-first GBNF decoding, opt-in timing telemetry, residency measurement, `jarvis.yml` |
+
+Both vibe/main-only fixes are kept: Recovery's `Value::TextList` (`717a42c`) and the Terminal MSVC script without a fixed Visual Studio version (`31445b9`; PR #44's own `/utf-8` fix is identical to `16ac8b0`). PR #46 is based on PR #13's head `409a001`, which vibe/main already had.
+
 In the first pass, PR #25, Clipboard and Preview were requested after the first merges were done, so they were merged on top instead of rewriting history. They touch only their own folders (plus one line in `docs/THIRD_PARTY.md`), so the order makes no difference to the result.
 
 The JARVIS Core merged is PR #13 head **`409a001`**. If the Core chat pushes its language fix after that, merge `vibe/jarvis-7c32a2` into `vibe/main` again (and then `claude/project-thread-mfo6so` if PR #16 is refreshed).
@@ -157,9 +173,11 @@ The JARVIS Core merged is PR #13 head **`409a001`**. If the Core chat pushes its
 
 15. **PR #44 MSVC check** (`31445b9`). PR #44's own CI failed before compiling anything: `msvc-compile-check.bat` hard-codes the `Visual Studio 17 2022` CMake generator, and the `windows-latest` runner no longer has Visual Studio 2022 ("could not find any instance of Visual Studio"). Its Linux job passed. It was merged and fixed on vibe/main in two steps. `31445b9` drops `-G` so CMake picks the newest Visual Studio on the runner (Visual Studio 18 2026). That exposed a real build error: the tests use UTF-8 string literals, and MSVC on the runner's code page 1252 turned warning C4566 into an error under `/WX`. `16ac8b0` adds `/utf-8` to every MSVC target in `apps/terminal/CMakeLists.txt`, since the core treats all strings as UTF-8. PR #44 needs the same two fixes before it can go green on its own. Terminal is C++, so it is not in the Rust matrix; its own `terminal.yml` (Linux CMake tests and the MSVC job) runs on vibe/main pushes that touch `apps/terminal`. The README and design doc still say Visual Studio 2022; any recent Visual Studio works.
 
+16. **`docs/jarvis/ARCHITECTURE.md`** (PR #46 vs PR #35). PR #46 rewrote the telemetry paragraph; PR #35 had added that GPU Auto mode is refused because the provider does not yet consume worker-hosted VRAM telemetry from the DXGI exporter. Kept PR #46's new prompt-cache and telemetry text with PR #35's GPU Auto sentence.
+
 ## Changes made only on vibe/main
 
-- **CI workflow.** On `vibe/main` every crate is in the tree, so the "build from the feature branch if missing" fallback was removed and each job builds from the current ref. The matrix now covers all 25 crates (Recovery, Audio and Network added in `fb9fd0f`; Updater swap backend and Clipboard config added in `987bb77`; Resource Engine added in the PR #29 merge commit, Resource Engine bench in `e808be3`, Packages bench in `dd5bbeb`, Resource Engine JARVIS adapter by PR #35, Settings, Automation and Updater in `e6dc66c`). PR #29's `resource-engine.yml` and PR #31's `resource-engine-bench.yml` are kept; they run only for PRs and `main`, so on vibe/main both crates are tested by `rust.yml`. Pushes to `vibe/main` trigger it (plus `main`, PRs, weekly schedule and manual dispatch, as before).
+- **CI workflow.** On `vibe/main` every crate is in the tree, so the "build from the feature branch if missing" fallback was removed and each job builds from the current ref. The matrix now covers all 25 crates (Recovery, Audio and Network added in `fb9fd0f`; Updater swap backend and Clipboard config added in `987bb77`; Resource Engine added in the PR #29 merge commit, Resource Engine bench in `e808be3`, Packages bench in `dd5bbeb`, Resource Engine JARVIS adapter by PR #35, Settings, Automation and Updater in `e6dc66c`). Per-app workflows from the PRs are kept (`resource-engine*.yml`, `terminal.yml`, `automation.yml`, `network.yml`, `updater-swap.yml`, `jarvis.yml`). Some also run on vibe/main pushes; the others were started by hand on vibe/main (workflow_dispatch) in the seventh pass. `rust.yml` tests every Rust crate either way. Pushes to `vibe/main` trigger it (plus `main`, PRs, weekly schedule and manual dispatch, as before).
 - **New CI job "Matrix covers every crate, no binaries or secrets".** Fails if any tracked `Cargo.toml` has no matrix entry, or if a binary, model, disk image, audio file, key or `.env` file is tracked.
 - **`services/voice-tinyasr/tests/cli_args.rs`.** The TinyASR worker's only test needs real models and is ignored, so CI's "no tests ran" check failed it. Added five model-free tests of the worker's command line (missing arguments, unknown flags, bad values, missing model files). They run the real binary and need no assets.
 - **`ROADMAP.md`.** Added a "Code on the vibe/main branch" section with what exists per app and its phase.
