@@ -1,6 +1,7 @@
 mod adapters;
 mod connectivity;
 mod dns;
+mod gaming;
 mod performance;
 
 use windows::core::Error;
@@ -8,6 +9,8 @@ use windows::core::Error;
 use crate::{CollectionIssue, DiagnosticError, DnsProbe, NetworkDiagnostics, Snapshot};
 
 use performance::PerformanceCounters;
+
+pub use gaming::WindowsPingProbe;
 
 pub struct WindowsDiagnostics {
     dns_query: String,

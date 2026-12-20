@@ -41,7 +41,14 @@ impl LatencySeries {
         {
             return Err(SeriesError::NonMonotonicTimestamp);
         }
-        Ok(Self { samples })
+        Ok(Self::from_ordered_samples(samples))
+    }
+
+    pub(crate) fn from_ordered_samples(samples: Vec<ProbeSample>) -> Self {
+        debug_assert!(samples
+            .windows(2)
+            .all(|pair| pair[1].elapsed >= pair[0].elapsed));
+        Self { samples }
     }
 
     pub fn samples(&self) -> &[ProbeSample] {
@@ -70,6 +77,7 @@ impl LatencySeries {
         let measured = replies.len() + timeouts;
         let timeout_ratio = (measured != 0).then(|| timeouts as f64 / measured as f64);
         let mean_rtt = mean_duration(&replies);
+        let jitter = jitter_duration(&replies);
         replies.sort();
         let p95_rtt = replies
             .len()
@@ -81,6 +89,7 @@ impl LatencySeries {
             errors,
             timeout_ratio,
             mean_rtt,
+            jitter,
             p95_rtt,
         }
     }
@@ -159,11 +168,12 @@ impl LatencySeries {
         let stats = self.stats();
         let measured = stats.replies + stats.timeouts;
         let evidence = format!(
-            "replies={}, timeouts={}, errors excluded={}, mean RTT={}, p95 RTT={}",
+            "replies={}, timeouts={}, errors excluded={}, mean RTT={}, jitter={}, p95 RTT={}",
             stats.replies,
             stats.timeouts,
             stats.errors,
             format_optional_duration(stats.mean_rtt),
+            format_optional_duration(stats.jitter),
             format_optional_duration(stats.p95_rtt)
         );
         if measured == 0 {
@@ -208,6 +218,7 @@ pub struct LatencyStats {
     pub errors: usize,
     pub timeout_ratio: Option<f64>,
     pub mean_rtt: Option<Duration>,
+    pub jitter: Option<Duration>,
     pub p95_rtt: Option<Duration>,
 }
 
@@ -261,6 +272,17 @@ fn mean_duration(values: &[Duration]) -> Option<Duration> {
     }
     let total = values.iter().map(Duration::as_nanos).sum::<u128>();
     Some(duration_from_nanos(total / values.len() as u128))
+}
+
+fn jitter_duration(values: &[Duration]) -> Option<Duration> {
+    if values.len() < 2 {
+        return None;
+    }
+    let deltas = values
+        .windows(2)
+        .map(|pair| pair[1].abs_diff(pair[0]))
+        .collect::<Vec<_>>();
+    mean_duration(&deltas)
 }
 
 fn nearest_rank(sorted_values: &[Duration], percentile: usize) -> Duration {

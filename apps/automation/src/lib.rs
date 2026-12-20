@@ -5,6 +5,8 @@ pub mod builtin;
 mod engine;
 mod jarvis;
 mod model;
+#[cfg(feature = "network-trigger")]
+mod network_trigger;
 mod process;
 pub mod protocol;
 mod recipe;
@@ -22,6 +24,11 @@ pub use engine::{
 };
 pub use jarvis::{JarvisCoreAdapter, JarvisPlanner};
 pub use model::*;
+#[cfg(feature = "network-trigger")]
+pub use network_trigger::{
+    NetworkHealthTrigger, NetworkTriggerEvent, NetworkTriggerOn, NetworkTriggerSource,
+    NETWORK_TRIGGER_SOURCE,
+};
 pub use process::ProcessWorkerLauncher;
 pub use recipe::{Recipe, RecipeError, MAX_RECIPE_BYTES, RECIPE_FORMAT, RECIPE_VERSION};
 pub use worker::{ActionError, ActionPolicy, ActionWorker, CancellationToken, WorkerLauncher};

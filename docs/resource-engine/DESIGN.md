@@ -317,6 +317,12 @@ All collection intervals, derived formulas, repetitions, test-workload choices, 
 - **[R3]** [docs/JARVIS-HANDOFF-v3.md](../JARVIS-HANDOFF-v3.md): JARVIS ownership, model-residency requirements, resource targets, acceptance categories, and safety/privacy constraints.
 - **[R4]** [docs/ARCHITECTURE.md](../ARCHITECTURE.md): independently installable apps, versioned interfaces, on-demand services, and AI isolation.
 
-## 13. Definition of done
+## 13. Draft gaming network health adjunct
+
+The optional `network-adapter` feature adds `NetworkHealthAdapter`, which maps the Network crate's fresh/stale gaming health snapshot into `NetworkHealthSignalV1` through `NetworkSignalSource`. It is a read-only adjunct: the adapter has no probe, target-selection, QoS, firewall, or directive method, and reading it does not initiate network traffic. The signal preserves optional good/unstable/bad state, reason, observation time, RTT/jitter/p95, and separate timeout/error ratios.
+
+This does not change the policy states, `SignalSample`, directive contract, or the design's prohibition on autonomous network actions. No network-weighted policy is approved or claimed. A future policy proposal must define freshness, unknown-state handling, hysteresis, and measured benefits before using this signal. See [Network gaming ping design](../network/GAMING-PING.md) for consent/rate limits and the owner validation gate. The 18 feature-enabled tests use fakes only; they are not physical Windows or gaming-performance results.
+
+## 14. Definition of done
 
 Any eventual implementation remains subject to the repository’s working-build, test, accessibility, license, performance-baseline, reversibility, and documented-limitations requirements ([R1], [R2]). This document authorizes no code, elevation, installation, physical game test, or merge.
