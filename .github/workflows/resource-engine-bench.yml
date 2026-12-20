@@ -6,13 +6,6 @@ on:
       - apps/resource-engine-bench/**
       - apps/resource-engine/**
       - .github/workflows/resource-engine-bench.yml
-  push:
-    branches:
-      - main
-    paths:
-      - apps/resource-engine-bench/**
-      - apps/resource-engine/**
-      - .github/workflows/resource-engine-bench.yml
   workflow_dispatch:
 
 permissions:

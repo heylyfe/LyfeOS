@@ -10,11 +10,6 @@
 name: Sandbox
 
 on:
-  push:
-    branches: [vibe/main]
-    paths:
-      - 'apps/sandbox/**'
-      - '.github/workflows/sandbox.yml'
   pull_request:
     paths:
       - 'apps/sandbox/**'

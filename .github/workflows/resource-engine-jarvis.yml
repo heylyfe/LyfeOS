@@ -8,16 +8,6 @@ on:
       - apps/resource-engine-bench/**
       - apps/jarvis/**
       - .github/workflows/resource-engine-jarvis.yml
-  push:
-    branches:
-      - main
-      - vibe/main
-    paths:
-      - apps/resource-engine-jarvis/**
-      - apps/resource-engine/**
-      - apps/resource-engine-bench/**
-      - apps/jarvis/**
-      - .github/workflows/resource-engine-jarvis.yml
   workflow_dispatch:
 
 permissions:

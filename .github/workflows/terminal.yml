@@ -1,11 +1,6 @@
 name: Terminal
 
 on:
-  push:
-    paths:
-      - 'apps/terminal/**'
-      - 'docs/terminal/**'
-      - '.github/workflows/terminal.yml'
   pull_request:
     paths:
       - 'apps/terminal/**'

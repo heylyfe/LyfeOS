@@ -1,12 +1,18 @@
 # Rust CI for the LyfeOS crates.
 #
 # The crates are Windows 11 apps (they use std::os::windows, NTFS MFT/USN and
-# Win32 calls), so everything runs on windows-latest.
+# Win32 calls), so the build and test jobs run on windows-latest.
 #
-# On vibe/main every crate lives in the checkout itself, so every job builds the
-# crate from the current ref. Each job prints the exact commit it tested in the
-# job summary. The matrix lists every crate with a Cargo.toml in the tree; the
-# "Matrix covers every crate" job fails if a crate is added without an entry.
+# Cost: private-repo Windows minutes are billed at 2x, and running all 26
+# crates costs about 55 billed minutes. So this workflow never runs on push or
+# on a schedule. It runs:
+#   - on pull requests, and then only for the crates whose files changed, plus
+#     crates that reach a changed crate through a `path =` dependency;
+#   - by hand (Actions > Rust > Run workflow), for the crate paths you list, or
+#     "all".
+# A cheap Linux "plan" job works out the list first; when no crate changed, no
+# Windows job starts at all. The "Matrix covers every crate" job fails if a
+# crate is added without an entry in CRATES below.
 #
 # No GPU work, no model downloads and no Python: the jobs only build and run
 # `cargo test`. Optional native features (audio, eSpeak, wake word, ASR) are
@@ -15,26 +21,25 @@
 name: Rust
 
 on:
-  push:
-    branches: [main, vibe/main]
   pull_request:
+    paths:
+      - "apps/**"
+      - "services/**"
+      - "crates/**"
+      - ".github/workflows/rust.yml"
   workflow_dispatch:
-  schedule:
-    # Weekly (Monday, UTC), so the feature branches get checked even before this
-    # file reaches them. Private-repo Windows minutes are billed at 2x, so a
-    # daily run of this matrix would use a large part of a free-plan allowance.
-    # Use workflow_dispatch for an extra run.
-    - cron: "17 5 * * 1"
+    inputs:
+      crates:
+        description: 'Crate paths, comma separated (e.g. "apps/jarvis,services/voice"), or "all" (about 55 billed minutes)'
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  # The event name keeps the weekly schedule run and a push to main from
-  # cancelling each other. Only superseded pull request runs are cancelled; a
-  # run on main always finishes.
+  # A newer push to the same pull request cancels the older run.
   group: rust-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -58,7 +63,7 @@ jobs:
           missing=0
           while IFS= read -r toml; do
             dir="$(dirname "$toml")"
-            if ! grep -q "path: ${dir}\$" .github/workflows/rust.yml; then
+            if ! grep -qF "\"path\": \"${dir}\"}" .github/workflows/rust.yml; then
               echo "::error title=Crate not in CI matrix::${dir} has a Cargo.toml but no entry in .github/workflows/rust.yml"
               missing=1
             fi
@@ -73,66 +78,107 @@ jobs:
             exit 1
           fi
 
+  plan:
+    name: Pick crates to test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.pick.outputs.matrix }}
+      count: ${{ steps.pick.outputs.count }}
+    steps:
+      - name: Check out this ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Pick crates
+        id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REQUESTED: ${{ github.event.inputs.crates }}
+          CRATES: |
+            [
+              {"name": "JARVIS core", "path": "apps/jarvis"},
+              {"name": "Voice", "path": "services/voice"},
+              {"name": "Voice eSpeak worker", "path": "services/voice-espeak"},
+              {"name": "Voice TinyASR worker", "path": "services/voice-tinyasr"},
+              {"name": "JARVIS Voice bridge", "path": "apps/jarvis-voice-bridge"},
+              {"name": "Storage", "path": "apps/storage"},
+              {"name": "Search", "path": "apps/search"},
+              {"name": "Explorer", "path": "apps/explorer"},
+              {"name": "Design tokens", "path": "crates/design-tokens"},
+              {"name": "Archive", "path": "apps/archive"},
+              {"name": "Clipboard", "path": "apps/clipboard"},
+              {"name": "Preview", "path": "apps/preview"},
+              {"name": "Packages", "path": "apps/packages"},
+              {"name": "Packages bench", "path": "apps/packages-bench"},
+              {"name": "Resource Engine", "path": "apps/resource-engine"},
+              {"name": "Resource Engine bench", "path": "apps/resource-engine-bench"},
+              {"name": "Resource Engine JARVIS adapter", "path": "apps/resource-engine-jarvis"},
+              {"name": "Settings", "path": "apps/settings"},
+              {"name": "Automation", "path": "apps/automation"},
+              {"name": "Updater", "path": "apps/updater"},
+              {"name": "Updater swap backend", "path": "apps/updater/swap"},
+              {"name": "Clipboard config", "path": "crates/clipboard-config"},
+              {"name": "Recovery", "path": "apps/recovery"},
+              {"name": "Audio", "path": "apps/audio"},
+              {"name": "Network diagnostics", "path": "apps/network"},
+              {"name": "Sandbox core", "path": "apps/sandbox"}
+            ]
+        run: |
+          set -euo pipefail
+          # Crate directories each crate reaches through `path =` dependencies,
+          # followed transitively.
+          deps_of() {
+            local todo=("$1") seen=" $1 " d dep
+            while [ ${#todo[@]} -gt 0 ]; do
+              d="${todo[0]}"; todo=("${todo[@]:1}")
+              [ -f "$d/Cargo.toml" ] || continue
+              while IFS= read -r rel; do
+                dep="$(realpath -m --relative-to=. "$d/$rel")"
+                case "$seen" in *" $dep "*) ;; *) seen="$seen$dep "; todo+=("$dep"); echo "$dep";; esac
+              done < <(sed -n 's/.*path *= *"\([^"]*\)".*/\1/p' "$d/Cargo.toml")
+            done
+          }
+          if [ "$EVENT" = "pull_request" ]; then
+            git diff --name-only "$BASE_SHA...$HEAD_SHA" > "${RUNNER_TEMP:-/tmp}/changed.txt"
+          fi
+          selected="[]"
+          while IFS=$'\t' read -r name path; do
+            take=no
+            if [ "$EVENT" = "pull_request" ]; then
+              for dir in "$path" $(deps_of "$path"); do
+                if grep -q "^${dir}/" "${RUNNER_TEMP:-/tmp}/changed.txt"; then take=yes; break; fi
+              done
+            else
+              want=",$(tr -d ' ' <<< "$REQUESTED"),"
+              case "$want" in *,all,*|*",${path},"*|*",${path}/,"*) take=yes;; esac
+            fi
+            if [ "$take" = yes ]; then
+              selected="$(jq -c --arg n "$name" --arg p "$path" '. + [{name: $n, path: $p}]' <<< "$selected")"
+            fi
+          done < <(jq -r '.[] | [.name, .path] | @tsv' <<< "$CRATES")
+          count="$(jq 'length' <<< "$selected")"
+          echo "Selected ${count} crate(s): $(jq -r 'map(.name) | join(", ")' <<< "$selected")"
+          {
+            echo "### Crates selected: ${count}"
+            jq -r '.[] | "- \(.name) (`\(.path)`)"' <<< "$selected"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "matrix=$(jq -c '{include: .}' <<< "$selected")" >> "$GITHUB_OUTPUT"
+          echo "count=${count}" >> "$GITHUB_OUTPUT"
+
   crate:
     name: ${{ matrix.name }}
+    needs: plan
+    if: needs.plan.outputs.count != '0'
     runs-on: windows-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - name: JARVIS core
-            path: apps/jarvis
-          - name: Voice
-            path: services/voice
-          - name: Voice eSpeak worker
-            path: services/voice-espeak
-          - name: Voice TinyASR worker
-            path: services/voice-tinyasr
-          - name: JARVIS Voice bridge
-            path: apps/jarvis-voice-bridge
-          - name: Storage
-            path: apps/storage
-          - name: Search
-            path: apps/search
-          - name: Explorer
-            path: apps/explorer
-          - name: Design tokens
-            path: crates/design-tokens
-          - name: Archive
-            path: apps/archive
-          - name: Clipboard
-            path: apps/clipboard
-          - name: Preview
-            path: apps/preview
-          - name: Packages
-            path: apps/packages
-          - name: Packages bench
-            path: apps/packages-bench
-          - name: Resource Engine
-            path: apps/resource-engine
-          - name: Resource Engine bench
-            path: apps/resource-engine-bench
-          - name: Resource Engine JARVIS adapter
-            path: apps/resource-engine-jarvis
-          - name: Settings
-            path: apps/settings
-          - name: Automation
-            path: apps/automation
-          - name: Updater
-            path: apps/updater
-          - name: Updater swap backend
-            path: apps/updater/swap
-          - name: Clipboard config
-            path: crates/clipboard-config
-          - name: Recovery
-            path: apps/recovery
-          - name: Audio
-            path: apps/audio
-          - name: Network diagnostics
-            path: apps/network
-          - name: Sandbox core
-            path: apps/sandbox
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     defaults:
       run:
         shell: bash

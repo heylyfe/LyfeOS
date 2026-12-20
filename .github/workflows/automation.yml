@@ -7,14 +7,6 @@ on:
       - "docs/automation/**"
       - "docs/THIRD_PARTY.md"
       - ".github/workflows/automation.yml"
-  push:
-    branches:
-      - "vibe/automation-workers-*"
-    paths:
-      - "apps/automation/**"
-      - "docs/automation/**"
-      - "docs/THIRD_PARTY.md"
-      - ".github/workflows/automation.yml"
   workflow_dispatch:
 
 permissions:
