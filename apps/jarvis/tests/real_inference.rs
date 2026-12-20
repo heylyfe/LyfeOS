@@ -126,6 +126,16 @@ fn real_cpu_core_escalation_timeout_and_unload() -> Result<()> {
         normal.response
     );
     print_usage("real_normal_usage", core.models().usage());
+    assert_eq!(core.status().loaded_models, vec!["primary"]);
+    println!(
+        "real_primary_load: count={} duration_ms={:.3}",
+        core.models().load_count("primary"),
+        core.models()
+            .load_duration("primary")
+            .unwrap_or_default()
+            .as_secs_f64()
+            * 1000.0
+    );
 
     let escalation_started = Instant::now();
     let escalated = core.handle_text(
@@ -149,9 +159,15 @@ fn real_cpu_core_escalation_timeout_and_unload() -> Result<()> {
 
     let primary = core.handle_text("Reply with a short primary greeting.", &cancel)?;
     assert_eq!(primary.route, RouteSource::Model);
+    assert_eq!(core.models().load_count("primary"), 1);
+    assert_eq!(core.models().load_count("specialist"), 1);
+    assert_eq!(core.status().loaded_models, vec!["primary"]);
     println!(
-        "real_return_to_primary: route={:?} response={:?}",
-        primary.route, primary.response
+        "real_return_to_primary: route={:?} response={:?} primary_loads={} specialist_loads={}",
+        primary.route,
+        primary.response,
+        core.models().load_count("primary"),
+        core.models().load_count("specialist")
     );
 
     let unloaded = core.emergency_stop(&CancelToken::new())?;

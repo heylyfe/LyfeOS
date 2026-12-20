@@ -242,6 +242,8 @@ pub struct ModelManager {
     specs: HashMap<String, ModelSpec>,
     loaded: HashSet<String>,
     last_load: HashMap<String, Instant>,
+    load_counts: HashMap<String, u64>,
+    load_durations: HashMap<String, Duration>,
     reload_cooldown: Duration,
 }
 
@@ -252,6 +254,8 @@ impl Default for ModelManager {
             specs: HashMap::new(),
             loaded: HashSet::new(),
             last_load: HashMap::new(),
+            load_counts: HashMap::new(),
+            load_durations: HashMap::new(),
             reload_cooldown: Duration::from_secs(30),
         }
     }
@@ -322,6 +326,14 @@ impl ModelManager {
             .collect::<Vec<_>>();
         loaded.sort();
         loaded
+    }
+
+    pub fn load_count(&self, model_id: &str) -> u64 {
+        self.load_counts.get(model_id).copied().unwrap_or(0)
+    }
+
+    pub fn load_duration(&self, model_id: &str) -> Option<Duration> {
+        self.load_durations.get(model_id).copied()
     }
 
     pub fn usage(&self) -> ResourceUsage {
@@ -470,11 +482,17 @@ impl ModelManager {
                 model_id
             )));
         }
+        let load_started = Instant::now();
         let load_result = self
             .providers
             .get_mut(model_id)
             .ok_or_else(|| CoreError::ModelUnavailable(format!("Unknown model '{model_id}'")))?
             .load(&spec, cancel);
+        if load_result.is_ok() {
+            *self.load_counts.entry(model_id.to_string()).or_insert(0) += 1;
+            self.load_durations
+                .insert(model_id.to_string(), load_started.elapsed());
+        }
         self.last_load.insert(model_id.to_string(), now);
         let needs_tracking = self.providers.get(model_id).is_some_and(|provider| {
             provider.is_loaded() || provider.needs_cleanup()
