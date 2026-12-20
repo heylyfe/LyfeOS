@@ -355,7 +355,7 @@ impl ToolRegistry {
                 expires_at: SystemTime::now() + self.confirmation_timeout,
             }));
         }
-        self.execute_validated(tool.as_ref(), &call, request_id, cancel)
+        self.execute_validated(tool, &call, request_id, cancel)
             .map(Dispatch::Executed)
     }
 
@@ -373,12 +373,7 @@ impl ToolRegistry {
         validate_object(&pending.call.arguments)?;
         tool.validate_arguments(&pending.call.arguments)?;
         self.policy.authorize(&definition)?;
-        self.execute_validated(
-            tool.as_ref(),
-            &pending.call,
-            &pending.request_id,
-            cancel,
-        )
+        self.execute_validated(tool, &pending.call, &pending.request_id, cancel)
     }
 
     fn execute_validated(
@@ -409,9 +404,10 @@ impl ToolRegistry {
         })
     }
 
-    fn tool(&self, name: &str) -> Result<&Box<dyn Tool>> {
+    fn tool(&self, name: &str) -> Result<&dyn Tool> {
         self.tools
             .get(name)
+            .map(Box::as_ref)
             .ok_or_else(|| CoreError::ToolNotFound(format!("Unknown tool '{name}'")))
     }
 }

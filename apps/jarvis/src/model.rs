@@ -30,12 +30,25 @@ pub struct ModelSpec {
     pub context_tokens: usize,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResourceUsage {
     pub private_bytes: u64,
     pub shared_bytes: u64,
     pub dedicated_vram_bytes: u64,
     pub shared_vram_bytes: u64,
+    pub reporting_complete: bool,
+}
+
+impl Default for ResourceUsage {
+    fn default() -> Self {
+        Self {
+            private_bytes: 0,
+            shared_bytes: 0,
+            dedicated_vram_bytes: 0,
+            shared_vram_bytes: 0,
+            reporting_complete: true,
+        }
+    }
 }
 
 impl ResourceUsage {
@@ -46,6 +59,7 @@ impl ResourceUsage {
             .dedicated_vram_bytes
             .saturating_add(other.dedicated_vram_bytes);
         self.shared_vram_bytes = self.shared_vram_bytes.saturating_add(other.shared_vram_bytes);
+        self.reporting_complete &= other.reporting_complete;
     }
 
     fn total_vram_bytes(self) -> u64 {
@@ -53,7 +67,8 @@ impl ResourceUsage {
     }
 
     pub fn exceeds(self, budget: ResourceBudget) -> bool {
-        self.private_bytes > budget.private_bytes
+        !self.reporting_complete
+            || self.private_bytes > budget.private_bytes
             || self.dedicated_vram_bytes > budget.dedicated_vram_bytes
             || self.shared_vram_bytes > budget.shared_vram_bytes
             || self.total_vram_bytes() > budget.total_vram_bytes
@@ -132,7 +147,16 @@ impl ModelManager {
     }
 
     pub fn loaded_models(&self) -> Vec<String> {
-        let mut loaded = self.loaded.iter().cloned().collect::<Vec<_>>();
+        let mut loaded = self
+            .loaded
+            .iter()
+            .filter(|id| {
+                self.providers
+                    .get(*id)
+                    .is_some_and(|provider| provider.is_loaded())
+            })
+            .cloned()
+            .collect::<Vec<_>>();
         loaded.sort();
         loaded
     }
@@ -140,7 +164,7 @@ impl ModelManager {
     pub fn usage(&self) -> ResourceUsage {
         let mut total = ResourceUsage::default();
         for id in &self.loaded {
-            if let Some(provider) = self.providers.get(id) {
+            if let Some(provider) = self.providers.get(id).filter(|provider| provider.is_loaded()) {
                 total.add_assign(provider.usage());
             }
         }
@@ -158,11 +182,33 @@ impl ModelManager {
     ) -> Result<String> {
         self.ensure_loaded(model_id, state, budget, now, cancel)?;
         cancel.check()?;
-        let response = self
+        let result = self
             .providers
             .get_mut(model_id)
             .ok_or_else(|| CoreError::ModelUnavailable(format!("Unknown model '{model_id}'")))?
-            .complete(request, cancel)?;
+            .complete(request, cancel);
+        if self
+            .providers
+            .get(model_id)
+            .is_some_and(|provider| !provider.is_loaded())
+        {
+            self.loaded.remove(model_id);
+        }
+        let response = match result {
+            Ok(response) => response,
+            Err(error) => {
+                let usage = self.usage();
+                if !usage.reporting_complete || usage.exceeds(budget) {
+                    return match self.synchronize(state, budget, cancel) {
+                        Ok(_) => Err(error),
+                        Err(eviction) => Err(CoreError::Internal(format!(
+                            "Model failed: {error}; resource eviction also failed: {eviction}"
+                        ))),
+                    };
+                }
+                return Err(error);
+            }
+        };
         cancel.check()?;
         if response.len() > request.max_output_bytes {
             return Err(CoreError::InvalidModelOutput(format!(
@@ -170,7 +216,14 @@ impl ModelManager {
                 request.max_output_bytes
             )));
         }
-        if self.usage().exceeds(budget) {
+        let usage = self.usage();
+        if !usage.reporting_complete {
+            self.synchronize(state, budget, cancel)?;
+            return Err(CoreError::ResourceExceeded(
+                "Model resource telemetry is incomplete; unknown usage cannot be treated as zero".to_string(),
+            ));
+        }
+        if usage.exceeds(budget) {
             self.synchronize(state, budget, cancel)?;
             return Err(CoreError::ResourceExceeded(
                 "Model resource usage exceeded the active budget after inference; policy eviction ran".to_string(),
@@ -194,7 +247,18 @@ impl ModelManager {
                 state.as_str()
             )));
         }
-        if self.loaded.contains(model_id) {
+        if self.loaded.contains(model_id)
+            && self
+                .providers
+                .get(model_id)
+                .is_some_and(|provider| provider.is_loaded())
+        {
+            if !self.usage().reporting_complete {
+                self.synchronize(state, budget, cancel)?;
+                return Err(CoreError::ResourceExceeded(format!(
+                    "Model '{model_id}' has incomplete resource telemetry; policy eviction ran"
+                )));
+            }
             if self.usage().exceeds(budget) {
                 self.synchronize(state, budget, cancel)?;
                 return Err(CoreError::ResourceExceeded(format!(
@@ -204,6 +268,7 @@ impl ModelManager {
             }
             return Ok(());
         }
+        self.loaded.remove(model_id);
         let spec = self
             .specs
             .get(model_id)
@@ -215,6 +280,7 @@ impl ModelManager {
             shared_bytes: 0,
             dedicated_vram_bytes: spec.estimated_dedicated_vram_bytes,
             shared_vram_bytes: spec.estimated_shared_vram_bytes,
+            reporting_complete: true,
         };
         let mut combined = current;
         combined.add_assign(estimated);
@@ -239,6 +305,17 @@ impl ModelManager {
             .load(&spec, cancel)?;
         self.loaded.insert(model_id.to_string());
         self.last_load.insert(model_id.to_string(), now);
+        if !self.usage().reporting_complete {
+            let eviction = self.synchronize(state, budget, cancel);
+            return match eviction {
+                Ok(_) => Err(CoreError::ResourceExceeded(format!(
+                    "Model '{model_id}' has incomplete resource telemetry; policy eviction ran"
+                ))),
+                Err(error) => Err(CoreError::Internal(format!(
+                    "Model telemetry was incomplete and policy eviction also failed: {error}"
+                ))),
+            };
+        }
         if self.usage().exceeds(budget) {
             let eviction = self.synchronize(state, budget, cancel);
             return match eviction {

@@ -6,6 +6,7 @@ pub mod core;
 pub mod diagnostics;
 pub mod error;
 pub mod input;
+pub mod llama_server;
 pub mod model;
 pub mod resource;
 pub mod router;
@@ -20,6 +21,9 @@ pub use core::{
 };
 pub use error::{CoreError, Result};
 pub use input::{InputProcessor, Language, ProcessedInput};
+pub use llama_server::{
+    InferenceTelemetry, LlamaDevice, LlamaServerConfig, LlamaServerProvider, LLAMA_CPP_PIN,
+};
 pub use model::{ModelManager, ModelProvider, ModelRequest, ModelRole, ModelSpec, ResourceUsage};
 pub use resource::{
     ForegroundClass, ResourceBudget, ResourceGovernor, ResourcePolicy, ResourceSample, ResourceState,

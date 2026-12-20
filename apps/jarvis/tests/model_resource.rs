@@ -15,7 +15,7 @@ use jarvis_core::{
     tools::ToolAdapters,
     CancelToken, CoreError, ForegroundClass, JarvisCore, ModelManager, ModelRole, PermissionPolicy,
     ResourceBudget, ResourceGovernor, ResourcePolicy, ResourceSample, ResourceState, ResourceUsage,
-    RouteSource, TurnStatus,
+    RouteSource, TurnStatus, ModelProvider,
 };
 
 fn adapters() -> (ToolAdapters, Arc<std::sync::Mutex<Vec<String>>>) {
@@ -253,6 +253,103 @@ fn reported_usage_above_budget_is_unloaded() {
 }
 
 #[test]
+fn incomplete_usage_is_not_treated_as_zero() {
+    let mut manager = ModelManager::default();
+    let (provider, handle) = ScriptedProvider::repeating(
+        "{\"type\":\"noop\",\"text\":\"noop\"}".to_string(),
+    );
+    manager
+        .register(
+            model_spec("unknown-usage", ModelRole::Core, 1024),
+            Box::new(provider.with_usage(ResourceUsage {
+                reporting_complete: false,
+                ..ResourceUsage::default()
+            })),
+        )
+        .unwrap();
+    let error = manager
+        .complete(
+            "unknown-usage",
+            &model_request("unknown-usage"),
+            ResourceState::Normal,
+            budget(10 * 1024 * 1024),
+            Instant::now(),
+            &CancelToken::new(),
+        )
+        .unwrap_err();
+    assert!(matches!(error, CoreError::ResourceExceeded(_)));
+    assert!(error.to_string().contains("telemetry"));
+    assert!(!handle.is_loaded());
+    assert_eq!(handle.unload_count(), 1);
+}
+
+struct IncompleteOnComplete {
+    loaded: bool,
+    usage: ResourceUsage,
+    unloads: Arc<std::sync::Mutex<usize>>,
+}
+
+impl ModelProvider for IncompleteOnComplete {
+    fn load(&mut self, _spec: &jarvis_core::ModelSpec, cancel: &CancelToken) -> jarvis_core::Result<()> {
+        cancel.check()?;
+        self.loaded = true;
+        Ok(())
+    }
+
+    fn unload(&mut self, _cancel: &CancelToken) -> jarvis_core::Result<()> {
+        self.loaded = false;
+        *self.unloads.lock().expect("unload count") += 1;
+        Ok(())
+    }
+
+    fn complete(
+        &mut self,
+        _request: &jarvis_core::ModelRequest,
+        _cancel: &CancelToken,
+    ) -> jarvis_core::Result<String> {
+        self.usage.reporting_complete = false;
+        Err(CoreError::ModelUnavailable("memory sample failed".to_string()))
+    }
+
+    fn usage(&self) -> ResourceUsage {
+        self.usage
+    }
+
+    fn is_loaded(&self) -> bool {
+        self.loaded
+    }
+}
+
+#[test]
+fn telemetry_failure_after_inference_evicts_immediately() {
+    let mut manager = ModelManager::default();
+    let unloads = Arc::new(std::sync::Mutex::new(0));
+    manager
+        .register(
+            model_spec("failing-telemetry", ModelRole::Core, 1024),
+            Box::new(IncompleteOnComplete {
+                loaded: false,
+                usage: ResourceUsage::default(),
+                unloads: Arc::clone(&unloads),
+            }),
+        )
+        .unwrap();
+    let error = manager
+        .complete(
+            "failing-telemetry",
+            &model_request("failing-telemetry"),
+            ResourceState::Normal,
+            budget(10 * 1024 * 1024),
+            Instant::now(),
+            &CancelToken::new(),
+        )
+        .unwrap_err();
+    assert!(matches!(error, CoreError::ModelUnavailable(_)));
+    assert_eq!(*unloads.lock().expect("unload count"), 1);
+    assert!(manager.loaded_models().is_empty());
+}
+
+#[test]
 fn over_budget_eviction_removes_specialists_before_core() {
     let mut manager = ModelManager::default();
     let (core_provider, core_handle) = ScriptedProvider::repeating(
@@ -382,8 +479,10 @@ fn core_pressure_observation_unloads_models_and_blocks_inference() {
     let (provider, handle) = ScriptedProvider::repeating(
         "{\"type\":\"noop\",\"text\":\"noop\"}".to_string(),
     );
-    let mut resource_policy = ResourcePolicy::default();
-    resource_policy.normal = budget(10 * 1024 * 1024);
+    let resource_policy = ResourcePolicy {
+        normal: budget(10 * 1024 * 1024),
+        ..ResourcePolicy::default()
+    };
     let mut builder = JarvisCore::builder()
         .with_adapters(adapters)
         .with_resource_policy(resource_policy);

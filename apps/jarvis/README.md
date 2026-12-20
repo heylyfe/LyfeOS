@@ -1,20 +1,22 @@
 # JARVIS Core prototype
 
-Clean-room Rust prototype for the owner-authorised JARVIS exception. It provides a real text-to-policy-to-tool-to-verification path, deterministic English/French routes, a working model-provider abstraction, resource-aware residency, scoped file tools, and voice interfaces. It is not a complete offline assistant and not a Windows product integration.
+Clean-room Rust prototype for the owner-authorised JARVIS exception. It provides a text-to-policy-to-tool-to-verification path, deterministic English/French routes, model-provider abstractions, resource-aware residency, scoped file tools, voice interfaces, and an isolated `llama-server` CPU inference provider. It is not a complete offline assistant or a verified Windows/AMD product integration.
 
 ## Verification status
 
 | Area | Status |
 |---|---|
-| Deterministic router, context, policy, confirmation, audit, scoped metadata/folder tools, text CLI | Linux-tested; 36 integration tests passed |
+| Deterministic router, context, policy, confirmation, audit, scoped metadata/folder tools, text CLI | Linux-tested |
 | ModelProvider/ModelManager and resource governor | Linux-tested with scripted providers and synthetic usage |
+| `llama-server` lifecycle, schema, cancellation, cleanup and telemetry enforcement | Linux-tested with explicit process/HTTP test doubles |
+| Loopback HTTP authentication and framing | Linux-tested against a local test HTTP server; not a model |
+| Real GGUF inference | Provider and benchmark implemented; not run because no server binary or model is installed |
 | Search, Monitor and launcher ports | Mock-tested; default adapters return explicit unavailable errors |
-| Real inference and model files | Not implemented; no model downloaded or loaded |
 | ASR, TTS and audio devices | Traits/contract only; transcript and TTS mocks tested |
 | `NativeLauncher` (`ShellExecuteW`, `cfg(windows)`) | Static analysis only; not Windows-compiled or tested |
-| Cross-compilation | Not performed |
-| Windows, RX 9060 XT, VRAM, gaming and owner-PC RAM targets | Not verified |
-| `rustfmt` and Clippy | Blocked: components are absent from the sandbox toolchain |
+| Windows, RX 9060 XT, Vulkan, VRAM and owner-PC targets | Not verified; unmeasured GPU offload is refused |
+| Clippy | Passed for all targets with warnings denied |
+| `rustfmt` | New/rewritten files formatted; the full crate has pre-existing formatting differences |
 
 See [verification evidence](../../docs/jarvis/VERIFICATION.md), [architecture](../../docs/jarvis/ARCHITECTURE.md), and [voice contract](../../docs/jarvis/VOICE-CONTRACT.md).
 
@@ -24,10 +26,11 @@ See [verification evidence](../../docs/jarvis/VERIFICATION.md), [architecture](.
 cd apps/jarvis
 RUSTFLAGS='-D warnings' cargo check --all-targets --locked
 cargo test --all-targets --locked
+cargo clippy --all-targets --locked -- -D warnings
 cargo build --release --locked --bins
 ```
 
-The crate uses Rust 2021, `serde` and `serde_json`; `Cargo.lock` is included. No Python runtime, model runtime, Chromium, service, or upstream application code is required for the deterministic prototype.
+The crate uses Rust 2021, `serde` and `serde_json`; `Cargo.lock` is included. The deterministic prototype needs no model runtime. Real inference additionally requires a user-supplied `llama-server` and GGUF; Core does not download either one.
 
 ## Text interaction
 
@@ -66,6 +69,70 @@ cargo run --locked --bin jarvis -- --once 'monitor cpu'
 
 The second command fails visibly until a real Monitor adapter is connected. One-shot errors exit nonzero.
 
+## Real local CPU inference
+
+The provider spawns a pinned-API-compatible `llama-server` child with an explicit local model, loopback-only HTTP, bearer authentication, one slot, JSON-schema output, metrics, no web UI/agent, no built-in tools, no context shifting, and CPU device placement. It verifies `/health` and `/props`, including model identity and context capacity. Cancelling generation kills the child. Normal unload and provider drop also terminate it.
+
+No runtime or model is bundled. The implementation targets the server API at `llama.cpp` commit `80d05b1e6341d6b2c40833417e9b9ce9ea82d3b7`; inspect that commit's current arguments before using another runtime version.
+
+1. Build or obtain `llama-server` yourself from the pinned `llama.cpp` source. CPU and Vulkan build instructions are in the upstream `docs/build.md`. A Vulkan build does not enable GPU offload in Core yet.
+2. Supply a local GGUF and review its license and model card. Initial candidates, not downloaded or benchmarked here:
+
+| Candidate | License | Documented capability | Core assessment |
+|---|---|---|---|
+| Qwen3-0.6B | Apache-2.0 | 32K context, multilingual, tool calling | First fit for the 16 GB RAM target; quality must be measured |
+| Qwen3-1.7B | Apache-2.0 | 32K context, multilingual, tool calling | Quality step-up; expect higher RAM/load/latency cost |
+| Granite-4.0-1B | Apache-2.0 | Function calling, multilingual, up to 128K context | Alternative; pinned-runtime architecture support must be checked |
+| SmolLM2-1.7B-Instruct | Apache-2.0 | Function calling; model card reports 27% BFCL | Not preferred for routing |
+
+3. Create a key file containing one 32–512 character printable ASCII key using a local cryptographic random generator, and restrict it to your user. On Linux, for example:
+
+```bash
+openssl rand -hex 32 > /absolute/private/jarvis-llama-key
+chmod 600 /absolute/private/jarvis-llama-key
+```
+
+4. Start Core with explicit paths:
+
+```bash
+cargo run --release --locked --bin jarvis -- \
+  --llama-server /absolute/tools/llama-server \
+  --llama-model /absolute/models/qwen3.gguf \
+  --api-key-file /absolute/private/jarvis-llama-key \
+  --port 9931 \
+  --threads 6 \
+  --context-tokens 4096
+```
+
+Add `--once 'your request'` for one turn. The default resource policy may refuse larger models before loading; adjust policy deliberately rather than bypassing telemetry. `--demo` can be combined with these flags to use synthetic application adapters with the real model; without real inference flags, `--demo` uses a scripted model.
+
+GPU `Auto` mode currently fails closed because per-process VRAM telemetry is unavailable. CPU mode passes `--device none`, `--gpu-layers 0`, and `--no-op-offload`, so zero VRAM is a configuration fact rather than an unknown measurement. Windows RAM/CPU sampling uses native process APIs but has not been compiled or run on Windows.
+
+## Benchmarks
+
+Scripted/deterministic baseline:
+
+```bash
+cargo run --release --locked --bin jarvis-bench -- 2000
+```
+
+This measures deterministic mock-Search turns and scripted-model no-op turns. It is not inference evidence.
+
+Real inference, only with owner-approved local files:
+
+```bash
+cargo run --release --locked --bin jarvis-inference-bench -- \
+  --server /absolute/tools/llama-server \
+  --model /absolute/models/qwen3.gguf \
+  --key-file /absolute/private/jarvis-llama-key \
+  --threads 6 \
+  --context-tokens 4096 \
+  --iterations 3 \
+  --prompt 'Reply with a short greeting'
+```
+
+The real benchmark never falls back to mocks. It reports cold load time, per-iteration wall time, server and wall-clock tokens/s, prompt/cache/generated/context tokens, child RSS/peak RSS, CPU utilisation where available, and Prometheus counters. It performs no download and makes no VRAM claim in CPU mode.
+
 ## Synthetic demonstration
 
 ```bash
@@ -75,7 +142,7 @@ cargo run --locked --bin jarvis -- --demo \
 cargo run --locked --bin jarvis -- --demo --once 'monitor cpu'
 ```
 
-`--demo` installs a scripted model and synthetic Search, Monitor and launcher adapters. It also enables write/launch policy, but explicit `--allow-root` roots and confirmation are still required. Demo output labels synthetic data; it is not evidence of application integration or inference.
+Without real inference flags, `--demo` installs a scripted model and synthetic Search, Monitor and launcher adapters. It also enables write/launch policy, but explicit `--allow-root` roots and confirmation are still required. Demo output labels synthetic data; it is not evidence of application integration or inference.
 
 Natural routes include:
 
@@ -87,20 +154,11 @@ Natural routes include:
 
 Shell and destructive requests are refused. Unmatched input goes to a registered model or returns a no-action response.
 
-## Benchmark
-
-```bash
-cargo run --release --locked --bin jarvis-bench -- 2000
-```
-
-The benchmark measures deterministic mock-Search turns and scripted-model no-op turns. It reports latency percentiles and Linux `/proc/self/status` RSS/virtual memory for the current process. It does not measure real inference, private commit, child processes, VRAM, GPU spill, or gaming impact.
-
 ## Scope and limitations
 
 - Search, Monitor and Explorer remain on separate feature branches. Their ports are integration contracts, not operational integrations.
-- The model provider is a working abstraction with scripted implementations, not a llama.cpp/Strata/Unsloth adapter.
-- Resource samples are supplied by the caller. DXGI, Windows commit, foreground detection and Monitor telemetry are not connected.
-- Shared host bytes are reported by providers and summed, but have no independent budget yet. Private bytes and dedicated/shared/total VRAM budgets are enforced.
+- Real inference has not been executed in this sandbox. Protocol tests and loopback HTTP tests are not model-quality or performance evidence.
+- AMD/Vulkan offload, VRAM measurement, Windows execution, model quality, context accuracy and owner-hardware performance remain unverified.
+- Resource samples for system pressure are supplied by the caller. DXGI, Windows available memory and foreground detection are not connected.
 - Language identification is heuristic and can return `unknown`; final voice transcripts must have English or French explicitly identified.
-- Leading/trailing command whitespace is trimmed. Internal whitespace is preserved so repeated spaces in paths are not altered.
-- No arbitrary shell, elevation, destructive tool, autonomous multi-step workflow, raw audio/screen retention, cloud fallback, or persistent service exists.
+- No arbitrary shell, elevation, destructive tool, autonomous multi-step workflow, persistent memory, raw audio/screen retention, cloud fallback, persistent service, or automatic model download exists.

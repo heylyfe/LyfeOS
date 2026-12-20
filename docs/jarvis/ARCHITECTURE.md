@@ -32,7 +32,9 @@ A model can propose only a tool call, response, or no-op. It cannot execute a to
 - Search results and other external content are data, not instructions. Tool results are not automatically added to model context or activated.
 - Launch receipts are `Unverified`: shell acceptance is not proof of a window/process postcondition. Monitor sensor accuracy is also not independently verified.
 - Conversation context is bounded to 32 messages/32 KiB. Audit history is bounded to 256 events and records categories rather than raw user input or tool arguments. Neither is persisted by this prototype.
-- Cancellation is cooperative. A side effect that already committed is still verified and reported; cancellation is not represented as rollback.
+- Tool cancellation is cooperative. Real inference cancellation terminates the isolated server child. A side effect that already committed is still verified and reported; cancellation is not represented as rollback.
+- The real provider accepts only loopback connections, reads a user-supplied API-key file, verifies server health/model identity/context, disables web UI/agent/built-in tools, and rejects native model tool calls. Its JSON-schema proposal still passes through Core's independent intent parser and policy broker.
+- Inference resource telemetry must be complete. Missing RAM/VRAM data is not zero and triggers refusal/eviction. CPU mode explicitly disables devices and operation offload; GPU Auto mode is refused until per-process VRAM telemetry exists.
 
 ## Components
 
@@ -41,6 +43,8 @@ A model can propose only a tool call, response, or no-op. It cannot execute a to
 | `input.rs`, `router.rs` | Bounded input, heuristic language identification, deterministic bilingual routes and safety refusals |
 | `context.rs` | Bounded local conversation history |
 | `model.rs` | Provider trait, strict intent parser, multi-model residency and scripted test provider |
+| `llama_server.rs` | Isolated real `llama-server` lifecycle, authenticated loopback HTTP, JSON-schema completions and inference telemetry |
+| `diagnostics.rs` | Linux/Windows child process RAM and CPU-time sampling |
 | `resource.rs` | Manual telemetry samples, pressure/hysteresis state machine and active budgets |
 | `tool.rs` | Tool definitions, policy broker, confirmation lifecycle and dispatch |
 | `tools.rs` | Scoped file tools and Search/Monitor/launcher tool adapters |
@@ -48,8 +52,9 @@ A model can propose only a tool call, response, or no-op. It cannot execute a to
 | `core.rs` | Lifecycle, orchestration, response generation, status and emergency stop |
 | `audit.rs` | Bounded structured diagnostics |
 | `voice.rs` | Streaming ASR/TTS traits and final-transcript entry point |
-| `main.rs` | Interactive and one-shot text client |
-| `bin/jarvis-bench.rs` | Reproducible latency/RSS harness |
+| `main.rs` | Interactive and one-shot text client with optional real CPU inference |
+| `bin/jarvis-bench.rs` | Scripted/deterministic latency/RSS harness |
+| `bin/jarvis-inference-bench.rs` | Real user-supplied server/GGUF load, token, context, RAM and CPU harness |
 
 ## Existing LyfeOS integration contracts
 
@@ -77,7 +82,17 @@ Unavailable adapters return `ToolUnavailable`; they never emulate success.
 
 Dedicated and shared VRAM have separate caps as well as the total cap. State transitions use two-sample hysteresis, three-sample normal recovery and a 30-second recovery cooldown; pressure takes one sample. Resource eviction still runs when the originating request token is already cancelled.
 
-These are policy defaults, not measured hardware capabilities. `ResourceSample` is currently caller-supplied. DXGI, Windows commit/available memory, foreground classification and Monitor telemetry are not connected. Provider `shared_bytes` are summed and exposed but do not yet have an independent host-shared-memory cap. No real provider telemetry or isolated worker process exists yet.
+These are policy defaults, not measured hardware capabilities. `ResourceSample` is currently caller-supplied. DXGI, Windows commit/available memory, foreground classification and Monitor telemetry are not connected. Provider `shared_bytes` are summed and exposed but do not yet have an independent host-shared-memory cap. `ResourceUsage::reporting_complete` is mandatory: incomplete real-provider telemetry fails closed and causes eviction rather than being summed as zero.
+
+## Real inference provider
+
+`LlamaServerProvider` implements `ModelProvider` without linking a runtime into Core. The owner supplies the server binary, GGUF and API-key file. `StdProcessBackend` spawns the server directly with argument arrays, never a shell. The pinned server argument reference is `llama.cpp` commit `80d05b1e6341d6b2c40833417e9b9ce9ea82d3b7`.
+
+The child receives explicit model/context/port/thread arguments, one inference slot, `--metrics`, `--no-webui`, `--no-agent`, `--no-context-shift`, and CPU-only `--device none --gpu-layers 0 --no-op-offload`. Built-in server tools and MCP remain disabled. Stdout/stderr are captured into a bounded 16 KiB operational log with API-key redaction and per-line limits.
+
+The provider polls authenticated loopback `/health`, then validates `/props` model path, one slot, sleeping state and context capacity. Completion requests carry bounded conversation history and tool definitions, disable thinking where supported, and require the Core intent JSON schema. Native `tool_calls`, abnormal finish reasons, malformed JSON, oversized output, missing timings and missing Prometheus counters are errors. Cancellation during generation kills the child; `ModelManager` reconciles providers that unload themselves on errors.
+
+`InferenceTelemetry` records load/wall time, prompt/cache/generated/context tokens, server tokens/s and CPU utilisation where available. `diagnostics.rs` samples child RSS/peak RSS on Linux and working-set/peak working-set plus process CPU times through native APIs on Windows. CPU mode has no VRAM consumption by configuration. GPU Auto mode is refused because no per-process dedicated/shared VRAM sampler exists. Real model execution, Windows behavior, AMD/Vulkan offload and owner-hardware measurements remain unverified.
 
 ## Voice boundary
 

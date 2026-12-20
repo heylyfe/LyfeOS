@@ -1,20 +1,21 @@
 use std::{
     error::Error,
+    fs,
     io::{self, BufRead, Write},
     path::PathBuf,
     sync::Arc,
 };
 
+use jarvis_core::tools::ToolAdapters;
 use jarvis_core::{
     adapters::{
         mock::{MockMonitorPort, MockSearchPort, RecordingLauncher},
         SearchResult,
     },
     model::mock::ScriptedProvider,
-    CancelSource, CoreError, ForegroundClass, JarvisCore, ModelRole, ModelSpec,
-    PermissionPolicy, ResourceSample, Result, TurnResult,
+    CancelSource, CoreError, ForegroundClass, JarvisCore, LlamaServerConfig, LlamaServerProvider,
+    ModelRole, ModelSpec, PermissionPolicy, ResourceSample, Result, TurnResult,
 };
-use jarvis_core::tools::ToolAdapters;
 
 #[derive(Default)]
 struct Options {
@@ -23,6 +24,56 @@ struct Options {
     enable_write: bool,
     enable_launch: bool,
     once: Option<String>,
+    llama: Option<LlamaOptions>,
+}
+
+struct LlamaOptions {
+    configured: bool,
+    server_binary: Option<PathBuf>,
+    model_path: Option<PathBuf>,
+    api_key_file: Option<PathBuf>,
+    port: u16,
+    threads: Option<usize>,
+    context_tokens: usize,
+}
+
+impl Default for LlamaOptions {
+    fn default() -> Self {
+        Self {
+            configured: false,
+            server_binary: None,
+            model_path: None,
+            api_key_file: None,
+            port: 9931,
+            threads: None,
+            context_tokens: 4096,
+        }
+    }
+}
+
+impl LlamaOptions {
+    fn any_configured(&self) -> bool {
+        self.configured
+    }
+
+    fn validate(&self) -> Result<()> {
+        if !self.any_configured() {
+            return Ok(());
+        }
+        if self.server_binary.is_none() || self.model_path.is_none() || self.api_key_file.is_none()
+        {
+            return Err(CoreError::InvalidInput(
+                "Real inference requires --llama-server, --llama-model, and --api-key-file together".to_string(),
+            ));
+        }
+        if self.port == 0 || !(256..=32_768).contains(&self.context_tokens) {
+            return Err(CoreError::InvalidInput(
+                "Port must be non-zero and context must be between 256 and 32768 tokens"
+                    .to_string(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 fn main() {
@@ -65,7 +116,7 @@ fn run() -> std::result::Result<(), Box<dyn Error>> {
     let mut builder = JarvisCore::builder()
         .with_policy(policy)
         .with_adapters(adapters);
-    if options.demo {
+    if options.demo && options.llama.is_none() {
         let (provider, _) = ScriptedProvider::new(vec![
             "{\"type\":\"tool_call\",\"tool\":\"search\",\"arguments\":{\"query\":\"report\",\"limit\":3}}".to_string(),
             "{\"type\":\"response\",\"text\":\"This is a scripted model response. No inference engine is connected.\"}".to_string(),
@@ -83,6 +134,34 @@ fn run() -> std::result::Result<(), Box<dyn Error>> {
         )?;
         builder.set_core_model("scripted-demo")?;
     }
+    if let Some(llama) = options.llama.as_ref() {
+        let model_path = llama.model_path.as_ref().expect("validated model path");
+        let model_bytes = fs::metadata(model_path)
+            .map_err(|error| {
+                CoreError::InvalidInput(format!("Cannot inspect GGUF model: {error}"))
+            })?
+            .len();
+        let mut config = LlamaServerConfig::new(
+            llama.server_binary.clone().expect("validated server path"),
+            model_path.clone(),
+            llama.api_key_file.clone().expect("validated key path"),
+            llama.port,
+        );
+        config.threads = llama.threads;
+        builder.register_model(
+            ModelSpec {
+                id: "llama-server-cpu".to_string(),
+                role: ModelRole::Core,
+                estimated_private_bytes: model_bytes.saturating_add(256 * 1024 * 1024),
+                estimated_dedicated_vram_bytes: 0,
+                estimated_shared_vram_bytes: 0,
+                context_tokens: llama.context_tokens,
+            },
+            Box::new(LlamaServerProvider::new(config)),
+        )?;
+        builder.set_core_model("llama-server-cpu")?;
+    }
+    let real_model = options.llama.is_some();
     let mut core = builder.build()?;
     if let Some(input) = options.once {
         let cancel = CancelSource::new();
@@ -92,11 +171,18 @@ fn run() -> std::result::Result<(), Box<dyn Error>> {
         }
         return Ok(());
     }
-    run_interactive(&mut core, options.demo)
+    run_interactive(&mut core, options.demo, real_model)
 }
 
-fn run_interactive(core: &mut JarvisCore, demo: bool) -> std::result::Result<(), Box<dyn Error>> {
-    println!("JARVIS Core prototype; synthetic demo: {demo}");
+fn run_interactive(
+    core: &mut JarvisCore,
+    demo: bool,
+    real_model: bool,
+) -> std::result::Result<(), Box<dyn Error>> {
+    println!(
+        "JARVIS Core prototype; synthetic adapters: {demo}; scripted model: {}; real CPU inference: {real_model}",
+        demo && !real_model
+    );
     println!("Enter text or :help. Path tools require explicit --allow-root roots.");
     let stdin = io::stdin();
     let mut lines = stdin.lock().lines();
@@ -139,7 +225,11 @@ fn run_interactive(core: &mut JarvisCore, demo: bool) -> std::result::Result<(),
         }
         if matches!(trimmed, ":normal" | ":gaming" | ":pressure") {
             let sample = ResourceSample {
-                available_memory_bytes: if trimmed == ":pressure" { 0 } else { 8 * 1024 * 1024 * 1024 },
+                available_memory_bytes: if trimmed == ":pressure" {
+                    0
+                } else {
+                    8 * 1024 * 1024 * 1024
+                },
                 memory_pressure: trimmed == ":pressure",
                 foreground: if trimmed == ":gaming" {
                     ForegroundClass::Gaming
@@ -148,14 +238,22 @@ fn run_interactive(core: &mut JarvisCore, demo: bool) -> std::result::Result<(),
                 },
             };
             match core.observe_resource(sample, &cancel.token()) {
-                Ok(update) => println!("resource={} unloaded={:?}", update.state.as_str(), update.unloaded_models),
+                Ok(update) => println!(
+                    "resource={} unloaded={:?}",
+                    update.state.as_str(),
+                    update.unloaded_models
+                ),
                 Err(error) => eprintln!("error [{}]: {error}", error.category()),
             }
             continue;
         }
         if trimmed == ":standby" {
             match core.standby(&cancel.token()) {
-                Ok(update) => println!("resource={} unloaded={:?}", update.state.as_str(), update.unloaded_models),
+                Ok(update) => println!(
+                    "resource={} unloaded={:?}",
+                    update.state.as_str(),
+                    update.unloaded_models
+                ),
                 Err(error) => eprintln!("error [{}]: {error}", error.category()),
             }
             continue;
@@ -197,9 +295,7 @@ fn parse_options() -> Result<Option<Options>> {
             "--enable-write" => options.enable_write = true,
             "--enable-launch" => options.enable_launch = true,
             "--allow-root" => {
-                let root = args.next().ok_or_else(|| {
-                    CoreError::InvalidInput("--allow-root needs an absolute path".to_string())
-                })?;
+                let root = next_value(&mut args, "--allow-root")?;
                 let path = PathBuf::from(root);
                 if !path.is_absolute() {
                     return Err(CoreError::InvalidInput(
@@ -208,23 +304,63 @@ fn parse_options() -> Result<Option<Options>> {
                 }
                 options.roots.push(path);
             }
-            "--once" => {
-                options.once = Some(args.next().ok_or_else(|| {
-                    CoreError::InvalidInput("--once needs one text argument".to_string())
+            "--once" => options.once = Some(next_value(&mut args, "--once")?),
+            "--llama-server" => {
+                let llama = options.llama.get_or_insert_with(LlamaOptions::default);
+                llama.configured = true;
+                llama.server_binary = Some(PathBuf::from(next_value(&mut args, "--llama-server")?));
+            }
+            "--llama-model" => {
+                let llama = options.llama.get_or_insert_with(LlamaOptions::default);
+                llama.configured = true;
+                llama.model_path = Some(PathBuf::from(next_value(&mut args, "--llama-model")?));
+            }
+            "--api-key-file" => {
+                let llama = options.llama.get_or_insert_with(LlamaOptions::default);
+                llama.configured = true;
+                llama.api_key_file = Some(PathBuf::from(next_value(&mut args, "--api-key-file")?));
+            }
+            "--port" => {
+                let value = next_value(&mut args, "--port")?;
+                let llama = options.llama.get_or_insert_with(LlamaOptions::default);
+                llama.configured = true;
+                llama.port = value
+                    .parse()
+                    .map_err(|_| CoreError::InvalidInput("--port needs an integer".to_string()))?;
+            }
+            "--threads" => {
+                let value = next_value(&mut args, "--threads")?;
+                let llama = options.llama.get_or_insert_with(LlamaOptions::default);
+                llama.configured = true;
+                llama.threads = Some(value.parse().map_err(|_| {
+                    CoreError::InvalidInput("--threads needs an integer".to_string())
                 })?);
             }
-            "--help" | "-h" => return Ok(None),
-            _ => {
-                return Err(CoreError::InvalidInput(format!(
-                    "Unknown argument '{arg}'"
-                )))
+            "--context-tokens" => {
+                let value = next_value(&mut args, "--context-tokens")?;
+                let llama = options.llama.get_or_insert_with(LlamaOptions::default);
+                llama.configured = true;
+                llama.context_tokens = value.parse().map_err(|_| {
+                    CoreError::InvalidInput("--context-tokens needs an integer".to_string())
+                })?;
             }
+            "--help" | "-h" => return Ok(None),
+            _ => return Err(CoreError::InvalidInput(format!("Unknown argument '{arg}'"))),
         }
+    }
+    if let Some(llama) = options.llama.as_ref() {
+        llama.validate()?;
     }
     Ok(Some(options))
 }
 
+fn next_value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String> {
+    args.next()
+        .ok_or_else(|| CoreError::InvalidInput(format!("{flag} needs a value")))
+}
+
 fn print_usage() {
     println!("jarvis [--demo] [--allow-root ABSOLUTE_PATH]... [--enable-write] [--enable-launch] [--once TEXT]");
-    println!("Demo adapters and the scripted model are synthetic. Write and launch always require confirmation.");
+    println!("       [--llama-server PATH --llama-model PATH --api-key-file PATH [--port N] [--threads N] [--context-tokens N]]");
+    println!("Demo adapters are synthetic. Without real inference flags, --demo also uses a scripted model. Write and launch always require confirmation.");
 }
