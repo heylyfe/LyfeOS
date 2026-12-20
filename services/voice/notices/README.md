@@ -15,8 +15,6 @@ README copies preserve upstream attribution/license statements; they are not sub
 | TinyASR 0.1.0 | GPL license and upstream README, including model/YODAS/Silero attribution statements |
 | Claxon 0.4.3 | Apache license |
 | Ogg 0.9.2 | BSD license |
-| Rustpotter 3.0.2 | Apache license |
-| half 2.4.1 | License identifier, Apache/MIT texts and REUSE `dep5` copyright information |
 | CPAL 0.18.2 | Apache license |
 | `windows-sys` 0.61.2 | Apache and MIT licenses; Windows Job Object process-tree cleanup |
 | `windows-link` 0.2.1 | Apache and MIT licenses; transitive Windows linkage support |

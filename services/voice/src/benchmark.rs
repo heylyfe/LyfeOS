@@ -185,7 +185,6 @@ impl BenchmarkReport {
                 features: [
                     ("native-audio", cfg!(feature = "native-audio")),
                     ("corpus-codecs", cfg!(feature = "corpus-codecs")),
-                    ("rustpotter-provider", cfg!(feature = "rustpotter-provider")),
                 ]
                 .into_iter()
                 .filter(|(_, enabled)| *enabled)

@@ -33,8 +33,6 @@ Versions are exact in each `Cargo.toml` and resolved in its committed `Cargo.loc
 | `claxon` | 0.4.3 | Apache-2.0 | Optional pure-Rust FLAC corpus decoding |
 | `ogg` | 0.9.2 | BSD-3-Clause | Optional Ogg container decoding |
 | `opus-decoder` | 0.1.1 | MIT OR Apache-2.0; ported libopus algorithms carry BSD notice | Optional pure-Rust Opus decoding; no libopus FFI |
-| `rustpotter` | 3.0.2 | Apache-2.0 | Optional wake-word adapter; compiled, no real wake model run |
-| `half` | 2.4.1 | MIT OR Apache-2.0 | Compatibility pin for Rustpotter/Candle/rand |
 | `cpal` | 0.18.2 | Apache-2.0 | Optional native audio; MSVC compile-check only, no physical device test |
 | `windows-sys` | 0.61.2 | MIT OR Apache-2.0 | Windows-target Job Object process-tree cleanup; `windows-link` 0.2.1 is transitive |
 | `hound` | 3.5.1 | Apache-2.0 | WAV decode/encode; tested |
@@ -74,9 +72,11 @@ These SBOMs are derived from each locked host default-feature normal/build Cargo
 
 Available direct-crate licence/notice texts and attribution READMEs are copied verbatim under [services/voice/notices](../services/voice/notices/README.md), with SHA-256 manifests. This is not a complete transitive notice set; missing eSpeak/Opus/Silero/model notices remain explicit blockers.
 
-## Why `half` is pinned
+## Wake word: Rustpotter removed
 
-Rustpotter 3.0.2 uses Candle 0.2.2. Resolving half 2.7.1 produced trait errors in the old Candle/rand stack. The exact 2.4.1 pin allows provider-feature tests and Windows compile checks to pass. This is a compatibility pin, not a security audit or endorsement of the old dependency stack.
+Rustpotter 3.0.2 (Apache-2.0, last release 2023) was removed on 2026-12-20. It required Candle 0.2.2, which pulled `zip` 0.6.6 (RUSTSEC-2026-0367/0368/0369/0429/0545/0548) and `memmap2` 0.7.1 (RUSTSEC-2026-0186) with no upstream fix, plus a `half = 2.4.1` compatibility pin. The `rustpotter-provider` feature and the `half` pin are gone.
+
+Replacement: `TemplateWakeWord` in `services/voice/src/wake_word.rs`, LyfeOS's own code with no new dependencies (MFCC features + open-begin DTW against reference WAV clips the owner records). Same technique as Rustpotter's reference mode, written from scratch; no Rustpotter code was copied. Still off by default.
 
 ## Explicit model and data downloads
 
@@ -126,7 +126,7 @@ Sources: [openslr/librispeech_asr](https://huggingface.co/datasets/openslr/libri
 - **Opus:** `opus-decoder` declares MIT OR Apache-2.0, but its inspected archive omits referenced licence files. Its README states that it ports BSD-3-Clause libopus algorithms. Obtain and preserve both crate licence texts and libopus `COPYING`/copyright notice before distribution.
 - **Claxon/Ogg:** Apache-2.0 and BSD-3-Clause respectively; preserve upstream and transitive notices.
 - **Silero VAD:** MIT; preserve its copyright and permission notice.
-- **Rustpotter:** Apache-2.0 code does not determine the licence/provenance of user-trained wake models or reference recordings.
+- **Wake-word reference recordings:** the owner's own voice clips; keep them out of Git like any personal recording.
 - **CC BY clips:** attribution and change notices are required; CC BY does not licence the models or code.
 
 Before any distribution, preserve all upstream licence/notice files, generate binary-specific SBOMs for the default application and each worker, review transitive licences/build scripts, record exact model/voice hashes, and obtain explicit copyleft approval. Missing archive notices must be resolved rather than invented here.

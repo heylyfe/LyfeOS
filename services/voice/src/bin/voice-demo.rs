@@ -7,9 +7,9 @@ use lyfe_voice::error::{VoiceError, VoiceResult};
 use lyfe_voice::io::{AudioInput, AudioOutput, FileAudioInput, MockAudioOutput};
 use lyfe_voice::pipeline::{CaptureMode, PipelineConfig, VoicePipeline};
 use lyfe_voice::tts::{MockTtsProvider, ProcessTtsProvider, TtsProvider};
-use lyfe_voice::wake_word::{DisabledWakeWord, WakeWordDetector};
-#[cfg(feature = "rustpotter-provider")]
-use lyfe_voice::wake_word::RustpotterWakeWord;
+use lyfe_voice::wake_word::{
+    DisabledWakeWord, TemplateWakeWord, TemplateWakeWordConfig, WakeWordDetector,
+};
 use lyfe_voice::AudioData;
 use std::fs;
 use std::io::BufRead;
@@ -42,7 +42,7 @@ struct Args {
     tts_args: Vec<String>,
     espeak_worker: Option<PathBuf>,
     voice: Option<String>,
-    wake_model: Option<PathBuf>,
+    wake_refs: Vec<PathBuf>,
     wake_name: Option<String>,
     threads: usize,
     beam: usize,
@@ -84,7 +84,7 @@ fn run() -> VoiceResult<()> {
     let output = make_output(&args, &mut mock_output)?;
     let (event_sender, event_receiver) = mpsc::channel::<VoiceEvent>();
     let mut config = PipelineConfig::default();
-    config.capture_mode = if args.wake_model.is_some() {
+    config.capture_mode = if !args.wake_refs.is_empty() {
         CaptureMode::WakeWord {
             listen_timeout_ms: 5_000,
         }
@@ -288,24 +288,12 @@ fn make_tts(args: &Args) -> VoiceResult<Arc<dyn TtsProvider>> {
 }
 
 fn make_wake_word(args: &Args) -> VoiceResult<Box<dyn WakeWordDetector>> {
-    if let Some(model) = &args.wake_model {
-        #[cfg(feature = "rustpotter-provider")]
-        {
-            return Ok(Box::new(RustpotterWakeWord::load(
-                model,
-                args.wake_name.clone().unwrap_or_else(|| "jarvis".to_string()),
-                0.5,
-                0.3,
-                5,
-            )?));
-        }
-        #[cfg(not(feature = "rustpotter-provider"))]
-        {
-            let _ = model;
-            return Err(VoiceError::InvalidConfig(
-                "Rustpotter requires rebuilding with --features rustpotter-provider".to_string(),
-            ));
-        }
+    if !args.wake_refs.is_empty() {
+        return Ok(Box::new(TemplateWakeWord::load(
+            args.wake_name.clone().unwrap_or_else(|| "jarvis".to_string()),
+            &args.wake_refs,
+            TemplateWakeWordConfig::default(),
+        )?));
     }
     Ok(Box::new(DisabledWakeWord))
 }
@@ -395,9 +383,9 @@ fn validate(args: &Args) -> VoiceResult<()> {
             "choose either --input or --microphone".to_string(),
         ));
     }
-    if args.continuous && args.wake_model.is_some() {
+    if args.continuous && !args.wake_refs.is_empty() {
         return Err(VoiceError::InvalidConfig(
-            "choose either --continuous or --wake-model".to_string(),
+            "choose either --continuous or --wake-ref".to_string(),
         ));
     }
     if args.output.is_some() && args.playback {
@@ -535,7 +523,7 @@ fn parse_args() -> VoiceResult<Option<Args>> {
                 args.espeak_worker = Some(PathBuf::from(value("--espeak-worker")?));
             }
             "--voice" => args.voice = Some(value("--voice")?),
-            "--wake-model" => args.wake_model = Some(PathBuf::from(value("--wake-model")?)),
+            "--wake-ref" => args.wake_refs.push(PathBuf::from(value("--wake-ref")?)),
             "--wake-name" => args.wake_name = Some(value("--wake-name")?),
             "--threads" => {
                 args.threads = value("--threads")?
@@ -593,7 +581,8 @@ fn print_help() {
         --tts-executable PATH    Trusted native TTS executable\n\
         --tts-arg ARG            TTS argument; supports {{text}}, {{language}}, {{voice}}, {{output}}\n\
         --espeak-worker PATH     Separate GPL eSpeak NG worker executable\n\
-        --wake-model FILE        Rustpotter model (rustpotter-provider feature)\n\
+        --wake-ref FILE          Wake-word reference WAV (repeat; enables wake mode)\n\
+        --wake-name NAME         Wake-word label (default jarvis)\n\
         --list-devices           Enumerate CPAL devices\n\
         --threads N              TinyASR worker threads (default 2)\n\
         --beam N                 TinyASR beam width (default 4)\n\

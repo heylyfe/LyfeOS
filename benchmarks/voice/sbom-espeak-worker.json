@@ -2,7 +2,7 @@
   "schema_version": "1.0.0",
   "generator": "cargo tree --locked --edges normal,build + cargo metadata --locked --format-version 1",
   "scope": "Host default-feature normal/build dependency graph; development, test, inactive optional and other-target packages are excluded. Not a binary-specific distribution manifest or vulnerability/licence audit.",
-  "cargo_lock_sha256": "acc046be27ba02fbe98269272a3e9bc38634b1912331345355737d6fcdf31a47",
+  "cargo_lock_sha256": "53733c2671443a44d3113869016cd965148461b431f50b270ce826fcf99f9240",
   "application": {
     "name": "voice-espeak-worker",
     "version": "0.1.0",
@@ -172,11 +172,11 @@
     },
     {
       "name": "serde_json",
-      "version": "1.0.149",
+      "version": "1.0.157",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "license": "MIT OR Apache-2.0",
       "repository": "https://github.com/serde-rs/json",
-      "package_url": "pkg:cargo/serde_json@1.0.149"
+      "package_url": "pkg:cargo/serde_json@1.0.157"
     },
     {
       "name": "sha2",
