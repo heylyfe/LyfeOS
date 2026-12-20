@@ -21,7 +21,7 @@ serde_derive v1.0.230 (proc-macro)
 proc-macro2 v1.0.107 (*)
 quote v1.0.47 (*)
 syn v3.0.10 (*)
-serde_json v1.0.149
+serde_json v1.0.157
 itoa v1.0.19
 memchr v2.8.4
 serde_core v1.0.230

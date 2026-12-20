@@ -5,13 +5,11 @@ use lyfe_voice::benchmark::{
     ModelFileReport, ProviderReport, benchmark_asr, benchmark_tts, file_sha256, hardware_report,
     load_corpus, model_report,
 };
-#[cfg(feature = "rustpotter-provider")]
 use lyfe_voice::benchmark::benchmark_wake_word;
 use lyfe_voice::contract::{Language, TtsRequest};
 use lyfe_voice::error::{VoiceError, VoiceResult};
 use lyfe_voice::tts::{MockTtsProvider, ProcessTtsProvider, TtsProvider};
-#[cfg(feature = "rustpotter-provider")]
-use lyfe_voice::wake_word::RustpotterWakeWord;
+use lyfe_voice::wake_word::{TemplateWakeWord, TemplateWakeWordConfig};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fs;
@@ -71,22 +69,20 @@ impl Default for ProcessConfig {
 #[serde(default, deny_unknown_fields)]
 struct WakeConfig {
     name: String,
-    model: PathBuf,
+    references: Vec<PathBuf>,
     wake_word: String,
     threshold: f32,
-    average_threshold: f32,
     min_scores: usize,
 }
 
 impl Default for WakeConfig {
     fn default() -> Self {
         Self {
-            name: "rustpotter".to_string(),
-            model: PathBuf::new(),
+            name: "template".to_string(),
+            references: Vec::new(),
             wake_word: "jarvis".to_string(),
-            threshold: 0.5,
-            average_threshold: 0.3,
-            min_scores: 5,
+            threshold: TemplateWakeWordConfig::default().threshold,
+            min_scores: TemplateWakeWordConfig::default().min_scores,
         }
     }
 }
@@ -369,41 +365,32 @@ fn build_report(config: &Config) -> VoiceResult<BenchmarkReport> {
         )?);
     }
     for provider in &config.wake_word {
-        #[cfg(feature = "rustpotter-provider")]
-        {
-            let mut detector = RustpotterWakeWord::load(
-                &provider.model,
-                &provider.wake_word,
-                provider.threshold,
-                provider.average_threshold,
-                provider.min_scores,
-            )?;
-            let provider_report = ProviderReport::new(
-                &provider.name,
-                "wake_word_rustpotter",
-                json!({
-                    "wake_word": provider.wake_word,
-                    "threshold": provider.threshold,
-                    "average_threshold": provider.average_threshold,
-                    "min_scores": provider.min_scores,
-                }),
-                model_report(&[provider.model.clone()])?,
-                hardware.clone(),
-            );
-            report.providers.push(benchmark_wake_word(
-                &mut detector,
-                &corpus,
-                &config.options,
-                provider_report,
-            )?);
-        }
-        #[cfg(not(feature = "rustpotter-provider"))]
-        {
-            let _ = provider;
-            return Err(VoiceError::InvalidConfig(
-                "config contains Rustpotter; rebuild with --features rustpotter-provider".to_string(),
-            ));
-        }
+        let mut detector = TemplateWakeWord::load(
+            &provider.wake_word,
+            &provider.references,
+            TemplateWakeWordConfig {
+                threshold: provider.threshold,
+                min_scores: provider.min_scores,
+                ..TemplateWakeWordConfig::default()
+            },
+        )?;
+        let provider_report = ProviderReport::new(
+            &provider.name,
+            "wake_word_template",
+            json!({
+                "wake_word": provider.wake_word,
+                "threshold": provider.threshold,
+                "min_scores": provider.min_scores,
+            }),
+            model_report(&provider.references)?,
+            hardware.clone(),
+        );
+        report.providers.push(benchmark_wake_word(
+            &mut detector,
+            &corpus,
+            &config.options,
+            provider_report,
+        )?);
     }
     if report.providers.is_empty() {
         return Err(VoiceError::InvalidConfig(
@@ -550,7 +537,7 @@ fn resolve_config_paths(config: &mut Config, parent: &Path) {
         resolve_process_paths(provider, parent);
     }
     for provider in &mut config.wake_word {
-        provider.model = resolve_path(&provider.model, parent);
+        resolve_models(&mut provider.references, parent);
     }
 }
 
@@ -607,9 +594,9 @@ fn validate_config(config: &Config) -> VoiceResult<()> {
         }
     }
     for provider in &config.wake_word {
-        if provider.model.as_os_str().is_empty() || provider.min_scores == 0 {
+        if provider.references.is_empty() || provider.min_scores == 0 {
             return Err(VoiceError::InvalidConfig(
-                "wake-word providers require a model and positive min_scores".to_string(),
+                "wake-word providers require reference clips and positive min_scores".to_string(),
             ));
         }
     }

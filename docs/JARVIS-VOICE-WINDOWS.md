@@ -11,7 +11,7 @@ From `services/voice`, these commands completed successfully:
 ```bash
 cargo check --locked --target x86_64-pc-windows-msvc --all-targets
 cargo check --locked --target x86_64-pc-windows-msvc --all-targets \
-  --features native-audio,corpus-codecs,rustpotter-provider
+  --features native-audio,corpus-codecs
 ```
 
 From each of `services/voice-tinyasr` and `services/voice-espeak`:
@@ -45,7 +45,7 @@ Result: `alsa-sys 0.4.0` build script failed because `pkg-config`/ALSA metadata 
 | Push-to-talk and barge-in | Scripted press/release and active-playback interruption passed; 250 ms test bound, timeout branch, and stop metrics checked | Compile-check only | Console toggle, 100 ms demo bound, WASAPI acknowledgement, and audible stop are UNRUN on Windows |
 | TinyASR worker | Real English/French inference; 40 measured trials over four clips per language, zero errors | MSVC compile-check only | No Windows inference, SIMD validation, or owner-CPU measurement |
 | eSpeak NG worker | Real non-silent English/French synthesis; 40 measured trials and canonical streaming test passed | MSVC compile-check only | Robotic voice; no Windows synthesis/playback/listening test |
-| Rustpotter adapter | Compiled; no real wake model inference | MSVC compile-check only | No wake accuracy or idle-CPU measurement |
+| Template wake word | Synthetic-audio unit tests on Linux | MSVC compile-check only | No wake accuracy or idle-CPU measurement |
 | CPAL input/output | Build blocked by missing `pkg-config`/ALSA metadata | MSVC all-target compile-check passed | **No physical capture/playback evidence on either OS** |
 | Real end-to-end file demo | Separate real TinyASR/eSpeak workers with mock Core/output passed | Not run | Not physical audio or real Core integration |
 | AMD Radeon acceleration | Not measured | Not measured | No GPU collector or compatible runtime test |
@@ -57,7 +57,7 @@ Result: `alsa-sys 0.4.0` build script failed because `pkg-config`/ALSA metadata 
 - Microphone permission, default non-admin operation, visible activity indication, physical stop, and output device selection by stable ID.
 - TinyASR SIMD dispatch on Ryzen 5 9600X, English/French inference, cold/warm latency, and resident memory under MSVC.
 - eSpeak NG data extraction paths, non-ASCII Windows profile paths, temporary-file ACLs, voice loading, incremental synthesis, and playback.
-- Rustpotter's old Candle dependency stack and `half = 2.4.1` pin under MSVC; real wake-model behavior remains untested.
+- Template wake word with real recorded reference clips (`voice-demo --microphone --wake-ref a.wav --wake-ref b.wav`); real wake behavior remains untested.
 - FLAC/Ogg Opus decoding and path handling on Windows; pure-Rust compilation is not codec conformance evidence.
 - Native `.exe` resolution, output ACLs, and temporary cleanup. Unix mode `0700` is not a Windows ACL test. Job Object assignment, nested-job restrictions, kill-on-close behavior, linking, and descendant termination require native Windows runtime tests.
 - CPU-first behavior on AMD. No NVIDIA CUDA assumption is made. Vulkan/DirectML/ROCm support is provider/build-specific and unverified.

@@ -15,7 +15,7 @@ Status: native Rust prototype, 2026-12-20. Real offline TinyASR ASR and eSpeak N
 - Real offline TinyASR 0.1.0 ASR in `services/voice-tinyasr`, with streaming and finished-recording decode modes, word timings, explicit English/French model routing, cooperative cancellation, and visible empty-final/language errors. Streaming exposes `low_cpu` and `decode_rtf`; defaults are unchanged after the [French settings investigation](../../docs/JARVIS-VOICE-FRENCH-ACCURACY.md). Automatic language identification is not configured.
 - Real offline eSpeak NG 0.3.0 pure-Rust TTS in `services/voice-espeak`, with compile-time English/French data, 22,050 Hz mono PCM, non-silent output tests, incremental canonical chunks, and cancellation checks. The voice is robotic/formant; no naturalness or intelligibility claim is made.
 - Native-process ASR/TTS adapters with argument templates, no implicit shell, timeouts, cancellation, capped diagnostics, and temporary-file cleanup.
-- Rustpotter wake-word adapter with buffered 16 kHz mono input. It compiles, but no real wake model or false-accept/reject measurement is included.
+- Built-in template wake word (`TemplateWakeWord`): matches live audio against 1+ reference WAV clips you record (MFCC + DTW, no extra dependencies, no model download). Off unless you pass reference clips. Tested on synthetic audio only; no real-voice false-accept/reject measurement yet.
 - Optional CPAL 0.18 device enumeration, stable device IDs with legacy name fallback, capture, format conversion, and playback source. Windows compile checking passes; no physical device has been tested.
 - Push-to-talk-by-default, optional continuous/wake-word capture gates, bounded segment/speech queues with backpressure, structured errors, metrics, and text input. Microphone demo controls are Enter to start/end and `q` to quit; offline file demos remain continuous.
 - Bounded barge-in invalidates queued work, closes the worker-start race, and waits up to 100 ms by default for active speech to acknowledge cancellation. Scripted tests cover press/release, playback interruption, and timeout. Stop count/total/max/timeouts are metrics; physical acoustic latency remains unverified.
@@ -34,7 +34,7 @@ Whole-file WAV/FLAC/Opus decoding buffers the entire recording and has no durati
 | eSpeak NG English/French TTS | Real non-silent PCM tests, 40/40 benchmark trials, canonical streaming test, and real file-demo synthesis | Compile-check only | Robotic voice; no listening test, physical playback, or Windows runtime test |
 | End-to-end file demo | Separate real ASR/TTS workers with mock Core and `MockAudioOutput`; English 1 segment, French 4, zero errors/drops | Not run | Not a physical audio or real Core demonstration |
 | Canonical process transport | ASR round trip, `busy`, `timeout`, active/external `cancelled`, first-chunk, and descendant-tree regressions | Compile-check only | Linux process groups passed; Windows Job Object runtime is unverified and authenticated Core IPC is unimplemented |
-| Rustpotter adapter | Compiled with crate 3.0.2 and `half = 2.4.1` | Compile-check only | No wake model, FAR/FRR, idle-CPU, or physical microphone test |
+| Template wake word | 9 unit tests on synthetic audio (detect once, reject other word/silence/noise, chunking, resampling, reset, cancel, WAV load) | Compile-check only | No real voice, FAR/FRR, idle-CPU, or physical microphone test |
 | CPAL microphone/playback | Native Linux build remains blocked by missing ALSA development metadata | MSVC all-target compile-check passed with native audio | Compile-only; WASAPI negotiation, permissions, hotplug, capture and playback unverified |
 | Benchmark timing/units | Regressions for ns→ms, delayed ASR, non-empty first partial, nearest-rank percentiles, JSON labels, RTF and model deduplication | Not run | Sampled Linux RSS is not Windows private commit; GPU not collected |
 | `rustfmt` and Clippy | Components are not installed | Not tested | rustc warning checks and tests used instead |
@@ -76,7 +76,7 @@ Windows compile-only checks used from `services/voice`:
 ```bash
 cargo check --locked --target x86_64-pc-windows-msvc --all-targets
 cargo check --locked --target x86_64-pc-windows-msvc --all-targets \
-  --features native-audio,corpus-codecs,rustpotter-provider
+  --features native-audio,corpus-codecs
 ```
 
 Run the same target check independently in each worker directory. These commands do not link a Windows application, run Windows tests, or verify WASAPI devices. `native-audio` on Linux additionally requires `pkg-config` and ALSA development metadata; no system package was installed. See the **UNRUN** [native Windows checklist](../../docs/JARVIS-VOICE-WINDOWS.md).
@@ -114,7 +114,7 @@ cargo run --locked --release --features corpus-codecs --bin voice-demo -- \
 
 For French, use `--input ../../target/voice-corpus/fr-1406_1028_000000.opus`, `--language fr`, and French output/event paths. The asset fetcher is an explicit network operation on first use; repeat hash verification is offline. Models and generated audio remain outside Git.
 
-The real demo uses `MockCoreAdapter` and `MockAudioOutput`. It proves real ASR and TTS execution, not real Core actions or physical playback. Microphone mode is available only with `native-audio` and remains physically unverified. Microphone capture defaults to push-to-talk: press Enter to start, Enter again to end, and type `q` then Enter to quit. `--continuous` explicitly selects continuous capture; supplying `--wake-model` selects optional wake-word mode. Offline `--input` and generated demos remain continuous for deterministic scripted evaluation. The console toggle is not a global hotkey or production UI. Run `voice-demo --help` for exact CLI options. The adapters do not download executables or models.
+The real demo uses `MockCoreAdapter` and `MockAudioOutput`. It proves real ASR and TTS execution, not real Core actions or physical playback. Microphone mode is available only with `native-audio` and remains physically unverified. Microphone capture defaults to push-to-talk: press Enter to start, Enter again to end, and type `q` then Enter to quit. `--continuous` explicitly selects continuous capture; supplying one or more `--wake-ref FILE.wav` (your own recordings of the wake word, 0.2 to 3 s each) selects optional wake-word mode. Offline `--input` and generated demos remain continuous for deterministic scripted evaluation. The console toggle is not a global hotkey or production UI. Run `voice-demo --help` for exact CLI options. The adapters do not download executables or models.
 
 ## Benchmark
 

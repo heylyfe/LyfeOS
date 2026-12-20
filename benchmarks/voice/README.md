@@ -49,7 +49,7 @@ cargo run --locked --release --bin voice-bench -- \
   --output ../../benchmarks/voice/results/windows-evaluation.json
 ```
 
-Add only the permissive features needed by that configuration, such as `corpus-codecs` or `rustpotter-provider`. GPL providers are explicit worker executables, not `lyfe-voice` features. CLI overrides: `--repetitions`, `--warmup`, `--include-transcripts`, `--gpu-model`, and `--output`. `--output -` writes the full report to stdout. GPU model text is metadata only; it does not enable GPU collection.
+Add only the permissive features needed by that configuration, such as `corpus-codecs`. GPL providers are explicit worker executables, not `lyfe-voice` features. CLI overrides: `--repetitions`, `--warmup`, `--include-transcripts`, `--gpu-model`, and `--output`. `--output -` writes the full report to stdout. GPU model text is metadata only; it does not enable GPU collection.
 
 ## Corpus
 

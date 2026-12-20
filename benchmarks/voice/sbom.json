@@ -2,7 +2,7 @@
   "schema_version": "1.0.0",
   "generator": "cargo tree --locked --edges normal,build + cargo metadata --locked --format-version 1",
   "scope": "Host default-feature normal/build dependency graph; development, test, inactive optional and other-target packages are excluded. Not a binary-specific distribution manifest or vulnerability/licence audit.",
-  "cargo_lock_sha256": "fac4a4c67ea378ed59c8db0d463a94c0e20c829e3020f6bb7a8ce63b5e91bf1d",
+  "cargo_lock_sha256": "74f627a0776ac6e3b82e231a04d8a3caf1a7c1e64532543ea667ef367803ae32",
   "application": {
     "name": "lyfe-voice",
     "version": "0.1.0",
@@ -16,10 +16,6 @@
       "default": [],
       "native-audio": [
         "dep:cpal"
-      ],
-      "rustpotter-provider": [
-        "dep:rustpotter",
-        "dep:half"
       ]
     }
   },
@@ -146,11 +142,11 @@
     },
     {
       "name": "serde_json",
-      "version": "1.0.149",
+      "version": "1.0.157",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "license": "MIT OR Apache-2.0",
       "repository": "https://github.com/serde-rs/json",
-      "package_url": "pkg:cargo/serde_json@1.0.149"
+      "package_url": "pkg:cargo/serde_json@1.0.157"
     },
     {
       "name": "sha2",

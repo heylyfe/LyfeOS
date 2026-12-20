@@ -57,7 +57,7 @@ Numbers are tests passed (0 failed everywhere). `fail` means the check reported 
 | Crate | test | test --all-features | clippy | fmt | MSVC check | GNU check | clippy (MSVC) | deny | audit |
 |---|---|---|---|---|---|---|---|---|---|
 | `apps/jarvis` | 118 | 118 | ok | fail | ok | ok | ok | ok | ok |
-| `services/voice` | 65 | 66 | fail | fail | ok | ok | fail | fail | fail |
+| `services/voice` | 74 | 75 | fail | fail | ok | ok | fail | ok | ok |
 | `services/voice-espeak` | 3 | 3 | fail | fail | ok | ok | fail | ok | ok |
 | `services/voice-tinyasr` | 5 | 5 | fail | fail | ok | ok | fail | ok | ok |
 | `apps/jarvis-voice-bridge` | 13 | 13 | ok | ok | ok | ok | ok | ok | ok |
@@ -91,11 +91,11 @@ Notes:
 1. **Storage, Search, Explorer**: `test`, `clippy` and `fmt` fail on Linux because these crates use Windows APIs (`std::os::windows`) and don't build there. They compile cleanly for MSVC and GNU. `clippy-msvc` reports 16, 18 and 35 style lints (for example `too_many_arguments`, `cloned_ref_to_slice_refs`), and no correctness lints. Marie maintains these on her PC, so they are reported here, not changed.
 2. **clippy and fmt** (Voice crates, design tokens, Archive, JARVIS fmt): these are older style lints and formatting differences, already report-only in CI. None is a correctness lint. Nothing was reformatted, to keep the open PRs mergeable.
 3. **Resource Engine bench `clippy-msvc`**: 3 style lints in its Windows sensor code (`field_reassign_with_default` and similar).
-4. **Voice `deny`/`audit`**: only through the optional `rustpotter-provider` (wake word) feature, which is off by default. `rustpotter` 3.0.2 pulls `candle-core` 0.2.2, which pulls `zip` 0.6.6 (RUSTSEC-2026-0367/0368/0369/0429/0545/0548) and `memmap2` 0.7.1 (RUSTSEC-2026-0186). There's no upstream fix yet. That feature only opens wake-word model files the owner supplies. **Before shipping the wake word**, replace rustpotter or move to a release on a newer candle.
+4. **Voice `deny`/`audit`**: fixed. The optional `rustpotter-provider` wake-word feature (Rustpotter 3.0.2 → `candle-core` 0.2.2 → `zip` 0.6.6 RUSTSEC-2026-0367/0368/0369/0429/0545/0548 and `memmap2` 0.7.1 RUSTSEC-2026-0186, no upstream fix) was removed and replaced with an in-tree template wake word with no dependencies. See the table below.
 5. **Preview `deny`/`audit`**: vibe/main still has the older Preview `4f643de` (PR #23's newer heads fail on Windows and are not merged). Its tree has `zip` 2.2.0 (7 advisories, including RUSTSEC-2025-0168 path canonicalisation), `tar` 0.4.43 (RUSTSEC-2026-0067/0068, fixed in 0.4.45), `serde_json` 1.0.132 (RUSTSEC-2026-0649/0650/0659) and `sevenz-rust` 0.6.1. These are fixed in PR #23 itself, not on vibe/main, so the next Preview merge doesn't conflict. The Preview chat has been asked to bump them.
 6. **RUSTSEC-2026-0620** (`curve25519-dalek` 4.1.3, via `ed25519-dalek` 2.2 in Updater, Recovery and Automation) is ignored with a reason in `deny.toml` and the script. The wrong results happen only in the AVX-512 backend, which 4.x selects only when built with a **nightly** compiler. LyfeOS builds with stable. The real fix (`curve25519-dalek` 5.1) needs `ed25519-dalek` 3. That's a follow-up, and until then don't build those crates with nightly.
 
-Unmaintained-crate notices (no fix available, reported by `cargo audit` as warnings): `chrono` (Preview), `ttf-parser`, `zbus_names`, `zvariant`, `zvariant_derive` (Clipboard's UI stack, Linux-only accessibility parts), `paste` (Voice wake-word feature), `sevenz-rust` (Preview).
+Unmaintained-crate notices (no fix available, reported by `cargo audit` as warnings): `chrono` (Preview), `ttf-parser`, `zbus_names`, `zvariant`, `zvariant_derive` (Clipboard's UI stack, Linux-only accessibility parts), `sevenz-rust` (Preview).
 
 ## Fixed by this sweep (draft PRs against vibe/main)
 
@@ -103,6 +103,7 @@ Unmaintained-crate notices (no fix available, reported by `cargo audit` as warni
 |---|---|---|
 | #52 | The cross-crate smoke test could not resolve: Automation and Sandbox pinned `serde =1.0.210`/`serde_json =1.0.128`, while Resource Engine bench, JARVIS adapter, Packages bench and Voice pin `=1.0.230`/`=1.0.157`. So Automation could not be linked into the same binary as Resource Engine/JARVIS. The old pin also carried the 3 `serde_json` advisories. | Aligned pins, SBOM and THIRD_PARTY updated |
 | #55 | Archive: `zip` 4.6.1 (6 advisories) and `sevenz-rust` 0.6.1 (path traversal, unmaintained). Archive never called the affected functions, but shipped them. | `zip` 9.10, `sevenz-rust2` 0.28 (maintained fork); 36 tests pass; `cargo audit` clean |
+| Wake-word PR | Voice wake word: Rustpotter 3.0.2 (unmaintained since 2023) pulled `candle-core` 0.2.2 → `zip` 0.6.6 and `memmap2` 0.7.1 (7 advisories, no fix) and `paste` (unmaintained) | Removed Rustpotter, `half` pin and the `rustpotter-provider` feature; new `TemplateWakeWord` (MFCC + DTW, std only, still off by default); 9 new tests; `cargo audit` and `cargo deny` clean |
 | #56 | Voice crates and both workers: `serde_json` 1.0.149 (stack overflow on untrusted input; the workers parse JSONL from their parent) | `serde_json` 1.0.157 |
 
 ## Licences (cargo deny)
