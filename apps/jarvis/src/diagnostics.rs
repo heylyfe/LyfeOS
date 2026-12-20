@@ -70,7 +70,7 @@ fn platform_memory(pid: u32) -> ProcessMemory {
 }
 
 #[cfg(target_os = "linux")]
-fn parse_linux_status(status: &str) -> ProcessMemory {
+pub fn parse_linux_status(status: &str) -> ProcessMemory {
     let mut memory = ProcessMemory::default();
     for (key, value) in linux_kb_fields(status) {
         match key {
@@ -196,6 +196,21 @@ fn ticks_duration(ticks: u64, ticks_per_second: u64) -> Duration {
         )
 }
 
+pub fn windows_memory(
+    working_set: u64,
+    peak_working_set: u64,
+    private_usage: u64,
+) -> ProcessMemory {
+    ProcessMemory {
+        resident_bytes: Some(working_set),
+        peak_resident_bytes: Some(peak_working_set),
+        private_resident_bytes: None,
+        shared_resident_bytes: None,
+        private_commit_bytes: Some(private_usage),
+        virtual_bytes: None,
+    }
+}
+
 #[cfg(windows)]
 fn platform_memory(pid: u32) -> ProcessMemory {
     use std::{ffi::c_void, mem::size_of};
@@ -258,14 +273,11 @@ fn platform_memory(pid: u32) -> ProcessMemory {
         if ok == 0 {
             return ProcessMemory::default();
         }
-        ProcessMemory {
-            resident_bytes: Some(counters.working_set_size as u64),
-            peak_resident_bytes: Some(counters.peak_working_set_size as u64),
-            private_resident_bytes: None,
-            shared_resident_bytes: None,
-            private_commit_bytes: Some(counters.private_usage as u64),
-            virtual_bytes: None,
-        }
+        windows_memory(
+            counters.working_set_size as u64,
+            counters.peak_working_set_size as u64,
+            counters.private_usage as u64,
+        )
     }
 }
 

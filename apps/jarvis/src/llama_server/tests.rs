@@ -36,11 +36,10 @@ impl ProcessBackend for FakeProcessBackend {
         _logs: DiagnosticLog,
         _secret: &str,
     ) -> Result<Box<dyn ChildProcess>> {
-        self.state
-            .lock()
-            .expect("process state")
-            .launches
-            .push(launch.clone());
+        let mut state = self.state.lock().expect("process state");
+        state.launches.push(launch.clone());
+        state.exit_code = None;
+        drop(state);
         Ok(Box::new(FakeChild {
             state: Arc::clone(&self.state),
         }))
@@ -366,6 +365,7 @@ fn lifecycle_and_completion_capture_real_telemetry_fields() {
         .usage()
         .resident_bytes
         .is_some_and(|bytes| bytes > 0));
+    assert_eq!(telemetry.resident_bytes, fixture.provider.usage().resident_bytes);
     assert_eq!(
         fixture.provider.metrics()["llamacpp:tokens_predicted_total"],
         7.0
@@ -1013,4 +1013,75 @@ fn tcp_factory_rejects_non_loopback_without_connecting() {
         Duration::from_secs(1),
     );
     assert!(matches!(result.err(), Some(CoreError::InvalidInput(_))));
+}
+
+fn loaded_fixture(completion_response: Result<HttpResponse>) -> Fixture {
+    let mut fixture = make_fixture(Vec::new());
+    let mut responses = ready(&fixture.config);
+    responses.push(completion_response);
+    fixture.http.lock().expect("http state").responses = responses.into();
+    fixture
+        .provider
+        .load(&spec(), &CancelToken::new())
+        .expect("load");
+    fixture
+}
+
+#[test]
+fn transport_and_status_errors_kill_server() {
+    for failure in [
+        Err(CoreError::ModelUnavailable("connection reset".to_string())),
+        Err(CoreError::Internal("broken pipe".to_string())),
+        response(500, json!({"error": "out of memory"})),
+        Ok(HttpResponse {
+            status: 200,
+            body: b"not json".to_vec(),
+        }),
+    ] {
+        let mut fixture = loaded_fixture(failure);
+        fixture
+            .provider
+            .complete(&request(), &CancelToken::new())
+            .expect_err("failed request must error");
+        assert!(!fixture.provider.is_loaded());
+        assert_eq!(fixture.process.lock().expect("process state").kills, 1);
+    }
+}
+
+#[test]
+fn server_is_relaunched_after_a_timeout_kill() {
+    let mut fixture = loaded_fixture(Err(CoreError::Timeout("slow".to_string())));
+    let cancel = CancelToken::new();
+    fixture
+        .provider
+        .complete(&request(), &cancel)
+        .expect_err("timeout");
+    let mut responses = ready(&fixture.config);
+    responses.push(completion("{\"type\":\"noop\",\"text\":\"ok\"}"));
+    responses.push(metrics());
+    fixture
+        .http
+        .lock()
+        .expect("http state")
+        .responses
+        .extend(responses);
+    fixture.provider.load(&spec(), &cancel).expect("reload");
+    fixture
+        .provider
+        .complete(&request(), &cancel)
+        .expect("completion after reload");
+    let process = fixture.process.lock().expect("process state");
+    assert_eq!(process.launches.len(), 2);
+    assert_eq!(process.kills, 1);
+}
+
+#[test]
+fn not_loaded_error_does_not_touch_any_process() {
+    let mut fixture = make_fixture(Vec::new());
+    let error = fixture
+        .provider
+        .complete(&request(), &CancelToken::new())
+        .expect_err("not loaded");
+    assert!(matches!(error, CoreError::ModelUnavailable(_)));
+    assert_eq!(fixture.process.lock().expect("process state").kills, 0);
 }

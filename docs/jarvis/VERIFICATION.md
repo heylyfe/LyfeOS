@@ -1,13 +1,13 @@
 # JARVIS Core verification evidence
 
-Code-state checks: 2026-12-20 UTC. Branch: `vibe/jarvis-7c32a2`, targeting draft PR #13. Commit `d956751` contains the resource-accounting and inference-cleanup review fixes. The hierarchical primary/specialist changes are verified in the same working tree and are committed separately.
+Code-state checks: 2026-12-20 UTC. Branch: `vibe/jarvis-7c32a2`, targeting draft PR #13. Commit `d956751` contains the local resource-accounting and inference-cleanup review fixes, and `3a5c590` contains hierarchical primary/specialist escalation. Concurrent remote commits `b7b0631` and `d309f4e` are preserved through a merge. The owner selected the total-resident policy for conflict resolution; the remote Windows launcher fix, resident telemetry and valid lifecycle/process-memory coverage were retained and adapted to that policy.
 
 ## Environment
 
 - Linux x86_64 sandbox, kernel `6.18.62`; not the owner PC.
 - `rustc 1.100.1 (20ddd0171 2026-11-25)`, LLVM 23.1.5.
 - `cargo 1.100.1 (3acc79c0c 2026-11-05)`.
-- No Windows execution, cross-compilation, physical device, model/runtime download, elevation, or LyfeOS application modification.
+- No Windows execution or cross-compilation. Only `x86_64-unknown-linux-gnu` is installed; no physical device, model/runtime download, elevation, or LyfeOS application modification was used.
 - No `llama-server` binary or GGUF is installed in the sandbox. Real inference and real model performance are therefore **not measured**.
 
 ## Automated checks
@@ -16,12 +16,13 @@ From `apps/jarvis`:
 
 ```text
 cargo test --all-targets --locked
-Result: 91 passed; 0 failed; 0 ignored.
-  src/lib.rs unit tests:          22 passed
+Result: 98 passed; 0 failed; 0 ignored.
+  src/lib.rs unit tests:          25 passed
   tests/core_flow.rs:             12 passed
   tests/escalation.rs:            14 passed
   tests/memory.rs:                 8 passed
   tests/model_resource.rs:        15 passed
+  tests/process_memory.rs:         4 passed
   tests/resource_usage.rs:         4 passed
   tests/security.rs:               7 passed
   tests/tool_runtime.rs:           4 passed
@@ -36,8 +37,8 @@ Result: passed.
 cargo build --release --locked --bins
 Result: passed, including jarvis, jarvis-bench and jarvis-inference-bench.
 
-rustfmt --edition 2021 --config skip_children=true apps/jarvis/tests/escalation.rs
-Result: new escalation test file formatted.
+rustfmt --edition 2021 --config skip_children=true apps/jarvis/tests/escalation.rs apps/jarvis/tests/process_memory.rs
+Result: new and adapted integration test files formatted.
 
 git diff --check
 Result: passed.
@@ -49,9 +50,9 @@ A rustfmt check also reports pre-existing formatting differences in the original
 
 ### Unit and integration tests
 
-The 91 passing tests use scripted providers, synthetic resource samples, explicit process/HTTP test doubles, disposable local files and mock application adapters. They are not real inference tests.
+The 98 passing tests use scripted providers, synthetic resource samples, explicit process/HTTP test doubles, disposable local files and mock application adapters. They are not real inference tests.
 
-The 22 library tests include Linux status/smaps parsers, optional memory conversion, provider lifecycle, strict schemas, loopback HTTP framing/authentication, timeout and cleanup behavior. The provider tests use explicit process/HTTP doubles; socket tests use a real local test HTTP server, not a model.
+The 25 library tests include Linux status/smaps parsers, optional memory conversion, provider lifecycle, strict schemas, loopback HTTP framing/authentication, timeout and cleanup behavior. The provider tests use explicit process/HTTP doubles; socket tests use a real local test HTTP server, not a model. The four `process_memory.rs` integration tests cover status-only uncertainty, Windows private-commit semantics without an invented working-set split, and a real Linux process whose smaps private/shared resident values reconcile with total resident memory within sampling drift.
 
 Existing coverage includes deterministic English/French routing, scoped metadata/folder operations, approval/denial/expiry/revalidation, disabled launch, honest unverified receipts, shell/destructive refusal, unavailable adapters, traversal/parent/link rejection, prompt-injection containment, bounded audit/context, strict model JSON/arguments, model self-approval prevention, budgets, specialist-first eviction, pressure, reload cooldown, final/partial voice transcripts, mock TTS and audio validation.
 
@@ -69,7 +70,7 @@ Memory regressions prove that:
 
 Linux measurements use `VmRSS`/`VmHWM`/`VmSize` plus complete `smaps_rollup` or full `smaps`. Linux private commit is not inferred. Windows maps working set/peak working set and `PROCESS_MEMORY_COUNTERS_EX.PrivateUsage` as private commit; private/shared working-set split and total virtual size remain unavailable. Windows code is static analysis only.
 
-HTTP/process regressions prove that socket reads observe the remaining request deadline, HTTP timeout and cancellation enter cleanup, crashes are reaped, malformed responses are visible, cleanup is bounded, cleanup failures are explicit, and manager state is reconciled. Direct-child cleanup is guaranteed only when OS kill/wait succeeds and exit is confirmed within the shutdown bound. It is not guaranteed after OS cleanup failure, and no descendant/process-tree guarantee exists. Timeout alone is never treated as proof of process exit.
+HTTP/process regressions prove that socket reads observe the remaining request deadline, HTTP timeout and cancellation enter cleanup, crashes are reaped, transport/HTTP-status/malformed-response errors kill the child, reload after a timeout kill works, a not-loaded error touches no process, cleanup is bounded, cleanup failures are explicit, and manager state is reconciled. Direct-child cleanup is guaranteed only when OS kill/wait succeeds and exit is confirmed within the shutdown bound. It is not guaranteed after OS cleanup failure, and no descendant/process-tree guarantee exists. Timeout alone is never treated as proof of process exit.
 
 ### Hierarchical escalation tests
 
@@ -120,12 +121,12 @@ Fresh Linux-sandbox result:
 
 | Measurement | Mean | p50 | p95 | Max |
 |---|---:|---:|---:|---:|
-| 2,000 deterministic mock-Search turns (µs) | 21.73 | 21.06 | 34.17 | 151.91 |
-| 500 scripted-model no-op turns (µs) | 12.55 | 12.01 | 14.20 | 64.07 |
+| 2,000 deterministic mock-Search turns (µs) | 21.55 | 21.00 | 33.48 | 91.32 |
+| 500 scripted-model no-op turns (µs) | 14.74 | 13.71 | 16.78 | 182.57 |
 
 - Scripted provider: one load and 510 completions including warmups.
-- After deterministic turns: resident 2,711,552 bytes; private resident 1,368,064; shared resident 1,343,488; private commit unavailable; virtual 71,135,232 bytes.
-- After scripted model: resident 2,826,240 bytes; private resident 1,482,752; shared resident 1,343,488; private commit unavailable; virtual 71,270,400 bytes.
+- After deterministic turns: resident 2,768,896 bytes; private resident 1,466,368; shared resident 1,302,528; private commit unavailable; virtual 71,135,232 bytes.
+- After scripted model: resident 2,879,488 bytes; private resident 1,576,960; shared resident 1,302,528; private commit unavailable; virtual 71,270,400 bytes.
 - Memory scope is the current process including its lazy shared watchdog thread, sampled through Linux status/smaps. No child process or inference is involved. Virtual size includes thread/runtime address-space reservations and is not resident RAM.
 
 These are real measurements of deterministic/scripted code on this sandbox, not model inference, owner-hardware, Windows, RAM-budget, VRAM or gaming evidence.

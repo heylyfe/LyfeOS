@@ -100,7 +100,7 @@ fn run() -> Result<()> {
             cpu_percentages.push(cpu);
         }
         println!(
-            "iteration={} wall_ms={:.3} output_bytes={} output_kind={} prompt_tokens={} cached_tokens={} predicted_tokens={} context_tokens={} server_tokens_per_second={:.3} wall_tokens_per_second={:.3} cpu_percent={} peak_resident_bytes={} usage={:?}",
+            "iteration={} wall_ms={:.3} output_bytes={} output_kind={} prompt_tokens={} cached_tokens={} predicted_tokens={} context_tokens={} server_tokens_per_second={:.3} wall_tokens_per_second={:.3} cpu_percent={} resident_bytes={} peak_resident_bytes={} usage={:?}",
             iteration + 1,
             wall.as_secs_f64() * 1000.0,
             raw.len(),
@@ -117,6 +117,7 @@ fn run() -> Result<()> {
             telemetry.last_predicted_tokens_per_second,
             wall_rate,
             telemetry.last_cpu_percent.map(|value| format!("{value:.2}")).unwrap_or_else(|| "unknown".to_string()),
+            telemetry.resident_bytes.map(|value| value.to_string()).unwrap_or_else(|| "unknown".to_string()),
             telemetry.peak_resident_bytes.map(|value| value.to_string()).unwrap_or_else(|| "unknown".to_string()),
             provider.usage(),
         );

@@ -187,6 +187,7 @@ pub struct InferenceTelemetry {
     pub last_predicted_tokens_per_second: f64,
     pub last_context_tokens: u64,
     pub last_cpu_percent: Option<f64>,
+    pub resident_bytes: Option<u64>,
     pub peak_resident_bytes: Option<u64>,
     pub total_requests: u64,
     pub total_prompt_tokens: u64,
@@ -431,6 +432,7 @@ impl LlamaServerProvider {
             })?
             .id();
         let memory = process_memory(pid);
+        self.telemetry.resident_bytes = memory.resident_bytes;
         self.telemetry.peak_resident_bytes = memory.peak_resident_bytes;
         self.usage = usage_from_memory(memory);
         if self.usage.resident_bytes.is_none() {
