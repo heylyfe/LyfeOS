@@ -195,11 +195,11 @@ Settings parse_settings(const Json::Object& root)
     settings.windows_terminal_executable = optional_string(object, "windows_terminal_executable");
     settings.environment = parse_environment(object, "environment");
     if (const auto* limit = optional(object, "recent_session_limit")) {
-        const auto value = limit->as_number();
-        if (value < 0 || value > 100) {
+        const auto limit_value = limit->as_number();
+        if (limit_value < 0 || limit_value > 100) {
             fail("invalid_recent_limit", "recent session limit must be an integer between 0 and 100");
         }
-        settings.recent_session_limit = static_cast<std::size_t>(value);
+        settings.recent_session_limit = static_cast<std::size_t>(limit_value);
     }
     return settings;
 }
