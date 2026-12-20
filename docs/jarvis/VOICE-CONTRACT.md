@@ -38,7 +38,7 @@ TranscriptionResult {
 }
 ```
 
-`SpeechToText::push_audio` accepts one frame and returns zero or more transcription events. `finish_session` flushes a final result or returns an error. Partial results are callbacks only and never reach the command router. Core accepts a transcript only when `is_final` is true, text is non-empty, IDs match the active session, and language is supported or explicitly supplied by the user. Unsupported or uncertain language produces a visible language error; it is not silently translated.
+`SpeechToText::push_audio` accepts one frame and returns zero or more transcription events. `finish_session` flushes a final result or returns an error. Partial results are callbacks only and never reach the command router. The voice agent must reject mismatched session/segment IDs and duplicate finals before invoking Core. Core accepts a transcript only when `is_final` is true, text is non-empty, language is English or French, confidence is valid when supplied, and timestamps are ordered. Unsupported or uncertain language produces a visible language error; it is not silently translated.
 
 ## Streaming, ordering and backpressure
 
