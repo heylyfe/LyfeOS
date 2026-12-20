@@ -5,7 +5,7 @@ Status: **not yet run on a physical Windows PC**. Do not mark the live items as 
 ## Safety and scope
 
 - Use a standard, non-elevated terminal. Do not run as administrator.
-- The `--fake` commands below are synthetic: they call no Windows APIs and send no network traffic. They do not change adapter, DNS, route, or firewall settings.
+- The `--fake` and `insights` commands below are synthetic: they call no Windows APIs and send no network traffic. They do not change adapter, DNS, route, or firewall settings.
 - Live mode reads local diagnostics and can send two DNS queries for `example.com`, one per sample. It does not open a browser or collect portal credentials.
 - Live output can contain adapter names and IP addresses. Redact them before posting results publicly.
 
@@ -14,14 +14,14 @@ Status: **not yet run on a physical Windows PC**. Do not mark the live items as 
 From the repository root in PowerShell:
 
 ```powershell
-git fetch origin pull/42/head:network-owner-test
-git checkout network-owner-test
+git fetch origin pull/42/head
+git checkout -b network-owner-test FETCH_HEAD
 rustup show active-toolchain
 ```
 
 Expected:
 
-- `git checkout` reports `Switched to a new branch 'network-owner-test'` (or reports that the local branch already exists).
+- `git checkout` reports `Switched to a new branch 'network-owner-test'`. If that local branch already exists, stop and choose an unused branch name rather than overwriting it.
 - The active toolchain ends in `x86_64-pc-windows-msvc`. If it does not, stop and record the toolchain instead of substituting a GNU result.
 
 ## 2. Run automated Windows/MSVC checks
@@ -36,12 +36,12 @@ cargo check --locked --manifest-path apps/network/Cargo.toml --target x86_64-pc-
 Expected:
 
 - Formatting, Clippy, and the example check exit with code 0 and no warnings.
-- All 11 platform-neutral diagnostics tests and both Windows constructor tests pass (13 total).
+- All 24 platform-neutral tests (11 diagnostics and 13 insight tests) and both Windows constructor tests pass (26 total).
 - The constructor tests open/close PDH and reject invalid DNS names; they do not take a live network sample.
 
 Record any linker or runtime failure verbatim. A Linux `cargo check` is not evidence that this step passed.
 
-## 3. Verify every synthetic finding
+## 3. Verify every synthetic finding and insight
 
 Run each command exactly as written. Every command must exit with code 0 and print `mode=synthetic; no Windows APIs or network queries were used`.
 
@@ -52,6 +52,7 @@ cargo run --locked --manifest-path apps/network/Cargo.toml --example inspect -- 
 cargo run --locked --manifest-path apps/network/Cargo.toml --example inspect -- --fake dns-not-configured
 cargo run --locked --manifest-path apps/network/Cargo.toml --example inspect -- --fake dns-failing
 cargo run --locked --manifest-path apps/network/Cargo.toml --example inspect -- --fake captive-portal
+cargo run --locked --manifest-path apps/network/Cargo.toml --example insights
 ```
 
 | Scenario | Expected `headline=` | Expected evidence line |
@@ -64,6 +65,23 @@ cargo run --locked --manifest-path apps/network/Cargo.toml --example inspect -- 
 | `captive-portal` | `Captive portal suspected, but upstream, routing, firewall, or NLM detection failures are also possible.` | `Evidence: NLM flags: 0x30; gateways: 192.168.1.1; successful DNS query: example.com.` |
 
 The captive-portal result is a heuristic test, not proof that a portal exists.
+
+The `insights` command must print this exact synthetic output (apart from Cargo's own build messages):
+
+```text
+mode=synthetic; no Windows APIs or network queries were used
+latency (peak RTT): ▃▅??▆█
+loss (X=timeout E=error !=mixed): ..XE..
+latency advice: Possible packet loss or blocked probes; compare Wi-Fi, the router, and target/firewall behavior before changing settings.
+latency evidence: 1/5 probes timed out (20.0%), with 1 probe errors excluded; replies=4, timeouts=1, errors excluded=1, mean RTT=25.0 ms, p95 RTT=40.0 ms
+Browser [#####-----] 45.0% bytes_sent=650 bytes_received=250
+Chat [#---------] 10.0% bytes_sent=100 bytes_received=100
+Unattributed [#####-----] 45.0% bytes_sent=250 bytes_received=650
+usage advice: Some usage is unattributed; do not assign those bytes to the listed apps.
+usage evidence: aggregate=2000 bytes, attributed=1100 bytes, unattributed=900 bytes (45.0%), top app=Browser (45.0%)
+```
+
+These fixed values test arithmetic and rendering only. They are not measurements from the owner's PC, and the timeout advice does not prove packet loss.
 
 ## 4. Run one live baseline without changing settings
 
@@ -113,8 +131,8 @@ Copy this template into the PR and replace every `PENDING` with an observed resu
 Windows edition/build:
 Active Rust toolchain:
 Network/VPN context:
-Automated MSVC checks (13 tests, fmt, Clippy, examples):
-Six synthetic scenarios:
+Automated MSVC checks (26 tests, fmt, Clippy, examples):
+Six inspector scenarios plus synthetic insights:
 Live sample exit codes and timestamps:
 Adapter/IP comparison with Get-NetAdapter and ipconfig:
 NLM flags and DNS outcomes:

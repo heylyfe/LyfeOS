@@ -4,7 +4,9 @@
 
 The P3 Network core provides point-in-time, read-only diagnostics for Windows 11. It reports adapter state and IP configuration, Network List Manager (NLM) connectivity, an active DNS health probe, and available per-adapter performance counters. It also produces a short list of findings; every finding retains the evidence that produced it.
 
-This is a library with an optional command-line inspector, not a resident service or a desktop user interface. A caller decides when to take a sample. Rate counters remain unavailable during the first collection and until at least one second has elapsed since the previous successful collection, as required by PDH.
+This is a library with optional command-line inspectors, not a resident service or a desktop user interface. A caller decides when to take a sample. Rate counters remain unavailable during the first collection and until at least one second has elapsed since the previous successful collection, as required by PDH.
+
+The crate also provides platform-neutral latency/timeout timeline and closed-window usage reconciliation models. These transform caller-supplied synthetic or collected data; they do not start probes, query Windows, or collect per-app usage themselves.
 
 ## Supported API boundary
 
@@ -42,6 +44,14 @@ Failure of `GetAdaptersAddresses`, COM/NLM initialization, or the NLM connectivi
 
 PDH instance names are constructed from the adapter friendly name with `PdhMakeCounterPathW`. A counter that Windows cannot resolve is reported as unavailable; the implementation must not substitute aggregate counters or guess a different adapter's instance. Both `PDH_CSTATUS_VALID_DATA` and `PDH_CSTATUS_NEW_DATA` are accepted as valid values. Rate values are withheld until at least one second has elapsed between successful collections. Adapter/counter associations and counter behavior still require validation on physical Windows 11 hardware.
 
+## Platform-neutral insight models
+
+`LatencySeries` accepts nondecreasing caller-supplied elapsed timestamps and `Reply`, `Timeout`, or `Error` outcomes. It reports reply/timeout/error counts, mean RTT, nearest-rank p95 RTT, and a timeout ratio whose denominator is replies plus timeouts; errors remain visible but are excluded from that ratio. The text renderer shows peak RTT per time bucket and separate timeout/error/mixed markers, with at most 256 columns. A timeout ratio of at least 5% produces cautious possible-loss/blocked-probe advice, while p95 RTT of at least 150 ms produces high-latency advice. These are heuristic thresholds, not proof of loss, Wi-Fi quality, or a faulty router/ISP. No active probe or history store is included.
+
+`reconcile_closed_window` accepts a `UsageWindow` containing aggregate and attributed totals. It rejects zero granularity, invalid/open/misaligned windows, empty or conflicting attribution IDs, arithmetic overflow, and attributed bytes exceeding aggregate bytes. Duplicate IDs are combined with checked arithmetic; applications are ranked by total bytes and then ID for deterministic output. The residual `aggregate - attributed` remains a separate `Unattributed` bucket and is never assigned to an app. Rendering shows at most five apps plus the residual and caps bars at 256 columns. Residual share of at least 20% produces an unattributed-usage message; otherwise a top app at 50% or more produces dominant-app advice. No live attributed-usage collector is included.
+
+The `insights` example uses fixed synthetic inputs on every OS. Its output demonstrates calculations and advice only; it is not a Windows measurement.
+
 ## Findings and evidence
 
 `summarize(&Snapshot)` returns structured findings. Each variant stores its evidence rather than only a human-readable string. `Finding::evidence_summary` formats that evidence, and `Summary::evidence_report` combines it with the finding message. `Summary::issue_count` reports non-fatal collection issues without claiming that all optional data is complete. The `inspect` example prints these reports for live Windows samples or explicitly synthetic `--fake` scenarios on any OS.
@@ -61,7 +71,7 @@ If none of these rules match, the summary says only that no targeted fault was d
 - No connect, disconnect, enable, disable, repair, reset, rename, or configuration operation.
 - No captive-portal login, credential collection, browser automation, or arbitrary HTTP probing.
 - No claim that NLM Internet flags or one DNS query prove end-to-end application connectivity.
-- No historical database, background monitor, traffic content inspection, or per-process attribution.
+- No historical database, background monitor, traffic content inspection, active latency probe, or live per-process/attributed-usage collector.
 - No Linux implementation disguised as the Windows backend; Linux executes deterministic fake-backed tests and explicitly synthetic inspector scenarios only.
 
 ## Known limitations
@@ -73,10 +83,10 @@ If none of these rules match, the summary says only that no targeted fault was d
 
 ## Validation
 
-1. Run `cargo test --locked --manifest-path apps/network/Cargo.toml` on Linux. Tests cover the fake trait, all finding rules, contradictory captive-portal evidence, down adapters, injected collection issues, evidence formatting, and ordered samples. Run all six `inspect --fake` scenarios as smoke tests.
+1. Run `cargo test --locked --manifest-path apps/network/Cargo.toml` on Linux. The 24 platform-neutral tests cover the fake trait, all finding rules, contradictory captive-portal evidence, down adapters, injected collection issues, evidence formatting, ordered samples, latency statistics/graphs/advice, usage window validation, duplicate IDs, checked arithmetic, residual bytes, deterministic ranking, and rendering limits. Run all six `inspect --fake` scenarios and `cargo run --locked --manifest-path apps/network/Cargo.toml --example insights` as smoke tests.
 2. Run `cargo clippy --locked --manifest-path apps/network/Cargo.toml --all-targets -- -D warnings` and `cargo fmt --manifest-path apps/network/Cargo.toml -- --check`.
 3. Cross-check both `x86_64-pc-windows-gnu` and `x86_64-pc-windows-msvc` with `cargo check --locked --all-targets` and Clippy. These checks do not link or run native Windows binaries.
-4. The pinned `.github/workflows/network.yml` workflow runs Linux tests and native Windows/MSVC tests, including constructor link/run coverage. It deliberately does not take live network samples.
+4. The pinned `.github/workflows/network.yml` workflow runs Linux tests and native Windows/MSVC tests, including constructor link/run coverage and the synthetic `insights` example. It deliberately does not take live network samples or supply live probe/usage data.
 5. Before release, follow [the owner test checklist](OWNER-TEST.md) on physical Windows 11 hardware: IPv4/IPv6, Ethernet/Wi-Fi, VPN and disconnected adapters, localized counter names, first and second PDH samples, DNS failure, captive portals, and collector errors. Record actual results separately; do not claim physical validation from cross-compilation or CI constructor tests.
 
 ## Rollout and rollback
