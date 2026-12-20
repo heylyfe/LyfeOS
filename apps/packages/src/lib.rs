@@ -1,3 +1,4 @@
+pub mod cache;
 pub mod consent;
 pub mod error;
 pub mod fake;
@@ -7,11 +8,17 @@ pub mod process;
 pub mod source;
 pub mod winget;
 
+pub use cache::{
+    CachePolicy, CacheStatus, CachedSource, RefreshReport, DEFAULT_CACHE_FRESH_FOR,
+    DEFAULT_CACHE_MAX_ENTRIES, DEFAULT_REFRESH_BUDGET,
+};
 pub use consent::{ConsentApproval, ConsentDecision, ConsentError, ConsentPrompt};
 pub use error::SourceError;
-pub use fake::FakeSource;
+pub use fake::{FakeReadFailure, FakeSource};
 pub use model::{Operation, OperationReport, OperationStatus, Package, PackageDetails};
 pub use pins::{PinStore, VersionPin};
-pub use process::{CommandOutput, CommandRunner, SystemCommandRunner};
+pub use process::{
+    CallControl, CancellationToken, CommandOutput, CommandRunner, SystemCommandRunner,
+};
 pub use source::SourceAdapter;
 pub use winget::WingetAdapter;
