@@ -97,6 +97,30 @@ fn dimension_pixel_and_allocation_caps_are_enforced() {
 }
 
 #[test]
+fn huge_png_dimensions_are_rejected_from_the_header() {
+    let mut bytes = encode(image::ImageFormat::Png, 1, 1);
+    bytes[16..20].copy_from_slice(&100_000_u32.to_be_bytes());
+    bytes[20..24].copy_from_slice(&100_000_u32.to_be_bytes());
+    let checksum = crc32(&bytes[12..29]);
+    bytes[29..33].copy_from_slice(&checksum.to_be_bytes());
+    assert!(matches!(
+        preview_bytes(PreviewKind::Image, &bytes, &PreviewOptions::default()),
+        Err(PreviewError::LimitExceeded("image dimension cap"))
+    ));
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffff_u32;
+    for byte in bytes {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xedb8_8320 & 0_u32.wrapping_sub(crc & 1));
+        }
+    }
+    !crc
+}
+
+#[test]
 fn corrupt_images_and_expired_deadlines_are_errors() {
     assert!(matches!(
         preview_bytes(
