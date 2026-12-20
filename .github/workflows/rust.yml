@@ -3,7 +3,7 @@
 # The crates are Windows 11 apps (they use std::os::windows, NTFS MFT/USN and
 # Win32 calls), so the build and test jobs run on windows-latest.
 #
-# Cost: private-repo Windows minutes are billed at 2x, and running all 26
+# Cost: private-repo Windows minutes are billed at 2x, and running all 27
 # crates costs about 55 billed minutes. So this workflow never runs on push or
 # on a schedule. It runs:
 #   - on pull requests, and then only for the crates whose files changed, plus
@@ -129,7 +129,8 @@ jobs:
               {"name": "Audio", "path": "apps/audio"},
               {"name": "Network diagnostics", "path": "apps/network"},
               {"name": "Sandbox core", "path": "apps/sandbox"},
-              {"name": "Workspaces", "path": "apps/workspaces"}
+              {"name": "Workspaces", "path": "apps/workspaces"},
+              {"name": "Notifications", "path": "apps/notifications"}
             ]
         run: |
           set -euo pipefail
