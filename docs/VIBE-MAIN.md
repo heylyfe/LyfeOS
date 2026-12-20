@@ -3,7 +3,7 @@
 `vibe/main` is `main` plus all the draft PRs and feature branches from the vibe work, combined with normal merge commits so that everything builds and tests together. Created 2026-12-20 at Marie's request.
 
 - `main` is untouched. Nothing was pushed to, merged into or changed on `main`.
-- The original PRs (#13 to #43) are still open drafts, unchanged. `vibe/main` only reads their branches.
+- The original PRs (#13 to #45) are still open drafts, unchanged. `vibe/main` only reads their branches.
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
@@ -11,7 +11,9 @@
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
-| #43 | Recovery core: verified repair and rollback | `1a9a572` | Yes (based on vibe/main; merged last, plus a build fix, see conflict 14) |
+| #45 | Settings reset_to_default and Recovery repair of invalid settings | `6063975` | Yes. Same branch as PR #43 (two new commits on top), merged as the PR #43 update |
+| #44 | Terminal profile and project session core (C++17) | `d40dfd1` | Yes, with a fix to its MSVC check script (see conflict 15) |
+| #43 | Recovery core: verified repair and rollback | `6063975` | Yes (based on vibe/main, plus a build fix, see conflict 14) |
 | #42 | Read-only Windows network diagnostics core | `544c8c4` | Yes |
 | #41 | Audio core mixer backends | `701b8a2` | Yes |
 | #40 | Sandbox architecture and verification plan (docs) | `30cf553` | Yes |
@@ -123,8 +125,10 @@ Commit `987bb77` adds the Updater swap backend and Clipboard config to the CI ma
 | 35 | PR #41 | `vibe/audio-core-a34902` | `701b8a2` | `e1124cd` | `apps/audio`, `docs/audio/DESIGN.md` |
 | 36 | PR #42 | `vibe/network-diagnostics-9016cf` | `544c8c4` | `d7fca35` | `apps/network`, `docs/network/DESIGN.md` |
 | 37 | PR #43 | `claude/project-thread-bkmuao` | `1a9a572` | `fb9fd0f` | `apps/recovery`, `docs/recovery/` |
+| 38 | PR #43 update / PR #45 | `claude/project-thread-bkmuao` | `6063975` | `bfdba49` | Settings `reset_to_default`, Recovery repair of invalid settings through it |
+| 39 | PR #44 | `vibe/terminal-core-69c7a8` | `d40dfd1` | `aad2ce8` | `apps/terminal` (C++17, CMake), `docs/terminal/DESIGN.md`, `.github/workflows/terminal.yml` |
 
-PR #41 and #42 were not in the request but are new vibe work with no conflicts, so they were merged too. Commit `717a42c` fixes the Recovery build (conflict 14). The Settings reset-to-default PR had not been opened yet, so it is for the next pass.
+Commit `717a42c` fixes the Recovery build (conflict 14) and `31445b9` fixes the Terminal MSVC script (conflict 15). The PR #43 update adds commits to `apps/settings` (owned by PR #33/#38): it was based on vibe/main, so it merged cleanly.
 
 In the first pass, PR #25, Clipboard and Preview were requested after the first merges were done, so they were merged on top instead of rewriting history. They touch only their own folders (plus one line in `docs/THIRD_PARTY.md`), so the order makes no difference to the result.
 
@@ -150,6 +154,8 @@ The JARVIS Core merged is PR #13 head **`409a001`**. If the Core chat pushes its
 
 13. **PR #39 vs PR #34** (Automation core). PR #39 carries a cherry-picked copy of the Automation core (`3c37182`, same patch as PR #34's `4fcadc1`); its parent tree matches vibe/main exactly. Kept the vibe/main copy and applied only `a54b718` (merge commit `0931f3e`). `docs/THIRD_PARTY.md`: kept every section and appended the Automation dependency review.
 14. **PR #40 `docs/ARCHITECTURE.md`**: kept both the Sandbox design link and the JARVIS Core prototype section. **PR #43 `rust.yml`**: kept every matrix entry from both sides and added Audio and Network. **PR #43 build fix** (`717a42c`): PR #43 was written before PR #38 changed Settings, so on vibe/main its `Cargo.lock` was stale and `SettingValue::StringList` was not handled. Added `Value::TextList` to Recovery's value model, mapped it both ways with a round-trip test, and refreshed `apps/recovery/Cargo.lock` (adds only the `clipboard-config` and `design-tokens` path crates). Recovery tests pass with default and no features.
+
+15. **PR #44 MSVC check** (`31445b9`). PR #44's own CI failed before compiling anything: `msvc-compile-check.bat` hard-codes the `Visual Studio 17 2022` CMake generator, and the `windows-latest` runner no longer has Visual Studio 2022 ("could not find any instance of Visual Studio"). Its Linux job passed. Since the failure is the runner, not the code, it was merged and the script fixed on vibe/main: without `-G`, CMake picks the newest Visual Studio on the runner. Terminal is C++, so it is not in the Rust matrix; its own `terminal.yml` (Linux CMake tests and the MSVC job) runs on vibe/main pushes that touch `apps/terminal`. The README and design doc still say Visual Studio 2022; any recent Visual Studio works.
 
 ## Changes made only on vibe/main
 
