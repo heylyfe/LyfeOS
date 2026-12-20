@@ -1,0 +1,156 @@
+# Local test report (GitHub Actions paused)
+
+Date: 2026-12-20. GitHub Actions is paused because Marie's included minutes ran out, so every check below ran locally on a Linux machine (Ubuntu 24.04, Rust 1.97 stable, nightly for Miri and AddressSanitizer). **None of this is a Windows runtime result.** The Windows lines are compile checks and lints against the Windows targets, not tests on Windows.
+
+Tree tested: `vibe/main` at `3ca76e9` plus the fix PRs #52 (Automation/Sandbox serde pins), #55 (Archive zip/7z upgrade), #56 (Voice serde_json), and PR #53 (terminal docs), #54 (Workspaces round 2), and this PR (script, `deny.toml`, smoke test).
+
+## How to rerun (on Marie's PC or anywhere)
+
+In Git Bash on Windows, or bash on Linux, from the repository root:
+
+```sh
+# one-time tools
+rustup target add x86_64-pc-windows-msvc x86_64-pc-windows-gnu
+cargo install --locked cargo-deny cargo-audit
+
+# every crate, every check (results in target/local-checks/results.tsv)
+scripts/local-checks.sh
+
+# a subset
+CRATES="apps/automation apps/network" CHECKS="test test-all clippy" scripts/local-checks.sh
+```
+
+On Windows the `test` check is a real Windows run of each crate's tests (Storage, Search and Explorer only build there). On Linux, the `msvc`, `gnu` and `clippy-msvc` checks compile and lint the Windows code without running it.
+
+The script runs these checks, all with `--locked`:
+
+| Check | Command (in each crate directory) |
+|---|---|
+| test | `cargo test --locked --no-fail-fast` |
+| test-all | `cargo test --locked --no-fail-fast --all-features` |
+| clippy | `cargo clippy --locked --all-targets --all-features -- -D warnings` |
+| fmt | `cargo fmt --check` |
+| msvc | `cargo check --locked --all-targets --all-features --target x86_64-pc-windows-msvc` |
+| gnu | `cargo check --locked --all-targets --all-features --target x86_64-pc-windows-gnu` |
+| clippy-msvc | `cargo clippy --locked --all-targets --all-features --target x86_64-pc-windows-msvc -- -D warnings` |
+| deny | `cargo deny --manifest-path Cargo.toml --config <repo>/deny.toml check` |
+| audit | `cargo audit --file Cargo.lock --ignore RUSTSEC-2026-0620` |
+
+Other checks in this report:
+
+```sh
+# Miri (undefined behaviour in safe and unsafe Rust), per crate
+rustup toolchain install nightly --component miri,rust-src
+MIRIFLAGS="-Zmiri-disable-isolation -Zmiri-strict-provenance" cargo +nightly miri test --locked
+
+# AddressSanitizer (memory errors and leaks in the Linux-side unsafe code)
+RUSTFLAGS="-Zsanitizer=address" cargo +nightly test --locked --target x86_64-unknown-linux-gnu --lib --tests
+
+# Cross-crate smoke test
+cd tests/cross-crate-smoke && cargo test --locked
+```
+
+## Results per crate
+
+Numbers are tests passed (0 failed everywhere). `fail` means the check reported problems. The notes under the table explain every `fail`.
+
+| Crate | test | test --all-features | clippy | fmt | MSVC check | GNU check | clippy (MSVC) | deny | audit |
+|---|---|---|---|---|---|---|---|---|---|
+| `apps/jarvis` | 118 | 118 | ok | fail | ok | ok | ok | ok | ok |
+| `services/voice` | 65 | 66 | fail | fail | ok | ok | fail | fail | fail |
+| `services/voice-espeak` | 3 | 3 | fail | fail | ok | ok | fail | ok | ok |
+| `services/voice-tinyasr` | 5 | 5 | fail | fail | ok | ok | fail | ok | ok |
+| `apps/jarvis-voice-bridge` | 13 | 13 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/storage` | fail | fail | fail | fail | ok | ok | fail | ok | ok |
+| `apps/search` | fail | fail | fail | fail | ok | ok | fail | ok | ok |
+| `apps/explorer` | fail | fail | fail | fail | ok | ok | fail | ok | ok |
+| `crates/design-tokens` | 17 | 17 | fail | fail | ok | ok | fail | ok | ok |
+| `apps/archive` | 36 | 36 | fail | fail | ok | ok | fail | ok | ok |
+| `apps/clipboard` | 44 | 44 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/preview` | 30 | 30 | ok | ok | ok | ok | ok | fail | fail |
+| `apps/packages` | 45 | 45 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/packages-bench` | 16 | 16 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/resource-engine` | 16 | 18 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/resource-engine-bench` | 8 | 8 | ok | ok | ok | ok | fail | ok | ok |
+| `apps/resource-engine-jarvis` | 9 | 9 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/settings` | 28 | 28 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/automation` | 44 | 51 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/updater` | 10 | 10 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/updater/swap` | 8 | 8 | ok | ok | ok | ok | ok | ok | ok |
+| `crates/clipboard-config` | 3 | 3 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/recovery` | 49 | 49 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/audio` | 24 | 24 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/network` | 35 | 35 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/sandbox` | 46 | 46 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/workspaces` | 43 | 43 | ok | ok | ok | ok | ok | ok | ok |
+| `tests/cross-crate-smoke` | 1 | 1 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/terminal` (C++, PR #57 head) | 7 CTest suites | n/a | GCC `-Wall -Wextra -Werror`: ok | n/a | not run (no MSVC here) | n/a | ASan+UBSan: 0 errors | n/a | n/a |
+
+Notes:
+
+1. **Storage, Search, Explorer**: `test`, `clippy` and `fmt` fail on Linux because these crates use Windows APIs (`std::os::windows`) and don't build there. They compile cleanly for MSVC and GNU. `clippy-msvc` reports 16, 18 and 35 style lints (for example `too_many_arguments`, `cloned_ref_to_slice_refs`), and no correctness lints. Marie maintains these on her PC, so they are reported here, not changed.
+2. **clippy and fmt** (Voice crates, design tokens, Archive, JARVIS fmt): these are older style lints and formatting differences, already report-only in CI. None is a correctness lint. Nothing was reformatted, to keep the open PRs mergeable.
+3. **Resource Engine bench `clippy-msvc`**: 3 style lints in its Windows sensor code (`field_reassign_with_default` and similar).
+4. **Voice `deny`/`audit`**: only through the optional `rustpotter-provider` (wake word) feature, which is off by default. `rustpotter` 3.0.2 pulls `candle-core` 0.2.2, which pulls `zip` 0.6.6 (RUSTSEC-2026-0367/0368/0369/0429/0545/0548) and `memmap2` 0.7.1 (RUSTSEC-2026-0186). There's no upstream fix yet. That feature only opens wake-word model files the owner supplies. **Before shipping the wake word**, replace rustpotter or move to a release on a newer candle.
+5. **Preview `deny`/`audit`**: vibe/main still has the older Preview `4f643de` (PR #23's newer heads fail on Windows and are not merged). Its tree has `zip` 2.2.0 (7 advisories, including RUSTSEC-2025-0168 path canonicalisation), `tar` 0.4.43 (RUSTSEC-2026-0067/0068, fixed in 0.4.45), `serde_json` 1.0.132 (RUSTSEC-2026-0649/0650/0659) and `sevenz-rust` 0.6.1. These are fixed in PR #23 itself, not on vibe/main, so the next Preview merge doesn't conflict. The Preview chat has been asked to bump them.
+6. **RUSTSEC-2026-0620** (`curve25519-dalek` 4.1.3, via `ed25519-dalek` 2.2 in Updater, Recovery and Automation) is ignored with a reason in `deny.toml` and the script. The wrong results happen only in the AVX-512 backend, which 4.x selects only when built with a **nightly** compiler. LyfeOS builds with stable. The real fix (`curve25519-dalek` 5.1) needs `ed25519-dalek` 3. That's a follow-up, and until then don't build those crates with nightly.
+
+Unmaintained-crate notices (no fix available, reported by `cargo audit` as warnings): `chrono` (Preview), `ttf-parser`, `zbus_names`, `zvariant`, `zvariant_derive` (Clipboard's UI stack, Linux-only accessibility parts), `paste` (Voice wake-word feature), `sevenz-rust` (Preview).
+
+## Fixed by this sweep (draft PRs against vibe/main)
+
+| PR | Problem found | Fix |
+|---|---|---|
+| #52 | The cross-crate smoke test could not resolve: Automation and Sandbox pinned `serde =1.0.210`/`serde_json =1.0.128`, while Resource Engine bench, JARVIS adapter, Packages bench and Voice pin `=1.0.230`/`=1.0.157`. So Automation could not be linked into the same binary as Resource Engine/JARVIS. The old pin also carried the 3 `serde_json` advisories. | Aligned pins, SBOM and THIRD_PARTY updated |
+| #55 | Archive: `zip` 4.6.1 (6 advisories) and `sevenz-rust` 0.6.1 (path traversal, unmaintained). Archive never called the affected functions, but shipped them. | `zip` 9.10, `sevenz-rust2` 0.28 (maintained fork); 36 tests pass; `cargo audit` clean |
+| #56 | Voice crates and both workers: `serde_json` 1.0.149 (stack overflow on untrusted input; the workers parse JSONL from their parent) | `serde_json` 1.0.157 |
+
+## Licences (cargo deny)
+
+Every crate passes the licence check. GPL appears only in the eSpeak NG worker (`espeak-ng*` crates) and the TinyASR worker (`tinyasr`), which are separate processes as decided. `deny.toml` allows GPL only for those five crates by name, so GPL anywhere else fails the check. Sources: crates.io only, with no git dependencies.
+
+## Secrets and binaries
+
+- All tracked files on vibe/main: no forbidden extensions (executables, DLLs, models, disk images, keys, audio, `.env`), no file over 500 KB, and no binary content (`file --mime`).
+- Secret patterns (AWS, GitHub, OpenAI-style, Slack, Hugging Face tokens, private-key blocks) across the tree **and the whole history of every branch**: the only hits are deliberate fake test strings in the Clipboard and Terminal redaction tests (`ghp_abc...`, `-----BEGIN PRIVATE KEY-----\nabc123`).
+- No blob over 1 MB anywhere in history.
+
+## Miri (undefined behaviour)
+
+| Crate | Tests that ran under Miri | Undefined behaviour | Not runnable under Miri |
+|---|---|---|---|
+| `crates/design-tokens` | 17 | none | — |
+| `crates/clipboard-config` | 3 | none | — |
+| `apps/resource-engine` | 16 | none | — |
+| `apps/network` | 35 | none | — |
+| `apps/audio` | 24 | none | — |
+| `apps/sandbox` | 46 | none | — |
+| `apps/workspaces` | 14 | none | `layout_props` property tests: too slow under Miri (stopped after 20 min) |
+| `apps/recovery` | 42 | none | journal tests that `fsync` a directory (Miri doesn't support it) |
+| `apps/packages` | 40 | none | tests that spawn a real process |
+| `apps/automation` | 35 | none | tests that spawn real worker processes |
+| `apps/jarvis` | 76 | none | `sysconf` and process tests; 2 tool-runtime tests fail only because Miri runs ~100x slower than their 150 ms wall-clock budget |
+| `apps/settings`, `apps/updater` | 0 | none | every test binary stops at the first directory `fsync` |
+
+Almost all `unsafe` code in LyfeOS is Windows FFI (Win32/COM calls in Storage, Search, Explorer, Clipboard, Audio, Network, Workspaces, Sandbox and Resource Engine bench). Miri can't run foreign calls, so it covers the platform-independent logic and every dependency used there.
+
+## AddressSanitizer (Linux-side unsafe code)
+
+| Crate | Tests | ASan/LSan errors |
+|---|---|---|
+| `services/voice` (process-tree code) | 65 | 0 |
+| `apps/jarvis` (diagnostics `sysconf`) | 118 | 0 |
+| `apps/automation` (process groups, workers) | 44 | 0 |
+| `apps/sandbox` | 46 | 0 |
+| `apps/archive` | 36 | 0 |
+| `apps/clipboard` | 44 | 0 |
+
+## Cross-crate smoke test
+
+`tests/cross-crate-smoke` runs one scenario on fakes only. A game session's network goes from good to bad. Automation's network trigger fires once, on the edge. JARVIS proposes a plan through Automation's JARVIS adapter: the dry run is executable, but no worker starts, and the audit log shows a dry run and no run. The Resource Engine network adapter reads the same health without probing again. The Resource Engine policy replay moves JARVIS to core-only for the game, refuses to reload the specialist model during the game, and returns to normal afterwards. It passes on Linux, and compiles and lints clean for MSVC. Writing it found the pin conflict fixed in PR #52.
+
+## Still needs Marie's PC
+
+- `scripts/local-checks.sh` on Windows (this is the real Windows test run for every crate, including Storage, Search and Explorer).
+- The per-app owner checklists (`docs/*/OWNER-TEST*.md`, `WINDOWS-TEST.md`).
+- Preview PR #23: its Windows sandbox tests fail on GitHub's runner, and its fix needs a Windows run.

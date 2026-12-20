@@ -1,0 +1,20 @@
+[package]
+name = "cross-crate-smoke"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Cross-crate smoke test on fakes: Network -> Automation (JARVIS dry run) and Network/Resource Engine -> JARVIS residency"
+
+# Test-only crate. It owns no product code; it only wires the public APIs of the
+# crates below together, all on fakes (no network probe, no model, no worker).
+[dependencies]
+
+[dev-dependencies]
+automation-core = { path = "../../apps/automation", features = ["network-trigger"] }
+network-diagnostics = { path = "../../apps/network" }
+resource-engine = { path = "../../apps/resource-engine", features = ["network-adapter"] }
+resource-engine-jarvis = { path = "../../apps/resource-engine-jarvis" }
+jarvis-core = { path = "../../apps/jarvis" }
+
+[lints.rust]
+unsafe_code = "forbid"
