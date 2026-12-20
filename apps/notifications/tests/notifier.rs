@@ -1,9 +1,9 @@
+use ::settings::{Registry, SettingValue};
 use notifications_core::settings::{
     config_from_values, default_config, source_min_severity_key, NotificationSettingsProvider,
     QUIET_HOURS_ENABLED,
 };
 use notifications_core::*;
-use ::settings::{Registry, SettingValue};
 use std::collections::BTreeMap;
 
 const NOON: Now = Now {
