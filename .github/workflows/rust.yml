@@ -60,6 +60,12 @@ jobs:
           - name: Explorer
             path: apps/explorer
             branch: feature/storage-search-live
+          - name: Design tokens
+            path: crates/design-tokens
+            branch: vibe/design-tokens-298350
+          - name: Archive
+            path: apps/archive
+            branch: vibe/archive-crate-ffbcc0
     defaults:
       run:
         shell: bash
