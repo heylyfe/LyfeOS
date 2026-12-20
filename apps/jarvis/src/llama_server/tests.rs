@@ -838,6 +838,9 @@ fn usage_counts_only_private_memory_against_budget() {
         resident_bytes: Some(1_200),
         ..ProcessMemory::default()
     });
-    assert!(!unknown.reporting_complete, "RSS alone must not pass as private");
+    assert!(
+        !unknown.reporting_complete,
+        "RSS alone must not pass as private"
+    );
     assert_eq!(unknown.private_bytes, 0);
 }
