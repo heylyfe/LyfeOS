@@ -7,12 +7,12 @@
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
-## Status of every open PR (fifteenth pass, 2026-12-20, vibe/main at `adb6c61`)
+## Status of every open PR (fifteenth pass, 2026-12-20, vibe/main at `bdf15c1`)
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
 | #67 | Sandbox: recover an audit log whose last line was cut off (base vibe/main) | `69aeb66` | Yes (fifteenth pass) |
-| #66 | Setup core (P5): modular per-user install/uninstall, reversible shell integration (base vibe/main) | `79012a5` | Yes (fifteenth pass) |
+| #66 | Setup core (P5): modular per-user install/uninstall, reversible shell integration, stable per-app launcher (base vibe/main) | `f0764c1` | Yes (fifteenth pass) |
 | #65 | Syntax colours: token scopes, `crates/syntax-highlight`, terminal schemes (base vibe/main) | `1862279` | Yes (fifteenth pass) |
 | #64 | Bug hunt: 10 fixes across Packages, JARVIS, Voice, Notifications, Archive, Recovery, Settings, Sandbox (base vibe/main) | `3621363` | Yes (fifteenth pass) |
 | #63 | Voice: in-tree wake-word matcher replaces Rustpotter (base vibe/main) | `fd1c2d6` | Yes (fifteenth pass) |
@@ -205,7 +205,7 @@ Checked locally only, as described in [TEST-REPORT.md](TEST-REPORT.md): tests wi
 
 Fifteenth pass (no CI): merged PR #50 `8c2fbd0` (`a388b6b`), PR #63 `fd1c2d6` (`331d1be`), PR #64 `3621363` (`fee02ec`) and PR #65 `1862279` (`aa4de5c`), all without conflicts; `crates/syntax-highlight` is the 30th crate in CRATES. The full local sweep found that Recovery no longer built with `--locked`: PR #50 gave `updater-core` path dependencies on Resource Engine and Network, and Recovery reaches `updater-core` by path. Fixed on vibe/main only in `7bacc96` (lock additions only). Results: [TEST-REPORT.md](TEST-REPORT.md). A check of every branch and commit message found no Setup work before PR #66.
 
-Later in the fifteenth pass (Marie: merge what passes local checks): PR #66 Setup `79012a5` (`36dd23b`) and PR #67 Sandbox audit log `69aeb66` (`bef1587`) merged without conflicts. Setup is the 31st crate in CRATES. Setup's lock was stale for the same reason as Recovery's (it reaches `updater-core` by path): fixed on vibe/main only in `e323964` (lock additions only). PR #9 `bcb93fc` (docs only) merged as `adb6c61` with one conflict in `ROADMAP.md`: PR #17 had rewritten the roadmap after #9 was written, so the PR #17 roadmap was kept whole and #9's two new sections (desktop workflows review #8, FlowOS research) were added before the V1 priorities; #9's one-line gates/benchmarks summary was dropped because the existing sections already cover it. Local sweep after these merges: Setup 15 tests and Sandbox 47 tests, all nine checks ok; every other result unchanged. Still out: PR #23 Preview (see its row).
+Later in the fifteenth pass (Marie: merge what passes local checks): PR #66 Setup `79012a5` (`36dd23b`) and PR #67 Sandbox audit log `69aeb66` (`bef1587`) merged without conflicts. Setup is the 31st crate in CRATES. Setup's lock was stale for the same reason as Recovery's (it reaches `updater-core` by path): fixed on vibe/main only in `e323964` (lock additions only). PR #9 `bcb93fc` (docs only) merged as `adb6c61` with one conflict in `ROADMAP.md`: PR #17 had rewritten the roadmap after #9 was written, so the PR #17 roadmap was kept whole and #9's two new sections (desktop workflows review #8, FlowOS research) were added before the V1 priorities; #9's one-line gates/benchmarks summary was dropped because the existing sections already cover it. Local sweep after these merges: Setup 15 tests and Sandbox 47 tests, all nine checks ok; every other result unchanged. PR #66 then moved to `f0764c1` (stable per-app `launch.exe` so shortcuts survive updates; `apps/setup/launcher` is the 32nd crate in CRATES): merged without conflicts as `b232b6e`, then a one-line Setup lock fix (`bdf15c1`). Setup 16 tests and launcher 3 tests, all nine checks ok. Still out: PR #23 Preview (see its row).
 
 Fourteenth pass: PR #62 (Terminal round 3, `ffd41e7`, on top of #57) merged with no conflicts; Terminal builds with GCC `-Wall -Wextra -Werror` and passes all 8 CTest suites, also under ASan+UBSan. PR #60 (notifications core, `apps/notifications`, 17 tests) merged with one conflict in `rust.yml`'s CRATES list (kept both the smoke test and Notifications; 29 crates). Local checks: tests, clippy for Linux and MSVC, MSVC/GNU check, deny and audit pass; `cargo fmt --check` reported one import-order difference in `tests/notifier.rs`, fixed by PR #61 (`8003d38`, merged right after; Notifications is now fmt-clean).
 
