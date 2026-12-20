@@ -27,6 +27,9 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo run --locked --example inspect -- --fake captive-portal
       - run: cargo run --locked --example insights
+      - run: cargo run --locked --example gaming-ping -- --fake good
+      - run: cargo run --locked --example gaming-ping -- --fake unstable
+      - run: cargo run --locked --example gaming-ping -- --fake bad
 
   windows-msvc:
     runs-on: windows-latest
@@ -41,3 +44,6 @@ jobs:
       - run: cargo clippy --locked --target x86_64-pc-windows-msvc --all-targets -- -D warnings
       - run: cargo check --locked --target x86_64-pc-windows-msvc --examples
       - run: cargo run --locked --target x86_64-pc-windows-msvc --example insights
+      - run: cargo run --locked --target x86_64-pc-windows-msvc --example gaming-ping -- --fake good
+      - run: cargo run --locked --target x86_64-pc-windows-msvc --example gaming-ping -- --fake unstable
+      - run: cargo run --locked --target x86_64-pc-windows-msvc --example gaming-ping -- --fake bad

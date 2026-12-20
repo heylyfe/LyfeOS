@@ -24,6 +24,6 @@ Generated from `cargo metadata --manifest-path apps/network/Cargo.toml --format-
 | `syn` | 2.0.119 | MIT OR Apache-2.0 | [dtolnay/syn](https://github.com/dtolnay/syn) |
 | `unicode-ident` | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | [dtolnay/unicode-ident](https://github.com/dtolnay/unicode-ident) |
 
-The `windows` dependency is target-specific and is not compiled by the Linux fake-backed tests. Architecture-specific `windows_*` packages are selected by Cargo only for their matching targets. No upstream application code is copied or rebranded.
+The `windows` dependency is target-specific and is not compiled by the Linux fake-backed tests. Architecture-specific `windows_*` packages are selected by Cargo only for their matching targets. No upstream application code is copied or rebranded. The gaming monitor adds no package dependency; optional Resource Engine/Automation path integrations reuse this crate and record the same upstream packages in their own lockfiles.
 
 Crates are not vendored in this repository. A future binary distribution must retain the applicable license and notice texts, including the Unicode-3.0 obligation for `unicode-ident`. Run a Rust security-advisory scan and review any new transitive dependency before release; no advisory-scan result is claimed here.

@@ -43,7 +43,7 @@ fn usage_window() -> UsageWindow {
 }
 
 #[test]
-fn latency_stats_exclude_errors_and_compute_mean_and_p95() {
+fn latency_stats_exclude_errors_and_compute_mean_jitter_and_p95() {
     let stats = mixed_latency().stats();
 
     assert_eq!(stats.replies, 4);
@@ -51,6 +51,7 @@ fn latency_stats_exclude_errors_and_compute_mean_and_p95() {
     assert_eq!(stats.errors, 1);
     assert_eq!(stats.timeout_ratio, Some(0.2));
     assert_eq!(stats.mean_rtt, Some(ms(25)));
+    assert_eq!(stats.jitter, Some(ms(10)));
     assert_eq!(stats.p95_rtt, Some(ms(40)));
 }
 

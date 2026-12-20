@@ -129,7 +129,7 @@ unsafe fn collect_addresses<T>(
     addresses
 }
 
-unsafe fn socket_address_to_ip(address: &SOCKET_ADDRESS) -> Option<IpAddr> {
+pub(super) unsafe fn socket_address_to_ip(address: &SOCKET_ADDRESS) -> Option<IpAddr> {
     if address.lpSockaddr.is_null() {
         return None;
     }

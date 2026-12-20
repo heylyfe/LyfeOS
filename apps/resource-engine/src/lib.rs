@@ -1,4 +1,6 @@
 pub mod contract;
+#[cfg(feature = "network-adapter")]
+mod network;
 pub mod policy;
 pub mod replay;
 pub mod sensor;
@@ -10,6 +12,11 @@ pub use contract::{
     JarvisMessage, LoadState, MessageHeader, ModelSlot, OverrideV1, PolicyState, ResidencyAction,
     ResidencyStatusV1, ResidencyTier, TelemetrySnapshotV1, UsageReport, ValidFields,
     CONTRACT_VERSION,
+};
+#[cfg(feature = "network-adapter")]
+pub use network::{
+    NetworkHealthAdapter, NetworkHealthSignalV1, NetworkHealthState, NetworkSignalSource,
+    NETWORK_ADAPTER_CONTRACT_VERSION,
 };
 pub use policy::{
     Budgets, LoadConditions, PolicyConfig, PolicyEngine, PolicyError, PolicyOutput, StateBudget,

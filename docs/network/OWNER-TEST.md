@@ -5,16 +5,16 @@ Status: **not yet run on a physical Windows PC**. Do not mark the live items as 
 ## Safety and scope
 
 - Use a standard, non-elevated terminal. Do not run as administrator.
-- The `--fake` and `insights` commands below are synthetic: they call no Windows APIs and send no network traffic. They do not change adapter, DNS, route, or firewall settings.
-- Live mode reads local diagnostics and can send two DNS queries for `example.com`, one per sample. It does not open a browser or collect portal credentials.
-- Live output can contain adapter names and IP addresses. Redact them before posting results publicly.
+- The `--fake`, `insights`, and `gaming-ping --fake` commands below are synthetic: they call no Windows APIs and send no network traffic. They do not change adapter, DNS, route, QoS, or firewall settings.
+- Inspector live mode reads local diagnostics and can send two DNS queries for `example.com`, one per sample. Gaming live mode requires `--live` plus an explicit target and sends ICMP echo requests only to that target; a chosen hostname also requires name resolution. Neither mode opens a browser, collects portal credentials, or changes settings.
+- Live output can contain adapter names, selected targets, resolved addresses, and IP addresses. Redact them before posting results publicly.
 
 ## 1. Check out the PR and confirm the toolchain
 
 From the repository root in PowerShell:
 
 ```powershell
-git fetch origin pull/42/head
+git fetch origin vibe/gaming-ping-9016cf
 git checkout -b network-owner-test FETCH_HEAD
 rustup show active-toolchain
 ```
@@ -36,12 +36,12 @@ cargo check --locked --manifest-path apps/network/Cargo.toml --target x86_64-pc-
 Expected:
 
 - Formatting, Clippy, and the example check exit with code 0 and no warnings.
-- All 24 platform-neutral tests (11 diagnostics and 13 insight tests) and both Windows constructor tests pass (26 total).
-- The constructor tests open/close PDH and reject invalid DNS names; they do not take a live network sample.
+- All 35 platform-neutral tests (11 diagnostics, 13 insight, and 11 gaming tests) and four Windows-only unit/constructor/parser tests pass (39 total).
+- The Windows tests open/close PDH, reject invalid DNS/gaming targets before network access, and check ICMP reply-header offsets/lengths; they do not take a live network sample.
 
 Record any linker or runtime failure verbatim. A Linux `cargo check` is not evidence that this step passed.
 
-## 3. Verify every synthetic finding and insight
+## 3. Verify every synthetic finding, insight, and gaming state
 
 Run each command exactly as written. Every command must exit with code 0 and print `mode=synthetic; no Windows APIs or network queries were used`.
 
@@ -53,6 +53,9 @@ cargo run --locked --manifest-path apps/network/Cargo.toml --example inspect -- 
 cargo run --locked --manifest-path apps/network/Cargo.toml --example inspect -- --fake dns-failing
 cargo run --locked --manifest-path apps/network/Cargo.toml --example inspect -- --fake captive-portal
 cargo run --locked --manifest-path apps/network/Cargo.toml --example insights
+cargo run --locked --manifest-path apps/network/Cargo.toml --example gaming-ping -- --fake good
+cargo run --locked --manifest-path apps/network/Cargo.toml --example gaming-ping -- --fake unstable
+cargo run --locked --manifest-path apps/network/Cargo.toml --example gaming-ping -- --fake bad
 ```
 
 | Scenario | Expected `headline=` | Expected evidence line |
@@ -73,7 +76,7 @@ mode=synthetic; no Windows APIs or network queries were used
 latency (peak RTT): ▃▅??▆█
 loss (X=timeout E=error !=mixed): ..XE..
 latency advice: Possible packet loss or blocked probes; compare Wi-Fi, the router, and target/firewall behavior before changing settings.
-latency evidence: 1/5 probes timed out (20.0%), with 1 probe errors excluded; replies=4, timeouts=1, errors excluded=1, mean RTT=25.0 ms, p95 RTT=40.0 ms
+latency evidence: 1/5 probes timed out (20.0%), with 1 probe errors excluded; replies=4, timeouts=1, errors excluded=1, mean RTT=25.0 ms, jitter=10.0 ms, p95 RTT=40.0 ms
 Browser [#####-----] 45.0% bytes_sent=650 bytes_received=250
 Chat [#---------] 10.0% bytes_sent=100 bytes_received=100
 Unattributed [#####-----] 45.0% bytes_sent=250 bytes_received=650
@@ -82,6 +85,14 @@ usage evidence: aggregate=2000 bytes, attributed=1100 bytes, unattributed=900 by
 ```
 
 These fixed values test arithmetic and rendering only. They are not measurements from the owner's PC, and the timeout advice does not prove packet loss.
+
+The gaming fake commands must finish with `sequence=10 observed_at=18.000s` and these states:
+
+| Scenario | Expected state | Expected evidence |
+|---|---|---|
+| `good` | `state=good fresh=true` | `replies=10 timeouts=0 errors=0`, `jitter=2.0ms`, `p95_rtt=22.0ms`. |
+| `unstable` | `state=unstable fresh=true` | `jitter=40.0ms`; reason says jitter is at or above 20 ms. |
+| `bad` | `state=bad fresh=true` | `replies=9 timeouts=1 errors=0`, `timeout_ratio=10.00%`; reason says this is not a proven cause. |
 
 ## 4. Run one live baseline without changing settings
 
@@ -114,7 +125,72 @@ Expected:
 
 Fail and report any panic, collector `DiagnosticError`, MSVC linker error, incorrect adapter/address association, or unexplained zero counter. Record counter availability limitations separately from those failures.
 
-## 5. Optional live captive-portal check
+## 5. Opt-in gaming ping and integration checks
+
+### 5.1 Verify the read-only adapters with fakes
+
+From the repository root, run:
+
+```powershell
+cargo test --locked --manifest-path apps/resource-engine/Cargo.toml --features network-adapter
+cargo test --locked --manifest-path apps/automation/Cargo.toml --features test-workers,network-trigger -- --test-threads=1
+```
+
+Expected:
+
+- Resource Engine passes 18 tests, including two network-adapter tests. Adapter reads do not increase the fake probe call count, and unknown/stale states remain unknown.
+- Automation passes 37 tests on the standard runner, including three network-trigger tests; any pre-existing owner-only test remains ignored rather than being forced. Events are limited to `entered-unstable`, `entered-bad`, and `recovered-good`, and reading a trigger does not increase the fake probe call count.
+- The new network tests send no ICMP or DNS traffic and execute no automation action. Pre-existing worker tests retain their temporary-file/process boundaries. A `UserTrigger` remains plan data subject to dry run and explicit approval.
+
+### 5.2 Run explicit live target checks
+
+Use a standard, non-elevated terminal. Choose only targets you are authorized to measure. Each command below sends real ICMP traffic; a hostname command can also send name-resolution traffic. Do not run these commands from CI or delegate them to an agent. No command changes network, QoS, firewall, adapter, route, DNS, or game settings.
+
+1. **Owner-chosen IPv4 or game hostname.** Replace the example value with your chosen IPv4 address or hostname, then run:
+
+   ```powershell
+   $env:GAMING_TARGET = "OWNER_CHOSEN_IPV4_OR_HOSTNAME"
+   cargo run --locked --manifest-path apps/network/Cargo.toml --example gaming-ping -- --live --target $env:GAMING_TARGET --count 10
+   ```
+
+2. **Chosen adapter gateway.** First record the adapter GUID and gateway read-only:
+
+   ```powershell
+   Get-NetAdapter | Select-Object Name, InterfaceGuid, Status
+   Get-NetIPConfiguration | Select-Object InterfaceAlias, IPv4DefaultGateway
+   ```
+
+   Choose one up adapter with exactly one IPv4 gateway, replace the placeholder with its `InterfaceGuid`, and run:
+
+   ```powershell
+   cargo run --locked --manifest-path apps/network/Cargo.toml --example gaming-ping -- --live --gateway "OWNER_ADAPTER_INTERFACE_GUID" --count 10
+   ```
+
+   An unknown adapter, down adapter, no IPv4 gateway, or multiple distinct IPv4 gateways must produce `errors=1` and `last_error=...` rather than probing a fallback. Probe errors are samples, so the example can finish with exit code 0 after recording them; do not misreport that as a successful measurement. Use `--target` with an explicit IPv4 address instead if needed.
+
+3. **Explicit public DNS provider.** Only if you choose to measure Cloudflare, run:
+
+   ```powershell
+   cargo run --locked --manifest-path apps/network/Cargo.toml --example gaming-ping -- --live --public-dns cloudflare --count 10
+   ```
+
+   `google` and `quad9` are the other explicit choices. There is no default public target. A provider blocking ICMP is a possible result, not proof of loss or game performance.
+
+4. **IPv6 rejection without a probe.** This validation command should exit with code 2 and `IPv6 gaming probes are not supported in this version` before any network call:
+
+   ```powershell
+   cargo run --locked --manifest-path apps/network/Cargo.toml --example gaming-ping -- --live --target "::1" --count 1
+   ```
+
+For every live run, record the full redacted output and verify:
+
+- The command prints `mode=live; only the explicitly selected target will be probed`, the exact `selected_target=`, and sequences 1 through 10. `target=` and every successful `resolved_target=` must correspond to that choice. Stop and report any unexpected destination; `resolved_target=unknown` is acceptable after an error.
+- `observed_at` is monotonic and consecutive completed attempts are at least two seconds apart. The first nine measured probes produce a baseline reason; a verdict requires ten measured probes, so errors can correctly leave `state=unknown` after ten attempts.
+- Successful replies update RTT, jitter, and p95. Documented timeouts increment `timeouts` and `timeout_ratio`; resolution/API/other ICMP failures increment `errors`, appear in `last_error`, and do not increment timeouts. A timeout is not proof of packet loss.
+- `good`, `unstable`, and `bad` include a plain-language reason tied to the printed metrics. Section 5.1 separately verifies that stale/unknown data never remains good through the fake-backed adapter tests.
+- No settings were changed and no target other than the selected one appeared. Record actual load/performance observations separately; the two-second/32-byte design is not proof of zero noticeable load.
+
+## 6. Optional live captive-portal check
 
 Only use an owner-approved guest network; do not share or record credentials.
 
@@ -123,7 +199,7 @@ Only use an owner-approved guest network; do not share or record credentials.
 3. After the owner manually completes sign-in, run it again. Expected result on a working portal: `internet=true` and no captive-portal finding.
 4. Record NLM flags and DNS outcome, not passwords, cookies, portal URLs, or tokens.
 
-## 6. Report results
+## 7. Report results
 
 Copy this template into the PR and replace every `PENDING` with an observed result or `NOT RUN`:
 
@@ -131,8 +207,12 @@ Copy this template into the PR and replace every `PENDING` with an observed resu
 Windows edition/build:
 Active Rust toolchain:
 Network/VPN context:
-Automated MSVC checks (26 tests, fmt, Clippy, examples):
-Six inspector scenarios plus synthetic insights:
+Automated MSVC checks (39 tests, fmt, Clippy, examples):
+Six inspector scenarios plus synthetic insights and three gaming fakes:
+Resource Engine adapter tests (18 expected):
+Automation tests (37 expected on standard runner, three network-trigger tests):
+Gaming target/resolved target and observed_at intervals:
+Gaming states/reasons, timeouts versus errors, and actual load observations:
 Live sample exit codes and timestamps:
 Adapter/IP comparison with Get-NetAdapter and ipconfig:
 NLM flags and DNS outcomes:

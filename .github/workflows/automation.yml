@@ -4,7 +4,9 @@ on:
   pull_request:
     paths:
       - "apps/automation/**"
+      - "apps/network/**"
       - "docs/automation/**"
+      - "docs/network/**"
       - "docs/THIRD_PARTY.md"
       - ".github/workflows/automation.yml"
   workflow_dispatch:
@@ -28,11 +30,11 @@ jobs:
       - name: Format
         run: cargo fmt -- --check
       - name: Test
-        run: cargo test --locked --features test-workers
+        run: cargo test --locked --features test-workers,network-trigger
       - name: Clippy
-        run: cargo clippy --locked --features test-workers --all-targets -- -D warnings
+        run: cargo clippy --locked --features test-workers,network-trigger --all-targets -- -D warnings
       - name: MSVC compile check
-        run: cargo check --locked --target x86_64-pc-windows-msvc --features test-workers --all-targets
+        run: cargo check --locked --target x86_64-pc-windows-msvc --features test-workers,network-trigger --all-targets
 
   windows:
     runs-on: windows-latest
@@ -47,6 +49,6 @@ jobs:
           rustup toolchain install stable --profile minimal --component clippy,rustfmt
           rustup default stable
       - name: Test
-        run: cargo test --locked --features test-workers -- --test-threads=1
+        run: cargo test --locked --features test-workers,network-trigger -- --test-threads=1
       - name: Clippy
-        run: cargo clippy --locked --features test-workers --all-targets -- -D warnings
+        run: cargo clippy --locked --features test-workers,network-trigger --all-targets -- -D warnings

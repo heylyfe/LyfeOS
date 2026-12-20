@@ -20,6 +20,8 @@ Children inherit the host user's operating-system privileges. Exact-resource per
 
 `Plan` contains one `Trigger`. `TriggerKind` is limited to `Manual` and `UserDefined`. A user-defined trigger is data, not a subscription. The core has no event loop and never decides that a trigger occurred. The trusted host authenticates the user gesture, presents the dry run, obtains consent, and supplies the resulting single-use approval. Model output, screen text, and web content cannot satisfy this requirement.
 
+The optional `network-trigger` feature can map a read-only gaming health transition into `UserTrigger { source: "network.gaming", event: "entered-unstable" | "entered-bad" | "recovered-good" }`. `NetworkHealthTrigger` only reads `GamingHealthSource`; it cannot poll a probe or select a target. The first valid snapshot and all unknown/stale snapshots emit nothing, and only a later edge into the configured state emits an event. The host must still create the plan, dry-run it, and obtain explicit approval; this feature adds no listener, action, network permission, or autonomous execution.
+
 ## Plan model and dry run
 
 A `Plan` has a stable ID, name, trigger, and bounded `Vec<Action>`. Each `Action` contains an ID, registered kind, exact `Permission`, typed `Value` inputs, and a human-readable reason. Limits remain 32 actions, 32 input fields, 32 collection items, four input levels, and 4096 characters per text value.
@@ -106,16 +108,18 @@ Audit events retain dry run, approval, run lifecycle, action dispatch/result, ca
 
 ## Dependencies and verification
 
-Direct dependencies are exactly pinned; `Cargo.lock` records the complete dependency graph and checksums. See `docs/THIRD_PARTY.md` for sources, revisions, licenses, and audit limits. Unsafe code is limited to required OS calls for job/process termination and `ShellExecuteW`.
+Direct external dependencies are exactly pinned; the optional `network-trigger` feature uses the repository's `network-diagnostics` 0.1.0 path crate. `Cargo.lock` records the complete dependency graph and checksums. See `docs/THIRD_PARTY.md` for sources, revisions, licenses, and audit limits. Unsafe code in this crate is limited to required OS calls for job/process termination and `ShellExecuteW`; the optional Network dependency contains the separately reviewed Windows probe FFI.
 
 From `apps/automation`:
 
 ```text
-cargo test --locked --features test-workers
-cargo clippy --locked --features test-workers --all-targets -- -D warnings
-cargo check --locked --target x86_64-pc-windows-msvc --features test-workers --all-targets
+cargo test --locked --features test-workers,network-trigger
+cargo clippy --locked --features test-workers,network-trigger --all-targets -- -D warnings
+cargo check --locked --target x86_64-pc-windows-msvc --features test-workers,network-trigger --all-targets
 ```
 
 The current head passes 48 Linux tests, Clippy with warnings denied, formatting, and the MSVC all-target compile-check. Coverage includes the original engine guarantees, JARVIS restrictions, real child-process copy/move, process-group termination, recipe/library validation, five fake examples, Ed25519 tamper rejection, authoritative logical-policy previews, all six idea cores, default-off backups, and hash-mismatch stop-before-prune behavior. The new idea effects are fakes; no real game, sensor, scheduler, project device, or Resource Engine/Settings adapter was contacted.
+
+With the optional `network-trigger` feature from PR #49 (gaming ping monitor), three more fake-backed tests run: bad/unstable/recovery edges, existing `UserTrigger` compatibility and stale-baseline reset, plus proof that trigger reads do not probe. No live gaming probe or physical Windows result is claimed.
 
 [Previous-head CI run 50652046465](https://github.com/heylyfe/LyfeOS/actions/runs/50652046465), completed 2026-12-20, reported success for both jobs at the earlier 34-test head. Its `windows-latest` log recorded 34 passed and 1 ignored, including `emergency_stop_kills_the_worker_job_object ... ok` and the real copy/move tests. This is historical evidence, not a Windows runtime result for the current head. `owner_open_default_app` remained ignored and has not run. The MSVC cross-check does not link or certify a Windows executable, and the owner checklist remains a separate gate.

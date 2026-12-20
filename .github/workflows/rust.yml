@@ -16,7 +16,9 @@
 #
 # No GPU work, no model downloads and no Python: the jobs only build and run
 # `cargo test`. Optional native features (audio, eSpeak, wake word, ASR) are
-# not built here.
+# not built here. Crates with a "features" entry in CRATES also run a second
+# `cargo test --features ...` step (Automation network trigger, Resource Engine
+# network adapter).
 
 name: Rust
 
@@ -115,11 +117,11 @@ jobs:
               {"name": "Preview", "path": "apps/preview"},
               {"name": "Packages", "path": "apps/packages"},
               {"name": "Packages bench", "path": "apps/packages-bench"},
-              {"name": "Resource Engine", "path": "apps/resource-engine"},
+              {"name": "Resource Engine", "features": "network-adapter", "path": "apps/resource-engine"},
               {"name": "Resource Engine bench", "path": "apps/resource-engine-bench"},
               {"name": "Resource Engine JARVIS adapter", "path": "apps/resource-engine-jarvis"},
               {"name": "Settings", "path": "apps/settings"},
-              {"name": "Automation", "path": "apps/automation"},
+              {"name": "Automation", "features": "test-workers,network-trigger", "path": "apps/automation"},
               {"name": "Updater", "path": "apps/updater"},
               {"name": "Updater swap backend", "path": "apps/updater/swap"},
               {"name": "Clipboard config", "path": "crates/clipboard-config"},
@@ -147,7 +149,7 @@ jobs:
             git diff --name-only "$BASE_SHA...$HEAD_SHA" > "${RUNNER_TEMP:-/tmp}/changed.txt"
           fi
           selected="[]"
-          while IFS=$'\t' read -r name path; do
+          while IFS=$'\t' read -r name path features; do
             take=no
             if [ "$EVENT" = "pull_request" ]; then
               for dir in "$path" $(deps_of "$path"); do
@@ -158,9 +160,9 @@ jobs:
               case "$want" in *,all,*|*",${path},"*|*",${path}/,"*) take=yes;; esac
             fi
             if [ "$take" = yes ]; then
-              selected="$(jq -c --arg n "$name" --arg p "$path" '. + [{name: $n, path: $p}]' <<< "$selected")"
+              selected="$(jq -c --arg n "$name" --arg p "$path" --arg f "$features" '. + [{name: $n, path: $p, features: $f}]' <<< "$selected")"
             fi
-          done < <(jq -r '.[] | [.name, .path] | @tsv' <<< "$CRATES")
+          done < <(jq -r '.[] | [.name, .path, (.features // "")] | @tsv' <<< "$CRATES")
           count="$(jq 'length' <<< "$selected")"
           echo "Selected ${count} crate(s): $(jq -r 'map(.name) | join(", ")' <<< "$selected")"
           {
@@ -239,6 +241,23 @@ jobs:
           echo "Tests passed: ${passed}" >> "$GITHUB_STEP_SUMMARY"
           if [ "$passed" -eq 0 ]; then
             echo "::error title=No tests ran::cargo test finished without running a single test"
+            exit 1
+          fi
+
+      # Crates with optional features (CRATES "features") also run their tests
+      # with those features on, e.g. the PR #49 network trigger and adapter.
+      - name: Test with optional features
+        if: matrix.features != ''
+        working-directory: ${{ env.CRATE_DIR }}
+        timeout-minutes: 15
+        env:
+          CRATE_FEATURES: ${{ matrix.features }}
+        run: |
+          cargo test --locked --no-fail-fast --features "${CRATE_FEATURES}" 2>&1 | tee ci-test-features.log
+          passed="$(sed 's/\x1b\[[0-9;]*m//g' ci-test-features.log | sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' | awk '{s+=$1} END {print s+0}')"
+          echo "Tests passed with features ${CRATE_FEATURES}: ${passed}" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$passed" -eq 0 ]; then
+            echo "::error title=No tests ran::cargo test --features ${CRATE_FEATURES} ran no tests"
             exit 1
           fi
 

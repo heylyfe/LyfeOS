@@ -4,6 +4,9 @@ on:
   pull_request:
     paths:
       - apps/resource-engine/**
+      - apps/network/**
+      - docs/resource-engine/**
+      - docs/network/**
       - .github/workflows/resource-engine.yml
   workflow_dispatch:
 
@@ -27,7 +30,8 @@ jobs:
           components: rustfmt, clippy
       - run: cargo fmt --check
       - run: cargo test --locked
-      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked --features network-adapter
+      - run: cargo clippy --locked --all-features --all-targets -- -D warnings
 
   msvc:
     runs-on: windows-latest
@@ -43,4 +47,4 @@ jobs:
         with:
           toolchain: 1.100.1
           targets: x86_64-pc-windows-msvc
-      - run: cargo check --locked --target x86_64-pc-windows-msvc
+      - run: cargo check --locked --target x86_64-pc-windows-msvc --all-features --all-targets
