@@ -96,10 +96,12 @@ fn invalid_model_arguments_never_reach_the_adapter() {
 fn model_cannot_approve_its_own_sensitive_action() {
     let root = TestDir::new("model-approval");
     let target = root.path().join("new-folder");
-    let response = format!(
-        "{{\"type\":\"tool_call\",\"tool\":\"create_folder\",\"arguments\":{{\"path\":\"{}\"}}}}",
-        target.display()
-    );
+    let response = serde_json::json!({
+        "type": "tool_call",
+        "tool": "create_folder",
+        "arguments": {"path": &target}
+    })
+    .to_string();
     let (adapters, _) = adapters();
     let (mut core, handle) = modeled_core(&response, adapters, policy(root.path(), true, false));
     let pending = core

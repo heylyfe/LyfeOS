@@ -261,7 +261,7 @@ Using the final locked release binaries:
 
 ## GitHub CI status
 
-No CI workflow is present on this Core branch itself. Draft PR #15 separately proposes Windows CI and can select this Core branch through its fallback checkout. Run `50614973436`, JARVIS job `156201054621`, explicitly logged Core commit `9066d8545b095412f65fa16552ceca665194ce53` and failed two escalation fixtures. Both fixtures had inserted Windows paths into JSON without escaping backslashes. This change set serializes those fixtures with `serde_json::json!` and adds a Windows-path parser regression test; all 15 escalation tests and MSVC check/Clippy pass locally. A subsequent Actions result for the new head is still required, and no green result is claimed here. Current run status is reported in PR #13 and the final delivery report.
+No CI workflow is present on this Core branch itself. Draft PR #15 separately proposes Windows CI and can select this Core branch through its fallback checkout. Run `50614973436`, JARVIS job `156201054621`, explicitly logged Core commit `9066d8545b095412f65fa16552ceca665194ce53` and failed two escalation fixtures. A follow-up PR #15 comment identified the same unescaped-Windows-path bug in `tests/model_resource.rs`. All three fixtures now serialize paths with `serde_json::json!`; a Windows-path parser regression test was added, the fixture audit finds no remaining raw `"path":"{}"` placeholders, and all 15 escalation tests, all 15 model-resource tests and MSVC check/Clippy pass locally. A subsequent Actions result for the new head is still required, and no green result is claimed here. Current run status is reported in PR #13 and the final delivery report.
 
 ## What remains unverified or incomplete
 
