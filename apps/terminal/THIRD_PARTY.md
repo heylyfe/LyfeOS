@@ -13,6 +13,10 @@ Terminal can start these if the owner installs them. No source, binary, or notic
 | WezTerm | https://github.com/wezterm/wezterm | tag 20240203-110809-5046fc22 (nightlies since) | MIT; bundled fonts OFL-1.1 | Splits, multiplexer, SSH, scripting; argv launch via `start --`. |
 | Alacritty | https://github.com/alacritty/alacritty | v0.17.0 | Apache-2.0 | Light host; argv launch via `-e`. Its Windows `tty/windows/mod.rs` was read to derive the no-quoting launcher-path rule; no code copied. |
 
+## Ideas, not code
+
+Layouts, history search and prediction, the risky-command check, the agent pane, the error explainer and the startup line are original code. The ideas come from features seen in Windows Terminal (split panes), Warp (AGPL-3.0; command blocks and AI explanations), Wave Terminal (Apache-2.0), Microsoft Intelligent Terminal (MIT; agent pane with local models) and wmux (MIT; notifications). No source from any of them was read for implementation or copied; GPL/AGPL code stays out entirely.
+
 The packaged-application SBOM therefore has no third-party components. CMake, GCC, and MSVC are build prerequisites supplied by the development environment, not application dependencies.
 
 ## CI-only action

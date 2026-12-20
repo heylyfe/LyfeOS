@@ -1,10 +1,12 @@
 #include "terminal/launch.h"
 
 #include "json.h"
+#include "terminal/startup.h"
 
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <ctime>
 #include <initializer_list>
 #include <string_view>
 #include <utility>
@@ -57,6 +59,9 @@ void validate_bootstrap_request(const BootstrapRequest& request)
     }
     validate_windows_directory(request.working_directory, "working_directory");
     validate_environment(request.environment);
+    if (request.startup_line.size() > 512 || request.startup_line.find_first_of(std::string("\0\r\n\x1b", 4)) != std::string::npos) {
+        fail("invalid_bootstrap", "startup line must be one plain line of at most 512 bytes");
+    }
 }
 
 Json bootstrap_json(const BootstrapRequest& request)
@@ -75,6 +80,9 @@ Json bootstrap_json(const BootstrapRequest& request)
         environment.as_object().emplace(entry.first, Json(entry.second));
     }
     object.emplace("environment", std::move(environment));
+    if (!request.startup_line.empty()) {
+        object.emplace("startup_line", Json(request.startup_line));
+    }
     return root;
 }
 
@@ -308,6 +316,13 @@ ResolvedSession open_project(
 
 namespace {
 
+BootstrapRequest make_bootstrap_request(const ResolvedSession& resolved, const Configuration& configuration)
+{
+    auto request = terminal::make_bootstrap_request(resolved);
+    request.startup_line = startup_line_for(configuration, resolved);
+    return request;
+}
+
 // WezTerm and Alacritty receive only `<bootstrap> --bootstrap`; the bootstrap
 // restores the exact argv, so no session argument passes through their own
 // command-line rebuilding. Alacritty (alacritty_terminal tty/windows cmdline)
@@ -344,7 +359,7 @@ LaunchPlan make_external_host_plan(
     plan.process.working_directory = resolved.working_directory;
     plan.process.environment = resolved.environment;
     plan.process.environment.emplace(
-        bootstrap_environment_variable, encode_bootstrap_request(make_bootstrap_request(resolved)));
+        bootstrap_environment_variable, encode_bootstrap_request(make_bootstrap_request(resolved, configuration)));
     if (host == HostPreference::wezterm) {
         // --always-new-process: a running WezTerm GUI would otherwise spawn the
         // tab with its own environment and lose the bootstrap request.
@@ -392,7 +407,7 @@ LaunchPlan make_launch_plan(
         if (!is_windows_absolute_path(bootstrap)) {
             fail("invalid_bootstrap", "bootstrap executable must be an absolute Windows path");
         }
-        const auto payload = encode_bootstrap_request(make_bootstrap_request(resolved));
+        const auto payload = encode_bootstrap_request(make_bootstrap_request(resolved, configuration));
         plan.host = LaunchHost::windows_terminal;
         plan.process.executable = *windows_terminal;
         plan.process.environment = resolved.environment;
@@ -431,6 +446,103 @@ LaunchPlan make_launch_plan(
     return plan;
 }
 
+std::string bootstrap_variable_for_pane(std::size_t index)
+{
+    if (index >= maximum_layout_panes) {
+        fail("invalid_layout", "pane index out of range");
+    }
+    return std::string(bootstrap_environment_variable) + "_" + std::to_string(index);
+}
+
+LaunchPlan make_layout_plan(
+    const Configuration& configuration,
+    const Platform& platform,
+    const std::string& project_id,
+    const std::string& layout_id)
+{
+    validate_configuration(configuration);
+    const auto project = std::find_if(
+        configuration.projects.begin(), configuration.projects.end(),
+        [&](const Project& candidate) { return case_insensitive_equal(candidate.id, project_id); });
+    if (project == configuration.projects.end()) {
+        fail("project_not_found", "project not found: " + project_id);
+    }
+    const auto layout = std::find_if(project->layouts.begin(), project->layouts.end(), [&](const Layout& candidate) {
+        return case_insensitive_equal(candidate.id, layout_id);
+    });
+    if (layout == project->layouts.end()) {
+        fail("layout_not_found", "layout not found: " + layout_id);
+    }
+    // shortcut: layouts use Windows Terminal only; WezTerm/Alacritty/conhost have no split-pane argv here yet.
+    std::optional<std::string> windows_terminal;
+    if (configuration.settings.host == HostPreference::automatic && configuration.settings.prefer_windows_terminal) {
+        windows_terminal = configuration.settings.windows_terminal_executable.empty()
+            ? platform.find_windows_terminal()
+            : platform.find_executable(configuration.settings.windows_terminal_executable);
+    }
+    if (!windows_terminal) {
+        fail("layout_requires_windows_terminal", "layouts need Windows Terminal (host auto, Windows Terminal found)");
+    }
+    if (!is_windows_absolute_path(*windows_terminal)) {
+        fail("invalid_windows_terminal", "Windows Terminal path is not absolute");
+    }
+    const auto bootstrap = platform.bootstrap_executable();
+    if (!is_windows_absolute_path(bootstrap)) {
+        fail("invalid_bootstrap", "bootstrap executable must be an absolute Windows path");
+    }
+
+    LaunchPlan plan;
+    plan.host = LaunchHost::windows_terminal;
+    plan.process.executable = *windows_terminal;
+    plan.process.create_new_console = false;
+    std::size_t payload_size = 0;
+    std::vector<std::string> arguments{ "--window", "-1" };
+    for (std::size_t index = 0; index < layout->panes.size(); ++index) {
+        const auto& pane = layout->panes[index];
+        auto resolved = resolve_project_session(configuration, platform, project->id, pane.session_id);
+        const auto payload = encode_bootstrap_request(make_bootstrap_request(resolved, configuration));
+        payload_size += payload.size();
+        // Leaves room under the 32,767-character Windows environment block.
+        if (payload_size > 24000) {
+            fail("layout_too_large", "layout bootstrap requests exceed 24,000 characters");
+        }
+        plan.process.environment.emplace(bootstrap_variable_for_pane(index), payload);
+
+        std::vector<std::string> pane_arguments;
+        if (index > 0) {
+            arguments.push_back(";"); // Windows Terminal command delimiter: deliberately not escaped.
+        }
+        if (pane.placement == PanePlacement::tab) {
+            pane_arguments.push_back("new-tab");
+        } else {
+            pane_arguments.push_back("split-pane");
+            pane_arguments.push_back(pane.placement == PanePlacement::right ? "-V" : "-H");
+            if (pane.size_percent != 0) {
+                pane_arguments.push_back("--size");
+                pane_arguments.push_back("0." + std::to_string(pane.size_percent / 10) + std::to_string(pane.size_percent % 10));
+            }
+        }
+        if (!resolved.profile.windows_terminal_profile.empty()) {
+            pane_arguments.push_back("--profile");
+            pane_arguments.push_back(resolved.profile.windows_terminal_profile);
+        }
+        pane_arguments.insert(pane_arguments.end(), {
+            "--startingDirectory", resolved.working_directory,
+            "--title", resolved.session.name,
+            "--inheritEnvironment",
+            bootstrap, "--bootstrap", std::to_string(index),
+        });
+        for (auto& argument : pane_arguments) {
+            arguments.push_back(escape_windows_terminal_argument(argument));
+        }
+        plan.layout_panes.push_back(std::move(resolved));
+    }
+    plan.process.arguments = std::move(arguments);
+    plan.resolved = plan.layout_panes.front();
+    plan.process.working_directory = plan.resolved.working_directory;
+    return plan;
+}
+
 LaunchPlan Launcher::plan(
     const Configuration& configuration,
     const std::string& project_id,
@@ -455,7 +567,33 @@ BootstrapRequest make_bootstrap_request(const ResolvedSession& resolved)
         resolved.command,
         resolved.working_directory,
         resolved.environment,
+        {},
     };
+}
+
+std::string startup_line_for(const Configuration& configuration, const ResolvedSession& resolved)
+{
+    if (configuration.settings.startup_line == "off") {
+        return {};
+    }
+    const auto now = std::time(nullptr);
+    std::tm local{};
+#ifdef _WIN32
+    localtime_s(&local, &now);
+#else
+    localtime_r(&now, &local);
+#endif
+    const auto project = std::find_if(
+        configuration.projects.begin(), configuration.projects.end(),
+        [&](const Project& candidate) { return case_insensitive_equal(candidate.id, resolved.project_id); });
+    return startup_line(StartupContext{
+        project == configuration.projects.end() ? resolved.project_id : project->name,
+        resolved.session.name,
+        local.tm_mon + 1,
+        local.tm_hour,
+        local.tm_yday + 1,
+        configuration.settings.startup_line == "ascii",
+    });
 }
 
 std::string encode_bootstrap_request(const BootstrapRequest& request)
@@ -475,7 +613,7 @@ BootstrapRequest decode_bootstrap_request(const std::string& encoded)
     }
     const auto root = detail::parse_json(base64url_decode(encoded));
     const auto& object = root.as_object();
-    allow_fields(object, { "version", "command", "working_directory", "environment" });
+    allow_fields(object, { "version", "command", "working_directory", "environment", "startup_line" });
     if (required(object, "version").as_number() != 1) {
         fail("invalid_bootstrap", "unsupported bootstrap version");
     }
@@ -485,6 +623,9 @@ BootstrapRequest decode_bootstrap_request(const std::string& encoded)
         request.command.push_back(argument.as_string());
     }
     request.working_directory = required(object, "working_directory").as_string();
+    if (const auto found = object.find("startup_line"); found != object.end()) {
+        request.startup_line = found->second.as_string();
+    }
     const auto& environment = required(object, "environment");
     for (const auto& entry : environment.as_object()) {
         if (!request.environment.emplace(entry.first, entry.second.as_string()).second) {

@@ -152,6 +152,39 @@ HostPreference host_preference_from_string(const std::string& value)
     fail("invalid_host", "unknown host: " + value);
 }
 
+const char* to_string(PanePlacement placement) noexcept
+{
+    switch (placement) {
+    case PanePlacement::tab:
+        return "tab";
+    case PanePlacement::right:
+        return "right";
+    case PanePlacement::down:
+        return "down";
+    }
+    return "tab";
+}
+
+PanePlacement pane_placement_from_string(const std::string& value)
+{
+    if (value == "tab") {
+        return PanePlacement::tab;
+    }
+    if (value == "right") {
+        return PanePlacement::right;
+    }
+    if (value == "down") {
+        return PanePlacement::down;
+    }
+    fail("invalid_pane_placement", "unknown pane placement: " + value);
+}
+
+bool is_reserved_environment_name(const std::string& name) noexcept
+{
+    const std::string prefix = bootstrap_environment_variable;
+    return name.size() >= prefix.size() && case_insensitive_equal(name.substr(0, prefix.size()), prefix);
+}
+
 bool is_windows_absolute_path(const std::string& path) noexcept
 {
     if (path.size() < 3) {
@@ -205,7 +238,7 @@ void validate_environment(const Environment& environment)
         })) {
             fail("invalid_environment_name", "environment names must contain only ASCII characters");
         }
-        if (case_insensitive_equal(entry.first, bootstrap_environment_variable)) {
+        if (is_reserved_environment_name(entry.first)) {
             fail("reserved_environment_name", "environment uses reserved name: " + entry.first);
         }
         validate_argument(entry.second, "environment_value");
@@ -282,6 +315,10 @@ void validate_configuration(const Configuration& configuration)
     if (!configuration.settings.windows_terminal_executable.empty()) {
         validate_executable(configuration.settings.windows_terminal_executable, "windows_terminal_executable");
     }
+    const auto& startup = configuration.settings.startup_line;
+    if (startup != "off" && startup != "unicode" && startup != "ascii") {
+        fail("invalid_startup_line", "startup_line must be off, unicode or ascii");
+    }
     if (!configuration.settings.host_executable.empty()) {
         if (configuration.settings.host == HostPreference::automatic) {
             fail("invalid_host_executable", "host_executable requires host to be wezterm or alacritty");
@@ -350,6 +387,31 @@ void validate_configuration(const Configuration& configuration)
                 });
             if (startup == project.sessions.end()) {
                 fail("startup_session_not_found", "startup session not found: " + project.startup_session_id);
+            }
+        }
+        validate_unique_ids(project.layouts, [](const Layout& layout) -> const std::string& {
+            return layout.id;
+        }, "layout_id");
+        for (const auto& layout : project.layouts) {
+            validate_name(layout.id, "layout_id");
+            validate_name(layout.name, "layout_name");
+            if (layout.panes.empty() || layout.panes.size() > maximum_layout_panes) {
+                fail("invalid_layout", "a layout needs 1 to 8 panes: " + layout.id);
+            }
+            if (layout.panes.front().placement != PanePlacement::tab) {
+                fail("invalid_layout", "the first pane of a layout must be a tab: " + layout.id);
+            }
+            for (const auto& pane : layout.panes) {
+                const auto known = std::any_of(project.sessions.begin(), project.sessions.end(), [&](const Session& session) {
+                    return case_insensitive_equal(session.id, pane.session_id);
+                });
+                if (!known) {
+                    fail("layout_session_not_found", "layout session not found: " + pane.session_id);
+                }
+                const auto split = pane.placement != PanePlacement::tab;
+                if (pane.size_percent != 0 && (!split || pane.size_percent < 10 || pane.size_percent > 90)) {
+                    fail("invalid_pane_size", "pane size must be 10-90 and only on split panes");
+                }
             }
         }
     }

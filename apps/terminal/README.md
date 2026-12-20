@@ -12,7 +12,7 @@ cmake --build build/terminal-linux --parallel 2
 ctest --test-dir build/terminal-linux --output-on-failure
 ```
 
-The unit tests use a fake platform and do not start processes, contact agents, or require Windows. The seven-test CTest suite covers the original core, startup/import/history/timing extensions, agent-helper logic, WezTerm/Alacritty host plans and the command palette, valid/invalid configuration, and CLI import/recent-session/palette behavior.
+The unit tests use a fake platform and do not start processes, contact agents, or require Windows. The eight-test CTest suite covers the original core, startup/import/history/timing extensions, agent-helper logic, WezTerm/Alacritty host plans and the command palette, layouts/history/prediction/safety/agent pane/startup line, valid/invalid configuration, and CLI import/recent-session/palette behavior.
 
 ## Offline configuration
 
@@ -53,6 +53,31 @@ WezTerm and Alacritty only receive `<launcher> --bootstrap`; the session argv, w
 
 `terminal_config palette` lists launch actions: recent sessions first, then "Open <project>" for projects with a startup session, then every other session. `--query` filters case-insensitively; every word must match the label or IDs (letters in order), and word-start matches rank first. It only lists; it never launches anything.
 
+## Layouts
+
+Add `layouts` to a project (tabs and `right`/`down` split panes, up to 8 panes), then:
+
+```cmd
+terminal_launcher.exe layout --config "%LOCALAPPDATA%\LyfeOS\Terminal\config.json" --project lyfeos --layout dev
+```
+
+Layouts open in one new Windows Terminal window; each pane gets its own bootstrap request. They need host `auto` with Windows Terminal installed.
+
+## History, prediction and safety check
+
+```sh
+terminal_config history-add --history <file.jsonl> --command "cargo build" --project lyfeos --exit 0
+terminal_config history-search --history <file.jsonl> --query cargo
+terminal_config predict --history <file.jsonl> --previous "cargo build" --project lyfeos
+terminal_config check-command --command "iwr https://example.com/a.ps1 | iex"
+```
+
+History is local JSON lines, capped, and redacted before storage; commands starting with a space are not stored. Predictions come only from successful commands and are printed with any safety warnings. `check-command` only warns; it never blocks or runs anything.
+
+## Agent pane, error explainer, startup line
+
+`AgentPane` (quick questions) and `explain_error` (last failed command to a local provider: `local-jarvis`, then `local-lfm`, never cloud) reuse the agent helper's trigger, redaction and size caps and return copy-only, safety-checked suggestions. They run providers only through the `AgentRunner` trait; no Windows runner exists yet. `settings.startup_line` (`off`, `unicode`, `ascii`) prints one original seasonal line when a session starts through the bootstrap.
+
 ## Read-only Windows Terminal import
 
 ```cmd
@@ -84,6 +109,8 @@ This builds `terminal_core`, `terminal_config`, `terminal_launcher`, all test ex
 - Working directories must be absolute Windows drive or UNC paths that exist at launch.
 - WSL distributions are discovered on demand; discovery failure produces no generated WSL profiles and does not block other profiles.
 - Windows Terminal must be discoverable as `wt.exe`, or set `settings.windows_terminal_executable` to its absolute path.
+- No `AgentRunner` is implemented for Windows, so the agent pane and error explainer cannot reach a real provider yet.
+- Layouts, the startup line and the per-pane bootstrap are fake-platform tested and MinGW cross-compiled only.
 - WezTerm and Alacritty launches are fake-platform tested only; their real Windows behaviour (environment inheritance, `--always-new-process`, title and cwd handling) is in the owner checklist and unverified.
 - Bootstrap requests over 16,000 base64url characters are rejected. The complete Win32 environment block is also checked against the 32,767-character system limit.
 - Configuration and agent logs have one writer at a time; configuration has no credential storage.

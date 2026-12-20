@@ -56,6 +56,7 @@ terminal::Configuration make_configuration()
             { "tool", "Tool; \"quoted\"", "custom.tool", R"(D:\Source Code\LyfeOS\apps\terminal)", { { "MODE", "x" } } },
         },
         "core",
+        {},
     });
     configuration.projects.push_back(terminal::Project{
         "notes",
@@ -63,6 +64,7 @@ terminal::Configuration make_configuration()
         R"(C:\Work Space)",
         { { "shell", "Notes shell", "builtin.cmd", R"(C:\Work Space)", {} } },
         "",
+        {},
     });
     return configuration;
 }

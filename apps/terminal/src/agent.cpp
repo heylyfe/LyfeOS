@@ -84,12 +84,12 @@ RedactionResult redact_secrets(const std::string& text)
         result.count);
     apply_pattern(
         result.text,
-        R"(([\"']?(?:--)?[A-Za-z0-9_.-]*(?:token|key|password|passwd|secret|credential)[A-Za-z0-9_.-]*[\"']?[ \t]*(?:=|:)[ \t]*)(\"[^\"]*\"|'[^']*'|[^\s,;]+))",
+        R"(([\"']?(?:--)?[A-Za-z0-9_.-]{0,48}(?:token|key|password|passwd|secret|credential)[A-Za-z0-9_.-]{0,48}[\"']?[ \t]*(?:=|:)[ \t]*)(\"[^\"]*\"|'[^']*'|[^\s,;]+))",
         "$1[REDACTED]",
         result.count);
     apply_pattern(
         result.text,
-        R"((--[A-Za-z0-9-]*(?:token|key|password|passwd|secret|credential)[A-Za-z0-9-]*[ \t]+)(\"[^\"]*\"|'[^']*'|[^\s]+))",
+        R"((--[A-Za-z0-9-]{0,48}(?:token|key|password|passwd|secret|credential)[A-Za-z0-9-]{0,48}[ \t]+)(\"[^\"]*\"|'[^']*'|[^\s]+))",
         "$1[REDACTED]",
         result.count);
     apply_pattern(

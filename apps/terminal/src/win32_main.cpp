@@ -481,14 +481,17 @@ void emit_benchmark_marks(const terminal::LaunchTimer& timer)
     }
 }
 
-std::wstring bootstrap_variable_name()
+// pane < 0: single-session request; otherwise a layout pane's request.
+std::wstring bootstrap_variable_name(int pane)
 {
-    return utf8_to_wide(terminal::bootstrap_environment_variable);
+    return utf8_to_wide(pane < 0
+        ? std::string(terminal::bootstrap_environment_variable)
+        : terminal::bootstrap_variable_for_pane(static_cast<std::size_t>(pane)));
 }
 
-int run_bootstrap(terminal::LaunchTimer& timer)
+int run_bootstrap(terminal::LaunchTimer& timer, int pane)
 {
-    const auto variable = bootstrap_variable_name();
+    const auto variable = bootstrap_variable_name(pane);
     const auto required = GetEnvironmentVariableW(variable.c_str(), nullptr, 0);
     if (required == 0) {
         const auto error = GetLastError();
@@ -505,6 +508,12 @@ int run_bootstrap(terminal::LaunchTimer& timer)
         const auto error = GetLastError();
         terminal::fail("bootstrap_environment", win32_error("cannot remove bootstrap environment variable", error));
     }
+    // Other panes' requests were inherited too; keep them out of the child's environment.
+    for (int other = -1; other < static_cast<int>(terminal::maximum_layout_panes); ++other) {
+        if (other != pane) {
+            SetEnvironmentVariableW(bootstrap_variable_name(other).c_str(), nullptr);
+        }
+    }
     const auto request = terminal::decode_bootstrap_request(wide_to_utf8(encoded));
     timer.mark("bootstrap_decoded");
     for (const auto& entry : request.environment) {
@@ -517,6 +526,13 @@ int run_bootstrap(terminal::LaunchTimer& timer)
     if (!SetCurrentDirectoryW(working_directory.c_str())) {
         const auto error = GetLastError();
         terminal::fail("bootstrap_directory", win32_error("SetCurrentDirectoryW failed", error));
+    }
+
+    if (!request.startup_line.empty()) {
+        const auto line = utf8_to_wide(request.startup_line) + L"\r\n";
+        DWORD written_chars = 0;
+        // Best effort: a decorative line must never stop the session from starting.
+        WriteConsoleW(GetStdHandle(STD_OUTPUT_HANDLE), line.c_str(), static_cast<DWORD>(line.size()), &written_chars, nullptr);
     }
 
     terminal::ProcessSpec specification;
@@ -535,6 +551,7 @@ struct Options {
     std::string config;
     std::string project;
     std::string session;
+    std::string layout;
 };
 
 Options parse_options(int argc, wchar_t* argv[])
@@ -542,7 +559,7 @@ Options parse_options(int argc, wchar_t* argv[])
     Options options;
     for (int index = 2; index < argc; ++index) {
         const auto argument = wide_to_utf8(argv[index]);
-        if (argument != "--config" && argument != "--project" && argument != "--session") {
+        if (argument != "--config" && argument != "--project" && argument != "--session" && argument != "--layout") {
             terminal::fail("invalid_arguments", "unknown argument: " + argument);
         }
         if (index + 1 >= argc) {
@@ -553,6 +570,8 @@ Options parse_options(int argc, wchar_t* argv[])
             options.config = value;
         } else if (argument == "--project") {
             options.project = value;
+        } else if (argument == "--layout") {
+            options.layout = value;
         } else {
             options.session = value;
         }
@@ -569,7 +588,8 @@ void print_usage()
         << "Usage:\n"
         << "  terminal_launcher.exe init --config <path>\n"
         << "  terminal_launcher.exe launch --config <path> --project <id> --session <id>\n"
-        << "  terminal_launcher.exe open --config <path> --project <id>\n";
+        << "  terminal_launcher.exe open --config <path> --project <id>\n"
+        << "  terminal_launcher.exe layout --config <path> --project <id> --layout <id>\n";
 }
 
 }
@@ -578,8 +598,17 @@ int wmain(int argc, wchar_t* argv[])
 {
     terminal::LaunchTimer timer;
     try {
-        if (argc == 2 && std::wstring(argv[1]) == L"--bootstrap") {
-            const auto result = run_bootstrap(timer);
+        if ((argc == 2 || argc == 3) && std::wstring(argv[1]) == L"--bootstrap") {
+            int pane = -1;
+            if (argc == 3) {
+                const std::wstring index = argv[2];
+                if (index.size() != 1 || index[0] < L'0'
+                    || index[0] >= static_cast<wchar_t>(L'0' + terminal::maximum_layout_panes)) {
+                    terminal::fail("invalid_arguments", "bootstrap pane index must be 0-7");
+                }
+                pane = index[0] - L'0';
+            }
+            const auto result = run_bootstrap(timer, pane);
             emit_benchmark_marks(timer);
             return result;
         }
@@ -592,7 +621,7 @@ int wmain(int argc, wchar_t* argv[])
         const auto config_path = std::filesystem::u8path(options.config);
         terminal::FileConfigStore store(config_path);
         if (command == "init") {
-            if (!options.project.empty() || !options.session.empty()) {
+            if (!options.project.empty() || !options.session.empty() || !options.layout.empty()) {
                 terminal::fail("invalid_arguments", "init accepts only --config");
             }
             std::error_code error;
@@ -605,9 +634,16 @@ int wmain(int argc, wchar_t* argv[])
             store.save(terminal::default_configuration());
             return 0;
         }
-        if (command == "launch" || command == "open") {
-            if (options.project.empty() || (command == "launch" && options.session.empty())
-                || (command == "open" && !options.session.empty())) {
+        if (command == "launch" || command == "open" || command == "layout") {
+            if (command == "layout" && (options.project.empty() || options.layout.empty() || !options.session.empty())) {
+                terminal::fail("invalid_arguments", "layout requires --project and --layout");
+            }
+            if (command != "layout" && !options.layout.empty()) {
+                terminal::fail("invalid_arguments", "--layout is only valid for layout");
+            }
+            if (command != "layout"
+                && (options.project.empty() || (command == "launch" && options.session.empty())
+                    || (command == "open" && !options.session.empty()))) {
                 terminal::fail(
                     "invalid_arguments",
                     command == "launch"
@@ -618,7 +654,9 @@ int wmain(int argc, wchar_t* argv[])
             terminal::Launcher launcher(platform);
             auto configuration = store.load();
             timer.mark("config_loaded");
-            const auto plan = command == "open"
+            const auto plan = command == "layout"
+                ? terminal::make_layout_plan(configuration, platform, options.project, options.layout)
+                : command == "open"
                 ? launcher.open_project(configuration, options.project)
                 : launcher.plan(configuration, options.project, options.session);
             timer.mark("session_resolved");

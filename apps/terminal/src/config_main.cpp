@@ -1,10 +1,13 @@
+#include "terminal/command_history.h"
 #include "terminal/config.h"
 #include "terminal/history.h"
 #include "terminal/palette.h"
 #include "terminal/wt_import.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <filesystem>
+#include <map>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -35,7 +38,11 @@ void print_usage()
         << "  terminal_config recent --config <path>\n"
         << "  terminal_config clear-recent --config <path>\n"
         << "  terminal_config palette --config <path> [--query <text>]\n"
-        << "  terminal_config import-wt --source <settings.json> --config <destination> --project-root <path> [--include-hidden]\n";
+        << "  terminal_config import-wt --source <settings.json> --config <destination> --project-root <path> [--include-hidden]\n"
+        << "  terminal_config history-add --history <path> --command <text> [--cwd <dir>] [--project <id>] [--exit <code>] [--time <unix-seconds>]\n"
+        << "  terminal_config history-search --history <path> [--query <text>]\n"
+        << "  terminal_config predict --history <path> [--prefix <text>] [--previous <command>] [--project <id>]\n"
+        << "  terminal_config check-command --command <text>\n";
 }
 
 Arguments parse_arguments(int argc, const std::vector<std::string>& arguments)
@@ -181,6 +188,118 @@ int run(const Arguments& arguments)
     throw UsageError("unknown command: " + arguments.command);
 }
 
+std::map<std::string, std::string> parse_options(
+    const std::vector<std::string>& arguments,
+    const std::vector<std::string>& allowed,
+    const std::vector<std::string>& required)
+{
+    std::map<std::string, std::string> options;
+    for (std::size_t index = 2; index < arguments.size(); ++index) {
+        const auto& name = arguments[index];
+        if (std::find(allowed.begin(), allowed.end(), name) == allowed.end()) {
+            throw UsageError("unknown argument: " + name);
+        }
+        if (index + 1 >= arguments.size()) {
+            throw UsageError("missing value for " + name);
+        }
+        if (!options.emplace(name, arguments[++index]).second) {
+            throw UsageError("duplicate argument: " + name);
+        }
+    }
+    for (const auto& name : required) {
+        if (options.find(name) == options.end()) {
+            throw UsageError(name + " is required");
+        }
+    }
+    return options;
+}
+
+std::string option(const std::map<std::string, std::string>& options, const std::string& name)
+{
+    const auto found = options.find(name);
+    return found == options.end() ? std::string() : found->second;
+}
+
+long long number_option(const std::map<std::string, std::string>& options, const std::string& name)
+{
+    const auto text = option(options, name);
+    if (text.empty()) {
+        return 0;
+    }
+    std::size_t used = 0;
+    long long value = 0;
+    try {
+        value = std::stoll(text, &used);
+    } catch (const std::exception&) {
+        throw UsageError(name + " must be a whole number");
+    }
+    if (used != text.size()) {
+        throw UsageError(name + " must be a whole number");
+    }
+    return value;
+}
+
+void print_warnings(const std::vector<terminal::CommandWarning>& warnings)
+{
+    for (const auto& warning : warnings) {
+        std::cout << "  " << terminal::to_string(warning.level) << ' ' << warning.rule << ": " << warning.message << '\n';
+    }
+}
+
+// History, prediction and safety commands: local files only, nothing is run.
+int run_history_command(const std::vector<std::string>& arguments)
+{
+    const auto& command = arguments[1];
+    if (command == "check-command") {
+        const auto options = parse_options(arguments, { "--command" }, { "--command" });
+        const auto warnings = terminal::check_command(option(options, "--command"));
+        print_warnings(warnings);
+        std::cout << "OK: warnings=" << warnings.size() << '\n';
+        return 0;
+    }
+    if (command == "history-add") {
+        const auto options = parse_options(
+            arguments, { "--history", "--command", "--cwd", "--project", "--exit", "--time" }, { "--history", "--command" });
+        const auto path = std::filesystem::u8path(option(options, "--history"));
+        auto history = terminal::load_history(path);
+        terminal::HistoryEntry entry;
+        entry.command = option(options, "--command");
+        entry.working_directory = option(options, "--cwd");
+        entry.project_id = option(options, "--project");
+        entry.exit_code = static_cast<int>(number_option(options, "--exit"));
+        entry.time = number_option(options, "--time");
+        const auto stored = history.add(std::move(entry));
+        if (stored) {
+            terminal::save_history(path, history);
+        }
+        std::cout << "OK: stored=" << (stored ? 1 : 0) << " entries=" << history.entries().size() << '\n';
+        return 0;
+    }
+    if (command == "history-search") {
+        const auto options = parse_options(arguments, { "--history", "--query" }, { "--history" });
+        const auto matches = terminal::load_history(std::filesystem::u8path(option(options, "--history")))
+                                 .search(option(options, "--query"));
+        for (const auto& entry : matches) {
+            std::cout << entry.exit_code << '\t' << entry.project_id << '\t' << entry.command << '\n';
+        }
+        std::cout << "OK: matches=" << matches.size() << '\n';
+        return 0;
+    }
+    const auto options = parse_options(
+        arguments, { "--history", "--prefix", "--previous", "--project" }, { "--history" });
+    const auto predictions = terminal::predict_commands(
+        terminal::load_history(std::filesystem::u8path(option(options, "--history"))),
+        option(options, "--prefix"),
+        option(options, "--previous"),
+        option(options, "--project"));
+    for (const auto& prediction : predictions) {
+        std::cout << prediction.command << '\n';
+        print_warnings(prediction.warnings);
+    }
+    std::cout << "OK: predictions=" << predictions.size() << '\n';
+    return 0;
+}
+
 template <typename Char>
 int main_impl(int argc, Char* argv[])
 {
@@ -188,6 +307,11 @@ int main_impl(int argc, Char* argv[])
         std::vector<std::string> arguments;
         for (int index = 0; index < argc; ++index) {
             arguments.emplace_back(std::filesystem::path(argv[index]).u8string());
+        }
+        if (argc >= 2
+            && (arguments[1] == "history-add" || arguments[1] == "history-search" || arguments[1] == "predict"
+                || arguments[1] == "check-command")) {
+            return run_history_command(arguments);
         }
         return run(parse_arguments(argc, arguments));
     } catch (const UsageError& error) {

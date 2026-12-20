@@ -18,8 +18,8 @@ $configTool = Join-Path $build 'terminal_config.exe'
 
 Expected:
 
-- `terminal_core`, `terminal_config`, `terminal_tests`, `terminal_extension_tests`, `terminal_agent_tests`, `terminal_host_palette_tests`, `terminal_launcher`, and `terminal_owner_probe` compile with MSVC `/W4 /WX`.
-- CTest reports `100% tests passed, 0 tests failed out of 7`.
+- `terminal_core`, `terminal_config`, `terminal_tests`, `terminal_extension_tests`, `terminal_agent_tests`, `terminal_host_palette_tests`, `terminal_picks_tests`, `terminal_launcher`, and `terminal_owner_probe` compile with MSVC `/W4 /WX`.
+- CTest reports `100% tests passed, 0 tests failed out of 8`.
 - `$launcher`, `$configTool`, and `$build\terminal_owner_probe.exe` exist.
 
 Actual: ______  Result: ______
@@ -413,7 +413,59 @@ Actual WezTerm: ______  Result: ______
 Actual Alacritty: ______  Result: ______
 Actual palette: ______  Result: ______
 
-## 17. Cleanup and report
+## 17. Layout, history, prediction, safety check and startup line
+
+Run from the same PowerShell window. Set `host` back to `auto` first if section 16 changed it.
+
+**Layout.** The owner example has `owner-layout` (probe tab, PowerShell split right at 40%, Command Prompt split down).
+
+```powershell
+& $launcher layout --config $config --project owner --layout owner-layout
+$LASTEXITCODE
+```
+
+Expected: exit code `0`; one new Windows Terminal window with three panes. The probe pane prints the same lines as section 5. In the PowerShell pane, `$env:TERMINAL_TEST_SESSION` is `powershell-ok`; in the Command Prompt pane, `echo %TERMINAL_TEST_SESSION%` prints `cmd-ok`. In every pane, `Get-ChildItem env:TERMINAL_CORE_BOOTSTRAP*` (or `set TERMINAL_CORE` in cmd) shows nothing.
+
+**Startup line.** Set `settings.startup_line` to `unicode` the same way as `host` in section 16, launch `--session powershell`, and check that the first line is like `◇ 冬の夜 · Owner acceptance ▸ Owner PowerShell · frost on the pine`. Repeat with `ascii`, then set it back to `off`.
+
+**History, prediction, safety (offline).**
+
+```powershell
+$history = Join-Path $testRoot 'history.jsonl'
+& $configTool history-add --history $history --command 'git status' --project owner --exit 0
+& $configTool history-add --history $history --command 'git pull' --project owner --exit 0
+& $configTool history-add --history $history --command 'git status' --project owner --exit 0
+& $configTool history-add --history $history --command ' private' --project owner
+& $configTool predict --history $history --previous 'git status' --project owner
+& $configTool history-search --history $history --query git
+& $configTool check-command --command 'Remove-Item C:\old -Recurse -Force'
+```
+
+Expected: the private command prints `OK: stored=0`; `predict` prints `git pull` first; `history-search` prints three lines then `OK: matches=3`; `check-command` prints a `danger recursive_delete` line and `OK: warnings=1`. Nothing is deleted.
+
+Optional prompt hook (current window only, not your profile): it records each command after it finishes.
+
+```powershell
+function global:prompt {
+    $ok = $?
+    $last = Get-History -Count 1
+    if ($last -and $last.Id -ne $global:LyfeLastId) {
+        $global:LyfeLastId = $last.Id
+        & $configTool history-add --history $history --command $last.CommandLine --cwd (Get-Location).Path --project owner --exit ([int](-not $ok)) | Out-Null
+    }
+    "PS $($executionContext.SessionState.Path.CurrentLocation)> "
+}
+```
+
+Expected: after a few commands, `history-search` finds them. Close the window to remove the hook.
+
+**Not testable yet:** the agent pane and error explainer have no Windows runner, so they cannot reach Claude Code, Codex or JARVIS. `terminal_picks_tests.exe` covers them with a fake.
+
+Actual layout: ______  Result: ______
+Actual startup line: ______  Result: ______
+Actual history/predict/check: ______  Result: ______
+
+## 18. Cleanup and report
 
 Close every window created by the checklist, then run:
 

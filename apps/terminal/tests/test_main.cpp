@@ -90,6 +90,7 @@ Configuration sample_configuration()
             },
         },
         "dev",
+        {},
     });
     configuration.projects.push_back({
         "project-two",
@@ -105,6 +106,7 @@ Configuration sample_configuration()
             },
         },
         "dev",
+        {},
     });
     return configuration;
 }
@@ -549,6 +551,7 @@ void test_bootstrap_validation()
         { R"(C:\Tools\tool.exe)", R"(say "hello")", "two words" },
         R"(C:\Work Space)",
         { { "KEY", "value \u00e9\u754c" } },
+        {},
     };
     const auto encoded = terminal::encode_bootstrap_request(request);
     const auto decoded = terminal::decode_bootstrap_request(encoded);
