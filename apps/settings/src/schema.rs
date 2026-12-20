@@ -29,9 +29,20 @@ pub enum Privilege {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingRule {
     Boolean,
-    Integer { min: Option<i64>, max: Option<i64> },
-    String { max_length: Option<usize> },
-    Choice { options: Vec<String> },
+    Integer {
+        min: Option<i64>,
+        max: Option<i64>,
+    },
+    String {
+        max_length: Option<usize>,
+    },
+    StringList {
+        max_items: Option<usize>,
+        max_item_length: Option<usize>,
+    },
+    Choice {
+        options: Vec<String>,
+    },
 }
 
 impl SettingRule {
@@ -40,6 +51,7 @@ impl SettingRule {
             Self::Boolean => ValueType::Boolean,
             Self::Integer { .. } => ValueType::Integer,
             Self::String { .. } | Self::Choice { .. } => ValueType::String,
+            Self::StringList { .. } => ValueType::StringList,
         }
     }
 }
@@ -196,6 +208,38 @@ impl SettingSchema {
                     format!("length {length} exceeds the allowed maximum {maximum}"),
                 ));
             }
+            (SettingRule::StringList { max_items, .. }, SettingValue::StringList(values))
+                if max_items.is_some_and(|maximum| values.len() > maximum) =>
+            {
+                return Err(ValidationError::new(
+                    &self.key,
+                    format!(
+                        "item count {} exceeds the allowed maximum {}",
+                        values.len(),
+                        max_items.unwrap()
+                    ),
+                ));
+            }
+            (
+                SettingRule::StringList {
+                    max_item_length: Some(maximum),
+                    ..
+                },
+                SettingValue::StringList(values),
+            ) if values.iter().any(|value| value.chars().count() > *maximum) => {
+                return Err(ValidationError::new(
+                    &self.key,
+                    format!("a list item exceeds the allowed maximum length {maximum}"),
+                ));
+            }
+            (SettingRule::StringList { .. }, SettingValue::StringList(values))
+                if values.iter().any(|value| value.trim().is_empty()) =>
+            {
+                return Err(ValidationError::new(
+                    &self.key,
+                    "list items must not be empty",
+                ));
+            }
             (SettingRule::Choice { options }, SettingValue::String(value))
                 if !options.contains(value) =>
             {
@@ -236,7 +280,7 @@ impl SettingSchema {
                     )));
                 }
             }
-            SettingRule::Boolean | SettingRule::String { .. } => {}
+            SettingRule::Boolean | SettingRule::String { .. } | SettingRule::StringList { .. } => {}
         }
         Ok(())
     }

@@ -1,8 +1,16 @@
-# Settings core
+# Settings
 
-Std-only Rust crate for typed app settings, schema validation, explicit safety policy, persistence, actual-result reports, and reversible history. See [the specification](../../docs/settings/SPEC.md) for the apply sequence, Windows safety rules, and the later Control Centre app boundary.
+Rust crate for typed app settings, schema validation, explicit safety policy, persistence, actual-result reports, and reversible history. See [the specification](../../docs/settings/SPEC.md) for provider defaults, migration, Windows safety rules, and the later Control Centre boundary.
 
-The crate is MIT-licensed, uses no third-party dependencies, and contains no registry or Windows security backend. `SettingsProvider` is the registration boundary for apps. `SettingsBackend` is the only system mutation boundary; protected, unsupported, registry, mismatched, and unconsented privileged operations are rejected by `SettingsStore` before backend access.
+`register_providers` adds:
+
+- Theme: light, dark, high-contrast, and system, derived from `design-tokens`; system falls back to light.
+- Reduced motion: an app override ORed with the OS preference.
+- Clipboard: retention, sensitive filtering, hotkey, and excluded apps using the shared `clipboard-config` types and defaults.
+
+`PerUserConfigBackend` stores only LyfeOS's own versioned JSON values. Windows defaults to `%LOCALAPPDATA%\LyfeOS\Settings\config.json`; tests use explicit temporary paths. It rejects privileged requests and contains no registry or system-settings API. Version-1 flat prototype files migrate to namespaced version 2 on first access; invalid and future versions fail without rewriting.
+
+The crate is MIT-licensed. Serde/JSON dependencies and their licenses are recorded in [DEPENDENCIES.md](DEPENDENCIES.md), with pinned draft-source decisions in [PROVENANCE.md](PROVENANCE.md). The internal design-token snapshot still needs an explicit license before external redistribution.
 
 ## Verification
 
@@ -11,7 +19,9 @@ From the repository root:
 ```text
 cargo test --manifest-path apps/settings/Cargo.toml
 cargo clippy --manifest-path apps/settings/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path crates/clipboard-config/Cargo.toml
+cargo test --manifest-path crates/design-tokens/Cargo.toml
 cargo check --manifest-path apps/settings/Cargo.toml --target x86_64-pc-windows-msvc --all-targets
 ```
 
-The integration tests use a fake backend on Linux. The MSVC command compile-checks the library and tests; it does not run Windows integration tests.
+Linux tests use fake and real temporary-file backends. The MSVC command compile-checks the library and tests; it does not run Windows integration tests.

@@ -1,17 +1,28 @@
 #![forbid(unsafe_code)]
 
 mod backend;
+mod config_backend;
 mod history;
 mod persistence;
+mod providers;
 mod registry;
 mod schema;
 mod store;
 mod value;
 
 pub use backend::{BackendError, BackendKind, Consent, SettingsBackend};
+pub use config_backend::{PerUserConfigBackend, CONFIG_FILE_VERSION};
 pub use history::{ApplyReport, ChangeKind, ChangeRecord, PersistenceStatus};
 pub use persistence::{
     FilePersistence, MemoryPersistence, Persistence, PersistenceError, PersistentState,
+};
+pub use providers::{
+    clipboard_config_from_values, clipboard_values, effective_reduced_motion,
+    normalize_clipboard_hotkey, normalize_excluded_apps, register_providers, schema_for_key,
+    theme_background, ClipboardSettingsProvider, ProviderError, ReducedMotionSettingsProvider,
+    ResolvedTheme, ThemePreference, ThemeSettingsProvider, CLIPBOARD_EXCLUDED_APPS,
+    CLIPBOARD_HOTKEY, CLIPBOARD_MAX_AGE_SECONDS, CLIPBOARD_MAX_ENTRIES, CLIPBOARD_MAX_ENTRY_BYTES,
+    CLIPBOARD_MAX_TOTAL_BYTES, CLIPBOARD_SENSITIVE_FILTER, REDUCED_MOTION_SETTING, THEME_SETTING,
 };
 pub use registry::{Registry, RegistryError, SettingsProvider};
 pub use schema::{
