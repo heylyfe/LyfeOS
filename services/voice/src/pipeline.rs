@@ -68,6 +68,9 @@ impl Default for PipelineConfig {
     }
 }
 
+/// One hour: far above any real wake-word listen window.
+const MAX_LISTEN_TIMEOUT_MS: u64 = 60 * 60 * 1000;
+
 impl PipelineConfig {
     pub fn validate(&self) -> VoiceResult<()> {
         if self.sample_rate == 0 {
@@ -90,10 +93,13 @@ impl PipelineConfig {
                 "barge-in stop timeout must be positive".to_string(),
             ));
         }
-        if matches!(self.capture_mode, CaptureMode::WakeWord { listen_timeout_ms: 0 }) {
-            return Err(VoiceError::InvalidConfig(
-                "wake-word listen timeout must be positive".to_string(),
-            ));
+        // Upper bound: `Instant::now() + timeout` panics on overflow.
+        if let CaptureMode::WakeWord { listen_timeout_ms } = self.capture_mode {
+            if listen_timeout_ms == 0 || listen_timeout_ms > MAX_LISTEN_TIMEOUT_MS {
+                return Err(VoiceError::InvalidConfig(format!(
+                    "wake-word listen timeout must be 1 to {MAX_LISTEN_TIMEOUT_MS} ms"
+                )));
+            }
         }
         self.vad.validate()
     }
@@ -571,6 +577,25 @@ mod tests {
     use crate::tts::MockTtsProvider;
     use crate::wake_word::DisabledWakeWord;
     use std::sync::Weak;
+
+    #[test]
+    fn wake_word_listen_timeout_is_bounded() {
+        let mut config = PipelineConfig {
+            capture_mode: CaptureMode::WakeWord {
+                listen_timeout_ms: u64::MAX,
+            },
+            ..PipelineConfig::default()
+        };
+        assert!(config.validate().is_err());
+        config.capture_mode = CaptureMode::WakeWord {
+            listen_timeout_ms: 0,
+        };
+        assert!(config.validate().is_err());
+        config.capture_mode = CaptureMode::WakeWord {
+            listen_timeout_ms: 5_000,
+        };
+        assert!(config.validate().is_ok());
+    }
 
     #[test]
     fn file_to_core_to_speech_pipeline_runs_end_to_end() {

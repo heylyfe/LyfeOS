@@ -1400,3 +1400,15 @@ fn not_loaded_error_does_not_touch_any_process() {
     assert!(matches!(error, CoreError::ModelUnavailable(_)));
     assert_eq!(fixture.process.lock().expect("process state").kills, 0);
 }
+
+#[test]
+fn huge_server_timing_is_an_error_not_a_panic() {
+    let timings = json!({"prompt_ms": 1e300, "predicted_ms": 70.0});
+    let timings = timings.as_object().unwrap();
+    assert!(optional_duration(timings, "prompt_ms").is_err());
+    assert_eq!(
+        optional_duration(timings, "predicted_ms").unwrap(),
+        Some(Duration::from_millis(70))
+    );
+    assert_eq!(optional_duration(timings, "missing").unwrap(), None);
+}
