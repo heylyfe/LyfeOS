@@ -121,6 +121,8 @@ jobs:
             path: apps/automation
           - name: Updater
             path: apps/updater
+          - name: Recovery
+            path: apps/recovery
     defaults:
       run:
         shell: bash
