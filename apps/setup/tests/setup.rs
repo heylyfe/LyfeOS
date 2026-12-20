@@ -560,6 +560,147 @@ fn missing_launcher_is_refused() {
 }
 
 #[test]
+fn never_adopts_a_folder_it_did_not_create() {
+    let (mut setup, cat) = fixture();
+    let app = paths().app_root("storage");
+    let theirs = app.join("my-build/storage.exe");
+    setup.host.write_new(&theirs, b"own build").unwrap();
+    let err = setup
+        .plan_install(&cat, &bundle(), &["storage"])
+        .unwrap_err();
+    assert!(matches!(err, SetupError::Unsafe(_)), "{err}");
+
+    // Appearing between plan and apply: refused there too, and left alone.
+    setup.host.remove_tree(&app).unwrap();
+    let plan = setup.plan_install(&cat, &bundle(), &["storage"]).unwrap();
+    setup.host.write_new(&theirs, b"own build").unwrap();
+    let report = setup.apply(&plan, &plan.hash()).unwrap();
+    assert!(!report.ok());
+    assert_eq!(setup.host.read(&theirs).unwrap(), b"own build");
+    assert!(setup.installed().unwrap().is_empty());
+
+    // Only data kept from an earlier uninstall is fine.
+    setup.host.remove_tree(&app).unwrap();
+    setup
+        .host
+        .write_new(&app.join("data/notes.txt"), b"mine")
+        .unwrap();
+    assert!(install(&mut setup, &cat, &["storage"]).ok());
+}
+
+#[test]
+fn plans_are_rechecked_against_what_is_installed() {
+    let (mut setup, cat) = fixture();
+    assert!(install(&mut setup, &cat, &["explorer"]).ok());
+    let features = setup
+        .plan_features(&cat, "explorer", &["startup"], &[])
+        .unwrap();
+    let search = setup.plan_install(&cat, &bundle(), &["search"]).unwrap();
+    let plan = setup
+        .plan_uninstall(&cat, &["explorer", "storage"], false)
+        .unwrap();
+    assert!(setup.apply(&plan, &plan.hash()).unwrap().ok());
+    for stale in [features, search] {
+        let err = setup.apply(&stale, &stale.hash()).unwrap_err();
+        assert!(matches!(err, SetupError::StalePlan(_)), "{err}");
+    }
+    assert_eq!(names(&setup), ["setup"]);
+}
+
+#[test]
+fn components_dropped_from_a_newer_catalogue_can_still_be_removed() {
+    let (mut setup, cat) = fixture();
+    assert!(install(&mut setup, &cat, &["explorer"]).ok());
+    let plan = setup
+        .plan_features(&cat, "explorer", &["startup"], &[])
+        .unwrap();
+    assert!(setup.apply(&plan, &plan.hash()).unwrap().ok());
+    let mut newer = cat.clone();
+    newer.components.retain(|c| c.id != "explorer");
+    let plan = setup
+        .plan_features(&newer, "explorer", &[], &["startup"])
+        .unwrap();
+    assert!(setup.apply(&plan, &plan.hash()).unwrap().ok());
+    let plan = setup.plan_uninstall(&newer, &["explorer"], false).unwrap();
+    assert!(setup.apply(&plan, &plan.hash()).unwrap().ok());
+    assert_eq!(names(&setup), ["setup", "storage"]);
+}
+
+#[test]
+fn power_loss_mid_uninstall_is_finished_by_recover() {
+    for deletes in 0..12 {
+        let (mut setup, cat) = fixture();
+        assert!(install(&mut setup, &cat, &["explorer"]).ok());
+        let plan = setup
+            .plan_uninstall(&cat, &["setup", "storage", "explorer"], false)
+            .unwrap();
+        setup.host.crash_after_writes = Some(deletes);
+        setup.apply(&plan, &plan.hash()).unwrap();
+        // Reboot.
+        setup.host.crashed = false;
+        setup.host.crash_after_writes = None;
+        let report = setup.recover();
+        assert!(report.ok(), "{deletes}: {report:?}");
+        // Whatever is left is complete, and removing it again works.
+        let left = setup.installed().unwrap();
+        assert!(left.iter().all(|i| i.complete), "{left:?}");
+        let ids: Vec<&str> = left.iter().map(|i| i.name.as_str()).collect();
+        if !ids.is_empty() {
+            let plan = setup.plan_uninstall(&cat, &ids, false).unwrap();
+            assert!(setup.apply(&plan, &plan.hash()).unwrap().ok());
+        }
+        assert_clean(&setup.host);
+    }
+}
+
+#[test]
+fn torn_line_then_failed_removal_stays_readable() {
+    let (mut setup, cat) = fixture();
+    assert!(install(&mut setup, &cat, &["storage"]).ok());
+    let journal = paths().root.join(".setup/journals/storage.jsonl");
+    // A crash tore the last line of this journal.
+    setup
+        .host
+        .files
+        .get_mut(&journal)
+        .unwrap()
+        .extend_from_slice(b"{\"record\":\"inte");
+    let exe = setup
+        .host
+        .files
+        .keys()
+        .find(|p| p.ends_with("bin/storage.exe") && p.starts_with(paths().root))
+        .unwrap()
+        .clone();
+    setup.host.locked.insert(exe);
+    let plan = setup.plan_uninstall(&cat, &["storage"], false).unwrap();
+    assert!(!setup.apply(&plan, &plan.hash()).unwrap().ok());
+    // The torn line is sealed, so the journal stays readable and resumable.
+    assert!(setup
+        .installed()
+        .unwrap()
+        .iter()
+        .any(|i| i.name == "storage" && !i.complete));
+    setup.host.locked.clear();
+    assert!(setup.recover().ok());
+    assert_eq!(names(&setup), ["setup"]);
+}
+
+#[test]
+fn device_names_are_refused() {
+    for name in ["CON", "com1", "Search.", "Search "] {
+        let bad = CATALOGUE.replace("\"name\":\"Search\"", &format!("\"name\":\"{name}\""));
+        assert!(
+            matches!(
+                Catalogue::from_json(bad.as_bytes()),
+                Err(SetupError::Catalogue(_))
+            ),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn tampering_is_caught() {
     let (mut setup, cat) = fixture();
     // Payload swapped after planning.
@@ -626,6 +767,7 @@ fn plans_outside_the_user_area_are_refused() {
                 version: "1".into(),
                 actions: vec![action],
                 entry: None,
+                requires: vec![],
             }],
             remove_data: false,
             bytes: 0,

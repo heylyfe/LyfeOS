@@ -39,9 +39,12 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, String> {
 pub fn resolve(app_root: &Path) -> Result<PathBuf, String> {
     let config: LaunchConfig = read_json(&app_root.join("launch.json"))?;
     let parts: Vec<&str> = config.exe.split('/').collect();
-    if parts
-        .iter()
-        .any(|p| p.is_empty() || *p == "." || *p == ".." || p.contains(['\\', ':']))
+    // Only .exe: std runs .bat/.cmd through cmd.exe, which re-parses arguments.
+    let is_exe = config.exe.to_ascii_lowercase().ends_with(".exe");
+    if !is_exe
+        || parts
+            .iter()
+            .any(|p| p.is_empty() || *p == "." || *p == ".." || p.contains(['\\', ':']))
     {
         return Err(format!("launch.json: invalid exe path '{}'", config.exe));
     }

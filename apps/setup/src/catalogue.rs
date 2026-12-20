@@ -136,7 +136,7 @@ impl Catalogue {
             if !valid_id(&c.id) || !ids.insert(c.id.as_str()) {
                 return bad(format!("invalid or duplicate component id '{}'", c.id));
             }
-            if !valid_label(&c.name)
+            if !valid_file_name(&c.name)
                 || c.name
                     .contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|'])
             {
@@ -207,6 +207,17 @@ fn valid_id(id: &str) -> bool {
 
 fn valid_label(label: &str) -> bool {
     !label.trim().is_empty() && label.chars().count() <= 64 && !label.chars().any(char::is_control)
+}
+
+/// Usable as `<name>.lnk` on Windows.
+fn valid_file_name(name: &str) -> bool {
+    const DEVICES: [&str; 6] = ["CON", "PRN", "AUX", "NUL", "COM", "LPT"];
+    let upper = name.to_ascii_uppercase();
+    let device = DEVICES.iter().any(|d| {
+        upper == *d
+            || (upper.len() == 4 && upper.starts_with(d) && upper.as_bytes()[3].is_ascii_digit())
+    });
+    valid_label(name) && !device && !name.ends_with(['.', ' '])
 }
 
 fn valid_extension(ext: &str) -> bool {
