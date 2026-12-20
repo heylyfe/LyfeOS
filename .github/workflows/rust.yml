@@ -136,7 +136,8 @@ jobs:
               {"name": "Notifications", "path": "apps/notifications"},
               {"name": "Setup", "path": "apps/setup"},
               {"name": "Setup launcher", "path": "apps/setup/launcher"},
-              {"name": "Setup command", "path": "apps/setup/cli"}
+              {"name": "Setup command", "path": "apps/setup/cli"},
+              {"name": "Setup pack builder", "path": "apps/setup/pack"}
             ]
         run: |
           set -euo pipefail

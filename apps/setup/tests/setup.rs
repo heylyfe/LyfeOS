@@ -101,7 +101,8 @@ fn fixture() -> (Setup<FakeHost, TestReleases>, Catalogue) {
     let mut host = FakeHost::default();
     // Always there on Windows; the `Programs` folders below them may not be.
     host.create_dir_all(Path::new("/u/Local")).unwrap();
-    host.create_dir_all(Path::new("/u/Roaming/Start Menu")).unwrap();
+    host.create_dir_all(Path::new("/u/Roaming/Start Menu"))
+        .unwrap();
     add_release(
         &mut host,
         &key,
@@ -609,17 +610,16 @@ fn files_people_add_are_kept_unless_they_ask() {
     let report = setup.apply(&plan, &plan.hash()).unwrap();
     assert!(!report.ok());
     assert_eq!(
-        setup.host.read(&app.join("releases/old/release.json")).unwrap(),
+        setup
+            .host
+            .read(&app.join("releases/old/release.json"))
+            .unwrap(),
         b"?"
     );
     assert_eq!(names(&setup), ["setup"]);
 }
 
-type Snapshot = (
-    Vec<PathBuf>,
-    Vec<PathBuf>,
-    Vec<(String, Vec<String>)>,
-);
+type Snapshot = (Vec<PathBuf>, Vec<PathBuf>, Vec<(String, Vec<String>)>);
 
 /// Every file, folder and registry value, to diff before and after.
 fn snapshot(host: &FakeHost) -> Snapshot {
@@ -646,17 +646,29 @@ fn leftovers_check_install_and_uninstall_leave_nothing() {
 
     // Full install, every feature, an update and Updater temp files, then remove all.
     assert!(install(&mut setup, &cat, &["explorer", "search"]).ok());
-    for (c, f) in [("explorer", "open-with"), ("explorer", "context-menu"), ("explorer", "startup")] {
+    for (c, f) in [
+        ("explorer", "open-with"),
+        ("explorer", "context-menu"),
+        ("explorer", "startup"),
+    ] {
         if let Ok(plan) = setup.plan_features(&cat, c, &[f], &[]) {
             assert!(setup.apply(&plan, &plan.hash()).unwrap().ok());
         }
     }
     let app = paths().app_root("explorer");
-    for leftover in ["releases/abc/payload/bin/explorer.exe", "staging/x/part", ".current-1-2.tmp"] {
+    for leftover in [
+        "releases/abc/payload/bin/explorer.exe",
+        "staging/x/part",
+        ".current-1-2.tmp",
+    ] {
         setup.host.write_new(&app.join(leftover), b"u").unwrap();
     }
     let all = names(&setup);
-    let all: Vec<&str> = all.iter().map(|n| n.as_str()).filter(|n| !n.contains('.')).collect();
+    let all: Vec<&str> = all
+        .iter()
+        .map(|n| n.as_str())
+        .filter(|n| !n.contains('.'))
+        .collect();
     let plan = setup.plan_uninstall(&cat, &all, false).unwrap();
     assert!(setup.apply(&plan, &plan.hash()).unwrap().ok());
     assert_eq!(snapshot(&setup.host), before);
@@ -1119,30 +1131,42 @@ fn checker_reports_and_cleans_only_confirmed_leftovers() {
     let sz = |s: &str| RegValue::Sz(s.into());
     let h = &mut setup.host;
     // Leftovers of an Explorer that is no longer installed.
-    h.write_new(&root.join("explorer/current.json"), b"{}").unwrap();
-    h.write_new(&root.join("explorer/releases/a/release.json"), b"{}").unwrap();
-    h.write_new(&root.join("explorer/notes.txt"), b"mine").unwrap();
-    h.write_new(&paths().start_menu.join("Explorer.lnk"), b"lnk").unwrap();
+    h.write_new(&root.join("explorer/current.json"), b"{}")
+        .unwrap();
+    h.write_new(&root.join("explorer/releases/a/release.json"), b"{}")
+        .unwrap();
+    h.write_new(&root.join("explorer/notes.txt"), b"mine")
+        .unwrap();
+    h.write_new(&paths().start_menu.join("Explorer.lnk"), b"lnk")
+        .unwrap();
     h.reg_set(run, "LyfeOS.explorer.startup", &sz("x")).unwrap();
     h.reg_set(run, "Other", &sz("y")).unwrap();
     h.reg_set(zip, "LyfeOS.explorer", &sz("")).unwrap();
     h.reg_set(zip, "Other.App", &sz("")).unwrap();
     let verb = "Software\\Classes\\Directory\\shell\\LyfeOS.explorer.context-menu";
-    h.reg_set(&format!("{verb}\\command"), "", &sz("x")).unwrap();
+    h.reg_set(&format!("{verb}\\command"), "", &sz("x"))
+        .unwrap();
     // Installed Storage: an unfinished update download and damage.
-    h.write_new(&root.join("storage/staging/x/part"), b"u").unwrap();
+    h.write_new(&root.join("storage/staging/x/part"), b"u")
+        .unwrap();
     h.remove_file(&root.join("storage/launch.json")).unwrap();
     h.write_new(&root.join("readme.txt"), b"mine").unwrap();
 
     let found = setup.check(Some(&cat)).unwrap();
     let has = |f: &Finding| found.contains(f);
-    assert!(has(&Finding::LeftoverFile(root.join("explorer/current.json"))));
+    assert!(has(&Finding::LeftoverFile(
+        root.join("explorer/current.json")
+    )));
     assert!(has(&Finding::LeftoverFile(root.join("explorer/releases"))));
-    assert!(has(&Finding::LeftoverFile(paths().start_menu.join("Explorer.lnk"))));
+    assert!(has(&Finding::LeftoverFile(
+        paths().start_menu.join("Explorer.lnk")
+    )));
     assert!(has(&Finding::UserFiles(root.join("explorer/notes.txt"))));
     assert!(has(&Finding::UserFiles(root.join("readme.txt"))));
     assert!(has(&Finding::UpdaterTemp(root.join("storage/staging"))));
-    assert!(found.iter().any(|f| matches!(f, Finding::Broken(b) if b.name == "storage")));
+    assert!(found
+        .iter()
+        .any(|f| matches!(f, Finding::Broken(b) if b.name == "storage")));
     let regs: Vec<_> = found
         .iter()
         .filter_map(|f| match f {

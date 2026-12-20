@@ -59,13 +59,15 @@ Per user, no admin rights:
 ```text
 %LOCALAPPDATA%\Programs\LyfeOS\
   .setup\journals\<unit>.jsonl         one journal per component or feature
+  .setup\parents                       `Programs` folders Setup created, removed with the last unit
   <id>\                                apps/updater Layout root
     current.json                       {"format":"app-current-v1","release":"<release id>"}
     launch.exe                         stable launcher (copied from the signed setup release)
     launch.json                        {"exe":"bin/<app>.exe"}
     releases\<release id>\release.json
     releases\<release id>\payload\...
-    data\                              user data; never removed unless asked
+    staging\, .current-*.tmp           the Updater's temp files
+    data\, anything else               user data and files people put here; kept unless asked
 %APPDATA%\Microsoft\Windows\Start Menu\Programs\LyfeOS\<Name>.lnk
 HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\LyfeOS    (Apps & Features)
 ```
@@ -95,13 +97,61 @@ It does not re-verify payload hashes on every start (that would read the whole a
 One append-only JSON-lines journal per unit. Records: `begin` (version, plan hash, main exe), one `intent` per change (written and flushed before the change; registry intents carry the previous value and the keys the write creates), `commit` (only after verification), `removing`.
 
 - Things that already existed with the right content are skipped and never journalled, so undo cannot remove what Setup did not create.
-- Undo replays intents in reverse: delete created files and shortcuts, restore previous registry values or delete new ones, delete created keys if empty, remove created folders if empty. A component's root is emptied except `data` (also removing any newer releases the Updater added), unless the user ticked "also remove my data".
+- Undo replays intents in reverse: delete created files and shortcuts, restore previous registry values or delete new ones, delete created keys if empty, remove created folders if empty (also a `%LOCALAPPDATA%\Programs` folder Setup had to create). In a component's root it deletes only what Setup and the Updater own: `releases` (also newer releases the Updater added), `staging`, `current.json`, its temp pointers, `launch.exe`, `launch.json`. `data` and any file people put there stay, and so does the folder if anything is left, unless the user ticked "remove the folder and everything in it" (`Plan::remove_data`). `Setup::kept_files(&plan)` lists what stays, so the UI can show it before asking.
+- Install never adopts Setup's or the Updater's own names left in an app folder (`releases`, `current.json`...): planning refuses and points to the checker. Files people put there do not block an install.
 - After undo, every intent is re-checked. The journal is deleted only when all of it verified; otherwise it stays and the removal can be repeated.
 - A failed install rolls back that unit and every unit the same plan installed before it.
 
 ## Interrupted install
 
 A crash or power loss leaves a journal without `commit`, or with `removing`. Every later plan refuses with `NeedsRecovery` until `recover` runs (the installer runs it at start). `recover` rolls back every unit of an interrupted install plan, including its already-committed units, and finishes interrupted removals. A torn last journal line (power lost mid-append) is ignored, since its change never started. Damage anywhere else is reported as `JournalCorrupt` and nothing is guessed. Tests cut power after each of the first 12 file writes and check the machine comes back clean.
+
+## Smooth install and uninstall
+
+What we took from the per-user installers people like (no code copied):
+
+| From | Idea | In Setup |
+|---|---|---|
+| Squirrel / Velopack | one click, no admin prompt, `%LOCALAPPDATA%`, a stub exe that starts the current version, app opens after install | `asInvoker` setup.exe, stable `launch.exe`, "Open X now?" |
+| Scoop | per-user, a `persist` folder that survives uninstall, `--purge` to delete it | `data` and people's files kept; `--remove-folder` deletes them |
+| winget | `repair`, progress bars, `--silent` | `setup repair`, progress bar, `--yes` |
+
+- Review first: `Plan::describe()` gives one plain line per step ("Install Explorer 1.0.0 (4.2 MB, 12 files, Start menu shortcut)"), then the disk space, then one question.
+- Progress: `apply_with` calls back after every step with the phase (installing, removing, undoing), the app and done/total.
+- Cancel: returning `false` from that callback while installing rolls back everything the plan wrote (`Report.cancelled`). Removals always finish.
+- Interrupted (crash, power cut, window closed): the next start runs `recover`, which removes the half-written install and returns `Report.interrupted`; setup.exe then offers "Finish installing now?".
+- Repair: `verify()` re-checks installed apps (the Updater checks the release files, so its updates are not damage); `plan_repair` removes and reinstalls only the damaged ones from the media, keeping data and features.
+- Uninstall needs no media: `load_installed_catalogue` reads the catalogue from the installed Setup.
+- Errors say what happened and what to do ("not enough disk space: needs 5.0 MB, only 1.0 MB free").
+- No leftovers: the test `leftovers_check_install_and_uninstall_leave_nothing` snapshots every file, folder and registry value, then installs everything with every feature, adds an Updater update and temp files, uninstalls, and requires the exact same snapshot. It does the same after a failed install and after cancelling at three different points.
+
+Sources: [Velopack installer](https://docs.velopack.io/packaging/installer), [Scoop persistent data](https://github.com/ScoopInstaller/Scoop/wiki/Persistent-data), [winget repair](https://learn.microsoft.com/windows/package-manager/winget/repair), [winget uninstall](https://learn.microsoft.com/windows/package-manager/winget/uninstall).
+
+## Checker
+
+`Setup::check(catalogue)` reports and changes nothing. It finds:
+
+- unfinished installs or removals;
+- damaged installed apps (missing or changed files, shortcuts, registry values): fix with repair;
+- leftovers: Setup's or the Updater's files in folders of apps that are no longer installed, shortcuts and registry values (verbs, ProgIDs, `OpenWithProgids` entries, `Run` values, the Apps & Features entry) of apps or features that are not installed;
+- unfinished Updater downloads (`staging`, temp pointers) in installed apps: reported only, the Updater clears them;
+- files people put in LyfeOS folders: reported as kept, never touched.
+
+`Setup::clean(seen, catalogue)` is the separate, confirmed step: it fixes only fixable findings the user was shown that a fresh check still finds (so nothing that appeared after they looked), deletes registry keys only when empty and named `LyfeOS...`, and re-checks afterwards.
+
+## setup.exe
+
+`apps/setup/cli`, a console front end over this library (a windowed UI comes later).
+
+- Double-click from the pack: a numbered app picker (Enter = all), the review, one question, a progress bar, "Open X now?". `setup install explorer --yes` for scripts.
+- `uninstall [apps] [--remove-folder]`, `features <app> --on/--off`, `repair`, `check [--clean]`, `list`. Apps & Features "Uninstall" runs `setup uninstall` through the launcher.
+- No admin prompt: `build.rs` embeds `setup.exe.manifest` (`asInvoker`, UTF-8, long paths) on MSVC builds, because Windows otherwise asks for admin for exes named like installers.
+- One at a time: a lock file in `%TEMP%` opened exclusively with delete-on-close, so it never stays behind.
+- Ctrl+C during an install cancels and rolls back; closing the window ends Setup and the next start tidies up.
+- Removing or repairing Setup itself: the installed setup.exe copies itself to `%TEMP%`, continues from there, and that copy deletes itself when done.
+- The release-signing public key is compiled in from `LYFEOS_RELEASE_KEY` (see PACK.md); without it setup.exe refuses to run.
+
+The one-installer pack is designed in [PACK.md](PACK.md).
 
 ## Shell integration
 
@@ -134,7 +184,7 @@ No upstream installer code is copied or forked. Dependencies with versions and l
 
 ## Test plan
 
-Linux (`cargo test`: 22 Setup tests against `FakeHost` and the real Updater verifier, plus 3 launcher tests that run the real `launch` binary):
+Linux (`cargo test`: 30 Setup tests against `FakeHost` and the real Updater verifier, plus 3 launcher tests that run the real `launch` binary):
 
 - dependency closure, order, cycles, unknown ids, hostile catalogue paths and targets;
 - plan writes nothing; wrong or other plan's hash refused; install verified; shell integration off by default;
@@ -147,8 +197,10 @@ Linux (`cargo test`: 22 Setup tests against `FakeHost` and the real Updater veri
 - power loss after each of the first 12 writes, then `recover`: clean, and install works again;
 - torn journal line ignored; corruption refused;
 - swapped payload, edited catalogue, foreign signature: refused;
-- steps outside the user area refused.
-- bug-hunt regressions: an existing app folder with files Setup did not create is never adopted (its undo would delete them); plans are re-checked at apply against what is installed; components dropped from a newer catalogue can still be removed; power loss after each of the first 12 deletes of an uninstall, then `recover`; a torn journal line followed by a failed removal stays readable; Windows device names refused as shortcut names; the launcher refuses `.bat`/`.cmd` targets.
+- steps outside the user area refused;
+- round 4: plain review lines and progress, rollback progress, finish after an interruption, repair restores damage and keeps data, uninstall without media, a missing media file caught before writing, files people add kept unless "remove the folder", cancel at three points, the leftovers snapshot test, checker report plus confirmed cleanup that skips anything new;
+- setup.exe: argument parsing and the picker (2 tests); pack builder: signs a payload the real Updater verifier accepts (1 test).
+- bug-hunt regressions: Setup's own leftover names in an app folder are never adopted; plans are re-checked at apply against what is installed; components dropped from a newer catalogue can still be removed; power loss after each of the first 12 deletes of an uninstall, then `recover`; a torn journal line followed by a failed removal stays readable; Windows device names refused as shortcut names; the launcher refuses `.bat`/`.cmd` targets.
 
 Windows: compile and clippy for `x86_64-pc-windows-msvc` only. Runtime checks are in OWNER-TEST.md.
 
@@ -156,8 +208,9 @@ Windows: compile and clippy for `x86_64-pc-windows-msvc` only. Runtime checks ar
 
 - A running app pinned from the taskbar pins the release exe, not the launcher; it needs an AppUserModelID with a relaunch command pointing at `launch.exe` (app-side work).
 - Shell-verb and shortcut icons show the launcher's icon until the launcher gets per-app icons.
-- The future `setup.exe` must embed an `asInvoker` manifest: Windows' installer-detection heuristic otherwise asks for admin rights for exes named like installers.
-- Uninstalling Setup itself from a running `setup.exe` cannot delete that exe; the front-end must copy itself to `%TEMP%` and run from there.
+- The manifest embedding, Ctrl+C, the `%TEMP%` copy and its self-delete are compiled for Windows but not run yet (OWNER-TEST.md).
+- setup.exe is a console app for now; a windowed picker with the design system comes later.
+- Apps keep their settings in `<id>\data`; apps that also write to `%APPDATA%\LyfeOS\<App>` (Search does) are not cleaned by uninstall yet. Next: a catalogue `data` list limited to `%APPDATA%\LyfeOS` and `%LOCALAPPDATA%\LyfeOS`, removed only with "remove the folder".
 - Data a component keeps outside its own `data` folder is not removed by "also remove my data". Data kept when an app was removed on its own is not cleaned by a later full uninstall.
 - `EstimatedSize` is not set in Apps & Features.
 - `SystemHost` reads only REG_SZ and REG_DWORD values (REG_EXPAND_SZ is read unexpanded and refused); any other type already at a name Setup writes fails safely.

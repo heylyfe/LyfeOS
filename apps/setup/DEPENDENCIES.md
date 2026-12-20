@@ -119,3 +119,5 @@ No GPL, LGPL-only or AGPL code. `r-efi` is offered under MIT OR Apache-2.0 OR LG
 | `zerovec` | 0.11.9 | Unicode-3.0 | crates.io |
 | `zerovec-derive` | 0.11.7 | Unicode-3.0 | crates.io |
 | `zmij` | 1.0.23 | MIT | crates.io |
+
+`apps/setup/pack` (the `pack` build tool, runs on the build machine and is never shipped): `updater-core` (in-repo), `ed25519-dalek` 2.2 (BSD-3-Clause, signing), `rand_core` 0.6 with `getrandom` (key generation), `semver` 1.0, `serde_json` 1.0, `sha2` 0.10, `hex` 0.4 (MIT OR Apache-2.0); dev only `tempfile`. Its own `Cargo.lock` is its exact SBOM.

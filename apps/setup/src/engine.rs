@@ -1096,14 +1096,19 @@ impl<H: Host, R: Releases> Setup<H, R> {
                 let made = String::from_utf8_lossy(&text)
                     .lines()
                     .map(PathBuf::from)
-                    .filter(|p| check_action(&self.paths, &Action::CreateDir { path: p.clone() }).is_ok())
+                    .filter(|p| {
+                        check_action(&self.paths, &Action::CreateDir { path: p.clone() }).is_ok()
+                    })
                     .collect();
                 let _ = self.host.remove_file(&parents);
                 made
             };
-            for dir in [journals.parent().unwrap().to_path_buf(), self.paths.root.clone()]
-                .into_iter()
-                .chain(made)
+            for dir in [
+                journals.parent().unwrap().to_path_buf(),
+                self.paths.root.clone(),
+            ]
+            .into_iter()
+            .chain(made)
             {
                 let _ = self.host.remove_dir_if_empty(&dir);
             }
@@ -1191,10 +1196,9 @@ impl<H: Host, R: Releases> Setup<H, R> {
             }
             Action::AppRoot { path } => {
                 !self.host.exists(path)
-                    || self
-                        .host
-                        .list_dir(path)
-                        .is_ok_and(|children| children.iter().all(|c| !remove_data && !owned_name(c)))
+                    || self.host.list_dir(path).is_ok_and(|children| {
+                        children.iter().all(|c| !remove_data && !owned_name(c))
+                    })
             }
         };
         (!ok).then(|| format!("still present after removal: {action:?}"))

@@ -57,7 +57,10 @@ impl Finding {
                 format!("Leftover setting: HKCU\\{key} {name}")
             }
             Finding::UpdaterTemp(p) => {
-                format!("Unfinished update download (the Updater clears it): {}", p.display())
+                format!(
+                    "Unfinished update download (the Updater clears it): {}",
+                    p.display()
+                )
             }
             Finding::UserFiles(p) => format!("Your files, kept: {}", p.display()),
         }
@@ -188,9 +191,9 @@ impl<H: Host, R: Releases> Setup<H, R> {
                         // Our own keys (named LyfeOS...) go once empty; shared ones stay.
                         let parts: Vec<&str> = key.split('\\').collect();
                         match parts.iter().position(|p| p.starts_with("LyfeOS")) {
-                            Some(i) => (i + 1..=parts.len())
-                                .rev()
-                                .try_for_each(|n| self.host.reg_delete_key_if_empty(&parts[..n].join("\\"))),
+                            Some(i) => (i + 1..=parts.len()).rev().try_for_each(|n| {
+                                self.host.reg_delete_key_if_empty(&parts[..n].join("\\"))
+                            }),
                             None => Ok(()),
                         }
                     });
