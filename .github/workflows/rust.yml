@@ -28,6 +28,7 @@ on:
       - "apps/**"
       - "services/**"
       - "crates/**"
+      - "tests/**"
       - ".github/workflows/rust.yml"
   workflow_dispatch:
     inputs:
@@ -129,7 +130,8 @@ jobs:
               {"name": "Audio", "path": "apps/audio"},
               {"name": "Network diagnostics", "path": "apps/network"},
               {"name": "Sandbox core", "path": "apps/sandbox"},
-              {"name": "Workspaces", "path": "apps/workspaces"}
+              {"name": "Workspaces", "path": "apps/workspaces"},
+              {"name": "Cross-crate smoke test", "path": "tests/cross-crate-smoke"}
             ]
         run: |
           set -euo pipefail
