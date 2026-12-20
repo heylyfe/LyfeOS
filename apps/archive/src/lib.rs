@@ -1,0 +1,125 @@
+//! Safe archive extraction and integrity checking.
+//!
+//! Supports zip (stored/deflate), tar, tar.gz, and 7z. The security model:
+//!
+//! * **Path traversal**: every entry name is validated before anything is
+//!   written. Absolute paths, `..` components, drive/UNC syntax, `:` (NTFS
+//!   alternate data streams), and NUL bytes are rejected.
+//! * **Symlink escape**: link entries (symlinks, hardlinks, reparse points)
+//!   are never created. Pre-existing symlinks inside the destination are
+//!   refused, and canonical paths are checked to stay inside the destination.
+//! * **Destination validation**: the destination must be a directory and must
+//!   not itself be a symlink.
+//! * **Safe overwrite**: existing files cause an error by default; `Skip` and
+//!   `Replace` are opt-in, and `Replace` still refuses symlinks and
+//!   non-regular files.
+//! * **Zip bombs**: configurable caps on entry count, per-entry size, total
+//!   size, and compression ratio are enforced while streaming.
+//! * **Corrupt archives**: malformed input maps to clear
+//!   [`ArchiveError`] variants; CRC/checksum failures are detected.
+//! * **Never execute**: this crate only writes file *data*. On Unix,
+//!   extracted files are created with mode 0644 (directories 0755),
+//!   regardless of archived permissions, so nothing extracted is executable.
+//!   There is no API that runs extracted content.
+//! * **Streaming**: entries are copied in 64 KiB chunks; whole archives and
+//!   entries are never buffered in memory.
+
+mod dest;
+mod error;
+mod extract;
+mod integrity;
+mod options;
+mod path;
+
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
+
+pub use error::ArchiveError;
+pub use integrity::{sha256_file, verify_archive_digest};
+pub use options::{
+    EntryReport, ExtractionLimits, ExtractionOptions, ExtractionReport, OverwriteBehavior,
+    SkipReason, SkippedEntry, SymlinkPolicy,
+};
+
+use dest::Destination;
+use extract::Extractor;
+
+/// Recognised archive formats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchiveFormat {
+    Zip,
+    Tar,
+    TarGz,
+    SevenZ,
+}
+
+impl ArchiveFormat {
+    pub fn name(self) -> &'static str {
+        match self {
+            ArchiveFormat::Zip => "zip",
+            ArchiveFormat::Tar => "tar",
+            ArchiveFormat::TarGz => "tar.gz",
+            ArchiveFormat::SevenZ => "7z",
+        }
+    }
+}
+
+/// Detects the archive format from magic bytes (not the file extension).
+pub fn detect_format(path: &Path) -> Result<ArchiveFormat, ArchiveError> {
+    let mut file = File::open(path)?;
+    let mut buf = [0u8; 512];
+    let mut read = 0usize;
+    while read < buf.len() {
+        match file.read(&mut buf[read..]) {
+            Ok(0) => break,
+            Ok(n) => read += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(ArchiveError::Io(e)),
+        }
+    }
+    let head = &buf[..read];
+    if head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06") || head.starts_with(b"PK\x07\x08") {
+        return Ok(ArchiveFormat::Zip);
+    }
+    if head.starts_with(&[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]) {
+        return Ok(ArchiveFormat::SevenZ);
+    }
+    if head.starts_with(&[0x1F, 0x8B]) {
+        return Ok(ArchiveFormat::TarGz);
+    }
+    if head.len() >= 262 && &head[257..262] == b"ustar" {
+        return Ok(ArchiveFormat::Tar);
+    }
+    Err(ArchiveError::UnknownFormat(path.to_path_buf()))
+}
+
+/// Extracts an archive into `dest_dir` according to `options`.
+///
+/// The whole archive is validated before the first byte is written, so a
+/// hostile entry name aborts with nothing extracted. On success, returns a
+/// report with the archive SHA-256 and per-entry SHA-256 digests.
+pub fn extract_archive(
+    archive_path: &Path,
+    dest_dir: &Path,
+    options: &ExtractionOptions,
+) -> Result<ExtractionReport, ArchiveError> {
+    let format = detect_format(archive_path)?;
+    let archive_sha256 = sha256_file(archive_path)?;
+    let dest = Destination::new(dest_dir)?;
+    let mut extractor = Extractor::new(&dest, options);
+    match format {
+        ArchiveFormat::Zip => extract::zip::extract(archive_path, options, &mut extractor)?,
+        ArchiveFormat::Tar => extract::tar::extract_tar(archive_path, options, &mut extractor)?,
+        ArchiveFormat::TarGz => {
+            extract::tar::extract_tar_gz(archive_path, options, &mut extractor)?
+        }
+        ArchiveFormat::SevenZ => extract::sevenz::extract(archive_path, options, &mut extractor)?,
+    }
+    Ok(ExtractionReport {
+        archive_sha256,
+        entries: std::mem::take(&mut extractor.entries),
+        skipped: std::mem::take(&mut extractor.skipped),
+        total_bytes_written: extractor.total_bytes,
+    })
+}

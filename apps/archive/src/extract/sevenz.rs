@@ -1,0 +1,146 @@
+//! 7z backend (LZMA/LZMA2 and copy codecs, via the pure-Rust sevenz-rust
+//! crate). Encrypted archives, BCJ2 and other unsupported codecs are rejected
+//! with clear errors.
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::path::Path;
+
+use sevenz_rust::{Password, SevenZArchiveEntry, SevenZReader};
+
+use super::{plan_entries, Extractor, PlannedEntry, RawEntry};
+use crate::error::ArchiveError;
+use crate::options::ExtractionOptions;
+
+const FORMAT: &str = "7z";
+
+/// Windows FILE_ATTRIBUTE_REPARSE_POINT: symlinks and other reparse points.
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+
+fn map_sevenz_error(e: sevenz_rust::Error, entry: &str) -> ArchiveError {
+    use sevenz_rust::Error as E;
+    match e {
+        E::ChecksumVerificationFailed => ArchiveError::ChecksumMismatch {
+            entry: entry.to_string(),
+        },
+        E::UnsupportedCompressionMethod(method) => ArchiveError::UnsupportedCompression {
+            format: FORMAT,
+            method,
+        },
+        E::PasswordRequired | E::MaybeBadPassword(_) => ArchiveError::Encrypted { format: FORMAT },
+        E::Io(io, msg) => match io.kind() {
+            std::io::ErrorKind::InvalidData | std::io::ErrorKind::UnexpectedEof => {
+                ArchiveError::corrupt(FORMAT, format!("{msg}: {io}"))
+            }
+            _ => ArchiveError::Io(io),
+        },
+        E::MaxMemLimited { max_kb, actaul_kb } => ArchiveError::LimitExceeded {
+            limit: "7z decoder memory (KiB)",
+            limit_value: max_kb as u64,
+            actual: actaul_kb as u64,
+        },
+        E::Unsupported(msg) | E::Other(msg) => {
+            let lower = msg.to_ascii_lowercase();
+            if lower.contains("encrypt") || lower.contains("password") || lower.contains("aes") {
+                ArchiveError::Encrypted { format: FORMAT }
+            } else {
+                ArchiveError::UnsupportedFeature {
+                    format: FORMAT,
+                    detail: msg.into_owned(),
+                }
+            }
+        }
+        other => ArchiveError::corrupt(FORMAT, other.to_string()),
+    }
+}
+
+/// Maps a streaming read failure, unwrapping sevenz-rust's CRC error which is
+/// carried inside an `io::Error`.
+fn map_sevenz_read_error(e: std::io::Error, entry: &str) -> ArchiveError {
+    if let Some(inner) = e.get_ref() {
+        if let Some(sevenz_err) = inner.downcast_ref::<sevenz_rust::Error>() {
+            if matches!(sevenz_err, sevenz_rust::Error::ChecksumVerificationFailed) {
+                return ArchiveError::ChecksumMismatch {
+                    entry: entry.to_string(),
+                };
+            }
+        }
+    }
+    match e.kind() {
+        std::io::ErrorKind::InvalidData | std::io::ErrorKind::UnexpectedEof => {
+            ArchiveError::corrupt(FORMAT, e.to_string())
+        }
+        _ => ArchiveError::Io(e),
+    }
+}
+
+fn raw_entry(entry: &SevenZArchiveEntry) -> RawEntry {
+    let is_link = entry.has_windows_attributes
+        && entry.windows_attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+    RawEntry {
+        name: entry.name.clone(),
+        is_dir: entry.is_directory,
+        is_link,
+        is_special: false,
+        is_anti_item: entry.is_anti_item,
+        declared_size: if entry.is_directory { 0 } else { entry.size },
+        compressed_size: Some(entry.compressed_size),
+    }
+}
+
+pub(crate) fn extract(
+    path: &Path,
+    options: &ExtractionOptions,
+    extractor: &mut Extractor<'_>,
+) -> Result<(), ArchiveError> {
+    // Pass 1: validate every entry name before writing anything.
+    let plan = {
+        let file = File::open(path)?;
+        let len = file.metadata()?.len();
+        let reader = SevenZReader::new(file, len, Password::empty())
+            .map_err(|e| map_sevenz_error(e, ""))?;
+        let raw: Vec<RawEntry> = reader.archive().files.iter().map(raw_entry).collect();
+        plan_entries(raw, options)?
+    };
+
+    // Pass 2: decode and stream. Entries are matched to the validated plan by
+    // name; solid blocks are decoded sequentially by the library.
+    let plan_by_name: HashMap<&str, &PlannedEntry> = plan
+        .iter()
+        .map(|p| (p.name.as_str(), p))
+        .collect();
+    let file = File::open(path)?;
+    let len = file.metadata()?.len();
+    let mut reader =
+        SevenZReader::new(file, len, Password::empty()).map_err(|e| map_sevenz_error(e, ""))?;
+
+    let mut failure: Option<ArchiveError> = None;
+    let mut current_entry = String::new();
+    let decode_result = reader.for_each_entries(|entry, data| {
+        current_entry = entry.name.clone();
+        let planned = match plan_by_name.get(entry.name.as_str()) {
+            Some(p) => *p,
+            None => {
+                failure = Some(ArchiveError::corrupt(
+                    FORMAT,
+                    "archive changed between validation and extraction",
+                ));
+                return Ok(false);
+            }
+        };
+        match extractor.apply(planned, data, &map_sevenz_read_error) {
+            Ok(()) => Ok(true),
+            Err(e) => {
+                failure = Some(e);
+                Ok(false)
+            }
+        }
+    });
+    if let Err(e) = decode_result {
+        return Err(map_sevenz_error(e, &current_entry));
+    }
+    if let Some(e) = failure {
+        return Err(e);
+    }
+    Ok(())
+}
