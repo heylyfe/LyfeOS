@@ -7,7 +7,7 @@
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
-## Status of every open PR (sixth pass, 2026-12-20)
+## Status of every open PR (sixth pass, 2026-12-20, vibe/main at `16ac8b0`)
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
@@ -128,7 +128,7 @@ Commit `987bb77` adds the Updater swap backend and Clipboard config to the CI ma
 | 38 | PR #43 update / PR #45 | `claude/project-thread-bkmuao` | `6063975` | `bfdba49` | Settings `reset_to_default`, Recovery repair of invalid settings through it |
 | 39 | PR #44 | `vibe/terminal-core-69c7a8` | `d40dfd1` | `aad2ce8` | `apps/terminal` (C++17, CMake), `docs/terminal/DESIGN.md`, `.github/workflows/terminal.yml` |
 
-Commit `717a42c` fixes the Recovery build (conflict 14) and `31445b9` fixes the Terminal MSVC script (conflict 15). The PR #43 update adds commits to `apps/settings` (owned by PR #33/#38): it was based on vibe/main, so it merged cleanly.
+Commit `717a42c` fixes the Recovery build (conflict 14); `31445b9` and `16ac8b0` fix the Terminal MSVC build (conflict 15). The PR #43 update adds commits to `apps/settings` (owned by PR #33/#38): it was based on vibe/main, so it merged cleanly.
 
 In the first pass, PR #25, Clipboard and Preview were requested after the first merges were done, so they were merged on top instead of rewriting history. They touch only their own folders (plus one line in `docs/THIRD_PARTY.md`), so the order makes no difference to the result.
 
@@ -155,7 +155,7 @@ The JARVIS Core merged is PR #13 head **`409a001`**. If the Core chat pushes its
 13. **PR #39 vs PR #34** (Automation core). PR #39 carries a cherry-picked copy of the Automation core (`3c37182`, same patch as PR #34's `4fcadc1`); its parent tree matches vibe/main exactly. Kept the vibe/main copy and applied only `a54b718` (merge commit `0931f3e`). `docs/THIRD_PARTY.md`: kept every section and appended the Automation dependency review.
 14. **PR #40 `docs/ARCHITECTURE.md`**: kept both the Sandbox design link and the JARVIS Core prototype section. **PR #43 `rust.yml`**: kept every matrix entry from both sides and added Audio and Network. **PR #43 build fix** (`717a42c`): PR #43 was written before PR #38 changed Settings, so on vibe/main its `Cargo.lock` was stale and `SettingValue::StringList` was not handled. Added `Value::TextList` to Recovery's value model, mapped it both ways with a round-trip test, and refreshed `apps/recovery/Cargo.lock` (adds only the `clipboard-config` and `design-tokens` path crates). Recovery tests pass with default and no features.
 
-15. **PR #44 MSVC check** (`31445b9`). PR #44's own CI failed before compiling anything: `msvc-compile-check.bat` hard-codes the `Visual Studio 17 2022` CMake generator, and the `windows-latest` runner no longer has Visual Studio 2022 ("could not find any instance of Visual Studio"). Its Linux job passed. Since the failure is the runner, not the code, it was merged and the script fixed on vibe/main: without `-G`, CMake picks the newest Visual Studio on the runner. Terminal is C++, so it is not in the Rust matrix; its own `terminal.yml` (Linux CMake tests and the MSVC job) runs on vibe/main pushes that touch `apps/terminal`. The README and design doc still say Visual Studio 2022; any recent Visual Studio works.
+15. **PR #44 MSVC check** (`31445b9`). PR #44's own CI failed before compiling anything: `msvc-compile-check.bat` hard-codes the `Visual Studio 17 2022` CMake generator, and the `windows-latest` runner no longer has Visual Studio 2022 ("could not find any instance of Visual Studio"). Its Linux job passed. It was merged and fixed on vibe/main in two steps. `31445b9` drops `-G` so CMake picks the newest Visual Studio on the runner (Visual Studio 18 2026). That exposed a real build error: the tests use UTF-8 string literals, and MSVC on the runner's code page 1252 turned warning C4566 into an error under `/WX`. `16ac8b0` adds `/utf-8` to every MSVC target in `apps/terminal/CMakeLists.txt`, since the core treats all strings as UTF-8. PR #44 needs the same two fixes before it can go green on its own. Terminal is C++, so it is not in the Rust matrix; its own `terminal.yml` (Linux CMake tests and the MSVC job) runs on vibe/main pushes that touch `apps/terminal`. The README and design doc still say Visual Studio 2022; any recent Visual Studio works.
 
 ## Changes made only on vibe/main
 
@@ -195,6 +195,10 @@ Every crate that builds on Linux passed `cargo test --locked`: design tokens, Ar
 | [50646453717](https://github.com/heylyfe/LyfeOS/actions/runs/50646453717) | `78d4b08` | Third pass final (Preview back at `4f643de`): all 16 crate jobs and the hygiene job passed |
 | [50647618363](https://github.com/heylyfe/LyfeOS/actions/runs/50647618363) | `e6dc66c` | Fourth pass (PR #33, #34, #35, #36): all 20 crate jobs and the hygiene job passed. PR #35's own `resource-engine-jarvis` workflow also passed on vibe/main ([run 50647618317](https://github.com/heylyfe/LyfeOS/actions/runs/50647618317)) |
 | [50648840361](https://github.com/heylyfe/LyfeOS/actions/runs/50648840361) | `987bb77` | Fifth pass (PR #38 de-duplicated, PR #37): all 22 crate jobs and the hygiene job passed |
+| [50650296638](https://github.com/heylyfe/LyfeOS/actions/runs/50650296638) | `717a42c` | Sixth pass (PR #39 to #43 plus the Recovery fix): all 25 crate jobs and the hygiene job passed |
+| [50650636164](https://github.com/heylyfe/LyfeOS/actions/runs/50650636164) | `31445b9` | Rust after PR #43 update/#45 and PR #44: all 25 crate jobs and the hygiene job passed |
+| [50650636132](https://github.com/heylyfe/LyfeOS/actions/runs/50650636132) (Terminal) | `31445b9` | Linux tests passed; MSVC failed on C4566 (UTF-8 literals), fixed next |
+| [50650916627](https://github.com/heylyfe/LyfeOS/actions/runs/50650916627) (Terminal) | `16ac8b0` | Linux CMake tests and MSVC build and tests (Visual Studio 18 2026) passed |
 
 `rustfmt` and `clippy -D warnings` are report-only. In the `92ec409` run, rustfmt reported differences in Archive, Design tokens, Explorer, JARVIS Core, Search, Storage and all three Voice crates; clippy reported lints in Archive, Design tokens, Explorer, Search, Storage and all three Voice crates. Clipboard, Preview and the bridge are clean.
 
