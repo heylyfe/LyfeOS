@@ -1,0 +1,220 @@
+# JARVIS Core verification
+
+Code-state checks: 2026-12-20 UTC. Branch: `vibe/jarvis-7c32a2`, targeting draft PR #13. The change set is based on `e6c954c675d8f547aa5bcb0ab98337b929d7b5b6` and preserves the earlier resource-accounting, cleanup and hierarchical-escalation work.
+
+Evidence is separated below into scripted/unit tests, real Linux CPU inference, compile-only Windows checks and unverified behavior. No result from one category is presented as evidence for another.
+
+## Environment
+
+- Linux x86_64 sandbox, kernel `6.18.62`; 5 available CPUs, 6,359,326,720 bytes of RAM and no swap. This is not the owner PC.
+- `rustc 1.100.1 (20ddd0171 2026-11-25)`, LLVM 23.1.5.
+- `cargo 1.100.1 (3acc79c0c 2026-11-05)`.
+- Installed Rust targets are exactly `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-msvc`.
+- Windows checks are cross-target compile/lint evidence only. No Windows executable was run and no Windows runtime result is claimed.
+- Owner-approved real-inference assets were placed only in ignored `apps/jarvis/target/real-inference/`. Core and the tests perform no automatic download. Model weights, runtime binaries, generated keys and logs are not committed.
+
+## Automated checks
+
+Run from `apps/jarvis` against the final change set:
+
+| Command | Actual result |
+|---|---|
+| `cargo test --all-targets --locked` | **103 passed; 0 failed; 1 ignored.** The ignored test is the explicitly enabled real-inference test. |
+| `RUSTFLAGS='-D warnings' cargo check --all-targets --locked` | Passed with warnings denied. |
+| `cargo clippy --all-targets --locked -- -D warnings` | Passed with warnings denied. |
+| `cargo build --release --locked --bins` | Passed for `jarvis`, `jarvis-bench` and `jarvis-inference-bench`. |
+| `RUSTFLAGS='-D warnings' cargo check --all-targets --locked --target x86_64-pc-windows-msvc` | Passed; compile-only. |
+| `cargo clippy --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings` | Passed; compile-only. |
+| `git diff --check` | Passed. |
+
+The 103 normally running tests comprise:
+
+| Target | Passed |
+|---|---:|
+| `src/lib.rs` unit tests | 27 |
+| `tests/core_flow.rs` | 12 |
+| `tests/escalation.rs` | 14 |
+| `tests/memory.rs` | 8 |
+| `tests/model_resource.rs` | 15 |
+| `tests/process_memory.rs` | 4 |
+| `tests/resource_usage.rs` | 6 |
+| `tests/security.rs` | 7 |
+| `tests/tool_runtime.rs` | 4 |
+| `tests/voice_context.rs` | 6 |
+
+`tests/real_inference.rs` is ignored during this normal run and was then executed explicitly with real assets as documented below.
+
+Targeted rustfmt was applied to touched Rust files and unrelated formatting-only hunks were reverted. A clean crate-wide `cargo fmt --all -- --check` result is not claimed because the original crate has pre-existing formatting differences.
+
+### Unit and integration evidence
+
+The normal tests use scripted providers, synthetic resource samples, explicit process/HTTP test doubles, disposable local files and mock application adapters. They cover:
+
+- Deterministic English/French routing, scoped metadata/folder operations, approval/denial/expiry/revalidation, disabled launch, honest unverified receipts, shell/destructive refusal, unavailable adapters, traversal/parent/link rejection, prompt-injection containment, bounded audit/context and strict model JSON/arguments.
+- Model self-approval prevention, independent policy enforcement, budgets, specialist-first eviction, pressure, reload cooldown, final/partial voice transcripts, mock TTS and audio validation.
+- Explicit opt-in memory, no conversation persistence, monotonic IDs, full-store refusal, reload/deletion, corrupt/versioned input rejection, rollback, bounded untrusted context, audit redaction and Unix `0600` permissions.
+- Cooperative tool timeout, ignored-cancellation uncertainty and parent-cancellation distinction.
+- Primary-to-specialist routing, bounded context handoff, specialist release and return to primary, failed-load/inference fallback, resource refusal, gaming refusal, cooldown, cancellation, cleanup failure and forbidden specialist-to-specialist escalation.
+- A single intent `type` enum with escalation/tool authority restrictions, plus exactly one schema-constrained repair for a known intent missing a required field. Two malformed responses fail closed after two completion requests; both requests remain in telemetry.
+- Voice-session JSON acceptance of `unknown`/`en`/`fr` and rejection of `auto`. Rejected partial, unknown-language, bad-confidence and bad-timestamp transcripts cause no Search call, launch call, audit event or conversation-context change.
+- Default 4 GiB resident policy, custom configuration/status reporting and admission of an approximately 1.2 GB GGUF plus 256 MiB overhead estimate.
+
+### Memory measurement semantics
+
+- Linux total resident/peak resident/virtual values come from `VmRSS`/`VmHWM`/`VmSize`. Private and shared resident values come only from complete `Private_Clean + Private_Dirty` and `Shared_Clean + Shared_Dirty` fields in `smaps_rollup` or full `smaps`. RSS is not silently reclassified as private memory, and Linux private commit is not inferred.
+- Windows maps working set/peak working set and `PROCESS_MEMORY_COUNTERS_EX.PrivateUsage` as private commit. Private/shared working-set split and total virtual size remain unavailable. This mapping has compile/test-double evidence only, not Windows runtime evidence.
+- Unavailable measurements and unknown aggregates remain `None`, not zero. Finite budgets reject missing required measurements; `reporting_complete` and enforcement fail closed. Optional caps set to `u64::MAX` do not invent measurements.
+- CPU mode configures zero GPU layers/offload. Zero dedicated/shared VRAM in CPU mode is a configuration fact, not a VRAM measurement.
+
+### Timeout and cleanup semantics
+
+Unit/process doubles cover HTTP deadline, cancellation, malformed responses, HTTP/status/transport errors, crashes, bounded cleanup, cleanup failure, manager reconciliation and reload after a timeout kill. A timeout is never treated as proof that generation stopped.
+
+Direct-child cleanup is guaranteed only when OS kill/wait succeeds and exit is confirmed within the shutdown bound. Cleanup failure is explicit and remains resource-tracked for retry. There is no descendant/process-tree guarantee. The real Linux test below proves one successful direct-child timeout cleanup case, not every OS failure mode.
+
+## Real inference assets and provenance
+
+The following owner-approved assets were used for the real Linux CPU container smoke. `sha256sum -c SHA256SUMS` passed for every row.
+
+| Asset | Size (bytes) | SHA-256 |
+|---|---:|---|
+| `llama-b13541-bin-ubuntu-x64.tar.gz` | 24,803,490 | `3d9c0971ffab1db10721a27af6aa734d313313ef4e4721e6660443d4ef2767f0` |
+| `llama-b13541/llama-server` | 30,840 | `e0a53e1c84591667964b0d143add04868328605da964d7a59e17e6e9288ede32` |
+| `LFM3-1.7B-Q4_K_M.gguf` | 1,099,627,808 | `3793e1e6e2266919d6e015287221b41100175a98eddaba92e111aed3b05c93c4` |
+| llama.cpp `LICENSE` | 1,078 | `94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d` |
+| LFM3 `LICENSE` | 10,574 | `4d28ca14dedc0b3d0fcc2b3339f0e79931faa33874f3d24f522183a8fc70068c` |
+| LFM3 `README.md` | 6,989 | `71b4dfe7b015b1bd0df6bf3e637966a670ff41e150f0683bca959d5c8203635e` |
+
+Runtime: llama.cpp release `b13541`, commit `fae5626b739704da84f9f84f4a1fc9b287a0eccd`; the server reported `b13541-fae5626b7`. This tested binary commit is distinct from the provider's newer API-reference pin `80d05b1e6341d6b2c40833417e9b9ce9ea82d3b7`.
+
+Model: official `LiquidAI/LFM3-1.7B-GGUF`, revision `cd0c74c575b5c416f3011b5b4c298077f26ca8c2`, file `LFM3-1.7B-Q4_K_M.gguf`. The same file was used as primary and stand-in specialist; no distinct specialist model was tested. Its `lfm1.0` license includes notice/redistribution terms and a commercial-use annual-revenue threshold of USD 10 million. Distribution and commercial-use review remain required.
+
+All real runs used loopback-only authenticated HTTP, one slot, 4 server threads, 1,024 context tokens, CPU `--device none`, zero GPU layers and disabled operation offload. No cloud fallback, CUDA assumption, AMD/Vulkan claim or VRAM measurement is involved.
+
+## Actual real-inference measurements
+
+These are **Linux CPU container numbers, not owner-hardware, Windows or AMD GPU results**.
+
+### Direct provider load, normal turn and unload
+
+Final command:
+
+```bash
+target/release/jarvis-inference-bench \
+  --server target/real-inference/llama-b13541/llama-server \
+  --model target/real-inference/LFM3-1.7B-Q4_K_M.gguf \
+  --key-file target/real-inference/jarvis-smoke-key \
+  --port 9931 --threads 4 --context-tokens 1024 \
+  --iterations 1 --prompt 'Reply with a short greeting'
+```
+
+| Measurement | Result |
+|---|---:|
+| Load wall / provider time | 1,076.318 ms / 1,075.498 ms |
+| Normal-turn wall time | 1,904.100 ms |
+| Prompt / generated / total context tokens | 103 / 24 / 127 |
+| Server reported generation rate | 18.820 tokens/s |
+| Wall-clock generation rate | 12.604 tokens/s |
+| Process CPU utilisation during request | 393.55% (multi-threaded process; not 393.55% of one CPU) |
+| Loaded resident RSS | 1,913,798,656 bytes |
+| Peak resident RSS after turn | 1,949,728,768 bytes |
+| Private / shared resident after turn | 1,948,639,232 / 1,089,536 bytes |
+| Virtual size after turn | 2,496,053,248 bytes |
+| Private commit | Unavailable (`None`) |
+| Usage after unload | All reported fields zero |
+
+Peak RSS is the direct child's Linux high-water mark. It is not private-commit memory and not an aggregate primary-plus-specialist measurement.
+
+### Real Core normal, escalation, return and timeout lifecycle
+
+The opt-in test is reproducible without any download:
+
+```bash
+cd apps/jarvis
+JARVIS_TEST_LLAMA_SERVER="$PWD/target/real-inference/llama-b13541/llama-server" \
+JARVIS_TEST_LLAMA_MODEL="$PWD/target/real-inference/LFM3-1.7B-Q4_K_M.gguf" \
+JARVIS_TEST_API_KEY_FILE="$PWD/target/real-inference/jarvis-smoke-key" \
+  cargo test --test real_inference --locked -- --ignored --nocapture
+```
+
+Default ports are 9941/9942 and can be overridden with `JARVIS_TEST_PRIMARY_PORT` and `JARVIS_TEST_SPECIALIST_PORT`. The test requires existing user-supplied files and disables model-visible tools through the normal policy interface to isolate model routing and escalation from tool-selection quality.
+
+Final result: **1 passed; 0 failed**.
+
+| Step | Actual evidence |
+|---|---|
+| Normal Core turn | `RouteSource::Model`; wall 5,019.584 ms; resident 1,991,847,936 bytes |
+| Escalation | `RouteSource::Specialist`; wall 12,575.018 ms; specialist response returned |
+| Specialist cleanup | Loaded models afterward were exactly `["primary"]`; no cleanup-pending model |
+| Resident after specialist unload | 1,996,181,504 bytes |
+| Next ordinary turn | Returned to `RouteSource::Model` |
+| Core shutdown | Unloaded `["primary"]`; aggregate reported usage zero |
+| Timeout-provider load | 1,143.711 ms; resident 1,912,311,808 bytes |
+| Real HTTP timeout | 250 ms request deadline; cleanup returned after 307.568 ms with the visible timeout error |
+| Timeout state | `is_loaded=false`, `needs_cleanup=false`, cleanup error absent, all usage fields zero |
+| Final unload | All usage fields zero; a subsequent `ps -C llama-server` listed no remaining server |
+
+An independent 50 ms `ps -C llama-server` sampler observed:
+
+- Peak aggregate RSS: **3,956,822,016 bytes** with two server processes.
+- Peak individual RSS: **2,002,124,800 bytes**.
+- The 4 GiB budget is 4,294,967,296 bytes, leaving 338,145,280 bytes below the budget at this sampled peak.
+
+The external aggregate sums process RSS and can double-count shared pages; 50 ms sampling can miss a shorter peak. It is independent smoke evidence, not a replacement for the provider's smaps semantics or a guarantee for other prompts/models. The old approximately 1 GB target is not met by this model: one real primary approached 2 GB RSS and the sampled pair approached 4 GB.
+
+The successful real escalation used the same GGUF for both roles and had tools hidden. Earlier CLI attempts with tools visible over-selected tools and were rejected by strict validation/policy. Real tool-selection accuracy, a distinct specialist, broader escalation quality and automatic confidence/failure detection therefore remain unverified.
+
+## Scripted/deterministic baseline — not inference
+
+Final command: `target/release/jarvis-bench 2000`.
+
+| Measurement | Mean | p50 | p95 | Max |
+|---|---:|---:|---:|---:|
+| 2,000 deterministic mock-Search turns (µs) | 20.72 | 20.87 | 32.08 | 118.43 |
+| 500 scripted-model no-op turns (µs) | 14.76 | 13.79 | 16.89 | 135.15 |
+
+- Scripted provider: one load and 510 completions including warmups.
+- After deterministic turns: resident 2,727,936 bytes; private resident 1,400,832; shared resident 1,327,104; private commit unavailable; virtual 71,139,328 bytes.
+- After scripted model: resident 2,854,912 bytes; private resident 1,527,808; shared resident 1,327,104; private commit unavailable; virtual 71,274,496 bytes.
+- Memory scope is the current process including its lazy shared watchdog thread. No child process or inference is involved. Virtual size includes thread/runtime reservations and is not resident RAM.
+
+These numbers measure deterministic/scripted code only and must not be compared as model tokens/s or model RAM.
+
+## CLI smoke tests
+
+Using the final locked release binaries:
+
+- `target/release/jarvis --help`: passed and displayed `--resident-budget-bytes` plus primary/specialist flags.
+- `target/release/jarvis-inference-bench --help`: passed and retained explicit local server/model/key requirements and no-download/no-mock behavior.
+- `target/release/jarvis --demo --once 'please find the synthetic report'`: passed through scripted intent to mock Search; output labelled synthetic data and made no activation or real-integration claim.
+- Default `:status`: reported `resident_budget_bytes: 4294967296`.
+- `:status` with `--resident-budget-bytes 1500000000`: reported `resident_budget_bytes: 1500000000`.
+
+## Resource default and voice contract
+
+- Normal, heavy-app and gaming aggregate resident defaults are now 4 GiB. Pressure and standby remain zero. `--resident-budget-bytes N` and `ResourcePolicy::with_resident_budget_bytes(N)` override those three states. Independent VRAM caps and specialist-first eviction are unchanged.
+- `docs/jarvis/VOICE-CONTRACT.md` now matches draft PR #14: Core `VoiceSession` language JSON accepts only `unknown`/`en`/`fr`, not `auto`. Voice-internal `auto` maps to Core `unknown` or an absent hint. Only final transcripts with resolved `en`/`fr` language may route; unknown/partial transcripts are rejected before actions or context changes. Actual ASR/TTS/audio integration remains Voice-owned and is not verified here.
+
+## GitHub CI status
+
+No CI workflow is present on this Core branch itself. Draft PR #15 separately proposes Windows CI and can select this Core branch through its fallback checkout. Check runs are dynamic; final run IDs and actual GitHub results are reported in PR #13 and the final delivery report rather than claimed in advance in this document.
+
+## What remains unverified or incomplete
+
+- Windows execution, native launcher/memory behavior and MSVC-linked runtime behavior; only compile/lint checks passed.
+- AMD Radeon RX 9060 XT, Vulkan offload, dedicated/shared VRAM telemetry, gaming impact and all owner-hardware measurements.
+- A distinct specialist GGUF, real tool-selection accuracy with tools visible, broader bilingual/model quality, automatic confidence/failure detection and autonomous multi-step planning.
+- Network-blocked offline testing, packaging, installation, rollback and distribution/commercial license approval.
+- Operational Search, Monitor, Explorer or Storage integration; existing ports/adapters do not prove those applications are merged or operational.
+- Real ASR, TTS, wake word, audio devices, barge-in and speech accuracy.
+- Autonomous memory writes and multi-process memory-store locking. Persistent memory remains explicit-local-user-only.
+- The handoff's original approximately 1 GB resident target. The owner-selected 4 GiB policy default is configurable, but it does not make the measured LFM3 footprint meet the older target.
+
+## Next actions
+
+1. Test on Windows and the owner's Ryzen/Radeon hardware; add per-process AMD/Vulkan VRAM telemetry before enabling GPU offload.
+2. Evaluate a distinct specialist and real tool-visible intent accuracy with a held-out bilingual suite; keep strict validation and policy fail-closed.
+3. Reduce context/model footprint or revisit the resident target using owner-hardware measurements rather than hiding memory or weakening accounting.
+4. Run the PR #15 workflow against the pushed Core branch and report only checks GitHub actually reports.
+5. Connect Search first through its typed API; keep Monitor read-only and unavailable integrations explicit.
+6. Complete Voice-owned hardware/ASR/TTS verification against the aligned contract without changing the Core/Voice ownership boundary.

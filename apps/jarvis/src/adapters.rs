@@ -1,0 +1,279 @@
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    cancellation::CancelToken,
+    error::{CoreError, Result},
+};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchResult {
+    pub id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub path: Option<PathBuf>,
+    pub synthetic: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MonitorMetric {
+    Cpu,
+    Memory,
+    Gpu,
+}
+
+impl MonitorMetric {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cpu => "cpu",
+            Self::Memory => "memory",
+            Self::Gpu => "gpu",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MonitorSample {
+    pub metric: MonitorMetric,
+    pub value: f64,
+    pub unit: String,
+    pub captured_unix_ms: u64,
+    pub synthetic: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchReceipt {
+    pub detail: String,
+    pub synthetic: bool,
+}
+
+pub trait SearchPort: Send + Sync {
+    fn search(&self, query: &str, limit: usize, cancel: &CancelToken) -> Result<Vec<SearchResult>>;
+
+    fn is_synthetic(&self) -> bool {
+        false
+    }
+}
+
+pub trait MonitorPort: Send + Sync {
+    fn latest(&self, metric: MonitorMetric, cancel: &CancelToken) -> Result<MonitorSample>;
+
+    fn is_synthetic(&self) -> bool {
+        false
+    }
+}
+
+pub trait LauncherPort: Send + Sync {
+    fn open(&self, path: &Path, cancel: &CancelToken) -> Result<LaunchReceipt>;
+
+    fn is_synthetic(&self) -> bool {
+        false
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct UnavailableSearch;
+
+impl SearchPort for UnavailableSearch {
+    fn search(&self, _query: &str, _limit: usize, _cancel: &CancelToken) -> Result<Vec<SearchResult>> {
+        Err(CoreError::ToolUnavailable(
+            "Search is not connected; the typed Search feature-branch API is not merged".to_string(),
+        ))
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct UnavailableMonitor;
+
+impl MonitorPort for UnavailableMonitor {
+    fn latest(&self, _metric: MonitorMetric, _cancel: &CancelToken) -> Result<MonitorSample> {
+        Err(CoreError::ToolUnavailable(
+            "Monitor is not connected; no approved latest-sample adapter is available".to_string(),
+        ))
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct UnavailableLauncher;
+
+impl LauncherPort for UnavailableLauncher {
+    fn open(&self, _path: &Path, _cancel: &CancelToken) -> Result<LaunchReceipt> {
+        Err(CoreError::ToolUnavailable(
+            "No native launcher adapter is connected".to_string(),
+        ))
+    }
+}
+
+pub mod mock {
+    use super::*;
+
+    #[derive(Clone, Debug)]
+    pub struct MockSearchPort {
+        results: Vec<SearchResult>,
+        calls: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl MockSearchPort {
+        pub fn new(results: Vec<SearchResult>) -> Self {
+            Self {
+                results,
+                calls: Arc::new(Mutex::new(Vec::new())),
+            }
+        }
+
+        pub fn calls(&self) -> Arc<Mutex<Vec<String>>> {
+            Arc::clone(&self.calls)
+        }
+    }
+
+    impl SearchPort for MockSearchPort {
+        fn search(&self, query: &str, limit: usize, cancel: &CancelToken) -> Result<Vec<SearchResult>> {
+            cancel.check()?;
+            self.calls
+                .lock()
+                .map_err(|_| CoreError::Internal("Mock Search lock failed".to_string()))?
+                .push(query.to_string());
+            let needle = query.to_lowercase();
+            let results = self
+                .results
+                .iter()
+                .filter(|result| {
+                    format!("{} {} {}", result.id, result.title, result.subtitle)
+                        .to_lowercase()
+                        .contains(&needle)
+                })
+                .take(limit)
+                .cloned()
+                .map(|mut result| {
+                    result.synthetic = true;
+                    result
+                })
+                .collect();
+            cancel.check()?;
+            Ok(results)
+        }
+
+        fn is_synthetic(&self) -> bool {
+            true
+        }
+    }
+
+    #[derive(Clone, Debug, Default)]
+    pub struct MockMonitorPort;
+
+    impl MonitorPort for MockMonitorPort {
+        fn latest(&self, metric: MonitorMetric, cancel: &CancelToken) -> Result<MonitorSample> {
+            cancel.check()?;
+            let captured_unix_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            let (value, unit) = match metric {
+                MonitorMetric::Cpu => (12.5, "percent"),
+                MonitorMetric::Memory => (42.0, "percent"),
+                MonitorMetric::Gpu => (7.0, "percent"),
+            };
+            Ok(MonitorSample {
+                metric,
+                value,
+                unit: unit.to_string(),
+                captured_unix_ms,
+                synthetic: true,
+            })
+        }
+
+        fn is_synthetic(&self) -> bool {
+            true
+        }
+    }
+
+    #[derive(Clone, Debug, Default)]
+    pub struct RecordingLauncher {
+        calls: Arc<Mutex<Vec<PathBuf>>>,
+    }
+
+    impl RecordingLauncher {
+        pub fn calls(&self) -> Arc<Mutex<Vec<PathBuf>>> {
+            Arc::clone(&self.calls)
+        }
+    }
+
+    impl LauncherPort for RecordingLauncher {
+        fn open(&self, path: &Path, cancel: &CancelToken) -> Result<LaunchReceipt> {
+            cancel.check()?;
+            self.calls
+                .lock()
+                .map_err(|_| CoreError::Internal("Mock launcher lock failed".to_string()))?
+                .push(path.to_path_buf());
+            Ok(LaunchReceipt {
+                detail: format!("Synthetic launch recorded for {}", path.display()),
+                synthetic: true,
+            })
+        }
+
+        fn is_synthetic(&self) -> bool {
+            true
+        }
+    }
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NativeLauncher;
+
+#[cfg(windows)]
+impl LauncherPort for NativeLauncher {
+    fn open(&self, path: &Path, cancel: &CancelToken) -> Result<LaunchReceipt> {
+        use std::{os::windows::ffi::OsStrExt, ptr::null};
+
+        cancel.check()?;
+        let wide = |value: &std::ffi::OsStr| -> Result<Vec<u16>> {
+            let mut units = value.encode_wide().collect::<Vec<_>>();
+            if units.contains(&0) {
+                return Err(CoreError::InvalidArguments(
+                    "Launcher paths cannot contain interior NULs".to_string(),
+                ));
+            }
+            units.push(0);
+            Ok(units)
+        };
+        let path_wide = wide(path.as_os_str())?;
+        let operation = wide(std::ffi::OsStr::new("open"))?;
+        #[link(name = "shell32")]
+        extern "system" {
+            fn ShellExecuteW(
+                hwnd: *mut std::ffi::c_void,
+                operation: *const u16,
+                file: *const u16,
+                parameters: *const u16,
+                directory: *const u16,
+                show: i32,
+            ) -> *mut std::ffi::c_void;
+        }
+        let result = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                operation.as_ptr(),
+                path_wide.as_ptr(),
+                null(),
+                null(),
+                1,
+            ) as isize
+        };
+        if result <= 32 {
+            return Err(CoreError::ToolFailed(format!(
+                "ShellExecuteW rejected the request with result {result}"
+            )));
+        }
+        Ok(LaunchReceipt {
+            detail: format!("ShellExecuteW returned receipt {result}; window state is unknown"),
+            synthetic: false,
+        })
+    }
+}

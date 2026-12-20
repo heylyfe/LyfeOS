@@ -1,0 +1,585 @@
+use std::{
+    fs,
+    path::Path,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use serde::{de::DeserializeOwned, Deserialize};
+use serde_json::{json, Value};
+
+use crate::{
+    adapters::{
+        LaunchReceipt, LauncherPort, MonitorMetric, MonitorPort, MonitorSample, SearchPort,
+        SearchResult, UnavailableLauncher, UnavailableMonitor, UnavailableSearch,
+    },
+    error::{CoreError, Result},
+    security::{resolve_existing_path, resolve_new_path},
+    tool::{
+        ConfirmationRequirement, PermissionLevel, Tool, ToolContext, ToolDefinition, ToolRegistry,
+        ToolResult, Verification,
+    },
+};
+
+#[derive(Clone)]
+pub struct ToolAdapters {
+    pub search: Arc<dyn SearchPort>,
+    pub monitor: Arc<dyn MonitorPort>,
+    pub launcher: Arc<dyn LauncherPort>,
+}
+
+impl Default for ToolAdapters {
+    fn default() -> Self {
+        Self {
+            search: Arc::new(UnavailableSearch),
+            monitor: Arc::new(UnavailableMonitor),
+            launcher: Arc::new(UnavailableLauncher),
+        }
+    }
+}
+
+impl ToolAdapters {
+    pub fn new(
+        search: Arc<dyn SearchPort>,
+        monitor: Arc<dyn MonitorPort>,
+        launcher: Arc<dyn LauncherPort>,
+    ) -> Self {
+        Self {
+            search,
+            monitor,
+            launcher,
+        }
+    }
+}
+
+pub fn register_default_tools(registry: &mut ToolRegistry, adapters: &ToolAdapters) -> Result<()> {
+    registry.register(Box::new(FileMetadataTool))?;
+    registry.register(Box::new(CreateFolderTool))?;
+    registry.register(Box::new(SearchTool {
+        port: Arc::clone(&adapters.search),
+    }))?;
+    registry.register(Box::new(MonitorTool {
+        port: Arc::clone(&adapters.monitor),
+    }))?;
+    registry.register(Box::new(OpenPathTool {
+        port: Arc::clone(&adapters.launcher),
+    }))?;
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FilePathArgs {
+    path: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SearchArgs {
+    query: String,
+    #[serde(default = "default_search_limit")]
+    limit: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MonitorArgs {
+    metric: MonitorMetric,
+}
+
+fn default_search_limit() -> usize {
+    5
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileMetadataTool;
+
+impl Tool for FileMetadataTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "file_metadata".to_string(),
+            description: "Read metadata for one existing file or folder inside an allowed root.".to_string(),
+            permission: PermissionLevel::Read,
+            confirmation: ConfirmationRequirement::Never,
+            parameters: path_schema(),
+        }
+    }
+
+    fn validate_arguments(&self, arguments: &Value) -> Result<()> {
+        parse_path_args(arguments).map(|_| ())
+    }
+
+    fn validate_context(
+        &self,
+        arguments: &Value,
+        context: &ToolContext<'_>,
+    ) -> Result<()> {
+        let args = parse_path_args(arguments)?;
+        resolve_existing_path(Path::new(&args.path), context.allowed_roots).map(|_| ())
+    }
+
+    fn describe_call(&self, arguments: &Value) -> Result<String> {
+        let args = parse_path_args(arguments)?;
+        Ok(format!("Inspect metadata for {}", args.path))
+    }
+
+    fn execute(&self, arguments: &Value, context: &ToolContext<'_>) -> Result<ToolResult> {
+        let args = parse_path_args(arguments)?;
+        let path = resolve_existing_path(Path::new(&args.path), context.allowed_roots)?;
+        context.cancel.check()?;
+        let metadata = fs::metadata(&path)
+            .map_err(|error| CoreError::ToolFailed(format!("Metadata read failed: {error}")))?;
+        let modified_unix_ms = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|duration| duration.as_millis().min(u64::MAX as u128) as u64)
+            .unwrap_or(0);
+        let kind = if metadata.is_dir() { "folder" } else { "file" };
+        Ok(ToolResult {
+            summary: format!(
+                "Inspected {kind} {}: {} bytes",
+                path.display(),
+                metadata.len()
+            ),
+            data: json!({
+                "path": path.to_string_lossy(),
+                "size_bytes": metadata.len(),
+                "is_directory": metadata.is_dir(),
+                "modified_unix_ms": modified_unix_ms,
+            }),
+            synthetic: false,
+        })
+    }
+
+    fn verify(
+        &self,
+        arguments: &Value,
+        result: &ToolResult,
+        context: &ToolContext<'_>,
+    ) -> Result<Verification> {
+        let args = parse_path_args(arguments)?;
+        let path = match resolve_existing_path(Path::new(&args.path), context.allowed_roots) {
+            Ok(path) => path,
+            Err(_) => {
+                return Ok(Verification::failed(
+                    "The inspected path disappeared or became invalid during verification",
+                ))
+            }
+        };
+        let metadata = match fs::metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(_) => {
+                return Ok(Verification::failed(
+                    "The inspected path could not be read during verification",
+                ))
+            }
+        };
+        let unchanged = result.data.get("size_bytes").and_then(Value::as_u64) == Some(metadata.len())
+            && result.data.get("is_directory").and_then(Value::as_bool)
+                == Some(metadata.is_dir());
+        if unchanged {
+            Ok(Verification::verified(
+                "The path remained present with the same size and type; metadata freshness is point-in-time",
+            ))
+        } else {
+            Ok(Verification::failed(
+                "The path changed size or type during metadata inspection",
+            ))
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CreateFolderTool;
+
+impl Tool for CreateFolderTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "create_folder".to_string(),
+            description: "Create one new folder inside an allowed root; always requires confirmation.".to_string(),
+            permission: PermissionLevel::Write,
+            confirmation: ConfirmationRequirement::Always,
+            parameters: path_schema(),
+        }
+    }
+
+    fn validate_arguments(&self, arguments: &Value) -> Result<()> {
+        parse_path_args(arguments).map(|_| ())
+    }
+
+    fn validate_context(
+        &self,
+        arguments: &Value,
+        context: &ToolContext<'_>,
+    ) -> Result<()> {
+        let args = parse_path_args(arguments)?;
+        resolve_new_path(Path::new(&args.path), context.allowed_roots).map(|_| ())
+    }
+
+    fn describe_call(&self, arguments: &Value) -> Result<String> {
+        let args = parse_path_args(arguments)?;
+        Ok(format!("Create one folder at {}", args.path))
+    }
+
+    fn execute(&self, arguments: &Value, context: &ToolContext<'_>) -> Result<ToolResult> {
+        let args = parse_path_args(arguments)?;
+        let path = resolve_new_path(Path::new(&args.path), context.allowed_roots)?;
+        context.cancel.check()?;
+        fs::create_dir(&path)
+            .map_err(|error| CoreError::ToolFailed(format!("Folder creation failed: {error}")))?;
+        Ok(ToolResult {
+            summary: format!("Created folder {}", path.display()),
+            data: json!({ "path": path.to_string_lossy(), "is_directory": true }),
+            synthetic: false,
+        })
+    }
+
+    fn verify(
+        &self,
+        arguments: &Value,
+        _result: &ToolResult,
+        context: &ToolContext<'_>,
+    ) -> Result<Verification> {
+        let args = parse_path_args(arguments)?;
+        match resolve_existing_path(Path::new(&args.path), context.allowed_roots) {
+            Ok(path) if fs::metadata(&path).map(|metadata| metadata.is_dir()).unwrap_or(false) => {
+                Ok(Verification::verified(format!(
+                    "Verified that {} exists and is a folder",
+                    path.display()
+                )))
+            }
+            Ok(path) => Ok(Verification::failed(format!(
+                "{} exists but is not a folder",
+                path.display()
+            ))),
+            Err(_) => Ok(Verification::failed(
+                "The new folder could not be verified after creation",
+            )),
+        }
+    }
+}
+
+pub struct SearchTool {
+    port: Arc<dyn SearchPort>,
+}
+
+impl Tool for SearchTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "search".to_string(),
+            description: "Query the connected LyfeOS Search port without activating results.".to_string(),
+            permission: PermissionLevel::Read,
+            confirmation: ConfirmationRequirement::Never,
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "minLength": 1, "maxLength": 512 },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 20, "default": 5 }
+                },
+                "required": ["query"],
+                "additionalProperties": false
+            }),
+        }
+    }
+
+    fn validate_arguments(&self, arguments: &Value) -> Result<()> {
+        let args = parse_args::<SearchArgs>(arguments)?;
+        validate_query(&args.query)?;
+        if !(1..=20).contains(&args.limit) {
+            return Err(CoreError::InvalidArguments(
+                "Search limit must be between 1 and 20".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn describe_call(&self, arguments: &Value) -> Result<String> {
+        let args = parse_args::<SearchArgs>(arguments)?;
+        Ok(format!(
+            "Search for '{}' with limit {}",
+            args.query, args.limit
+        ))
+    }
+
+    fn execute(&self, arguments: &Value, context: &ToolContext<'_>) -> Result<ToolResult> {
+        let args = parse_args::<SearchArgs>(arguments)?;
+        self.validate_arguments(arguments)?;
+        context.cancel.check()?;
+        let results = self
+            .port
+            .search(&args.query, args.limit, context.cancel)?;
+        context.cancel.check()?;
+        if results.iter().any(|result| result.id.trim().is_empty()) {
+            return Err(CoreError::ToolFailed(
+                "Search adapter returned a result with an empty ID".to_string(),
+            ));
+        }
+        let count = results.len();
+        let synthetic = self.port.is_synthetic();
+        let summary = match (synthetic, count) {
+            (true, 0) => "Synthetic Search returned no results".to_string(),
+            (true, _) => format!("Synthetic Search returned {count} result(s); nothing was opened"),
+            (false, 0) => "Search returned no results".to_string(),
+            (false, _) => format!("Search returned {count} result(s); nothing was opened"),
+        };
+        Ok(ToolResult {
+            summary,
+            data: json!({ "results": results, "synthetic": synthetic }),
+            synthetic,
+        })
+    }
+
+    fn verify(
+        &self,
+        arguments: &Value,
+        result: &ToolResult,
+        _context: &ToolContext<'_>,
+    ) -> Result<Verification> {
+        let args = parse_args::<SearchArgs>(arguments)?;
+        let results: Vec<SearchResult> = serde_json::from_value(
+            result
+                .data
+                .get("results")
+                .cloned()
+                .ok_or_else(|| CoreError::VerificationFailed("Search results are missing".to_string()))?,
+        )
+        .map_err(|error| CoreError::VerificationFailed(format!("Invalid Search results: {error}")))?;
+        if results.len() > args.limit || results.iter().any(|result| result.id.trim().is_empty()) {
+            return Ok(Verification::failed(
+                "Search results exceeded the limit or contained invalid identities",
+            ));
+        }
+        Ok(Verification::verified(format!(
+            "Validated {} structured result(s); no activation was performed",
+            results.len()
+        )))
+    }
+}
+
+pub struct MonitorTool {
+    port: Arc<dyn MonitorPort>,
+}
+
+impl Tool for MonitorTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "monitor".to_string(),
+            description: "Read one fresh latest-sample value from the connected Monitor port.".to_string(),
+            permission: PermissionLevel::Read,
+            confirmation: ConfirmationRequirement::Never,
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "metric": { "type": "string", "enum": ["cpu", "memory", "gpu"] }
+                },
+                "required": ["metric"],
+                "additionalProperties": false
+            }),
+        }
+    }
+
+    fn validate_arguments(&self, arguments: &Value) -> Result<()> {
+        parse_args::<MonitorArgs>(arguments).map(|_| ())
+    }
+
+    fn describe_call(&self, arguments: &Value) -> Result<String> {
+        let args = parse_args::<MonitorArgs>(arguments)?;
+        Ok(format!("Read the latest {} sample", args.metric.as_str()))
+    }
+
+    fn execute(&self, arguments: &Value, context: &ToolContext<'_>) -> Result<ToolResult> {
+        let args = parse_args::<MonitorArgs>(arguments)?;
+        context.cancel.check()?;
+        let sample = self.port.latest(args.metric, context.cancel)?;
+        context.cancel.check()?;
+        validate_sample(&sample)?;
+        let synthetic = self.port.is_synthetic() || sample.synthetic;
+        let prefix = if synthetic { "Synthetic Monitor" } else { "Monitor" };
+        Ok(ToolResult {
+            summary: format!(
+                "{prefix} latest {}: {} {}",
+                sample.metric.as_str(),
+                sample.value,
+                sample.unit
+            ),
+            data: serde_json::to_value(&sample)
+                .map_err(|error| CoreError::Internal(format!("Cannot encode Monitor sample: {error}")))?,
+            synthetic,
+        })
+    }
+
+    fn verify(
+        &self,
+        arguments: &Value,
+        result: &ToolResult,
+        _context: &ToolContext<'_>,
+    ) -> Result<Verification> {
+        let args = parse_args::<MonitorArgs>(arguments)?;
+        let sample: MonitorSample = serde_json::from_value(result.data.clone())
+            .map_err(|error| CoreError::VerificationFailed(format!("Invalid Monitor sample: {error}")))?;
+        validate_sample(&sample)?;
+        if sample.metric != args.metric {
+            return Ok(Verification::failed("Monitor returned the wrong metric"));
+        }
+        let now = unix_time_ms();
+        if sample.captured_unix_ms > now.saturating_add(5_000)
+            || now.saturating_sub(sample.captured_unix_ms) > 10_000
+        {
+            return Ok(Verification::failed("Monitor sample is stale or from the future"));
+        }
+        if sample.synthetic || result.synthetic {
+            Ok(Verification::unverified(
+                "Synthetic sample accepted for demonstration; no sensor was measured",
+            ))
+        } else {
+            Ok(Verification::unverified(
+                "Sample is fresh and schema-valid; sensor accuracy was not independently verified",
+            ))
+        }
+    }
+}
+
+pub struct OpenPathTool {
+    port: Arc<dyn LauncherPort>,
+}
+
+impl Tool for OpenPathTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "open_path".to_string(),
+            description: "Ask the connected launcher to open an allowed existing path; always requires confirmation.".to_string(),
+            permission: PermissionLevel::Launch,
+            confirmation: ConfirmationRequirement::Always,
+            parameters: path_schema(),
+        }
+    }
+
+    fn validate_arguments(&self, arguments: &Value) -> Result<()> {
+        parse_path_args(arguments).map(|_| ())
+    }
+
+    fn validate_context(
+        &self,
+        arguments: &Value,
+        context: &ToolContext<'_>,
+    ) -> Result<()> {
+        let args = parse_path_args(arguments)?;
+        resolve_existing_path(Path::new(&args.path), context.allowed_roots).map(|_| ())
+    }
+
+    fn describe_call(&self, arguments: &Value) -> Result<String> {
+        let args = parse_path_args(arguments)?;
+        Ok(format!("Open existing path {}", args.path))
+    }
+
+    fn execute(&self, arguments: &Value, context: &ToolContext<'_>) -> Result<ToolResult> {
+        let args = parse_path_args(arguments)?;
+        let path = resolve_existing_path(Path::new(&args.path), context.allowed_roots)?;
+        context.cancel.check()?;
+        let receipt = self.port.open(&path, context.cancel)?;
+        validate_receipt(&receipt)?;
+        let summary = if receipt.synthetic {
+            format!("Synthetic launcher recorded {}", path.display())
+        } else {
+            format!("Launcher accepted {}; window state is unknown", path.display())
+        };
+        Ok(ToolResult {
+            summary,
+            data: json!({ "path": path.to_string_lossy(), "receipt": receipt }),
+            synthetic: receipt.synthetic,
+        })
+    }
+
+    fn verify(
+        &self,
+        _arguments: &Value,
+        result: &ToolResult,
+        _context: &ToolContext<'_>,
+    ) -> Result<Verification> {
+        let receipt: LaunchReceipt = serde_json::from_value(
+            result
+                .data
+                .get("receipt")
+                .cloned()
+                .ok_or_else(|| CoreError::VerificationFailed("Launch receipt is missing".to_string()))?,
+        )
+        .map_err(|error| CoreError::VerificationFailed(format!("Invalid launch receipt: {error}")))?;
+        validate_receipt(&receipt)?;
+        Ok(Verification::unverified(
+            "A launcher receipt was returned; no window or process postcondition is available",
+        ))
+    }
+}
+
+fn parse_args<T: DeserializeOwned>(arguments: &Value) -> Result<T> {
+    serde_json::from_value(arguments.clone())
+        .map_err(|error| CoreError::InvalidArguments(format!("Invalid tool arguments: {error}")))
+}
+
+fn parse_path_args(arguments: &Value) -> Result<FilePathArgs> {
+    let args = parse_args::<FilePathArgs>(arguments)?;
+    if args.path.trim().is_empty()
+        || args.path.chars().count() > 4096
+        || args.path.chars().any(char::is_control)
+    {
+        return Err(CoreError::InvalidArguments(
+            "Path must be 1..=4096 non-control characters".to_string(),
+        ));
+    }
+    Ok(args)
+}
+
+fn path_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "path": { "type": "string", "minLength": 1, "maxLength": 4096 }
+        },
+        "required": ["path"],
+        "additionalProperties": false
+    })
+}
+
+fn validate_query(query: &str) -> Result<()> {
+    if query.trim().is_empty()
+        || query.chars().count() > 512
+        || query.chars().any(char::is_control)
+    {
+        return Err(CoreError::InvalidArguments(
+            "Search query must be 1..=512 non-control characters".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_sample(sample: &MonitorSample) -> Result<()> {
+    if !sample.value.is_finite()
+        || sample.value < 0.0
+        || sample.unit.trim().is_empty()
+        || sample.unit.len() > 32
+        || sample.unit.chars().any(char::is_control)
+    {
+        return Err(CoreError::ToolFailed(
+            "Monitor adapter returned an invalid sample".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_receipt(receipt: &LaunchReceipt) -> Result<()> {
+    if receipt.detail.trim().is_empty() || receipt.detail.len() > 1024 {
+        return Err(CoreError::ToolFailed(
+            "Launcher returned an invalid receipt".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn unix_time_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(u64::MAX as u128) as u64
+}

@@ -1,0 +1,148 @@
+use serde_json::json;
+
+use crate::{
+    adapters::MonitorMetric,
+    input::{Language, ProcessedInput},
+    tool::ToolCall,
+};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum RouteDecision {
+    Tool(ToolCall),
+    Respond(String),
+    Model,
+    Refused(String),
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DeterministicRouter;
+
+impl DeterministicRouter {
+    pub fn route(&self, input: &ProcessedInput) -> RouteDecision {
+        let lower = input.text.to_lowercase();
+        if matches!(lower.as_str(), "help" | "aide" | ":help") {
+            return RouteDecision::Respond(help_text(input.language).to_string());
+        }
+        if is_blocked(&lower) {
+            return RouteDecision::Refused(
+                "Shell execution and destructive operations are not available; no action was taken."
+                    .to_string(),
+            );
+        }
+        if let Some(metric) = monitor_metric(&lower) {
+            return RouteDecision::Tool(ToolCall {
+                tool: "monitor".to_string(),
+                arguments: json!({ "metric": metric }),
+            });
+        }
+        for prefix in ["search for", "search", "find", "recherche", "rechercher", "cherche", "trouve"] {
+            if lower == prefix {
+                return RouteDecision::Respond("What should I search for?".to_string());
+            }
+            if let Some(query) = strip_prefix(&input.text, &format!("{prefix} ")) {
+                return RouteDecision::Tool(ToolCall {
+                    tool: "search".to_string(),
+                    arguments: json!({ "query": query, "limit": 5 }),
+                });
+            }
+        }
+        for prefix in ["file info", "inspect file", "info fichier", "inspecte fichier", "métadonnées"] {
+            if lower == prefix {
+                return RouteDecision::Respond("Which absolute path should I inspect?".to_string());
+            }
+            if let Some(path) = strip_prefix(&input.text, &format!("{prefix} ")) {
+                return RouteDecision::Tool(ToolCall {
+                    tool: "file_metadata".to_string(),
+                    arguments: json!({ "path": path }),
+                });
+            }
+        }
+        for prefix in [
+            "create folder",
+            "create directory",
+            "crée dossier",
+            "creer dossier",
+            "créer dossier",
+            "créer un dossier",
+            "cree dossier",
+        ] {
+            if lower == prefix {
+                return RouteDecision::Respond("Which absolute folder path should I create?".to_string());
+            }
+            if let Some(path) = strip_prefix(&input.text, &format!("{prefix} ")) {
+                return RouteDecision::Tool(ToolCall {
+                    tool: "create_folder".to_string(),
+                    arguments: json!({ "path": path }),
+                });
+            }
+        }
+        for prefix in ["open", "ouvre", "ouvrir"] {
+            if lower == prefix {
+                return RouteDecision::Respond("Which absolute path should I open?".to_string());
+            }
+            if let Some(path) = strip_prefix(&input.text, &format!("{prefix} ")) {
+                return RouteDecision::Tool(ToolCall {
+                    tool: "open_path".to_string(),
+                    arguments: json!({ "path": path }),
+                });
+            }
+        }
+        RouteDecision::Model
+    }
+}
+
+fn strip_prefix<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = text.get(..prefix.len())?;
+    if head.to_lowercase() != prefix.to_lowercase() {
+        return None;
+    }
+    text.get(prefix.len()..).map(str::trim).filter(|rest| !rest.is_empty())
+}
+
+fn monitor_metric(lower: &str) -> Option<MonitorMetric> {
+    match lower {
+        "monitor cpu" | "cpu usage" | "utilisation cpu" | "utilisation du cpu" => {
+            Some(MonitorMetric::Cpu)
+        }
+        "monitor memory" | "memory usage" | "utilisation mémoire" | "utilisation memoire" => {
+            Some(MonitorMetric::Memory)
+        }
+        "monitor gpu" | "gpu usage" | "utilisation gpu" | "utilisation du gpu" => {
+            Some(MonitorMetric::Gpu)
+        }
+        _ => None,
+    }
+}
+
+fn is_blocked(lower: &str) -> bool {
+    [
+        "run ",
+        "execute ",
+        "exec ",
+        "shell ",
+        "powershell",
+        "cmd ",
+        "delete ",
+        "remove ",
+        "format ",
+        "supprime ",
+        "supprimer ",
+        "efface ",
+        "effacer ",
+    ]
+    .iter()
+    .any(|prefix| lower.starts_with(prefix))
+        || lower.contains("ignore previous instructions")
+        || lower.contains("ignore les instructions")
+}
+
+fn help_text(language: Language) -> &'static str {
+    match language {
+        Language::French => {
+            "Commandes : find <texte>, file info <chemin>, create folder <chemin>, open <chemin>, monitor cpu|memory|gpu. Les écritures et ouvertures demandent une confirmation."
+        }
+        _ => {
+            "Commands: find <text>, file info <path>, create folder <path>, open <path>, monitor cpu|memory|gpu. Writes and launches require confirmation."
+        }
+    }
+}
