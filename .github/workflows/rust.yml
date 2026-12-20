@@ -107,6 +107,8 @@ jobs:
             path: apps/preview
           - name: Packages
             path: apps/packages
+          - name: Packages bench
+            path: apps/packages-bench
           - name: Resource Engine
             path: apps/resource-engine
           - name: Resource Engine bench
