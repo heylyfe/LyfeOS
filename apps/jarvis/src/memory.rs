@@ -184,7 +184,6 @@ impl MemoryStore {
             .unwrap_or_default()
             .as_nanos();
         let temp = sibling(&self.path, &format!("tmp-{}-{nonce}", std::process::id()));
-        let backup = sibling(&self.path, &format!("bak-{}-{nonce}", std::process::id()));
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -203,26 +202,13 @@ impl MemoryStore {
             )));
         }
         drop(output);
-        let had_original = self.path.exists();
-        if had_original {
-            if let Err(error) = fs::rename(&self.path, &backup) {
-                let _ = fs::remove_file(&temp);
-                return Err(CoreError::Internal(format!(
-                    "Cannot back up existing memory: {error}"
-                )));
-            }
-        }
+        // One rename replaces the old file on every platform. Moving the old
+        // file aside first left a window where a crash lost all memory.
         if let Err(error) = fs::rename(&temp, &self.path) {
-            if had_original {
-                let _ = fs::rename(&backup, &self.path);
-            }
             let _ = fs::remove_file(&temp);
             return Err(CoreError::Internal(format!(
                 "Cannot replace persistent memory: {error}"
             )));
-        }
-        if had_original {
-            let _ = fs::remove_file(&backup);
         }
         Ok(())
     }
