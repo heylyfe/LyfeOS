@@ -6,6 +6,7 @@ use zeroize::Zeroizing;
 
 use super::{ClipboardBackend, ClipboardError, ClipboardSnapshot};
 use crate::content::ClipboardContent;
+use crate::theme::reduced_motion_from_system;
 
 mod listener;
 
@@ -20,6 +21,9 @@ const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 const MAX_CLIPBOARD_BYTES: usize = 16 * 1024 * 1024;
 const OPEN_ATTEMPTS: usize = 5;
 const BI_RGB: u32 = 0;
+const SPI_GETWORKAREA: u32 = 0x0030;
+const SPI_GETANIMATION: u32 = 0x0048;
+const SPI_GETCLIENTAREAANIMATION: u32 = 0x1042;
 
 #[link(name = "user32")]
 extern "system" {
@@ -32,6 +36,12 @@ extern "system" {
     fn GetWindowThreadProcessId(window: *mut c_void, process_id: *mut u32) -> u32;
     fn IsClipboardFormatAvailable(format: u32) -> i32;
     fn RegisterClipboardFormatW(name: *const u16) -> u32;
+    fn SystemParametersInfoW(
+        action: u32,
+        parameter: u32,
+        output: *mut c_void,
+        update_profile: u32,
+    ) -> i32;
 }
 
 #[link(name = "kernel32")]
@@ -50,6 +60,15 @@ extern "system" {
     ) -> i32;
     fn CloseHandle(handle: *mut c_void) -> i32;
     fn GetLastError() -> u32;
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct WinRect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
 }
 
 #[repr(C)]
@@ -78,6 +97,47 @@ struct BitmapInfoHeader {
 
 #[derive(Debug, Default)]
 pub struct WindowsClipboard;
+
+pub fn system_work_area() -> Option<(f32, f32)> {
+    let mut rectangle = WinRect::default();
+    let result = unsafe {
+        SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            &mut rectangle as *mut WinRect as *mut c_void,
+            0,
+        )
+    };
+    (result != 0).then_some((
+        (rectangle.right - rectangle.left).max(1) as f32,
+        (rectangle.bottom - rectangle.top).max(1) as f32,
+    ))
+}
+
+pub fn system_reduced_motion() -> bool {
+    let mut animation_enabled = 0;
+    let animation_result = unsafe {
+        SystemParametersInfoW(
+            SPI_GETANIMATION,
+            0,
+            &mut animation_enabled as *mut i32 as *mut c_void,
+            0,
+        )
+    };
+    let mut client_animation_enabled = 0;
+    let client_result = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            &mut client_animation_enabled as *mut i32 as *mut c_void,
+            0,
+        )
+    };
+    reduced_motion_from_system(
+        (animation_result != 0).then_some(animation_enabled != 0),
+        (client_result != 0).then_some(client_animation_enabled != 0),
+    )
+}
 
 impl ClipboardBackend for WindowsClipboard {
     fn read(&mut self) -> Result<Option<ClipboardSnapshot>, ClipboardError> {

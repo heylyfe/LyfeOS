@@ -7,7 +7,9 @@ use crate::content::{ClipboardContent, ContentError};
 mod windows;
 
 #[cfg(windows)]
-pub use windows::{WindowsClipboard, WindowsClipboardListener};
+pub use windows::{
+    system_reduced_motion, system_work_area, WindowsClipboard, WindowsClipboardListener,
+};
 
 #[derive(PartialEq, Eq)]
 pub struct ClipboardSnapshot {

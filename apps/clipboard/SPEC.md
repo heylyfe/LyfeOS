@@ -20,9 +20,10 @@ P2 standalone prototype in `apps/clipboard`, expanding draft PR #22. The require
 - `search.rs` and `sensitivity.rs`: shared case-insensitive all-term search and credential/token/password-manager heuristics.
 - `storage.rs`: separate history/pin codecs, domain-separated encryption, legacy-history decryption, atomic files, and local pin exchange.
 - `platform/mod.rs`: whole-content backend and start/stop/notification listener traits with unsupported-platform implementations.
-- `platform/windows.rs`: owner opt-out handling, source process lookup, HDROP/RTF/PNG/DIB/Unicode readers, and HDROP/RTF/DIB/Unicode writers.
+- `platform/windows.rs`: owner opt-out handling, source process lookup, HDROP/RTF/PNG/DIB/Unicode readers, HDROP/RTF/DIB/Unicode writers, primary work-area queries, and animation preferences.
 - `platform/windows/listener.rs`: message-only clipboard notification window; it never reads clipboard data.
-- `app.rs`: hidden-by-default `egui`/`eframe` popup, Ctrl+Alt+V host, AccessKit, foreground listener lifecycle, search, pin/category editing, numbered paste, and confirmed clear.
+- `theme.rs` and `tokens/design-tokens.json`: canonical token loading, alias resolution, WCAG math, light/dark/high-contrast `egui::Style` mapping, theme resolution, reduced motion, and DPI fitting/readability logic.
+- `app.rs`: hidden-by-default `egui`/`eframe` popup, Ctrl+Alt+V host, AccessKit, foreground listener lifecycle, search, pin/category editing, numbered paste, confirmed clear, and session-local theme selection.
 - `main.rs`: two-store CLI workspace, whole-content commands, pin/category management, local exchange, encryption, and popup startup.
 - `tools/check_licenses.py`: supported-target metadata license check and `DEPENDENCIES.md` generator.
 
@@ -37,10 +38,14 @@ P2 standalone prototype in `apps/clipboard`, expanding draft PR #22. The require
 - Import is atomic and non-destructive: matching categories are reused, incoming pins receive new IDs, and existing pins are not overwritten.
 - Encryption is off by default. History, pins, and exchange bundles use different authentication labels. Export without `--encrypt` prints a plaintext warning.
 - Exchange is local only; URLs, UNC paths, and device paths are rejected. File lists are metadata and are never opened.
+- Popup theme defaults to System with a light fallback. Manual System/Light/Dark/High contrast overrides last for the current session only.
+- The canonical PR #18 JSON is embedded from a reviewed byte-for-byte snapshot because that draft has no root Cargo workspace and is not a stable standalone dependency. Provenance and hashes are in `tokens/PROVENANCE.md`; there is no runtime download.
+- Token font sizes are exact, but the JSON supplies font stacks rather than font files, so egui proportional/monospace families are the fallback. Native DPI scaling is not multiplied again. The 700×460 initial and 480×320 minimum logical sizes fit within 90% of primary work-area width and 85% of height using egui's creation-time scale.
+- Reduced motion zeroes egui animation/scroll durations and disables spinners when either Windows animation flag is off. Focus rings are 2 logical pixels, or 3 for high contrast. Active/selected controls use raised surfaces and selection uses accent text so focused and selected states retain visible, tested contrast.
 
 ## Dependencies and licenses
 
-Core dependencies cover serialization, Base64, regular expressions, Argon2id, XChaCha20-Poly1305, OS randomness, zeroization, prompts, and atomic files. Windows-only dependencies provide `egui`/`eframe`, AccessKit, global hotkeys, and image decoding. No Chromium or upstream application source is used.
+Core dependencies cover serialization, Base64, regular expressions, Argon2id, XChaCha20-Poly1305, OS randomness, zeroization, prompts, atomic files, and cross-platform `egui` style mapping tests. Windows-only dependencies provide `eframe`, AccessKit, global hotkeys, and image decoding. No Chromium or upstream application source is used.
 
 `DEPENDENCIES.md` is generated from Cargo metadata for the union of the actual `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-gnu` graphs. It records every built package's version, direct/transitive scope, declared license, and targets. The checker fails on missing licenses, GPL/LGPL/AGPL/SSPL expressions (including dual licenses), lockfile changes, and stale reports. Unused packages for other targets can remain in Cargo's lockfile and are identified as outside the supported graphs.
 
@@ -51,6 +56,7 @@ Core dependencies cover serialization, Base64, regular expressions, Argon2id, XC
 - Pins: categories, edit/move/reorder, General safeguards, delete-with-move, search and shortcut order, hard sensitive blocks, warning overrides, non-destructive merge, and atomic warning rejection.
 - Storage: plaintext/encrypted round trips, wrong passphrases, tampering, domain separation, local exchange, history clear/retention preserving pins, atomic replacement, malformed input, and Unix `0600` permissions.
 - Platform: fake whole-content backend and start/stop/notification listener traits on Linux.
+- Theme: canonical aliases and sizes, actual `egui::Style` mapping for all three themes, every declared and popup-used WCAG pair, focus over active/selected controls, system/manual resolution, zero reduced motion, and 100/150/200% DPI fitting/readability on Linux.
 - CLI: capture/list/show/clear, pin creation/edit/search, sensitive warnings, local export/import, and expiry before reveal.
 - Windows: all targets compile and pass Clippy with warnings denied for `x86_64-pc-windows-msvc`, including the actual popup and listener.
 - Licenses: `python3 tools/check_licenses.py` passes for the supported-target union.

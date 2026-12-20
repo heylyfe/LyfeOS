@@ -40,6 +40,11 @@ Encryption is optional and off by default. History and pins use independent salt
 
 Run `clipboard popup` on Windows. The popup contains searchable **Pinned** and **History** sections, category management, pin editing/reordering, explicit paste controls, and confirmed history clearing.
 
+- The theme defaults to **System**, with light as the fallback when the OS preference is unavailable. System/Light/Dark/High contrast can be selected manually for the current session; the override is not persisted.
+- Colors, spacing, radii, and font sizes come from the byte-for-byte canonical JSON snapshot in [`tokens/design-tokens.json`](tokens/design-tokens.json), recorded in [PROVENANCE.md](tokens/PROVENANCE.md). It is embedded at compile time and never downloaded. The JSON names font stacks but supplies no font files, so egui's proportional and monospace families are used at the exact token sizes.
+- Windows animation settings are polled while the app runs. If either animation flag is disabled, egui animation and scroll durations are zero and loading spinners are disabled.
+- The initial 700×460 logical-pixel window and 480×320 minimum are fitted to 90% of primary work-area width and 85% of height using egui's creation-time scale. Native DPI scaling is retained without a second font multiplier; tests cover 100%, 150%, and 200%.
+- Focus rings are 2 logical pixels, or 3 in high contrast. Active and selected controls use raised surfaces so the ring remains visible; Linux tests check the actual egui colors and WCAG ratios for text, selection, and focus pairs.
 - Type in the search field to filter. All whitespace-separated terms must match, case-insensitively.
 - Pin search covers label, category, and textual content. Image search uses label and category.
 - Click a result or use arrow keys to select it; Enter pastes it.

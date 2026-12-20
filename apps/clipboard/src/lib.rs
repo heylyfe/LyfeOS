@@ -7,6 +7,7 @@ mod platform;
 mod search;
 mod sensitivity;
 mod storage;
+pub mod theme;
 
 #[cfg(windows)]
 pub use app::{run_popup, PopupStores};

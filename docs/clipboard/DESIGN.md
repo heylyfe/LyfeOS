@@ -76,6 +76,16 @@ Search is case-insensitive and all whitespace-separated terms must match. Histor
 
 The popup has `Pinned` and `History` sections. The first nine visible pins receive **1..9** shortcuts when the results list has focus; pressing one pastes that pin immediately without changing its order. Search keeps normal numeric input while it has focus. Arrow keys move selection, Enter pastes the selected item, Escape closes, and editable pin controls provide label/content/category/reorder operations. Closing the popup stops clipboard listening and hidden rendering.
 
+### Popup theme model
+
+The popup embeds a byte-for-byte snapshot of PR #18's canonical `crates/design-tokens/design-tokens.json`; `apps/clipboard/tokens/PROVENANCE.md` records the commit, Git blob, and SHA-256. PR #18 has no root Cargo workspace, so a path or Git dependency on its subdirectory crate would not resolve cleanly for this standalone crate. The reviewed snapshot keeps builds offline and prevents a mutable open PR from changing the UI silently. No theme data is downloaded at runtime.
+
+`theme.rs` resolves canonical aliases and maps light, dark, and high-contrast colors, spacing, radii, and typography sizes into actual `egui::Style` values. The default is System with a light fallback; manual System/Light/Dark/High contrast overrides are session-local. Canonical font stacks are retained as data, but no font files are supplied, so egui proportional/monospace families are used at the exact token sizes.
+
+The initial window is 700×460 logical pixels with a 480×320 minimum, fitted to 90% of primary work-area width and 85% of height using egui's creation-time native DPI scale. There is no additional font multiplier. Tests exercise 100%, 150%, and 200% scaling. Focus rings are 2 logical pixels, or 3 for high contrast. Active and selected controls use raised surfaces, with accent-colored selection text, so keyboard focus remains visible instead of drawing a same-colored ring over a filled selection. Tests calculate WCAG ratios for every canonical pair and every popup-used text, selection, and focus pair, including active and selected backgrounds.
+
+Windows `SPI_GETANIMATION` and `SPI_GETCLIENTAREAANIMATION` are polled. If either reports disabled animations, all egui animation and scroll durations are zero and loading spinners are disabled. This changes rendering only; it does not alter clipboard capture or persist any setting.
+
 ## Storage and import/export formats
 
 History remains format 1 so existing draft data can be read. The pin store and pin exchange bundle are format 1. Encrypted files use a versioned marker, a 16-byte random salt, a 24-byte random XChaCha20 nonce, and authenticated ciphertext. Keys use Argon2id version 1.3, 19 MiB memory, two iterations, one lane, and 32-byte output. History, pins, and export bundles use different associated-data labels to prevent substituting one file type for another.
@@ -84,12 +94,12 @@ Pin import/export is always a local file chosen by the user. Export never includ
 
 ## Dependency and license policy
 
-The core uses permissively licensed Rust crates for serialization, Base64, filtering, encryption, random values, zeroization, and atomic files. Windows-only UI/listener dependencies are isolated from Linux core tests. Proposed UI dependencies are `egui`/`eframe` (MIT OR Apache-2.0), `global-hotkey` (Apache-2.0 OR MIT), and `image` (MIT OR Apache-2.0); exact locked versions and every transitive dependency must be recorded in `apps/clipboard/DEPENDENCIES.md` before delivery.
+The core uses permissively licensed Rust crates for serialization, Base64, filtering, encryption, random values, zeroization, atomic files, and cross-platform `egui` style mapping tests. Windows-only `eframe`, listener, hotkey, and image dependencies are isolated from Linux core tests. UI dependencies are `egui`/`eframe` (MIT OR Apache-2.0), `global-hotkey` (Apache-2.0 OR MIT), and `image` (MIT OR Apache-2.0); exact locked versions and every transitive dependency are recorded in `apps/clipboard/DEPENDENCIES.md`.
 
 A repeatable license check reads Cargo metadata for the complete supported-target graphs (Windows MSVC and Linux), records each built package's declared license in `apps/clipboard/DEPENDENCIES.md`, and fails on GPL, LGPL, AGPL, SSPL, missing licenses, lockfile changes, or a stale report. Cargo can retain unused packages for other targets in the lockfile; those are not part of either supported build graph. No upstream application source is imported.
 
 ## Verification and rollout
 
-Linux tests cover all content variants, validation boundaries, sensitive capture/pin policy, pin edit/reorder/category behavior, survival after history clear/retention, search, numbered shortcut mapping, atomic merge import/export, encryption/tamper handling, and fake clipboard/listener traits. Windows targets compile the actual listener, global hotkey, clipboard formats, and popup for `x86_64-pc-windows-msvc`.
+Linux tests cover all content variants, validation boundaries, sensitive capture/pin policy, pin edit/reorder/category behavior, survival after history clear/retention, search, numbered shortcut mapping, atomic merge import/export, encryption/tamper handling, and fake clipboard/listener traits. Theme tests inspect actual `egui::Style` values against the canonical JSON, calculate all declared and popup-used WCAG contrast pairs, and cover theme override resolution, reduced motion, focus over active/selected controls, and 100/150/200% DPI behavior. Windows targets compile the actual listener, global hotkey, clipboard formats, system display/animation queries, and popup for `x86_64-pc-windows-msvc`.
 
 Physical Windows validation must cover hotkey conflicts, foreground-only capture, hidden listener shutdown, screen readers, DPI/contrast, RTF/DIB/HDROP interoperability, one-key paste, and the absence of clipboard reads while hidden. No performance or compatibility claim is made without measurements. Rollback removes `apps/clipboard` and `docs/clipboard`; user rollback deletes the two local stores and any explicit export files. No installer or OS setting is changed.

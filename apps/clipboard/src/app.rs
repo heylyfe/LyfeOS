@@ -1,4 +1,6 @@
-use eframe::egui::{Button, Color32, Context, Event, Key, ScrollArea, TextEdit, ViewportCommand};
+use eframe::egui::{
+    Button, ComboBox, Context, Event, Key, ScrollArea, Style, TextEdit, Theme, ViewportCommand,
+};
 use eframe::{App, NativeOptions};
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
@@ -12,9 +14,11 @@ use crate::content::ClipboardContent;
 use crate::history::{History, HistoryConfig};
 use crate::pins::{PinDraft, PinError, PinStore, GENERAL_CATEGORY_ID};
 use crate::platform::{
-    platform_clipboard, platform_listener, ClipboardBackend, ClipboardError, ClipboardListener,
+    platform_clipboard, platform_listener, system_reduced_motion, system_work_area,
+    ClipboardBackend, ClipboardError, ClipboardListener,
 };
 use crate::storage::{PinStorage, Storage, StorageError};
+use crate::theme::{DisplayMetrics, PopupThemePreference, ThemeKind, ThemeMapping};
 
 pub struct PopupStores {
     pub history: History,
@@ -50,8 +54,8 @@ pub fn run_popup(stores: PopupStores) -> Result<(), Box<dyn Error>> {
     manager.register(hotkey)?;
     let options = NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_inner_size([780.0, 560.0])
-            .with_min_inner_size([520.0, 360.0])
+            .with_inner_size([700.0, 460.0])
+            .with_min_inner_size([480.0, 320.0])
             .with_visible(false)
             .with_always_on_top(),
         ..NativeOptions::default()
@@ -60,6 +64,24 @@ pub fn run_popup(stores: PopupStores) -> Result<(), Box<dyn Error>> {
         "Clipboard",
         options,
         Box::new(move |creation| {
+            let display = DisplayMetrics::new(creation.egui_ctx.pixels_per_point())
+                .unwrap_or(DisplayMetrics { scale: 1.0 });
+            let work_area =
+                system_work_area().unwrap_or((1920.0 * display.scale, 1080.0 * display.scale));
+            let initial_size = display.fit_size((700.0, 460.0), (480.0, 320.0), work_area);
+            let minimum_size = display.fit_size((480.0, 320.0), (1.0, 1.0), work_area);
+            creation
+                .egui_ctx
+                .send_viewport_cmd(ViewportCommand::InnerSize(eframe::egui::vec2(
+                    initial_size.0,
+                    initial_size.1,
+                )));
+            creation
+                .egui_ctx
+                .send_viewport_cmd(ViewportCommand::MinInnerSize(eframe::egui::vec2(
+                    minimum_size.0,
+                    minimum_size.1,
+                )));
             let hotkey_pressed = Arc::new(AtomicBool::new(false));
             let flag = Arc::clone(&hotkey_pressed);
             let context = creation.egui_ctx.clone();
@@ -148,6 +170,9 @@ struct PopupApp {
     managed_category: u64,
     category_name_edit: String,
     confirm_clear: bool,
+    theme_preference: PopupThemePreference,
+    mapping: ThemeMapping,
+    applied_theme: Option<(ThemeKind, bool)>,
 }
 
 impl PopupApp {
@@ -175,7 +200,31 @@ impl PopupApp {
             managed_category: GENERAL_CATEGORY_ID,
             category_name_edit: "General".to_string(),
             confirm_clear: false,
+            theme_preference: PopupThemePreference::System,
+            mapping: ThemeMapping::embedded(ThemeKind::Light)
+                .expect("canonical light theme must be valid"),
+            applied_theme: None,
         }
+    }
+
+    fn apply_theme(&mut self, context: &Context) {
+        let system = context.input(|input| input.raw.system_theme);
+        let reduced_motion = system_reduced_motion();
+        let kind = self.theme_preference.resolve(system);
+        if self.applied_theme == Some((kind, reduced_motion)) {
+            return;
+        }
+        let mapping = ThemeMapping::embedded(kind).expect("canonical theme must be valid");
+        let mut style = Style::default();
+        mapping.apply(&mut style, reduced_motion);
+        context.set_style_of(Theme::Light, style.clone());
+        context.set_style_of(Theme::Dark, style);
+        context.set_theme(match kind {
+            ThemeKind::Light => Theme::Light,
+            ThemeKind::Dark | ThemeKind::HighContrast => Theme::Dark,
+        });
+        self.mapping = mapping;
+        self.applied_theme = Some((kind, reduced_motion));
     }
 
     fn set_visible(&mut self, context: &Context, visible: bool) {
@@ -671,12 +720,12 @@ impl PopupApp {
                 }
                 if state.image_warning {
                     ui.colored_label(
-                        Color32::from_rgb(156, 92, 0),
+                        self.mapping.colors.accent.to_color32(),
                         "Warning: visible text in images is not scanned for secrets.",
                     );
                 }
                 if let Some(warning) = &state.warning {
-                    ui.colored_label(Color32::from_rgb(156, 44, 44), warning);
+                    ui.colored_label(self.mapping.colors.text.to_color32(), warning);
                     if ui.button("I understand; pin anyway").clicked() {
                         state.allow_sensitive = true;
                         actions.push(UiAction::SaveEdit(state.clone()));
@@ -691,6 +740,7 @@ impl PopupApp {
 
 impl App for PopupApp {
     fn update(&mut self, context: &Context, _frame: &mut eframe::Frame) {
+        self.apply_theme(context);
         if self.hotkey_pressed.swap(false, Ordering::AcqRel) {
             self.set_visible(context, !self.visible);
         }
@@ -731,6 +781,30 @@ impl App for PopupApp {
                 }
                 if ui.button("Exit").clicked() {
                     actions.push(UiAction::Exit);
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ComboBox::from_label("Theme")
+                    .selected_text(self.theme_preference.label())
+                    .show_ui(ui, |ui| {
+                        for preference in [
+                            PopupThemePreference::System,
+                            PopupThemePreference::Light,
+                            PopupThemePreference::Dark,
+                            PopupThemePreference::HighContrast,
+                        ] {
+                            ui.selectable_value(
+                                &mut self.theme_preference,
+                                preference,
+                                preference.label(),
+                            );
+                        }
+                    });
+                if self
+                    .applied_theme
+                    .is_some_and(|(_, reduced_motion)| reduced_motion)
+                {
+                    ui.label("Reduced motion enabled");
                 }
             });
             let search = ui.add(
