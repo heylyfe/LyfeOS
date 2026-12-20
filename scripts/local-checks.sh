@@ -49,7 +49,8 @@ for crate in $CRATES; do
       gnu)      cmd=(cargo check --locked --all-targets --all-features --target x86_64-pc-windows-gnu) ;;
       clippy-msvc) cmd=(cargo clippy --locked --all-targets --all-features --target x86_64-pc-windows-msvc -- -D warnings) ;;
       deny)     cmd=(cargo deny --manifest-path Cargo.toml --config "$root/deny.toml" check) ;;
-      audit)    cmd=(cargo audit --file Cargo.lock) ;;
+      # RUSTSEC-2026-0620: see deny.toml (AVX-512 backend is nightly-only).
+      audit)    cmd=(cargo audit --file Cargo.lock --ignore RUSTSEC-2026-0620) ;;
       *) echo "unknown check $check"; exit 2 ;;
     esac
     log="$OUT_DIR/$(tr '/' '_' <<< "$crate")-$check.log"
