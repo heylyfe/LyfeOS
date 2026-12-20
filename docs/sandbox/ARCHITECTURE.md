@@ -530,9 +530,9 @@ from "maybe" to "planned":
 | A-22 | Built-in firewall cannot enforce hostname allow-lists for one account | S5 |
 | A-23 | Process-creation and connection auditing need a system-wide audit-policy change | S5 |
 | A-24 | Windows Sandbox stores its runtime image on the system drive | Q10 |
+| A-25 | Running Tier 1 in a Session 0 non-interactive station adds no practical risk to services beyond what the user boundary already covers | S2 security review; S4U fallback |
 | A-26 | Owner-reported: the PC runs Windows 11 **Pro** (not verified; owner away from the PC) | V1, Q1 |
 | A-27 | Owner-reported: the 9600X **iGPU is enabled and working** alongside the RX 9060 XT (not verified) | V2, V8, Q2 |
-| A-25 | Running Tier 1 in a Session 0 non-interactive station adds no practical risk to services beyond what the user boundary already covers | S2 security review; S4U fallback |
 
 ## 12. Decisions taken by default (owner asked for decisions, not questions)
 
