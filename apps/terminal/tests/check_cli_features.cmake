@@ -70,4 +70,22 @@ execute_process(
 if(NOT result EQUAL 0 OR NOT output MATCHES "OK: recent_sessions=0")
     message(FATAL_ERROR "recent list was not cleared: ${output}${error}")
 endif()
+execute_process(
+    COMMAND "${CONFIG_TOOL}" palette --config "${SOURCE_DIR}/examples/owner-config.json" --query "zzzz-no-match"
+    RESULT_VARIABLE result
+    OUTPUT_VARIABLE output
+    ERROR_VARIABLE error
+)
+if(NOT result EQUAL 0 OR NOT output MATCHES "OK: matches=0")
+    message(FATAL_ERROR "palette no-match failed: ${output}${error}")
+endif()
+execute_process(
+    COMMAND "${CONFIG_TOOL}" palette --config "${SOURCE_DIR}/examples/owner-config.json" --query "own cmd"
+    RESULT_VARIABLE result
+    OUTPUT_VARIABLE output
+    ERROR_VARIABLE error
+)
+if(NOT result EQUAL 0 OR NOT output MATCHES "^launch\towner/cmd\tOwner acceptance / Owner Cmd\n")
+    message(FATAL_ERROR "palette ranking failed: ${output}${error}")
+endif()
 message(STATUS "CLI feature checks passed")

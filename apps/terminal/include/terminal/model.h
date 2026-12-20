@@ -61,9 +61,19 @@ struct Project {
     std::string startup_session_id;
 };
 
+// Which terminal hosts a launched session. `automatic` keeps the original
+// Windows Terminal (if preferred and found) or conhost behaviour.
+enum class HostPreference {
+    automatic,
+    wezterm,
+    alacritty,
+};
+
 struct Settings {
     bool prefer_windows_terminal = true;
     std::string windows_terminal_executable;
+    HostPreference host = HostPreference::automatic;
+    std::string host_executable;
     Environment environment;
     std::size_t recent_session_limit = 20;
 };
@@ -105,6 +115,8 @@ std::vector<Profile> available_profiles(
 
 const char* to_string(ProfileKind kind) noexcept;
 ProfileKind profile_kind_from_string(const std::string& value);
+const char* to_string(HostPreference host) noexcept;
+HostPreference host_preference_from_string(const std::string& value);
 
 void validate_configuration(const Configuration& configuration);
 void validate_environment(const Environment& environment);

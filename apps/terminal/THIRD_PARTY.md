@@ -4,6 +4,15 @@
 
 Terminal core and its Win32 adapter are original project source. They contain no third-party source libraries and redistribute no Windows Terminal, WSL, conhost, compiler, CMake, or other binaries. Windows Terminal, WSL, and conhost are external Windows components invoked through documented interfaces; no upstream source is forked or copied.
 
+## Optional external hosts (launched, never bundled)
+
+Terminal can start these if the owner installs them. No source, binary, or notice is copied, linked, or redistributed, so they add nothing to the SBOM and create no licence obligation for Terminal. Researched 2026-12-20 through the GitHub API; not installed or run by the agent.
+
+| Host | Upstream | Version observed | Licence | Why |
+| --- | --- | --- | --- | --- |
+| WezTerm | https://github.com/wezterm/wezterm | tag 20240203-110809-5046fc22 (nightlies since) | MIT; bundled fonts OFL-1.1 | Splits, multiplexer, SSH, scripting; argv launch via `start --`. |
+| Alacritty | https://github.com/alacritty/alacritty | v0.17.0 | Apache-2.0 | Light host; argv launch via `-e`. Its Windows `tty/windows/mod.rs` was read to derive the no-quoting launcher-path rule; no code copied. |
+
 The packaged-application SBOM therefore has no third-party components. CMake, GCC, and MSVC are build prerequisites supplied by the development environment, not application dependencies.
 
 ## CI-only action

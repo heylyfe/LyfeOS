@@ -17,6 +17,7 @@ add_library(terminal_core
     src/json.cpp
     src/launch.cpp
     src/model.cpp
+    src/palette.cpp
     src/wt_import.cpp
 )
 target_include_directories(terminal_core
@@ -50,6 +51,11 @@ if(BUILD_TESTING)
     target_compile_features(terminal_agent_tests PRIVATE cxx_std_17)
     terminal_compile_options(terminal_agent_tests)
     add_test(NAME terminal_agent_tests COMMAND terminal_agent_tests)
+    add_executable(terminal_host_palette_tests tests/test_host_palette.cpp)
+    target_link_libraries(terminal_host_palette_tests PRIVATE terminal_core)
+    target_compile_features(terminal_host_palette_tests PRIVATE cxx_std_17)
+    terminal_compile_options(terminal_host_palette_tests)
+    add_test(NAME terminal_host_palette_tests COMMAND terminal_host_palette_tests)
     add_test(
         NAME terminal_config_valid
         COMMAND terminal_config validate --config ${CMAKE_CURRENT_SOURCE_DIR}/examples/owner-config.json

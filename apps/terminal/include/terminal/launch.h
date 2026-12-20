@@ -11,6 +11,8 @@ namespace terminal {
 enum class LaunchHost {
     windows_terminal,
     conhost,
+    wezterm,
+    alacritty,
 };
 
 struct ResolvedSession {

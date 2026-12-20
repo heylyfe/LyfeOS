@@ -12,7 +12,7 @@ cmake --build build/terminal-linux --parallel 2
 ctest --test-dir build/terminal-linux --output-on-failure
 ```
 
-The unit tests use a fake platform and do not start processes, contact agents, or require Windows. The six-test CTest suite covers the original core, startup/import/history/timing extensions, agent-helper logic, valid/invalid configuration, and CLI import/recent-session behavior.
+The unit tests use a fake platform and do not start processes, contact agents, or require Windows. The seven-test CTest suite covers the original core, startup/import/history/timing extensions, agent-helper logic, WezTerm/Alacritty host plans and the command palette, valid/invalid configuration, and CLI import/recent-session/palette behavior.
 
 ## Offline configuration
 
@@ -20,6 +20,7 @@ The unit tests use a fake platform and do not start processes, contact agents, o
 ./build/terminal-linux/terminal_config validate --config apps/terminal/examples/owner-config.json
 ./build/terminal-linux/terminal_config recent --config /path/to/config.json
 ./build/terminal-linux/terminal_config clear-recent --config /path/to/config.json
+./build/terminal-linux/terminal_config palette --config /path/to/config.json --query "lyf core"
 ```
 
 Validation prints `OK: saved_profiles=3 projects=1 sessions=4` for the owner example. It checks JSON, schema, unique IDs, environment names, path shapes, startup/session references, recent-list limits, and agent-provider references. It does not check whether directories, executables, Windows Terminal, WSL distributions, or agent CLIs exist, and it never launches a session or agent.
@@ -41,6 +42,16 @@ The path is always explicit; the launcher has no implicit configuration location
 Custom profile commands are JSON argument arrays, not command strings. Paths and arguments are raw values; do not add shell quotes or `cmd.exe /c`. Environment values are plaintext and must not contain credentials. Environment names are ASCII; WSL sessions additionally require names matching `[A-Za-z_][A-Za-z0-9_]*` so they can be shared through `WSLENV`.
 
 WSL launches receive an explicit `--cd <working-directory>` and a constructed `WSLENV` containing variable names, not values. Existing `WSLENV` entries and flags are preserved, with duplicates suppressed case-insensitively.
+
+## Hosts: Windows Terminal, conhost, WezTerm, Alacritty
+
+`settings.host` is `auto` (default: Windows Terminal when preferred and found, else conhost), `wezterm`, or `alacritty`. `settings.host_executable` optionally names the host executable (default `wezterm.exe` / `alacritty.exe`, resolved through the platform search) and is only valid with an explicit host. An explicitly chosen host that is missing fails with `host_not_found`; it never falls back silently.
+
+WezTerm and Alacritty only receive `<launcher> --bootstrap`; the session argv, working directory and environment travel in the same bootstrap request used for Windows Terminal. Because Alacritty appends the program to its Windows command line unquoted, these hosts require a launcher path without spaces, tabs or quotes (for example under `D:\LyfeOS`). Neither host is bundled or linked; install them separately.
+
+## Command palette
+
+`terminal_config palette` lists launch actions: recent sessions first, then "Open <project>" for projects with a startup session, then every other session. `--query` filters case-insensitively; every word must match the label or IDs (letters in order), and word-start matches rank first. It only lists; it never launches anything.
 
 ## Read-only Windows Terminal import
 
@@ -73,6 +84,7 @@ This builds `terminal_core`, `terminal_config`, `terminal_launcher`, all test ex
 - Working directories must be absolute Windows drive or UNC paths that exist at launch.
 - WSL distributions are discovered on demand; discovery failure produces no generated WSL profiles and does not block other profiles.
 - Windows Terminal must be discoverable as `wt.exe`, or set `settings.windows_terminal_executable` to its absolute path.
+- WezTerm and Alacritty launches are fake-platform tested only; their real Windows behaviour (environment inheritance, `--always-new-process`, title and cwd handling) is in the owner checklist and unverified.
 - Bootstrap requests over 16,000 base64url characters are rejected. The complete Win32 environment block is also checked against the 32,767-character system limit.
 - Configuration and agent logs have one writer at a time; configuration has no credential storage.
 - Compilation and fake-platform tests do not prove Store/unpackaged Windows Terminal discovery, actual environment inheritance, WSL integration, console Ctrl+C behavior, conhost behavior, real settings import, timing results, or any agent CLI/backend behavior. Use the unexecuted owner checklist for the Windows acceptance gates.

@@ -125,6 +125,33 @@ ProfileKind profile_kind_from_string(const std::string& value)
     fail("invalid_profile_kind", "unknown profile kind: " + value);
 }
 
+const char* to_string(HostPreference host) noexcept
+{
+    switch (host) {
+    case HostPreference::automatic:
+        return "auto";
+    case HostPreference::wezterm:
+        return "wezterm";
+    case HostPreference::alacritty:
+        return "alacritty";
+    }
+    return "auto";
+}
+
+HostPreference host_preference_from_string(const std::string& value)
+{
+    if (value == "auto") {
+        return HostPreference::automatic;
+    }
+    if (value == "wezterm") {
+        return HostPreference::wezterm;
+    }
+    if (value == "alacritty") {
+        return HostPreference::alacritty;
+    }
+    fail("invalid_host", "unknown host: " + value);
+}
+
 bool is_windows_absolute_path(const std::string& path) noexcept
 {
     if (path.size() < 3) {
@@ -254,6 +281,12 @@ void validate_configuration(const Configuration& configuration)
     }
     if (!configuration.settings.windows_terminal_executable.empty()) {
         validate_executable(configuration.settings.windows_terminal_executable, "windows_terminal_executable");
+    }
+    if (!configuration.settings.host_executable.empty()) {
+        if (configuration.settings.host == HostPreference::automatic) {
+            fail("invalid_host_executable", "host_executable requires host to be wezterm or alacritty");
+        }
+        validate_executable(configuration.settings.host_executable, "host_executable");
     }
     validate_environment(configuration.settings.environment);
 
