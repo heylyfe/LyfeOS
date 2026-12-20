@@ -1,5 +1,6 @@
 mod clipboard;
 mod theme;
+mod updater;
 
 pub use clipboard::{
     clipboard_config_from_values, clipboard_values, normalize_clipboard_hotkey,
@@ -10,6 +11,9 @@ pub use clipboard::{
 pub use theme::{
     effective_reduced_motion, theme_background, ReducedMotionSettingsProvider, ResolvedTheme,
     ThemePreference, ThemeSettingsProvider, REDUCED_MOTION_SETTING, THEME_SETTING,
+};
+pub use updater::{
+    UpdaterSettingsProvider, UPDATES_AUTOMATIC, UPDATES_CHANNEL, UPDATES_PINNED_VERSION,
 };
 
 use crate::{Registry, RegistryError, SettingSchema, SettingsProvider};
@@ -41,6 +45,7 @@ pub fn register_providers(registry: &mut Registry) -> Result<(), RegistryError> 
     registry.register_provider(&ThemeSettingsProvider)?;
     registry.register_provider(&ReducedMotionSettingsProvider)?;
     registry.register_provider(&ClipboardSettingsProvider)?;
+    registry.register_provider(&UpdaterSettingsProvider)?;
     Ok(())
 }
 
@@ -50,5 +55,6 @@ pub fn schema_for_key(key: &str) -> Option<SettingSchema> {
         .into_iter()
         .chain(ReducedMotionSettingsProvider.settings())
         .chain(ClipboardSettingsProvider.settings())
+        .chain(UpdaterSettingsProvider.settings())
         .find(|schema| schema.key() == key)
 }

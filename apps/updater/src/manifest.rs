@@ -166,7 +166,7 @@ fn validate_manifest(
     Ok(())
 }
 
-fn validate_payload_path(value: &str) -> Result<(), UpdateError> {
+pub(crate) fn validate_payload_path(value: &str) -> Result<(), UpdateError> {
     let invalid = |reason: &str| {
         UpdateError::InvalidManifest(format!("invalid payload path {value:?}: {reason}"))
     };

@@ -3,6 +3,7 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::UNIX_EPOCH;
 
 use ed25519_dalek::VerifyingKey;
 use semver::Version;
@@ -10,10 +11,15 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::error::{io_error, DownloadError, UpdateError};
+use crate::health::{HealthCheck, PayloadHealth};
 use crate::layout::{ensure_directory, valid_release_id, Layout};
 use crate::manifest::{
     validate_https_url, verify_release, ReleaseManifest, VerifiedRelease, MAX_MANIFEST_BYTES,
 };
+use crate::notes::{
+    NoopConsent, ReleaseNotes, UpdateConsent, MAX_RELEASE_NOTES_BYTES, RELEASE_NOTES_PATH,
+};
+use crate::retention::{ReleaseUsage, RetentionPolicy, RetentionReport};
 use crate::swap::{sync_directory, AtomicSwap, OsAtomicSwap};
 
 static NEXT_OPERATION_ID: AtomicU64 = AtomicU64::new(1);
@@ -86,6 +92,9 @@ pub struct Updater {
     verifying_key: VerifyingKey,
     application: String,
     swap: Arc<dyn AtomicSwap>,
+    health: Arc<dyn HealthCheck>,
+    consent: Arc<dyn UpdateConsent>,
+    retention: RetentionPolicy,
 }
 
 impl Updater {
@@ -108,7 +117,25 @@ impl Updater {
             verifying_key,
             application: application.into(),
             swap,
+            health: Arc::new(PayloadHealth),
+            consent: Arc::new(NoopConsent),
+            retention: RetentionPolicy::default(),
         }
+    }
+
+    pub fn with_health_check(mut self, health: Arc<dyn HealthCheck>) -> Self {
+        self.health = health;
+        self
+    }
+
+    pub fn with_consent(mut self, consent: Arc<dyn UpdateConsent>) -> Self {
+        self.consent = consent;
+        self
+    }
+
+    pub fn with_retention_policy(mut self, retention: RetentionPolicy) -> Self {
+        self.retention = retention;
+        self
     }
 
     pub fn initialize(&self) -> Result<(), UpdateError> {
@@ -180,6 +207,33 @@ impl Updater {
             };
         }
 
+        let notes = match self.fetch_release_notes(source, &target) {
+            Ok(notes) => notes,
+            Err(failure) => {
+                return self.unchanged_after_failure(current, Some(target_version), failure);
+            }
+        };
+        match self.consent.review(notes.as_ref()) {
+            Ok(true) => {}
+            Ok(false) => {
+                return self.unchanged_after_failure(
+                    current,
+                    Some(target_version),
+                    StageFailure::new(
+                        UpdateStage::Check,
+                        UpdateError::Consent("user declined the release notes".to_string()),
+                    ),
+                );
+            }
+            Err(error) => {
+                return self.unchanged_after_failure(
+                    current,
+                    Some(target_version),
+                    StageFailure::new(UpdateStage::Check, UpdateError::Consent(error)),
+                );
+            }
+        }
+
         if let Err(failure) = self.stage_release(source, &target, reporter) {
             return self.unchanged_after_failure(current, Some(target_version), failure);
         }
@@ -195,12 +249,34 @@ impl Updater {
             Ok(active)
                 if active.release_id == target.release_id() && active.version == target_version =>
             {
+                if let Err(error) = self.health.check(&active) {
+                    return self.rollback_after_failure(
+                        &current,
+                        target_version,
+                        UpdateError::HealthCheck(error),
+                        reporter,
+                    );
+                }
+                let mut message =
+                    "target release is active, verified, and passed the configured health check"
+                        .to_string();
+                match self.apply_retention(Some(&current.release_id)) {
+                    Ok(report) => {
+                        if !report.deleted.is_empty() || report.over_cap_bytes > 0 {
+                            message.push_str(&format!(
+                                "; retention deleted {} old release(s), retained {} bytes, over cap by {} bytes",
+                                report.deleted.len(), report.retained_bytes, report.over_cap_bytes
+                            ));
+                        }
+                    }
+                    Err(error) => message.push_str(&format!("; retention deferred: {error}")),
+                }
                 UpdateReport {
                     status: UpdateStatus::Updated,
                     stage: UpdateStage::Complete,
                     active: Some(active),
                     target: Some(target_version),
-                    message: "target release is active and verified".to_string(),
+                    message,
                 }
             }
             Ok(active) => {
@@ -215,6 +291,122 @@ impl Updater {
             }
             Err(error) => self.rollback_after_failure(&current, target_version, error, reporter),
         }
+    }
+
+    fn fetch_release_notes(
+        &self,
+        source: &mut dyn ReleaseSource,
+        target: &VerifiedRelease,
+    ) -> Result<Option<ReleaseNotes>, StageFailure> {
+        let Some(file) = target
+            .manifest()
+            .files
+            .iter()
+            .find(|file| file.path == RELEASE_NOTES_PATH)
+        else {
+            return Ok(None);
+        };
+        if file.size > MAX_RELEASE_NOTES_BYTES {
+            return Err(StageFailure::new(
+                UpdateStage::Verify,
+                UpdateError::InvalidManifest(format!(
+                    "release notes exceed {MAX_RELEASE_NOTES_BYTES} bytes"
+                )),
+            ));
+        }
+        let mut writer = LimitedWriter::new(Vec::new(), MAX_RELEASE_NOTES_BYTES);
+        source.fetch(&file.url, &mut writer).map_err(|error| {
+            StageFailure::new(
+                UpdateStage::Download,
+                UpdateError::Download {
+                    message: error.to_string(),
+                },
+            )
+        })?;
+        if writer.written != file.size {
+            return Err(StageFailure::new(
+                UpdateStage::Verify,
+                UpdateError::SizeMismatch {
+                    path: file.path.clone(),
+                    expected: file.size,
+                    actual: writer.written,
+                },
+            ));
+        }
+        let actual_hash = hex::encode(writer.hasher.clone().finalize());
+        if actual_hash != file.sha256 {
+            return Err(StageFailure::new(
+                UpdateStage::Verify,
+                UpdateError::HashMismatch {
+                    path: file.path.clone(),
+                    expected: file.sha256.clone(),
+                    actual: actual_hash,
+                },
+            ));
+        }
+        let bytes = writer.into_inner();
+        ReleaseNotes::from_bytes(&bytes).map(Some).map_err(|error| {
+            StageFailure::new(
+                UpdateStage::Verify,
+                UpdateError::InvalidManifest(error.to_string()),
+            )
+        })
+    }
+
+    pub fn apply_retention(&self, previous: Option<&str>) -> Result<RetentionReport, UpdateError> {
+        let active = self.inspect()?;
+        let entries = fs::read_dir(self.layout.releases_dir()).map_err(|error| {
+            io_error(
+                "reading releases for retention",
+                &self.layout.releases_dir(),
+                error,
+            )
+        })?;
+        let mut releases = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|error| {
+                io_error(
+                    "reading release entry for retention",
+                    &self.layout.releases_dir(),
+                    error,
+                )
+            })?;
+            let name = entry.file_name();
+            let Some(release_id) = name.to_str() else {
+                continue;
+            };
+            if !valid_release_id(release_id) {
+                continue;
+            }
+            let state = self.inspect_release(release_id)?;
+            let modified = entry
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .map_err(|error| {
+                    io_error("reading release modification time", &entry.path(), error)
+                })?
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            releases.push(ReleaseUsage {
+                release_id: release_id.to_string(),
+                version: state.version,
+                total_bytes: state.total_bytes,
+                modified_unix: modified,
+            });
+        }
+        let plan = self
+            .retention
+            .plan(&active.release_id, previous, &releases)
+            .map_err(|error| UpdateError::Retention(error.to_string()))?;
+        self.retention
+            .apply(
+                &self.layout.releases_dir(),
+                &active.release_id,
+                previous,
+                &plan,
+            )
+            .map_err(|error| UpdateError::Retention(error.to_string()))
     }
 
     fn fetch_manifest(

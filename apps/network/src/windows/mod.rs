@@ -6,7 +6,9 @@ mod performance;
 
 use windows::core::Error;
 
-use crate::{CollectionIssue, DiagnosticError, DnsProbe, NetworkDiagnostics, Snapshot};
+use crate::{
+    CollectionIssue, DiagnosticError, DnsProbe, MeteredStatus, NetworkDiagnostics, Snapshot,
+};
 
 use performance::PerformanceCounters;
 
@@ -64,6 +66,7 @@ impl NetworkDiagnostics for WindowsDiagnostics {
             connectivity,
             dns,
             issues,
+            metered: MeteredStatus::Unknown,
         })
     }
 }

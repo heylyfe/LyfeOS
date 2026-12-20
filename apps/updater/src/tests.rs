@@ -3,7 +3,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use ed25519_dalek::{Signature, Signer, SigningKey};
 use rand_core::{OsRng, RngCore};
@@ -17,7 +17,10 @@ use crate::swap::{AtomicSwap, OsAtomicSwap};
 use crate::updater::{
     ReleaseSource, UpdateEvent, UpdateReporter, UpdateStage, UpdateStatus, Updater,
 };
-use crate::{DownloadError, UpdateError, MANIFEST_FORMAT};
+use crate::{
+    DownloadError, HealthCheck, InstallState, ReleaseNotes, UpdateConsent, UpdateError,
+    MANIFEST_FORMAT, RELEASE_NOTES_PATH,
+};
 
 const APPLICATION: &str = "Example";
 const MANIFEST_URL: &str = "https://releases.test/manifest.json";
@@ -182,6 +185,35 @@ impl AtomicSwap for CorruptingSwap {
             b"corrupted",
         )?;
         Ok(())
+    }
+}
+
+struct FailingHealth {
+    calls: AtomicUsize,
+}
+
+impl HealthCheck for FailingHealth {
+    fn check(&self, _candidate: &InstallState) -> Result<(), String> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Err("injected unhealthy application".to_string())
+    }
+}
+
+struct RecordingConsent {
+    accept: bool,
+    layout: Layout,
+    seen: Mutex<Vec<String>>,
+}
+
+impl UpdateConsent for RecordingConsent {
+    fn review(&self, notes: Option<&ReleaseNotes>) -> Result<bool, String> {
+        assert_eq!(fs::read_dir(self.layout.staging_dir()).unwrap().count(), 0);
+        self.seen.lock().unwrap().push(
+            notes
+                .map(ReleaseNotes::render)
+                .unwrap_or_else(|| "<none>".to_string()),
+        );
+        Ok(self.accept)
     }
 }
 
@@ -477,6 +509,156 @@ fn transport_failure_preserves_the_verified_active_release() {
     assert_eq!(report.status, UpdateStatus::Unchanged);
     assert_eq!(report.stage, UpdateStage::Download);
     assert_eq!(report.active.unwrap().release_id, fixture.active.release_id);
+    fixture.assert_user_data();
+}
+
+#[test]
+fn failed_health_check_automatically_rolls_back() {
+    let fixture = Fixture::new();
+    let target = fixture.target("2.0.0");
+    let mut source = target.source();
+    let health = Arc::new(FailingHealth {
+        calls: AtomicUsize::new(0),
+    });
+    let updater = fixture.updater().with_health_check(health.clone());
+    let mut reporter = RecordingReporter::default();
+
+    let report = updater.update(&mut source, MANIFEST_URL, &mut reporter);
+
+    assert_eq!(report.status, UpdateStatus::RolledBack);
+    assert!(report.message.contains("health check"));
+    assert_eq!(health.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        updater.inspect().unwrap().release_id,
+        fixture.active.release_id
+    );
+    fixture.assert_user_data();
+}
+
+#[test]
+fn signed_release_notes_are_reviewed_before_staging() {
+    let fixture = Fixture::new();
+    let target = make_release(
+        &fixture.signing,
+        "2.0.0",
+        &[
+            ("bin/app.exe", &b"new application"[..]),
+            (RELEASE_NOTES_PATH, &b"Faster startup\nClearer settings"[..]),
+        ],
+    );
+    let mut source = target.source();
+    let consent = Arc::new(RecordingConsent {
+        accept: true,
+        layout: fixture.layout.clone(),
+        seen: Mutex::new(Vec::new()),
+    });
+    let updater = fixture.updater().with_consent(consent.clone());
+    let mut reporter = RecordingReporter::default();
+
+    let report = updater.update(&mut source, MANIFEST_URL, &mut reporter);
+
+    assert_eq!(report.status, UpdateStatus::Updated);
+    assert_eq!(
+        consent.seen.lock().unwrap().as_slice(),
+        &["Faster startup\nClearer settings"]
+    );
+    fixture.assert_user_data();
+}
+
+#[test]
+fn declining_release_notes_leaves_the_active_release_unchanged() {
+    let fixture = Fixture::new();
+    let target = make_release(
+        &fixture.signing,
+        "2.0.0",
+        &[
+            ("bin/app.exe", &b"new application"[..]),
+            (RELEASE_NOTES_PATH, &b"Faster startup"[..]),
+        ],
+    );
+    let mut source = target.source();
+    let consent = Arc::new(RecordingConsent {
+        accept: false,
+        layout: fixture.layout.clone(),
+        seen: Mutex::new(Vec::new()),
+    });
+    let updater = fixture.updater().with_consent(consent.clone());
+    let mut reporter = RecordingReporter::default();
+
+    let report = updater.update(&mut source, MANIFEST_URL, &mut reporter);
+
+    assert_eq!(report.status, UpdateStatus::Unchanged);
+    assert_eq!(
+        updater.inspect().unwrap().release_id,
+        fixture.active.release_id
+    );
+    assert!(!fixture.layout.release_dir(&target.release_id).exists());
+    assert_eq!(consent.seen.lock().unwrap().len(), 1);
+    fixture.assert_user_data();
+}
+
+#[test]
+fn tampered_release_notes_are_rejected_before_consent() {
+    let fixture = Fixture::new();
+    let target = make_release(
+        &fixture.signing,
+        "2.0.0",
+        &[
+            ("bin/app.exe", &b"new application"[..]),
+            (RELEASE_NOTES_PATH, &b"Faster startup"[..]),
+        ],
+    );
+    let mut source = target.source();
+    let notes = target
+        .signed
+        .manifest
+        .files
+        .iter()
+        .find(|file| file.path == RELEASE_NOTES_PATH)
+        .unwrap();
+    source.responses.insert(
+        notes.url.clone(),
+        Response::Complete(b"tampered notes".to_vec()),
+    );
+    let consent = Arc::new(RecordingConsent {
+        accept: true,
+        layout: fixture.layout.clone(),
+        seen: Mutex::new(Vec::new()),
+    });
+    let updater = fixture.updater().with_consent(consent.clone());
+    let mut reporter = RecordingReporter::default();
+
+    let report = updater.update(&mut source, MANIFEST_URL, &mut reporter);
+
+    assert_eq!(report.status, UpdateStatus::Unchanged);
+    assert_eq!(report.stage, UpdateStage::Verify);
+    assert!(report.message.contains("hash mismatch"));
+    assert!(consent.seen.lock().unwrap().is_empty());
+    fixture.assert_user_data();
+}
+
+#[test]
+fn third_healthy_version_prunes_only_the_oldest_release() {
+    let fixture = Fixture::new();
+    let updater = fixture.updater();
+    let second = fixture.target("2.0.0");
+    let mut second_source = second.source();
+    let mut reporter = RecordingReporter::default();
+    let first_report = updater.update(&mut second_source, MANIFEST_URL, &mut reporter);
+    assert_eq!(first_report.status, UpdateStatus::Updated);
+    let third = fixture.target("3.0.0");
+    let mut third_source = third.source();
+
+    let second_report = updater.update(&mut third_source, MANIFEST_URL, &mut reporter);
+
+    assert_eq!(second_report.status, UpdateStatus::Updated);
+    assert!(!fixture
+        .layout
+        .release_dir(&fixture.active.release_id)
+        .exists());
+    assert!(fixture.layout.release_dir(&second.release_id).exists());
+    assert!(fixture.layout.release_dir(&third.release_id).exists());
+    assert_eq!(updater.inspect().unwrap().release_id, third.release_id);
     fixture.assert_user_data();
 }
 
