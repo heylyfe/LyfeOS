@@ -9,9 +9,9 @@ The packaged-application SBOM therefore has no third-party components. CMake, GC
 ## CI-only action
 
 - Component: `actions/checkout`
-- Exact source: https://github.com/actions/checkout/tree/11bd71901bbe5b1630ceea73d27597364c9af683
-- Release: v4.2.2, resolved to the full commit above
-- License: MIT, https://github.com/actions/checkout/blob/11bd71901bbe5b1630ceea73d27597364c9af683/LICENSE
+- Exact source: https://github.com/actions/checkout/tree/3d3c42e5aac5ba805825da76410c181273ba90b1
+- Release: v7.0.1, resolved to the full commit above
+- License: MIT, https://github.com/actions/checkout/blob/3d3c42e5aac5ba805825da76410c181273ba90b1/LICENSE
 - Use: GitHub-hosted CI checkout only; not linked, packaged, or redistributed with Terminal
 - Security: workflow references the full commit rather than a mutable branch or version tag
 - Maintenance: GitHub Actions maintained upstream; update deliberately after reviewing release notes and the license

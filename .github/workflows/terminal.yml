@@ -17,7 +17,7 @@ jobs:
   linux-tests:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Configure
         run: cmake -S apps/terminal -B build/terminal-linux -DBUILD_TESTING=ON
       - name: Build
@@ -28,7 +28,7 @@ jobs:
   msvc-compile-check:
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Build and test with MSVC
         shell: cmd
         run: apps\terminal\tools\msvc-compile-check.bat
