@@ -3,24 +3,25 @@
 `vibe/main` is `main` plus all the draft PRs and feature branches from the vibe work, combined with normal merge commits so that everything builds and tests together. Created 2026-12-20 at Marie's request.
 
 - `main` is untouched. Nothing was pushed to, merged into or changed on `main`.
-- The original PRs (#13 to #48) are still open drafts, unchanged. `vibe/main` only reads their branches.
+- The original PRs (#13 to #49) are still open drafts, unchanged. `vibe/main` only reads their branches.
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
-## Status of every open PR (eighth pass, 2026-12-20, vibe/main at `b01d888`)
+## Status of every open PR (ninth pass, 2026-12-20, vibe/main at `35bb65e`)
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
+| #49 | Gaming ping monitor: network-diagnostics gaming core, Resource Engine network adapter, Automation network trigger (base vibe/main) | `041ae01` | Yes (ninth pass) |
 | #48 | CI cost cut: no push or schedule runs, changed crates only on PRs, manual full run (base vibe/main) | `9889ab6` | Yes |
 | #47 | Sandbox core and agent tools (base vibe/main) | `e6d84c5` | Yes |
 | #46 | JARVIS turn latency: prompt cache reuse, GBNF intent decoding, timing telemetry (stacked on PR #13) | `93c8b55` | Yes |
 | #45 | Settings reset_to_default and Recovery repair of invalid settings | `6063975` | Yes. Same branch as PR #43 (two new commits on top), merged as the PR #43 update |
-| #44 | Terminal profile and project session core (C++17) | `1ca4709` | Yes. vibe/main's `apps/terminal` now matches PR #44 exactly; the vibe/main-only script change was dropped |
+| #44 | Terminal profile and project session core (C++17), startup and agent helper cores | `aee10f9` | Yes. vibe/main's `apps/terminal` now matches PR #44 exactly; the vibe/main-only script change was dropped |
 | #43 | Recovery core: verified repair and rollback | `6063975` | Yes (based on vibe/main, plus a build fix, see conflict 14) |
 | #42 | Read-only Windows network diagnostics core | `3151ad7` | Yes |
 | #41 | Audio core mixer backends | `079c479` | Yes (supported-only by default; meeting mode added in `079c479`) |
 | #40 | Sandbox architecture and verification plan (docs) | `30cf553` | Yes |
-| #39 | Isolated automation workers and safe built-ins | `06dfaac` | Yes. Only its own commits; its cherry-picked copy of the Automation core was dropped for the identical vibe/main copy |
+| #39 | Isolated automation workers, signed recipe libraries and idea cores | `1bc0d9e` | Yes. Only its own commits; its cherry-picked copy of the Automation core was dropped for the identical vibe/main copy |
 | #38 | Settings providers and per-user config | `87b87a8` | Yes. Only its own commit `87b87a8`; its cherry-picked copies of the Settings core and design tokens were dropped for the identical vibe/main copies |
 | #37 | Windows updater swap backend and signing runbooks | `a3cf79f` | Yes |
 | #36 | Signed updater core with verified rollback | `e74e9de` | Yes |
@@ -44,7 +45,7 @@
 | #18 | Design tokens | `af1105c` | Yes |
 | #17 | Full ROADMAP | `61a0929` | Yes |
 | #16 | JARVIS Core to Voice bridge | `a220eb1` | Yes |
-| #15 | CI workflow | `e99ac05` | Yes (vibe/main keeps its own version of the workflow, see below) |
+| #15 | CI workflow (with the CI cost cut since `c956e56`) | `c956e56` | Yes (vibe/main keeps its PR #48 version of the workflow) |
 | #14 | Voice | `d0d3c21` | Yes (includes the flaky interrupt-timeout test fix) |
 | #13 | JARVIS Core | `409a001` | Yes. The Core language fix has not been pushed to PR #13 yet, so it is not in vibe/main. |
 | #9 | Desktop workflows (ROADMAP additions) | `bcb93fc` | No. Not vibe work and not requested; it edits the roadmap PR #17 rewrote, so it needs a manual merge. |
@@ -153,6 +154,17 @@ PRs #37, #39, #41, #42 and #44 got new commits from their chats after the sixth 
 | 51 | PR #41 update (eighth pass) | `vibe/audio-core-a34902` | `079c479` | `b01d888` | Audio meeting mode: capture all outputs, mute or cap every app except the call app, restore (24 tests) |
 | 52 | PR #48 | `claude/project-thread-1b0zvk-ci-cost` | `9889ab6` | `d9daef2` | `rust.yml` runs only on PRs (changed crates and their path dependencies) or by hand (`crates: all` or a list); other per-app workflows lose their push triggers |
 
+### Ninth pass
+
+PR #39, #44 and #15 got new heads and PR #49 is new.
+
+| # | Source | Branch | Commit merged | Merge commit | Adds |
+|---|---|---|---|---|---|
+| 53 | PR #39 update | `vibe/automation-workers-d8da91` | `1bc0d9e` | `0bd14b4` | Shareable recipe libraries with optional Ed25519 signatures (`ed25519-dalek` 2.2.0, BSD-3-Clause, recorded in `docs/THIRD_PARTY.md`), six idea cores with fakes (48 tests) |
+| 54 | PR #44 update | `vibe/terminal-core-69c7a8` | `aee10f9` | `49bf071` | Terminal startup and agent helper cores |
+| 55 | PR #15 update | `claude/project-thread-1b0zvk` | `c956e56` | `b1cf863` | PR #15's own copy of the CI cost cut; vibe/main keeps its PR #48 `rust.yml` (conflict 17) |
+| 56 | PR #49 | `vibe/gaming-ping-9016cf` | `041ae01` | `35bb65e` | Gaming ping monitor in `apps/network` (fake good/unstable/bad scenarios), optional `network-adapter` in Resource Engine, optional `network-trigger` in Automation |
+
 The vibe/main-only Recovery fix (`717a42c`) is kept. The vibe/main-only Terminal script change (`31445b9`) was dropped in `27e5b83`: PR #44 now fixes the same problem itself (UTF-8, `windows-2022` runner with Visual Studio 2022), so `apps/terminal` matches PR #44 exactly. PR #46 is based on PR #13's head `409a001`, which vibe/main already had. Preview's newest head was tested on a side branch (`claude/project-thread-i4q6vq`, Preview job only) before merging, and failed, so vibe/main was not touched.
 
 In the first pass, PR #25, Clipboard and Preview were requested after the first merges were done, so they were merged on top instead of rewriting history. They touch only their own folders (plus one line in `docs/THIRD_PARTY.md`), so the order makes no difference to the result.
@@ -184,9 +196,12 @@ The JARVIS Core merged is PR #13 head **`409a001`**. If the Core chat pushes its
 
 16. **`docs/jarvis/ARCHITECTURE.md`** (PR #46 vs PR #35). PR #46 rewrote the telemetry paragraph; PR #35 had added that GPU Auto mode is refused because the provider does not yet consume worker-hosted VRAM telemetry from the DXGI exporter. Kept PR #46's new prompt-cache and telemetry text with PR #35's GPU Auto sentence.
 
+17. **PR #15 update `rust.yml`** (ninth pass). Kept vibe/main's PR #48 workflow.
+18. **PR #49** (ninth pass). `automation.yml` and `resource-engine.yml`: PR #49 put back `push:` triggers; kept vibe/main's pull-request-only triggers (PR #48 cost rule) and added PR #49's new `apps/network/**` and `docs/network/**` paths. `apps/automation/Cargo.lock`: took vibe/main's lock (with `ed25519-dalek` from PR #39) and let Cargo add PR #49's entries; the diff only adds `network-diagnostics` and the `windows` 0.58 crates. `docs/automation/DESIGN.md`: kept PR #39's 48-test paragraph and added PR #49's three fake-backed `network-trigger` tests.
+
 ## CI minutes
 
-Marie's GitHub Actions allowance reached 90% on 2026-12-20. From the eighth pass on, vibe/main gets one full CI run per pass, after the last merge; documentation-only commits use `[skip ci]`, and heads that have not changed are not re-tested. Since PR #48, pushes to vibe/main start no workflow at all; the end-of-pass run is started by hand with `workflow_dispatch` on `rust.yml` and `crates: all` (about 55 billed minutes), plus the per-app workflows only for crates that changed in that pass. New crates go into the `CRATES` JSON list in `rust.yml`; the hygiene job fails if one is missing.
+Marie's GitHub Actions allowance reached 90% on 2026-12-20. From the eighth pass on, vibe/main gets one full CI run per pass, after the last merge; documentation-only commits use `[skip ci]`, and heads that have not changed are not re-tested. Since PR #48, pushes to vibe/main start no workflow at all; the end-of-pass run is started by hand with `workflow_dispatch` on `rust.yml` and `crates: all` (about 55 billed minutes), plus the per-app workflows only for crates that changed in that pass. New crates go into the `CRATES` JSON list in `rust.yml`; the hygiene job fails if one is missing. A crate entry can also carry `"features"`: the job then runs a second `cargo test --features ...` step. Since the ninth pass, Automation runs with `test-workers,network-trigger` and Resource Engine with `network-adapter`, so the one full run also covers PR #49's optional features. Network's gaming scenarios are plain tests, so they need no extra step.
 
 ## Changes made only on vibe/main
 
@@ -206,6 +221,10 @@ Marie's GitHub Actions allowance reached 90% on 2026-12-20. From the eighth pass
 - No binaries, models, secrets or Windows media: the hygiene job passes, and a scan for common key and token patterns found nothing. The largest tracked files are source and JSON benchmark results (under 240 KB).
 - Supported APIs: `apps/audio` (PR #41) can set the default output device through `IPolicyConfig`, a user-mode Core Audio COM interface that Microsoft does not formally document. Since `5d890e7` the default backend is supported-only and hands off to Windows Settings instead; the `IPolicyConfig` path needs an explicitly named opt-in constructor and is an optional owner test only.
 - GPL: the eSpeak worker (`services/voice-espeak`) stays a separate worker process, as decided. CI only builds and tests it.
+
+### Local tests (ninth pass)
+
+Network (35 tests, gaming included), Resource Engine default (16) and with `network-adapter` (18), Automation default (44) and with `test-workers,network-trigger` (51), Resource Engine bench and Resource Engine JARVIS adapter all passed `cargo test --locked` on Linux.
 
 ### Local tests (Linux, cargo 1.97)
 
