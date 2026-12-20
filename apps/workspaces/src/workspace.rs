@@ -1,0 +1,299 @@
+use crate::desktop::Window;
+use crate::geometry::Rect;
+use crate::layout::{Layout, LayoutError};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fmt;
+
+/// A named arrangement, saved as TOML. See docs/workspaces/DESIGN.md.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Workspace {
+    pub name: String,
+    /// e.g. "Ctrl+Alt+1". Registered with RegisterHotKey by the app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hotkey: Option<String>,
+    pub monitors: Vec<MonitorSlot>,
+    #[serde(default)]
+    pub rules: Vec<Rule>,
+}
+
+/// A monitor this workspace expects, by stable device path.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MonitorSlot {
+    /// Short label that rules refer to, e.g. "left".
+    pub id: String,
+    /// `monitorDevicePath` from QueryDisplayConfig.
+    pub device_path: String,
+    /// Where it was when saved; used to pick the closest stand-in when it
+    /// is missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_work_area: Option<Rect>,
+    pub layout: Layout,
+}
+
+/// App identity -> monitor slot + zone. The first matching rule wins.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rule {
+    /// Full executable path, or just the file name ("Code.exe").
+    pub exe: String,
+    /// Window class, exact, case-insensitive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
+    /// Title pattern with `*` and `?`, case-insensitive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub monitor: String,
+    pub zone: usize,
+}
+
+#[derive(Debug)]
+pub enum WorkspaceError {
+    Toml(String),
+    EmptyName,
+    NoMonitors,
+    DuplicateMonitor(String),
+    Layout {
+        monitor: String,
+        error: LayoutError,
+    },
+    UnknownMonitor {
+        rule: usize,
+        monitor: String,
+    },
+    ZoneOutOfRange {
+        rule: usize,
+        zone: usize,
+        zones: usize,
+    },
+    EmptyExe {
+        rule: usize,
+    },
+    Hotkey(String),
+}
+
+impl fmt::Display for WorkspaceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Toml(e) => write!(f, "workspace file is not valid TOML: {e}"),
+            Self::EmptyName => write!(f, "workspace name is empty"),
+            Self::NoMonitors => write!(f, "workspace lists no monitors"),
+            Self::DuplicateMonitor(id) => write!(f, "monitor id {id:?} is used twice"),
+            Self::Layout { monitor, error } => write!(f, "monitor {monitor:?}: {error}"),
+            Self::UnknownMonitor { rule, monitor } => {
+                write!(
+                    f,
+                    "rule {rule} names monitor {monitor:?}, which is not in this workspace"
+                )
+            }
+            Self::ZoneOutOfRange { rule, zone, zones } => {
+                write!(
+                    f,
+                    "rule {rule} asks for zone {zone}, but that layout has zones 0..{zones}"
+                )
+            }
+            Self::EmptyExe { rule } => write!(f, "rule {rule} has an empty exe"),
+            Self::Hotkey(e) => write!(f, "hotkey: {e}"),
+        }
+    }
+}
+impl std::error::Error for WorkspaceError {}
+
+impl Workspace {
+    /// Parse and validate. Errors name the rule or monitor at fault.
+    pub fn from_toml(text: &str) -> Result<Self, WorkspaceError> {
+        let ws: Self = toml::from_str(text).map_err(|e| WorkspaceError::Toml(e.to_string()))?;
+        ws.validate()?;
+        Ok(ws)
+    }
+
+    pub fn to_toml(&self) -> String {
+        toml::to_string(self).expect("workspace always serialises")
+    }
+
+    pub fn validate(&self) -> Result<(), WorkspaceError> {
+        if self.name.trim().is_empty() {
+            return Err(WorkspaceError::EmptyName);
+        }
+        if self.monitors.is_empty() {
+            return Err(WorkspaceError::NoMonitors);
+        }
+        let mut ids = HashSet::new();
+        for m in &self.monitors {
+            if !ids.insert(m.id.as_str()) {
+                return Err(WorkspaceError::DuplicateMonitor(m.id.clone()));
+            }
+            m.layout
+                .validate()
+                .map_err(|error| WorkspaceError::Layout {
+                    monitor: m.id.clone(),
+                    error,
+                })?;
+        }
+        for (i, r) in self.rules.iter().enumerate() {
+            if r.exe.trim().is_empty() {
+                return Err(WorkspaceError::EmptyExe { rule: i });
+            }
+            let slot = self
+                .slot(&r.monitor)
+                .ok_or_else(|| WorkspaceError::UnknownMonitor {
+                    rule: i,
+                    monitor: r.monitor.clone(),
+                })?;
+            let zones = slot.layout.zone_count();
+            if r.zone >= zones {
+                return Err(WorkspaceError::ZoneOutOfRange {
+                    rule: i,
+                    zone: r.zone,
+                    zones,
+                });
+            }
+        }
+        if let Some(h) = &self.hotkey {
+            Hotkey::parse(h).map_err(WorkspaceError::Hotkey)?;
+        }
+        Ok(())
+    }
+
+    pub fn slot(&self, id: &str) -> Option<&MonitorSlot> {
+        self.monitors.iter().find(|m| m.id == id)
+    }
+
+    /// Index of the first rule that matches this window.
+    pub fn rule_for(&self, w: &Window) -> Option<usize> {
+        self.rules.iter().position(|r| r.matches(w))
+    }
+}
+
+impl Rule {
+    pub fn matches(&self, w: &Window) -> bool {
+        let norm = |s: &str| s.replace('/', "\\").to_lowercase();
+        let (want, have) = (norm(&self.exe), norm(&w.exe));
+        let exe_ok = if want.contains('\\') {
+            want == have
+        } else {
+            have.rsplit('\\').next() == Some(want.as_str())
+        };
+        exe_ok
+            && self
+                .class
+                .as_ref()
+                .is_none_or(|c| c.eq_ignore_ascii_case(&w.class))
+            && self
+                .title
+                .as_ref()
+                .is_none_or(|t| wildcard(&t.to_lowercase(), &w.title.to_lowercase()))
+    }
+}
+
+/// `*` = any run, `?` = one char.
+fn wildcard(pattern: &str, text: &str) -> bool {
+    let (p, t): (Vec<char>, Vec<char>) = (pattern.chars().collect(), text.chars().collect());
+    let (mut pi, mut ti, mut star, mut mark) = (0, 0, None, 0);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            pi += 1;
+            mark = ti;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            mark += 1;
+            ti = mark;
+        } else {
+            return false;
+        }
+    }
+    p[pi..].iter().all(|&c| c == '*')
+}
+
+/// A parsed hotkey. `modifiers` uses the Win32 MOD_* bits so the Windows
+/// backend passes it straight to RegisterHotKey.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hotkey {
+    pub modifiers: u32,
+    pub vk: u32,
+}
+
+impl Hotkey {
+    pub const MOD_ALT: u32 = 0x1;
+    pub const MOD_CONTROL: u32 = 0x2;
+    pub const MOD_SHIFT: u32 = 0x4;
+    pub const MOD_WIN: u32 = 0x8;
+    pub const MOD_NOREPEAT: u32 = 0x4000;
+
+    /// "Ctrl+Alt+1", "Win+Shift+F5". Needs at least one modifier; keys are
+    /// A-Z, 0-9 and F1-F24.
+    pub fn parse(s: &str) -> Result<Self, String> {
+        let mut modifiers = 0;
+        let mut vk = None;
+        for part in s.split('+').map(str::trim) {
+            let up = part.to_ascii_uppercase();
+            let m = match up.as_str() {
+                "CTRL" | "CONTROL" => Self::MOD_CONTROL,
+                "ALT" => Self::MOD_ALT,
+                "SHIFT" => Self::MOD_SHIFT,
+                "WIN" => Self::MOD_WIN,
+                _ => 0,
+            };
+            if m != 0 {
+                modifiers |= m;
+                continue;
+            }
+            if vk.is_some() {
+                return Err(format!("{s:?} has more than one key"));
+            }
+            let b = up.as_bytes();
+            vk = Some(match b {
+                [c] if c.is_ascii_uppercase() || c.is_ascii_digit() => u32::from(*c),
+                [b'F', ..] => match up[1..].parse::<u32>() {
+                    Ok(n @ 1..=24) => 0x70 + n - 1,
+                    _ => return Err(format!("unknown key {part:?}")),
+                },
+                _ => return Err(format!("unknown key {part:?}")),
+            });
+        }
+        match (modifiers, vk) {
+            (0, _) => Err(format!("{s:?} needs Ctrl, Alt, Shift or Win")),
+            (_, None) => Err(format!("{s:?} has no key")),
+            (m, Some(vk)) => Ok(Self {
+                modifiers: m | Self::MOD_NOREPEAT,
+                vk,
+            }),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wildcard_basics() {
+        assert!(wildcard("*lyfeos*", "notes - lyfeos - code"));
+        assert!(wildcard("a?c", "abc"));
+        assert!(!wildcard("a?c", "ac"));
+        assert!(wildcard("*", ""));
+        assert!(!wildcard("abc", "abcd"));
+    }
+
+    #[test]
+    fn hotkeys() {
+        assert_eq!(
+            Hotkey::parse("Ctrl+Alt+1").unwrap(),
+            Hotkey {
+                modifiers: 0x2 | 0x1 | 0x4000,
+                vk: b'1' as u32
+            }
+        );
+        assert_eq!(Hotkey::parse("win + f12").unwrap().vk, 0x7B);
+        assert!(Hotkey::parse("A").is_err());
+        assert!(Hotkey::parse("Ctrl+F25").is_err());
+        assert!(Hotkey::parse("Ctrl+A+B").is_err());
+        assert!(Hotkey::parse("Ctrl+").is_err());
+    }
+}
