@@ -1,0 +1,19 @@
+{
+  // Read-only import fixture.
+  "profiles": {
+    "list": [
+      {
+        "guid": "{cli}",
+        "name": "CLI Tool",
+        "commandline": "\"C:\\Tools With Spaces\\tool.exe\" --label \"two words\"",
+        "startingDirectory": "D:\\Work Space",
+        "environment": { "IMPORTED": "yes" },
+      },
+      {
+        "guid": "{dynamic}",
+        "name": "Dynamic",
+        "source": "Windows.Terminal.Wsl",
+      },
+    ],
+  },
+}

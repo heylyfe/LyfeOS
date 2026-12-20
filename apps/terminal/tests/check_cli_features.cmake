@@ -1,0 +1,73 @@
+file(REMOVE_RECURSE "${WORK_DIR}")
+file(MAKE_DIRECTORY "${WORK_DIR}")
+set(source "${SOURCE_DIR}/tests/wt-settings.jsonc")
+set(destination "${WORK_DIR}/imported.json")
+file(SHA256 "${source}" source_before)
+execute_process(
+    COMMAND "${CONFIG_TOOL}" import-wt --source "${source}" --config "${destination}" --project-root "D:\\Work Space"
+    RESULT_VARIABLE result
+    OUTPUT_VARIABLE output
+    ERROR_VARIABLE error
+)
+if(NOT result EQUAL 0)
+    message(FATAL_ERROR "import failed: ${output}${error}")
+endif()
+if(NOT output MATCHES "OK: imported_profiles=1 imported_sessions=1 skipped_profiles=1 warnings=1")
+    message(FATAL_ERROR "unexpected import output: ${output}${error}")
+endif()
+file(SHA256 "${source}" source_after)
+if(NOT source_before STREQUAL source_after)
+    message(FATAL_ERROR "import modified its source")
+endif()
+execute_process(
+    COMMAND "${CONFIG_TOOL}" validate --config "${destination}"
+    RESULT_VARIABLE result
+    OUTPUT_VARIABLE output
+    ERROR_VARIABLE error
+)
+if(NOT result EQUAL 0 OR NOT output MATCHES "OK: saved_profiles=3 projects=1 sessions=1")
+    message(FATAL_ERROR "imported config did not validate: ${output}${error}")
+endif()
+execute_process(
+    COMMAND "${CONFIG_TOOL}" import-wt --source "${source}" --config "${source}" --project-root "D:\\Work Space"
+    RESULT_VARIABLE result
+    OUTPUT_VARIABLE output
+    ERROR_VARIABLE error
+)
+if(result EQUAL 0)
+    message(FATAL_ERROR "same-file import was accepted")
+endif()
+file(SHA256 "${source}" source_after_same_file)
+if(NOT source_before STREQUAL source_after_same_file)
+    message(FATAL_ERROR "same-file import modified its source")
+endif()
+set(recent "${WORK_DIR}/recent.json")
+configure_file("${SOURCE_DIR}/tests/recent-config.json" "${recent}" COPYONLY)
+execute_process(
+    COMMAND "${CONFIG_TOOL}" recent --config "${recent}"
+    RESULT_VARIABLE result
+    OUTPUT_VARIABLE output
+    ERROR_VARIABLE error
+)
+if(NOT result EQUAL 0 OR NOT output MATCHES "p2/s2\np1/s1\nOK: recent_sessions=2")
+    message(FATAL_ERROR "unexpected recent output: ${output}${error}")
+endif()
+execute_process(
+    COMMAND "${CONFIG_TOOL}" clear-recent --config "${recent}"
+    RESULT_VARIABLE result
+    OUTPUT_VARIABLE output
+    ERROR_VARIABLE error
+)
+if(NOT result EQUAL 0 OR NOT output MATCHES "OK: recent_sessions=0")
+    message(FATAL_ERROR "clear-recent failed: ${output}${error}")
+endif()
+execute_process(
+    COMMAND "${CONFIG_TOOL}" recent --config "${recent}"
+    RESULT_VARIABLE result
+    OUTPUT_VARIABLE output
+    ERROR_VARIABLE error
+)
+if(NOT result EQUAL 0 OR NOT output MATCHES "OK: recent_sessions=0")
+    message(FATAL_ERROR "recent list was not cleared: ${output}${error}")
+endif()
+message(STATUS "CLI feature checks passed")

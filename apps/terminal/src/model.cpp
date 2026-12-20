@@ -206,6 +206,14 @@ Configuration default_configuration()
             {},
         },
     };
+    configuration.agent_helper.providers = {
+        { "claude-code", "Claude Code", "", {}, "-p", false },
+        { "codex", "OpenAI Codex", "", { "exec" }, "", false },
+        { "gemini-cli", "Gemini CLI", "", {}, "-p", false },
+        { "aider", "aider", "", {}, "--message", false },
+        { "local-lfm", "Local LFM", "", {}, "", false },
+        { "local-jarvis", "Local JARVIS", "", {}, "", false },
+    };
     return configuration;
 }
 
@@ -300,6 +308,55 @@ void validate_configuration(const Configuration& configuration)
             }
             validate_windows_directory(session.working_directory, "working_directory");
             validate_environment(session.environment);
+        }
+        if (!project.startup_session_id.empty()) {
+            const auto startup = std::find_if(
+                project.sessions.begin(), project.sessions.end(),
+                [&](const Session& session) {
+                    return case_insensitive_equal(session.id, project.startup_session_id);
+                });
+            if (startup == project.sessions.end()) {
+                fail("startup_session_not_found", "startup session not found: " + project.startup_session_id);
+            }
+        }
+    }
+
+    if (configuration.settings.recent_session_limit > 100) {
+        fail("invalid_recent_limit", "recent session limit must be between 0 and 100");
+    }
+    if (configuration.recent_sessions.size() > configuration.settings.recent_session_limit) {
+        fail("recent_limit_exceeded", "recent session list exceeds its configured cap");
+    }
+    for (const auto& entry : configuration.recent_sessions) {
+        validate_name(entry.project_id, "project_id");
+        validate_name(entry.session_id, "session_id");
+    }
+
+    validate_unique_ids(
+        configuration.agent_helper.providers,
+        [](const AgentProviderConfig& provider) -> const std::string& { return provider.id; },
+        "agent_provider_id");
+    for (const auto& provider : configuration.agent_helper.providers) {
+        validate_name(provider.id, "agent_provider_id");
+        validate_name(provider.name, "agent_provider_name");
+        if (provider.enabled) {
+            validate_executable(provider.executable, "agent_executable");
+        } else {
+            validate_name(provider.executable, "agent_executable", true);
+        }
+        for (const auto& argument : provider.prefix_arguments) {
+            validate_argument(argument, "agent_argument");
+        }
+        validate_name(provider.prompt_option, "agent_prompt_option", true);
+    }
+    if (!configuration.agent_helper.selected_provider.empty()) {
+        const auto selected = std::find_if(
+            configuration.agent_helper.providers.begin(), configuration.agent_helper.providers.end(),
+            [&](const AgentProviderConfig& provider) {
+                return case_insensitive_equal(provider.id, configuration.agent_helper.selected_provider);
+            });
+        if (selected == configuration.agent_helper.providers.end()) {
+            fail("agent_provider_not_found", "agent provider not found: " + configuration.agent_helper.selected_provider);
         }
     }
 }

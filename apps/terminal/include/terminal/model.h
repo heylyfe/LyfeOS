@@ -1,6 +1,6 @@
 #pragma once
 
-#include <cctype>
+#include <cstddef>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -58,12 +58,33 @@ struct Project {
     std::string name;
     std::string root;
     std::vector<Session> sessions;
+    std::string startup_session_id;
 };
 
 struct Settings {
     bool prefer_windows_terminal = true;
     std::string windows_terminal_executable;
     Environment environment;
+    std::size_t recent_session_limit = 20;
+};
+
+struct RecentSessionEntry {
+    std::string project_id;
+    std::string session_id;
+};
+
+struct AgentProviderConfig {
+    std::string id;
+    std::string name;
+    std::string executable;
+    std::vector<std::string> prefix_arguments;
+    std::string prompt_option;
+    bool enabled = false;
+};
+
+struct AgentHelperSettings {
+    std::string selected_provider;
+    std::vector<AgentProviderConfig> providers;
 };
 
 struct Configuration {
@@ -73,6 +94,8 @@ struct Configuration {
     Settings settings;
     std::vector<Profile> profiles;
     std::vector<Project> projects;
+    std::vector<RecentSessionEntry> recent_sessions;
+    AgentHelperSettings agent_helper;
 };
 
 Configuration default_configuration();

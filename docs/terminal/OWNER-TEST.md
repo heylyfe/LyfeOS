@@ -18,8 +18,8 @@ $configTool = Join-Path $build 'terminal_config.exe'
 
 Expected:
 
-- `terminal_core`, `terminal_config`, `terminal_tests`, `terminal_launcher`, and `terminal_owner_probe` compile with MSVC `/W4 /WX`.
-- CTest reports `100% tests passed, 0 tests failed out of 3`.
+- `terminal_core`, `terminal_config`, `terminal_tests`, `terminal_extension_tests`, `terminal_agent_tests`, `terminal_launcher`, and `terminal_owner_probe` compile with MSVC `/W4 /WX`.
+- CTest reports `100% tests passed, 0 tests failed out of 6`.
 - `$launcher`, `$configTool`, and `$build\terminal_owner_probe.exe` exist.
 
 Actual: ______  Result: ______
@@ -134,7 +134,16 @@ press Enter to close...
 - The semicolon argument is printed literally. No additional tab, Calculator, or `whoami` output appears.
 - Press Enter in the probe tab after recording the result.
 
-Actual: ______  Result: ______
+Then run:
+
+```powershell
+& $configTool recent --config $config
+```
+
+Expected: `owner/probe` followed by `OK: recent_sessions=1`. This checks host-launch history recording; it is not proof that the probe initialized correctly.
+
+Actual launch: ______  Result: ______
+Actual recent list: ______  Result: ______
 
 ## 6. Probe the conhost fallback
 
@@ -153,9 +162,12 @@ Expected:
 - Every probe line is identical to section 5, including the literal semicolon argument and environment precedence.
 - Press Enter after recording the result.
 
+Run `& $configTool recent --config $config`. Expected: the same single `owner/probe` entry and `OK: recent_sessions=1`; the second launch must not duplicate it.
+
 Open `$config` again and restore `"prefer_windows_terminal": true` for the remaining Windows Terminal cases.
 
-Actual: ______  Result: ______
+Actual launch: ______  Result: ______
+Actual recent list: ______  Result: ______
 
 ## 7. Check Ctrl+C behavior
 
@@ -245,7 +257,126 @@ Expected: the same distribution, working directory, and `wsl-ok` value in a new 
 Actual Windows Terminal: ______  Result: ______
 Actual conhost: ______  Result: ______
 
-## 11. Cleanup and report
+## 11. Open the project's startup session
+
+The supplied owner configuration sets `startup_session_id` to `powershell`. Run:
+
+```powershell
+& $configTool clear-recent --config $config
+& $launcher open --config $config --project owner
+$LASTEXITCODE
+& $configTool recent --config $config
+```
+
+Expected:
+
+- Clearing reports `OK: recent_sessions=0`.
+- `open` returns `0` and opens a new Windows Terminal window titled `Owner PowerShell`; no session ID is supplied on the command line.
+- At its prompt, `Get-Location` prints `D:\Terminal Owner Tests\project ; one` and `$env:TERMINAL_TEST_SESSION` prints `powershell-ok`.
+- The recent command prints `owner/powershell` and `OK: recent_sessions=1`.
+
+Close the window after recording the result. If `open` reports that no startup session is configured, stop and report the mismatch rather than substituting `launch`.
+
+Actual: ______  Result: ______
+
+## 12. Clear recent sessions
+
+```powershell
+& $configTool clear-recent --config $config
+& $configTool recent --config $config
+```
+
+Expected: the first command reports `OK: recent_sessions=0`; the second prints only `OK: recent_sessions=0`. The configured cap remains `20`. Automated fake-platform tests cover MRU ordering, case-insensitive deduplication, and cap enforcement; do not create 21 windows merely to repeat those tests manually.
+
+Actual: ______  Result: ______
+
+## 13. Capture opt-in launch-timing marks
+
+Open `$config` in Notepad and change `"prefer_windows_terminal": true` to `false`. Then run:
+
+```powershell
+$env:TERMINAL_BENCHMARK = '1'
+& $launcher launch --config $config --project owner --session probe
+$launchExit = $LASTEXITCODE
+Remove-Item Env:TERMINAL_BENCHMARK
+$launchExit
+```
+
+Expected:
+
+- Launch returns `0` and opens the probe in a conhost-backed console.
+- The invoking console emits CSV with a header and these parent events in order: `config_loaded`, `session_resolved`, `host_process_created`, `recent_session_saved`.
+- Each event line has three comma-separated fields: event name, microseconds since this timer started, and microseconds since the previous mark. Numeric values are machine-dependent; record them without comparing them to a threshold.
+- No bootstrap-child events are expected for conhost. Press Enter in the probe after recording the result.
+
+Restore `"prefer_windows_terminal": true` in `$config`. These are timing hooks only, not a pass/fail performance benchmark. Windows Terminal bootstrap child marks use a separate timer and console and are not an end-to-end measurement.
+
+Actual: ______  Result: ______
+
+## 14. Import Windows Terminal settings read-only
+
+This section is blocked if neither common settings path exists. Do not install or reconfigure Windows Terminal to make it run.
+
+```powershell
+$wtCandidates = @(
+    (Join-Path $env:LOCALAPPDATA 'Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState\settings.json'),
+    (Join-Path $env:LOCALAPPDATA 'Microsoft\Windows Terminal\settings.json')
+)
+$wtSettings = $wtCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if ($null -eq $wtSettings) {
+    Write-Host 'BLOCKED: Windows Terminal settings.json not found'
+} else {
+    $importConfig = Join-Path $testRoot 'imported.json'
+    $sourceCopy = Join-Path $testRoot 'wt-settings-copy.json'
+    $before = (Get-FileHash -LiteralPath $wtSettings -Algorithm SHA256).Hash
+    & $configTool import-wt --source $wtSettings --config $importConfig --project-root $project
+    $importExit = $LASTEXITCODE
+    $after = (Get-FileHash -LiteralPath $wtSettings -Algorithm SHA256).Hash
+    $before -eq $after
+    $importExit
+    & $configTool validate --config $importConfig
+    $LASTEXITCODE
+
+    Copy-Item -LiteralPath $wtSettings -Destination $sourceCopy
+    $copyBefore = (Get-FileHash -LiteralPath $sourceCopy -Algorithm SHA256).Hash
+    & $configTool import-wt --source $sourceCopy --config $sourceCopy --project-root $project
+    $sameFileExit = $LASTEXITCODE
+    $copyAfter = (Get-FileHash -LiteralPath $sourceCopy -Algorithm SHA256).Hash
+    $copyBefore -eq $copyAfter
+    $sameFileExit
+}
+```
+
+Expected when a settings file is found:
+
+- Import and validation both return `0`; import counts and warnings depend on the owner's actual profiles, so record them rather than expecting fixed counts.
+- `$before -eq $after` prints `True`: the source content hash is unchanged.
+- The same-file attempt against the disposable copy returns `1`, prints a source/destination error, and leaves `$copyBefore -eq $copyAfter` as `True`.
+- The imported configuration contains custom profiles and a `wt-import` project. Review its warnings and argv before any launch; this checklist does not launch imported profiles.
+
+If no settings file is found, record `Blocked`. Do not paste the settings file or any credentials into the report.
+
+Actual: ______  Result: ______
+
+## 15. Check agent-helper configuration without contacting agents
+
+```powershell
+& $configTool validate --config $config
+$configData = Get-Content -Raw -LiteralPath $config | ConvertFrom-Json
+$configData.agent_helper.providers | Select-Object id, enabled | Format-Table -AutoSize
+& (Join-Path $build 'terminal_agent_tests.exe')
+```
+
+Expected:
+
+- Validation returns `0`.
+- The table lists `claude-code`, `codex`, `gemini-cli`, `aider`, `local-lfm`, and `local-jarvis`, all with `enabled=False`.
+- All six agent test groups print `[PASS]` and the executable returns `0`.
+- No agent CLI or local model is started, no network request is made, and no terminal context is sent. Physical provider authentication, headless flags, tool permissions, and responses require a separate owner-approved test with disposable credentials and non-sensitive fixtures.
+
+Actual: ______  Result: ______
+
+## 16. Cleanup and report
 
 Close every window created by the checklist, then run:
 

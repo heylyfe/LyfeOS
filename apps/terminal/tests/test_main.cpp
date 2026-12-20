@@ -89,6 +89,7 @@ Configuration sample_configuration()
                 },
             },
         },
+        "dev",
     });
     configuration.projects.push_back({
         "project-two",
@@ -103,6 +104,7 @@ Configuration sample_configuration()
                 {},
             },
         },
+        "dev",
     });
     return configuration;
 }

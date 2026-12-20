@@ -8,8 +8,11 @@ In scope:
 
 - PowerShell, Command Prompt, discovered WSL distributions, and custom console commands.
 - Versioned JSON configuration shared by every launch path.
-- Named projects containing named sessions. A session stores a profile ID, an absolute working directory, and environment overrides.
+- Named projects containing named sessions. A session stores a profile ID, an absolute working directory, and environment overrides; an optional startup session supports one-call project opening.
+- Read-only import of existing Windows Terminal profiles into new custom profiles and an imported project.
+- A capped, explicitly clearable recent-session list and injectable launch-timing hooks.
 - Windows Terminal launch through `wt.exe`, with a conhost-backed console fallback.
+- An explicit-trigger agent-helper core with selectable/redacted context, headless provider argv, local provider entries, and metadata-only logs.
 - A platform-independent C++17 core, fake-platform Linux tests, and an MSVC compile/test job.
 
 Out of scope:
@@ -17,6 +20,7 @@ Out of scope:
 - Writing a shell, parsing shell scripts, implementing terminal emulation, or forking/modifying Windows Terminal.
 - Running commands through `cmd.exe /c`, PowerShell `-Command`, `system`, or another command-string interpreter.
 - Tabs, panes, rendering, key bindings, theming, elevating processes, or changing Windows Terminal settings.
+- Agent process execution, network access, automatic execution of suggested commands, or unattended context disclosure.
 - Storing credentials. Environment values are plaintext configuration and must not contain secrets.
 
 ## Components
@@ -30,14 +34,15 @@ apps/terminal/
   tools/                  Repeatable MSVC compile-check entry point
 ```
 
-`terminal_core` has no Windows header or process-creation dependency. `Platform` supplies executable discovery, directory checks, WSL distribution names, inherited environment lookup, the Windows Terminal path, and the bootstrap executable path. Linux tests supply a fake; Windows supplies a Win32 implementation.
+The launch, import, history, timing, and agent logic has no process-creation or network dependency. `Platform` supplies executable discovery, directory checks, WSL distribution names, inherited environment lookup, the Windows Terminal path, and the bootstrap executable path. Linux tests supply a fake; Windows supplies a Win32 implementation. Configuration storage uses `MoveFileExW` only in its `_WIN32` file-replacement branch so an existing config can be replaced on Windows; process creation remains in the Win32 adapter.
 
 `terminal_config` is a cross-platform offline validator. It checks syntax, schema, and session references without launching processes or claiming that machine-local paths and programs exist.
 
-`terminal_launcher.exe` contains the Win32 adapter. It has two entry modes:
+`terminal_launcher.exe` contains the Win32 adapter. It has three entry modes:
 
-1. `launch` loads configuration, resolves a project session, and creates the selected host process.
-2. `--bootstrap` runs inside a Windows Terminal tab, restores the resolved request, and starts the requested console program attached to that tab's console.
+1. `launch` loads configuration, resolves an explicitly selected project session, and creates the selected host process.
+2. `open` resolves the project's saved `startup_session_id` and creates that session in one call.
+3. `--bootstrap` runs inside a Windows Terminal tab, restores the resolved request, and starts the requested console program attached to that tab's console.
 
 The bootstrap is a process launcher, not a shell. It does not interpret command text.
 
@@ -55,6 +60,8 @@ The Win32 adapter resolves these known executables under the Windows system dire
 A custom profile stores an argument vector, including the executable as element zero. For example, `["C:\\Tools With Spaces\\tool.exe", "--label", "a value with \"quotes\""]` is data, not a command line to be evaluated. Profile names map to existing Windows Terminal profiles for appearance and defaults; the explicit bootstrap command remains authoritative for the executable and arguments.
 
 Projects have stable unique IDs and an absolute root path. Sessions have stable unique IDs within the project. Both project roots and session working directories must be absolute Windows drive or UNC paths. Relative paths, drive-relative paths such as `C:work`, device paths, and missing directories are rejected. WSL sessions use a Windows path or a `\\wsl$\...`/`\\wsl.localhost\...` UNC path so the same directory rule works in both hosts.
+
+`startup_session_id` is optional and must reference a session in the same project. `open_project()` resolves that session's profile, absolute executable, argv, working directory, and merged environment in one call. It never chooses an arbitrary default shell; a missing startup ID fails explicitly. `Launcher::open_project()` then applies the same host selection as an explicit `launch`.
 
 Environment overrides merge in this order, with later values winning case-insensitively:
 
@@ -78,7 +85,8 @@ Example:
     "windows_terminal_executable": "",
     "environment": {
       "PROJECT_NAME": "Example"
-    }
+    },
+    "recent_session_limit": 20
   },
   "profiles": [
     {
@@ -117,6 +125,7 @@ Example:
       "id": "lyfeos",
       "name": "LyfeOS",
       "root": "D:\\Source Code\\LyfeOS",
+      "startup_session_id": "core",
       "sessions": [
         {
           "id": "core",
@@ -129,11 +138,65 @@ Example:
         }
       ]
     }
-  ]
+  ],
+  "recent_sessions": [],
+  "agent_helper": {
+    "selected_provider": "",
+    "providers": []
+  }
 }
 ```
 
-The parser accepts one leading UTF-8 BOM and rejects unsupported versions, unknown fields, duplicate IDs, dangling non-WSL profile references, invalid environment names, malformed JSON, and invalid path shapes instead of silently applying a partial configuration. WSL references are checked against discovered distributions only at launch. Serialization is deterministic and omits the BOM. Environment names may not be empty, contain `=`, use non-ASCII characters, or use the reserved bootstrap variable `TERMINAL_CORE_BOOTSTRAP_V1`. IDs are unique and resolved case-insensitively.
+The parser accepts one leading UTF-8 BOM and rejects unsupported versions, unknown fields, duplicate IDs, dangling non-WSL profile references, invalid environment names, malformed JSON, and invalid path shapes instead of silently applying a partial configuration. WSL references are checked against discovered distributions only at launch. Serialization is deterministic and omits the BOM. Environment names may not be empty, contain `=`, use non-ASCII characters, or use the reserved bootstrap variable `TERMINAL_CORE_BOOTSTRAP_V1`. IDs are unique and resolved case-insensitively. `recent_session_limit` must be an integer from 0 through 100 before conversion to `size_t`; agent provider IDs and `selected_provider` references are validated, and disabled providers may have an empty executable.
+
+## Project startup sessions
+
+Set a project's `startup_session_id` to one of its session IDs, then run:
+
+```text
+terminal_launcher.exe open --config <path> --project <id>
+```
+
+The Linux-testable `open_project()` resolver returns the saved shell argv, working directory, and environment together. The Win32 `open` command turns that result into the normal Windows Terminal or conhost launch plan. It does not infer a shell from the project contents.
+
+## Read-only Windows Terminal import
+
+`terminal_config import-wt` reads an existing settings file and writes only the separately supplied destination:
+
+```text
+terminal_config import-wt --source <settings.json> --config <destination.json> --project-root <absolute-Windows-path> [--include-hidden]
+```
+
+The source is opened read-only and limited to 1 MiB. JSONC comments and trailing commas are accepted. The CLI rejects the same source/destination file, including equivalent existing files, and comparison failures fail closed. The import API itself only returns a new `Configuration`; it never saves the source.
+
+Only `profiles.list` is imported. Entries with a `source` field are treated as dynamic and skipped. Hidden entries, duplicates, entries without a usable `commandline`, invalid command lines, and non-absolute `startingDirectory` values are skipped with warnings; `--include-hidden` overrides only the hidden-entry rule. Imported profiles use kind `custom`, IDs `wt:<guid>`, parsed argv rather than a shell string, the original Windows Terminal profile name, and valid environment/starting-directory values. Unexpanded `%...%` command-line values produce a review warning. Valid entries are placed in a new `wt-import` project whose first session is the explicit startup session. The destination must not already contain conflicting IDs. Real Windows Terminal settings have not been imported on a physical Windows PC; review the report and destination before launching anything.
+
+## Recent sessions
+
+Recent entries are most-recent-first and deduplicated case-insensitively by project/session ID. The default cap is 20, configurable from 0 through 100; zero disables history. The Win32 launcher records an entry only after host process creation succeeds. If the subsequent history save fails, it warns that the process started but history was not saved, rather than suggesting a duplicate launch. This records host creation, not proof that the shell initialized successfully.
+
+```text
+terminal_config recent --config <path>
+terminal_config clear-recent --config <path>
+```
+
+`recent` prints `project/session` IDs and a count. `clear-recent` explicitly empties the list and saves the same validated configuration format.
+
+## Launch-timing hooks
+
+`LaunchTimer` uses `steady_clock`, accepts injectable time points and an optional sink, rejects non-monotonic marks, and reports microseconds since start and since the previous mark. Tests use deterministic time points; there are no sleeps, thresholds, scores, or performance claims.
+
+The Win32 adapter emits CSV to stderr only when `TERMINAL_BENCHMARK=1`:
+
+```text
+event,since_start_us,since_previous_us
+```
+
+The parent can mark `config_loaded`, `session_resolved`, `host_process_created`, and `recent_session_saved`. A Windows Terminal bootstrap child can separately mark `bootstrap_decoded`, `bootstrap_ready`, `child_process_created`, and `child_process_exited` in its own console. Parent and child timers are not an end-to-end measurement, and conhost launch has no bootstrap-child marks. Physical Windows timing remains unexecuted.
+
+## Agent helper
+
+The [agent-helper design](AGENT-HELPER.md) records provider research and the complete security boundary. The core has an `AgentProvider` trait, disabled-by-default configuration entries for Claude Code, Codex, Gemini CLI, aider, local LFM, and local JARVIS, selectable context, best-effort redaction, a 12,000-byte prompt cap, a 200-line output cap, and capped JSONL metadata logs. It prepares argv and logs metadata only; it has no network or process-execution method. Nothing is sent by this core, no cloud is mandatory, and suggested commands are never executed.
 
 ## Launch behavior
 
@@ -181,11 +244,11 @@ Both hosts receive the same resolved `wsl.exe --distribution <name> --cd <workin
 
 ## Verification and delivery gates
 
-Linux verification uses a fake platform and real temporary configuration files. Tests cover default and WSL profiles, per-project persistence, repeated atomic replacement, BOM input, environment precedence, WSL `--cd` and `WSLENV`, host selection, missing resources, spaces, quotes, empty arguments, trailing backslashes, Unicode, shell metacharacters, Windows Terminal semicolons, bootstrap round trips, and exhaustive short Windows quoting round trips. CTest also exercises the offline validator's accepted and rejected outputs.
+Linux verification uses a fake platform and real temporary configuration files. Tests cover default and WSL profiles, per-project persistence, repeated replacement, BOM input, environment precedence, WSL `--cd` and `WSLENV`, host selection, missing resources, spaces, quotes, empty arguments, trailing backslashes, Unicode, shell metacharacters, Windows Terminal semicolons, bootstrap round trips, and exhaustive short Windows quoting round trips. Extension tests cover startup resolution, JSONC/read-only import, dynamic/hidden profile skipping, recent-list caps/clearing, and deterministic timing. Agent tests cover argv, explicit triggers, context selection, redaction, size limits, metadata-only logs, and provider configuration. The six-test CTest suite also exercises the offline validator, CLI import source-hash preservation, same-file rejection, recent display/clearing, and accepted/rejected outputs.
 
-`tools/msvc-compile-check.bat` configures a Visual Studio 2022 x64 build with warnings as errors and UTF-8 source/execution encoding. It builds the core, config tool, Win32 adapter, tests, and owner probe. `.github/workflows/terminal.yml` runs Ubuntu and matching `windows-2022` MSVC jobs. Compilation does not prove runtime integration.
+`tools/msvc-compile-check.bat` configures a Visual Studio 2022 x64 build with warnings as errors and UTF-8 source/execution encoding. It builds the core, config tool, Win32 adapter, all test executables, and owner probe. `.github/workflows/terminal.yml` runs Ubuntu and matching `windows-2022` MSVC jobs. Compilation does not prove runtime integration.
 
-The [owner test checklist](OWNER-TEST.md) provides exact physical Windows 11 steps and expected results for Store/unpackaged Windows Terminal discovery, PowerShell/cmd/WSL launch, environment inheritance, paths containing semicolons and spaces, embedded-quote arguments, and conhost fallback. It is explicitly unexecuted by the agent; no physical Windows result, Ctrl+C result, or performance benchmark is claimed by headless tests. Future UI work must separately satisfy keyboard, screen-reader, DPI, contrast, reduced-motion, and focus behavior gates.
+The [owner test checklist](OWNER-TEST.md) provides exact physical Windows 11 steps and expected results for Store/unpackaged Windows Terminal discovery, PowerShell/cmd/WSL launch, environment inheritance, paths containing semicolons and spaces, embedded-quote arguments, conhost fallback, project opening, recent history, read-only import, and opt-in timing output. It is explicitly unexecuted by the agent; no physical Windows result, Ctrl+C result, agent CLI result, or performance benchmark is claimed by headless tests. Future UI work must separately satisfy keyboard, screen-reader, DPI, contrast, reduced-motion, and focus behavior gates.
 
 ## References
 

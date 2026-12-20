@@ -2,7 +2,7 @@
 
 Native C++17 profile and project-session configuration for Windows 11. The launcher uses Windows Terminal when available and a new conhost-backed console otherwise. It does not contain a shell or terminal emulator.
 
-See [the design](../../docs/terminal/DESIGN.md) for the format and security boundaries. The [owner test checklist](../../docs/terminal/OWNER-TEST.md) contains exact physical-Windows steps and expected results; it has not been executed by the agent. See the [third-party audit](THIRD_PARTY.md) for dependency and CI provenance.
+See [the design](../../docs/terminal/DESIGN.md) for the format and security boundaries, [the agent-helper design](../../docs/terminal/AGENT-HELPER.md) for provider research and disclosure rules, and [the owner test checklist](../../docs/terminal/OWNER-TEST.md) for exact physical-Windows steps. The checklist has not been executed by the agent. See the [third-party audit](THIRD_PARTY.md) for dependency and CI provenance.
 
 ## Linux build and test
 
@@ -12,21 +12,51 @@ cmake --build build/terminal-linux --parallel 2
 ctest --test-dir build/terminal-linux --output-on-failure
 ```
 
-The unit tests use a fake platform and do not start processes or require Windows. CTest also runs the cross-platform configuration validator against valid and invalid files.
+The unit tests use a fake platform and do not start processes, contact agents, or require Windows. The six-test CTest suite covers the original core, startup/import/history/timing extensions, agent-helper logic, valid/invalid configuration, and CLI import/recent-session behavior.
 
-## Offline configuration validation
+## Offline configuration
 
 ```sh
 ./build/terminal-linux/terminal_config validate --config apps/terminal/examples/owner-config.json
+./build/terminal-linux/terminal_config recent --config /path/to/config.json
+./build/terminal-linux/terminal_config clear-recent --config /path/to/config.json
 ```
 
-Expected output:
+Validation prints `OK: saved_profiles=3 projects=1 sessions=4` for the owner example. It checks JSON, schema, unique IDs, environment names, path shapes, startup/session references, recent-list limits, and agent-provider references. It does not check whether directories, executables, Windows Terminal, WSL distributions, or agent CLIs exist, and it never launches a session or agent.
 
-```text
-OK: saved_profiles=3 projects=1 sessions=4
+Recent entries are most-recent-first, case-insensitively deduplicated, and capped at 20 by default (`settings.recent_session_limit` accepts 0–100; zero disables history). Clearing is explicit.
+
+## Launcher
+
+Create a new per-user configuration, edit its profiles and project sessions, and set a project's optional `startup_session_id`:
+
+```cmd
+terminal_launcher.exe init --config "%LOCALAPPDATA%\LyfeOS\Terminal\config.json"
+terminal_launcher.exe open --config "%LOCALAPPDATA%\LyfeOS\Terminal\config.json" --project lyfeos
+terminal_launcher.exe launch --config "%LOCALAPPDATA%\LyfeOS\Terminal\config.json" --project lyfeos --session core
 ```
 
-On Windows, use `terminal_config.exe` with the same arguments. Validation checks JSON, schema, unique IDs, environment names, path shapes, and session profile references. It does not check whether directories, executables, Windows Terminal, or WSL distributions exist, and it never launches a session.
+The path is always explicit; the launcher has no implicit configuration location. `init` refuses to overwrite an existing file under the documented single-writer model. `open` resolves the saved startup profile, argv, working directory, and environment in one call; it does not infer a default shell. `launch` selects a session explicitly. Both use Windows Terminal or the conhost fallback and record recent history only after host process creation. `--bootstrap` is reserved for the launcher's Windows Terminal child mode.
+
+Custom profile commands are JSON argument arrays, not command strings. Paths and arguments are raw values; do not add shell quotes or `cmd.exe /c`. Environment values are plaintext and must not contain credentials. Environment names are ASCII; WSL sessions additionally require names matching `[A-Za-z_][A-Za-z0-9_]*` so they can be shared through `WSLENV`.
+
+WSL launches receive an explicit `--cd <working-directory>` and a constructed `WSLENV` containing variable names, not values. Existing `WSLENV` entries and flags are preserved, with duplicates suppressed case-insensitively.
+
+## Read-only Windows Terminal import
+
+```cmd
+terminal_config.exe import-wt --source "C:\path\to\settings.json" --config "C:\path\to\imported.json" --project-root "D:\Source Code\My Project"
+```
+
+The importer accepts JSONC, parses profile `commandline` values into argv without executing them, and writes only the separate destination. It skips dynamic/hidden/ambiguous entries with warnings unless a rule is explicitly overridden, maps valid entries to custom profiles and an imported project with a startup session, and never modifies the source. The CLI rejects identical source/destination files. Review warnings and the imported argv before launching; physical Windows Terminal settings have not been tested by the agent.
+
+## Launch-timing hooks
+
+Set `TERMINAL_BENCHMARK=1` in the invoking console to emit `event,since_start_us,since_previous_us` CSV marks to stderr. The core also accepts deterministic time points and sink hooks for tests. These are timing hooks only: there are no thresholds, scores, sleeps, or measured Windows performance claims. Windows Terminal bootstrap child marks use a separate timer and console.
+
+## Agent helper
+
+The pure core provides an `AgentProvider` trait, disabled-by-default entries for Claude Code, Codex, Gemini CLI, aider, local LFM, and local JARVIS, explicit-trigger enforcement, selectable last-command/output/working-directory context, best-effort secret redaction, a 12,000-byte prompt cap, a 200-line output cap, and capped local JSONL metadata logs. It builds argv without a shell string and has no network or process-execution method. No context is sent by this core, no cloud provider is mandatory, and suggested commands are not auto-executed. Redaction is best-effort, not a guarantee; see the design before enabling any provider.
 
 ## MSVC compile-check
 
@@ -36,22 +66,7 @@ On a machine with Visual Studio 2022 and CMake:
 apps\terminal\tools\msvc-compile-check.bat
 ```
 
-This builds `terminal_core`, `terminal_config`, `terminal_tests`, `terminal_launcher`, and `terminal_owner_probe` as x64 with `/W4 /WX /permissive- /utf-8`, then runs CTest. CI pins the matching `windows-2022` runner.
-
-## Launcher
-
-Create a new per-user configuration, then edit its profiles and project sessions:
-
-```cmd
-terminal_launcher.exe init --config "%LOCALAPPDATA%\LyfeOS\Terminal\config.json"
-terminal_launcher.exe launch --config "%LOCALAPPDATA%\LyfeOS\Terminal\config.json" --project lyfeos --session core
-```
-
-The path is always explicit; the launcher has no implicit configuration location. `init` refuses to overwrite an existing file under the documented single-writer model. `launch` resolves the saved session and starts Windows Terminal or the conhost fallback. `--bootstrap` is reserved for the launcher's Windows Terminal child mode.
-
-Custom profile commands are JSON argument arrays, not command strings. Paths and arguments are raw values; do not add shell quotes or `cmd.exe /c`. Environment values are plaintext and must not contain credentials. Environment names are ASCII; WSL sessions additionally require names matching `[A-Za-z_][A-Za-z0-9_]*` so they can be shared through `WSLENV`.
-
-WSL launches receive an explicit `--cd <working-directory>` and a constructed `WSLENV` containing variable names, not values. Existing `WSLENV` entries and flags are preserved, with duplicates suppressed case-insensitively.
+This builds `terminal_core`, `terminal_config`, `terminal_launcher`, all test executables, and `terminal_owner_probe` as x64 with `/W4 /WX /permissive- /utf-8`, then runs CTest. CI pins the matching `windows-2022` runner.
 
 ## Current limits
 
@@ -59,5 +74,5 @@ WSL launches receive an explicit `--cd <working-directory>` and a constructed `W
 - WSL distributions are discovered on demand; discovery failure produces no generated WSL profiles and does not block other profiles.
 - Windows Terminal must be discoverable as `wt.exe`, or set `settings.windows_terminal_executable` to its absolute path.
 - Bootstrap requests over 16,000 base64url characters are rejected. The complete Win32 environment block is also checked against the 32,767-character system limit.
-- Configuration has one writer at a time and no credential storage.
-- Compilation and fake-platform tests do not prove Store/unpackaged Windows Terminal discovery, actual environment inheritance, WSL integration, console Ctrl+C behavior, or conhost behavior. Use the unexecuted owner checklist for those acceptance gates.
+- Configuration and agent logs have one writer at a time; configuration has no credential storage.
+- Compilation and fake-platform tests do not prove Store/unpackaged Windows Terminal discovery, actual environment inheritance, WSL integration, console Ctrl+C behavior, conhost behavior, real settings import, timing results, or any agent CLI/backend behavior. Use the unexecuted owner checklist for the Windows acceptance gates.

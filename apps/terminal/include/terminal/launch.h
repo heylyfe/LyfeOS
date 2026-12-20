@@ -42,6 +42,20 @@ struct LaunchPlan {
     ResolvedSession resolved;
 };
 
+ResolvedSession resolve_project_session(
+    const Configuration& configuration,
+    const Platform& platform,
+    const std::string& project_id,
+    const std::string& session_id);
+ResolvedSession open_project(
+    const Configuration& configuration,
+    const Platform& platform,
+    const std::string& project_id);
+LaunchPlan make_launch_plan(
+    const Configuration& configuration,
+    const Platform& platform,
+    ResolvedSession resolved);
+
 class Launcher {
 public:
     explicit Launcher(const Platform& platform);
@@ -50,6 +64,9 @@ public:
         const Configuration& configuration,
         const std::string& project_id,
         const std::string& session_id) const;
+    LaunchPlan open_project(
+        const Configuration& configuration,
+        const std::string& project_id) const;
 
 private:
     const Platform& platform_;

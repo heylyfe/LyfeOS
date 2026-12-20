@@ -7,7 +7,8 @@
       "TERMINAL_TEST_GLOBAL": "global value",
       "TERMINAL_TEST_SHARED": "global",
       "TERMINAL_TEST_CASE": "global"
-    }
+    },
+    "recent_session_limit": 20
   },
   "profiles": [
     {
@@ -51,6 +52,7 @@
       "id": "owner",
       "name": "Owner acceptance",
       "root": "D:\\Terminal Owner Tests\\project ; one",
+      "startup_session_id": "powershell",
       "sessions": [
         {
           "id": "probe",
@@ -92,5 +94,59 @@
         }
       ]
     }
-  ]
+  ],
+  "recent_sessions": [],
+  "agent_helper": {
+    "selected_provider": "",
+    "providers": [
+      {
+        "id": "claude-code",
+        "name": "Claude Code",
+        "executable": "",
+        "prefix_arguments": [],
+        "prompt_option": "-p",
+        "enabled": false
+      },
+      {
+        "id": "codex",
+        "name": "OpenAI Codex",
+        "executable": "",
+        "prefix_arguments": ["exec"],
+        "prompt_option": "",
+        "enabled": false
+      },
+      {
+        "id": "gemini-cli",
+        "name": "Gemini CLI",
+        "executable": "",
+        "prefix_arguments": [],
+        "prompt_option": "-p",
+        "enabled": false
+      },
+      {
+        "id": "aider",
+        "name": "aider",
+        "executable": "",
+        "prefix_arguments": [],
+        "prompt_option": "--message",
+        "enabled": false
+      },
+      {
+        "id": "local-lfm",
+        "name": "Local LFM",
+        "executable": "",
+        "prefix_arguments": [],
+        "prompt_option": "",
+        "enabled": false
+      },
+      {
+        "id": "local-jarvis",
+        "name": "Local JARVIS",
+        "executable": "",
+        "prefix_arguments": [],
+        "prompt_option": "",
+        "enabled": false
+      }
+    ]
+  }
 }

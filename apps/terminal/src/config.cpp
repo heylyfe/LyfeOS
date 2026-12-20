@@ -8,6 +8,16 @@
 #include <system_error>
 #include <utility>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace terminal {
 namespace {
 
@@ -141,11 +151,12 @@ Json session_json(const Session& session)
 Project parse_project(const Json& value)
 {
     const auto& object = value.as_object();
-    allow_fields(object, { "id", "name", "root", "sessions" });
+    allow_fields(object, { "id", "name", "root", "sessions", "startup_session_id" });
     Project project;
     project.id = string_field(object, "id");
     project.name = string_field(object, "name");
     project.root = string_field(object, "root");
+    project.startup_session_id = optional_string(object, "startup_session_id");
     const auto& sessions = required(object, "sessions");
     for (const auto& session : sessions.as_array()) {
         project.sessions.push_back(parse_session(session));
@@ -160,6 +171,7 @@ Json project_json(const Project& project)
     object.emplace("id", Json(project.id));
     object.emplace("name", Json(project.name));
     object.emplace("root", Json(project.root));
+    object.emplace("startup_session_id", Json(project.startup_session_id));
     auto sessions = Json::array();
     for (const auto& session : project.sessions) {
         sessions.as_array().push_back(session_json(session));
@@ -176,12 +188,19 @@ Settings parse_settings(const Json::Object& root)
         return settings;
     }
     const auto& object = value->as_object();
-    allow_fields(object, { "prefer_windows_terminal", "windows_terminal_executable", "environment" });
+    allow_fields(object, { "prefer_windows_terminal", "windows_terminal_executable", "environment", "recent_session_limit" });
     if (const auto* preference = optional(object, "prefer_windows_terminal")) {
         settings.prefer_windows_terminal = preference->as_bool();
     }
     settings.windows_terminal_executable = optional_string(object, "windows_terminal_executable");
     settings.environment = parse_environment(object, "environment");
+    if (const auto* limit = optional(object, "recent_session_limit")) {
+        const auto limit_value = limit->as_number();
+        if (limit_value < 0 || limit_value > 100) {
+            fail("invalid_recent_limit", "recent session limit must be an integer between 0 and 100");
+        }
+        settings.recent_session_limit = static_cast<std::size_t>(limit_value);
+    }
     return settings;
 }
 
@@ -192,6 +211,93 @@ Json settings_json(const Settings& settings)
     object.emplace("prefer_windows_terminal", Json(settings.prefer_windows_terminal));
     object.emplace("windows_terminal_executable", Json(settings.windows_terminal_executable));
     object.emplace("environment", environment_json(settings.environment));
+    object.emplace("recent_session_limit", Json(static_cast<std::int64_t>(settings.recent_session_limit)));
+    return result;
+}
+
+RecentSessionEntry parse_recent_session(const Json& value)
+{
+    const auto& object = value.as_object();
+    allow_fields(object, { "project_id", "session_id" });
+    return RecentSessionEntry{
+        string_field(object, "project_id"),
+        string_field(object, "session_id"),
+    };
+}
+
+Json recent_session_json(const RecentSessionEntry& entry)
+{
+    auto result = Json::object();
+    result.as_object().emplace("project_id", Json(entry.project_id));
+    result.as_object().emplace("session_id", Json(entry.session_id));
+    return result;
+}
+
+AgentProviderConfig parse_agent_provider(const Json& value)
+{
+    const auto& object = value.as_object();
+    allow_fields(object, { "id", "name", "executable", "prefix_arguments", "prompt_option", "enabled" });
+    AgentProviderConfig provider;
+    provider.id = string_field(object, "id");
+    provider.name = string_field(object, "name");
+    provider.executable = optional_string(object, "executable");
+    if (const auto* arguments = optional(object, "prefix_arguments")) {
+        for (const auto& argument : arguments->as_array()) {
+            provider.prefix_arguments.push_back(argument.as_string());
+        }
+    }
+    provider.prompt_option = optional_string(object, "prompt_option");
+    if (const auto* enabled = optional(object, "enabled")) {
+        provider.enabled = enabled->as_bool();
+    }
+    return provider;
+}
+
+Json agent_provider_json(const AgentProviderConfig& provider)
+{
+    auto result = Json::object();
+    auto& object = result.as_object();
+    object.emplace("id", Json(provider.id));
+    object.emplace("name", Json(provider.name));
+    object.emplace("executable", Json(provider.executable));
+    auto arguments = Json::array();
+    for (const auto& argument : provider.prefix_arguments) {
+        arguments.as_array().emplace_back(argument);
+    }
+    object.emplace("prefix_arguments", std::move(arguments));
+    object.emplace("prompt_option", Json(provider.prompt_option));
+    object.emplace("enabled", Json(provider.enabled));
+    return result;
+}
+
+AgentHelperSettings parse_agent_helper(const Json::Object& root)
+{
+    AgentHelperSettings settings;
+    const auto* value = optional(root, "agent_helper");
+    if (value == nullptr) {
+        return settings;
+    }
+    const auto& object = value->as_object();
+    allow_fields(object, { "selected_provider", "providers" });
+    settings.selected_provider = optional_string(object, "selected_provider");
+    if (const auto* providers = optional(object, "providers")) {
+        for (const auto& provider : providers->as_array()) {
+            settings.providers.push_back(parse_agent_provider(provider));
+        }
+    }
+    return settings;
+}
+
+Json agent_helper_json(const AgentHelperSettings& settings)
+{
+    auto result = Json::object();
+    auto& object = result.as_object();
+    object.emplace("selected_provider", Json(settings.selected_provider));
+    auto providers = Json::array();
+    for (const auto& provider : settings.providers) {
+        providers.as_array().push_back(agent_provider_json(provider));
+    }
+    object.emplace("providers", std::move(providers));
     return result;
 }
 
@@ -201,7 +307,7 @@ Configuration parse_configuration(const std::string& json)
 {
     const auto root = detail::parse_json(json);
     const auto& object = root.as_object();
-    allow_fields(object, { "version", "settings", "profiles", "projects" });
+    allow_fields(object, { "version", "settings", "profiles", "projects", "recent_sessions", "agent_helper" });
     Configuration configuration;
     const auto version = required(object, "version").as_number();
     if (version < 0 || version > 0x7fffffff) {
@@ -217,6 +323,12 @@ Configuration parse_configuration(const std::string& json)
     for (const auto& project : projects.as_array()) {
         configuration.projects.push_back(parse_project(project));
     }
+    if (const auto* recent = optional(object, "recent_sessions")) {
+        for (const auto& entry : recent->as_array()) {
+            configuration.recent_sessions.push_back(parse_recent_session(entry));
+        }
+    }
+    configuration.agent_helper = parse_agent_helper(object);
     validate_configuration(configuration);
     return configuration;
 }
@@ -238,6 +350,12 @@ std::string serialize_configuration(const Configuration& configuration)
         projects.as_array().push_back(project_json(project));
     }
     object.emplace("projects", std::move(projects));
+    auto recent = Json::array();
+    for (const auto& entry : configuration.recent_sessions) {
+        recent.as_array().push_back(recent_session_json(entry));
+    }
+    object.emplace("recent_sessions", std::move(recent));
+    object.emplace("agent_helper", agent_helper_json(configuration.agent_helper));
     auto result = detail::stringify_json(root);
     result.push_back('\n');
     return result;
@@ -301,7 +419,15 @@ void FileConfigStore::save(const Configuration& configuration) const
             fail("config_write_failed", "cannot write temporary configuration: " + temporary.string());
         }
     }
+#ifdef _WIN32
+    if (!MoveFileExW(
+            temporary.c_str(), path_.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        const auto replace_error = GetLastError();
+        error = std::error_code(static_cast<int>(replace_error), std::system_category());
+    }
+#else
     std::filesystem::rename(temporary, path_, error);
+#endif
     if (error) {
         std::error_code remove_error;
         std::filesystem::remove(temporary, remove_error);
