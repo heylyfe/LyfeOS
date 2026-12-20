@@ -6,7 +6,14 @@
 # Today the code lives on feature branches, not on main. Each matrix entry
 # therefore builds the crate from the current checkout when it is present
 # there, and otherwise from its source branch. Once a crate lands on main the
-# fallback stops being used, with no change to this file.
+# fallback stops being used, with no change to this file. Every job prints the
+# exact commit it tested in the job summary, so a green check is never ambiguous
+# about which code it covered.
+#
+# While a crate is only on a feature branch, any PR (even a docs-only one) also
+# tests that branch, so a break on one feature branch shows up red on unrelated
+# PRs. That goes away as the crates land on main; drop the `branch:` entry for a
+# crate when it does.
 #
 # No GPU work, no model downloads and no Python: the jobs only build and run
 # `cargo test`. Optional native features (audio, eSpeak, wake word, ASR) are
@@ -20,16 +27,21 @@ on:
   pull_request:
   workflow_dispatch:
   schedule:
-    # Daily, so the feature branches get checked even before this file
-    # reaches them.
-    - cron: "17 5 * * *"
+    # Weekly (Monday, UTC), so the feature branches get checked even before this
+    # file reaches them. Private-repo Windows minutes are billed at 2x, so a
+    # daily run of this matrix would use a large part of a free-plan allowance.
+    # Use workflow_dispatch for an extra run.
+    - cron: "17 5 * * 1"
 
 permissions:
   contents: read
 
 concurrency:
-  group: rust-${{ github.ref }}
-  cancel-in-progress: true
+  # The event name keeps the weekly schedule run and a push to main from
+  # cancelling each other. Only superseded pull request runs are cancelled; a
+  # run on main always finishes.
+  group: rust-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -40,7 +52,7 @@ jobs:
   crate:
     name: ${{ matrix.name }}
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -66,6 +78,12 @@ jobs:
           - name: Archive
             path: apps/archive
             branch: vibe/archive-crate-ffbcc0
+          - name: Clipboard
+            path: apps/clipboard
+            branch: vibe/clipboard-64f74d
+          - name: Preview
+            path: apps/preview
+            branch: vibe/preview-crate-b9d737
     defaults:
       run:
         shell: bash
@@ -76,15 +94,19 @@ jobs:
           path: self
           persist-credentials: false
 
+      # Matrix values go through env, never straight into the script text.
       - name: Pick source
         id: src
+        env:
+          CRATE_PATH: ${{ matrix.path }}
+          FALLBACK_BRANCH: ${{ matrix.branch }}
         run: |
-          if [ -f "self/${{ matrix.path }}/Cargo.toml" ]; then
+          if [ -f "self/${CRATE_PATH}/Cargo.toml" ]; then
             echo "root=self" >> "$GITHUB_OUTPUT"
-            echo "Building ${{ matrix.path }} from this ref"
+            echo "Building ${CRATE_PATH} from this ref"
           else
             echo "root=branch" >> "$GITHUB_OUTPUT"
-            echo "${{ matrix.path }} is not on this ref; building it from ${{ matrix.branch }}"
+            echo "${CRATE_PATH} is not on this ref; building it from ${FALLBACK_BRANCH}"
           fi
 
       - name: Check out source branch
@@ -96,10 +118,32 @@ jobs:
           persist-credentials: false
 
       - name: Set crate directory
+        env:
+          ROOT: ${{ steps.src.outputs.root }}
+          CRATE_PATH: ${{ matrix.path }}
+          FALLBACK_BRANCH: ${{ matrix.branch }}
+          CRATE_NAME: ${{ matrix.name }}
         run: |
-          dir="${{ steps.src.outputs.root }}/${{ matrix.path }}"
+          dir="${ROOT}/${CRATE_PATH}"
+          if [ ! -f "${dir}/Cargo.toml" ]; then
+            echo "::error title=Crate missing::${CRATE_PATH} has no Cargo.toml on ${FALLBACK_BRANCH}; fix the matrix entry"
+            exit 1
+          fi
+          if [ ! -f "${dir}/Cargo.lock" ]; then
+            echo "::error title=No Cargo.lock::${dir} has no Cargo.lock, and the build uses --locked"
+            exit 1
+          fi
           echo "CRATE_DIR=$dir" >> "$GITHUB_ENV"
-          echo "Commit: $(git -C "${{ steps.src.outputs.root }}" rev-parse HEAD)"
+          commit="$(git -C "$ROOT" rev-parse HEAD)"
+          echo "Commit: $commit"
+          {
+            echo "### ${CRATE_NAME}"
+            if [ "$ROOT" = "self" ]; then
+              echo "Tested \`${CRATE_PATH}\` from this ref at \`${commit}\`."
+            else
+              echo "Tested \`${CRATE_PATH}\` from branch \`${FALLBACK_BRANCH}\` at \`${commit}\` (not on this ref)."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Install Rust
         run: |
@@ -120,16 +164,45 @@ jobs:
 
       - name: Test
         working-directory: ${{ env.CRATE_DIR }}
-        run: cargo test --locked --no-fail-fast
+        timeout-minutes: 15
+        run: |
+          cargo test --locked --no-fail-fast 2>&1 | tee ci-test.log
+          # A crate whose tests silently stop being found must not stay green.
+          passed="$(sed 's/\x1b\[[0-9;]*m//g' ci-test.log | sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' | awk '{s+=$1} END {print s+0}')"
+          echo "Tests passed: ${passed}"
+          echo "Tests passed: ${passed}" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$passed" -eq 0 ]; then
+            echo "::error title=No tests ran::cargo test finished without running a single test"
+            exit 1
+          fi
 
       # Formatting and lints report only for now: none of the crates are clean
-      # yet, and failing on them would hide real build and test failures.
+      # yet, and failing on them would hide real build and test failures. A
+      # continue-on-error step would be invisible on the PR checks page, so
+      # these steps always succeed and raise a warning annotation plus a line in
+      # the job summary instead.
       - name: Format (report only)
         working-directory: ${{ env.CRATE_DIR }}
-        continue-on-error: true
-        run: cargo fmt --check
+        env:
+          CRATE_NAME: ${{ matrix.name }}
+        run: |
+          if cargo fmt --check > ci-fmt.log 2>&1; then
+            echo "- rustfmt: clean" >> "$GITHUB_STEP_SUMMARY"
+          else
+            head -n 60 ci-fmt.log
+            echo "::warning title=rustfmt (${CRATE_NAME})::cargo fmt --check reports differences (report only)"
+            echo "- rustfmt: differences (report only)" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Clippy (report only)
         working-directory: ${{ env.CRATE_DIR }}
-        continue-on-error: true
-        run: cargo clippy --locked --all-targets -- -D warnings
+        env:
+          CRATE_NAME: ${{ matrix.name }}
+        run: |
+          if cargo clippy --locked --all-targets -- -D warnings > ci-clippy.log 2>&1; then
+            echo "- clippy: clean" >> "$GITHUB_STEP_SUMMARY"
+          else
+            count="$(sed 's/\x1b\[[0-9;]*m//g' ci-clippy.log | grep -c '^error' || true)"
+            echo "::warning title=clippy (${CRATE_NAME})::${count} lint errors with -D warnings (report only)"
+            echo "- clippy: ${count} lint errors with -D warnings (report only)" >> "$GITHUB_STEP_SUMMARY"
+          fi
