@@ -120,6 +120,7 @@ pub(crate) fn spawn(
 
     let mut startup: STARTUPINFOEXW = unsafe { zeroed() };
     startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+    startup.StartupInfo.lpDesktop = windows_sys::w!("").cast_mut();
     startup.StartupInfo.dwFlags = STARTF_USE_STD_HANDLES;
     startup.StartupInfo.hStdInput = stdin_read.raw();
     startup.StartupInfo.hStdOutput = stdout_write.raw();

@@ -50,6 +50,8 @@ jobs:
             exit 1
           fi
           echo "5c510a57f051a670a9eacaa64087fbf5397f18e25d6b8bf4898ce0a20afd2a36  apps/preview/design-tokens.json" | sha256sum --check -
+      - name: Check restricted worker startup
+        run: cargo test --locked --test worker parent_self_test_checks_loopback_and_process_lockdown -- --exact --test-threads=1
       - name: Run worker-only and UI suites
         run: |
           set -o pipefail

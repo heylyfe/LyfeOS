@@ -9,8 +9,17 @@ use preview::{
 };
 use std::io::{Cursor, Write};
 use std::process::Command;
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 use zip::write::SimpleFileOptions;
+
+static WORKER_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+fn worker_test_guard() -> MutexGuard<'static, ()> {
+    WORKER_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 fn worker() -> ProcessRenderer {
     ProcessRenderer::new(env!("CARGO_BIN_EXE_preview-worker"))
@@ -19,6 +28,7 @@ fn worker() -> ProcessRenderer {
 #[cfg(target_os = "linux")]
 #[test]
 fn sandbox_diagnostic_verifies_limits_and_denied_syscalls() {
+    let _guard = worker_test_guard();
     let status = Command::new(env!("CARGO_BIN_EXE_preview-worker"))
         .arg("--memory-limit")
         .arg("536870912")
@@ -32,6 +42,7 @@ fn sandbox_diagnostic_verifies_limits_and_denied_syscalls() {
 
 #[test]
 fn parent_self_test_checks_loopback_and_process_lockdown() {
+    let _guard = worker_test_guard();
     let status = Command::new(env!("CARGO_BIN_EXE_preview-worker"))
         .arg("--parent-self-test")
         .status()
@@ -41,6 +52,7 @@ fn parent_self_test_checks_loopback_and_process_lockdown() {
 
 #[test]
 fn worker_renders_text_svg_and_docx_over_bounded_ipc() {
+    let _guard = worker_test_guard();
     let renderer = worker();
     let options = PreviewOptions::default();
     let preview = renderer
@@ -78,6 +90,7 @@ fn worker_renders_text_svg_and_docx_over_bounded_ipc() {
 
 #[test]
 fn worker_render_path_detects_and_returns_fallbacks() {
+    let _guard = worker_test_guard();
     let directory = TestDir::new();
     let path = directory.path().join("note.txt");
     std::fs::write(&path, b"from disk").unwrap();
@@ -99,6 +112,7 @@ fn worker_render_path_detects_and_returns_fallbacks() {
 
 #[test]
 fn worker_wall_timeout_and_response_cap_fail_closed() {
+    let _guard = worker_test_guard();
     let options = PreviewOptions {
         worker_timeout: Duration::ZERO,
         ..PreviewOptions::default()
