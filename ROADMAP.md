@@ -133,7 +133,8 @@ Research inputs, not approved requirements: five performance profiles, Control C
 | Explorer, Search, Storage | `apps/explorer`, `apps/search`, `apps/storage` | P1 | Working Windows prototypes with tests |
 | Archive | `apps/archive` | P2 | Safe extraction and integrity library |
 | Preview | `apps/preview` | P2 | Bounded, non-executing preview library |
-| Clipboard | `apps/clipboard` | P2 | Local history with sensitive-data exclusions |
-| Packages | `docs/packages/SPEC.md`, `apps/packages` | P2 | Spec plus WinGet source adapter core |
+| Clipboard | `apps/clipboard` | P2 | Local history with sensitive-data exclusions, popup, pins, shared theming |
+| Packages | `docs/packages/`, `apps/packages` | P2 | Spec, research, WinGet source adapter, refresh cache, update checks with dry-run plans |
+| Resource Engine | `docs/resource-engine/DESIGN.md`, `apps/resource-engine` | P4 | Design plus deterministic policy core (replay tests); no live sensors or actions yet |
 | JARVIS Core, Voice, bridge | `apps/jarvis`, `services/voice*`, `apps/jarvis-voice-bridge` | P3 (active by owner decision) | Prototypes; GPL eSpeak stays in a separate worker process |
 
