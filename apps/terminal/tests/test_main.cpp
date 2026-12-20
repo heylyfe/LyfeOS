@@ -468,7 +468,9 @@ void test_windows_argument_quoting()
     CHECK(terminal::quote_windows_argument("simple") == R"("simple")");
     CHECK(terminal::quote_windows_argument("a b") == R"("a b")");
     CHECK(terminal::quote_windows_argument(R"(a"b)") == R"("a\"b")");
-    CHECK(terminal::quote_windows_argument(R"(C:\path\)") == R"("C:\path\\")");
+    const std::string trailing_path = R"(C:\path\)";
+    const std::string quoted_trailing_path = R"("C:\path\\")";
+    CHECK(terminal::quote_windows_argument(trailing_path) == quoted_trailing_path);
 
     const std::vector<std::string> command{
         R"(C:\Program Files\Tool\tool.exe)",
