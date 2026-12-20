@@ -1,0 +1,129 @@
+# Rust CI for the LyfeOS crates.
+#
+# The crates are Windows 11 apps (they use std::os::windows, NTFS MFT/USN and
+# Win32 calls), so everything runs on windows-latest.
+#
+# Today the code lives on feature branches, not on main. Each matrix entry
+# therefore builds the crate from the current checkout when it is present
+# there, and otherwise from its source branch. Once a crate lands on main the
+# fallback stops being used, with no change to this file.
+#
+# No GPU work, no model downloads and no Python: the jobs only build and run
+# `cargo test`. Optional native features (audio, eSpeak, wake word, ASR) are
+# not built here.
+
+name: Rust
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # Daily, so the feature branches get checked even before this file
+    # reaches them.
+    - cron: "17 5 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  crate:
+    name: ${{ matrix.name }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: JARVIS core
+            path: apps/jarvis
+            branch: vibe/jarvis-7c32a2
+          - name: Voice
+            path: services/voice
+            branch: vibe/jarvis-voice-ab58a0
+          - name: Storage
+            path: apps/storage
+            branch: feature/storage-search-live
+          - name: Search
+            path: apps/search
+            branch: feature/storage-search-live
+          - name: Explorer
+            path: apps/explorer
+            branch: feature/storage-search-live
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out this ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: self
+          persist-credentials: false
+
+      - name: Pick source
+        id: src
+        run: |
+          if [ -f "self/${{ matrix.path }}/Cargo.toml" ]; then
+            echo "root=self" >> "$GITHUB_OUTPUT"
+            echo "Building ${{ matrix.path }} from this ref"
+          else
+            echo "root=branch" >> "$GITHUB_OUTPUT"
+            echo "${{ matrix.path }} is not on this ref; building it from ${{ matrix.branch }}"
+          fi
+
+      - name: Check out source branch
+        if: steps.src.outputs.root == 'branch'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.branch }}
+          path: branch
+          persist-credentials: false
+
+      - name: Set crate directory
+        run: |
+          dir="${{ steps.src.outputs.root }}/${{ matrix.path }}"
+          echo "CRATE_DIR=$dir" >> "$GITHUB_ENV"
+          echo "Commit: $(git -C "${{ steps.src.outputs.root }}" rev-parse HEAD)"
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: ${{ env.CRATE_DIR }}
+          key: ${{ matrix.path }}
+
+      - name: Build
+        working-directory: ${{ env.CRATE_DIR }}
+        run: cargo build --locked --all-targets
+
+      - name: Test
+        working-directory: ${{ env.CRATE_DIR }}
+        run: cargo test --locked
+
+      # Formatting and lints report only for now: none of the crates are clean
+      # yet, and failing on them would hide real build and test failures.
+      - name: Format (report only)
+        working-directory: ${{ env.CRATE_DIR }}
+        continue-on-error: true
+        run: cargo fmt --check
+
+      - name: Clippy (report only)
+        working-directory: ${{ env.CRATE_DIR }}
+        continue-on-error: true
+        run: cargo clippy --locked --all-targets -- -D warnings
