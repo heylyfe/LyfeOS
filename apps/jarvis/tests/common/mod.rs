@@ -74,6 +74,7 @@ pub fn model_request(input: &str) -> ModelRequest {
         context: Vec::new(),
         tools: Vec::new(),
         max_output_bytes: 16 * 1024,
+        allow_escalation: false,
     }
 }
 

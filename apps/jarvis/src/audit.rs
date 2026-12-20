@@ -10,6 +10,7 @@ pub enum AuditEventKind {
     ConfirmationApproved,
     ConfirmationDenied,
     ModelFailure,
+    ModelEscalation,
     MemoryChange,
     ResourceChange,
 }

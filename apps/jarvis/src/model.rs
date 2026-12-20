@@ -20,6 +20,41 @@ pub enum ModelRole {
     Specialist,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EscalationReason {
+    ComplexReasoning,
+    InsufficientContext,
+    LowConfidence,
+    RepeatedFailure,
+}
+
+impl EscalationReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ComplexReasoning => "complex_reasoning",
+            Self::InsufficientContext => "insufficient_context",
+            Self::LowConfidence => "low_confidence",
+            Self::RepeatedFailure => "repeated_failure",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "complex_reasoning" => Some(Self::ComplexReasoning),
+            "insufficient_context" => Some(Self::InsufficientContext),
+            "low_confidence" => Some(Self::LowConfidence),
+            "repeated_failure" => Some(Self::RepeatedFailure),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EscalationRequest {
+    pub task: String,
+    pub reason: EscalationReason,
+}
+
 #[derive(Clone, Debug)]
 pub struct ModelSpec {
     pub id: String,
@@ -187,6 +222,7 @@ pub struct ModelRequest {
     pub context: Vec<ContextMessage>,
     pub tools: Vec<ToolDefinition>,
     pub max_output_bytes: usize,
+    pub allow_escalation: bool,
 }
 
 pub trait ModelProvider: Send {
@@ -252,6 +288,25 @@ impl ModelManager {
 
     pub fn contains(&self, id: &str) -> bool {
         self.providers.contains_key(id)
+    }
+
+    pub fn role(&self, id: &str) -> Option<ModelRole> {
+        self.specs.get(id).map(|spec| spec.role)
+    }
+
+    pub fn cleanup_pending_models(&self) -> Vec<String> {
+        let mut pending = self
+            .loaded
+            .iter()
+            .filter(|id| {
+                self.providers.get(*id).is_some_and(|provider| {
+                    !provider.is_loaded() && provider.needs_cleanup()
+                })
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        pending.sort();
+        pending
     }
 
     pub fn loaded_models(&self) -> Vec<String> {
@@ -352,6 +407,15 @@ impl ModelManager {
         if matches!(state, ResourceState::Pressure | ResourceState::Standby) {
             return Err(CoreError::ModelUnavailable(format!(
                 "Model inference is disabled in {} state",
+                state.as_str()
+            )));
+        }
+        if self.role(model_id) == Some(ModelRole::Specialist)
+            && matches!(state, ResourceState::Gaming | ResourceState::HeavyApp)
+        {
+            self.synchronize(state, budget, cancel)?;
+            return Err(CoreError::ModelUnavailable(format!(
+                "Specialist inference is disabled in {} state",
                 state.as_str()
             )));
         }
@@ -551,6 +615,7 @@ pub enum ModelIntent {
     ToolCall(ToolCall),
     Response(String),
     Noop(String),
+    Escalate(EscalationRequest),
 }
 
 pub fn parse_model_intent(raw: &str) -> Result<ModelIntent> {
@@ -589,6 +654,17 @@ pub fn parse_model_intent(raw: &str) -> Result<ModelIntent> {
                 }
             }
             Ok(ModelIntent::ToolCall(ToolCall { tool, arguments }))
+        }
+        "escalate" => {
+            expect_keys(object, &["type", "task", "reason"], &[])?;
+            let task = required_string(object, "task", 4096)?;
+            let reason = required_string(object, "reason", 64)?;
+            let reason = EscalationReason::parse(&reason).ok_or_else(|| {
+                CoreError::InvalidModelOutput(format!(
+                    "Unsupported escalation reason '{reason}'"
+                ))
+            })?;
+            Ok(ModelIntent::Escalate(EscalationRequest { task, reason }))
         }
         "response" | "noop" => {
             expect_keys(object, &["type", "text"], &[])?;

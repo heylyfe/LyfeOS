@@ -62,18 +62,7 @@ impl ConversationContext {
     }
 
     pub fn recent(&self, max_bytes: usize) -> Vec<ContextMessage> {
-        let mut bytes = 0usize;
-        let mut selected = Vec::new();
-        for message in self.messages.iter().rev() {
-            let next = bytes.saturating_add(message.text.len());
-            if next > max_bytes {
-                break;
-            }
-            bytes = next;
-            selected.push(message.clone());
-        }
-        selected.reverse();
-        selected
+        recent_messages(self.messages.iter(), max_bytes)
     }
 
     pub fn len(&self) -> usize {
@@ -92,4 +81,22 @@ impl ConversationContext {
         self.messages.clear();
         self.bytes = 0;
     }
+}
+
+pub(crate) fn recent_messages<'a>(
+    messages: impl DoubleEndedIterator<Item = &'a ContextMessage>,
+    max_bytes: usize,
+) -> Vec<ContextMessage> {
+    let mut bytes = 0usize;
+    let mut selected = Vec::new();
+    for message in messages.rev() {
+        let next = bytes.saturating_add(message.text.len());
+        if next > max_bytes {
+            break;
+        }
+        bytes = next;
+        selected.push(message.clone());
+    }
+    selected.reverse();
+    selected
 }

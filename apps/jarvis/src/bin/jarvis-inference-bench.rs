@@ -82,6 +82,7 @@ fn run() -> Result<()> {
         context: Vec::new(),
         tools: Vec::new(),
         max_output_bytes: 4096,
+        allow_escalation: false,
     };
     let mut wall_token_rates = Vec::new();
     let mut server_token_rates = Vec::new();
@@ -107,6 +108,7 @@ fn run() -> Result<()> {
                 jarvis_core::model::ModelIntent::ToolCall(_) => "tool_call",
                 jarvis_core::model::ModelIntent::Response(_) => "response",
                 jarvis_core::model::ModelIntent::Noop(_) => "noop",
+                jarvis_core::model::ModelIntent::Escalate(_) => "escalate",
             },
             telemetry.last_prompt_tokens,
             telemetry.last_cached_prompt_tokens,

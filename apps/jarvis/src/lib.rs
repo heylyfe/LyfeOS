@@ -18,7 +18,8 @@ pub mod voice;
 
 pub use cancellation::{CancelSource, CancelToken};
 pub use core::{
-    CoreStatus, JarvisBuilder, JarvisCore, ResourceUpdate, RouteSource, TurnResult, TurnStatus,
+    CoreStatus, EscalationPolicy, JarvisBuilder, JarvisCore, ResourceUpdate, RouteSource,
+    TurnResult, TurnStatus,
 };
 pub use error::{CoreError, Result};
 pub use input::{InputProcessor, Language, ProcessedInput};
@@ -26,7 +27,10 @@ pub use llama_server::{
     InferenceTelemetry, LlamaDevice, LlamaServerConfig, LlamaServerProvider, LLAMA_CPP_PIN,
 };
 pub use memory::{MemoryEntry, MemoryStore};
-pub use model::{ModelManager, ModelProvider, ModelRequest, ModelRole, ModelSpec, ResourceUsage};
+pub use model::{
+    EscalationReason, EscalationRequest, ModelIntent, ModelManager, ModelProvider, ModelRequest,
+    ModelRole, ModelSpec, ResourceUsage,
+};
 pub use resource::{
     ForegroundClass, ResourceBudget, ResourceGovernor, ResourcePolicy, ResourceSample, ResourceState,
 };

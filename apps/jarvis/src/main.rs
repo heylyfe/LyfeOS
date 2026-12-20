@@ -13,8 +13,9 @@ use jarvis_core::{
         SearchResult,
     },
     model::mock::ScriptedProvider,
-    CancelSource, CoreError, ForegroundClass, JarvisCore, LlamaServerConfig, LlamaServerProvider,
-    MemoryStore, ModelRole, ModelSpec, PermissionPolicy, ResourceSample, Result, TurnResult,
+    CancelSource, CoreError, ForegroundClass, JarvisBuilder, JarvisCore, LlamaServerConfig,
+    LlamaServerProvider, MemoryStore, ModelRole, ModelSpec, PermissionPolicy, ResourceSample,
+    Result, TurnResult,
 };
 
 #[derive(Default)]
@@ -25,6 +26,7 @@ struct Options {
     enable_launch: bool,
     once: Option<String>,
     llama: Option<LlamaOptions>,
+    specialist_llama: Option<LlamaOptions>,
     memory_file: Option<PathBuf>,
 }
 
@@ -53,19 +55,29 @@ impl Default for LlamaOptions {
 }
 
 impl LlamaOptions {
+    fn specialist() -> Self {
+        Self {
+            port: 9932,
+            ..Self::default()
+        }
+    }
+
     fn any_configured(&self) -> bool {
         self.configured
     }
 
-    fn validate(&self) -> Result<()> {
+    fn validate(&self, specialist: bool) -> Result<()> {
         if !self.any_configured() {
             return Ok(());
         }
         if self.server_binary.is_none() || self.model_path.is_none() || self.api_key_file.is_none()
         {
-            return Err(CoreError::InvalidInput(
-                "Real inference requires --llama-server, --llama-model, and --api-key-file together".to_string(),
-            ));
+            let message = if specialist {
+                "Specialist inference requires --specialist-llama-server, --specialist-llama-model, and --specialist-api-key-file together"
+            } else {
+                "Real inference requires --llama-server, --llama-model, and --api-key-file together"
+            };
+            return Err(CoreError::InvalidInput(message.to_string()));
         }
         if self.port == 0 || !(256..=32_768).contains(&self.context_tokens) {
             return Err(CoreError::InvalidInput(
@@ -117,7 +129,7 @@ fn run() -> std::result::Result<(), Box<dyn Error>> {
     let mut builder = JarvisCore::builder()
         .with_policy(policy)
         .with_adapters(adapters);
-    if options.demo && options.llama.is_none() {
+    if options.demo && options.llama.is_none() && options.specialist_llama.is_none() {
         let (provider, _) = ScriptedProvider::new(vec![
             "{\"type\":\"tool_call\",\"tool\":\"search\",\"arguments\":{\"query\":\"report\",\"limit\":3}}".to_string(),
             "{\"type\":\"response\",\"text\":\"This is a scripted model response. No inference engine is connected.\"}".to_string(),
@@ -136,36 +148,22 @@ fn run() -> std::result::Result<(), Box<dyn Error>> {
         builder.set_core_model("scripted-demo")?;
     }
     if let Some(llama) = options.llama.as_ref() {
-        let model_path = llama.model_path.as_ref().expect("validated model path");
-        let model_bytes = fs::metadata(model_path)
-            .map_err(|error| {
-                CoreError::InvalidInput(format!("Cannot inspect GGUF model: {error}"))
-            })?
-            .len();
-        let mut config = LlamaServerConfig::new(
-            llama.server_binary.clone().expect("validated server path"),
-            model_path.clone(),
-            llama.api_key_file.clone().expect("validated key path"),
-            llama.port,
-        );
-        config.threads = llama.threads;
-        builder.register_model(
-            ModelSpec {
-                id: "llama-server-cpu".to_string(),
-                role: ModelRole::Core,
-                estimated_resident_bytes: model_bytes.saturating_add(256 * 1024 * 1024),
-                estimated_dedicated_vram_bytes: 0,
-                estimated_shared_vram_bytes: 0,
-                context_tokens: llama.context_tokens,
-            },
-            Box::new(LlamaServerProvider::new(config)),
-        )?;
+        register_llama_model(&mut builder, llama, "llama-server-cpu", ModelRole::Core)?;
         builder.set_core_model("llama-server-cpu")?;
+    }
+    if let Some(specialist) = options.specialist_llama.as_ref() {
+        register_llama_model(
+            &mut builder,
+            specialist,
+            "llama-server-specialist-cpu",
+            ModelRole::Specialist,
+        )?;
+        builder.set_specialist_model("llama-server-specialist-cpu")?;
     }
     if let Some(path) = options.memory_file.as_ref() {
         builder = builder.with_memory_store(MemoryStore::open(path)?);
     }
-    let real_model = options.llama.is_some();
+    let real_model = options.llama.is_some() || options.specialist_llama.is_some();
     let mut core = builder.build()?;
     if let Some(input) = options.once {
         let cancel = CancelSource::new();
@@ -176,6 +174,42 @@ fn run() -> std::result::Result<(), Box<dyn Error>> {
         return Ok(());
     }
     run_interactive(&mut core, options.demo, real_model)
+}
+
+fn register_llama_model(
+    builder: &mut JarvisBuilder,
+    options: &LlamaOptions,
+    id: &str,
+    role: ModelRole,
+) -> Result<()> {
+    let model_path = options.model_path.as_ref().expect("validated model path");
+    let model_bytes = fs::metadata(model_path)
+        .map_err(|error| CoreError::InvalidInput(format!("Cannot inspect GGUF model: {error}")))?
+        .len();
+    let mut config = LlamaServerConfig::new(
+        options
+            .server_binary
+            .clone()
+            .expect("validated server path"),
+        model_path.clone(),
+        options
+            .api_key_file
+            .clone()
+            .expect("validated key path"),
+        options.port,
+    );
+    config.threads = options.threads;
+    builder.register_model(
+        ModelSpec {
+            id: id.to_string(),
+            role,
+            estimated_resident_bytes: model_bytes.saturating_add(256 * 1024 * 1024),
+            estimated_dedicated_vram_bytes: 0,
+            estimated_shared_vram_bytes: 0,
+            context_tokens: options.context_tokens,
+        },
+        Box::new(LlamaServerProvider::new(config)),
+    )
 }
 
 fn run_interactive(
@@ -321,6 +355,9 @@ fn run_interactive(
 }
 
 fn print_turn(turn: &TurnResult) {
+    if let Some(notice) = turn.notice.as_deref() {
+        println!("warning: {notice}");
+    }
     println!("{}", turn.response);
     println!(
         "[{:?}/{:?}/{}/{}us/{}]",
@@ -393,12 +430,87 @@ fn parse_options() -> Result<Option<Options>> {
                     CoreError::InvalidInput("--context-tokens needs an integer".to_string())
                 })?;
             }
+            "--specialist-llama-server" => {
+                let llama = options
+                    .specialist_llama
+                    .get_or_insert_with(LlamaOptions::specialist);
+                llama.configured = true;
+                llama.server_binary = Some(PathBuf::from(next_value(
+                    &mut args,
+                    "--specialist-llama-server",
+                )?));
+            }
+            "--specialist-llama-model" => {
+                let llama = options
+                    .specialist_llama
+                    .get_or_insert_with(LlamaOptions::specialist);
+                llama.configured = true;
+                llama.model_path = Some(PathBuf::from(next_value(
+                    &mut args,
+                    "--specialist-llama-model",
+                )?));
+            }
+            "--specialist-api-key-file" => {
+                let llama = options
+                    .specialist_llama
+                    .get_or_insert_with(LlamaOptions::specialist);
+                llama.configured = true;
+                llama.api_key_file = Some(PathBuf::from(next_value(
+                    &mut args,
+                    "--specialist-api-key-file",
+                )?));
+            }
+            "--specialist-port" => {
+                let value = next_value(&mut args, "--specialist-port")?;
+                let llama = options
+                    .specialist_llama
+                    .get_or_insert_with(LlamaOptions::specialist);
+                llama.configured = true;
+                llama.port = value.parse().map_err(|_| {
+                    CoreError::InvalidInput("--specialist-port needs an integer".to_string())
+                })?;
+            }
+            "--specialist-threads" => {
+                let value = next_value(&mut args, "--specialist-threads")?;
+                let llama = options
+                    .specialist_llama
+                    .get_or_insert_with(LlamaOptions::specialist);
+                llama.configured = true;
+                llama.threads = Some(value.parse().map_err(|_| {
+                    CoreError::InvalidInput("--specialist-threads needs an integer".to_string())
+                })?);
+            }
+            "--specialist-context-tokens" => {
+                let value = next_value(&mut args, "--specialist-context-tokens")?;
+                let llama = options
+                    .specialist_llama
+                    .get_or_insert_with(LlamaOptions::specialist);
+                llama.configured = true;
+                llama.context_tokens = value.parse().map_err(|_| {
+                    CoreError::InvalidInput(
+                        "--specialist-context-tokens needs an integer".to_string(),
+                    )
+                })?;
+            }
             "--help" | "-h" => return Ok(None),
             _ => return Err(CoreError::InvalidInput(format!("Unknown argument '{arg}'"))),
         }
     }
     if let Some(llama) = options.llama.as_ref() {
-        llama.validate()?;
+        llama.validate(false)?;
+    }
+    if let Some(specialist) = options.specialist_llama.as_ref() {
+        specialist.validate(true)?;
+        if options.llama.is_none() {
+            return Err(CoreError::InvalidInput(
+                "Specialist inference requires a configured primary model via --llama-server, --llama-model, and --api-key-file".to_string(),
+            ));
+        }
+        if specialist.port == options.llama.as_ref().expect("primary checked").port {
+            return Err(CoreError::InvalidInput(
+                "Primary and specialist llama-server ports must be different".to_string(),
+            ));
+        }
     }
     Ok(Some(options))
 }
@@ -412,5 +524,6 @@ fn print_usage() {
     println!("jarvis [--demo] [--allow-root ABSOLUTE_PATH]... [--enable-write] [--enable-launch] [--once TEXT]");
     println!("       [--memory-file PATH]");
     println!("       [--llama-server PATH --llama-model PATH --api-key-file PATH [--port N] [--threads N] [--context-tokens N]]");
-    println!("Demo adapters are synthetic. Without real inference flags, --demo also uses a scripted model. Write and launch always require confirmation.");
+    println!("       [--specialist-llama-server PATH --specialist-llama-model PATH --specialist-api-key-file PATH [--specialist-port N] [--specialist-threads N] [--specialist-context-tokens N]]");
+    println!("Specialist flags require primary real inference and default to port 9932. Demo adapters are synthetic. Without real inference flags, --demo also uses a scripted model. Write and launch always require confirmation.");
 }

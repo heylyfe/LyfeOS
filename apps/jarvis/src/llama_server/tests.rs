@@ -302,6 +302,7 @@ fn request() -> ModelRequest {
             parameters: json!({"type": "object"}),
         }],
         max_output_bytes: 4096,
+        allow_escalation: false,
     }
 }
 
@@ -832,6 +833,22 @@ fn manager_retains_cleanup_pending_usage_and_retries_unload() {
         .unload("local-test", &CancelToken::new())
         .expect("retry cleanup"));
     assert_eq!(manager.usage().resident_bytes, Some(0));
+}
+
+#[test]
+fn intent_schema_matches_escalation_authority() {
+    let primary = intent_schema(true);
+    let specialist = intent_schema(false);
+    let primary_variants = primary["anyOf"].as_array().expect("primary variants");
+    let specialist_variants = specialist["anyOf"].as_array().expect("specialist variants");
+    assert_eq!(primary_variants.len(), 4);
+    assert_eq!(specialist_variants.len(), 3);
+    assert!(primary_variants.iter().any(|variant| {
+        variant["properties"]["type"]["const"] == "escalate"
+    }));
+    assert!(!specialist_variants.iter().any(|variant| {
+        variant["properties"]["type"]["const"] == "escalate"
+    }));
 }
 
 #[test]

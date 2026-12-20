@@ -8,8 +8,8 @@ Status: isolated owner-authorised prototype on a feature branch. Handoff v3 rema
 Text or final transcription
   -> input validation and language hint/detection
   -> deterministic English/French router
-  -> optional ModelProvider interpretation
-  -> strict JSON intent parsing
+  -> primary ModelProvider interpretation and strict JSON intent parsing
+  -> optional structured specialist handoff and strict JSON intent parsing
   -> typed argument validation
   -> independent permission policy
   -> canonical path/context validation
@@ -29,12 +29,14 @@ A model can propose only a tool call, response, or no-op. It cannot execute a to
 - Paths must be absolute, contain no parent-directory components or controls, and resolve inside an explicitly allowed canonical root. Symbolic links and Windows reparse points are rejected. New targets must not already exist.
 - Disabled tools are denied before path-context probing. Allowed path tools validate context before confirmation and again during execution.
 - Model JSON has a 16 KiB limit, strict fields and typed per-tool arguments. Unknown tools, extra fields, invalid limits and malformed containers are rejected.
+- Only a primary request with a configured specialist may include the structured `escalate` intent. Core selects the specialist; model text cannot select a provider or grant authority. Specialist and fallback requests forbid further escalation. Both models use the same tool registry, independent policy broker, confirmation lifecycle and verifier.
 - Search results and other external content are data, not instructions. Tool results are not automatically added to model context or activated.
 - Launch receipts are `Unverified`: shell acceptance is not proof of a window/process postcondition. Monitor sensor accuracy is also not independently verified.
 - Conversation context is bounded to 32 messages/32 KiB and is not persisted. Audit history is bounded to 256 events and records categories rather than raw user input, memory text, or tool arguments. Persistent memory is a separate explicit-opt-in store, never an automatic conversation log.
-- Tool cancellation is cooperative and bounded by a shared-scheduler watchdog with a 30-second default timeout. Parent cancellation remains distinct from timeout. Late results are verified but return an explicit uncertain-timeout error because side effects may have committed. Real inference cancellation terminates the isolated server child. Cancellation is not rollback.
+- Tool cancellation is cooperative and bounded by a shared-scheduler watchdog with a 30-second default timeout. Parent cancellation remains distinct from timeout. Late results are verified but return an explicit uncertain-timeout error because side effects may have committed. Cancellation is not rollback.
+- Real inference HTTP timeout, cancellation, malformed responses, post-response errors and detected crashes all enter bounded direct-child cleanup. Confirmed kill/wait success reconciles provider and manager state. Cleanup failure is explicit, retains cleanup-pending usage as unavailable, blocks specialist tool dispatch and fallback, and remains retryable. There is no descendant/process-tree guarantee after an OS cleanup failure.
 - The real provider accepts only loopback connections, reads a user-supplied API-key file, verifies server health/model identity/context, disables web UI/agent/built-in tools, and rejects native model tool calls. Its JSON-schema proposal still passes through Core's independent intent parser and policy broker.
-- Inference resource telemetry must be complete. Missing RAM/VRAM data is not zero and triggers refusal/eviction. CPU mode explicitly disables devices and operation offload; GPU Auto mode is refused until per-process VRAM telemetry exists.
+- Inference resource telemetry is fail-closed relative to the active budget. Missing required RAM/VRAM data is never zero and triggers refusal/eviction. CPU mode explicitly disables devices and operation offload; GPU Auto mode is refused until per-process VRAM telemetry exists.
 
 ## Components
 
@@ -43,14 +45,14 @@ A model can propose only a tool call, response, or no-op. It cannot execute a to
 | `input.rs`, `router.rs` | Bounded input, heuristic language identification, deterministic bilingual routes and safety refusals |
 | `context.rs` | Bounded local conversation history |
 | `memory.rs` | Explicit-opt-in bounded persistent user memory with atomic replacement |
-| `model.rs` | Provider trait, strict intent parser, multi-model residency and scripted test provider |
-| `llama_server.rs` | Isolated real `llama-server` lifecycle, authenticated loopback HTTP, JSON-schema completions and inference telemetry |
-| `diagnostics.rs` | Linux/Windows child process RAM and CPU-time sampling |
+| `model.rs` | Provider trait, strict intent/escalation parser, role-checked registry, multi-model residency and scripted test provider |
+| `llama_server.rs` | Isolated real `llama-server` lifecycle, authenticated loopback HTTP, authority-aware JSON-schema completions and inference telemetry |
+| `diagnostics.rs` | Explicit Linux/Windows child process memory and CPU-time sampling |
 | `resource.rs` | Manual telemetry samples, pressure/hysteresis state machine and active budgets |
 | `tool.rs` | Tool definitions, policy availability, confirmation lifecycle, dispatch and cooperative watchdog |
 | `tools.rs` | Scoped file tools and Search/Monitor/launcher tool adapters |
 | `security.rs` | Canonical root and link validation |
-| `core.rs` | Lifecycle, orchestration, response generation, status and emergency stop |
+| `core.rs` | Lifecycle, primary/specialist orchestration, bounded handoff/fallback, response generation, status and emergency stop |
 | `audit.rs` | Bounded structured diagnostics |
 | `voice.rs` | Streaming ASR/TTS traits and final-transcript entry point |
 | `main.rs` | Interactive and one-shot text client with optional real CPU inference |
@@ -81,17 +83,21 @@ Persistence writes and syncs a unique same-directory temporary file, renames any
 
 `ModelManager` supports core and specialist providers. Loading checks estimated aggregate usage against the governor's actual active budget; reported usage is checked after loading and inference. Eviction is specialist-first, then other loaded models as required. Pressure and standby evict all. A 30-second default reload cooldown prevents load storms.
 
-| State | Default private budget | Default total VRAM budget | Model behavior |
+| State | Default total resident budget | Default total VRAM budget | Model behavior |
 |---|---:|---:|---|
 | Normal | 1,000,000,000 bytes | 6 GiB | Load on demand; loaded models may remain resident |
-| Heavy app | 1,000,000,000 bytes | 4 GiB | Evict specialists; enforce aggregate budget |
-| Gaming | 1,000,000,000 bytes | 2 GiB | Evict specialists; enforce aggregate budget |
+| Heavy app | 1,000,000,000 bytes | 4 GiB | Refuse specialist inference; evict specialists and enforce aggregate budget |
+| Gaming | 1,000,000,000 bytes | 2 GiB | Refuse specialist inference; evict specialists and enforce aggregate budget |
 | Pressure | 0 | 0 | Evict all and block inference |
 | Standby | 0 | 0 | Evict all and block inference |
 
 Dedicated and shared VRAM have separate caps as well as the total cap. State transitions use two-sample hysteresis, three-sample normal recovery and a 30-second recovery cooldown; pressure takes one sample. Resource eviction still runs when the originating request token is already cancelled.
 
-These are policy defaults, not measured hardware capabilities. `ResourceSample` is currently caller-supplied. DXGI, Windows commit/available memory, foreground classification and Monitor telemetry are not connected. Provider `shared_bytes` are summed and exposed but do not yet have an independent host-shared-memory cap. `ResourceUsage::reporting_complete` is mandatory: incomplete real-provider telemetry fails closed and causes eviction rather than being summed as zero.
+These are policy defaults, not measured hardware capabilities. The normal 1 GB aggregate resident cap includes every tracked primary, specialist and cleanup-pending provider; it can refuse a real primary-plus-specialist combination rather than silently relaxing the budget. `ResourceSample` is caller-supplied. DXGI, available-memory/foreground integration and Monitor telemetry are not connected.
+
+`ResourceUsage` keeps total resident, private resident, shared resident, private commit, virtual memory, dedicated VRAM and shared VRAM as separate `Option<u64>` measurements. Unknown values and unknown aggregates remain `None`. Total resident memory and dedicated/shared VRAM are mandatory for provider reporting. Private/shared/commit/virtual measurements are required only when their finite caps are enabled; `u64::MAX` disables those optional caps. `reporting_complete(budget)` and enforcement use the active budget, and missing required telemetry fails closed.
+
+On Linux, total/peak resident and virtual size come from `/proc/<pid>/status` (`VmRSS`, `VmHWM`, `VmSize`). Private and shared resident totals come from complete `smaps_rollup` or full `smaps` fields: `Private_Clean + Private_Dirty` and `Shared_Clean + Shared_Dirty`. RSS and `RssAnon` are never reclassified as private bytes. Partial split data is unavailable, and Linux private commit is not inferred from resident or anonymous memory. On Windows, working-set/peak working-set and `PROCESS_MEMORY_COUNTERS_EX.PrivateUsage` are mapped as total/peak resident and private commit respectively; private/shared working-set split and total virtual size remain unavailable. Windows mapping is static analysis only, not compiled or executed here.
 
 ## Real inference provider
 
@@ -99,9 +105,31 @@ These are policy defaults, not measured hardware capabilities. `ResourceSample` 
 
 The child receives explicit model/context/port/thread arguments, one inference slot, `--metrics`, `--no-webui`, `--no-agent`, `--no-context-shift`, and CPU-only `--device none --gpu-layers 0 --no-op-offload`. Built-in server tools and MCP remain disabled. Stdout/stderr are captured into a bounded 16 KiB operational log with API-key redaction and per-line limits.
 
-The provider polls authenticated loopback `/health`, then validates `/props` model path, one slot, sleeping state and context capacity. Completion requests carry bounded conversation history and tool definitions, disable thinking where supported, and require the Core intent JSON schema. Native `tool_calls`, abnormal finish reasons, malformed JSON, oversized output, missing timings and missing Prometheus counters are errors. Cancellation during generation kills the child; `ModelManager` reconciles providers that unload themselves on errors.
+The provider polls authenticated loopback `/health`, then validates `/props` model path, one slot, sleeping state and context capacity. Completion requests carry bounded conversation history and tool definitions, disable thinking where supported, and require the Core intent JSON schema. The schema includes `escalate` only when `ModelRequest::allow_escalation` is true. Native `tool_calls`, abnormal finish reasons, malformed JSON, oversized output, missing timings and missing Prometheus counters are errors. Every post-attempt error enters bounded cleanup; an HTTP deadline is only a client event until direct-child exit is confirmed. `ModelManager` keeps cleanup-pending providers in aggregate accounting and retries their cleanup before reload.
 
-`InferenceTelemetry` records load/wall time, prompt/cache/generated/context tokens, server tokens/s and CPU utilisation where available. `diagnostics.rs` samples child RSS/peak RSS on Linux and working-set/peak working-set plus process CPU times through native APIs on Windows. CPU mode has no VRAM consumption by configuration. GPU Auto mode is refused because no per-process dedicated/shared VRAM sampler exists. Real model execution, Windows behavior, AMD/Vulkan offload and owner-hardware measurements remain unverified.
+`InferenceTelemetry` records load/wall time, prompt/cache/generated/context tokens, server tokens/s and CPU utilisation where available. Memory semantics are the explicit measurements described above rather than a single RSS-as-private value. CPU mode has zero VRAM consumption by configuration, not by measurement. GPU Auto mode is refused because no per-process dedicated/shared VRAM sampler exists. Real model execution, Windows behavior, AMD/Vulkan offload and owner-hardware measurements remain unverified.
+
+## Hierarchical model escalation
+
+`ModelRole::Core` is the default primary brain and `ModelRole::Specialist` is an optional on-demand brain. Role-checked builder selection prevents role swapping and specialist-only configurations. The primary is loaded on its first model turn and remains the default resident model during normal operation; this is not eager startup loading or a guarantee against pressure eviction. Provider implementations and GGUF paths remain generic, so LFM 3 1.7B can be primary without making LFM-specific assumptions in Core.
+
+A primary model may propose exactly one bounded operation:
+
+```json
+{"type":"escalate","task":"Analyse the difficult request","reason":"complex_reasoning"}
+```
+
+Allowed reasons are `complex_reasoning`, `insufficient_context`, `low_confidence` and `repeated_failure`. These are model-declared reasons, not measured confidence or automatic quality detection. Core selects the configured specialist, permits at most one specialist attempt per turn, and applies a 30-second default escalation cooldown plus the manager's reload-attempt cooldown. Specialist and primary-fallback schemas set `allow_escalation` to false, and Core independently rejects any further escalation intent.
+
+The handoff contains the original user request, the bounded task, currently allowed tool definitions, and only the newest prior conversation messages fitting the 4 KiB default handoff budget. Persistent memory is not automatically copied to the specialist. The specialist returns the same response, no-op or typed tool-call intents and has no additional permissions. Neither model can approve its own sensitive action.
+
+By default the specialist is unloaded after its model work and before any proposed tool is dispatched. A cleanup failure blocks that dispatch and blocks fallback while cleanup-pending usage remains visible. Tool permission/execution errors are never retried through another model because side effects may already have committed. `EscalationPolicy::unload_after_turn` can retain a specialist for subsequent resource-governed residency.
+
+Specialist load, inference or output-parse failure can fall back once to the original primary request with escalation disabled, before any specialist tool dispatch. Success carries a user-visible notice. Cancellation, cleanup failure and tool-dispatch failure do not fall back. The next ordinary turn returns to the primary whether or not the specialist was retained.
+
+Specialist loading and inference are refused in gaming and heavy-app states, and resource synchronization evicts specialists first. Pressure and standby block all models. Loading projects aggregate resident and VRAM estimates, while post-load/inference checks use actual optional measurements. A refused specialist falls back to the primary when safe; it never causes silent budget relaxation.
+
+The current turn engine still executes at most one typed tool per model intent. It does not provide an autonomous multi-step tool-planning loop, and real LFM/specialist escalation quality remains unverified until real GGUF tests are run.
 
 ## Voice boundary
 

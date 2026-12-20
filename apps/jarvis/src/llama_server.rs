@@ -734,8 +734,13 @@ fn usage_from_memory(memory: ProcessMemory) -> ResourceUsage {
 
 fn completion_request(request: &ModelRequest, config: &LlamaServerConfig) -> Value {
     let tools = request.tools.iter().map(tool_json).collect::<Vec<_>>();
+    let instruction = if request.allow_escalation {
+        "Select at most one tool, answer directly, or request specialist escalation."
+    } else {
+        "Select at most one tool or answer directly. Specialist escalation is forbidden."
+    };
     let system = format!(
-        "{}\nAvailable structured tools:\n{}\nSelect at most one tool or answer directly. Model output never grants permissions.",
+        "{}\nAvailable structured tools:\n{}\n{instruction} Model output never grants permissions.",
         request.system_prompt,
         serde_json::to_string(&tools).unwrap_or_else(|_| "[]".to_string())
     );
@@ -765,7 +770,7 @@ fn completion_request(request: &ModelRequest, config: &LlamaServerConfig) -> Val
             "json_schema": {
                 "name": "jarvis_intent",
                 "strict": true,
-                "schema": intent_schema()
+                "schema": intent_schema(request.allow_escalation)
             }
         }
     })
@@ -780,40 +785,58 @@ fn tool_json(tool: &ToolDefinition) -> Value {
     })
 }
 
-fn intent_schema() -> Value {
-    json!({
-        "anyOf": [
-            {
-                "type": "object",
-                "properties": {
-                    "type": {"const": "tool_call"},
-                    "tool": {"type": "string", "minLength": 1, "maxLength": 128},
-                    "arguments": {"type": "object"},
-                    "rationale": {"type": "string", "maxLength": 500}
-                },
-                "required": ["type", "tool", "arguments"],
-                "additionalProperties": false
+fn intent_schema(allow_escalation: bool) -> Value {
+    let mut variants = vec![
+        json!({
+            "type": "object",
+            "properties": {
+                "type": {"const": "tool_call"},
+                "tool": {"type": "string", "minLength": 1, "maxLength": 128},
+                "arguments": {"type": "object"},
+                "rationale": {"type": "string", "maxLength": 500}
             },
-            {
-                "type": "object",
-                "properties": {
-                    "type": {"const": "response"},
-                    "text": {"type": "string", "minLength": 1, "maxLength": 4096}
-                },
-                "required": ["type", "text"],
-                "additionalProperties": false
+            "required": ["type", "tool", "arguments"],
+            "additionalProperties": false
+        }),
+        json!({
+            "type": "object",
+            "properties": {
+                "type": {"const": "response"},
+                "text": {"type": "string", "minLength": 1, "maxLength": 4096}
             },
-            {
-                "type": "object",
-                "properties": {
-                    "type": {"const": "noop"},
-                    "text": {"type": "string", "minLength": 1, "maxLength": 4096}
-                },
-                "required": ["type", "text"],
-                "additionalProperties": false
-            }
-        ]
-    })
+            "required": ["type", "text"],
+            "additionalProperties": false
+        }),
+        json!({
+            "type": "object",
+            "properties": {
+                "type": {"const": "noop"},
+                "text": {"type": "string", "minLength": 1, "maxLength": 4096}
+            },
+            "required": ["type", "text"],
+            "additionalProperties": false
+        }),
+    ];
+    if allow_escalation {
+        variants.push(json!({
+            "type": "object",
+            "properties": {
+                "type": {"const": "escalate"},
+                "task": {"type": "string", "minLength": 1, "maxLength": 4096},
+                "reason": {
+                    "enum": [
+                        "complex_reasoning",
+                        "insufficient_context",
+                        "low_confidence",
+                        "repeated_failure"
+                    ]
+                }
+            },
+            "required": ["type", "task", "reason"],
+            "additionalProperties": false
+        }));
+    }
+    json!({"anyOf": variants})
 }
 
 fn read_api_key(path: &Path) -> Result<String> {

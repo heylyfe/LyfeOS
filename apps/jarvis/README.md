@@ -1,6 +1,6 @@
 # JARVIS Core prototype
 
-Clean-room Rust prototype for the owner-authorised JARVIS exception. It provides a text-to-policy-to-tool-to-verification path, deterministic English/French routes, model-provider abstractions, resource-aware residency, scoped file tools, voice interfaces, and an isolated `llama-server` CPU inference provider. It is not a complete offline assistant or a verified Windows/AMD product integration.
+Clean-room Rust prototype for the owner-authorised JARVIS exception. It provides a text-to-policy-to-tool-to-verification path, deterministic English/French routes, generic model-provider abstractions, a default primary model with controlled on-demand specialist escalation, resource-aware residency, scoped file tools, voice interfaces, and isolated `llama-server` CPU inference providers. It is not a complete offline assistant or a verified Windows/AMD product integration.
 
 ## Verification status
 
@@ -8,6 +8,7 @@ Clean-room Rust prototype for the owner-authorised JARVIS exception. It provides
 |---|---|
 | Deterministic router, context, policy, confirmation, audit, scoped metadata/folder tools, text CLI | Linux-tested |
 | ModelProvider/ModelManager and resource governor | Linux-tested with scripted providers and synthetic usage |
+| Primary/specialist escalation, handoff, fallback and cleanup | Linux-tested with scripted providers and explicit failure/cancellation doubles; not real-model quality evidence |
 | Persistent memory and tool availability/timeouts | Linux-tested; memory is explicit opt-in and timeouts are cooperative |
 | `llama-server` lifecycle, schema, cancellation, cleanup and telemetry enforcement | Linux-tested with explicit process/HTTP test doubles |
 | Loopback HTTP authentication and framing | Linux-tested against a local test HTTP server; not a model |
@@ -90,18 +91,19 @@ At most 4 KiB of actual serialized JSON from the newest entries is added to mode
 
 Parent cancellation and timeout are distinct. Cooperative tools observe a per-call token. If a tool ignores cancellation and returns late, verification still runs but Core returns `Timeout` with an explicit warning that side effects may already have committed. Timeout is not rollback.
 
-## Real local CPU inference
+## Real local inference and hierarchical models
 
-The provider spawns a pinned-API-compatible `llama-server` child with an explicit local model, loopback-only HTTP, bearer authentication, one slot, JSON-schema output, metrics, no web UI/agent, no built-in tools, no context shifting, and CPU device placement. It verifies `/health` and `/props`, including model identity and context capacity. Cancelling generation kills the child. Normal unload and provider drop also terminate it.
+Each configured provider spawns a pinned-API-compatible `llama-server` child with an explicit local model, loopback-only HTTP, bearer authentication, one slot, JSON-schema output, metrics, no web UI/agent, no built-in tools, no context shifting, and CPU device placement. It verifies `/health` and `/props`, including model identity and context capacity. Cancellation, HTTP timeout, malformed responses and detected crashes enter bounded direct-child cleanup. Cleanup failure is explicit and remains resource-tracked for retry; an HTTP timeout alone is not treated as proof of process exit.
 
 No runtime or model is bundled. The implementation targets the server API at `llama.cpp` commit `80d05b1e6341d6b2c40833417e9b9ce9ea82d3b7`; inspect that commit's current arguments before using another runtime version.
 
 1. Build or obtain `llama-server` yourself from the pinned `llama.cpp` source. CPU and Vulkan build instructions are in the upstream `docs/build.md`. A Vulkan build does not enable GPU offload in Core yet.
-2. Supply a local GGUF and review its license and model card. Initial candidates, not downloaded or benchmarked here:
+2. Supply local GGUFs and review their exact licenses and model cards. LFM 3 1.7B is the owner-selected primary; its quant and exact file are not selected here. Other rows are unselected alternatives, not downloaded or benchmarked candidates:
 
 | Candidate | License | Documented capability | Core assessment |
 |---|---|---|---|
-| Qwen3-0.6B | Apache-2.0 | 32K context, multilingual, tool calling | First fit for the 16 GB RAM target; quality must be measured |
+| LFM 3 1.7B | Review exact model terms | Owner-selected primary; capabilities must be measured | Default primary when supplied; no quant or filename assumed |
+| Qwen3-0.6B | Apache-2.0 | 32K context, multilingual, tool calling | Possible small alternative; quality must be measured |
 | Qwen3-1.7B | Apache-2.0 | 32K context, multilingual, tool calling | Quality step-up; expect higher RAM/load/latency cost |
 | Granite-4.0-1B | Apache-2.0 | Function calling, multilingual, up to 128K context | Alternative; pinned-runtime architecture support must be checked |
 | SmolLM2-1.7B-Instruct | Apache-2.0 | Function calling; model card reports 27% BFCL | Not preferred for routing |
@@ -127,7 +129,37 @@ cargo run --release --locked --bin jarvis -- \
 
 Add `--once 'your request'` for one turn. The default resource policy may refuse larger models before loading; adjust policy deliberately rather than bypassing telemetry. `--demo` can be combined with these flags to use synthetic application adapters with the real model; without real inference flags, `--demo` uses a scripted model.
 
+The primary flags assign the primary role; they do not detect a model family. To use LFM 3 1.7B, pass its reviewed local GGUF as `--llama-model`. An independent specialist can be added as follows. Both filenames below are illustrative placeholders, not required names or quant choices:
+
+```bash
+cargo run --release --locked --bin jarvis -- \
+  --llama-server /absolute/tools/llama-server \
+  --llama-model /absolute/models/lfm3-1.7b.gguf \
+  --api-key-file /absolute/private/jarvis-primary-key \
+  --port 9931 \
+  --threads 6 \
+  --context-tokens 4096 \
+  --specialist-llama-server /absolute/tools/llama-server \
+  --specialist-llama-model /absolute/models/specialist.gguf \
+  --specialist-api-key-file /absolute/private/jarvis-specialist-key \
+  --specialist-port 9932 \
+  --specialist-threads 6 \
+  --specialist-context-tokens 8192
+```
+
+Specialist flags require a configured real primary and a distinct port. Each model has independent server binary, GGUF, key file, port, thread and context settings. Create and protect the specialist key file by the same local process described above. Core performs no model download and accepts no cloud fallback.
+
 GPU `Auto` mode currently fails closed because per-process VRAM telemetry is unavailable. CPU mode passes `--device none`, `--gpu-layers 0`, and `--no-op-offload`, so zero VRAM is a configuration fact rather than an unknown measurement. Windows RAM/CPU sampling uses native process APIs but has not been compiled or run on Windows.
+
+## Controlled specialist escalation
+
+- The primary is the default brain, loaded on its first model turn and retained during normal operation while a specialist is used. It is not eagerly loaded at startup and remains subject to pressure eviction.
+- A primary may return `{"type":"escalate","task":"bounded task","reason":"complex_reasoning"}`. Other accepted reasons are `insufficient_context`, `low_confidence` and `repeated_failure`. These are model-declared reasons, not measured confidence. Core selects the configured specialist; model text cannot choose a provider.
+- The specialist receives the original request, task, allowed tool definitions and at most 4 KiB of recent prior context by default. Persistent memory is not automatically transferred. Specialist and fallback requests forbid further escalation in both schema and Core validation.
+- Specialist tools use the same typed validation, independent policy broker, confirmation and verification path. Neither model can approve its own sensitive action. The current engine executes at most one typed tool per turn; it is not an autonomous multi-step planning loop.
+- The specialist is unloaded by default after its model work and before tool dispatch. Cleanup failure blocks dispatch and fallback. Load, inference or parse failure can fall back once to the primary with escalation disabled and a visible notice; cancellation and tool execution failures do not fall back. The next ordinary turn uses the primary.
+- A 30-second escalation cooldown and the manager's reload-attempt cooldown suppress loading loops. Gaming and heavy-app states refuse specialists and evict them first; pressure and standby block all models. Aggregate resident/VRAM budgets are enforced before and after loading.
+- CLI residency estimates are GGUF file size plus 256 MiB per model. The default aggregate resident budget is 1 GB, so a real primary-plus-specialist pair may be refused. Embedders can deliberately configure `ResourcePolicy` and `EscalationPolicy` through `JarvisBuilder`; do not raise limits without measurements.
 
 ## Benchmarks
 
@@ -152,7 +184,7 @@ cargo run --release --locked --bin jarvis-inference-bench -- \
   --prompt 'Reply with a short greeting'
 ```
 
-The real benchmark never falls back to mocks. It reports cold load time, per-iteration wall time, server and wall-clock tokens/s, prompt/cache/generated/context tokens, child RSS/peak RSS, CPU utilisation where available, and Prometheus counters. It performs no download and makes no VRAM claim in CPU mode.
+The real benchmark never falls back to mocks. It reports cold load time, per-iteration wall time, server and wall-clock tokens/s, prompt/cache/generated/context tokens, peak resident memory, the full optional `ResourceUsage` measurement set, CPU utilisation where available, and Prometheus counters. It performs no download and makes no measured VRAM claim in CPU mode; zero VRAM is a CPU configuration fact.
 
 ## Synthetic demonstration
 
@@ -179,7 +211,7 @@ Shell and destructive requests are refused. Unmatched input goes to a registered
 
 - Search, Monitor and Explorer remain on separate feature branches. Their ports are integration contracts, not operational integrations.
 - Real inference has not been executed in this sandbox. Protocol tests and loopback HTTP tests are not model-quality or performance evidence.
-- AMD/Vulkan offload, VRAM measurement, Windows execution, model quality, context accuracy and owner-hardware performance remain unverified.
-- Resource samples for system pressure are supplied by the caller. DXGI, Windows available memory and foreground detection are not connected.
+- AMD/Vulkan offload, VRAM measurement, Windows execution, model quality, real LFM/specialist escalation quality, context accuracy and owner-hardware performance remain unverified.
+- Resource samples for system pressure are supplied by the caller. DXGI, Windows available memory and foreground detection are not connected. Memory fields are optional and semantically distinct; RSS is not reported as private memory, and missing required telemetry fails closed. See the architecture document for exact Linux/Windows semantics.
 - Language identification is heuristic and can return `unknown`; final voice transcripts must have English or French explicitly identified.
 - No arbitrary shell, elevation, destructive tool, autonomous multi-step workflow, autonomous memory write, raw audio/screen retention, cloud fallback, persistent service, or automatic model download exists.
