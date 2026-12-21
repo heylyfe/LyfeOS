@@ -21,12 +21,39 @@ const OPEN: f32 = 4.8; // ...opens
 const HOLD: f32 = 6.4; // ...turns, fully open
 const GONE: f32 = 8.3; // ...blown away to the right
 const DARK: f32 = 8.6; // black
-const TITLE: f32 = 9.2; // title faded in, centred
-const STAY: f32 = 9.6; // title rests
-pub const END: f32 = 10.1; // title has slid up to the top row
+const LETTER: f32 = 0.28; // big letters appear one after another...
+const SHINE: f32 = 10.3; // ...a gold light runs across them
+const STAY: f32 = 11.6; // the title rests
+pub const END: f32 = 12.2; // and has slid up to the top row
 
-/// The title, as the page's first lines.
-pub const TITLE_LINES: [&str; 2] = ["Welcome to LyfeOS", "Bienvenue"];
+/// The title: a small line, "LyfeOS" in large letters, a small line.
+pub const TITLE_LINES: [&str; 3] = ["Welcome to", "LyfeOS", "Bienvenue"];
+/// Rows the title takes on the page.
+pub const TITLE_H: usize = 2 + BIG_H + 2;
+const BIG_H: usize = 8;
+
+/// "LyfeOS" in an original 5x8 pixel face; each pixel is two cells wide so
+/// it looks square. Row 6 is the baseline, row 7 the descender.
+const BIG: [[&str; BIG_H]; 6] = [
+    [
+        "#....", "#....", "#....", "#....", "#....", "#....", "#####", ".....",
+    ],
+    [
+        ".....", ".....", "#...#", "#...#", "#...#", ".####", "....#", ".###.",
+    ],
+    [
+        "..##.", ".#...", "####.", ".#...", ".#...", ".#...", ".#...", ".....",
+    ],
+    [
+        ".....", ".....", ".###.", "#...#", "#####", "#....", ".###.", ".....",
+    ],
+    [
+        ".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###.", ".....",
+    ],
+    [
+        ".####", "#....", "#....", ".###.", "....#", "....#", "####.", ".....",
+    ],
+];
 
 const PETALS: usize = 15;
 const RAMP: &[u8] = b".:-=+*o%#@";
@@ -70,7 +97,7 @@ impl Frame {
     }
 
     fn title_row(&self) -> usize {
-        self.h / 2 - 1
+        (self.h - TITLE_H) / 2
     }
 }
 
@@ -523,6 +550,83 @@ fn write_text(frame: &mut Frame, row: usize, text: &str, rgb: [u8; 3]) {
 
 const TITLE_RGB: [u8; 3] = [255, 222, 236];
 const SUB_RGB: [u8; 3] = [196, 120, 156];
+const GOLD: [u8; 3] = [214, 164, 74];
+const GOLD_LIGHT: [u8; 3] = [255, 236, 186];
+
+fn mix(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+    [0, 1, 2].map(|i| lerp(a[i] as f32, b[i] as f32, t.clamp(0.0, 1.0)) as u8)
+}
+
+/// The title at `row`, `t` seconds into the startup. The big letters fade
+/// in one by one, settle into gold, and a band of light runs across them.
+fn title(frame: &mut Frame, row: usize, t: f32) {
+    let width = BIG.len() * 12 - 2;
+    let left = frame.w.saturating_sub(width) / 2;
+    let shine = (t - SHINE) / 1.0; // 0..1 while the light crosses
+    for (n, letter) in BIG.iter().enumerate() {
+        let start = DARK + 0.2 + n as f32 * LETTER;
+        let fade = smooth(start, start + 0.6, t);
+        if fade <= 0.0 {
+            continue;
+        }
+        // A deep rose shadow first, one row down and one cell right.
+        for (r, line) in letter.iter().enumerate() {
+            for (c, px) in line.bytes().enumerate() {
+                if px == b'#' {
+                    let x = left + n * 12 + c * 2 + 1;
+                    for dx in 0..2 {
+                        if let Some(cell) = frame.cells.get_mut((row + 3 + r) * frame.w + x + dx) {
+                            *cell = Cell {
+                                ch: ' ',
+                                rgb: [0; 3],
+                                bg: scale([52, 12, 30], fade),
+                            };
+                        }
+                    }
+                }
+            }
+        }
+        for (r, line) in letter.iter().enumerate() {
+            for (c, px) in line.bytes().enumerate() {
+                if px != b'#' {
+                    continue;
+                }
+                let x = left + n * 12 + c * 2;
+                // A slanted band of light, left to right.
+                let pos = (x as f32 + 2.0 * r as f32) / (width + 2 * BIG_H) as f32;
+                let glint = (1.0 - ((pos - shine) * 7.0).abs()).max(0.0);
+                // New letters arrive bright, then cool to gold.
+                let warm = 1.0 - smooth(start + 0.3, start + 1.0, t);
+                let face = mix(GOLD, GOLD_LIGHT, warm.max(glint));
+                for dx in 0..2 {
+                    if let Some(cell) = frame.cells.get_mut((row + 2 + r) * frame.w + x + dx) {
+                        *cell = Cell {
+                            ch: if glint > 0.5 { '@' } else { '#' },
+                            rgb: scale(mix(face, [255, 255, 255], 0.35), fade),
+                            bg: scale(mix(face, [0, 0, 0], 0.35), fade),
+                        };
+                    }
+                }
+            }
+        }
+    }
+    let small = smooth(DARK + 1.4, DARK + 2.2, t);
+    write_text(frame, row, TITLE_LINES[0], scale(TITLE_RGB, small));
+    write_text(
+        frame,
+        row + 3 + BIG_H,
+        TITLE_LINES[2],
+        scale(SUB_RGB, small),
+    );
+}
+
+/// The title alone, finished, as `TITLE_H` rows `w` wide: what stays on
+/// the page after the startup, and all that reduced motion shows of it.
+pub fn title_frame(w: usize) -> Frame {
+    let mut frame = Frame::new(w.max(MIN.0), TITLE_H);
+    title(&mut frame, 0, END);
+    frame
+}
 
 /// Where the title's first row is at `t`: centred, then sliding to row 0.
 fn title_row(frame: &Frame, t: f32) -> usize {
@@ -562,10 +666,8 @@ pub fn at(canvas: &Frame, t: f32) -> Frame {
         return frame;
     }
     let mut frame = blank;
-    let fade = smooth(DARK, TITLE, t);
     let row = title_row(&frame, t);
-    write_text(&mut frame, row, TITLE_LINES[0], scale(TITLE_RGB, fade));
-    write_text(&mut frame, row + 1, TITLE_LINES[1], scale(SUB_RGB, fade));
+    title(&mut frame, row, t);
     frame
 }
 
@@ -641,10 +743,17 @@ mod tests {
         let row = |t| {
             render(&at(&c, t), false)
                 .lines()
-                .position(|l| l.contains("LyfeOS"))
+                .position(|l| l.contains("Welcome to"))
         };
-        assert_eq!(row(TITLE), Some(c.h / 2 - 1));
+        assert_eq!(row(STAY), Some((c.h - TITLE_H) / 2));
         assert_eq!(row(END), Some(0));
+        // Big letters: the first ones show before the last, all by the end.
+        let lit = |t| ink(&at(&c, t));
+        assert!(lit(DARK + 0.6) > 0 && lit(DARK + 0.6) < lit(SHINE));
+        let end = render(&title_frame(c.w), false);
+        assert_eq!(end.lines().count(), TITLE_H);
+        assert!(end.lines().nth(8).unwrap().contains("##########"), "{end}");
+        assert!(end.lines().last().unwrap().contains("Bienvenue"));
     }
 
     #[test]

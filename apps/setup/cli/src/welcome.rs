@@ -22,7 +22,7 @@ pub struct Look {
     pub size: (usize, usize),
 }
 
-/// The Bloom startup (see `bloom.rs`): about ten seconds at 24 fps, drawn in
+/// The Bloom startup (see `bloom.rs`): about twelve seconds at 24 fps, drawn in
 /// place, ending with the title on the top row so the questions follow it
 /// as one page. `skip` is polled every frame: a key press jumps to the end.
 /// Reduced motion or a plain console: the open rose once, then the title.
@@ -30,12 +30,15 @@ pub fn bloom(out: &mut dyn Write, look: Look, skip: &mut dyn FnMut() -> bool) {
     if !(look.motion && look.ansi) {
         let canvas = bloom::Frame::fit(look.size.0, look.size.1);
         let _ = write!(out, "{}", bloom::render(&bloom::still(&canvas), look.ansi));
-        let _ = writeln!(
-            out,
-            "\n{}\n{}\n",
-            bloom::TITLE_LINES[0],
-            bloom::TITLE_LINES[1]
-        );
+        if look.ansi {
+            let title = bloom::render(&bloom::title_frame(canvas.w), true);
+            let _ = writeln!(out, "\n{title}");
+        } else {
+            // Plain consoles (and screen readers) get the words, not the
+            // big letters.
+            let [a, b, c] = bloom::TITLE_LINES;
+            let _ = writeln!(out, "\n{a} {b}\n{c}\n");
+        }
         let _ = out.flush();
         return;
     }
@@ -66,9 +69,9 @@ pub fn bloom(out: &mut dyn Write, look: Look, skip: &mut dyn FnMut() -> bool) {
             std::thread::sleep(wait);
         }
     }
-    // The title is now rows 0-1: drop the empty rows under it and carry on
-    // writing right below, as one page.
-    let _ = write!(out, "\x1b[{}A\x1b[J\n\x1b[?25h", h - 2);
+    // The title is now at the top: drop the empty rows under it and carry
+    // on writing right below, as one page.
+    let _ = write!(out, "\x1b[{}A\x1b[J\n\x1b[?25h", h - bloom::TITLE_H);
     let _ = out.flush();
 }
 
@@ -202,6 +205,16 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         assert!(!text.contains('\x1b') && text.contains("Welcome to LyfeOS"));
         assert!(text.contains('@'));
+        // Reduced motion with colour: the still rose, then the big title.
+        let mut out = Vec::new();
+        let still = Look {
+            motion: false,
+            ansi: true,
+            size: (120, 30),
+        };
+        bloom(&mut out, still, &mut || false);
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("Welcome to") && text.contains("##########"));
         // A key press after the first frame jumps to the title: two frames.
         let mut out = Vec::new();
         let look = Look {
