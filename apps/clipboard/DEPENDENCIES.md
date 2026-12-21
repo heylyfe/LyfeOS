@@ -43,6 +43,7 @@ Any missing license or GPL/LGPL/AGPL/SSPL expression fails the check, including 
 | clap_builder | 4.6.10 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | clap_derive | 4.6.9 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | clap_lex | 1.1.2 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
+| clipboard-config | 0.1.0 | direct | MIT | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | clipboard-win | 5.5.0 | transitive | BSL-1.0 | x86_64-pc-windows-msvc |
 | color_quant | 1.1.0 | transitive | MIT | x86_64-pc-windows-msvc |
 | colorchoice | 1.0.6 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |

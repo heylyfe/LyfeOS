@@ -8,70 +8,7 @@ use crate::content::{ClipboardContent, ContentError};
 use crate::search::matches_query;
 use crate::sensitivity;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct HistoryConfig {
-    pub max_entries: usize,
-    pub max_entry_bytes: usize,
-    pub max_total_bytes: usize,
-    pub max_age_seconds: Option<u64>,
-    pub sensitive_filter: bool,
-    pub excluded_apps: BTreeSet<String>,
-}
-
-impl Default for HistoryConfig {
-    fn default() -> Self {
-        Self {
-            max_entries: 100,
-            max_entry_bytes: 4 * 1024 * 1024,
-            max_total_bytes: 16 * 1024 * 1024,
-            max_age_seconds: Some(30 * 24 * 60 * 60),
-            sensitive_filter: true,
-            excluded_apps: default_excluded_apps(),
-        }
-    }
-}
-
-impl HistoryConfig {
-    pub fn validate(&self) -> Result<(), HistoryError> {
-        if self.max_entries == 0 {
-            return Err(HistoryError::InvalidConfig(
-                "max_entries must be greater than zero".to_string(),
-            ));
-        }
-        if self.max_entry_bytes == 0 {
-            return Err(HistoryError::InvalidConfig(
-                "max_entry_bytes must be greater than zero".to_string(),
-            ));
-        }
-        if self.max_total_bytes == 0 {
-            return Err(HistoryError::InvalidConfig(
-                "max_total_bytes must be greater than zero".to_string(),
-            ));
-        }
-        if self
-            .excluded_apps
-            .iter()
-            .any(|app| normalize_app_name(app).is_empty())
-        {
-            return Err(HistoryError::InvalidConfig(
-                "excluded app names must not be empty".to_string(),
-            ));
-        }
-        Ok(())
-    }
-
-    pub fn excludes_app(&self, source_app: Option<&str>) -> bool {
-        source_app
-            .map(normalize_app_name)
-            .map(|app| {
-                self.excluded_apps
-                    .iter()
-                    .any(|excluded| normalize_app_name(excluded) == app)
-            })
-            .unwrap_or(false)
-    }
-}
+pub use clipboard_config::{normalize_app_name, HistoryConfig};
 
 #[derive(Serialize)]
 pub struct ClipboardEntry {
@@ -232,6 +169,12 @@ impl Error for HistoryError {
 impl From<ContentError> for HistoryError {
     fn from(error: ContentError) -> Self {
         Self::InvalidContent(error)
+    }
+}
+
+impl From<clipboard_config::ConfigError> for HistoryError {
+    fn from(error: clipboard_config::ConfigError) -> Self {
+        Self::InvalidConfig(error.message)
     }
 }
 
@@ -451,37 +394,4 @@ impl History {
         }
         previous_len - self.entries.len()
     }
-}
-
-pub fn normalize_app_name(app: &str) -> String {
-    let name = app
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(app)
-        .trim()
-        .to_lowercase();
-    name.strip_suffix(".exe").unwrap_or(&name).to_string()
-}
-
-fn default_excluded_apps() -> BTreeSet<String> {
-    [
-        "1password",
-        "bitwarden",
-        "dashlane",
-        "enpass",
-        "keeperpasswordmanager",
-        "keepass",
-        "keepassxc",
-        "lastpass",
-        "nordpass",
-        "passwordsafe",
-        "proton pass",
-        "protonpass",
-        "pwsafe",
-        "roboform",
-        "zohovault",
-    ]
-    .iter()
-    .map(|app| (*app).to_string())
-    .collect()
 }

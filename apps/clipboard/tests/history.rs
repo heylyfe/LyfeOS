@@ -10,6 +10,17 @@ fn config() -> HistoryConfig {
     }
 }
 
+#[test]
+fn history_config_is_the_shared_clipboard_config_type() {
+    let shared = clipboard_config::HistoryConfig::default();
+    let app: HistoryConfig = shared.clone();
+    assert_eq!(shared, app);
+    assert_eq!(
+        clipboard_history::normalize_app_name("C:\\Tools\\KeePassXC.EXE"),
+        clipboard_config::normalize_app_name("C:\\Tools\\KeePassXC.EXE")
+    );
+}
+
 fn capture(history: &mut History, text: &str, app: Option<&str>, now: u64) -> CaptureOutcome {
     history
         .capture(text.to_string(), app, now)
