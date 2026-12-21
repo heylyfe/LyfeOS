@@ -1,205 +1,101 @@
 # Screenshot owner test — Marie's Windows 11 PC
 
-Run these steps manually on the physical PC. They intentionally require desktop interaction; the development agent did not run them and must not claim their results. Use a local build from this PR, with no admin prompt, Defender exclusion, debugger attached to a game, or anti-cheat change. Keep videos and screenshots outside Git; record only text results.
+**Nothing in this Screenshot change ran on Windows.** Linux tests and compile-only MSVC checks do not establish Windows behavior. No hotkey, capture, clipboard paste, OCR recognition, history shortcut, idle-resource, or latency result has been measured on a physical Windows PC. The steps below are acceptance tests, not reported results.
+
+Tester: Marie. Build: history/OCR follow-up branch `vibe/screenshot-history-ocr-baad06` (the initial capture shipped in merged PR #85). Record Windows build, GPU driver, display/DPI layout, Screenshot commit, and installed OCR languages. Do not test on a work device or game where capture tools are forbidden.
 
 ## 1. Build and start
 
-Open PowerShell in the repository root:
+1. On Windows 11 x64, install the Rust MSVC toolchain and the repository's normal prerequisites.
+2. In `apps/screenshot`, run:
 
-```powershell
-cd apps/screenshot
-cargo build --locked --release
-.\target\release\screenshot.exe config show
-Start-Process -FilePath (Resolve-Path .\target\release\screenshot.exe)
-```
+   ```powershell
+   cargo test --locked --all-targets
+   cargo build --locked --release
+   Start-Process -FilePath (Resolve-Path .\target\release\screenshot.exe)
+   ```
 
-Expected: `config show` reports PrintScreen, region, auto-save false, annotate false, sound true, and notification true. The host has no normal visible window. If another app owns Print Screen, the host reports a registration error. Stop it, choose a different shortcut, and restart:
+3. Confirm one host starts, no admin prompt appears, no browser/network prompt appears, and no recorder starts.
+4. If Print Screen is owned by another application, close that owner or run `screenshot.exe config set screenshot.hotkey Ctrl+Alt+S`, then restart Screenshot. Ctrl+Alt+R and Ctrl+Alt+T are fixed and cannot be assigned as the capture hotkey.
 
-```powershell
-Get-Process screenshot -ErrorAction SilentlyContinue | Stop-Process
-.\target\release\screenshot.exe config set screenshot.hotkey Ctrl+Alt+S
-Start-Process -FilePath (Resolve-Path .\target\release\screenshot.exe)
-```
+Expected: clear conflict/error text rather than silent failure. Actual: ______.
 
-Record which hotkey was used. Restart after every `config set`; the running host does not reload settings. Keep it running until delayed PNG paste tests are finished.
+## 2. Initial capture and paste latency
 
-## 2. Idle behavior and hotkey/freeze latency
+1. Open Paint, Word, and Discord (or another permitted chat app) side by side with a visible non-sensitive window.
+2. Press Print Screen. Use a phone slow-motion recording or an external high-speed camera if latency is to be measured; do not infer it from a stopwatch alone.
+3. Drag a region and release. Immediately press Ctrl+V in Paint, Word, and Discord. Repeat 20 times and record the time from key press to visible frozen overlay, and release to successful paste.
+4. Test region, current monitor (F), numbered monitor (1–9), active window (A), and desktop (D). Press Escape during a drag and confirm nothing is copied.
 
-1. In Task Manager, confirm there is one `screenshot.exe` process and no continuing disk, network, GPU, or CPU activity after one minute. Network activity is expected to be zero.
-2. For a numeric idle sample, run:
+Expected: overlay appears near the approximately 100 ms target; release copies without another click; Escape leaves the previous clipboard unchanged. Actual timings and paste results: ______.
 
-```powershell
-$p = Get-Process screenshot
-$cpu = $p.CPU
-Start-Sleep -Seconds 60
-$p = Get-Process screenshot
-"CPU seconds used during idle: " + ($p.CPU - $cpu)
-"Working set MiB: " + ([math]::Round($p.WorkingSet64 / 1MB, 2))
-"Private memory MiB: " + ([math]::Round($p.PrivateMemorySize64 / 1MB, 2))
-```
+## 3. Multi-monitor, negative coordinates, and mixed DPI
 
-3. Use a 240 fps phone camera pointed at the screen, or another owner-approved high-speed camera. Record 20 hotkey presses followed by Esc. Count frames from physical key-down to the first complete frozen overlay. At 240 fps, 100 ms is about 24 frames. Also record 20 region releases followed by an immediate Ctrl+V into Paint.
-4. Report minimum, median, maximum, dropped/failed trials, display topology, and power state. Do not replace outliers with an average alone. The approximately 100 ms freeze target passes only if the observed distribution supports it; no Linux core benchmark can answer this.
+1. Arrange two or three monitors with one above/left of another so virtual coordinates include negative values.
+2. Set different Scale values, for example 100% and 150%/200%, then sign out/in if Windows requires it.
+3. Start a drag on each monitor, cross monitor boundaries, and capture each monitor with its number key.
+4. Compare selection dimensions with the pasted image dimensions. Check that the overlay, crosshair, and readout appear on every display.
 
-## 3. Region, cancel, and zero-size selection
+Expected: no offset crop, clipped overlay, reversed origin, or incorrect dimensions. Actual monitor arrangement/scales and failures: ______.
 
-1. Put sentinel text on the clipboard with `Set-Clipboard "before screenshot"`.
-2. Press the hotkey, then Esc. Paste into Notepad. Expected: the sentinel text is unchanged and no image was copied.
-3. Press the hotkey and click/release without dragging. Expected: a non-zero-size error; no clipboard replacement; the selection remains available.
-4. Drag a non-zero region and release. Expected: the frozen overlay disappears immediately, a “Copied” toast with thumbnail appears, and Ctrl+V in Paint pastes the selected pixels without another click.
-5. Repeat with notification disabled later in section 9; copying must still work without the toast.
+## 4. Clipboard delay and locked clipboard
 
-## 4. Keyboard modes
+1. Copy an image, then paste into an application that requests PNG rather than DIB. Confirm the delayed format arrives while the host remains running.
+2. Keep another application's clipboard open or otherwise hold the clipboard lock, then attempt a capture. Repeat long enough to exceed the retry budget.
+3. Confirm a clear error appears after retries and the previous clipboard remains intact. Release the lock and verify a later capture succeeds.
 
-For each row, press the capture hotkey, then the listed key. Each mode key commits immediately.
+Expected: bounded retry, no infinite hang, no false `Copied` message. Actual applications, retry behavior, and errors: ______.
 
-| Key | Expected capture |
-| --- | --- |
-| F | Monitor under the cursor |
-| 1, then 2 if present | Enumerated monitor 1, then monitor 2 |
-| A | Foreground window bounds, without its invisible resize borders where DWM supplies them |
-| D | Full virtual desktop across all monitors |
-| Shift+F | Same full virtual desktop |
-| Enter after dragging | Current region |
+## 5. Capture history (20 entries, memory only)
 
-Paste each into Paint and check dimensions and content. Test A with Notepad, then with a window on a secondary monitor. A minimized or unavailable foreground window must produce a clear error rather than a stale capture.
+1. Turn auto-save **off** in Settings. Note the save folder's contents and confirm Screenshot creates no history/thumbnail directory.
+2. Make 21 distinct small captures. After each, press Ctrl+Alt+R once and paste into Paint: the newest capture should be pasted without adding another history entry.
+3. Press Ctrl+Alt+R repeatedly without a new capture. Verify repeated presses walk backward through retained captures and stop at the oldest.
+4. Verify the oldest of the original 21 is no longer available: at most 20 entries are retained, oldest-first eviction.
+5. Make a new capture and press Ctrl+Alt+R: the cursor must reset to that newest capture.
+6. Exit and restart Screenshot. Press Ctrl+Alt+R: history must be empty because it is process-local.
+7. Monitor process memory while capturing large 4K images. Very large entries count against the 64 MiB combined budget and may not be retained; a warning must not undo a successful clipboard copy.
 
-## 5. Paste interoperability and delayed PNG
+Expected: newest-first re-copy, backward walking that stops at the oldest, 20-entry/64 MiB bounds, no duplicate auto-save on re-copy, no files while auto-save is off, and no persistence after exit. Actual: ______.
 
-Keep Screenshot running throughout this section.
+## 6. Auto-save interaction
 
-1. **Paint:** copy a region and immediately Ctrl+V. Confirm exact pixels and dimensions.
-2. **Word:** open a new local document, Ctrl+V, and confirm the image appears. Do not save it to the repository.
-3. **Discord:** open a direct message or test channel, Ctrl+V into the message box, and confirm an image attachment preview appears. Do not send it; discard the draft.
-4. Repeat Paint first, then wait five minutes and paste into Word and Discord. This exercises a delayed request after the initial DIB paste. Record which targets appear to request PNG; the test does not assume all targets do.
-5. Copy another region, confirm DIB paste into Paint, then stop Screenshot before any PNG paste. Try Word/Discord and record whether delayed PNG is unavailable. Expected limitation: already rendered DIB can remain, but delayed formats can be lost when the owner exits. Restart Screenshot afterward.
+1. Enable auto-save and choose a new empty test folder. Capture one image and one OCR source image.
+2. Confirm exactly one PNG per successful new capture, with a safe unique name and no traversal outside the chosen folder.
+3. Re-copy from history several times and confirm no additional files appear.
+4. Disable auto-save, capture again, and confirm no new file appears. Toast thumbnails must not create hidden cache files.
 
-Record app versions and exact success/failure for each target. A failure is interoperability evidence, not something to hide by converting every PNG eagerly.
+Expected: files only with auto-save, including successful OCR source captures; re-copy never duplicates files. Actual: ______.
 
-## 6. Multiple monitors, negative coordinates, and mixed DPI
+## 7. Offline OCR text copy
 
-Perform these display changes manually through Windows Settings and restore the original layout afterward.
+1. Open **Settings > Time & language > Language & region** and record installed Windows display/recognition languages. Add a recognizer language through Windows Settings only if needed and permitted; Screenshot itself must download nothing.
+2. Create a local test image containing clear printed text such as `Screenshot OCR 123` and `Zażółć gęślą jaźń`, plus a second line. Do not use passwords, personal messages, or confidential content.
+3. Press **Ctrl+Alt+T**, drag around the text, and release. Paste into Notepad/Word with Ctrl+V. Expected feedback is `Text copied`; the clipboard contains Unicode text, not an image.
+4. Test no-text input (a blank solid image), an unsupported/uninstalled recognition language if available, very large 4K text, and text containing newlines/non-ASCII characters.
+5. Hold the clipboard lock and run OCR. After bounded retries, confirm a clear error and unchanged previous clipboard.
+6. Disconnect network or use a firewall-permitted offline test environment and repeat one recognition. OCR must continue to use the installed local recognizer.
 
-1. Arrange a secondary monitor to the **left** of the primary in Settings > System > Display. Capture a region crossing the boundary in both directions. Expected: no positive-origin offset, clipped strip, or duplicated rows; the readout and pasted image agree.
-2. Arrange a secondary monitor **above** the primary and repeat. These layouts exercise negative virtual-desktop coordinates.
-3. Set primary to 100% and secondary to 150% scaling. Capture entirely on each monitor, then across the boundary. Expected: physical-pixel dimensions are consistent, the frozen images align, and the selection is not scaled twice.
-4. Swap which monitor is primary and repeat one cross-boundary capture.
-5. During a selection, change the monitor arrangement or unplug the secondary. Expected: the overlay closes with “monitors changed”/topology error and no commit. If safe, also hold a drag while another person unplugs the cable; never pull a cable under a desk or interrupt the owner's active work.
+Expected: installed-language local OCR, correct Unicode/newlines, large-image scaling, no cloud/Python/model download, no-text/no-language/error leaves the clipboard unchanged, and locked clipboard retries then fails clearly. Recognition accuracy is not guaranteed and must be recorded honestly. Actual languages, samples, errors, and accuracy: ______.
 
-Record monitor models, resolutions, scale percentages, arrangement, and actual pasted dimensions.
+## 8. Protected content, game, and idle behavior
 
-## 7. Locked clipboard and retry
+1. Open a DRM/protected video or window. Capture it and confirm protected content remains black as Windows presents it. Do not attempt any bypass.
+2. With permission, open a fullscreen game with anti-cheat. Leave anti-cheat untouched; do not inject, hook, or change its files/settings. Test only if the game's rules explicitly allow external capture.
+3. Leave Screenshot idle for 30 minutes and record CPU, private working set, handle count, and disk activity with Task Manager/Resource Monitor.
+4. Test Windows reduced-motion settings and confirm toast/selection animation is suppressed. Navigate the overlay using keyboard only.
 
-Fake-backend tests cover repeated locks, but the real Win32 retry path also needs a physical test. The following is a **test-only PowerShell diagnostic**, not part of Screenshot or its dependencies.
+Expected: no protection bypass, no anti-cheat interference, near-zero idle CPU and bounded memory, reduced-motion respected. Actual: ______. If any game/anti-cheat warning occurs, stop testing and report it; do not try to evade it.
 
-1. In PowerShell window A, run:
+## 9. Settings, startup, and rollback
 
-```powershell
-Add-Type -TypeDefinition @"
-using System;
-using System.Runtime.InteropServices;
-public static class ClipboardLock {
-    [DllImport("user32.dll", SetLastError = true)]
-    public static extern bool OpenClipboard(IntPtr hWnd);
-    [DllImport("user32.dll", SetLastError = true)]
-    public static extern bool CloseClipboard();
-}
-"@
-$opened = [ClipboardLock]::OpenClipboard([IntPtr]::Zero)
-"Clipboard open: $opened"
-Read-Host "Keep this window open; press Enter only after the Screenshot attempt"
-[ClipboardLock]::CloseClipboard()
-```
+1. Change hotkey, default mode, save folder, auto-save, sound, notification, and annotate settings through the existing Settings UI/CLI. Restart and verify each value persists per user.
+2. Try dangerous/conflicting hotkeys and Ctrl+Alt+R/Ctrl+Alt+T as the configurable capture hotkey; confirm validation rejects them.
+3. Enable autostart only through Setup's opt-in feature. Sign out/in and confirm one host starts under HKCU without admin.
+4. Disable startup and uninstall through Setup. Remove local Settings/auto-save files separately if desired. Confirm capture/hotkeys stop and no history files remain.
 
-2. While window A waits at `Read-Host`, use window B to press the Screenshot hotkey, drag a region, and release. Expected: up to four attempts with bounded backoff, then a clear locked-clipboard error; no “Copied” success toast and no auto-save success claim.
-3. Press Enter in window A to release the clipboard. Repeat the capture without restarting Screenshot. Expected: it succeeds.
-4. Record the actual wait, error text, and whether the previous clipboard content remained intact. If `OpenClipboard` itself returns false, another app already holds it; close that app or stop the test rather than weakening clipboard security.
+Expected: reversible per-user behavior and no direct HKCU write by Screenshot. Actual: ______.
 
-## 8. Auto-save and safe paths
+## Result
 
-1. Stop Screenshot. In PowerShell:
-
-```powershell
-.\target\release\screenshot.exe config set screenshot.save_folder "$env:USERPROFILE\Pictures\ScreenshotOwnerTest"
-.\target\release\screenshot.exe config set screenshot.auto_save true
-Start-Process -FilePath (Resolve-Path .\target\release\screenshot.exe)
-```
-
-2. Capture and release. Expected: clipboard paste succeeds first-class, and a UTC-named PNG appears in `%USERPROFILE%\Pictures\ScreenshotOwnerTest`. Open the PNG and compare it with the clipboard image.
-3. Make the folder unavailable or read-only using owner-approved local permissions, then capture again. Expected: clipboard copy still succeeds and the toast says auto-save failed. Restore permissions afterward; do not disable Defender or take ownership with admin tools.
-4. While Screenshot is stopped, verify invalid values are rejected without changing the previous setting:
-
-```powershell
-.\target\release\screenshot.exe config set screenshot.save_folder "\\server\share\screenshots"
-.\target\release\screenshot.exe config set screenshot.hotkey Alt+F4
-.\target\release\screenshot.exe config show
-```
-
-Expected: UNC and Alt+F4 errors; the prior valid values remain. Restore auto-save false when finished:
-
-```powershell
-Get-Process screenshot -ErrorAction SilentlyContinue | Stop-Process
-.\target\release\screenshot.exe config set screenshot.auto_save false
-```
-
-## 9. Annotation, notification, and sound options
-
-1. With `screenshot.annotate` false, press the hotkey, drag, and hold **Ctrl while releasing**. Expected: only this gesture opens the editor.
-2. Try **B** box, **A** arrow, **T** text (click, type printable ASCII, click OK), **L** blur, and **R** redact. Drag each shape. Use Ctrl+Z to undo the last operation.
-3. Press Enter. Expected: the annotated image is already on the clipboard; paste into Paint. Press Esc on a second annotation session and verify the clipboard was not replaced.
-4. Confirm the current limits: at most 64 operations, 256 characters, single-line printable ASCII in the Windows text prompt. Do not treat this as a full editor.
-5. Stop Screenshot and run:
-
-```powershell
-.\target\release\screenshot.exe config set screenshot.notification false
-Start-Process -FilePath (Resolve-Path .\target\release\screenshot.exe)
-```
-
-Capture once: expected copy/paste works with no toast. Stop, set `screenshot.notification true` and `screenshot.sound false`, restart, and capture: expected a silent toast. Restore sound true afterward. Also set `screenshot.annotate true` once to verify every capture opens the editor, then restore false.
-
-## 10. Reduced motion, contrast, and keyboard access
-
-1. Turn Windows Settings > Accessibility > Visual effects > Animation effects off. Capture and annotate. Expected: no transition or animation is needed and capture behavior is unchanged. Restore the original setting.
-2. Try the light, dark, and high-contrast themes used by LyfeOS. Record whether the crosshair, border, and dimension readout remain visible over light and dark desktop content.
-3. Complete monitor/window/desktop captures using only keyboard mode keys. Tab is not a selection-navigation substitute; the custom overlay does not yet have a verified Narrator/UI Automation tree. Record any screen-reader failure as an open accessibility blocker.
-
-## 11. Fullscreen game and protected content — no bypass
-
-1. Launch a game Marie owns that uses anti-cheat normally. Do not attach a debugger and do not change the game, anti-cheat, Defender, drivers, or exclusions.
-2. Press the Screenshot hotkey. Record whether the frozen overlay appears, whether the game keeps focus, and whether Esc returns cleanly. If the game prevents the overlay, record that limitation; do not inject or use another capture method to bypass it.
-3. If capture is permitted, copy a region, leave the game normally, and paste into Paint. Ask whether the game or anti-cheat showed any warning. Stop immediately if it does and report the exact text.
-4. Play owner-authorized DRM/protected video content and capture it. Expected: Windows shows the same protected result, normally black. Do not attempt to circumvent protection. Record the actual result.
-
-These are compatibility observations for one PC and one game, not a general anti-cheat certification.
-
-## 12. Autostart — blocked until Setup merges the fragment
-
-`apps/screenshot/setup-component.json` is not active by itself. If the signed Setup catalogue has not merged it and packaged `screenshot/screenshot.exe`, mark autostart **BLOCKED** and do not create an HKCU Run value manually.
-
-Once a signed Setup release contains it:
-
-1. Install Screenshot through Setup. Confirm “Start Screenshot with Windows” is off by default and sign-in does not start it.
-2. Enable only that feature through Setup. Sign out/in manually. Expected: one Screenshot process starts in the same user session, with no admin prompt.
-3. Disable the feature through Setup and sign out/in again. Expected: no automatic start and no leftover Run value.
-4. Uninstall through Setup. Expected: executable/shortcut/feature removal follows Setup's journal and rollback report. Delete local Settings/thumbnails/auto-save files separately only if Marie wants them removed.
-
-## 13. Rollback and result report
-
-1. Stop `screenshot.exe`. Uninstall through Setup if installed; otherwise remove only the local build output.
-2. Restore the original hotkey/settings or the backed-up Settings file. Restore display arrangement, DPI, animation, game, and notification settings changed for the tests.
-3. Remove `%LOCALAPPDATA%\LyfeOS\Screenshot\thumbnails` and the test auto-save folder only after confirming they contain no unrelated files.
-4. Report: Windows build, PC hardware, app versions, hotkey, monitor/DPI topology, every latency sample, idle CPU/RAM samples, paste matrix, failures, anti-cheat/DRM observations, accessibility blockers, and rollback result. State **not tested** for anything not physically run.
-
-| Area | Pass / fail / blocked | Evidence and notes |
-| --- | --- | --- |
-| Hotkey/freeze and release latency | | |
-| Region/cancel/zero-size/modes | | |
-| Paint / Word / Discord, immediate and delayed | | |
-| Multi-monitor / negative coordinates / mixed DPI | | |
-| Monitor unplug / locked clipboard | | |
-| Auto-save and invalid paths | | |
-| Annotation / toast / sound | | |
-| Reduced motion / contrast / screen reader | | |
-| Fullscreen anti-cheat game / protected black | | |
-| Idle CPU and memory | | |
-| Setup autostart and rollback | | |
+Pass / fail / blocked: ______. Windows build and Screenshot commit: ______. Attach only sanitised notes and user-approved test images; never commit binaries, media, secrets, or personal screenshots. Any unrun step remains **not verified**, not a pass.

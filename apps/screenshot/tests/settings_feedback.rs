@@ -25,6 +25,7 @@ fn copied(save_error: Option<String>) -> CopiedImage {
         clipboard_attempts: 1,
         saved_path: None,
         save_error,
+        history_error: None,
     }
 }
 
@@ -79,6 +80,31 @@ fn auto_save_failure_is_visible_but_copy_still_succeeds() {
     assert_eq!(backend.shown[0].1.severity, Severity::Warning);
     assert_eq!(backend.shown[0].1.title, "Copied; auto-save failed");
     assert!(backend.shown[0].1.body.contains("disk full"));
+}
+
+#[test]
+fn text_toast_reports_characters_and_history_warnings() {
+    let mut feedback = feedback(&ScreenshotConfig::default());
+    feedback
+        .text_copied(11, Some("history was not updated"), NOW)
+        .unwrap();
+    let backend = feedback.notifier().backend();
+    assert_eq!(backend.shown.len(), 1);
+    assert_eq!(backend.shown[0].1.title, "Text copied; warning");
+    assert_eq!(backend.shown[0].1.severity, Severity::Warning);
+    assert!(backend.shown[0].1.body.contains("11 characters"));
+    assert!(backend.shown[0].1.body.contains("history was not updated"));
+}
+
+#[test]
+fn image_toast_reports_a_history_warning_without_changing_the_copy() {
+    let mut image = copied(None);
+    image.history_error = Some("history was not updated".to_owned());
+    let mut feedback = feedback(&ScreenshotConfig::default());
+    feedback.copied(&image, None, NOW).unwrap();
+    let backend = feedback.notifier().backend();
+    assert_eq!(backend.shown[0].1.title, "Copied; history not updated");
+    assert_eq!(backend.shown[0].1.severity, Severity::Warning);
 }
 
 #[test]

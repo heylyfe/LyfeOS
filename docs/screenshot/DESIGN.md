@@ -1,147 +1,81 @@
 # Screenshot design
 
-## Status and scope
+Status: implemented headless core plus GDI Win32 front-end. The initial capture shipped in merged PR #85; this change is its history/local-OCR follow-up on branch `vibe/screenshot-history-ocr-baad06`. No Windows execution or latency claim is made. There is no recorder.
 
-Screenshot is a local-only Windows 11 screenshot host with a headless, tested Rust core and a thin Win32 front-end. It is a draft replacement for the Snipping Tool capture flow, not a screen recorder, cloud service, always-on editor, or protection bypass. The UI framework evaluation in PR #24 selected no framework, so this increment keeps capture, geometry, image conversion, clipboard policy, selection, saving, and annotation behind Rust traits/types and uses documented Win32 windows only at the edge.
+## Goals and non-goals
 
-**No physical Windows run has occurred.** The Windows front-end has been cross-compile-checked and linted for `x86_64-pc-windows-msvc`; hotkey latency, focus behavior, clipboard interoperability, protected content, anti-cheat compatibility, accessibility, and idle resources remain owner-test items. The approximately 100 ms freeze target is a budget, not a measured result.
+Print Screen should freeze a stable desktop image, let the user drag a region, and put standard image formats on the clipboard on release without an editor or confirmation dialog. The interaction target is approximately 100 ms, but that target is **not measured on Windows**. DIB is offered immediately; clipboard PNG encoding is deferred until a PNG format is requested. History separately compresses a retention copy only after the clipboard write, and that extra cost is also unmeasured on Windows. Region, monitor, active-window, and full-desktop modes are supported.
 
-## Defaults and capture flow
+Follow-ups add a bounded in-memory capture history and offline OCR text copy. Ctrl+Alt+R re-copies retained images; Ctrl+Alt+T captures a region and copies recognized Unicode text. These are fixed shortcuts and are reserved by `screenshot-config`.
 
-| Choice | Default |
-| --- | --- |
-| Hotkey | Print Screen |
-| Initial mode | Drag a region |
-| Clipboard | CF_DIB and CF_DIBV5 immediately; registered PNG format delayed |
-| Auto-save | Off; when enabled without a folder, `%USERPROFILE%\Pictures\Screenshots` |
-| Annotation | Off; hold Ctrl while releasing the mouse to open it once |
-| “Copied” notification | On, with a local thumbnail |
-| Sound | On; can be made silent independently |
-| Autostart | Off and available only through Setup after its signed catalogue merges the supplied fragment |
+Non-goals: screen recording, cloud, telemetry, runtime network access, Python, admin, injection, cross-process hooks, DRM/protected-content bypass, or anti-cheat evasion. Protected windows remain black where Windows returns black. Autostart is opt-in through Setup's HKCU Run conventions; Screenshot does not write the Run key itself.
 
-For the default region mode, the hotkey captures the virtual desktop before showing the overlay. The frozen frames appear on every monitor with a crosshair and physical-pixel dimensions. Drag and release to copy; there is no confirmation click or editor in the normal path. The selection keys are:
+## Workspace layout and dependencies
 
-- **Esc:** cancel without changing the clipboard.
-- **F:** copy the monitor under the cursor.
-- **1–9:** copy that enumerated monitor.
-- **A:** copy the foreground window's bounded rectangle.
-- **D** or **Shift+F:** copy the full virtual desktop.
-- **Enter:** commit the current region.
-- **Ctrl + mouse release:** open the optional annotation editor instead of copying immediately.
+`apps/screenshot` follows `apps/clipboard`: library modules, `src/main.rs`, `src/windows*`, integration tests under `tests/`, a component README, SBOM, and Setup fragment. Shared hotkey validation lives in `crates/screenshot-config`. `crates/design-tokens` supplies colors, spacing, radii, and typography. The existing `apps/settings` crate supplies validated per-user settings and change notifications. `apps/notifications` supplies the toast abstraction and the current Windows toast backend; no new UI framework is introduced.
 
-The mode keys commit immediately. Setting `screenshot.default_mode` to `monitor`, `active-window`, or `desktop` therefore captures immediately on the hotkey without a selection overlay. A zero-size region reports an error and leaves the selection active so it can be adjusted. Monitor topology is checked again at commit; a changed topology cancels with a clear error.
+The design is Japanese-inspired: solid warm surfaces, dark ink, a restrained vermilion selection accent, square-ish corners, original programmatic crosshair/icon drawing, and no glass, blur, gradients, or stock media. Capture surfaces have no app-drawn animation loop or transitions; toast animation is OS-controlled, and reduced-motion/Narrator behavior remains a physical Windows acceptance test.
 
-Active-window mode uses the foreground window's DWM extended frame bounds, with `GetWindowRect` as fallback. It crops the already captured desktop; it does not inject into, hook, or capture through another process.
+All upstream crates, exact versions, licenses, URLs, and rationale are recorded in `apps/screenshot/SBOM.md` and `docs/THIRD_PARTY.md`. The main binary has no GPL dependency. No binaries, models, language packs, media, or secrets are committed.
 
-## Architecture
+## Modules
 
-```text
-Win32 host (RegisterHotKey, blocking GetMessageW)
-  ├─ WindowsCapture: monitors/DPI, foreground bounds, GDI virtual-desktop frame
-  ├─ OverlayGroup: per-monitor layered, topmost, no-activate frozen surfaces
-  ├─ ScreenshotSession<C: CaptureBackend, B: ClipboardBackend>
-  │    ├─ SelectionMachine and physical-pixel Rect/Monitor geometry
-  │    ├─ Frame crop and BGRA conversion
-  │    ├─ ClipboardPayload (DIB, DIBV5, source frame)
-  │    └─ optional annotation / auto-save
-  ├─ WindowsClipboard: clipboard ownership, retry, delayed PNG rendering
-  ├─ AnnotationEditor: explicit opt-in focus-owning window
-  └─ Feedback -> notifications-core -> local Windows toast
+| Module | Responsibility |
+|---|---|
+| `geometry`, `monitor` | Virtual-desktop coordinates, negative origins, mixed-DPI monitor rectangles, crop intersection and scaling |
+| `image` | BGRA stride/alpha handling, DIB construction, packed BGRA conversion, bounded PNG encode/decode and thumbnail generation |
+| `capture` | Headless capture trait, frame metadata, failure injection |
+| `clipboard` | Image/text clipboard traits, DIB/PNG payload builder, bounded lock retry and backoff |
+| `selection` | Start, drag, adjust, commit, and Escape-cancel state machine, including zero-size rejection |
+| `session` | Coordinates capture, crop, image/OCR commit outcomes, clipboard, and auto-save |
+| `history` | Last-20 capture entries, full PNG plus thumbnail, 64 MiB budget, oldest-first eviction, newest-to-oldest iteration |
+| `ocr` | Local OCR trait/fake, source-image preparation, text validation, text-copy orchestration |
+| `save` | Validated file names, traversal-safe paths, unique auto-save names, atomic PNG writes |
+| `feedback` | Copied/text-copied notifications and non-fatal history/save warnings |
+| `config` / `screenshot-config` | Hotkey parsing, dangerous/conflicting combination rejection, reserved history/OCR shortcuts, settings defaults |
+| `windows` | Thin Win32 host, hotkeys, layered overlays, GDI capture, clipboard owner, OCR worker, and history re-copy wiring |
+| `windows/ocr` | Windows.Media.Ocr adapter using the existing `windows` crate |
 
-Settings CLI/store -> settings + screenshot-config + notifications-core
-Design colors/icon -> design-tokens
-FakeCapture / FakeClipboard -> failure-injection integration tests
-```
+## Capture and clipboard sequence
 
-The initial capture backend is **GDI only** (`GetDC`, `BitBlt` with `SRCCOPY | CAPTUREBLT`, and `GetDIBits`). DXGI Desktop Duplication and Windows.Graphics.Capture are not implemented and are not claimed. GDI is the permitted fallback in this increment. Protected/DRM content is left exactly as Windows presents it to this API, normally black; there is no bypass, driver change, injection, hook, or anti-cheat interaction.
+1. `RegisterHotKey` receives Print Screen or the configured validated shortcut. The host captures the virtual desktop once and stores a BGRA frame with bounded memory. No screen recorder or continuous capture loop exists.
+2. A topmost layered window covers every monitor in virtual-screen coordinates, including negative origins. It draws a crosshair, solid dimming, selection rectangle, and dimensions. It does not intentionally activate or steal focus from the captured application. Escape cancels; monitor/window/desktop keys select alternate modes.
+3. Release commits the selection. The session crops the frozen frame and the clipboard owner offers `CF_DIB`/`CF_DIBV5` immediately. The host stays alive to serve delayed formats.
+4. Clipboard PNG is encoded lazily only when a paste target requests it. DIB paste therefore does not wait for PNG compression. The clipboard owner also supports on-demand delayed rendering; exiting or losing clipboard ownership can make a delayed PNG unavailable.
+5. A successful image capture enters history and optionally auto-saves. Feedback says `Copied`; a small thumbnail is used only when an auto-saved PNG exists. Without auto-save, history thumbnails remain in memory and the toast is text-only.
 
-The overlay uses `WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`, `SW_SHOWNOACTIVATE`, and `MA_NOACTIVATE`. It never intentionally takes focus from the captured application. After settings, hotkey, clipboard-listener, and host initialization succeed, the host detaches its console so autostart does not leave a console window; initialization errors still have the console available. Only the explicitly requested annotation/text windows take focus. Surfaces and the original Rust-drawn icon use `design-tokens`; there is no glass, acrylic, UI blur, animation loop, or downloaded asset. The annotation **Blur** tool is an explicit image operation, not a window-effect style. There are no transitions to disable, so reduced-motion mode does not change capture behavior. Custom overlay accessibility and Narrator behavior are not yet verified; keyboard mode keys provide a non-drag path.
+GDI is the implemented capture backend. DXGI Desktop Duplication and Windows.Graphics.Capture are explicit future backend work, not claimed features. A monitor disappearing during selection fails the commit without replacing the clipboard. Zero-size selections are cancelled. Clipboard locks use bounded retry with backoff, then a clear error and no false success notification.
 
-## Fast path, lazy PNG, and bounded memory
+## Capture history
 
-1. On the hotkey, capture one bounded BGRA virtual-desktop frame and monitor topology.
-2. On commit, crop the selected physical-pixel rectangle and build packed bottom-up CF_DIB and CF_DIBV5 payloads, including row-stride and alpha handling.
-3. Open the clipboard with bounded retry, empty it, and set CF_DIB/CF_DIBV5 first. Register `PNG` and set a null delayed-render handle. PNG encoding is not required before DIB paste.
-4. Optionally auto-save after the clipboard write. A save failure produces a warning but does not roll back a successful copy.
-5. Render a small local notification thumbnail and show “Copied” through notifications-core.
-6. Drop the session's full desktop and selection buffers. While idle, the host blocks in `GetMessageW`; it has no capture timer or rendering loop.
+`CaptureHistory` stores at most **20 successful image or OCR source captures**. Each entry contains the compressed full PNG, an in-memory thumbnail, and the source dimensions. The full PNG is necessary to reconstruct DIB/PNG clipboard payloads for re-copy; storing only thumbnails would make re-copy lossy.
 
-`ClipboardPayload::render_png` also permits explicit on-demand encoding. For Windows delayed rendering, the host decodes its own clipboard DIB when PNG is requested instead of retaining another full frame while idle. `WM_RENDERFORMAT` renders into the clipboard session opened by Windows. `WM_RENDERALLFORMATS` opens the clipboard itself and rechecks ownership before rendering. Ownership loss clears the pending flag.
+The combined full-PNG and thumbnail byte budget is **64 MiB**. Retention PNG compression runs after the DIB clipboard write; it is separate from lazy clipboard PNG rendering and may occupy the host thread. Insertion evicts oldest entries first until both count and byte limits hold. An individual image larger than the budget is not retained, and the user receives a non-fatal history warning. History is process-local and disappears on exit. Re-copy adds no entry and writes no auto-save file; a successful re-copy advances the cursor toward older entries.
 
-Microsoft references:
+Ctrl+Alt+R copies the newest retained capture. Repeated presses walk backward through retained entries and stop at the oldest. A new capture resets the cursor to newest. The cursor lives in the headless history core; newest-to-oldest iteration, backward walking, oldest stopping, and reset are covered by portable tests. If decoding or clipboard writing fails, the host reports the error rather than claiming success.
 
-- [Clipboard operations](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-operations)
-- [WM_RENDERFORMAT](https://learn.microsoft.com/en-us/windows/win32/dataxchg/wm-renderformat)
-- [WM_RENDERALLFORMATS](https://learn.microsoft.com/en-us/windows/win32/dataxchg/wm-renderallformats)
+No thumbnail or history files are written. Image files exist only when auto-save is enabled. This replaces the earlier thumbnail-file-cache idea; there is no cache directory to roll back.
 
-The host must remain running for a delayed PNG request to be served. DIB formats are already on the clipboard; delayed formats can be lost if the owner exits or another app takes ownership. This is an owner-test interoperability case, not a claim that every paste target requests PNG.
+## Offline OCR
 
-A single frame is capped at **64 MiB** and a payload at approximately **192 MiB plus headers**. The full desktop, crop, DIBs, PNG conversion, and per-monitor overlay can coexist temporarily, so active peak memory is higher than either constant and is unmeasured. A desktop whose initial BGRA frame exceeds 64 MiB is rejected clearly; very large multi-monitor topologies therefore remain a validation item. Idle CPU/RAM and the 100 ms target are **not measured on Windows**.
+Ctrl+Alt+T starts the same frozen-frame region selection in OCR mode. On commit, the source region is cropped and prepared before recognition. Recognition runs on a dedicated worker thread with an explicitly initialized COM multithreaded apartment. The current host waits for that worker before opening the clipboard; the selection overlay is already closed, and fully asynchronous OCR remains future work. The host thread performs the actual Unicode clipboard write.
 
-Clipboard lock retry uses at most four attempts with 5, 10, and 20 ms sleeps between them (35 ms total sleeping), then returns a clear locked-clipboard error. Non-lock errors are not retried. Fake backends inject capture failure, repeated clipboard locks, non-retryable errors, monitor removal, and zero-size selections.
+OCR uses **Windows.Media.Ocr.OcrEngine**, accessed through the existing `windows = 0.101.0` crate with `Media_Ocr`, `Graphics_Imaging`, `Storage_Streams`, `Security_Cryptography`, and `Win32_System_Com` features. The crate is MIT OR Apache-2.0 and was already in the workspace dependency graph; Screenshot now declares it directly. No new native OCR library, Python, model file, network service, or downloaded language pack is introduced. `TryCreateFromUserProfileLanguages` uses recognizer languages installed for the Windows user. `MaxImageDimension` is respected by scaling large source images before recognition.
 
-## Settings
+The OCR adapter converts the cropped frame to a `SoftwareBitmap`, creates an in-memory buffer with `CryptographicBuffer`, calls `RecognizeAsync`, and waits on the worker thread. The engine's recognized text retains its line breaks. This is an OS-provided local recognizer, not a bundled OCR model; recognition availability and accuracy depend on installed Windows languages and are not verified here. API references: [OcrEngine](https://learn.microsoft.com/en-us/uwp/api/windows.media.ocr.ocrengine?view=winrt-26100), [MaxImageDimension](https://learn.microsoft.com/en-us/uwp/api/windows.media.ocr.ocrengine.maximagedimension?view=winrt-26100), and [TryCreateFromUserProfileLanguages](https://learn.microsoft.com/en-us/uwp/api/windows.media.ocr.ocrengine.trycreatefromuserprofilelanguages?view=winrt-26100).
 
-Screenshot registers seven typed schemas with the existing Settings crate and registers Notification settings with both the registry and per-user backend. Unknown keys, wrong types, invalid hotkeys, and unsafe paths fail closed. Additional provider schemas are registered explicitly; the backend does not accept arbitrary unknown keys.
+Validation happens **before opening the clipboard**. No installed recognizer language, recognition failure, empty recognized text, or invalid text leaves existing clipboard contents unchanged. Text is limited to **1,000,000 UTF-8 bytes**; null and unsupported control characters are rejected. Valid text is written as null-terminated UTF-16LE `CF_UNICODETEXT`, using the same bounded clipboard-lock retry as image copy.
 
-| Key | Values | Default |
-| --- | --- | --- |
-| `screenshot.hotkey` | Canonical hotkey string | `PrintScreen` |
-| `screenshot.default_mode` | `region`, `monitor`, `active-window`, `desktop` | `region` |
-| `screenshot.save_folder` | Empty or absolute local path | Empty |
-| `screenshot.auto_save` | Boolean | `false` |
-| `screenshot.sound` | Boolean | `true` |
-| `screenshot.notification` | Boolean | `true` |
-| `screenshot.annotate` | Boolean | `false` |
+After successful text copy, an OCR source image is auto-saved only if auto-save is enabled, then enters the same bounded history. Save/history warnings do not turn a successful text copy into failure. Feedback says `Text copied`. Re-copying an OCR history entry copies its source **image**, not recognized text; recognized text is not retained in history.
 
-The per-user file is `%LOCALAPPDATA%\LyfeOS\Settings\config.json`, with reversible Settings history in its sibling `history.bin`. Changes are read at process start; restart Screenshot after using the CLI. The no-argument command starts the hidden host. Configuration commands work without starting capture:
+## Settings and safety
 
-```text
-screenshot.exe config path
-screenshot.exe config show
-screenshot.exe config set screenshot.hotkey Ctrl+Alt+S
-screenshot.exe config set screenshot.default_mode region
-screenshot.exe config set screenshot.save_folder "C:\Users\Marie\Pictures\Screenshots"
-screenshot.exe config set screenshot.auto_save true
-screenshot.exe config set screenshot.sound false
-screenshot.exe config set screenshot.notification true
-screenshot.exe config set screenshot.annotate false
-```
+Settings providers expose `screenshot.hotkey`, `default_mode`, `save_folder`, `auto_save`, `sound`, `notification`, and `annotate`. Defaults: Print Screen, region, auto-save off, sound on, notifications on, annotate off. Auto-save defaults to `%USERPROFILE%\Pictures\Screenshots` if enabled without an explicit folder. Setup alone controls optional startup. Annotate is a deliberate modifier/settings action, not an automatic editor.
 
-Hotkey validation rejects Windows-logo shortcuts, Esc, Ctrl+Alt+Delete, Ctrl+Shift+Esc, Alt+F4, Alt+Tab, Alt+Space, Alt+PrintScreen, the LyfeOS Clipboard conflict Ctrl+Alt+V, unsupported keys, and unsafe modifier combinations. An unmodified key must be Print Screen or F13–F24; a modified shortcut must include Ctrl or Alt. Validation cannot predict every other application's registration, so `RegisterHotKey` failure is also reported clearly.
+Hotkey validation rejects unparsable shortcuts, dangerous combinations, conflicts, and the reserved Ctrl+Alt+R/Ctrl+Alt+T shortcuts. File saving rejects traversal and invalid names, creates the chosen directory only when needed, avoids overwriting existing files, and writes via a temporary file plus rename. All state is per-user; no admin or service is required.
 
-## Auto-save and annotation limits
+## Verification boundaries
 
-Auto-save uses UTC `screenshot-YYYYMMDD-HHMMSS-mmmZ.png` names, `create_new`, numeric suffixes rather than overwrite, and `sync_all`. It rejects relative paths, UNC/device paths, traversal, drive roots, reserved Windows names, and existing symlink/reparse-point ancestors before and after directory creation. It canonicalizes the destination before creating the file. This is not a claim of race-free handle-based directory traversal; use a per-user folder without untrusted reparse points. Files and the latest local notification thumbnail remain until the user removes them.
+Linux formatting, strict Clippy, headless tests, fake-backend failure injection, and benchmark harnesses exercise portable logic. Compile-only MSVC check/Clippy exercises Windows code paths when that target is installed. Fake capture/clipboard/OCR tests cover capture failure, locked clipboard retry/exhaustion, monitor removal, zero-size selection, history eviction/re-copy payloads, OCR no-text/error behavior, Unicode validation, and large-image scaling.
 
-Annotation is deliberately minimal: arrow, box, text, blur, redact, and undo. It is bounded to 64 operations and 256 text characters. The core accepts printable ASCII and newlines; the current text-input window is single-line printable ASCII. Unicode text, shapes beyond these tools, layers, cropping after annotation, and a full image editor are non-goals for this increment. Enter copies the annotated image; Esc cancels without replacing the clipboard.
-
-## Setup, reversibility, and dependencies
-
-[`apps/screenshot/setup-component.json`](../../apps/screenshot/setup-component.json) is a **component fragment**, not a standalone signed catalogue. A Setup release owner must merge it into the `components` array of the signed `lyfeos-catalogue-v1` catalogue and package `screenshot/screenshot.exe` at that path. Until then, installation and autostart are unavailable. The fragment declares only the optional `startup` feature (`FeatureKind::Startup`); Setup owns any HKCU Run write, the feature is off until explicitly enabled, and Screenshot itself never writes the Run key. A Setup contract test merges and validates the fragment with a test core component.
-
-Rollback is to disable the Setup startup feature, uninstall the component through Setup when available, and stop the process. User data can be removed separately from Settings, `%LOCALAPPDATA%\LyfeOS\Screenshot\thumbnails`, and the chosen auto-save folder. No admin, service, driver, Defender exclusion, or security-setting change is part of the design.
-
-Every resolved Linux/Windows package, exact version, declared license, upstream URL, target, and rationale is recorded in [`apps/screenshot/SBOM.md`](../../apps/screenshot/SBOM.md), with shared provenance in [`docs/THIRD_PARTY.md`](../THIRD_PARTY.md). No GPL/LGPL/AGPL/SSPL expression appears in the resolved third-party graphs. Undeclared first-party license metadata is not a redistribution grant. No binaries, secrets, media, Python, cloud client, telemetry, or network runtime were added.
-
-## Verification and evidence
-
-Linux tests cover negative coordinates, mixed DPI, selection/cancel/commit, zero-size input, monitor removal, BGRA stride/alpha conversion, DIB/DIBV5 headers and round trips, PNG, delayed payloads, retry/backoff, failure injection, safe names/paths, annotation bounds, original icon pixels, Settings persistence/validation, and notification thumbnails/silent delivery. Windows targets compile the real GDI, hotkey, overlay, annotation, toast, and clipboard code.
-
-Run from the repository root:
-
-```text
-cargo fmt --manifest-path apps/screenshot/Cargo.toml -- --check
-cargo test --manifest-path apps/screenshot/Cargo.toml --locked --all-targets
-cargo clippy --manifest-path apps/screenshot/Cargo.toml --locked --all-targets -- -D warnings
-cargo check --manifest-path apps/screenshot/Cargo.toml --locked --all-targets --target x86_64-pc-windows-msvc
-cargo clippy --manifest-path apps/screenshot/Cargo.toml --locked --all-targets --target x86_64-pc-windows-msvc -- -D warnings
-cargo test --manifest-path crates/screenshot-config/Cargo.toml --locked
-cargo test --manifest-path apps/settings/Cargo.toml --locked
-cargo test --manifest-path apps/notifications/Cargo.toml --locked
-cargo test --manifest-path apps/setup/Cargo.toml --locked
-```
-
-The benchmark harness is `cargo run --manifest-path apps/screenshot/Cargo.toml --locked --release --bin screenshot-bench -- 20`. Actual Linux results on an Intel Xeon Platinum 8581C, 20 iterations of a 1920×1080 fixture cropped to 1000×600: crop median 0.479 ms, DIB+DIBV5 median 0.949 ms, PNG median 5.401 ms. These are core-only Linux numbers, not Windows capture/clipboard/latency results and not measurements on Marie's Ryzen PC. All samples and commands are in [`BENCHMARK-LINUX.txt`](BENCHMARK-LINUX.txt).
-
-Physical acceptance steps, including Discord/Paint/Word paste, mixed DPI, negative coordinates, monitor unplug, locked clipboard, DRM black content, an untouched anti-cheat game, idle resources, autostart, and rollback are in [`OWNER-TEST.md`](OWNER-TEST.md).
+They do **not** prove real Windows capture, hotkey latency, overlay focus behavior, clipboard interoperability, OCR recognition accuracy, installed-language behavior, protected-content handling, idle resource use, accessibility, or anti-cheat compatibility. See `OWNER-TEST.md` for the required physical-PC checks and `BENCHMARK-LINUX.txt` for honestly labelled Linux core numbers.

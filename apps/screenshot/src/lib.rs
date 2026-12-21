@@ -4,8 +4,10 @@ mod clipboard;
 mod config;
 mod feedback;
 mod geometry;
+mod history;
 mod icon;
 mod image;
+mod ocr;
 mod save;
 mod selection;
 mod session;
@@ -19,8 +21,8 @@ pub use annotation::{
 };
 pub use capture::{CaptureBackend, CaptureError, DesktopFrame, FakeCapture, UnsupportedCapture};
 pub use clipboard::{
-    write_with_retry, ClipboardBackend, ClipboardError, FakeClipboard, FakeWrite, RetryPolicy,
-    UnsupportedClipboard,
+    write_text_with_retry, write_with_retry, ClipboardBackend, ClipboardError, FakeClipboard,
+    FakeWrite, RetryPolicy, UnsupportedClipboard,
 };
 pub use config::{
     default_settings_path, load_settings, load_settings_from, parse_setting_value,
@@ -31,13 +33,25 @@ pub use geometry::{
     logical_to_physical, monitor_at, physical_to_logical, same_topology, virtual_bounds,
     GeometryError, Monitor, Point, Rect,
 };
+pub use history::{
+    CaptureHistory, HistoryEntry, HistoryError, CAPTURE_HISTORY_LIMIT,
+    CAPTURE_HISTORY_MEMORY_BUDGET, CAPTURE_THUMBNAIL_SIZE,
+};
 pub use icon::{icon_frame, ICON_SIZE};
 pub use image::{
-    build_dib, decode_dib, encode_png_rgba, ClipboardPayload, Frame, ImageError, MAX_FRAME_BYTES,
-    MAX_PAYLOAD_BYTES,
+    build_dib, decode_dib, decode_png, encode_png_rgba, ClipboardPayload, Frame, ImageError,
+    MAX_FRAME_BYTES, MAX_PAYLOAD_BYTES,
 };
-pub use save::{default_save_folder, file_name_at, save_bytes, save_png, SaveError};
-pub use screenshot_config::{CaptureMode, ConfigError, Hotkey, Modifiers, ScreenshotConfig};
+pub use ocr::{
+    copy_text, prepare_ocr_frame, recognize_and_copy, validate_ocr_text, FakeOcr, OcrBackend,
+    OcrError, TextCopy, MAX_OCR_TEXT_BYTES,
+};
+pub use save::{
+    default_save_folder, file_name_at, save_bytes, save_frame_png, save_png, SaveError,
+};
+pub use screenshot_config::{
+    CaptureMode, ConfigError, Hotkey, Modifiers, ScreenshotConfig, HISTORY_HOTKEY, OCR_HOTKEY,
+};
 pub use selection::{Selection, SelectionError, SelectionMachine, SelectionMode, SelectionState};
 pub use session::{complete_copy, CommitOutcome, CopiedImage, ScreenshotSession, SessionError};
 

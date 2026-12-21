@@ -244,3 +244,17 @@ fn annotation_is_opt_in_and_finishes_through_the_same_copy_path() {
     assert_eq!(copied.clipboard_attempts, 1);
     assert_eq!(session.clipboard_backend().writes.len(), 1);
 }
+
+#[test]
+fn ocr_commit_returns_the_cropped_frame_without_touching_the_clipboard() {
+    let mut session = make_session(ScreenshotConfig::default());
+    session.begin(Point::new(10, 10)).unwrap();
+    session.drag(Point::new(20, 30)).unwrap();
+    let CommitOutcome::Ocr(frame) = session.commit_ocr().unwrap() else {
+        panic!("expected an OCR frame");
+    };
+    assert_eq!((frame.width(), frame.height()), (10, 20));
+    assert!(session.clipboard_backend().writes.is_empty());
+    assert!(session.clipboard_backend().texts.is_empty());
+    assert_eq!(session.selection().state(), &SelectionState::Idle);
+}

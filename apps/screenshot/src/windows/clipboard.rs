@@ -13,6 +13,7 @@ use windows_sys::Win32::System::Memory::{
 
 const CF_DIB: u32 = 8;
 const CF_DIBV5: u32 = 17;
+const CF_UNICODETEXT: u32 = 13;
 const MAX_CLIPBOARD_BYTES: usize = MAX_FRAME_BYTES + 64 * 1024;
 
 struct State {
@@ -112,6 +113,24 @@ impl ClipboardBackend for WindowsClipboard {
         let mut state = self.state.borrow_mut();
         state.png_format = png_format;
         state.png_pending = defer_png;
+        Ok(())
+    }
+
+    fn write_text(&mut self, text: &str) -> Result<(), ClipboardError> {
+        self.clear();
+        let hwnd = self.state.borrow().hwnd;
+        let _clipboard = unsafe { open_clipboard(hwnd) }?;
+        if unsafe { EmptyClipboard() } == 0 {
+            return Err(os_error("EmptyClipboard"));
+        }
+        let bytes = text
+            .encode_utf16()
+            .chain(Some(0))
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>();
+        unsafe {
+            set_global_bytes(CF_UNICODETEXT, &bytes)?;
+        }
         Ok(())
     }
 }

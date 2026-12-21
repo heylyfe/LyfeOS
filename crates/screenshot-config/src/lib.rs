@@ -3,6 +3,8 @@ use std::fmt;
 use std::str::FromStr;
 
 pub const CLIPBOARD_HOTKEY_CONFLICT: &str = "Ctrl+Alt+V";
+pub const HISTORY_HOTKEY: &str = "Ctrl+Alt+R";
+pub const OCR_HOTKEY: &str = "Ctrl+Alt+T";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfigError {
@@ -129,6 +131,16 @@ impl Hotkey {
         if self.to_string() == CLIPBOARD_HOTKEY_CONFLICT {
             return Err(ConfigError::new(
                 "Ctrl+Alt+V conflicts with the LyfeOS Clipboard hotkey",
+            ));
+        }
+        if self.to_string() == HISTORY_HOTKEY {
+            return Err(ConfigError::new(
+                "Ctrl+Alt+R is reserved to re-copy the previous screenshot",
+            ));
+        }
+        if self.to_string() == OCR_HOTKEY {
+            return Err(ConfigError::new(
+                "Ctrl+Alt+T is reserved for copy-text OCR mode",
             ));
         }
         Ok(())

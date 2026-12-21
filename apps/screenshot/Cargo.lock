@@ -157,6 +157,7 @@ dependencies = [
  "png",
  "screenshot-config",
  "settings",
+ "windows",
  "windows-sys",
 ]
 
