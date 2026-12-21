@@ -1,0 +1,7 @@
+{
+  "id": "clock",
+  "name": "Clock",
+  "depends": [],
+  "exe": "clock/clock.exe",
+  "features": []
+}

@@ -62,7 +62,7 @@ x86_64-pc-windows-gnu` passed on Linux.
 
 | App | Before | Now |
 |---|---|---|
-| Daily | MS Sans Serif stock font; white inputs on a dark window; 12 px padding; grey system buttons | Yu Gothic UI, dark inputs, 16 px padding, 32 px controls; owner-drawn buttons (raised surface, hairline, 8 px radius), Run is the one filled button, active mode shows the shiori, 2 px focus ring |
+| Calculator, Clock, Notes, Calendar | Combined Daily used stock fonts, light inputs on dark surfaces, and grey system buttons | Separate solid-surface Win32 windows use shared `UiTheme`, Yu Gothic UI, themed owner-draw buttons, 8 px radii, accent primary actions, the active-view shiori, scaled focus rings, and generated original icons; calculator keys scale to at least 48 px |
 | Launcher | Segoe UI 15/22 px; light only | Yu Gothic UI 16/20 px; follows Windows light/dark |
 | Notepad | Stock font in status bar, palette and settings | Yu Gothic UI there; editor font unchanged (Consolas 14) |
 | Media | Followed Windows theme through a custom `Theme` struct | Uses `design_tokens::ui::UiTheme` directly; Windows light/dark/high-contrast detection is retained |

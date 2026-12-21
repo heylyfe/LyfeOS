@@ -1,0 +1,34 @@
+# Calculator owner test (Windows 11 PC)
+
+**STATUS: NOT RUN. Nothing here has been tried on Windows.** Linux CLI/core tests and MSVC compile checks do not prove the keypad, keyboard focus, fonts, DPI, icons, or light/dark/high-contrast rendering.
+
+Run manually as a normal user on your PC or an isolated test session. No administrator rights are needed. Do not use GUI automation on the active desktop without separate permission.
+
+## Build and launch
+
+```powershell
+cargo build --locked --release --manifest-path apps/calculator/Cargo.toml
+& (Resolve-Path "apps/calculator/target/release/calculator.exe")
+```
+
+Expected: one Calculator window and its original generated icon, no admin/network prompt, no glass/blur/animation, and no other Daily tool in the window.
+
+## Functional steps
+
+1. Select `1`, `+`, `2`, `x`, `3`, `=`. Expected: `7` and one history row `1+2*3 = 7`.
+2. Select `C`, then `0`, `.`, `1`, `+`, `0`, `.`, `2`, `=`. Expected: `0.3`.
+3. Test `(`, `)`, `+/-`, Back, and `%`. Expected: parentheses group correctly, sign toggles, Back removes one character, `50%` gives `0.5`, and `200+10%` gives `200.1`.
+4. Evaluate `7`, choose M+, clear, evaluate `2`, choose M-, then MR. Expected: memory is `5` and MR inserts `5`. Restart Calculator; expected: memory and history are empty because they are session-only.
+5. Type `sqrt(9)` with the keyboard and press F2 to select Scientific mode, then Enter. Expected: `3`. Test the sin/cos/tan/sqrt/^/pi/e/ln/exp/abs keys and direct keyboard function entry.
+6. Use only the keyboard: digits, operators, decimal, parentheses, Enter/`=`, Backspace, Esc/Delete, and F2. Expected: every input reaches the same expression as the buttons.
+7. Type `convert length 12 in ft` and press Enter. Expected: `1` and a conversion history row. Confirm `convert currency 1 USD EUR` shows an error and performs no network request.
+8. Tab to History and move with arrow keys. Expected: selection recalls that expression without losing keyboard navigation. Tab through every key; expected: a visible 2 px focus ring and no keyboard trap.
+
+## Appearance and cleanup
+
+1. At 100% and 200% DPI, resize to the minimum and a large window. Expected: every key is at least 48 px after scaling, the display remains readable, history remains visible, and nothing clips.
+2. Switch Windows app mode between light and dark, then enable and disable high contrast. Expected: solid themed surfaces, readable text, visible borders/focus, accent `=` button, and no white system boxes on dark surfaces or blur.
+3. Record any Narrator control names or keyboard issues; no accessibility result is pre-claimed.
+4. Close Calculator. There is no app data to roll back. Remove the owner-built executable using the normal per-user module cleanup.
+
+Record commit, Windows build, PC hardware, steps run/not run, exact failures, DPI/theme findings, and cleanup confirmation. Unrun steps remain **not verified**.

@@ -11,9 +11,9 @@ Undeclared license metadata is not a grant of redistribution rights. Paths are r
 | Package | Version | Declared license | Scope | Path |
 |---|---:|---|---|---|
 | `clipboard-config` | 0.1.0 | MIT | normal graph Linux/Windows | `crates/clipboard-config` |
-| `daily` | 0.1.0 | Undeclared | normal graph Linux/Windows | `apps/daily` |
+| `daily-core` | 0.1.0 | Undeclared | normal graph Linux/Windows | `apps/daily-core` |
 | `design-tokens` | 0.1.0 | Undeclared | normal graph Linux/Windows | `crates/design-tokens` |
-| `jarvis-core` | 0.1.0 | Undeclared | normal graph Linux/Windows (quick actions, PR #95) | `apps/jarvis` |
+| `jarvis-core` | 0.1.0 | Undeclared | normal graph Linux/Windows | `apps/jarvis` |
 | `launcher` | 0.1.0 | MIT OR Apache-2.0 | normal graph Linux/Windows | `apps/launcher` |
 | `lyfe-search` | 0.1.0 | Undeclared | normal graph Windows | `apps/search` |
 | `notifications-core` | 0.1.0 | Undeclared | normal graph Linux/Windows | `apps/notifications` |
@@ -127,15 +127,6 @@ For dual/multi-licensed packages, the distribution may choose a listed permissiv
 | `zerocopy` | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT | inactive lock entry | [upstream](https://github.com/google/zerocopy); `6ad9091bae1e9e2d7007c3c77ee85a3386e688e2` |
 | `zerocopy-derive` | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT | inactive lock entry | [upstream](https://github.com/google/zerocopy); `6ad9091bae1e9e2d7007c3c77ee85a3386e688e2` |
 | `zmij` | 1.0.23 | MIT | normal graph Linux/Windows | [upstream](https://github.com/dtolnay/zmij); `7b7cc48b58028e8af7be87e94c0c1c8936f1a57c` |
-
-## Direct dependency rationale
-
-- The default `daily-adapter` feature uses the first-party Daily path crate for read-only today events/alarms and inherits Daily's pinned time-zone, decimal, serialization, and Notifications graph. `--no-default-features` removes only this adapter: Daily stays a normal dependency because the quick actions (PR #95: calculator, timers, notes) use it. PR #95 also adds the first-party `jarvis-core` path crate (no new third-party packages beyond this list).
-- `serde` 1.0.230 and `serde_json` 1.0.157 provide bounded local config/recent serialization. Windows-only `windows-sys` 0.61.2 declares the documented Win32 APIs; `setup-launcher` brings the existing `windows` 0.101.0 family.
-- `tempfile` 3.27.0 is dev-test-only. Its transitive `r-efi` 7.2.0 entry and the inactive `r-efi` 5.3.0 lock entry offer MIT/Apache-2.0 alternatives to LGPL; neither is a Linux/Windows runtime dependency.
-- Search and Setup are reused through public first-party APIs. No upstream launcher application, icon set, proprietary asset, crate, or binary is copied or vendored.
-
-No GPL/LGPL/AGPL-only package appears in the filtered Linux or Windows runtime graphs. This inventory is not a security-advisory scan or complete license-compliance certification.
 
 ## Verification and reproduce
 

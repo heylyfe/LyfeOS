@@ -1,5 +1,5 @@
-use daily::app::{Config as DailyConfig, Daily};
-use daily::clock::ClockNow;
+use daily_core::app::{Config as DailyConfig, Daily};
+use daily_core::clock::ClockNow;
 use jarvis_core::adapters::mock::{MockMonitorPort, MockSearchPort, RecordingLauncher};
 use jarvis_core::tools::ToolAdapters;
 use jarvis_core::{JarvisCore, PermissionPolicy};
@@ -211,7 +211,7 @@ fn calculator_answers_inline_and_precedes_normal_results() {
 }
 
 #[test]
-fn timer_requires_daily_then_persists_and_returns_its_stable_launcher() {
+fn timer_requires_clock_then_persists_and_returns_its_stable_launcher() {
     let dir = TempDir::new().unwrap();
     let install = dir.path().join("installed");
     let daily_root = dir.path().join("daily");
@@ -227,11 +227,11 @@ fn timer_requires_daily_then_persists_and_returns_its_stable_launcher() {
     assert!(error.contains("no timer was created"));
     assert!(!daily_root.join("data/clock.json").exists());
 
-    let daily_app = write_setup_app(&install, "daily");
+    let clock_app = write_setup_app(&install, "clock");
     let item = launcher.query("timer 10m tea").remove(0);
     assert_eq!(
         launcher.activate(&item, now()).unwrap(),
-        Activation::OpenDaily(daily_app.join("launch.exe"))
+        Activation::OpenDaily(clock_app.join("launch.exe"))
     );
     let loaded = daily(&daily_root);
     assert_eq!(loaded.clock().timers().len(), 1);
@@ -243,7 +243,7 @@ fn timer_requires_daily_then_persists_and_returns_its_stable_launcher() {
 }
 
 #[test]
-fn note_uses_daily_storage_and_keeps_text_out_of_recents() {
+fn note_uses_shared_storage_and_keeps_text_out_of_recents() {
     let dir = TempDir::new().unwrap();
     let daily_root = dir.path().join("daily");
     let mut launcher = launcher(

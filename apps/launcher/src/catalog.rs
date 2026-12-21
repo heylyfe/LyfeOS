@@ -80,6 +80,10 @@ fn display_name(id: &str) -> String {
         "screenshot" => "Screenshot".to_string(),
         "notepad" => "Notepad".to_string(),
         "daily" => "Daily".to_string(),
+        "calculator" => "Calculator".to_string(),
+        "clock" => "Clock".to_string(),
+        "notes" => "Notes".to_string(),
+        "calendar" => "Calendar".to_string(),
         _ => id
             .split('-')
             .map(|part| {

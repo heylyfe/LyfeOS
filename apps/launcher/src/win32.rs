@@ -641,7 +641,10 @@ impl App {
             return;
         };
         self.activating = true;
-        match self.launcher.activate(&item, daily::time::system_now()) {
+        match self
+            .launcher
+            .activate(&item, daily_core::time::system_now())
+        {
             Ok(Activation::OpenPath(path)) => match self.open_path(&path) {
                 Ok(()) => {
                     self.activating = false;
@@ -661,15 +664,15 @@ impl App {
                     self.activating = false;
                     self.items = vec![Item::inline(
                         "action:timer:created",
-                        "Timer created — open Daily manually",
+                        "Timer created — open Clock manually",
                         "Do not enter the same timer again; it was already saved",
                         ItemKind::Timer,
                     )];
                     self.populate_list();
                     self.show_message(
-                        "Timer created, but Daily did not open",
+                        "Timer created, but Clock did not open",
                         &format!(
-                            "{error}\n\nThe timer was already saved. Open Daily from the app grid; do not retry the same timer."
+                            "{error}\n\nThe timer was already saved. Open Clock from the app grid; do not retry the same timer."
                         ),
                     );
                 }

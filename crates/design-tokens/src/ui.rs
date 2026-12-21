@@ -10,6 +10,10 @@
 use crate::color::Rgb;
 use crate::tokens::TokenSet;
 
+#[cfg(all(windows, feature = "win32"))]
+#[path = "ui/win32.rs"]
+pub mod win32;
+
 /// Theme names in the order apps should offer them.
 pub const THEME_NAMES: [&str; 3] = ["light", "dark", "high-contrast"];
 

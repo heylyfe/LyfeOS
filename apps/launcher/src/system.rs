@@ -4,8 +4,8 @@ use crate::actions::{
     daily_create_note, daily_start_timer, jarvis_ask, jarvis_confirm, ActionBackend, JarvisTurn,
 };
 use crate::Config;
-use daily::app::{Config as DailyConfig, Daily};
-use daily::clock::ClockNow;
+use daily_core::app::{Config as DailyConfig, Daily};
+use daily_core::clock::ClockNow;
 use jarvis_core::adapters::NativeLauncher;
 use jarvis_core::tools::ToolAdapters;
 use jarvis_core::{JarvisCore, PermissionPolicy};
@@ -54,7 +54,7 @@ impl SystemActions {
 
 impl ActionBackend for SystemActions {
     fn start_timer(&mut self, label: &str, duration_ms: u64, now: ClockNow) -> Result<(), String> {
-        ensure_daily_closed()?;
+        ensure_clock_closed()?;
         daily_start_timer(self.daily()?, label, duration_ms, now)
     }
 
@@ -71,17 +71,15 @@ impl ActionBackend for SystemActions {
     }
 }
 
-fn ensure_daily_closed() -> Result<(), String> {
-    let class = "LyfeOSDailyWindow"
-        .encode_utf16()
-        .chain(Some(0))
-        .collect::<Vec<_>>();
-    let existing = unsafe { FindWindowW(class.as_ptr(), null()) };
-    if existing.is_null() {
-        Ok(())
-    } else {
-        Err("Close Daily before creating a timer from Launcher; no timer was created. Daily has no cross-process clock locking".to_string())
+fn ensure_clock_closed() -> Result<(), String> {
+    for name in ["LyfeOS.Clock.Window", "LyfeOSDailyWindow"] {
+        let class = name.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+        let existing = unsafe { FindWindowW(class.as_ptr(), null()) };
+        if !existing.is_null() {
+            return Err("Close Clock and the legacy Daily app before creating a timer from Launcher; no timer was created. Neither app has cross-process clock locking".to_string());
+        }
     }
+    Ok(())
 }
 
 fn build_daily() -> Result<Daily<ToastBackend>, String> {

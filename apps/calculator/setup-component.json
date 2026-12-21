@@ -1,0 +1,7 @@
+{
+  "id": "calculator",
+  "name": "Calculator",
+  "depends": [],
+  "exe": "calculator/calculator.exe",
+  "features": []
+}

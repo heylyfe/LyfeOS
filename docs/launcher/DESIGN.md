@@ -1,5 +1,5 @@
 # Launcher design
-**Status: prototype. Headless integration tests pass on Linux (18 from quick actions plus the Daily today tests); formatting and Linux/MSVC-target Clippy pass with warnings denied. The Win32 overlay, Windows Search adapter, Daily today adapter, and Windows action adapter pass MSVC-target compile checks only. Nothing has run on Windows, and no GUI, Narrator, DPI, hotkey, focus, toast, timer-delivery, JARVIS, or performance result is claimed.**
+**Status: prototype. Twenty headless integration tests pass on Linux; formatting and Linux/MSVC-target Clippy pass with warnings denied. The Win32 overlay, Windows Search adapter, shared today adapter, and Windows action adapter pass MSVC-target compile checks only. Nothing has run on Windows, and no GUI, Narrator, DPI, hotkey, focus, toast, timer-delivery, JARVIS, or performance result is claimed.**
 
 ## Scope
 
@@ -10,9 +10,9 @@ Launcher is an optional search-first window on top of Windows 11. It opens:
 - files and folders found by Search's bounded local providers;
 - the Setup-installed Workspaces and JARVIS entry points, with their own original icon kinds;
 - local recent items from earlier successful path activations;
-- today's Daily calendar events and clock alarms through `TodayProvider`.
+- today's Calendar events and Clock alarms through `TodayProvider`.
 
-It provides fuzzy matching, an empty-query app grid with today items and recent items first, and a ranked result list for typed queries. Quick actions add inline Daily calculator answers, Daily timers and sticky notes, a Screenshot host shortcut, and deterministic JARVIS Core turns with explicit pending-action confirmation.
+It provides fuzzy matching, an empty-query app grid with today items and recent items first, and a ranked result list for typed queries. Quick actions add inline Calculator answers, Clock timers and Notes sticky notes, a Screenshot host shortcut, and deterministic JARVIS Core turns with explicit pending-action confirmation.
 
 ### Non-goals
 
@@ -28,7 +28,7 @@ It provides fuzzy matching, an empty-query app grid with today items and recent 
 |---|---|---|
 | Startup | Hidden; no window and no autostart | The user opts in by running the executable and pressing the hotkey. |
 | Hotkey | `Ctrl+Space` | `Alt+Space` and `Ctrl+Alt+Space` are rejected because Search reserves them. |
-| Empty query | Today items first, up to 8 recent items, then up to 96 total grid items | Daily agenda and recent access without hiding the app grid. |
+| Empty query | Today items first, up to 8 recent items, then up to 96 total grid items | Shared agenda and recent access without hiding the app grid. |
 | Daily adapter | Default `daily-adapter` feature; read-only, maximum 64 today items | Useful agenda without a resident process; opt out with `--no-default-features`. |
 | Typed results | 20 | Keeps the list readable and bounded. |
 | Recents | 8, maximum configurable value 32 | Small local history; `0` disables recording. Action prompts/results are never recorded. |
@@ -37,9 +37,9 @@ It provides fuzzy matching, an empty-query app grid with today items and recent 
 | Everything IPC | Off and not exposed in Launcher config | No extra process, hidden IPC window, or background index thread. |
 | PATH apps | Off | Start Menu and Desktop shortcuts are the predictable app source. |
 | Quick actions | On while Launcher runs; quick actions precede normal results | Predictable Enter behavior without a second command palette. |
-| Calculator | Bare numeric/operator expressions plus explicit `calc`/`sci` | Inline answers using Daily's exact decimal crate; explicit errors stay inline. |
-| Timers | Setup Daily required; Daily window must be closed before writing | Avoids stale in-memory Daily state overwriting Launcher's clock write. Daily opens after the save. |
-| Notes | Daily's per-user Documents sticky-note root | Reuses Daily storage; the created relative filename is shown inline. |
+| Calculator | Bare numeric/operator expressions plus explicit `calc`/`sci` | Inline answers using `daily-core`'s exact decimal crate; explicit errors stay inline. |
+| Timers | Setup Clock required; Clock and legacy Daily windows must be closed before writing | Avoids stale in-memory app state overwriting Launcher's clock write. Clock opens after the save. |
+| Notes | Shared per-user Documents sticky-note root | Reuses `daily-core` storage; the created relative filename is shown inline. |
 | Screenshot | Exact `shot` opens the Setup host; no automatic capture | Keeps capture under the Screenshot app's own controls. |
 | JARVIS write/launch | Off; allowed roots empty | No file change or launch without explicit owner opt-in and Core confirmation. |
 | JARVIS models/Full Access | No model provider registered; Full Access not exposed | Only the existing deterministic local Core and its confirmation flow are used. |
@@ -54,21 +54,21 @@ It provides fuzzy matching, an empty-query app grid with today items and recent 
 apps/launcher/src/
   lib.rs       Launcher<P>: home/query ranking, quick dispatch, today/recent boost, activation, recents
   today.rs     TodayProvider trait for local agenda result sources
-  daily.rs     optional read-only Daily today adapter and visible error fallback
+  daily.rs     optional read-only shared today adapter and visible error fallback
   model.rs     Item, ItemKind, RankedItem, LaunchTarget
-  actions.rs   ActionBackend, CoreActions, quick parsing, Daily/JARVIS helpers
+  actions.rs   ActionBackend, CoreActions, quick parsing, daily-core/JARVIS helpers
   config.rs    bounded JSON config, JARVIS opt-ins, validated hotkey parsing
   fuzzy.rs     local fuzzy scoring for Setup-installed entries
   catalog.rs   Setup install-root discovery through setup_launcher::resolve
   recent.rs    bounded local JSON recents with action-entry filtering
   search.rs    SearchProvider trait and Windows SearchServiceAdapter
-  system.rs    lazy Windows Daily/JARVIS adapters and Daily-window timer guard
+  system.rs    lazy Windows daily-core/JARVIS adapters and Clock/legacy-Daily timer guard
   icon.rs      original 16/32-pixel BGRA geometric icons
   win32.rs     hotkey, window, controls, focus, DPI, image lists, ShellExecuteW
   main.rs      thin executable entry point
 ```
 
-The core has no Win32 types. `Launcher<P>` accepts a `SearchProvider`, so Linux tests use a fake provider and do not link Search. Search, Explorer, and Storage are not edited. The production Search adapter is compiled only for Windows because the existing Search crate uses Windows file-sharing APIs. A separate optional `TodayProvider` supplies Daily results without coupling the ranking core to Daily.
+The core has no Win32 types. `Launcher<P>` accepts a `SearchProvider`, so Linux tests use a fake provider and do not link Search. Search, Explorer, and Storage are not edited. The production Search adapter is compiled only for Windows because the existing Search crate uses Windows file-sharing APIs. A separate optional `TodayProvider` supplies shared results without coupling the ranking core to a particular app.
 
 ```rust
 pub trait SearchProvider {
@@ -81,11 +81,11 @@ pub trait TodayProvider {
 }
 ```
 
-The default `daily-adapter` feature maps Daily's local events and alarms to `CalendarEvent` and `Alarm` items. It reads files but creates no directories and delivers no notifications. Missing Daily data produces no items; corrupt data produces a visible `Daily unavailable` result. Activating either kind opens only Daily's stable Setup `launch.exe` with no arguments, never an ICS file or command line. Daily must run separately for reminders.
+The default `daily-adapter` feature maps `daily-core` local events and alarms to `CalendarEvent` and `Alarm` items. It reads files but creates no directories and delivers no notifications. Missing apps are omitted independently; corrupt data produces a visible `Daily unavailable` result. Events open Calendar's stable Setup `launch.exe`, alarms open Clock's, always with no arguments and never an ICS file or command line. The respective app must run separately for reminders.
 
 The adapter converts only Search `App`, `File`, and `Folder` hits with `Action::OpenPath`. Settings, recent-search pseudo-actions, and URI actions are not accepted by Launcher. Search remains responsible for its matching, ranking, cancellation, and bounded file scan; Launcher does not call Explorer or Storage.
 
-`ActionBackend` is the equivalent boundary for timer, note, and JARVIS operations. `CoreActions<B>` joins a real `Daily<B>` and `JarvisCore`; tests use Notifications' `FakeBackend` and JARVIS mock tool adapters. Windows `SystemActions` constructs Daily and JARVIS lazily and independently, so a toast/AUMID or JARVIS initialization failure does not break ordinary search. Initialization errors are cached until Launcher restarts.
+`ActionBackend` is the equivalent boundary for timer, note, and JARVIS operations. `CoreActions<B>` joins a real `daily_core::Daily<B>` and `JarvisCore`; tests use Notifications' `FakeBackend` and JARVIS mock tool adapters. Windows `SystemActions` constructs the shared core and JARVIS lazily and independently, so a toast/AUMID or JARVIS initialization failure does not break ordinary search. Initialization errors are cached until Launcher restarts.
 
 The overlay uses a standard Win32 edit control and list-view control. The list view switches between icon mode for the empty-query grid and report mode for typed/action results. This keeps arrows, selection, keyboard activation, and platform accessibility in the native control instead of implementing a custom inaccessible canvas.
 
@@ -112,20 +112,20 @@ Quick actions are parsed before ordinary Search/Setup ranking. Their prompts, in
 
 | Query | Behavior | Persistence and limits |
 |---|---|---|
-| `2+2`, `2^3`, `sqrt(9)` | Bare numeric/operator expressions try Daily Standard mode; `^` or alphabetic expressions can fall back to Scientific mode. The answer appears as `= ...` inline. | No file write and Enter performs no further action. Bare expressions intentionally take precedence over ordinary hits. |
-| `calc <expression>`, `sci <expression>` | Uses Daily `parse_command` and `evaluate_text`; explicit errors appear as inline Calculator error items. | No file write. Expressions retain Daily's length, syntax, and numeric limits. |
-| `timer 10m [label]` | Uses Daily `parse_command`/`Command::TimerStart`. Enter saves through Daily, then returns the Setup Daily stable `launch.exe` to open. | Daily must be installed before any write. The timer label/deadline is intentionally stored in `%APPDATA%\LyfeOS\Daily\clock.json`, not Launcher recents. |
-| `note <text>` | Derives a control-character-free title from the first line, capped at 80 chars, and calls Daily `Command::NoteNew` with the original text. | The note is intentionally written under Daily's `Documents\LyfeOS Notes\Sticky Notes` root. The inline result reports Daily's created relative filename. This action does not open Daily or require a Setup Daily target. |
+| `2+2`, `2^3`, `sqrt(9)` | Bare numeric/operator expressions try `daily-core` Standard mode; `^` or alphabetic expressions can fall back to Scientific mode. The answer appears as `= ...` inline. | No file write and Enter performs no further action. Bare expressions intentionally take precedence over ordinary hits. |
+| `calc <expression>`, `sci <expression>` | Uses `daily-core` `parse_command` and `evaluate_text`; explicit errors appear as inline Calculator error items. | No file write. Expressions retain the core's length, syntax, and numeric limits. |
+| `timer 10m [label]` | Uses `daily-core` `parse_command`/`Command::TimerStart`. Enter saves through the core, then returns Setup Clock's stable `launch.exe` to open. | Clock must be installed before any write. The timer label/deadline is intentionally stored in `%APPDATA%\LyfeOS\Daily\clock.json`, not Launcher recents. |
+| `note <text>` | Derives a control-character-free title from the first line, capped at 80 chars, and calls `daily-core` `Command::NoteNew` with the original text. | The note is intentionally written under the shared `Documents\LyfeOS Notes\Sticky Notes` root. The inline result reports the created relative filename. This action does not open Notes or require a Setup Notes target. |
 | `shot` | Finds Setup id `screenshot` and opens its stable host. A missing install produces an inline unavailable item. | No automatic capture and no recent entry. |
 | `ask JARVIS: <prompt>` | Enter calls `JarvisCore::handle_text`; the response is an inline JARVIS result. | No model provider, persistent memory, or action-journal path is configured. Core audit/action history is bounded in memory. |
 
-Daily/Notifications initialization must succeed before timer or note execution, including Setup's existing per-user `LyfeOS.Notifications` AUMID registration for the Windows toast backend. Launcher does not register that AUMID itself. Initialization failure is shown rather than claiming the action succeeded.
+Shared-core/Notifications initialization must succeed before timer or note execution, including Setup's existing per-user `LyfeOS.Notifications` AUMID registration for the Windows toast backend. Launcher does not register that AUMID itself. Initialization failure is shown rather than claiming the action succeeded.
 
 ### Timer ownership and failure behavior
 
-Daily timers fire only while Daily runs and ticks; Launcher does not become a background timer service. Daily currently has no single-instance mutex or cross-process clock locking. Before a timer write, Windows `SystemActions` therefore refuses to proceed if it finds Daily's `LyfeOSDailyWindow` window. The error explicitly says that no timer was created. The owner must keep Daily closed until the save/open sequence finishes; a separate Daily CLI process can still race the file, so this guard is not a lock.
+Clock timers fire only while Clock runs and ticks; Launcher does not become a background timer service. Clock currently has no single-instance mutex or cross-process clock locking. Before a timer write, Windows `SystemActions` therefore refuses to proceed if it finds Clock's `LyfeOS.Clock.Window` or the legacy combined app's `LyfeOSDailyWindow` window. The error explicitly says that no timer was created. The owner must keep both closed until the save/open sequence finishes; a separate Clock CLI process can still race the file, so this guard is not a lock.
 
-If Daily saves the timer but its stable launcher subsequently fails to open, Launcher warns that the timer **was already created**, replaces the selected action with a non-retryable inline item, and tells the owner to open Daily manually rather than entering the same timer again. This warning path has not run on Windows.
+If Launcher saves the timer but Clock's stable launcher subsequently fails to open, Launcher warns that the timer **was already created**, replaces the selected action with a non-retryable inline item, and tells the owner to open Clock manually rather than entering the same timer again. This warning path has not run on Windows.
 
 ### JARVIS confirmation and permissions
 
@@ -180,7 +180,7 @@ Limits are clamped to recent 0–32, results 1–50, grid 1–200, and scan budg
 | Focus loss | Hides without calling `SetForegroundWindow`, avoiding a focus-fighting loop. |
 | Ctrl+Q / Alt+F4 | Hides, destroys the window, unregisters the hotkey, and exits. |
 
-A per-user `Local\LyfeOS.Launcher` mutex prevents two hotkey owners. A second explicit launch posts a show message to the existing window. The message loop blocks in `GetMessageW` while hidden; Launcher adds no timers, render callbacks, or animations. Daily owns its own timer tick after it opens.
+A per-user `Local\LyfeOS.Launcher` mutex prevents two hotkey owners. A second explicit launch posts a show message to the existing window. The message loop blocks in `GetMessageW` while hidden; Launcher adds no timers, render callbacks, or animations. Clock and Calendar own their independent ticks after they open.
 
 During path activation, blur dismissal is suppressed until `ShellExecuteW` returns. Successful path activation hides without restoring the old window so the newly opened app can take focus. Action-result list replacement suppresses the edit control's change notification, clears the query without triggering a requery, and returns focus to the edit control so `yes`/`no` can be typed. Failed actions keep Launcher open and show an error; message-box activation is guarded against blur dismissal. These focus paths need physical owner testing.
 
@@ -197,14 +197,14 @@ Narrator announcements, visible focus, 100%/200% DPI, high-contrast transitions,
 
 ## Privacy, safety, and reversibility
 
-Launcher reads user-selected local app/file locations and writes its small config/recents files under `%APPDATA%\LyfeOS\Launcher`. Daily intentionally writes timer state to its own `clock.json` and note text to the chosen sticky-note file. Approved JARVIS write/launch actions can affect only the owner's explicitly allowed roots and still require Core confirmation. Launcher configures no cloud fallback, model provider, telemetry, crash reporting, persistent JARVIS memory, or JARVIS action-journal path. Quick-action prompts and responses are not copied to Launcher recents or query logs; note text and timer labels persist only because the owner activated those Daily actions.
+Launcher reads user-selected local app/file locations and writes its small config/recents files under `%APPDATA%\LyfeOS\Launcher`. The shared core intentionally writes timer state to `clock.json` and note text to the chosen sticky-note file. Approved JARVIS write/launch actions can affect only the owner's explicitly allowed roots and still require Core confirmation. Launcher configures no cloud fallback, model provider, telemetry, crash reporting, persistent JARVIS memory, or JARVIS action-journal path. Quick-action prompts and responses are not copied to Launcher recents or query logs; note text and timer labels persist only because the owner activated those quick actions.
 
 To reverse the feature:
 
 1. Press Ctrl+Q or Alt+F4 in Launcher, or end `launcher.exe` in Task Manager. Exiting unregisters the hotkey and closes the per-user mutex.
 2. Run `launcher.exe --clear-recents` if desired.
 3. Delete `%APPDATA%\LyfeOS\Launcher\config.json` and `recents.json` to remove Launcher's settings and history. Deleting config also removes JARVIS opt-ins; otherwise set both flags to false and empty the roots.
-4. Remove only test notes/timers/files/folders created during owner testing through Daily or the filesystem. Do not delete real Daily notes or clock history as part of Launcher rollback.
+4. Remove only test notes/timers/files/folders created during owner testing through the new apps or the filesystem. Do not delete real notes or clock history as part of Launcher rollback.
 5. Remove the per-user Launcher executable through the same Setup/module process used to install it. Launcher creates no shell or registry registration; Setup owns any app/AUMID registration and its own rollback.
 
 Windows Defender, Windows Update, Secure Boot, TPM, drivers, Store, Xbox/Game Pass, and anti-cheat components are not touched.
@@ -214,22 +214,22 @@ Windows Defender, Windows Update, Secure Boot, TPM, drivers, Store, Xbox/Game Pa
 Locally completed on Linux:
 
 - `rustfmt` scoped to Launcher sources: clean.
-- `cargo test --locked --no-default-features`: 18 integration tests passed (quick-actions PR); `cargo test --locked`: 12 passed (Daily today PR). The merged count is in docs/TEST-REPORT.md.
+- `cargo test --locked`: 20 integration tests passed across quick actions and shared today results.
 - `cargo clippy --locked --all-targets -- -D warnings`, with and without default features: passed.
 - `cargo check --locked --all-targets --target x86_64-pc-windows-msvc`: passed as a compile check only.
 - `cargo clippy --locked --all-targets --target x86_64-pc-windows-msvc -- -D warnings`: passed; this is still not a Windows runtime result.
 
-Tests cover hotkey validation and reserved shortcuts, config bounds and malformed input, fuzzy matching, Setup release switches and stable targets, broken/symlinked installs, persistent bounded recents and action-entry filtering, home/query merging, file-search toggling, original icons, inline calculator precedence, timer install gating and real Daily clock persistence, real Daily note creation, Screenshot targeting, JARVIS approve/deny/wrong-id/replay behavior, default-deny launch policy, recents exclusion using fake notification/tool backends, fake and real `TodayProvider` ranking, zone-sensitive Daily results, and visible adapter-error fallback. Linux and MSVC `--no-default-features` checks cover building without the Daily today adapter.
+Tests cover hotkey validation and reserved shortcuts, config bounds and malformed input, fuzzy matching, Setup release switches and stable targets, broken/symlinked installs, persistent bounded recents and action-entry filtering, home/query merging, file-search toggling, original icons, inline calculator precedence, timer install gating and real shared clock persistence, real shared note creation, Screenshot targeting, JARVIS approve/deny/wrong-id/replay behavior, default-deny launch policy, recents exclusion using fake notification/tool backends, fake and real `TodayProvider` ranking, zone-sensitive shared results, separate Calendar/Clock activation targets, and visible adapter-error fallback. Linux and MSVC `--no-default-features` checks cover building without the today adapter.
 
 Not verified or not implemented:
 
 - Nothing ran on Windows. No Windows binary was linked or executed here.
 - Real Start Menu shortcuts, Setup installations, file scanning, Workspaces, JARVIS, global hotkeys, focus restoration, Narrator, high contrast, DPI, toast registration/delivery, timer firing, Screenshot hosting, and shell activation need the owner test.
-- The running-Daily window guard and post-save open-failure warning have only been compile-checked. Daily has no cross-process clock lock, so a separate CLI/window race remains possible.
+- The running-Clock/legacy-Daily window guards and post-save open-failure warning have only been compile-checked. Clock has no cross-process clock lock, so a separate CLI/window race remains possible.
 - JARVIS write/launch opt-ins and their physical effects are not tested. No live model, voice, microphone, or Full Access path is enabled.
 - Query and Core work are synchronous on the UI thread. The 150 ms scanner budget limits one provider operation but does not bound total input-to-paint latency; no performance baseline or memory measurement exists.
 - Saved Workspace layouts are not listed or applied, Screenshot is not automatically captured, and JARVIS live voice is not enabled.
-- Today results open Daily generally, not a specific event or alarm. Launcher does not deliver reminders, and Daily shows text agendas rather than a graphical month grid.
+- Today results open Calendar or Clock generally, not a specific event or alarm. Launcher does not deliver reminders, and Calendar shows text agendas rather than a graphical month grid.
 - Recent writes are not atomic and there is no cross-process recent-history coordination; the single-instance mutex covers the normal Launcher UI only. A persistence failure does not block activation and may leave history only in memory or invalidated on disk.
 - No screenshots, working-set measurements, cold-open timings, or anti-cheat/game compatibility claims are made.
 
