@@ -1,3 +1,4 @@
+pub mod action_log;
 pub mod adapters;
 pub mod audit;
 pub mod cancellation;
@@ -5,6 +6,7 @@ pub mod context;
 pub mod core;
 pub mod diagnostics;
 pub mod error;
+pub mod full_access;
 pub mod input;
 pub mod llama_server;
 pub mod memory;
@@ -16,12 +18,17 @@ pub mod tool;
 pub mod tools;
 pub mod voice;
 
+pub use action_log::{ActionJournal, ActionLogEntry, ActionLogKind, ActionLogOutcome, UndoRecord};
 pub use cancellation::{CancelSource, CancelToken};
 pub use core::{
     CoreStatus, EscalationPolicy, JarvisBuilder, JarvisCore, ResourceUpdate, RouteSource,
     TurnResult, TurnStatus,
 };
 pub use error::{CoreError, Result};
+pub use full_access::{
+    FullAccessAcceptance, FullAccessDisclaimer, FullAccessSettings, FULL_ACCESS_ACCEPTANCE,
+    FULL_ACCESS_DISCLAIMER, FULL_ACCESS_SETTING_KEY,
+};
 pub use input::{InputProcessor, Language, ProcessedInput};
 pub use llama_server::{
     InferenceTelemetry, IntentSchemaMode, LlamaDevice, LlamaServerConfig, LlamaServerProvider,
@@ -37,6 +44,7 @@ pub use resource::{
 };
 pub use resource::DEFAULT_RESIDENT_BUDGET_BYTES;
 pub use tool::{
-    ActionClass, ActionRequest, ExecutionRecord, PendingAction, PermissionPolicy, Tool,
-    ToolAvailability, ToolCall, ToolDefinition, ToolResult, Verification, VerificationStatus,
+    deletion_risk, ActionClass, ActionRequest, ActionRisk, ExecutionRecord, PendingAction,
+    PermissionPolicy, Tool, ToolAvailability, ToolCall, ToolDefinition, ToolResult, Verification,
+    VerificationStatus,
 };

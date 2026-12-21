@@ -7,18 +7,19 @@ Clean-room Rust prototype for the owner-authorised JARVIS exception. It provides
 | Area | Status |
 |---|---|
 | Deterministic router, context, policy, confirmation, audit, scoped metadata/folder tools, text CLI | Linux-tested |
+| Full Access acceptance, protected risks, persistent action journal, limited undo and instant off | Linux-tested on top of the daily-safety `ActionRequest`/`PendingAction` flow; no protected-system integration claimed |
 | ModelProvider/ModelManager and resource governor | Linux-tested with scripted providers and synthetic usage |
 | Primary/specialist escalation, handoff, fallback and cleanup | Linux-tested with scripted providers and explicit failure/cancellation doubles; not real-model quality evidence |
 | Persistent memory and tool availability/timeouts | Linux-tested; memory is explicit opt-in and timeouts are cooperative |
 | `llama-server` lifecycle, schema, cancellation, cleanup and telemetry enforcement | Linux-tested with explicit process/HTTP test doubles |
 | Loopback HTTP authentication and framing | Linux-tested against a local test HTTP server; not a model |
-| Real GGUF inference | Not rerun for this daily-safety branch; earlier Linux CPU container results are historical evidence only |
+| Real GGUF inference | Not rerun for this branch; earlier Linux CPU container results are historical evidence only |
 | Search, Monitor and launcher ports | Mock-tested; default adapters return explicit unavailable errors |
 | ASR, TTS and audio devices | Traits/contract only; transcript and TTS mocks tested |
 | `NativeLauncher` (`ShellExecuteW`, `cfg(windows)`) | Static analysis only; not Windows-compiled or tested |
 | Windows, RX 9060 XT, Vulkan, VRAM and owner-PC targets | **Nothing ran on Windows for this branch**, including MSVC cross-checks; all remain unverified |
 | Clippy | Passed for Linux `cargo clippy --all-targets` with warnings denied; no Windows Clippy run |
-| `rustfmt` | Not run because the component is unavailable; `git diff --check` passed |
+| `rustfmt` | `cargo fmt --all -- --check` ran but is not clean across existing crates/path dependencies; focused checks passed for the new Full Access files and pill model |
 
 See [verification evidence](../../docs/jarvis/VERIFICATION.md), [architecture](../../docs/jarvis/ARCHITECTURE.md), and [voice contract](../../docs/jarvis/VOICE-CONTRACT.md).
 
@@ -59,11 +60,21 @@ cargo run --locked --bin jarvis -- \
 
 Every file-, settings- or network-changing tool requires an explicit **yes**, even if its definition says `ConfirmationRequirement::Never`; launching also requires confirmation. Read-only tools keep their existing behavior. While one action is pending, typed or final-voice-transcript `yes`/`no` (and French `oui`/`non`) approves or denies it. Any other input leaves the action pending and causes no side effects. `:confirm <id>` and `:deny <id>` remain available as explicit compatibility commands.
 
-Manual `:remember`, `:forget`, `:normal`, `:gaming`, `:pressure` and `:standby` commands use the same confirmation path. Automatic pressure eviction and the explicit emergency `:stop` remain immediate for safety. Other commands are `:status`, `:tools`, `:actions` (alias `:log`), `:memories`, `:help` and `:quit`.
+Manual `:remember`, `:forget`, `:normal`, `:gaming`, `:pressure` and `:standby` commands use the same confirmation path. Automatic pressure eviction and the explicit emergency `:stop` remain immediate for safety. Other commands are `:status`, `:tools`, `:actions` (alias `:log`), `:settings full-access on|off|status`, `:undo`, `:memories`, `:help` and `:quit`.
 
 Core currently registers no production settings- or network-changing tool. Those action classes are enforced for any registered tool and tested with local scripted doubles; this is not a claim of operational Settings or network integration.
 
 `:actions`, or the natural-language command `what did you just do`, lists up to the last 20 action outcomes in plain language, newest first. It uses the bounded local audit history and excludes raw queries, tool arguments, memory text, ordinary turns and pending-request noise. It is a recent-activity view, not a rollback log or a complete security audit.
+
+## Full Access (opt-in)
+
+Full Access is **off by default and forced off at every startup**. It requires explicit persistent Settings and action-log paths, `:settings full-access on`, the displayed disclaimer, and exact typed `I understand`. Ordinary chat or speech cannot open the disclaimer or accept it. Saved acceptance includes the UTC date and a version derived from the disclaimer text; changed text requires acceptance again and never auto-enables a restart.
+
+Full Access extends the daily-safety `ActionRequest`/`PendingAction` flow rather than replacing it. Routine tools can skip per-action confirmation only after acceptance and only within existing roots and permissions. Protected risks still require separate confirmation every time. Manual memory, resource and standby commands retain their daily-safety confirmation path, and protected approvals revalidate the pending action's risk before execution.
+
+While Full Access is active, or when no newer audit actions exist, `:actions` shows the persistent journal's newest 20 plain-language entries and the JSONL file retains the full append-only log. Newer safe-mode audit actions remain visible after stop or restart; without a journal, the daily-safety bounded audit view is unchanged. `undo last action` considers only the latest journal entry and currently reverses only a verified JARVIS-created empty folder after path revalidation. Spoken or typed `stop full access` turns the mode off immediately and clears pending actions. The wake pill exposes a host-driven marker through `PillModel::set_full_access`, but it is not wired into a running Core.
+
+See [Full Access boundaries](../../docs/jarvis/FULL-ACCESS.md). **Nothing ran on Windows for this branch.**
 
 One-shot examples:
 

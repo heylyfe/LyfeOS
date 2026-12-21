@@ -82,6 +82,10 @@ SpeechEvent::Cancelled { utterance_id }
 
 Callbacks are synchronous, ordered and non-blocking from Core's perspective; the voice implementation owns worker threads and UI marshalling. Events are `PartialTranscript`, `FinalTranscript`, `ListeningStarted`, `ListeningStopped`, `SpeechStarted`, `SpeechChunk`, `SpeechFinished`, `Cancelled` and `Error`. The UI must expose microphone/speaking activity and a physical stop control. Wake word remains optional; push-to-talk is the fallback.
 
+## Full Access voice boundary
+
+Full Access enablement and acceptance are Settings-only and typed-only. Spoken `turn on full access` does not open the disclaimer, and a final spoken or transcribed `I understand` is rejected and leaves the mode off; the voice adapter must not present speech as Settings consent. A final transcript whose normalized text is `stop full access` disables Full Access immediately, before cancellation, pending-confirmation or model routing, and clears pending actions. Protected actions still require separate confirmation in Full Access. The wake-pill host must receive Core status and call `PillModel::set_full_access`; this contract does not claim that a running Core-to-pill integration exists.
+
 ## Verification required before integration is called complete
 
-English and French final/partial transcripts, accents and technical names; unsupported language rejection; streamed sequence gaps; duplicate finals; cancellation before and during Core execution; barge-in during TTS; ASR/TTS errors; callback backpressure; and proof that no raw audio is retained by Core. Actual ASR/TTS engines, audio devices, latency, WER and Windows behaviour are not implemented or verified by this contract.
+English and French final/partial transcripts, accents and technical names; unsupported language rejection; streamed sequence gaps; duplicate finals; cancellation before and during Core execution; barge-in during TTS; ASR/TTS errors; callback backpressure; and proof that no raw audio is retained by Core. Also verify that spoken enablement and acceptance cannot enable Full Access and that final spoken `stop full access` turns it off immediately. Actual ASR/TTS engines, audio devices, latency, WER and Windows behaviour are not implemented or verified by this contract.

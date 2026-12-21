@@ -526,6 +526,32 @@ fn voice_events_map_to_pill_inputs() {
 }
 
 #[test]
+fn full_access_marker_is_clear_and_does_not_require_a_wake() {
+    let (mut m, t0) = model(PillConfig::default());
+    assert!(m.frame(t0).is_none());
+    m.set_full_access(true);
+    let marker = m.frame(t0).unwrap();
+    assert!(marker.full_access);
+    assert_eq!(marker.state, PillState::Hidden);
+    assert_eq!(marker.shape.width, 40.0);
+    assert_eq!(marker.shape.height, 40.0);
+    assert_eq!(marker.shape.opacity, 1.0);
+    assert_eq!(m.next_wakeup(t0), None);
+    let canvas = paint(&marker, 1.0, &Colors::from_tokens());
+    let center = ((canvas.height / 2) * canvas.width + canvas.width / 2) as usize;
+    assert_eq!(canvas.pixels[center * 4 + 3], 255);
+
+    m.apply(PillInput::Woken, t0 + ms(100));
+    let visible = m.frame(t0 + ms(400)).unwrap();
+    assert!(visible.full_access);
+    assert_eq!(visible.state, PillState::Listening);
+    m.set_full_access(false);
+    assert!(!m.frame(t0 + ms(500)).unwrap().full_access);
+    m.set_enabled(false, t0 + ms(600));
+    assert!(m.frame(t0 + ms(700)).is_none());
+}
+
+#[test]
 fn painter_is_solid_inside_and_clear_outside_at_any_scale() {
     let (mut m, t0) = model(PillConfig::default());
     m.apply(PillInput::Woken, t0);

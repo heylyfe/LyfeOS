@@ -1,7 +1,7 @@
 use std::{
     cmp::Reverse,
     collections::{BTreeSet, BinaryHeap, HashMap},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc, Condvar, Mutex, MutexGuard, OnceLock,
@@ -13,6 +13,7 @@ use std::{
 use serde_json::Value;
 
 use crate::{
+    action_log::UndoRecord,
     cancellation::CancelToken,
     error::{CoreError, Result},
     resource::ResourceSample,
@@ -39,6 +40,107 @@ pub enum ActionClass {
     SettingsChange,
     NetworkChange,
     Launch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActionRisk {
+    Routine,
+    WindowsDefender,
+    WindowsUpdates,
+    SecureBoot,
+    Tpm,
+    Drivers,
+    Store,
+    Xbox,
+    AntiCheat,
+    DeleteOutsideUser,
+    Privileged,
+    Firewall,
+}
+
+impl ActionRisk {
+    pub fn requires_separate_confirmation(self) -> bool {
+        self != Self::Routine
+    }
+
+    pub fn reason(self) -> Option<&'static str> {
+        match self {
+            Self::Routine => None,
+            Self::WindowsDefender => Some("Windows Defender"),
+            Self::WindowsUpdates => Some("Windows Updates"),
+            Self::SecureBoot => Some("Secure Boot"),
+            Self::Tpm => Some("TPM"),
+            Self::Drivers => Some("drivers"),
+            Self::Store => Some("the Microsoft Store"),
+            Self::Xbox => Some("Xbox"),
+            Self::AntiCheat => Some("anti-cheat"),
+            Self::DeleteOutsideUser => Some("deleting outside the user's own folders"),
+            Self::Privileged => Some("admin or privileged actions"),
+            Self::Firewall => Some("network firewall changes"),
+        }
+    }
+
+    pub fn for_setting(key: &str) -> Self {
+        let key = key.to_ascii_lowercase();
+        let normalized = key.replace('-', "_");
+        if normalized.starts_with("windows.defender") {
+            Self::WindowsDefender
+        } else if normalized.starts_with("windows.update") {
+            Self::WindowsUpdates
+        } else if normalized.starts_with("windows.secure_boot")
+            || normalized.starts_with("secureboot")
+        {
+            Self::SecureBoot
+        } else if normalized.starts_with("windows.tpm")
+            || normalized == "tpm"
+            || normalized.starts_with("tpm.")
+        {
+            Self::Tpm
+        } else if key.contains("anti-cheat") || key.contains("anticheat") {
+            Self::AntiCheat
+        } else if key
+            .split(['.', '-', '_'])
+            .any(|segment| matches!(segment, "driver" | "drivers"))
+        {
+            Self::Drivers
+        } else if key
+            .split(['.', '-', '_'])
+            .any(|segment| segment == "store")
+        {
+            Self::Store
+        } else if key
+            .split(['.', '-', '_'])
+            .any(|segment| segment == "xbox")
+        {
+            Self::Xbox
+        } else if key
+            .split(['.', '-', '_'])
+            .any(|segment| segment == "firewall")
+        {
+            Self::Firewall
+        } else if key
+            .split(['.', '-', '_'])
+            .any(|segment| matches!(segment, "admin" | "administrator" | "privileged" | "elevated"))
+        {
+            Self::Privileged
+        } else {
+            Self::Routine
+        }
+    }
+}
+
+pub fn deletion_risk(path: &Path, user_roots: &[PathBuf]) -> ActionRisk {
+    let inside = path.canonicalize().ok().is_some_and(|path| {
+        user_roots
+            .iter()
+            .filter_map(|root| root.canonicalize().ok())
+            .any(|root| path.starts_with(root))
+    });
+    if inside {
+        ActionRisk::Routine
+    } else {
+        ActionRisk::DeleteOutsideUser
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -120,6 +222,7 @@ pub struct ExecutionRecord {
     pub result: ToolResult,
     pub verification: Verification,
     pub duration: Duration,
+    pub undo: Option<UndoRecord>,
 }
 
 pub trait Tool: Send + Sync {
@@ -131,6 +234,25 @@ pub trait Tool: Send + Sync {
         _context: &ToolContext<'_>,
     ) -> Result<()> {
         Ok(())
+    }
+    fn risk(&self) -> ActionRisk {
+        ActionRisk::Routine
+    }
+    fn action_risk(
+        &self,
+        _arguments: &Value,
+        _context: &ToolContext<'_>,
+    ) -> Result<ActionRisk> {
+        Ok(self.risk())
+    }
+    fn undo_action(
+        &self,
+        _arguments: &Value,
+        _result: &ToolResult,
+        _verification: &Verification,
+        _context: &ToolContext<'_>,
+    ) -> Result<Option<UndoRecord>> {
+        Ok(None)
     }
     fn describe_call(&self, arguments: &Value) -> Result<String>;
     fn execute(&self, arguments: &Value, context: &ToolContext<'_>) -> Result<ToolResult>;
@@ -212,7 +334,12 @@ impl PermissionPolicy {
         self.allowed_tools.contains(name)
     }
 
-    fn authorize(&self, definition: &ToolDefinition) -> Result<bool> {
+    fn authorize(
+        &self,
+        definition: &ToolDefinition,
+        risk: ActionRisk,
+        full_access: bool,
+    ) -> Result<bool> {
         if !self.is_tool_allowed(&definition.name) {
             return Err(CoreError::PermissionDenied(format!(
                 "Tool '{}' is disabled by policy",
@@ -239,13 +366,15 @@ impl PermissionPolicy {
                 ))
             }
         }
-        Ok(self.confirm_reads
-            || definition.confirmation == ConfirmationRequirement::Always
-            || definition.action != ActionClass::ReadOnly
-            || matches!(
-                definition.permission,
-                PermissionLevel::Launch | PermissionLevel::Write | PermissionLevel::Destructive
-            ))
+        Ok(risk.requires_separate_confirmation()
+            || self.confirm_reads
+            || (!full_access
+                && (definition.confirmation == ConfirmationRequirement::Always
+                    || definition.action != ActionClass::ReadOnly
+                    || matches!(
+                        definition.permission,
+                        PermissionLevel::Launch | PermissionLevel::Write | PermissionLevel::Destructive
+                    ))))
     }
 }
 
@@ -273,6 +402,7 @@ pub struct PendingAction {
     id: String,
     request_id: String,
     action: ActionRequest,
+    risk: ActionRisk,
     summary: String,
     expires_at: SystemTime,
 }
@@ -297,6 +427,10 @@ impl PendingAction {
         }
     }
 
+    pub fn risk(&self) -> ActionRisk {
+        self.risk
+    }
+
     pub fn summary(&self) -> &str {
         &self.summary
     }
@@ -317,6 +451,7 @@ pub struct ToolRegistry {
     policy: PermissionPolicy,
     confirmation_timeout: Duration,
     execution_timeout: Duration,
+    full_access: bool,
     next_pending: AtomicU64,
 }
 
@@ -327,6 +462,7 @@ impl ToolRegistry {
             policy,
             confirmation_timeout: Duration::from_secs(60),
             execution_timeout: Duration::from_secs(30),
+            full_access: false,
             next_pending: AtomicU64::new(1),
         }
     }
@@ -374,12 +510,22 @@ impl ToolRegistry {
             .tools
             .values()
             .map(|tool| {
-                let definition = tool.definition();
-                let authorization = self.policy.authorize(&definition);
+                let mut definition = tool.definition();
+                let authorization =
+                    self.policy
+                        .authorize(&definition, tool.risk(), self.full_access);
+                let available = authorization.is_ok();
+                if let Some(required) = authorization.as_ref().ok().copied() {
+                    definition.confirmation = if required {
+                        ConfirmationRequirement::Always
+                    } else {
+                        ConfirmationRequirement::Never
+                    };
+                }
                 ToolAvailability {
-                    available: authorization.is_ok(),
-                    unavailable_reason: authorization.err().map(|error| error.to_string()),
                     definition,
+                    available,
+                    unavailable_reason: authorization.err().map(|error| error.to_string()),
                 }
             })
             .collect::<Vec<_>>();
@@ -403,6 +549,10 @@ impl ToolRegistry {
         &mut self.policy
     }
 
+    pub(crate) fn set_full_access(&mut self, enabled: bool) {
+        self.full_access = enabled;
+    }
+
     pub(crate) fn validate_call_arguments(&self, call: &ToolCall) -> Result<()> {
         let tool = self.tool(&call.tool)?;
         validate_object(&call.arguments)?;
@@ -415,11 +565,22 @@ impl ToolRegistry {
         action: ActionRequest,
         summary: String,
     ) -> PendingAction {
+        self.prepare_confirmation_with_risk(request_id, action, summary, ActionRisk::Routine)
+    }
+
+    fn prepare_confirmation_with_risk(
+        &self,
+        request_id: &str,
+        action: ActionRequest,
+        summary: String,
+        risk: ActionRisk,
+    ) -> PendingAction {
         let sequence = self.next_pending.fetch_add(1, Ordering::Relaxed);
         PendingAction {
             id: format!("confirm-{}-{sequence}", std::process::id()),
             request_id: request_id.to_string(),
             action,
+            risk,
             summary,
             expires_at: SystemTime::now() + self.confirmation_timeout,
         }
@@ -435,20 +596,32 @@ impl ToolRegistry {
         self.validate_call_arguments(&call)?;
         let tool = self.tool(&call.tool)?;
         let definition = tool.definition();
-        let confirmation_required = self.policy.authorize(&definition)?;
+        let context = ToolContext {
+            request_id,
+            cancel,
+            allowed_roots: self.policy.allowed_roots(),
+        };
+        let risk = tool.action_risk(&call.arguments, &context)?;
+        let confirmation_required =
+            self.policy
+                .authorize(&definition, risk, self.full_access)?;
         if confirmation_required {
-            let context = ToolContext {
-                request_id,
-                cancel,
-                allowed_roots: self.policy.allowed_roots(),
-            };
             tool.validate_context(&call.arguments, &context)?;
             let summary = tool.describe_call(&call.arguments)?;
-            return Ok(Dispatch::ConfirmationRequired(self.prepare_confirmation(
-                request_id,
-                ActionRequest::Tool(call),
-                summary,
-            )));
+            let summary = match risk.reason() {
+                Some(reason) => format!(
+                    "{summary} Separate explicit confirmation is always required for {reason}."
+                ),
+                None => summary,
+            };
+            return Ok(Dispatch::ConfirmationRequired(
+                self.prepare_confirmation_with_risk(
+                    request_id,
+                    ActionRequest::Tool(call),
+                    summary,
+                    risk,
+                ),
+            ));
         }
         self.execute_validated(tool, &call, request_id, cancel)
             .map(Dispatch::Executed)
@@ -470,7 +643,19 @@ impl ToolRegistry {
         let definition = tool.definition();
         validate_object(&call.arguments)?;
         tool.validate_arguments(&call.arguments)?;
-        self.policy.authorize(&definition)?;
+        let context = ToolContext {
+            request_id: &pending.request_id,
+            cancel,
+            allowed_roots: self.policy.allowed_roots(),
+        };
+        let risk = tool.action_risk(&call.arguments, &context)?;
+        if risk != pending.risk {
+            return Err(CoreError::PermissionDenied(
+                "Action risk changed; a new explicit confirmation is required".to_string(),
+            ));
+        }
+        self.policy
+            .authorize(&definition, risk, self.full_access)?;
         self.execute_validated(tool, call, &pending.request_id, cancel)
     }
 
@@ -490,14 +675,15 @@ impl ToolRegistry {
             cancel: &tool_cancel,
             allowed_roots: self.policy.allowed_roots(),
         };
-        let outcome = (|| -> Result<(ToolResult, Verification)> {
+        let outcome = (|| -> Result<(ToolResult, Verification, Option<UndoRecord>)> {
             tool.validate_context(&call.arguments, &context)?;
             let result = tool.execute(&call.arguments, &context)?;
             let verification = tool.verify(&call.arguments, &result, &context)?;
             if verification.status == VerificationStatus::Failed {
                 return Err(CoreError::VerificationFailed(verification.detail));
             }
-            Ok((result, verification))
+            let undo = tool.undo_action(&call.arguments, &result, &verification, &context)?;
+            Ok((result, verification, undo))
         })();
         watchdog.cancel();
         if cancel.is_cancelled() {
@@ -510,12 +696,13 @@ impl ToolRegistry {
                 self.execution_timeout.as_millis()
             )));
         }
-        let (result, verification) = outcome?;
+        let (result, verification, undo) = outcome?;
         Ok(ExecutionRecord {
             tool: call.tool.clone(),
             result,
             verification,
             duration: started.elapsed(),
+            undo,
         })
     }
 

@@ -13,6 +13,7 @@ pub enum AuditEventKind {
     ModelEscalation,
     MemoryChange,
     ResourceChange,
+    FullAccessChange,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +125,9 @@ impl AuditLog {
                     )),
                     AuditEventKind::ModelEscalation => {
                         Some(format!("Specialist model handoff {outcome}."))
+                    }
+                    AuditEventKind::FullAccessChange => {
+                        Some(format!("Full Access {}: {outcome}.", event.detail))
                     }
                     AuditEventKind::Turn
                     | AuditEventKind::ConfirmationRequested

@@ -3,7 +3,7 @@
 //!
 //!   jarvis-pill-demo                      Windows: shows the real overlay
 //!   jarvis-pill-demo --frames DIR [--scale 1.5]   any OS: writes PPM frames
-//!   add --reduced-motion or --settings PATH to either
+//!   add --reduced-motion, --full-access or --settings PATH to either
 
 use std::time::{Duration, Instant};
 
@@ -131,6 +131,7 @@ fn main() {
     if args.iter().any(|a| a == "--reduced-motion") {
         config.reduced_motion = true;
     }
+    config.full_access = args.iter().any(|a| a == "--full-access");
     println!(
         "pill settings: enabled={} show_over_fullscreen={} reduced_motion={}",
         config.enabled, config.show_over_fullscreen, config.reduced_motion

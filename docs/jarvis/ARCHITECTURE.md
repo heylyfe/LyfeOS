@@ -1,6 +1,6 @@
 # JARVIS Core prototype architecture
 
-Status: isolated owner-authorised prototype on a feature branch. Handoff v3 remains the architecture reference; the Explorer/Monitor/Search product gate is unchanged. The daily-safety branch was checked locally on Linux only; **nothing ran on Windows**, including MSVC cross-checks.
+Status: isolated owner-authorised prototype on a feature branch. Handoff v3 remains the architecture reference; the Explorer/Monitor/Search product gate is unchanged. The Full Access rebase onto the daily-safety and language/memory base was checked locally on Linux only; **nothing ran on Windows**, including MSVC cross-checks. See [Full Access boundaries](FULL-ACCESS.md).
 
 ## Request flow
 
@@ -13,21 +13,24 @@ Text or final transcription
   -> typed argument validation
   -> independent permission policy
   -> canonical path/context validation
-  -> explicit yes for every file/settings/network change and other sensitive action
+  -> generalized ActionRequest/PendingAction confirmation
+  -> explicit yes/no, safe-mode policy, accepted routine Full Access bypass, or protected separate confirmation
   -> structured tool execution
   -> postcondition/result verification
   -> deterministic action response
-  -> bounded context and audit records
+  -> bounded context, audit records and optional Full Access journal
 ```
 
 A model can propose only a tool call, response, or no-op. It cannot execute a tool, grant a permission, approve a confirmation, or supply the action-success response. Tool responses come from `ExecutionRecord` and `Verification`, not model prose. Direct model responses retain `RouteSource::Model` so callers can distinguish them from deterministic action results.
 
 ## Trust and security boundaries
 
-- No shell tool is registered. `PermissionLevel::Destructive` is always denied. Launch and write are disabled by default and always require confirmation.
-- `ActionClass` marks read-only, file-change, settings-change, network-change and launch tools. Every non-read-only class requires confirmation even when its definition says `ConfirmationRequirement::Never`; existing permission policy still applies independently. No production settings/network-changing tool is registered yet; those classes are tested with local scripted doubles.
+- No shell tool is registered. `PermissionLevel::Destructive` is always denied. Launch and write are disabled by default and require confirmation in safe mode.
+- `ActionClass` marks read-only, file-change, settings-change, network-change and launch tools. Every non-read-only class requires confirmation in safe mode even when its definition says `ConfirmationRequirement::Never`; existing permission policy still applies independently. No production settings/network-changing tool is registered yet; those classes are tested with local scripted doubles.
+- Full Access is forced off at every Core startup. Only Settings can open the versioned disclaimer, and exact typed `I understand` enables only routine tool-confirmation bypass for one process. Ordinary/spoken enablement and spoken acceptance are rejected. Existing roots, allowlists, write/launch switches and destructive refusals remain unchanged.
+- `ActionRisk` is trusted tool-trait metadata. Defender, Updates, Secure Boot, TPM, drivers, Store, Xbox, anti-cheat, outside-user deletion, privileged actions and firewall changes always require separate confirmation, including in Full Access. Manual memory, resource and standby commands retain the daily-safety confirmation path.
 - One pending action accepts an explicit typed or final-transcript `yes`/`no` (`oui`/`non` in French). Other input returns `ConfirmationPending` without executing it. Manual memory and resource commands use this same path; automatic pressure eviction and emergency stop remain immediate.
-- Pending approvals have IDs and expiry, are consumed once, and revalidate current policy, arguments, path scope and target state. A failed approval is not blindly retried.
+- Pending approvals have IDs and expiry, are consumed once, and revalidate current policy, arguments, path scope, target state and tool risk. A failed approval is not blindly retried.
 - Paths must be absolute, contain no parent-directory components or controls, and resolve inside an explicitly allowed canonical root. Symbolic links and Windows reparse points are rejected. New targets must not already exist.
 - Disabled tools are denied before path-context probing. Allowed path tools validate context before confirmation and again during execution.
 - Model JSON has a 16 KiB limit, strict fields and typed per-tool arguments. Unknown tools, extra fields, invalid limits and malformed containers are rejected.
@@ -35,6 +38,7 @@ A model can propose only a tool call, response, or no-op. It cannot execute a to
 - Search results and other external content are data, not instructions. Tool results are not automatically added to model context or activated.
 - Launch receipts are `Unverified`: shell acceptance is not proof of a window/process postcondition. Monitor sensor accuracy is also not independently verified.
 - Conversation context is bounded to 32 messages/32 KiB and is not persisted. Audit history is bounded to 256 events and records categories rather than raw user input, memory text, or tool arguments. `:actions` and `what did you just do` format up to 20 recent action outcomes, newest first, without raw queries, arguments or memory text. Persistent memory is a separate explicit-opt-in store, never an automatic conversation log.
+- Full Access additionally appends plain-language outcomes and structured undo metadata to an explicit local JSONL journal. Its newest 20 entries are shown while Full Access is active or when no newer audit actions exist; newer safe-mode audit actions remain visible after stop or restart, and the daily-safety audit view is otherwise unchanged. Log failure turns Full Access off and reports uncertain side effects. Undo examines only the latest entry and currently removes only a revalidated, still-empty JARVIS-created folder.
 - Tool cancellation is cooperative and bounded by a shared-scheduler watchdog with a 30-second default timeout. Parent cancellation remains distinct from timeout. Late results are verified but return an explicit uncertain-timeout error because side effects may have committed. Cancellation is not rollback.
 - Real inference HTTP timeout, cancellation, malformed responses, post-response errors and detected crashes all enter bounded direct-child cleanup. Confirmed kill/wait success reconciles provider and manager state. Cleanup failure is explicit, retains cleanup-pending usage as unavailable, blocks specialist tool dispatch and fallback, and remains retryable. There is no descendant/process-tree guarantee after an OS cleanup failure.
 - The real provider accepts only loopback connections, reads a user-supplied API-key file, verifies server health/model identity/context, disables web UI/agent/built-in tools, and rejects native model tool calls. Its constrained JSON proposal still passes through Core's independent intent parser and policy broker.
@@ -51,13 +55,15 @@ A model can propose only a tool call, response, or no-op. It cannot execute a to
 | `llama_server.rs`, `llama_server/schema.rs`, `llama_server/streaming.rs` | Isolated real `llama-server` lifecycle, authenticated loopback HTTP, fail-closed type-first GBNF/Legacy constraints, optional SSE timing and inference telemetry |
 | `diagnostics.rs` | Explicit Linux/Windows child process memory and CPU-time sampling |
 | `resource.rs` | Manual telemetry samples, pressure/hysteresis state machine and active budgets |
-| `tool.rs` | Action classes, tool definitions, policy availability, generalized pending actions, dispatch and cooperative watchdog |
+| `tool.rs` | Action classes and risks, tool definitions, policy availability, generalized pending actions, undo metadata, dispatch and cooperative watchdog |
 | `tools.rs` | Scoped file tools and Search/Monitor/launcher tool adapters |
 | `security.rs` | Canonical root/link validation and display-only Windows path normalization |
-| `core.rs` | Lifecycle, primary/specialist orchestration, bounded handoff/fallback, confirmation answers, response generation, status and emergency stop |
+| `core.rs` | Lifecycle, orchestration, generalized confirmation answers, Full Access acceptance/stop/undo, response generation, status and emergency stop |
 | `audit.rs` | Bounded structured diagnostics and privacy-safe recent-action formatting |
+| `full_access.rs` | Versioned disclaimer acceptance and per-process enable state |
+| `action_log.rs` | Append-only persistent journal, bounded recent view and structured undo records |
 | `voice.rs` | Streaming ASR/TTS traits and final-transcript entry point, including explicit confirmation answers |
-| `main.rs` | Interactive and one-shot text client, `:actions`, and optional real CPU inference |
+| `main.rs` | Interactive and one-shot text client, `:actions`, text Settings commands and optional real CPU inference |
 | `bin/jarvis-bench.rs` | Scripted/deterministic latency/RSS harness |
 | `bin/jarvis-inference-bench.rs` | Real user-supplied server/GGUF load, token, context, RAM and CPU harness |
 
