@@ -1,8 +1,8 @@
 #![allow(unsafe_code)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-use super::{colorref, fonts, Metrics, UiTheme};
-use crate::Rgb;
+use super::{colorref, fonts, shiori_layout, Metrics, Rect as UiRect, UiTheme};
+use crate::{Rgb, TokenSet};
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
@@ -214,7 +214,13 @@ pub fn static_colors(brushes: &Brushes, hdc: gdi::HDC, raised: bool, muted: bool
     brush
 }
 
-pub fn draw_button(item: &controls::DRAWITEMSTRUCT, brushes: &Brushes, dpi: u32, primary: bool) {
+pub fn draw_button(
+    item: &controls::DRAWITEMSTRUCT,
+    brushes: &Brushes,
+    dpi: u32,
+    primary: bool,
+    active: bool,
+) {
     let theme = brushes.theme();
     let metrics = Metrics::standard();
     let dpi = dpi.max(96);
@@ -228,17 +234,19 @@ pub fn draw_button(item: &controls::DRAWITEMSTRUCT, brushes: &Brushes, dpi: u32,
         (theme.accent_fill, theme.accent_text, theme.accent_fill)
     } else {
         (
-            if pressed {
+            if pressed && !active {
                 theme.surface
             } else {
                 theme.surface_raised
             },
             if disabled {
                 theme.text_muted
+            } else if active {
+                theme.accent
             } else {
                 theme.text
             },
-            theme.border,
+            if active { theme.accent } else { theme.border },
         )
     };
     let radius = scale(metrics.radius);
@@ -263,20 +271,58 @@ pub fn draw_button(item: &controls::DRAWITEMSTRUCT, brushes: &Brushes, dpi: u32,
 
         let mut label = [0u16; 256];
         let length = ui::GetWindowTextW(item.hwndItem, label.as_mut_ptr(), label.len() as i32);
+        let mut measure = foundation::RECT::default();
+        gdi::DrawTextW(
+            item.hDC,
+            label.as_ptr(),
+            length,
+            &mut measure,
+            gdi::DT_SINGLELINE | gdi::DT_CALCRECT,
+        );
         let mut text_rect = rectangle;
+        let mut format = gdi::DT_CENTER | gdi::DT_VCENTER | gdi::DT_SINGLELINE;
+        if active && !primary {
+            let layout = shiori_layout(
+                UiRect {
+                    left: rectangle.left,
+                    top: rectangle.top,
+                    right: rectangle.right,
+                    bottom: rectangle.bottom,
+                },
+                measure.right - measure.left,
+                measure.bottom - measure.top,
+                dpi,
+            );
+            if let Some(ribbon) = layout.ribbon {
+                let rose = TokenSet::embedded()
+                    .palette_color("rose")
+                    .unwrap_or(theme.accent);
+                fill_rect(
+                    item.hDC,
+                    &foundation::RECT {
+                        left: ribbon.left,
+                        top: ribbon.top,
+                        right: ribbon.right,
+                        bottom: ribbon.bottom,
+                    },
+                    rose,
+                );
+                text_rect = foundation::RECT {
+                    left: layout.text.left,
+                    top: layout.text.top,
+                    right: layout.text.right,
+                    bottom: layout.text.bottom,
+                };
+                format = gdi::DT_LEFT | gdi::DT_VCENTER | gdi::DT_SINGLELINE;
+            }
+        }
         if pressed {
             text_rect.top += scale(1);
             text_rect.bottom += scale(1);
         }
         gdi::SetBkMode(item.hDC, gdi::TRANSPARENT as i32);
         gdi::SetTextColor(item.hDC, colorref(text));
-        gdi::DrawTextW(
-            item.hDC,
-            label.as_ptr(),
-            length,
-            &mut text_rect,
-            gdi::DT_CENTER | gdi::DT_VCENTER | gdi::DT_SINGLELINE,
-        );
+        gdi::DrawTextW(item.hDC, label.as_ptr(), length, &mut text_rect, format);
 
         if focused {
             let width = scale(metrics.focus_width.max(2)).max(2);

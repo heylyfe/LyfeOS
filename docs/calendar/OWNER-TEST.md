@@ -23,7 +23,7 @@ cargo build --locked --release --manifest-path apps/calendar/Cargo.toml
 3. Import a daily 01:30 `America/New_York` event across March 7–10, 2026. Expected: 01:30 local remains constant while the UTC offset changes after DST.
 4. With Setup's existing per-user `LyfeOS.Notifications` AUMID registered, create an event two minutes ahead and run `event reminder <UID> 1`. Expected: one reminder while Calendar is open and no duplicate after restart. Close Calendar before another reminder; expected limitation: nothing fires while closed.
 5. Open Launcher and inspect today's event. Expected: activation opens Calendar's stable Setup `launch.exe`, not the ICS file. An alarm result opens Clock instead.
-6. Test 100%/200% DPI and light/dark/high contrast. Expected: readable solid agendas, themed command/output controls, visible focus, no clipping, glass, blur, or animation.
+6. Test 100%/200% DPI and light/dark/high contrast. Expected: readable solid agendas, themed command/output controls, visible focus, one shiori on the active Today/Week/Month button without covered text, and no clipping, glass, blur, or animation.
 
 ## Cleanup
 

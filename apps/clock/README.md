@@ -13,7 +13,7 @@ cargo build --locked --release --manifest-path apps/clock/Cargo.toml
 
 `setup-component.json` installs `clock.exe` as the independent per-user `clock` component with no optional shell features.
 
-The window provides Timer 5m, Watch start/pause, Alarm +5m, Status, World clocks, and a command field. It refreshes functional status once per second only while running.
+The window provides Timer 5m, Watch start/pause, Alarm +5m, Status, World clocks, and a command field. Status is the default active view and World clocks can be selected instead; their owner-draw button carries the non-overlapping shiori. It refreshes functional status once per second only while running.
 
 ```text
 timer start 1h30m tea

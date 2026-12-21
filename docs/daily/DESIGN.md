@@ -31,13 +31,13 @@ Existing data is deliberately **not migrated**:
 
 The evaluator also retains offline length, mass, temperature, time, data, speed, and volume conversions; currency conversion remains unavailable. Typed `convert <category> <value> <from> <to>` commands use the same session and history as keypad expressions.
 
-The Win32 front-end has a five-column keypad, 25 Standard keys and ten Scientific keys. Keys are 52 px at 96 DPI and never below 48 px. The display uses a 28 px font. Owner-draw buttons use `BS_OWNERDRAW` and `WM_DRAWITEM`, `UiTheme` surface/border colors, an 8 px radius, accent fill for `=`, and a scaled focus ring of at least 2 px. Keyboard input calls the same session methods as button input. History is session-only; memory is session-only.
+The Win32 front-end has a five-column keypad, 25 Standard keys and ten Scientific keys. Keys are 52 px at 96 DPI and never below 48 px. The display uses a 28 px font. Owner-draw buttons use `BS_OWNERDRAW` and `WM_DRAWITEM`, `UiTheme` surface/border colors, an 8 px radius, accent fill for `=`, and a scaled focus ring of at least 2 px. The mode button carries the rose shiori, positioned by `shiori_layout` so it never covers the label. Keyboard input calls the same session methods as button input. History is session-only; memory is session-only.
 
 ## 3. Clock
 
 Existing absolute-deadline timers, one stopwatch, and one-shot alarms are unchanged. `world_clock.rs` adds a strict, bounded JSON store with at most 16 IANA zones. Defaults are UTC, Asia/Tokyo, and America/New_York. Zone offsets come from `chrono-tz`; no network time service is used.
 
-The window exposes quick actions and the full command syntax. It refreshes functional status once per second only while open. `Daily::tick_clock` delivers only timers/alarms through `notifications-core`; it does not tick calendar reminders. Nothing fires while Clock is closed. Overdue unfinished items are submitted on the next launch, and the existing crash-window duplicate limitation remains.
+The window exposes quick actions and the full command syntax. Status is the default active view; choosing World clocks moves the non-overlapping shiori to that view. It refreshes functional status once per second only while open. `Daily::tick_clock` delivers only timers/alarms through `notifications-core`; it does not tick calendar reminders. Nothing fires while Clock is closed. Overdue unfinished items are submitted on the next launch, and the existing crash-window duplicate limitation remains.
 
 ## 4. Notes
 
@@ -47,13 +47,13 @@ Files stay plain UTF-8 Markdown in the existing Notepad-compatible vault. No not
 
 ## 5. Calendar
 
-The existing event model, plain one-file-per-event ICS store, strict ICS subset, recurrence/DST rules, and month/week/day text agendas are unchanged. There is no graphical month grid and no event database.
+The existing event model, plain one-file-per-event ICS store, strict ICS subset, recurrence/DST rules, and month/week/day text agendas are unchanged. There is no graphical month grid and no event database. Today, Week, and Month are exclusive active views, with the shiori moving between their owner-draw buttons.
 
 `Daily::tick_calendar` delivers only event reminders, at most once per minute while Calendar runs. Clock alarms and calendar reminders therefore have independent owners. Nothing fires while Calendar is closed; failed deliveries remain pending and the existing crash-window duplicate limitation remains.
 
 ## 6. Shared native look
 
-`design_tokens::ui::UiTheme` supplies all color roles and `Metrics` supplies DPI-scaled values. The opt-in Win32 helper reads high contrast and the per-user `AppsUseLightTheme` value read-only, defaulting to dark when unknown. It provides themed brushes, Yu Gothic UI fonts, owner-draw drawing, and original geometric Calculator/Clock/Notes/Calendar icons generated in memory.
+`design_tokens::ui::UiTheme` supplies all color roles and `Metrics` supplies DPI-scaled values. The opt-in Win32 helper reads high contrast and the per-user `AppsUseLightTheme` value read-only, defaulting to dark when unknown. It provides themed brushes, Yu Gothic UI fonts, owner-draw drawing with the upstream rose shiori/non-overlap layout for active views, and original geometric Calculator/Clock/Notes/Calendar icons generated in memory.
 
 All surfaces are solid. There is no glass, blur, transparency effect, gradient, shader, decorative animation, third-party icon asset, or binary in Git. Theme changes invalidate and repaint existing windows. Physical Narrator, focus, high-contrast, and 100%/200% DPI checks remain owner steps.
 
@@ -75,7 +75,7 @@ No new third-party package family is introduced. The apps reuse the existing exa
 
 ## 9. Verification and owner steps
 
-Linux checks cover formatting, Clippy with warnings denied, core/app/Launcher tests, and Setup fragment validation. Current suites include 52 `daily-core` tests, 20 Launcher tests (19 with no default features), one CLI integration test per new app, 28 design-token tests, and 37 Setup tests. MSVC commands are compile/lint checks only. The full design-token crate retains its documented pre-existing `TokenSet::from_str` Clippy lint and formatting differences in four untouched files; the changed token files are rustfmt-clean, and MSVC Clippy passes when only that legacy lint is allowed.
+Linux checks cover formatting, Clippy with warnings denied, core/app/Launcher tests, and Setup fragment validation. Current suites include 52 `daily-core` tests, 20 Launcher tests (19 with no default features), one CLI integration test per new app, 30 design-token tests, and 37 Setup tests. MSVC commands are compile/lint checks only. The full design-token crate retains its documented pre-existing `TokenSet::from_str` Clippy lint and formatting differences in four untouched files; the changed token files are rustfmt-clean, and MSVC Clippy passes when only that legacy lint is allowed.
 
 Manual PC procedures are separated per app:
 

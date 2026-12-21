@@ -31,6 +31,7 @@ struct State {
     run: foundation::HWND,
     output: foundation::HWND,
     display: foundation::HWND,
+    active_button: i32,
     buttons: [foundation::HWND; 6],
     brushes: Brushes,
     font: gdi::HFONT,
@@ -63,6 +64,7 @@ impl State {
             run: win32::button(hwnd, IDC_RUN, "Run", 0, 0, 1, 1),
             output: win32::edit(hwnd, IDC_OUTPUT, "", 0, 0, 1, 1, true, true),
             display: win32::static_control(hwnd, IDC_DISPLAY, "Stopwatch", 0, 0, 1, 1),
+            active_button: IDC_STATUS,
             buttons: [
                 win32::button(hwnd, IDC_TIMER, "Timer 5m", 0, 0, 1, 1),
                 win32::button(hwnd, IDC_WATCH_START, "Watch start", 0, 0, 1, 1),
@@ -103,10 +105,19 @@ impl State {
             .map_err(|error| error.to_string())
             .and_then(|command| {
                 let now = daily_core::time::system_now();
-                match self.app.as_mut() {
+                let active = match &command {
+                    Command::WorldList => Some(IDC_WORLD),
+                    Command::Status => Some(IDC_STATUS),
+                    _ => None,
+                };
+                let result = match self.app.as_mut() {
                     Some(app) => crate::execute(app, command, now),
                     None => Err(self.notice.clone()),
+                };
+                if let Some(id) = active {
+                    self.active_button = id;
                 }
+                result
             });
         match result {
             Ok(response) => {
@@ -115,6 +126,7 @@ impl State {
             }
             Err(error) => self.notice = error,
         }
+        win32::invalidate_tree(hwnd);
         self.refresh_output(hwnd);
     }
 
@@ -294,7 +306,11 @@ unsafe extern "system" fn window_proc(
                         .saturating_add(300_000);
                     state.run_line(hwnd, &format!("alarm add @{deadline} Quick alarm"));
                 }
-                IDC_STATUS => state.refresh_output(hwnd),
+                IDC_STATUS => {
+                    state.active_button = IDC_STATUS;
+                    win32::invalidate_tree(hwnd);
+                    state.refresh_output(hwnd);
+                }
                 IDC_WORLD => state.run_line(hwnd, "world list"),
                 _ => {}
             }
@@ -310,6 +326,7 @@ unsafe extern "system" fn window_proc(
                 &state.brushes,
                 hidpi::GetDpiForWindow(hwnd),
                 item.CtlID as i32 == IDC_RUN,
+                item.CtlID as i32 == state.active_button,
             );
             1
         }

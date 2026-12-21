@@ -511,7 +511,13 @@ unsafe extern "system" fn window_proc(
                 IDC_KEY_BASE + index as i32 == item.CtlID as i32
                     && matches!(button.definition.action, Action::Equals)
             });
-            win32::draw_button(item, &state.brushes, hidpi::GetDpiForWindow(hwnd), primary);
+            win32::draw_button(
+                item,
+                &state.brushes,
+                hidpi::GetDpiForWindow(hwnd),
+                primary,
+                item.CtlID as i32 == IDC_MODE,
+            );
             1
         }
         ui::WM_CTLCOLORSTATIC => {

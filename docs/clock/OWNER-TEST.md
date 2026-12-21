@@ -23,7 +23,7 @@ Run manually as a normal user. Back up real data and use only unique test labels
 3. Choose **Watch start**, wait briefly, **Watch pause**, and read the display. Restart Clock; expected: the accumulated value remains. Test `stopwatch reset`.
 4. With Setup's existing per-user `LyfeOS.Notifications` AUMID registered, choose **Alarm +5m** or create a two-minute test alarm. Expected: one Notifications-core alarm while Clock remains open and no duplicate after restart. If registration is absent, mark toast steps blocked rather than passed.
 5. Choose **World clocks**. Expected: UTC, Asia/Tokyo, and America/New_York with correct current offsets. Run `world add Europe/London`, restart, and verify it persists in `world-clocks.json`. Run `world remove Europe/London` and verify it disappears. Test an invalid zone; expected: a visible error and no file change.
-6. At 100%/200% DPI and in light/dark/high contrast, check every button, the command field, output, focus ring, and original icon. Expected: readable solid surfaces and no clipping, glass, blur, or animation.
+6. At 100%/200% DPI and in light/dark/high contrast, check every button, the command field, output, focus ring, and original icon. Expected: readable solid surfaces, the shiori on Status or World clocks according to the active view without covering text, and no clipping, glass, blur, or animation.
 
 ## Cleanup
 

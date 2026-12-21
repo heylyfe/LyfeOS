@@ -27,7 +27,7 @@ Expected: one Calculator window and its original generated icon, no admin/networ
 ## Appearance and cleanup
 
 1. At 100% and 200% DPI, resize to the minimum and a large window. Expected: every key is at least 48 px after scaling, the display remains readable, history remains visible, and nothing clips.
-2. Switch Windows app mode between light and dark, then enable and disable high contrast. Expected: solid themed surfaces, readable text, visible borders/focus, accent `=` button, and no white system boxes on dark surfaces or blur.
+2. Switch Windows app mode between light and dark, then enable and disable high contrast. Expected: solid themed surfaces, readable text, visible borders/focus, accent `=` button, a rose shiori on the mode button that never covers its label, and no white system boxes on dark surfaces or blur.
 3. Record any Narrator control names or keyboard issues; no accessibility result is pre-claimed.
 4. Close Calculator. There is no app data to roll back. Remove the owner-built executable using the normal per-user module cleanup.
 

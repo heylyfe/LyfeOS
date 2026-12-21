@@ -550,6 +550,7 @@ unsafe extern "system" fn window_proc(
                 &state.common().brushes,
                 hidpi::GetDpiForWindow(hwnd),
                 primary,
+                false,
             );
             1
         }

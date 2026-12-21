@@ -13,7 +13,7 @@ cargo build --locked --release --manifest-path apps/calendar/Cargo.toml
 
 `setup-component.json` installs `calendar.exe` as the independent per-user `calendar` component with no optional shell features.
 
-The window provides Today, current Week, current Month, Add event, Import ICS, Export ICS, and a command field. Month/week views are text agendas, not a graphical grid.
+The window provides Today, current Week, current Month, Add event, Import ICS, Export ICS, and a command field. Month/week views are text agendas, not a graphical grid. The active Today/Week/Month button carries the non-overlapping shiori.
 
 ```text
 calendar today

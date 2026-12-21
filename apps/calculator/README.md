@@ -20,7 +20,7 @@ cargo build --locked --release --manifest-path apps/calculator/Cargo.toml
 - Scientific mode adds sin, cos, tan, sqrt, power, pi, e, ln, exp, and abs keys. Functions use radians.
 - Type expressions directly, including function names. Enter or `=` evaluates, Backspace deletes, Esc or Delete clears, and F2 switches mode. Tab reaches the keypad and history; arrow keys select history entries to recall them.
 - Type `convert <category> <value> <from> <to>` and press Enter for offline length, mass, temperature, time, data, speed, or volume conversions. Conversion results use the same session history; currency conversion is unavailable.
-- Keys are 52 px at 96 DPI (never below 48 px), with an 8 px radius and a 2 px focus ring. `=` uses the accent fill.
+- Keys are 52 px at 96 DPI (never below 48 px), with an 8 px radius and a 2 px focus ring. `=` uses the accent fill; the mode button carries a rose shiori that never covers its label.
 
 Percent is postfix division by 100: `50%` is `0.5` and `200+10%` is `200.1`; it is not a contextual “percent of the left operand” calculator. Standard arithmetic is exact within `rust_decimal` range; Scientific functions are approximate.
 

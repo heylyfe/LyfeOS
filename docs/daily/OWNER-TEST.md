@@ -27,6 +27,6 @@ Then perform these shared Setup and Launcher checks manually as a normal user. U
 
 ## Appearance and rollback
 
-Test light/dark/high contrast and 100%/200% DPI across all four apps and Launcher. Expected: shared `UiTheme` colors, solid surfaces, original icons, readable text, visible focus, no glass/blur/animation, and no clipped controls. Record actual Narrator and keyboard behavior; no result is pre-claimed.
+Test light/dark/high contrast and 100%/200% DPI across all four apps and Launcher. Expected: shared `UiTheme` colors, solid surfaces, original icons, readable text, visible focus, the active-view shiori without covered labels, no glass/blur/animation, and no clipped controls. Record actual Narrator and keyboard behavior; no result is pre-claimed.
 
 Close all four apps and Launcher. Uninstall the test components through Setup and restore only the backed-up test data. Verify existing notes, events, timers, and alarms were not deleted by the split. Record commit, Windows build, PC hardware, steps run/not run, exact failures, and cleanup confirmation. Unrun steps remain **not verified**.
