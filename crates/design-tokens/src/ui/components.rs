@@ -7,6 +7,8 @@ pub enum IconKind {
     Clock,
     Notes,
     Calendar,
+    /// Two sliders: Helper and Control Centre.
+    Controls,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

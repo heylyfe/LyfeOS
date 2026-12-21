@@ -20,7 +20,7 @@ pub use summary::*;
 pub use usage::*;
 
 #[cfg(windows)]
-pub use windows::{WindowsDiagnostics, WindowsPingProbe};
+pub use windows::{connection, WindowsDiagnostics, WindowsPingProbe};
 
 pub trait NetworkDiagnostics {
     fn sample(&mut self) -> Result<Snapshot, DiagnosticError>;

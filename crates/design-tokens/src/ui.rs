@@ -56,6 +56,14 @@ pub struct UiTheme {
     pub danger: Rgb,
 }
 
+/// The theme saved in the shared LyfeOS settings file, or `None` to follow
+/// Windows (also when the file is missing or unreadable).
+pub fn saved_theme(settings_json: &str) -> Option<&'static str> {
+    let json: serde_json::Value = serde_json::from_str(settings_json).ok()?;
+    let saved = json["values"]["appearance.theme"]["value"].as_str()?;
+    THEME_NAMES.into_iter().find(|name| *name == saved)
+}
+
 impl UiTheme {
     /// Theme by name; unknown names get `dark`, the LyfeOS default.
     pub fn named(name: &str) -> Self {

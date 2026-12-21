@@ -9,7 +9,7 @@ mod performance;
 use windows::core::Error;
 
 use crate::{
-    CollectionIssue, DiagnosticError, DnsProbe, MeteredStatus, NetworkDiagnostics, Snapshot,
+    Adapter, CollectionIssue, Connectivity, DiagnosticError, DnsProbe, MeteredStatus, NetworkDiagnostics, Snapshot,
 };
 
 use performance::PerformanceCounters;
@@ -41,6 +41,12 @@ impl WindowsDiagnostics {
             performance: PerformanceCounters::new(),
         })
     }
+}
+
+/// Adapters and Windows' own view of the connection. Unlike
+/// [`NetworkDiagnostics::sample`] this sends nothing on the network.
+pub fn connection() -> Result<(Vec<Adapter>, Connectivity), DiagnosticError> {
+    Ok((adapters::collect()?, connectivity::collect()?))
 }
 
 impl Default for WindowsDiagnostics {

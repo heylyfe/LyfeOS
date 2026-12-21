@@ -26,6 +26,8 @@ pub fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(Some(0)).collect()
 }
 
+/// Windows high contrast first, then the theme chosen in LyfeOS settings, then
+/// Windows light or dark.
 pub fn system_theme() -> UiTheme {
     unsafe {
         let mut contrast: accessibility::HIGHCONTRASTW = zeroed();
@@ -40,6 +42,12 @@ pub fn system_theme() -> UiTheme {
         {
             return UiTheme::high_contrast();
         }
+    }
+    let saved = std::env::var_os("LOCALAPPDATA")
+        .map(|folder| std::path::Path::new(&folder).join("LyfeOS\\Settings\\config.json"))
+        .and_then(|path| std::fs::read_to_string(path).ok());
+    if let Some(name) = saved.as_deref().and_then(super::saved_theme) {
+        return UiTheme::named(name);
     }
     if apps_use_light_theme() {
         UiTheme::light()
@@ -1265,6 +1273,14 @@ fn create_icon_for_theme(kind: IconKind, theme: UiTheme) -> ui::HICON {
                 for x in [10, 16, 22] {
                     image.rect(x - 1, y - 1, x + 2, y + 2, theme.accent);
                 }
+            }
+        }
+        IconKind::Controls => {
+            image.rect(3, 3, 29, 29, theme.accent_fill);
+            for (y, knob) in [(11, 20), (21, 12)] {
+                image.rect(7, y - 1, 25, y + 1, theme.accent_text);
+                image.circle(knob, y, 4, theme.accent_text);
+                image.circle(knob, y, 2, theme.accent_fill);
             }
         }
     }
