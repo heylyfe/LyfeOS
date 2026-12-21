@@ -1,0 +1,312 @@
+use launcher_core::catalog::installed_apps;
+use launcher_core::config::{Config, Hotkey, MOD_ALT, MOD_CONTROL, VK_SPACE};
+use launcher_core::fuzzy::score_item;
+use launcher_core::icon::icon;
+use launcher_core::{Item, ItemKind, Launcher, RankedItem, RecentStore, SearchProvider};
+use std::cell::Cell;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use tempfile::TempDir;
+
+fn item(id: &str, title: &str, path: &Path) -> Item {
+    Item::new(
+        id,
+        title,
+        format!("{title} subtitle"),
+        ItemKind::WindowsApp,
+        path.to_path_buf(),
+    )
+}
+
+struct FakeSearch {
+    apps: Vec<Item>,
+    hits: Vec<RankedItem>,
+    include_files: Rc<Cell<bool>>,
+}
+
+impl SearchProvider for FakeSearch {
+    fn apps(&mut self) -> Vec<Item> {
+        self.apps.clone()
+    }
+
+    fn search(&mut self, _query: &str, _limit: usize, include_files: bool) -> Vec<RankedItem> {
+        self.include_files.set(include_files);
+        self.hits.clone()
+    }
+}
+
+fn write_setup_app(root: &Path, id: &str, release: char) -> PathBuf {
+    let app = root.join(id);
+    let release_id = release.to_string().repeat(64);
+    let exe = app
+        .join("releases")
+        .join(release_id)
+        .join("payload")
+        .join("bin")
+        .join(format!("{id}.exe"));
+    fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    fs::write(&exe, b"app").unwrap();
+    fs::write(app.join("launch.exe"), b"stable").unwrap();
+    fs::write(
+        app.join("launch.json"),
+        format!("{{\"exe\":\"bin/{id}.exe\"}}"),
+    )
+    .unwrap();
+    fs::write(
+        app.join("current.json"),
+        format!(
+            "{{\"format\":\"app-current-v1\",\"release\":\"{}\"}}",
+            release.to_string().repeat(64)
+        ),
+    )
+    .unwrap();
+    app
+}
+
+#[test]
+fn default_hotkey_is_ctrl_space_and_reserved_search_hotkeys_are_refused() {
+    let config = Config::default().normalized().unwrap();
+    assert_eq!(config.hotkey, "Ctrl+Space");
+    let hotkey = Hotkey::parse("control + space").unwrap();
+    assert_eq!(hotkey.modifiers, MOD_CONTROL);
+    assert_eq!(hotkey.key, VK_SPACE);
+    assert_eq!(hotkey.label(), "Ctrl+Space");
+    assert!(Hotkey::parse("Alt+Space").is_err());
+    assert!(Hotkey::parse("Ctrl+Alt+Space").is_err());
+    assert!(Hotkey::parse("Space").is_err());
+    assert!(Hotkey::parse("Ctrl+Shift+Alt+K").is_ok());
+    assert!(Hotkey::parse("Ctrl+Ctrl+K").is_err());
+    assert!(Hotkey::parse("Ctrl+K+L").is_err());
+    assert_eq!(Hotkey::parse("Alt+F6").unwrap().modifiers, MOD_ALT);
+}
+
+#[test]
+fn config_is_bounded_and_unknown_fields_are_refused() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("config.json");
+    fs::write(
+        &path,
+        r#"{"hotkey":"Alt+K","recent_limit":900,"result_limit":0,"grid_limit":0,"scan_budget_ms":1}"#,
+    )
+    .unwrap();
+    let config = Config::load(&path).unwrap();
+    assert_eq!(config.hotkey, "Alt+K");
+    assert_eq!(config.recent_limit, 32);
+    assert_eq!(config.result_limit, 1);
+    assert_eq!(config.grid_limit, 1);
+    assert_eq!(config.scan_budget_ms, 50);
+    fs::write(&path, r#"{"telemetry":true}"#).unwrap();
+    assert!(Config::load(&path).is_err());
+    fs::write(&path, vec![b' '; 16_385]).unwrap();
+    assert!(Config::load(&path).is_err());
+    assert_eq!(
+        Config::load(&dir.path().join("missing.json")).unwrap(),
+        Config::default()
+    );
+}
+
+#[test]
+fn fuzzy_matching_supports_subsequences_keywords_and_exact_ranking() {
+    let launcher = item("launcher", "Launcher", Path::new("launcher.exe"))
+        .with_keywords(vec!["start".to_string(), "apps".to_string()]);
+    let exact = item("exact", "launch", Path::new("exact.exe"));
+    assert!(score_item(&launcher, "lchr").is_some());
+    assert!(score_item(&launcher, "start apps").is_some());
+    assert!(score_item(&launcher, "missing").is_none());
+    assert!(score_item(&exact, "launch").unwrap() > score_item(&launcher, "launch").unwrap());
+}
+
+#[test]
+fn setup_discovery_uses_stable_launcher_and_classifies_special_apps() {
+    let dir = TempDir::new().unwrap();
+    let jarvis = write_setup_app(dir.path(), "jarvis", 'a');
+    write_setup_app(dir.path(), "workspaces", 'b');
+    write_setup_app(dir.path(), "explorer", 'c');
+    fs::create_dir_all(dir.path().join("broken")).unwrap();
+    fs::write(dir.path().join("broken/launch.exe"), b"broken").unwrap();
+    fs::create_dir_all(dir.path().join("INVALID")).unwrap();
+
+    let items = installed_apps(dir.path());
+    assert_eq!(items.len(), 3);
+    let jarvis_item = items
+        .iter()
+        .find(|item| item.id == "lyfeos:jarvis")
+        .unwrap();
+    assert_eq!(jarvis_item.title, "JARVIS");
+    assert_eq!(jarvis_item.kind, ItemKind::Jarvis);
+    assert_eq!(jarvis_item.target.path(), jarvis.join("launch.exe"));
+    assert!(items.iter().any(|item| item.kind == ItemKind::Workspace));
+
+    write_setup_app(dir.path(), "jarvis", 'd');
+    let resolved = setup_launcher::resolve(&jarvis).unwrap();
+    assert!(resolved.to_string_lossy().contains(&"d".repeat(64)));
+    let after_update = installed_apps(dir.path());
+    assert_eq!(
+        after_update
+            .iter()
+            .find(|item| item.id == "lyfeos:jarvis")
+            .unwrap()
+            .target
+            .path(),
+        jarvis.join("launch.exe")
+    );
+}
+
+#[test]
+fn recents_are_persistent_bounded_and_deduplicated() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("recents.json");
+    let first = item("one", "One", Path::new("one.exe"));
+    let second = item("two", "Two", Path::new("two.exe"));
+    let third = item("three", "Three", Path::new("three.exe"));
+    let mut store = RecentStore::load(path.clone(), 2);
+    store.record(&first).unwrap();
+    store.record(&second).unwrap();
+    store.record(&first).unwrap();
+    store.record(&third).unwrap();
+    assert_eq!(
+        store
+            .items()
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect::<Vec<_>>(),
+        ["three", "one"]
+    );
+
+    let loaded = RecentStore::load(path.clone(), 2);
+    assert_eq!(loaded.items(), store.items());
+    fs::write(&path, b"not json").unwrap();
+    assert!(RecentStore::load(path.clone(), 2).items().is_empty());
+    fs::write(&path, vec![b' '; 65_537]).unwrap();
+    assert!(RecentStore::load(path, 2).items().is_empty());
+}
+
+#[test]
+fn home_puts_existing_recents_first_and_query_combines_provider_and_setup_apps() {
+    let dir = TempDir::new().unwrap();
+    let install = dir.path().join("installed");
+    fs::create_dir_all(&install).unwrap();
+    write_setup_app(&install, "explorer", 'a');
+    let recent_path = dir.path().join("recent.txt");
+    let app_path = dir.path().join("alpha.exe");
+    let other_path = dir.path().join("other.exe");
+    fs::write(&recent_path, b"recent").unwrap();
+    fs::write(&app_path, b"app").unwrap();
+    fs::write(&other_path, b"other").unwrap();
+    let recent = Item::new(
+        "file:recent",
+        "Recent notes",
+        "File",
+        ItemKind::File,
+        recent_path.clone(),
+    );
+    let alpha = item("app:alpha", "Alpha", &app_path);
+    let other = item("app:other", "Other", &other_path);
+    let include_files = Rc::new(Cell::new(false));
+    let search = FakeSearch {
+        apps: vec![other.clone(), alpha.clone()],
+        hits: vec![RankedItem::new(alpha.clone(), 100)],
+        include_files: include_files.clone(),
+    };
+    let mut recents = RecentStore::load(dir.path().join("recents.json"), 8);
+    recents.record(&recent).unwrap();
+    recents.record(&alpha).unwrap();
+    let config = Config {
+        recent_limit: 2,
+        result_limit: 10,
+        grid_limit: 10,
+        ..Config::default()
+    }
+    .normalized()
+    .unwrap();
+    let mut launcher = Launcher::new(search, install, recents, config);
+
+    let home = launcher.home();
+    assert_eq!(home[0].id, alpha.id);
+    assert_eq!(home[1].id, recent.id);
+    assert!(home.iter().any(|item| item.id == "lyfeos:explorer"));
+    let results = launcher.query("explorer");
+    assert!(include_files.get());
+    assert_eq!(results[0].id, "lyfeos:explorer");
+    assert!(results.iter().any(|item| item.id == alpha.id));
+
+    fs::remove_file(recent_path).unwrap();
+    assert!(!launcher.home().iter().any(|item| item.id == "file:recent"));
+    launcher.clear_recents().unwrap();
+    assert!(launcher
+        .home()
+        .iter()
+        .all(|item| item.id != alpha.id || item.kind == ItemKind::WindowsApp));
+}
+
+#[test]
+fn original_icons_are_sized_and_distinct() {
+    let kinds = [
+        ItemKind::WindowsApp,
+        ItemKind::LyfeOsApp,
+        ItemKind::File,
+        ItemKind::Folder,
+        ItemKind::Workspace,
+        ItemKind::Jarvis,
+    ];
+    let icons: Vec<_> = kinds.into_iter().map(|kind| icon(kind, 32)).collect();
+    for bitmap in &icons {
+        assert_eq!(bitmap.size, 32);
+        assert_eq!(bitmap.pixels.len(), 32 * 32 * 4);
+        assert!(bitmap.pixels.chunks_exact(4).all(|pixel| pixel[3] == 255));
+    }
+    for (index, bitmap) in icons.iter().enumerate() {
+        assert!(!icons[..index].contains(bitmap));
+    }
+    assert_eq!(icon(ItemKind::File, 16).pixels.len(), 16 * 16 * 4);
+}
+
+#[test]
+fn setup_discovery_ignores_symlinked_launchers() {
+    let dir = TempDir::new().unwrap();
+    let app = write_setup_app(dir.path(), "explorer", 'a');
+    let stable = app.join("launch.exe");
+    fs::remove_file(&stable).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(app.join("releases"), &stable).unwrap();
+    #[cfg(not(unix))]
+    fs::write(&stable, b"stable").unwrap();
+    #[cfg(unix)]
+    assert!(installed_apps(dir.path()).is_empty());
+}
+
+#[test]
+fn zero_recent_limit_disables_recording() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("recents.json");
+    let mut store = RecentStore::load(path.clone(), 0);
+    store
+        .record(&item("one", "One", Path::new("one.exe")))
+        .unwrap();
+    assert!(store.items().is_empty());
+    assert!(!path.exists());
+}
+
+#[test]
+fn fake_provider_can_disable_file_search() {
+    let dir = TempDir::new().unwrap();
+    let include_files = Rc::new(Cell::new(true));
+    let search = FakeSearch {
+        apps: Vec::new(),
+        hits: Vec::new(),
+        include_files: include_files.clone(),
+    };
+    let config = Config {
+        file_search: false,
+        ..Config::default()
+    };
+    let mut launcher = Launcher::new(
+        search,
+        PathBuf::from(dir.path()),
+        RecentStore::load(dir.path().join("recents.json"), 8),
+        config,
+    );
+    assert!(launcher.query("anything").is_empty());
+    assert!(!include_files.get());
+}
