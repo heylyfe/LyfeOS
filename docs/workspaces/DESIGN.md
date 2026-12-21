@@ -48,7 +48,7 @@ Zone edges are rounded to pixels first, then each zone is inset by half the gap 
 |---|---|
 | `game_pause` / `PauseReason` | Game-safe mode. Paused when a D3D exclusive-fullscreen app runs, a fullscreen window comes from a game folder, or the window in front is fullscreen (borderless games, videos). `label()` gives the badge text ("Paused for game: game.exe"). Apply, snap, rescue, undo, auto-apply and the context switch all check it first and do nothing while paused. Minimised games and background fullscreen videos do not pause. |
 | `snap_focused` / `smart_zone` / `WindowKind` | A hotkey moves the focused window one zone left, right, up or down, crossing to the next monitor at the edge. When several zones qualify, the app kind decides: browsers take the widest, editors the largest, terminals the tallest and narrowest, chat and media the smallest. Same checks and undo as apply. |
-| `Project` (context switch) | One action: layout, then terminal session, then folders (`FolderOpener`, an Explorer adapter), then audio preset. Paused while a game runs, because launching apps would steal focus. |
+| `Project` (context switch) | One action: layout, then terminal session, then folders (`FolderOpener`, an Explorer adapter), then audio preset, then an optional Echo desktop-agent task (`DesktopAgent`, `EchoAgent`; see [ECHO.md](ECHO.md)). Paused while a game runs, because launching apps would steal focus. |
 | `HeadlessDesktop`, `Monitor::virtual_screen`, `HeadlessDesktop::mirror` | The engine with no real display: tests, previews, dry runs, and planning for a screen that is not connected (`virtual:` device paths never match a real monitor). |
 | `layout_preview`, `MotionSpec` | Animation model; spec in [ANIMATION.md](ANIMATION.md). |
 

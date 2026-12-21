@@ -27,6 +27,13 @@ pub trait FolderOpener {
     fn open(&mut self, folder: &str) -> Result<String, String>;
 }
 
+/// Implemented by an adapter over a desktop agent such as Echo
+/// (`EchoAgent`): hand it one plain-language task after the layout is in
+/// place. Ok carries a short human summary.
+pub trait DesktopAgent {
+    fn run_task(&mut self, task: &str) -> Result<String, String>;
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Project {
@@ -40,6 +47,11 @@ pub struct Project {
     /// Folders to open, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<String>,
+    /// One task for the desktop agent (Echo), run last, e.g. "open my
+    /// inbox and show me unread mail". Echo runs it in its own safety
+    /// gates; see docs/workspaces/ECHO.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_task: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,6 +82,7 @@ pub struct ProjectReport {
     pub terminal: StepResult,
     pub folders: Vec<(String, StepResult)>,
     pub audio: StepResult,
+    pub agent: StepResult,
 }
 
 #[derive(Default)]
@@ -77,6 +90,7 @@ pub struct Integrations<'a> {
     pub terminal: Option<&'a mut dyn TerminalSessions>,
     pub audio: Option<&'a mut dyn AudioPresets>,
     pub folders: Option<&'a mut dyn FolderOpener>,
+    pub agent: Option<&'a mut dyn DesktopAgent>,
 }
 
 fn run<T: ?Sized>(
@@ -134,10 +148,13 @@ impl Project {
         if let Some(a) = &self.audio_preset {
             steps.push(format!("apply audio preset {a:?}"));
         }
+        if let Some(t) = &self.agent_task {
+            steps.push(format!("ask Echo: {t:?}"));
+        }
         Ok((p, steps))
     }
 
-    /// The context switch. Order: layout, terminal, folders, audio. A
+    /// The context switch. Order: layout, terminal, folders, audio, agent. A
     /// failed step does not stop the others; each reports on its own. The
     /// layout's undo snapshot is in `layout.undo`. Paused while a game runs.
     pub fn activate(
@@ -154,6 +171,7 @@ impl Project {
                 terminal: StepResult::NotUsed,
                 folders: Vec::new(),
                 audio: StepResult::NotUsed,
+                agent: StepResult::NotUsed,
             };
         }
         let layout = self
@@ -178,12 +196,16 @@ impl Project {
         let audio = run(self.audio_preset.as_deref(), &mut with.audio, |a, s| {
             a.apply_preset(s)
         });
+        let agent = run(self.agent_task.as_deref(), &mut with.agent, |a, t| {
+            a.run_task(t)
+        });
         ProjectReport {
             paused: None,
             layout,
             terminal,
             folders,
             audio,
+            agent,
         }
     }
 }
@@ -201,6 +223,9 @@ pub fn validate_projects(projects: &[Project], all: &[Workspace]) -> Result<(), 
         }
         if p.folders.iter().any(|f| f.trim().is_empty()) {
             return Err(format!("project {:?} has an empty folder entry", p.name));
+        }
+        if p.agent_task.as_deref().is_some_and(|t| t.trim().is_empty()) {
+            return Err(format!("project {:?} has an empty agent_task", p.name));
         }
         p.workspace(all)?;
     }

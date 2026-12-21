@@ -8,6 +8,7 @@
 mod animation;
 mod apply;
 mod desktop;
+mod echo;
 mod fake;
 mod game;
 mod geometry;
@@ -30,14 +31,15 @@ pub use apply::{
     SkipReason, WindowResult, TOLERANCE_PX,
 };
 pub use desktop::{Desktop, DesktopError, Monitor, MoveError, Window, WindowId, WindowState};
+pub use echo::{EchoAgent, EchoMode};
 pub use fake::{FakeDesktop, FakeWindow, HeadlessDesktop};
 pub use game::{game_pause, PauseReason};
 pub use geometry::Rect;
 pub use layout::{nearest_zone, Layout, LayoutError, ZoneFrac};
 pub use profiles::{pick_workspace, TopologyWatcher};
 pub use project::{
-    validate_projects, AudioPresets, FolderOpener, Integrations, Project, ProjectReport,
-    StepResult, TerminalSessions,
+    validate_projects, AudioPresets, DesktopAgent, FolderOpener, Integrations, Project,
+    ProjectReport, StepResult, TerminalSessions,
 };
 pub use rescue::{is_offscreen, rescue_offscreen, rescue_target, RescueReport};
 pub use safety::DenyList;
