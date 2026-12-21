@@ -184,7 +184,7 @@ No upstream installer code is copied or forked. Dependencies with versions and l
 
 ## Test plan
 
-Linux (`cargo test`: 30 Setup tests against `FakeHost` and the real Updater verifier, plus 3 launcher tests that run the real `launch` binary):
+Linux (`cargo test`: 31 Setup tests against `FakeHost` and the real Updater verifier, plus 3 launcher tests that run the real `launch` binary):
 
 - dependency closure, order, cycles, unknown ids, hostile catalogue paths and targets;
 - plan writes nothing; wrong or other plan's hash refused; install verified; shell integration off by default;
@@ -199,7 +199,7 @@ Linux (`cargo test`: 30 Setup tests against `FakeHost` and the real Updater veri
 - swapped payload, edited catalogue, foreign signature: refused;
 - steps outside the user area refused;
 - round 4: plain review lines and progress, rollback progress, finish after an interruption, repair restores damage and keeps data, uninstall without media, a missing media file caught before writing, files people add kept unless "remove the folder", cancel at three points, the leftovers snapshot test, checker report plus confirmed cleanup that skips anything new;
-- setup.exe: argument parsing and the picker (2 tests); pack builder: signs a payload the real Updater verifier accepts (1 test).
+- setup.exe: argument parsing, the picker, and "no answer is never a yes" (3 tests); pack builder: signs a payload the real Updater verifier accepts (1 test).
 - bug-hunt regressions: Setup's own leftover names in an app folder are never adopted; plans are re-checked at apply against what is installed; components dropped from a newer catalogue can still be removed; power loss after each of the first 12 deletes of an uninstall, then `recover`; a torn journal line followed by a failed removal stays readable; Windows device names refused as shortcut names; the launcher refuses `.bat`/`.cmd` targets.
 
 Windows: compile and clippy for `x86_64-pc-windows-msvc` only. Runtime checks are in OWNER-TEST.md.

@@ -90,6 +90,9 @@ impl<H: Host, R: Releases> Setup<H, R> {
         for child in self.host.list_dir(root).unwrap_or_default() {
             let dir = root.join(&child);
             if child == ".setup" {
+                if journals.is_empty() {
+                    found.insert(Finding::LeftoverFile(dir)); // nothing installed
+                }
                 continue;
             }
             let Ok(names) = self.host.list_dir(&dir) else {
@@ -103,7 +106,10 @@ impl<H: Host, R: Releases> Setup<H, R> {
             for name in names {
                 let path = dir.join(&name);
                 if !owned_name(&name) {
-                    found.insert(Finding::UserFiles(path));
+                    // An installed app's own data folder is normal, not worth a line.
+                    if !(live && name == "data") {
+                        found.insert(Finding::UserFiles(path));
+                    }
                 } else if !live {
                     found.insert(Finding::LeftoverFile(path));
                 } else if (name == "staging"
@@ -164,18 +170,25 @@ impl<H: Host, R: Releases> Setup<H, R> {
         seen: &[Finding],
         catalogue: Option<&Catalogue>,
     ) -> Result<Vec<String>, SetupError> {
-        let now = self.check(catalogue)?;
+        let mut now = self.check(catalogue)?;
+        let mut problems = Vec::new();
+        if seen
+            .iter()
+            .any(|f| matches!(f, Finding::Interrupted(_)) && now.contains(f))
+        {
+            // Finishing those changes what is left over: look again.
+            problems.extend(self.recover().problems);
+            now = self.check(catalogue)?;
+        }
         let todo: Vec<&Finding> = seen
             .iter()
-            .filter(|f| f.fixable() && now.contains(f))
+            .filter(|f| f.fixable() && !matches!(f, Finding::Interrupted(_)) && now.contains(f))
             .collect();
-        let mut problems = Vec::new();
-        if todo.iter().any(|f| matches!(f, Finding::Interrupted(_))) {
-            problems.extend(self.recover().problems);
-        }
         for f in &todo {
             match f {
                 Finding::LeftoverFile(p) => {
+                    // `.setup` may name `Programs` folders Setup made.
+                    let parents = self.host.read(&p.join("parents")).unwrap_or_default();
                     if let Err(e) = self.host.remove_tree(p) {
                         problems.push(format!("{}: {e}", p.display()));
                     }
@@ -183,6 +196,13 @@ impl<H: Host, R: Releases> Setup<H, R> {
                     for dir in p.ancestors().skip(1).take(2) {
                         if dir.starts_with(&self.paths.root) || dir == self.paths.start_menu {
                             let _ = self.host.remove_dir_if_empty(dir);
+                        }
+                    }
+                    for dir in String::from_utf8_lossy(&parents).lines().map(PathBuf::from) {
+                        if self.paths.root.parent() == Some(dir.as_path())
+                            && !self.host.exists(&self.paths.root)
+                        {
+                            let _ = self.host.remove_dir_if_empty(&dir);
                         }
                     }
                 }

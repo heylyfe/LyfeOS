@@ -1209,3 +1209,58 @@ fn checker_reports_and_cleans_only_confirmed_leftovers() {
         ]
     );
 }
+
+#[test]
+fn checker_regressions_data_orphan_setup_folder_and_interruptions() {
+    let (mut setup, cat) = fixture();
+    let before = snapshot(&setup.host);
+    // An installed app's own data folder is normal: all clear.
+    assert!(install(&mut setup, &cat, &["storage"]).ok());
+    let data = paths().app_root("storage").join("data/notes.txt");
+    setup.host.write_new(&data, b"mine").unwrap();
+    assert_eq!(setup.check(Some(&cat)).unwrap(), []);
+    setup.host.remove_file(&data).unwrap();
+    setup
+        .host
+        .remove_dir_if_empty(data.parent().unwrap())
+        .unwrap();
+
+    // Power lost mid-install of Search: the checker offers to finish the
+    // tidy-up, and cleaning leaves exactly what was there before Search.
+    let installed = snapshot(&setup.host);
+    let plan = setup.plan_install(&cat, &bundle(), &["search"]).unwrap();
+    setup.host.crash_after_writes = Some(2);
+    let _ = setup.apply(&plan, &plan.hash());
+    setup.host.crashed = false;
+    setup.host.crash_after_writes = None;
+    let found = setup.check(Some(&cat)).unwrap();
+    assert!(
+        found.contains(&Finding::Interrupted("search".into())),
+        "{found:?}"
+    );
+    assert_eq!(
+        setup.clean(&found, Some(&cat)).unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(snapshot(&setup.host), installed);
+
+    // A `.setup` folder with no journals (e.g. copied back from a backup)
+    // is a leftover; cleaning it also removes the `Programs` folder we made.
+    let plan = setup
+        .plan_uninstall(&cat, &["setup", "storage"], false)
+        .unwrap();
+    assert!(setup.apply(&plan, &plan.hash()).unwrap().ok());
+    assert_eq!(snapshot(&setup.host), before);
+    let parents = paths().root.join(".setup/parents");
+    setup
+        .host
+        .append_line(&parents, "/u/Local/Programs")
+        .unwrap();
+    let found = setup.check(Some(&cat)).unwrap();
+    assert_eq!(found, [Finding::LeftoverFile(paths().root.join(".setup"))]);
+    assert_eq!(
+        setup.clean(&found, Some(&cat)).unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(snapshot(&setup.host), before);
+}

@@ -29,6 +29,8 @@ Your data and files you put in app folders are kept unless you use
 
 /// Set by Ctrl+C: an install in progress is rolled back cleanly.
 static CANCEL: AtomicBool = AtomicBool::new(false);
+/// Ctrl+C is caught only while applying; at a question it just quits.
+static APPLYING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Default, PartialEq)]
 struct Args {
@@ -114,12 +116,15 @@ impl Ui<'_> {
         let _ = writeln!(self.out, "{}", line.as_ref());
     }
 
-    fn ask(&mut self, question: &str) -> String {
+    /// `None` when there is no answer (input closed or unreadable).
+    fn ask(&mut self, question: &str) -> Option<String> {
         let _ = write!(self.out, "{question} ");
         let _ = self.out.flush();
         let mut line = String::new();
-        let _ = self.input.read_line(&mut line);
-        line.trim().to_owned()
+        match self.input.read_line(&mut line) {
+            Ok(n) if n > 0 => Some(line.trim().to_owned()),
+            _ => None,
+        }
     }
 
     /// `default_yes`: what Enter means.
@@ -128,13 +133,14 @@ impl Ui<'_> {
             return true;
         }
         let hint = if default_yes { "[Y/n]" } else { "[y/N]" };
+        // No answer is never a yes: nothing changes unless someone said so.
         match self
             .ask(&format!("{question} {hint}"))
-            .to_lowercase()
-            .as_str()
+            .map(|a| a.to_lowercase())
         {
-            "" => default_yes,
-            a => a.starts_with('y'),
+            None => false,
+            Some(a) if a.is_empty() => default_yes,
+            Some(a) => a.starts_with('y'),
         }
     }
 }
@@ -248,7 +254,10 @@ impl<H: Host, R: Releases> App<'_, H, R> {
                     let answer = if self.ui.yes {
                         String::new()
                     } else {
-                        self.ui.ask("Numbers or names (Enter = all):")
+                        match self.ui.ask("Numbers or names (Enter = all):") {
+                            Some(a) => a,
+                            None => return Ok(false),
+                        }
                     };
                     apps = pick(&answer, &choices)?;
                 }
@@ -385,6 +394,7 @@ impl<H: Host, R: Releases> App<'_, H, R> {
             return Ok(false);
         }
         CANCEL.store(false, Ordering::SeqCst);
+        APPLYING.store(true, Ordering::SeqCst);
         let hash = plan.hash();
         let report = self
             .setup
@@ -404,7 +414,9 @@ impl<H: Host, R: Releases> App<'_, H, R> {
                 );
                 !CANCEL.load(Ordering::SeqCst)
             })
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string());
+        APPLYING.store(false, Ordering::SeqCst);
+        let report = report?;
         eprintln!();
         self.result(&report);
         Ok(report.ok())
@@ -502,11 +514,13 @@ fn windows_main() -> Result<bool, String> {
         .map_err(|_| "Setup is already running in another window.")?;
 
     unsafe extern "system" fn on_ctrl(event: u32) -> BOOL {
-        let cancel = event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT;
+        let cancel =
+            (event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT) && APPLYING.load(Ordering::SeqCst);
         if cancel {
             CANCEL.store(true, Ordering::SeqCst);
         }
-        // Closing the window still ends Setup; the next start tidies up.
+        // Otherwise (at a question, or closing the window) Setup ends as
+        // usual; the next start tidies up anything half done.
         cancel.into()
     }
     unsafe { SetConsoleCtrlHandler(Some(on_ctrl), true) }.map_err(|e| e.to_string())?;
@@ -553,7 +567,7 @@ fn windows_main() -> Result<bool, String> {
     if !args.yes && unsafe { GetConsoleProcessList(&mut ids) } == 1 {
         // The window is ours alone (opened from Apps & Features or Explorer):
         // keep it open so the result can be read.
-        app.ui.ask("Press Enter to close.");
+        let _ = app.ui.ask("Press Enter to close.");
     }
     result
 }
@@ -590,6 +604,24 @@ mod tests {
         assert_eq!(p("install list").apps, ["list"]);
         assert!(parse(["--bogus".to_string()]).is_err());
         assert!(parse(["features".to_string()]).is_err());
+    }
+
+    #[test]
+    fn no_answer_is_never_a_yes() {
+        let (mut input, mut out) = (&b""[..], Vec::new());
+        let mut ui = Ui {
+            input: &mut input,
+            out: &mut out,
+            yes: false,
+        };
+        assert!(!ui.confirm("Go ahead?", true));
+        let (mut input, mut out) = (&b"\n"[..], Vec::new());
+        let mut ui = Ui {
+            input: &mut input,
+            out: &mut out,
+            yes: false,
+        };
+        assert!(ui.confirm("Go ahead?", true));
     }
 
     #[test]
