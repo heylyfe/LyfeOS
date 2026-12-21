@@ -1,0 +1,1313 @@
+//! The headless editor application: tabs, cursors, editing commands, find
+//! and replace, atomic saves, autosave and session restore, and the view
+//! model a front-end renders.
+//!
+//! Everything here is UI-framework neutral and driven through [`App`]; the
+//! Windows front-end and the tests use the same API.
+
+use crate::buffer::{Buffer, BufferError};
+use crate::encoding::{self, EncodeError, Encoding, LineEnding, LineEndingCounts};
+use crate::find::{self, FindError, FindOptions, Match};
+use crate::fs::FsBackend;
+use crate::highlight::{highlight_colored, ColoredSpan, Highlighter};
+use crate::session::{self, AutosaveKind, SessionFile, SessionTab};
+use crate::theme::Theme;
+use crate::undo::{Command, UndoTree};
+use crate::vault::{Vault, VaultError};
+use std::fmt;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use syntax_highlight::Language;
+
+pub type TabId = u64;
+
+/// Files at or below this size are scanned fully at open; larger files open
+/// lazily (first chunk only) and scan in the background.
+pub const DEFAULT_LARGE_FILE_THRESHOLD: u64 = 8 * 1024 * 1024;
+/// Viewport height used by [`App::view`] when the caller does not specify
+/// one.
+pub const DEFAULT_VIEWPORT_LINES: usize = 40;
+
+/// Errors from editor operations. Encoding problems are explicit errors,
+/// never silent replacements.
+#[derive(Debug)]
+pub enum EditorError {
+    Io(io::Error),
+    Buffer(BufferError),
+    Encode(EncodeError),
+    Find(FindError),
+    Vault(VaultError),
+    NoSuchTab(TabId),
+    UnnamedTab,
+    UnsavedChanges(TabId),
+    Message(String),
+}
+
+impl fmt::Display for EditorError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "I/O error: {e}"),
+            Self::Buffer(e) => write!(f, "buffer error: {e}"),
+            Self::Encode(e) => write!(f, "encode error: {e}"),
+            Self::Find(e) => write!(f, "find error: {e}"),
+            Self::Vault(e) => write!(f, "vault error: {e}"),
+            Self::NoSuchTab(id) => write!(f, "no such tab: {id}"),
+            Self::UnnamedTab => write!(f, "tab has no file path; use save-as"),
+            Self::UnsavedChanges(id) => write!(f, "tab {id} has unsaved changes"),
+            Self::Message(m) => f.write_str(m),
+        }
+    }
+}
+
+impl std::error::Error for EditorError {}
+
+impl From<io::Error> for EditorError {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+impl From<BufferError> for EditorError {
+    fn from(e: BufferError) -> Self {
+        Self::Buffer(e)
+    }
+}
+impl From<EncodeError> for EditorError {
+    fn from(e: EncodeError) -> Self {
+        Self::Encode(e)
+    }
+}
+impl From<FindError> for EditorError {
+    fn from(e: FindError) -> Self {
+        Self::Find(e)
+    }
+}
+impl From<VaultError> for EditorError {
+    fn from(e: VaultError) -> Self {
+        Self::Vault(e)
+    }
+}
+
+/// Per-user configuration and paths. User level only: nothing here touches
+/// the registry, other users, or system locations.
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// `%APPDATA%\LyfeOS\Notepad` on Windows, XDG data home elsewhere.
+    pub data_dir: PathBuf,
+    /// Default vault: `%USERPROFILE%\Documents\LyfeOS Notes` on Windows.
+    pub default_vault: PathBuf,
+    pub autosave_after_edits: u32,
+    pub autosave_after_ms: u64,
+    pub large_file_threshold: u64,
+    pub scan_step_chunks: usize,
+    /// Ending inserted by Enter in new/empty buffers.
+    pub enter_ending_default: LineEnding,
+}
+
+impl Config {
+    /// Defaults derived from the user's environment.
+    pub fn for_user() -> Self {
+        let data_dir = std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("XDG_DATA_HOME").map(PathBuf::from))
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("LyfeOS")
+            .join("Notepad");
+        let home = std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        Self {
+            data_dir,
+            default_vault: home.join("Documents").join("LyfeOS Notes"),
+            autosave_after_edits: 8,
+            autosave_after_ms: 5_000,
+            large_file_threshold: DEFAULT_LARGE_FILE_THRESHOLD,
+            scan_step_chunks: 4,
+            enter_ending_default: if cfg!(windows) {
+                LineEnding::Crlf
+            } else {
+                LineEnding::Lf
+            },
+        }
+    }
+
+    /// A configuration rooted at an explicit data dir (tests, portable use).
+    pub fn for_data_dir(data_dir: PathBuf) -> Self {
+        Self {
+            data_dir,
+            ..Self::for_user()
+        }
+    }
+}
+
+/// A caret with an optional selection, as char offsets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Selection {
+    pub anchor: usize,
+    pub caret: usize,
+}
+
+impl Selection {
+    pub fn caret(pos: usize) -> Self {
+        Self {
+            anchor: pos,
+            caret: pos,
+        }
+    }
+
+    pub fn range(&self) -> (usize, usize) {
+        if self.anchor <= self.caret {
+            (self.anchor, self.caret)
+        } else {
+            (self.caret, self.anchor)
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.anchor == self.caret
+    }
+}
+
+/// One open document.
+pub struct Tab {
+    pub id: TabId,
+    pub title: String,
+    pub path: Option<PathBuf>,
+    pub buffer: Buffer,
+    pub encoding: Encoding,
+    pub bom: bool,
+    /// Detected line-ending style (may be `Mixed`).
+    pub line_ending: LineEnding,
+    /// Ending inserted by Enter.
+    pub enter_ending: LineEnding,
+    pub dirty: bool,
+    pub cursors: Vec<Selection>,
+    pub undo: UndoTree,
+    /// Undo node at the last successful save (or open).
+    pub save_point: Option<usize>,
+    pub wrap: bool,
+    pub wrap_width: usize,
+    pub zoom: f32,
+    pub scroll_line: usize,
+    pub highlighter: Highlighter,
+    pub edits_since_autosave: u32,
+    pub last_autosave_ms: u64,
+    pub autosave_kind: AutosaveKind,
+    pub autosave_file: Option<PathBuf>,
+    pub base_len_bytes: u64,
+    pub base_modified_ms: u64,
+}
+
+impl Tab {
+    fn new(id: TabId, title: String, buffer: Buffer, config: &Config) -> Self {
+        Self {
+            id,
+            title,
+            path: None,
+            buffer,
+            encoding: Encoding::Utf8,
+            bom: false,
+            line_ending: config.enter_ending_default,
+            enter_ending: config.enter_ending_default,
+            dirty: false,
+            cursors: vec![Selection::caret(0)],
+            undo: UndoTree::new(),
+            save_point: None,
+            wrap: false,
+            wrap_width: 100,
+            zoom: 1.0,
+            scroll_line: 0,
+            highlighter: Highlighter::Plain,
+            edits_since_autosave: 0,
+            last_autosave_ms: 0,
+            autosave_kind: AutosaveKind::None,
+            autosave_file: None,
+            base_len_bytes: 0,
+            base_modified_ms: 0,
+        }
+    }
+
+    /// Primary cursor (the first one).
+    pub fn primary(&self) -> Selection {
+        self.cursors.first().copied().unwrap_or(Selection::caret(0))
+    }
+
+    fn clamp_cursors(&mut self) {
+        let len = self.buffer.scanned_len();
+        for c in self.cursors.iter_mut() {
+            c.anchor = c.anchor.min(len);
+            c.caret = c.caret.min(len);
+        }
+    }
+
+    fn recompute_dirty(&mut self) {
+        let baseline = self.save_point.unwrap_or(self.undo.root());
+        self.dirty = self.undo.current() != baseline;
+    }
+}
+
+/// The visible status bar model, including the encoding indicator.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StatusLine {
+    pub title: String,
+    pub path: Option<PathBuf>,
+    /// e.g. `UTF-8`, `UTF-16 LE (BOM)`, `Windows-1252`.
+    pub encoding_indicator: String,
+    /// `CRLF`, `LF`, `CR` or `mixed`.
+    pub line_ending: String,
+    pub line: usize,
+    pub col: usize,
+    /// `None` while the background scan is incomplete.
+    pub line_count: Option<usize>,
+    pub dirty: bool,
+    pub zoom: f32,
+    /// `Plain text` or the language name.
+    pub language: String,
+    pub scan_complete: bool,
+    pub scanned_chars: usize,
+    pub total_chars: Option<usize>,
+    /// Last notice or error for the status bar.
+    pub message: Option<String>,
+}
+
+/// One visual (possibly wrapped) line with colored spans.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ViewLine {
+    pub text: String,
+    pub spans: Vec<ColoredSpan>,
+}
+
+/// Everything a front-end needs to paint the active tab.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ViewModel {
+    pub status: StatusLine,
+    pub tabs: Vec<String>,
+    pub active_tab: usize,
+    pub lines: Vec<ViewLine>,
+    /// (visual line index, char column) per cursor, 0-based.
+    pub cursors: Vec<(usize, usize)>,
+    pub wrap: bool,
+}
+
+/// Result of [`App::restore_session`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RestoreReport {
+    pub restored: usize,
+    pub warnings: Vec<String>,
+}
+
+/// The headless editor application.
+pub struct App {
+    fs: Arc<dyn FsBackend>,
+    config: Config,
+    tabs: Vec<Tab>,
+    active: usize,
+    next_tab_id: TabId,
+    untitled_counter: u32,
+    clock_override: Option<u64>,
+    message: Option<String>,
+    restoring: bool,
+    pub vault: Option<Vault>,
+}
+
+impl App {
+    pub fn new(fs: Arc<dyn FsBackend>, config: Config) -> Self {
+        Self {
+            fs,
+            config,
+            tabs: Vec::new(),
+            active: 0,
+            next_tab_id: 1,
+            untitled_counter: 0,
+            clock_override: None,
+            message: None,
+            restoring: false,
+            vault: None,
+        }
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    pub fn fs(&self) -> &Arc<dyn FsBackend> {
+        &self.fs
+    }
+
+    /// Override the clock (tests). `None` returns to real time.
+    pub fn set_clock(&mut self, now_ms: Option<u64>) {
+        self.clock_override = now_ms;
+    }
+
+    pub fn now_ms(&self) -> u64 {
+        self.clock_override.unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0)
+        })
+    }
+
+    pub fn tabs(&self) -> &[Tab] {
+        &self.tabs
+    }
+
+    pub fn tab(&self, id: TabId) -> Result<&Tab, EditorError> {
+        self.tabs
+            .iter()
+            .find(|t| t.id == id)
+            .ok_or(EditorError::NoSuchTab(id))
+    }
+
+    pub fn tab_mut(&mut self, id: TabId) -> Result<&mut Tab, EditorError> {
+        self.tabs
+            .iter_mut()
+            .find(|t| t.id == id)
+            .ok_or(EditorError::NoSuchTab(id))
+    }
+
+    pub fn active_tab(&self) -> Option<&Tab> {
+        self.tabs.get(self.active)
+    }
+
+    pub fn active_tab_mut(&mut self) -> Option<&mut Tab> {
+        self.tabs.get_mut(self.active)
+    }
+
+    pub fn active_tab_id(&self) -> Option<TabId> {
+        self.active_tab().map(|t| t.id)
+    }
+
+    pub fn activate_tab(&mut self, id: TabId) -> Result<(), EditorError> {
+        let idx = self
+            .tabs
+            .iter()
+            .position(|t| t.id == id)
+            .ok_or(EditorError::NoSuchTab(id))?;
+        self.active = idx;
+        Ok(())
+    }
+
+    pub fn cycle_tab(&mut self) {
+        if !self.tabs.is_empty() {
+            self.active = (self.active + 1) % self.tabs.len();
+        }
+    }
+
+    fn alloc_id(&mut self) -> TabId {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        id
+    }
+
+    /// Open a file. Small files are scanned fully; large files open lazily
+    /// with the first chunk ready and scan in the background.
+    pub fn open_file(&mut self, path: &Path) -> Result<TabId, EditorError> {
+        let meta = self.fs.meta(path)?;
+        let (mut buffer, detection) = Buffer::open_file(self.fs.clone(), path)?;
+        if meta.len_bytes <= self.config.large_file_threshold {
+            buffer.scan_all()?;
+        } else {
+            buffer.scan_step(1)?;
+        }
+        let counts = sample_line_endings(&mut buffer)?;
+        let id = self.alloc_id();
+        let title = path
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Untitled".to_string());
+        let mut tab = Tab::new(id, title, buffer, &self.config);
+        tab.path = Some(path.to_path_buf());
+        tab.encoding = detection.encoding;
+        tab.bom = detection.bom;
+        tab.line_ending = counts.style();
+        tab.enter_ending = if counts.style() == LineEnding::Mixed {
+            counts.dominant()
+        } else {
+            counts.style()
+        };
+        if counts.crlf + counts.lf + counts.cr == 0 {
+            tab.enter_ending = self.config.enter_ending_default;
+        }
+        tab.highlighter = Highlighter::for_path(path);
+        tab.save_point = Some(tab.undo.root());
+        tab.base_len_bytes = meta.len_bytes;
+        tab.base_modified_ms = meta.modified_ms;
+        tab.last_autosave_ms = self.now_ms();
+        self.tabs.push(tab);
+        self.active = self.tabs.len() - 1;
+        self.save_session_now()?;
+        Ok(id)
+    }
+
+    /// A new empty unnamed tab.
+    pub fn new_tab(&mut self) -> TabId {
+        self.untitled_counter += 1;
+        let id = self.alloc_id();
+        let title = format!("Untitled-{}", self.untitled_counter);
+        let buffer = Buffer::from_text("");
+        let mut tab = Tab::new(id, title, buffer, &self.config);
+        tab.last_autosave_ms = self.now_ms();
+        self.tabs.push(tab);
+        self.active = self.tabs.len() - 1;
+        id
+    }
+
+    /// Close a tab. Refuses when the tab has unsaved changes; use
+    /// [`App::save_tab`] first or [`App::close_tab_force`].
+    pub fn close_tab(&mut self, id: TabId) -> Result<(), EditorError> {
+        let tab = self.tab(id)?;
+        if tab.dirty {
+            return Err(EditorError::UnsavedChanges(id));
+        }
+        self.remove_tab(id);
+        Ok(())
+    }
+
+    /// Close a tab, discarding unsaved changes (explicit caller decision).
+    pub fn close_tab_force(&mut self, id: TabId) -> Result<(), EditorError> {
+        self.tab(id)?;
+        self.remove_tab(id);
+        Ok(())
+    }
+
+    fn remove_tab(&mut self, id: TabId) {
+        if let Some(idx) = self.tabs.iter().position(|t| t.id == id) {
+            let tab = self.tabs.remove(idx);
+            if let Some(path) = tab.autosave_file {
+                let _ = session::remove_autosave(self.fs.as_ref(), &path);
+            }
+            if self.active >= self.tabs.len() {
+                self.active = self.tabs.len().saturating_sub(1);
+            } else if idx < self.active {
+                self.active -= 1;
+            }
+        }
+        let _ = self.save_session_now();
+    }
+
+    /// Atomically save a tab to its path. Fails explicitly (leaving the tab
+    /// dirty) when characters are unmappable in the tab's encoding.
+    pub fn save_tab(&mut self, id: TabId) -> Result<(), EditorError> {
+        let path = self.tab(id)?.path.clone().ok_or(EditorError::UnnamedTab)?;
+        self.write_tab_to_path(id, &path)
+    }
+
+    /// Save a tab to a new path (sets the tab's path, title and highlighter).
+    pub fn save_tab_as(&mut self, id: TabId, path: &Path) -> Result<(), EditorError> {
+        self.write_tab_to_path(id, path)?;
+        let tab = self.tab_mut(id)?;
+        tab.path = Some(path.to_path_buf());
+        tab.title = path
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| tab.title.clone());
+        tab.highlighter = Highlighter::for_path(path);
+        self.save_session_now()?;
+        Ok(())
+    }
+
+    fn write_tab_to_path(&mut self, id: TabId, path: &Path) -> Result<(), EditorError> {
+        let tab = self.tab_mut(id)?;
+        let text = tab.buffer.text()?;
+        let bytes = encoding::encode(tab.encoding, tab.bom, &text)?;
+        self.fs.write_atomic(path, &bytes)?;
+        let meta = self.fs.meta(path)?;
+        let tab = self.tab_mut(id)?;
+        tab.dirty = false;
+        tab.save_point = Some(tab.undo.current());
+        tab.base_len_bytes = meta.len_bytes;
+        tab.base_modified_ms = meta.modified_ms;
+        tab.edits_since_autosave = 0;
+        tab.autosave_kind = AutosaveKind::None;
+        if let Some(autosave) = tab.autosave_file.take() {
+            session::remove_autosave(self.fs.as_ref(), &autosave)?;
+        }
+        self.message = Some(format!("Saved {}", path.display()));
+        self.save_session_now()?;
+        Ok(())
+    }
+
+    /// Apply a command to the active tab as one undo step.
+    fn apply_command(&mut self, id: TabId, command: Command) -> Result<(), EditorError> {
+        let label = command.label();
+        let tab = self.tab_mut(id)?;
+        let inverse = command.apply(&mut tab.buffer)?;
+        tab.undo.record(command, inverse, label);
+        tab.recompute_dirty();
+        tab.edits_since_autosave += 1;
+        tab.clamp_cursors();
+        self.maybe_autosave(id)?;
+        Ok(())
+    }
+
+    /// Insert text at every cursor, replacing selections. One undo step.
+    pub fn insert_text(&mut self, id: TabId, text: &str) -> Result<(), EditorError> {
+        let tab = self.tab_mut(id)?;
+        let mut ops: Vec<(usize, usize, Command, usize)> = Vec::new();
+        for (index, cursor) in tab.cursors.iter().enumerate() {
+            let (start, end) = cursor.range();
+            let inserted = text.chars().count();
+            if start == end {
+                ops.push((
+                    index,
+                    start,
+                    Command::Insert {
+                        pos: start,
+                        text: text.to_string(),
+                    },
+                    start + inserted,
+                ));
+            } else {
+                let old = tab.buffer.slice(start, end)?;
+                ops.push((
+                    index,
+                    start,
+                    Command::Replace {
+                        pos: start,
+                        old,
+                        new: text.to_string(),
+                    },
+                    start + inserted,
+                ));
+            }
+        }
+        ops.sort_by_key(|(_, pos, _, _)| *pos);
+        ops.reverse();
+        let cmds: Vec<Command> = ops.iter().map(|(_, _, c, _)| c.clone()).collect();
+        let mut new_carets: Vec<usize> = vec![0; ops.len()];
+        for (index, _, _, caret) in &ops {
+            new_carets[*index] = *caret;
+        }
+        let command = Command::Composite {
+            label: "typing".to_string(),
+            cmds,
+        };
+        self.apply_command(id, command)?;
+        let tab = self.tab_mut(id)?;
+        tab.cursors = new_carets.into_iter().map(Selection::caret).collect();
+        Ok(())
+    }
+
+    /// Insert the tab's Enter line ending at every cursor.
+    pub fn insert_newline(&mut self, id: TabId) -> Result<(), EditorError> {
+        let ending = self.tab(id)?.enter_ending.as_str().to_string();
+        self.insert_text(id, &ending)
+    }
+
+    /// Backspace at every cursor (deletes the selection when non-empty).
+    pub fn backspace(&mut self, id: TabId) -> Result<(), EditorError> {
+        self.delete_at_cursors(id, true)
+    }
+
+    /// Forward delete at every cursor.
+    pub fn delete_forward(&mut self, id: TabId) -> Result<(), EditorError> {
+        self.delete_at_cursors(id, false)
+    }
+
+    fn delete_at_cursors(&mut self, id: TabId, backward: bool) -> Result<(), EditorError> {
+        let tab = self.tab_mut(id)?;
+        let mut ops: Vec<(usize, usize, Command, usize)> = Vec::new();
+        for (index, cursor) in tab.cursors.iter().enumerate() {
+            let (start, end) = cursor.range();
+            if start != end {
+                let old = tab.buffer.slice(start, end)?;
+                ops.push((
+                    index,
+                    start,
+                    Command::Delete {
+                        pos: start,
+                        text: old,
+                    },
+                    start,
+                ));
+            } else if backward && start > 0 {
+                let ch = tab.buffer.char_at(start - 1)?;
+                ops.push((
+                    index,
+                    start - 1,
+                    Command::Delete {
+                        pos: start - 1,
+                        text: ch.to_string(),
+                    },
+                    start - 1,
+                ));
+            } else if !backward && end < tab.buffer.scanned_len() {
+                let ch = tab.buffer.char_at(end)?;
+                ops.push((
+                    index,
+                    end,
+                    Command::Delete {
+                        pos: end,
+                        text: ch.to_string(),
+                    },
+                    end,
+                ));
+            }
+        }
+        if ops.is_empty() {
+            return Ok(());
+        }
+        let mut new_carets: Vec<usize> = tab.cursors.iter().map(|c| c.caret).collect();
+        ops.sort_by_key(|(_, pos, _, _)| *pos);
+        ops.reverse();
+        let cmds: Vec<Command> = ops.iter().map(|(_, _, c, _)| c.clone()).collect();
+        for (index, _, _, caret) in &ops {
+            new_carets[*index] = *caret;
+        }
+        let command = Command::Composite {
+            label: "delete".to_string(),
+            cmds,
+        };
+        self.apply_command(id, command)?;
+        let tab = self.tab_mut(id)?;
+        tab.cursors = new_carets.into_iter().map(Selection::caret).collect();
+        Ok(())
+    }
+
+    pub fn undo(&mut self, id: TabId) -> Result<Option<String>, EditorError> {
+        let tab = self.tab_mut(id)?;
+        let label = tab.undo.undo(&mut tab.buffer)?;
+        if label.is_some() {
+            tab.recompute_dirty();
+            tab.edits_since_autosave += 1;
+            tab.clamp_cursors();
+        }
+        self.maybe_autosave(id)?;
+        Ok(label)
+    }
+
+    pub fn redo(&mut self, id: TabId) -> Result<Option<String>, EditorError> {
+        let tab = self.tab_mut(id)?;
+        let label = tab.undo.redo(&mut tab.buffer)?;
+        if label.is_some() {
+            tab.recompute_dirty();
+            tab.edits_since_autosave += 1;
+            tab.clamp_cursors();
+        }
+        self.maybe_autosave(id)?;
+        Ok(label)
+    }
+
+    /// Find the next match from the primary caret. Scans the document fully
+    /// first (one sequential pass with bounded memory), then searches.
+    /// Selects the match. `wrap` continues from the start.
+    pub fn find_next(
+        &mut self,
+        id: TabId,
+        query: &str,
+        opts: &FindOptions,
+        wrap: bool,
+    ) -> Result<Option<Match>, EditorError> {
+        let tab = self.tab_mut(id)?;
+        if !tab.buffer.is_fully_scanned() {
+            tab.buffer.scan_all()?;
+        }
+        let from = tab.primary().caret;
+        let scanned = tab.buffer.scanned_len();
+        let text = tab.buffer.slice(0, scanned)?;
+        let found = find::find_next(&text, query, from, opts, wrap)?;
+        if let Some(m) = found {
+            tab.cursors = vec![Selection {
+                anchor: m.start,
+                caret: m.end,
+            }];
+        }
+        Ok(found)
+    }
+
+    /// Replace the primary selection (typically a find match) with plain
+    /// text. One undo step.
+    pub fn replace_current(&mut self, id: TabId, replacement: &str) -> Result<bool, EditorError> {
+        let tab = self.tab_mut(id)?;
+        let (start, end) = tab.primary().range();
+        if start == end {
+            return Ok(false);
+        }
+        let old = tab.buffer.slice(start, end)?;
+        let command = Command::Replace {
+            pos: start,
+            old,
+            new: replacement.to_string(),
+        };
+        self.apply_command(id, command)?;
+        let tab = self.tab_mut(id)?;
+        let caret = start + replacement.chars().count();
+        tab.cursors = vec![Selection::caret(caret)];
+        Ok(true)
+    }
+
+    /// Replace all matches in the document as a single undo step. Returns
+    /// the replacement count. Uses a prefix/suffix diff so the undo command
+    /// only stores the changed region.
+    pub fn replace_all(
+        &mut self,
+        id: TabId,
+        query: &str,
+        replacement: &str,
+        opts: &FindOptions,
+    ) -> Result<usize, EditorError> {
+        let tab = self.tab_mut(id)?;
+        let old_text = tab.buffer.text()?;
+        let (new_text, count) = find::replace_all(&old_text, query, replacement, opts)?;
+        if count == 0 {
+            return Ok(0);
+        }
+        let old_chars: Vec<char> = old_text.chars().collect();
+        let new_chars: Vec<char> = new_text.chars().collect();
+        let mut prefix = 0usize;
+        while prefix < old_chars.len()
+            && prefix < new_chars.len()
+            && old_chars[prefix] == new_chars[prefix]
+        {
+            prefix += 1;
+        }
+        let mut suffix = 0usize;
+        while suffix < old_chars.len() - prefix
+            && suffix < new_chars.len() - prefix
+            && old_chars[old_chars.len() - 1 - suffix] == new_chars[new_chars.len() - 1 - suffix]
+        {
+            suffix += 1;
+        }
+        let old_mid: String = old_chars[prefix..old_chars.len() - suffix].iter().collect();
+        let new_mid: String = new_chars[prefix..new_chars.len() - suffix].iter().collect();
+        let command = Command::Replace {
+            pos: prefix,
+            old: old_mid,
+            new: new_mid,
+        };
+        self.apply_command(id, command)?;
+        Ok(count)
+    }
+
+    /// Move the primary caret to a 1-based line, scanning as needed.
+    pub fn goto_line(&mut self, id: TabId, line: usize) -> Result<bool, EditorError> {
+        if line == 0 {
+            return Ok(false);
+        }
+        let tab = self.tab_mut(id)?;
+        match tab.buffer.line_start(line - 1)? {
+            Some(pos) => {
+                tab.cursors = vec![Selection::caret(pos)];
+                tab.scroll_line = line - 1;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// Add a cursor at the next match of `query` after the last cursor
+    /// (Ctrl+D style multi-cursor basic).
+    pub fn add_cursor_at_next_match(
+        &mut self,
+        id: TabId,
+        query: &str,
+        opts: &FindOptions,
+    ) -> Result<bool, EditorError> {
+        let tab = self.tab_mut(id)?;
+        if !tab.buffer.is_fully_scanned() {
+            tab.buffer.scan_all()?;
+        }
+        let from = tab.cursors.last().map(|c| c.caret).unwrap_or(0);
+        let scanned = tab.buffer.scanned_len();
+        let text = tab.buffer.slice(0, scanned)?;
+        match find::find_next(&text, query, from, opts, true)? {
+            Some(m) => {
+                tab.cursors.push(Selection {
+                    anchor: m.start,
+                    caret: m.end,
+                });
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
+    pub fn add_cursor_at(&mut self, id: TabId, pos: usize) -> Result<(), EditorError> {
+        let tab = self.tab_mut(id)?;
+        let len = tab.buffer.scanned_len();
+        tab.cursors.push(Selection::caret(pos.min(len)));
+        Ok(())
+    }
+
+    /// Set the primary caret (and drop secondary cursors), as a mouse click
+    /// or cursor-key movement would.
+    pub fn set_caret(&mut self, id: TabId, pos: usize) -> Result<(), EditorError> {
+        let tab = self.tab_mut(id)?;
+        let len = tab.buffer.scanned_len();
+        tab.cursors = vec![Selection::caret(pos.min(len))];
+        Ok(())
+    }
+
+    /// Set the primary selection (anchor + caret).
+    pub fn set_selection(
+        &mut self,
+        id: TabId,
+        anchor: usize,
+        caret: usize,
+    ) -> Result<(), EditorError> {
+        let tab = self.tab_mut(id)?;
+        let len = tab.buffer.scanned_len();
+        tab.cursors = vec![Selection {
+            anchor: anchor.min(len),
+            caret: caret.min(len),
+        }];
+        Ok(())
+    }
+
+    pub fn clear_secondary_cursors(&mut self, id: TabId) -> Result<(), EditorError> {
+        let tab = self.tab_mut(id)?;
+        let primary = tab.primary();
+        tab.cursors = vec![primary];
+        Ok(())
+    }
+
+    pub fn set_wrap(&mut self, id: TabId, wrap: bool, width: usize) -> Result<(), EditorError> {
+        let tab = self.tab_mut(id)?;
+        tab.wrap = wrap;
+        tab.wrap_width = width.max(1);
+        Ok(())
+    }
+
+    /// Zoom factor, clamped to 0.5..=3.0.
+    pub fn set_zoom(&mut self, id: TabId, zoom: f32) -> Result<(), EditorError> {
+        let tab = self.tab_mut(id)?;
+        tab.zoom = zoom.clamp(0.5, 3.0);
+        Ok(())
+    }
+
+    pub fn set_scroll_line(&mut self, id: TabId, line: usize) -> Result<(), EditorError> {
+        let tab = self.tab_mut(id)?;
+        tab.scroll_line = line;
+        Ok(())
+    }
+
+    /// Explicitly change the tab's encoding (a visible, explicit action;
+    /// detection never changes it silently).
+    pub fn set_encoding(
+        &mut self,
+        id: TabId,
+        encoding: Encoding,
+        bom: bool,
+    ) -> Result<(), EditorError> {
+        let tab = self.tab_mut(id)?;
+        tab.encoding = encoding;
+        tab.bom = bom;
+        tab.dirty = true;
+        Ok(())
+    }
+
+    /// The status bar model for a tab, including the encoding indicator.
+    pub fn status_line(&mut self, id: TabId) -> Result<StatusLine, EditorError> {
+        let tab = self.tab_mut(id)?;
+        let primary = tab.primary();
+        let (line, col) = tab.buffer.line_col(primary.caret).unwrap_or((1, 1));
+        let line_count = if tab.buffer.is_fully_scanned() {
+            tab.buffer.line_count().ok()
+        } else {
+            None
+        };
+        let indicator = session_encoding_indicator(tab.encoding, tab.bom);
+        let language = match tab.highlighter.language() {
+            Some(lang) => format!("{lang:?}"),
+            None => "Plain text".to_string(),
+        };
+        Ok(StatusLine {
+            title: tab.title.clone(),
+            path: tab.path.clone(),
+            encoding_indicator: indicator,
+            line_ending: tab.line_ending.name().to_string(),
+            line,
+            col,
+            line_count,
+            dirty: tab.dirty,
+            zoom: tab.zoom,
+            language,
+            scan_complete: tab.buffer.is_fully_scanned(),
+            scanned_chars: tab.buffer.scanned_len(),
+            total_chars: tab.buffer.len(),
+            message: self.message.clone(),
+        })
+    }
+
+    /// Advance the background scan of a tab (front-end idle work).
+    pub fn scan_step(&mut self, id: TabId) -> Result<bool, EditorError> {
+        let chunks = self.config.scan_step_chunks;
+        let tab = self.tab_mut(id)?;
+        if tab.buffer.is_fully_scanned() {
+            return Ok(false);
+        }
+        tab.buffer.scan_step(chunks)?;
+        Ok(!tab.buffer.is_fully_scanned())
+    }
+
+    /// Build the view model for the active tab.
+    pub fn view(&mut self, viewport_lines: usize, theme: &Theme) -> Result<ViewModel, EditorError> {
+        let viewport_lines = viewport_lines.max(1);
+        let Some(id) = self.active_tab_id() else {
+            return Err(EditorError::Message("no open tab".to_string()));
+        };
+        let status = self.status_line(id)?;
+        let tab = self.tab_mut(id)?;
+        let highlighter = tab.highlighter;
+        let wrap = tab.wrap;
+        let wrap_width = tab.wrap_width;
+        let scroll_line = tab.scroll_line;
+        let scanned = tab.buffer.scanned_len();
+
+        let mut lines: Vec<ViewLine> = Vec::new();
+        let mut doc_line = scroll_line;
+        while lines.len() < viewport_lines {
+            let Some(start) = tab.buffer.line_start(doc_line)? else {
+                break;
+            };
+            if start >= scanned {
+                break;
+            }
+            let end = match tab.buffer.line_start(doc_line + 1)? {
+                Some(next) => next.min(scanned),
+                None => scanned,
+            };
+            let raw = tab.buffer.slice(start, end)?;
+            let text = raw.trim_end_matches(['\r', '\n']).to_string();
+            let visual: Vec<String> = if wrap {
+                wrap_text(&text, wrap_width)
+            } else {
+                vec![text]
+            };
+            for piece in visual {
+                let spans = highlight_colored(&highlighter, &piece, theme);
+                lines.push(ViewLine { text: piece, spans });
+                if lines.len() >= viewport_lines {
+                    break;
+                }
+            }
+            doc_line += 1;
+        }
+
+        let cursors = tab
+            .cursors
+            .iter()
+            .map(|c| {
+                let (line, col) = tab.buffer.line_col(c.caret).unwrap_or((1, 1));
+                (line.saturating_sub(1), col.saturating_sub(1))
+            })
+            .collect();
+
+        let tabs = self.tabs.iter().map(|t| t.title.clone()).collect();
+        let active_tab = self.active;
+        let wrap_flag = self.active_tab().map(|t| t.wrap).unwrap_or(false);
+        Ok(ViewModel {
+            status,
+            tabs,
+            active_tab,
+            lines,
+            cursors,
+            wrap: wrap_flag,
+        })
+    }
+
+    /// Autosave when the edit count or time threshold is reached. Script
+    /// autosave for file tabs (cheap for huge files), full-text autosave
+    /// for unnamed tabs.
+    pub fn maybe_autosave(&mut self, id: TabId) -> Result<(), EditorError> {
+        let now = self.now_ms();
+        let after_edits = self.config.autosave_after_edits;
+        let after_ms = self.config.autosave_after_ms;
+        let data_dir = self.config.data_dir.clone();
+        let fs = self.fs.clone();
+        let tab = self.tab_mut(id)?;
+        if !tab.dirty {
+            return Ok(());
+        }
+        let due = tab.edits_since_autosave >= after_edits
+            || (tab.edits_since_autosave > 0
+                && now.saturating_sub(tab.last_autosave_ms) >= after_ms);
+        if !due {
+            return Ok(());
+        }
+        let use_script =
+            tab.path.is_some() && tab.undo.script().len() <= session::MAX_SCRIPT_COMMANDS;
+        if use_script {
+            tab.autosave_kind = AutosaveKind::Script;
+            tab.autosave_file = None;
+        } else {
+            let text = tab.buffer.text()?;
+            let path = session::autosave_path(&data_dir, tab.id);
+            session::write_autosave_text(fs.as_ref(), &path, &text)?;
+            tab.autosave_kind = AutosaveKind::FullText;
+            tab.autosave_file = Some(path);
+        }
+        tab.edits_since_autosave = 0;
+        tab.last_autosave_ms = now;
+        self.save_session_now()?;
+        Ok(())
+    }
+
+    /// Force an autosave regardless of thresholds (used on suspend/close
+    /// paths and in tests).
+    pub fn autosave_now(&mut self, id: TabId) -> Result<(), EditorError> {
+        let after_edits = self.config.autosave_after_edits;
+        let tab = self.tab_mut(id)?;
+        tab.edits_since_autosave = after_edits;
+        self.maybe_autosave(id)
+    }
+
+    /// Persist the session (open tabs, cursors, autosave scripts).
+    pub fn save_session_now(&self) -> Result<(), EditorError> {
+        if self.restoring {
+            return Ok(());
+        }
+        let tabs: Vec<SessionTab> = self
+            .tabs
+            .iter()
+            .map(|tab| SessionTab {
+                id: tab.id,
+                path: tab.path.clone(),
+                title: tab.title.clone(),
+                encoding: tab.encoding,
+                bom: tab.bom,
+                line_ending: tab.line_ending,
+                enter_ending: tab.enter_ending,
+                dirty: tab.dirty,
+                autosave_kind: tab.autosave_kind.clone(),
+                autosave_file: tab.autosave_file.clone(),
+                script: if tab.autosave_kind == AutosaveKind::Script {
+                    tab.undo.script()
+                } else {
+                    Vec::new()
+                },
+                base_len_bytes: tab.base_len_bytes,
+                base_modified_ms: tab.base_modified_ms,
+                cursors: tab.cursors.iter().map(|c| (c.anchor, c.caret)).collect(),
+                scroll_line: tab.scroll_line,
+                wrap: tab.wrap,
+                wrap_width: tab.wrap_width,
+                zoom: tab.zoom,
+                updated_ms: self.now_ms(),
+            })
+            .collect();
+        let session = SessionFile {
+            format_version: session::SESSION_FORMAT_VERSION,
+            tabs,
+            active: self.active,
+        };
+        session::save_session(self.fs.as_ref(), &self.config.data_dir, &session)?;
+        Ok(())
+    }
+
+    /// Restore tabs after a crash from the persisted session. Unsaved tabs
+    /// come back dirty; script autosaves are replayed only when the file is
+    /// byte-identical to the recorded identity, otherwise a warning is
+    /// reported and the file is opened clean.
+    pub fn restore_session(&mut self) -> Result<RestoreReport, EditorError> {
+        let mut report = RestoreReport::default();
+        let Some(session) = session::load_session(self.fs.as_ref(), &self.config.data_dir)? else {
+            return Ok(report);
+        };
+        self.restoring = true;
+        for entry in &session.tabs {
+            match self.restore_tab(entry, &mut report.warnings) {
+                Ok(true) => report.restored += 1,
+                Ok(false) => {}
+                Err(e) => report.warnings.push(format!("{}: {e}", entry.title)),
+            }
+        }
+        self.restoring = false;
+        if !self.tabs.is_empty() {
+            self.active = session.active.min(self.tabs.len() - 1);
+        }
+        self.save_session_now()?;
+        Ok(report)
+    }
+
+    fn restore_tab(
+        &mut self,
+        entry: &SessionTab,
+        warnings: &mut Vec<String>,
+    ) -> Result<bool, EditorError> {
+        match entry.autosave_kind {
+            AutosaveKind::FullText => {
+                let Some(path) = &entry.autosave_file else {
+                    return Ok(false);
+                };
+                if !self.fs.is_file(path) {
+                    return Ok(false);
+                }
+                let text = session::read_autosave_text(self.fs.as_ref(), path)?;
+                let id = self.alloc_id();
+                let buffer = Buffer::from_text(&text);
+                let mut tab = Tab::new(id, entry.title.clone(), buffer, &self.config);
+                tab.encoding = entry.encoding;
+                tab.bom = entry.bom;
+                tab.line_ending = entry.line_ending;
+                tab.enter_ending = entry.enter_ending;
+                tab.path = entry.path.clone();
+                tab.dirty = entry.dirty;
+                tab.wrap = entry.wrap;
+                tab.wrap_width = entry.wrap_width;
+                tab.zoom = entry.zoom;
+                tab.scroll_line = entry.scroll_line;
+                tab.cursors = restore_cursors(&entry.cursors);
+                tab.autosave_kind = AutosaveKind::FullText;
+                tab.autosave_file = entry.autosave_file.clone();
+                tab.highlighter = tab
+                    .path
+                    .as_deref()
+                    .map(Highlighter::for_path)
+                    .unwrap_or(Highlighter::Plain);
+                self.tabs.push(tab);
+                Ok(true)
+            }
+            AutosaveKind::Script => {
+                let Some(path) = &entry.path else {
+                    return Ok(false);
+                };
+                if !self.fs.is_file(path) {
+                    return Err(EditorError::Message(format!(
+                        "file {} is missing; recovery script not replayed",
+                        path.display()
+                    )));
+                }
+                let meta = self.fs.meta(path)?;
+                if meta.len_bytes != entry.base_len_bytes
+                    || meta.modified_ms != entry.base_modified_ms
+                {
+                    // Never replay edits onto a file that changed
+                    // externally; open it clean and warn.
+                    self.open_file(path)?;
+                    warnings.push(format!(
+                        "{} changed externally since the crash; opened clean, recovery script kept in session",
+                        path.display()
+                    ));
+                    return Ok(true);
+                }
+                let id = self.open_file(path)?;
+                let tab = self.tab_mut(id)?;
+                for cmd in &entry.script {
+                    let label = cmd.label();
+                    let inverse = cmd.apply(&mut tab.buffer)?;
+                    tab.undo.record(cmd.clone(), inverse, label);
+                }
+                tab.dirty = entry.dirty;
+                tab.wrap = entry.wrap;
+                tab.wrap_width = entry.wrap_width;
+                tab.zoom = entry.zoom;
+                tab.scroll_line = entry.scroll_line;
+                tab.cursors = restore_cursors(&entry.cursors);
+                tab.autosave_kind = AutosaveKind::Script;
+                tab.base_len_bytes = entry.base_len_bytes;
+                tab.base_modified_ms = entry.base_modified_ms;
+                Ok(true)
+            }
+            AutosaveKind::None => {
+                if entry.dirty {
+                    return Ok(false);
+                }
+                match &entry.path {
+                    Some(path) if self.fs.is_file(path) => {
+                        self.open_file(path)?;
+                        Ok(true)
+                    }
+                    _ => Ok(false),
+                }
+            }
+        }
+    }
+
+    /// Open a notes vault rooted at `root`. The rebuildable index cache
+    /// lives under the data dir, never inside the user's vault.
+    pub fn open_vault(&mut self, root: &Path) -> Result<(), EditorError> {
+        let cache_dir = self
+            .config
+            .data_dir
+            .join("vault-cache")
+            .join(format!("{:016x}", crate::vault::path_hash(root)));
+        let vault = Vault::open(self.fs.clone(), root, &cache_dir)?;
+        self.vault = Some(vault);
+        Ok(())
+    }
+
+    pub fn close_vault(&mut self) {
+        self.vault = None;
+    }
+}
+
+fn restore_cursors(cursors: &[(usize, usize)]) -> Vec<Selection> {
+    if cursors.is_empty() {
+        vec![Selection::caret(0)]
+    } else {
+        cursors
+            .iter()
+            .map(|&(anchor, caret)| Selection { anchor, caret })
+            .collect()
+    }
+}
+
+fn session_encoding_indicator(encoding: Encoding, bom: bool) -> String {
+    if bom {
+        format!("{} (BOM)", encoding.name())
+    } else {
+        encoding.name().to_string()
+    }
+}
+
+fn sample_line_endings(buffer: &mut Buffer) -> Result<LineEndingCounts, BufferError> {
+    let len = buffer.scanned_len();
+    let sample = len.min(64 * 1024);
+    let text = buffer.slice(0, sample)?;
+    Ok(LineEndingCounts::count(&text))
+}
+
+/// Greedy word wrap by char count (monospace assumption). Breaks at the
+/// last space inside the width when one exists, otherwise hard-breaks.
+/// Hard line breaks (`\n`) are always preserved.
+pub fn wrap_text(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut out = Vec::new();
+    for hard in text.split('\n') {
+        let chars: Vec<char> = hard.chars().collect();
+        if chars.is_empty() {
+            out.push(String::new());
+            continue;
+        }
+        let mut start = 0usize;
+        loop {
+            let remaining = chars.len() - start;
+            if remaining <= width {
+                out.push(chars[start..].iter().collect());
+                break;
+            }
+            let window_end = start + width;
+            let mut break_at: Option<usize> = None;
+            // A space exactly at window_end means the line fits the width
+            // precisely and breaks cleanly after it.
+            for (offset, &c) in chars[start + 1..=window_end].iter().enumerate() {
+                if c == ' ' {
+                    break_at = Some(start + 1 + offset);
+                }
+            }
+            match break_at {
+                Some(sp) => {
+                    out.push(chars[start..sp].iter().collect());
+                    start = sp + 1;
+                }
+                None => {
+                    out.push(chars[start..window_end].iter().collect());
+                    start = window_end;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Language name helper for status lines.
+pub fn language_name(lang: Option<Language>) -> String {
+    match lang {
+        Some(l) => format!("{l:?}"),
+        None => "Plain text".to_string(),
+    }
+}
