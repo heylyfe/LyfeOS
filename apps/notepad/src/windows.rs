@@ -29,10 +29,14 @@
 #![allow(clippy::upper_case_acronyms)]
 
 mod graph;
+mod palette;
+mod settings;
 
 use crate::editor::App;
 use crate::frontend::{Frontend, FrontendError};
+use crate::settings::{NotepadSettings, SettingsPanel};
 use crate::theme::Theme;
+use ::settings::ResolvedTheme;
 use std::ffi::c_void;
 use std::path::PathBuf;
 
@@ -44,6 +48,7 @@ type HICON = Handle;
 type HCURSOR = Handle;
 type HBRUSH = Handle;
 type HFONT = Handle;
+type HDC = Handle;
 type HDROP = Handle;
 type WPARAM = usize;
 type LPARAM = isize;
@@ -54,8 +59,14 @@ const WM_DESTROY: u32 = 0x0002;
 const WM_SIZE: u32 = 0x0005;
 const WM_SETTEXT: u32 = 0x000C;
 const WM_SETFONT: u32 = 0x0030;
+const WM_ERASEBKGND: u32 = 0x0014;
+const WM_SETTINGCHANGE: u32 = 0x001A;
+const WM_COMMAND: u32 = 0x0111;
 const WM_KEYDOWN: u32 = 0x0100;
 const WM_TIMER: u32 = 0x0113;
+const WM_CTLCOLOREDIT: u32 = 0x0133;
+const WM_CTLCOLORLISTBOX: u32 = 0x0134;
+const WM_CTLCOLORSTATIC: u32 = 0x0138;
 const WM_DROPFILES: u32 = 0x0233;
 const WM_NCDESTROY: u32 = 0x0081;
 const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
@@ -66,13 +77,25 @@ const WS_HSCROLL: u32 = 0x0010_0000;
 const ES_MULTILINE: u32 = 0x0004;
 const ES_READONLY: u32 = 0x0800;
 const ES_AUTOVSCROLL: u32 = 0x0040;
+const ES_AUTOHSCROLL: u32 = 0x0080;
+const SW_HIDE: i32 = 0;
 const SW_SHOW: i32 = 5;
 const GWLP_USERDATA: i32 = -21;
+const GCL_HBRBACKGROUND: i32 = -12;
 const VK_TAB: i32 = 0x09;
+const VK_RETURN: i32 = 0x0D;
+const VK_SHIFT: i32 = 0x10;
 const VK_CONTROL: i32 = 0x11;
-const VK_S: i32 = 0x53;
+const VK_ESCAPE: i32 = 0x1B;
+const VK_UP: i32 = 0x26;
+const VK_DOWN: i32 = 0x28;
 const VK_G: i32 = 0x47;
+const VK_O: i32 = 0x4F;
+const VK_P: i32 = 0x50;
+const VK_R: i32 = 0x52;
+const VK_S: i32 = 0x53;
 const VK_V: i32 = 0x56;
+const VK_OEM_COMMA: i32 = 0xBC;
 const DEFAULT_GUI_FONT: i32 = 17;
 const TIMER_ID: usize = 1;
 const TIMER_MS: u32 = 400;
@@ -94,6 +117,13 @@ struct POINT {
 }
 
 #[repr(C)]
+struct HIGHCONTRASTW {
+    cbSize: u32,
+    dwFlags: u32,
+    lpszDefaultScheme: *mut u16,
+}
+
+#[repr(C)]
 struct MSG {
     hwnd: HWND,
     message: u32,
@@ -101,6 +131,7 @@ struct MSG {
     lParam: LPARAM,
     time: u32,
     pt: POINT,
+    lPrivate: u32,
 }
 
 type WNDPROC = Option<unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT>;
@@ -161,12 +192,61 @@ extern "system" {
     fn DragAcceptFiles(hwnd: HWND, accept: Bool);
     fn DragQueryFileW(drop: HDROP, index: u32, buffer: *mut u16, len: u32) -> u32;
     fn DragFinish(drop: HDROP);
+    fn DestroyWindow(hwnd: HWND) -> Bool;
+    fn IsWindow(hwnd: HWND) -> Bool;
+    fn SetForegroundWindow(hwnd: HWND) -> Bool;
+    fn SetFocus(hwnd: HWND) -> HWND;
+    fn GetParent(hwnd: HWND) -> HWND;
+    fn GetWindowTextLengthW(hwnd: HWND) -> i32;
+    fn GetWindowTextW(hwnd: HWND, buffer: *mut u16, length: i32) -> i32;
+    fn SetClassLongPtrW(hwnd: HWND, index: i32, value: isize) -> isize;
+    fn InvalidateRect(hwnd: HWND, rect: *const RECT, erase: Bool) -> Bool;
+    fn GetDC(hwnd: HWND) -> HDC;
+    fn ReleaseDC(hwnd: HWND, dc: HDC) -> i32;
+    fn SystemParametersInfoW(action: u32, param: u32, output: *mut c_void, init: u32) -> Bool;
+    fn MoveWindow(hwnd: HWND, x: i32, y: i32, width: i32, height: i32, repaint: Bool) -> Bool;
 }
 
 #[link(name = "gdi32")]
 extern "system" {
     fn CreateSolidBrush(color: COLORREF) -> HBRUSH;
+    fn CreateFontW(
+        height: i32,
+        width: i32,
+        escapement: i32,
+        orientation: i32,
+        weight: i32,
+        italic: u32,
+        underline: u32,
+        strikeout: u32,
+        charset: u32,
+        output_precision: u32,
+        clip_precision: u32,
+        quality: u32,
+        pitch_and_family: u32,
+        face: *const u16,
+    ) -> HFONT;
+    fn DeleteObject(object: Handle) -> Bool;
+    fn GetDeviceCaps(dc: HDC, index: i32) -> i32;
+    fn SetTextColor(dc: HDC, color: COLORREF) -> COLORREF;
+    fn SetBkColor(dc: HDC, color: COLORREF) -> COLORREF;
+    fn FillRect(dc: HDC, rect: *const RECT, brush: HBRUSH) -> i32;
 }
+
+#[link(name = "advapi32")]
+extern "system" {
+    fn RegGetValueW(
+        key: HKEY,
+        subkey: *const u16,
+        value: *const u16,
+        flags: u32,
+        kind: *mut u32,
+        data: *mut c_void,
+        data_size: *mut u32,
+    ) -> i32;
+}
+
+type HKEY = Handle;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -179,8 +259,20 @@ fn colorref(rgb: design_tokens::Rgb) -> COLORREF {
 /// UI state shared with the window procedure while `run` executes.
 struct UiState {
     app: *mut App,
+    instance: HINSTANCE,
     edit: HWND,
     status: HWND,
+    palette: palette::PalettePanel,
+    settings_window: HWND,
+    settings: NotepadSettings,
+    theme_name: &'static str,
+    syntax_theme_name: &'static str,
+    font: HFONT,
+    font_family: String,
+    font_size: i64,
+    brush: HBRUSH,
+    edit_brush: HBRUSH,
+    edit_wrap: bool,
 }
 
 /// The thin Win32 front-end.
@@ -211,15 +303,29 @@ unsafe fn run_window(app: &mut App) -> Result<(), FrontendError> {
     if instance.is_null() {
         return Err(FrontendError::Message("GetModuleHandleW failed".into()));
     }
-    let theme = Theme::dark();
-    let background = CreateSolidBrush(colorref(theme.background()));
+    let settings = match SettingsPanel::open_default() {
+        Ok(panel) => {
+            panel.apply_current(app);
+            panel.values().clone()
+        }
+        Err(error) => {
+            eprintln!("Notepad settings could not be loaded: {error}");
+            NotepadSettings::default()
+        }
+    };
+    let system = system_theme();
+    let theme_name = settings.ui_theme(system).name();
+    let syntax_theme_name = settings.syntax_theme(system).name();
+    let background = CreateSolidBrush(colorref(Theme::by_name(theme_name).background()));
+    let edit_background =
+        CreateSolidBrush(colorref(Theme::by_name(syntax_theme_name).background()));
     let class_name = wide("LyfeOSNotepadWindow");
     let mut class: WNDCLASSW = std::mem::zeroed();
     class.lpfnWndProc = Some(window_proc);
     class.hInstance = instance;
     class.hbrBackground = background;
     class.lpszClassName = class_name.as_ptr();
-    class.hCursor = GetStockObject(32512); // IDC_ARROW
+    class.hCursor = GetStockObject(32512);
     if RegisterClassW(&class) == 0 {
         return Err(FrontendError::Message(format!(
             "RegisterClassW failed: {}",
@@ -242,23 +348,44 @@ unsafe fn run_window(app: &mut App) -> Result<(), FrontendError> {
         std::ptr::null_mut(),
     );
     if hwnd.is_null() {
+        DeleteObject(background);
+        DeleteObject(edit_background);
         return Err(FrontendError::Message(format!(
             "CreateWindowExW failed: {}",
             GetLastError()
         )));
     }
-    let mut state = Box::new(UiState {
+    let edit_wrap = app
+        .active_tab()
+        .map(|tab| tab.wrap)
+        .unwrap_or(settings.wrap);
+    let edit = create_edit(hwnd, instance, edit_wrap);
+    let status = create_status(hwnd, instance);
+    let palette = palette::PalettePanel::new(hwnd, instance);
+    let state = Box::new(UiState {
         app: app as *mut App,
-        edit: std::ptr::null_mut(),
-        status: std::ptr::null_mut(),
+        instance,
+        edit,
+        status,
+        palette,
+        settings_window: std::ptr::null_mut(),
+        settings,
+        theme_name,
+        syntax_theme_name,
+        font: std::ptr::null_mut(),
+        font_family: String::new(),
+        font_size: 0,
+        brush: background,
+        edit_brush: edit_background,
+        edit_wrap,
     });
-    // Create child controls now that the state pointer is stable.
-    state.edit = create_edit(hwnd, instance);
-    state.status = create_status(hwnd, instance);
-    let font = GetStockObject(DEFAULT_GUI_FONT);
-    SendMessageW(state.edit, WM_SETFONT, font as WPARAM, 0);
-    SendMessageW(state.status, WM_SETFONT, font as WPARAM, 0);
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
+    if let Some(state) = state_of(hwnd) {
+        ensure_font(hwnd, state);
+        let font = GetStockObject(DEFAULT_GUI_FONT);
+        SendMessageW(state.status, WM_SETFONT, font as WPARAM, 0);
+        layout(hwnd, state);
+    }
     DragAcceptFiles(hwnd, 1);
     SetTimer(hwnd, TIMER_ID, TIMER_MS, std::ptr::null());
     refresh(hwnd);
@@ -277,14 +404,40 @@ unsafe fn run_window(app: &mut App) -> Result<(), FrontendError> {
         if result == 0 {
             break;
         }
+        let (palette_visible, settings_window) = state_of(hwnd)
+            .map(|state| (state.palette.visible, state.settings_window))
+            .unwrap_or((false, std::ptr::null_mut()));
+        let palette_key = msg.message == WM_KEYDOWN
+            && palette_visible
+            && matches!(
+                msg.wParam,
+                value if value == VK_RETURN as usize
+                    || value == VK_ESCAPE as usize
+                    || value == VK_UP as usize
+                    || value == VK_DOWN as usize
+            );
         let command_key = msg.message == WM_KEYDOWN
             && GetKeyState(VK_CONTROL) < 0
             && (msg.wParam == VK_S as usize
                 || msg.wParam == VK_TAB as usize
                 || msg.wParam == VK_G as usize
-                || msg.wParam == VK_V as usize);
-        if command_key {
+                || msg.wParam == VK_O as usize
+                || msg.wParam == VK_P as usize
+                || msg.wParam == VK_R as usize
+                || msg.wParam == VK_OEM_COMMA as usize
+                || (msg.wParam == VK_V as usize && !palette_visible));
+        let settings_key = msg.message == WM_KEYDOWN
+            && !settings_window.is_null()
+            && IsWindow(settings_window) != 0
+            && (msg.hwnd == settings_window || GetParent(msg.hwnd) == settings_window)
+            && (msg.wParam == VK_RETURN as usize || msg.wParam == VK_ESCAPE as usize);
+        if command_key || palette_key {
             msg.hwnd = hwnd;
+            DispatchMessageW(&msg);
+            continue;
+        }
+        if settings_key {
+            msg.hwnd = settings_window;
             DispatchMessageW(&msg);
             continue;
         }
@@ -294,20 +447,15 @@ unsafe fn run_window(app: &mut App) -> Result<(), FrontendError> {
     Ok(())
 }
 
-unsafe fn create_edit(parent: HWND, instance: HINSTANCE) -> HWND {
+unsafe fn create_edit(parent: HWND, instance: HINSTANCE, wrap: bool) -> HWND {
     let class = wide("Edit");
     let name = wide("");
+    let wrapping = if wrap { 0 } else { WS_HSCROLL | ES_AUTOHSCROLL };
     CreateWindowExW(
         0,
         class.as_ptr(),
         name.as_ptr(),
-        WS_CHILD
-            | WS_VISIBLE
-            | WS_VSCROLL
-            | WS_HSCROLL
-            | ES_MULTILINE
-            | ES_READONLY
-            | ES_AUTOVSCROLL,
+        WS_CHILD | WS_VISIBLE | WS_VSCROLL | wrapping | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
         0,
         0,
         100,
@@ -347,7 +495,6 @@ unsafe fn state_of(hwnd: HWND) -> Option<&'static mut UiState> {
     }
 }
 
-/// Push the core's view model into the controls.
 unsafe fn refresh(hwnd: HWND) {
     let Some(state) = state_of(hwnd) else {
         return;
@@ -356,7 +503,15 @@ unsafe fn refresh(hwnd: HWND) {
     let Some(id) = app.active_tab_id() else {
         return;
     };
-    // Visible text: first MAX_VIEW_BYTES of the scanned region.
+    let wrap = app.active_tab().map(|tab| tab.wrap).unwrap_or(false);
+    if wrap != state.edit_wrap {
+        DestroyWindow(state.edit);
+        state.edit = create_edit(hwnd, state.instance, wrap);
+        state.edit_wrap = wrap;
+        state.font_family.clear();
+        layout(hwnd, state);
+    }
+    ensure_font(hwnd, state);
     let tab = match app.tab_mut(id) {
         Ok(t) => t,
         Err(_) => return,
@@ -372,14 +527,21 @@ unsafe fn refresh(hwnd: HWND) {
         Ok(s) => s,
         Err(_) => return,
     };
+    let notice = status
+        .message
+        .as_ref()
+        .map(|message| format!(" | {message}"))
+        .unwrap_or_default();
     let line = format!(
-        "{} | {} | {} | line {}, col {} | {}{}{}",
+        "{} | {} | {} | line {}, col {} | {} | wrap {} | zoom {}%{}{}{}",
         status.title,
         status.encoding_indicator,
         status.line_ending,
         status.line,
         status.col,
         status.language,
+        if wrap { "on" } else { "off" },
+        (status.zoom * 100.0).round() as i32,
         if status.dirty { " [modified]" } else { "" },
         if status.scan_complete {
             String::new()
@@ -389,7 +551,8 @@ unsafe fn refresh(hwnd: HWND) {
                 status.scanned_chars,
                 status.total_chars.unwrap_or(0)
             )
-        }
+        },
+        notice
     );
     let wide_status = wide(&line);
     SendMessageW(state.status, WM_SETTEXT, 0, wide_status.as_ptr() as LPARAM);
@@ -400,12 +563,17 @@ unsafe fn layout(hwnd: HWND, state: &UiState) {
     GetClientRect(hwnd, &mut rect);
     let width = rect.right - rect.left;
     let height = rect.bottom - rect.top;
-    let edit_hwnd = state.edit;
-    let status_hwnd = state.status;
-    // MoveWindow via SetWindowPos is avoided; use MoveWindow from user32.
-    MoveWindow(edit_hwnd, 0, 0, width, height - STATUS_HEIGHT, 1);
+    let palette_height = palette::layout(state, width);
     MoveWindow(
-        status_hwnd,
+        state.edit,
+        0,
+        palette_height,
+        width,
+        (height - palette_height - STATUS_HEIGHT).max(1),
+        1,
+    );
+    MoveWindow(
+        state.status,
         0,
         height - STATUS_HEIGHT,
         width,
@@ -414,9 +582,138 @@ unsafe fn layout(hwnd: HWND, state: &UiState) {
     );
 }
 
-#[link(name = "user32")]
-extern "system" {
-    fn MoveWindow(hwnd: HWND, x: i32, y: i32, width: i32, height: i32, repaint: Bool) -> Bool;
+unsafe fn ensure_font(hwnd: HWND, state: &mut UiState) {
+    let zoom = (*state.app).active_tab().map(|tab| tab.zoom).unwrap_or(1.0);
+    let size = ((state.settings.font_size as f32 * zoom).round() as i64).clamp(8, 288);
+    if !state.font.is_null()
+        && state.font_family == state.settings.font_family
+        && state.font_size == size
+    {
+        return;
+    }
+    let dc = GetDC(hwnd);
+    let dpi = if dc.is_null() {
+        96
+    } else {
+        GetDeviceCaps(dc, 90).max(96)
+    };
+    if !dc.is_null() {
+        ReleaseDC(hwnd, dc);
+    }
+    let height = -(((size * dpi as i64 + 36) / 72) as i32);
+    let family = wide(&state.settings.font_family);
+    let font = CreateFontW(
+        height,
+        0,
+        0,
+        0,
+        400,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        5,
+        0,
+        family.as_ptr(),
+    );
+    if font.is_null() {
+        return;
+    }
+    SendMessageW(state.edit, WM_SETFONT, font as WPARAM, 1);
+    if !state.font.is_null() {
+        DeleteObject(state.font);
+    }
+    state.font = font;
+    state.font_family = state.settings.font_family.clone();
+    state.font_size = size;
+}
+
+unsafe fn apply_settings(hwnd: HWND, settings: NotepadSettings) {
+    let Some(state) = state_of(hwnd) else {
+        return;
+    };
+    let system = system_theme();
+    let theme = settings.ui_theme(system);
+    let syntax = settings.syntax_theme(system);
+    let brush = CreateSolidBrush(colorref(theme.background()));
+    let edit_brush = CreateSolidBrush(colorref(syntax.background()));
+    SetClassLongPtrW(hwnd, GCL_HBRBACKGROUND, brush as isize);
+    let old_brush = std::mem::replace(&mut state.brush, brush);
+    let old_edit_brush = std::mem::replace(&mut state.edit_brush, edit_brush);
+    state.settings = settings;
+    state.theme_name = theme.name();
+    state.syntax_theme_name = syntax.name();
+    state.font_family.clear();
+    if !old_brush.is_null() {
+        DeleteObject(old_brush);
+    }
+    if !old_edit_brush.is_null() {
+        DeleteObject(old_edit_brush);
+    }
+    InvalidateRect(hwnd, std::ptr::null(), 1);
+    refresh(hwnd);
+}
+
+unsafe fn show_settings(hwnd: HWND, state: &mut UiState) {
+    match settings::show(hwnd, state.instance, state.app) {
+        Ok(dialog) => state.settings_window = dialog,
+        Err(error) => error_box(hwnd, &format!("Settings failed: {error}")),
+    }
+}
+
+unsafe fn show_graph(hwnd: HWND, state: &mut UiState) {
+    let app = &mut *state.app;
+    if app.vault.is_none() {
+        if let Err(error) = app.open_default_vault() {
+            error_box(hwnd, &format!("Open vault failed: {error}"));
+            return;
+        }
+    }
+    if let Err(error) = graph::show(hwnd, state.instance, app, state.theme_name) {
+        error_box(hwnd, &format!("Graph view failed: {error}"));
+    }
+}
+
+fn system_theme() -> Option<ResolvedTheme> {
+    unsafe {
+        let mut contrast: HIGHCONTRASTW = std::mem::zeroed();
+        contrast.cbSize = std::mem::size_of::<HIGHCONTRASTW>() as u32;
+        if SystemParametersInfoW(
+            0x0042,
+            contrast.cbSize,
+            &mut contrast as *mut HIGHCONTRASTW as *mut c_void,
+            0,
+        ) != 0
+            && contrast.dwFlags & 1 != 0
+        {
+            return Some(ResolvedTheme::HighContrast);
+        }
+        let mut value = 0u32;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let subkey = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+        let name = wide("AppsUseLightTheme");
+        let key = (0x8000_0001u32 as i32 as isize) as HKEY;
+        let status = RegGetValueW(
+            key,
+            subkey.as_ptr(),
+            name.as_ptr(),
+            0x10,
+            std::ptr::null_mut(),
+            &mut value as *mut u32 as *mut c_void,
+            &mut size,
+        );
+        if status == 0 {
+            Some(if value == 0 {
+                ResolvedTheme::Dark
+            } else {
+                ResolvedTheme::Light
+            })
+        } else {
+            None
+        }
+    }
 }
 
 unsafe fn error_box(hwnd: HWND, message: &str) {
@@ -451,16 +748,28 @@ unsafe extern "system" fn window_proc(
             }
             0
         }
+        WM_COMMAND => {
+            if let Some(state) = state_of(hwnd) {
+                if palette::handle_command(hwnd, state, wparam, lparam) {
+                    return 0;
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_KEYDOWN => {
+            if let Some(state) = state_of(hwnd) {
+                if palette::handle_key(hwnd, state, wparam) {
+                    return 0;
+                }
+            }
             let ctrl = GetKeyState(VK_CONTROL) < 0;
+            let shift = GetKeyState(VK_SHIFT) < 0;
             if ctrl && wparam == VK_S as usize {
                 if let Some(state) = state_of(hwnd) {
                     let app = &mut *state.app;
                     if let Some(id) = app.active_tab_id() {
-                        if let Err(e) = app.save_tab(id) {
-                            let text = wide(&format!("Save failed: {e}"));
-                            let caption = wide("Notepad");
-                            MessageBoxW(hwnd, text.as_ptr(), caption.as_ptr(), 0x10);
+                        if let Err(error) = app.save_tab(id) {
+                            error_box(hwnd, &format!("Save failed: {error}"));
                         }
                         refresh(hwnd);
                     }
@@ -468,23 +777,33 @@ unsafe extern "system" fn window_proc(
                 0
             } else if ctrl && wparam == VK_TAB as usize {
                 if let Some(state) = state_of(hwnd) {
-                    let app = &mut *state.app;
-                    app.cycle_tab();
+                    (*state.app).cycle_tab();
                     refresh(hwnd);
+                }
+                0
+            } else if ctrl && shift && wparam == VK_P as usize {
+                if let Some(state) = state_of(hwnd) {
+                    palette::show(hwnd, state, crate::palette::PaletteMode::Commands);
+                }
+                0
+            } else if ctrl && wparam == VK_R as usize {
+                if let Some(state) = state_of(hwnd) {
+                    palette::show(hwnd, state, crate::palette::PaletteMode::Recent);
+                }
+                0
+            } else if ctrl && wparam == VK_O as usize {
+                if let Some(state) = state_of(hwnd) {
+                    palette::show(hwnd, state, crate::palette::PaletteMode::VaultNotes);
+                }
+                0
+            } else if ctrl && wparam == VK_OEM_COMMA as usize {
+                if let Some(state) = state_of(hwnd) {
+                    show_settings(hwnd, state);
                 }
                 0
             } else if ctrl && wparam == VK_G as usize {
                 if let Some(state) = state_of(hwnd) {
-                    let app = &mut *state.app;
-                    if app.vault.is_none() {
-                        if let Err(error) = app.open_default_vault() {
-                            error_box(hwnd, &format!("Open vault failed: {error}"));
-                            return 0;
-                        }
-                    }
-                    if let Err(error) = graph::show(hwnd, GetModuleHandleW(std::ptr::null()), app) {
-                        error_box(hwnd, &format!("Graph view failed: {error}"));
-                    }
+                    show_graph(hwnd, state);
                 }
                 0
             } else if ctrl && wparam == VK_V as usize {
@@ -511,6 +830,39 @@ unsafe extern "system" fn window_proc(
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
         }
+        WM_SETTINGCHANGE => {
+            let settings = state_of(hwnd).map(|state| state.settings.clone());
+            if let Some(settings) = settings {
+                apply_settings(hwnd, settings);
+            }
+            0
+        }
+        WM_ERASEBKGND => {
+            if let Some(state) = state_of(hwnd) {
+                let mut rect: RECT = std::mem::zeroed();
+                GetClientRect(hwnd, &mut rect);
+                FillRect(wparam as HDC, &rect, state.brush);
+            }
+            1
+        }
+        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORSTATIC => {
+            let Some(state) = state_of(hwnd) else {
+                return 0;
+            };
+            let syntax = lparam as HWND == state.edit;
+            let theme = Theme::by_name(if syntax {
+                state.syntax_theme_name
+            } else {
+                state.theme_name
+            });
+            SetTextColor(wparam as HDC, colorref(theme.foreground()));
+            SetBkColor(wparam as HDC, colorref(theme.background()));
+            if syntax {
+                state.edit_brush as LRESULT
+            } else {
+                state.brush as LRESULT
+            }
+        }
         WM_DROPFILES => {
             let drop = wparam as HDROP;
             let count = DragQueryFileW(drop, 0xFFFF_FFFF, std::ptr::null_mut(), 0);
@@ -527,10 +879,8 @@ unsafe extern "system" fn window_proc(
             if let Some(state) = state_of(hwnd) {
                 let app = &mut *state.app;
                 for file in files {
-                    if let Err(e) = app.open_file(&file) {
-                        let text = wide(&format!("Open failed: {e}"));
-                        let caption = wide("Notepad");
-                        MessageBoxW(hwnd, text.as_ptr(), caption.as_ptr(), 0x10);
+                    if let Err(error) = app.open_file(&file) {
+                        error_box(hwnd, &format!("Open failed: {error}"));
                     }
                 }
                 refresh(hwnd);
@@ -545,7 +895,17 @@ unsafe extern "system" fn window_proc(
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
             if ptr != 0 {
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-                drop(Box::from_raw(ptr as *mut UiState));
+                let state = Box::from_raw(ptr as *mut UiState);
+                KillTimer(hwnd, TIMER_ID);
+                if !state.font.is_null() {
+                    DeleteObject(state.font);
+                }
+                if !state.brush.is_null() {
+                    DeleteObject(state.brush);
+                }
+                if !state.edit_brush.is_null() {
+                    DeleteObject(state.edit_brush);
+                }
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }

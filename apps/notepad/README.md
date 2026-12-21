@@ -2,10 +2,12 @@
 
 A quick, performant text editor that replaces Windows Notepad, with a built-in
 Obsidian-style notes vault. Rust, local-only, user-level: no network, no
-telemetry, no cloud, no admin, no registry writes. Everything lives in
-`%APPDATA%\LyfeOS\Notepad` (session, autosave, vault index cache) and in the
-vault folder you pick (default `%USERPROFILE%\Documents\LyfeOS Notes`); delete
-those and the app is gone, fully reversibly.
+telemetry, no cloud, no admin, no registry writes. Session, autosave, vault
+index cache and recent history live in `%APPDATA%\LyfeOS\Notepad`; shared
+Settings values live in `%LOCALAPPDATA%\LyfeOS\Settings\config.json`; notes
+live in the vault folder you pick (default `%USERPROFILE%\Documents\LyfeOS
+Notes`). All are user-level and reversible; the shared file also contains
+other LyfeOS apps' settings, so back it up rather than deleting it.
 
 **Architecture:** the UI framework evaluation (PR #24) has not selected a
 framework, so **all logic lives in this headless core crate with a tested
@@ -15,8 +17,9 @@ hand-written FFI, zero external crates) that is **compile-checked only** — it
 has not run on physical Windows hardware here. Design and defaults are in
 [docs/notepad/DESIGN.md](../../docs/notepad/DESIGN.md); the owner acceptance
 steps are in [docs/notepad/OWNER-TEST.md](../../docs/notepad/OWNER-TEST.md).
-Every dependency with version, license and reason is in
-[DEPENDENCIES.md](DEPENDENCIES.md) (no GPL anywhere in the graph).
+Every dependency with version, declared license and reason is in
+[DEPENDENCIES.md](DEPENDENCIES.md), including the undeclared in-repo license
+fields that still need owner clarification.
 
 ## Editor core (headless, tested)
 
@@ -56,6 +59,30 @@ Every dependency with version, license and reason is in
   The app never registers itself as a default app and never writes the
   registry.
 
+## Settings, recent files and command palette
+
+- **Ctrl+, opens four settings tabs:** Font, Wrap, Theme and Syntax colours.
+  Defaults are Consolas 14, wrap off at 100 columns, System interface theme
+  and Match theme syntax colours. Font sizes are 8–72 and wrap columns are
+  20–500. The whole candidate is validated before any write; valid values
+  apply to existing and new tabs and persist through the shared Settings
+  crate. `appearance.theme` is shared with other LyfeOS apps.
+- **Ctrl+R opens recent files.** The 20 most recently opened absolute paths
+  are deduplicated in MRU order and written atomically to
+  `%APPDATA%\LyfeOS\Notepad\recent.json`. Filtering preserves the original
+  MRU index; a corrupt history reports a warning without blocking file opens.
+- **Ctrl+Shift+P opens the command palette.** Fifteen executable editor and
+  vault commands cover new/save/undo/redo, wrap, zoom, recent files, settings,
+  vault open/rebuild/daily note/graph, quick switch and full-text search.
+  **Ctrl+O** opens vault quick switch directly. Type to fuzzy-filter, use
+  Up/Down and Enter, or Escape to close. Full-text search is also available as
+  a palette mode.
+- The thin Win32 shell applies the selected font, wrap on/off, UI theme and
+  syntax text/background colours. Its basic read-only Edit control wraps at
+  the window edge and is still **single-colour**: the Syntax colours tab shows
+  keyword/string/comment token previews, but exact column wrapping and
+  per-span editor rendering wait for the framework pick.
+
 ## Notes vault (Obsidian-style, local, plain files)
 
 A vault is a plain folder of `.md` files. The index is a **rebuildable cache**
@@ -69,7 +96,7 @@ rebuilds from the files; it is never the source of truth.
 - Backlinks panel data (with line context), tags (`#tag` + front-matter),
   front-matter properties (documented YAML subset), daily note
   (`Daily/YYYY-MM-DD.md` from `Templates/Daily.md` with `{{date}}` etc.),
-  quick switcher (Ctrl+O-style fuzzy by title), full-text search (incremental
+  quick switcher (Ctrl+O fuzzy by title), full-text search (incremental
   inverted index, AND semantics, ranked, snippets), outgoing/backlink graph
   data model, templates folder, attachments folder (explicit copy-in, never
   overwrites).
@@ -123,6 +150,7 @@ cargo clippy --locked --all-targets --target x86_64-pc-windows-msvc -- -D warnin
 ```
 
 Verified on Linux x86_64 (Rust 1.100.1): fmt clean, clippy `-D warnings` clean
-on both targets, **164 tests passing**. The `x86_64-pc-windows-msvc` checks
-are **cross-compile checks from Linux** — **nothing ran on Windows** and no
-Windows performance was measured. See OWNER-TEST.md for the Windows validation steps.
+on both targets, **175 tests passing** (including 4 settings, 4 recent-file and
+3 palette tests). The `x86_64-pc-windows-msvc` checks are **cross-compile
+checks from Linux** — **nothing ran on Windows** and no Windows performance was
+measured. See OWNER-TEST.md for the Windows validation steps.

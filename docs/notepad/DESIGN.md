@@ -18,13 +18,15 @@ with a tested API, and adds only a **thin front-end behind the
 - `windows::Win32Frontend` — hand-written FFI, zero external crates (same
   convention as `apps/explorer`). It opens files from the command line and
   drag-and-drop, restores the session, shows the active tab read-only (first
-  64 KiB of the scanned region), shows the status bar with the encoding
-  indicator, saves atomically on Ctrl+S, cycles tabs on Ctrl+Tab, and advances
-  the background scan on a 400 ms timer. **Interactive editing inside the
-  window is deliberately not implemented** — binding a UI toolkit's edit
-  control to the core buffer would duplicate core logic in the UI. When the
-  framework pick lands, the real editor UI implements `Frontend` against the
-  same `App`/`ViewModel` API the tests use.
+  64 KiB of the scanned region), shows encoding/line-ending/wrap/zoom status,
+  saves atomically on Ctrl+S, cycles tabs on Ctrl+Tab, and advances the
+  background scan on a 400 ms timer. Ctrl+, opens the four-tab settings dialog;
+  Ctrl+R, Ctrl+O and Ctrl+Shift+P drive the tested recent-file and palette
+  core. **Interactive editing inside the window is deliberately not
+  implemented** — binding a UI toolkit's edit control to the core buffer would
+  duplicate core logic in the UI. When the framework pick lands, the real
+  editor UI implements `Frontend` against the same `App`/`ViewModel` API the
+  tests use.
 
 Design language follows `AGENTS.md` and the design tokens: solid surfaces
 (paper/cobalt/sky/lilac/ink), no glass, no blur, no perpetual animation,
@@ -48,7 +50,11 @@ functional/artistic/whimsical. Colors come from `crates/design-tokens`
 | Find | literal (escaped) and regex via the `regex` crate; char-offset results; zero-width matches skipped | case-insensitive default; replace-all = single undo step |
 | Highlight | `syntax-highlight` by extension; plain text = single span, no lexing | per-visual-line highlighting (documented limitation: multi-line constructs highlight per line) |
 | Wrap / zoom | greedy word wrap by char count (monospace assumption); zoom clamped | wrap width default 100; zoom 0.5–3.0, default 1.0 |
-| Data locations | `%APPDATA%\LyfeOS\Notepad` (XDG data home on Linux); vault default `%USERPROFILE%\Documents\LyfeOS Notes` | user-level only; no HKLM, no registry, no default-app registration |
+| Settings | four tabs through the shared Settings provider/store; the entire candidate is schema-validated before any write; wrap defaults apply to existing and new tabs | Font = Consolas 14 (8–72); wrap = off, 100 columns (20–500); theme = System; syntax = Match theme (match-theme/dark/light/high-contrast) |
+| Settings persistence | shared per-user JSON, including the shared `appearance.theme`; System reads HKCU app-theme/high-contrast state without writing the registry | `%LOCALAPPDATA%\LyfeOS\Settings\config.json`; back up this shared file before owner tests |
+| Recent files | absolute paths, MRU deduplication, bounded atomic JSON through `FsBackend`; relative command-line paths become absolute before recording; history failure warns without blocking opens | 20 entries at `%APPDATA%\LyfeOS\Notepad\recent.json`; Ctrl+R |
+| Command palette | tested modes for Commands, Recent, VaultNotes and VaultSearch; executable outcomes stay in the core and the Win32 panel only renders/routes them | Ctrl+Shift+P commands; Ctrl+O quick switch; 15 commands; Up/Down/Enter/Escape |
+| Data locations | `%APPDATA%\LyfeOS\Notepad` (XDG data home on Linux) for session/autosave/cache/recent; shared Settings path above; vault default `%USERPROFILE%\Documents\LyfeOS Notes` | user-level only; no HKLM, no registry writes, no default-app registration |
 
 Performance targets from the task: cold start < 150 ms, keystroke < 16 ms,
 100 MB file without freezing. **Measured on Linux x86_64, release, real disk
@@ -103,9 +109,12 @@ measures them on the target PC.
   image attachments use filesystem create-new writes; `create_note` refuses
   to overwrite; `write_note` refuses missing files; renames refuse existing targets; path
   validation blocks vault escapes (`..`, absolute, drive paths).
-- **Reversible.** All state lives in the data dir and the vault folder;
-  deleting `%APPDATA%\LyfeOS\Notepad` removes every trace. No registry, no
-  services, no autostart, no default-app changes.
+- **Reversible.** Notepad state lives in its data dir and the vault folder;
+  deleting `%APPDATA%\LyfeOS\Notepad` removes session, autosave, cache and
+  recent history. Settings are in the shared
+  `%LOCALAPPDATA%\LyfeOS\Settings\config.json`, including `appearance.theme`,
+  so owner rollback restores a backup instead of deleting other apps' values.
+  No registry writes, services, autostart or default-app changes.
 - **Failure injection tested.** `fake::FakeFs` schedules torn atomic writes,
   failed renames/reads and out-of-band external edits; tests prove originals
   survive failures and crash recovery restores unsaved work.
@@ -118,7 +127,7 @@ measures them on the target PC.
 - `cargo clippy --locked --all-targets -- -D warnings` — clean (Linux).
 - `cargo clippy --locked --all-targets --target x86_64-pc-windows-msvc -- -D warnings` — clean (**cross-check from Linux; compile only**).
 - `cargo check --locked --all-targets --target x86_64-pc-windows-msvc` — clean (**cross-check; not a Windows build**).
-- `cargo test --locked --all-targets` — **164 tests, 0 failures**, including
+- `cargo test --locked --all-targets` — **175 tests, 0 failures**, including
   property tests (random edit sequences vs a reference model; random
   undo/redo vs a linear history model; encoding round trips over random bytes
   and random Unicode text; streaming decoder at every split point) and
@@ -129,19 +138,31 @@ Test files: `tests/buffer.rs` (15), `tests/encoding.rs` (20), `tests/undo.rs`
 (10), `tests/find.rs` (15), `tests/save.rs` (12), `tests/editor.rs` (15),
 `tests/wikilink.rs` (14), `tests/vault_index.rs` (19), `tests/conflicts.rs`
 (8), `tests/markdown.rs` (11), `tests/hooks.rs` (4), `tests/cli.rs` (7),
-`tests/graph_view.rs` (6), `tests/clipboard_image.rs` (6), `tests/inbox.rs` (2).
-Clipboard's full Linux suite also passes **57 tests**, including PR #86 image
+`tests/graph_view.rs` (6), `tests/clipboard_image.rs` (6), `tests/inbox.rs` (2),
+`tests/settings.rs` (4), `tests/recent.rs` (4), `tests/palette.rs` (3). The new
+tests cover defaults/schema agreement, validated persistence, wrap application,
+MRU/cap/corruption/relative paths, fuzzy filtering, original recent indices,
+and editor/vault command execution. Clipboard's full Linux suite also passes
+**57 tests**, including PR #86 image
 export, PNG pixel round trips, attachment collisions, and excluded images.
 
 ## 6. Known limitations (honest list)
 
-- The Win32 shell and graph window are **compile-checked only**; no window was
-  shown, no keystroke or mouse click was sent, no clipboard was read, and no
-  Narrator/DPI/IME pass was run. It is a viewer + status + save shell, not the
-  final editor UI (framework pick pending). **Nothing ran on Windows.**
+- The Win32 shell, settings dialog, palette panel and graph window are
+  **compile-checked only**; no window was shown, no keystroke or mouse click
+  was sent, no clipboard was read, and no Narrator/DPI/IME pass was run. It is
+  a viewer + status + save shell, not the final editor UI (framework pick
+  pending). **Nothing ran on Windows.**
+- The basic Win32 Edit control renders one colour, not the core's coloured
+  spans, and wraps at the window edge rather than the configured character
+  column. Syntax settings change its text/background and drive three token
+  previews in the settings tab; exact column wrapping and full per-span
+  rendering wait for the UI framework pick. Tab navigation, Narrator
+  announcements and actual system theme transitions need physical Windows
+  validation.
 - Graph layout is deterministic and circular, not a force-directed simulation.
-  The interactive Ctrl+O quick-switcher window is still not implemented; the
-  tested core API and CLI expose Inbox-aware quick switching.
+  Quick switching and full-text search are implemented as palette modes over
+  the tested core API, including Inbox results.
 - Clipboard PNG validation checks the signature, IHDR and dimensions, not every
   chunk/CRC. Only uncompressed 24/32-bit BI_RGB DIB is converted; bitmap-only,
   paletted/compressed DIB and other formats fail explicitly. Physical clipboard
