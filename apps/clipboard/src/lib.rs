@@ -2,6 +2,7 @@
 mod app;
 mod content;
 mod history;
+mod notepad;
 mod pins;
 mod platform;
 mod search;
@@ -20,6 +21,7 @@ pub use history::{
     normalize_app_name, CaptureOutcome, ClipboardEntry, ExclusionReason, History, HistoryConfig,
     HistoryError, SensitiveKind,
 };
+pub use notepad::{default_notepad_folder, send_to_notepad_vault, NotepadError, NotepadOutcome};
 pub use pins::{
     Category, ImportReport, Pin, PinBundle, PinDraft, PinError, PinStore, GENERAL_CATEGORY_ID,
     MAX_CATEGORY_CHARS, MAX_LABEL_CHARS, MAX_PINS, MAX_PIN_TOTAL_BYTES, MAX_USER_CATEGORIES,

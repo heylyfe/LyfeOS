@@ -2,9 +2,9 @@
 
 Standalone local clipboard history and pinned collections for Windows 11. The Rust core and storage run in Linux tests; the Windows build adds clipboard formats, a foreground-only listener, and an `egui` popup. There is no telemetry, account, updater, cloud sync, network client, or hidden clipboard collection.
 
-**Windows verification status: nothing ran on Windows.** The agent ran tests on Linux only. Follow the [owner PC steps](../../docs/OWNER-PC-CLIPBOARD-ARCHIVE.md) for manual Windows validation.
+**Windows verification status: nothing ran on Windows.** The agent ran tests on Linux only. Follow the [owner PC steps](../../docs/OWNER-PC-CLIPBOARD-NOTEPAD.md) for manual Windows validation.
 
-The privacy and pin models are specified in [docs/clipboard/DESIGN.md](../../docs/clipboard/DESIGN.md). Every dependency in the supported Windows/Linux graphs and its declared license is recorded in [DEPENDENCIES.md](DEPENDENCIES.md); the license check rejects GPL/LGPL/AGPL/SSPL and missing declarations.
+The privacy and pin models are specified in [docs/clipboard/DESIGN.md](../../docs/clipboard/DESIGN.md). `HistoryConfig` has one owner, [`crates/clipboard-config`](../../crates/clipboard-config/README.md), shared with Settings; this crate re-exports it for compatibility. Every dependency in the supported Windows/Linux graphs and its declared license is recorded in [DEPENDENCIES.md](DEPENDENCIES.md); the license check rejects GPL/LGPL/AGPL/SSPL and missing declarations.
 
 ## Privacy and capture defaults
 
@@ -63,6 +63,8 @@ cargo run -- capture --stdin --app editor < input.txt
 cargo run -- list --query needle
 cargo run -- show 1
 cargo run -- copy 1
+cargo run -- send-to-notepad 1
+cargo run -- send-to-notepad 1 --folder "D:\Notes\Inbox" --title "Useful note"
 cargo run -- clear
 cargo run -- clear-all
 
@@ -90,6 +92,19 @@ cargo run -- popup
 Export contains pins and categories only, never history or policy. Plaintext export prints a warning. Import merges without overwriting existing pins, matches category names case-insensitively, and assigns new local pin IDs. URLs, UNC paths, and device paths are rejected for exchange files.
 
 Other commands include `exclude-app`, `allow-app`, `exclusions`, and `encrypt`. `clear` and `clear-all` delete all history entries without requiring the pin passphrase; pins and categories are preserved. `copy` and `paste-pin` write only the explicitly selected content.
+
+## Send to Notepad vault
+
+`send-to-notepad <history-id>` saves the selected history item as a new Markdown note. `notepad-vault` and `send-to-notepad-vault` are aliases. Use `--folder <absolute-local-path>` to choose the destination and `--title <text>` to override the default content-derived title.
+
+- The default folder is `%USERPROFILE%\Documents\LyfeOS Notes\Inbox`. Use `--folder` when Documents is redirected or stored elsewhere.
+- Filenames use the current UTC date: `YYYY-MM-DD-clipboard-<id>-<slug>.md`. Repeat sends add `-2`, `-3`, and so on. Files are opened with `create_new`, so an existing file is never overwritten.
+- Notes contain YAML-style frontmatter with the title, export date, history ID, capture timestamp, optional source app, and content kind. Text is preserved as Markdown; rich text uses its plain-text fallback and says that RTF formatting is not preserved; file lists are fenced JSON metadata and are never opened.
+- Images are rejected with a clear unsupported-content error rather than silently losing image data.
+- Excluded source apps and sensitive-looking content are skipped before the destination folder is created. This re-check also protects legacy history whose policy has since changed. There is no sensitive-export override.
+- Folder arguments must be absolute local paths; relative, UNC, device, and URL paths are rejected. Unix notes use mode `0600`; Windows notes inherit the per-user ACL.
+
+See the [owner PC runbook](../../docs/OWNER-PC-CLIPBOARD-NOTEPAD.md) for manual Windows checks. **Nothing ran on Windows in the agent sandbox.**
 
 ## Build and verify
 
