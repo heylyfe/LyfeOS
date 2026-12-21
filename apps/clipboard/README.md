@@ -2,6 +2,8 @@
 
 Standalone local clipboard history and pinned collections for Windows 11. The Rust core and storage run in Linux tests; the Windows build adds clipboard formats, a foreground-only listener, and an `egui` popup. There is no telemetry, account, updater, cloud sync, network client, or hidden clipboard collection.
 
+**Windows verification status: nothing ran on Windows.** The agent ran tests on Linux only. Follow the [owner PC steps](../../docs/OWNER-PC-CLIPBOARD-ARCHIVE.md) for manual Windows validation.
+
 The privacy and pin models are specified in [docs/clipboard/DESIGN.md](../../docs/clipboard/DESIGN.md). Every dependency in the supported Windows/Linux graphs and its declared license is recorded in [DEPENDENCIES.md](DEPENDENCIES.md); the license check rejects GPL/LGPL/AGPL/SSPL and missing declarations.
 
 ## Privacy and capture defaults
@@ -62,6 +64,7 @@ cargo run -- list --query needle
 cargo run -- show 1
 cargo run -- copy 1
 cargo run -- clear
+cargo run -- clear-all
 
 cargo run -- pin 1 --label Email --category Emails
 cargo run -- pin-current --label "Current item" --category General
@@ -86,7 +89,7 @@ cargo run -- popup
 
 Export contains pins and categories only, never history or policy. Plaintext export prints a warning. Import merges without overwriting existing pins, matches category names case-insensitively, and assigns new local pin IDs. URLs, UNC paths, and device paths are rejected for exchange files.
 
-Other commands include `exclude-app`, `allow-app`, `exclusions`, and `encrypt`. `clear` deletes only history and does not require the pin passphrase. `copy` and `paste-pin` write only the explicitly selected content.
+Other commands include `exclude-app`, `allow-app`, `exclusions`, and `encrypt`. `clear` and `clear-all` delete all history entries without requiring the pin passphrase; pins and categories are preserved. `copy` and `paste-pin` write only the explicitly selected content.
 
 ## Build and verify
 

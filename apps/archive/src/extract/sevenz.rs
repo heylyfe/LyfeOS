@@ -111,6 +111,7 @@ pub(crate) fn extract(
         let raw: Vec<RawEntry> = reader.archive().files.iter().map(raw_entry).collect();
         plan_entries(raw, options)?
     };
+    extractor.start(&plan)?;
 
     // Pass 2: decode and stream. Entries are matched to the validated plan by
     // name; solid blocks are decoded sequentially by the library.

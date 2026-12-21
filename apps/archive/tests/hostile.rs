@@ -472,7 +472,7 @@ fn overwrite_skip_keeps_existing_and_reports() {
 }
 
 #[test]
-fn overwrite_replace_replaces_regular_files() {
+fn overwrite_replace_requires_confirmation_and_preserves_existing() {
     let f = fixture("overwrite.zip");
     write_zip(&f.archive, &[ZipSpec::file("a.txt", b"new")]);
     std::fs::write(f.dest.join("a.txt"), b"original").unwrap();
@@ -481,8 +481,12 @@ fn overwrite_replace_replaces_regular_files() {
         overwrite: OverwriteBehavior::Replace,
         ..Default::default()
     };
-    extract_archive(&f.archive, &f.dest, &options).expect("extract");
-    assert_eq!(read(&f.dest.join("a.txt")), b"new");
+    let err = extract_archive(&f.archive, &f.dest, &options).unwrap_err();
+    assert!(matches!(
+        err,
+        ArchiveError::OverwriteConfirmationRequired(_)
+    ));
+    assert_eq!(read(&f.dest.join("a.txt")), b"original");
 }
 
 #[cfg(unix)]

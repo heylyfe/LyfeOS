@@ -14,7 +14,9 @@
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::control::{ExtractionControl, OverwriteDecision};
 use crate::error::ArchiveError;
 use crate::options::OverwriteBehavior;
 
@@ -23,13 +25,18 @@ pub(crate) struct Destination {
     root_canonical: PathBuf,
 }
 
-/// What to do with an output path that already exists.
+pub(crate) struct OutputFile {
+    pub file: fs::File,
+    pub temporary: Option<PathBuf>,
+    pub destination: PathBuf,
+}
+
 pub(crate) enum ExistingFile {
-    /// Create the file and write to it.
-    Write(fs::File),
-    /// Skip this entry entirely.
+    Write(OutputFile),
     Skip,
 }
+
+static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(0);
 
 impl Destination {
     /// Validates (and creates if missing) the extraction destination.
@@ -124,14 +131,15 @@ impl Destination {
     }
 
     /// Opens the output file for `rel` according to the overwrite policy.
-    /// The returned file is always newly created (`create_new`); existing
-    /// files are only removed in `Replace` mode and only when they are plain
-    /// regular files, never symlinks.
+    /// The returned file is always newly created (`create_new`). Confirmed
+    /// replacements use a sibling temporary file and leave the original in
+    /// place until [`Destination::commit_replace`].
     pub(crate) fn open_output(
         &self,
         rel: &Path,
         entry: &str,
         overwrite: OverwriteBehavior,
+        control: &mut dyn ExtractionControl,
     ) -> Result<ExistingFile, ArchiveError> {
         let parent = self.prepare_parent(rel, entry)?;
         let file_name = rel.file_name().ok_or_else(|| ArchiveError::EscapesDestination {
@@ -151,26 +159,56 @@ impl Destination {
                         if !md.is_file() {
                             return Err(ArchiveError::UnsafeOverwrite(out));
                         }
-                        fs::remove_file(&out)?;
-                        Ok(ExistingFile::Write(create_file(&out)?))
+                        match control.confirm_overwrite(&out)? {
+                            OverwriteDecision::Skip => Ok(ExistingFile::Skip),
+                            OverwriteDecision::Replace => {
+                                let (file, temporary) = create_replacement_file(&out)?;
+                                Ok(ExistingFile::Write(OutputFile {
+                                    file,
+                                    temporary: Some(temporary),
+                                    destination: out,
+                                }))
+                            }
+                        }
                     }
                 }
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                Ok(ExistingFile::Write(create_file(&out)?))
-            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(ExistingFile::Write(OutputFile {
+                file: create_file(&out)?,
+                temporary: None,
+                destination: out,
+            })),
             Err(e) => Err(ArchiveError::Io(e)),
         }
     }
 
-    /// Removes a partially written output file after a failed extraction.
-    pub(crate) fn cleanup_partial(&self, rel: &Path) {
-        let out = self.root.join(rel);
-        // Only ever remove a regular file we may have created; never follow
-        // symlinks.
-        if let Ok(md) = fs::symlink_metadata(&out) {
+    pub(crate) fn commit_replace(
+        &self,
+        temporary: &Path,
+        destination: &Path,
+    ) -> Result<(), ArchiveError> {
+        let parent = destination
+            .parent()
+            .ok_or_else(|| ArchiveError::EscapesDestination {
+                entry: destination.display().to_string(),
+            })?;
+        if !fs::canonicalize(parent)?.starts_with(&self.root_canonical) {
+            return Err(ArchiveError::EscapesDestination {
+                entry: destination.display().to_string(),
+            });
+        }
+        let metadata = fs::symlink_metadata(destination)?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err(ArchiveError::UnsafeOverwrite(destination.to_path_buf()));
+        }
+        fs::rename(temporary, destination)?;
+        Ok(())
+    }
+
+    pub(crate) fn cleanup_output(&self, path: &Path) {
+        if let Ok(md) = fs::symlink_metadata(path) {
             if md.is_file() && !md.file_type().is_symlink() {
-                let _ = fs::remove_file(&out);
+                let _ = fs::remove_file(path);
             }
         }
     }
@@ -187,6 +225,29 @@ fn create_file(path: &Path) -> Result<fs::File, ArchiveError> {
         opts.mode(0o644);
     }
     Ok(opts.open(path)?)
+}
+
+fn create_replacement_file(destination: &Path) -> Result<(fs::File, PathBuf), ArchiveError> {
+    let name = destination
+        .file_name()
+        .ok_or_else(|| ArchiveError::EscapesDestination {
+            entry: destination.display().to_string(),
+        })?
+        .to_string_lossy();
+    for _ in 0..100 {
+        let id = NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed);
+        let temporary =
+            destination.with_file_name(format!(".{name}.lyfeos-{}-{id}.tmp", std::process::id()));
+        match create_file(&temporary) {
+            Ok(file) => return Ok((file, temporary)),
+            Err(ArchiveError::Io(error)) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(ArchiveError::Io(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not allocate a temporary replacement file",
+    )))
 }
 
 #[cfg(unix)]

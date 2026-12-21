@@ -87,6 +87,7 @@ pub(crate) fn extract(
         }
         plan_entries(raw, options)?
     };
+    extractor.start(&plan)?;
 
     // Pass 2: stream entries to disk.
     let file = File::open(path)?;

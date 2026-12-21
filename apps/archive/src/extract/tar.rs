@@ -77,6 +77,7 @@ fn extract_with_reader<R: Read>(
     plan: &[PlannedEntry],
     extractor: &mut Extractor<'_>,
 ) -> Result<(), ArchiveError> {
+    extractor.start(plan)?;
     let mut archive = Archive::new(reader);
     let entries = archive.entries().map_err(|e| map_tar_io(e, format))?;
     let map_err = move |e: std::io::Error, _entry: &str| map_tar_io(e, format);
