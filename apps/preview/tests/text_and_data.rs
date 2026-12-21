@@ -7,6 +7,7 @@ use preview::{
 };
 use std::io::{Cursor, Read};
 use std::time::Duration;
+use syntax_highlight::Scope;
 
 #[test]
 fn text_preserves_allowed_whitespace_and_strips_bom() {
@@ -157,7 +158,7 @@ fn json_output_is_bounded_and_marked() {
 }
 
 #[test]
-fn markdown_is_plain_text_and_ignores_html_and_link_targets() {
+fn markdown_is_highlighted_and_ignores_html_and_link_targets() {
     let directory = TestDir::new();
     let marker = directory.path().join("markdown-executed");
     let source = format!(
@@ -173,13 +174,18 @@ fn markdown_is_plain_text_and_ignores_html_and_link_targets() {
     let Preview::Markdown(markdown) = preview else {
         panic!("wrong preview kind");
     };
-    assert!(markdown.text.contains("Title"));
+    assert!(markdown.text.contains("# Title"));
+    assert!(markdown.text.contains("```sh"));
     assert!(markdown.text.contains("Safe"));
     assert!(markdown.text.contains("Alt"));
     assert!(markdown.text.contains("touch"));
     assert!(!markdown.text.contains("<script>"));
     assert!(!markdown.text.contains("javascript:"));
     assert!(!markdown.text.contains("https://"));
+    assert!(markdown
+        .spans
+        .iter()
+        .any(|span| span.scope == Scope::Heading));
     assert!(!marker.exists());
 }
 
@@ -195,6 +201,40 @@ fn markdown_output_is_bounded() {
     };
     assert!(markdown.text.len() <= 4);
     assert!(markdown.truncated);
+    assert_eq!(
+        markdown.spans.last().map(|span| span.end),
+        Some(markdown.text.len())
+    );
+}
+
+#[test]
+fn code_uses_its_extension_language_without_executing_the_file() {
+    let directory = TestDir::new();
+    let marker = directory.path().join("code-executed");
+    let path = directory.path().join("main.rs");
+    let source = format!(
+        "fn main() {{ std::fs::write({:?}, b\"x\").unwrap(); }}\n",
+        marker.display().to_string()
+    );
+    std::fs::write(&path, &source).unwrap();
+    let preview = preview_file(&path, &PreviewOptions::default()).unwrap();
+    let Preview::Code(code) = preview else {
+        panic!("wrong preview kind");
+    };
+    assert_eq!(code.text, source);
+    assert!(code.spans.iter().any(|span| span.scope == Scope::Keyword));
+    assert!(!marker.exists());
+    assert_eq!(std::fs::read_to_string(path).unwrap(), source);
+
+    let Preview::Code(plain) = preview_bytes(
+        PreviewKind::Code,
+        b"fn main() {}",
+        &PreviewOptions::default(),
+    )
+    .unwrap() else {
+        panic!("wrong preview kind");
+    };
+    assert!(plain.spans.iter().all(|span| span.scope == Scope::Text));
 }
 
 #[test]

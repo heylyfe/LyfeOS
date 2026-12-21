@@ -2,13 +2,13 @@
 
 ## Status
 
-The Windows backend is implemented behind `ProcessRenderer`, compile-checked for `x86_64-pc-windows-msvc`, and exercised by the PR-local `windows-latest` workflow. PR #23 records the observed CI results. Neither the compile-check nor CI is a substitute for security validation on the owner's physical Windows 11 PC. The owner must complete the runbook below before Preview opens untrusted files there.
+The Windows backend is implemented behind `ProcessRenderer`, compile-checked for `x86_64-pc-windows-msvc`, and was exercised by the PR-local `windows-latest` workflow. PR #23 records those historical CI results. **Nothing in the syntax-highlighting and Open in change ran on Windows.** Neither compile-checks nor historical CI is a substitute for security validation on the owner's physical Windows 11 PC. The owner must complete the runbook below before Preview opens untrusted files there.
 
 Any API, privilege, job-assignment, WFP, token, or self-test failure returns `SandboxUnavailable` or a worker error. Preview must fail closed; do not add an unsandboxed fallback and do not run the whole app elevated as a workaround.
 
 ## Implemented lockdown
 
-Each open or page navigation creates a fresh worker using the existing protocol v2 stdin/stdout channel.
+Each open or page navigation creates a fresh worker using the existing protocol v3 stdin/stdout channel.
 
 1. The parent canonicalizes the dedicated `preview-worker.exe` path and opens a **dynamic Windows Filtering Platform session**. Eight per-application block filters cover IPv4/IPv6 connect, listen, receive/accept, and resource-assignment layers. Dynamic filters are deleted when the session closes, including error paths.
 2. The parent creates a kill-on-close **Job Object** with:
@@ -74,7 +74,7 @@ This single command checks all of the following:
 - child-process creation fails;
 - a loopback TCP connection fails and the parent listener receives no connection;
 - the worker is reaped;
-- a second locked-down worker completes a normal protocol v2 text render over stdin/stdout.
+- a second locked-down worker completes a normal protocol v3 text render over stdin/stdout.
 
 If this fails, stop and record the complete error, Windows build (`winver`), whether the account is standard or elevated, and any endpoint-security/firewall policy. Do not preview untrusted files and do not bypass the failure.
 
@@ -87,7 +87,7 @@ cargo test --release --locked --target x86_64-pc-windows-msvc --test worker -- -
 cargo test --release --locked --target x86_64-pc-windows-msvc --test pdf -- --test-threads=1
 ```
 
-Expected: **4 worker tests** and **8 PDF tests** pass. These cover parent lockdown, normal IPC, path detection, wall timeout and response caps, multipage PDF navigation, active-content exclusion, malformed/huge inputs, output budgets, inline-image stack containment, huge inline images, and the locked-Kurbo dash regression.
+Expected: **5 worker tests** and **8 PDF tests** pass on Windows. The worker integration file has 7 tests in the cross-platform source, but its sandbox diagnostic and corrupt-response script test are Unix-only. Windows coverage includes parent lockdown, normal IPC, path detection, worker-side code/Markdown highlighting, wall timeout and response caps, multipage PDF navigation, active-content exclusion, malformed/huge inputs, output budgets, inline-image stack containment, huge inline images, and the locked-Kurbo dash regression.
 
 The tests marked Linux-only are not silently presented as Windows runtime coverage. An MSVC compile-check alone is not enough; these commands must execute on Windows.
 
@@ -106,3 +106,5 @@ For a deliberate exhaustion test, use a disposable VM or a non-production accoun
 ### 5. Record the result before integration
 
 Record the Windows build, worker SHA-256, exact commands, test counts, self-test output, observed memory/CPU behavior, and any errors in the PR. Explorer hooking and production use remain blocked until this runbook passes. Re-run it after changing the worker path, token/job/WFP code, dependency versions, endpoint-security policy, or Windows version.
+
+For syntax colors, read-only rendering, Open in handoffs, default-app preservation, accessibility, and Sketch availability, also complete [OWNER-TEST.md](OWNER-TEST.md). Those steps are unrun acceptance tests, not reported results.

@@ -9,6 +9,8 @@ mod image_preview;
 mod json;
 mod markdown;
 mod office;
+#[cfg(feature = "ui")]
+mod open;
 mod pdf;
 mod renderer;
 mod sandbox;
@@ -39,6 +41,7 @@ use budget::{read_bounded, Deadline};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::Duration;
+use syntax_highlight::Language;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PreviewKind {
@@ -283,6 +286,13 @@ pub struct TextPreview {
     pub truncated: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HighlightedTextPreview {
+    pub text: String,
+    pub truncated: bool,
+    pub spans: Vec<syntax_highlight::Span>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum JsonRoot {
     Null,
@@ -401,8 +411,8 @@ pub struct ArchivePreview {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Preview {
     Text(TextPreview),
-    Code(TextPreview),
-    Markdown(TextPreview),
+    Code(HighlightedTextPreview),
+    Markdown(HighlightedTextPreview),
     Json(JsonPreview),
     Csv(TextPreview),
     Image(ImagePreview),
@@ -427,7 +437,7 @@ pub fn preview_reader(
     options.validate()?;
     let deadline = Deadline::new(options.timeout);
     let bytes = read_bounded(reader, options.max_input_bytes, &deadline)?;
-    dispatch(kind, &bytes, 0, options, &deadline)
+    dispatch(kind, &bytes, 0, options, &deadline, None)
 }
 
 pub fn preview_bytes(
@@ -444,6 +454,16 @@ pub fn preview_bytes_page(
     page: u32,
     options: &PreviewOptions,
 ) -> Result<Preview, PreviewError> {
+    preview_bytes_page_with_language(kind, bytes, page, options, None)
+}
+
+pub(crate) fn preview_bytes_page_with_language(
+    kind: PreviewKind,
+    bytes: &[u8],
+    page: u32,
+    options: &PreviewOptions,
+    language: Option<Language>,
+) -> Result<Preview, PreviewError> {
     options.validate()?;
     if bytes.len() > options.max_input_bytes {
         return Err(PreviewError::InputTooLarge {
@@ -451,7 +471,7 @@ pub fn preview_bytes_page(
         });
     }
     let deadline = Deadline::new(options.timeout);
-    dispatch(kind, bytes, page, options, &deadline)
+    dispatch(kind, bytes, page, options, &deadline, language)
 }
 
 pub(crate) fn dispatch(
@@ -460,6 +480,7 @@ pub(crate) fn dispatch(
     page: u32,
     options: &PreviewOptions,
     deadline: &Deadline,
+    language: Option<Language>,
 ) -> Result<Preview, PreviewError> {
     deadline.check()?;
     if page != 0 && kind != PreviewKind::Pdf {
@@ -471,15 +492,15 @@ pub(crate) fn dispatch(
         PreviewKind::Text => {
             text::preview(bytes, options.max_text_bytes, deadline).map(Preview::Text)
         }
-        PreviewKind::Code => {
-            text::preview(bytes, options.max_text_bytes, deadline).map(Preview::Code)
-        }
+        PreviewKind::Code => text::preview(bytes, options.max_text_bytes, deadline)
+            .and_then(|preview| text::highlighted(preview, language, deadline))
+            .map(Preview::Code),
         PreviewKind::Csv => {
             text::preview(bytes, options.max_text_bytes, deadline).map(Preview::Csv)
         }
-        PreviewKind::Markdown => {
-            markdown::preview(bytes, options.max_text_bytes, deadline).map(Preview::Markdown)
-        }
+        PreviewKind::Markdown => markdown::preview(bytes, options.max_text_bytes, deadline)
+            .and_then(|preview| text::highlighted(preview, Some(Language::Markdown), deadline))
+            .map(Preview::Markdown),
         PreviewKind::Json => json::preview(
             bytes,
             options.max_json_bytes,

@@ -2,12 +2,13 @@ mod tokens;
 mod view;
 
 use crate::explorer::{ExplorerEnvelope, ExplorerRequest, PreviewEnvelope, PreviewEvent};
+use crate::open::{default_install_root, open_file, AppLauncher, OpenTarget, ProcessLauncher};
 use crate::{
     parse_explorer_message, render_path_page_cancellable, FileIdentity, NavigationDirection,
     Preview, PreviewError, PreviewOptions, ProcessRenderer, RenderCancellation,
 };
 use eframe::egui;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 use tokens::{apply_theme, ThemeColors, TokenSet};
@@ -16,6 +17,8 @@ use view::{UiPreview, ViewAction};
 
 pub struct PreviewApp {
     renderer: ProcessRenderer,
+    open_launcher: Box<dyn AppLauncher>,
+    install_root: Option<PathBuf>,
     options: PreviewOptions,
     tokens: TokenSet,
     colors: ThemeColors,
@@ -74,6 +77,8 @@ impl PreviewApp {
         let (render_sender, render_receiver) = channel();
         Ok(Self {
             renderer: ProcessRenderer::new(worker_path),
+            open_launcher: Box::new(ProcessLauncher),
+            install_root: default_install_root(),
             options: PreviewOptions::default(),
             tokens,
             colors,
@@ -148,6 +153,34 @@ impl PreviewApp {
 
     pub fn preview_format(&self) -> Option<String> {
         self.preview.as_ref().map(UiPreview::format_label)
+    }
+
+    fn open_in(&mut self, target: OpenTarget) {
+        let Some(file) = self.current_file.clone() else {
+            self.status = Some("No file is open".to_string());
+            return;
+        };
+        let Some(install_root) = self.install_root.clone() else {
+            self.status = Some(format!(
+                "Could not open in {}: LOCALAPPDATA is unavailable",
+                target.label()
+            ));
+            return;
+        };
+        match open_file(target, &file, &install_root, self.open_launcher.as_mut()) {
+            Ok(_) => {
+                self.status = Some(format!(
+                    "{} handoff started. Preview did not change default apps.",
+                    target.label()
+                ));
+            }
+            Err(error) => {
+                self.status = Some(concise(&format!(
+                    "Could not open in {}: {error}",
+                    target.label()
+                )));
+            }
+        }
     }
 
     fn handle_explorer_envelope(&mut self, ctx: &egui::Context, envelope: ExplorerEnvelope) {
@@ -479,6 +512,7 @@ impl PreviewApp {
         let ctx = ui.ctx().clone();
         let mut close_clicked = false;
         let mut open_clicked = false;
+        let mut open_target = None;
         let mut file_navigation = None;
         let mut theme_choice = self.theme_choice;
         let file_summary = self
@@ -491,6 +525,7 @@ impl PreviewApp {
         let pending = self.pending.is_some();
         let can_open = self.current_file.is_none() && !pending && !loading;
         let can_navigate = self.current_file.is_some() && !pending;
+        let can_handoff = self.current_file.is_some() && !pending && !loading;
         let mut view_actions = Vec::new();
 
         egui::CentralPanel::default()
@@ -544,6 +579,16 @@ impl PreviewApp {
                         file_navigation = Some(NavigationDirection::Next);
                     }
                 });
+                ui.add_enabled_ui(can_handoff, |ui| {
+                    ui.menu_button("Open in…", |ui| {
+                        for target in OpenTarget::ALL {
+                            if ui.button(target.label()).clicked() {
+                                open_target = Some(target);
+                                ui.close();
+                            }
+                        }
+                    });
+                });
                 ui.separator();
                 if let Some(status) = status {
                     ui.add(egui::Label::new(status).selectable(true).wrap());
@@ -563,6 +608,9 @@ impl PreviewApp {
                 ui.small("Space open/close · Esc close · Arrows files · PgUp/PgDn pages · +/− zoom · 0 reset");
             });
 
+        if let Some(target) = open_target {
+            self.open_in(target);
+        }
         self.theme_choice = theme_choice;
         if open_clicked {
             self.space(&ctx);
@@ -797,6 +845,22 @@ mod tests {
     use super::*;
     use crate::{PreviewEvent, TextPreview, UnsupportedPreview};
     use eframe::egui::{Event, Key, Modifiers, RawInput};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct FakeOpenLauncher {
+        calls: Arc<Mutex<Vec<(PathBuf, PathBuf)>>>,
+    }
+
+    impl AppLauncher for FakeOpenLauncher {
+        fn launch(&mut self, executable: &Path, file: &Path) -> Result<(), String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((executable.to_path_buf(), file.to_path_buf()));
+            Ok(())
+        }
+    }
 
     fn app() -> (PreviewApp, Sender<String>, Receiver<PreviewEnvelope>) {
         let (incoming_sender, incoming) = channel();
@@ -977,6 +1041,37 @@ mod tests {
         app.poll(&ctx);
         assert_eq!(app.preview_format().as_deref(), Some("Text"));
         assert!(!app.is_loading());
+    }
+
+    #[test]
+    fn open_in_uses_the_per_user_launcher_and_preserves_the_file() {
+        let root = std::env::temp_dir().join(format!("preview-ui-open-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("note.md");
+        std::fs::write(&path, b"# Title").unwrap();
+        let file = FileIdentity::capture(&path).unwrap();
+        let install = root.join("install");
+        let (mut app, _incoming, _outgoing) = app();
+        app.current_file = Some(file);
+        app.install_root = Some(install.clone());
+        let launcher = FakeOpenLauncher::default();
+        let calls = launcher.calls.clone();
+        app.open_launcher = Box::new(launcher);
+
+        app.open_in(OpenTarget::Notepad);
+
+        assert_eq!(
+            app.status(),
+            Some("Notepad handoff started. Preview did not change default apps.")
+        );
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, install.join("notepad").join("launch.exe"));
+        assert_eq!(calls[0].1, path);
+        drop(calls);
+        assert_eq!(std::fs::read(&path).unwrap(), b"# Title");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

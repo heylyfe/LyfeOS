@@ -1,6 +1,7 @@
 use crate::budget::{read_bounded, Deadline};
 use crate::{detect_format, Preview, PreviewError, PreviewKind, PreviewOptions};
 use std::path::Path;
+use syntax_highlight::Language;
 
 pub trait Renderer {
     fn render(
@@ -24,6 +25,18 @@ pub trait Renderer {
                 "page navigation is only available for paged formats".to_string(),
             ))
         }
+    }
+
+    fn render_page_with_language(
+        &self,
+        kind: PreviewKind,
+        bytes: &[u8],
+        page: u32,
+        options: &PreviewOptions,
+        language: Option<Language>,
+    ) -> Result<Preview, PreviewError> {
+        let _ = language;
+        self.render_page(kind, bytes, page, options)
     }
 }
 
@@ -49,6 +62,17 @@ impl Renderer for LocalRenderer {
     ) -> Result<Preview, PreviewError> {
         crate::preview_bytes_page(kind, bytes, page, options)
     }
+
+    fn render_page_with_language(
+        &self,
+        kind: PreviewKind,
+        bytes: &[u8],
+        page: u32,
+        options: &PreviewOptions,
+        language: Option<Language>,
+    ) -> Result<Preview, PreviewError> {
+        crate::preview_bytes_page_with_language(kind, bytes, page, options, language)
+    }
 }
 
 pub fn render_path(
@@ -65,8 +89,10 @@ pub fn render_path_page(
     page: u32,
     options: &PreviewOptions,
 ) -> Result<Preview, PreviewError> {
+    let path = path.as_ref();
     let (kind, bytes) = read_path(path, options)?;
-    renderer.render_page(kind, &bytes, page, options)
+    let language = syntax_language(kind, path);
+    renderer.render_page_with_language(kind, &bytes, page, options, language)
 }
 
 pub fn render_path_page_cancellable(
@@ -79,11 +105,27 @@ pub fn render_path_page_cancellable(
     if cancellation.is_cancelled() {
         return Err(PreviewError::Cancelled);
     }
+    let path = path.as_ref();
     let (kind, bytes) = read_path(path, options)?;
     if cancellation.is_cancelled() {
         return Err(PreviewError::Cancelled);
     }
-    renderer.render_page_cancellable(kind, &bytes, page, options, cancellation)
+    let language = syntax_language(kind, path);
+    renderer.render_page_cancellable_with_language(
+        kind,
+        &bytes,
+        page,
+        options,
+        cancellation,
+        language,
+    )
+}
+
+fn syntax_language(kind: PreviewKind, path: &Path) -> Option<Language> {
+    match kind {
+        PreviewKind::Code | PreviewKind::Markdown => Language::from_path(path),
+        _ => None,
+    }
 }
 
 fn read_path(
