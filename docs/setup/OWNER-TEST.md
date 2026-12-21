@@ -1,13 +1,13 @@
 # Setup owner test (Windows PC)
 
-**Status: NOT RUN.** Nothing below has been tried on Windows. Run it on the Ryzen 5 9600X PC, signed in as your normal user (not admin). Part A about 20 minutes, part B about 30.
+**Status: NOT RUN.** Nothing below has been tried on Windows. Run it on the Ryzen 5 9600X PC, signed in as your normal user (not admin). Part A about 20 minutes, part B about 30, part C about 15.
 
 ## Part A: the library
 
 Nothing here needs admin rights, and everything it writes is under your user profile and HKCU.
 
-1. In Git Bash at the repo root: `git fetch origin && git checkout claude/project-thread-2hnfe9`
-2. `cargo test --manifest-path apps/setup/Cargo.toml` . Expected: 31 passed. Then `cargo test --manifest-path apps/setup/launcher/Cargo.toml` . Expected: 2 passed (the third test is Linux-only). Then `cargo test --manifest-path apps/setup/cli/Cargo.toml` (3 passed) and `cargo test --manifest-path apps/setup/pack/Cargo.toml` (1 passed).
+1. In Git Bash at the repo root: `git fetch origin && git checkout claude/project-thread-e19p8x` (or `vibe/main` once this is merged)
+2. `cargo test --manifest-path apps/setup/Cargo.toml` . Expected: 33 passed (plus 1 unit test). Then `cargo test --manifest-path apps/setup/launcher/Cargo.toml` . Expected: 2 passed (the third test is Linux-only). Then `cargo test --manifest-path apps/setup/cli/Cargo.toml` (6 passed) and `cargo test --manifest-path apps/setup/pack/Cargo.toml` (1 passed).
 3. `cargo clippy --manifest-path apps/setup/Cargo.toml --all-targets -- -D warnings` . Expected: no warnings.
 4. Before anything else, export HKCU as a backup: `reg export HKCU "%USERPROFILE%\Desktop\hkcu-before-setup.reg"` (PowerShell: `reg export HKCU "$env:USERPROFILE\Desktop\hkcu-before-setup.reg"`).
 5. `cargo test --manifest-path apps/setup/Cargo.toml -- --ignored --nocapture windows_smoke` . It installs three test components into a temp folder, adds a "LyfeOS test" Start menu folder, turns all three shell features on, then pauses.
@@ -36,5 +36,15 @@ Uses a demo app (a copy of Windows' Character Map) so no LyfeOS app build is nee
 8. Settings > Apps > Installed apps > LyfeOS > Uninstall. Expected: a console window listing the plan and "These stay: ...notes.txt"; Enter. "Done." and "Press Enter to close."
 9. Expected after: no LyfeOS Start menu folder, no Installed apps entry, no context-menu verb, `%LOCALAPPDATA%\Programs\LyfeOS\charmap\notes.txt` still there and nothing else in that folder tree, and no `LyfeOS-Setup-*.exe` left in `%TEMP%` after a few seconds. `reg query HKCU\Software\Classes /f LyfeOS /s` finds nothing.
 10. Delete the leftover notes folder by hand, or reinstall and uninstall with `setup uninstall --remove-folder` to see it go.
+
+## Part C: welcome rose and updates (about 15 minutes)
+
+1. Uninstall everything first (Part B step 8), and delete `%LOCALAPPDATA%\Programs\LyfeOS\setup\data\preferences.json` if it is there.
+2. Double-click `setup.exe` in the pack. Expected: a pink rose blooms in about one second, then "Welcome to LyfeOS". Pressing a key during it jumps to the open rose.
+3. Answer `2` (Français), then Enter, Enter. Expected: the theme and code-colour questions are in French. Install Character Map as in Part B.
+4. Expected: `%LOCALAPPDATA%\Programs\LyfeOS\setup\data\preferences.json` holds `"language": "fr"`.
+5. Turn off Settings > Accessibility > Visual effects > Animation effects, delete that preferences file, uninstall, run the pack again. Expected: the open rose only, no animation. Turn animation effects back on.
+6. Build a second pack in a new folder (PACK.md step 3: Setup `1.0.0` again, Character Map as `1.0.1`), then double-click its `setup.exe`. Expected: "Updates", `Character Map 1.0.0 -> 1.0.1`, one question. Enter. Expected: "Character Map is now 1.0.1." and it still opens from the Start menu.
+7. Run the same pack's `setup.exe update` again. Expected: "nothing newer here" and "Everything is up to date with this pack."
 
 Report back: the step number and the first error line for anything that failed.

@@ -14,7 +14,7 @@ Status: library and design. Linux tests pass; the Windows backend is compile-che
 
 - Replacing or changing the Windows shell. Explorer.exe stays the shell; Setup never touches Start, the taskbar, `Winlogon\Shell`, default-app choices (`UserChoice`) or anything outside HKCU.
 - Machine-wide installs, services, scheduled tasks, drivers, elevation. No component needs admin rights in v1; a future one that does must get a separate, explicit approval step.
-- Updating apps. That is `apps/updater`; Setup only provisions the first release in the Updater's layout.
+- Doing updates itself. The Updater (`apps/updater`) does every update; Setup provisions the first release and shows the single "update everything" screen that calls the Updater (see below).
 - The installer UI and the `setup.exe` front-end. This is the library they call.
 - Changing Explorer, Search or Storage themselves. They are just components here.
 - Repair (reinstall in place) and settings import. Later.
@@ -199,10 +199,27 @@ Linux (`cargo test`: 31 Setup tests against `FakeHost` and the real Updater veri
 - swapped payload, edited catalogue, foreign signature: refused;
 - steps outside the user area refused;
 - round 4: plain review lines and progress, rollback progress, finish after an interruption, repair restores damage and keeps data, uninstall without media, a missing media file caught before writing, files people add kept unless "remove the folder", cancel at three points, the leftovers snapshot test, checker report plus confirmed cleanup that skips anything new;
-- setup.exe: argument parsing, the picker, and "no answer is never a yes" (3 tests); pack builder: signs a payload the real Updater verifier accepts (1 test).
+- setup.exe: argument parsing, the picker, and "no answer is never a yes" (3 tests); the rose frames line up, reduced motion draws one plain frame, a key skips, the questions default and speak French, preferences are written once (3 tests);
+- update screen: a newer pack is listed, a release signed with another key is refused; a real Updater update from a pack folder, a tampered file refused with the old version still active, the launcher starting the new release (2 tests); pack builder: signs a payload the real Updater verifier accepts (1 test).
 - bug-hunt regressions: Setup's own leftover names in an app folder are never adopted; plans are re-checked at apply against what is installed; components dropped from a newer catalogue can still be removed; power loss after each of the first 12 deletes of an uninstall, then `recover`; a torn journal line followed by a failed removal stays readable; Windows device names refused as shortcut names; the launcher refuses `.bat`/`.cmd` targets.
 
 Windows: compile and clippy for `x86_64-pc-windows-msvc` only. Runtime checks are in OWNER-TEST.md.
+
+## Welcome screen (first run)
+
+The first time setup.exe opens from a pack on a PC with nothing installed, it shows the "Bloom" preset from docs/DESIGN.md: a pink ASCII rose on the console, drawn in 6 precomputed frames at about 6 fps (about one second, under the 24 fps cap). Any key skips to the open rose. With reduced motion (Windows "Animation effects" off, or `--plain`) only the open rose is drawn; with no colour support or `NO_COLOR` it is plain text. Nothing waits on it and it never asks for a password.
+
+Then three questions, Enter = the first choice each time, so it never blocks:
+
+1. Language / Langue: English, Français. The next questions follow it.
+2. Theme: match Windows, light, dark, high contrast (the Settings `appearance.theme` values).
+3. Code colours: match the theme (the design-token syntax colours), high contrast, plain text.
+
+After the install succeeds the answers go to `%LOCALAPPDATA%\Programs\LyfeOS\setup\data\preferences.json` (`lyfeos-preferences-v1`, also records reduced motion), written once and never overwritten. It is Setup's `data` folder, so uninstall keeps it unless "remove the folder" is ticked. Cancelled install: nothing is saved and the welcome shows again next time. Not done yet: Settings does not read this file, and setup.exe's own messages stay in English.
+
+## Update everything
+
+`setup update [apps]`, and also automatically when a newer pack is double-clicked on a PC that already has LyfeOS apps: one screen lists every installed app as `Explorer 1.0.0 -> 1.1.0`, `nothing newer here` or `damaged: run setup repair`, then one question. Each app is then updated by the real Updater (`Updater::update`) from the pack folder: a small local `ReleaseSource` hands it `release.json` and each file by the URL its signed manifest lists, so the Updater's own signature, hash, atomic-switch, rollback and retention (keeps 2 versions) apply unchanged. A failed update leaves the app on its old version. The online source (channels, delta downloads from PR #50) needs the release server first; it is not wired here.
 
 ## Known limits and next steps
 

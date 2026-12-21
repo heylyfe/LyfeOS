@@ -1,6 +1,15 @@
 use ed25519_dalek::VerifyingKey;
-use std::path::Path;
-use updater_core::{verify_release, Layout, Updater};
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use updater_core::{
+    verify_release, DownloadError, Layout, NoopReporter, ReleaseSource, UpdateStage, UpdateStatus,
+    Updater,
+};
+
+/// Never fetched over the network: names the pack's `release.json` for the
+/// Updater, which only accepts HTTPS URLs.
+const PACK_MANIFEST_URL: &str = "https://pack.invalid/release.json";
 
 /// What Setup needs from a verified, signed release.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,6 +35,12 @@ pub trait Releases {
     /// Re-verifies an installed app root (signature, file set, sizes, hashes)
     /// and returns the active version.
     fn inspect(&self, app_root: &Path, application: &str) -> Result<String, String>;
+    /// Updates an installed app root from a pack folder (`<pack>/<id>`,
+    /// holding `release.json` and `payload/`) and returns the active version.
+    fn update(&self, app_root: &Path, application: &str, from: &Path) -> Result<String, String> {
+        let _ = (app_root, application, from);
+        Err("updating is not supported here".to_owned())
+    }
 }
 
 /// Adapter over `apps/updater`'s public API.
@@ -65,5 +80,61 @@ impl Releases for UpdaterReleases {
             .inspect()
             .map(|state| state.version.to_string())
             .map_err(|e| e.to_string())
+    }
+
+    fn update(&self, app_root: &Path, application: &str, from: &Path) -> Result<String, String> {
+        let envelope = std::fs::read(from.join("release.json")).map_err(|e| e.to_string())?;
+        let verified =
+            verify_release(&envelope, &self.key, application).map_err(|e| e.to_string())?;
+        let mut source = PackSource {
+            envelope,
+            files: verified
+                .manifest()
+                .files
+                .iter()
+                .map(|f| {
+                    let path = f
+                        .path
+                        .split('/')
+                        .fold(from.join("payload"), |p, s| p.join(s));
+                    (f.url.clone(), path)
+                })
+                .collect(),
+        };
+        let report = Updater::new(Layout::new(app_root), self.key, application).update(
+            &mut source,
+            PACK_MANIFEST_URL,
+            &mut NoopReporter,
+        );
+        // Unchanged with a stage other than Complete means a failed attempt.
+        match (report.status, report.stage, report.active) {
+            (UpdateStatus::Updated, _, Some(a))
+            | (UpdateStatus::Unchanged, UpdateStage::Complete, Some(a)) => {
+                Ok(a.version.to_string())
+            }
+            _ => Err(report.message),
+        }
+    }
+}
+
+/// Serves a pack folder to the Updater: the manifest, then each file by the
+/// URL its signed manifest lists. The Updater re-checks every byte.
+struct PackSource {
+    envelope: Vec<u8>,
+    files: HashMap<String, PathBuf>,
+}
+
+impl ReleaseSource for PackSource {
+    fn fetch(&mut self, url: &str, output: &mut dyn Write) -> Result<(), DownloadError> {
+        let io = |e: std::io::Error| DownloadError::new(e.to_string());
+        if url == PACK_MANIFEST_URL {
+            return output.write_all(&self.envelope).map_err(io);
+        }
+        let path = self
+            .files
+            .get(url)
+            .ok_or_else(|| DownloadError::new(format!("{url} is not in this pack")))?;
+        std::io::copy(&mut std::fs::File::open(path).map_err(io)?, output).map_err(io)?;
+        Ok(())
     }
 }

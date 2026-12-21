@@ -28,6 +28,8 @@ This is exactly the "offline bundle" Setup already reads, plus a copy of `setup.
 4. A progress bar. Ctrl+C rolls everything back.
 5. "Open Explorer now?".
 
+Running a newer pack on a PC that already has LyfeOS apps first shows the update screen: every installed app with its old and new version, one question, then the Updater switches each one over (old version kept to go back to). `setup.exe update` does only that. The first run on a fresh PC opens with the blooming rose and three questions (language, theme, code colours); see DESIGN.md.
+
 Shell extras (context menu, Open with, start with Windows) are off by default and turned on per app later: `setup features explorer --on context-menu`. Running the pack again later adds more apps; already-installed ones are skipped. Scripted: `setup.exe install explorer search --yes`.
 
 ## Offline vs download
