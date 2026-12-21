@@ -163,3 +163,70 @@ impl Metrics {
         ((value as i64 * dpi + 48) / 96) as i32
     }
 }
+
+/// A rectangle in device pixels (`right` and `bottom` exclusive).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl Rect {
+    pub fn intersects(&self, other: &Rect) -> bool {
+        self.left < other.right
+            && other.left < self.right
+            && self.top < other.bottom
+            && other.top < self.bottom
+    }
+}
+
+/// Where the shiori ribbon and a centred label go inside an active item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShioriLayout {
+    /// `None` when the label needs the space: the ribbon is then left out
+    /// (the item still shows accent text and an accent hairline).
+    pub ribbon: Option<Rect>,
+    /// The box the label is drawn in, never overlapping the ribbon.
+    pub text: Rect,
+}
+
+/// Places the ribbon (4 × 12 px, 12 px from the left edge, hanging from the
+/// top) and a label of `text_width` x `text_height` pixels centred in `item`.
+/// The ribbon never covers the label: the label moves right to clear it,
+/// and if it still does not fit the ribbon is dropped.
+pub fn shiori_layout(item: Rect, text_width: i32, text_height: i32, dpi: u32) -> ShioriLayout {
+    let s = |v: i32| Metrics::scale(v, dpi);
+    let ribbon = Rect {
+        left: item.left + s(12),
+        top: item.top,
+        right: item.left + s(16),
+        bottom: item.top + s(12),
+    };
+    let width = item.right - item.left;
+    let height = item.bottom - item.top;
+    let top = item.top + (height - text_height).max(0) / 2;
+    let centred = item.left + (width - text_width).max(0) / 2;
+    let clear = ribbon.right + s(4);
+    let text = |left: i32| Rect {
+        left,
+        top,
+        right: (left + text_width).min(item.right),
+        bottom: (top + text_height).min(item.bottom),
+    };
+    let candidate = text(centred.max(clear));
+    // Fits if the shifted label still ends inside the item's side padding
+    // and does not overlap the ribbon vertically or horizontally.
+    if candidate.left + text_width <= item.right - s(4) && !candidate.intersects(&ribbon) {
+        ShioriLayout {
+            ribbon: Some(ribbon),
+            text: candidate,
+        }
+    } else {
+        ShioriLayout {
+            ribbon: None,
+            text: text(centred),
+        }
+    }
+}

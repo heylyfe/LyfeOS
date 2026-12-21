@@ -17,7 +17,9 @@ approved Explorer design in [DESIGN.md](../DESIGN.md).
 - **Signature:** the *shiori*, a small rose bookmark ribbon (4 × 12 px) hanging
   from the top edge of the active item: the current mode, tab or selected row.
   One per view. It never carries meaning alone: the item also gets accent text
-  and an accent hairline.
+  and an accent hairline. It **never covers text or content**: place it with
+  `design_tokens::ui::shiori_layout`, which moves the label clear of it or
+  leaves the ribbon out when there is no room (tested in `tests/ui.rs`).
 
 ## Defaults (chosen 2026-12-21)
 

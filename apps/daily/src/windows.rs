@@ -41,7 +41,9 @@ const ODS_FOCUS: u32 = 0x0010;
 const PS_SOLID: i32 = 0;
 const NULL_BRUSH: i32 = 5;
 const BK_TRANSPARENT: i32 = 1;
+const DT_LEFT: u32 = 0x0000;
 const DT_CENTER: u32 = 0x0001;
+const DT_CALCRECT: u32 = 0x0400;
 const DT_VCENTER: u32 = 0x0004;
 const DT_SINGLELINE: u32 = 0x0020;
 const WM_CTLCOLORSTATIC: u32 = 0x0138;
@@ -584,35 +586,59 @@ unsafe fn draw_button(hwnd: HWND, item: &DRAWITEMSTRUCT) {
     DeleteObject(pen);
     DeleteObject(brush);
 
-    if active && !primary {
-        let rose = design_tokens::TokenSet::embedded()
-            .palette_color("rose")
-            .unwrap_or(theme.accent);
-        let ribbon = RECT {
-            left: r.left + scale(12),
-            top: r.top,
-            right: r.left + scale(16),
-            bottom: r.top + scale(12),
-        };
-        fill(hdc, &ribbon, rose);
-    }
-
     let mut label = [0u16; 64];
     let length = GetWindowTextW(item.hwndItem, label.as_mut_ptr(), label.len() as i32);
+    let mut measure = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    DrawTextW(
+        hdc,
+        label.as_ptr(),
+        length,
+        &mut measure,
+        DT_SINGLELINE | DT_CALCRECT,
+    );
     let mut text_rect = r;
+    let mut format = DT_CENTER | DT_VCENTER | DT_SINGLELINE;
+    if active && !primary {
+        // The ribbon never covers the label: shiori_layout moves the label
+        // clear of it, or leaves the ribbon out when there is no room.
+        let layout = design_tokens::ui::shiori_layout(
+            design_tokens::ui::Rect {
+                left: r.left,
+                top: r.top,
+                right: r.right,
+                bottom: r.bottom,
+            },
+            measure.right - measure.left,
+            measure.bottom - measure.top,
+            dpi,
+        );
+        if let Some(ribbon) = layout.ribbon {
+            let rose = design_tokens::TokenSet::embedded()
+                .palette_color("rose")
+                .unwrap_or(theme.accent);
+            let ribbon = RECT {
+                left: ribbon.left,
+                top: ribbon.top,
+                right: ribbon.right,
+                bottom: ribbon.bottom,
+            };
+            fill(hdc, &ribbon, rose);
+            text_rect.left = layout.text.left;
+            format = DT_LEFT | DT_VCENTER | DT_SINGLELINE;
+        }
+    }
     if pressed {
         text_rect.top += 1;
         text_rect.bottom += 1;
     }
     SetBkMode(hdc, BK_TRANSPARENT);
     SetTextColor(hdc, colorref(text));
-    DrawTextW(
-        hdc,
-        label.as_ptr(),
-        length,
-        &mut text_rect,
-        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-    );
+    DrawTextW(hdc, label.as_ptr(), length, &mut text_rect, format);
 
     if focused {
         let width = scale(metrics.focus_width);
