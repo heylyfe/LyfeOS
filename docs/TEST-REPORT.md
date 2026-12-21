@@ -100,7 +100,7 @@ Numbers are tests passed (0 failed everywhere). `fail` means the check reported 
 | `apps/setup/pack` | 1 | 1 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/vault-mcp` | 21 | 21 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/sketch` | 59 | 59 | ok | ok | ok | ok | ok | ok | ok |
-| `apps/desktop-agent` | 12 | 12 | ok | ok | fail | ok | fail | ok | ok |
+| `apps/desktop-agent` | 28 | 28 | ok | ok | fail | ok | fail | ok | ok |
 | `third_party/echo-gate` | 44 | 44 | ok | fail | ok | ok | ok | ok | ok |
 | `apps/terminal` (C++) | 10 CTest suites | n/a | GCC `-Wall -Wextra -Werror`: ok | n/a | not run (no MSVC here) | n/a | ASan+UBSan: 0 errors | n/a | n/a |
 
