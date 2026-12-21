@@ -5,7 +5,7 @@ The canonical token source is [`crates/design-tokens/design-tokens.json`](../../
 the [`design-tokens`](../../crates/design-tokens) Rust crate reads that same file and enforces
 accessibility invariants in tests. No UI framework is chosen or implied.
 
-See [tokens.md](tokens.md) for the full token reference and [syntax-colours.md](syntax-colours.md) for code and terminal colours.
+See [ui-guidelines.md](ui-guidelines.md) for the shared app look (fonts, spacing, focus, empty states) and the app audit, [tokens.md](tokens.md) for the full token reference and [syntax-colours.md](syntax-colours.md) for code and terminal colours.
 
 ## Principles
 

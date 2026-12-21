@@ -7,6 +7,7 @@
 
 mod color;
 mod tokens;
+pub mod ui;
 
 pub use color::{ParseColorError, Rgb};
 pub use tokens::{ContrastPair, TokenError, TokenSet};

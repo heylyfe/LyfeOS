@@ -33,6 +33,8 @@ const WM_SETFONT: u32 = 0x0030;
 const WM_COMMAND: u32 = 0x0111;
 const WM_TIMER: u32 = 0x0113;
 const WM_NCDESTROY: u32 = 0x0081;
+const WM_CTLCOLOREDIT: u32 = 0x0133;
+const WM_CTLCOLORSTATIC: u32 = 0x0138;
 const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
 const WS_CHILD: u32 = 0x4000_0000;
 const WS_VISIBLE: u32 = 0x1000_0000;
@@ -150,6 +152,26 @@ extern "system" {
 #[link(name = "gdi32")]
 extern "system" {
     fn CreateSolidBrush(color: COLORREF) -> HBRUSH;
+    fn DeleteObject(object: Handle) -> Bool;
+    fn SetTextColor(hdc: Handle, color: COLORREF) -> COLORREF;
+    fn SetBkColor(hdc: Handle, color: COLORREF) -> COLORREF;
+    #[allow(clippy::too_many_arguments)]
+    fn CreateFontW(
+        height: i32,
+        width: i32,
+        escapement: i32,
+        orientation: i32,
+        weight: i32,
+        italic: u32,
+        underline: u32,
+        strikeout: u32,
+        charset: u32,
+        output_precision: u32,
+        clip_precision: u32,
+        quality: u32,
+        pitch_and_family: u32,
+        face: *const u16,
+    ) -> Handle;
 }
 
 struct UiState {
@@ -160,6 +182,8 @@ struct UiState {
     note_path: Option<String>,
     dirty: bool,
     setting_text: bool,
+    font: Handle,
+    field_brush: HBRUSH,
 }
 
 pub struct Win32Frontend;
@@ -187,7 +211,30 @@ fn wide(value: &str) -> Vec<u16> {
 }
 
 fn colorref(rgb: design_tokens::Rgb) -> COLORREF {
-    u32::from(rgb.r) | (u32::from(rgb.g) << 8) | (u32::from(rgb.b) << 16)
+    design_tokens::ui::colorref(rgb)
+}
+
+/// The shared LyfeOS UI font (Yu Gothic UI, body size) at `dpi`.
+unsafe fn ui_font(dpi: u32) -> Handle {
+    let face = wide(design_tokens::ui::fonts::UI);
+    let size = design_tokens::ui::Metrics::standard().font_body;
+    // 5 = CLEARTYPE_QUALITY, 1 = DEFAULT_CHARSET.
+    CreateFontW(
+        -design_tokens::ui::Metrics::scale(size, dpi),
+        0,
+        0,
+        0,
+        400,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        5,
+        0,
+        face.as_ptr(),
+    )
 }
 
 unsafe fn run_window(app: &mut Daily<ToastBackend>) -> Result<(), FrontendError> {
@@ -196,14 +243,8 @@ unsafe fn run_window(app: &mut Daily<ToastBackend>) -> Result<(), FrontendError>
     if instance.is_null() {
         return Err(FrontendError("GetModuleHandleW failed".into()));
     }
-    let rgb = design_tokens::TokenSet::embedded()
-        .theme_color("dark", "background")
-        .unwrap_or(design_tokens::Rgb {
-            r: 0x17,
-            g: 0x17,
-            b: 0x1B,
-        });
-    let background = CreateSolidBrush(colorref(rgb));
+    let theme = design_tokens::ui::UiTheme::dark();
+    let background = CreateSolidBrush(colorref(theme.background));
     let class_name = wide("LyfeOSDailyWindow");
     let mut class: WNDCLASSW = std::mem::zeroed();
     class.lpfnWndProc = Some(window_proc);
@@ -281,17 +322,19 @@ unsafe fn run_window(app: &mut Daily<ToastBackend>) -> Result<(), FrontendError>
         note_path: None,
         dirty: false,
         setting_text: false,
+        font: ui_font(GetDpiForWindow(hwnd)),
+        field_brush: CreateSolidBrush(colorref(theme.surface_raised)),
     });
+    let font = if state.font.is_null() {
+        GetStockObject(DEFAULT_GUI_FONT)
+    } else {
+        state.font
+    };
     for control in [state.command, state.content, state.output] {
         if control.is_null() {
             return Err(FrontendError("Daily control creation failed".into()));
         }
-        SendMessageW(
-            control,
-            WM_SETFONT,
-            GetStockObject(DEFAULT_GUI_FONT) as WPARAM,
-            1,
-        );
+        SendMessageW(control, WM_SETFONT, font as WPARAM, 1);
     }
     for (id, text) in [
         (IDC_CALCULATOR, "Calculator"),
@@ -311,12 +354,7 @@ unsafe fn run_window(app: &mut Daily<ToastBackend>) -> Result<(), FrontendError>
         if control.is_null() {
             return Err(FrontendError("Daily button creation failed".into()));
         }
-        SendMessageW(
-            control,
-            WM_SETFONT,
-            GetStockObject(DEFAULT_GUI_FONT) as WPARAM,
-            1,
-        );
+        SendMessageW(control, WM_SETFONT, font as WPARAM, 1);
     }
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
     SetTimer(hwnd, TIMER_ID, TIMER_MS, std::ptr::null());
@@ -469,10 +507,11 @@ unsafe fn layout(hwnd: HWND) {
     GetClientRect(hwnd, &mut rect);
     let dpi = GetDpiForWindow(hwnd).max(96);
     let scale = |value: i32| value * dpi as i32 / 96;
-    let margin = scale(12);
-    let gap = scale(8);
-    let button_height = scale(32);
-    let command_height = scale(30);
+    let metrics = design_tokens::ui::Metrics::standard();
+    let margin = scale(metrics.window_padding);
+    let gap = scale(metrics.gap);
+    let button_height = scale(metrics.control_height);
+    let command_height = scale(metrics.control_height);
     let status_height = scale(24);
     let width = (rect.right - rect.left).max(scale(320));
     let height = (rect.bottom - rect.top).max(scale(240));
@@ -603,6 +642,17 @@ unsafe extern "system" fn window_proc(
             }
             0
         }
+        // Inputs and the read-only output pane follow the dark theme instead
+        // of drawing as white system boxes on the dark window.
+        WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => match state_of(hwnd) {
+            Some(state) if !state.field_brush.is_null() => {
+                let theme = design_tokens::ui::UiTheme::dark();
+                SetTextColor(wparam as Handle, colorref(theme.text));
+                SetBkColor(wparam as Handle, colorref(theme.surface_raised));
+                state.field_brush as LRESULT
+            }
+            _ => DefWindowProcW(hwnd, message, wparam, lparam),
+        },
         WM_DESTROY => {
             KillTimer(hwnd, TIMER_ID);
             PostQuitMessage(0);
@@ -612,7 +662,12 @@ unsafe extern "system" fn window_proc(
             let pointer = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
             if pointer != 0 {
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-                drop(Box::from_raw(pointer as *mut UiState));
+                let state = Box::from_raw(pointer as *mut UiState);
+                for object in [state.font, state.field_brush] {
+                    if !object.is_null() {
+                        DeleteObject(object);
+                    }
+                }
             }
             DefWindowProcW(hwnd, message, wparam, lparam)
         }

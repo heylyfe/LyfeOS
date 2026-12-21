@@ -4,7 +4,8 @@ use crate::config::Hotkey;
 use crate::icon::icon;
 use crate::system::SystemActions;
 use crate::{Activation, Config, Item, ItemKind, Launcher, RecentStore, SearchServiceAdapter};
-use design_tokens::{Rgb, TokenSet};
+use design_tokens::ui::{fonts, Metrics, UiTheme};
+use design_tokens::Rgb;
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::path::PathBuf;
@@ -73,19 +74,18 @@ impl Colors {
                     accent: gdi::GetSysColor(gdi::COLOR_WINDOWTEXT),
                 };
             }
-            let tokens = TokenSet::embedded();
-            let color = |name| {
-                colorref(
-                    tokens
-                        .palette_color(name)
-                        .expect("launcher palette color exists"),
-                )
+            // Follow the Windows app mode like Media does; dark is the
+            // LyfeOS default when the setting cannot be read.
+            let theme = if apps_use_light_theme() {
+                UiTheme::light()
+            } else {
+                UiTheme::dark()
             };
             Self {
-                surface: color("paper"),
-                text: color("ink"),
-                muted: color("slate"),
-                accent: color("cobalt"),
+                surface: colorref(theme.background),
+                text: colorref(theme.text),
+                muted: colorref(theme.text_muted),
+                accent: colorref(theme.accent),
             }
         }
     }
@@ -1011,12 +1011,33 @@ unsafe fn window_text(hwnd: foundation::HWND) -> String {
     String::from_utf16_lossy(&buffer)
 }
 
+/// Reads `AppsUseLightTheme` (per-user, read-only). Missing means dark.
+fn apps_use_light_theme() -> bool {
+    use windows_sys::Win32::System::Registry as registry;
+    let key = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+    let name = wide("AppsUseLightTheme");
+    let mut value = 0_u32;
+    let mut size = size_of::<u32>() as u32;
+    let status = unsafe {
+        registry::RegGetValueW(
+            registry::HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            registry::RRF_RT_REG_DWORD,
+            null_mut(),
+            &mut value as *mut u32 as *mut c_void,
+            &mut size,
+        )
+    };
+    status == foundation::ERROR_SUCCESS && value != 0
+}
+
 fn create_fonts(dpi: u32) -> (gdi::HFONT, gdi::HFONT) {
     unsafe {
-        let scale = dpi as f32 / 96.0;
-        let face = wide("Segoe UI");
+        let metrics = Metrics::standard();
+        let face = wide(fonts::UI);
         let normal = gdi::CreateFontW(
-            -(15.0 * scale) as i32,
+            -Metrics::scale(metrics.font_body + 2, dpi),
             0,
             0,
             0,
@@ -1032,7 +1053,7 @@ fn create_fonts(dpi: u32) -> (gdi::HFONT, gdi::HFONT) {
             face.as_ptr(),
         );
         let title = gdi::CreateFontW(
-            -(22.0 * scale) as i32,
+            -Metrics::scale(metrics.font_title, dpi),
             0,
             0,
             0,

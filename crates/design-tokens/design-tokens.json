@@ -292,6 +292,14 @@
       "16": "64px"
     }
   },
+  "layout": {
+    "usage": "Shared window layout for every native app. Sizes are 96-DPI pixels; scale by DPI.",
+    "windowPadding": "16px",
+    "gap": "8px",
+    "controlHeight": "32px",
+    "focusWidth": "2px",
+    "icon": "20px"
+  },
   "radii": {
     "none": "0px",
     "sm": "4px",
