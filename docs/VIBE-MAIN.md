@@ -3,14 +3,15 @@
 `vibe/main` is `main` plus all the draft PRs and feature branches from the vibe work, combined with normal merge commits so that everything builds and tests together. Created 2026-12-20 at Marie's request.
 
 - `main` is untouched. Nothing was pushed to, merged into or changed on `main`.
-- The original PRs (#9, #13 to #69) are still open drafts, unchanged. `vibe/main` only reads their branches.
+- The original PRs (#9, #13 to #70) are still open drafts, unchanged. `vibe/main` only reads their branches.
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
-## Status of every open PR (fifteenth pass, 2026-12-21, vibe/main at `2212641`)
+## Status of every open PR (sixteenth pass, 2026-12-21, vibe/main at `118c5ef`)
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
+| #70 | Preview: clear the 15 dependency vulnerabilities (base vibe/main) | `4134e94` | Yes (sixteenth pass) |
 | #69 | Setup: smooth install/uninstall, checker, `setup.exe` and the one-installer pack (base vibe/main) | `3f3e452` | Yes (fifteenth pass) |
 | #68 | Setup bug hunt: never adopt foreign app folders, seal torn journals, re-check plans (base vibe/main) | `0063c04` | Yes (fifteenth pass) |
 | #67 | Sandbox: recover an audit log whose last line was cut off (base vibe/main) | `69aeb66` | Yes (fifteenth pass) |
@@ -57,7 +58,7 @@
 | #26 | Resource Engine design | `5576fce` | Yes |
 | #25 | Packages source core and refresh cache | `f8967d5` | Yes |
 | #24 | UI framework evaluation | `d41979b` | Yes |
-| #23 | Preview: design, isolated workers, Office/SVG, PDF, Windows sandbox, egui window | `fc7d338` | **No.** Newer head `fc7d338` can't be checked on Windows while Actions is paused, so it stays out. `cargo audit` on its lock file still lists 13 vulnerabilities (zip 2.2, tar 0.4.43, serde_json 1.0.132, sevenz-rust, quick-xml, bincode and rustybuzz), so it needs the dependency bumps from the Preview prompt as well. Every head since `0866cb8` fails on Windows. `0187885` was merged as `d84a53e` and reverted in `78d4b08`. Newer heads are tested on a side branch first. Tenth pass: `36dbc5e` ([run 50660379005](https://github.com/heylyfe/LyfeOS/actions/runs/50660379005)) and `7f34858` ([run 50661508636](https://github.com/heylyfe/LyfeOS/actions/runs/50661508636), [Preview Windows 50661510493](https://github.com/heylyfe/LyfeOS/actions/runs/50661510493)) both fail the same 6 tests: 3 PDF worker tests in `tests/pdf.rs` (`WorkerCrashed`) and the sandbox self-test plus 2 worker tests in `tests/worker.rs`. PR #23's own Preview Windows run on `7f34858` fails too. vibe/main keeps Preview `4f643de`. |
+| #23 | Preview: design, isolated workers, Office/SVG, PDF, Windows sandbox, egui window | `fc7d338` | Yes (sixteenth pass). Windows CI green on this head ([run 50662131386](https://github.com/heylyfe/LyfeOS/actions/runs/50662131386): self-test 1/1, worker 66/66, UI 77/77, 0 ignored). Merged after reverting the old revert `78d4b08`. Its 15 dependency vulnerabilities are fixed by #70. |
 | #22 | Clipboard popup, pins, shared theming | `17ce9ff` | Yes |
 | #21 | Packages spec | `cc2dd93` | Yes |
 | #20 | Storage/Search/Explorer review fixes | `195272a` | Yes |
@@ -204,6 +205,8 @@ Checked locally only, as described in [TEST-REPORT.md](TEST-REPORT.md): tests wi
 | 62 | PR #54 | `claude/project-thread-ln9gz0` | `b9e0b72` | `4465edc` | Workspaces round 2 (43 tests) |
 | 63 | PR #57 | `claude/project-thread-2ya4zf-hosts` | `0045ab6` | `73addc7` | Terminal WezTerm/Alacritty hosts and command palette (7 CTest suites) |
 | 64 | PR #58 | `claude/project-thread-i4q6vq-local-checks` | `6a20379` | `d150ab0` | `scripts/local-checks.sh`, `deny.toml`, `tests/cross-crate-smoke` (28th crate in CRATES), `docs/TEST-REPORT.md` |
+
+Sixteenth pass (2026-12-21, no CI): PR #23 Preview `fc7d338` went in. Its own Windows CI run [50662131386](https://github.com/heylyfe/LyfeOS/actions/runs/50662131386) (started before the minutes ran out) passed: self-test 1/1, worker-only 66/66, UI 77/77, 0 ignored. Because vibe/main had reverted the earlier Preview merge (`78d4b08`), that revert was reverted first (`de35b62`), then `fc7d338` merged as `5741c1a`. One conflict, in `docs/THIRD_PARTY.md`: took PR #23's new Preview line and kept every vibe/main section. `apps/preview` now matches PR #23 exactly. Its new workflow `preview-windows.yml` runs only on pull requests and by hand, so pushes start nothing. Local checks found 15 dependency vulnerabilities still in Preview (`zip` 2.2.0, `tar` 0.4.43, `serde_json` 1.0.132, `quick-xml` 0.37.5, `sevenz-rust` 0.6.1) and one new clippy lint, so I fixed them in draft PR #70 (`4134e94`, merged as `118c5ef`). Preview now passes all nine checks: 70 tests (81 with the UI feature). PR #50 (Updater delta updates) was already in from the fifteenth pass. The new dependency set has not run on Windows. During this pass the local build cache filled the disk and was cleared.
 
 Fifteenth pass (no CI): merged PR #50 `8c2fbd0` (`a388b6b`), PR #63 `fd1c2d6` (`331d1be`), PR #64 `3621363` (`fee02ec`) and PR #65 `1862279` (`aa4de5c`), all without conflicts; `crates/syntax-highlight` is the 30th crate in CRATES. The full local sweep found that Recovery no longer built with `--locked`: PR #50 gave `updater-core` path dependencies on Resource Engine and Network, and Recovery reaches `updater-core` by path. Fixed on vibe/main only in `7bacc96` (lock additions only). Results: [TEST-REPORT.md](TEST-REPORT.md). A check of every branch and commit message found no Setup work before PR #66.
 
