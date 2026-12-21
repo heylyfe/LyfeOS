@@ -2,7 +2,7 @@
 
 Date: 2026-12-20. GitHub Actions is paused because Marie's included minutes ran out, so every check below ran locally on a Linux machine (Ubuntu 24.04, Rust 1.97 stable, nightly for Miri and AddressSanitizer). **None of this is a Windows runtime result.** The Windows lines are compile checks and lints against the Windows targets, not tests on Windows.
 
-Tree tested: `vibe/main` at `558f808` (2026-12-20 evening rerun, Preview rechecked 2026-12-21), which adds PRs #9 (roadmap only), #50 (Updater delta updates), #60/#61 (Notifications), #62 (Terminal round 3), #63 (Voice wake word), #64 (bug fixes), #65 (syntax highlighting), #66 (Setup) and #67 (Sandbox audit log) to the first sweep's tree (`3ca76e9` plus PRs #52 to #58). The first sweep's numbers are in this file's history.
+Tree tested: `vibe/main` at `d949d57` (2026-12-20 evening rerun, Preview rechecked 2026-12-21), which adds PRs #9 (roadmap only), #50 (Updater delta updates), #60/#61 (Notifications), #62 (Terminal round 3), #63 (Voice wake word), #64 (bug fixes), #65 (syntax highlighting), #66 (Setup) and #67 (Sandbox audit log) to the first sweep's tree (`3ca76e9` plus PRs #52 to #58). The first sweep's numbers are in this file's history.
 
 ## How to rerun (on Marie's PC or anywhere)
 
@@ -56,11 +56,13 @@ Numbers are tests passed (0 failed everywhere). `fail` means the check reported 
 
 | Crate | test | test --all-features | clippy | fmt | MSVC check | GNU check | clippy (MSVC) | deny | audit |
 |---|---|---|---|---|---|---|---|---|---|
-| `apps/jarvis` | 119 | 119 | ok | fail | ok | ok | ok | ok | ok |
-| `services/voice` | 75 | 76 | fail | fail | ok | ok | fail | ok | ok |
+| `apps/jarvis` | 124 | 124 | ok | fail | ok | ok | ok | ok | ok |
+| `services/voice` | 76 | 77 | fail | fail | ok | ok | fail | ok | ok |
 | `services/voice-espeak` | 3 | 3 | fail | fail | ok | ok | fail | ok | ok |
 | `services/voice-tinyasr` | 5 | 5 | fail | fail | ok | ok | fail | ok | ok |
 | `apps/jarvis-voice-bridge` | 13 | 13 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/jarvis-pill` | 21 | 21 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/jarvis-host` | 13 | 13 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/storage` | fail | fail | fail | fail | ok | ok | fail | ok | ok |
 | `apps/search` | fail | fail | fail | fail | ok | ok | fail | ok | ok |
 | `apps/explorer` | fail | fail | fail | fail | ok | ok | fail | ok | ok |
@@ -68,26 +70,28 @@ Numbers are tests passed (0 failed everywhere). `fail` means the check reported 
 | `crates/syntax-highlight` | 11 | 11 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/archive` | 48 | 48 | fail | fail | ok | ok | fail | ok | ok |
 | `apps/clipboard` | 46 | 46 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/notepad` | 150 | 150 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/screenshot` | 42 | 42 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/preview` | 70 | 81 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/packages` | 46 | 46 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/packages-bench` | 16 | 16 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/resource-engine` | 16 | 18 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/resource-engine-bench` | 8 | 8 | ok | ok | ok | ok | fail | ok | ok |
 | `apps/resource-engine-jarvis` | 9 | 9 | ok | ok | ok | ok | ok | ok | ok |
-| `apps/settings` | 29 | 29 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/settings` | 33 | 33 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/automation` | 44 | 51 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/updater` | 37 | 37 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/updater/swap` | 8 | 8 | ok | ok | ok | ok | ok | ok | ok |
 | `crates/clipboard-config` | 3 | 3 | ok | ok | ok | ok | ok | ok | ok |
+| `crates/screenshot-config` | 7 | 7 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/recovery` | 50 | 50 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/audio` | 24 | 24 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/network` | 49 | 49 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/sandbox` | 47 | 47 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/workspaces` | 57 | 57 | ok | ok | ok | ok | ok | ok | ok |
 | `tests/cross-crate-smoke` | 1 | 1 | ok | ok | ok | ok | ok | ok | ok |
-| `apps/notifications` | 19 | 19 | ok | ok | ok | ok | ok | ok | ok |
-| `apps/jarvis-pill` | 20 | 20 | ok | ok | ok | ok | ok | ok | ok |
-| `apps/setup` | 34 | 34 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/notifications` | 23 | 23 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/setup` | 35 | 35 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/setup/launcher` | 3 | 3 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/setup/cli` | 6 | 6 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/setup/pack` | 1 | 1 | ok | ok | ok | ok | ok | ok | ok |
