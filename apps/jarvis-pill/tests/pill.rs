@@ -167,10 +167,19 @@ fn fake_pipeline_voice_error_shows_error() {
 }
 
 #[test]
-fn fake_pipeline_push_to_talk_wakes_and_release_hides() {
+fn fake_pipeline_push_to_talk_release_preserves_turn() {
     let (mut model, t0) = run_fake_pipeline(vec![push_to_talk(true)]);
     assert_eq!(model.state(), PillState::Listening);
     assert!(apply_voice_event(&mut model, &push_to_talk(false), t0 + ms(1)).is_none());
+    assert_eq!(model.state(), PillState::Listening);
+    assert!(apply_voice_event(&mut model, &final_transcript(), t0 + ms(2)).is_none());
+    assert_eq!(model.state(), PillState::Thinking);
+}
+
+#[test]
+fn fake_pipeline_push_to_talk_without_speech_times_out() {
+    let (mut model, t0) = run_fake_pipeline(vec![push_to_talk(true), push_to_talk(false)]);
+    model.tick(t0 + ms(5_500));
     assert_eq!(model.state(), PillState::Hidden);
 }
 

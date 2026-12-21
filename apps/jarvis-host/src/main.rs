@@ -1,0 +1,508 @@
+use jarvis_host::{
+    run_host, ActivityPoll, FakeAudioInput, FixedActivity, HostControl, HostRenderer,
+    RestartingAsrProvider, RestartingTtsProvider, VoiceHost,
+};
+#[cfg(windows)]
+use jarvis_host::ResourceEngineActivity;
+use jarvis_pill::{PillConfig, PillFrame};
+use lyfe_voice::asr::{MockAsrProvider, ProcessAsrProvider};
+use lyfe_voice::contract::Language;
+use lyfe_voice::io::{AudioInput, AudioOutput, NullAudioOutput};
+use lyfe_voice::metrics::MetricsSnapshot;
+use lyfe_voice::pipeline::{CaptureMode, PipelineConfig};
+use lyfe_voice::tts::{MockTtsProvider, ProcessTtsProvider};
+use lyfe_voice::wake_word::{
+    DisabledWakeWord, TemplateWakeWord, TemplateWakeWordConfig, WakeWordDetector,
+};
+use lyfe_voice::{AsrProvider, TtsProvider};
+#[cfg(feature = "native-audio")]
+use lyfe_voice::cpal_io::{CpalAudioInput, CpalAudioOutput};
+use notifications_core::PolicyState;
+#[cfg(not(windows))]
+use notifications_core::{FixedPresence, SystemPresence};
+#[cfg(windows)]
+use notifications_core::windows::WindowsPresence;
+#[cfg(windows)]
+use resource_engine::PolicyConfig;
+use settings::PerUserConfigBackend;
+use std::io::BufRead;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Sender};
+use std::sync::Arc;
+use std::time::Duration;
+
+#[cfg(windows)]
+use resource_engine_bench::{sensors::SensorOptions, WindowsSensorSource};
+
+const WORKER_TIMEOUT: Duration = Duration::from_secs(30);
+
+enum Command {
+    Disabled,
+    MicTest(SettingsOptions),
+    Run(LiveOptions),
+}
+
+#[derive(Default)]
+struct SettingsOptions {
+    path: Option<PathBuf>,
+}
+
+struct LiveOptions {
+    settings: SettingsOptions,
+    enabled: bool,
+    tinyasr_worker: Option<PathBuf>,
+    tinyasr_model: Option<PathBuf>,
+    tinyasr_vad: Option<PathBuf>,
+    tinyasr_french_model: Option<PathBuf>,
+    espeak_worker: Option<PathBuf>,
+    game_allowlist: Option<PathBuf>,
+    wake_refs: Vec<PathBuf>,
+    language: Language,
+}
+
+impl Default for LiveOptions {
+    fn default() -> Self {
+        Self {
+            settings: SettingsOptions::default(),
+            enabled: false,
+            tinyasr_worker: None,
+            tinyasr_model: None,
+            tinyasr_vad: None,
+            tinyasr_french_model: None,
+            espeak_worker: None,
+            game_allowlist: None,
+            wake_refs: Vec::new(),
+            language: Language::English,
+        }
+    }
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("jarvis-host: {error}");
+        std::process::exit(2);
+    }
+}
+
+fn run() -> Result<(), String> {
+    match parse_args()? {
+        Command::Disabled => {
+            println!("jarvis-host is off by default; no audio or workers were started.");
+            print_usage();
+            Ok(())
+        }
+        Command::MicTest(options) => run_mic_test(options),
+        Command::Run(options) => run_live(options),
+    }
+}
+
+fn parse_args() -> Result<Command, String> {
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() || matches!(args[0].as_str(), "--help" | "-h" | "help") {
+        return Ok(Command::Disabled);
+    }
+    let command = args.remove(0);
+    if args
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "--help" | "-h" | "help"))
+    {
+        return Ok(Command::Disabled);
+    }
+    match command.as_str() {
+        "mic-test" => Ok(Command::MicTest(parse_settings_args(args)?)),
+        "run" => parse_live_args(args).map(Command::Run),
+        _ => Err(format!("unknown command {command:?}\n{}", usage())),
+    }
+}
+
+fn parse_settings_args(args: Vec<String>) -> Result<SettingsOptions, String> {
+    let mut options = SettingsOptions::default();
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--settings" => {
+                options.path = Some(PathBuf::from(
+                    args.next()
+                        .ok_or_else(|| "--settings requires a path".to_string())?,
+                ));
+            }
+            "--help" | "-h" => return Ok(options),
+            _ => return Err(format!("unknown mic-test argument {arg:?}\n{}", usage())),
+        }
+    }
+    Ok(options)
+}
+
+fn parse_live_args(args: Vec<String>) -> Result<LiveOptions, String> {
+    let mut options = LiveOptions::default();
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        let mut value = |name: &str| {
+            args.next()
+                .ok_or_else(|| format!("{name} requires a value"))
+        };
+        match arg.as_str() {
+            "--enabled" => options.enabled = true,
+            "--settings" => options.settings.path = Some(PathBuf::from(value("--settings")?)),
+            "--tinyasr-worker" => {
+                options.tinyasr_worker = Some(PathBuf::from(value("--tinyasr-worker")?));
+            }
+            "--tinyasr-model" => {
+                options.tinyasr_model = Some(PathBuf::from(value("--tinyasr-model")?));
+            }
+            "--tinyasr-vad" => {
+                options.tinyasr_vad = Some(PathBuf::from(value("--tinyasr-vad")?));
+            }
+            "--tinyasr-french-model" => {
+                options.tinyasr_french_model = Some(PathBuf::from(
+                    value("--tinyasr-french-model")?,
+                ));
+            }
+            "--espeak-worker" => {
+                options.espeak_worker = Some(PathBuf::from(value("--espeak-worker")?));
+            }
+            "--game-allowlist" => {
+                options.game_allowlist = Some(PathBuf::from(value("--game-allowlist")?));
+            }
+            "--wake-ref" => options.wake_refs.push(PathBuf::from(value("--wake-ref")?)),
+            "--language" => {
+                options.language = match value("--language")?.as_str() {
+                    "en" => Language::English,
+                    "fr" => Language::French,
+                    _ => return Err("--language must be en or fr".to_string()),
+                };
+            }
+            "--help" | "-h" => return Ok(LiveOptions::default()),
+            _ => return Err(format!("unknown run argument {arg:?}\n{}", usage())),
+        }
+    }
+    Ok(options)
+}
+
+fn run_mic_test(options: SettingsOptions) -> Result<(), String> {
+    let pill_config = load_pill_config(options.path)?;
+    let mut config = PipelineConfig::default();
+    config.capture_mode = CaptureMode::PushToTalk;
+    config.language = Language::English;
+    config.barge_in = false;
+    let host = VoiceHost::new(
+        config,
+        Arc::new(FakeAudioInput::mic_test()),
+        Arc::new(MockAsrProvider::new("mic test", Language::English)),
+        Arc::new(MockTtsProvider::default()),
+        Arc::new(NullAudioOutput),
+        Box::new(DisabledWakeWord),
+    )
+    .map_err(|error| error.to_string())?;
+    let (_sender, controls) = mpsc::channel();
+    let mut activity = FixedActivity::new(PolicyState::Normal);
+    println!("mic-test: scripted fake audio; no real microphone or speaker is used.");
+    let metrics = run_frontend(host, &mut activity, pill_config, controls, true)?;
+    println!("mic-test complete: {metrics:?}");
+    Ok(())
+}
+
+fn run_live(options: LiveOptions) -> Result<(), String> {
+    if !options.enabled {
+        println!("jarvis-host is off; pass --enabled to start Voice explicitly.");
+        return Ok(());
+    }
+    let (tinyasr_worker, tinyasr_model, tinyasr_vad, espeak_worker) = required_workers(&options)?;
+    let pill_config = load_pill_config(options.settings.path)?;
+    let asr = make_asr(
+        &tinyasr_worker,
+        &tinyasr_model,
+        &tinyasr_vad,
+        options.tinyasr_french_model.as_deref(),
+    )?;
+    let tts = make_tts(&espeak_worker)?;
+    let wake_word = make_wake_word(&options.wake_refs)?;
+    let mut activity = live_activity(options.game_allowlist.as_deref())?;
+    let (input, output) = live_audio()?;
+    let mut config = PipelineConfig::default();
+    config.language = options.language;
+    config.capture_mode = if options.wake_refs.is_empty() {
+        CaptureMode::PushToTalk
+    } else {
+        CaptureMode::WakeWord {
+            listen_timeout_ms: 5_000,
+        }
+    };
+    config.barge_in = true;
+    let push_to_talk = matches!(config.capture_mode, CaptureMode::PushToTalk);
+    let host = VoiceHost::new(config, input, asr, tts, output, wake_word)
+        .map_err(|error| error.to_string())?;
+    let (sender, controls) = mpsc::channel();
+    spawn_console_controls(sender, push_to_talk);
+    let metrics = run_frontend(host, &mut activity, pill_config, controls, false)?;
+    println!("jarvis-host stopped: {metrics:?}");
+    Ok(())
+}
+
+fn required_workers(options: &LiveOptions) -> Result<(PathBuf, PathBuf, PathBuf, PathBuf), String> {
+    let paths = match (
+        &options.tinyasr_worker,
+        &options.tinyasr_model,
+        &options.tinyasr_vad,
+        &options.espeak_worker,
+    ) {
+        (Some(worker), Some(model), Some(vad), Some(espeak)) => {
+            (worker.clone(), model.clone(), vad.clone(), espeak.clone())
+        }
+        _ => {
+            return Err(concat!(
+                "--enabled requires --tinyasr-worker, --tinyasr-model, ",
+                "--tinyasr-vad and --espeak-worker"
+            )
+            .to_string());
+        }
+    };
+    for (label, path) in [
+        ("TinyASR worker", &paths.0),
+        ("TinyASR model", &paths.1),
+        ("TinyASR VAD", &paths.2),
+        ("eSpeak worker", &paths.3),
+    ] {
+        if !path.is_file() {
+            return Err(format!("{label} is not a file: {}", path.display()));
+        }
+    }
+    Ok(paths)
+}
+
+fn make_asr(
+    worker: &Path,
+    model: &Path,
+    vad: &Path,
+    french_model: Option<&Path>,
+) -> Result<Arc<dyn AsrProvider>, String> {
+    let mut args = vec![
+        "--model".to_string(),
+        model.to_string_lossy().into_owned(),
+        "--vad".to_string(),
+        vad.to_string_lossy().into_owned(),
+        "--threads".to_string(),
+        "2".to_string(),
+        "--beam".to_string(),
+        "4".to_string(),
+        "--decode-mode".to_string(),
+        "finished_recording".to_string(),
+        "--one-shot".to_string(),
+        "--input".to_string(),
+        "{audio}".to_string(),
+        "--language".to_string(),
+        "{language}".to_string(),
+    ];
+    if let Some(model) = french_model {
+        args.extend([
+            "--french-model".to_string(),
+            model.to_string_lossy().into_owned(),
+        ]);
+    }
+    let provider = ProcessAsrProvider::new("tinyasr-worker", worker, args, WORKER_TIMEOUT)
+        .map_err(|error| error.to_string())?;
+    Ok(Arc::new(RestartingAsrProvider::new(provider)))
+}
+
+fn make_tts(worker: &Path) -> Result<Arc<dyn TtsProvider>, String> {
+    let args = vec![
+        "--one-shot".to_string(),
+        "--text".to_string(),
+        "{text}".to_string(),
+        "--language".to_string(),
+        "{language}".to_string(),
+        "--output".to_string(),
+        "{output}".to_string(),
+    ];
+    let provider = ProcessTtsProvider::new("espeak-ng-worker", worker, args, WORKER_TIMEOUT)
+        .map_err(|error| error.to_string())?;
+    Ok(Arc::new(RestartingTtsProvider::new(provider)))
+}
+
+fn make_wake_word(refs: &[PathBuf]) -> Result<Box<dyn WakeWordDetector>, String> {
+    if refs.is_empty() {
+        return Ok(Box::new(DisabledWakeWord));
+    }
+    Ok(Box::new(
+        TemplateWakeWord::load("jarvis", refs, TemplateWakeWordConfig::default())
+            .map_err(|error| error.to_string())?,
+    ))
+}
+
+#[cfg(feature = "native-audio")]
+fn live_audio() -> Result<(Arc<dyn AudioInput>, Arc<dyn AudioOutput>), String> {
+    Ok((Arc::new(CpalAudioInput), Arc::new(CpalAudioOutput)))
+}
+
+#[cfg(not(feature = "native-audio"))]
+fn live_audio() -> Result<(Arc<dyn AudioInput>, Arc<dyn AudioOutput>), String> {
+    Err("live audio requires rebuilding with --features native-audio".to_string())
+}
+
+#[cfg(windows)]
+fn live_activity(
+    allowlist: Option<&Path>,
+) -> Result<ResourceEngineActivity<WindowsSensorSource>, String> {
+    let sensors = WindowsSensorSource::new(SensorOptions {
+        game_allowlist: match allowlist {
+            Some(path) => read_allowlist(path)?,
+            None => Vec::new(),
+        },
+        ..SensorOptions::default()
+    })?;
+    ResourceEngineActivity::new(PolicyConfig::default(), sensors)
+}
+
+#[cfg(not(windows))]
+fn live_activity(_allowlist: Option<&Path>) -> Result<FixedActivity, String> {
+    Err("live Resource Engine sensors require Windows; use mic-test for scripted audio".to_string())
+}
+
+#[cfg(windows)]
+fn read_allowlist(path: &Path) -> Result<Vec<String>, String> {
+    let content = std::fs::read_to_string(path).map_err(|error| {
+        format!("could not read game allowlist {}: {error}", path.display())
+    })?;
+    Ok(content
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(str::to_string)
+        .collect())
+}
+
+fn load_pill_config(path: Option<PathBuf>) -> Result<PillConfig, String> {
+    let path = match path {
+        Some(path) => path,
+        None => PerUserConfigBackend::default_path().map_err(|error| error.to_string())?,
+    };
+    let mut backend = PerUserConfigBackend::new(path);
+    jarvis_pill::settings::config_from_backend(&mut backend).map_err(|error| error.to_string())
+}
+
+fn run_frontend<A: ActivityPoll>(
+    host: VoiceHost,
+    activity: &mut A,
+    pill_config: PillConfig,
+    controls: mpsc::Receiver<HostControl>,
+    initial_push_to_talk: bool,
+) -> Result<MetricsSnapshot, String> {
+    #[cfg(windows)]
+    let mut renderer = OverlayRenderer::new()?;
+    #[cfg(not(windows))]
+    let mut renderer = ConsoleRenderer::default();
+    #[cfg(windows)]
+    let presence = WindowsPresence;
+    #[cfg(not(windows))]
+    let presence = FixedPresence(SystemPresence::Available);
+    run_host(
+        host,
+        &mut renderer,
+        activity,
+        &presence,
+        pill_config,
+        controls,
+        initial_push_to_talk,
+    )
+}
+
+fn spawn_console_controls(sender: Sender<HostControl>, push_to_talk: bool) {
+    std::thread::spawn(move || {
+        if push_to_talk {
+            eprintln!("Push-to-talk: Enter toggles; q then Enter quits.");
+        } else {
+            eprintln!("Wake word active; q then Enter quits.");
+        }
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else {
+                break;
+            };
+            let command = line.trim();
+            if push_to_talk && command.is_empty() {
+                if sender.send(HostControl::TogglePushToTalk).is_err() {
+                    return;
+                }
+            } else if matches!(command, "q" | "quit" | "exit") {
+                break;
+            } else {
+                eprintln!("Use Enter to toggle push-to-talk, or q then Enter to quit.");
+            }
+        }
+        let _ = sender.send(HostControl::Quit);
+    });
+}
+
+#[cfg(not(windows))]
+#[derive(Default)]
+struct ConsoleRenderer {
+    last: Option<String>,
+}
+
+#[cfg(not(windows))]
+impl HostRenderer for ConsoleRenderer {
+    fn show(&mut self, frame: &PillFrame) -> Result<(), String> {
+        let line = format!(
+            "pill: {:?} level={}/20 dots={} progress={:?} error={:?}",
+            frame.state,
+            (frame.level * 20.0).round() as u8,
+            frame.dots,
+            frame.progress.map(|value| (value * 20.0).round() as u8),
+            frame.error
+        );
+        if self.last.as_deref() != Some(&line) {
+            println!("{line}");
+            self.last = Some(line);
+        }
+        Ok(())
+    }
+
+    fn hide(&mut self) -> Result<(), String> {
+        if self.last.take().is_some() {
+            println!("pill: Hidden");
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+struct OverlayRenderer(jarvis_pill::windows::Overlay);
+
+#[cfg(windows)]
+impl OverlayRenderer {
+    fn new() -> Result<Self, String> {
+        jarvis_pill::windows::Overlay::new()
+            .map(Self)
+            .map_err(|error| error.to_string())
+    }
+}
+
+#[cfg(windows)]
+impl HostRenderer for OverlayRenderer {
+    fn show(&mut self, frame: &PillFrame) -> Result<(), String> {
+        jarvis_pill::PillRenderer::show(&mut self.0, frame).map_err(|error| error.to_string())
+    }
+
+    fn hide(&mut self) -> Result<(), String> {
+        jarvis_pill::PillRenderer::hide(&mut self.0).map_err(|error| error.to_string())
+    }
+
+    fn pump(&mut self) {
+        self.0.pump();
+    }
+}
+
+fn print_usage() {
+    println!("{}", usage());
+}
+
+fn usage() -> &'static str {
+    concat!(
+        "Usage:\n",
+        "  jarvis-host mic-test [--settings PATH]\n",
+        "  jarvis-host run --enabled --tinyasr-worker PATH --tinyasr-model PATH ",
+        "--tinyasr-vad PATH --espeak-worker PATH [--tinyasr-french-model PATH] ",
+        "[--game-allowlist FILE] [--wake-ref WAV ...] [--language en|fr] [--settings PATH]\n\n",
+        "Live mode also requires Windows and --features native-audio. ",
+        "No autostart, admin, or service installation is performed."
+    )
+}

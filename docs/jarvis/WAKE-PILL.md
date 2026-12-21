@@ -2,14 +2,14 @@
 
 Marie's idea: when JARVIS is woken, a pill pops up at the top of the screen to show when he is ready to listen and what he is doing. Crate: `apps/jarvis-pill`.
 
-Status: **the Voice contract forwarder, Settings schemas/loader, Windows overlay, and scripted Voice-event demo are connected at library/demo level. There is no long-running JARVIS host yet. Nothing has run on Windows.** Local verification for this change is Linux only; every owner step below is **UNRUN**.
+Status: **the Voice contract forwarder, Settings schemas/loader, Windows overlay, scripted demo, and opt-in `jarvis-host` prototype are connected. The host is off by default and has no autostart. Nothing has run on Windows or with a real microphone.** Local verification is Linux-only; every owner step is **UNRUN**. See [the host guide](HOST.md) for live and fake-mic owner steps.
 
 ## States
 
 | State | Shown | Enters on | Leaves |
 |---|---|---|---|
 | Hidden | nothing | start, cancel, timeouts | `WakeWord` or `PushToTalk` pressed |
-| Listening | rose dot + 5-bar mic meter | `WakeWord` or `PushToTalk` pressed | final transcript; `PushToTalk` released; 5.5 s with no speech → hide |
+| Listening | rose dot + 5-bar mic meter | `WakeWord` or `PushToTalk` pressed | final transcript; cancellation; 5.5 s with no speech → hide |
 | Thinking | three dots that fill once (0.6 s apart) and stay | `TranscriptionFinal` (non-empty) | playback starts / text answer; 60 s → error "No answer" |
 | Speaking | rose progress line over the speech length | `PlaybackStarted` | `PlaybackFinished` |
 | Done | green check | playback finished or text answer | 0.9 s → hide |
@@ -46,11 +46,12 @@ Layered popup window with `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | W
 
 ## Wiring
 
-1. `VoicePipeline` emits the existing `VoiceEvent` contract. `PushToTalk` is emitted only on press/release edges, after any barge-in cancellation, so an old playback cancellation cannot hide the new Listening state.
+1. `VoicePipeline` emits the existing `VoiceEvent` contract. `PushToTalk` is emitted only on press/release edges, after any barge-in cancellation, so an old playback cancellation cannot hide the new Listening state. Release leaves the active turn visible for Thinking/Speaking/Done; a press with no speech still times out.
 2. A receiver calls `jarvis_pill::apply_voice_event`, which maps the event through `input_from_voice` and applies it to `PillModel`. Fake-pipeline tests cover wake, listening, thinking, speaking, done, error, and push-to-talk press/release.
-3. The demo uses that same forwarder and polls `notifications_core::windows::WindowsPresence` on Windows. Resource Engine `PolicyState::Gaming` is still not connected; the demo supplies `PolicyState::Normal`.
-4. Settings values load through `config_from_backend`; the demo accepts `--settings PATH` so tests can use an isolated file.
-5. Still follow-up: a long-running JARVIS host, Resource Engine policy feed, live Settings refresh, and a UIA live-region announcement for Narrator.
+3. The demo uses that same forwarder and polls `notifications_core::windows::WindowsPresence` on Windows. The demo itself supplies `PolicyState::Normal`.
+4. `jarvis-host run --enabled` owns the long-running event loop, forwards the same events, and polls both Windows presence and Resource Engine. Gaming suppresses the pill unless `show_over_fullscreen` is enabled; sensor failure suppresses it until two fresh samples recover.
+5. Settings values load through `config_from_backend`; the demo and host accept `--settings PATH` so tests can use an isolated file.
+6. Still follow-up: autostart/service packaging, live Settings refresh, and a UIA live-region announcement for Narrator. Host owner steps are in [HOST.md](HOST.md).
 
 ## Owner steps (Marie's PC) — UNRUN
 
@@ -64,7 +65,7 @@ Nothing in this section has been run by the agent. Use this PR branch, not an ol
    cargo test --locked --manifest-path ..\settings\Cargo.toml
    ```
 
-   Expected: **20 passed** in `tests/pill.rs` (other pill targets have zero tests), then **8 passed** and **21 passed** in the two Settings integration suites.
+   Expected: **21 passed** in `tests/pill.rs` (other pill targets have zero tests), then **8 passed** and **21 passed** in the two Settings integration suites.
 
 2. Create an isolated Settings file. This does not read or overwrite your real `%LOCALAPPDATA%\LyfeOS\Settings\config.json`:
 
