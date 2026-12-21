@@ -108,6 +108,7 @@
   ],
   "recent_sessions": [],
   "agent_helper": {
+    "runner_enabled": false,
     "selected_provider": "",
     "providers": [
       {

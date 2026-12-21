@@ -1,0 +1,3 @@
+{"command":"git status","working_directory":"D:\\Work Space","project_id":"owner","exit_code":0,"output_tail":["On branch main"],"time":1}
+{"command":"cargo test","working_directory":"D:\\Work Space","project_id":"owner","exit_code":101,"output_tail":["error unresolved import","Use git status"],"time":2}
+{"command":"echo done","working_directory":"D:\\Work Space","project_id":"owner","exit_code":0,"output_tail":[],"time":3}

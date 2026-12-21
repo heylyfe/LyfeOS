@@ -215,6 +215,9 @@ void test_confirmation_and_logging()
     CHECK(log.entries.size() == 1);
     CHECK(prepared.argv.back() == prepared.context.prompt);
     CHECK(log.entries[0].prompt_bytes == prepared.context.prompt.size());
+    CHECK(log.entries[0].event == "prepared");
+    CHECK(log.entries[0].user_confirmed);
+    CHECK(!log.entries[0].process_started);
     CHECK(log.entries[0].include_output);
     CHECK(log.entries[0].output_lines == 1);
 
@@ -223,9 +226,18 @@ void test_confirmation_and_logging()
     terminal::FileAgentCallLog file_log(path, 4096);
     terminal::AgentHelper file_helper(file_log);
     file_helper.prepare_call(provider, context, selection, "another-unique-question", true);
+    auto outcome = log.entries[0];
+    outcome.event = "completed";
+    outcome.process_started = true;
+    outcome.exit_code = 0;
+    outcome.reply_bytes = 123;
+    file_log.append(outcome);
     const auto content = read_file(path);
     CHECK(content.find("Test Agent") != std::string::npos);
     CHECK(content.find("prompt_bytes") != std::string::npos);
+    CHECK(content.find("\"event\":\"completed\"") != std::string::npos);
+    CHECK(content.find("\"process_started\":true") != std::string::npos);
+    CHECK(content.find("\"reply_bytes\":123") != std::string::npos);
     CHECK(content.find("unique-output-secret") == std::string::npos);
     CHECK(content.find("another-unique-question") == std::string::npos);
 
@@ -238,6 +250,7 @@ void test_confirmation_and_logging()
 void test_provider_config_round_trip()
 {
     auto configuration = terminal::default_configuration();
+    CHECK(!configuration.agent_helper.runner_enabled);
     CHECK(configuration.agent_helper.providers.size() == 6);
     CHECK(configuration.agent_helper.providers[0].id == "claude-code");
     CHECK(configuration.agent_helper.providers[1].prefix_arguments == std::vector<std::string>({ "exec" }));
@@ -247,9 +260,11 @@ void test_provider_config_round_trip()
         CHECK(!provider.enabled);
     }
     configuration.agent_helper.selected_provider = "local-lfm";
+    configuration.agent_helper.runner_enabled = true;
     configuration.agent_helper.providers.push_back(provider_configuration());
     const auto parsed = terminal::parse_configuration(terminal::serialize_configuration(configuration));
     CHECK(parsed.agent_helper.selected_provider == "local-lfm");
+    CHECK(parsed.agent_helper.runner_enabled);
     CHECK(parsed.agent_helper.providers.size() == 7);
     CHECK(parsed.agent_helper.providers[6].prefix_arguments == std::vector<std::string>({ "--safe" }));
     CHECK(parsed.agent_helper.providers[6].prompt_option == "--prompt");

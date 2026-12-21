@@ -1,13 +1,19 @@
+#include "terminal/agent_pane.h"
 #include "terminal/benchmark.h"
+#include "terminal/command_history.h"
 #include "terminal/config.h"
 #include "terminal/history.h"
 #include "terminal/launch.h"
+#include "terminal/scrollback.h"
+#include "terminal/win32_agent_runner.h"
 
 #include <windows.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <cwchar>
 #include <exception>
@@ -552,14 +558,49 @@ struct Options {
     std::string project;
     std::string session;
     std::string layout;
+    std::string query;
+    std::string history;
+    std::string log;
+    std::string provider;
+    bool confirm = false;
+    bool agent_options = false;
+    std::uint32_t timeout_ms = 60000;
+    std::size_t output_cap = 65536;
 };
+
+unsigned long long parse_unsigned_option(const std::string& value, const std::string& name)
+{
+    if (value.empty() || value.front() == '-') {
+        terminal::fail("invalid_arguments", name + " must be a positive whole number");
+    }
+    std::size_t used = 0;
+    unsigned long long parsed = 0;
+    try {
+        parsed = std::stoull(value, &used);
+    } catch (const std::exception&) {
+        terminal::fail("invalid_arguments", name + " must be a positive whole number");
+    }
+    if (used != value.size() || parsed == 0) {
+        terminal::fail("invalid_arguments", name + " must be a positive whole number");
+    }
+    return parsed;
+}
 
 Options parse_options(int argc, wchar_t* argv[])
 {
     Options options;
     for (int index = 2; index < argc; ++index) {
         const auto argument = wide_to_utf8(argv[index]);
-        if (argument != "--config" && argument != "--project" && argument != "--session" && argument != "--layout") {
+        if (argument == "--confirm") {
+            options.confirm = true;
+            options.agent_options = true;
+            continue;
+        }
+        const auto known = argument == "--config" || argument == "--project" || argument == "--session"
+            || argument == "--layout" || argument == "--query" || argument == "--history"
+            || argument == "--log" || argument == "--provider" || argument == "--timeout-ms"
+            || argument == "--output-cap";
+        if (!known) {
             terminal::fail("invalid_arguments", "unknown argument: " + argument);
         }
         if (index + 1 >= argc) {
@@ -570,16 +611,74 @@ Options parse_options(int argc, wchar_t* argv[])
             options.config = value;
         } else if (argument == "--project") {
             options.project = value;
+        } else if (argument == "--session") {
+            options.session = value;
         } else if (argument == "--layout") {
             options.layout = value;
+        } else if (argument == "--history") {
+            options.history = value;
+        } else if (argument == "--query") {
+            options.query = value;
+            options.agent_options = true;
+        } else if (argument == "--log") {
+            options.log = value;
+            options.agent_options = true;
+        } else if (argument == "--provider") {
+            options.provider = value;
+            options.agent_options = true;
+        } else if (argument == "--timeout-ms") {
+            const auto parsed = parse_unsigned_option(value, argument);
+            if (parsed > 3600000) {
+                terminal::fail("invalid_arguments", "--timeout-ms must not exceed 3600000");
+            }
+            options.timeout_ms = static_cast<std::uint32_t>(parsed);
+            options.agent_options = true;
         } else {
-            options.session = value;
+            const auto parsed = parse_unsigned_option(value, argument);
+            if (parsed > 1048576) {
+                terminal::fail("invalid_arguments", "--output-cap must not exceed 1048576");
+            }
+            options.output_cap = static_cast<std::size_t>(parsed);
+            options.agent_options = true;
         }
     }
-    if (options.config.empty()) {
-        terminal::fail("invalid_arguments", "--config is required");
-    }
     return options;
+}
+
+void copy_text_to_clipboard(const std::string& text)
+{
+    const auto bytes = text.size() + 1;
+    const auto memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (memory == nullptr) {
+        const auto error = GetLastError();
+        terminal::fail("clipboard_allocate", win32_error("GlobalAlloc failed", error));
+    }
+    const auto destination = GlobalLock(memory);
+    if (destination == nullptr) {
+        const auto error = GetLastError();
+        GlobalFree(memory);
+        terminal::fail("clipboard_lock", win32_error("GlobalLock failed", error));
+    }
+    std::memcpy(destination, text.c_str(), bytes);
+    GlobalUnlock(memory);
+    if (!OpenClipboard(nullptr)) {
+        const auto error = GetLastError();
+        GlobalFree(memory);
+        terminal::fail("clipboard_open", win32_error("OpenClipboard failed", error));
+    }
+    struct ClipboardGuard {
+        ~ClipboardGuard() { CloseClipboard(); }
+    } guard;
+    if (!EmptyClipboard()) {
+        const auto error = GetLastError();
+        GlobalFree(memory);
+        terminal::fail("clipboard_empty", win32_error("EmptyClipboard failed", error));
+    }
+    if (!SetClipboardData(CF_UTF8, memory)) {
+        const auto error = GetLastError();
+        GlobalFree(memory);
+        terminal::fail("clipboard_set", win32_error("SetClipboardData failed", error));
+    }
 }
 
 void print_usage()
@@ -589,7 +688,122 @@ void print_usage()
         << "  terminal_launcher.exe init --config <path>\n"
         << "  terminal_launcher.exe launch --config <path> --project <id> --session <id>\n"
         << "  terminal_launcher.exe open --config <path> --project <id>\n"
-        << "  terminal_launcher.exe layout --config <path> --project <id> --layout <id>\n";
+        << "  terminal_launcher.exe layout --config <path> --project <id> --layout <id>\n"
+        << "  terminal_launcher.exe copy-last-output --history <path>\n"
+        << "  terminal_launcher.exe agent-ask --config <path> --log <path> --query <text> --confirm [--provider <id>]\n"
+        << "  terminal_launcher.exe agent-explain --config <path> --log <path> --history <path> --confirm [--provider <id>]\n";
+}
+
+std::atomic<terminal::Win32AgentRunner*> active_agent_runner{ nullptr };
+
+BOOL WINAPI agent_console_handler(DWORD control)
+{
+    const auto control_type = static_cast<DWORD>(control);
+    if (control_type == CTRL_C_EVENT || control_type == CTRL_BREAK_EVENT
+        || control_type == CTRL_CLOSE_EVENT || control_type == CTRL_SHUTDOWN_EVENT) {
+        const auto runner = active_agent_runner.load();
+        if (runner != nullptr) {
+            runner->request_stop();
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+class AgentConsoleRegistration {
+public:
+    explicit AgentConsoleRegistration(terminal::Win32AgentRunner& runner)
+    {
+        active_agent_runner.store(&runner);
+        if (!SetConsoleCtrlHandler(agent_console_handler, TRUE)) {
+            const auto error = GetLastError();
+            active_agent_runner.store(nullptr);
+            terminal::fail("agent_console_handler", win32_error("SetConsoleCtrlHandler failed", error));
+        }
+    }
+
+    ~AgentConsoleRegistration()
+    {
+        SetConsoleCtrlHandler(agent_console_handler, FALSE);
+        active_agent_runner.store(nullptr);
+    }
+
+    AgentConsoleRegistration(const AgentConsoleRegistration&) = delete;
+    AgentConsoleRegistration& operator=(const AgentConsoleRegistration&) = delete;
+};
+
+void print_agent_reply(const terminal::AgentReply& reply)
+{
+    if (!reply.text.empty()) {
+        std::cout << reply.text << '\n';
+    }
+    for (const auto& suggestion : reply.suggestions) {
+        std::cout << "$ " << suggestion.command << '\n';
+        for (const auto& warning : suggestion.warnings) {
+            std::cout << "  " << terminal::to_string(warning.level) << ' ' << warning.rule << ": "
+                      << warning.message << '\n';
+        }
+    }
+    std::cout << "OK: suggestions=" << reply.suggestions.size()
+              << " redactions=" << reply.redaction_count << '\n';
+}
+
+int run_agent_command(
+    const std::string& command,
+    const Options& options,
+    const terminal::FileConfigStore& store,
+    const Win32Platform& platform)
+{
+    if (!options.confirm) {
+        terminal::fail("confirmation_required", "agent execution requires --confirm on every run");
+    }
+    if (options.log.empty() || !options.project.empty() || !options.session.empty() || !options.layout.empty()
+        || (command == "agent-ask" && (options.query.empty() || !options.history.empty()))
+        || (command == "agent-explain" && (options.history.empty() || !options.query.empty()))) {
+        terminal::fail("invalid_arguments", "invalid agent command arguments");
+    }
+    const auto configuration = store.load();
+    if (!configuration.agent_helper.runner_enabled) {
+        terminal::fail("runner_disabled", "agent_helper.runner_enabled is false");
+    }
+
+    std::optional<terminal::ConfiguredAgentProvider> provider;
+    if (options.provider.empty()) {
+        provider = terminal::local_agent_provider(configuration, platform);
+    } else {
+        auto selected = configuration;
+        selected.agent_helper.selected_provider = options.provider;
+        provider = terminal::selected_agent_provider(selected, platform);
+    }
+    if (!provider) {
+        terminal::fail("agent_provider_not_found", "no enabled agent provider was found");
+    }
+
+    terminal::AgentRunLimits limits;
+    limits.timeout_ms = options.timeout_ms;
+    limits.maximum_stdout_bytes = options.output_cap;
+    terminal::FileAgentCallLog log(std::filesystem::u8path(options.log));
+    terminal::Win32AgentRunner runner(log, configuration.agent_helper.runner_enabled, limits);
+    terminal::AgentHelper helper(log);
+    terminal::AgentPane pane(helper, runner);
+    AgentConsoleRegistration registration(runner);
+
+    terminal::AgentReply reply;
+    if (command == "agent-ask") {
+        reply = pane.ask(*provider, options.query, nullptr, terminal::ContextSelection{}, options.confirm);
+    } else {
+        const auto history = terminal::load_history(std::filesystem::u8path(options.history));
+        const auto& entries = history.entries();
+        const auto failed = std::find_if(entries.rbegin(), entries.rend(), [](const terminal::HistoryEntry& entry) {
+            return entry.exit_code != 0;
+        });
+        if (failed == entries.rend()) {
+            terminal::fail("not_an_error", "history has no failed command");
+        }
+        reply = pane.explain_error(*provider, *failed, options.confirm);
+    }
+    print_agent_reply(reply);
+    return 0;
 }
 
 }
@@ -618,10 +832,25 @@ int wmain(int argc, wchar_t* argv[])
         }
         const auto command = wide_to_utf8(argv[1]);
         const auto options = parse_options(argc, argv);
+        if (command == "copy-last-output") {
+            if (options.history.empty() || !options.config.empty() || !options.project.empty()
+                || !options.session.empty() || !options.layout.empty() || options.agent_options) {
+                terminal::fail("invalid_arguments", "copy-last-output accepts only --history");
+            }
+            const auto text = terminal::copy_last_output(
+                terminal::load_history(std::filesystem::u8path(options.history)));
+            copy_text_to_clipboard(text);
+            std::cout << "OK: copied_bytes=" << text.size() << '\n';
+            return 0;
+        }
+        if (options.config.empty()) {
+            terminal::fail("invalid_arguments", "--config is required");
+        }
         const auto config_path = std::filesystem::u8path(options.config);
         terminal::FileConfigStore store(config_path);
         if (command == "init") {
-            if (!options.project.empty() || !options.session.empty() || !options.layout.empty()) {
+            if (!options.project.empty() || !options.session.empty() || !options.layout.empty()
+                || !options.history.empty() || options.agent_options) {
                 terminal::fail("invalid_arguments", "init accepts only --config");
             }
             std::error_code error;
@@ -634,7 +863,14 @@ int wmain(int argc, wchar_t* argv[])
             store.save(terminal::default_configuration());
             return 0;
         }
+        if (command == "agent-ask" || command == "agent-explain") {
+            Win32Platform platform;
+            return run_agent_command(command, options, store, platform);
+        }
         if (command == "launch" || command == "open" || command == "layout") {
+            if (options.agent_options || !options.history.empty()) {
+                terminal::fail("invalid_arguments", "agent or history options are not valid for launch commands");
+            }
             if (command == "layout" && (options.project.empty() || options.layout.empty() || !options.session.empty())) {
                 terminal::fail("invalid_arguments", "layout requires --project and --layout");
             }

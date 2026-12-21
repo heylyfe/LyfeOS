@@ -12,7 +12,7 @@ cmake --build build/terminal-linux --parallel 2
 ctest --test-dir build/terminal-linux --output-on-failure
 ```
 
-The unit tests use a fake platform and do not start processes, contact agents, or require Windows. The nine-test CTest suite covers the original core, startup/import/history/timing extensions, agent-helper logic, WezTerm/Alacritty host plans and the command palette, layouts/history/prediction/safety/agent pane/startup line, colour schemes, valid/invalid configuration, and CLI import/recent-session/palette/scheme behavior.
+The unit tests use a fake platform and do not start processes, contact agents, or require Windows. The ten-test CTest suite covers the original core, startup/import/history/timing extensions, agent-helper logic, WezTerm/Alacritty host plans and the command palette, layouts/history/prediction/safety/agent pane/startup line, scrollback, colour schemes, valid/invalid configuration, and CLI behavior. **Nothing in this change has run on Windows.**
 
 ## Offline configuration
 
@@ -51,7 +51,15 @@ WezTerm and Alacritty only receive `<launcher> --bootstrap`; the session argv, w
 
 ## Command palette
 
-`terminal_config palette` lists launch actions: recent sessions first, then "Open <project>" for projects with a startup session, then every other session. `--query` filters case-insensitively; every word must match the label or IDs (letters in order), and word-start matches rank first. It only lists; it never launches anything.
+`terminal_config palette` lists recent sessions first, then "Open <project>" and other sessions, followed by **Copy last output** and **Search scrollback**. `--query` filters case-insensitively; every word must match the label or IDs (letters in order), and word-start matches rank first. The palette only lists actions; host adapters execute them.
+
+```sh
+terminal_config copy-last-output --history /path/to/history.jsonl
+terminal_config search-scrollback --history /path/to/history.jsonl --query "error import"
+terminal_launcher.exe copy-last-output --history /path/to/history.jsonl
+```
+
+The config tool prints the newest captured output or matching lines for verification. The Win32 launcher places that output on the clipboard as UTF-8 and prints only its byte count. Search is line-level, case-insensitive, newest first, and capped at 100 results. Both use the existing redacted, size-capped history file; neither executes copied text.
 
 ## Layouts
 
@@ -76,7 +84,14 @@ History is local JSON lines, capped, and redacted before storage; commands start
 
 ## Agent pane, error explainer, startup line
 
-`AgentPane` (quick questions) and `explain_error` (last failed command to a local provider: `local-jarvis`, then `local-lfm`, never cloud) reuse the agent helper's trigger, redaction and size caps and return copy-only, safety-checked suggestions. They run providers only through the `AgentRunner` trait; no Windows runner exists yet. `settings.startup_line` (`off`, `unicode`, `ascii`) prints one original seasonal line when a session starts through the bootstrap.
+`AgentPane` (quick questions) and `explain_error` (last failed command to a local provider: `local-lfm`, then `local-jarvis`, never cloud) reuse the agent helper's trigger, redaction and size caps and return copy-only, safety-checked suggestions. `agent_helper.runner_enabled` is **false** by default and every execution also requires a fresh confirmation.
+
+```cmd
+terminal_launcher.exe agent-ask --config <path> --log <path> --query "<question>" --confirm
+terminal_launcher.exe agent-explain --config <path> --log <path> --history <path> --confirm
+```
+
+The Win32 runner uses direct argv/`CreateProcessW`, never a shell, with bounded stdout/stderr, a configurable timeout, a kill-on-close job, and Ctrl+C cancellation. Optional `--provider <id>`, `--timeout-ms <n>` and `--output-cap <n>` override selection and limits for that invocation. Prepared and outcome logs contain metadata only, never prompts, output, argv, working directories or replies. Suggestions are printed with `$ ` for copying and are never run. `settings.startup_line` (`off`, `unicode`, `ascii`) prints one original seasonal line when a session starts through the bootstrap.
 
 ## Colour schemes
 
@@ -105,7 +120,7 @@ Set `TERMINAL_BENCHMARK=1` in the invoking console to emit `event,since_start_us
 
 ## Agent helper
 
-The pure core provides an `AgentProvider` trait, disabled-by-default entries for Claude Code, Codex, Gemini CLI, aider, local LFM, and local JARVIS, explicit-trigger enforcement, selectable last-command/output/working-directory context, best-effort secret redaction, a 12,000-byte prompt cap, a 200-line output cap, and capped local JSONL metadata logs. It builds argv without a shell string and has no network or process-execution method. No context is sent by this core, no cloud provider is mandatory, and suggested commands are not auto-executed. Redaction is best-effort, not a guarantee; see the design before enabling any provider.
+The platform-independent helper provides an `AgentProvider` trait, disabled-by-default entries for Claude Code, Codex, Gemini CLI, aider, local LFM, and local JARVIS, explicit-trigger enforcement, selectable last-command/output/working-directory context, best-effort secret redaction, a 12,000-byte prompt cap, a 200-line output cap, and capped local JSONL metadata logs. It builds argv without a shell string and has no network or process-execution method. The separate Win32 adapter executes only after the runner and per-call gates open. No cloud provider is mandatory, and suggested commands are not auto-executed. Redaction is best-effort, not a guarantee; see the design before enabling any provider.
 
 ## MSVC compile-check
 
@@ -115,14 +130,14 @@ On a machine with Visual Studio 2022 and CMake:
 apps\terminal\tools\msvc-compile-check.bat
 ```
 
-This builds `terminal_core`, `terminal_config`, `terminal_launcher`, all test executables, and `terminal_owner_probe` as x64 with `/W4 /WX /permissive- /utf-8`, then runs CTest. CI pins the matching `windows-2022` runner.
+This builds `terminal_core`, `terminal_config`, `terminal_launcher`, all test executables, `terminal_owner_probe`, and `terminal_agent_provider_probe` as x64 with `/W4 /WX /permissive- /utf-8`, then runs CTest. The provider probe is built for owner-driven tests but is not added to CTest. CI pins the matching `windows-2022` runner.
 
 ## Current limits
 
 - Working directories must be absolute Windows drive or UNC paths that exist at launch.
 - WSL distributions are discovered on demand; discovery failure produces no generated WSL profiles and does not block other profiles.
 - Windows Terminal must be discoverable as `wt.exe`, or set `settings.windows_terminal_executable` to its absolute path.
-- No `AgentRunner` is implemented for Windows, so the agent pane and error explainer cannot reach a real provider yet.
+- The Win32 agent runner, clipboard, real provider CLIs and local LFM/JARVIS backends have not run on Windows here. Use the owner-driven checks; provider tool permissions and process-tree behavior still require physical verification.
 - Layouts, the startup line and the per-pane bootstrap are fake-platform tested and MinGW cross-compiled only.
 - WezTerm and Alacritty launches are fake-platform tested only; their real Windows behaviour (environment inheritance, `--always-new-process`, title and cwd handling) is in the owner checklist and unverified.
 - Bootstrap requests over 16,000 base64url characters are rejected. The complete Win32 environment block is also checked against the 32,767-character system limit.

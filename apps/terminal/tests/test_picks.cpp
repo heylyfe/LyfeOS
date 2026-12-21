@@ -388,9 +388,11 @@ public:
 
 class FakeRunner final : public terminal::AgentRunner {
 public:
+    explicit FakeRunner(bool enabled = true) : AgentRunner(enabled) {}
+
     std::string reply;
     std::vector<terminal::PreparedAgentCall> calls;
-    std::string run(const terminal::PreparedAgentCall& call) override
+    std::string run_confirmed(const terminal::PreparedAgentCall& call) override
     {
         calls.push_back(call);
         return reply;
@@ -400,7 +402,13 @@ public:
 terminal::Configuration agent_configuration()
 {
     auto configuration = terminal::default_configuration();
+    configuration.agent_helper.runner_enabled = true;
     for (auto& provider : configuration.agent_helper.providers) {
+        if (provider.id == "local-lfm") {
+            provider.enabled = true;
+            provider.executable = R"(D:\LyfeOS\lfm\lfm-cli.exe)";
+            provider.prefix_arguments = { "ask" };
+        }
         if (provider.id == "local-jarvis") {
             provider.enabled = true;
             provider.executable = R"(D:\LyfeOS\jarvis\jarvis-cli.exe)";
@@ -418,6 +426,7 @@ terminal::Configuration agent_configuration()
 FakePlatform agent_platform()
 {
     FakePlatform platform;
+    platform.executables.emplace(R"(D:\LyfeOS\lfm\lfm-cli.exe)", R"(D:\LyfeOS\lfm\lfm-cli.exe)");
     platform.executables.emplace(R"(D:\LyfeOS\jarvis\jarvis-cli.exe)", R"(D:\LyfeOS\jarvis\jarvis-cli.exe)");
     platform.executables.emplace("claude.exe", R"(C:\Tools\claude.exe)");
     return platform;
@@ -455,17 +464,55 @@ void test_provider_selection()
     const auto configuration = agent_configuration();
     const auto platform = agent_platform();
     CHECK(terminal::selected_agent_provider(configuration, platform)->configuration().id == "claude-code");
-    CHECK(terminal::local_agent_provider(configuration, platform)->configuration().id == "local-jarvis");
+    CHECK(terminal::local_agent_provider(configuration, platform)->configuration().id == "local-lfm");
 
     auto no_local = configuration;
     for (auto& provider : no_local.agent_helper.providers) {
-        if (provider.id == "local-jarvis") {
+        if (provider.id == "local-jarvis" || provider.id == "local-lfm") {
             provider.enabled = false;
         }
     }
     CHECK(!terminal::local_agent_provider(no_local, platform)); // never falls back to a cloud provider
     no_local.agent_helper.selected_provider.clear();
     CHECK(!terminal::selected_agent_provider(no_local, platform));
+
+    auto disabled = configuration;
+    disabled.agent_helper.runner_enabled = false;
+    CHECK(!terminal::local_agent_provider(disabled, platform));
+    CHECK(!terminal::selected_agent_provider(disabled, platform));
+}
+
+void test_runner_gate()
+{
+    terminal::PreparedAgentCall call;
+    FakeRunner runner;
+    check_error("confirmation_required", [&] { runner.run(call, false); });
+    CHECK(runner.calls.empty());
+
+    FakeRunner disabled(false);
+    check_error("runner_disabled", [&] { disabled.run(call, true); });
+    CHECK(disabled.calls.empty());
+
+    const auto configuration = agent_configuration();
+    const auto platform = agent_platform();
+    const auto local = *terminal::local_agent_provider(configuration, platform);
+    MemoryLog log;
+    terminal::AgentHelper helper(log);
+    terminal::AgentPane pane(helper, disabled);
+    check_error("runner_disabled", [&] {
+        pane.ask(local, "question", nullptr, terminal::ContextSelection{}, true);
+    });
+    CHECK(log.entries.empty());
+
+    auto limits = terminal::AgentRunLimits{};
+    limits.timeout_ms = 0;
+    check_error("invalid_agent_run_limits", [&] { terminal::validate_agent_run_limits(limits); });
+    limits = terminal::AgentRunLimits{};
+    limits.maximum_stdout_bytes = 0;
+    check_error("invalid_agent_run_limits", [&] { terminal::validate_agent_run_limits(limits); });
+    limits = terminal::AgentRunLimits{};
+    limits.maximum_stderr_bytes = 0;
+    check_error("invalid_agent_run_limits", [&] { terminal::validate_agent_run_limits(limits); });
 }
 
 void test_agent_pane()
@@ -485,12 +532,12 @@ void test_agent_pane()
     CHECK(reply.text == "The file is missing.");
     CHECK(reply.suggestions.size() == 1);
     CHECK(reply.suggestions[0].command == "cargo build");
-    CHECK(reply.provider == "Local JARVIS");
+    CHECK(reply.provider == "Local LFM");
     CHECK(reply.redaction_count >= 1);
     CHECK(runner.calls.size() == 1);
     const auto& argv = runner.calls[0].argv;
     CHECK(argv.size() == 3);
-    CHECK(argv[0] == R"(D:\LyfeOS\jarvis\jarvis-cli.exe)");
+    CHECK(argv[0] == R"(D:\LyfeOS\lfm\lfm-cli.exe)");
     CHECK(argv[1] == "ask");
     CHECK(argv[2].find("unresolved import") != std::string::npos);
     CHECK(argv[2].find("exit code 101") != std::string::npos);
@@ -501,6 +548,7 @@ void test_agent_pane()
     check_error("not_an_error", [&] { pane.explain_error(local, entry("cargo test"), true); });
     check_error("confirmation_required", [&] { pane.explain_error(local, failed, false); });
     CHECK(runner.calls.size() == 1); // nothing ran without an explicit trigger
+    CHECK(log.entries.size() == 1);
 
     terminal::ContextSelection none;
     const auto cloud = *terminal::selected_agent_provider(configuration, platform);
@@ -583,6 +631,7 @@ int main()
         { "prediction", test_prediction },
         { "reply_parsing", test_reply_parsing },
         { "provider_selection", test_provider_selection },
+        { "runner_gate", test_runner_gate },
         { "agent_pane", test_agent_pane },
         { "startup_line", test_startup_line },
         { "startup_line_in_bootstrap", test_startup_line_in_bootstrap },

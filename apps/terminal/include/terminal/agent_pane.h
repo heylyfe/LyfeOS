@@ -7,6 +7,7 @@
 #include "terminal/safety.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <optional>
 #include <string>
@@ -14,14 +15,28 @@
 
 namespace terminal {
 
-// Runs a prepared agent call and returns its text reply. This is the only
-// place a provider process (Claude Code, Codex, local JARVIS/LFM) would run;
-// tests use a fake. Implementations must not use a shell.
 class AgentRunner {
 public:
+    explicit AgentRunner(bool enabled = false);
     virtual ~AgentRunner() = default;
-    virtual std::string run(const PreparedAgentCall& call) = 0;
+
+    std::string run(const PreparedAgentCall& call, bool user_confirmed);
+    bool enabled() const noexcept;
+
+protected:
+    virtual std::string run_confirmed(const PreparedAgentCall& call) = 0;
+
+private:
+    bool enabled_;
 };
+
+struct AgentRunLimits {
+    std::size_t maximum_stdout_bytes = 65536;
+    std::size_t maximum_stderr_bytes = 16384;
+    std::uint32_t timeout_ms = 60000;
+};
+
+void validate_agent_run_limits(const AgentRunLimits& limits);
 
 struct Suggestion {
     std::string command;
@@ -44,10 +59,8 @@ struct AgentTurn {
 // is the answer text. Caps the reply size and the number of suggestions.
 AgentReply parse_agent_reply(const std::string& raw);
 
-// The enabled provider named by agent_helper.selected_provider.
 std::optional<ConfiguredAgentProvider> selected_agent_provider(
     const Configuration& configuration, const Platform& platform);
-// The first enabled local provider: local-jarvis, then local-lfm. Never a cloud one.
 std::optional<ConfiguredAgentProvider> local_agent_provider(
     const Configuration& configuration, const Platform& platform);
 

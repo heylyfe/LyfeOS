@@ -126,4 +126,32 @@ execute_process(
 if(NOT result EQUAL 2)
     message(FATAL_ERROR "unknown scheme format was accepted: ${output}${error}")
 endif()
+set(scrollback "${SOURCE_DIR}/tests/scrollback-history.jsonl")
+execute_process(
+    COMMAND "${CONFIG_TOOL}" copy-last-output --history "${scrollback}"
+    RESULT_VARIABLE result
+    OUTPUT_VARIABLE output
+    ERROR_VARIABLE error
+)
+if(NOT result EQUAL 0 OR NOT output STREQUAL "error unresolved import\nUse git status\n")
+    message(FATAL_ERROR "copy-last-output failed: ${output}${error}")
+endif()
+execute_process(
+    COMMAND "${CONFIG_TOOL}" search-scrollback --history "${scrollback}" --query "GIT"
+    RESULT_VARIABLE result
+    OUTPUT_VARIABLE output
+    ERROR_VARIABLE error
+)
+if(NOT result EQUAL 0 OR NOT output STREQUAL "1:2\tUse git status\n0:0\tgit status\nOK: matches=2\n")
+    message(FATAL_ERROR "search-scrollback failed: ${output}${error}")
+endif()
+execute_process(
+    COMMAND "${CONFIG_TOOL}" palette --config "${SOURCE_DIR}/examples/owner-config.json" --query "copy output"
+    RESULT_VARIABLE result
+    OUTPUT_VARIABLE output
+    ERROR_VARIABLE error
+)
+if(NOT result EQUAL 0 OR NOT output STREQUAL "copy-last-output\t\tCopy last output\nOK: matches=1\n")
+    message(FATAL_ERROR "palette copy action failed: ${output}${error}")
+endif()
 message(STATUS "CLI feature checks passed")

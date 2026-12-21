@@ -206,7 +206,7 @@ void test_palette_entries()
     configuration.recent_sessions.push_back({ "gone", "missing" });
     const auto entries = terminal::palette_entries(configuration);
 
-    CHECK(entries.size() == 4);
+    CHECK(entries.size() == 6);
     CHECK(entries[0].action == terminal::PaletteAction::launch_session);
     CHECK(entries[0].session_id == "tool");
     CHECK(entries[1].action == terminal::PaletteAction::open_project);
@@ -215,6 +215,10 @@ void test_palette_entries()
     CHECK(entries[2].session_id == "core");
     CHECK(entries[3].project_id == "notes");
     CHECK(entries[3].label == "Notes / Notes shell");
+    CHECK(entries[4].action == terminal::PaletteAction::copy_last_output);
+    CHECK(entries[4].label == "Copy last output");
+    CHECK(entries[5].action == terminal::PaletteAction::search_scrollback);
+    CHECK(entries[5].label == "Search scrollback");
 }
 
 void test_palette_filter()
@@ -246,6 +250,13 @@ void test_palette_filter()
     matches = terminal::filter_palette(entries, "lydev");
     CHECK(matches.size() == 1);
     CHECK(matches[0].session_id == "core");
+
+    matches = terminal::filter_palette(entries, "copy output");
+    CHECK(matches.size() == 1);
+    CHECK(matches[0].action == terminal::PaletteAction::copy_last_output);
+    matches = terminal::filter_palette(entries, "scrollback");
+    CHECK(matches.size() == 1);
+    CHECK(matches[0].action == terminal::PaletteAction::search_scrollback);
 }
 
 }

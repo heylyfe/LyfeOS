@@ -3,6 +3,7 @@
 #include "terminal/config.h"
 #include "terminal/history.h"
 #include "terminal/palette.h"
+#include "terminal/scrollback.h"
 #include "terminal/wt_import.h"
 
 #include <algorithm>
@@ -43,6 +44,8 @@ void print_usage()
         << "  terminal_config import-wt --source <settings.json> --config <destination> --project-root <path> [--include-hidden]\n"
         << "  terminal_config history-add --history <path> --command <text> [--cwd <dir>] [--project <id>] [--exit <code>] [--time <unix-seconds>]\n"
         << "  terminal_config history-search --history <path> [--query <text>]\n"
+        << "  terminal_config copy-last-output --history <path>\n"
+        << "  terminal_config search-scrollback --history <path> --query <text>\n"
         << "  terminal_config predict --history <path> [--prefix <text>] [--previous <command>] [--project <id>]\n"
         << "  terminal_config check-command --command <text>\n"
         << "  terminal_config scheme --format wt|wezterm|alacritty [--theme dark|light] [--output <new file>]\n";
@@ -253,6 +256,23 @@ void print_warnings(const std::vector<terminal::CommandWarning>& warnings)
 int run_history_command(const std::vector<std::string>& arguments)
 {
     const auto& command = arguments[1];
+    if (command == "copy-last-output") {
+        const auto options = parse_options(arguments, { "--history" }, { "--history" });
+        std::cout << terminal::copy_last_output(
+            terminal::load_history(std::filesystem::u8path(option(options, "--history"))));
+        return 0;
+    }
+    if (command == "search-scrollback") {
+        const auto options = parse_options(arguments, { "--history", "--query" }, { "--history", "--query" });
+        const auto matches = terminal::search_scrollback(
+            terminal::load_history(std::filesystem::u8path(option(options, "--history"))),
+            option(options, "--query"));
+        for (const auto& match : matches) {
+            std::cout << match.entry_index << ':' << match.line_index << '\t' << match.text << '\n';
+        }
+        std::cout << "OK: matches=" << matches.size() << '\n';
+        return 0;
+    }
     if (command == "check-command") {
         const auto options = parse_options(arguments, { "--command" }, { "--command" });
         const auto warnings = terminal::check_command(option(options, "--command"));
@@ -354,7 +374,8 @@ int main_impl(int argc, Char* argv[])
         }
         if (argc >= 2
             && (arguments[1] == "history-add" || arguments[1] == "history-search" || arguments[1] == "predict"
-                || arguments[1] == "check-command")) {
+                || arguments[1] == "check-command" || arguments[1] == "copy-last-output"
+                || arguments[1] == "search-scrollback")) {
             return run_history_command(arguments);
         }
         if (argc >= 2 && arguments[1] == "scheme") {

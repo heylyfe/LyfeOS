@@ -76,6 +76,12 @@ struct AgentCallLogEntry {
     std::size_t output_lines = 0;
     std::size_t prompt_bytes = 0;
     std::size_t redaction_count = 0;
+    std::string event = "prepared";
+    bool user_confirmed = false;
+    bool process_started = false;
+    bool timed_out = false;
+    int exit_code = -1;
+    std::size_t reply_bytes = 0;
 };
 
 class AgentCallLog {
