@@ -12,6 +12,7 @@ design-tokens = { path = "../../crates/design-tokens" }
 # Default features only: no audio capture, no GPL provider. Used for event types.
 lyfe-voice = { path = "../../services/voice" }
 notifications-core = { path = "../notifications" }
+settings = { path = "../settings" }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "=0.61.2", features = [

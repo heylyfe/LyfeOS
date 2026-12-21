@@ -137,6 +137,10 @@ pub enum VoiceInputEvent {
         contract_version: String,
         reason: String,
     },
+    PushToTalk {
+        contract_version: String,
+        pressed: bool,
+    },
     WakeWord {
         contract_version: String,
         event: WakeWordEvent,
@@ -214,6 +218,20 @@ mod tests {
         assert_eq!(value["direction"], "input");
         assert_eq!(value["type"], "listening_started");
         assert_eq!(value["contract_version"], VOICE_CONTRACT_VERSION);
+        let decoded: VoiceEvent = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded, event);
+    }
+
+    #[test]
+    fn push_to_talk_json_round_trips() {
+        let event = VoiceEvent::Input(VoiceInputEvent::PushToTalk {
+            contract_version: VOICE_CONTRACT_VERSION.to_string(),
+            pressed: true,
+        });
+        let value = serde_json::to_value(&event).unwrap();
+        assert_eq!(value["direction"], "input");
+        assert_eq!(value["type"], "push_to_talk");
+        assert_eq!(value["pressed"], true);
         let decoded: VoiceEvent = serde_json::from_value(value).unwrap();
         assert_eq!(decoded, event);
     }
