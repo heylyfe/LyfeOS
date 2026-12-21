@@ -2,6 +2,70 @@
 
 Record exact URL, commit, license, redistribution obligations, notices, dependencies, security, maintenance, performance and fork/integrate/build rationale. Reject unclear provenance. Maintain SBOM and attribution. No proprietary Windows binaries or unlicensed assets.
 
+## apps/sketch (clean-room crate, Phase A)
+Clean-room painting application; no Krita, Clip Studio Paint, Procreate, Aseprite, MyPaint, Paint.NET, GIMP, Photopea, or Microsoft code, brush files, icons, UI art, models, or media copied. Direct dependencies are `png` 0.18.1 (MIT OR Apache-2.0, https://github.com/image-rs/image-png), `zip` 9.0.0 with deflate only (MIT, https://github.com/zip-rs/zip2), `tiny-skia` 0.12.0 for anti-aliased shapes only (BSD-3-Clause, https://github.com/linebender/tiny-skia), Windows-only `windows-sys` 0.61.2 (MIT OR Apache-2.0, https://github.com/microsoft/windows-rs), and `serde`/`serde_json` for required brush and recovery JSON. First-party Settings and design-token crates are reused. Zip 9.0.0 requires Rust 1.88 despite the requested manifest rust-version 1.85; this is documented rather than hidden. Full exact inventory, obligations, rationale, and reproduction commands: [apps/sketch/SBOM.md](../apps/sketch/SBOM.md). Exact redistribution notices: [apps/sketch/NOTICES.md](../apps/sketch/NOTICES.md). No GPL/LGPL/AGPL/SSPL metadata appears. Runtime license elections are MIT/Apache-2.0/BSD/Zlib; Unicode-3.0 is confined to the recorded build-only proc-macro graph and is not linked into `sketch.exe`.
+
+### Licence and notice rules used below
+
+Sketch elects **MIT** where a package offers MIT as an alternative. MIT requires retention of its copyright and permission notice. Apache-2.0 requires its license and any NOTICE; BSD requires copyright/conditions/disclaimer retention and BSD-3-Clause also requires the non-endorsement condition; Zlib requires notice retention and alteration marking; Unicode-3.0 requires its copyright/license notices. `AND` expressions apply in full. Crates are unmodified. Exact upstream notices are collected in `NOTICES.md`; upstream links below identify the source of each notice.
+
+The runtime binary uses only MIT, Apache-2.0, BSD, or Zlib license choices. `unicode-ident` has a Unicode-3.0 AND expression but is **build-only**, like the other proc-macro crates; it is not linked into `sketch.exe`. Its notice is still recorded for source/build redistribution. If the owner intends the allowed-license list to govern build tools as well as the binary, that transitive build dependency needs explicit review rather than an assumption.
+
+### First-party path graph
+
+| Package | Version | Declared licence | Why |
+|---|---:|---|---|
+| `sketch` | 0.1.0 | Undeclared | Root app; repository licensing remains an owner decision. |
+| `settings` | 0.1.0 | MIT | Typed persistent per-user preferences and shared appearance theme. |
+| `design-tokens` | 0.1.0 | Undeclared | Canonical Paper/Ink/Cobalt colours and light/dark/high-contrast roles. Undeclared metadata is not a redistribution grant. |
+| `clipboard-config` | 0.1.0 | MIT | Existing Settings path graph; Sketch does not use clipboard formats. |
+| `screenshot-config` | 0.1.0 | MIT | Existing Settings path graph; Sketch does not reuse Screenshot capture policy. |
+
+### Third-party and build packages
+
+“Runtime” means linked into the app on the listed target. “Build” means proc-macro/build support and not linked into `sketch.exe`. “Both” means present in the resolved Linux and Windows metadata graphs. Every row records its upstream, exact version, licence, obligation/notices, and reason for inclusion.
+
+| Package | Version | Target | Declared licence | Upstream | Obligations and notices | Why used |
+|---|---:|---|---|---|---|---|
+| `adler2` | 2.0.1 | Both | 0BSD OR MIT OR Apache-2.0 | [oyvindln/adler2](https://github.com/oyvindln/adler2) | MIT elected; retain MIT notice in `NOTICES.md`. | Adler-32 for resolved DEFLATE backends. |
+| `arrayref` | 0.3.9 | Both | BSD-2-Clause | [droundy/arrayref](https://github.com/droundy/arrayref) | Retain BSD copyright/conditions/disclaimer. | Fixed-size array references in tiny-skia. |
+| `arrayvec` | 0.7.9 | Both | MIT OR Apache-2.0 | [bluss/arrayvec](https://github.com/bluss/arrayvec) | MIT elected; retain notice. | Bounded arrays in tiny-skia-path. |
+| `bitflags` | 2.13.2 | Both | MIT OR Apache-2.0 | [bitflags/bitflags](https://github.com/bitflags/bitflags) | MIT elected; retain notice. | Feature flags in compression/graph crates. |
+| `bytemuck` | 1.25.2 | Both | Zlib OR Apache-2.0 OR MIT | [Lokathor/bytemuck](https://github.com/Lokathor/bytemuck) | MIT elected; retain notice. | Checked pixel-slice conversions in tiny-skia. |
+| `cfg-if` | 1.0.5 | Both | MIT OR Apache-2.0 | [rust-lang/cfg-if](https://github.com/rust-lang/cfg-if) | MIT elected; retain notice. | Conditional compilation in dependencies. |
+| `crc32fast` | 1.5.6 | Both | MIT OR Apache-2.0 | [srijs/rust-crc32fast](https://github.com/srijs/rust-crc32fast) | MIT elected; retain notice. | PNG and zip chunk CRCs. |
+| `equivalent` | 1.0.3 | Both | Apache-2.0 OR MIT | [indexmap-rs/equivalent](https://github.com/indexmap-rs/equivalent) | MIT elected; retain notice. | Key equivalence for indexmap. |
+| `fdeflate` | 0.3.7 | Both | MIT OR Apache-2.0 | [image-rs/fdeflate](https://github.com/image-rs/fdeflate) | MIT elected; retain notice. | DEFLATE implementation in the resolved PNG graph. |
+| `flate2` | 1.1.11 | Both | MIT OR Apache-2.0 | [rust-lang/flate2-rs](https://github.com/rust-lang/flate2-rs) | MIT elected; retain notice. | Deflate-only zip compression and PNG compression. |
+| `hashbrown` | 0.17.2 | Both | MIT OR Apache-2.0 | [rust-lang/hashbrown](https://github.com/rust-lang/hashbrown) | MIT elected; retain notice. | Hash storage used by indexmap. |
+| `indexmap` | 2.15.0 | Both | Apache-2.0 OR MIT | [indexmap-rs/indexmap](https://github.com/indexmap-rs/indexmap) | MIT elected; retain notice. | Ordered/indexed zip entries. |
+| `itoa` | 1.0.19 | Both | MIT OR Apache-2.0 | [dtolnay/itoa](https://github.com/dtolnay/itoa) | MIT elected; retain notice. | Integer formatting for serde_json. |
+| `log` | 0.4.35 | Both | MIT OR Apache-2.0 | [rust-lang/log](https://github.com/rust-lang/log) | MIT elected; retain notice. No logger or telemetry is installed. | tiny-skia logging facade. |
+| `memchr` | 2.8.4 | Both | Unlicense OR MIT | [BurntSushi/memchr](https://github.com/BurntSushi/memchr) | MIT elected; retain MIT notice. | Byte searching in JSON/zip support. |
+| `miniz_oxide` | 0.8.9 | Both | MIT OR Zlib OR Apache-2.0 | [Frommi/miniz_oxide](https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide) | MIT elected; retain notice. | Resolved DEFLATE backend version. |
+| `miniz_oxide` | 0.9.1 | Both | MIT OR Zlib OR Apache-2.0 | [Frommi/miniz_oxide](https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide) | MIT elected; retain notice. | Second resolved DEFLATE backend version. |
+| `png` | 0.18.1 | Both | MIT OR Apache-2.0 | [image-rs/image-png](https://github.com/image-rs/image-png) | MIT elected; retain notice. | PNG decode/encode and OpenRaster layers. |
+| `proc-macro2` | 1.0.107 | Build | MIT OR Apache-2.0 | [dtolnay/proc-macro2](https://github.com/dtolnay/proc-macro2) | MIT elected; retain notice for build/source redistribution. | Serde derive support; not linked into the app. |
+| `quote` | 1.0.47 | Build | MIT OR Apache-2.0 | [dtolnay/quote](https://github.com/dtolnay/quote) | MIT elected; retain notice for build/source redistribution. | Proc-macro token generation. |
+| `serde` | 1.0.230 | Both | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) | MIT elected; retain notice. | Brush and recovery serialisation; Settings reuse. |
+| `serde_core` | 1.0.230 | Both | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) | MIT elected; retain notice. | Serde implementation support. |
+| `serde_derive` | 1.0.230 | Build | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) | MIT elected; retain notice for build/source redistribution. | Derive macros; not linked into the app. |
+| `serde_json` | 1.0.157 | Both | MIT OR Apache-2.0 | [serde-rs/json](https://github.com/serde-rs/json) | MIT elected; retain notice. | Brush JSON and recovery metadata. |
+| `simd-adler32` | 0.3.10 | Both | MIT | [mcountryman/simd-adler32](https://github.com/mcountryman/simd-adler32) | Retain MIT notice. | SIMD Adler-32 in resolved compression graph. |
+| `strict-num` | 0.1.1 | Both | MIT | [RazrFalcon/strict-num](https://github.com/RazrFalcon/strict-num) | Retain MIT notice. | Numeric conversions in tiny-skia-path. |
+| `syn` | 3.0.10 | Build | MIT OR Apache-2.0 | [dtolnay/syn](https://github.com/dtolnay/syn) | MIT elected; retain notice for build/source redistribution. | Derive parsing; not linked into the app. |
+| `tiny-skia` | 0.12.0 | Both | BSD-3-Clause | [linebender/tiny-skia](https://github.com/linebender/tiny-skia) | Retain Google/Yevhenii Reizner copyright, BSD conditions/disclaimer, and non-endorsement term in `NOTICES.md`. | Anti-aliased shapes only. |
+| `tiny-skia-path` | 0.12.0 | Both | BSD-3-Clause | [linebender/tiny-skia](https://github.com/linebender/tiny-skia/tree/master/path) | Same BSD-3-Clause notice preserved in `NOTICES.md`. | Path geometry for those shapes. |
+| `typed-path` | 0.12.4 | Both | MIT OR Apache-2.0 | [chipsenkbeil/typed-path](https://github.com/chipsenkbeil/typed-path) | MIT elected; retain notice. | Platform-independent zip entry paths. |
+| `unicode-ident` | 1.0.27 | Build | (MIT OR Apache-2.0) AND Unicode-3.0 | [dtolnay/unicode-ident](https://github.com/dtolnay/unicode-ident) | MIT election plus Unicode-3.0 notices retained for build/source redistribution; not linked into the app. | Proc-macro identifiers. |
+| `windows-link` | 0.2.1 | Windows runtime | MIT OR Apache-2.0 | [microsoft/windows-rs](https://github.com/microsoft/windows-rs) | MIT elected; retain notice. | Import-library linking for windows-sys. |
+| `windows-sys` | 0.61.2 | Windows runtime | MIT OR Apache-2.0 | [microsoft/windows-rs](https://github.com/microsoft/windows-rs) | MIT elected; retain notice. | Documented Win32 pointer/GDI/DPI/dialog/window APIs. |
+| `zip` | 9.0.0 | Both | MIT | [zip-rs/zip2](https://github.com/zip-rs/zip2) | Retain MIT notice. | OpenRaster zip with deflate only. |
+| `zlib-rs` | 0.6.10 | Both | Zlib | [trifectatechfoundation/zlib-rs](https://github.com/trifectatechfoundation/zlib-rs) | Retain Zlib copyright/license and alteration terms. | Resolved DEFLATE implementation. |
+| `zmij` | 1.0.23 | Both | MIT | [dtolnay/zmij](https://github.com/dtolnay/zmij) | Retain MIT notice. | Float formatting for serde_json. |
+
+No GPL, LGPL, AGPL, or SSPL expression appears in the resolved metadata. No crate source is vendored into this repository. `NOTICES.md` must accompany binary redistribution. Advisory scanning and source-security review are separate release gates; no clean-bill claim is made here.
+
 ## apps/archive (clean-room crate, 2026-12-20)
 Clean-room safe-extraction library written for LyfeOS; no upstream code copied. Direct dependencies: `zip` 9.10.0 (MIT, https://github.com/zip-rs/zip2), `tar` 0.4.47 (MIT OR Apache-2.0, https://github.com/alexcrichton/tar-rs), `flate2` 1.1.11 (MIT OR Apache-2.0, https://github.com/rust-lang/flate2-rs), `sevenz-rust2` 0.28.0 (Apache-2.0, https://github.com/hasenbanck/sevenz-rust, the maintained fork of the unmaintained `sevenz-rust`; upgraded 2026-12-20 after `cargo audit` flagged zip 4.6.1 and sevenz-rust 0.6.1), `sha2` 0.10.9 (MIT OR Apache-2.0, https://github.com/RustCrypto/hashes). Full per-crate licence audit of the resolved trees for linux and windows-msvc targets: [apps/archive/DEPENDENCIES.md](../apps/archive/DEPENDENCIES.md). No GPL/LGPL/AGPL code; all pure Rust. Rationale: roadmap P2 Archive requires safe extraction with traversal/symlink/bomb protection; reviewed candidates (7-Zip, ArchiveRclick) are C++/UI-integrated, so a small audited Rust library is the integration point.
 
