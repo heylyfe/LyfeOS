@@ -1,0 +1,327 @@
+use std::time::{Duration, Instant};
+
+use jarvis_pill::paint::canvas_size;
+use jarvis_pill::{
+    ease_standard, input_from_voice, paint, Colors, PillConfig, PillInput, PillModel, PillState,
+    Shape,
+};
+use lyfe_voice::contract::{AudioOutputEvent, VoiceEvent, VoiceInputEvent};
+use lyfe_voice::error::ErrorInfo;
+use notifications_core::{PolicyState, Severity, SystemPresence};
+
+fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+fn model(config: PillConfig) -> (PillModel, Instant) {
+    let t0 = Instant::now();
+    (PillModel::new(config, t0), t0)
+}
+
+#[test]
+fn full_turn_walks_every_state_then_hides() {
+    let (mut m, t0) = model(PillConfig::default());
+    assert!(m.frame(t0).is_none(), "nothing on screen before wake");
+    assert_eq!(m.next_wakeup(t0), None, "hidden pill asks for no frames");
+
+    m.apply(PillInput::Woken, t0);
+    let growing = m.frame(t0 + ms(100)).unwrap();
+    assert_eq!(growing.state, PillState::Listening);
+    assert!(growing.shape.width < Shape::for_state(PillState::Listening).width);
+    assert_eq!(
+        m.frame(t0 + ms(300)).unwrap().shape,
+        Shape::for_state(PillState::Listening)
+    );
+
+    m.apply(PillInput::SpeechStarted, t0 + ms(500));
+    m.apply(PillInput::Heard, t0 + ms(9_000)); // speech keeps listening open past the timeout
+    assert_eq!(m.state(), PillState::Thinking);
+
+    m.apply(
+        PillInput::SpeakingStarted {
+            duration_ms: Some(2_000),
+        },
+        t0 + ms(10_000),
+    );
+    let half = m.frame(t0 + ms(11_000)).unwrap();
+    assert_eq!(half.state, PillState::Speaking);
+    assert!((half.progress.unwrap() - 0.5).abs() < 0.01);
+
+    m.apply(PillInput::SpeakingFinished, t0 + ms(12_000));
+    assert_eq!(m.state(), PillState::Done);
+    let hold_end = m.next_wakeup(t0 + ms(12_500)).unwrap();
+    assert!(hold_end <= t0 + ms(12_900));
+
+    m.tick(t0 + ms(12_900));
+    assert_eq!(m.state(), PillState::Hidden);
+    let shrinking = m.frame(t0 + ms(13_000)).unwrap();
+    assert!(shrinking.shape.opacity < 1.0 && shrinking.shape.opacity > 0.0);
+    assert!(
+        m.frame(t0 + ms(13_200)).is_none(),
+        "gone after the collapse"
+    );
+}
+
+#[test]
+fn wake_without_speech_collapses_after_listen_timeout() {
+    let (mut m, t0) = model(PillConfig::default());
+    m.apply(PillInput::Woken, t0);
+    m.tick(t0 + ms(5_400));
+    assert_eq!(m.state(), PillState::Listening);
+    m.tick(t0 + ms(5_500));
+    assert_eq!(m.state(), PillState::Hidden);
+}
+
+#[test]
+fn stuck_thinking_becomes_an_error() {
+    let (mut m, t0) = model(PillConfig::default());
+    m.apply(PillInput::Woken, t0);
+    m.apply(PillInput::Heard, t0 + ms(1_000));
+    m.tick(t0 + ms(61_000));
+    let f = m.frame(t0 + ms(61_500)).unwrap();
+    assert_eq!(f.state, PillState::Error);
+    assert_eq!(f.error.as_deref(), Some("No answer"));
+}
+
+#[test]
+fn jarvis_off_shows_nothing_and_hides_mid_animation() {
+    let (mut m, t0) = model(PillConfig {
+        enabled: false,
+        ..PillConfig::default()
+    });
+    m.apply(PillInput::Woken, t0);
+    assert!(m.frame(t0 + ms(100)).is_none());
+
+    let (mut m, t0) = model(PillConfig::default());
+    m.apply(PillInput::Woken, t0);
+    assert!(m.frame(t0 + ms(100)).is_some());
+    m.set_enabled(false, t0 + ms(100));
+    assert!(m.frame(t0 + ms(101)).is_none());
+    assert_eq!(m.next_wakeup(t0 + ms(101)), None);
+}
+
+#[test]
+fn stray_events_do_not_pop_the_pill_up() {
+    let (mut m, t0) = model(PillConfig::default());
+    for input in [
+        PillInput::Heard,
+        PillInput::SpeakingFinished,
+        PillInput::Answered,
+        PillInput::Cancelled,
+    ] {
+        m.apply(input, t0);
+        assert!(m.frame(t0).is_none());
+    }
+}
+
+#[test]
+fn reduced_motion_snaps_and_never_animates() {
+    let (mut m, t0) = model(PillConfig {
+        reduced_motion: true,
+        ..PillConfig::default()
+    });
+    m.apply(PillInput::Woken, t0);
+    let f = m.frame(t0).unwrap();
+    assert_eq!(f.shape, Shape::for_state(PillState::Listening));
+    assert_eq!(f.content_opacity, 1.0);
+    m.set_mic_level_dbfs(-10.0, t0);
+    assert_eq!(m.frame(t0).unwrap().level, 0.0, "meter stays still");
+    // Only the listen timeout is pending, no frame ticks.
+    assert_eq!(m.next_wakeup(t0), Some(t0 + ms(5_500)));
+
+    m.apply(PillInput::Heard, t0 + ms(100));
+    assert_eq!(m.frame(t0 + ms(100)).unwrap().dots, 3);
+    m.apply(
+        PillInput::SpeakingStarted {
+            duration_ms: Some(1_000),
+        },
+        t0 + ms(200),
+    );
+    assert_eq!(m.frame(t0 + ms(700)).unwrap().progress, None);
+    m.apply(PillInput::Cancelled, t0 + ms(300));
+    assert!(m.frame(t0 + ms(300)).is_none(), "collapse is instant");
+}
+
+#[test]
+fn thinking_dots_fill_once_and_stop() {
+    let (mut m, t0) = model(PillConfig::default());
+    m.apply(PillInput::Woken, t0);
+    m.apply(PillInput::Heard, t0);
+    let dots: Vec<u8> = [0, 700, 1_300, 5_000, 30_000]
+        .iter()
+        .map(|&n| m.frame(t0 + ms(n)).unwrap().dots)
+        .collect();
+    assert_eq!(dots, [1, 2, 3, 3, 3]);
+    // After the fill, only the think timeout is pending.
+    assert_eq!(m.next_wakeup(t0 + ms(5_000)), Some(t0 + ms(60_000)));
+}
+
+#[test]
+fn mic_meter_rises_fast_falls_slow_and_only_while_listening() {
+    let (mut m, t0) = model(PillConfig::default());
+    m.set_mic_level_dbfs(-12.0, t0);
+    m.apply(PillInput::Woken, t0);
+    assert_eq!(m.frame(t0).unwrap().level, 0.0);
+
+    m.set_mic_level_dbfs(-12.0, t0 + ms(10));
+    assert_eq!(m.frame(t0 + ms(10)).unwrap().level, 1.0);
+    m.set_mic_level_dbfs(-80.0, t0 + ms(60));
+    let after_fall = m.frame(t0 + ms(60)).unwrap().level;
+    assert!(
+        after_fall > 0.6 && after_fall < 1.0,
+        "slow release, got {after_fall}"
+    );
+
+    m.apply(PillInput::Heard, t0 + ms(100));
+    assert_eq!(m.frame(t0 + ms(100)).unwrap().level, 0.0);
+}
+
+#[test]
+fn games_and_lock_screen_hide_the_pill_and_failures_go_to_notifications() {
+    let (mut m, t0) = model(PillConfig::default());
+    m.set_presence(SystemPresence::Available, PolicyState::Gaming);
+    m.apply(PillInput::Woken, t0);
+    assert!(m.frame(t0 + ms(100)).is_none());
+    let note = m.apply(
+        PillInput::Failed {
+            reason: "Microphone problem".into(),
+        },
+        t0 + ms(200),
+    );
+    let note = note.expect("unseen failure becomes a notification");
+    assert_eq!(note.severity, Severity::Warning);
+    assert!(note.validate().is_ok());
+
+    m.set_presence(SystemPresence::Away, PolicyState::Normal);
+    m.apply(PillInput::Woken, t0 + ms(300));
+    assert!(m.frame(t0 + ms(400)).is_none());
+
+    m.set_presence(SystemPresence::Available, PolicyState::Normal);
+    assert!(m.frame(t0 + ms(400)).is_some(), "back once presence clears");
+
+    let (mut m, t0) = model(PillConfig {
+        show_over_fullscreen: true,
+        ..PillConfig::default()
+    });
+    m.set_presence(SystemPresence::Busy, PolicyState::Normal);
+    m.apply(PillInput::Woken, t0);
+    assert!(
+        m.frame(t0 + ms(100)).is_some(),
+        "opt-in shows over full screen"
+    );
+    assert!(m
+        .apply(PillInput::Failed { reason: "x".into() }, t0)
+        .is_none());
+}
+
+#[test]
+fn voice_events_map_to_pill_inputs() {
+    let v = "1".to_string();
+    let error = |code: &str| ErrorInfo {
+        code: code.into(),
+        message: r"C:\Users\secret\model.bin missing".into(),
+        segment_id: None,
+        recoverable: true,
+    };
+    let input = |e| input_from_voice(&VoiceEvent::Input(e));
+    let output = |e| input_from_voice(&VoiceEvent::Output(e));
+
+    assert_eq!(
+        input(VoiceInputEvent::SegmentStarted {
+            contract_version: v.clone(),
+            segment_id: 1,
+            start_ms: 0
+        }),
+        Some(PillInput::SpeechStarted)
+    );
+    assert_eq!(
+        input(VoiceInputEvent::ListeningStarted {
+            contract_version: v.clone(),
+            mode: "wake_word".into()
+        }),
+        None
+    );
+    assert_eq!(
+        input(VoiceInputEvent::Error {
+            contract_version: v.clone(),
+            error: error("cancelled")
+        }),
+        Some(PillInput::Cancelled)
+    );
+    // Raw messages (paths) never reach the screen.
+    assert_eq!(
+        input(VoiceInputEvent::Error {
+            contract_version: v.clone(),
+            error: error("audio_input")
+        }),
+        Some(PillInput::Failed {
+            reason: "Microphone problem".into()
+        })
+    );
+    assert_eq!(
+        output(AudioOutputEvent::PlaybackStarted {
+            contract_version: v.clone(),
+            request_id: 1,
+            sample_rate: 22_050,
+            duration_ms: 900
+        }),
+        Some(PillInput::SpeakingStarted {
+            duration_ms: Some(900)
+        })
+    );
+    assert_eq!(
+        output(AudioOutputEvent::SynthesisStarted {
+            contract_version: v.clone(),
+            request_id: 1
+        }),
+        None
+    );
+    assert_eq!(
+        output(AudioOutputEvent::PlaybackFinished {
+            contract_version: v,
+            request_id: 1
+        }),
+        Some(PillInput::SpeakingFinished)
+    );
+}
+
+#[test]
+fn painter_is_solid_inside_and_clear_outside_at_any_scale() {
+    let (mut m, t0) = model(PillConfig::default());
+    m.apply(PillInput::Woken, t0);
+    let frame = m.frame(t0 + ms(1_000)).unwrap();
+    let colors = Colors::from_tokens();
+    for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
+        let c = paint(&frame, scale, &colors);
+        assert_eq!((c.width, c.height), canvas_size(scale));
+        let alpha = |x: u32, y: u32| c.pixels[((y * c.width + x) * 4 + 3) as usize];
+        assert_eq!(alpha(0, 0), 0, "corner is see-through");
+        // Point inside the outline, between the mark and the meter: solid ink.
+        let (x, y) = (
+            c.width / 2 - (40.0 * scale) as u32,
+            ((8.0 + 20.0) * scale) as u32,
+        );
+        assert_eq!(
+            alpha(x, y),
+            255,
+            "surface is solid, no translucency (scale {scale})"
+        );
+        let i = ((y * c.width + x) * 4) as usize;
+        assert_eq!(
+            &c.pixels[i..i + 3],
+            &[colors.surface.b, colors.surface.g, colors.surface.r]
+        );
+    }
+}
+
+#[test]
+fn standard_easing_has_fixed_ends_and_rises() {
+    assert!(ease_standard(0.0).abs() < 1e-4);
+    assert!((ease_standard(1.0) - 1.0).abs() < 1e-4);
+    let mut last = 0.0;
+    for i in 1..=20 {
+        let y = ease_standard(i as f32 / 20.0);
+        assert!(y >= last);
+        last = y;
+    }
+}
