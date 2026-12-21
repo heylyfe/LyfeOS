@@ -22,6 +22,8 @@ const IDC_WATCH_PAUSE: i32 = 202;
 const IDC_ALARM: i32 = 203;
 const IDC_STATUS: i32 = 204;
 const IDC_WORLD: i32 = 205;
+const IDC_FOCUS: i32 = 206;
+const IDC_REPEAT: i32 = 207;
 const TIMER_ID: usize = 1;
 const GWLP_USERDATA: i32 = -21;
 
@@ -32,7 +34,7 @@ struct State {
     output: foundation::HWND,
     display: foundation::HWND,
     active_button: i32,
-    buttons: [foundation::HWND; 6],
+    buttons: [foundation::HWND; 8],
     brushes: Brushes,
     font: gdi::HFONT,
     display_font: gdi::HFONT,
@@ -72,6 +74,8 @@ impl State {
                 win32::button(hwnd, IDC_ALARM, "Alarm +5m", 0, 0, 1, 1),
                 win32::button(hwnd, IDC_STATUS, "Status", 0, 0, 1, 1),
                 win32::button(hwnd, IDC_WORLD, "World clocks", 0, 0, 1, 1),
+                win32::button(hwnd, IDC_FOCUS, "Focus 25m", 0, 0, 1, 1),
+                win32::button(hwnd, IDC_REPEAT, "Repeat alarm", 0, 0, 1, 1),
             ],
             brushes: Brushes::new(),
             font,
@@ -130,6 +134,13 @@ impl State {
         self.refresh_output(hwnd);
     }
 
+    fn edit_template(&mut self, hwnd: foundation::HWND, text: &str) {
+        win32::set_text(self.command, text);
+        self.notice = "Edit the command, then press Run.".into();
+        win32::focus(self.command);
+        self.refresh_output(hwnd);
+    }
+
     fn refresh_output(&mut self, _hwnd: foundation::HWND) {
         let now = daily_core::time::system_now();
         let mut lines = Vec::new();
@@ -177,7 +188,7 @@ impl Drop for State {
 
 pub fn run() -> Result<(), String> {
     let class = AppClass::register("LyfeOS.Clock.Window", IconKind::Clock, Some(window_proc))?;
-    let hwnd = class.create("Clock", 680, 520, null())?;
+    let hwnd = class.create("Clock", 680, 600, null())?;
     unsafe {
         ui::SetTimer(hwnd, TIMER_ID, 1000, None);
     }
@@ -237,7 +248,8 @@ fn layout(hwnd: foundation::HWND, state: &State) {
             );
         }
     }
-    let output_y = quick_y + 2 * (button_height + gap);
+    let quick_rows = state.buttons.len().div_ceil(3) as i32;
+    let output_y = quick_y + quick_rows * (button_height + gap);
     unsafe {
         ui::MoveWindow(
             state.output,
@@ -278,7 +290,7 @@ unsafe extern "system" fn window_proc(
             let info = &mut *(lparam as *mut ui::MINMAXINFO);
             let dpi = hidpi::GetDpiForWindow(hwnd).max(96);
             info.ptMinTrackSize.x = Metrics::scale(560, dpi);
-            info.ptMinTrackSize.y = Metrics::scale(480, dpi);
+            info.ptMinTrackSize.y = Metrics::scale(560, dpi);
             0
         }
         ui::WM_TIMER => {
@@ -312,6 +324,10 @@ unsafe extern "system" fn window_proc(
                     state.refresh_output(hwnd);
                 }
                 IDC_WORLD => state.run_line(hwnd, "world list"),
+                IDC_FOCUS => state.run_line(hwnd, "timer pomodoro"),
+                IDC_REPEAT => {
+                    state.edit_template(hwnd, "alarm repeat 07:30 Mon,Wed,Fri UTC Stretch")
+                }
                 _ => {}
             }
             0

@@ -4,6 +4,7 @@ pub mod audit;
 pub mod cancellation;
 pub mod context;
 pub mod core;
+pub mod daily;
 pub mod diagnostics;
 pub mod echo;
 pub mod error;
@@ -11,6 +12,7 @@ pub mod full_access;
 pub mod input;
 pub mod llama_server;
 pub mod memory;
+mod memory_tools;
 pub mod model;
 pub mod resource;
 pub mod router;
@@ -18,6 +20,9 @@ pub mod security;
 pub mod tool;
 pub mod tools;
 pub mod vault;
+// One copy of the "what may an agent see" rules, so the two cannot drift apart.
+#[path = "../../vault-mcp/src/guard.rs"]
+mod vault_guard;
 pub mod voice;
 
 pub use action_log::{ActionJournal, ActionLogEntry, ActionLogKind, ActionLogOutcome, UndoRecord};
@@ -26,6 +31,7 @@ pub use core::{
     CoreStatus, EscalationPolicy, JarvisBuilder, JarvisCore, ResourceUpdate, RouteSource,
     TurnResult, TurnStatus,
 };
+pub use daily::LocalDaily;
 pub use echo::EchoControl;
 pub use error::{CoreError, Result};
 pub use full_access::{

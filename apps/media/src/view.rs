@@ -52,6 +52,19 @@ impl ImageView {
         self.scale = self.fit_scale();
     }
 
+    pub fn reset_image(&mut self, source_width: u32, source_height: u32) {
+        self.reset(
+            source_width,
+            source_height,
+            self.viewport_width,
+            self.viewport_height,
+        );
+    }
+
+    pub fn viewport(&self) -> (f64, f64) {
+        (self.viewport_width, self.viewport_height)
+    }
+
     pub fn set_viewport(&mut self, width: f64, height: f64) {
         self.viewport_width = finite_positive(width);
         self.viewport_height = finite_positive(height);

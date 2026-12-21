@@ -1,5 +1,5 @@
-use daily_core::calculator::Mode;
-use daily_core::calculator_session::CalculatorSession;
+use daily_core::calculator_session::{CalculatorSession, SessionMode};
+use daily_core::programmer::Base;
 use rust_decimal::Decimal;
 
 #[test]
@@ -16,7 +16,7 @@ fn keypad_memory_history_and_sign_are_headless() {
     session.push("2").unwrap();
     session.memory_add(true).unwrap();
     assert_eq!(session.memory(), Decimal::from(5));
-    session.memory_recall();
+    session.memory_recall().unwrap();
     assert_eq!(session.expression(), "5");
 
     session.toggle_sign();
@@ -28,7 +28,7 @@ fn keypad_memory_history_and_sign_are_headless() {
 
     session.recall(0).unwrap();
     assert_eq!(session.expression(), "1+2*3");
-    session.set_mode(Mode::Scientific);
+    session.set_mode(SessionMode::Scientific);
     session.clear();
     session.push("sqrt(9)").unwrap();
     assert_eq!(session.evaluate().unwrap(), "3");
@@ -48,6 +48,24 @@ fn typed_unit_conversions_use_the_same_history() {
     session.clear();
     session.push("convert currency 1 USD EUR").unwrap();
     assert!(session.evaluate().is_err());
+}
+
+#[test]
+fn programmer_mode_preserves_history_and_formats_results() {
+    let mut session = CalculatorSession::default();
+    session.set_mode(SessionMode::Programmer);
+    session.push("0xF0 & 0b10110000").unwrap();
+    assert_eq!(session.evaluate().unwrap(), "0xB0");
+    assert_eq!(session.last_result(), Some("0xB0"));
+    session.cycle_base();
+    assert_eq!(session.base(), Base::Decimal);
+    assert_eq!(session.expression(), "176");
+    assert_eq!(session.last_result(), Some("176"));
+    assert_eq!(session.history()[0].result, "0xB0");
+    session.memory_add(false).unwrap();
+    session.clear();
+    session.memory_recall().unwrap();
+    assert_eq!(session.expression(), "176");
 }
 
 #[test]

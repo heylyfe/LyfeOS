@@ -8,6 +8,10 @@ publish = false
 
 [workspace]
 
+[features]
+default = []
+notepad-inbox = ["dep:notepad"]
+
 [lib]
 name = "daily_core"
 path = "src/lib.rs"
@@ -18,6 +22,7 @@ chrono-tz = { version = "=0.10.4", default-features = false, features = ["std"] 
 design-tokens = { path = "../../crates/design-tokens" }
 iana-time-zone = "=0.1.65"
 notifications-core = { path = "../notifications" }
+notepad = { path = "../notepad", optional = true }
 rust_decimal = { version = "=1.43.0", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

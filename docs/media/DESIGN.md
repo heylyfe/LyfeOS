@@ -1,119 +1,127 @@
 # Media design
 
-Status: playlist/queue, video resume, slideshow, and fail-soft global media keys implemented on `vibe/media-queue-99a57b`, starting from `vibe/main` at `9dab71a`. **Nothing ran on Windows.** MSVC compilation and Clippy are cross-checks only; real playback, codecs, clipboard interoperability, hotkeys, Narrator, DPI, resume-file behavior, responsiveness, and resource use remain owner acceptance tests.
+Status: music library, non-destructive quick edit/Sketch handoff, SRT/VTT subtitles, saved volume/speed, topmost mini player, and SMTC integration are implemented on `vibe/media-followups-99a57b`, starting from `vibe/main` at `a05f327`. **Forty-three portable tests and Linux/MSVC strict Clippy plus MSVC compile-checks pass. Nothing ran on Windows.** Real tags/codecs, SMTC/system overlay, mini-player, subtitle rendering, Sketch/clipboard interoperability, Narrator, DPI, cleanup, responsiveness, and resource use remain owner acceptance tests.
 
 ## Goal and non-goals
 
-Media combines image viewing and media playback in one local app. It opens common images with zoom, pan, playlist previous/next, quarter-turn rotation, DIB clipboard copy, and EXIF details. Audio and video use Windows Media Foundation rather than bundled codecs. A session playlist supports a FIFO queue, shuffle, and repeat; videos remember their last position; images have a simple slideshow.
+Media combines image viewing/quick edit and media playback in one local app. It opens common images with zoom, pan, playlist previous/next, quarter-turn rotation, DIB clipboard copy, EXIF details, crop/resize, and save-as PNG. Audio and video use Windows Media Foundation rather than bundled codecs. A session playlist supports a FIFO queue, queue-next, shuffle, and repeat; videos remember their last position; images have a simple slideshow. An opt-in music library reads local tags and cover art. Videos can use same-name or manually selected SRT/VTT subtitles.
 
-Non-goals: cloud sync, telemetry, accounts, updates, Python, network media, recursive library indexing, editing/save-back, format conversion, animated GIF playback, persistent playlist editing, default-app registration, autostart, admin operations, DRM bypass, low-level keyboard hooks, or a bundled codec pack. Media does not set itself as the default app. It has no service or worker process. Its only persistent app data is the bounded video-resume JSON file.
+Non-goals: cloud sync, telemetry, accounts, updates, Python, network media, recursive library indexing, overwriting source images or existing save destinations, format conversion beyond PNG save-as, animated GIF playback, persistent playlist editing, default-app registration, autostart, admin operations, DRM bypass, low-level keyboard hooks, codecs, or a bundled media framework. Media does not set itself as the default app. It has no service or worker process.
 
 ## Framework and visual defaults
 
-[PR 24's framework evaluation](../design/UI-FRAMEWORK-EVALUATION.md) explicitly selects no framework. Media therefore uses documented Win32 controls, GDI DIB drawing, and Media Foundation rather than introducing egui/WinUI/WPF or claiming a shared-framework winner. Standard menus, dialogs, message boxes, and the STATIC status control retain native keyboard/UI Automation behavior; the custom image surface still needs accessibility validation.
+[PR 24's framework evaluation](../design/UI-FRAMEWORK-EVALUATION.md) explicitly selects no framework. Media therefore uses documented Win32 controls, GDI DIB drawing, Media Foundation, and SMTC rather than introducing egui/WinUI/WPF or claiming a shared-framework winner. Standard menus, dialogs, message boxes, Edit, ListBox, and STATIC controls retain native keyboard/UI Automation behavior; custom image pixels and owner-drawn rows still need accessibility validation.
 
-The visual direction is Japanese-inspired and restrained: warm solid surfaces, dark ink, a thin accent, square corners, generous empty space, and an original programmatic icon. Colors come directly from `design_tokens::ui::UiTheme`; the icon reads the shared rose palette, and Windows light/dark/high-contrast detection is unchanged. There is no glass, blur, gradient, stock artwork, external icon, or perpetual animation. Reduced-motion settings therefore have no app animation to trigger; slideshow advancement is explicit and can be stopped with F5.
+Colors, fonts, and metrics come directly from `design_tokens::ui::UiTheme`, `Metrics`, and `fonts`. Windows high contrast takes precedence, then the per-user app light/dark preference, with light as fallback. There is no manual theme picker or persisted override. Surfaces are solid; there is no glass, blur, gradient, stock artwork, external icon, or perpetual animation.
 
-Defaults chosen for this prototype:
+The music list is a standard ListBox with owner-drawn rows. The selected row uses `shiori_layout`: a rose 4×12 px bookmark at 96 DPI, accent text, and an accent hairline. The ribbon moves the label or is omitted when space is insufficient; it never covers text. Focus uses the shared 2 px `focus_ring`, scaled with DPI. Row height, fonts, and focus metrics refresh on DPI changes.
 
-- The read-only per-user `AppsUseLightTheme` preference selects light/dark tokens, with light as fallback. Windows high contrast takes precedence and selects `Theme::high_contrast()`; system color/settings changes refresh the theme. There is no manual theme picker or persisted override, and Media never writes the registry.
-- Images start fitted and centered without upscaling. Zoom is clamped to 0.05–64. Fit remains fitted across viewport changes; manual zoom/pan leaves fit mode. Rotation is in 90-degree steps and does not write the source file.
-- GIF displays only its first frame. This avoids unexpected perpetual animation; animated GIF playback is a future explicit decision.
-- Opening a file/folder creates a session playlist from every supported item in that folder, sorted by Unicode lowercase name then full path. Previous/next crosses media kinds. **Repeat all** is the default and wraps; shuffle starts off. Scans are one level deep and include supported regular files only. Opening another folder replaces the playlist and resets queue/repeat/shuffle.
-- Audio/video opens paused at 100% volume. Minimizing during playback pauses it. Volume keys change by 0.1 and mute is explicit.
-- Slideshow advances one image every five seconds and filters to Image items only. It stops at a repeat-off boundary and when non-image navigation occurs.
-- Initial window size is 1100×750 logical pixels at 96 DPI, scaled for the creation DPI. PerMonitorV2 awareness is requested and `WM_DPICHANGED` applies the suggested window rectangle.
+Defaults chosen for this follow-up:
+
+- Music folders are explicit, session-only, and non-recursive; nothing is scanned at startup. Missing tag values use filename/`Unknown artist`/`Unknown album`.
+- Subtitles default off, 20 logical pixels, zero delay. SRT is preferred over VTT for the same basename. Positive delay makes text later.
+- Volume defaults to 100%, speed to 1x, and speed steps to 0.25x within 0.5x–2x. Volume, speed, and subtitle preferences persist; mini player does not.
+- Mini player starts off and uses the existing HWND at 480×220 logical pixels, topmost only while enabled.
+- Quick resize offers 50%, 200%, and 1920 px wide with proportional height. Crop uses the visible zoom/pan rectangle. Save-as and Sketch handoff always create a new PNG.
 
 ## Modules and data flow
 
 | Module | Responsibility |
 |---|---|
-| `library` | Canonical local paths, extension classification, folder scan, playlist order, FIFO queue, shuffle/repeat, failure-atomic candidate selection |
+| `library` | Canonical local paths, extension classification, folder scan, playlist order, FIFO/queue-next, shuffle/repeat, failure-atomic candidate selection |
+| `music` | `TagReader` trait, `lofty` adapter, opt-in folder scans, track model, artist/album groups, search, on-demand cover reads |
+| `edit` | `ImageOps` trait, pure-Rust crop/rotate/resize/PNG save, create-new destination checks, `AppLauncher` and fixed Sketch path |
+| `subtitles` | Bounded SRT/VTT parser, `SubtitleBackend` trait, same-name discovery, cues, signed-delay lookup, subtitle preferences |
+| `settings` | Versioned bounded JSON for volume, rate, and subtitle preferences; corrupt-store rejection |
 | `positions` | Versioned bounded video-resume store, temporary-file JSON replacement, corrupt-store rejection |
-| `image` | Bounded format detection/decoding, EXIF parsing and display, EXIF orientation, pixel rotation |
-| `view` | Fit/actual-size state, zoom clamp, pan, rotation-aware layout |
-| `playback` | `MediaBackend` trait, backend errors, playback snapshots/status |
-| `session` | Headless open/step/add/queue/transform/copy/play commands, resume coordination, slideshow clock, state-preserving failures |
-| `icon` | Original RGBA icon generation using `design_tokens::ui::UiTheme` and the shared rose palette |
-| `platform/windows` | HWND, menus, global hotkeys, mouse, drag-drop, timers, DIB painting, standard status control |
-| `platform/windows/backend` | Media Foundation engine, local byte stream, event callback, play/pause/seek/volume/mute |
+| `image` | Bounded format detection/decoding, EXIF parsing/display, EXIF orientation, pixel rotation |
+| `view` | Fit/actual-size state, zoom clamp, pan, rotation-aware layout, visible-crop geometry |
+| `playback` | `MediaBackend` trait, atomic open-with-volume/rate contract, backend errors, playback snapshots/status |
+| `session` | Headless open/step/add/queue/edit/subtitle/play commands, resume coordination, slideshow clock, state-preserving failures |
+| `icon` | Original RGBA icon generation using `UiTheme` and the shared rose palette |
+| `platform/windows` | HWND, menus, dialogs, owner-drawn library, mini player, subtitle control, mouse, drag-drop, timers, DIB painting |
+| `platform/windows/system_media` | HWND SMTC interop, text metadata/status, button events, cleanup and fallback decision |
+| `platform/windows/backend` | Media Foundation engine, local byte stream, event callback, play/pause/seek/volume/mute/rate |
 | `platform/windows/clipboard` | Bounded clipboard open retry and global-memory ownership |
 | `platform/windows/dib` | RGBA to bottom-up BGRA DIB conversion and alpha blending |
 
-`MediaSession` owns the current `MediaLibrary`, loaded image or playback snapshot, `ImageView`, `PositionStore`, pending resume, and slideshow clock. Portable integration tests drive it with fake backends. The Windows host translates input into session commands and redraws; platform crates do not own navigation, resume, or slideshow policy.
+`MediaSession` owns the current `MediaLibrary`, `MusicLibrary`, loaded image or playback snapshot, `ImageView`, `PositionStore`, `MediaSettings`, optional `SubtitleTrack`, pending resume, and slideshow clock. Portable integration tests drive it with fake backends. The Windows host translates input into session commands and redraws; platform crates do not own navigation, library filtering, editing, subtitle timing, or persistence policy.
 
-Opening an image decodes and validates the new item before closing the old playback engine. Opening audio/video asks the backend to create and load the replacement engine before shutting down the old one. The `MediaBackend::open` contract requires an error to preserve the previous item; fake-backend regression tests verify that session and queue state remain on the prior item after injected failures. `close` is infallible. Clipboard, decode, and resume-store errors are shown in the status bar and are never reported as success.
+Opening an image decodes and validates the new item before closing the old playback engine. Opening audio/video asks the backend to create, load, and configure the replacement engine before shutting down the old one. Saved volume/rate are part of `open_with_settings`, so a configuration error follows the same failure-atomic contract as `open`: the previous session item remains current. Clipboard, decode, tag, subtitle, edit, launch, and store errors are shown in the status bar and are never reported as success.
 
-## Playlist, queue, shuffle, and repeat
+## Music library
 
-`MediaLibrary` stores item indices in playlist `order` and a `VecDeque` FIFO `queue`; it does not duplicate path strings for queued entries. Candidate selection is read-only. The current index and queue front are committed only after the new image/backend load succeeds, so a broken queued item does not consume or reorder the queue.
+`MusicLibrary::add_folder` canonicalizes the selected local folder, rejects non-folders and duplicate canonical folders, and enumerates one level only. Supported audio paths are sorted case-insensitively. The library is capped at 16,384 paths and each input file at 512 MiB. Tag errors are collected as warnings and skipped; if no readable track remains, the folder is not added.
 
-- **Add to playlist** appends a newly selected local item without changing the current item. Existing paths are reused rather than duplicated.
-- **Add to queue** appends to the FIFO. Next consumes the queue front before ordinary playlist order. Previous does not consume the queue. Clear queue empties it without changing the current item.
-- **Repeat all** wraps at both boundaries. **Repeat one** reopens the current item when Next/Previous is requested. **Repeat off** returns no candidate at a boundary. A nonempty queue takes precedence over repeat-one.
-- **Shuffle** performs an in-place Fisher–Yates shuffle of playlist indices with a small seeded xorshift generator; it is not a cryptographic RNG. The current item stays current, and the title uses its shuffled position. Disabling shuffle restores the original folder/append order. Identical seeds produce identical orders in portable tests.
-- Playlist, queue, repeat, and shuffle are session-only. Video resume entries are the only persisted playlist-related data.
+`TagReader` separates `read_tags` from `read_cover`. The `lofty` 0.24.0 adapter uses `ParseOptions::read_properties(false)`, so title/artist/album parsing does not scan audio streams. Default features are disabled. Cover art is read only for the selected row, with at most 8 MiB retained and decoded through the existing image limits. **`lofty` can temporarily parse a larger embedded picture before the retention check; the 8 MiB value is not a hard parser-allocation cap.**
 
-## Video resume store
+`LibraryBrowse::{All, Artists, Albums}` and an optional group filter produce owned `LibraryRow` values. Groups show track counts. Search is case-insensitive across title, artist, album, and path. Track rows sort by title, artist, album, then path. The host owns only the current browse/filter/search selection and a single decoded cover DIB.
 
-The default file is `%LOCALAPPDATA%\LyfeOS\Media\positions.json`, with `%APPDATA%` as fallback. It is a version-1 JSON document containing at most **256** canonical video paths and millisecond positions, with a **1 MiB** read limit. New entries beyond 256 evict the oldest insertion (FIFO); updating an entry does not change its eviction order. Audio never reads or writes these entries.
+Opening a library track follows normal Open behavior: it replaces the session playlist with supported items from that track's folder and leaves playback paused. Queue-next canonicalizes the selected track, requires an existing playlist and an audio item, deduplicates the playlist path, and pushes its index at the front of the FIFO `VecDeque`. Current media does not change. Queue consumption still occurs only after a successful load; a failed queued item does not consume or reorder the queue.
 
-A saved position is pending when a video opens. Media does not seek until the backend reports a finite duration, avoiding premature seeks and accidental erasure of the saved value. A valid position smaller than the duration is sought once while still paused. A position at/past duration or zero is forgotten. Explicit seek cancels a pending resume. Ended videos are removed rather than resumed at the end.
+The folder picker uses `SHBrowseForFolderW` with local-filesystem-only flags and a 260-unit path buffer. Longer selections fail visibly rather than being truncated. Scanning, tag parsing, and cover decoding are synchronous on the UI thread and can block interaction.
 
-The session records fresh backend snapshots on navigation, refresh, pause, and seek. The host flushes on open/step/seek/play-pause/close and approximately every **20 × 250 ms** while playing. Writes use a same-directory process-specific temporary file, `write_all`, `sync_all`, and `std::fs::rename` replacement; Windows replacement/fallback behavior remains an owner test rather than an atomicity claim. Errors leave the previous file in place and produce a status warning; a close that cannot flush remains open so the error is visible.
+## Image pipeline and quick edit
 
-A corrupt, duplicate-path, wrong-version, oversized, or over-capacity store is rejected and never overwritten. Persistence then remains memory-only with a persistent status warning. If no per-user folder is available, the same nonfatal warning is shown. Multiple simultaneous Media instances are not coordinated; the last writer can overwrite another instance's resume updates.
+`image` uses `image = 0.25.9` with default features disabled and only BMP/GIF/JPEG/PNG/WebP enabled. `kamadak-exif = 0.6.1` reads EXIF from JPEG/PNG/WebP containers. Existing encoded/pixel/dimension/allocation limits remain unchanged.
 
-## Slideshow and global media keys
+`ImageOps` defines crop, rotate, resize, and PNG save. `PureRustImageOps` implements them with the existing `image` crate. Crop rectangles must be nonempty and inside the source. Resize validates the same axis/pixel limits as decoding. `MediaSession::crop_to_view` rotates the in-memory image into view orientation, intersects the current layout with the viewport, and rejects a full-image no-op with instructions to zoom or pan.
 
-Slideshow uses the existing 250 ms window timer only while enabled, displaying an image, and not minimized. Five seconds of accumulated ticks requests `step_images`, which filters playlist order to Image items and skips audio/video. Manual navigation resets the accumulated interval. A repeat-off boundary disables slideshow rather than producing repeated errors. Minimizing kills the timer and preserves partial elapsed time for restore.
+Save-as requires a `.png` destination. It canonicalizes the source and existing destination/parent, rejects the original and every existing file, encodes in memory within the 128 MiB limit, then uses `OpenOptions::create_new(true)` to close race conditions. Write/sync failure attempts to remove the partial new file. This is create-new protection, not a claim of atomic replacement.
 
-Global play/pause and next use `RegisterHotKey` on the main HWND with `MOD_NOREPEAT` and the standard media virtual-key codes. Registration is all-or-nothing: if play/pause fails, next is not registered; if next fails after play/pause succeeded, play/pause is immediately unregistered. Both are unregistered before window destruction and on drop. `WM_HOTKEY` calls the same session commands as Space/Next.
+`AppLauncher` abstracts the Sketch handoff. The session first saves the edited image as a new PNG, then calls only `sketch_launcher_path(install_root)`, normally `%LOCALAPPDATA%\Programs\LyfeOS\sketch\launch.exe`, with the saved path as one argument. `ProcessAppLauncher` requires a regular file and starts it directly with no shell/default-app lookup. A missing launcher fails visibly and leaves the successfully saved PNG in place. Clipboard copy remains a separate DIB operation.
 
-This prevents Media from successfully duplicating another application's Win32 hotkey registration; it does not claim control over other applications' private low-level hooks. Media installs no hook, does not override a conflicting registration, and leaves both keys unused with an accessible warning. Physical conflict testing remains required.
+AVIF is not enabled. Optional `image` AVIF routes would add separate native/MPL/BSD review obligations; `zenavif` is AGPL/commercial, and other candidates lack a completed pinned provenance/conformance audit.
 
-## Image pipeline and limits
+## Subtitles
 
-`image` uses `image = 0.25.9` with default features disabled and only BMP/GIF/JPEG/PNG/WebP enabled. `kamadak-exif = 0.6.1` reads EXIF from JPEG/PNG/WebP containers. Limits are applied before and during decoding:
+`SubtitleBackend` separates same-name discovery from manual file loading. `FileSubtitles` tries `.srt`, `.vtt`, `.SRT`, and `.VTT` beside the video, in that order. Files are UTF-8, at most 4 MiB, with at most 10,000 cues, eight lines and 512 characters per cue. SRT comma and VTT dot timestamps are supported, including `MM:SS.mmm` and `HH:MM:SS.mmm`; VTT cue settings after the end timestamp are ignored. Malformed blocks and non-ending cues are skipped. A file with no valid cues is an error.
 
-| Limit | Value |
-|---|---:|
-| Encoded input | 128 MiB |
-| Width and height | 16,384 each |
-| Total pixels | 40,000,000 |
-| Decoder allocation | 256 MiB |
-| EXIF fields | 64 |
-| Characters per displayed EXIF value | 256 |
+`SubtitleTrack::text_at` subtracts signed delay from the playback position. Positive delay therefore displays text later; negative delay displays it earlier. Delay is clamped to ±10 seconds and text size to 12–48 logical pixels. Subtitles default off. Manual load replaces the track only after a successful parse, so a failure preserves the previous track. Navigation clears the old track before same-name autoload; a subtitle error does not prevent video playback.
 
-EXIF orientation is applied to pixels while the original orientation tag remains visible in details. Rotation changes the in-memory RGBA image only. Clipboard copy exports the currently rotated image as a packed 32-bit bottom-up BI_RGB DIB, with alpha blended against the active token background. Clipboard open is attempted five times; allocation and clipboard ownership are guarded so error paths release resources.
+The host displays active text in a centered STATIC child above the video with a solid `UiTheme::surface` brush and shared UI font. It is not transparent, glass, or blurred. Actual Media Foundation position/event ordering and subtitle readability remain Windows owner tests.
 
-AVIF is not enabled. `image`'s AVIF routes would add `ravif`/`rgb` or `dav1d`/`mp4parse` with additional native, MPL, and BSD review obligations. `zenavif` was rejected for its AGPL/commercial licence. `oxideav-av1` and `av1oxide` were deferred because no pinned source, licence, and conformance audit was completed for this PR; their upstream completeness and performance claims are not relied on. This is a deliberate format exclusion, not a claim that no licence-safe AVIF decoder can ever be adopted.
+## Playback settings, mini player, and Windows media integration
 
-**Responsiveness limitation:** file reading, folder enumeration, image decode, rotation, and DIB creation are synchronous on the UI thread. A large image can block input. Resume JSON is small and bounded but its periodic synchronous flush can also cause a short UI pause. There is no background decode worker, incremental decode, frame cache, or measured performance budget yet.
+`MediaSettings` is a version-1 JSON document capped at 64 KiB. It stores volume (0–1), rate (0.5–2), and subtitle enabled/size/delay. Invalid, corrupt, wrong-version, or out-of-range data is rejected and not overwritten. The default path is `%LOCALAPPDATA%\LyfeOS\Media\settings.json`, with `%APPDATA%` fallback. `flush_state` writes positions then settings; an error remains visible and close stays open. Multiple instances are last-writer-wins.
+
+`PlaybackSnapshot` now includes rate. The Media Foundation adapter calls `SetPlaybackRate`/`GetPlaybackRate`; session commands clamp to 0.5x–2x and the host changes rate by 0.25x. Saved volume/rate are applied while the replacement engine is being configured, before the old engine is shut down.
+
+Mini player is host-local session state. F2 saves the current window rectangle and calls `SetWindowPos` with `HWND_TOPMOST` at 480×220 logical pixels. The second press restores the rectangle with `HWND_NOTOPMOST`. A failed restore retains the saved rectangle for retry. There is no second window process, injection, or low-level hook.
+
+`SystemMedia` uses `RoGetActivationFactory` and `ISystemMediaTransportControlsInterop::GetForWindow` for the main HWND. It publishes music title/artist/album or video title text, playback status, and Play/Pause/Next/Previous handlers. Button events post a private window message and follow the same session commands as the UI. Thumbnail/cover publication is not implemented. SMTC setup errors disable any partially initialized control before the host tries the older all-or-nothing `RegisterHotKey` fallback. If either fallback registration conflicts, both stay unregistered and a warning is shown. Actual Windows routing, overlay content, focus behavior, and conflicts with other apps are unverified.
+
+## Playlist, resume, and slideshow
+
+Existing playlist behavior is retained. Playlist order and a `VecDeque` FIFO queue store item indices rather than duplicate path strings. Next consumes the queue front before ordinary playlist order; queue-next inserts at that front. Repeat all wraps, repeat one reopens the current item, and repeat off stops at boundaries. Shuffle uses deterministic seeded Fisher–Yates order in the headless core. Playlist, queue, repeat, shuffle, and music folders are session-only.
+
+The video resume store remains a bounded version-1 JSON file of at most 256 entries and 1 MiB. A saved position is sought only after a finite duration arrives, while paused. Ended/zero positions are removed. Audio never uses video resume entries.
+
+Slideshow still advances one image every five seconds through Image items only, stops at repeat-off boundaries and while minimized, and uses the existing 250 ms timer only for active playback/slideshow. GIF remains first-frame only.
 
 ## Media Foundation pipeline
 
 The Windows backend initializes COM in the UI apartment and calls `MFStartup` with `MFSTARTUP_NOSOCKET`. `MediaLibrary` canonicalizes paths and rejects UNC, verbatim UNC, and device namespaces before opening. `MFCreateFile` opens the local file read-only with fail-if-not-exist semantics. The engine receives that byte stream through `SetSourceFromByteStream`, an empty URL, `MF_MEDIA_ENGINE_CALLBACK`, and `MF_MEDIA_ENGINE_PLAYBACK_HWND` set with `SetUINT64`.
 
-`SetAutoPlay(false)` is called before `Load`. Events arrive through a callback that posts a private message to the main host HWND; `MF_MEDIA_ENGINE_PLAYBACK_HWND` separately names the video child, whose static window procedure must not receive host commands. COM calls remain on the host thread. Position, duration, volume, mute, and ended state are refreshed into a portable snapshot. Ended items rewind when Play is requested. Engine and notification references are shut down/released on replacement and drop; setup errors explicitly shut down a partially created replacement engine.
+`SetAutoPlay(false)` is called before `Load`. Saved volume/rate are applied to the replacement engine before the old engine is shut down. Events arrive through a callback that posts a private message to the main host HWND. Position, duration, volume, mute, rate, and ended state are refreshed into a portable snapshot. Engine and notification references are shut down/released on replacement and drop; setup errors explicitly shut down a partially created replacement engine.
 
-Microsoft reference: [MF_MEDIA_ENGINE_PLAYBACK_HWND](https://learn.microsoft.com/en-us/windows/win32/medfound/mf-media-engine-playback-hwnd) and the related Media Engine documentation. No ffmpeg, mpv, VLC, DirectShow filter, codec installer, or separate worker is used, so there is no worker licence to record. Filename extensions only choose audio/video handling; installed Windows codecs determine actual support. A codec error must be shown locally and must never trigger a download.
-
-Real Media Foundation behavior is unverified: source-bytestream codec selection, audio-only rendering with a hidden playback HWND, video child-HWND sizing, event ordering, seek accuracy, resume-after-metadata, protected content, and cleanup all require the owner runbook.
+Microsoft references: [MF_MEDIA_ENGINE_PLAYBACK_HWND](https://learn.microsoft.com/en-us/windows/win32/medfound/mf-media-engine-playback-hwnd), [IMFMediaEngine::SetPlaybackRate](https://learn.microsoft.com/en-us/windows/win32/api/mfmediaengine/nf-mfmediaengine-imfmediaengine-setplaybackrate), and [ISystemMediaTransportControlsInterop](https://learn.microsoft.com/en-us/windows/win32/api/systemmediatransportcontrolsinterop/nn-systemmediatransportcontrolsinterop-isystemmediatransportcontrolsinterop). No ffmpeg, mpv, VLC, DirectShow filter, codec installer, or separate worker is used. Real source-bytestream codec selection, rate support by codec, event ordering, seek accuracy, resume-after-metadata, protected content, SMTC, and cleanup all require the owner runbook.
 
 ## Privacy, safety, and rollback
 
-- Only explicit Open, playlist-add, command-line, or drag-drop paths are read. There is no background scan or hidden collection.
-- Paths are canonical local paths; UNC/device paths are rejected. Media Foundation starts without sockets and receives no remote URL.
-- No telemetry, crash reporter, analytics, cloud client, updater, or network fetch exists.
-- No registry write, file association, default-app change, startup registration, service, schedule, admin request, or source-file write exists.
-- Rotation and clipboard copy do not alter the source. EXIF details are read-only.
-- The only app-data write is the bounded video-resume JSON file. Rollback is to close Media, delete the executable, and optionally delete `%LOCALAPPDATA%\LyfeOS\Media\positions.json`; existing Photos/Media Player associations were never changed.
+- Only explicit Open, playlist-add, library-folder, subtitle, save, command-line, or drag-drop paths are read. There is no background scan, hidden collection, or default music folder.
+- Paths are canonical local paths; UNC/device paths are rejected. Media Foundation starts without sockets and receives no remote URL. Tag/subtitle parsers have no network client.
+- No telemetry, crash reporter, analytics, cloud client, updater, or network fetch exists. `lofty`'s `log` facade has no installed logger or telemetry sink.
+- No registry write, file association, default-app change, startup registration, service, schedule, admin request, or source-file overwrite exists.
+- Quick edit changes memory only until a new PNG is explicitly created. Existing destinations and originals are rejected. Sketch receives only the fixed per-user launcher and new PNG path.
+- Persistent writes are limited to bounded video-resume and settings JSON files. Rollback is to close Media, delete the executable, and optionally delete `%LOCALAPPDATA%\LyfeOS\Media\positions.json` and `settings.json`; existing Photos/Media Player associations were never changed.
 
 ## Verification evidence and limits
 
-On Linux with Rust/Cargo 1.100.1, **30 portable tests** pass. They cover all enabled image formats using generated bytes, animated-GIF first-frame behavior, EXIF orientation/metadata, dimension rejection, rotation, deterministic view transforms, playlist ordering/wrapping, FIFO queue consumption and failed-load atomicity, deterministic shuffle, repeat off/all/one, unsupported/missing paths, fake playback and clipboard commands, failed replacement preservation, image-only slideshow timing, resume-after-metadata, resume JSON round trips, ended clearing, corrupt-store rejection, FIFO capacity, unsupported-backend errors, token contrast, high-contrast AAA text, and generated icon pixels. Linux `cargo clippy --locked --all-targets -- -D warnings` passes. MSVC `cargo check --locked --all-targets` and strict Clippy pass for `x86_64-pc-windows-msvc`.
+On Linux with Rust/Cargo 1.100.1, **43 portable tests** pass. They cover generated image formats and ID3/cover fixtures, real `lofty` tag/cover reading, fake tag failures, opt-in/non-recursive scans, artist/album groups and search, queue-next ordering, fake image operations, crop/resize/rotate, create-new save protection, fixed Sketch arguments and failed-save behavior, SRT/VTT parsing, signed delay, same-name discovery, fake subtitle success/failure, settings round trips and corrupt-store rejection, saved volume/rate, existing playlist/queue/resume/slideshow behavior, token contrast, and generated icons. Formatting and strict Linux/MSVC Clippy pass. MSVC `cargo check --locked --all-targets` passes for `x86_64-pc-windows-msvc`.
 
-These checks do not execute Windows code. No claim is made about real decoding through Win32, clipboard paste targets, Media Foundation codecs, audio/video synchronization, global-hotkey conflict behavior, resume-after-metadata on a real engine, JSON rename replacement, Narrator, mixed DPI, high-contrast refresh, idle resources, startup latency, or large-file responsiveness. Use [OWNER-TEST.md](OWNER-TEST.md); unrun steps remain unverified.
+**`cargo-deny` and `cargo-audit` are not installed; those licence/advisory scans were not run.** `cargo metadata` was used for the exact package/declared-licence inventory, and no GPL/LGPL/AGPL/SSPL expression appears. This is not a complete source-security or legal audit.
 
-Every direct and transitive resolved package, exact version, declared licence, upstream URL, target, and rationale is in [apps/media/SBOM.md](../../apps/media/SBOM.md), with a summary in [docs/THIRD_PARTY.md](../THIRD_PARTY.md). `Cargo.lock` pins versions and checksums. No GPL/LGPL/AGPL/SSPL package appears in the resolved metadata; this is not a complete source-security or legal audit.
+These checks do not execute Windows code. No claim is made about real tag containers, cover artwork, Win32 owner-draw/Narrator behavior, clipboard paste targets, Sketch launching, Media Foundation codecs/rate, subtitle timing/rendering, SMTC/system overlay, global-hotkey fallback conflicts, mini-player topmost behavior, JSON rename replacement, mixed DPI, high-contrast refresh, idle resources, startup latency, or large-file responsiveness. Use [OWNER-TEST.md](OWNER-TEST.md); unrun steps remain unverified.
+
+Every direct and transitive resolved package, exact version, declared licence, upstream URL, target, and rationale is in [apps/media/SBOM.md](../../apps/media/SBOM.md), with a summary in [docs/THIRD_PARTY.md](../THIRD_PARTY.md). `Cargo.lock` pins versions and checksums.

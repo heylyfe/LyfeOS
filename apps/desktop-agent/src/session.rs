@@ -11,13 +11,16 @@ use freefall_client_core::protocol::{self, ev, Mode as ClientMode};
 use freefall_client_core::transport::{Incoming, Transport};
 use freefall_lines::elements::ElementStore;
 use freefall_lines::{Command, Parsed};
+use jarvis_pill::{EchoEvent, EchoMode};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::mpsc::{
+    channel, sync_channel, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError,
+};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -29,6 +32,7 @@ pub const MAX_TURNS: usize = 6;
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 const MAX_TEXT_BYTES: usize = 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
+const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(500);
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Default)]
@@ -40,6 +44,7 @@ pub struct SessionHandle {
 struct Hub {
     sender: Option<Sender<ControlTask>>,
     tasks: BTreeMap<u64, Value>,
+    events: Vec<SyncSender<EchoEvent>>,
 }
 
 struct ControlTask {
@@ -107,6 +112,22 @@ impl SessionHandle {
             .lock()
             .map(|hub| hub.tasks.values().cloned().collect())
             .unwrap_or_default()
+    }
+
+    pub fn subscribe(&self) -> Result<Receiver<EchoEvent>, String> {
+        let (sender, receiver) = sync_channel(256);
+        self.inner
+            .lock()
+            .map_err(|_| "Echo session lock failed".to_string())?
+            .events
+            .push(sender);
+        Ok(receiver)
+    }
+
+    fn publish(&self, event: EchoEvent) {
+        if let Ok(mut hub) = self.inner.lock() {
+            hub.events.retain(|sender| sender.try_send(event).is_ok());
+        }
     }
 
     fn register(&self, sender: Sender<ControlTask>) -> Result<(), String> {
@@ -261,6 +282,7 @@ pub struct Session<T: Transport> {
     session_id: Option<String>,
     mode: ClientMode,
     started: Instant,
+    last_heartbeat: Instant,
     event_id: u64,
     command_id: u64,
     task_id: u64,
@@ -399,6 +421,7 @@ impl<T: Transport> Session<T> {
             session_id: None,
             mode: ClientMode::Guide,
             started: Instant::now(),
+            last_heartbeat: Instant::now(),
             event_id: 0,
             command_id: 0,
             task_id: 0,
@@ -420,6 +443,9 @@ impl<T: Transport> Session<T> {
 
     fn run_inner(&mut self) -> Result<(), String> {
         loop {
+            if self.session_id.is_some() && self.last_heartbeat.elapsed() >= HEARTBEAT_INTERVAL {
+                self.publish(EchoEvent::Heartbeat);
+            }
             self.poll_control()?;
             self.poll_planner()?;
             match self.transport.recv(POLL_INTERVAL) {
@@ -570,6 +596,9 @@ impl<T: Transport> Session<T> {
             }
             control.registered = true;
         }
+        self.publish(EchoEvent::Connected {
+            mode: echo_mode(self.mode),
+        });
         Ok(())
     }
 
@@ -838,6 +867,11 @@ impl<T: Transport> Session<T> {
 
     fn dispatch_allowed(&mut self, line: &mut PlannedLine) -> Result<(), String> {
         let command = line.command.clone().ok_or("missing parsed command")?;
+        self.publish(if self.mode == ClientMode::Guide {
+            EchoEvent::Pointing
+        } else {
+            EchoEvent::Acting
+        });
         let verb = command.verb.as_str();
         let text = command
             .args
@@ -930,7 +964,9 @@ impl<T: Transport> Session<T> {
                 summary,
                 countdown_s: 10.0,
             },
-        )
+        )?;
+        self.publish(EchoEvent::WaitingForYou);
+        Ok(())
     }
 
     fn handle_confirm_reply(&mut self, reply: brain::ConfirmReply) -> Result<(), String> {
@@ -1180,14 +1216,29 @@ impl<T: Transport> Session<T> {
         if self.task.is_none() {
             return Ok(());
         }
+        let event = match state {
+            "done" => Some(EchoEvent::Done),
+            "stopped" => Some(EchoEvent::Stopped),
+            _ => None,
+        };
         self.send_task_update(state, note)?;
         self.task = None;
-        self.set_label("Listening", Some("Esc twice to stop"))
+        self.set_label("Listening", Some("Esc twice to stop"))?;
+        if let Some(event) = event {
+            self.publish(event);
+        }
+        Ok(())
     }
 
     fn acting_label(&mut self) -> Result<(), String> {
         self.set_label("Working", Some("Echo is acting · Esc twice to stop"))?;
-        self.set_label("Echo is acting", Some("Esc twice to stop"))
+        self.set_label("Echo is acting", Some("Esc twice to stop"))?;
+        self.publish(if self.mode == ClientMode::Guide {
+            EchoEvent::Pointing
+        } else {
+            EchoEvent::Acting
+        });
+        Ok(())
     }
 
     fn set_label(&mut self, label: &str, detail: Option<&str>) -> Result<(), String> {
@@ -1210,6 +1261,7 @@ impl<T: Transport> Session<T> {
     }
 
     fn draw_note(&mut self, x: f64, y: f64, text: &str) -> Result<(), String> {
+        self.publish(EchoEvent::Pointing);
         self.send(
             ev::INK_DRAW,
             &json!({
@@ -1231,6 +1283,13 @@ impl<T: Transport> Session<T> {
         )
     }
 
+    fn publish(&mut self, event: EchoEvent) {
+        self.last_heartbeat = Instant::now();
+        if let Some(control) = &self.control {
+            control.handle.publish(event);
+        }
+    }
+
     fn send(&mut self, kind: &str, data: &impl Serialize) -> Result<(), String> {
         self.event_id += 1;
         let text = protocol::encode(
@@ -1246,11 +1305,20 @@ impl<T: Transport> Session<T> {
 
 impl<T: Transport> Drop for Session<T> {
     fn drop(&mut self) {
+        self.publish(EchoEvent::Disconnected);
         if let Some(control) = &self.control {
             if control.registered {
                 control.handle.clear();
             }
         }
+    }
+}
+
+fn echo_mode(mode: ClientMode) -> EchoMode {
+    match mode {
+        ClientMode::Guide => EchoMode::Guide,
+        ClientMode::Drive => EchoMode::Drive,
+        ClientMode::DryRun | ClientMode::Background => EchoMode::Other,
     }
 }
 

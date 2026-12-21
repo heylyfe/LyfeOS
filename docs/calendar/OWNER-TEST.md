@@ -1,6 +1,6 @@
 # Calendar owner test (Windows 11 PC)
 
-**STATUS: NOT RUN. Nothing here has been tried on Windows.** Linux tests and MSVC compile checks do not prove agenda rendering, zone detection, DST behavior, DPI, high contrast, ICS handling, Launcher activation, or toast delivery.
+**STATUS: NOT RUN. Nothing here has been tried on Windows.** Linux tests and MSVC compile checks do not prove grid rendering, keyboard/focus behavior, zone detection, DST behavior, DPI, high contrast, ICS handling, Launcher activation, or toast delivery.
 
 Run manually as a normal user with dedicated test events. Back up `%APPDATA%\LyfeOS\Daily\calendar` and `calendar-reminders.json` before starting.
 
@@ -12,9 +12,10 @@ cargo build --locked --release --manifest-path apps/calendar/Cargo.toml
 ```
 
 1. Expected: one Calendar window with its original icon and no other Daily tool.
-2. Choose **Today**, **Week**, and **Month**. Expected: readable text agendas with the correct current dates, not a graphical grid.
-3. Run `event add 2026-01-15T10:00 2026-01-15T11:00 UTC Calendar owner test`. Record the UID. Expected: `%APPDATA%\LyfeOS\Daily\calendar\events\<UID>.ics` is readable UTF-8 ICS. Run `calendar week 2026-01-12` and `calendar month 2026-01`; expected: the event appears in both agendas.
-4. Run `event repeat <UID> WEEKLY 2`. Expected: January 15 and 29 appear, not January 22. Restart Calendar and verify the event and recurrence remain.
+2. Choose **Month**. Expected: six Monday-first rows and 42 clickable day buttons, with adjacent-month days muted. Choose **Week** and run `calendar week 2026-01-31`; expected: one Monday-first row from January 26 through February 1, with all seven days visible. **Today** shows the current week focused on today.
+3. Click several days, including an outside-month day. Expected: only the selected day's details appear below the grid; its border and non-overlapping shiori move, and today retains its accent fill. Tab to a day and press Enter and Space; expected: the same selection works without a mouse. Inspect Narrator's button name if available; expected: full ISO date and exact event count.
+4. Run `event add 2026-01-15T10:00 2026-01-15T11:00 UTC Calendar owner test`. Record the UID. Expected: `%APPDATA%\LyfeOS\Daily\calendar\events\<UID>.ics` is readable UTF-8 ICS. Run `calendar week 2026-01-12` and `calendar month 2026-01`; expected: CLI text agendas still contain the event, and the graphical grids show a dot on January 15. Add a second event that day; expected: two dots and an accessible name ending in `2 events`.
+5. Run `event repeat <UID> WEEKLY 2`. Expected: January 15 and 29 have dots, not January 22. Restart Calendar and verify the event, recurrence, dots, and selected-day details remain.
 
 ## ICS, zones, and reminders
 
@@ -23,7 +24,7 @@ cargo build --locked --release --manifest-path apps/calendar/Cargo.toml
 3. Import a daily 01:30 `America/New_York` event across March 7–10, 2026. Expected: 01:30 local remains constant while the UTC offset changes after DST.
 4. With Setup's existing per-user `LyfeOS.Notifications` AUMID registered, create an event two minutes ahead and run `event reminder <UID> 1`. Expected: one reminder while Calendar is open and no duplicate after restart. Close Calendar before another reminder; expected limitation: nothing fires while closed.
 5. Open Launcher and inspect today's event. Expected: activation opens Calendar's stable Setup `launch.exe`, not the ICS file. An alarm result opens Clock instead.
-6. Test 100%/200% DPI and light/dark/high contrast. Expected: readable solid agendas, themed command/output controls, visible focus, one shiori on the active Today/Week/Month button without covered text, and no clipping, glass, blur, or animation.
+6. Test 100%/200% DPI and light/dark/high contrast. Expected: readable solid day cells and selected-day details, themed command/output controls, at least 48 px day-button height, visible 2 px focus rings, today/selected states that do not rely on colour alone, event dots that do not cover labels, and one non-overlapping selected-day shiori. No clipping, glass, blur, or animation is expected; record any deficiency.
 
 ## Cleanup
 

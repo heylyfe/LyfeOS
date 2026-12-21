@@ -7,6 +7,7 @@
 //! a capped [`History`]. Notifications never approve anything: the only click
 //! action opens the owning app's screen. See `docs/notifications/DESIGN.md`.
 
+mod activity;
 mod delivery;
 mod history;
 mod model;
@@ -15,6 +16,7 @@ pub mod settings;
 #[cfg(windows)]
 pub mod windows;
 
+pub use activity::{ActivityPoll, ResourceEngineActivity};
 pub use delivery::{
     activation_uri, parse_activation, toast_tag, toast_xml, Delivery, DeliveryBackend,
     DeliveryError, FakeBackend, NotifyOptions, Thumbnail, ACTIVATION_SCHEME,
