@@ -8,6 +8,7 @@ use freefall_client_core::protocol::{BrainEvent, Mode};
 use freefall_client_core::safety::{ConfirmAnswer, Decision, UserEvent, UserEventKind};
 use freefall_client_core::transport::{mem_pair, MemTransport, WsTransport};
 use freefall_client_core::{Client, ClientConfig};
+use jarvis_pill::{EchoEvent, EchoMode};
 use serde_json::json;
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -159,6 +160,24 @@ impl Harness {
         Self::start_backends(mode, planner, settings, backends, handles)
     }
 
+    fn start_observed(
+        mode: Mode,
+        planner: Box<dyn Planner>,
+        settings: EchoSettings,
+        handle: SessionHandle,
+    ) -> Result<Self, String> {
+        let (backends, handles) = fakes::backends(Some(APP));
+        Self::start_backends_inner(
+            mode,
+            planner,
+            None,
+            settings,
+            backends,
+            handles,
+            Some(handle),
+        )
+    }
+
     fn start_backends(
         mode: Mode,
         planner: Box<dyn Planner>,
@@ -166,7 +185,7 @@ impl Harness {
         backends: freefall_client_core::backend::Backends,
         handles: FakeHandles,
     ) -> Result<Self, String> {
-        Self::start_backends_inner(mode, planner, None, settings, backends, handles)
+        Self::start_backends_inner(mode, planner, None, settings, backends, handles, None)
     }
 
     fn start_vision(
@@ -176,7 +195,15 @@ impl Harness {
         settings: EchoSettings,
     ) -> Result<Self, String> {
         let (backends, handles) = fakes::backends(Some(APP));
-        Self::start_backends_inner(mode, planner, Some(vision), settings, backends, handles)
+        Self::start_backends_inner(
+            mode,
+            planner,
+            Some(vision),
+            settings,
+            backends,
+            handles,
+            None,
+        )
     }
 
     fn start_backends_inner(
@@ -186,10 +213,14 @@ impl Harness {
         settings: EchoSettings,
         backends: freefall_client_core::backend::Backends,
         handles: FakeHandles,
+        handle: Option<SessionHandle>,
     ) -> Result<Self, String> {
         let (client_transport, brain_transport) = mem_pair();
-        let brain = std::thread::spawn(move || {
-            Session::with_vision(brain_transport, planner, vision, settings, None).run()
+        let brain = std::thread::spawn(move || match handle {
+            Some(handle) => {
+                Session::with_handle(brain_transport, planner, settings, None, handle).run()
+            }
+            None => Session::with_vision(brain_transport, planner, vision, settings, None).run(),
         });
         let mut config = ClientConfig::new("freefall-windows/0.3");
         config.mode = mode;
@@ -299,6 +330,84 @@ fn drive_task_captures_and_executes_safe_lines() {
     assert!(contexts[0].elements.is_some());
     drop(contexts);
     harness.close();
+}
+
+#[test]
+fn session_publishes_drive_indicator_events_heartbeat_and_disconnect() {
+    let handle = SessionHandle::new();
+    let events = handle.subscribe().unwrap();
+    let (planner, _) = ScriptedPlanner::new(vec![Ok("press ctrl+t\ndone \"opened a tab\"".into())]);
+    let mut harness = Harness::start_observed(
+        Mode::Drive,
+        Box::new(planner),
+        EchoSettings {
+            drive_enabled: true,
+        },
+        handle,
+    )
+    .unwrap();
+    run_task(&mut harness, "open my inbox", &["done"]);
+    std::thread::sleep(Duration::from_millis(600));
+    let seen = events.try_iter().collect::<Vec<_>>();
+    assert!(seen.contains(&EchoEvent::Connected {
+        mode: EchoMode::Drive
+    }));
+    assert!(seen.contains(&EchoEvent::Acting));
+    assert!(seen.contains(&EchoEvent::Done));
+    assert!(seen.contains(&EchoEvent::Heartbeat));
+
+    harness.close();
+    assert!(events
+        .try_iter()
+        .any(|event| event == EchoEvent::Disconnected));
+}
+
+#[test]
+fn session_publishes_pointing_confirmation_wait_and_stop() {
+    let handle = SessionHandle::new();
+    let events = handle.subscribe().unwrap();
+    let (planner, _) =
+        ScriptedPlanner::new(vec![Ok("point 600 320 \"Inbox\"\npress alt+f4".into())]);
+    let mut harness = Harness::start_observed(
+        Mode::Guide,
+        Box::new(planner),
+        EchoSettings::default(),
+        handle,
+    )
+    .unwrap();
+    harness
+        .client()
+        .set_confirmer(Box::new(FakeConfirmer::default()));
+    harness.client().capture_once().unwrap();
+    harness.client().send_text("show my inbox").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while harness.client().pending_confirms().is_empty() && Instant::now() < deadline {
+        let _ = harness.client().pump(Duration::from_millis(20)).unwrap();
+    }
+    assert_eq!(harness.client().pending_confirms().len(), 1);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut seen = Vec::new();
+    while Instant::now() < deadline {
+        seen.extend(events.try_iter());
+        if seen.contains(&EchoEvent::WaitingForYou) {
+            break;
+        }
+        let _ = harness.client().pump(Duration::from_millis(20)).unwrap();
+    }
+    assert!(seen.contains(&EchoEvent::Connected {
+        mode: EchoMode::Guide
+    }));
+    assert!(seen.contains(&EchoEvent::Pointing));
+    assert!(seen.contains(&EchoEvent::WaitingForYou));
+    assert!(!seen.contains(&EchoEvent::Acting));
+
+    harness.client().dismiss_task(&json!(1)).unwrap();
+    wait_for_state(&mut harness, &["stopped"]);
+    assert!(events.try_iter().any(|event| event == EchoEvent::Stopped));
+    harness.close();
+    assert!(events
+        .try_iter()
+        .any(|event| event == EchoEvent::Disconnected));
 }
 
 #[test]

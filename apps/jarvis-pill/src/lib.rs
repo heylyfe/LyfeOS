@@ -13,6 +13,7 @@
 //! The pill never captures audio; the mic meter only takes levels Voice
 //! already computed. With JARVIS off it shows nothing.
 
+mod echo;
 mod model;
 pub mod paint;
 pub mod settings;
@@ -20,6 +21,10 @@ mod voice;
 #[cfg(windows)]
 pub mod windows;
 
+pub use echo::{
+    EchoConfig, EchoEvent, EchoFrame, EchoMode, EchoModel, EchoOutline, EchoState,
+    OUTLINE_THICKNESS_PX,
+};
 pub use model::{ease_standard, PillConfig, PillFrame, PillInput, PillModel, PillState, Shape};
-pub use paint::{paint, Canvas, Colors, PillRenderer};
+pub use paint::{paint, Canvas, Colors, EchoRenderer, PillRenderer};
 pub use voice::{apply_voice_event, input_from_voice};

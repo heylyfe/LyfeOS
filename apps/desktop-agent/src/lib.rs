@@ -6,6 +6,7 @@
 //! Echo's streaming parser and safety gate before it can reach that client.
 
 pub mod control;
+pub mod indicator;
 pub mod planner;
 pub mod prompt;
 pub mod session;
