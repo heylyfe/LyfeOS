@@ -6,7 +6,7 @@
 
 Nothing here needs admin rights, and everything it writes is under your user profile and HKCU.
 
-1. In Git Bash at the repo root: `git fetch origin && git checkout claude/project-thread-2hnfe9`
+1. In Git Bash at the repo root: `git fetch origin && git checkout claude/project-thread-e19p8x` (or `vibe/main` once this is merged)
 2. `cargo test --manifest-path apps/setup/Cargo.toml` . Expected: 33 passed (plus 1 unit test). Then `cargo test --manifest-path apps/setup/launcher/Cargo.toml` . Expected: 2 passed (the third test is Linux-only). Then `cargo test --manifest-path apps/setup/cli/Cargo.toml` (6 passed) and `cargo test --manifest-path apps/setup/pack/Cargo.toml` (1 passed).
 3. `cargo clippy --manifest-path apps/setup/Cargo.toml --all-targets -- -D warnings` . Expected: no warnings.
 4. Before anything else, export HKCU as a backup: `reg export HKCU "%USERPROFILE%\Desktop\hkcu-before-setup.reg"` (PowerShell: `reg export HKCU "$env:USERPROFILE\Desktop\hkcu-before-setup.reg"`).
