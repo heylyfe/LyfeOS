@@ -34,6 +34,8 @@ pub enum UpdateError {
     },
     #[error("release download failed: {message}")]
     Download { message: String },
+    #[error("delta update failed: {0}")]
+    Delta(String),
     #[error("invalid release URL: {0}")]
     InvalidUrl(String),
     #[error("invalid release manifest: {0}")]

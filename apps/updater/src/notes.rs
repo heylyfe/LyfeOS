@@ -1,6 +1,8 @@
 use std::error::Error;
 use std::fmt;
 
+use settings::WhatChangedScreen;
+
 pub const RELEASE_NOTES_PATH: &str = "updater/release-notes.txt";
 pub const MAX_RELEASE_NOTES_BYTES: u64 = 4096;
 const MAX_NOTES_LINES: usize = 5;
@@ -23,7 +25,7 @@ impl ReleaseNotes {
             .map_err(|_| ReleaseNotesError::new("release notes must be UTF-8"))?;
         if text
             .chars()
-            .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+            .any(|character| character.is_control() && !matches!(character, '\n' | '\r'))
         {
             return Err(ReleaseNotesError::new(
                 "release notes contain unsupported control characters",
@@ -63,6 +65,15 @@ impl ReleaseNotes {
 
     pub fn render(&self) -> String {
         self.lines.join("\n")
+    }
+
+    pub fn what_changed(
+        &self,
+        current_version: &str,
+        target_version: &str,
+    ) -> Result<WhatChangedScreen, ReleaseNotesError> {
+        WhatChangedScreen::new(current_version, target_version, &self.lines)
+            .map_err(|error| ReleaseNotesError::new(error.to_string()))
     }
 }
 
@@ -113,5 +124,17 @@ mod tests {
         assert!(ReleaseNotes::from_bytes(b"one\ntwo\nthree\nfour\nfive\nsix").is_err());
         assert!(ReleaseNotes::from_bytes(&[0xff]).is_err());
         assert!(ReleaseNotes::from_bytes(b"bad\0note").is_err());
+        assert!(ReleaseNotes::from_bytes(b"bad\tnote").is_err());
+    }
+
+    #[test]
+    fn verified_notes_convert_to_the_settings_screen_model() {
+        let notes = ReleaseNotes::from_bytes(b"Faster startup\nClearer settings").unwrap();
+        let screen = notes.what_changed("1.0.0", "2.0.0").unwrap();
+        assert_eq!(screen.title(), "What changed");
+        assert_eq!(screen.current_version(), "1.0.0");
+        assert_eq!(screen.target_version(), "2.0.0");
+        assert_eq!(screen.changes(), &["Faster startup", "Clearer settings"]);
+        assert!(screen.render().contains("Accept: Install update"));
     }
 }

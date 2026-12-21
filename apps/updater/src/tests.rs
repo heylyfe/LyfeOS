@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -18,7 +18,8 @@ use crate::updater::{
     ReleaseSource, UpdateEvent, UpdateReporter, UpdateStage, UpdateStatus, Updater,
 };
 use crate::{
-    DownloadError, HealthCheck, InstallState, ReleaseNotes, UpdateConsent, UpdateError,
+    delta_manifest_url, ChunkParams, DeltaFile, DeltaManifest, DownloadError, HealthCheck,
+    InstallState, ReleaseNotes, SignedDelta, UpdateConsent, UpdateError, DELTA_FORMAT,
     MANIFEST_FORMAT, RELEASE_NOTES_PATH,
 };
 
@@ -46,7 +47,10 @@ impl FakeRelease {
                 Response::Complete(self.contents[&file.path].clone()),
             );
         }
-        FakeSource { responses }
+        FakeSource {
+            responses,
+            ..FakeSource::default()
+        }
     }
 }
 
@@ -58,10 +62,43 @@ enum Response {
 
 struct FakeSource {
     responses: BTreeMap<String, Response>,
+    range_calls: Vec<(String, u64, u64)>,
+    full_calls: Vec<String>,
+    full_failures: BTreeSet<String>,
+    fail_range_from: Option<usize>,
+    range_supported: bool,
+    ignore_ranges: bool,
+}
+
+impl Default for FakeSource {
+    fn default() -> Self {
+        Self {
+            responses: BTreeMap::new(),
+            range_calls: Vec::new(),
+            full_calls: Vec::new(),
+            full_failures: BTreeSet::new(),
+            fail_range_from: None,
+            range_supported: true,
+            ignore_ranges: false,
+        }
+    }
+}
+
+impl FakeSource {
+    fn full_calls_for(&self, url: &str) -> usize {
+        self.full_calls
+            .iter()
+            .filter(|candidate| candidate.as_str() == url)
+            .count()
+    }
 }
 
 impl ReleaseSource for FakeSource {
     fn fetch(&mut self, url: &str, output: &mut dyn Write) -> Result<(), DownloadError> {
+        self.full_calls.push(url.to_string());
+        if self.full_failures.contains(url) {
+            return Err(DownloadError::new("injected full-download failure"));
+        }
         let response = self
             .responses
             .get(url)
@@ -72,6 +109,51 @@ impl ReleaseSource for FakeSource {
                 .write_all(&bytes[..*written])
                 .map_err(DownloadError::from),
             Response::Failure(message) => Err(DownloadError::new(message.clone())),
+        }
+    }
+
+    fn fetch_range(
+        &mut self,
+        url: &str,
+        offset: u64,
+        length: u64,
+        output: &mut dyn Write,
+    ) -> Result<(), DownloadError> {
+        self.range_calls.push((url.to_string(), offset, length));
+        if !self.range_supported {
+            return Err(DownloadError::new("range requests are unsupported"));
+        }
+        if self
+            .fail_range_from
+            .is_some_and(|failure| self.range_calls.len() >= failure)
+        {
+            return Err(DownloadError::new("injected persistent range failure"));
+        }
+        let response = self
+            .responses
+            .get(url)
+            .ok_or_else(|| DownloadError::new("missing fake range response"))?;
+        let (bytes, truncated) = match response {
+            Response::Complete(bytes) => (bytes, None),
+            Response::Truncated { bytes, written } => (bytes, Some(*written)),
+            Response::Failure(message) => return Err(DownloadError::new(message.clone())),
+        };
+        if self.ignore_ranges {
+            return output.write_all(bytes).map_err(DownloadError::from);
+        }
+        let start = usize::try_from(offset).map_err(|_| DownloadError::new("bad range"))?;
+        let length = usize::try_from(length).map_err(|_| DownloadError::new("bad range"))?;
+        let end = start
+            .checked_add(length)
+            .ok_or_else(|| DownloadError::new("bad range"))?;
+        let selected = bytes
+            .get(start..end)
+            .ok_or_else(|| DownloadError::new("bad range"))?;
+        match truncated {
+            Some(written) => output
+                .write_all(&selected[..written.min(selected.len())])
+                .map_err(DownloadError::from),
+            None => output.write_all(selected).map_err(DownloadError::from),
         }
     }
 }
@@ -451,6 +533,7 @@ fn valid_signature_does_not_make_payload_traversal_acceptable() {
             MANIFEST_URL.to_string(),
             Response::Complete(serde_json::to_vec(&signed).unwrap()),
         )]),
+        ..FakeSource::default()
     };
     let mut reporter = RecordingReporter::default();
 
@@ -660,6 +743,265 @@ fn third_healthy_version_prunes_only_the_oldest_release() {
     assert!(fixture.layout.release_dir(&third.release_id).exists());
     assert_eq!(updater.inspect().unwrap().release_id, third.release_id);
     fixture.assert_user_data();
+}
+
+#[test]
+fn valid_delta_installs_through_ranges_without_a_full_file_fetch() {
+    let (fixture, target, _) = large_delta_fixture();
+    let mut source = target.source();
+    add_delta(&mut source, &fixture.signing, &target);
+    let mut reporter = RecordingReporter::default();
+
+    let report = fixture
+        .updater()
+        .update(&mut source, MANIFEST_URL, &mut reporter);
+
+    assert_eq!(report.status, UpdateStatus::Updated);
+    assert!(report.message.contains("delta verified"));
+    assert!(!source.range_calls.is_empty());
+    let file = &target.signed.manifest.files[0];
+    assert_eq!(source.full_calls_for(&file.url), 0);
+    assert!(reporter
+        .events
+        .iter()
+        .any(|event| matches!(event, UpdateEvent::DeltaVerified { .. })));
+    assert_eq!(updater_release(&fixture), target.release_id);
+    assert_eq!(
+        fs::read_dir(fixture.layout.delta_cache_dir())
+            .unwrap()
+            .count(),
+        0
+    );
+    fixture.assert_user_data();
+}
+
+#[test]
+fn missing_delta_sidecar_uses_the_verified_full_path() {
+    let fixture = Fixture::new();
+    let target = fixture.target("2.0.0");
+    let mut source = target.source();
+    let mut reporter = RecordingReporter::default();
+
+    let report = fixture
+        .updater()
+        .update(&mut source, MANIFEST_URL, &mut reporter);
+
+    assert_eq!(report.status, UpdateStatus::Updated);
+    assert!(report.message.contains("verified full download"));
+    assert!(reporter
+        .events
+        .iter()
+        .any(|event| matches!(event, UpdateEvent::DeltaFallback { .. })));
+    for file in &target.signed.manifest.files {
+        assert_eq!(source.full_calls_for(&file.url), 1);
+    }
+    fixture.assert_user_data();
+}
+
+#[test]
+fn tampered_delta_sidecar_restarts_with_verified_full_download() {
+    let (fixture, target, _) = large_delta_fixture();
+    let mut source = target.source();
+    let bytes = add_delta(&mut source, &fixture.signing, &target);
+    let mut envelope: SignedDelta = serde_json::from_slice(&bytes).unwrap();
+    envelope.delta.files[0].chunks[0].sha256 = "0".repeat(64);
+    source.responses.insert(
+        delta_manifest_url(MANIFEST_URL).unwrap(),
+        Response::Complete(serde_json::to_vec(&envelope).unwrap()),
+    );
+    let mut reporter = RecordingReporter::default();
+
+    let report = fixture
+        .updater()
+        .update(&mut source, MANIFEST_URL, &mut reporter);
+
+    assert_eq!(report.status, UpdateStatus::Updated);
+    assert!(report.message.contains("delta unavailable"));
+    assert!(source.range_calls.is_empty());
+    let file = &target.signed.manifest.files[0];
+    assert_eq!(source.full_calls_for(&file.url), 1);
+    assert_eq!(updater_release(&fixture), target.release_id);
+    fixture.assert_user_data();
+}
+
+#[test]
+fn valid_delta_with_a_full_only_source_falls_back_per_file() {
+    let (fixture, target, _) = large_delta_fixture();
+    let mut source = target.source();
+    add_delta(&mut source, &fixture.signing, &target);
+    source.range_supported = false;
+    let mut reporter = RecordingReporter::default();
+
+    let report = fixture
+        .updater()
+        .update(&mut source, MANIFEST_URL, &mut reporter);
+
+    assert_eq!(report.status, UpdateStatus::Updated);
+    assert!(!source.range_calls.is_empty());
+    assert!(report
+        .message
+        .contains("full download used for bin/app.exe"));
+    let file = &target.signed.manifest.files[0];
+    assert_eq!(source.full_calls_for(&file.url), 1);
+    assert_eq!(updater_release(&fixture), target.release_id);
+    assert_eq!(
+        fs::read_dir(fixture.layout.delta_cache_dir())
+            .unwrap()
+            .count(),
+        0
+    );
+    fixture.assert_user_data();
+}
+
+#[test]
+fn range_ignoring_source_is_rejected_and_uses_verified_full_fallback() {
+    let (fixture, target, _) = large_delta_fixture();
+    let mut source = target.source();
+    add_delta(&mut source, &fixture.signing, &target);
+    source.ignore_ranges = true;
+    let mut reporter = RecordingReporter::default();
+
+    let report = fixture
+        .updater()
+        .update(&mut source, MANIFEST_URL, &mut reporter);
+
+    assert_eq!(report.status, UpdateStatus::Updated);
+    assert!(report
+        .message
+        .contains("full download used for bin/app.exe"));
+    let file = &target.signed.manifest.files[0];
+    assert_eq!(source.full_calls_for(&file.url), 1);
+    assert_eq!(updater_release(&fixture), target.release_id);
+    fixture.assert_user_data();
+}
+
+#[test]
+fn real_update_resumes_verified_chunks_after_a_failed_attempt() {
+    let (fixture, target, new_bytes) = large_delta_fixture();
+    let updater = fixture.updater();
+    let mut source = target.source();
+    add_delta(&mut source, &fixture.signing, &target);
+    let file = &target.signed.manifest.files[0];
+    source.full_failures.insert(file.url.clone());
+    source.fail_range_from = Some(2);
+    let mut reporter = RecordingReporter::default();
+
+    let first = updater.update(&mut source, MANIFEST_URL, &mut reporter);
+
+    assert_eq!(first.status, UpdateStatus::Unchanged);
+    assert_eq!(updater_release(&fixture), fixture.active.release_id);
+    assert_eq!(source.range_calls.len(), 3);
+    assert_eq!(source.full_calls_for(&file.url), 2);
+    let completed = source.range_calls[0].clone();
+    assert_eq!(
+        fs::read_dir(fixture.layout.delta_cache_dir())
+            .unwrap()
+            .count(),
+        1
+    );
+    let target_cache = fixture.layout.delta_cache_dir().join(&target.release_id);
+    assert!(fs::read_dir(target_cache).unwrap().count() > 0);
+
+    source.fail_range_from = None;
+    source.full_failures.remove(&file.url);
+    source
+        .responses
+        .insert(file.url.clone(), Response::Complete(new_bytes));
+    let full_calls_before = source.full_calls_for(&file.url);
+    let range_calls_before = source.range_calls.len();
+    let second = updater.update(&mut source, MANIFEST_URL, &mut reporter);
+
+    assert_eq!(second.status, UpdateStatus::Updated);
+    assert!(second.message.contains("delta verified"));
+    assert_eq!(source.full_calls_for(&file.url), full_calls_before);
+    assert!(source.range_calls.len() > range_calls_before);
+    assert!(!source.range_calls[range_calls_before..].contains(&completed));
+    assert_eq!(updater_release(&fixture), target.release_id);
+    assert_eq!(
+        fs::read_dir(fixture.layout.delta_cache_dir())
+            .unwrap()
+            .count(),
+        0
+    );
+    fixture.assert_user_data();
+}
+
+fn updater_release(fixture: &Fixture) -> String {
+    fixture.updater().inspect().unwrap().release_id
+}
+
+fn large_delta_fixture() -> (Fixture, FakeRelease, Vec<u8>) {
+    let mut fixture = Fixture::new();
+    let old_bytes = delta_sample();
+    let active = make_release(
+        &fixture.signing,
+        "1.5.0",
+        &[("bin/app.exe", old_bytes.as_slice())],
+    );
+    install_release(&fixture.layout, &active);
+    fixture.active = active;
+    let new_bytes = delta_changed_sample();
+    let target = make_release(
+        &fixture.signing,
+        "2.0.0",
+        &[("bin/app.exe", new_bytes.as_slice())],
+    );
+    (fixture, target, new_bytes)
+}
+
+fn add_delta(source: &mut FakeSource, signing: &SigningKey, release: &FakeRelease) -> Vec<u8> {
+    let params = ChunkParams {
+        min_size: 64,
+        avg_size: 256,
+        max_size: 1024,
+    };
+    let files = release
+        .signed
+        .manifest
+        .files
+        .iter()
+        .map(|file| {
+            DeltaFile::from_bytes_and_url(
+                &file.path,
+                &release.contents[&file.path],
+                params,
+                &file.url,
+            )
+            .unwrap()
+        })
+        .collect();
+    let delta = DeltaManifest {
+        format: DELTA_FORMAT.to_string(),
+        release_id: release.release_id.clone(),
+        application: APPLICATION.to_string(),
+        version: release.signed.manifest.version.clone(),
+        files,
+    };
+    let canonical = serde_json::to_vec(&delta).unwrap();
+    let signature: Signature = signing.sign(&canonical);
+    let envelope = SignedDelta {
+        delta,
+        signature: hex::encode(signature.to_bytes()),
+    };
+    let bytes = serde_json::to_vec(&envelope).unwrap();
+    source.responses.insert(
+        delta_manifest_url(MANIFEST_URL).unwrap(),
+        Response::Complete(bytes.clone()),
+    );
+    bytes
+}
+
+fn delta_sample() -> Vec<u8> {
+    (0..8192)
+        .map(|index| ((index * 31 + index / 7) % 251) as u8)
+        .collect()
+}
+
+fn delta_changed_sample() -> Vec<u8> {
+    let mut bytes = delta_sample();
+    bytes.splice(1000..1000, [9; 17]);
+    bytes.splice(5000..5000, [7; 23]);
+    bytes
 }
 
 fn make_release(signing: &SigningKey, version: &str, files: &[(&str, &[u8])]) -> FakeRelease {

@@ -1,6 +1,6 @@
 # Advanced Updater owner test list — Windows
 
-**Execution status: NOT RUN. Every item is unchecked.** These steps require the integrated Settings UI, automatic scheduling service, signed release index, delta sidecars, production HTTPS adapter, application health adapter, and real metered-network source. The current portable crates do not provide all of those components. Do not mark an item passed from Linux tests or MSVC compilation alone.
+**Execution status: NOT RUN. Every item is unchecked.** These steps require the integrated Settings UI, automatic scheduling service, signed release index and delta sidecars, production HTTPS/range adapter, and application health adapter. The crates now integrate delta download and Windows connection-cost sampling, but do not provide all of those application components. Do not mark an item passed from Linux tests or MSVC compilation alone. Marie’s focused runtime list is in [MARIE-CHECKLIST.md](MARIE-CHECKLIST.md).
 
 Use a per-user test app and test keys only. Perform these steps locally on the owner’s Windows 11 PC, never through desktop automation. Keep Windows Update, Defender, SmartScreen, Secure Boot, TPM, and application control in their normal states. Back up user data and record the baseline version, release ID, and user-data SHA-256 before starting.
 
@@ -15,15 +15,15 @@ Use a per-user test app and test keys only. Perform these steps locally on the o
 
 - [ ] 5. Put Resource Engine into its supported gaming test state, or launch the owner-approved game test. Attempt an automatic update. **Expected:** `ScheduleBlock::GamingMode`, no payload download, and unchanged active version/release ID.
 - [ ] 6. Leave gaming mode. Open **Windows Settings > Network & internet > Wi-Fi > [test network] Properties** and enable **Metered connection** for the owner-approved test network. Attempt an automatic update. **Expected:** `ScheduleBlock::MeteredNetwork`, no payload download, and unchanged active state.
-- [ ] 7. Disable **Metered connection** only if it was originally off, then attempt an automatic update with the current Network crate. **Expected:** the attempt still defers with `NetworkStatusUnavailable` because `WindowsDiagnostics` reports `MeteredStatus::Unknown`. Do not mark this as a failure of the safety rule; real connection-cost support is not yet implemented.
-- [ ] 8. After a future build supplies a tested metered-data source, repeat steps 6–7. **Expected:** a known metered connection defers and a known unmetered, non-gaming connection is allowed. Restore the network’s original metered setting and record the result.
+- [ ] 7. Disable **Metered connection** only if it was originally off, then run the Network inspect example and attempt an automatic update. **Expected:** every internet-capable profile is unrestricted and reports `metered=Unmetered`, so a non-gaming attempt is allowed. If any value or property is unavailable, `metered=Unknown` and the attempt must still defer; record the diagnostic issue rather than marking the unrestricted check passed.
+- [ ] 8. Repeat steps 6–7 with an owner-approved VPN or second test profile where supported. **Expected:** any metered or restricted internet-capable profile reports `Metered` and defers even when another profile is unrestricted. Restore every network’s original settings and record the result.
 
 ## C. Signed delta, interruption resume, and full fallback
 
 Use an owner-controlled fake HTTPS endpoint with request logging and two signed releases that share most file content. Record endpoint bytes; do not estimate savings.
 
-- [ ] 9. Install baseline `1.0.0`, then accept signed `2.0.0` with its delta sidecar while idle and known unmetered. **Expected:** the endpoint log contains only missing chunk ranges plus manifest/notes traffic; unchanged files and matching old chunks are not downloaded. Independent status verifies `2.0.0` and every whole-file hash.
-- [ ] 10. Interrupt the fake endpoint after at least one chunk has completed, then retry. **Expected:** the completed chunk cache is re-hashed and reused, the interrupted `.part` file is not trusted, and only remaining ranges are requested. Repeat after one complete file was output and a later file was interrupted; the completed file is re-hashed and skipped. Independent status again verifies every complete file.
+- [ ] 9. Install baseline `1.0.0`, then accept signed `2.0.0` with its sidecar at the manifest URL path plus `.delta` while idle and known unmetered. **Expected:** the endpoint log contains only missing chunk ranges plus manifest/notes/sidecar traffic; unchanged files and matching old chunks are not downloaded. Independent status verifies `2.0.0` and every whole-file hash, and the target cache is cleared after healthy activation.
+- [ ] 10. Interrupt the fake endpoint after at least one chunk has completed and make the attempt fail, then retry the same target. **Expected:** the first attempt leaves the baseline active and one target cache; the completed chunk is re-hashed and reused, the interrupted `.part` file is not trusted, and only remaining ranges are requested. Independent status again verifies the complete file. Low-level output-file resume is tested separately and is not claimed for deleted updater staging directories.
 - [ ] 11. In the isolated fake endpoint only, corrupt one cached chunk and retry. **Expected:** the corrupt entry is discarded and fetched again; its hash is checked before assembly. Never corrupt files in the real active release.
 - [ ] 12. Remove or invalidate the delta sidecar and retry. **Expected:** the updater uses the full-download fallback and accepts it only after whole-file size and SHA-256 verification. A bad full response leaves the baseline active.
 - [ ] 13. Compare endpoint logs and record actual bytes for full and delta paths. **Expected:** report only measured values, with build sizes and test conditions; do not claim a general percentage saving from one fixture.
@@ -36,7 +36,7 @@ Use an owner-controlled fake HTTPS endpoint with request logging and two signed 
 
 ## E. Release-note consent
 
-- [ ] 17. Start an update whose signed `updater/release-notes.txt` says `Faster startup` and `Clearer settings`. **Expected:** those exact short plain-language notes appear before payload staging or activation.
+- [ ] 17. Start an update whose signed `updater/release-notes.txt` says `Faster startup` and `Clearer settings`. **Expected:** Settings shows **What changed**, the exact current/target versions, those two changes, and **Install update** / **Not now** before payload staging or activation. Keyboard focus and a screen reader expose the same fields.
 - [ ] 18. Choose **Decline**. **Expected:** no staging directory or activation occurs, independent status remains on the baseline, and user data is unchanged.
 - [ ] 19. Retry and choose **Accept**. **Expected:** the verified target installs and reports its actual version. Repeat with a tampered notes response. **Expected:** hash verification fails before the consent UI and before staging.
 

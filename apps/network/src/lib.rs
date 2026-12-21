@@ -1,4 +1,6 @@
 mod advice;
+#[cfg(any(windows, test))]
+mod cost;
 mod fake;
 mod gaming;
 mod latency;

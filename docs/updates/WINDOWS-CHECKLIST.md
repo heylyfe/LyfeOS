@@ -2,7 +2,7 @@
 
 **Execution status: NOT RUN.** Every box is intentionally unchecked. This checklist requires the integrated updater CLI, a trusted baseline installer, and a real signed `2.0.0` release on an owner-controlled valid-HTTPS endpoint. The standalone swap crate and dry-run packages do not satisfy those prerequisites.
 
-The owner executes these steps locally on the test PC. Do not run them elevated, disable security software, bypass certificate validation, or use a production app. Angle brackets are placeholders and must be replaced before running any command. For channels, delta/resume, scheduling, health, retention, notes, and key rotation, also use [the advanced owner test list](ADVANCED-CHECKLIST.md).
+The owner executes these steps locally on the test PC. Do not run them elevated, disable security software, bypass certificate validation, or use a production app. Angle brackets are placeholders and must be replaced before running any command. For channels, delta/resume, scheduling, health, retention, notes, and key rotation, also use [the advanced owner test list](ADVANCED-CHECKLIST.md) and [Marie’s focused runtime checklist](MARIE-CHECKLIST.md).
 
 ## A. Record the machine and safety baseline
 
