@@ -403,7 +403,15 @@ fn session_publishes_pointing_confirmation_wait_and_stop() {
 
     harness.client().dismiss_task(&json!(1)).unwrap();
     wait_for_state(&mut harness, &["stopped"]);
-    assert!(events.try_iter().any(|event| event == EchoEvent::Stopped));
+    // The session publishes this just after the client hears of the stop.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut stopped = false;
+    while !stopped && Instant::now() < deadline {
+        stopped = events
+            .recv_timeout(Duration::from_millis(20))
+            .is_ok_and(|event| event == EchoEvent::Stopped);
+    }
+    assert!(stopped);
     harness.close();
     assert!(events
         .try_iter()
@@ -811,5 +819,10 @@ fn workspaces_control_task_executes_and_reports_session_status() {
     assert_eq!(status["value"]["outcome"], "needs_input", "{status}");
     assert_eq!(handles.posted.borrow().len(), posted_before);
     drop(client);
-    brain.join().unwrap().unwrap();
+    // The client may leave while the session sends its last label.
+    let ended = brain.join().unwrap();
+    assert!(
+        ended.is_ok() || ended == Err("peer gone".into()),
+        "{ended:?}"
+    );
 }

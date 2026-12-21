@@ -483,6 +483,35 @@ fn local_vault_applies_owner_excludes_without_modifying_settings() {
 }
 
 #[test]
+fn local_vault_hides_private_notes_however_they_are_written() {
+    let root = TestDir::new("vault-memory-spellings");
+    for (name, text) in [
+        ("visible.md", "# Visible\nsharedtoken\n"),
+        ("a.md", "---\nPrivate: yes\n---\nsharedtoken\n"),
+        ("b.md", "---\nai: false # mine\n---\nsharedtoken\n"),
+        ("c.md", "\u{feff}---\nprivate: true\n---\nsharedtoken\n"),
+        ("d.md", "MISTRAL_API_KEY=abcdefgh12345678\nsharedtoken\n"),
+        ("Journal/day.md", "sharedtoken\n"),
+        ("Plan.md", "sharedtoken\n"),
+    ] {
+        write_note(root.path(), name, text);
+    }
+    let exclude = ["Journal/*".to_string(), "./Plan".to_string()];
+    let vault = LocalVault::with_excludes(root.path(), &exclude).unwrap();
+    let notes = vault.search("sharedtoken", 20, &CancelToken::new()).unwrap();
+    let seen: Vec<_> = notes.iter().map(|note| note.rel_path.as_str()).collect();
+    assert_eq!(seen, ["visible.md"]);
+
+    let settings = root.path().join("settings.json");
+    fs::write(
+        &settings,
+        r#"{"version":2,"values":{"vault_mcp.exclude":{"type":"string_list","value":["C:\\\\Notes\\\\Journal"]}}}"#,
+    )
+    .unwrap();
+    assert!(LocalVault::from_settings(root.path(), Some(&settings)).is_err());
+}
+
+#[test]
 fn local_memory_writes_never_overwrite_and_forget_preserves_trash() {
     let root = TestDir::new("vault-memory-writes");
     let vault = LocalVault::new(root.path()).unwrap();

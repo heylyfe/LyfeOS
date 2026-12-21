@@ -676,8 +676,11 @@ impl Tool for ScreenTaskTool {
     }
 
     fn describe_call(&self, arguments: &Value) -> Result<String> {
-        parse_screen_task_args(arguments)?;
-        Ok("I'll ask Echo to handle this screen task in Guide mode. Echo keeps its own confirmations and Esc-twice kill; JARVIS cannot enable Drive".to_string())
+        let args = parse_screen_task_args(arguments)?;
+        Ok(format!(
+            "I'll ask Echo to handle this screen task in Guide mode: {:?}. Echo keeps its own confirmations and Esc-twice kill; JARVIS cannot enable Drive",
+            args.task
+        ))
     }
 
     fn execute(&self, arguments: &Value, context: &ToolContext<'_>) -> Result<ToolResult> {

@@ -16,7 +16,9 @@ use crate::{
     cancellation::CancelToken,
     error::{CoreError, Result},
     full_access::{now_unix_ms, utc_date},
-    vault_guard::{content_hidden, frontmatter_hidden, normalize_exclude, path_hidden},
+    vault_guard::{
+        content_hidden, exclude_problem, frontmatter_hidden, normalize_exclude, path_hidden,
+    },
 };
 
 const MAX_QUERY_CHARS: usize = 512;
@@ -431,6 +433,9 @@ fn read_vault_excludes(path: &Path) -> Result<Vec<String>> {
                     "vault_mcp.exclude entries must contain 1 to 512 characters".to_string(),
                 ));
             }
+            if let Some(problem) = exclude_problem(entry) {
+                return Err(CoreError::InvalidInput(problem));
+            }
             normalize_exclude(entry).ok_or_else(|| {
                 CoreError::InvalidInput("vault_mcp.exclude contains an empty prefix".to_string())
             })
@@ -757,7 +762,7 @@ fn parse_frontmatter(text: &str) -> Option<(FrontMatter, usize)> {
     let mut lines = text.split_inclusive('\n');
     let first = lines.next()?;
     offset += first.len();
-    if first.trim_end_matches(['\r', '\n']).trim() != "---" {
+    if first.trim_start_matches('\u{feff}').trim() != "---" {
         return None;
     }
     let mut properties = BTreeMap::new();

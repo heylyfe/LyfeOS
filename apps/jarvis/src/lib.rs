@@ -20,6 +20,8 @@ pub mod security;
 pub mod tool;
 pub mod tools;
 pub mod vault;
+// One copy of the "what may an agent see" rules, so the two cannot drift apart.
+#[path = "../../vault-mcp/src/guard.rs"]
 mod vault_guard;
 pub mod voice;
 

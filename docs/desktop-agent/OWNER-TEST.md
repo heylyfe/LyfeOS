@@ -134,6 +134,8 @@ Workspaces still reads `%USERPROFILE%\.freefall\control-8765.json` and sends the
 
 Mistral is off unless `"planner": "mistral"` is selected (or `DESKTOP_AGENT_PLANNER=mistral` is set). `mistral_model` defaults to `mistral-small-latest`. Set `MISTRAL_API_KEY` only in the current process environment, for example with PowerShell's `Read-Host`, and never put it in `desktop-agent.json`, source, logs, or a commit. The client uses `https://api.mistral.ai/v1/chat/completions`; no cloud request was made by the tests. Image upload is independently opt-in with `send_screenshots` and only for a model that supports it. The phase-4 `vision_url` never accepts a Mistral or other remote endpoint; this separate planner choice is the only way screenshots can leave loopback. With a vision endpoint also configured, Mistral receives images only when both `send_screenshots` and `primary_send_screenshots` are true.
 
+Names and text of on-screen items stay on this PC by default. Mistral gets your task and whether earlier commands worked, and can still write `click @"name"`, which is looked up locally. To send it the item list too, set `"mistral_send_screen_text": true` (or `DESKTOP_AGENT_MISTRAL_SEND_SCREEN_TEXT=true`).
+
 The default config path can be overridden with `--config PATH` or `DESKTOP_AGENT_CONFIG`. The shared Settings path can be overridden for a test with `--settings PATH`. Unknown planner JSON fields are rejected. See `docs/THIRD_PARTY.md` for the Echo prompt attribution and dependency licenses.
 
 ## Echo acting indicator owner checks — UNRUN

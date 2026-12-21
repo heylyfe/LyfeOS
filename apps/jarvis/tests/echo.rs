@@ -333,6 +333,12 @@ fn literal_screen_task_intent_uses_confirmation_and_other_turns_stay_with_jarvis
         .handle_text("please help with this", &CancelToken::new())
         .unwrap();
     assert_eq!(pending.status, TurnStatus::ConfirmationRequired);
+    // The model wrote this task, so the owner must see it before saying yes.
+    assert!(
+        pending.response.contains("fill this form"),
+        "{}",
+        pending.response
+    );
     assert!(tasks.lock().unwrap().is_empty());
     let handed = confirm(&mut core, &pending);
     assert!(handed.response.contains("handed to Echo"));
