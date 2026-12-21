@@ -1,0 +1,636 @@
+//! setup.exe: pick apps, install, uninstall, repair and check LyfeOS, per
+//! user and without admin rights. All the work is done by the `setup`
+//! library (docs/setup/DESIGN.md); this is the plain-language front end.
+#![cfg_attr(not(windows), allow(dead_code))]
+
+use setup::{
+    human_size, Catalogue, Finding, Host, Phase, Plan, Releases, Report, Setup, SetupError, CORE,
+};
+use std::io::{BufRead, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+const HELP: &str = "\
+LyfeOS Setup
+
+  setup                          pick apps to install
+  setup install [apps] [--launch]
+  setup uninstall [apps] [--remove-folder]   no apps = everything
+  setup features <app> [--on f..] [--off f..]
+  setup repair [apps]            no apps = whatever the check finds damaged
+  setup check [--clean]          report anything odd; --clean tidies leftovers
+  setup list
+
+  --yes          do not ask before changing anything
+  --from <dir>   install media (default: the folder setup.exe is in)
+
+Your data and files you put in app folders are kept unless you use
+--remove-folder. Nothing needs admin rights.";
+
+/// Set by Ctrl+C: an install in progress is rolled back cleanly.
+static CANCEL: AtomicBool = AtomicBool::new(false);
+/// Ctrl+C is caught only while applying; at a question it just quits.
+static APPLYING: AtomicBool = AtomicBool::new(false);
+
+#[derive(Debug, Default, PartialEq)]
+struct Args {
+    command: String,
+    apps: Vec<String>,
+    on: Vec<String>,
+    off: Vec<String>,
+    yes: bool,
+    remove_folder: bool,
+    launch: bool,
+    clean: bool,
+    from: Option<PathBuf>,
+    /// Running from a %TEMP% copy so Setup can remove its own files.
+    temp_copy: bool,
+}
+
+fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
+    let mut out = Args {
+        command: "install".into(),
+        ..Args::default()
+    };
+    let mut list = None::<&str>;
+    let mut args = args.into_iter();
+    let mut first = true;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--yes" | "-y" => out.yes = true,
+            "--remove-folder" => out.remove_folder = true,
+            "--launch" => out.launch = true,
+            "--clean" => out.clean = true,
+            "--temp-copy" => out.temp_copy = true,
+            "--from" => out.from = Some(args.next().ok_or("--from needs a folder")?.into()),
+            "--on" => list = Some("on"),
+            "--off" => list = Some("off"),
+            "-h" | "--help" | "/?" => out.command = "help".into(),
+            a if a.starts_with('-') => return Err(format!("unknown option {a}")),
+            "install" | "uninstall" | "modify" | "features" | "repair" | "check" | "list"
+            | "help"
+                if first =>
+            {
+                out.command = arg;
+            }
+            _ => match list {
+                Some("on") => out.on.push(arg),
+                Some(_) => out.off.push(arg),
+                None => out.apps.push(arg),
+            },
+        }
+        first = false;
+    }
+    if out.command == "features" && out.apps.len() != 1 {
+        return Err(
+            "features needs exactly one app, e.g. setup features explorer --on open-with".into(),
+        );
+    }
+    Ok(out)
+}
+
+/// Picker answer: numbers or ids separated by spaces or commas. Empty = all.
+fn pick(answer: &str, choices: &[String]) -> Result<Vec<String>, String> {
+    if answer.trim().is_empty() {
+        return Ok(choices.to_vec());
+    }
+    answer
+        .split([' ', ','])
+        .filter(|s| !s.is_empty())
+        .map(|s| match s.parse::<usize>() {
+            Ok(n) if (1..=choices.len()).contains(&n) => Ok(choices[n - 1].clone()),
+            _ if choices.iter().any(|c| c == s) => Ok(s.to_owned()),
+            _ => Err(format!("'{s}' is not on the list")),
+        })
+        .collect()
+}
+
+struct Ui<'a> {
+    input: &'a mut dyn BufRead,
+    out: &'a mut dyn Write,
+    yes: bool,
+}
+
+impl Ui<'_> {
+    fn say(&mut self, line: impl AsRef<str>) {
+        let _ = writeln!(self.out, "{}", line.as_ref());
+    }
+
+    /// `None` when there is no answer (input closed or unreadable).
+    fn ask(&mut self, question: &str) -> Option<String> {
+        let _ = write!(self.out, "{question} ");
+        let _ = self.out.flush();
+        let mut line = String::new();
+        match self.input.read_line(&mut line) {
+            Ok(n) if n > 0 => Some(line.trim().to_owned()),
+            _ => None,
+        }
+    }
+
+    /// `default_yes`: what Enter means.
+    fn confirm(&mut self, question: &str, default_yes: bool) -> bool {
+        if self.yes {
+            return true;
+        }
+        let hint = if default_yes { "[Y/n]" } else { "[y/N]" };
+        // No answer is never a yes: nothing changes unless someone said so.
+        match self
+            .ask(&format!("{question} {hint}"))
+            .map(|a| a.to_lowercase())
+        {
+            None => false,
+            Some(a) if a.is_empty() => default_yes,
+            Some(a) => a.starts_with('y'),
+        }
+    }
+}
+
+struct App<'a, H: Host, R: Releases> {
+    setup: Setup<H, R>,
+    media: Option<PathBuf>,
+    ui: Ui<'a>,
+}
+
+impl<H: Host, R: Releases> App<'_, H, R> {
+    fn media(&self) -> Result<PathBuf, String> {
+        self.media.clone().ok_or_else(|| {
+            "no install media: run the setup.exe from the LyfeOS pack, or use --from <folder>"
+                .into()
+        })
+    }
+
+    /// The media's catalogue, else the one installed with Setup.
+    fn catalogue(&self) -> Result<Catalogue, SetupError> {
+        match &self.media {
+            Some(m) => self.setup.load_catalogue(m),
+            None => self.setup.load_installed_catalogue(),
+        }
+    }
+
+    fn components(&self) -> Result<Vec<String>, SetupError> {
+        Ok(self
+            .setup
+            .installed()?
+            .into_iter()
+            .map(|i| i.name)
+            .filter(|n| !n.contains('.'))
+            .collect())
+    }
+
+    fn run(&mut self, args: &Args) -> Result<bool, String> {
+        let s = |e: SetupError| e.to_string();
+        // Always tidy up after an interruption first, then offer to finish.
+        let report = self.setup.recover();
+        for p in &report.problems {
+            self.ui.say(format!("Could not tidy up: {p}"));
+        }
+        if !report.interrupted.is_empty() {
+            self.ui.say(format!(
+                "Setup was interrupted last time while installing {}. What it had written is removed.",
+                report.interrupted.join(", ")
+            ));
+            if self.media.is_some() && self.ui.confirm("Finish installing now?", true) {
+                let ids: Vec<&str> = report.interrupted.iter().map(|s| s.as_str()).collect();
+                let cat = self.catalogue().map_err(s)?;
+                let plan = self
+                    .setup
+                    .plan_install(&cat, &self.media()?, &ids)
+                    .map_err(s)?;
+                if !self.go(&plan)? {
+                    return Ok(false);
+                }
+            }
+        }
+
+        match args.command.as_str() {
+            "help" => {
+                self.ui.say(HELP);
+                Ok(true)
+            }
+            "list" => {
+                let cat = self.catalogue().map_err(s)?;
+                let installed = self.components().map_err(s)?;
+                for c in &cat.components {
+                    let mark = if installed.contains(&c.id) {
+                        "installed"
+                    } else {
+                        ""
+                    };
+                    self.ui.say(format!("  {:<12} {:<20} {mark}", c.id, c.name));
+                }
+                Ok(true)
+            }
+            "install" | "modify" if self.media.is_none() && args.apps.is_empty() => {
+                // Opened from the Start menu or Apps & Features: no media here.
+                self.ui.say(HELP);
+                self.ui
+                    .say("\nTo add apps, run setup.exe from the LyfeOS pack.");
+                Ok(true)
+            }
+            "install" | "modify" => {
+                let media = self.media()?;
+                let cat = self.setup.load_catalogue(&media).map_err(s)?;
+                let mut apps = args.apps.clone();
+                if apps.is_empty() {
+                    let installed = self.components().map_err(s)?;
+                    let choices: Vec<String> = cat
+                        .components
+                        .iter()
+                        .filter(|c| c.id != CORE && !installed.contains(&c.id))
+                        .map(|c| c.id.clone())
+                        .collect();
+                    if choices.is_empty() {
+                        self.ui
+                            .say("Everything on this media is already installed.");
+                        return Ok(true);
+                    }
+                    if !self.ui.yes {
+                        self.ui.say("Which apps? Everything they need comes along.");
+                        for (i, id) in choices.iter().enumerate() {
+                            let name = &cat.get(id).expect("listed").name;
+                            self.ui.say(format!("  {}. {name}", i + 1));
+                        }
+                    }
+                    let answer = if self.ui.yes {
+                        String::new()
+                    } else {
+                        match self.ui.ask("Numbers or names (Enter = all):") {
+                            Some(a) => a,
+                            None => return Ok(false),
+                        }
+                    };
+                    apps = pick(&answer, &choices)?;
+                }
+                let ids: Vec<&str> = apps.iter().map(|s| s.as_str()).collect();
+                let plan = self.setup.plan_install(&cat, &media, &ids).map_err(s)?;
+                if !self.go(&plan)? {
+                    return Ok(false);
+                }
+                self.offer_launch(&plan, args.launch);
+                Ok(true)
+            }
+            "uninstall" => {
+                let cat = self.catalogue().map_err(s)?;
+                let apps = if args.apps.is_empty() {
+                    self.components().map_err(s)?
+                } else {
+                    args.apps.clone()
+                };
+                let ids: Vec<&str> = apps.iter().map(|s| s.as_str()).collect();
+                let plan = self
+                    .setup
+                    .plan_uninstall(&cat, &ids, args.remove_folder)
+                    .map_err(s)?;
+                let kept = self.setup.kept_files(&plan);
+                if !kept.is_empty() {
+                    self.ui.say(if args.remove_folder {
+                        "These will be deleted too:"
+                    } else {
+                        "These stay (add --remove-folder to delete them too):"
+                    });
+                    for k in kept {
+                        self.ui.say(format!("  {}", k.display()));
+                    }
+                }
+                self.go(&plan)
+            }
+            "features" => {
+                let cat = self.catalogue().map_err(s)?;
+                let on: Vec<&str> = args.on.iter().map(|s| s.as_str()).collect();
+                let off: Vec<&str> = args.off.iter().map(|s| s.as_str()).collect();
+                if on.is_empty() && off.is_empty() {
+                    let c = cat
+                        .get(&args.apps[0])
+                        .ok_or_else(|| format!("unknown app {}", args.apps[0]))?;
+                    let enabled: Vec<String> = self
+                        .setup
+                        .installed()
+                        .map_err(s)?
+                        .into_iter()
+                        .map(|i| i.name)
+                        .collect();
+                    for f in &c.features {
+                        let on = enabled.contains(&format!("{}.{}", c.id, f.id));
+                        self.ui.say(format!(
+                            "  {:<14} {:<30} {}",
+                            f.id,
+                            f.label,
+                            if on { "on" } else { "off" }
+                        ));
+                    }
+                    return Ok(true);
+                }
+                let plan = self
+                    .setup
+                    .plan_features(&cat, &args.apps[0], &on, &off)
+                    .map_err(s)?;
+                self.go(&plan)
+            }
+            "repair" => {
+                let media = self.media()?;
+                let cat = self.setup.load_catalogue(&media).map_err(s)?;
+                let ids: Vec<&str> = args.apps.iter().map(|s| s.as_str()).collect();
+                let plan = self.setup.plan_repair(&cat, &media, &ids).map_err(s)?;
+                if plan.units.is_empty() {
+                    self.ui.say("Nothing is damaged.");
+                    return Ok(true);
+                }
+                self.go(&plan)
+            }
+            "check" => {
+                let cat = self.catalogue().ok();
+                let found = self.setup.check(cat.as_ref()).map_err(s)?;
+                if found.is_empty() {
+                    self.ui.say("All clear: nothing odd found.");
+                    return Ok(true);
+                }
+                for f in &found {
+                    self.ui.say(format!("  {}", f.describe()));
+                }
+                if found.iter().any(|f| matches!(f, Finding::Broken(_))) {
+                    self.ui.say("Run `setup repair` to fix damaged apps.");
+                }
+                let fixable = found.iter().filter(|f| f.fixable()).count();
+                if fixable == 0 {
+                    return Ok(true);
+                }
+                let question = format!(
+                    "Tidy up the {fixable} leftover item(s) above? Your files are not touched."
+                );
+                if !(args.clean || self.ui.confirm(&question, false)) {
+                    return Ok(true);
+                }
+                let problems = self.setup.clean(&found, cat.as_ref()).map_err(s)?;
+                for p in &problems {
+                    self.ui.say(format!("  {p}"));
+                }
+                if problems.is_empty() {
+                    self.ui.say("Tidied up.");
+                }
+                Ok(problems.is_empty())
+            }
+            other => Err(format!("unknown command {other}; try setup --help")),
+        }
+    }
+
+    /// Shows the plan, asks once, applies it with a progress bar, reports.
+    fn go(&mut self, plan: &Plan) -> Result<bool, String> {
+        if plan.units.is_empty() {
+            self.ui.say("Nothing to do.");
+            return Ok(true);
+        }
+        self.ui.say("Setup will:");
+        for line in plan.describe() {
+            self.ui.say(format!("  {line}"));
+        }
+        if plan.bytes > 0 {
+            self.ui.say(format!(
+                "Needs {} of disk space. No admin rights needed.",
+                human_size(plan.bytes)
+            ));
+        }
+        if !self.ui.confirm("Go ahead?", true) {
+            self.ui.say("Nothing was changed.");
+            return Ok(false);
+        }
+        CANCEL.store(false, Ordering::SeqCst);
+        APPLYING.store(true, Ordering::SeqCst);
+        let hash = plan.hash();
+        let report = self
+            .setup
+            .apply_with(plan, &hash, &mut |p| {
+                let verb = match p.phase {
+                    Phase::Installing => "Installing",
+                    Phase::Removing => "Removing",
+                    Phase::RollingBack => "Undoing",
+                };
+                let filled = p.done * 24 / p.total.max(1);
+                eprint!(
+                    "\r[{}{}] {:>3}%  {verb} {:<30}",
+                    "#".repeat(filled),
+                    ".".repeat(24 - filled),
+                    p.done * 100 / p.total.max(1),
+                    p.unit
+                );
+                !CANCEL.load(Ordering::SeqCst)
+            })
+            .map_err(|e| e.to_string());
+        APPLYING.store(false, Ordering::SeqCst);
+        let report = report?;
+        eprintln!();
+        self.result(&report);
+        Ok(report.ok())
+    }
+
+    fn result(&mut self, report: &Report) {
+        if report.cancelled {
+            self.ui
+                .say("Cancelled. Everything Setup had written is removed.");
+        } else if report.ok() {
+            self.ui.say("Done.");
+        } else {
+            if !report.rolled_back.is_empty() {
+                self.ui
+                    .say("That did not work, so Setup put everything back as it was.");
+            }
+            for p in &report.problems {
+                self.ui.say(format!("  {p}"));
+            }
+            self.ui
+                .say("Run `setup check` to see what is left, or try again.");
+        }
+    }
+
+    fn offer_launch(&mut self, plan: &Plan, launch: bool) {
+        let Some(entry) = plan
+            .units
+            .iter()
+            .rev()
+            .find(|u| u.name != CORE && u.entry.is_some())
+        else {
+            return;
+        };
+        let ask = || format!("Open {} now?", entry.display);
+        if launch || (!self.ui.yes && self.ui.confirm(&ask(), true)) {
+            let exe = entry.entry.clone().expect("checked");
+            if let Err(e) = std::process::Command::new(&exe).spawn() {
+                self.ui
+                    .say(format!("Could not open {}: {e}", entry.display));
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn main() -> std::process::ExitCode {
+    match windows_main() {
+        Ok(true) => std::process::ExitCode::SUCCESS,
+        Ok(false) => std::process::ExitCode::FAILURE,
+        Err(e) => {
+            eprintln!("Setup: {e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(windows)]
+fn windows_main() -> Result<bool, String> {
+    use setup::{Paths, SystemHost, UpdaterReleases};
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::process::CommandExt;
+    use windows::core::BOOL;
+    use windows::Win32::System::Console::{
+        GetConsoleProcessList, SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_C_EVENT,
+    };
+
+    let args = parse(std::env::args().skip(1))?;
+    let paths = Paths::for_current_user().ok_or("LOCALAPPDATA or APPDATA is not set")?;
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+
+    // Removing or repairing Setup replaces its own running exe: continue from
+    // a %TEMP% copy that deletes itself when done.
+    if me.starts_with(&paths.root)
+        && !args.temp_copy
+        && matches!(args.command.as_str(), "uninstall" | "repair" | "modify")
+    {
+        let copy = std::env::temp_dir().join(format!("LyfeOS-Setup-{}.exe", std::process::id()));
+        std::fs::copy(&me, &copy).map_err(|e| e.to_string())?;
+        std::process::Command::new(&copy)
+            .args(std::env::args_os().skip(1))
+            .arg("--temp-copy")
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(true);
+    }
+
+    // One Setup at a time. The lock file deletes itself when Setup exits.
+    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    let _lock = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+        .open(std::env::temp_dir().join("LyfeOS-Setup.lock"))
+        .map_err(|_| "Setup is already running in another window.")?;
+
+    unsafe extern "system" fn on_ctrl(event: u32) -> BOOL {
+        let cancel =
+            (event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT) && APPLYING.load(Ordering::SeqCst);
+        if cancel {
+            CANCEL.store(true, Ordering::SeqCst);
+        }
+        // Otherwise (at a question, or closing the window) Setup ends as
+        // usual; the next start tidies up anything half done.
+        cancel.into()
+    }
+    unsafe { SetConsoleCtrlHandler(Some(on_ctrl), true) }.map_err(|e| e.to_string())?;
+
+    let key = option_env!("LYFEOS_RELEASE_KEY")
+        .ok_or("this setup.exe was built without the release key (see docs/setup/PACK.md)")?;
+    let key: [u8; 32] = hex::decode(key)
+        .ok()
+        .and_then(|k| k.try_into().ok())
+        .ok_or("LYFEOS_RELEASE_KEY must be 64 hex digits")?;
+    let key = ed25519_dalek::VerifyingKey::from_bytes(&key).map_err(|e| e.to_string())?;
+
+    let beside = me.parent().map(PathBuf::from);
+    let media = args.from.clone().or_else(|| {
+        beside
+            .filter(|d| !d.starts_with(&paths.root) && d.join(CORE).join("release.json").is_file())
+    });
+    let stdin = std::io::stdin();
+    let mut input = stdin.lock();
+    let mut out = std::io::stdout();
+    let mut app = App {
+        setup: Setup::new(SystemHost, UpdaterReleases::new(key), paths),
+        media,
+        ui: Ui {
+            input: &mut input,
+            out: &mut out,
+            yes: args.yes,
+        },
+    };
+    let result = app.run(&args);
+    if args.temp_copy {
+        // shortcut: a hidden cmd waits ~2 s then deletes this copy; if that
+        // fails the file stays in %TEMP%, which Windows Storage Sense clears.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = std::process::Command::new("cmd.exe")
+            .raw_arg(format!(
+                "/d /c ping -n 3 127.0.0.1 >nul & del /f /q \"{}\"",
+                me.display()
+            ))
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+    }
+    let mut ids = [0u32; 4];
+    if !args.yes && unsafe { GetConsoleProcessList(&mut ids) } == 1 {
+        // The window is ours alone (opened from Apps & Features or Explorer):
+        // keep it open so the result can be read.
+        let _ = app.ui.ask("Press Enter to close.");
+    }
+    result
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("setup.exe runs on Windows.");
+    std::process::exit(1);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(s: &str) -> Args {
+        parse(s.split_whitespace().map(String::from)).unwrap()
+    }
+
+    #[test]
+    fn parses_commands_and_options() {
+        assert_eq!(p("").command, "install");
+        let a = p("uninstall explorer search --remove-folder -y");
+        assert_eq!(
+            (a.command.as_str(), a.apps.len(), a.remove_folder, a.yes),
+            ("uninstall", 2, true, true)
+        );
+        let a = p("features explorer --on open-with startup --off context-menu");
+        assert_eq!((a.on.len(), a.off), (2, vec!["context-menu".to_string()]));
+        assert_eq!(
+            p("install --from D:\\pack").from,
+            Some(PathBuf::from("D:\\pack"))
+        );
+        // A component called "list" after the command is an app, not a command.
+        assert_eq!(p("install list").apps, ["list"]);
+        assert!(parse(["--bogus".to_string()]).is_err());
+        assert!(parse(["features".to_string()]).is_err());
+    }
+
+    #[test]
+    fn no_answer_is_never_a_yes() {
+        let (mut input, mut out) = (&b""[..], Vec::new());
+        let mut ui = Ui {
+            input: &mut input,
+            out: &mut out,
+            yes: false,
+        };
+        assert!(!ui.confirm("Go ahead?", true));
+        let (mut input, mut out) = (&b"\n"[..], Vec::new());
+        let mut ui = Ui {
+            input: &mut input,
+            out: &mut out,
+            yes: false,
+        };
+        assert!(ui.confirm("Go ahead?", true));
+    }
+
+    #[test]
+    fn picker_takes_numbers_names_or_enter() {
+        let c: Vec<String> = ["storage", "explorer"].map(String::from).into();
+        assert_eq!(pick("", &c).unwrap(), c);
+        assert_eq!(pick("2", &c).unwrap(), ["explorer"]);
+        assert_eq!(pick("storage, 2", &c).unwrap(), c);
+        assert!(pick("3", &c).is_err());
+        assert!(pick("search", &c).is_err());
+    }
+}

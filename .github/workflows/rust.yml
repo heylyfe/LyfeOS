@@ -135,7 +135,9 @@ jobs:
               {"name": "Cross-crate smoke test", "path": "tests/cross-crate-smoke"},
               {"name": "Notifications", "path": "apps/notifications"},
               {"name": "Setup", "path": "apps/setup"},
-              {"name": "Setup launcher", "path": "apps/setup/launcher"}
+              {"name": "Setup launcher", "path": "apps/setup/launcher"},
+              {"name": "Setup command", "path": "apps/setup/cli"},
+              {"name": "Setup pack builder", "path": "apps/setup/pack"}
             ]
         run: |
           set -euo pipefail

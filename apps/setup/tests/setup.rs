@@ -99,6 +99,10 @@ fn fixture() -> (Setup<FakeHost, TestReleases>, Catalogue) {
     OsRng.fill_bytes(&mut secret);
     let key = SigningKey::from_bytes(&secret);
     let mut host = FakeHost::default();
+    // Always there on Windows; the `Programs` folders below them may not be.
+    host.create_dir_all(Path::new("/u/Local")).unwrap();
+    host.create_dir_all(Path::new("/u/Roaming/Start Menu"))
+        .unwrap();
     add_release(
         &mut host,
         &key,
@@ -560,32 +564,131 @@ fn missing_launcher_is_refused() {
 }
 
 #[test]
-fn never_adopts_a_folder_it_did_not_create() {
+fn files_people_add_are_kept_unless_they_ask() {
     let (mut setup, cat) = fixture();
     let app = paths().app_root("storage");
     let theirs = app.join("my-build/storage.exe");
     setup.host.write_new(&theirs, b"own build").unwrap();
-    let err = setup
-        .plan_install(&cat, &bundle(), &["storage"])
-        .unwrap_err();
-    assert!(matches!(err, SetupError::Unsafe(_)), "{err}");
-
-    // Appearing between plan and apply: refused there too, and left alone.
-    setup.host.remove_tree(&app).unwrap();
-    let plan = setup.plan_install(&cat, &bundle(), &["storage"]).unwrap();
-    setup.host.write_new(&theirs, b"own build").unwrap();
-    let report = setup.apply(&plan, &plan.hash()).unwrap();
-    assert!(!report.ok());
-    assert_eq!(setup.host.read(&theirs).unwrap(), b"own build");
-    assert!(setup.installed().unwrap().is_empty());
-
-    // Only data kept from an earlier uninstall is fine.
-    setup.host.remove_tree(&app).unwrap();
+    // Their files do not block an install, and survive the uninstall.
+    assert!(install(&mut setup, &cat, &["storage"]).ok());
     setup
         .host
         .write_new(&app.join("data/notes.txt"), b"mine")
         .unwrap();
+    let plan = setup.plan_uninstall(&cat, &["storage"], false).unwrap();
+    assert_eq!(
+        setup.kept_files(&plan),
+        [app.join("data"), app.join("my-build")]
+    );
+    assert!(setup.apply(&plan, &plan.hash()).unwrap().ok());
+    assert_eq!(setup.host.read(&theirs).unwrap(), b"own build");
+    assert_eq!(setup.host.list_dir(&app).unwrap(), ["data", "my-build"]);
+
+    // Reinstall over them, then remove the folder with everything in it.
     assert!(install(&mut setup, &cat, &["storage"]).ok());
+    let plan = setup.plan_uninstall(&cat, &["storage"], true).unwrap();
+    assert!(plan.describe()[0].contains("everything in it"));
+    assert!(setup.apply(&plan, &plan.hash()).unwrap().ok());
+    assert!(!setup.host.exists(&app));
+
+    // Files of ours left from an earlier install are refused, never adopted.
+    setup
+        .host
+        .write_new(&app.join("releases/old/release.json"), b"?")
+        .unwrap();
+    let err = setup
+        .plan_install(&cat, &bundle(), &["storage"])
+        .unwrap_err();
+    assert!(matches!(err, SetupError::Unsafe(_)), "{err}");
+    // Appearing between plan and apply: refused there too, and left alone.
+    setup.host.remove_tree(&app).unwrap();
+    let plan = setup.plan_install(&cat, &bundle(), &["storage"]).unwrap();
+    setup
+        .host
+        .write_new(&app.join("releases/old/release.json"), b"?")
+        .unwrap();
+    let report = setup.apply(&plan, &plan.hash()).unwrap();
+    assert!(!report.ok());
+    assert_eq!(
+        setup
+            .host
+            .read(&app.join("releases/old/release.json"))
+            .unwrap(),
+        b"?"
+    );
+    assert_eq!(names(&setup), ["setup"]);
+}
+
+type Snapshot = (Vec<PathBuf>, Vec<PathBuf>, Vec<(String, Vec<String>)>);
+
+/// Every file, folder and registry value, to diff before and after.
+fn snapshot(host: &FakeHost) -> Snapshot {
+    (
+        host.files.keys().cloned().collect(),
+        host.dirs.iter().cloned().collect(),
+        host.registry
+            .iter()
+            .map(|(k, v)| (k.clone(), v.keys().cloned().collect()))
+            .collect(),
+    )
+}
+
+#[test]
+fn leftovers_check_install_and_uninstall_leave_nothing() {
+    let (mut setup, cat) = fixture();
+    // Values that were there before us must survive.
+    let run = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+    setup
+        .host
+        .reg_set(run, "Other", &RegValue::Sz("x".into()))
+        .unwrap();
+    let before = snapshot(&setup.host);
+
+    // Full install, every feature, an update and Updater temp files, then remove all.
+    assert!(install(&mut setup, &cat, &["explorer", "search"]).ok());
+    for (c, f) in [
+        ("explorer", "open-with"),
+        ("explorer", "context-menu"),
+        ("explorer", "startup"),
+    ] {
+        if let Ok(plan) = setup.plan_features(&cat, c, &[f], &[]) {
+            assert!(setup.apply(&plan, &plan.hash()).unwrap().ok());
+        }
+    }
+    let app = paths().app_root("explorer");
+    for leftover in [
+        "releases/abc/payload/bin/explorer.exe",
+        "staging/x/part",
+        ".current-1-2.tmp",
+    ] {
+        setup.host.write_new(&app.join(leftover), b"u").unwrap();
+    }
+    let all = names(&setup);
+    let all: Vec<&str> = all
+        .iter()
+        .map(|n| n.as_str())
+        .filter(|n| !n.contains('.'))
+        .collect();
+    let plan = setup.plan_uninstall(&cat, &all, false).unwrap();
+    assert!(setup.apply(&plan, &plan.hash()).unwrap().ok());
+    assert_eq!(snapshot(&setup.host), before);
+
+    // Failed install (disk full) and cancelled install: same.
+    let plan = setup.plan_install(&cat, &bundle(), &["explorer"]).unwrap();
+    setup.host.disk_budget = Some(plan.bytes / 2);
+    assert!(!setup.apply(&plan, &plan.hash()).unwrap().ok());
+    setup.host.disk_budget = None;
+    assert_eq!(snapshot(&setup.host), before);
+    for stop_at in [1, 5, 12] {
+        let plan = setup.plan_install(&cat, &bundle(), &["explorer"]).unwrap();
+        let report = setup
+            .apply_with(&plan, &plan.hash(), &mut |p| {
+                p.phase != Phase::Installing || p.done < stop_at
+            })
+            .unwrap();
+        assert!(report.cancelled && report.problems.is_empty(), "{report:?}");
+        assert_eq!(snapshot(&setup.host), before, "cancelled at step {stop_at}");
+    }
 }
 
 #[test]
@@ -763,6 +866,7 @@ fn plans_outside_the_user_area_are_refused() {
         let plan = Plan {
             units: vec![Unit {
                 name: "x".into(),
+                display: "X".into(),
                 op: Op::Install,
                 version: "1".into(),
                 actions: vec![action],
@@ -832,4 +936,331 @@ fn windows_smoke() {
     assert!(!paths.root.exists());
     assert!(!paths.start_menu.exists());
     assert!(!setup.host.reg_key_exists(UNINSTALL).unwrap());
+}
+
+#[test]
+fn review_screen_and_progress_speak_plainly() {
+    let (mut setup, cat) = fixture();
+    let plan = setup.plan_install(&cat, &bundle(), &["storage"]).unwrap();
+    let lines = plan.describe();
+    assert_eq!(lines.len(), 2);
+    assert!(lines[1].starts_with("Install Storage 1.0.0 ("), "{lines:?}");
+    assert!(
+        lines[1].ends_with("files, Start menu shortcut)"),
+        "{lines:?}"
+    );
+
+    let mut seen = Vec::new();
+    let report = setup
+        .apply_with(&plan, &plan.hash(), &mut |p| {
+            seen.push(p.clone());
+            true
+        })
+        .unwrap();
+    assert!(report.ok());
+    let total: usize = plan.units.iter().map(|u| u.actions.len()).sum();
+    assert_eq!(seen.len(), total);
+    assert!(seen.windows(2).all(|w| w[0].done < w[1].done));
+    assert_eq!(seen.last().unwrap().done, total);
+    assert_eq!(seen[0].phase, Phase::Installing);
+
+    let plan = setup.plan_uninstall(&cat, &["storage"], false).unwrap();
+    assert_eq!(
+        plan.describe(),
+        ["Remove Storage 1.0.0 (your data and files you added are kept)"]
+    );
+    let err = SetupError::NotEnoughSpace {
+        needed: 5 << 20,
+        available: 1 << 20,
+    };
+    assert_eq!(
+        err.to_string(),
+        "not enough disk space: needs 5.0 MB, only 1.0 MB free"
+    );
+}
+
+#[test]
+fn failed_install_reports_rollback_progress() {
+    let (mut setup, cat) = fixture();
+    let plan = setup.plan_install(&cat, &bundle(), &["storage"]).unwrap();
+    setup.host.disk_budget = Some(plan.bytes - 1);
+    let mut phases = Vec::new();
+    setup
+        .apply_with(&plan, &plan.hash(), &mut |p| {
+            phases.push(p.phase);
+            true
+        })
+        .unwrap();
+    assert!(phases.contains(&Phase::RollingBack));
+    assert_clean(&setup.host);
+}
+
+#[test]
+fn interrupted_install_can_be_finished() {
+    let (mut setup, cat) = fixture();
+    setup.host.crash_after_writes = Some(6);
+    install(&mut setup, &cat, &["explorer"]);
+    setup.host.crashed = false;
+    setup.host.crash_after_writes = None;
+    let report = setup.recover();
+    assert!(report.ok(), "{report:?}");
+    assert!(!report.interrupted.is_empty(), "{report:?}");
+    let ids: Vec<&str> = report.interrupted.iter().map(String::as_str).collect();
+    assert!(install(&mut setup, &cat, &ids).ok());
+    assert!(names(&setup).contains(&"explorer".to_owned()) || ids.contains(&"setup"));
+    // An interrupted removal is finished, not offered for reinstall.
+    assert!(install(&mut setup, &cat, &["explorer"]).ok());
+    let plan = setup.plan_uninstall(&cat, &["explorer"], false).unwrap();
+    setup.host.crash_after_writes = Some(2);
+    setup.apply(&plan, &plan.hash()).unwrap();
+    setup.host.crashed = false;
+    setup.host.crash_after_writes = None;
+    let report = setup.recover();
+    assert!(report.ok() && report.interrupted.is_empty(), "{report:?}");
+}
+
+#[test]
+fn verify_and_repair_restore_damage_and_keep_data() {
+    let (mut setup, cat) = fixture();
+    assert!(install(&mut setup, &cat, &["explorer"]).ok());
+    let plan = setup
+        .plan_features(&cat, "explorer", &["startup"], &[])
+        .unwrap();
+    assert!(setup.apply(&plan, &plan.hash()).unwrap().ok());
+    assert!(setup.verify().unwrap().is_empty());
+
+    // An update by the Updater (new current.json) is not damage.
+    let app = paths().app_root("explorer");
+    setup.host.files.insert(
+        app.join("current.json"),
+        b"{\"format\":\"app-current-v1\",\"release\":\"x\"}".to_vec(),
+    );
+    assert!(setup.verify().unwrap().is_empty());
+    setup.host.files.remove(&app.join("current.json"));
+    let original = install_current(&mut setup, &cat);
+
+    // Damage: launcher deleted, startup value removed, shortcut gone.
+    setup.host.files.remove(&app.join("launch.exe"));
+    setup.host.registry.clear();
+    setup
+        .host
+        .files
+        .remove(&paths().start_menu.join("Explorer.lnk"));
+    setup
+        .host
+        .write_new(&app.join("data/notes.txt"), b"mine")
+        .unwrap();
+    let broken: Vec<String> = setup
+        .verify()
+        .unwrap()
+        .into_iter()
+        .map(|b| b.name)
+        .collect();
+    assert_eq!(broken, ["explorer", "explorer.startup", "setup"]);
+
+    let plan = setup.plan_repair(&cat, &bundle(), &[]).unwrap();
+    let report = setup.apply(&plan, &plan.hash()).unwrap();
+    assert!(report.ok(), "{report:?}");
+    assert!(setup.verify().unwrap().is_empty());
+    assert_eq!(
+        setup.host.read(&app.join("data/notes.txt")).unwrap(),
+        b"mine"
+    );
+    assert_eq!(
+        setup.host.read(&app.join("current.json")).unwrap(),
+        original
+    );
+    assert!(names(&setup).contains(&"explorer.startup".to_owned()));
+}
+
+/// Puts back the pointer the test removed and returns it.
+fn install_current(setup: &mut Setup<FakeHost, TestReleases>, cat: &Catalogue) -> Vec<u8> {
+    let _ = cat;
+    let app = paths().app_root("explorer");
+    let rel = setup
+        .host
+        .list_dir(&app.join("releases"))
+        .unwrap()
+        .remove(0);
+    let pointer = format!("{{\"format\":\"app-current-v1\",\"release\":\"{rel}\"}}").into_bytes();
+    setup
+        .host
+        .files
+        .insert(app.join("current.json"), pointer.clone());
+    pointer
+}
+
+#[test]
+fn uninstall_works_without_install_media() {
+    let (mut setup, cat) = fixture();
+    assert!(install(&mut setup, &cat, &["explorer"]).ok());
+    setup.host.remove_tree(&bundle()).unwrap();
+    let installed = setup.load_installed_catalogue().unwrap();
+    assert_eq!(installed, cat);
+    let plan = setup
+        .plan_uninstall(&installed, &["setup", "storage", "explorer"], true)
+        .unwrap();
+    assert!(setup.apply(&plan, &plan.hash()).unwrap().ok());
+    assert_clean(&setup.host);
+}
+
+#[test]
+fn missing_media_file_is_caught_before_writing() {
+    let (mut setup, cat) = fixture();
+    setup
+        .host
+        .files
+        .remove(&bundle().join("explorer/payload/res/icons.dat"));
+    let err = setup
+        .plan_install(&cat, &bundle(), &["explorer"])
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("missing from the install media"),
+        "{err}"
+    );
+    assert!(!setup.host.exists(&paths().root));
+}
+
+#[test]
+fn checker_reports_and_cleans_only_confirmed_leftovers() {
+    let (mut setup, cat) = fixture();
+    assert!(install(&mut setup, &cat, &["storage"]).ok());
+    let root = paths().root;
+    let run = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+    let zip = "Software\\Classes\\.zip\\OpenWithProgids";
+    let sz = |s: &str| RegValue::Sz(s.into());
+    let h = &mut setup.host;
+    // Leftovers of an Explorer that is no longer installed.
+    h.write_new(&root.join("explorer/current.json"), b"{}")
+        .unwrap();
+    h.write_new(&root.join("explorer/releases/a/release.json"), b"{}")
+        .unwrap();
+    h.write_new(&root.join("explorer/notes.txt"), b"mine")
+        .unwrap();
+    h.write_new(&paths().start_menu.join("Explorer.lnk"), b"lnk")
+        .unwrap();
+    h.reg_set(run, "LyfeOS.explorer.startup", &sz("x")).unwrap();
+    h.reg_set(run, "Other", &sz("y")).unwrap();
+    h.reg_set(zip, "LyfeOS.explorer", &sz("")).unwrap();
+    h.reg_set(zip, "Other.App", &sz("")).unwrap();
+    let verb = "Software\\Classes\\Directory\\shell\\LyfeOS.explorer.context-menu";
+    h.reg_set(&format!("{verb}\\command"), "", &sz("x"))
+        .unwrap();
+    // Installed Storage: an unfinished update download and damage.
+    h.write_new(&root.join("storage/staging/x/part"), b"u")
+        .unwrap();
+    h.remove_file(&root.join("storage/launch.json")).unwrap();
+    h.write_new(&root.join("readme.txt"), b"mine").unwrap();
+
+    let found = setup.check(Some(&cat)).unwrap();
+    let has = |f: &Finding| found.contains(f);
+    assert!(has(&Finding::LeftoverFile(
+        root.join("explorer/current.json")
+    )));
+    assert!(has(&Finding::LeftoverFile(root.join("explorer/releases"))));
+    assert!(has(&Finding::LeftoverFile(
+        paths().start_menu.join("Explorer.lnk")
+    )));
+    assert!(has(&Finding::UserFiles(root.join("explorer/notes.txt"))));
+    assert!(has(&Finding::UserFiles(root.join("readme.txt"))));
+    assert!(has(&Finding::UpdaterTemp(root.join("storage/staging"))));
+    assert!(found
+        .iter()
+        .any(|f| matches!(f, Finding::Broken(b) if b.name == "storage")));
+    let regs: Vec<_> = found
+        .iter()
+        .filter_map(|f| match f {
+            Finding::LeftoverRegistry { key, name } => Some((key.as_str(), name.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(regs.len(), 3, "{regs:?}");
+    assert!(found.iter().all(|f| !f.describe().is_empty()));
+    // Report-only: nothing changed yet.
+    assert!(setup.host.exists(&root.join("explorer/current.json")));
+
+    // Something new after the user looked is not touched.
+    setup
+        .host
+        .write_new(&root.join("search/current.json"), b"{}")
+        .unwrap();
+    let problems = setup.clean(&found, Some(&cat)).unwrap();
+    assert!(problems.is_empty(), "{problems:?}");
+    let h = &setup.host;
+    assert_eq!(h.list_dir(&root.join("explorer")).unwrap(), ["notes.txt"]);
+    assert!(!h.exists(&paths().start_menu.join("Explorer.lnk")));
+    assert!(h.exists(&root.join("search/current.json")));
+    assert!(h.exists(&root.join("storage/staging/x/part")));
+    assert_eq!(h.reg_get(run, "LyfeOS.explorer.startup").unwrap(), None);
+    assert_eq!(h.reg_get(run, "Other").unwrap(), Some(sz("y")));
+    assert_eq!(h.reg_get(zip, "Other.App").unwrap(), Some(sz("")));
+    assert!(!h.reg_key_exists(verb).unwrap());
+
+    // Repair fixes the damage; the checker is then down to the user's files.
+    let plan = setup.plan_repair(&cat, &bundle(), &[]).unwrap();
+    assert!(setup.apply(&plan, &plan.hash()).unwrap().ok());
+    assert_eq!(
+        setup.check(Some(&cat)).unwrap(),
+        [
+            // Appeared after the user looked: reported now, cleaned next time.
+            Finding::LeftoverFile(root.join("search/current.json")),
+            Finding::UserFiles(root.join("explorer/notes.txt")),
+            Finding::UserFiles(root.join("readme.txt")),
+        ]
+    );
+}
+
+#[test]
+fn checker_regressions_data_orphan_setup_folder_and_interruptions() {
+    let (mut setup, cat) = fixture();
+    let before = snapshot(&setup.host);
+    // An installed app's own data folder is normal: all clear.
+    assert!(install(&mut setup, &cat, &["storage"]).ok());
+    let data = paths().app_root("storage").join("data/notes.txt");
+    setup.host.write_new(&data, b"mine").unwrap();
+    assert_eq!(setup.check(Some(&cat)).unwrap(), []);
+    setup.host.remove_file(&data).unwrap();
+    setup
+        .host
+        .remove_dir_if_empty(data.parent().unwrap())
+        .unwrap();
+
+    // Power lost mid-install of Search: the checker offers to finish the
+    // tidy-up, and cleaning leaves exactly what was there before Search.
+    let installed = snapshot(&setup.host);
+    let plan = setup.plan_install(&cat, &bundle(), &["search"]).unwrap();
+    setup.host.crash_after_writes = Some(2);
+    let _ = setup.apply(&plan, &plan.hash());
+    setup.host.crashed = false;
+    setup.host.crash_after_writes = None;
+    let found = setup.check(Some(&cat)).unwrap();
+    assert!(
+        found.contains(&Finding::Interrupted("search".into())),
+        "{found:?}"
+    );
+    assert_eq!(
+        setup.clean(&found, Some(&cat)).unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(snapshot(&setup.host), installed);
+
+    // A `.setup` folder with no journals (e.g. copied back from a backup)
+    // is a leftover; cleaning it also removes the `Programs` folder we made.
+    let plan = setup
+        .plan_uninstall(&cat, &["setup", "storage"], false)
+        .unwrap();
+    assert!(setup.apply(&plan, &plan.hash()).unwrap().ok());
+    assert_eq!(snapshot(&setup.host), before);
+    let parents = paths().root.join(".setup/parents");
+    setup
+        .host
+        .append_line(&parents, "/u/Local/Programs")
+        .unwrap();
+    let found = setup.check(Some(&cat)).unwrap();
+    assert_eq!(found, [Finding::LeftoverFile(paths().root.join(".setup"))]);
+    assert_eq!(
+        setup.clean(&found, Some(&cat)).unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(snapshot(&setup.host), before);
 }

@@ -1,11 +1,11 @@
-use crate::catalogue::{Catalogue, CORE};
+use crate::catalogue::{Catalogue, Component, CORE};
 use crate::error::SetupError;
 use crate::host::{Host, RegValue};
 use crate::journal::{self, Journal, Record, FORMAT};
 use crate::plan::{
     check_action, feature_actions, uninstall_entry, Action, Op, Paths, Plan, Source, Unit,
 };
-use crate::releases::{ReleaseInfo, Releases};
+use crate::releases::{ReleaseFileInfo, ReleaseInfo, Releases};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -30,11 +30,42 @@ pub struct Report {
     pub rolled_back: Vec<String>,
     /// Anything that differs from the plan. Empty means verified.
     pub problems: Vec<String>,
+    /// `recover` only: components whose install was interrupted and rolled
+    /// back. Offer "Finish installing" with `plan_install` for these.
+    pub interrupted: Vec<String>,
+    /// The user cancelled; the install was rolled back.
+    pub cancelled: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    Installing,
+    Removing,
+    /// Undoing a failed install.
+    RollingBack,
+}
+
+/// Sent after every step, for a progress bar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Progress {
+    pub phase: Phase,
+    /// Display name of the component or feature being worked on.
+    pub unit: String,
+    pub done: usize,
+    pub total: usize,
+}
+
+/// An installed component or feature that no longer matches what was installed.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Broken {
+    pub name: String,
+    pub display: String,
+    pub problems: Vec<String>,
 }
 
 impl Report {
     pub fn ok(&self) -> bool {
-        self.problems.is_empty() && self.rolled_back.is_empty()
+        self.problems.is_empty() && self.rolled_back.is_empty() && !self.cancelled
     }
 }
 
@@ -66,11 +97,15 @@ impl<H: Host, R: Releases> Setup<H, R> {
         }
     }
 
+    fn parents_file(&self) -> PathBuf {
+        self.paths.root.join(".setup").join("parents")
+    }
+
     fn journal_path(&self, name: &str) -> PathBuf {
         self.paths.journals().join(format!("{name}.jsonl"))
     }
 
-    fn journals(&self) -> Result<BTreeMap<String, Journal>, SetupError> {
+    pub(crate) fn journals(&self) -> Result<BTreeMap<String, Journal>, SetupError> {
         let dir = self.paths.journals();
         let mut out = BTreeMap::new();
         if !self.host.exists(&dir) {
@@ -114,11 +149,15 @@ impl<H: Host, R: Releases> Setup<H, R> {
     }
 
     fn release(&self, bundle: &Path, id: &str) -> Result<(Vec<u8>, ReleaseInfo), SetupError> {
+        self.release_at(&bundle.join(id).join("release.json"), id)
+    }
+
+    fn release_at(&self, path: &Path, id: &str) -> Result<(Vec<u8>, ReleaseInfo), SetupError> {
         let err = |message: String| SetupError::Release {
             component: id.to_owned(),
             message,
         };
-        let path = bundle.join(id).join("release.json");
+        let path = path.to_path_buf();
         let bytes = self
             .host
             .read(&path)
@@ -132,7 +171,29 @@ impl<H: Host, R: Releases> Setup<H, R> {
 
     /// Reads `catalogue.json` from the signed `setup` release in `bundle`.
     pub fn load_catalogue(&self, bundle: &Path) -> Result<Catalogue, SetupError> {
-        let (_, info) = self.release(bundle, CORE)?;
+        let dir = bundle.join(CORE);
+        self.catalogue_at(&dir.join("release.json"), &dir.join("payload"))
+    }
+
+    /// Reads the catalogue of the installed Setup (no install media needed),
+    /// for uninstalling from Apps & Features.
+    pub fn load_installed_catalogue(&self) -> Result<Catalogue, SetupError> {
+        let app = self.paths.app_root(CORE);
+        let pointer = self
+            .host
+            .read(&app.join("current.json"))
+            .map_err(|e| io_err(&app.join("current.json"), e))?;
+        let release = serde_json::from_slice::<serde_json::Value>(&pointer)
+            .ok()
+            .and_then(|v| v["release"].as_str().map(str::to_owned))
+            .filter(|r| r.len() == 64 && r.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or_else(|| SetupError::NotInstalled(CORE.to_owned()))?;
+        let dir = app.join("releases").join(release);
+        self.catalogue_at(&dir.join("release.json"), &dir.join("payload"))
+    }
+
+    fn catalogue_at(&self, release: &Path, payload: &Path) -> Result<Catalogue, SetupError> {
+        let (_, info) = self.release_at(release, CORE)?;
         let err = |message: &str| SetupError::Release {
             component: CORE.to_owned(),
             message: message.to_owned(),
@@ -142,7 +203,7 @@ impl<H: Host, R: Releases> Setup<H, R> {
             .iter()
             .find(|f| f.path == "catalogue.json")
             .ok_or_else(|| err("the signed release has no catalogue.json"))?;
-        let path = bundle.join(CORE).join("payload").join("catalogue.json");
+        let path = payload.join("catalogue.json");
         let bytes = self.host.read(&path).map_err(|e| io_err(&path, e))?;
         if bytes.len() as u64 != file.size || sha_hex(&bytes) != file.sha256 {
             return Err(err("catalogue.json does not match the signed release"));
@@ -150,26 +211,27 @@ impl<H: Host, R: Releases> Setup<H, R> {
         Catalogue::from_json(&bytes)
     }
 
-    /// Setup never adopts a folder it did not create: undoing an app root
-    /// empties it. Only a `data` folder kept from an earlier uninstall is allowed.
+    /// Names inside an app folder that Setup or the Updater own. Anything
+    /// else there (`data`, files people added) is kept unless they ask for
+    /// the whole folder to go.
     fn refuse_foreign(&self, app: &Path) -> Result<(), SetupError> {
         if !self.host.exists(app) {
             return Ok(());
         }
-        let foreign: Vec<String> = self
+        let owned: Vec<String> = self
             .host
             .list_dir(app)
             .map_err(|e| io_err(app, e))?
             .into_iter()
-            .filter(|n| n != "data")
+            .filter(|n| owned_name(n))
             .collect();
-        if foreign.is_empty() {
+        if owned.is_empty() {
             Ok(())
         } else {
             Err(SetupError::Unsafe(format!(
-                "{} already holds files Setup did not install ({}); move them first",
+                "{} still holds files from an earlier install ({}); run the checker to tidy them up",
                 app.display(),
-                foreign.join(", ")
+                owned.join(", ")
             )))
         }
     }
@@ -200,118 +262,143 @@ impl<H: Host, R: Releases> Setup<H, R> {
             if installed.contains_key(&c.id) {
                 continue;
             }
-            if c.exe.is_some() && launcher.is_none() {
-                let (_, setup) = self.release(bundle, CORE)?;
-                let file = setup.files.into_iter().find(|f| f.path == LAUNCHER);
-                launcher = Some(file.ok_or_else(|| SetupError::Release {
-                    component: CORE.to_owned(),
-                    message: format!("the signed release has no {LAUNCHER}"),
-                })?);
-            }
-            let (envelope, info) = self.release(bundle, &c.id)?;
-            let app = self.paths.app_root(&c.id);
-            self.refuse_foreign(&app)?;
-            let release_dir = app.join("releases").join(&info.release_id);
-            let payload = release_dir.join("payload");
-            let bundle_payload = bundle.join(&c.id).join("payload");
-            let mut actions = vec![
-                Action::CreateDir {
-                    path: self.paths.root.clone(),
-                },
-                Action::AppRoot { path: app.clone() },
-                Action::WriteFile {
-                    path: release_dir.join("release.json"),
-                    source: Source::Bundle(bundle.join(&c.id).join("release.json")),
-                    size: envelope.len() as u64,
-                    sha256: sha_hex(&envelope),
-                },
-            ];
-            for f in &info.files {
-                actions.push(Action::WriteFile {
-                    path: join_rel(&payload, &f.path),
-                    source: Source::Bundle(join_rel(&bundle_payload, &f.path)),
-                    size: f.size,
-                    sha256: f.sha256.clone(),
-                });
-            }
-            // The Updater's documented activation pointer (docs/updates/DESIGN.md).
-            let pointer = format!(
-                "{{\"format\":\"app-current-v1\",\"release\":\"{}\"}}",
-                info.release_id
-            );
-            actions.push(Action::WriteFile {
-                path: app.join("current.json"),
-                size: pointer.len() as u64,
-                sha256: sha_hex(pointer.as_bytes()),
-                source: Source::Text(pointer),
-            });
-            let entry = match &c.exe {
-                Some(exe) if info.files.iter().any(|f| &f.path == exe) => {
-                    // Stable entry point: shortcuts and verbs keep working after updates.
-                    let file = launcher.as_ref().expect("loaded above");
-                    let config = serde_json::json!({ "exe": exe }).to_string();
-                    actions.push(Action::WriteFile {
-                        path: app.join("launch.exe"),
-                        source: Source::Bundle(join_rel(
-                            &bundle.join(CORE).join("payload"),
-                            LAUNCHER,
-                        )),
-                        size: file.size,
-                        sha256: file.sha256.clone(),
-                    });
-                    actions.push(Action::WriteFile {
-                        path: app.join("launch.json"),
-                        size: config.len() as u64,
-                        sha256: sha_hex(config.as_bytes()),
-                        source: Source::Text(config),
-                    });
-                    Some(app.join("launch.exe"))
-                }
-                Some(exe) => {
-                    return Err(SetupError::Release {
-                        component: c.id.clone(),
-                        message: format!("{exe} is not in the signed release"),
-                    })
-                }
-                None => None,
-            };
-            if let Some(entry) = &entry {
-                actions.push(Action::CreateDir {
-                    path: self.paths.start_menu.clone(),
-                });
-                actions.push(Action::Shortcut {
-                    path: self.paths.start_menu.join(format!("{}.lnk", c.name)),
-                    target: entry.clone(),
-                });
-                if c.id == CORE {
-                    actions.extend(uninstall_entry(&self.paths, &info.version, entry));
-                }
-            }
-            bytes += actions
+            self.refuse_foreign(&self.paths.app_root(&c.id))?;
+            let unit = self.component_unit(c, bundle, &mut launcher)?;
+            bytes += unit
+                .actions
                 .iter()
                 .map(|a| match a {
                     Action::WriteFile { size, .. } => *size,
                     _ => 0,
                 })
                 .sum::<u64>();
-            let mut requires = c.depends.clone();
-            if c.id != CORE {
-                requires.push(CORE.to_owned());
-            }
-            units.push(Unit {
-                name: c.id.clone(),
-                op: Op::Install,
-                version: info.version,
-                actions,
-                entry,
-                requires,
-            });
+            units.push(unit);
         }
         self.check_space(bytes)?;
         Ok(Plan {
             units,
             remove_data: false,
             bytes,
+        })
+    }
+
+    /// The install unit of one component, from its signed release in `bundle`.
+    fn component_unit(
+        &self,
+        c: &Component,
+        bundle: &Path,
+        launcher: &mut Option<ReleaseFileInfo>,
+    ) -> Result<Unit, SetupError> {
+        if c.exe.is_some() && launcher.is_none() {
+            let (_, setup) = self.release(bundle, CORE)?;
+            let file = setup.files.into_iter().find(|f| f.path == LAUNCHER);
+            *launcher = Some(file.ok_or_else(|| SetupError::Release {
+                component: CORE.to_owned(),
+                message: format!("the signed release has no {LAUNCHER}"),
+            })?);
+        }
+        let (envelope, info) = self.release(bundle, &c.id)?;
+        let app = self.paths.app_root(&c.id);
+        let release_dir = app.join("releases").join(&info.release_id);
+        let payload = release_dir.join("payload");
+        let bundle_payload = bundle.join(&c.id).join("payload");
+        let mut actions = vec![
+            Action::CreateDir {
+                path: self.paths.root.clone(),
+            },
+            Action::AppRoot { path: app.clone() },
+            Action::WriteFile {
+                path: release_dir.join("release.json"),
+                source: Source::Bundle(bundle.join(&c.id).join("release.json")),
+                size: envelope.len() as u64,
+                sha256: sha_hex(&envelope),
+            },
+        ];
+        for f in &info.files {
+            actions.push(Action::WriteFile {
+                path: join_rel(&payload, &f.path),
+                source: Source::Bundle(join_rel(&bundle_payload, &f.path)),
+                size: f.size,
+                sha256: f.sha256.clone(),
+            });
+        }
+        // The Updater's documented activation pointer (docs/updates/DESIGN.md).
+        let pointer = format!(
+            "{{\"format\":\"app-current-v1\",\"release\":\"{}\"}}",
+            info.release_id
+        );
+        actions.push(Action::WriteFile {
+            path: app.join("current.json"),
+            size: pointer.len() as u64,
+            sha256: sha_hex(pointer.as_bytes()),
+            source: Source::Text(pointer),
+        });
+        let entry = match &c.exe {
+            Some(exe) if info.files.iter().any(|f| &f.path == exe) => {
+                // Stable entry point: shortcuts and verbs keep working after updates.
+                let file = launcher.as_ref().expect("loaded above");
+                let config = serde_json::json!({ "exe": exe }).to_string();
+                actions.push(Action::WriteFile {
+                    path: app.join("launch.exe"),
+                    source: Source::Bundle(join_rel(&bundle.join(CORE).join("payload"), LAUNCHER)),
+                    size: file.size,
+                    sha256: file.sha256.clone(),
+                });
+                actions.push(Action::WriteFile {
+                    path: app.join("launch.json"),
+                    size: config.len() as u64,
+                    sha256: sha_hex(config.as_bytes()),
+                    source: Source::Text(config),
+                });
+                Some(app.join("launch.exe"))
+            }
+            Some(exe) => {
+                return Err(SetupError::Release {
+                    component: c.id.clone(),
+                    message: format!("{exe} is not in the signed release"),
+                })
+            }
+            None => None,
+        };
+        if let Some(entry) = &entry {
+            actions.push(Action::CreateDir {
+                path: self.paths.start_menu.clone(),
+            });
+            actions.push(Action::Shortcut {
+                path: self.paths.start_menu.join(format!("{}.lnk", c.name)),
+                target: entry.clone(),
+            });
+            if c.id == CORE {
+                actions.extend(uninstall_entry(&self.paths, &info.version, entry));
+            }
+        }
+        // Catch missing media files now, before anything is written.
+        for a in &actions {
+            if let Action::WriteFile {
+                source: Source::Bundle(src),
+                ..
+            } = a
+            {
+                if !self.host.exists(src) {
+                    return Err(SetupError::Release {
+                        component: c.id.clone(),
+                        message: format!("{} is missing from the install media", src.display()),
+                    });
+                }
+            }
+        }
+        let mut requires = c.depends.clone();
+        if c.id != CORE {
+            requires.push(CORE.to_owned());
+        }
+        Ok(Unit {
+            name: c.id.clone(),
+            display: c.name.clone(),
+            op: Op::Install,
+            version: info.version,
+            actions,
+            entry,
+            requires,
         })
     }
 
@@ -356,6 +443,7 @@ impl<H: Host, R: Releases> Setup<H, R> {
                 .ok_or_else(|| SetupError::Catalogue(format!("{component} has no exe")))?;
             units.push(Unit {
                 name,
+                display: feature.label.clone(),
                 op: Op::Install,
                 version: journal.version.clone(),
                 actions: feature_actions(c, feature, entry),
@@ -430,38 +518,54 @@ impl<H: Host, R: Releases> Setup<H, R> {
     /// `plan.hash()` of this exact plan. An install that fails anywhere is
     /// rolled back completely, together with every unit this plan installed.
     pub fn apply(&mut self, plan: &Plan, confirmation: &str) -> Result<Report, SetupError> {
+        self.apply_with(plan, confirmation, &mut |_| true)
+    }
+
+    /// [`Setup::apply`] with a progress callback after every step. Returning
+    /// `false` while installing cancels: everything this plan wrote is
+    /// rolled back, as for a failure. Removals always finish.
+    pub fn apply_with(
+        &mut self,
+        plan: &Plan,
+        confirmation: &str,
+        progress: &mut dyn FnMut(&Progress) -> bool,
+    ) -> Result<Report, SetupError> {
         let hash = plan.hash();
         if confirmation != hash {
             return Err(SetupError::PlanNotConfirmed);
         }
-        for unit in &plan.units {
+        let journals = self.journals()?;
+        for (i, unit) in plan.units.iter().enumerate() {
             for action in &unit.actions {
                 check_action(&self.paths, action)?;
             }
-            let path = self.journal_path(&unit.name);
+            let earlier = &plan.units[..i];
             let stale = match unit.op {
-                Op::Install => self.host.exists(&path),
-                Op::Remove => {
-                    !self.host.exists(&path) || {
-                        let j = journal::read(&self.host, &path)?;
-                        !j.committed || j.removing.is_some() || j.actions() != unit.actions
-                    }
+                // A repair removes a unit and installs it again in one plan.
+                Op::Install => {
+                    journals.contains_key(&unit.name)
+                        && !earlier
+                            .iter()
+                            .any(|u| u.op == Op::Remove && u.name == unit.name)
                 }
+                Op::Remove => journals.get(&unit.name).is_none_or(|j| {
+                    !j.committed || j.removing.is_some() || j.actions() != unit.actions
+                }),
             };
             if stale {
                 return Err(SetupError::StalePlan(format!("{} changed", unit.name)));
             }
-        }
-        let journals = self.journals()?;
-        for (i, unit) in plan.units.iter().enumerate() {
             for required in unit.requires.iter().filter(|_| unit.op == Op::Install) {
                 let present = journals
                     .get(required)
-                    .is_some_and(|j| j.committed && j.removing.is_none());
-                let earlier = plan.units[..i]
+                    .is_some_and(|j| j.committed && j.removing.is_none())
+                    && !earlier
+                        .iter()
+                        .any(|u| u.op == Op::Remove && &u.name == required);
+                let installed_earlier = earlier
                     .iter()
                     .any(|u| u.op == Op::Install && &u.name == required);
-                if !present && !earlier {
+                if !present && !installed_earlier {
                     return Err(SetupError::StalePlan(format!(
                         "{} needs {required}, which is not installed",
                         unit.name
@@ -471,24 +575,55 @@ impl<H: Host, R: Releases> Setup<H, R> {
         }
         self.check_space(plan.bytes)?;
 
+        let total: usize = plan.units.iter().map(|u| u.actions.len()).sum();
+        let mut done = 0;
         let mut report = Report::default();
         let mut installed_now: Vec<String> = Vec::new();
         for unit in &plan.units {
+            let phase = match unit.op {
+                Op::Install => Phase::Installing,
+                Op::Remove => Phase::Removing,
+            };
+            let mut step = || {
+                done += 1;
+                progress(&Progress {
+                    phase,
+                    unit: unit.display.clone(),
+                    done,
+                    total,
+                })
+            };
             match unit.op {
-                Op::Install => match self.install_unit(unit, &hash) {
+                Op::Install => match self.install_unit(unit, &hash, &mut step) {
                     Ok(()) => {
                         installed_now.push(unit.name.clone());
                         report.done.push(unit.name.clone());
                     }
                     Err(problems) => {
+                        if problems.is_empty() {
+                            report.cancelled = true;
+                        }
                         report.problems.extend(problems);
                         report.done.retain(|n| !installed_now.contains(n));
-                        let undo = std::iter::once(unit.name.clone())
-                            .chain(installed_now.into_iter().rev());
-                        for name in undo {
-                            let p = self.undo_unit(&name, false);
+                        let undo = std::iter::once(unit.clone()).chain(
+                            installed_now
+                                .iter()
+                                .rev()
+                                .filter_map(|n| plan.units.iter().find(|u| &u.name == n).cloned()),
+                        );
+                        for u in undo {
+                            let (mut undone, steps) = (0, u.actions.len());
+                            let p = self.undo_unit(&u.name, false, &mut || {
+                                undone += 1;
+                                progress(&Progress {
+                                    phase: Phase::RollingBack,
+                                    unit: u.display.clone(),
+                                    done: undone.min(steps),
+                                    total: steps,
+                                });
+                            });
                             if p.is_empty() {
-                                report.rolled_back.push(name);
+                                report.rolled_back.push(u.name);
                             } else {
                                 report.problems.extend(p);
                             }
@@ -497,7 +632,9 @@ impl<H: Host, R: Releases> Setup<H, R> {
                     }
                 },
                 Op::Remove => {
-                    let p = self.undo_unit(&unit.name, plan.remove_data);
+                    let p = self.undo_unit(&unit.name, plan.remove_data, &mut || {
+                        step();
+                    });
                     if !p.is_empty() {
                         // The journal stays; running the removal again or `recover` resumes it.
                         report.problems.extend(p);
@@ -508,6 +645,147 @@ impl<H: Host, R: Releases> Setup<H, R> {
             }
         }
         Ok(report)
+    }
+
+    /// What an uninstall plan leaves in place: `data` and anything people
+    /// put in the app folders. With `remove_data` these are deleted too, so
+    /// show this list before asking.
+    pub fn kept_files(&self, plan: &Plan) -> Vec<PathBuf> {
+        let mut kept = Vec::new();
+        for unit in plan.units.iter().filter(|u| u.op == Op::Remove) {
+            for action in &unit.actions {
+                if let Action::AppRoot { path } = action {
+                    let children = self.host.list_dir(path).unwrap_or_default();
+                    kept.extend(
+                        children
+                            .into_iter()
+                            .filter(|c| !owned_name(c))
+                            .map(|c| path.join(c)),
+                    );
+                }
+            }
+        }
+        kept
+    }
+
+    /// Re-checks every installed component and feature against what was
+    /// installed. The active release is checked by the Updater, so updates
+    /// it made are not reported as damage.
+    pub fn verify(&self) -> Result<Vec<Broken>, SetupError> {
+        let mut broken = Vec::new();
+        for (name, j) in self.committed()? {
+            let app = self.paths.app_root(&name);
+            let feature = name.contains('.');
+            let mut problems: Vec<String> = j
+                .intents
+                .iter()
+                .filter_map(|r| match r {
+                    Record::Intent { action, .. } => Some(action),
+                    _ => None,
+                })
+                .filter(|a| {
+                    // Release files and the pointer belong to the Updater after install.
+                    feature
+                        || !matches!(a, Action::WriteFile { path, .. }
+                            if path.starts_with(app.join("releases")) || *path == app.join("current.json"))
+                })
+                .filter_map(|a| self.present_problem(a))
+                .collect();
+            if !feature {
+                if let Err(e) = self.releases.inspect(&app, &name) {
+                    problems.push(format!("Updater check failed: {e}"));
+                }
+            }
+            if !problems.is_empty() {
+                broken.push(Broken {
+                    name,
+                    display: j.display,
+                    problems,
+                });
+            }
+        }
+        Ok(broken)
+    }
+
+    /// Dry run: reinstall components from the install media, keeping user
+    /// data, and turn their features back on. With no ids, repairs whatever
+    /// [`Setup::verify`] reports.
+    pub fn plan_repair(
+        &self,
+        catalogue: &Catalogue,
+        bundle: &Path,
+        ids: &[&str],
+    ) -> Result<Plan, SetupError> {
+        let installed = self.committed()?;
+        let mut targets: Vec<String> = ids.iter().map(|s| (*s).to_owned()).collect();
+        if targets.is_empty() {
+            for b in self.verify()? {
+                let id = b.name.split('.').next().unwrap_or_default().to_owned();
+                if !targets.contains(&id) {
+                    targets.push(id);
+                }
+            }
+        }
+        let mut units = Vec::new();
+        let mut bytes = 0;
+        let mut launcher = None;
+        for id in &targets {
+            let journal = installed
+                .get(id)
+                .ok_or_else(|| SetupError::NotInstalled(id.clone()))?;
+            let c = catalogue
+                .get(id)
+                .ok_or_else(|| SetupError::UnknownComponent(id.clone()))?;
+            let install = self.component_unit(c, bundle, &mut launcher)?;
+            if version_lt(&install.version, &journal.version) {
+                return Err(SetupError::Release {
+                    component: id.clone(),
+                    message: format!(
+                        "the install media has {}, older than the installed {}",
+                        install.version, journal.version
+                    ),
+                });
+            }
+            let prefix = format!("{id}.");
+            let features: Vec<(&String, &Journal)> = installed
+                .iter()
+                .filter(|(n, _)| n.starts_with(&prefix))
+                .collect();
+            for (name, j) in &features {
+                units.push(remove_unit((*name).clone(), j));
+            }
+            units.push(remove_unit(id.clone(), journal));
+            bytes += install
+                .actions
+                .iter()
+                .map(|a| match a {
+                    Action::WriteFile { size, .. } => *size,
+                    _ => 0,
+                })
+                .sum::<u64>();
+            let entry = install.entry.clone();
+            units.push(install);
+            for (name, _) in features {
+                let fid = &name[prefix.len()..];
+                if let (Some(f), Some(entry)) = (c.features.iter().find(|f| f.id == fid), &entry) {
+                    units.push(Unit {
+                        name: name.clone(),
+                        display: f.label.clone(),
+                        op: Op::Install,
+                        version: journal.version.clone(),
+                        actions: feature_actions(c, f, entry),
+                        entry: None,
+                        requires: vec![id.clone()],
+                    });
+                }
+            }
+        }
+        self.check_space(bytes)?;
+        Ok(Plan {
+            units,
+            remove_data: false,
+            bytes,
+        })
     }
 
     /// After a crash or power loss: rolls back interrupted installs and
@@ -535,16 +813,21 @@ impl<H: Host, R: Releases> Setup<H, R> {
             .filter(|(_, j)| !j.committed && j.removing.is_none())
             .map(|(_, j)| j.plan.clone())
             .collect();
-        let mut pending: Vec<(String, bool)> = journals
+        let mut pending: Vec<(String, Option<bool>)> = journals
             .into_iter()
             .filter(|(_, j)| !j.committed || j.removing.is_some() || failed_plans.contains(&j.plan))
-            .map(|(name, j)| (name, j.removing.unwrap_or(false)))
+            .map(|(name, j)| (name, j.removing))
             .collect();
         // Features before components, dependents before Setup itself.
         pending.sort_by_key(|(name, _)| (!name.contains('.'), name == CORE));
-        for (name, remove_data) in pending {
-            let p = self.undo_unit(&name, remove_data);
+        for (name, removing) in pending {
+            let interrupted_removal = removing.is_some();
+            let remove_data = removing.unwrap_or(false);
+            let p = self.undo_unit(&name, remove_data, &mut || {});
             if p.is_empty() {
+                if !interrupted_removal && !name.contains('.') {
+                    report.interrupted.push(name.clone());
+                }
                 report.done.push(name);
             } else {
                 report.problems.extend(p);
@@ -553,7 +836,12 @@ impl<H: Host, R: Releases> Setup<H, R> {
         report
     }
 
-    fn install_unit(&mut self, unit: &Unit, hash: &str) -> Result<(), Vec<String>> {
+    fn install_unit(
+        &mut self,
+        unit: &Unit,
+        hash: &str,
+        on_step: &mut dyn FnMut() -> bool,
+    ) -> Result<(), Vec<String>> {
         let jp = self.journal_path(&unit.name);
         let fail = |e: SetupError| vec![format!("{}: {e}", unit.name)];
         let begin = Record::Begin {
@@ -562,10 +850,34 @@ impl<H: Host, R: Releases> Setup<H, R> {
             version: unit.version.clone(),
             plan: hash.to_owned(),
             entry: unit.entry.clone(),
+            display: unit.display.clone(),
         };
+        // The journal's own folder may create our root and the `Programs`
+        // folder above it: record those too, so undo can remove them.
+        let made: Vec<PathBuf> = self
+            .paths
+            .root
+            .ancestors()
+            .take_while(|p| !self.host.exists(p))
+            .map(Path::to_path_buf)
+            .collect();
         journal::append(&mut self.host, &jp, &begin).map_err(fail)?;
+        for dir in made.into_iter().rev() {
+            let action = Action::CreateDir { path: dir };
+            if check_action(&self.paths, &action).is_ok() {
+                let made = Record::Intent {
+                    action,
+                    previous: None,
+                    created_keys: vec![],
+                };
+                journal::append(&mut self.host, &jp, &made).map_err(fail)?;
+            }
+        }
         for action in &unit.actions {
             self.do_action(&jp, action).map_err(fail)?;
+            if !on_step() {
+                return Err(Vec::new()); // cancelled
+            }
         }
         // Verify by re-reading, never from return codes.
         let journal = journal::read(&self.host, &jp).map_err(fail)?;
@@ -607,11 +919,33 @@ impl<H: Host, R: Releases> Setup<H, R> {
         };
         match action {
             Action::CreateDir { path } => {
-                if self.host.exists(path) {
-                    return Ok(());
+                // Journal every folder this creates, outermost first, so undo
+                // removes the parents it made too (e.g. a missing `Programs`).
+                let missing: Vec<&Path> = path
+                    .ancestors()
+                    .take_while(|p| {
+                        !self.host.exists(p)
+                            && check_action(
+                                &self.paths,
+                                &Action::CreateDir {
+                                    path: p.to_path_buf(),
+                                },
+                            )
+                            .is_ok()
+                    })
+                    .collect();
+                for dir in missing.into_iter().rev() {
+                    let created = Record::Intent {
+                        action: Action::CreateDir {
+                            path: dir.to_path_buf(),
+                        },
+                        previous: None,
+                        created_keys: vec![],
+                    };
+                    journal::append(&mut self.host, jp, &created)?;
+                    self.host.create_dir_all(dir).map_err(|e| io_err(dir, e))?;
                 }
-                journal::append(&mut self.host, jp, &intent(None, vec![]))?;
-                self.host.create_dir_all(path).map_err(|e| io_err(path, e))
+                Ok(())
             }
             Action::AppRoot { path } => {
                 self.refuse_foreign(path)?;
@@ -698,7 +1032,12 @@ impl<H: Host, R: Releases> Setup<H, R> {
 
     /// Undoes a unit's journal in reverse and verifies. Safe to repeat. The
     /// journal is deleted only once everything verified.
-    fn undo_unit(&mut self, name: &str, remove_data: bool) -> Vec<String> {
+    fn undo_unit(
+        &mut self,
+        name: &str,
+        remove_data: bool,
+        on_step: &mut dyn FnMut(),
+    ) -> Vec<String> {
         let jp = self.journal_path(name);
         if !self.host.exists(&jp) {
             return Vec::new();
@@ -729,6 +1068,7 @@ impl<H: Host, R: Releases> Setup<H, R> {
                 if let Err(e) = self.undo_action(action, previous, created_keys, remove_data) {
                     problems.push(format!("{name}: {e}"));
                 }
+                on_step();
             }
         }
         for record in &journal.intents {
@@ -746,11 +1086,30 @@ impl<H: Host, R: Releases> Setup<H, R> {
                 problems.push(format!("{name}: journal: {e}"));
             }
             let journals = self.paths.journals();
+            let _ = self.host.remove_dir_if_empty(&journals);
+            let parents = self.parents_file();
+            let made: Vec<PathBuf> = if self.host.exists(&journals) {
+                Vec::new()
+            } else {
+                // The last unit is gone: also the `Programs` folders Setup made.
+                let text = self.host.read(&parents).unwrap_or_default();
+                let made = String::from_utf8_lossy(&text)
+                    .lines()
+                    .map(PathBuf::from)
+                    .filter(|p| {
+                        check_action(&self.paths, &Action::CreateDir { path: p.clone() }).is_ok()
+                    })
+                    .collect();
+                let _ = self.host.remove_file(&parents);
+                made
+            };
             for dir in [
-                journals.clone(),
                 journals.parent().unwrap().to_path_buf(),
                 self.paths.root.clone(),
-            ] {
+            ]
+            .into_iter()
+            .chain(made)
+            {
                 let _ = self.host.remove_dir_if_empty(&dir);
             }
         }
@@ -765,16 +1124,30 @@ impl<H: Host, R: Releases> Setup<H, R> {
         remove_data: bool,
     ) -> Result<(), SetupError> {
         match action {
-            Action::CreateDir { path } => self
-                .host
-                .remove_dir_if_empty(path)
-                .map_err(|e| io_err(path, e)),
+            Action::CreateDir { path } => {
+                self.host
+                    .remove_dir_if_empty(path)
+                    .map_err(|e| io_err(path, e))?;
+                // A `Programs` folder we made still holds our root (other
+                // components): remember it for when the root goes.
+                if self.host.exists(path) && !path.starts_with(&self.paths.root) {
+                    let parents = self.parents_file();
+                    let line = path.display().to_string();
+                    let known = self.host.read(&parents).unwrap_or_default();
+                    if !String::from_utf8_lossy(&known).lines().any(|l| l == line) {
+                        self.host
+                            .append_line(&parents, &line)
+                            .map_err(|e| io_err(&parents, e))?;
+                    }
+                }
+                Ok(())
+            }
             Action::AppRoot { path } => {
                 if !self.host.exists(path) {
                     return Ok(());
                 }
                 for child in self.host.list_dir(path).map_err(|e| io_err(path, e))? {
-                    if child == "data" && !remove_data {
+                    if !remove_data && !owned_name(&child) {
                         continue;
                     }
                     let p = path.join(&child);
@@ -823,18 +1196,45 @@ impl<H: Host, R: Releases> Setup<H, R> {
             }
             Action::AppRoot { path } => {
                 !self.host.exists(path)
-                    || self
-                        .host
-                        .list_dir(path)
-                        .is_ok_and(|children| children.iter().all(|c| c == "data" && !remove_data))
+                    || self.host.list_dir(path).is_ok_and(|children| {
+                        children.iter().all(|c| !remove_data && !owned_name(c))
+                    })
             }
         };
         (!ok).then(|| format!("still present after removal: {action:?}"))
     }
 }
 
+/// Setup's and the Updater's own names in an app folder (see the
+/// Updater's `Layout`): releases, staging, the pointer and its temp files,
+/// and the stable launcher.
+pub(crate) fn owned_name(name: &str) -> bool {
+    matches!(
+        name,
+        "releases" | "staging" | "current.json" | "launch.exe" | "launch.json"
+    ) || (name.starts_with(".current-") && name.ends_with(".tmp"))
+}
+
+/// Semver-ish "a < b" on the numeric `major.minor.patch` core.
+fn version_lt(a: &str, b: &str) -> bool {
+    let core = |v: &str| -> Vec<u64> {
+        v.split(['-', '+'])
+            .next()
+            .unwrap_or_default()
+            .split('.')
+            .map(|n| n.parse().unwrap_or(0))
+            .collect()
+    };
+    core(a) < core(b)
+}
+
 fn remove_unit(name: String, j: &Journal) -> Unit {
     Unit {
+        display: if j.display.is_empty() {
+            name.clone()
+        } else {
+            j.display.clone()
+        },
         name,
         op: Op::Remove,
         version: j.version.clone(),

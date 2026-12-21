@@ -48,9 +48,10 @@ pub enum Action {
     CreateDir {
         path: PathBuf,
     },
-    /// A component's Updater root. Undo removes everything in it except
-    /// `data` (unless the user asked to remove their data), including
-    /// releases the Updater added after install.
+    /// A component's Updater root. Undo removes what Setup and the Updater
+    /// own in it (releases, also those added after install; staging; the
+    /// pointer; the launcher) and keeps `data` and any files people added,
+    /// unless they asked for the whole folder to go (`Plan::remove_data`).
     AppRoot {
         path: PathBuf,
     },
@@ -90,6 +91,8 @@ pub enum Op {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Unit {
     pub name: String,
+    /// What the user sees: component name or feature label.
+    pub display: String,
     pub op: Op,
     pub version: String,
     /// Install: what will be done, in order. Remove: what was recorded at
@@ -108,12 +111,72 @@ pub struct Unit {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Plan {
     pub units: Vec<Unit>,
+    /// Uninstall only: also delete each app folder with everything in it
+    /// (`data` and files people put there). Off by default; preview what
+    /// that deletes with [`crate::Setup::kept_files`].
     pub remove_data: bool,
     /// Bytes the install writes (payload files and pointers).
     pub bytes: u64,
 }
 
+/// Sizes as people read them: "812 KB", "4.2 MB".
+pub fn human_size(bytes: u64) -> String {
+    match bytes {
+        b if b >= 1 << 30 => format!("{:.1} GB", b as f64 / (1u64 << 30) as f64),
+        b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / (1u64 << 20) as f64),
+        b => format!("{} KB", b.div_ceil(1024)),
+    }
+}
+
 impl Plan {
+    /// One plain-language line per step, for the review screen.
+    pub fn describe(&self) -> Vec<String> {
+        self.units
+            .iter()
+            .map(|u| {
+                let feature = u.name.contains('.');
+                let (mut files, mut size, mut shortcut) = (0, 0, false);
+                for a in &u.actions {
+                    match a {
+                        Action::WriteFile { size: s, .. } => {
+                            files += 1;
+                            size += s;
+                        }
+                        Action::Shortcut { .. } => shortcut = true,
+                        _ => {}
+                    }
+                }
+                match (u.op, feature) {
+                    (Op::Install, false) => format!(
+                        "Install {} {} ({}, {files} files{})",
+                        u.display,
+                        u.version,
+                        human_size(size),
+                        if shortcut {
+                            ", Start menu shortcut"
+                        } else {
+                            ""
+                        }
+                    ),
+                    (Op::Install, true) => format!("Turn on: {}", u.display),
+                    (Op::Remove, false) if self.remove_data => {
+                        format!(
+                            "Remove {} {} and delete its folder with everything in it",
+                            u.display, u.version
+                        )
+                    }
+                    (Op::Remove, false) => {
+                        format!(
+                            "Remove {} {} (your data and files you added are kept)",
+                            u.display, u.version
+                        )
+                    }
+                    (Op::Remove, true) => format!("Turn off: {}", u.display),
+                }
+            })
+            .collect()
+    }
+
     /// SHA-256 of the canonical JSON of the whole plan. The confirmation.
     pub fn hash(&self) -> String {
         let bytes = serde_json::to_vec(self).expect("plan serialises");
@@ -128,9 +191,13 @@ pub(crate) fn check_action(paths: &Paths, action: &Action) -> Result<(), SetupEr
             && !p.components().any(|c| matches!(c, PathPart::ParentDir))
     };
     let ok = match action {
-        Action::CreateDir { path } | Action::AppRoot { path } | Action::WriteFile { path, .. } => {
+        // Also the `Programs` folders above ours, which Setup may have to create.
+        Action::CreateDir { path } => {
             inside(path)
+                || Some(path.as_path()) == paths.root.parent()
+                || Some(path.as_path()) == paths.start_menu.parent()
         }
+        Action::AppRoot { path } | Action::WriteFile { path, .. } => inside(path),
         Action::Shortcut { path, target } => {
             path.starts_with(&paths.start_menu) && inside(path) && inside(target)
         }
