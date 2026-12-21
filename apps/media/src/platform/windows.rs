@@ -759,9 +759,9 @@ impl Host {
                     ID_RESIZE_HALF => (width.max(2) / 2, height.max(2) / 2),
                     ID_RESIZE_DOUBLE => (width.saturating_mul(2), height.saturating_mul(2)),
                     ID_RESIZE_HD => {
-                        let height = ((u64::from(height) * 1920 + u64::from(width) - 1)
-                            / u64::from(width))
-                        .min(u64::from(u32::MAX)) as u32;
+                        let height = (u64::from(height) * 1920)
+                            .div_ceil(u64::from(width))
+                            .min(u64::from(u32::MAX)) as u32;
                         (1920, height.max(1))
                     }
                     _ => (width, height),
