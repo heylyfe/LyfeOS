@@ -16,6 +16,7 @@ Upstreams are unverified candidates; audit before adoption. Each app requires a 
 | P2 | Archive | 7-Zip; safe extraction, integrity |
 | P2 | Clipboard | Local history, sensitive exclusions |
 | P2 | Screenshot | Fast local capture, instant clipboard, optional annotation |
+| P2 | Media | Local image viewing and Media Foundation playback; no bundled codecs |
 | P2 | Workspaces | FancyZones; multi-monitor layouts |
 | P3 | AI | Unsloth/Strata preferred, llama.cpp fallback, AMD benchmarks |
 | P3 | Sandbox | T3 Code separate input/session, iGPU preference verified, resource caps |
@@ -27,7 +28,7 @@ Upstreams are unverified candidates; audit before adoption. Each app requires a 
 | P4 | Resource engine | Adaptive contention management, no gaming overlays |
 | P5 | Setup | Modular install/uninstall and optional shell integration |
 
-Later backlog: text editor, calculator, image viewer, media player, clock, notifications, peripherals, battery. Only build genuine improvements.
+Later backlog: text editor, calculator, clock, notifications, peripherals, battery. Only build genuine improvements.
 
 ## Phase gates
 | Phase | Name | Gate |
