@@ -1,0 +1,285 @@
+//! Desktop Agent brain, phase 2 of the Rust port of Echo
+//! (https://github.com/deegolol/echo, MIT). See docs/desktop-agent/PLAN.md.
+//!
+//! Every caller talks to Echo's control requests (`run_task`, `task_status`,
+//! `tasks`, `act`, `stop`, `set_mode`), the task list, the modes, and Echo's
+//! own Rust safety gate and streaming command-line parser on every line.
+//! Nothing here touches the screen, mouse or keyboard yet: every line is
+//! checked and reported, never sent.
+
+pub mod control;
+pub mod planner;
+pub mod prompt;
+
+pub use planner::{LlamaServerPlanner, MistralPlanner, PlannerConfig, PlannerKind};
+
+use freefall_gate::{Action, Platform, Rules};
+use freefall_lines::{parse_line, LineParser, Parsed};
+use serde_json::{json, Value};
+
+/// Echo's input modes. `Drive` exists so it can be refused by name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    DryRun,
+    Background,
+    Guide,
+    Drive,
+}
+
+impl Mode {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "dry-run" => Ok(Self::DryRun),
+            "background" => Ok(Self::Background),
+            "guide" => Ok(Self::Guide),
+            "drive" => Ok(Self::Drive),
+            _ => Err("mode unavailable on this client".into()),
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DryRun => "dry-run",
+            Self::Background => "background",
+            Self::Guide => "guide",
+            Self::Drive => "drive",
+        }
+    }
+}
+
+/// Produces an untrusted planner reply for a task. [`Brain`] always sends the
+/// reply through [`LineParser`] and the safety gate before reporting it.
+pub trait Planner: Send {
+    /// Reply text in Echo's grammar (`click 10 20`, `type "hi"`, `press ctrl+t`),
+    /// or Err with a question for the user. This is not an approval to act.
+    fn plan(&mut self, task: &str) -> Result<String, String>;
+}
+
+/// The default planner: the task text is already command lines. Anything else
+/// ends on a plain question, so a caller never mistakes it for done.
+pub struct LinesPlanner;
+
+impl Planner for LinesPlanner {
+    fn plan(&mut self, task: &str) -> Result<String, String> {
+        let any = task.lines().any(|l| {
+            matches!(
+                parse_line(l, None, None, 0, None, true),
+                Some(Parsed::Command(_))
+            )
+        });
+        if any {
+            Ok(task.to_string())
+        } else {
+            Err("Lines planner expects command lines such as `press ctrl+t`; select `local` or `mistral` in config for plain language.".into())
+        }
+    }
+}
+
+/// One checked line: what it is and what the gate says.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Checked {
+    pub line: String,
+    /// "allow", "confirm", "deny" or "rejected".
+    pub verdict: &'static str,
+    pub reason: String,
+}
+
+/// Parse a complete reply with Echo's streaming parser and gate every line.
+/// Prose and code fences are not commands; rejected lines remain visible.
+pub fn check_lines(lines: &str) -> Vec<Checked> {
+    let mut parser = LineParser::new(None, None, "pixels", None, true)
+        .expect("pixels is a valid coordinate space");
+    let mut parsed = parser.feed(lines);
+    parsed.extend(parser.flush());
+    let rules = Rules::new(Platform::Windows);
+    parsed
+        .into_iter()
+        .filter_map(|parsed| check_parsed(parsed, &rules))
+        .collect()
+}
+
+fn check_parsed(parsed: Parsed, rules: &Rules) -> Option<Checked> {
+    match parsed {
+        Parsed::Rejected(r) => Some(Checked {
+            line: r.raw,
+            verdict: "rejected",
+            reason: r.reason,
+        }),
+        Parsed::Command(c) => {
+            let a = |k: &str| c.args.get(k);
+            let gate = freefall_gate::Command {
+                verb: c.verb.clone(),
+                text: a("text").and_then(Value::as_str).map(str::to_string),
+                keys: a("keys").and_then(Value::as_array).map(|v| {
+                    v.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                }),
+                key: a("key").and_then(Value::as_str).map(str::to_string),
+                modifier: a("modifier").and_then(Value::as_bool),
+            };
+            let (verdict, reason) = match rules.rule_check(&gate, &[]) {
+                Some(v) => (v.action, v.reason),
+                None => (Action::Allow, String::new()),
+            };
+            Some(Checked {
+                line: c.as_written().to_string(),
+                verdict: verdict.as_str(),
+                reason,
+            })
+        }
+    }
+}
+
+struct Task {
+    id: u64,
+    title: String,
+    state: &'static str,
+    notes: Vec<String>,
+    asked: bool,
+}
+
+impl Task {
+    fn describe(&self) -> Value {
+        let outcome = match self.state {
+            "stopped" => json!("stopped"),
+            "done" if self.asked => json!("needs_input"),
+            "done" => json!("completed"),
+            _ => Value::Null,
+        };
+        json!({
+            "task_id": self.id, "title": self.title, "state": self.state,
+            "notes": self.notes, "origin": "model", "outcome": outcome,
+        })
+    }
+}
+
+/// The brain: answers Echo control requests.
+pub struct Brain {
+    mode: Mode,
+    tasks: Vec<Task>,
+    next_id: u64,
+    planner: Box<dyn Planner>,
+}
+
+impl Brain {
+    pub fn new(planner: Box<dyn Planner>) -> Self {
+        Self {
+            mode: Mode::Guide,
+            tasks: Vec::new(),
+            next_id: 1,
+            planner,
+        }
+    }
+
+    fn mode_for(&self, m: Option<&str>) -> Result<Mode, String> {
+        let mode = m.map(Mode::parse).transpose()?.unwrap_or(self.mode);
+        if mode == Mode::Drive {
+            return Err("drive requires explicit app consent".into());
+        }
+        Ok(mode)
+    }
+
+    /// One request (`{"op": ...}`) to `{"value": ...}` or `{"error": ...}`.
+    pub fn handle(&mut self, req: &Value) -> Value {
+        match self.call(req) {
+            Ok(v) => json!({ "value": v }),
+            Err(e) => json!({ "error": e }),
+        }
+    }
+
+    fn call(&mut self, req: &Value) -> Result<Value, String> {
+        let s = |k: &str| req.get(k).and_then(Value::as_str);
+        match s("op").unwrap_or("") {
+            "run_task" => {
+                let text = s("text")
+                    .filter(|t| !t.trim().is_empty())
+                    .ok_or("run_task needs text")?;
+                let mode = self.mode_for(s("mode"))?;
+                let id = self.next_id;
+                self.next_id += 1;
+                let mut task = Task {
+                    id,
+                    title: text.lines().next().unwrap_or("").chars().take(80).collect(),
+                    state: "done",
+                    notes: Vec::new(),
+                    asked: false,
+                };
+                match self.planner.plan(text) {
+                    Err(q) => {
+                        task.notes.push(q);
+                        task.asked = true;
+                    }
+                    Ok(lines) => {
+                        let checked = check_lines(&lines);
+                        if checked.is_empty() {
+                            task.asked = true;
+                            task.notes.push("planner returned no command lines".into());
+                        }
+                        for c in checked {
+                            if c.verdict != "allow" {
+                                task.asked = true;
+                            }
+                            task.notes.push(note(&c, mode));
+                        }
+                    }
+                }
+                let d = task.describe();
+                self.tasks.push(task);
+                Ok(d)
+            }
+            "task_status" => {
+                let id = req
+                    .get("id")
+                    .and_then(Value::as_u64)
+                    .ok_or("task_status needs id")?;
+                self.tasks
+                    .iter()
+                    .find(|t| t.id == id)
+                    .map(Task::describe)
+                    .ok_or_else(|| "unknown task: not started in this app session".into())
+            }
+            "tasks" => Ok(Value::Array(
+                self.tasks.iter().map(Task::describe).collect(),
+            )),
+            "act" => {
+                let mode = self.mode_for(None)?;
+                let lines: Vec<&str> = req
+                    .get("lines")
+                    .and_then(Value::as_array)
+                    .ok_or("act needs lines")?
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect();
+                Ok(json!(check_lines(&lines.join("\n"))
+                    .iter()
+                    .map(|c| note(c, mode))
+                    .collect::<Vec<_>>()))
+            }
+            "stop" => {
+                for t in &mut self.tasks {
+                    if t.state != "done" {
+                        t.state = "stopped";
+                    }
+                }
+                Ok(json!({ "stopped": true }))
+            }
+            "set_mode" => {
+                self.mode = self.mode_for(Some(s("mode").ok_or("set_mode needs mode")?))?;
+                Ok(json!({ "mode": self.mode.as_str() }))
+            }
+            "observe" | "decide" => Err("not in phase 2: no screen capture yet".into()),
+            other => Err(format!("unknown op {other:?}")),
+        }
+    }
+}
+
+fn note(c: &Checked, mode: Mode) -> String {
+    let what = match c.verdict {
+        "allow" => format!("would {} ({}, not sent in phase 2)", c.line, mode.as_str()),
+        "confirm" => format!("needs your OK: {} ({})", c.line, c.reason),
+        "deny" => format!("blocked: {} ({})", c.line, c.reason),
+        _ => format!("not a command: {} ({})", c.line, c.reason),
+    };
+    what
+}
