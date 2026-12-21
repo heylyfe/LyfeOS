@@ -1,8 +1,6 @@
 use jarvis_core::voice::TranscriptionResult;
 use jarvis_core::{CancelToken, JarvisCore, Language as CoreLanguage};
-use lyfe_voice::contract::{
-    Language, TtsRequest, VoiceInputEvent, VOICE_CONTRACT_VERSION,
-};
+use lyfe_voice::contract::{Language, TtsRequest, VoiceInputEvent, VOICE_CONTRACT_VERSION};
 use lyfe_voice::core::{CoreAdapter, CoreDirective};
 use lyfe_voice::error::{VoiceError, VoiceResult};
 use lyfe_voice::CancellationToken;

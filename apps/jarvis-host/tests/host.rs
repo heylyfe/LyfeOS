@@ -1,6 +1,6 @@
 use jarvis_host::{
-    run_host, ActivityPoll, FakeAudioInput, FixedActivity, HostControl, HostRenderer,
-    HostCoreAdapter, ResourceEngineActivity, VoiceHost,
+    run_host, ActivityPoll, FakeAudioInput, FixedActivity, HostControl, HostCoreAdapter,
+    HostRenderer, ResourceEngineActivity, VoiceHost,
 };
 use jarvis_pill::{PillConfig, PillFrame, PillInput, PillModel, PillState};
 use lyfe_voice::asr::MockAsrProvider;
@@ -40,11 +40,12 @@ impl HostRenderer for TestRenderer {
 }
 
 fn config() -> PipelineConfig {
-    let mut config = PipelineConfig::default();
-    config.capture_mode = CaptureMode::PushToTalk;
-    config.language = Language::English;
-    config.barge_in = false;
-    config
+    PipelineConfig {
+        capture_mode: CaptureMode::PushToTalk,
+        language: Language::English,
+        barge_in: false,
+        ..PipelineConfig::default()
+    }
 }
 
 fn host_with_input(input: Arc<dyn AudioInput>) -> VoiceHost {
@@ -77,9 +78,10 @@ fn mic_test_shows_listening_pill_and_fake_level_meter() {
     )
     .unwrap();
     assert!(metrics.audio_samples > 0);
-    assert!(renderer.frames.iter().any(|frame| {
-        frame.state == PillState::Listening && frame.level > 0.0
-    }));
+    assert!(renderer
+        .frames
+        .iter()
+        .any(|frame| { frame.state == PillState::Listening && frame.level > 0.0 }));
     assert!(renderer.hides > 0, "overlay must be hidden on exit");
 }
 
