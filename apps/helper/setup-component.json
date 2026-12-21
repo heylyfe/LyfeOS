@@ -1,0 +1,13 @@
+{
+  "id": "helper",
+  "name": "Helper",
+  "depends": [],
+  "exe": "helper/helper.exe",
+  "features": [
+    {
+      "id": "startup",
+      "label": "Start Helper with Windows (hotkeys)",
+      "kind": "startup"
+    }
+  ]
+}
