@@ -15,6 +15,7 @@ use serde_json::Value;
 use crate::{
     cancellation::CancelToken,
     error::{CoreError, Result},
+    resource::ResourceSample,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -31,12 +32,22 @@ pub enum ConfirmationRequirement {
     Always,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActionClass {
+    ReadOnly,
+    FileChange,
+    SettingsChange,
+    NetworkChange,
+    Launch,
+}
+
 #[derive(Clone, Debug)]
 pub struct ToolDefinition {
     pub name: String,
     pub description: String,
     pub permission: PermissionLevel,
     pub confirmation: ConfirmationRequirement,
+    pub action: ActionClass,
     pub parameters: Value,
 }
 
@@ -230,6 +241,7 @@ impl PermissionPolicy {
         }
         Ok(self.confirm_reads
             || definition.confirmation == ConfirmationRequirement::Always
+            || definition.action != ActionClass::ReadOnly
             || matches!(
                 definition.permission,
                 PermissionLevel::Launch | PermissionLevel::Write | PermissionLevel::Destructive
@@ -238,10 +250,29 @@ impl PermissionPolicy {
 }
 
 #[derive(Clone, Debug)]
+pub enum ActionRequest {
+    Tool(ToolCall),
+    Remember(String),
+    Forget(u64),
+    Resource(ResourceSample),
+    Standby,
+}
+
+impl ActionRequest {
+    pub fn audit_tool(&self) -> Option<String> {
+        match self {
+            Self::Tool(call) => Some(call.tool.clone()),
+            Self::Remember(_) | Self::Forget(_) => Some("persistent_memory".to_string()),
+            Self::Resource(_) | Self::Standby => Some("resource".to_string()),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct PendingAction {
     id: String,
     request_id: String,
-    call: ToolCall,
+    action: ActionRequest,
     summary: String,
     expires_at: SystemTime,
 }
@@ -255,8 +286,15 @@ impl PendingAction {
         &self.request_id
     }
 
-    pub fn call(&self) -> &ToolCall {
-        &self.call
+    pub fn action(&self) -> &ActionRequest {
+        &self.action
+    }
+
+    pub fn call(&self) -> Option<&ToolCall> {
+        match &self.action {
+            ActionRequest::Tool(call) => Some(call),
+            _ => None,
+        }
     }
 
     pub fn summary(&self) -> &str {
@@ -371,6 +409,22 @@ impl ToolRegistry {
         tool.validate_arguments(&call.arguments)
     }
 
+    pub(crate) fn prepare_confirmation(
+        &self,
+        request_id: &str,
+        action: ActionRequest,
+        summary: String,
+    ) -> PendingAction {
+        let sequence = self.next_pending.fetch_add(1, Ordering::Relaxed);
+        PendingAction {
+            id: format!("confirm-{}-{sequence}", std::process::id()),
+            request_id: request_id.to_string(),
+            action,
+            summary,
+            expires_at: SystemTime::now() + self.confirmation_timeout,
+        }
+    }
+
     pub(crate) fn dispatch(
         &self,
         call: ToolCall,
@@ -389,15 +443,12 @@ impl ToolRegistry {
                 allowed_roots: self.policy.allowed_roots(),
             };
             tool.validate_context(&call.arguments, &context)?;
-            let sequence = self.next_pending.fetch_add(1, Ordering::Relaxed);
             let summary = tool.describe_call(&call.arguments)?;
-            return Ok(Dispatch::ConfirmationRequired(PendingAction {
-                id: format!("confirm-{}-{sequence}", std::process::id()),
-                request_id: request_id.to_string(),
-                call,
+            return Ok(Dispatch::ConfirmationRequired(self.prepare_confirmation(
+                request_id,
+                ActionRequest::Tool(call),
                 summary,
-                expires_at: SystemTime::now() + self.confirmation_timeout,
-            }));
+            )));
         }
         self.execute_validated(tool, &call, request_id, cancel)
             .map(Dispatch::Executed)
@@ -412,12 +463,15 @@ impl ToolRegistry {
             return Err(CoreError::ConfirmationExpired);
         }
         cancel.check()?;
-        let tool = self.tool(&pending.call.tool)?;
+        let call = pending.call().ok_or_else(|| {
+            CoreError::Internal("Non-tool confirmation reached the tool executor".to_string())
+        })?;
+        let tool = self.tool(&call.tool)?;
         let definition = tool.definition();
-        validate_object(&pending.call.arguments)?;
-        tool.validate_arguments(&pending.call.arguments)?;
+        validate_object(&call.arguments)?;
+        tool.validate_arguments(&call.arguments)?;
         self.policy.authorize(&definition)?;
-        self.execute_validated(tool, &pending.call, &pending.request_id, cancel)
+        self.execute_validated(tool, call, &pending.request_id, cancel)
     }
 
     fn execute_validated(

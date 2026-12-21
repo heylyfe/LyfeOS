@@ -12,6 +12,7 @@ pub enum RouteDecision {
     Respond(String),
     Model,
     Refused(String),
+    ActionLog,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -20,6 +21,18 @@ pub struct DeterministicRouter;
 impl DeterministicRouter {
     pub fn route(&self, input: &ProcessedInput) -> RouteDecision {
         let lower = input.text.to_lowercase();
+        let command = lower.trim_end_matches(['?', '!', '.']);
+        if matches!(
+            command,
+            "what did you just do"
+                | "what have you just done"
+                | "que viens-tu de faire"
+                | "que vient-tu de faire"
+                | "qu'as-tu fait"
+                | "qu’as-tu fait"
+        ) {
+            return RouteDecision::ActionLog;
+        }
         if matches!(lower.as_str(), "help" | "aide" | ":help") {
             return RouteDecision::Respond(help_text(input.language).to_string());
         }
@@ -139,10 +152,10 @@ fn is_blocked(lower: &str) -> bool {
 fn help_text(language: Language) -> &'static str {
     match language {
         Language::French => {
-            "Commandes : find <texte>, file info <chemin>, create folder <chemin>, open <chemin>, monitor cpu|memory|gpu. Les écritures et ouvertures demandent une confirmation."
+            "Commandes : find <texte>, file info <chemin>, create folder <chemin>, open <chemin>, monitor cpu|memory|gpu. Les changements de fichiers, réglages ou réseau demandent un oui explicite. Dites « qu'as-tu fait » pour les 20 dernières actions."
         }
         _ => {
-            "Commands: find <text>, file info <path>, create folder <path>, open <path>, monitor cpu|memory|gpu. Writes and launches require confirmation."
+            "Commands: find <text>, file info <path>, create folder <path>, open <path>, monitor cpu|memory|gpu. File, settings and network changes require an explicit yes. Say 'what did you just do' for the last 20 actions."
         }
     }
 }

@@ -26,12 +26,15 @@ fn memory_is_opt_in_explicit_and_persistent() {
         .with_memory_store(store)
         .build()
         .unwrap();
-    let entry = core
+    let pending = core
         .remember("  User prefers concise answers  ", &CancelToken::new())
         .unwrap();
+    assert_eq!(core.status().memory_entries, 0);
+    assert!(!path.exists());
+    core.confirm(pending.id(), &CancelToken::new()).unwrap();
+    let entry = core.memory().unwrap().entries()[0].clone();
     assert_eq!(entry.id, 1);
     assert_eq!(entry.text, "User prefers concise answers");
-    assert_eq!(core.context().len(), 0);
     assert_eq!(core.status().memory_entries, 1);
     assert!(core.status().persistent_memory);
     assert_eq!(
@@ -40,8 +43,13 @@ fn memory_is_opt_in_explicit_and_persistent() {
     );
     assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
 
-    let forgotten = core.forget(entry.id, &CancelToken::new()).unwrap();
-    assert_eq!(forgotten, entry);
+    let pending = core.forget(entry.id, &CancelToken::new()).unwrap();
+    assert_eq!(core.status().memory_entries, 1);
+    core.deny(pending.id()).unwrap();
+    assert_eq!(core.status().memory_entries, 1);
+
+    let pending = core.forget(entry.id, &CancelToken::new()).unwrap();
+    core.confirm(pending.id(), &CancelToken::new()).unwrap();
     assert!(MemoryStore::open(&path).unwrap().entries().is_empty());
 }
 
@@ -165,10 +173,13 @@ fn memory_audit_does_not_contain_raw_text() {
         .build()
         .unwrap();
     let private = "a private fact that must not enter audit";
-    core.remember(private, &CancelToken::new()).unwrap();
+    let pending = core.remember(private, &CancelToken::new()).unwrap();
+    assert!(!format!("{:?}", core.audit()).contains(private));
+    core.confirm(pending.id(), &CancelToken::new()).unwrap();
     let audit = format!("{:?}", core.audit());
     assert!(!audit.contains(private));
     assert!(audit.contains("remembered entry 1"));
+    assert!(!core.action_log().contains(private));
 }
 
 #[cfg(unix)]

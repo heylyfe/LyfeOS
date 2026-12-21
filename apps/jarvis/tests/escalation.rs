@@ -146,8 +146,10 @@ fn handoff_is_bounded_and_does_not_copy_persistent_memory() {
         .with_memory_store(MemoryStore::open(root.path().join("memory.json")).unwrap())
         .build()
         .unwrap();
-    core.remember("private-memory-marker", &CancelToken::new())
+    let pending = core
+        .remember("private-memory-marker", &CancelToken::new())
         .unwrap();
+    core.confirm(pending.id(), &CancelToken::new()).unwrap();
     core.handle_text("please advise on alpha", &CancelToken::new())
         .unwrap();
     core.handle_text("please advise on beta", &CancelToken::new())

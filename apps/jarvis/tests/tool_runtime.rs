@@ -12,7 +12,7 @@ use std::{
 use common::model_spec;
 use jarvis_core::{
     model::mock::ScriptedProvider,
-    tool::{ConfirmationRequirement, PermissionLevel, ToolContext},
+    tool::{ActionClass, ConfirmationRequirement, PermissionLevel, ToolContext},
     CancelSource, CancelToken, CoreError, JarvisCore, ModelRole, Tool, ToolDefinition, ToolResult,
     Verification,
 };
@@ -32,6 +32,7 @@ impl Tool for SlowTool {
             description: "Timeout test tool".to_string(),
             permission: PermissionLevel::Read,
             confirmation: ConfirmationRequirement::Never,
+            action: ActionClass::ReadOnly,
             parameters: json!({"type": "object", "additionalProperties": false}),
         }
     }

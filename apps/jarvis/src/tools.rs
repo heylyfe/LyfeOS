@@ -16,8 +16,8 @@ use crate::{
     error::{CoreError, Result},
     security::{display_path, resolve_existing_path, resolve_new_path},
     tool::{
-        ConfirmationRequirement, PermissionLevel, Tool, ToolContext, ToolDefinition, ToolRegistry,
-        ToolResult, Verification,
+        ActionClass, ConfirmationRequirement, PermissionLevel, Tool, ToolContext, ToolDefinition,
+        ToolRegistry, ToolResult, Verification,
     },
 };
 
@@ -101,6 +101,7 @@ impl Tool for FileMetadataTool {
             description: "Read metadata for one existing file or folder inside an allowed root.".to_string(),
             permission: PermissionLevel::Read,
             confirmation: ConfirmationRequirement::Never,
+            action: ActionClass::ReadOnly,
             parameters: path_schema(),
         }
     }
@@ -203,6 +204,7 @@ impl Tool for CreateFolderTool {
             description: "Create one new folder inside an allowed root; always requires confirmation.".to_string(),
             permission: PermissionLevel::Write,
             confirmation: ConfirmationRequirement::Always,
+            action: ActionClass::FileChange,
             parameters: path_schema(),
         }
     }
@@ -278,6 +280,7 @@ impl Tool for SearchTool {
             description: "Query the connected LyfeOS Search port without activating results.".to_string(),
             permission: PermissionLevel::Read,
             confirmation: ConfirmationRequirement::Never,
+            action: ActionClass::ReadOnly,
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -380,6 +383,7 @@ impl Tool for MonitorTool {
             description: "Read one fresh latest-sample value from the connected Monitor port.".to_string(),
             permission: PermissionLevel::Read,
             confirmation: ConfirmationRequirement::Never,
+            action: ActionClass::ReadOnly,
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -463,6 +467,7 @@ impl Tool for OpenPathTool {
             description: "Ask the connected launcher to open an allowed existing path; always requires confirmation.".to_string(),
             permission: PermissionLevel::Launch,
             confirmation: ConfirmationRequirement::Always,
+            action: ActionClass::Launch,
             parameters: path_schema(),
         }
     }

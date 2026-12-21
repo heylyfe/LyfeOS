@@ -93,4 +93,55 @@ impl AuditLog {
     pub fn is_empty(&self) -> bool {
         self.events.is_empty()
     }
+
+    pub fn recent_actions(&self, limit: usize) -> Vec<String> {
+        self.events
+            .iter()
+            .rev()
+            .filter(|event| event.outcome != AuditOutcome::Pending)
+            .filter_map(|event| {
+                let outcome = action_outcome(event.outcome);
+                match event.kind {
+                    AuditEventKind::ToolExecution => {
+                        let tool = event
+                            .tool
+                            .as_deref()
+                            .unwrap_or("unknown tool")
+                            .replace('_', " ");
+                        Some(format!("{tool} {outcome}."))
+                    }
+                    AuditEventKind::PermissionDenied => {
+                        Some("An action was denied by safety policy.".to_string())
+                    }
+                    AuditEventKind::ConfirmationDenied => Some(
+                        "You declined the requested action; nothing was changed.".to_string(),
+                    ),
+                    AuditEventKind::MemoryChange => {
+                        Some(format!("Persistent memory update {outcome}."))
+                    }
+                    AuditEventKind::ResourceChange => Some(format!(
+                        "Resource and model residency update {outcome}."
+                    )),
+                    AuditEventKind::ModelEscalation => {
+                        Some(format!("Specialist model handoff {outcome}."))
+                    }
+                    AuditEventKind::Turn
+                    | AuditEventKind::ConfirmationRequested
+                    | AuditEventKind::ConfirmationApproved
+                    | AuditEventKind::ModelFailure => None,
+                }
+            })
+            .take(limit)
+            .collect()
+    }
+}
+
+fn action_outcome(outcome: AuditOutcome) -> &'static str {
+    match outcome {
+        AuditOutcome::Success => "completed",
+        AuditOutcome::Unverified => "completed without verification",
+        AuditOutcome::Failure => "failed",
+        AuditOutcome::Denied => "was denied",
+        AuditOutcome::Pending => "is still pending",
+    }
 }
