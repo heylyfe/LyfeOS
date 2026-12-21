@@ -90,10 +90,8 @@ impl VoiceAppTable {
                 let path = root.join(definition.relative_path);
                 let metadata = match fs::metadata(&path) {
                     Ok(metadata) => metadata,
-                    Err(error)
-                        if error.kind() == std::io::ErrorKind::NotFound
-                            && definition.root == VoiceAppRoot::LocalAppData =>
-                    {
+                    // Also for System32: Windows 11 has no SnippingTool.exe there.
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                         return Ok(None);
                     }
                     Err(error) => {

@@ -1,0 +1,7 @@
+{
+  "id": "search",
+  "name": "Search",
+  "depends": [],
+  "exe": "search/search.exe",
+  "features": []
+}

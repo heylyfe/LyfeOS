@@ -50,7 +50,13 @@ Two separate signatures:
 
 ## Build a pack (build machine, PowerShell)
 
-About 10 minutes the first time.
+The short way builds all 15 windowed apps, writes the catalogue from each app's `setup-component.json`, makes the key once and signs everything:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build-pack.ps1
+```
+
+By hand, step by step:
 
 ```powershell
 # 0. Once: make the release key. Prints the LYFEOS_RELEASE_KEY value to use below.

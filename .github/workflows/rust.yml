@@ -128,6 +128,8 @@ jobs:
               {"name": "Calendar", "compile_only": true, "path": "apps/calendar"},
               {"name": "Screenshot", "path": "apps/screenshot"},
               {"name": "Sketch", "path": "apps/sketch"},
+              {"name": "Helper", "path": "apps/helper"},
+              {"name": "Control Centre", "path": "apps/control-centre"},
               {"name": "Preview", "path": "apps/preview"},
               {"name": "Packages", "path": "apps/packages"},
               {"name": "Packages bench", "path": "apps/packages-bench"},

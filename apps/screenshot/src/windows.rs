@@ -681,8 +681,7 @@ unsafe extern "system" fn host_wndproc(
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
 }
 
-/// Without `one_shot`, wait for the hotkeys. With it, capture once, register
-/// no global hotkey, and exit when the capture is copied or cancelled.
+/// Without `one_shot`, wait for the hotkeys. With it, capture once and exit when the capture is copied or cancelled.
 pub fn run_windows(one_shot: Option<OneShot>) -> Result<(), Box<dyn Error>> {
     let settings = load_settings()?;
     unsafe {
@@ -693,9 +692,12 @@ pub fn run_windows(one_shot: Option<OneShot>) -> Result<(), Box<dyn Error>> {
     let result = (|| -> Result<(), Box<dyn Error>> {
         app.hwnd = create_host_window()?;
         app.clipboard = Some(WindowsClipboard::new(app.hwnd)?);
-        if one_shot.is_none() {
-            app.register_global_hotkeys()?;
-        }
+        // When Helper owns the hotkeys, opening Screenshot captures once.
+        let one_shot = one_shot.or_else(|| {
+            app.register_global_hotkeys()
+                .is_err()
+                .then_some(OneShot::Image)
+        });
         if unsafe { AddClipboardFormatListener(app.hwnd) } == 0 {
             return Err(std::io::Error::last_os_error().into());
         }

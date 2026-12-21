@@ -456,12 +456,12 @@ pub fn run() -> Result<(), String> {
             hwnd,
             QUICK_CAPTURE_HOTKEY_ID,
             input::MOD_CONTROL | input::MOD_ALT | input::MOD_NOREPEAT,
-            0x4e,
+            0x4d,
         ) == 0
         {
             win32::show_error(
                 hwnd,
-                "Ctrl+Alt+N is unavailable. Use New note; no other app's hotkey was changed.",
+                "Ctrl+Alt+M is unavailable. Use New note; no other app's hotkey was changed.",
             );
         }
     }

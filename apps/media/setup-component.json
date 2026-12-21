@@ -1,0 +1,7 @@
+{
+  "id": "media",
+  "name": "Media",
+  "depends": [],
+  "exe": "media/media.exe",
+  "features": []
+}

@@ -106,7 +106,7 @@ impl Preferences {
 
     pub fn hotkey(&self, action: Action) -> &str {
         match action {
-            Action::ControlCentre => "Ctrl+Alt+C",
+            Action::ControlCentre => "Ctrl+Alt+A",
             Action::Screenshot => &self.screenshot,
             Action::CopyText => "Ctrl+Alt+T",
             Action::Clipboard => &self.clipboard,
@@ -210,7 +210,7 @@ mod tests {
             .iter()
             .map(|action| parse_hotkey(preferences.hotkey(*action)).unwrap())
             .collect();
-        assert_eq!(parsed[0], (MOD_CONTROL | MOD_ALT, 0x43));
+        assert_eq!(parsed[0], (MOD_CONTROL | MOD_ALT, 0x41));
         assert_eq!(parsed[1], (0, 0x2C));
         assert_eq!(parsed[4], (MOD_CONTROL, 0x20));
         assert_eq!(

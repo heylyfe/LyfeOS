@@ -4,7 +4,7 @@
 
 Clipboard is a local-only Windows 11 application. It has no network client, telemetry, account, updater, crash reporter, cloud sync, or hidden data collection. The application never reads the contents of files in a copied file list and rejects UNC/device paths so that paste and import operations do not initiate network access.
 
-The default hotkey is **Ctrl+Alt+V**. A host process may wait for that hotkey while the popup is hidden, but it does not read the clipboard while hidden. The clipboard listener starts only when the popup is visible and stops when it closes. Opening the popup captures the current clipboard once; subsequent changes are captured only while it remains visible. Rendering is suspended while hidden. There is no autostart, tray capture, startup registration, or resident clipboard history service by default.
+The default hotkey is **Ctrl+Alt+V**. A host process may wait for that hotkey while the popup is hidden, but it does not read the clipboard while hidden. The clipboard listener starts only when the popup is visible and stops when it closes. Opening the popup captures the current clipboard once; subsequent changes are captured only while it remains visible. Rendering is suspended while hidden. There is no autostart, tray capture, startup registration, or resident clipboard history service by default. The one exception is opt-in: with **Save everything I copy** ticked in Helper's tray menu, Helper listens for clipboard changes and starts `clipboard capture --background` for each one. That process applies every exclusion below, stores the item and exits; Helper itself never reads the content.
 
 History and pins have separate stores:
 

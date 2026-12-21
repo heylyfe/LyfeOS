@@ -11,8 +11,8 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use updater_core::{ReleaseFile, ReleaseManifest, SignedRelease, MANIFEST_FORMAT};
 
-const NOTIFICATION_NAME: &str = r"Software\Classes\AppUserModelId\LyfeOS.Notifications";
 const UNINSTALL: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\LyfeOS";
+const NOTIFICATIONS: &str = "Software\\Classes\\AppUserModelId\\LyfeOS.Notifications";
 const RUN: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 
 const CATALOGUE: &str = r#"{"format":"lyfeos-catalogue-v1","components":[
@@ -43,6 +43,26 @@ impl Releases for TestReleases {
             Ok("1.0.0".to_owned())
         }
     }
+}
+
+/// The pack script joins these files into the real catalogue.
+#[test]
+fn app_component_files_form_a_valid_catalogue() {
+    let apps = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut components =
+        vec![serde_json::json!({"id":"setup","name":"Setup","exe":"bin/setup.exe"})];
+    for entry in std::fs::read_dir(apps).unwrap() {
+        let dir = entry.unwrap().path();
+        let Ok(bytes) = std::fs::read(dir.join("setup-component.json")) else {
+            continue;
+        };
+        let component: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(component["id"], dir.file_name().unwrap().to_str().unwrap());
+        components.push(component);
+    }
+    assert!(components.len() > 10);
+    let text = serde_json::json!({"format": "lyfeos-catalogue-v1", "components": components});
+    Catalogue::from_json(text.to_string().as_bytes()).unwrap();
 }
 
 fn sha(bytes: &[u8]) -> String {
@@ -270,7 +290,7 @@ fn install_is_planned_confirmed_and_verified() {
     assert!(
         host.registry
             .keys()
-            .all(|k| k == UNINSTALL || k == NOTIFICATION_NAME),
+            .all(|k| k == UNINSTALL || k == NOTIFICATIONS),
         "{:?}",
         host.registry.keys()
     );
@@ -398,7 +418,7 @@ fn uninstall_respects_dependencies_and_keeps_data() {
         .host
         .registry
         .keys()
-        .any(|k| k.contains("Classes") && k != NOTIFICATION_NAME));
+        .any(|k| k.contains("Classes") && k != NOTIFICATIONS));
 
     // Everything, with data.
     let plan = setup

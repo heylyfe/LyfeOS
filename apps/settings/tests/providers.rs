@@ -8,7 +8,7 @@ use settings::{
     ThemeSettingsProvider, CLIPBOARD_EXCLUDED_APPS, CLIPBOARD_HOTKEY, CLIPBOARD_MAX_AGE_SECONDS,
     CLIPBOARD_MAX_ENTRIES, CLIPBOARD_MAX_ENTRY_BYTES, CLIPBOARD_MAX_TOTAL_BYTES,
     CLIPBOARD_SENSITIVE_FILTER, CONFIG_FILE_VERSION, ECHO_DRIVE_ENABLED, ECHO_SHOW_OUTLINE,
-    ECHO_SHOW_PILL, HELPER_RECORD_CLIPBOARD, JARVIS_HOST_PUSH_TO_TALK_HOTKEY, JARVIS_PILL_ENABLED,
+    ECHO_SHOW_PILL, JARVIS_HOST_PUSH_TO_TALK_HOTKEY, JARVIS_PILL_ENABLED,
     JARVIS_PILL_REDUCED_MOTION, JARVIS_PILL_SHOW_OVER_FULLSCREEN, REDUCED_MOTION_SETTING,
     THEME_SETTING,
 };
@@ -412,33 +412,6 @@ fn invalid_values_do_not_change_the_config_or_history() {
 }
 
 #[test]
-fn another_apps_setting_survives_and_does_not_break_loading() {
-    let directory = TestDirectory::new("other-app");
-    let path = directory.config_path();
-    let mut backend = PerUserConfigBackend::new(&path);
-    backend
-        .write(THEME_SETTING, &SettingValue::from("dark"), false)
-        .unwrap();
-    let text = std::fs::read_to_string(&path).unwrap();
-    let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
-    let foreign = json["values"][THEME_SETTING].clone();
-    json["values"]["otherapp.colour"] = foreign.clone();
-    std::fs::write(&path, json.to_string()).unwrap();
-
-    let mut backend = PerUserConfigBackend::new(&path);
-    assert_eq!(
-        backend.read(THEME_SETTING).unwrap(),
-        Some(SettingValue::from("dark"))
-    );
-    backend
-        .write(HELPER_RECORD_CLIPBOARD, &SettingValue::Bool(true), false)
-        .unwrap();
-    let saved: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    assert_eq!(saved["values"]["otherapp.colour"], foreign);
-}
-
-#[test]
 fn backend_rejects_privileged_and_unknown_writes() {
     let directory = TestDirectory::new("backend-policy");
     let path = directory.config_path();
@@ -451,6 +424,32 @@ fn backend_rejects_privileged_and_unknown_writes() {
         .write("system.unsupported", &SettingValue::Bool(true), false,)
         .is_err());
     assert!(!path.exists());
+}
+
+#[test]
+fn settings_of_other_apps_survive_in_the_shared_file() {
+    let directory = TestDirectory::new("shared-file");
+    let path = directory.config_path();
+    fs::write(
+        &path,
+        r#"{"version":2,"values":{"notepad.font.size":{"type":"integer","value":14}}}"#,
+    )
+    .unwrap();
+    let mut first = PerUserConfigBackend::new(&path);
+    let mut second = PerUserConfigBackend::new(&path);
+    assert_eq!(first.read(THEME_SETTING).unwrap(), None);
+    assert_eq!(second.read("notepad.font.size").unwrap(), None);
+    second
+        .write(REDUCED_MOTION_SETTING, &SettingValue::Bool(true), false)
+        .unwrap();
+    // `first` loaded before `second` saved; its write must not undo that.
+    first
+        .write(THEME_SETTING, &SettingValue::from("dark"), false)
+        .unwrap();
+    let saved = fs::read_to_string(&path).unwrap();
+    for key in ["notepad.font.size", REDUCED_MOTION_SETTING, THEME_SETTING] {
+        assert!(saved.contains(key), "{key} was lost");
+    }
 }
 
 #[test]

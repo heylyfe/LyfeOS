@@ -48,19 +48,21 @@ impl PopupStores {
     }
 }
 
-/// Without `show`, wait hidden for Ctrl+Alt+V. With `show`, open at once, leave
-/// the hotkey to whoever started us, and exit when the popup closes.
+/// Without `show`, wait hidden for Ctrl+Alt+V. With `show`, or when Helper owns
+/// that hotkey, open at once and exit when the popup closes.
 pub fn run_popup(stores: PopupStores, show: bool) -> Result<(), Box<dyn Error>> {
     let manager = if show {
         None
     } else {
         let manager = GlobalHotKeyManager::new()?;
-        manager.register(HotKey::new(
-            Some(Modifiers::CONTROL | Modifiers::ALT),
-            Code::KeyV,
-        ))?;
-        Some(manager)
+        let hotkey = HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyV);
+        match manager.register(hotkey) {
+            Ok(()) => Some(manager),
+            Err(global_hotkey::Error::AlreadyRegistered(_)) => None,
+            Err(error) => return Err(error.into()),
+        }
     };
+    let show = manager.is_none();
     let options = NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([700.0, 460.0])

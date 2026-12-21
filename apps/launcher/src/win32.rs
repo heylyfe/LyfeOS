@@ -294,7 +294,6 @@ fn run_inner(args: impl Iterator<Item = String>) -> Result<std::process::ExitCod
             hiding: false,
             suppress_change: false,
             hotkey_registered: false,
-            opened_by_request: options.show,
             large_icons: 0,
             small_icons: 0,
             brush,
@@ -306,7 +305,7 @@ fn run_inner(args: impl Iterator<Item = String>) -> Result<std::process::ExitCod
         ui::SetWindowLongPtrW(hwnd, ui::GWLP_USERDATA, &mut *app as *mut App as isize);
         let result = (|| {
             app.initialize()?;
-            if options.show {
+            if options.show || !app.hotkey_registered {
                 app.show();
             }
             let mut message: ui::MSG = zeroed();
@@ -359,7 +358,6 @@ struct App {
     hiding: bool,
     suppress_change: bool,
     hotkey_registered: bool,
-    opened_by_request: bool,
     large_icons: isize,
     small_icons: isize,
     brush: gdi::HBRUSH,
@@ -416,14 +414,7 @@ impl App {
                 self.hotkey.modifiers | input::MOD_NOREPEAT,
                 self.hotkey.key,
             );
-            // The tray helper may own the hotkey and open us with --show.
-            if registered == 0 && !self.opened_by_request {
-                return Err(format!(
-                    "could not register {}: {}. Choose another hotkey in config.json",
-                    self.hotkey.label(),
-                    std::io::Error::last_os_error()
-                ));
-            }
+            // Helper may own the hotkey. Launcher then opens its window instead.
             self.hotkey_registered = registered != 0;
             Ok(())
         }
