@@ -151,7 +151,11 @@ impl State {
         let mut display = "Stopwatch".to_string();
         if let Some(app) = self.app.as_mut() {
             match app.tick_clock(now) {
-                Ok(fired) => lines.extend(fired),
+                Ok(fired) if !fired.is_empty() => {
+                    self.notice = fired.join("\n");
+                    lines.push(self.notice.clone());
+                }
+                Ok(_) => {}
                 Err(error) => lines.push(error.to_string()),
             }
             for command in [Command::Status, Command::WorldList] {

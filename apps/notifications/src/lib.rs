@@ -19,7 +19,7 @@ pub mod windows;
 pub use activity::{ActivityPoll, ResourceEngineActivity};
 pub use delivery::{
     activation_uri, parse_activation, toast_tag, toast_xml, Delivery, DeliveryBackend,
-    DeliveryError, FakeBackend, NotifyOptions, Thumbnail, ACTIVATION_SCHEME,
+    DeliveryError, FakeBackend, NotifyOptions, Scheduled, Thumbnail, ACTIVATION_SCHEME,
 };
 pub use history::{History, HistoryEntry, Outcome};
 pub use model::{
@@ -194,6 +194,21 @@ impl<B: DeliveryBackend> Notifier<B> {
             outcome: outcome.clone(),
         });
         Ok(Receipt { id, outcome })
+    }
+
+    /// Replaces what the system will show for `group` while the app is closed.
+    /// Quiet hours and gaming rules cannot run then; Windows Do Not Disturb does.
+    pub fn replace_schedule(
+        &mut self,
+        group: &str,
+        items: &[Scheduled],
+    ) -> Result<(), DeliveryError> {
+        for item in items {
+            item.notification
+                .validate()
+                .map_err(|error| DeliveryError(error.to_string()))?;
+        }
+        self.backend.replace_schedule(group, items)
     }
 
     /// Removes a notification from the Windows notification center (for

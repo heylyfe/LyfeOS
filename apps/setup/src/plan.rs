@@ -275,6 +275,13 @@ pub(crate) fn feature_actions(component: &Component, feature: &Feature, exe: &Pa
 pub(crate) fn uninstall_entry(paths: &Paths, version: &str, setup_exe: &Path) -> Vec<Action> {
     let exe = setup_exe.display();
     vec![
+        // Windows only shows notifications for a registered name. Matches
+        // `notifications_core::windows::DEFAULT_AUMID`.
+        sz(
+            "Software\\Classes\\AppUserModelId\\LyfeOS.Notifications",
+            "DisplayName",
+            "LyfeOS",
+        ),
         sz(UNINSTALL_KEY, "DisplayName", "LyfeOS"),
         sz(UNINSTALL_KEY, "DisplayVersion", version),
         sz(UNINSTALL_KEY, "Publisher", "LyfeOS"),

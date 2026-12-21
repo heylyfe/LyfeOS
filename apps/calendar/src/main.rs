@@ -92,7 +92,7 @@ fn print_help() {
     for line in help_lines() {
         println!("{line}");
     }
-    println!("Events are plain ICS files. Reminders run only while Calendar is open; no cloud or telemetry.");
+    println!("Events are plain ICS files. Reminders in the next 30 days are handed to Windows, so they show with Calendar closed. No cloud or telemetry.");
 }
 
 #[cfg(windows)]

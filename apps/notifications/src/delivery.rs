@@ -1,4 +1,5 @@
 use crate::model::{valid_route, Action, Activation, Notification, Source};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -105,6 +106,22 @@ pub trait DeliveryBackend {
     fn show(&mut self, delivery: &Delivery<'_>) -> Result<(), DeliveryError>;
     /// Removes a shown notification from the notification center.
     fn withdraw(&mut self, id: u64, source: &Source) -> Result<(), DeliveryError>;
+    /// Hands future notifications to the system, which shows them even when
+    /// the app is closed. Replaces everything this `group` scheduled before.
+    fn replace_schedule(
+        &mut self,
+        _group: &str,
+        _items: &[Scheduled],
+    ) -> Result<(), DeliveryError> {
+        Err(DeliveryError("scheduling is not supported here".to_owned()))
+    }
+}
+
+/// One notification for the system to show at `at_unix_ms`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Scheduled {
+    pub at_unix_ms: u64,
+    pub notification: Notification,
 }
 
 /// Records deliveries in memory. For tests and headless runs.
@@ -115,6 +132,7 @@ pub struct FakeBackend {
     pub fail_next: Option<String>,
     pub thumbnails: Vec<(u64, PathBuf)>,
     pub silent: Vec<(u64, bool)>,
+    pub scheduled: BTreeMap<String, Vec<Scheduled>>,
 }
 
 impl DeliveryBackend for FakeBackend {
@@ -133,6 +151,14 @@ impl DeliveryBackend for FakeBackend {
 
     fn withdraw(&mut self, id: u64, _source: &Source) -> Result<(), DeliveryError> {
         self.withdrawn.push(id);
+        Ok(())
+    }
+
+    fn replace_schedule(&mut self, group: &str, items: &[Scheduled]) -> Result<(), DeliveryError> {
+        if let Some(message) = self.fail_next.take() {
+            return Err(DeliveryError(message));
+        }
+        self.scheduled.insert(group.to_owned(), items.to_vec());
         Ok(())
     }
 }

@@ -11,6 +11,7 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use updater_core::{ReleaseFile, ReleaseManifest, SignedRelease, MANIFEST_FORMAT};
 
+const NOTIFICATION_NAME: &str = r"Software\Classes\AppUserModelId\LyfeOS.Notifications";
 const UNINSTALL: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\LyfeOS";
 const RUN: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 
@@ -267,7 +268,9 @@ fn install_is_planned_confirmed_and_verified() {
     );
     // Shell integration is off by default.
     assert!(
-        host.registry.keys().all(|k| k == UNINSTALL),
+        host.registry
+            .keys()
+            .all(|k| k == UNINSTALL || k == NOTIFICATION_NAME),
         "{:?}",
         host.registry.keys()
     );
@@ -391,7 +394,11 @@ fn uninstall_respects_dependencies_and_keeps_data() {
         b"mine"
     );
     assert!(!setup.host.exists(&app.join("releases")));
-    assert!(!setup.host.registry.keys().any(|k| k.contains("Classes")));
+    assert!(!setup
+        .host
+        .registry
+        .keys()
+        .any(|k| k.contains("Classes") && k != NOTIFICATION_NAME));
 
     // Everything, with data.
     let plan = setup

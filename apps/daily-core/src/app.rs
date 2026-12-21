@@ -4,9 +4,10 @@ use crate::calendar::{
     Recurrence, RecurrenceRule,
 };
 use crate::clock::{
-    AlarmRepeat, Clock, ClockError, ClockNow, FiredKind, TimerStatus, FOCUS_TIMER_MS,
+    AlarmRepeat, Clock, ClockError, ClockNow, Fired, FiredKind, TimerStatus, FOCUS_TIMER_MS,
 };
 use crate::notes::{Note, Notes, NotesError};
+use crate::schedule::HandedOff;
 use crate::time::{self, TimeError};
 use crate::world_clock::WorldClocks;
 use chrono::{NaiveDate, NaiveDateTime};
@@ -68,6 +69,14 @@ impl Config {
 
     pub fn reminder_path(&self) -> PathBuf {
         self.data_dir.join("calendar-reminders.json")
+    }
+
+    pub fn clock_handed_path(&self) -> PathBuf {
+        self.data_dir.join("clock-scheduled.json")
+    }
+
+    pub fn calendar_handed_path(&self) -> PathBuf {
+        self.data_dir.join("calendar-scheduled.json")
     }
 
     pub fn world_clocks_path(&self) -> PathBuf {
@@ -224,6 +233,8 @@ pub struct Daily<B: DeliveryBackend> {
     notes: Notes,
     notifier: Notifier<B>,
     last_reminder_minute: Option<u64>,
+    clock_handed: HandedOff,
+    calendar_handed: HandedOff,
 }
 
 impl<B: DeliveryBackend> Daily<B> {
@@ -232,6 +243,8 @@ impl<B: DeliveryBackend> Daily<B> {
         let clock = Clock::load(&config.clock_path())?;
         let notes = Notes::new(config.notes_root.clone());
         Ok(Self {
+            clock_handed: HandedOff::load(&config.clock_handed_path()),
+            calendar_handed: HandedOff::load(&config.calendar_handed_path()),
             config,
             calendar,
             clock,
@@ -268,6 +281,40 @@ impl<B: DeliveryBackend> Daily<B> {
     }
 
     pub fn execute_with_zone(
+        &mut self,
+        command: Command,
+        note_text: &str,
+        now: ClockNow,
+        timezone: Tz,
+    ) -> Result<Response, DailyError> {
+        let clock = matches!(
+            command,
+            Command::TimerStart { .. }
+                | Command::TimerPause(_)
+                | Command::TimerResume(_)
+                | Command::TimerCancel(_)
+                | Command::AlarmAdd { .. }
+                | Command::AlarmRepeat { .. }
+                | Command::AlarmCancel(_)
+        );
+        let calendar = matches!(
+            command,
+            Command::EventAdd { .. }
+                | Command::EventRepeat { .. }
+                | Command::EventReminder { .. }
+                | Command::CalendarImport(_)
+        );
+        let mut response = self.run(command, note_text, now, timezone)?;
+        if clock {
+            response.lines.extend(self.schedule_clock(now));
+        }
+        if calendar {
+            response.lines.extend(self.schedule_calendar(now, timezone));
+        }
+        Ok(response)
+    }
+
+    fn run(
         &mut self,
         command: Command,
         note_text: &str,
@@ -517,25 +564,27 @@ impl<B: DeliveryBackend> Daily<B> {
 
     pub fn tick_clock(&mut self, now: ClockNow) -> Result<Vec<String>, DailyError> {
         let mut next = self.clock.clone();
+        let settled = next.settle(now, &self.clock_handed)?;
         let report = next.tick(now, &mut self.notifier)?;
-        if !report.fired.is_empty() {
+        if !settled.is_empty() || !report.fired.is_empty() {
             next.save(&self.config.clock_path())?;
         }
         self.clock = next;
-        let mut lines = report
-            .fired
+        let line = |fired: &Fired, what: &str| {
+            format!(
+                "{} {} {what}: {}",
+                match fired.kind {
+                    FiredKind::Timer => "timer",
+                    FiredKind::Alarm => "alarm",
+                },
+                fired.id,
+                fired.label
+            )
+        };
+        let mut lines = settled
             .iter()
-            .map(|fired| {
-                format!(
-                    "{} {} finished: {}",
-                    match fired.kind {
-                        FiredKind::Timer => "timer",
-                        FiredKind::Alarm => "alarm",
-                    },
-                    fired.id,
-                    fired.label
-                )
-            })
+            .map(|fired| line(fired, "went off while Clock was closed"))
+            .chain(report.fired.iter().map(|fired| line(fired, "finished")))
             .collect::<Vec<_>>();
         lines.extend(
             report
@@ -543,6 +592,7 @@ impl<B: DeliveryBackend> Daily<B> {
                 .into_iter()
                 .map(|label| format!("notification failed; will retry: {label}")),
         );
+        lines.extend(self.schedule_clock(now));
         Ok(lines)
     }
 
@@ -555,9 +605,13 @@ impl<B: DeliveryBackend> Daily<B> {
         let minute = now.unix_ms / 60_000;
         if self.last_reminder_minute != Some(minute) {
             let mut next_calendar = self.calendar.clone();
-            let reminders = next_calendar.tick(now, timezone, &mut self.notifier)?;
+            let reminders =
+                next_calendar.tick(now, timezone, &self.calendar_handed, &mut self.notifier)?;
             self.calendar = next_calendar;
             self.last_reminder_minute = Some(minute);
+            lines.extend(reminders.settled.into_iter().map(|summary| {
+                format!("event reminder came while Calendar was closed: {summary}")
+            }));
             lines.extend(
                 reminders
                     .notified
@@ -570,8 +624,43 @@ impl<B: DeliveryBackend> Daily<B> {
                     .into_iter()
                     .map(|summary| format!("event notification failed; will retry: {summary}")),
             );
+            lines.extend(self.schedule_calendar(now, timezone));
         }
         Ok(lines)
+    }
+
+    /// Keeps the system's copy of upcoming alerts in step. Problems are
+    /// reported, never fatal: alerts still work while the app is open.
+    fn schedule_clock(&mut self, now: ClockNow) -> Option<String> {
+        let result = self
+            .clock
+            .upcoming(now)
+            .map_err(|error| error.to_string())
+            .and_then(|items| {
+                self.clock_handed.sync(
+                    &self.config.clock_handed_path(),
+                    "daily-clock",
+                    items,
+                    &mut self.notifier,
+                )
+            });
+        schedule_problem(result)
+    }
+
+    fn schedule_calendar(&mut self, now: ClockNow, timezone: Tz) -> Option<String> {
+        let result = self
+            .calendar
+            .upcoming(now, timezone)
+            .map_err(|error| error.to_string())
+            .and_then(|items| {
+                self.calendar_handed.sync(
+                    &self.config.calendar_handed_path(),
+                    "daily-calendar",
+                    items,
+                    &mut self.notifier,
+                )
+            });
+        schedule_problem(result)
     }
 
     fn event(&self, uid: &str) -> Result<Event, DailyError> {
@@ -643,6 +732,12 @@ impl<B: DeliveryBackend> Daily<B> {
         ));
         lines
     }
+}
+
+fn schedule_problem(result: Result<(), String>) -> Option<String> {
+    result
+        .err()
+        .map(|error| format!("alerts only work while this window is open: {error}"))
 }
 
 fn format_view(view: &CalendarView) -> Vec<String> {
