@@ -30,6 +30,10 @@ impl Layout {
         self.root.join("staging")
     }
 
+    pub(crate) fn delta_cache_dir(&self) -> PathBuf {
+        self.root.join("delta-cache")
+    }
+
     pub(crate) fn current_file(&self) -> PathBuf {
         self.root.join("current.json")
     }
@@ -41,7 +45,8 @@ impl Layout {
     pub(crate) fn initialize(&self) -> Result<(), UpdateError> {
         ensure_directory(&self.root)?;
         ensure_directory(&self.releases_dir())?;
-        ensure_directory(&self.staging_dir())
+        ensure_directory(&self.staging_dir())?;
+        ensure_directory(&self.delta_cache_dir())
     }
 }
 

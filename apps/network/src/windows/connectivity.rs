@@ -18,12 +18,12 @@ pub(super) fn collect() -> Result<Connectivity, DiagnosticError> {
     Ok(Connectivity::new(connectivity.0 as u32))
 }
 
-struct ComGuard {
+pub(super) struct ComGuard {
     uninitialize: bool,
 }
 
 impl ComGuard {
-    fn new() -> Result<Self, DiagnosticError> {
+    pub(super) fn new() -> Result<Self, DiagnosticError> {
         let result = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         if result == RPC_E_CHANGED_MODE {
             return Ok(Self {

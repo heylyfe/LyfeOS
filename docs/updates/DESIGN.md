@@ -14,7 +14,7 @@ Ed25519 authenticates release manifests, delta sidecars, release indexes, and ke
 
 Three versioned sidecars add functionality without silently changing that manifest:
 
-- `app-delta-v1` signs chunk parameters and per-chunk offset, length, URL, and SHA-256. `verify_delta` also requires the sidecar’s release ID, application, version, file set, sizes, whole-file hashes, and URLs to match the verified full release. See [DELTA-RESEARCH.md](DELTA-RESEARCH.md).
+- `app-delta-v1` signs chunk parameters and per-chunk offset, length, URL, and SHA-256. `verify_delta` also requires the sidecar’s release ID, application, version, file set, sizes, whole-file hashes, and URLs to match the verified full release. The optional sidecar URL is the manifest URL path plus `.delta`, preserving its query string. See [DELTA-RESEARCH.md](DELTA-RESEARCH.md).
 - `app-release-index-v1` signs stable/beta candidates and a nonzero sequence. `verify_release_index` validates canonical JSON, signatures, sorting, and HTTPS URLs. The embedding app must persist the highest accepted sequence and reject replayed indexes.
 - `app-key-ring-v1` signs rotation state, release-key status, and a monotonic sequence. Normal rings require the current rotation key; emergency rings require the pinned offline recovery key. See [SIGNING.md](SIGNING.md).
 
@@ -40,29 +40,27 @@ The menu renderer is a platform-neutral text model, not a completed Windows UI. 
 
 The scheduler allows an attempt only when Resource Engine reports a known non-gaming state and Network reports a known unmetered state. Gaming, metered networking, missing samples, and adapter errors all defer the attempt. Automatic scheduling must evaluate again before every retry; a previous allowance is not cached as permission.
 
-`WindowsDiagnostics` currently reports `MeteredStatus::Unknown` because it does not collect connection-cost data. Automatic updates therefore fail closed on Windows until a real supported metered-data source is implemented and tested. The low-level `Updater::update` API is not a scheduler; service code must not call it for automatic work without this gate and the `updates.automatic` opt-in.
+`WindowsDiagnostics` evaluates every internet-capable profile from `NetworkInformation.GetConnectionProfiles`, using `ConnectionCost.NetworkCostType`, roaming, over/approaching data limit, and background-data restriction. Fixed, variable, roaming, data-limited, or background-restricted profiles report `Metered`; only fully unrestricted profiles report `Unmetered`. No internet profile, an unknown cost, an unrecognized value, or any API/property/enumeration failure reports `Unknown` and attaches a diagnostic issue. Any restricted profile wins over unrestricted profiles, so a VPN cannot hide a metered underlying connection. [Microsoft ConnectionCost documentation](https://learn.microsoft.com/en-us/uwp/api/windows.networking.connectivity.connectioncost?view=winrt-22621) and [GetInternetConnectionProfile documentation](https://learn.microsoft.com/en-us/uwp/api/windows.networking.connectivity.networkinformation.getinternetconnectionprofile?view=winrt-22621) describe the underlying API; this implementation deliberately enumerates all profiles instead of relying only on the preferred profile. The low-level `Updater::update` API is not a scheduler; service code must not call it for automatic work without this gate and the `updates.automatic` opt-in.
 
 ## Download, delta, and resume
 
-The existing full path inspects the active release, verifies the target manifest, downloads files into same-volume staging, verifies every size and hash, recursively checks the complete payload, and only then activates it.
+One `Updater::update` flow inspects the active release, verifies the target manifest and release notes, obtains consent, and then attempts the optional delta before activation. `ReleaseSource.fetch_range` defaults to an unsupported error, so existing full-only transports remain safe.
 
-The portable delta API adds:
+1. The updater derives `<manifest-url-path>.delta`, fetches at most 4 MiB, and verifies the sidecar signature and its binding to the full release.
+2. File-backed `OldFile` sources stream the verified active payload through the same content-defined chunker used by byte-backed tests. Whole-file and old-chunk reuse always re-hash the actual data against the new signed metadata.
+3. Missing ranges have bounded retries and per-chunk size/hash checks. Assembly verifies the complete file before rename, and the existing complete-payload inspection runs before activation.
+4. Verified chunks persist under `delta-cache/<target-release-id>`. Starting another target prunes older target caches; a healthy activation clears the cache. A failed `Updater::update` attempt deletes its staging directory, so cross-attempt resume is at completed-chunk granularity, not a byte offset or a preserved staging file.
+5. A missing, invalid, unsupported, or failed delta emits `DeltaFallback`, resets payload and part directories, and restarts with verified full downloads. Per-file full fallback also handles uneconomic plans and chunk errors. Partial delta output is never activated. Full download remains the fallback and requires the same whole-file and complete-payload verification.
 
-1. Signed sidecar verification bound to the full release.
-2. Deterministic content-defined chunks and old/new chunk matching by length and SHA-256.
-3. Whole-file reuse only after actual old-data hash verification.
-4. Range downloads only for missing chunks, with per-chunk size and hash checks.
-5. A cache keyed by chunk hash; every hit is re-read and re-verified, corrupt entries are discarded, and incomplete `.part` files are never trusted.
-6. Resume at completed-chunk/file granularity: existing outputs are skipped only after their signed size and whole-file hash pass; invalid outputs are rejected rather than overwritten.
-7. Bounded retries and verified full-file fallback. Assembly verifies the complete file before atomic output rename. The caller must choose the full release when a sidecar is absent or invalid.
-
-The delta engine is not yet selected by `Updater::update`. Its current `OldFile` interface is memory-backed for tests, so production streaming, cache-size limits, free-space checks, and service integration are required before enabling it for large apps. Full download remains the default and fallback. No bandwidth or memory savings are claimed without measurements.
+The app-owned cache is limited to one target during retries but has no independent byte cap; free-space checks and a production HTTPS/range transport remain embedding responsibilities. No bandwidth or memory savings are claimed without measurements.
 
 ## Release-note consent
 
 A release can include the reserved signed payload file `updater/release-notes.txt`. Before staging, the updater downloads only that file, enforces its signed size and SHA-256, and parses at most five plain-text lines (4 KiB and 1000 characters total). `UpdateConsent` receives the verified notes before any payload staging or activation.
 
 `NoopConsent` accepts legacy releases without notes and declines releases with notes until an embedding app supplies a reviewer. Accepting and declining are tested, as is tampered-note rejection. The trait is the UI boundary; no consent dialog is claimed to exist.
+
+`ReleaseNotes::what_changed` converts verified lines and the current/target versions into Settings’ `WhatChangedScreen`. That model exposes the title **What changed**, both versions, individual plain-language changes, and **Install update** / **Not now** labels, plus a text renderer. It enforces the same bounded text rules and gives Settings accessible fields rather than requiring one formatted string. This is a screen model, not a completed Settings page; keyboard, screen-reader, DPI, and contrast behavior remain integration tests.
 
 ## Activation, health, rollback, and retention
 
@@ -89,4 +87,4 @@ cargo test --manifest-path apps/network/Cargo.toml
 cargo test --manifest-path apps/resource-engine/Cargo.toml
 ```
 
-See [WINDOWS-CHECKLIST.md](WINDOWS-CHECKLIST.md) and [ADVANCED-CHECKLIST.md](ADVANCED-CHECKLIST.md) for owner-executed tests. All advanced owner checks remain unchecked until the integrated UI, service, transport, and real metered-data source exist.
+See [WINDOWS-CHECKLIST.md](WINDOWS-CHECKLIST.md), [ADVANCED-CHECKLIST.md](ADVANCED-CHECKLIST.md), and [MARIE-CHECKLIST.md](MARIE-CHECKLIST.md) for owner-executed tests. All owner checks remain unchecked; integrated UI, service, and production transport steps are blocked until those components exist.

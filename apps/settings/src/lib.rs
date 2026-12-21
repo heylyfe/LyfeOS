@@ -9,6 +9,7 @@ mod registry;
 mod schema;
 mod store;
 mod value;
+mod what_changed;
 
 pub use backend::{BackendError, BackendKind, Consent, SettingsBackend};
 pub use config_backend::{PerUserConfigBackend, CONFIG_FILE_VERSION};
@@ -33,3 +34,4 @@ pub use schema::{
 };
 pub use store::{SettingsError, SettingsStore};
 pub use value::{SettingValue, ValueType};
+pub use what_changed::{WhatChangedScreen, WhatChangedScreenError};

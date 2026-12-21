@@ -2,16 +2,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
 use std::fs::{self, OpenOptions};
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use ed25519_dalek::{Signature, VerifyingKey};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use url::Url;
 
-use crate::chunk::{chunk_bytes, ChunkParams, CHUNK_ALGORITHM};
-use crate::error::DownloadError;
+use crate::chunk::{chunk_bytes, chunk_reader, ChunkParams, ChunkedData, CHUNK_ALGORITHM};
 use crate::manifest::{decode_sha256, validate_https_url, validate_payload_path, VerifiedRelease};
 use crate::ReleaseSource;
 
@@ -37,12 +37,17 @@ pub struct DeltaFile {
 }
 
 impl DeltaFile {
-    #[cfg(test)]
-    pub fn from_bytes(path: &str, bytes: &[u8], params: ChunkParams) -> Result<Self, DeltaError> {
+    pub fn from_bytes_and_url(
+        path: &str,
+        bytes: &[u8],
+        params: ChunkParams,
+        full_url: &str,
+    ) -> Result<Self, DeltaError> {
+        validate_payload_path(path).map_err(|error| DeltaError::new(error.to_string()))?;
+        validate_https_url(full_url).map_err(DeltaError::new)?;
         params
             .validate()
             .map_err(|error| DeltaError::new(error.to_string()))?;
-        let url = format!("https://releases.test/{path}");
         let chunks = chunk_bytes(bytes, params)
             .map_err(|error| DeltaError::new(error.to_string()))?
             .into_iter()
@@ -50,7 +55,7 @@ impl DeltaFile {
                 offset: chunk.offset,
                 length: chunk.length,
                 sha256: chunk.sha256,
-                url: url.clone(),
+                url: full_url.to_string(),
             })
             .collect();
         Ok(Self {
@@ -59,15 +64,37 @@ impl DeltaFile {
             params,
             size: bytes.len() as u64,
             sha256: hex::encode(Sha256::digest(bytes)),
-            full_url: url,
+            full_url: full_url.to_string(),
             chunks,
         })
+    }
+
+    #[cfg(test)]
+    pub fn from_bytes(path: &str, bytes: &[u8], params: ChunkParams) -> Result<Self, DeltaError> {
+        Self::from_bytes_and_url(
+            path,
+            bytes,
+            params,
+            &format!("https://releases.test/{path}"),
+        )
     }
 }
 
 pub const DELTA_FORMAT: &str = "app-delta-v1";
 pub const MAX_DELTA_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_DELTA_CHUNKS: usize = 65_536;
+pub const DELTA_URL_SUFFIX: &str = ".delta";
+
+pub fn delta_manifest_url(manifest_url: &str) -> Result<String, DeltaError> {
+    validate_https_url(manifest_url).map_err(DeltaError::new)?;
+    let mut parsed =
+        Url::parse(manifest_url).map_err(|error| DeltaError::new(error.to_string()))?;
+    let path = format!("{}{DELTA_URL_SUFFIX}", parsed.path());
+    parsed.set_path(&path);
+    let result = parsed.to_string();
+    validate_https_url(&result).map_err(DeltaError::new)?;
+    Ok(result)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -100,7 +127,68 @@ impl VerifiedDelta {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OldFile {
     pub path: String,
-    pub bytes: Vec<u8>,
+    source: OldFileSource,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum OldFileSource {
+    Bytes(Vec<u8>),
+    File(PathBuf),
+}
+
+trait ReadSeek: Read + Seek {}
+
+impl<T: Read + Seek> ReadSeek for T {}
+
+impl OldFile {
+    pub fn from_bytes(path: impl Into<String>, bytes: Vec<u8>) -> Self {
+        Self {
+            path: path.into(),
+            source: OldFileSource::Bytes(bytes),
+        }
+    }
+
+    pub fn from_file(path: impl Into<String>, file_path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            source: OldFileSource::File(file_path.into()),
+        }
+    }
+
+    fn open(&self) -> Result<Box<dyn ReadSeek + '_>, DeltaError> {
+        match &self.source {
+            OldFileSource::Bytes(bytes) => Ok(Box::new(io::Cursor::new(bytes.as_slice()))),
+            OldFileSource::File(path) => fs::File::open(path)
+                .map(|file| Box::new(file) as Box<dyn ReadSeek + '_>)
+                .map_err(|error| DeltaError::new(error.to_string())),
+        }
+    }
+
+    fn inspect(&self, params: ChunkParams) -> Result<ChunkedData, DeltaError> {
+        chunk_reader(self.open()?, params).map_err(|error| DeltaError::new(error.to_string()))
+    }
+
+    fn read_range(&self, offset: u64, length: u64) -> Result<Vec<u8>, DeltaError> {
+        if length > 16 * 1024 * 1024 {
+            return Err(DeltaError::new("old chunk exceeds the maximum chunk size"));
+        }
+        let mut reader = self.open()?;
+        reader
+            .seek(SeekFrom::Start(offset))
+            .map_err(|error| DeltaError::new(error.to_string()))?;
+        let mut bytes = Vec::new();
+        reader
+            .take(length)
+            .read_to_end(&mut bytes)
+            .map_err(|error| DeltaError::new(error.to_string()))?;
+        if bytes.len() as u64 != length {
+            return Err(DeltaError::new(format!(
+                "old chunk range is out of bounds: expected {length}, found {}",
+                bytes.len()
+            )));
+        }
+        Ok(bytes)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,26 +239,23 @@ pub fn plan_delta(old_files: &[OldFile], delta: &VerifiedDelta) -> Result<DeltaP
     let mut files = Vec::new();
     for new_file in new_files {
         let old_file = old.get(new_file.path.as_str()).copied();
-        if let Some(old_file) = old_file {
-            if old_file.bytes.len() as u64 == new_file.size
-                && hex::encode(Sha256::digest(&old_file.bytes)) == new_file.sha256
-            {
-                files.push(FilePlan {
-                    path: new_file.path.clone(),
-                    size: new_file.size,
-                    sha256: new_file.sha256.clone(),
-                    full_url: new_file.full_url.clone(),
-                    reuse_whole: true,
-                    fallback_full: false,
-                    chunks: Vec::new(),
-                });
-                continue;
-            }
-        }
-
         let old_chunks = match old_file {
-            Some(old_file) => chunk_bytes(&old_file.bytes, new_file.params)
-                .map_err(|error| DeltaError::new(error.to_string()))?,
+            Some(old_file) => {
+                let old_data = old_file.inspect(new_file.params)?;
+                if old_data.size == new_file.size && old_data.sha256 == new_file.sha256 {
+                    files.push(FilePlan {
+                        path: new_file.path.clone(),
+                        size: new_file.size,
+                        sha256: new_file.sha256.clone(),
+                        full_url: new_file.full_url.clone(),
+                        reuse_whole: true,
+                        fallback_full: false,
+                        chunks: Vec::new(),
+                    });
+                    continue;
+                }
+                old_data.chunks
+            }
             None => Vec::new(),
         };
         let old_offsets: BTreeMap<(&str, u64), u64> = old_chunks
@@ -336,16 +421,6 @@ fn validate_file_plan(file: &FilePlan) -> Result<(), DeltaError> {
     Ok(())
 }
 
-pub trait RangeSource {
-    fn fetch_range(
-        &mut self,
-        url: &str,
-        offset: u64,
-        length: u64,
-        output: &mut dyn Write,
-    ) -> Result<(), DownloadError>;
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DownloadOptions {
     fallback_on_error: bool,
@@ -382,8 +457,7 @@ pub fn download_files(
     old_files: &[OldFile],
     output_root: &Path,
     cache_root: &Path,
-    range: &mut dyn RangeSource,
-    full: &mut dyn ReleaseSource,
+    source: &mut dyn ReleaseSource,
     options: DownloadOptions,
 ) -> Result<DownloadReport, DeltaError> {
     ensure_real_dir(output_root)?;
@@ -416,7 +490,7 @@ pub fn download_files(
         let result = if file.reuse_whole {
             reuse_whole_file(file, &old, output_root, &mut report)
         } else if file.fallback_full {
-            let result = download_full_file(file, output_root, full, &mut report);
+            let result = download_full_file(file, output_root, source, &mut report);
             if result.is_ok() {
                 report.full_fallbacks.push(file.path.clone());
             }
@@ -427,14 +501,14 @@ pub fn download_files(
                 &old,
                 output_root,
                 cache_root,
-                range,
+                source,
                 options,
                 &mut report,
             )
         };
         if let Err(error) = result {
             if options.fallback_on_error && !file.fallback_full && !file.reuse_whole {
-                download_full_file(file, output_root, full, &mut report)?;
+                download_full_file(file, output_root, source, &mut report)?;
                 report.full_fallbacks.push(file.path.clone());
             } else {
                 return Err(error);
@@ -493,13 +567,9 @@ fn reuse_whole_file(
     let old_file = old
         .get(file.path.as_str())
         .ok_or_else(|| DeltaError::new("whole-file reuse source is missing"))?;
-    if old_file.bytes.len() as u64 != file.size
-        || hex::encode(Sha256::digest(&old_file.bytes)) != file.sha256
-    {
-        return Err(DeltaError::new("whole-file reuse hash mismatch"));
-    }
     let output = output_path(output_root, &file.path);
-    write_atomic(&output, &old_file.bytes)?;
+    let mut reader = old_file.open()?;
+    write_atomic_verified(&output, &mut reader, file.size, &file.sha256)?;
     report.reused_bytes = report.reused_bytes.saturating_add(file.size);
     Ok(())
 }
@@ -509,7 +579,7 @@ fn download_chunked_file(
     old: &BTreeMap<&str, &OldFile>,
     output_root: &Path,
     cache_root: &Path,
-    range: &mut dyn RangeSource,
+    source: &mut dyn ReleaseSource,
     options: DownloadOptions,
     report: &mut DownloadReport,
 ) -> Result<(), DeltaError> {
@@ -523,22 +593,15 @@ fn download_chunked_file(
             let old_file = old
                 .get(file.path.as_str())
                 .ok_or_else(|| DeltaError::new("old chunk source is missing"))?;
-            let start = usize::try_from(old_offset)
-                .map_err(|_| DeltaError::new("old chunk offset is too large"))?;
-            let length = usize::try_from(chunk.length)
-                .map_err(|_| DeltaError::new("chunk length is too large"))?;
-            let bytes = old_file
-                .bytes
-                .get(start..start.saturating_add(length))
-                .ok_or_else(|| DeltaError::new("old chunk range is out of bounds"))?;
-            if hex::encode(Sha256::digest(bytes)) != chunk.sha256 {
+            let bytes = old_file.read_range(old_offset, chunk.length)?;
+            if hex::encode(Sha256::digest(&bytes)) != chunk.sha256 {
                 return Err(DeltaError::new("old chunk hash mismatch"));
             }
-            write_atomic(&cache, bytes)?;
+            write_atomic(&cache, &bytes)?;
             report.reused_bytes = report.reused_bytes.saturating_add(chunk.length);
             continue;
         }
-        download_chunk(chunk, cache_root, range, options, report)?;
+        download_chunk(chunk, cache_root, source, options, report)?;
     }
     assemble_file(file, output_root, cache_root)
 }
@@ -546,7 +609,7 @@ fn download_chunked_file(
 fn download_chunk(
     chunk: &PlannedChunk,
     cache_root: &Path,
-    range: &mut dyn RangeSource,
+    source: &mut dyn ReleaseSource,
     options: DownloadOptions,
     report: &mut DownloadReport,
 ) -> Result<(), DeltaError> {
@@ -562,7 +625,7 @@ fn download_chunk(
                 .open(&part)
                 .map_err(|error| DeltaError::new(error.to_string()))?;
             let mut writer = VerifiedWriter::new(output, chunk.length);
-            range
+            source
                 .fetch_range(&chunk.url, chunk.offset, chunk.length, &mut writer)
                 .map_err(|error| DeltaError::new(error.to_string()))?;
             writer
@@ -655,7 +718,7 @@ fn assemble_file(file: &FilePlan, output_root: &Path, cache_root: &Path) -> Resu
 fn download_full_file(
     file: &FilePlan,
     output_root: &Path,
-    full: &mut dyn ReleaseSource,
+    source: &mut dyn ReleaseSource,
     report: &mut DownloadReport,
 ) -> Result<(), DeltaError> {
     let output = output_path(output_root, &file.path);
@@ -671,7 +734,8 @@ fn download_full_file(
             .open(&temporary)
             .map_err(|error| DeltaError::new(error.to_string()))?;
         let mut writer = VerifiedWriter::new(output_file, file.size);
-        full.fetch(&file.full_url, &mut writer)
+        source
+            .fetch(&file.full_url, &mut writer)
             .map_err(|error| DeltaError::new(error.to_string()))?;
         if writer.written != file.size {
             return Err(DeltaError::new("full download size mismatch"));
@@ -714,6 +778,16 @@ fn read_cache(path: &Path, length: u64, sha256: &str) -> Result<Option<Vec<u8>>,
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), DeltaError> {
+    let sha256 = hex::encode(Sha256::digest(bytes));
+    write_atomic_verified(path, &mut &bytes[..], bytes.len() as u64, &sha256)
+}
+
+fn write_atomic_verified(
+    path: &Path,
+    reader: &mut dyn Read,
+    expected_size: u64,
+    expected_sha256: &str,
+) -> Result<(), DeltaError> {
     if let Some(parent) = path.parent() {
         ensure_real_dir(parent)?;
     }
@@ -723,14 +797,25 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), DeltaError> {
     let temporary = path.with_extension("tmp");
     let _ = fs::remove_file(&temporary);
     let result = (|| {
-        let mut file = OpenOptions::new()
+        let file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&temporary)
             .map_err(|error| DeltaError::new(error.to_string()))?;
-        file.write_all(bytes)
-            .and_then(|_| file.sync_all())
+        let mut writer = VerifiedWriter::new(file, expected_size);
+        io::copy(reader, &mut writer).map_err(|error| DeltaError::new(error.to_string()))?;
+        if writer.written != expected_size {
+            return Err(DeltaError::new("reused file size mismatch"));
+        }
+        let actual = hex::encode(writer.hasher.clone().finalize());
+        if actual != expected_sha256 {
+            return Err(DeltaError::new("reused file hash mismatch"));
+        }
+        writer
+            .inner
+            .sync_all()
             .map_err(|error| DeltaError::new(error.to_string()))?;
+        drop(writer);
         fs::rename(&temporary, path).map_err(|error| DeltaError::new(error.to_string()))?;
         Ok(())
     })();
@@ -834,8 +919,6 @@ impl Error for DeltaError {}
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
-
     use ed25519_dalek::{Signature, Signer, SigningKey};
     use rand_core::{OsRng, RngCore};
 
@@ -843,32 +926,16 @@ mod tests {
     use crate::manifest::{
         verify_release, ReleaseFile, ReleaseManifest, SignedRelease, MANIFEST_FORMAT,
     };
+    use crate::DownloadError;
 
     #[derive(Clone, Default)]
     struct FakeRange {
-        bytes: Arc<Mutex<Vec<u8>>>,
-        calls: Arc<Mutex<Vec<(String, u64, u64)>>>,
-        fail_call: Arc<Mutex<Option<usize>>>,
+        bytes: Vec<u8>,
+        calls: Vec<(String, u64, u64)>,
+        fail_call: Option<usize>,
     }
 
     impl FakeRange {
-        fn new(bytes: Vec<u8>) -> Self {
-            Self {
-                bytes: Arc::new(Mutex::new(bytes)),
-                ..Self::default()
-            }
-        }
-
-        fn fail_at(&self, call: usize) {
-            *self.fail_call.lock().unwrap() = Some(call);
-        }
-
-        fn calls(&self) -> Vec<(String, u64, u64)> {
-            self.calls.lock().unwrap().clone()
-        }
-    }
-
-    impl RangeSource for FakeRange {
         fn fetch_range(
             &mut self,
             url: &str,
@@ -876,18 +943,18 @@ mod tests {
             length: u64,
             output: &mut dyn Write,
         ) -> Result<(), DownloadError> {
-            let mut calls = self.calls.lock().unwrap();
-            calls.push((url.to_string(), offset, length));
-            if self.fail_call.lock().unwrap().as_ref() == Some(&calls.len()) {
+            self.calls.push((url.to_string(), offset, length));
+            if self.fail_call == Some(self.calls.len()) {
                 return Err(DownloadError::new("injected interrupted range"));
             }
-            drop(calls);
-            let bytes = self.bytes.lock().unwrap();
-            let start = offset as usize;
-            let end = start + length as usize;
+            let start = usize::try_from(offset).map_err(|_| DownloadError::new("bad range"))?;
+            let length = usize::try_from(length).map_err(|_| DownloadError::new("bad range"))?;
+            let end = start
+                .checked_add(length)
+                .ok_or_else(|| DownloadError::new("bad range"))?;
             output
                 .write_all(
-                    bytes
+                    self.bytes
                         .get(start..end)
                         .ok_or_else(|| DownloadError::new("bad range"))?,
                 )
@@ -897,29 +964,64 @@ mod tests {
 
     #[derive(Clone, Default)]
     struct FakeFull {
-        bytes: Arc<Mutex<Vec<u8>>>,
-        calls: Arc<Mutex<usize>>,
+        bytes: Vec<u8>,
+        calls: usize,
     }
 
     impl FakeFull {
-        fn new(bytes: Vec<u8>) -> Self {
-            Self {
-                bytes: Arc::new(Mutex::new(bytes)),
-                calls: Arc::new(Mutex::new(0)),
-            }
-        }
-
-        fn calls(&self) -> usize {
-            *self.calls.lock().unwrap()
+        fn fetch(&mut self, output: &mut dyn Write) -> Result<(), DownloadError> {
+            self.calls += 1;
+            output.write_all(&self.bytes).map_err(DownloadError::from)
         }
     }
 
-    impl ReleaseSource for FakeFull {
+    #[derive(Clone, Default)]
+    struct FakeSource {
+        range: FakeRange,
+        full: FakeFull,
+    }
+
+    impl FakeSource {
+        fn new(bytes: Vec<u8>) -> Self {
+            Self {
+                range: FakeRange {
+                    bytes: bytes.clone(),
+                    ..FakeRange::default()
+                },
+                full: FakeFull { bytes, calls: 0 },
+            }
+        }
+
+        fn fail_at(&mut self, call: usize) {
+            self.range.fail_call = Some(call);
+        }
+
+        fn clear_failure(&mut self) {
+            self.range.fail_call = None;
+        }
+
+        fn range_calls(&self) -> &[(String, u64, u64)] {
+            &self.range.calls
+        }
+
+        fn full_calls(&self) -> usize {
+            self.full.calls
+        }
+    }
+
+    impl ReleaseSource for FakeSource {
         fn fetch(&mut self, _url: &str, output: &mut dyn Write) -> Result<(), DownloadError> {
-            *self.calls.lock().unwrap() += 1;
-            output
-                .write_all(&self.bytes.lock().unwrap())
-                .map_err(DownloadError::from)
+            self.full.fetch(output)
+        }
+
+        fn fetch_range(
+            &mut self,
+            url: &str,
+            offset: u64,
+            length: u64,
+            output: &mut dyn Write,
+        ) -> Result<(), DownloadError> {
+            self.range.fetch_range(url, offset, length, output)
         }
     }
 
@@ -999,6 +1101,10 @@ mod tests {
         bytes
     }
 
+    fn old_file(path: &str, bytes: Vec<u8>) -> OldFile {
+        OldFile::from_bytes(path, bytes)
+    }
+
     fn missing_chunks(plan: &DeltaPlan) -> usize {
         plan.files
             .iter()
@@ -1017,6 +1123,15 @@ mod tests {
     }
 
     #[test]
+    fn delta_url_is_derived_without_losing_the_query() {
+        assert_eq!(
+            delta_manifest_url("https://releases.test/manifest.json?channel=stable").unwrap(),
+            "https://releases.test/manifest.json.delta?channel=stable"
+        );
+        assert!(delta_manifest_url("http://releases.test/manifest.json").is_err());
+    }
+
+    #[test]
     fn delta_sidecar_rejects_tampering_and_unsigned_metadata() {
         let file = DeltaFile::from_bytes("app.bin", &changed_sample(), params()).unwrap();
         let (_verified, full, signing, bytes) = delta_fixture(file);
@@ -1030,10 +1145,7 @@ mod tests {
 
     #[test]
     fn interrupted_delta_resumes_from_verified_completed_chunks() {
-        let old = OldFile {
-            path: "app.bin".to_string(),
-            bytes: sample(),
-        };
+        let old = old_file("app.bin", sample());
         let new_bytes = changed_sample();
         let new_file = DeltaFile::from_bytes("app.bin", &new_bytes, params()).unwrap();
         let plan = plan_delta(std::slice::from_ref(&old), &verified_delta(new_file)).unwrap();
@@ -1043,9 +1155,8 @@ mod tests {
         let temporary = tempfile::tempdir().unwrap();
         let output = temporary.path().join("output");
         let cache = temporary.path().join("cache");
-        let mut range = FakeRange::new(new_bytes.clone());
-        range.fail_at(2);
-        let mut full = FakeFull::new(new_bytes.clone());
+        let mut source = FakeSource::new(new_bytes.clone());
+        source.fail_at(2);
         let options = DownloadOptions::new(false, 1);
 
         assert!(download_files(
@@ -1053,53 +1164,45 @@ mod tests {
             std::slice::from_ref(&old),
             &output,
             &cache,
-            &mut range,
-            &mut full,
+            &mut source,
             options,
         )
         .is_err());
-        let calls_after_failure = range.calls().len();
-        assert_eq!(calls_after_failure, 2);
-        *range.fail_call.lock().unwrap() = None;
+        assert_eq!(source.range_calls().len(), 2);
+        source.clear_failure();
 
         download_files(
             &plan,
-            &[old],
+            std::slice::from_ref(&old),
             &output,
             &cache,
-            &mut range,
-            &mut full,
+            &mut source,
             options,
         )
         .unwrap();
 
-        assert_eq!(range.calls().len(), missing + 1);
+        assert_eq!(source.range_calls().len(), missing + 1);
         assert_eq!(fs::read(output.join("app.bin")).unwrap(), new_bytes);
-        assert_eq!(full.calls(), 0);
+        assert_eq!(source.full_calls(), 0);
     }
 
     #[test]
     fn corrupt_cache_is_discarded_and_downloaded_again() {
-        let old = OldFile {
-            path: "app.bin".to_string(),
-            bytes: sample(),
-        };
+        let old = old_file("app.bin", sample());
         let new_bytes = changed_sample();
         let new_file = DeltaFile::from_bytes("app.bin", &new_bytes, params()).unwrap();
         let plan = plan_delta(std::slice::from_ref(&old), &verified_delta(new_file)).unwrap();
         let temporary = tempfile::tempdir().unwrap();
         let output = temporary.path().join("output");
         let cache = temporary.path().join("cache");
-        let mut range = FakeRange::new(new_bytes.clone());
-        let mut full = FakeFull::new(new_bytes.clone());
+        let mut source = FakeSource::new(new_bytes.clone());
         let options = DownloadOptions::new(false, 1);
         download_files(
             &plan,
             std::slice::from_ref(&old),
             &output,
             &cache,
-            &mut range,
-            &mut full,
+            &mut source,
             options,
         )
         .unwrap();
@@ -1114,70 +1217,62 @@ mod tests {
         )
         .unwrap();
         fs::remove_file(output.join("app.bin")).unwrap();
-        let calls_before = range.calls().len();
+        let calls_before = source.range_calls().len();
 
         download_files(
             &plan,
-            &[old],
+            std::slice::from_ref(&old),
             &output,
             &cache,
-            &mut range,
-            &mut full,
+            &mut source,
             options,
         )
         .unwrap();
 
-        assert_eq!(range.calls().len(), calls_before + 1);
-        assert_eq!(range.calls().last().unwrap().1, downloaded.offset);
+        assert_eq!(source.range_calls().len(), calls_before + 1);
+        assert_eq!(source.range_calls().last().unwrap().1, downloaded.offset);
         assert_eq!(fs::read(output.join("app.bin")).unwrap(), new_bytes);
     }
 
     #[test]
     fn retry_and_full_fallback_never_accept_bad_hashes() {
-        let old = OldFile {
-            path: "app.bin".to_string(),
-            bytes: sample(),
-        };
+        let old = old_file("app.bin", sample());
         let new_bytes = changed_sample();
         let new_file = DeltaFile::from_bytes("app.bin", &new_bytes, params()).unwrap();
         let plan = plan_delta(std::slice::from_ref(&old), &verified_delta(new_file)).unwrap();
         let temporary = tempfile::tempdir().unwrap();
         let output = temporary.path().join("output");
         let cache = temporary.path().join("cache");
-        let mut range = FakeRange::new(new_bytes.clone());
-        range.fail_at(1);
-        let mut full = FakeFull::new(new_bytes.clone());
+        let mut source = FakeSource::new(new_bytes.clone());
+        source.fail_at(1);
 
         download_files(
             &plan,
             std::slice::from_ref(&old),
             &output,
             &cache,
-            &mut range,
-            &mut full,
+            &mut source,
             DownloadOptions::new(false, 2),
         )
         .unwrap();
-        assert_eq!(range.calls().len(), missing_chunks(&plan) + 1);
+        assert_eq!(source.range_calls().len(), missing_chunks(&plan) + 1);
         assert_eq!(fs::read(output.join("app.bin")).unwrap(), new_bytes);
 
         let fallback_output = temporary.path().join("fallback");
         let fallback_cache = temporary.path().join("fallback-cache");
-        let mut failing_range = FakeRange::new(new_bytes.clone());
-        failing_range.fail_at(1);
-        let mut full = FakeFull::new(new_bytes.clone());
+        let mut fallback = FakeSource::new(new_bytes.clone());
+        fallback.fail_at(1);
         let report = download_files(
             &plan,
             std::slice::from_ref(&old),
             &fallback_output,
             &fallback_cache,
-            &mut failing_range,
-            &mut full,
+            &mut fallback,
             DownloadOptions::new(true, 1),
         )
         .unwrap();
         assert_eq!(report.full_fallbacks, vec!["app.bin"]);
-        assert_eq!(full.calls(), 1);
+        assert_eq!(fallback.full_calls(), 1);
         assert_eq!(
             fs::read(fallback_output.join("app.bin")).unwrap(),
             new_bytes
@@ -1185,16 +1280,15 @@ mod tests {
 
         let bad_output = temporary.path().join("bad");
         let bad_cache = temporary.path().join("bad-cache");
-        let mut failing_range = FakeRange::new(new_bytes.clone());
-        failing_range.fail_at(1);
-        let mut bad_full = FakeFull::new(vec![0; new_bytes.len()]);
+        let mut bad = FakeSource::new(new_bytes.clone());
+        bad.fail_at(1);
+        bad.full.bytes = vec![0; new_bytes.len()];
         assert!(download_files(
             &plan,
-            &[old],
+            std::slice::from_ref(&old),
             &bad_output,
             &bad_cache,
-            &mut failing_range,
-            &mut bad_full,
+            &mut bad,
             DownloadOptions::new(true, 1),
         )
         .is_err());
@@ -1203,10 +1297,7 @@ mod tests {
 
     #[test]
     fn resume_skips_a_verified_output_completed_before_interruption() {
-        let old = OldFile {
-            path: "b.bin".to_string(),
-            bytes: sample(),
-        };
+        let old = old_file("b.bin", sample());
         let new_bytes = changed_sample();
         let files = vec![
             DeltaFile::from_bytes("a.bin", &new_bytes, params()).unwrap(),
@@ -1221,9 +1312,8 @@ mod tests {
         let temporary = tempfile::tempdir().unwrap();
         let output = temporary.path().join("output");
         let cache = temporary.path().join("cache");
-        let mut range = FakeRange::new(new_bytes.clone());
-        range.fail_at(1);
-        let mut full = FakeFull::new(new_bytes.clone());
+        let mut source = FakeSource::new(new_bytes.clone());
+        source.fail_at(1);
         let options = DownloadOptions::new(false, 1);
 
         assert!(download_files(
@@ -1231,28 +1321,26 @@ mod tests {
             std::slice::from_ref(&old),
             &output,
             &cache,
-            &mut range,
-            &mut full,
+            &mut source,
             options,
         )
         .is_err());
         assert_eq!(fs::read(output.join("a.bin")).unwrap(), new_bytes);
         assert!(!output.join("b.bin").exists());
-        *range.fail_call.lock().unwrap() = None;
+        source.clear_failure();
 
         let report = download_files(
             &plan,
             std::slice::from_ref(&old),
             &output,
             &cache,
-            &mut range,
-            &mut full,
+            &mut source,
             options,
         )
         .unwrap();
 
-        assert_eq!(full.calls(), 1);
-        assert_eq!(range.calls().len(), missing + 1);
+        assert_eq!(source.full_calls(), 1);
+        assert_eq!(source.range_calls().len(), missing + 1);
         assert!(report.reused_bytes >= plan.files[0].size);
         assert_eq!(fs::read(output.join("a.bin")).unwrap(), new_bytes);
         assert_eq!(fs::read(output.join("b.bin")).unwrap(), new_bytes);
@@ -1261,35 +1349,67 @@ mod tests {
     #[test]
     fn unchanged_file_reuses_old_bytes_without_network() {
         let bytes = sample();
-        let old = OldFile {
-            path: "app.bin".to_string(),
-            bytes: bytes.clone(),
-        };
+        let old = old_file("app.bin", bytes.clone());
         let new_file = DeltaFile::from_bytes("app.bin", &bytes, params()).unwrap();
         let plan = plan_delta(std::slice::from_ref(&old), &verified_delta(new_file)).unwrap();
         assert!(plan.files[0].reuse_whole);
         let temporary = tempfile::tempdir().unwrap();
-        let mut range = FakeRange::new(bytes.clone());
-        let mut full = FakeFull::new(bytes.clone());
+        let mut source = FakeSource::new(bytes.clone());
 
         let report = download_files(
             &plan,
-            &[old],
+            std::slice::from_ref(&old),
             &temporary.path().join("output"),
             &temporary.path().join("cache"),
-            &mut range,
-            &mut full,
+            &mut source,
             DownloadOptions::default(),
         )
         .unwrap();
 
         assert_eq!(report.reused_bytes, bytes.len() as u64);
         assert_eq!(report.downloaded_bytes, 0);
-        assert!(range.calls().is_empty());
-        assert_eq!(full.calls(), 0);
+        assert!(source.range_calls().is_empty());
+        assert_eq!(source.full_calls(), 0);
         assert_eq!(
             fs::read(temporary.path().join("output/app.bin")).unwrap(),
             bytes
         );
+    }
+
+    #[test]
+    fn byte_backed_old_file_ranges_are_exact() {
+        let bytes = sample();
+        let old = old_file("app.bin", bytes.clone());
+        assert_eq!(old.read_range(1000, 17).unwrap(), bytes[1000..1017]);
+    }
+
+    #[test]
+    fn file_backed_old_files_match_byte_backed_plans_and_downloads() {
+        let temporary = tempfile::tempdir().unwrap();
+        let old_path = temporary.path().join("old.bin");
+        fs::write(&old_path, sample()).unwrap();
+        let file_backed = OldFile::from_file("app.bin", &old_path);
+        let byte_backed = old_file("app.bin", sample());
+        let new_bytes = changed_sample();
+        let new_file = DeltaFile::from_bytes("app.bin", &new_bytes, params()).unwrap();
+        let verified = verified_delta(new_file);
+
+        let file_plan = plan_delta(std::slice::from_ref(&file_backed), &verified).unwrap();
+        let byte_plan = plan_delta(std::slice::from_ref(&byte_backed), &verified).unwrap();
+        assert_eq!(file_plan, byte_plan);
+
+        let output = temporary.path().join("output");
+        let cache = temporary.path().join("cache");
+        let mut source = FakeSource::new(new_bytes.clone());
+        download_files(
+            &file_plan,
+            std::slice::from_ref(&file_backed),
+            &output,
+            &cache,
+            &mut source,
+            DownloadOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(fs::read(output.join("app.bin")).unwrap(), new_bytes);
     }
 }

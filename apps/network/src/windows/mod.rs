@@ -1,5 +1,6 @@
 mod adapters;
 mod connectivity;
+mod cost;
 mod dns;
 mod gaming;
 mod performance;
@@ -61,12 +62,24 @@ impl NetworkDiagnostics for WindowsDiagnostics {
         };
         let mut issues = Vec::new();
         self.performance.sample(&mut adapters, &mut issues);
+        let metered = match cost::collect() {
+            Ok(status) => status,
+            Err(error) => {
+                issues.push(CollectionIssue::new(
+                    None,
+                    error.operation,
+                    error.status,
+                    error.message,
+                ));
+                MeteredStatus::Unknown
+            }
+        };
         Ok(Snapshot {
             adapters,
             connectivity,
             dns,
             issues,
-            metered: MeteredStatus::Unknown,
+            metered,
         })
     }
 }
