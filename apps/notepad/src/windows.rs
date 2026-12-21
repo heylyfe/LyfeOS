@@ -382,7 +382,7 @@ unsafe fn run_window(app: &mut App) -> Result<(), FrontendError> {
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
     if let Some(state) = state_of(hwnd) {
         ensure_font(hwnd, state);
-        let font = GetStockObject(DEFAULT_GUI_FONT);
+        let font = ui_font();
         SendMessageW(state.status, WM_SETFONT, font as WPARAM, 0);
         layout(hwnd, state);
     }
@@ -580,6 +580,46 @@ unsafe fn layout(hwnd: HWND, state: &UiState) {
         STATUS_HEIGHT,
         1,
     );
+}
+
+/// The shared LyfeOS UI font (Yu Gothic UI, body size) for status bar,
+/// palette and settings controls, created once at the screen DPI and kept
+/// for the life of the process. Falls back to the stock GUI font.
+pub(crate) unsafe fn ui_font() -> Handle {
+    static FONT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let font = *FONT.get_or_init(|| {
+        let dc = GetDC(std::ptr::null_mut());
+        let dpi = if dc.is_null() {
+            96
+        } else {
+            let dpi = GetDeviceCaps(dc, 90).max(96) as u32;
+            ReleaseDC(std::ptr::null_mut(), dc);
+            dpi
+        };
+        let metrics = design_tokens::ui::Metrics::standard();
+        let face = wide(design_tokens::ui::fonts::UI);
+        CreateFontW(
+            -design_tokens::ui::Metrics::scale(metrics.font_body, dpi),
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            5,
+            0,
+            face.as_ptr(),
+        ) as usize
+    });
+    if font == 0 {
+        GetStockObject(DEFAULT_GUI_FONT)
+    } else {
+        font as Handle
+    }
 }
 
 unsafe fn ensure_font(hwnd: HWND, state: &mut UiState) {

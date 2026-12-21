@@ -1,7 +1,7 @@
 use super::{
     error_box, layout as layout_main, refresh, show_graph, show_settings, wide, Handle, UiState,
-    DEFAULT_GUI_FONT, ES_AUTOHSCROLL, HINSTANCE, HWND, LPARAM, SW_HIDE, SW_SHOW, VK_DOWN,
-    VK_ESCAPE, VK_RETURN, VK_UP, WM_SETFONT, WM_SETTEXT, WPARAM, WS_CHILD, WS_HSCROLL, WS_VSCROLL,
+    ES_AUTOHSCROLL, HINSTANCE, HWND, LPARAM, SW_HIDE, SW_SHOW, VK_DOWN, VK_ESCAPE, VK_RETURN,
+    VK_UP, WM_SETFONT, WM_SETTEXT, WPARAM, WS_CHILD, WS_HSCROLL, WS_VSCROLL,
 };
 use crate::palette::{CommandPalette, PaletteItem, PaletteMode, PaletteOutcome};
 
@@ -64,7 +64,7 @@ impl PalettePanel {
                 | LBS_NOINTEGRALHEIGHT,
             LIST_ID,
         );
-        let font = super::GetStockObject(DEFAULT_GUI_FONT);
+        let font = super::ui_font();
         for control in [label, query, list] {
             super::SendMessageW(control, WM_SETFONT, font as WPARAM, 1);
         }

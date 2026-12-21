@@ -56,7 +56,6 @@ const SW_HIDE: i32 = 0;
 const SW_SHOW: i32 = 5;
 const VK_RETURN: usize = 0x0d;
 const VK_ESCAPE: usize = 0x1b;
-const DEFAULT_GUI_FONT: i32 = 17;
 const ERROR_CLASS_ALREADY_EXISTS: u32 = 1410;
 
 #[repr(C)]
@@ -381,7 +380,7 @@ unsafe fn initialize(state: &mut SettingsState) {
         30,
         IDCANCEL,
     );
-    let font = super::GetStockObject(DEFAULT_GUI_FONT);
+    let font = super::ui_font();
     for page in &state.pages {
         for control in page {
             super::SendMessageW(*control, WM_SETFONT, font as usize, 1);
