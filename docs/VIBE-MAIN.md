@@ -3,11 +3,11 @@
 `vibe/main` is `main` plus all the draft PRs and feature branches from the vibe work, combined with normal merge commits so that everything builds and tests together. Created 2026-12-20 at Marie's request.
 
 - `main` is untouched. Nothing was pushed to, merged into or changed on `main`.
-- The original PRs (#9, #13 to #89, except #76) are still open drafts, unchanged. `vibe/main` only reads their branches.
+- The original PRs (#9, #13 to #93, except #76) are still open drafts, unchanged. `vibe/main` only reads their branches.
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
-## Status of every open PR (eighteenth pass, 2026-12-21, vibe/main at `a878edc` + docs)
+## Status of every open PR (nineteenth pass, 2026-12-21, vibe/main at `38f4099` + docs)
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
@@ -223,6 +223,8 @@ Checked locally only, as described in [TEST-REPORT.md](TEST-REPORT.md): tests wi
 | 62 | PR #54 | `claude/project-thread-ln9gz0` | `b9e0b72` | `4465edc` | Workspaces round 2 (43 tests) |
 | 63 | PR #57 | `claude/project-thread-2ya4zf-hosts` | `0045ab6` | `73addc7` | Terminal WezTerm/Alacritty hosts and command palette (7 CTest suites) |
 | 64 | PR #58 | `claude/project-thread-i4q6vq-local-checks` | `6a20379` | `d150ab0` | `scripts/local-checks.sh`, `deny.toml`, `tests/cross-crate-smoke` (28th crate in CRATES), `docs/TEST-REPORT.md` |
+
+Nineteenth pass (2026-12-21, no CI): four new draft PRs merged without conflicts: #90 Notepad follow-ups (`09e960c`), #91 Daily (`b950802`, new crate `apps/daily`), #92 Launcher (`be9dade`, new crate `apps/launcher`, plus a PR-only `launcher.yml` workflow) and #93 Media (`2c888fe`, new crate `apps/media`). rust.yml, ROADMAP.md and THIRD_PARTY.md auto-merged; every `Cargo.toml` is in CRATES (42 Rust crates). #92 and #93's head commits lack `[skip ci]`, so opening them queued CI runs; GitHub does not start runs while billing is blocked. Full local sweep: no new failures. New crates pass all nine checks: Daily 32 tests, Launcher 10, Media 22; Notepad 164, Clipboard 57.
 
 Eighteenth pass (2026-12-21, no CI): Marie's chats updated their PRs. A scan of every open PR and every remote branch found three with new commits: #88 (JARVIS host follow-ups, `8653578`, now including the Windows format-string fix), #84 (Full Access, rebased onto vibe/main with #81, `b95dc96`) and the new #89 (Screenshot history and OCR, `ae2c345`). All three merged without conflicts (#89 auto-merged ROADMAP.md). The other chats' follow-ups had no new commits on any branch. Branch `vibe/jarvis-host-ab58a0` at `7fda918` is an older copy of #88's first commit and was not merged. Full local sweep: no new failures. JARVIS 138 tests, JARVIS host 23, pill 22, Settings 37, Screenshot 53, and every other crate as before.
 

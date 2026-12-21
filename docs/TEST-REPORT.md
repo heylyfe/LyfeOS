@@ -2,7 +2,7 @@
 
 Date: 2026-12-20. GitHub Actions is paused because Marie's included minutes ran out, so every check below ran locally on a Linux machine (Ubuntu 24.04, Rust 1.97 stable, nightly for Miri and AddressSanitizer). **None of this is a Windows runtime result.** The Windows lines are compile checks and lints against the Windows targets, not tests on Windows.
 
-Tree tested: `vibe/main` at `a878edc` (2026-12-20 evening rerun, Preview rechecked 2026-12-21), which adds PRs #9 (roadmap only), #50 (Updater delta updates), #60/#61 (Notifications), #62 (Terminal round 3), #63 (Voice wake word), #64 (bug fixes), #65 (syntax highlighting), #66 (Setup) and #67 (Sandbox audit log) to the first sweep's tree (`3ca76e9` plus PRs #52 to #58). The first sweep's numbers are in this file's history.
+Tree tested: `vibe/main` at `38f4099` (2026-12-20 evening rerun, Preview rechecked 2026-12-21), which adds PRs #9 (roadmap only), #50 (Updater delta updates), #60/#61 (Notifications), #62 (Terminal round 3), #63 (Voice wake word), #64 (bug fixes), #65 (syntax highlighting), #66 (Setup) and #67 (Sandbox audit log) to the first sweep's tree (`3ca76e9` plus PRs #52 to #58). The first sweep's numbers are in this file's history.
 
 ## How to rerun (on Marie's PC or anywhere)
 
@@ -69,8 +69,10 @@ Numbers are tests passed (0 failed everywhere). `fail` means the check reported 
 | `crates/design-tokens` | 22 | 22 | fail | fail | ok | ok | fail | ok | ok |
 | `crates/syntax-highlight` | 11 | 11 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/archive` | 48 | 48 | fail | fail | ok | ok | fail | ok | ok |
-| `apps/clipboard` | 56 | 56 | ok | ok | ok | ok | ok | ok | ok |
-| `apps/notepad` | 150 | 150 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/clipboard` | 57 | 57 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/media` | 22 | 22 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/notepad` | 164 | 164 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/daily` | 32 | 32 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/screenshot` | 53 | 53 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/preview` | 70 | 84 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/packages` | 46 | 46 | ok | ok | ok | ok | ok | ok | ok |
@@ -92,6 +94,7 @@ Numbers are tests passed (0 failed everywhere). `fail` means the check reported 
 | `tests/cross-crate-smoke` | 1 | 1 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/notifications` | 23 | 23 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/setup` | 35 | 35 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/launcher` | 10 | 10 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/setup/launcher` | 3 | 3 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/setup/cli` | 10 | 10 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/setup/pack` | 1 | 1 | ok | ok | ok | ok | ok | ok | ok |
