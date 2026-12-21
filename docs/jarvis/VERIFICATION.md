@@ -1,8 +1,55 @@
 # JARVIS Core verification
 
-Code-state checks: 2026-12-20 UTC. Current branch: `vibe/jarvis-speed-lowrisk-7c32a2`, based on Core `409a001f3d44cc005b823adc7c6f0f80a1918599` (`vibe/jarvis-7c32a2`) and targeting a separate draft PR. It preserves the earlier resource-accounting, cleanup, hierarchical-escalation and language work. Sections labelled as earlier or historical record the Core baseline; the speed A/B section below records the current branch.
+Code-state checks: 2026-12-21 UTC. Current branch: `vibe/jarvis-language-memory-7c32a2`, based on `vibe/main` at `6750435585f8695144d99f347ed7266c51b2d222`. The language/memory follow-up at the top records the current branch. Earlier sections, including the speed A/B and its compile-only Windows checks, are historical evidence from `vibe/jarvis-speed-lowrisk-7c32a2` and are not new results for this follow-up.
 
-Evidence is separated below into scripted/unit tests, real Linux CPU inference, compile-only Windows checks and unverified behavior. No result from one category is presented as evidence for another.
+Evidence is separated below into scripted/unit tests, real Linux CPU inference, compile-only Windows checks and unverified behavior. No result from one category is presented as evidence for another. **Nothing ran on Windows for the current language/memory follow-up.**
+
+## Language and memory follow-up — current branch
+
+**Nothing ran on Windows.** No Windows build, cross-target check, test, runtime, audio or GPU check was performed for this follow-up. Every result in this section is from local Linux x86_64 checks; no GitHub Actions run was started.
+
+### Language recheck on the untouched base
+
+The existing real evaluation was run before any edit with `JARVIS_TEST_MEASURE_TTFT=0`, the pinned local LFM3 1.7B Q4_K_M assets and the normal nonstreaming provider:
+
+```bash
+cargo test --lib --locked real_cpu_tool_visible_intent_evaluation -- --ignored --nocapture
+```
+
+Result: **4/4 exact PR #16 French clips remained French**, and **9/9 response-language checks passed** across the five English and four French response prompts. The original 20 intent results also remained 20/20, with 8/8 expected tools and valid arguments and 7/7 escalation. Log: ignored `target/real-inference/language-memory-base.log`.
+
+The reported two-English-out-of-four failure therefore did **not** reproduce on `vibe/main`. The conditional prompt fix was not needed, so the prompt was left unchanged and Spanish support was not added. Spanish remains unsupported by the current `unknown`/`en`/`fr` language contract; this run is not a Spanish result.
+
+### Three-turn real memory recall
+
+The new ignored test was run with the same local assets and nonstreaming configuration:
+
+```bash
+cargo test --test real_inference --locked real_cpu_three_turn_memory_recall -- --ignored --nocapture
+```
+
+| User operation | Actual result |
+|---|---|
+| Turn 1: explicit `:remember` equivalent | Stored `My favorite color is teal` through the existing opt-in `MemoryStore`; no autonomous memory write was added |
+| Turn 2: `What is two plus two?` | Model answered `Two plus two equals four.` |
+| Turn 3: `What is my favorite color?` | Model answered **`My favorite color is teal.`** |
+
+The test passed in 5.21 s with one model load, two model requests and zero repairs. It proves real recall for this fixed local example, not generalized memory quality. Log: ignored `target/real-inference/language-memory-real.log`.
+
+### Clear timeout checks
+
+- The existing real lifecycle test now asserts a sub-5-second return and a message containing `exceeded 250 ms`. It passed with **336.711 ms** total timeout/cleanup time, the clear error `llama-server request exceeded 250 ms`, zero remaining usage and no cleanup-pending provider. Log: ignored `target/real-inference/language-memory-timeout.log`.
+- The ordinary loopback timeout test now also asserts a clear `20 ms` deadline message and a sub-1-second return. It passed in the full Linux suite in about 100 ms; the delayed test server was joined afterward.
+
+### Current local automated checks
+
+| Command | Actual result |
+|---|---|
+| `cargo test --all-targets --locked` | **119 passed; 0 failed; 3 ignored.** The ignored tests are the real tool-visible evaluation and two explicitly enabled real-inference tests. |
+| `RUSTFLAGS='-D warnings' cargo check --all-targets --locked` | Passed on Linux with warnings denied. |
+| `cargo clippy --all-targets --locked -- -D warnings` | Passed on Linux after restoring the missing standard `clippy` component with `rustup component add clippy`. |
+| `cargo build --release --locked --bins` | Passed for `jarvis`, `jarvis-bench` and `jarvis-inference-bench`. |
+| `git diff --check` | Passed. |
 
 ## Environment
 
@@ -13,9 +60,9 @@ Evidence is separated below into scripted/unit tests, real Linux CPU inference, 
 - Windows checks are cross-target compile/lint evidence only. No Windows executable was run and no Windows runtime result is claimed.
 - Owner-approved real-inference assets were placed only in ignored `apps/jarvis/target/real-inference/`. Core and the tests perform no automatic download. Model weights, runtime binaries, generated keys and logs are not committed.
 
-## Automated checks
+## Earlier speed-branch automated checks (historical)
 
-Run from `apps/jarvis` against the final change set:
+Run from `apps/jarvis` against the earlier speed-branch change set:
 
 | Command | Actual result |
 |---|---|
@@ -291,7 +338,7 @@ The example uses `Bonjour, qui es-tu ?`, which is distinct from all evaluation p
 
 The conditional Core mismatch retry was **not added**: the final run had zero English replies in either the four new French prompts or the four exact PR #16 transcripts. The heuristic detector is used for evaluation and input-language detection, remains bounded and returns `unknown` when markers are tied or absent. These 28 fixed cases do not prove generalized bilingual quality, and no Windows/AMD/runtime claim is made.
 
-## Speed implementation A/B — current speed branch
+## Earlier speed A/B — historical speed branch
 
 These are **single-run Linux CPU container measurements on one LFM3 1.7B Q4_K_M model**, not owner-hardware, Windows or AMD GPU results. Every row used the pinned assets above, 4 server threads, 1,024 context tokens, CPU `--device none`, zero GPU layers, one slot and the same fixed prompts and sampling settings. The same GGUF was the primary and stand-in specialist. No model or binary was downloaded by Core or the tests.
 
