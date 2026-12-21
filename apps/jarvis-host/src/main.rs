@@ -1,8 +1,9 @@
 #[cfg(windows)]
 use jarvis_host::ResourceEngineActivity;
 use jarvis_host::{
-    run_host, ActivityPoll, FakeAudioInput, FixedActivity, HostControl, HostRenderer,
-    RestartingAsrProvider, RestartingTtsProvider, VoiceHost,
+    load_host_settings, platform_hotkey, run_host, ActivityPoll, FakeAudioInput, FixedActivity,
+    HostControl, HostCoreAdapter, HostRenderer, HotkeyBackend, NoopHotkey, RestartingAsrProvider,
+    RestartingTtsProvider, VoiceAppTable, VoiceHost,
 };
 use jarvis_pill::{PillConfig, PillFrame};
 use lyfe_voice::asr::{MockAsrProvider, ProcessAsrProvider};
@@ -24,7 +25,6 @@ use notifications_core::PolicyState;
 use notifications_core::{FixedPresence, SystemPresence};
 #[cfg(windows)]
 use resource_engine::PolicyConfig;
-use settings::PerUserConfigBackend;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
@@ -181,7 +181,9 @@ fn parse_live_args(args: Vec<String>) -> Result<LiveOptions, String> {
 }
 
 fn run_mic_test(options: SettingsOptions) -> Result<(), String> {
-    let pill_config = load_pill_config(options.path)?;
+    let settings = load_host_settings(options.path)?;
+    let hotkey_label = settings.push_to_talk_hotkey.label();
+    let pill_config = settings.pill;
     let config = PipelineConfig {
         capture_mode: CaptureMode::PushToTalk,
         language: Language::English,
@@ -200,7 +202,18 @@ fn run_mic_test(options: SettingsOptions) -> Result<(), String> {
     let (_sender, controls) = mpsc::channel();
     let mut activity = FixedActivity::new(PolicyState::Normal);
     println!("mic-test: scripted fake audio; no real microphone or speaker is used.");
-    let metrics = run_frontend(host, &mut activity, pill_config, controls, true)?;
+    println!(
+        "mic-test: push-to-talk hotkey setting is {hotkey_label}; global registration is not used."
+    );
+    let mut hotkey = NoopHotkey;
+    let metrics = run_frontend(
+        host,
+        &mut activity,
+        &mut hotkey,
+        pill_config,
+        controls,
+        true,
+    )?;
     println!("mic-test complete: {metrics:?}");
     Ok(())
 }
@@ -211,7 +224,9 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
         return Ok(());
     }
     let (tinyasr_worker, tinyasr_model, tinyasr_vad, espeak_worker) = required_workers(&options)?;
-    let pill_config = load_pill_config(options.settings.path)?;
+    let settings = load_host_settings(options.settings.path)?;
+    let hotkey = settings.push_to_talk_hotkey;
+    let pill_config = settings.pill;
     let asr = make_asr(
         &tinyasr_worker,
         &tinyasr_model,
@@ -220,6 +235,8 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
     )?;
     let tts = make_tts(&espeak_worker)?;
     let wake_word = make_wake_word(&options.wake_refs)?;
+    let apps = VoiceAppTable::load_system()?;
+    let core = HostCoreAdapter::with_native_apps(apps).map_err(|error| error.to_string())?;
     let mut activity = live_activity(options.game_allowlist.as_deref())?;
     let (input, output) = live_audio()?;
     let capture_mode = if options.wake_refs.is_empty() {
@@ -236,11 +253,25 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
         ..PipelineConfig::default()
     };
     let push_to_talk = matches!(config.capture_mode, CaptureMode::PushToTalk);
-    let host = VoiceHost::new(config, input, asr, tts, output, wake_word)
-        .map_err(|error| error.to_string())?;
     let (sender, controls) = mpsc::channel();
+    let mut hotkey: Box<dyn HotkeyBackend> = if push_to_talk {
+        let backend = platform_hotkey(hotkey, sender.clone())?;
+        eprintln!("Push-to-talk global hotkey: {}", hotkey.label());
+        backend
+    } else {
+        Box::new(NoopHotkey)
+    };
+    let host = VoiceHost::with_core(config, input, asr, Arc::new(core), tts, output, wake_word)
+        .map_err(|error| error.to_string())?;
     spawn_console_controls(sender, push_to_talk);
-    let metrics = run_frontend(host, &mut activity, pill_config, controls, false)?;
+    let metrics = run_frontend(
+        host,
+        &mut activity,
+        &mut *hotkey,
+        pill_config,
+        controls,
+        false,
+    )?;
     println!("jarvis-host stopped: {metrics:?}");
     Ok(())
 }
@@ -376,18 +407,10 @@ fn read_allowlist(path: &Path) -> Result<Vec<String>, String> {
         .collect())
 }
 
-fn load_pill_config(path: Option<PathBuf>) -> Result<PillConfig, String> {
-    let path = match path {
-        Some(path) => path,
-        None => PerUserConfigBackend::default_path().map_err(|error| error.to_string())?,
-    };
-    let mut backend = PerUserConfigBackend::new(path);
-    jarvis_pill::settings::config_from_backend(&mut backend).map_err(|error| error.to_string())
-}
-
 fn run_frontend<A: ActivityPoll>(
     host: VoiceHost,
     activity: &mut A,
+    hotkey: &mut dyn HotkeyBackend,
     pill_config: PillConfig,
     controls: mpsc::Receiver<HostControl>,
     initial_push_to_talk: bool,
@@ -405,6 +428,7 @@ fn run_frontend<A: ActivityPoll>(
         &mut renderer,
         activity,
         &presence,
+        hotkey,
         pill_config,
         controls,
         initial_push_to_talk,
@@ -414,9 +438,9 @@ fn run_frontend<A: ActivityPoll>(
 fn spawn_console_controls(sender: Sender<HostControl>, push_to_talk: bool) {
     std::thread::spawn(move || {
         if push_to_talk {
-            eprintln!("Push-to-talk: Enter toggles; q then Enter quits.");
+            eprintln!("Push-to-talk: Enter toggles; type Core commands; q then Enter quits.");
         } else {
-            eprintln!("Wake word active; q then Enter quits.");
+            eprintln!("Wake word active; type Core commands; q then Enter quits.");
         }
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else {
@@ -429,8 +453,12 @@ fn spawn_console_controls(sender: Sender<HostControl>, push_to_talk: bool) {
                 }
             } else if matches!(command, "q" | "quit" | "exit") {
                 break;
-            } else {
-                eprintln!("Use Enter to toggle push-to-talk, or q then Enter to quit.");
+            } else if !command.is_empty()
+                && sender
+                    .send(HostControl::SubmitText(command.to_string()))
+                    .is_err()
+            {
+                return;
             }
         }
         let _ = sender.send(HostControl::Quit);
