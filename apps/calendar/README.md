@@ -1,8 +1,8 @@
 # Calendar
 
-Offline plain-file events with today/week/month text agendas, recurrence, Notifications reminders, and strict ICS import/export. It reuses the existing `daily-core` calendar rather than introducing a database or a new event format.
+Offline plain-file events with clickable month/week grids, recurrence, Notifications reminders, and strict ICS import/export. It reuses the existing `daily-core` calendar rather than introducing a database or a new event format. CLI month/week commands retain their text agendas.
 
-**Nothing has run on Windows.** Agenda rendering, IANA-zone detection, DST behavior, DPI, high contrast, ICS file handling, and toast delivery need the [owner test](../../docs/calendar/OWNER-TEST.md).
+**Nothing has run on Windows.** Grid rendering, keyboard/focus behavior, IANA-zone detection, DST behavior, DPI, high contrast, ICS file handling, and toast delivery need the [owner test](../../docs/calendar/OWNER-TEST.md).
 
 ## Run
 
@@ -13,7 +13,9 @@ cargo build --locked --release --manifest-path apps/calendar/Cargo.toml
 
 `setup-component.json` installs `calendar.exe` as the independent per-user `calendar` component with no optional shell features.
 
-The window provides Today, current Week, current Month, Add event, Import ICS, Export ICS, and a command field. Month/week views are text agendas, not a graphical grid. The active Today/Week/Month button carries the non-overlapping shiori.
+The window provides Today, current Week, current Month, Add event, Import ICS, Export ICS, and a command field. **Month** is a fixed six-week, Monday-first grid of 42 real owner-draw buttons; days outside the month are muted but remain clickable. **Week** normalizes any date to its Monday-first seven-day week, including cross-month weeks. **Today** shows the current week focused on today.
+
+Click a day, or Tab to it and press Enter/Space, to show only that day's details below the grid. Today uses `accentFill`/`accentText`; the selected day uses an accent border and a non-overlapping shiori. Up to three solid token-colour dots indicate events, while each button's accessible name contains the full ISO date and exact event count. The active Today/Week/Month button uses accent fill. There is no canvas-drawn substitute for keyboard-accessible day controls.
 
 ```text
 calendar today

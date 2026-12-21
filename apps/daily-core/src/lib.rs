@@ -2,6 +2,7 @@ pub mod app;
 pub mod calculator;
 pub mod calculator_session;
 pub mod calendar;
+pub mod calendar_grid;
 pub mod clock;
 pub mod ics;
 pub mod notes;

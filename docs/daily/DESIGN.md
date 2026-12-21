@@ -51,7 +51,9 @@ Files stay plain UTF-8 Markdown in the existing Notepad-compatible vault. No not
 
 ## 5. Calendar
 
-The existing event model, plain one-file-per-event ICS store, strict ICS subset, recurrence/DST rules, and month/week/day text agendas are unchanged. There is no graphical month grid and no event database. Today, Week, and Month are exclusive active views, with the shiori moving between their owner-draw buttons.
+The existing event model, plain one-file-per-event ICS store, strict ICS subset, recurrence/DST rules, reminders, and CLI text agendas are unchanged. `calendar_grid.rs` adds a headless view over the same occurrences: Month always has 42 Monday-first cells with outside-month days muted, and Week normalizes to seven Monday-first cells, including cross-month weeks. Cells carry today/selected state inputs and full occurrence details for accessible names, dots, and selected-day output; there is no second event store or database.
+
+The Win32 front-end replaces the full text agenda with real owner-draw day buttons. Click, Tab, Enter, and Space select a day and show only its details. Today uses `accentFill`/`accentText`; selection uses an accent border, 2 px focus ring, and `shiori_layout` so the rose ribbon never covers the day label or event dots. Up to three solid UiTheme-colour dots represent occurrences, while the button's accessible name contains the full ISO date and exact count. The active Today/Week/Month button uses accent fill rather than a second ribbon. Today shows the current week focused on today; Week and Month retain their command-driven dates.
 
 `Daily::tick_calendar` delivers only event reminders, at most once per minute while Calendar runs. Clock alarms and calendar reminders therefore have independent owners. Nothing fires while Calendar is closed; failed deliveries remain pending and the existing crash-window duplicate limitation remains.
 
