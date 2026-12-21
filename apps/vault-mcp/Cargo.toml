@@ -1,0 +1,22 @@
+[package]
+name = "vault-mcp"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Local MCP server (stdio) that gives any AI agent read access to the LyfeOS notes vault, with opt-in Inbox writes"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "lyfeos-vault-mcp"
+path = "src/main.rs"
+
+[dependencies]
+notepad = { path = "../notepad" }
+settings = { path = "../settings" }
+regex = "1.11"
+serde_json = "1"
+
+[profile.release]
+debug = false

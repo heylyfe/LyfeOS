@@ -120,6 +120,7 @@ jobs:
               {"name": "Clipboard", "path": "apps/clipboard"},
               {"name": "Media", "path": "apps/media"},
               {"name": "Notepad", "path": "apps/notepad"},
+              {"name": "Vault MCP", "path": "apps/vault-mcp"},
               {"name": "Daily", "path": "apps/daily"},
               {"name": "Screenshot", "path": "apps/screenshot"},
               {"name": "Preview", "path": "apps/preview"},

@@ -4,6 +4,7 @@ mod pill;
 mod screenshot;
 mod theme;
 mod updater;
+mod vault_mcp;
 
 pub use clipboard::{
     clipboard_config_from_values, clipboard_values, normalize_clipboard_hotkey,
@@ -31,6 +32,9 @@ pub use theme::{
 };
 pub use updater::{
     UpdaterSettingsProvider, UPDATES_AUTOMATIC, UPDATES_CHANNEL, UPDATES_PINNED_VERSION,
+};
+pub use vault_mcp::{
+    VaultMcpSettingsProvider, VAULT_MCP_EXCLUDE, VAULT_MCP_ROOT, VAULT_MCP_WRITES_ENABLED,
 };
 
 use crate::{Registry, RegistryError, SettingSchema, SettingsProvider};
@@ -66,6 +70,7 @@ pub fn register_providers(registry: &mut Registry) -> Result<(), RegistryError> 
     registry.register_provider(&PillSettingsProvider)?;
     registry.register_provider(&ScreenshotSettingsProvider)?;
     registry.register_provider(&JarvisHostSettingsProvider)?;
+    registry.register_provider(&VaultMcpSettingsProvider)?;
     Ok(())
 }
 
@@ -79,5 +84,6 @@ pub fn schema_for_key(key: &str) -> Option<SettingSchema> {
         .chain(PillSettingsProvider.settings())
         .chain(ScreenshotSettingsProvider.settings())
         .chain(JarvisHostSettingsProvider.settings())
+        .chain(VaultMcpSettingsProvider.settings())
         .find(|schema| schema.key() == key)
 }
