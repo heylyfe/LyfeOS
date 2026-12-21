@@ -30,6 +30,12 @@ The table is fixed in `src/apps.rs`. Startup resolves the system executables and
 
 The screenshot phrase opens Snipping Tool for the current user; it does **not** capture or save an image automatically. `play music` only opens Media; it does not select or play a track. Launcher keeps its normal startup behavior and can remain hidden until its configured hotkey is pressed. No Sketch app exists in this repository; the owner confirmed the standard Setup component ID `sketch` as the command default, but its stable launcher and actual behavior remain owner-verification items. Launch uses the existing Core `NativeLauncher`/`ShellExecuteW` path without elevation. A launch receipt does not prove window state, playback, or a successful capture.
 
+## Desktop Agent voice tasks
+
+After the normal wake word or push-to-talk, the explicit phrase `Echo, open my inbox` (also `Echo open my inbox`) routes to the `desktop_agent` Core tool. Core always asks for confirmation before the host calls the existing Desktop Agent control endpoint. The request uses the same token-authenticated JSON-lines wire as Workspaces and always selects **Guide**, never Drive. Say `confirm`/`yes` or `deny`/`no`; typed `:confirm ID` and `:deny ID` also work.
+
+The accepted receipt is asynchronous and explicitly unverified. The host polls `task_status` every 250 ms, mapping a running task to the pill's **Acting** state and a completed task to **Done**. `cancel`, `stop`, a voice cancellation event, a new wake, or host shutdown requests `stop` for the active task. Echo's separate safety-gate Confirm/Deny prompts still require the user and are never auto-approved. The endpoint defaults to `%USERPROFILE%\.freefall\control-8765.json`; `FREEFALL_PORT` selects a different existing endpoint port. If Desktop Agent is not running, the confirmed start fails visibly.
+
 ## Read a Notepad note aloud
 
 Say `read my note NAME aloud` or `read my note aloud NAME`, for example `read my note shopping aloud`. Names are case-insensitive Markdown file stems—the part before `.md` or `.markdown`—not paths, extensions, or fuzzy matches. Hidden entries and symlinks are skipped. A missing or duplicate name produces a spoken error rather than choosing a file.
@@ -60,4 +66,4 @@ cargo run --locked --bin jarvis-host -- mic-test
 cargo check --locked --features native-audio --all-targets
 ```
 
-The default Linux suite has **29 passing tests**: 1 hotkey-gate unit test, 6 app-command tests, 5 CLI tests, 6 host/resource/Core tests, 5 hotkey/config tests, 3 note-command tests, and 3 real-process crash/restart tests. Windows is expected to report **25** because the three process fixtures and the Linux-only no-registration test do not run there. Formatting, strict Linux Clippy, default and native-feature MSVC cross-checks, and the scripted `mic-test` passed; the smoke test completed one segment with zero errors and nonzero meter levels. The optional Linux native-audio check is blocked because the `pkg-config` command and ALSA development environment are absent; no OS packages were installed. MSVC cross-checks do not prove Windows behavior.
+The current Linux suite has **37 passing tests**: the previous 29 plus seven fake Desktop Agent voice/host tests and one end-to-end risky-line test through Echo's real session gate. Windows is expected to report **33** because the three process fixtures and the Linux-only no-registration test do not run there. The new tests use fake voice, capture, UIA, input, planner, vision, and Desktop Agent ports; no real microphone, model, or desktop is used. Formatting and strict Linux Clippy are checked for this branch. **Nothing ran on Windows or with a real microphone.** Any MSVC result is reported separately and does not prove Windows behavior.

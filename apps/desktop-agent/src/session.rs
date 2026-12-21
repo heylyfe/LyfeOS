@@ -1,4 +1,5 @@
 use crate::settings::EchoSettings;
+use crate::vision::VisionResolver;
 use crate::{
     check_lines_with_context, parse_line_with_context, Checked, PlanContext, Planner, PlannerConfig,
 };
@@ -194,7 +195,8 @@ fn serve_connection(
     handle: Option<SessionHandle>,
 ) -> Result<(), String> {
     let planner = config.build()?;
-    serve_one_inner(stream, planner, settings, owner_token, handle)
+    let vision = crate::vision::build(&config)?;
+    serve_one_inner(stream, planner, vision, settings, owner_token, handle)
 }
 
 pub fn serve_one(
@@ -203,7 +205,7 @@ pub fn serve_one(
     settings: EchoSettings,
     owner_token: Option<OwnerToken>,
 ) -> Result<(), String> {
-    serve_one_inner(stream, planner, settings, owner_token, None)
+    serve_one_inner(stream, planner, None, settings, owner_token, None)
 }
 
 pub fn serve_one_with_handle(
@@ -213,28 +215,36 @@ pub fn serve_one_with_handle(
     owner_token: Option<OwnerToken>,
     handle: SessionHandle,
 ) -> Result<(), String> {
-    serve_one_inner(stream, planner, settings, owner_token, Some(handle))
+    serve_one_inner(stream, planner, None, settings, owner_token, Some(handle))
 }
 
 fn serve_one_inner(
     stream: TcpStream,
     planner: Box<dyn Planner>,
+    vision: Option<Box<dyn VisionResolver>>,
     settings: EchoSettings,
     owner_token: Option<OwnerToken>,
     handle: Option<SessionHandle>,
 ) -> Result<(), String> {
     let transport = ServerTransport::accept(stream)?;
     match handle {
-        Some(handle) => {
-            Session::with_handle(transport, planner, settings, owner_token, handle).run()
-        }
-        None => Session::new(transport, planner, settings, owner_token).run(),
+        Some(handle) => Session::with_handle_and_vision(
+            transport,
+            planner,
+            vision,
+            settings,
+            owner_token,
+            handle,
+        )
+        .run(),
+        None => Session::with_vision(transport, planner, vision, settings, owner_token).run(),
     }
 }
 
 pub struct Session<T: Transport> {
     transport: T,
     planner: Option<Box<dyn Planner>>,
+    vision: Option<Box<dyn VisionResolver>>,
     planner_rx: Option<Receiver<PlannerOutcome>>,
     planner_job: Option<JoinHandle<()>>,
     settings: EchoSettings,
@@ -255,6 +265,7 @@ struct PlannerOutcome {
     task_id: u64,
     result: Result<String, String>,
     planner: Box<dyn Planner>,
+    vision: Option<Box<dyn VisionResolver>>,
 }
 
 struct Task {
@@ -302,7 +313,17 @@ impl<T: Transport> Session<T> {
         settings: EchoSettings,
         owner_token: Option<OwnerToken>,
     ) -> Self {
-        Self::new_inner(transport, planner, settings, owner_token, None)
+        Self::new_inner(transport, planner, None, settings, owner_token, None)
+    }
+
+    pub fn with_vision(
+        transport: T,
+        planner: Box<dyn Planner>,
+        vision: Option<Box<dyn VisionResolver>>,
+        settings: EchoSettings,
+        owner_token: Option<OwnerToken>,
+    ) -> Self {
+        Self::new_inner(transport, planner, vision, settings, owner_token, None)
     }
 
     pub fn with_handle(
@@ -312,12 +333,38 @@ impl<T: Transport> Session<T> {
         owner_token: Option<OwnerToken>,
         handle: SessionHandle,
     ) -> Self {
-        Self::new_inner(transport, planner, settings, owner_token, Some(handle))
+        Self::new_inner(
+            transport,
+            planner,
+            None,
+            settings,
+            owner_token,
+            Some(handle),
+        )
+    }
+
+    fn with_handle_and_vision(
+        transport: T,
+        planner: Box<dyn Planner>,
+        vision: Option<Box<dyn VisionResolver>>,
+        settings: EchoSettings,
+        owner_token: Option<OwnerToken>,
+        handle: SessionHandle,
+    ) -> Self {
+        Self::new_inner(
+            transport,
+            planner,
+            vision,
+            settings,
+            owner_token,
+            Some(handle),
+        )
     }
 
     fn new_inner(
         transport: T,
         planner: Box<dyn Planner>,
+        vision: Option<Box<dyn VisionResolver>>,
         settings: EchoSettings,
         owner_token: Option<OwnerToken>,
         handle: Option<SessionHandle>,
@@ -334,6 +381,7 @@ impl<T: Transport> Session<T> {
         Self {
             transport,
             planner: Some(planner),
+            vision,
             planner_rx: None,
             planner_job: None,
             settings,
@@ -444,7 +492,10 @@ impl<T: Transport> Session<T> {
             | ClientEvent::LiveCancelTurn
             | ClientEvent::LiveUndo(_)
             | ClientEvent::InputAudioEnd => {
-                self.send_error("unsupported", "voice and live sessions are not in phase 3")?;
+                self.send_error(
+                    "unsupported",
+                    "Echo live voice is unsupported; use the JARVIS host for phase 5 voice",
+                )?;
                 Ok(true)
             }
             ClientEvent::CropResult(_)
@@ -608,6 +659,7 @@ impl<T: Transport> Session<T> {
             self.send_error("busy", "the previous planner is still stopping")?;
             return Ok(());
         };
+        let mut vision = self.vision.take();
         if let Some(task) = self.task.as_mut() {
             task.planning_frame = self.frame.as_ref().map(|frame| frame.seq);
             task.waiting_frame = false;
@@ -616,11 +668,22 @@ impl<T: Transport> Session<T> {
         let job = std::thread::Builder::new()
             .name(format!("echo-planner-{id}"))
             .spawn(move || {
-                let result = planner.plan_with_context(&text, &context);
+                let result = match planner.plan_with_context(&text, &context) {
+                    Ok(lines) => match vision.as_mut() {
+                        Some(resolver) => crate::vision::resolve_named_clicks(
+                            &lines,
+                            &context,
+                            Some(&mut **resolver),
+                        ),
+                        None => crate::vision::resolve_named_clicks(&lines, &context, None),
+                    },
+                    Err(error) => Err(error),
+                };
                 let _ = tx.send(PlannerOutcome {
                     task_id: id,
                     result,
                     planner,
+                    vision,
                 });
             })
             .map_err(|error| format!("could not start planner worker: {error}"))?;
@@ -640,6 +703,7 @@ impl<T: Transport> Session<T> {
                         let _ = job.join();
                     }
                     self.planner = None;
+                    self.vision = None;
                     self.finish_needs_input("planner worker stopped".into())?;
                     None
                 }
@@ -654,6 +718,7 @@ impl<T: Transport> Session<T> {
             let _ = job.join();
         }
         self.planner = Some(outcome.planner);
+        self.vision = outcome.vision;
         if self.task.as_ref().map(|task| task.id) != Some(outcome.task_id) {
             return Ok(());
         }
@@ -932,7 +997,9 @@ impl<T: Transport> Session<T> {
     fn handle_elements(&mut self, elements: brain::AxElements) -> Result<(), String> {
         let value = serde_json::to_value(elements).map_err(|error| error.to_string())?;
         if let Some(object) = value.as_object() {
-            let _ = self.elements.receive(object);
+            if let Err(error) = self.elements.receive(object) {
+                self.send_error("bad_elements", error)?;
+            }
         }
         Ok(())
     }

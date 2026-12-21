@@ -211,6 +211,26 @@ fn context_reply_attaches_the_frame_and_turn_details() {
 }
 
 #[test]
+fn vision_does_not_opt_the_text_primary_into_screenshots() {
+    let primary_only = PlannerConfig {
+        send_screenshots: true,
+        ..PlannerConfig::default()
+    };
+    assert!(primary_only.primary_send_screenshots());
+
+    let mut with_vision = PlannerConfig {
+        vision_url: Some("http://127.0.0.1:8081".into()),
+        send_screenshots: true,
+        ..PlannerConfig::default()
+    };
+    assert!(!with_vision.primary_send_screenshots());
+    with_vision.primary_send_screenshots = Some(true);
+    assert!(with_vision.primary_send_screenshots());
+    with_vision.send_screenshots = false;
+    assert!(!with_vision.primary_send_screenshots());
+}
+
+#[test]
 fn config_defaults_to_lines_and_local_url_is_loopback_only() {
     let config = PlannerConfig::default();
     assert_eq!(config.planner, PlannerKind::Lines);

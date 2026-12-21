@@ -140,6 +140,25 @@ fn fake_pipeline_final_transcript_shows_thinking() {
 }
 
 #[test]
+fn acting_is_distinct_and_does_not_pop_a_hidden_pill() {
+    let (mut hidden, t0) = model(PillConfig::default());
+    hidden.apply(PillInput::Acting, t0);
+    assert_eq!(hidden.state(), PillState::Hidden);
+
+    let (mut model, t0) = model(PillConfig {
+        reduced_motion: true,
+        ..PillConfig::default()
+    });
+    model.apply(PillInput::Woken, t0);
+    model.apply(PillInput::Heard, t0 + ms(10));
+    model.apply(PillInput::Acting, t0 + ms(20));
+    assert_eq!(model.state(), PillState::Acting);
+    assert_eq!(model.next_wakeup(t0 + ms(20)), None);
+    model.apply(PillInput::Answered, t0 + ms(30));
+    assert_eq!(model.state(), PillState::Done);
+}
+
+#[test]
 fn fake_pipeline_playback_started_shows_speaking() {
     let (model, _) = run_fake_pipeline(vec![wake(), final_transcript(), playback_started()]);
     assert_eq!(model.state(), PillState::Speaking);

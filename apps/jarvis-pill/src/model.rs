@@ -14,6 +14,7 @@ pub enum PillState {
     Hidden,
     Listening,
     Thinking,
+    Acting,
     Speaking,
     Done,
     Error,
@@ -28,8 +29,11 @@ pub enum PillInput {
     SpeechStarted,
     /// Final transcript handed to Core: JARVIS is thinking.
     Heard,
+    Acting,
     /// TTS playback began. `duration_ms` drives the progress line.
-    SpeakingStarted { duration_ms: Option<u64> },
+    SpeakingStarted {
+        duration_ms: Option<u64>,
+    },
     /// TTS playback ended.
     SpeakingFinished,
     /// Core answered without speech (text-only reply or a finished tool).
@@ -37,7 +41,9 @@ pub enum PillInput {
     /// Cancelled, barge-in or capture ended: shrink away quietly.
     Cancelled,
     /// Something failed. `reason` is short, user-facing text.
-    Failed { reason: String },
+    Failed {
+        reason: String,
+    },
 }
 
 /// Defaults are the choices noted in `docs/jarvis/WAKE-PILL.md`.
@@ -98,6 +104,7 @@ impl Shape {
             PillState::Hidden => (40.0, 0.0),
             PillState::Listening => (184.0, 1.0),
             PillState::Thinking => (136.0, 1.0),
+            PillState::Acting => (136.0, 1.0),
             PillState::Speaking => (248.0, 1.0),
             PillState::Done => (96.0, 1.0),
             PillState::Error => (136.0, 1.0),
@@ -247,6 +254,7 @@ impl PillModel {
                 self.speaking = true;
             }
             PillInput::Heard if visible => self.enter(PillState::Thinking, now),
+            PillInput::Acting if visible => self.enter(PillState::Acting, now),
             PillInput::SpeakingStarted { duration_ms } if visible => {
                 self.speak_duration = duration_ms.map(Duration::from_millis);
                 self.enter(PillState::Speaking, now);
@@ -392,6 +400,7 @@ impl PillModel {
                         + DOT_STEP * (1 + (now - self.entered).as_millis() as u32 / 600));
                 }
             }
+            PillState::Acting => {}
             PillState::Speaking => {
                 if let Some(total) = self.speak_duration {
                     if !reduced && now < self.entered + total {

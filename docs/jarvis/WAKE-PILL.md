@@ -11,6 +11,7 @@ Status: **the Voice contract forwarder, Settings schemas/loader, Windows overlay
 | Hidden | nothing, or a static red Full Access exclamation marker | start, cancel, timeouts | `WakeWord` or `PushToTalk` pressed |
 | Listening | rose dot + 5-bar mic meter | `WakeWord` or `PushToTalk` pressed | final transcript; cancellation; 5.5 s with no speech → hide |
 | Thinking | three dots that fill once (0.6 s apart) and stay | `TranscriptionFinal` (non-empty) | playback starts / text answer; 60 s → error "No answer" |
+| Acting | three static rose lines | host reports a running Desktop Agent task | task completes or is cancelled; no animation loop or timeout |
 | Speaking | rose progress line over the speech length | `PlaybackStarted` | `PlaybackFinished` |
 | Done | green check | playback finished or text answer | 0.9 s → hide |
 | Error | "!" in the error colour | any Voice error except `cancelled` | 2.5 s → hide |
@@ -49,7 +50,7 @@ Layered popup window with `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | W
 1. `VoicePipeline` emits the existing `VoiceEvent` contract. `PushToTalk` is emitted only on press/release edges, after any barge-in cancellation, so an old playback cancellation cannot hide the new Listening state. Release leaves the active turn visible for Thinking/Speaking/Done; a press with no speech still times out.
 2. A receiver calls `jarvis_pill::apply_voice_event`, which maps the event through `input_from_voice` and applies it to `PillModel`. Fake-pipeline tests cover wake, listening, thinking, speaking, done, error, and push-to-talk press/release.
 3. The demo uses that same forwarder and polls `notifications_core::windows::WindowsPresence` on Windows. The demo itself supplies `PolicyState::Normal`.
-4. `jarvis-host run --enabled` owns the long-running event loop, forwards the same events, and polls both Windows presence and Resource Engine. Gaming suppresses the pill unless `show_over_fullscreen` is enabled; sensor failure suppresses it until two fresh samples recover.
+4. `jarvis-host run --enabled` owns the long-running event loop, forwards the same events, and polls both Windows presence and Resource Engine. It also polls Desktop Agent task status every 250 ms: running maps to Acting, done maps to Done, and stopped maps to the existing cancelled transition. Repeated samples do not restart transitions, and late speech cannot replace Acting with a premature Done. Gaming suppresses the pill unless `show_over_fullscreen` is enabled; sensor failure suppresses it until two fresh samples recover.
 5. Settings values load through `config_from_backend`; the demo and host accept `--settings PATH` so tests can use an isolated file.
 6. Mirror `JarvisCore::full_access_enabled()` through `PillModel::set_full_access` and redraw immediately after every change. The hidden marker is static and needs no periodic wakeup; the demo's `--full-access` flag only renders the marker and does not enable Core Full Access.
 7. Still follow-up: autostart/service packaging, live Settings refresh, running Core-to-pill Full Access status, and a UIA live-region announcement for Narrator. Host owner steps are in [HOST.md](HOST.md).
@@ -66,7 +67,7 @@ Nothing in this section has been run by the agent. Use this PR branch, not an ol
    cargo test --locked --manifest-path ..\settings\Cargo.toml
    ```
 
-   Expected: **22 passed** in `tests/pill.rs` (other pill targets have zero tests), then **8 passed** and **21 passed** in the two Settings integration suites.
+   Expected: **23 passed** in `tests/pill.rs` (other pill targets have zero tests), then **8 passed** and **21 passed** in the two Settings integration suites.
 
 2. Create an isolated Settings file. This does not read or overwrite your real `%LOCALAPPDATA%\LyfeOS\Settings\config.json`:
 

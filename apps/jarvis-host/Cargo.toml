@@ -12,17 +12,20 @@ default = []
 native-audio = ["lyfe-voice/native-audio"]
 
 [dependencies]
+desktop-agent = { path = "../desktop-agent" }
 jarvis-core = { path = "../jarvis" }
 jarvis-pill = { path = "../jarvis-pill" }
 lyfe-voice = { path = "../../services/voice", default-features = false }
 notifications-core = { path = "../notifications" }
 resource-engine = { path = "../resource-engine" }
+serde_json = "1"
 settings = { path = "../settings" }
 
 [target.'cfg(windows)'.dependencies]
 resource-engine-bench = { path = "../resource-engine-bench" }
 
 [dev-dependencies]
+freefall-client-core = { git = "https://github.com/deegolol/echo", rev = "e0195b65d5f128a620db471ea1a7adeadbde3153" }
 tempfile = "=3.27.0"
 
 [[bin]]

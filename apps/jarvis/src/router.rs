@@ -102,6 +102,17 @@ impl DeterministicRouter {
                 });
             }
         }
+        if lower == "echo" {
+            return RouteDecision::Respond("What should Desktop Agent do?".to_string());
+        }
+        for prefix in ["echo ", "echo,"] {
+            if let Some(task) = strip_prefix(&input.text, prefix) {
+                return RouteDecision::Tool(ToolCall {
+                    tool: "desktop_agent".to_string(),
+                    arguments: json!({ "task": task }),
+                });
+            }
+        }
         for prefix in ["open", "ouvre", "ouvrir"] {
             if lower == prefix {
                 return RouteDecision::Respond("Which absolute path should I open?".to_string());

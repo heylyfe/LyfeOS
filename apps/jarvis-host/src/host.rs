@@ -1,9 +1,10 @@
 use crate::core_adapter::HostCoreAdapter;
+use crate::desktop_agent::DesktopTask;
 use crate::hotkey::HotkeyBackend;
 use crate::resource::ActivityPoll;
-use jarvis_pill::{apply_voice_event, PillConfig, PillFrame, PillModel};
+use jarvis_pill::{apply_voice_event, PillConfig, PillFrame, PillInput, PillModel, PillState};
 use lyfe_voice::asr::AsrProvider;
-use lyfe_voice::contract::{Language, VoiceEvent};
+use lyfe_voice::contract::{Language, VoiceEvent, VoiceInputEvent};
 use lyfe_voice::error::VoiceResult;
 use lyfe_voice::io::{AudioDeviceInfo, AudioInput, AudioOutput};
 use lyfe_voice::metrics::MetricsSnapshot;
@@ -232,6 +233,7 @@ where
     let result = event_loop(
         &pipeline,
         &events,
+        &core,
         &meter,
         &worker,
         renderer,
@@ -259,6 +261,7 @@ where
 fn event_loop<R, A, P>(
     pipeline: &Arc<VoicePipeline>,
     events: &Receiver<VoiceEvent>,
+    core: &HostCoreAdapter,
     meter: &AtomicU32,
     worker: &JoinHandle<VoiceResult<()>>,
     renderer: &mut R,
@@ -279,6 +282,10 @@ where
     let mut last_activity = None;
     let mut last_presence = None;
     let mut pushed = initial_push_to_talk;
+    let mut desktop_key = None;
+    let mut desktop_active = false;
+    let mut desktop_failed = false;
+    let mut last_desktop_poll = None;
     loop {
         hotkey.pump()?;
         let now = Instant::now();
@@ -301,6 +308,37 @@ where
             last_presence = Some(now);
         }
         model.set_presence(presence_state, activity_state);
+        if last_desktop_poll.is_none_or(|at: Instant| {
+            now.saturating_duration_since(at) >= Duration::from_millis(250)
+        }) {
+            match core.poll_desktop_task() {
+                Ok(task) => {
+                    desktop_failed = false;
+                    if let Some(task) = task {
+                        update_desktop_pill(
+                            model,
+                            &task,
+                            now,
+                            &mut desktop_key,
+                            &mut desktop_active,
+                        );
+                    }
+                }
+                Err(error) => {
+                    eprintln!("jarvis-host: Desktop Agent status failed: {error}");
+                    if !desktop_failed {
+                        let _ = model.apply(
+                            PillInput::Failed {
+                                reason: "Desktop Agent status unavailable".into(),
+                            },
+                            now,
+                        );
+                    }
+                    desktop_failed = true;
+                }
+            }
+            last_desktop_poll = Some(now);
+        }
         for control in controls.try_iter() {
             match control {
                 HostControl::TogglePushToTalk => {
@@ -322,7 +360,14 @@ where
             }
         }
         for event in events.try_iter() {
-            forward_event(model, &event, now);
+            forward_host_event(
+                core,
+                model,
+                &event,
+                now,
+                &mut desktop_key,
+                &mut desktop_active,
+            );
         }
         if worker.is_finished() {
             return Ok(());
@@ -333,7 +378,14 @@ where
             .unwrap_or(Duration::from_millis(100))
             .clamp(Duration::from_millis(16), Duration::from_millis(100));
         match events.recv_timeout(wait) {
-            Ok(event) => forward_event(model, &event, Instant::now()),
+            Ok(event) => forward_host_event(
+                core,
+                model,
+                &event,
+                Instant::now(),
+                &mut desktop_key,
+                &mut desktop_active,
+            ),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }
@@ -345,6 +397,74 @@ where
             None => renderer.hide()?,
         }
         renderer.pump();
+    }
+}
+
+type DesktopKey = (u64, String, Option<String>);
+
+fn desktop_key_for(task: &DesktopTask) -> DesktopKey {
+    (task.id, task.state.clone(), task.outcome.clone())
+}
+
+fn update_desktop_pill(
+    model: &mut PillModel,
+    task: &DesktopTask,
+    now: Instant,
+    desktop_key: &mut Option<DesktopKey>,
+    desktop_active: &mut bool,
+) {
+    let key = desktop_key_for(task);
+    if desktop_key.as_ref() == Some(&key) {
+        return;
+    }
+    *desktop_key = Some(key);
+    *desktop_active = task.is_running();
+    let input = if task.is_running() {
+        PillInput::Acting
+    } else if task.state == "stopped" {
+        PillInput::Cancelled
+    } else {
+        PillInput::Answered
+    };
+    let _ = model.apply(input, now);
+}
+
+fn forward_host_event(
+    core: &HostCoreAdapter,
+    model: &mut PillModel,
+    event: &VoiceEvent,
+    now: Instant,
+    desktop_key: &mut Option<DesktopKey>,
+    desktop_active: &mut bool,
+) {
+    let wake = matches!(
+        event,
+        VoiceEvent::Input(VoiceInputEvent::PushToTalk { pressed: true, .. })
+            | VoiceEvent::Input(VoiceInputEvent::WakeWord { .. })
+    );
+    if wake && *desktop_active {
+        match core.cancel_desktop_task() {
+            Ok(task) => {
+                if let Some(task) = task {
+                    *desktop_key = Some(desktop_key_for(&task));
+                }
+                *desktop_active = false;
+            }
+            Err(error) => {
+                eprintln!("jarvis-host: could not stop Desktop Agent before a new wake: {error}");
+                let _ = model.apply(
+                    PillInput::Failed {
+                        reason: "Desktop Agent could not be stopped".into(),
+                    },
+                    now,
+                );
+                return;
+            }
+        }
+    }
+    forward_event(model, event, now);
+    if *desktop_active && model.state() == PillState::Done {
+        let _ = model.apply(PillInput::Acting, now);
     }
 }
 

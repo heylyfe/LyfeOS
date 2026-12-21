@@ -1,4 +1,7 @@
 use crate::apps::VoiceAppTable;
+use crate::desktop_agent::{
+    DesktopAgentPort, DesktopAgentTool, DesktopContext, DesktopState, DesktopTask,
+};
 use crate::notes::{parse_note_command, NoteVault};
 use jarvis_core::adapters::LauncherPort;
 use jarvis_core::tools::ToolAdapters;
@@ -17,6 +20,7 @@ pub struct HostCoreAdapter {
     core: Mutex<JarvisCore>,
     apps: VoiceAppTable,
     notes: NoteVault,
+    desktop: Option<DesktopContext>,
     cancel: CancelToken,
     next_request_id: AtomicU64,
 }
@@ -27,6 +31,12 @@ impl HostCoreAdapter {
             .build()
             .map_err(|error| VoiceError::Core(error.to_string()))?;
         Ok(Self::with_core(core))
+    }
+
+    pub fn with_desktop_agent(port: Arc<dyn DesktopAgentPort>) -> VoiceResult<Self> {
+        let mut adapter = Self::new()?;
+        adapter.attach_desktop_agent(port)?;
+        Ok(adapter)
     }
 
     pub fn with_app_launcher(
@@ -96,12 +106,35 @@ impl HostCoreAdapter {
             core: Mutex::new(core),
             apps,
             notes,
+            desktop: None,
             cancel: CancelToken::new(),
             next_request_id: AtomicU64::new(1),
         }
     }
 
+    pub fn attach_desktop_agent(&mut self, port: Arc<dyn DesktopAgentPort>) -> VoiceResult<()> {
+        let context = DesktopContext {
+            port,
+            state: Arc::new(Mutex::new(DesktopState::default())),
+        };
+        let mut core = self
+            .core
+            .lock()
+            .map_err(|_| VoiceError::Core("JARVIS Core lock is poisoned".to_string()))?;
+        let tools = core.tools_mut();
+        tools.policy_mut().set_launch_enabled(true);
+        tools.policy_mut().allow_tool("desktop_agent");
+        tools
+            .register(Box::new(DesktopAgentTool::new(context.clone())))
+            .map_err(map_core_error)?;
+        self.desktop = Some(context);
+        Ok(())
+    }
+
     pub fn cancel(&self) {
+        if let Err(error) = self.cancel_desktop_task() {
+            eprintln!("jarvis-host: could not stop Desktop Agent during shutdown: {error}");
+        }
         self.cancel.cancel();
     }
 
@@ -114,6 +147,69 @@ impl HostCoreAdapter {
             .status()
             .pending_confirmation
             .map(|pending| pending.id().to_string()))
+    }
+
+    pub fn poll_desktop_task(&self) -> VoiceResult<Option<DesktopTask>> {
+        let Some(context) = self.desktop.clone() else {
+            return Ok(None);
+        };
+        let current = context
+            .state
+            .lock()
+            .map_err(|_| VoiceError::Core("Desktop Agent state lock is poisoned".into()))?
+            .current
+            .clone();
+        let Some(current) = current else {
+            return Ok(None);
+        };
+        if !current.is_running() {
+            return Ok(Some(current));
+        }
+        let updated = context
+            .port
+            .task_status(current.id, &CancelToken::new())
+            .map_err(map_core_error)?;
+        let mut state = context
+            .state
+            .lock()
+            .map_err(|_| VoiceError::Core("Desktop Agent state lock is poisoned".into()))?;
+        if state.current.as_ref().map(|task| task.id) == Some(current.id) {
+            state.current = Some(updated.clone());
+            return Ok(Some(updated));
+        }
+        Ok(state.current.clone())
+    }
+
+    pub fn cancel_desktop_task(&self) -> VoiceResult<Option<DesktopTask>> {
+        let Some(context) = self.desktop.clone() else {
+            return Ok(None);
+        };
+        let current = context
+            .state
+            .lock()
+            .map_err(|_| VoiceError::Core("Desktop Agent state lock is poisoned".into()))?
+            .current
+            .clone();
+        let Some(current) = current.filter(DesktopTask::is_running) else {
+            return Ok(None);
+        };
+        context
+            .port
+            .stop(&CancelToken::new())
+            .map_err(map_core_error)?;
+        let stopped = DesktopTask {
+            state: "stopped".into(),
+            outcome: Some("stopped".into()),
+            ..current
+        };
+        let mut state = context
+            .state
+            .lock()
+            .map_err(|_| VoiceError::Core("Desktop Agent state lock is poisoned".into()))?;
+        if state.current.as_ref().map(|task| task.id) == Some(stopped.id) {
+            state.current = Some(stopped.clone());
+        }
+        Ok(Some(stopped))
     }
 }
 
@@ -129,6 +225,18 @@ impl CoreAdapter for HostCoreAdapter {
     ) -> VoiceResult<CoreDirective> {
         cancel.check()?;
         self.cancel.check().map_err(map_core_error)?;
+        if let VoiceInputEvent::Cancelled {
+            contract_version, ..
+        } = event
+        {
+            if contract_version != VOICE_CONTRACT_VERSION {
+                return Err(VoiceError::Core(format!(
+                    "unsupported voice contract {contract_version}; expected {VOICE_CONTRACT_VERSION}"
+                )));
+            }
+            self.cancel_desktop_task()?;
+            return Ok(CoreDirective::None);
+        }
         let VoiceInputEvent::TranscriptionFinal {
             contract_version,
             transcription,
@@ -154,6 +262,17 @@ impl CoreAdapter for HostCoreAdapter {
         } else {
             CoreLanguage::English
         };
+        if is_desktop_cancel(&transcription.text) {
+            if let Some(task) = self.cancel_desktop_task()? {
+                return Ok(speech_response_directive(
+                    task.summary(),
+                    language,
+                    fallback_language,
+                    transcription.segment_id,
+                    &self.next_request_id,
+                ));
+            }
+        }
         if let Some(command) = parse_note_command(&transcription.text) {
             let response = note_response(command, &self.notes);
             cancel.check()?;
@@ -232,6 +351,16 @@ fn note_response(command: Result<String, String>, notes: &NoteVault) -> String {
         },
         Err(error) => format!("I could not read that note. {error}"),
     }
+}
+
+fn is_desktop_cancel(text: &str) -> bool {
+    matches!(
+        text.trim()
+            .trim_end_matches(['.', '!', '?'])
+            .to_ascii_lowercase()
+            .as_str(),
+        "cancel" | "stop" | "stop echo" | ":stop"
+    )
 }
 
 #[derive(Clone, Copy)]
