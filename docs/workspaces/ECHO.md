@@ -18,6 +18,8 @@ Activation order: layout, terminal, folders, audio, then Echo. Each step reports
 
 `EchoAgent` sends one `run_task` line to Echo's loopback control port (`%USERPROFILE%\.freefall\control-8765.json` holds the port and a per-run token), the same call Echo's MCP server makes. If Echo is not running, the step fails with "Echo is not running" and nothing else happens. With the phase-3 desktop-agent, a connected Echo Rust session executes the task and `task_status`, `tasks`, and `stop` use that same control wire; a missing client or a mode mismatch is an error, not a false success.
 
+**JARVIS is the general assistant; Echo is the screen assistant.** JARVIS Core uses this same wire for confirmed `screen_task` intents, hardcoded to Guide mode, and logs only "handed to Echo" rather than claiming screen completion. Echo keeps its own Guide default, Drive-off-by-default consent, safety confirmations and Esc-twice kill; JARVIS cannot enable Drive or auto-start Echo. A not-running report offers a separate confirmed per-user start and never retries the task automatically. Nothing ran on Windows.
+
 Echo's overlay windows (`Echo.exe`, `freefall-windows.exe`) are on the Workspaces deny list, so a layout never moves the orb or the companion cursor.
 
 ## Defaults chosen

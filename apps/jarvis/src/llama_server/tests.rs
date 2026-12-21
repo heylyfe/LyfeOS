@@ -1169,6 +1169,39 @@ fn intent_schema_matches_escalation_authority_and_available_tools() {
 }
 
 #[test]
+fn screen_task_schema_and_repair_require_task() {
+    let tools = vec![ToolDefinition {
+        name: "screen_task".to_string(),
+        description: "Ask Echo in Guide mode".to_string(),
+        permission: PermissionLevel::Launch,
+        confirmation: ConfirmationRequirement::Always,
+        action: ActionClass::Echo,
+        parameters: json!({
+            "type": "object",
+            "properties": {"task": {"type": "string", "minLength": 1, "maxLength": 4096}},
+            "required": ["task"],
+            "additionalProperties": false
+        }),
+    }];
+    let schema = intent_schema(false, &tools);
+    assert_eq!(
+        schema["properties"]["type"]["enum"],
+        json!(["response", "noop", "tool_call", "screen_task"])
+    );
+    assert!(schema["properties"].get("reason").is_none());
+    assert_eq!(
+        missing_required_field(&json!({"type": "screen_task"})),
+        Some("task")
+    );
+    let repair = repair_intent_schema(&json!({"type": "screen_task"}), &tools)
+        .expect("screen repair schema");
+    assert_eq!(repair["required"], json!(["type", "task"]));
+    assert!(!intent_schema(false, &[])
+        .to_string()
+        .contains("screen_task"));
+}
+
+#[test]
 fn http_parser_handles_content_length_and_chunked_bodies() {
     let content_length = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
     let parsed = parse_http_response(content_length, false)

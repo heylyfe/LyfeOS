@@ -142,6 +142,7 @@ fn run() -> Result<()> {
             raw.len(),
             match intent {
                 jarvis_core::model::ModelIntent::ToolCall(_) => "tool_call",
+                jarvis_core::model::ModelIntent::ScreenTask(_) => "screen_task",
                 jarvis_core::model::ModelIntent::Response(_) => "response",
                 jarvis_core::model::ModelIntent::Noop(_) => "noop",
                 jarvis_core::model::ModelIntent::Escalate(_) => "escalate",

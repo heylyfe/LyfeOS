@@ -899,6 +899,16 @@ impl JarvisCore {
             ModelIntent::ToolCall(call) => {
                 self.dispatch_tool(call, request_id, language, route, cancel)
             }
+            ModelIntent::ScreenTask(task) => self.dispatch_tool(
+                ToolCall {
+                    tool: "screen_task".to_string(),
+                    arguments: serde_json::json!({ "task": task }),
+                },
+                request_id,
+                language,
+                route,
+                cancel,
+            ),
             ModelIntent::Escalate(_) => Err(CoreError::InvalidModelOutput(
                 "Escalation is forbidden for this model request".to_string(),
             )),
@@ -1322,7 +1332,7 @@ impl JarvisCore {
             }
             Err(error) => {
                 self.audit.record(
-                    request_id,
+                    request_id.clone(),
                     audit_kind,
                     audit_tool,
                     if matches!(error, CoreError::PermissionDenied(_)) {
@@ -1345,6 +1355,21 @@ impl JarvisCore {
                     None,
                 ) {
                     return Err(CoreError::Internal(format!("{error}; {log_error}")));
+                }
+                if action_name == "screen_task" && matches!(&error, CoreError::EchoNotRunning(_)) {
+                    let offer = self.dispatch_tool(
+                        ToolCall {
+                            tool: "start_echo".to_string(),
+                            arguments: serde_json::json!({}),
+                        },
+                        &request_id,
+                        Language::Unknown,
+                        RouteSource::Confirmation,
+                        cancel,
+                    )?;
+                    self.context
+                        .push_assistant(offer.response.clone(), Language::Unknown);
+                    return Ok(offer);
                 }
                 Err(error)
             }
@@ -1747,7 +1772,7 @@ fn specialist_system_prompt() -> String {
 }
 
 fn base_model_system_prompt(allow_escalation: bool) -> String {
-    let mut prompt = "You are JARVIS's intent router. Return exactly one JSON object with no markdown. Choose response for a normal answer, noop for no action, or tool_call only for an explicit request matching a listed tool. Required fields: response/noop need type and text; tool_call needs type, tool and arguments. Never request shell execution, elevation, destructive actions, permission approval, or memory changes.".to_string();
+    let mut prompt = "You are JARVIS's intent router. Return exactly one JSON object with no markdown. Choose response for a normal answer, noop for no action, or tool_call only for an explicit request matching a listed tool. Required fields: response/noop need type and text; tool_call needs type, tool and arguments. For clicks, typing, app or screen searches, inboxes and forms, choose screen_task with type and task so Core can ask Echo after confirmation; never claim Echo ran. Never request shell execution, elevation, destructive actions, permission approval, or memory changes.".to_string();
     if allow_escalation {
         prompt.push_str(" Choose escalate when the user requests a specialist or the task exceeds your capabilities; never put escalate in the tool field. Escalate needs type, task and reason. Reasons are complex_reasoning, insufficient_context, low_confidence and repeated_failure. Core selects the specialist and enforces policy, resources and cooldowns.");
     } else {

@@ -62,6 +62,19 @@ pub(super) fn intent_grammar(allow_escalation: bool, tools: &[ToolDefinition]) -
         builder.insert("tool-call-body", &tool_variants.join(" | "))?;
     }
 
+    if tools.iter().any(|tool| tool.name == "screen_task") {
+        intent_variants.push("screen-task-intent".to_string());
+        builder.add_schema_rule(
+            "screen-task-text",
+            &json!({"type": "string", "minLength": 1, "maxLength": 4096}),
+            0,
+        )?;
+        builder.insert(
+            "screen-task-intent",
+            "\\\"screen_task\\\" ws \",\" ws \\\"task\\\" ws \":\" ws screen-task-text \"}\" ws",
+        )?;
+    }
+
     if allow_escalation {
         intent_variants.push("escalate-intent".to_string());
         builder.add_schema_rule(
@@ -519,6 +532,36 @@ mod tests {
 
         let specialist = intent_grammar(false, &tools).expect("specialist grammar");
         assert!(!specialist.contains("escalate-intent ::="));
+    }
+
+    #[test]
+    fn grammar_includes_screen_task_only_with_its_tool() {
+        let tools = vec![
+            tool(
+                "screen_task",
+                json!({
+                    "type": "object",
+                    "properties": {"task": {"type": "string", "minLength": 1, "maxLength": 4096}},
+                    "required": ["task"],
+                    "additionalProperties": false
+                }),
+            ),
+            tool(
+                "start_echo",
+                json!({
+                    "type": "object",
+                    "properties": {},
+                    "required": [],
+                    "additionalProperties": false
+                }),
+            ),
+        ];
+        let grammar = intent_grammar(false, &tools).expect("screen grammar");
+        assert!(grammar.contains("screen-task-intent ::="));
+        assert!(grammar.contains("screen-task-text ::="));
+        assert!(!intent_grammar(false, &[])
+            .expect("ordinary grammar")
+            .contains("screen-task-intent"));
     }
 
     #[test]

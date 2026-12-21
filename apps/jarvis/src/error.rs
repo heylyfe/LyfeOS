@@ -14,6 +14,7 @@ pub enum CoreError {
     ModelUnavailable(String),
     InvalidModelOutput(String),
     ToolUnavailable(String),
+    EchoNotRunning(String),
     ToolFailed(String),
     VerificationFailed(String),
     ResourceExceeded(String),
@@ -40,6 +41,7 @@ impl CoreError {
             Self::ModelUnavailable(_) => "model_unavailable",
             Self::InvalidModelOutput(_) => "invalid_model_output",
             Self::ToolUnavailable(_) => "tool_unavailable",
+            Self::EchoNotRunning(_) => "echo_not_running",
             Self::ToolFailed(_) => "tool_failed",
             Self::VerificationFailed(_) => "verification_failed",
             Self::ResourceExceeded(_) => "resource_exceeded",
@@ -61,6 +63,7 @@ impl Display for CoreError {
             | Self::ModelUnavailable(message)
             | Self::InvalidModelOutput(message)
             | Self::ToolUnavailable(message)
+            | Self::EchoNotRunning(message)
             | Self::ToolFailed(message)
             | Self::VerificationFailed(message)
             | Self::ResourceExceeded(message)

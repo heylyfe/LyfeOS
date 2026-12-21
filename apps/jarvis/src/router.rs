@@ -48,6 +48,21 @@ impl DeterministicRouter {
                 arguments: json!({ "metric": metric }),
             });
         }
+        if matches!(lower.as_str(), "screen task" | "ask echo" | "click" | "type" | "fill") {
+            return RouteDecision::Respond("What should I ask Echo to do on your screen?".to_string());
+        }
+        if lower == "start echo" {
+            return RouteDecision::Tool(ToolCall {
+                tool: "start_echo".to_string(),
+                arguments: json!({}),
+            });
+        }
+        if let Some(task) = screen_task_text(&input.text, &lower) {
+            return RouteDecision::Tool(ToolCall {
+                tool: "screen_task".to_string(),
+                arguments: json!({ "task": task }),
+            });
+        }
         for prefix in ["ask my vault", "ask vault"] {
             if lower == prefix {
                 return RouteDecision::Respond(
@@ -117,6 +132,26 @@ impl DeterministicRouter {
     }
 }
 
+fn screen_task_text(text: &str, lower: &str) -> Option<String> {
+    for prefix in ["screen task", "ask echo", "echo"] {
+        if let Some(task) = strip_prefix(text, &format!("{prefix} ")) {
+            return Some(task.to_string());
+        }
+    }
+    let app_search = lower.starts_with("find ")
+        && [" in ", " app", " screen", " window"]
+            .iter()
+            .any(|marker| lower.contains(marker));
+    let screen_request = lower.starts_with("click ")
+        || lower.starts_with("type ")
+        || lower.starts_with("fill ")
+        || lower.starts_with("open my ")
+        || app_search
+        || lower.contains(" on my screen")
+        || lower.contains(" on the screen");
+    screen_request.then(|| text.trim().to_string())
+}
+
 fn strip_prefix<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
     let head = text.get(..prefix.len())?;
     if head.to_lowercase() != prefix.to_lowercase() {
@@ -165,10 +200,10 @@ fn is_blocked(lower: &str) -> bool {
 fn help_text(language: Language) -> &'static str {
     match language {
         Language::French => {
-            "Commandes : ask my vault <texte>, find <texte>, file info <chemin>, create folder <chemin>, open <chemin>, monitor cpu|memory|gpu. Les changements de fichiers, réglages ou réseau demandent un oui explicite. Dites « qu'as-tu fait » pour les 20 dernières actions."
+            "Commandes : screen task <texte>, ask my vault <texte>, find <texte>, file info <chemin>, create folder <chemin>, open <chemin>, monitor cpu|memory|gpu. Les changements de fichiers, réglages ou réseau demandent un oui explicite. Dites « qu'as-tu fait » pour les 20 dernières actions."
         }
         _ => {
-            "Commands: ask my vault <text>, find <text>, file info <path>, create folder <path>, open <path>, monitor cpu|memory|gpu. File, settings and network changes require an explicit yes. Say 'what did you just do' for the last 20 actions."
+            "Commands: screen task <text>, ask my vault <text>, find <text>, file info <path>, create folder <path>, open <path>, monitor cpu|memory|gpu. File, settings and network changes require an explicit yes. Say 'what did you just do' for the last 20 actions."
         }
     }
 }

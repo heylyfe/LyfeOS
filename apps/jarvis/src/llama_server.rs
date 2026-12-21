@@ -1015,9 +1015,13 @@ fn tool_json(tool: &ToolDefinition) -> Value {
 }
 
 fn intent_schema(allow_escalation: bool, tools: &[ToolDefinition]) -> Value {
+    let screen_task = tools.iter().any(|tool| tool.name == "screen_task");
     let mut intent_types = vec!["response", "noop"];
     if !tools.is_empty() {
         intent_types.push("tool_call");
+    }
+    if screen_task {
+        intent_types.push("screen_task");
     }
     if allow_escalation {
         intent_types.push("escalate");
@@ -1040,11 +1044,13 @@ fn intent_schema(allow_escalation: bool, tools: &[ToolDefinition]) -> Value {
             json!({"type": "string", "maxLength": 500}),
         );
     }
-    if allow_escalation {
+    if allow_escalation || screen_task {
         properties.insert(
             "task".to_string(),
             json!({"type": "string", "minLength": 1, "maxLength": 4096}),
         );
+    }
+    if allow_escalation {
         properties.insert(
             "reason".to_string(),
             json!({
@@ -1078,6 +1084,7 @@ fn missing_required_field(value: &Value) -> Option<&'static str> {
         "response" | "noop" if missing_string("text") => Some("text"),
         "tool_call" if missing_string("tool") => Some("tool"),
         "tool_call" if !object.get("arguments").is_some_and(Value::is_object) => Some("arguments"),
+        "screen_task" if missing_string("task") => Some("task"),
         "escalate" if missing_string("task") => Some("task"),
         "escalate" if missing_string("reason") => Some("reason"),
         _ => None,
@@ -1114,6 +1121,13 @@ fn repair_intent_schema(value: &Value, tools: &[ToolDefinition]) -> Option<Value
                 json!({"type": "string", "maxLength": 500}),
             );
             vec!["type", "tool", "arguments"]
+        }
+        "screen_task" => {
+            properties.insert(
+                "task".to_string(),
+                json!({"type": "string", "minLength": 1, "maxLength": 4096}),
+            );
+            vec!["type", "task"]
         }
         "escalate" => {
             properties.insert(

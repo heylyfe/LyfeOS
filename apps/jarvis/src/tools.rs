@@ -11,9 +11,9 @@ use serde_json::{json, Value};
 use crate::{
     action_log::UndoRecord,
     adapters::{
-        LaunchReceipt, LauncherPort, MonitorMetric, MonitorPort, MonitorSample, SearchPort,
-        SearchResult, UnavailableLauncher, UnavailableMonitor, UnavailableSearch, UnavailableVault,
-        VaultPort, VaultSearchHit,
+        EchoPort, EchoReceipt, LaunchReceipt, LauncherPort, MonitorMetric, MonitorPort,
+        MonitorSample, SearchPort, SearchResult, UnavailableEcho, UnavailableLauncher,
+        UnavailableMonitor, UnavailableSearch, UnavailableVault, VaultPort, VaultSearchHit,
     },
     error::{CoreError, Result},
     security::{display_path, resolve_existing_path, resolve_new_path},
@@ -29,6 +29,7 @@ pub struct ToolAdapters {
     pub monitor: Arc<dyn MonitorPort>,
     pub launcher: Arc<dyn LauncherPort>,
     pub vault: Arc<dyn VaultPort>,
+    pub echo: Arc<dyn EchoPort>,
 }
 
 impl Default for ToolAdapters {
@@ -38,6 +39,7 @@ impl Default for ToolAdapters {
             monitor: Arc::new(UnavailableMonitor),
             launcher: Arc::new(UnavailableLauncher),
             vault: Arc::new(UnavailableVault),
+            echo: Arc::new(UnavailableEcho),
         }
     }
 }
@@ -53,11 +55,17 @@ impl ToolAdapters {
             monitor,
             launcher,
             vault: Arc::new(UnavailableVault),
+            echo: Arc::new(UnavailableEcho),
         }
     }
 
     pub fn with_vault(mut self, vault: Arc<dyn VaultPort>) -> Self {
         self.vault = vault;
+        self
+    }
+
+    pub fn with_echo(mut self, echo: Arc<dyn EchoPort>) -> Self {
+        self.echo = echo;
         self
     }
 }
@@ -76,6 +84,12 @@ pub fn register_default_tools(registry: &mut ToolRegistry, adapters: &ToolAdapte
     }))?;
     registry.register(Box::new(VaultSearchTool {
         port: Arc::clone(&adapters.vault),
+    }))?;
+    registry.register(Box::new(ScreenTaskTool {
+        port: Arc::clone(&adapters.echo),
+    }))?;
+    registry.register(Box::new(StartEchoTool {
+        port: Arc::clone(&adapters.echo),
     }))?;
     Ok(())
 }
@@ -99,6 +113,16 @@ struct SearchArgs {
 struct MonitorArgs {
     metric: MonitorMetric,
 }
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScreenTaskArgs {
+    task: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartEchoArgs {}
 
 fn default_search_limit() -> usize {
     5
@@ -601,6 +625,182 @@ impl Tool for MonitorTool {
     }
 }
 
+pub struct ScreenTaskTool {
+    port: Arc<dyn EchoPort>,
+}
+
+impl Tool for ScreenTaskTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "screen_task".to_string(),
+            description: "Ask Echo to handle a click, typing, app-search, inbox or form task in Guide mode; always confirms and never enables Drive.".to_string(),
+            permission: PermissionLevel::Launch,
+            confirmation: ConfirmationRequirement::Always,
+            action: ActionClass::Echo,
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "task": { "type": "string", "minLength": 1, "maxLength": 4096 }
+                },
+                "required": ["task"],
+                "additionalProperties": false
+            }),
+        }
+    }
+
+    fn validate_arguments(&self, arguments: &Value) -> Result<()> {
+        parse_screen_task_args(arguments).map(|_| ())
+    }
+
+    fn describe_call(&self, arguments: &Value) -> Result<String> {
+        parse_screen_task_args(arguments)?;
+        Ok("I'll ask Echo to handle this screen task in Guide mode. Echo keeps its own confirmations and Esc-twice kill; JARVIS cannot enable Drive".to_string())
+    }
+
+    fn execute(&self, arguments: &Value, context: &ToolContext<'_>) -> Result<ToolResult> {
+        let args = parse_screen_task_args(arguments)?;
+        context.cancel.check()?;
+        let receipt = self.port.run_task(&args.task, context.cancel)?;
+        context.cancel.check()?;
+        if receipt.task_id.trim().is_empty() || receipt.task_id.len() > 128 {
+            return Err(CoreError::ToolFailed(
+                "Echo returned an invalid task ID".to_string(),
+            ));
+        }
+        let synthetic = self.port.is_synthetic() || receipt.synthetic;
+        let suffix = if receipt.outcome.as_deref() == Some("needs_input") {
+            "; Echo needs input before acting"
+        } else {
+            ""
+        };
+        Ok(ToolResult {
+            summary: format!(
+                "handed to Echo in Guide mode (task {}){suffix}",
+                receipt.task_id
+            ),
+            data: json!({ "receipt": receipt, "mode": "guide" }),
+            synthetic,
+        })
+    }
+
+    fn verify(
+        &self,
+        _arguments: &Value,
+        result: &ToolResult,
+        _context: &ToolContext<'_>,
+    ) -> Result<Verification> {
+        let receipt: EchoReceipt = serde_json::from_value(
+            result
+                .data
+                .get("receipt")
+                .cloned()
+                .ok_or_else(|| CoreError::VerificationFailed("Echo receipt is missing".to_string()))?,
+        )
+        .map_err(|error| CoreError::VerificationFailed(format!("Invalid Echo receipt: {error}")))?;
+        if receipt.task_id.trim().is_empty() || receipt.task_id.len() > 128
+            || result.data.get("mode").and_then(Value::as_str) != Some("guide")
+            || receipt.outcome.as_ref().is_some_and(|outcome| {
+                outcome.is_empty() || outcome.len() > 256 || outcome.chars().any(char::is_control)
+            })
+        {
+            return Ok(Verification::failed("Echo returned an invalid handoff receipt"));
+        }
+        if receipt.outcome.as_deref() == Some("needs_input") {
+            Ok(Verification::unverified(format!(
+                "Echo acknowledged task {} and needs input; no screen action is claimed",
+                receipt.task_id
+            )))
+        } else {
+            Ok(Verification::unverified(format!(
+                "Echo acknowledged handoff task {}; the screen outcome is not verified",
+                receipt.task_id
+            )))
+        }
+    }
+}
+
+pub struct StartEchoTool {
+    port: Arc<dyn EchoPort>,
+}
+
+impl Tool for StartEchoTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "start_echo".to_string(),
+            description: "Start Echo per-user after a confirmed not-running report; never auto-starts or changes Drive.".to_string(),
+            permission: PermissionLevel::Launch,
+            confirmation: ConfirmationRequirement::Always,
+            action: ActionClass::Echo,
+            parameters: json!({
+                "type": "object",
+                "properties": {},
+                "required": [],
+                "additionalProperties": false
+            }),
+        }
+    }
+
+    fn validate_arguments(&self, arguments: &Value) -> Result<()> {
+        parse_args::<StartEchoArgs>(arguments).map(|_| ())
+    }
+
+    fn validate_context(
+        &self,
+        _arguments: &Value,
+        _context: &ToolContext<'_>,
+    ) -> Result<()> {
+        if self.port.can_start() {
+            Ok(())
+        } else {
+            Err(CoreError::ToolUnavailable(
+                "Echo is not running; start it per-user yourself or configure --echo-executable, then retry".to_string(),
+            ))
+        }
+    }
+
+    fn describe_call(&self, arguments: &Value) -> Result<String> {
+        parse_args::<StartEchoArgs>(arguments)?;
+        Ok("Echo is not running. Start Echo per-user with its own Guide, Drive and Esc-twice settings unchanged? Repeat the screen request after Echo is ready".to_string())
+    }
+
+    fn execute(&self, arguments: &Value, context: &ToolContext<'_>) -> Result<ToolResult> {
+        parse_args::<StartEchoArgs>(arguments)?;
+        context.cancel.check()?;
+        let receipt = self.port.start(context.cancel)?;
+        validate_receipt(&receipt)?;
+        let summary = if receipt.synthetic {
+            "Synthetic Echo start recorded; no process was started; repeat the screen request only after Echo is actually ready".to_string()
+        } else {
+            "Echo start requested for the current user; repeat the screen request when Echo is ready".to_string()
+        };
+        Ok(ToolResult {
+            summary,
+            data: json!({ "receipt": receipt }),
+            synthetic: receipt.synthetic,
+        })
+    }
+
+    fn verify(
+        &self,
+        _arguments: &Value,
+        result: &ToolResult,
+        _context: &ToolContext<'_>,
+    ) -> Result<Verification> {
+        let receipt: LaunchReceipt = serde_json::from_value(
+            result
+                .data
+                .get("receipt")
+                .cloned()
+                .ok_or_else(|| CoreError::VerificationFailed("Echo start receipt is missing".to_string()))?,
+        )
+        .map_err(|error| CoreError::VerificationFailed(format!("Invalid Echo start receipt: {error}")))?;
+        validate_receipt(&receipt)?;
+        Ok(Verification::unverified(
+            "Start receipt only; Echo readiness, window state and Guide/Drive settings were not verified",
+        ))
+    }
+}
+
 pub struct OpenPathTool {
     port: Arc<dyn LauncherPort>,
 }
@@ -681,6 +881,19 @@ impl Tool for OpenPathTool {
 fn parse_args<T: DeserializeOwned>(arguments: &Value) -> Result<T> {
     serde_json::from_value(arguments.clone())
         .map_err(|error| CoreError::InvalidArguments(format!("Invalid tool arguments: {error}")))
+}
+
+fn parse_screen_task_args(arguments: &Value) -> Result<ScreenTaskArgs> {
+    let args = parse_args::<ScreenTaskArgs>(arguments)?;
+    if args.task.trim().is_empty()
+        || args.task.chars().count() > 4096
+        || args.task.chars().any(char::is_control)
+    {
+        return Err(CoreError::InvalidArguments(
+            "Echo screen task must be 1..=4096 non-control characters".to_string(),
+        ));
+    }
+    Ok(args)
 }
 
 fn parse_path_args(arguments: &Value) -> Result<FilePathArgs> {

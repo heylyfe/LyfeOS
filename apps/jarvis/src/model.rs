@@ -654,6 +654,7 @@ impl ModelManager {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ModelIntent {
     ToolCall(ToolCall),
+    ScreenTask(String),
     Response(String),
     Noop(String),
     Escalate(EscalationRequest),
@@ -695,6 +696,11 @@ pub fn parse_model_intent(raw: &str) -> Result<ModelIntent> {
                 }
             }
             Ok(ModelIntent::ToolCall(ToolCall { tool, arguments }))
+        }
+        "screen_task" => {
+            expect_keys(object, &["type", "task"], &[])?;
+            let task = required_string(object, "task", 4096)?;
+            Ok(ModelIntent::ScreenTask(task))
         }
         "escalate" => {
             expect_keys(object, &["type", "task", "reason"], &[])?;
