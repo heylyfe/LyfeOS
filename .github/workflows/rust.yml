@@ -118,6 +118,7 @@ jobs:
               {"name": "Syntax highlight", "path": "crates/syntax-highlight"},
               {"name": "Archive", "path": "apps/archive"},
               {"name": "Clipboard", "path": "apps/clipboard"},
+              {"name": "Media", "path": "apps/media"},
               {"name": "Notepad", "path": "apps/notepad"},
               {"name": "Daily", "path": "apps/daily"},
               {"name": "Screenshot", "path": "apps/screenshot"},
