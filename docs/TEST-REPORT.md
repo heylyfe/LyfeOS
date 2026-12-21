@@ -74,7 +74,7 @@ Numbers are tests passed (0 failed everywhere). `fail` means the check reported 
 | `apps/resource-engine` | 16 | 18 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/resource-engine-bench` | 8 | 8 | ok | ok | ok | ok | fail | ok | ok |
 | `apps/resource-engine-jarvis` | 9 | 9 | ok | ok | ok | ok | ok | ok | ok |
-| `apps/settings` | 28 | 28 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/settings` | 29 | 29 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/automation` | 44 | 51 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/updater` | 37 | 37 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/updater/swap` | 8 | 8 | ok | ok | ok | ok | ok | ok | ok |
@@ -86,7 +86,7 @@ Numbers are tests passed (0 failed everywhere). `fail` means the check reported 
 | `apps/workspaces` | 57 | 57 | ok | ok | ok | ok | ok | ok | ok |
 | `tests/cross-crate-smoke` | 1 | 1 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/notifications` | 19 | 19 | ok | ok | ok | ok | ok | ok | ok |
-| `apps/jarvis-pill` | 12 | 12 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/jarvis-pill` | 20 | 20 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/setup` | 34 | 34 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/setup/launcher` | 3 | 3 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/setup/cli` | 6 | 6 | ok | ok | ok | ok | ok | ok | ok |
