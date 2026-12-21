@@ -61,13 +61,10 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            let settings = match EchoSettings::load(settings_path.as_deref()) {
-                Ok(settings) => settings,
-                Err(error) => {
-                    eprintln!("{error}");
-                    return ExitCode::FAILURE;
-                }
-            };
+            if let Err(error) = EchoSettings::load(settings_path.as_deref()) {
+                eprintln!("{error}");
+                return ExitCode::FAILURE;
+            }
             if port == 0 {
                 eprintln!("--port must be greater than zero");
                 return ExitCode::FAILURE;
@@ -86,7 +83,7 @@ fn main() -> ExitCode {
                 if let Err(error) = session::serve_with_handle(
                     session_listener,
                     session_config,
-                    settings,
+                    settings_path,
                     session_handle,
                 ) {
                     eprintln!("Echo session listener stopped: {error}");

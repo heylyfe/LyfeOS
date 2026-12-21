@@ -12,7 +12,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use vault_mcp::config::Settings;
 use vault_mcp::connect::{self, Outcome};
-use vault_mcp::{cache_dir_for, Server};
+use vault_mcp::{cache_dir_for, guard, Server};
 
 const USAGE: &str = "\
 lyfeos-vault-mcp — lets AI apps (Claude, Mistral, ...) read your LyfeOS notes vault
@@ -55,6 +55,16 @@ fn main() -> ExitCode {
 fn open_vault(override_root: Option<PathBuf>) -> Result<(Server, PathBuf), String> {
     let mut settings = Settings::open(None)?;
     let values = settings.values()?;
+    // A typo here would show notes the owner believes are hidden: do not start.
+    if let Some(problem) = values
+        .exclude
+        .iter()
+        .find_map(|entry| guard::exclude_problem(entry))
+    {
+        return Err(format!(
+            "{problem}\nRemove it with: lyfeos-vault-mcp config exclude remove \"<entry>\""
+        ));
+    }
     let notepad = Config::for_user();
     let root = override_root.unwrap_or_else(|| values.vault_root(&notepad.default_vault));
     if !root.is_dir() {
@@ -195,6 +205,9 @@ fn config_cmd(args: &[String]) -> Result<(), String> {
             let mut list = settings.values()?.exclude;
             list.retain(|x| !x.eq_ignore_ascii_case(&item));
             if op == "add" {
+                if let Some(problem) = guard::exclude_problem(&item) {
+                    return Err(problem);
+                }
                 list.push(item);
             }
             settings.set_exclude(list)?;

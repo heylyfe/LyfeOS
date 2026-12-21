@@ -140,6 +140,11 @@ pub fn resolve_named_clicks(
                 "could not resolve {target:?} through UI Automation or the configured local vision fallback"
             ));
         };
+        // The point alone loses the name the safety gate has to judge.
+        if crate::risk::risky(&target) {
+            let note = format!("{}{target}", crate::risk::TARGET_NOTE);
+            resolved.push(format!("note {}", freefall_lines::commands::quote(&note)));
+        }
         resolved.push(format!("click {x} {y}"));
     }
     Ok(resolved.join("\n"))

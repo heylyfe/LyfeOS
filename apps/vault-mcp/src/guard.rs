@@ -38,28 +38,49 @@ fn secret_patterns() -> &'static RegexSet {
             r"\bsk-[A-Za-z0-9_\-]{20,}",
             r"\bxox[abprs]-[A-Za-z0-9-]{10,}",
             r"\bAIza[0-9A-Za-z_\-]{35}",
-            r"(?i)\b(password|passwd|pwd|api[_ -]?key|secret|token)\s*[:=]\s*\S{8,}",
+            // Also NAME_API_KEY=..., "password": "..." and **Password:** ...
+            r#"(?i)(?:\b|_)(password|passwd|pwd|passphrase|mot de passe|mdp|api[_ -]?key|cl[eé] api|secret|token)["'*_`]*\s*[:=]\s*["'*_`]*\s*\S{8,}"#,
         ])
         .expect("secret patterns compile")
     })
 }
 
 /// Normalise an exclude entry to a lowercase `/`-separated prefix.
+/// `./Folder`, `Folder/*` and `Folder/**` all mean `Folder`.
 pub fn normalize_exclude(entry: &str) -> Option<String> {
-    let trimmed = entry.trim().replace('\\', "/");
-    let trimmed = trimmed.trim_matches('/');
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_lowercase())
+    let entry = entry.trim().replace('\\', "/").to_lowercase();
+    let mut parts: Vec<&str> = entry
+        .split('/')
+        .filter(|part| !matches!(*part, "" | "."))
+        .collect();
+    while matches!(parts.last(), Some(&("*" | "**"))) {
+        parts.pop();
     }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+/// Why this exclude entry could never hide anything, or None if it is fine.
+pub fn exclude_problem(entry: &str) -> Option<String> {
+    let bad = normalize_exclude(entry).is_none_or(|path| {
+        path.contains([':', '*', '?']) || path.split('/').any(|part| part == "..")
+    });
+    bad.then(|| {
+        format!(
+            "exclude entry {entry:?} hides nothing: use a folder or note path inside the vault, like Journal or Journal/Day.md"
+        )
+    })
 }
 
 /// Path rules only (cheap, no file read).
 pub fn path_hidden(rel_path: &str, exclude: &[String]) -> bool {
     let lower = rel_path.to_lowercase();
+    let stem = lower
+        .strip_suffix(".md")
+        .or_else(|| lower.strip_suffix(".markdown"))
+        .unwrap_or(&lower);
     for prefix in exclude {
         if lower == *prefix
+            || stem == prefix
             || lower
                 .strip_prefix(prefix.as_str())
                 .is_some_and(|rest| rest.starts_with('/'))
@@ -75,14 +96,18 @@ pub fn path_hidden(rel_path: &str, exclude: &[String]) -> bool {
     SECRET_NAME_PARTS.iter().any(|part| name.contains(part))
 }
 
-/// Front-matter opt-out: `private: true` or `ai: false`.
+/// Front-matter opt-out: `private: true` or `ai: false`, in any case, with
+/// YAML's other words for yes and no, with or without a trailing comment.
 pub fn frontmatter_hidden(properties: &BTreeMap<String, String>) -> bool {
-    let is = |key: &str, value: &str| {
-        properties
-            .get(key)
-            .is_some_and(|v| v.trim().eq_ignore_ascii_case(value))
-    };
-    is("private", "true") || is("ai", "false")
+    properties.iter().any(|(key, value)| {
+        let value = value.split(" #").next().unwrap_or_default();
+        let value = value.trim().trim_matches(['"', '\'']).to_lowercase();
+        match key.trim_matches(['"', '\'']).to_lowercase().as_str() {
+            "private" => matches!(value.as_str(), "true" | "yes" | "on" | "y" | "1"),
+            "ai" => matches!(value.as_str(), "false" | "no" | "off" | "n" | "0"),
+            _ => false,
+        }
+    })
 }
 
 /// Text that looks like it contains a credential.

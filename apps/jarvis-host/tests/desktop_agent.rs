@@ -167,6 +167,22 @@ fn voice_cancel_stops_the_active_task() {
 }
 
 #[test]
+fn voice_cancel_drops_a_pending_confirmation() {
+    let port = Arc::new(FakePort::default());
+    let adapter = HostCoreAdapter::with_desktop_agent(port.clone()).unwrap();
+    for word in ["stop", "Cancel."] {
+        let prompt = handle(&adapter, 1, "Echo, open my inbox");
+        assert!(prompt.contains("Confirmation required"), "{prompt}");
+        let response = handle(&adapter, 2, word);
+        assert!(response.contains("denied"), "{response}");
+        assert!(adapter.pending_confirmation_id().unwrap().is_none());
+    }
+    let late = adapter.handle_event(&transcription(3, "confirm"), &CancellationToken::new());
+    assert!(late.is_err());
+    assert_eq!(port.run_count(), 0);
+}
+
+#[test]
 fn voice_cancellation_event_stops_the_active_task() {
     let port = Arc::new(FakePort::default());
     let adapter = HostCoreAdapter::with_desktop_agent(port.clone()).unwrap();

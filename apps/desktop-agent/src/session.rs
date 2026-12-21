@@ -1,3 +1,4 @@
+use crate::risk::LineGate;
 use crate::settings::EchoSettings;
 use crate::vision::VisionResolver;
 use crate::{
@@ -14,6 +15,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
 use std::net::{Shutdown, TcpListener, TcpStream};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
@@ -151,24 +153,24 @@ pub fn bind(port: u16) -> Result<TcpListener, String> {
 pub fn serve(
     listener: TcpListener,
     config: PlannerConfig,
-    settings: EchoSettings,
+    settings_path: Option<PathBuf>,
 ) -> Result<(), String> {
-    serve_inner(listener, config, settings, None)
+    serve_inner(listener, config, settings_path, None)
 }
 
 pub fn serve_with_handle(
     listener: TcpListener,
     config: PlannerConfig,
-    settings: EchoSettings,
+    settings_path: Option<PathBuf>,
     handle: SessionHandle,
 ) -> Result<(), String> {
-    serve_inner(listener, config, settings, Some(handle))
+    serve_inner(listener, config, settings_path, Some(handle))
 }
 
 fn serve_inner(
     listener: TcpListener,
     config: PlannerConfig,
-    settings: EchoSettings,
+    settings_path: Option<PathBuf>,
     handle: Option<SessionHandle>,
 ) -> Result<(), String> {
     let owner_token = OwnerToken::from_env();
@@ -177,7 +179,14 @@ fn serve_inner(
         let config = config.clone();
         let owner_token = owner_token.clone();
         let handle = handle.clone();
+        let settings_path = settings_path.clone();
         std::thread::spawn(move || {
+            // Read again for every session, so turning Drive off in Settings works
+            // without a restart. Unreadable settings mean Drive is off.
+            let settings = EchoSettings::load(settings_path.as_deref()).unwrap_or_else(|error| {
+                eprintln!("{error}; Drive stays off");
+                EchoSettings::default()
+            });
             let result = serve_connection(stream, config, settings, owner_token, handle);
             if let Err(error) = result {
                 eprintln!("Echo session ended: {error}");
@@ -258,6 +267,7 @@ pub struct Session<T: Transport> {
     task: Option<Task>,
     frame: Option<Frame>,
     elements: ElementStore,
+    gate: LineGate,
     control: Option<ControlChannel>,
 }
 
@@ -395,6 +405,7 @@ impl<T: Transport> Session<T> {
             task: None,
             frame: None,
             elements: ElementStore::default(),
+            gate: LineGate::default(),
             control,
         }
     }
@@ -578,6 +589,7 @@ impl<T: Transport> Session<T> {
             return Err("Echo is already running a task".into());
         }
         self.task_id += 1;
+        self.gate = LineGate::default();
         let id = self.task_id;
         let title = text
             .lines()
@@ -791,6 +803,16 @@ impl<T: Transport> Session<T> {
                 }
                 return self.finish_task("done", None);
             };
+            let table = self.make_context(0, &[]).elements;
+            let posts_input = matches!(self.mode, ClientMode::Background | ClientMode::Drive);
+            if let Some(command) = line.command.as_ref().filter(|_| posts_input) {
+                if !line.approved {
+                    if let Some(verdict) = self.gate.check(command, table.as_ref()) {
+                        line.checked.verdict = verdict.action.as_str();
+                        line.checked.reason = verdict.reason;
+                    }
+                }
+            }
             if line.checked.verdict == "confirm" && !line.approved {
                 return self.ask_confirmation(line);
             }
@@ -803,6 +825,9 @@ impl<T: Transport> Session<T> {
                 let message = format!("Rejected: {} ({})", line.checked.line, line.checked.reason);
                 self.say(&message)?;
                 return self.finish_needs_input(message);
+            }
+            if let Some(command) = &line.command {
+                self.gate.note_ran(command, table.as_ref());
             }
             self.dispatch_allowed(&mut line)?;
             if self.task.is_none() {
@@ -1309,7 +1334,14 @@ impl ServerTransport {
                 tungstenite::handshake::server::Response,
                 tungstenite::handshake::server::ErrorResponse,
             > {
-                if request.uri().path() == protocol::SESSION_PATH {
+                if request.headers().contains_key("origin") {
+                    // Only browsers send Origin: a web page must not pose as Echo.
+                    let mut response = tungstenite::handshake::server::ErrorResponse::new(Some(
+                        "browsers are not allowed".to_string(),
+                    ));
+                    *response.status_mut() = tungstenite::http::StatusCode::FORBIDDEN;
+                    Err(response)
+                } else if request.uri().path() == protocol::SESSION_PATH {
                     Ok(response)
                 } else {
                     let mut response = tungstenite::handshake::server::ErrorResponse::new(Some(
