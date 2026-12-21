@@ -136,6 +136,9 @@ pub struct Config {
     pub grid_limit: usize,
     pub file_search: bool,
     pub scan_budget_ms: u64,
+    pub jarvis_allow_roots: Vec<PathBuf>,
+    pub jarvis_enable_write: bool,
+    pub jarvis_enable_launch: bool,
 }
 
 impl Default for Config {
@@ -147,6 +150,9 @@ impl Default for Config {
             grid_limit: 96,
             file_search: true,
             scan_budget_ms: 150,
+            jarvis_allow_roots: Vec::new(),
+            jarvis_enable_write: false,
+            jarvis_enable_launch: false,
         }
     }
 }
@@ -158,6 +164,18 @@ impl Config {
         self.result_limit = self.result_limit.clamp(1, 50);
         self.grid_limit = self.grid_limit.clamp(1, 200);
         self.scan_budget_ms = self.scan_budget_ms.clamp(50, 1_000);
+        if self.jarvis_allow_roots.len() > 16 {
+            return Err("jarvis_allow_roots supports at most 16 roots".to_string());
+        }
+        if self
+            .jarvis_allow_roots
+            .iter()
+            .any(|root| !root.is_absolute())
+        {
+            return Err("jarvis_allow_roots entries must be absolute paths".to_string());
+        }
+        self.jarvis_allow_roots.sort();
+        self.jarvis_allow_roots.dedup();
         Ok(self)
     }
 

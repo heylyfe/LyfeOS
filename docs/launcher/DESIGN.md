@@ -1,6 +1,5 @@
-# Launcher design
 
-**Status: prototype. Ten headless tests pass on Linux; formatting and Clippy pass with warnings denied. The Win32 overlay and Windows Search adapter pass an MSVC-target compile check only. Nothing has run on Windows, and no GUI, Narrator, DPI, hotkey, focus, or performance result is claimed.**
+**Status: prototype. Eighteen headless integration tests pass on Linux; formatting and Linux/MSVC-target Clippy pass with warnings denied. The Win32 overlay, Windows Search adapter, and Windows action adapter pass an MSVC-target compile check only. Nothing has run on Windows, and no GUI, Narrator, DPI, hotkey, focus, toast, timer-delivery, JARVIS, or performance result is claimed.**
 
 ## Scope
 
@@ -10,17 +9,17 @@ Launcher is an optional search-first window on top of Windows 11. It opens:
 - LyfeOS apps installed by Setup;
 - files and folders found by Search's bounded local providers;
 - the Setup-installed Workspaces and JARVIS entry points, with their own original icon kinds;
-- local recent items from earlier successful launcher activations.
+- local recent items from earlier successful path activations.
 
-It provides fuzzy matching, an empty-query app grid with recent items first, and a ranked result list for typed queries.
+It provides fuzzy matching, an empty-query app grid with recent items first, and a ranked result list for typed queries. Quick actions add inline Daily calculator answers, Daily timers and sticky notes, a Screenshot host shortcut, and deterministic JARVIS Core turns with explicit pending-action confirmation.
 
 ### Non-goals
 
 - Replacing Explorer, Start, the taskbar, Snap, default-app choices, or any Windows shell component.
-- Administrator rights, services, drivers, injection, global hooks, registry changes, or autostart.
+- Administrator rights, services, drivers, injection, global hooks, registry changes by Launcher, or autostart.
 - Cloud search, telemetry, crash reporting, Python, Chromium/WebView, or a background index.
-- Applying saved Workspace layouts or enabling JARVIS voice/live mode. Those apps do not currently expose a safe public launch contract for those operations. Launcher only opens their stable Setup entry point when installed; it does not claim to operate a workspace or start a live assistant.
-- Calculator, conversions, web fallbacks, package installation, or arbitrary command-line execution.
+- Becoming a timer/notification service, capturing a screenshot automatically, applying saved Workspace layouts, or enabling JARVIS voice/live mode, model providers, microphones, or Full Access.
+- Arbitrary command-line execution, package installation, conversions, or web fallbacks.
 
 ## Sensible defaults
 
@@ -30,11 +29,18 @@ It provides fuzzy matching, an empty-query app grid with recent items first, and
 | Hotkey | `Ctrl+Space` | `Alt+Space` and `Ctrl+Alt+Space` are rejected because Search reserves them. |
 | Empty query | Up to 8 recent items, then up to 96 total grid items | Recent access without hiding the app grid. |
 | Typed results | 20 | Keeps the list readable and bounded. |
-| Recents | 8, maximum configurable value 32 | Small local history; `0` disables recording. |
+| Recents | 8, maximum configurable value 32 | Small local history; `0` disables recording. Action prompts/results are never recorded. |
 | File search | On, using Search's bounded local scanner | Files work without Everything or a new index. |
-| File scan budget | 150 ms, configurable from 50 to 1000 ms | Bounds each synchronous query; it is not a measured UI-latency guarantee. |
+| File scan budget | 150 ms, configurable from 50 to 1000 ms | Bounds each synchronous provider operation; it is not a measured UI-latency guarantee. |
 | Everything IPC | Off and not exposed in Launcher config | No extra process, hidden IPC window, or background index thread. |
 | PATH apps | Off | Start Menu and Desktop shortcuts are the predictable app source. |
+| Quick actions | On while Launcher runs; quick actions precede normal results | Predictable Enter behavior without a second command palette. |
+| Calculator | Bare numeric/operator expressions plus explicit `calc`/`sci` | Inline answers using Daily's exact decimal crate; explicit errors stay inline. |
+| Timers | Setup Daily required; Daily window must be closed before writing | Avoids stale in-memory Daily state overwriting Launcher's clock write. Daily opens after the save. |
+| Notes | Daily's per-user Documents sticky-note root | Reuses Daily storage; the created relative filename is shown inline. |
+| Screenshot | Exact `shot` opens the Setup host; no automatic capture | Keeps capture under the Screenshot app's own controls. |
+| JARVIS write/launch | Off; allowed roots empty | No file change or launch without explicit owner opt-in and Core confirmation. |
+| JARVIS models/Full Access | No model provider registered; Full Access not exposed | Only the existing deterministic local Core and its confirmation flow are used. |
 | Animation | None | No focus, reduced-motion, or constant-rendering work. |
 | Theme | Solid Paper/Ink/Cobalt palette; system colors in high contrast | Japanese-inspired, readable, and no glass or blur. |
 
@@ -44,19 +50,21 @@ It provides fuzzy matching, an empty-query app grid with recent items first, and
 
 ```text
 apps/launcher/src/
-  lib.rs       Launcher<P>: home/query ranking, recent boost, activation recording
+  lib.rs       Launcher<P>: home/query ranking, quick dispatch, activation, recents
   model.rs     Item, ItemKind, RankedItem, LaunchTarget
-  config.rs    bounded JSON config and validated hotkey parsing
+  actions.rs   ActionBackend, CoreActions, quick parsing, Daily/JARVIS helpers
+  config.rs    bounded JSON config, JARVIS opt-ins, validated hotkey parsing
   fuzzy.rs     local fuzzy scoring for Setup-installed entries
   catalog.rs   Setup install-root discovery through setup_launcher::resolve
-  recent.rs    bounded local JSON recents
+  recent.rs    bounded local JSON recents with action-entry filtering
   search.rs    SearchProvider trait and Windows SearchServiceAdapter
+  system.rs    lazy Windows Daily/JARVIS adapters and Daily-window timer guard
   icon.rs      original 16/32-pixel BGRA geometric icons
   win32.rs     hotkey, window, controls, focus, DPI, image lists, ShellExecuteW
   main.rs      thin executable entry point
 ```
 
-The core has no Win32 types. `Launcher<P>` accepts a `SearchProvider`, so Linux tests use a fake provider and do not link Search. The production adapter is compiled only for Windows because the existing Search crate uses `std::os::windows::fs::OpenOptionsExt`; Search, Explorer, Storage, and their APIs are not edited.
+The core has no Win32 types. `Launcher<P>` accepts a `SearchProvider`, so Linux tests use a fake provider and do not link Search. Search, Explorer, and Storage are not edited. The production Search adapter is compiled only for Windows because the existing Search crate uses Windows file-sharing APIs.
 
 ```rust
 pub trait SearchProvider {
@@ -67,9 +75,11 @@ pub trait SearchProvider {
 
 The adapter converts only Search `App`, `File`, and `Folder` hits with `Action::OpenPath`. Settings, recent-search pseudo-actions, and URI actions are not accepted by Launcher. Search remains responsible for its matching, ranking, cancellation, and bounded file scan; Launcher does not call Explorer or Storage.
 
-The overlay uses a standard Win32 edit control and list-view control. The list view switches between icon mode for the empty-query grid and report mode for typed results. This keeps arrows, selection, keyboard activation, and platform accessibility in the native control instead of implementing a custom inaccessible canvas.
+`ActionBackend` is the equivalent boundary for timer, note, and JARVIS operations. `CoreActions<B>` joins a real `Daily<B>` and `JarvisCore`; tests use Notifications' `FakeBackend` and JARVIS mock tool adapters. Windows `SystemActions` constructs Daily and JARVIS lazily and independently, so a toast/AUMID or JARVIS initialization failure does not break ordinary search. Initialization errors are cached until Launcher restarts.
 
-## Setup app discovery and activation
+The overlay uses a standard Win32 edit control and list-view control. The list view switches between icon mode for the empty-query grid and report mode for typed/action results. This keeps arrows, selection, keyboard activation, and platform accessibility in the native control instead of implementing a custom inaccessible canvas.
+
+## Setup app discovery and path activation
 
 Setup installs each app under:
 
@@ -84,22 +94,49 @@ Launcher scans at most 128 immediate child directories. It accepts only valid Se
 
 The displayed item keeps `<id>\launch.exe` as its target. Setup's resolver validates the active release during discovery, while activation uses the stable launcher so an Updater release switch does not invalidate the item. No release path is cached and no payload is modified. `launch.json` has no display-name field, so Launcher uses known app-name mappings and otherwise humanizes the Setup id.
 
-Activation is only `ShellExecuteW("open", path)` with no user-supplied parameters and the target's parent as the working directory. There is no `cmd.exe`, PowerShell, command-string parsing, elevation verb, URI action, or shell replacement. A return value above 32 records the recent item; it is not proof that the target created a window or completed its task.
+Ordinary path activation is only `ShellExecuteW("open", path)` with no user-supplied parameters and the target's parent as the working directory. There is no `cmd.exe`, PowerShell, command-string parsing, elevation verb, URI action, or shell replacement. A return value above 32 records an eligible recent item; it is not proof that the target created a window or completed its task.
+
+## Quick actions
+
+Quick actions are parsed before ordinary Search/Setup ranking. Their prompts, inline answers, and confirmation items have `action:` ids and non-path or explicitly excluded targets. They are filtered both when recording and when loading recents.
+
+| Query | Behavior | Persistence and limits |
+|---|---|---|
+| `2+2`, `2^3`, `sqrt(9)` | Bare numeric/operator expressions try Daily Standard mode; `^` or alphabetic expressions can fall back to Scientific mode. The answer appears as `= ...` inline. | No file write and Enter performs no further action. Bare expressions intentionally take precedence over ordinary hits. |
+| `calc <expression>`, `sci <expression>` | Uses Daily `parse_command` and `evaluate_text`; explicit errors appear as inline Calculator error items. | No file write. Expressions retain Daily's length, syntax, and numeric limits. |
+| `timer 10m [label]` | Uses Daily `parse_command`/`Command::TimerStart`. Enter saves through Daily, then returns the Setup Daily stable `launch.exe` to open. | Daily must be installed before any write. The timer label/deadline is intentionally stored in `%APPDATA%\LyfeOS\Daily\clock.json`, not Launcher recents. |
+| `note <text>` | Derives a control-character-free title from the first line, capped at 80 chars, and calls Daily `Command::NoteNew` with the original text. | The note is intentionally written under Daily's `Documents\LyfeOS Notes\Sticky Notes` root. The inline result reports Daily's created relative filename. This action does not open Daily or require a Setup Daily target. |
+| `shot` | Finds Setup id `screenshot` and opens its stable host. A missing install produces an inline unavailable item. | No automatic capture and no recent entry. |
+| `ask JARVIS: <prompt>` | Enter calls `JarvisCore::handle_text`; the response is an inline JARVIS result. | No model provider, persistent memory, or action-journal path is configured. Core audit/action history is bounded in memory. |
+
+Daily/Notifications initialization must succeed before timer or note execution, including Setup's existing per-user `LyfeOS.Notifications` AUMID registration for the Windows toast backend. Launcher does not register that AUMID itself. Initialization failure is shown rather than claiming the action succeeded.
+
+### Timer ownership and failure behavior
+
+Daily timers fire only while Daily runs and ticks; Launcher does not become a background timer service. Daily currently has no single-instance mutex or cross-process clock locking. Before a timer write, Windows `SystemActions` therefore refuses to proceed if it finds Daily's `LyfeOSDailyWindow` window. The error explicitly says that no timer was created. The owner must keep Daily closed until the save/open sequence finishes; a separate Daily CLI process can still race the file, so this guard is not a lock.
+
+If Daily saves the timer but its stable launcher subsequently fails to open, Launcher warns that the timer **was already created**, replaces the selected action with a non-retryable inline item, and tells the owner to open Daily manually rather than entering the same timer again. This warning path has not run on Windows.
+
+### JARVIS confirmation and permissions
+
+A pending Core turn produces clickable Yes/No items. While that pending id is present, typed `yes`/`oui` and `no`/`non` produce the same confirmation targets. Activation calls only `JarvisCore::confirm(id, ...)` or `JarvisCore::deny(id)`; wrong, consumed, and replayed ids return Core errors and do not execute the action. A successful turn clears Launcher's pending id. Escape hides Launcher but does not deny the Core action; Core's existing confirmation timeout still applies.
+
+`jarvis_enable_write` and `jarvis_enable_launch` default to false and `jarvis_allow_roots` defaults to empty. Write/launch also requires an appropriate allowed root and Core's pending confirmation. The Windows adapter supplies `NativeLauncher` but leaves Search and Monitor adapters unavailable. No Full Access setting is exposed. Configuration is read at startup, so permission changes require a Launcher restart.
 
 ## Query and recent behavior
 
 - Empty query returns existing recent items first, then alphabetized Windows and Setup apps, deduplicated by stable id and truncated to the grid limit. Recent targets that no longer exist are omitted.
-- Typed query combines ranked Search hits with locally fuzzy-scored Setup apps. Exact and prefix matches outrank subsequence matches; every whitespace-separated term must match the title or keywords.
+- Typed query combines ranked Search hits with locally fuzzy-scored Setup apps unless a quick action matches first. Exact and prefix matches outrank subsequence matches; every whitespace-separated term must match the title or keywords.
 - A recent id receives a small ranking boost. Results are deduplicated and truncated.
-- Recents are recorded only after successful shell activation, newest first, with duplicate ids removed.
-- `%APPDATA%\LyfeOS\Launcher\recents.json` uses format `launcher-recents-v1`, is capped at 64 KiB on load, and stores item metadata and paths locally. Invalid or oversized data is ignored rather than crashing startup.
+- Recents are recorded only after successful ordinary `ShellExecuteW` activation, newest first, with duplicate ids removed. Inline items, action ids, timers, notes, calculator answers, JARVIS turns/confirmations, and the `shot` action are excluded even if their target is a path.
+- `%APPDATA%\LyfeOS\Launcher\recents.json` uses format `launcher-recents-v1`, is capped at 64 KiB on load, and stores eligible item metadata and paths locally. Invalid, oversized, or action-shaped entries are ignored rather than crashing startup or reintroducing quick-action text.
 - `launcher.exe --clear-recents` writes an empty bounded history and exits. Set `recent_limit` to `0` to disable future recording.
 
 The recent file is a small direct JSON write, not an atomic or power-loss-journalled store. An interrupted write can invalidate the history, which then loads as empty; app launches and user files are not affected. Atomic replacement is a later hardening item, not a claim made here.
 
 ## Configuration
 
-`%APPDATA%\LyfeOS\Launcher\config.json` is optional. Missing fields use defaults; unknown fields, invalid hotkeys, and files over 16 KiB are errors rather than silently ignored.
+`%APPDATA%\LyfeOS\Launcher\config.json` is optional. Missing fields use defaults; unknown fields, invalid hotkeys, relative JARVIS roots, more than 16 roots, and files over 16 KiB are errors rather than silently ignored.
 
 ```json
 {
@@ -108,11 +145,14 @@ The recent file is a small direct JSON write, not an atomic or power-loss-journa
   "result_limit": 20,
   "grid_limit": 96,
   "file_search": true,
-  "scan_budget_ms": 150
+  "scan_budget_ms": 150,
+  "jarvis_allow_roots": [],
+  "jarvis_enable_write": false,
+  "jarvis_enable_launch": false
 }
 ```
 
-Limits are clamped to recent 0–32, results 1–50, grid 1–200, and scan budget 50–1000 ms. Hotkeys require Ctrl or Alt, one non-modifier key, and no duplicate components. Letters, digits, function keys F1–F24, Space, Enter, Tab, editing keys, and arrows are supported. Windows-logo hotkeys are not accepted.
+Limits are clamped to recent 0–32, results 1–50, grid 1–200, and scan budget 50–1000 ms. JARVIS roots must be absolute, are sorted/deduplicated, and are capped at 16. Hotkeys require Ctrl or Alt, one non-modifier key, and no duplicate components. Letters, digits, function keys F1–F24, Space, Enter, Tab, editing keys, and arrows are supported. Windows-logo hotkeys are not accepted.
 
 `launcher.exe --config PATH` selects another config file. `--show` explicitly opens the window once after startup; without it the process waits hidden for the hotkey.
 
@@ -125,20 +165,20 @@ Limits are clamped to recent 0–32, results 1–50, grid 1–200, and scan budg
 | Down from search | Moves focus to the first result. |
 | Arrows in results | Native list-view navigation, including grid navigation. |
 | Tab | Switches between search and results. |
-| Enter / double-click | Activates the selected item. |
-| Esc | Hides the window and attempts to restore the previous foreground window. The hidden hotkey process remains alive. |
+| Enter / double-click | Activates the selected path or quick action. Inline calculator answers do nothing further; note/JARVIS responses replace the result list. |
+| Esc | Hides the window and attempts to restore the previous foreground window. The hidden hotkey process and any Core pending timeout remain alive. |
 | Focus loss | Hides without calling `SetForegroundWindow`, avoiding a focus-fighting loop. |
 | Ctrl+Q / Alt+F4 | Hides, destroys the window, unregisters the hotkey, and exits. |
 
-A per-user `Local\LyfeOS.Launcher` mutex prevents two hotkey owners. A second explicit launch posts a show message to the existing window. The message loop blocks in `GetMessageW` while hidden; there are no timers, render callbacks, or animations.
+A per-user `Local\LyfeOS.Launcher` mutex prevents two hotkey owners. A second explicit launch posts a show message to the existing window. The message loop blocks in `GetMessageW` while hidden; Launcher adds no timers, render callbacks, or animations. Daily owns its own timer tick after it opens.
 
-During activation, blur dismissal is suppressed until `ShellExecuteW` returns. Successful activation hides without restoring the old window so the newly opened app can take focus. Failed activation keeps Launcher open and shows an error. Escape restoration uses the normal Windows foreground rules and can be denied by Windows; this needs physical owner testing.
+During path activation, blur dismissal is suppressed until `ShellExecuteW` returns. Successful path activation hides without restoring the old window so the newly opened app can take focus. Action-result list replacement suppresses the edit control's change notification, clears the query without triggering a requery, and returns focus to the edit control so `yes`/`no` can be typed. Failed actions keep Launcher open and show an error; message-box activation is guarded against blur dismissal. These focus paths need physical owner testing.
 
 ## Visual design and accessibility
 
-- Solid Paper surface, Ink text, Cobalt accents, Slate secondary text, and Sky/Lilac/Mint/Butter/Rose icon backgrounds from the shared design tokens.
+- Solid Paper surface, Ink text, Cobalt accents, Slate secondary text, and Sky/Lilac/Mint/Butter/Rose/Lavender icon backgrounds from the shared design tokens.
 - No layered window, DWM blur, acrylic, transparency effect, live shader, or continuous animation.
-- Six original geometric icon families are generated in memory at 16 and 32 pixels: Windows app, LyfeOS app, file, folder, Workspaces, and JARVIS. There are no icon files or third-party assets in Git.
+- Ten original geometric icon families are generated in memory at 16 and 32 pixels: Windows app, LyfeOS app, file, folder, Workspaces, JARVIS, Calculator, Timer, Note, and Screenshot. There are no icon files or third-party assets in Git.
 - Per-monitor DPI v2, monitor work-area placement, DPI-scaled controls and fonts, and suggested-rectangle handling on `WM_DPICHANGED`.
 - Standard edit/list-view controls provide keyboard focus, selection, and platform accessibility. High contrast switches text and surfaces to system colors. Icons remain decorative and every item also has a text label.
 - There is no reduced-motion setting because there is no animation to reduce.
@@ -147,14 +187,15 @@ Narrator announcements, visible focus, 100%/200% DPI, high-contrast transitions,
 
 ## Privacy, safety, and reversibility
 
-Launcher reads user-selected local app/file locations and writes only its two small files under `%APPDATA%\LyfeOS\Launcher`. It has no network code, telemetry, credentials, logs of queries, or cloud fallback. Recent file paths can be sensitive; they stay in the user's profile and can be cleared with `--clear-recents`.
+Launcher reads user-selected local app/file locations and writes its small config/recents files under `%APPDATA%\LyfeOS\Launcher`. Daily intentionally writes timer state to its own `clock.json` and note text to the chosen sticky-note file. Approved JARVIS write/launch actions can affect only the owner's explicitly allowed roots and still require Core confirmation. Launcher configures no cloud fallback, model provider, telemetry, crash reporting, persistent JARVIS memory, or JARVIS action-journal path. Quick-action prompts and responses are not copied to Launcher recents or query logs; note text and timer labels persist only because the owner activated those Daily actions.
 
 To reverse the feature:
 
 1. Press Ctrl+Q or Alt+F4 in Launcher, or end `launcher.exe` in Task Manager. Exiting unregisters the hotkey and closes the per-user mutex.
 2. Run `launcher.exe --clear-recents` if desired.
-3. Delete `%APPDATA%\LyfeOS\Launcher\config.json` and `recents.json` to remove Launcher's settings and history.
-4. Remove the per-user Launcher executable through the same Setup/module process used to install it. No shell or registry rollback is needed because Launcher creates neither.
+3. Delete `%APPDATA%\LyfeOS\Launcher\config.json` and `recents.json` to remove Launcher's settings and history. Deleting config also removes JARVIS opt-ins; otherwise set both flags to false and empty the roots.
+4. Remove only test notes/timers/files/folders created during owner testing through Daily or the filesystem. Do not delete real Daily notes or clock history as part of Launcher rollback.
+5. Remove the per-user Launcher executable through the same Setup/module process used to install it. Launcher creates no shell or registry registration; Setup owns any app/AUMID registration and its own rollback.
 
 Windows Defender, Windows Update, Secure Boot, TPM, drivers, Store, Xbox/Game Pass, and anti-cheat components are not touched.
 
@@ -163,19 +204,21 @@ Windows Defender, Windows Update, Secure Boot, TPM, drivers, Store, Xbox/Game Pa
 Locally completed on Linux:
 
 - `rustfmt` scoped to Launcher sources: clean.
-- `cargo test --locked`: 10 integration tests passed; no tests failed.
-- `cargo clippy --locked --all-targets -- -D warnings`: passed.
+- `cargo test --locked --no-default-features`: 18 integration tests passed; no tests failed.
+- `cargo clippy --locked --no-default-features --all-targets -- -D warnings`: passed.
 - `cargo check --locked --all-targets --target x86_64-pc-windows-msvc`: passed as a compile check only.
-- An additional MSVC-target Clippy pass with warnings denied also passed; it is still not a Windows runtime result.
+- `cargo clippy --locked --all-targets --target x86_64-pc-windows-msvc -- -D warnings`: passed; this is still not a Windows runtime result.
 
-Tests cover hotkey validation and reserved shortcuts, config bounds and malformed input, fuzzy matching, Setup release switches and stable targets, broken/symlinked installs, persistent bounded recents, home/query merging, file-search toggling, and original icon generation.
+Tests cover hotkey validation and reserved shortcuts, config bounds and malformed input, fuzzy matching, Setup release switches and stable targets, broken/symlinked installs, persistent bounded recents and action-entry filtering, home/query merging, file-search toggling, original icons, inline calculator precedence, timer install gating and real Daily clock persistence, real Daily note creation, Screenshot targeting, JARVIS approve/deny/wrong-id/replay behavior, default-deny launch policy, and recents exclusion using fake notification/tool backends.
 
 Not verified or not implemented:
 
 - Nothing ran on Windows. No Windows binary was linked or executed here.
-- Real Start Menu shortcuts, Setup installations, file scanning, Workspaces, JARVIS, global hotkeys, focus restoration, Narrator, high contrast, DPI, and shell activation need the owner test.
-- Query work is synchronous on the UI thread. The 150 ms scanner budget limits one provider operation but does not bound total input-to-paint latency; no performance baseline or memory measurement exists.
-- Saved Workspace layouts are not listed or applied, and JARVIS live voice is not enabled.
+- Real Start Menu shortcuts, Setup installations, file scanning, Workspaces, JARVIS, global hotkeys, focus restoration, Narrator, high contrast, DPI, toast registration/delivery, timer firing, Screenshot hosting, and shell activation need the owner test.
+- The running-Daily window guard and post-save open-failure warning have only been compile-checked. Daily has no cross-process clock lock, so a separate CLI/window race remains possible.
+- JARVIS write/launch opt-ins and their physical effects are not tested. No live model, voice, microphone, or Full Access path is enabled.
+- Query and Core work are synchronous on the UI thread. The 150 ms scanner budget limits one provider operation but does not bound total input-to-paint latency; no performance baseline or memory measurement exists.
+- Saved Workspace layouts are not listed or applied, Screenshot is not automatically captured, and JARVIS live voice is not enabled.
 - Recent writes are not atomic and there is no cross-process recent-history coordination; the single-instance mutex covers the normal Launcher UI only. A persistence failure does not block activation and may leave history only in memory or invalidated on disk.
 - No screenshots, working-set measurements, cold-open timings, or anti-cheat/game compatibility claims are made.
 

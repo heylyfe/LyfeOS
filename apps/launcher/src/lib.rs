@@ -1,3 +1,4 @@
+pub mod actions;
 pub mod catalog;
 pub mod config;
 pub mod fuzzy;
@@ -7,8 +8,11 @@ pub mod recent;
 pub mod search;
 
 #[cfg(all(windows, feature = "search-adapter"))]
+pub mod system;
+#[cfg(all(windows, feature = "search-adapter"))]
 pub mod win32;
 
+pub use actions::{ActionBackend, Activation, CoreActions, JarvisPending, JarvisTurn, NoopActions};
 pub use config::{Config, Hotkey};
 pub use model::{Item, ItemKind, LaunchTarget, RankedItem};
 pub use recent::RecentStore;
@@ -16,6 +20,7 @@ pub use search::SearchProvider;
 #[cfg(all(windows, feature = "search-adapter"))]
 pub use search::SearchServiceAdapter;
 
+use daily::clock::ClockNow;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -24,6 +29,8 @@ pub struct Launcher<P> {
     install_root: PathBuf,
     recents: RecentStore,
     config: Config,
+    actions: Box<dyn ActionBackend>,
+    pending_jarvis: Option<String>,
 }
 
 impl<P: SearchProvider> Launcher<P> {
@@ -33,7 +40,14 @@ impl<P: SearchProvider> Launcher<P> {
             install_root,
             recents,
             config,
+            actions: Box::new(NoopActions),
+            pending_jarvis: None,
         }
+    }
+
+    pub fn with_actions(mut self, actions: Box<dyn ActionBackend>) -> Self {
+        self.actions = actions;
+        self
     }
 
     pub fn home(&mut self) -> Vec<Item> {
@@ -42,7 +56,7 @@ impl<P: SearchProvider> Launcher<P> {
             .recents
             .items()
             .iter()
-            .filter(|item| item.target.path().exists())
+            .filter(|item| item.target.path().is_some_and(|path| path.exists()))
             .take(recent_limit)
             .cloned()
             .collect();
@@ -66,6 +80,11 @@ impl<P: SearchProvider> Launcher<P> {
     pub fn query(&mut self, query: &str) -> Vec<Item> {
         if query.trim().is_empty() {
             return self.home();
+        }
+        if let Some(item) =
+            actions::quick_item(query, &self.install_root, self.pending_jarvis.as_deref())
+        {
+            return vec![item];
         }
         let recent_ids: HashSet<String> = self
             .recents
@@ -92,6 +111,52 @@ impl<P: SearchProvider> Launcher<P> {
         ranked.dedup_by(|next, previous| next.item.id == previous.item.id);
         ranked.truncate(self.config.result_limit);
         ranked.into_iter().map(|ranked| ranked.item).collect()
+    }
+
+    pub fn activate(&mut self, item: &Item, now: ClockNow) -> Result<Activation, String> {
+        match &item.target {
+            LaunchTarget::OpenPath(path) => Ok(Activation::OpenPath(path.clone())),
+            LaunchTarget::Inline => Ok(Activation::None),
+            LaunchTarget::Timer { label, duration_ms } => {
+                let daily = catalog::installed_apps(&self.install_root)
+                    .into_iter()
+                    .find(|item| item.id == "lyfeos:daily")
+                    .ok_or_else(|| {
+                        "Daily is not installed; no timer was created. Install Daily through Setup"
+                            .to_string()
+                    })?;
+                let path = daily
+                    .target
+                    .path()
+                    .map(std::path::Path::to_path_buf)
+                    .ok_or_else(|| "Daily has no stable launch.exe target".to_string())?;
+                self.actions.start_timer(label, *duration_ms, now)?;
+                Ok(Activation::OpenDaily(path))
+            }
+            LaunchTarget::Note { title, text } => {
+                let response = self.actions.create_note(title, text, now)?;
+                Ok(Activation::Results(vec![Item::inline(
+                    "action:note:result",
+                    if response.is_empty() {
+                        "Sticky note created".to_string()
+                    } else {
+                        response
+                    },
+                    "Daily · sticky note created",
+                    ItemKind::Note,
+                )]))
+            }
+            LaunchTarget::AskJarvis(prompt) => {
+                let turn = self.actions.ask_jarvis(prompt)?;
+                self.pending_jarvis = turn.pending.as_ref().map(|pending| pending.id.clone());
+                Ok(Activation::Results(actions::jarvis_items(turn)))
+            }
+            LaunchTarget::JarvisConfirm { id, approve } => {
+                let turn = self.actions.confirm_jarvis(id, *approve)?;
+                self.pending_jarvis = None;
+                Ok(Activation::Results(actions::jarvis_items(turn)))
+            }
+        }
     }
 
     pub fn record_activation(&mut self, item: &Item) -> std::io::Result<()> {
