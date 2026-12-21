@@ -35,6 +35,17 @@ pub struct NetworkHealthSignalV1 {
     pub last_error: Option<String>,
 }
 
+impl NetworkHealthSignalV1 {
+    pub fn monitor_line(&self) -> String {
+        let state = self.state.map(|state| match state {
+            NetworkHealthState::Good => GamingHealthState::Good,
+            NetworkHealthState::Unstable => GamingHealthState::Unstable,
+            NetworkHealthState::Bad => GamingHealthState::Bad,
+        });
+        network_diagnostics::monitor_line_for(state, &self.reason)
+    }
+}
+
 pub trait NetworkSignalSource: Send + Sync {
     fn read_network_signal(&self) -> NetworkHealthSignalV1;
 }

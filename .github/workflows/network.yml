@@ -30,6 +30,11 @@ jobs:
       - run: cargo run --locked --example gaming-ping -- --fake good
       - run: cargo run --locked --example gaming-ping -- --fake unstable
       - run: cargo run --locked --example gaming-ping -- --fake bad
+      - run: |
+          history="$RUNNER_TEMP/network-history.tsv"
+          cargo run --locked --bin network-history -- --demo "$history"
+          cargo run --locked --bin network-history -- --file "$history" --at 2026-01-01T00:02:30Z
+          cargo run --locked --bin network-history -- --file "$history" --at 2026-01-01T00:10:00Z
 
   windows-msvc:
     runs-on: windows-latest
@@ -47,3 +52,11 @@ jobs:
       - run: cargo run --locked --target x86_64-pc-windows-msvc --example gaming-ping -- --fake good
       - run: cargo run --locked --target x86_64-pc-windows-msvc --example gaming-ping -- --fake unstable
       - run: cargo run --locked --target x86_64-pc-windows-msvc --example gaming-ping -- --fake bad
+      - run: |
+          $history = Join-Path $env:RUNNER_TEMP "network-history.tsv"
+          cargo run --locked --target x86_64-pc-windows-msvc --bin network-history -- --demo $history
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo run --locked --target x86_64-pc-windows-msvc --bin network-history -- --file $history --at 2026-01-01T00:02:30Z
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo run --locked --target x86_64-pc-windows-msvc --bin network-history -- --file $history --at 2026-01-01T00:10:00Z
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

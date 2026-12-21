@@ -8,7 +8,7 @@ This is a library with optional command-line inspectors, not a resident service 
 
 The crate also provides platform-neutral latency/timeout timeline and closed-window usage reconciliation models. These transform caller-supplied synthetic or collected data; they do not start probes, query Windows, or collect per-app usage themselves.
 
-The optional [gaming ping monitor](GAMING-PING.md) is a separate explicit-consent consumer of the latency model. It supports user-selected IPv4/hostname/gateway/public-DNS targets, low-rate ICMP echo, a bounded rolling window, and read-only Resource Engine/Automation signals. Construction and health reads never probe; only an explicit `GamingPingMonitor::poll` call can send a probe.
+The optional [gaming ping monitor](GAMING-PING.md) is a separate explicit-consent consumer of the latency model. It supports user-selected IPv4/hostname/gateway/public-DNS targets, low-rate ICMP echo, a bounded rolling window, and read-only Resource Engine/Automation signals. Construction and health reads never probe; only an explicit `GamingPingMonitor::poll` call can send a probe. [Opt-in health history](HISTORY.md) is a separate bounded file store: it records nothing unless the caller supplies a path after an explicit poll, and its read-only query answers whether the latest nearby snapshot was good, unstable, bad, or unknown.
 
 ## Supported API boundary
 
@@ -73,7 +73,7 @@ If none of these rules match, the summary says only that no targeted fault was d
 - No connect, disconnect, enable, disable, repair, reset, rename, or configuration operation.
 - No captive-portal login, credential collection, browser automation, or arbitrary HTTP probing.
 - No claim that NLM Internet flags or one DNS query prove end-to-end application connectivity.
-- No historical database, background monitor, traffic content inspection, implicit/background gaming probe, or live per-process/attributed-usage collector. Explicit user-targeted gaming ICMP polling is governed by [GAMING-PING.md](GAMING-PING.md).
+- No background monitor, traffic content inspection, implicit/background gaming probe, implicit history file, unbounded historical database, or live per-process/attributed-usage collector. Explicit user-targeted gaming ICMP polling is governed by [GAMING-PING.md](GAMING-PING.md); separately opted-in, bounded snapshots and read-only historical queries are governed by [HISTORY.md](HISTORY.md).
 - No Linux implementation disguised as the Windows backend; Linux executes deterministic fake-backed tests and explicitly synthetic inspector scenarios only.
 
 ## Known limitations
@@ -83,14 +83,15 @@ If none of these rules match, the summary says only that no targeted fault was d
 - Captive-portal suspicion is deliberately non-confirming and can be a false positive on a working network.
 - Live adapter parsing, COM/NLM calls, DNS FFI, PDH timing, and native MSVC linking require native Windows execution; the owner checklist separates these from synthetic tests.
 - Gaming probes currently support IPv4 only. Hostname resolution, gateway selection, ICMP firewall/target behavior, reply parsing, actual load, and health thresholds require physical Windows validation; see [GAMING-PING.md](GAMING-PING.md).
+- History replacement uses `MoveFileExW` on Windows and `rename` elsewhere. Native Windows replacement behavior, ACL inheritance, antivirus interaction, and live-file output require owner validation; cross-compilation is not a runtime result. History can contain hostnames, IP addresses, and OS error text and must be redacted before sharing.
 
 ## Validation
 
-1. Run `cargo test --locked --manifest-path apps/network/Cargo.toml` on Linux. The 35 platform-neutral tests cover the fake trait, all finding rules, contradictory captive-portal evidence, down adapters, injected collection issues, evidence formatting, ordered samples, latency statistics/jitter/graphs/advice, usage reconciliation, gaming target/config validation, explicit rate/payload limits, rolling retention, timeout/error separation, health states, stale data, and read-only sources. Run all six `inspect --fake` scenarios, `insights`, and all three `gaming-ping --fake` scenarios as smoke tests.
+1. Run `cargo test --locked --manifest-path apps/network/Cargo.toml` on Linux. The 49 platform-neutral tests cover the fake trait, all finding rules, contradictory captive-portal evidence, down adapters, injected collection issues, evidence formatting, ordered samples, latency statistics/jitter/graphs/advice, usage reconciliation, gaming target/config validation, explicit rate/payload limits, rolling retention, timeout/error separation, health states, stale data, read-only sources, Monitor lines, strict UTC conversion, opt-in history round trips, query boundaries, time/byte retention, corrupt/oversized files, canonical number/duration fidelity, temporary-file collision safety, failed-write poisoning, and real history-CLI behavior. Run all six `inspect --fake` scenarios, `insights`, all three `gaming-ping --fake` scenarios, and synthetic `network-history` demo/query commands as smoke tests.
 2. Run `cargo clippy --locked --manifest-path apps/network/Cargo.toml --all-targets -- -D warnings` and `cargo fmt --manifest-path apps/network/Cargo.toml -- --check`.
-3. Cross-check both `x86_64-pc-windows-gnu` and `x86_64-pc-windows-msvc` with `cargo check --locked --all-targets` and Clippy. These checks do not link or run native Windows binaries.
-4. The pinned `.github/workflows/network.yml` workflow runs Linux tests and native Windows/MSVC tests, including constructor/link coverage, non-network invalid-input/parser tests, and synthetic `insights`/`gaming-ping` examples. It deliberately does not run live mode, send ICMP/DNS traffic, or supply live probe/usage data. Feature-enabled Resource Engine and Automation workflows test their read-only adapters with fakes.
-5. Before release, follow [the owner test checklist](OWNER-TEST.md) on physical Windows 11 hardware: IPv4/IPv6, Ethernet/Wi-Fi, VPN and disconnected adapters, localized counter names, first and second PDH samples, DNS failure, captive portals, and collector errors. Record actual results separately; do not claim physical validation from cross-compilation or CI constructor tests.
+3. Cross-check both `x86_64-pc-windows-gnu` and `x86_64-pc-windows-msvc` with `cargo check --locked --all-targets` and Clippy. These checks do not link or run native Windows binaries and do not validate `MoveFileExW` replacement at runtime.
+4. The pinned `.github/workflows/network.yml` workflow runs Linux tests and native Windows/MSVC tests, including constructor/link coverage, non-network invalid-input/parser tests, and synthetic `insights`/`gaming-ping`/`network-history` commands. It deliberately does not run live mode, send ICMP/DNS traffic, or supply live probe/usage data. Feature-enabled Resource Engine and Automation workflows test their read-only adapters with fakes.
+5. Before release, follow [the owner test checklist](OWNER-TEST.md) on physical Windows 11 hardware: IPv4/IPv6, Ethernet/Wi-Fi, VPN and disconnected adapters, localized counter names, first and second PDH samples, DNS failure, captive portals, collector errors, Monitor lines, and optional history record/query/replacement. Record actual results separately; do not claim physical validation from cross-compilation or CI constructor tests.
 
 ## Rollout and rollback
 

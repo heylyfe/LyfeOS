@@ -1,11 +1,11 @@
 # Windows owner test checklist
 
-Status: **not yet run on a physical Windows PC**. Do not mark the live items as passed from cross-compilation or synthetic output.
+Status: **not yet run on a physical Windows PC**. Nothing in this history/Monitor change has run on Windows in the sandbox. Do not mark any item as passed from Linux tests, cross-compilation, CI, or synthetic output; every Windows result below remains `NOT RUN` until the owner records it.
 
 ## Safety and scope
 
 - Use a standard, non-elevated terminal. Do not run as administrator.
-- The `--fake`, `insights`, and `gaming-ping --fake` commands below are synthetic: they call no Windows APIs and send no network traffic. They do not change adapter, DNS, route, QoS, or firewall settings.
+- The `--fake`, `insights`, and `gaming-ping --fake` commands below are synthetic: they call no Windows network APIs and send no network traffic. They do not change adapter, DNS, route, QoS, or firewall settings. `network-history --demo` and `--file` likewise use fixed synthetic records and only read/write the explicitly named local file; query mode never creates or rewrites it.
 - Inspector live mode reads local diagnostics and can send two DNS queries for `example.com`, one per sample. Gaming live mode requires `--live` plus an explicit target and sends ICMP echo requests only to that target; a chosen hostname also requires name resolution. Neither mode opens a browser, collects portal credentials, or changes settings.
 - Live output can contain adapter names, selected targets, resolved addresses, and IP addresses. Redact them before posting results publicly.
 
@@ -14,7 +14,7 @@ Status: **not yet run on a physical Windows PC**. Do not mark the live items as 
 From the repository root in PowerShell:
 
 ```powershell
-git fetch origin vibe/gaming-ping-9016cf
+git fetch origin vibe/network-history-9016cf
 git checkout -b network-owner-test FETCH_HEAD
 rustup show active-toolchain
 ```
@@ -36,7 +36,7 @@ cargo check --locked --manifest-path apps/network/Cargo.toml --target x86_64-pc-
 Expected:
 
 - Formatting, Clippy, and the example check exit with code 0 and no warnings.
-- All 35 platform-neutral tests (11 diagnostics, 13 insight, and 11 gaming tests) and four Windows-only unit/constructor/parser tests pass (39 total).
+- All 49 platform-neutral tests (11 diagnostics, 13 insight, 11 gaming, 12 history, and two history-CLI tests) and four Windows-only unit/constructor/parser tests pass (53 total).
 - The Windows tests open/close PDH, reject invalid DNS/gaming targets before network access, and check ICMP reply-header offsets/lengths; they do not take a live network sample.
 
 Record any linker or runtime failure verbatim. A Linux `cargo check` is not evidence that this step passed.
@@ -94,6 +94,31 @@ The gaming fake commands must finish with `sequence=10 observed_at=18.000s` and 
 | `unstable` | `state=unstable fresh=true` | `jitter=40.0ms`; reason says jitter is at or above 20 ms. |
 | `bad` | `state=bad fresh=true` | `replies=9 timeouts=1 errors=0`, `timeout_ratio=10.00%`; reason says this is not a proven cause. |
 
+### Synthetic history and Monitor checks
+
+These commands use four fixed synthetic records (good, unstable, bad, and unknown) and a local temporary file. They send no network traffic and change no network settings. The demo refuses to overwrite an existing file, so remove only the named temporary file before starting and afterwards.
+
+```powershell
+$history = Join-Path $env:TEMP "lyfe-network-history-owner.tsv"
+Remove-Item $history -ErrorAction SilentlyContinue
+cargo run --locked --manifest-path apps/network/Cargo.toml --bin network-history -- --demo $history
+cargo run --locked --manifest-path apps/network/Cargo.toml --bin network-history -- --file $history --at 2026-01-01T00:00:30Z
+cargo run --locked --manifest-path apps/network/Cargo.toml --bin network-history -- --file $history --at 2026-01-01T00:01:30Z
+cargo run --locked --manifest-path apps/network/Cargo.toml --bin network-history -- --file $history --at 2026-01-01T00:02:30Z
+cargo run --locked --manifest-path apps/network/Cargo.toml --bin network-history -- --file $history --at 2026-01-01T00:10:00Z
+cargo run --locked --manifest-path apps/network/Cargo.toml --example gaming-ping -- --fake good
+Remove-Item $history
+```
+
+Expected:
+
+- The demo exits 0, reports `retained=4`, creates the file, and prints bad, recorded-unknown, and no-nearby-data-unknown examples. Running `--demo` again without removing it must fail rather than overwrite it.
+- The `00:00:30Z` and `00:01:30Z` queries exit 0 and say `connection health was good` and `connection health was unstable`, with sequences 1 and 2 respectively.
+- The `00:02:30Z` query exits 0 and says `connection health was bad`, selects the synthetic `2026-01-01T00:02:00Z` record, and includes `synthetic bad evidence` and `sequence=3`.
+- The `00:10:00Z` query exits 0 and says `connection health was unknown` because the latest record is outside the five-minute lookback. It must not guess or interpolate a state.
+- The fake good command includes a single-line `monitor=` beginning `Good:` and ending with its evidence-based reason. Fake unstable/bad commands begin `Unstable:`/`Bad:`; insufficient or stale data begins `Unknown:`.
+- Querying a missing or corrupt file fails without creating or rewriting it. An invalid `--at` value fails; the accepted format is exactly `YYYY-MM-DDTHH:MM:SSZ`.
+
 ## 4. Run one live baseline without changing settings
 
 1. Connect to a known-working network and record whether a VPN, hotspot, or filtered DNS service is in use. Do not change the configuration for this test.
@@ -139,7 +164,7 @@ cargo test --locked --manifest-path apps/automation/Cargo.toml --features test-w
 Expected:
 
 - Resource Engine passes 18 tests, including two network-adapter tests. Adapter reads do not increase the fake probe call count, and unknown/stale states remain unknown.
-- Automation passes 37 tests on the standard runner, including three network-trigger tests; any pre-existing owner-only test remains ignored rather than being forced. Events are limited to `entered-unstable`, `entered-bad`, and `recovered-good`, and reading a trigger does not increase the fake probe call count.
+- Automation passes 51 tests with `test-workers,network-trigger` on the standard runner, including three network-trigger tests; any pre-existing owner-only test remains ignored rather than being forced. Events are limited to `entered-unstable`, `entered-bad`, and `recovered-good`, and reading a trigger does not increase the fake probe call count.
 - The new network tests send no ICMP or DNS traffic and execute no automation action. Pre-existing worker tests retain their temporary-file/process boundaries. A `UserTrigger` remains plan data subject to dry run and explicit approval.
 
 ### 5.2 Run explicit live target checks
@@ -190,6 +215,28 @@ For every live run, record the full redacted output and verify:
 - `good`, `unstable`, and `bad` include a plain-language reason tied to the printed metrics. Section 5.1 separately verifies that stale/unknown data never remains good through the fake-backed adapter tests.
 - No settings were changed and no target other than the selected one appeared. Record actual load/performance observations separately; the two-second/32-byte design is not proof of zero noticeable load.
 
+### 5.3 Opt in to history on one explicit live run
+
+This is optional and sends another real probe series only to the target you already chose. Pick a new, unused local path; do not delete or overwrite an existing history file. The earlier live commands had no `--history-file` and must not have created this path.
+
+```powershell
+$history = Join-Path $env:USERPROFILE "Desktop\lyfe-network-history-owner.tsv"
+cargo run --locked --manifest-path apps/network/Cargo.toml --example gaming-ping -- --live --target $env:GAMING_TARGET --count 10 --history-file $history
+```
+
+Expected:
+
+- Every completed poll still goes only to `$env:GAMING_TARGET`, at the same low rate. Each successful append prints `history=` with retained/removed/byte counts and a `recorded_at=` UTC timestamp. A history I/O error is reported and must not be hidden or misreported as a successful append.
+- The file is created only because `--history-file` was supplied. Without that option, no history file is created. Records can contain the chosen hostname/IP, resolved address, and OS error text; keep the file private and redact it before sharing.
+- Replace the placeholder below with one printed `recorded_at=` value and run the read-only query promptly (within five minutes):
+
+  ```powershell
+  cargo run --locked --manifest-path apps/network/Cargo.toml --bin network-history -- --file $history --at "RECORDED_RFC3339_UTC_TIME"
+  ```
+
+  It must select the latest record at or before that time and print its good/unstable/bad/unknown state, plain-language line, and evidence. A time before the first record, or more than five minutes after the latest record, must print `unknown`, not invent a result.
+- The design retains at most seven days **or 8 MiB**, whichever prunes first, so the byte cap can retain less than seven days. Do not claim the owner verified long-term retention unless you actually observed it. Delete the owner-created file when finished if you do not want to retain this data.
+
 ## 6. Optional live captive-portal check
 
 Only use an owner-approved guest network; do not share or record credentials.
@@ -201,23 +248,25 @@ Only use an owner-approved guest network; do not share or record credentials.
 
 ## 7. Report results
 
-Copy this template into the PR and replace every `PENDING` with an observed result or `NOT RUN`:
+Copy this template into the PR and replace each `NOT RUN` only with an observed result:
 
 ```text
-Windows edition/build:
-Active Rust toolchain:
-Network/VPN context:
-Automated MSVC checks (39 tests, fmt, Clippy, examples):
-Six inspector scenarios plus synthetic insights and three gaming fakes:
-Resource Engine adapter tests (18 expected):
-Automation tests (37 expected on standard runner, three network-trigger tests):
-Gaming target/resolved target and observed_at intervals:
-Gaming states/reasons, timeouts versus errors, and actual load observations:
-Live sample exit codes and timestamps:
-Adapter/IP comparison with Get-NetAdapter and ipconfig:
-NLM flags and DNS outcomes:
-First/second PDH values and collection issues:
-typeperf instance comparison:
-Panics, linker errors, or false positives:
-Redacted output or attachment:
+Windows edition/build: NOT RUN
+Active Rust toolchain: NOT RUN
+Network/VPN context: NOT RUN
+Automated MSVC checks (53 tests, fmt, Clippy, examples): NOT RUN
+Six inspector scenarios plus synthetic insights and three gaming fakes: NOT RUN
+Synthetic history good/unstable/bad/unknown queries and Monitor lines: NOT RUN
+Resource Engine adapter tests (18 expected): NOT RUN
+Automation tests (51 expected with test-workers,network-trigger; three network-trigger tests): NOT RUN
+Gaming target/resolved target and observed_at intervals: NOT RUN
+Gaming states/reasons, timeouts versus errors, and actual load observations: NOT RUN
+Live history opt-in append/query, redaction, and cleanup: NOT RUN
+Live sample exit codes and timestamps: NOT RUN
+Adapter/IP comparison with Get-NetAdapter and ipconfig: NOT RUN
+NLM flags and DNS outcomes: NOT RUN
+First/second PDH values and collection issues: NOT RUN
+typeperf instance comparison: NOT RUN
+Panics, linker errors, or false positives: NOT RUN
+Redacted output or attachment: NOT RUN
 ```
