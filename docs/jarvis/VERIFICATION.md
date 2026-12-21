@@ -1,6 +1,6 @@
 # JARVIS Core verification
 
-Code-state checks: 2026-12-21 UTC. Current branch: `vibe/jarvis-language-memory-7c32a2`, based on `vibe/main` at `6750435585f8695144d99f347ed7266c51b2d222`. The language/memory follow-up at the top records the current branch. Earlier sections, including the speed A/B and its compile-only Windows checks, are historical evidence from `vibe/jarvis-speed-lowrisk-7c32a2` and are not new results for this follow-up.
+Code-state checks: 2026-12-21 UTC. Current branch: `vibe/jarvis-language-memory-7c32a2`, based on `vibe/main` at `ac0651fb39ae1db67a446d888a25b67b16c505d1` (initially created at `6750435585f8695144d99f347ed7266c51b2d222` and merged forward without rewriting pushed history). The language/memory follow-up at the top records the current branch. Earlier sections, including the speed A/B and its compile-only Windows checks, are historical evidence from `vibe/jarvis-speed-lowrisk-7c32a2` and are not new results for this follow-up.
 
 Evidence is separated below into scripted/unit tests, real Linux CPU inference, compile-only Windows checks and unverified behavior. No result from one category is presented as evidence for another. **Nothing ran on Windows for the current language/memory follow-up.**
 
@@ -8,7 +8,7 @@ Evidence is separated below into scripted/unit tests, real Linux CPU inference, 
 
 **Nothing ran on Windows.** No Windows build, cross-target check, test, runtime, audio or GPU check was performed for this follow-up. Every result in this section is from local Linux x86_64 checks; no GitHub Actions run was started.
 
-### Language recheck on the untouched base
+### Language recheck with the production prompt unchanged
 
 The existing real evaluation was run before any edit with `JARVIS_TEST_MEASURE_TTFT=0`, the pinned local LFM3 1.7B Q4_K_M assets and the normal nonstreaming provider:
 
@@ -16,7 +16,7 @@ The existing real evaluation was run before any edit with `JARVIS_TEST_MEASURE_T
 cargo test --lib --locked real_cpu_tool_visible_intent_evaluation -- --ignored --nocapture
 ```
 
-Result: **4/4 exact PR #16 French clips remained French**, and **9/9 response-language checks passed** across the five English and four French response prompts. The original 20 intent results also remained 20/20, with 8/8 expected tools and valid arguments and 7/7 escalation. Log: ignored `target/real-inference/language-memory-base.log`.
+Result: **4/4 exact PR #16 French clips remained French**, and **9/9 response-language checks passed** across the five English and four French response prompts. The original 20 intent results also remained 20/20, with 8/8 expected tools and valid arguments and 7/7 escalation. Log: ignored `target/real-inference/language-memory-base.log`. The repeat after merging `vibe/main` at `ac0651fb39ae1db67a446d888a25b67b16c505d1` passed the same gates in 55.69 s; log: `language-memory-latest-base.log`.
 
 The reported two-English-out-of-four failure therefore did **not** reproduce on `vibe/main`. The conditional prompt fix was not needed, so the prompt was left unchanged and Spanish support was not added. Spanish remains unsupported by the current `unknown`/`en`/`fr` language contract; this run is not a Spanish result.
 
@@ -34,11 +34,11 @@ cargo test --test real_inference --locked real_cpu_three_turn_memory_recall -- -
 | Turn 2: `What is two plus two?` | Model answered `Two plus two equals four.` |
 | Turn 3: `What is my favorite color?` | Model answered **`My favorite color is teal.`** |
 
-The test passed in 5.21 s with one model load, two model requests and zero repairs. It proves real recall for this fixed local example, not generalized memory quality. Log: ignored `target/real-inference/language-memory-real.log`.
+The test passed in 5.21 s with one model load, two model requests and zero repairs, then passed again in 5.20 s on the latest base. It proves real recall for this fixed local example, not generalized memory quality. Logs: ignored `target/real-inference/language-memory-real.log` and `language-memory-latest-real.log`.
 
 ### Clear timeout checks
 
-- The existing real lifecycle test now asserts a sub-5-second return and a message containing `exceeded 250 ms`. It passed with **336.711 ms** total timeout/cleanup time, the clear error `llama-server request exceeded 250 ms`, zero remaining usage and no cleanup-pending provider. Log: ignored `target/real-inference/language-memory-timeout.log`.
+- The existing real lifecycle test now asserts a sub-5-second return and a message containing `exceeded 250 ms`. It passed with **336.711 ms** total timeout/cleanup time, then **335.235 ms** on the latest base, the clear error `llama-server request exceeded 250 ms`, zero remaining usage and no cleanup-pending provider. Logs: ignored `target/real-inference/language-memory-timeout.log` and `language-memory-latest-timeout.log`.
 - The ordinary loopback timeout test now also asserts a clear `20 ms` deadline message and a sub-1-second return. It passed in the full Linux suite in about 100 ms; the delayed test server was joined afterward.
 
 ### Current local automated checks
