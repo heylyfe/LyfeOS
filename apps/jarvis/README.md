@@ -16,11 +16,12 @@ Clean-room Rust prototype for the owner-authorised JARVIS exception. It provides
 | Real GGUF inference | Not rerun for this branch; earlier Linux CPU container results are historical evidence only |
 | Search, Monitor and launcher ports | Mock-tested; default adapters return explicit unavailable errors |
 | Read-only Notepad vault search | Linux-tested with disposable Markdown trees and before/after snapshots; explicit `--vault-root` only; no Windows or Notepad UI run |
+| Echo screen-task handoff | Linux-tested with fake loopback control ports and scripted ports; no real Echo process, Windows desktop, click/type input or per-user start ran |
 | ASR, TTS and audio devices | Traits/contract only; transcript and TTS mocks tested |
 | `NativeLauncher` (`ShellExecuteW`, `cfg(windows)`) | Static analysis only; not Windows-compiled or tested |
 | Windows, RX 9060 XT, Vulkan, VRAM and owner-PC targets | **Nothing ran on Windows for this branch**, including MSVC cross-checks; all remain unverified |
 | Clippy | Passed for Linux `cargo clippy --all-targets` with warnings denied; no Windows Clippy run |
-| `rustfmt` | Focused checks passed for the new vault files; crate-wide formatting is not claimed because the base has pre-existing rustfmt differences |
+| `rustfmt` | Focused checks passed for the new Echo files; crate-wide formatting is not claimed because the base has pre-existing rustfmt differences |
 
 See [verification evidence](../../docs/jarvis/VERIFICATION.md), [architecture](../../docs/jarvis/ARCHITECTURE.md), and [voice contract](../../docs/jarvis/VOICE-CONTRACT.md).
 
@@ -65,7 +66,7 @@ Manual `:remember`, `:forget`, `:normal`, `:gaming`, `:pressure` and `:standby` 
 
 Core currently registers no production settings- or network-changing tool. Those action classes are enforced for any registered tool and tested with local scripted doubles; this is not a claim of operational Settings or network integration.
 
-`:actions`, or the natural-language command `what did you just do`, lists up to the last 20 action outcomes in plain language, newest first. Entries carry an app label such as `[Notepad]`, `[Search]`, `[Monitor]`, `[Explorer]`, `[Settings]`, `[Network]` or `[JARVIS]`; unknown custom tools are marked `[Unspecified]` rather than guessed. The view uses the bounded local audit history and excludes raw queries, tool arguments, memory text, ordinary turns and pending-request noise. It is a recent-activity view, not a rollback log or a complete security audit.
+`:actions`, or the natural-language command `what did you just do`, lists up to the last 20 action outcomes in plain language, newest first. Entries carry an app label such as `[Notepad]`, `[Search]`, `[Monitor]`, `[Explorer]`, `[Settings]`, `[Network]`, `[Echo]` or `[JARVIS]`; unknown custom tools are marked `[Unspecified]` rather than guessed. The view uses the bounded local audit history and excludes raw queries, tool arguments, memory text, ordinary turns and pending-request noise. It is a recent-activity view, not a rollback log or a complete security audit.
 
 ## Read-only local vault
 
@@ -79,11 +80,15 @@ Then use `ask my vault <query>` (or `ask vault <query>`). The deterministic read
 
 This scanner reads Markdown directly with `std::fs`: it does not call Notepad's cache-writing `Vault::open`, create an index/cache, write notes, or use network APIs. Any separately configured Full Access settings/action journal must be outside the vault if the owner wants to prove the vault remains byte-for-byte unchanged. See the **UNRUN** [owner-PC steps](../../docs/jarvis/VAULT-OWNER-TEST.md); nothing ran on Windows.
 
+## Echo screen handoff
+
+**JARVIS is the general assistant; Echo is the screen assistant.** `screen task <text>`, clicks, typing, app/screen searches, `open my inbox` and form requests use the literal `screen_task` intent or matching deterministic route, always wait for Core confirmation, then send one token-authenticated `run_task` JSON line to `127.0.0.1` using the existing `%USERPROFILE%\.freefall\control-<port>.json` wire (`FREEFALL_PORT` defaults to 8765). The request is hardcoded to `guide`; JARVIS has no Drive option and does not change Echo's Guide default, Drive consent, safety gate or Esc-twice kill. Success means **handed to Echo**, not that the screen task completed, and `what did you just do` uses that wording. If Echo is unreachable, JARVIS reports it and offers a separate confirmed per-user start, never an automatic start or retry; the default executable is `%LOCALAPPDATA%\Echo\app\Echo.exe`, or pass `--echo-executable ABSOLUTE_PATH`. Start uses direct current-user process spawn without a shell or elevation, and its receipt does not claim readiness. Cancellation before approval makes no connection; cancellation cannot recall a task already written to Echo.
+
 ## Full Access (opt-in)
 
 Full Access is **off by default and forced off at every startup**. It requires explicit persistent Settings and action-log paths, `:settings full-access on`, the displayed disclaimer, and exact typed `I understand`. Ordinary chat or speech cannot open the disclaimer or accept it. Saved acceptance includes the UTC date and a version derived from the disclaimer text; changed text requires acceptance again and never auto-enables a restart.
 
-Full Access extends the daily-safety `ActionRequest`/`PendingAction` flow rather than replacing it. Routine tools can skip per-action confirmation only after acceptance and only within existing roots and permissions. Protected risks still require separate confirmation every time. Manual memory, resource and standby commands retain their daily-safety confirmation path, and protected approvals revalidate the pending action's risk before execution.
+Full Access extends the daily-safety `ActionRequest`/`PendingAction` flow rather than replacing it. Routine tools can skip per-action confirmation only after acceptance and only within existing roots and permissions. Echo handoff and startup are explicit exceptions and always require confirmation, including in Full Access. Protected risks still require separate confirmation every time. Manual memory, resource and standby commands retain their daily-safety confirmation path, and protected approvals revalidate the pending action's risk before execution.
 
 While Full Access is active, or when no newer audit actions exist, `:actions` shows the persistent journal's newest 20 plain-language entries and the JSONL file retains the full append-only log. Journal entries include the same app label; older entries without that additive field remain readable as `[JARVIS]`. Newer safe-mode audit actions remain visible after stop or restart; without a journal, the daily-safety bounded audit view is unchanged. `undo last action` considers only the latest journal entry and currently reverses only a verified JARVIS-created empty folder after path revalidation. Spoken or typed `stop full access` turns the mode off immediately and clears pending actions. The wake pill exposes a host-driven marker through `PillModel::set_full_access`, but it is not wired into a running Core.
 

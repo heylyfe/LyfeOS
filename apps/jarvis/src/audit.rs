@@ -130,7 +130,15 @@ impl AuditLog {
                             .as_deref()
                             .unwrap_or("unknown tool")
                             .replace('_', " ");
-                        Some(format!("[{app}] {tool} {outcome}."))
+                        match (event.tool.as_deref(), event.outcome) {
+                            (Some("screen_task"), AuditOutcome::Success) => {
+                                Some(format!("[{app}] handed to Echo."))
+                            }
+                            (Some("screen_task"), AuditOutcome::Unverified) => Some(format!(
+                                "[{app}] handed to Echo; screen outcome unverified."
+                            )),
+                            _ => Some(format!("[{app}] {tool} {outcome}.")),
+                        }
                     }
                     AuditEventKind::PermissionDenied => {
                         Some(format!("[{app}] An action was denied by safety policy."))
@@ -169,6 +177,7 @@ pub(crate) fn app_for_tool(tool: &str) -> &'static str {
         "vault_search" => "Notepad",
         "settings_change" => "Settings",
         "network_change" => "Network",
+        "screen_task" | "start_echo" => "Echo",
         _ => "Unspecified",
     }
 }

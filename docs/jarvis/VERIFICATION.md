@@ -1,10 +1,28 @@
 # JARVIS Core verification
 
-Code-state checks: 2026-12-21 UTC. Current branch: `vibe/jarvis-vault-7c32a2`, based on `747a1cf1398550f48eb6bfb8a64456ffdf51d45a` (`origin/vibe/main`). This change adds an explicitly configured read-only Notepad Markdown vault route and app labels to recent and persistent action logs. Full Access remains off by default and keeps the existing `ActionRequest`/`PendingAction` confirmation flow.
+Code-state checks: 2026-12-21 UTC. Current branch: `vibe/jarvis-echo-7c32a2`, rebased onto `6937df742c550fcfb3566b7eab0524d87b465d4f` (`origin/vibe/main`). This change adds a confirmed `screen_task` intent and Guide-only Echo control-wire handoff, plus a separate confirmed per-user start offer when Echo is not running. PR #111 merged at `4eb9db7846828c8b9f7bb288a4fc4c366109bb9c` during the task; the branch was rebased onto the merged phase-3 base and does not modify Echo's session, Guide/Drive, or kill-hook code.
 
-**Nothing ran on Windows for this branch.** No Windows executable, MSVC cross-check, Windows Clippy, Windows CI, Notepad UI, vault integration, overlay or owner-hardware test was run. Earlier Windows and real-inference sections below are historical baseline evidence, not results for this head.
+**Nothing ran on Windows for this branch.** No Windows executable, MSVC cross-check, Windows Clippy, Windows CI, real Echo process, per-user start, screen capture, UI Automation, click/type input, Esc hook, overlay or owner-hardware test was run. Earlier Windows and real-inference sections below are historical baseline evidence, not results for this head.
 
-## Read-only vault and app-label verification
+## Echo screen-handoff verification
+
+| Command or check | Actual result on this working tree |
+|---|---|
+| Core: `cargo test --all-targets --locked` | **156 passed; 0 failed; 3 ignored.** The ignored tests are the explicit real-model evaluation and two real-inference tests; none was rerun. |
+| Core: `RUSTFLAGS='-D warnings' cargo check --all-targets --locked` | Passed on Linux with warnings denied. |
+| Core: `cargo clippy --all-targets --locked -- -D warnings` | Passed on Linux with warnings denied. |
+| Dependent `cargo check --locked --manifest-path apps/jarvis-host/Cargo.toml` and `apps/jarvis-voice-bridge/Cargo.toml` | Both passed on Linux. Windows-only Launcher was not checked. |
+| `cargo fmt --all -- --check` | **Ran but is not clean.** The base already had rustfmt differences. Focused rustfmt passed for new `src/echo.rs` and `tests/echo.rs`; unrelated formatting-only changes were excluded. |
+| Fake control-port and Core integration tests | **7 passed.** Coverage includes no connection before approval, Guide/token wire shape with no Drive field, numeric and string task IDs, not-running start confirmation with no automatic retry, Full Access confirmation and Echo `needs_input`, cancellation with no connection, literal model intent, and ordinary Search remaining with JARVIS. |
+| Schema tests | Passed for type-first GBNF and Legacy schema generation, tool-gated `screen_task` availability, required `task`, and the existing single missing-field repair. |
+| `git diff --check` | Passed. |
+| Windows, real Echo and hosted CI | **Not run.** The head commit retains `[skip ci]`; no hosted CI success is claimed. |
+
+The 156 normally running Core tests comprise 47 library unit tests, 13 `core_flow`, 4 `daily_safety`, 7 `echo`, 15 `escalation`, 11 `full_access`, 8 `memory`, 16 `model_resource`, 4 `process_memory`, 6 `resource_usage`, 7 `security`, 4 `tool_runtime`, 7 `vault`, and 7 `voice_context` tests.
+
+The handoff is an acknowledgement, not proof of screen completion. Requests are hardcoded to `mode: "guide"` and loopback `127.0.0.1`; endpoint tokens are required but never logged. Missing/malformed acknowledgements fail closed. Echo handoff and startup use an Echo-specific action class that always requires confirmation, including Full Access, without enabling general application launching. Startup is direct current-user process spawn with no shell or elevation and no automatic task retry. Cancellation before approval is tested to make no connection; cancellation after a request is written cannot recall it, so Echo's own stop and Esc-twice controls remain necessary.
+
+## Earlier read-only vault and app-label verification (historical)
 
 | Command or check | Actual result on this working tree |
 |---|---|

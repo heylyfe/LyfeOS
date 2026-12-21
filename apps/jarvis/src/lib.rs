@@ -5,6 +5,7 @@ pub mod cancellation;
 pub mod context;
 pub mod core;
 pub mod diagnostics;
+pub mod echo;
 pub mod error;
 pub mod full_access;
 pub mod input;
@@ -25,6 +26,7 @@ pub use core::{
     CoreStatus, EscalationPolicy, JarvisBuilder, JarvisCore, ResourceUpdate, RouteSource,
     TurnResult, TurnStatus,
 };
+pub use echo::EchoControl;
 pub use error::{CoreError, Result};
 pub use full_access::{
     FullAccessAcceptance, FullAccessDisclaimer, FullAccessSettings, FULL_ACCESS_ACCEPTANCE,

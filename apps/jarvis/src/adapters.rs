@@ -60,6 +60,13 @@ pub struct VaultSearchHit {
     pub rel_path: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EchoReceipt {
+    pub task_id: String,
+    pub outcome: Option<String>,
+    pub synthetic: bool,
+}
+
 pub trait SearchPort: Send + Sync {
     fn search(&self, query: &str, limit: usize, cancel: &CancelToken) -> Result<Vec<SearchResult>>;
 
@@ -91,6 +98,20 @@ pub trait VaultPort: Send + Sync {
         limit: usize,
         cancel: &CancelToken,
     ) -> Result<Vec<VaultSearchHit>>;
+
+    fn is_synthetic(&self) -> bool {
+        false
+    }
+}
+
+pub trait EchoPort: Send + Sync {
+    fn run_task(&self, task: &str, cancel: &CancelToken) -> Result<EchoReceipt>;
+
+    fn start(&self, cancel: &CancelToken) -> Result<LaunchReceipt>;
+
+    fn can_start(&self) -> bool {
+        false
+    }
 
     fn is_synthetic(&self) -> bool {
         false
@@ -142,6 +163,23 @@ impl VaultPort for UnavailableVault {
     ) -> Result<Vec<VaultSearchHit>> {
         Err(CoreError::ToolUnavailable(
             "No local vault is connected; pass --vault-root with an existing absolute Notepad vault path".to_string(),
+        ))
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct UnavailableEcho;
+
+impl EchoPort for UnavailableEcho {
+    fn run_task(&self, _task: &str, _cancel: &CancelToken) -> Result<EchoReceipt> {
+        Err(CoreError::EchoNotRunning(
+            "Echo is not running; no per-user control endpoint is configured".to_string(),
+        ))
+    }
+
+    fn start(&self, _cancel: &CancelToken) -> Result<LaunchReceipt> {
+        Err(CoreError::ToolUnavailable(
+            "Echo start is not configured; start Echo per-user yourself".to_string(),
         ))
     }
 }

@@ -457,6 +457,7 @@ fn real_cpu_tool_visible_intent_evaluation() -> Result<()> {
                             ModelIntent::Response(_) => "response",
                             ModelIntent::Noop(_) => "noop",
                             ModelIntent::ToolCall(_) => "tool_call",
+                            ModelIntent::ScreenTask(_) => "screen_task",
                             ModelIntent::Escalate(_) => "escalate",
                         }
                         .to_string();
@@ -663,6 +664,7 @@ fn real_cpu_tool_visible_intent_evaluation() -> Result<()> {
                             ModelIntent::Response(_) => "response",
                             ModelIntent::Noop(_) => "noop",
                             ModelIntent::ToolCall(_) => "tool_call",
+                            ModelIntent::ScreenTask(_) => "screen_task",
                             ModelIntent::Escalate(_) => "escalate",
                         };
                         if let ModelIntent::Response(text) | ModelIntent::Noop(text) = &intent {

@@ -40,6 +40,7 @@ pub enum ActionClass {
     SettingsChange,
     NetworkChange,
     Launch,
+    Echo,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -275,7 +276,14 @@ pub struct PermissionPolicy {
 
 impl Default for PermissionPolicy {
     fn default() -> Self {
-        let allowed_tools = ["search", "monitor", "file_metadata", "vault_search"]
+        let allowed_tools = [
+            "search",
+            "monitor",
+            "file_metadata",
+            "vault_search",
+            "screen_task",
+            "start_echo",
+        ]
             .into_iter()
             .map(str::to_string)
             .collect();
@@ -348,7 +356,8 @@ impl PermissionPolicy {
         }
         match definition.permission {
             PermissionLevel::Read => {}
-            PermissionLevel::Launch if self.allow_launch => {}
+            PermissionLevel::Launch
+                if self.allow_launch || definition.action == ActionClass::Echo => {}
             PermissionLevel::Write if self.allow_write => {}
             PermissionLevel::Launch => {
                 return Err(CoreError::PermissionDenied(
@@ -368,6 +377,7 @@ impl PermissionPolicy {
         }
         Ok(risk.requires_separate_confirmation()
             || self.confirm_reads
+            || definition.action == ActionClass::Echo
             || (!full_access
                 && (definition.confirmation == ConfirmationRequirement::Always
                     || definition.action != ActionClass::ReadOnly
