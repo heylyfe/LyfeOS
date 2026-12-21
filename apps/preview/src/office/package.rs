@@ -66,7 +66,9 @@ impl<'a> Package<'a> {
     }
 
     pub(crate) fn contains(&self, name: &str) -> bool {
-        self.archive.file_names().any(|candidate| candidate == name)
+        self.archive
+            .file_names()
+            .any(|candidate| candidate.is_ok_and(|candidate| candidate == name))
     }
 
     pub(crate) fn read_xml(&mut self, name: &str) -> Result<Vec<u8>, PreviewError> {

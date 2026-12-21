@@ -356,3 +356,29 @@ fn external_relationships_are_ignored_and_text_cap_is_marked() {
     assert!(all_text(&document).len() <= 4);
     assert_eq!(image_count(&document), 0);
 }
+
+#[test]
+fn docx_entities_and_character_references_become_text() {
+    // quick-xml 0.38+ reports references as separate events; Preview must still
+    // join them into the same paragraph and refuse unknown entities.
+    let document_xml = r#"<w:document><w:body><w:p><w:r><w:t>Tom &amp; Jerry &lt;3 &#65;&#x42;C</w:t></w:r></w:p></w:body></w:document>"#;
+    let preview = preview_bytes(
+        PreviewKind::Docx,
+        &zip_parts(docx_parts(document_xml, None)),
+        &PreviewOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        all_text(&document(preview)).trim_end(),
+        "Tom & Jerry <3 ABC"
+    );
+
+    let unknown = r#"<w:document><w:body><w:p><w:r><w:t>bad &nbsp; entity</w:t></w:r></w:p></w:body></w:document>"#;
+    let error = preview_bytes(
+        PreviewKind::Docx,
+        &zip_parts(docx_parts(unknown, None)),
+        &PreviewOptions::default(),
+    )
+    .unwrap_err();
+    assert!(matches!(error, PreviewError::InvalidData(_)), "{error:?}");
+}

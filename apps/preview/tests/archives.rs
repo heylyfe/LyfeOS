@@ -7,7 +7,7 @@ use preview::{
     preview_bytes, ArchiveEntryKind, ArchiveFormat, Preview, PreviewError, PreviewKind,
     PreviewOptions,
 };
-use sevenz_rust::{SevenZArchiveEntry, SevenZWriter};
+use sevenz_rust2::{ArchiveEntry as SevenZArchiveEntry, ArchiveWriter as SevenZWriter};
 use std::io::{Cursor, Write};
 use std::time::Duration;
 use zip::write::SimpleFileOptions;
@@ -117,8 +117,11 @@ fn seven_zip_archive() -> Vec<u8> {
         ("safe.txt", &b"safe"[..]),
         ("../escape.txt", &b"escape"[..]),
     ] {
-        let mut entry = SevenZArchiveEntry::new();
-        entry.name = name.to_string();
+        let entry = SevenZArchiveEntry {
+            name: name.to_string(),
+            has_stream: true,
+            ..Default::default()
+        };
         writer.push_archive_entry(entry, Some(data)).unwrap();
     }
     writer.finish().unwrap().into_inner()

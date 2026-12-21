@@ -48,10 +48,10 @@ All direct dependencies are exact-version crates with lockfile checksums; the cr
 |---|---|---|
 | PNG/JPEG/GIF/WebP | `image` 0.25.6, limited features | MIT OR Apache-2.0; retain notices. GIF is first-frame only. Patch update required by eframe 0.35; hostile tests rerun. |
 | SVG parse/raster | `resvg`/`usvg` 0.44.0, `roxmltree` 0.20, `fontdb` 0.22, `tiny-skia` 0.11 | resvg/usvg MPL-2.0; roxmltree MIT OR Apache-2.0; fontdb MIT; tiny-skia BSD-3-Clause. Preserve MPL source and notice obligations. |
-| OOXML ZIP | `zip` 2.2 with deflate only, `flate2` 1.0.35 Rust backend | MIT; MIT OR Apache-2.0. No extraction to disk. |
-| OOXML XML | `quick-xml` 0.37.5 streaming reader | MIT. DTDs and custom entity references are rejected; depth and part sizes are capped. |
-| Markdown/JSON | `pulldown-cmark` 0.12.2, `serde_json` 1.0.132 | MIT; MIT OR Apache-2.0. Output is plain display text. |
-| Archive lists | `tar` 0.4.43, `sevenz-rust` 0.6.1, `zip` 2.2 | MIT OR Apache-2.0; Apache-2.0; MIT. Metadata only. |
+| OOXML ZIP | `zip` 9.10 with deflate only, `flate2` 1.1.11 Rust backend | MIT; MIT OR Apache-2.0. No extraction to disk. |
+| OOXML XML | `quick-xml` 0.41.0 streaming reader | MIT. DTDs and custom entity references are rejected; depth and part sizes are capped. |
+| Markdown/JSON | `pulldown-cmark` 0.12.2, `serde_json` 1.0.157 | MIT; MIT OR Apache-2.0. Output is plain display text. |
+| Archive lists | `tar` 0.4.47, `sevenz-rust2` 0.28.0, `zip` 9.10 | MIT OR Apache-2.0; Apache-2.0; MIT. Metadata only. |
 | Worker IPC | `serde` 1.0, `bincode` 1.3.3 with response limits | MIT OR Apache-2.0; MIT. |
 | Optional native UI | `eframe`/`egui` 0.35.0, Glow, AccessKit; no WGPU | MIT OR Apache-2.0; AccessKit Windows is MIT OR Apache-2.0 and AccessKit winit is Apache-2.0. Bundled fonts carry OFL-1.1 and Ubuntu-font-1.0 notices. UI feature only; worker builds omit it. |
 | Linux sandbox | `seccompiler` 0.5, `rlimit` 0.10.2, `libc` 0.2 | Apache-2.0 OR BSD-3-Clause; MIT; MIT OR Apache-2.0. |

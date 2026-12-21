@@ -8,24 +8,28 @@
 - License and repository evidence comes from `cargo metadata --locked` and target-specific `cargo tree --edges normal`. The all-target lock graph contains **473 packages**; the actual normal trees contain **327 unique Linux packages** and **250 unique Windows packages**, including build/proc-macro dependencies. WGPU, Naga, and UEFI-only `r-efi` are not in either current normal tree.
 - No GPL-only, LGPL-only, AGPL, SSPL, or proprietary license was declared in those normal trees. `self_cell` 1.3.0 is **`Apache-2.0 OR GPL-2.0-only`**, and this project explicitly selects **Apache-2.0**. The only MPL-2.0 packages are `resvg` and `usvg`. This is a provenance record, not a substitute for legal or vulnerability review.
 
+## Dependency security update (2026-12-21)
+
+zip 2.2 → 9.10, tar 0.4.43 → 0.4.47, serde_json 1.0.132 → 1.0.157, quick-xml 0.37.5 → 0.41.0, flate2 1.0.35 → 1.1.11 (needed by zip 9) and sevenz-rust 0.6.1 → sevenz-rust2 0.28.0 clear the 15 RustSec vulnerabilities `cargo audit` reported. The package counts in the scope section above predate this update. The remaining `cargo audit` warnings are unmaintained notices with no fix (bincode, rustybuzz, ttf-parser and the zbus/zvariant crates in the Linux UI stack).
+
 ## Direct dependencies
 
 | Crate | Version | Declared license | Upstream | Use and feature decision |
 |---|---:|---|---|---|
 | `bincode` | 1.3.3 | MIT | https://github.com/servo/bincode | Versioned worker IPC with fixed-width encoding, trailing-byte rejection, and response limits. |
-| `flate2` | 1.0.35 | MIT OR Apache-2.0 | https://github.com/rust-lang/flate2-rs | TAR.GZ and OOXML deflate streaming; pure-Rust backend. |
+| `flate2` | 1.1.11 | MIT OR Apache-2.0 | https://github.com/rust-lang/flate2-rs | TAR.GZ and OOXML deflate streaming; pure-Rust backend. |
 | `fontdb` | 0.22.0 | MIT | https://github.com/RazrFalcon/fontdb | Trusted system-font loading; `fs`/`std` only, no fontconfig or memmap. Files are converted to in-memory sources before lockdown. |
 | `hayro` | 0.10.0 | Apache-2.0 OR MIT | https://github.com/LaurenzV/hayro | Pure-Rust CPU PDF page rasterizer; embedded fonts/CMaps, requested page only, annotations excluded. Rust 1.92 MSRV. See the PDF audit below. |
 | `image` | 0.25.6 | MIT OR Apache-2.0 | https://github.com/image-rs/image | PNG/JPEG/GIF/WebP decode and thumbnails; only those formats enabled. Patch update from 0.25.5 is required by eframe 0.35 and is covered by the full hostile suite. |
 | `pulldown-cmark` | 0.12.2 | MIT | https://github.com/raphlinus/pulldown-cmark | Markdown event stream flattened to plain text. |
-| `quick-xml` | 0.37.5 | MIT | https://github.com/tafia/quick-xml | Streaming OOXML parser; DTDs rejected and depth/part sizes capped. |
+| `quick-xml` | 0.41.0 | MIT | https://github.com/tafia/quick-xml | Streaming OOXML parser; DTDs rejected and depth/part sizes capped. Since 0.38 entity references arrive as separate events; Preview resolves only character references and the five predefined XML entities. |
 | `resvg` | 0.44.0 | **MPL-2.0** | https://github.com/RazrFalcon/resvg | SVG rasterization; default features off except `text`. No memmap, fontconfig, or raster-image href feature. |
 | `roxmltree` | 0.20.0 | MIT OR Apache-2.0 | https://github.com/RazrFalcon/roxmltree | SVG XML parse with DTD disabled and a node limit. |
 | `serde` | 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde | Worker model serialization. |
-| `serde_json` | 1.0.132 | MIT OR Apache-2.0 | https://github.com/serde-rs/json | Bounded JSON parse and display formatting. |
-| `sevenz-rust` | 0.6.1 | Apache-2.0 | https://github.com/dyz1990/sevenz-rust | 7z metadata reader; library default features off. |
-| `tar` | 0.4.43 | MIT OR Apache-2.0 | https://github.com/alexcrichton/tar-rs | Streaming TAR metadata reader. |
-| `zip` | 2.2.0 | MIT | https://github.com/zip-rs/zip2.git | Archive metadata and OOXML deflate parts; no encryption features. |
+| `serde_json` | 1.0.157 | MIT OR Apache-2.0 | https://github.com/serde-rs/json | Bounded JSON parse and display formatting. |
+| `sevenz-rust2` | 0.28.0 | Apache-2.0 | https://github.com/hasenbanck/sevenz-rust2 | 7z metadata reader (maintained fork of `sevenz-rust`, which is unmaintained and has RUSTSEC-2026-0245); library default features off. |
+| `tar` | 0.4.47 | MIT OR Apache-2.0 | https://github.com/alexcrichton/tar-rs | Streaming TAR metadata reader. |
+| `zip` | 9.10.0 | MIT | https://github.com/zip-rs/zip2.git | Archive metadata and OOXML deflate parts (`deflate-flate2` only); no encryption features. |
 | `eframe` | 0.35.0 | MIT OR Apache-2.0 | https://github.com/emilk/egui/tree/main/crates/eframe | Optional `ui` feature only; egui 0.35, Glow 0.17, winit 0.30.13, AccessKit, default fonts, and X11 on Linux. Default features/WGPU/WebView/persistence are off. Worker builds omit this dependency. |
 | `sha2` | 0.10.9 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes | Optional UI-only integrity test for the reviewed PR #18 token snapshot. |
 | `libc` | 0.2.192 | MIT OR Apache-2.0 | https://github.com/rust-lang/libc | Linux syscall constants only; Linux target dependency. |
@@ -39,7 +43,7 @@ UI transitives include `egui`/`egui-winit`/`egui_glow` 0.35.0 (MIT OR Apache-2.0
 
 `epaint_default_fonts` 0.35.0 declares **`(MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0`**. Binary redistribution must retain the applicable egui, OFL, and Ubuntu font copyright/license notices and font license texts. No new font files are downloaded separately; the crate's locked default-font package supplies them.
 
-`sevenz-rust` enables `compress` only as a dev-dependency for fixture generation. Test builds unify that encoder; normal library builds do not enable it.
+`sevenz-rust2` enables `compress` (with default features off, so no bzip2) only as a dev-dependency for fixture generation. Test builds unify that encoder; normal library builds do not enable it.
 
 ## MPL and redistribution obligations
 
