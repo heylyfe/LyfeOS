@@ -47,6 +47,33 @@ TerminalContext context_from(const HistoryEntry* entry)
 
 }
 
+AgentRunner::AgentRunner(bool enabled) : enabled_(enabled)
+{
+}
+
+std::string AgentRunner::run(const PreparedAgentCall& call, bool user_confirmed)
+{
+    if (!user_confirmed) {
+        fail("confirmation_required", "agent execution requires explicit confirmation");
+    }
+    if (!enabled_) {
+        fail("runner_disabled", "agent runner is disabled");
+    }
+    return run_confirmed(call);
+}
+
+bool AgentRunner::enabled() const noexcept
+{
+    return enabled_;
+}
+
+void validate_agent_run_limits(const AgentRunLimits& limits)
+{
+    if (limits.maximum_stdout_bytes == 0 || limits.maximum_stderr_bytes == 0 || limits.timeout_ms == 0) {
+        fail("invalid_agent_run_limits", "agent output caps and timeout must be positive");
+    }
+}
+
 AgentReply parse_agent_reply(const std::string& raw)
 {
     auto redacted = redact_secrets(raw.size() > maximum_reply_bytes ? raw.substr(0, maximum_reply_bytes) : raw);
@@ -86,7 +113,7 @@ AgentReply parse_agent_reply(const std::string& raw)
 std::optional<ConfiguredAgentProvider> selected_agent_provider(
     const Configuration& configuration, const Platform& platform)
 {
-    if (configuration.agent_helper.selected_provider.empty()) {
+    if (!configuration.agent_helper.runner_enabled || configuration.agent_helper.selected_provider.empty()) {
         return std::nullopt;
     }
     return enabled_provider(configuration, platform, configuration.agent_helper.selected_provider);
@@ -95,10 +122,13 @@ std::optional<ConfiguredAgentProvider> selected_agent_provider(
 std::optional<ConfiguredAgentProvider> local_agent_provider(
     const Configuration& configuration, const Platform& platform)
 {
-    if (auto provider = enabled_provider(configuration, platform, "local-jarvis")) {
+    if (!configuration.agent_helper.runner_enabled) {
+        return std::nullopt;
+    }
+    if (auto provider = enabled_provider(configuration, platform, "local-lfm")) {
         return provider;
     }
-    return enabled_provider(configuration, platform, "local-lfm");
+    return enabled_provider(configuration, platform, "local-jarvis");
 }
 
 AgentPane::AgentPane(const AgentHelper& helper, AgentRunner& runner) : helper_(helper), runner_(runner) {}
@@ -110,12 +140,18 @@ AgentReply AgentPane::ask(
     const ContextSelection& selection,
     bool user_triggered)
 {
+    if (!user_triggered) {
+        fail("confirmation_required", "agent execution requires explicit confirmation");
+    }
+    if (!runner_.enabled()) {
+        fail("runner_disabled", "agent runner is disabled");
+    }
     if (trim(question).empty()) {
         fail("empty_question", "agent question must not be empty");
     }
     const auto call = helper_.prepare_call(
         provider, context_from(last_entry), selection, question + reply_format, user_triggered);
-    auto reply = parse_agent_reply(runner_.run(call));
+    auto reply = parse_agent_reply(runner_.run(call, user_triggered));
     reply.provider = provider.name();
     reply.redaction_count = call.context.redaction_count;
     turns_.push_back(AgentTurn{ question, reply });

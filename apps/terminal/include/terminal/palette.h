@@ -8,11 +8,11 @@
 
 namespace terminal {
 
-// Command palette model: a searchable list of launch actions. It only lists
-// and filters; launching stays with Launcher, so nothing here starts a process.
 enum class PaletteAction {
     open_project,
     launch_session,
+    copy_last_output,
+    search_scrollback,
 };
 
 struct PaletteEntry {
@@ -22,8 +22,6 @@ struct PaletteEntry {
     std::string label;
 };
 
-// Recent sessions first (most recent first), then "Open <project>" for projects
-// with a startup session, then every other session. No duplicates.
 std::vector<PaletteEntry> palette_entries(const Configuration& configuration);
 
 // Case-insensitive. Every whitespace-separated query word must match the label

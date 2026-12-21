@@ -1,6 +1,6 @@
 # Terminal owner test checklist
 
-Status: **not executed by the agent**. Every result below is an expected result, not an observation. Run on a Windows 11 PC and record the actual result. Stop at the first mismatch and report the command, expected result, and actual result; do not change OS, Defender, WSL, or Windows Terminal settings to make a test pass.
+Status: **nothing in this change has run on Windows**. Every result below is an expected result, not an observation. Run on a Windows 11 PC and record the actual result. Stop at the first mismatch and report the command, expected result, and actual result; do not change OS, Defender, WSL, or Windows Terminal settings to make a test pass.
 
 ## 1. Prerequisites and build
 
@@ -18,9 +18,9 @@ $configTool = Join-Path $build 'terminal_config.exe'
 
 Expected:
 
-- `terminal_core`, `terminal_config`, `terminal_tests`, `terminal_extension_tests`, `terminal_agent_tests`, `terminal_host_palette_tests`, `terminal_picks_tests`, `terminal_launcher`, and `terminal_owner_probe` compile with MSVC `/W4 /WX`.
-- CTest reports `100% tests passed, 0 tests failed out of 8`.
-- `$launcher`, `$configTool`, and `$build\terminal_owner_probe.exe` exist.
+- `terminal_core`, `terminal_config`, `terminal_tests`, `terminal_extension_tests`, `terminal_agent_tests`, `terminal_host_palette_tests`, `terminal_picks_tests`, `terminal_scrollback_tests`, `terminal_launcher`, `terminal_owner_probe`, and `terminal_agent_provider_probe` compile with MSVC `/W4 /WX`.
+- CTest reports `100% tests passed, 0 tests failed out of 10`. The agent provider probe is built but not run by CTest.
+- `$launcher`, `$configTool`, `$build\terminal_owner_probe.exe`, and `$build\terminal_agent_provider_probe.exe` exist.
 
 Actual: ______  Result: ______
 
@@ -459,13 +459,187 @@ function global:prompt {
 
 Expected: after a few commands, `history-search` finds them. Close the window to remove the hook.
 
-**Not testable yet:** the agent pane and error explainer have no Windows runner, so they cannot reach Claude Code, Codex or JARVIS. `terminal_picks_tests.exe` covers them with a fake.
+**Agent runner:** continue to section 18. The fake-provider checks there are owner-driven and are not part of CTest.
 
 Actual layout: ______  Result: ______
 Actual startup line: ______  Result: ______
 Actual history/predict/check: ______  Result: ______
 
-## 18. Cleanup and report
+## 18. Windows AgentRunner with a fake local provider
+
+These steps are owner-driven; the probe is not added to CTest. Nothing in this section has run here. The fake provider is local and deterministic; do not substitute a cloud provider.
+
+First verify the default-off gate and missing-confirmation gate:
+
+```powershell
+$agentLog = Join-Path $testRoot 'agent-log.jsonl'
+Remove-Item -LiteralPath $agentLog -Force -ErrorAction SilentlyContinue
+& $launcher agent-ask --config $config --log $agentLog --query 'disabled test' --confirm
+$LASTEXITCODE
+```
+
+Expected: exit code `1`, an error saying `agent_helper.runner_enabled` is false, no provider process, and no log file. The supplied configuration has `runner_enabled=false` and every provider disabled.
+
+Enable the runner and two fake local providers. JARVIS is deliberately configured to fail, so a successful default request also proves that LFM is selected first:
+
+```powershell
+$configData = Get-Content -Raw -LiteralPath $config | ConvertFrom-Json
+$configData.agent_helper.runner_enabled = $true
+$probe = Join-Path $build 'terminal_agent_provider_probe.exe'
+$lfm = @($configData.agent_helper.providers | Where-Object { $_.id -eq 'local-lfm' })[0]
+$jarvis = @($configData.agent_helper.providers | Where-Object { $_.id -eq 'local-jarvis' })[0]
+$lfm.enabled = $true
+$lfm.executable = $probe
+$lfm.prefix_arguments = @('--reply')
+$lfm.prompt_option = ''
+$jarvis.enabled = $true
+$jarvis.executable = $probe
+$jarvis.prefix_arguments = @('--fail')
+$jarvis.prompt_option = ''
+$configData | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $config -Encoding UTF8
+
+& $launcher agent-ask --config $config --log $agentLog --query 'confirmation test'
+$LASTEXITCODE
+```
+
+Expected: the request without `--confirm` exits `1` with `confirmation_required`; no provider starts and no log is created.
+
+Now run a quick question and the error explainer:
+
+```powershell
+& $launcher agent-ask --config $config --log $agentLog --query 'Reply to this fake test' --confirm
+$LASTEXITCODE
+$scrollback = Join-Path $root 'apps\terminal\tests\scrollback-history.jsonl'
+& $launcher agent-explain --config $config --log $agentLog --history $scrollback --confirm
+$LASTEXITCODE
+```
+
+Expected for both: exit code `0`, `The fake local provider replied.`, `$ echo copy-only`, and `OK: suggestions=1`. The echoed command is only printed; it is not executed. The successful default selection is Local LFM, not the deliberately failing JARVIS entry.
+
+Check that the log is metadata-only:
+
+```powershell
+Select-String -LiteralPath $agentLog -Pattern '"event":"completed"'
+$logText = Get-Content -Raw -LiteralPath $agentLog
+$logText.Contains('Reply to this fake test')
+$logText.Contains('The fake local provider replied')
+$logText.Contains('error unresolved import')
+```
+
+Expected: two `completed` outcomes (one for each successful call), then `False`, `False`, `False`. Entries may contain provider name, selection flags, byte counts, redaction count, confirmation/process flags, event, exit code, and timeout state, but not the question, prompt, output, argv, cwd, or reply.
+
+Define a temporary helper for the failure cases:
+
+```powershell
+function Set-AgentProbeMode([string]$Mode) {
+    $data = Get-Content -Raw -LiteralPath $config | ConvertFrom-Json
+    $provider = @($data.agent_helper.providers | Where-Object { $_.id -eq 'local-lfm' })[0]
+    $provider.prefix_arguments = @($Mode)
+    $data | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $config -Encoding UTF8
+}
+```
+
+Run each failure case separately and record the actual result:
+
+```powershell
+Set-AgentProbeMode '--fail'
+& $launcher agent-ask --config $config --log $agentLog --query 'failure test' --confirm
+$LASTEXITCODE
+
+Set-AgentProbeMode '--timeout'
+& $launcher agent-ask --config $config --log $agentLog --query 'timeout test' --confirm --timeout-ms 300
+$LASTEXITCODE
+
+Set-AgentProbeMode '--large'
+& $launcher agent-ask --config $config --log $agentLog --query 'cap test' --confirm --output-cap 1024
+$LASTEXITCODE
+```
+
+Expected, in order:
+
+- Exit `1` with `agent_provider_exit` and provider code `7`; the outcome log has `event=provider_exit` and `exit_code=7`.
+- Exit `1` with `agent_timeout`; `late reply` never appears and the outcome has `event=timeout`, `timed_out=true`.
+- Exit `1` with `agent_output_too_large`; the 8,192-character reply is not returned and the outcome has `event=output_too_large`.
+
+Test emergency stop while the fake provider is sleeping:
+
+```powershell
+Set-AgentProbeMode '--timeout'
+& $launcher agent-ask --config $config --log $agentLog --query 'cancel test' --confirm --timeout-ms 10000
+```
+
+Press Ctrl+C while it is running. Expected: `agent_cancelled`, exit code `1`, no `late reply`, and an outcome with `event=cancelled`. Record any surviving probe process as a mismatch.
+
+Restore the safe defaults:
+
+```powershell
+$configData = Get-Content -Raw -LiteralPath $config | ConvertFrom-Json
+$configData.agent_helper.runner_enabled = $false
+foreach ($provider in $configData.agent_helper.providers) {
+    $provider.enabled = $false
+    $provider.executable = ''
+    $provider.prefix_arguments = @()
+}
+$configData | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $config -Encoding UTF8
+Remove-Item Function:\Set-AgentProbeMode
+```
+
+Expected: validation still succeeds and the runner is disabled again. If you already have a real local LFM CLI, separately record its exact executable, version, licence, and argv, enable only that provider and the runner, and ask one non-sensitive question with `--confirm`. Otherwise mark the real-LFM case **Blocked**; do not install anything or substitute a cloud service. Real provider tool permissions and answers are unverified until that separate test.
+
+Actual default-off/confirmation: ______  Result: ______
+Actual ask/explain/LFM-first: ______  Result: ______
+Actual metadata log: ______  Result: ______
+Actual fail/timeout/cap/cancel: ______  Result: ______
+Actual real LFM (or Blocked): ______  Result: ______
+
+## 19. Palette, scrollback search and clipboard
+
+Run these steps even if section 18 was blocked:
+
+```powershell
+$scrollback = Join-Path $root 'apps\terminal\tests\scrollback-history.jsonl'
+& $configTool palette --config $config --query 'copy output'
+& $configTool palette --config $config --query 'scrollback'
+& $configTool copy-last-output --history $scrollback
+& $configTool search-scrollback --history $scrollback --query 'GIT'
+```
+
+Expected:
+
+- The first palette query prints `copy-last-output`, an empty project/session field, `Copy last output`, then `OK: matches=1`.
+- The second prints `search-scrollback`, an empty project/session field, `Search scrollback`, then `OK: matches=1`.
+- Copy prints exactly `error unresolved import` and `Use git status` on separate lines. It skips the newer entry that has no captured output.
+- Search prints `1:2` then `Use git status`, followed by `0:0` then `git status`, and `OK: matches=2`.
+
+Test the actual Windows clipboard boundary:
+
+```powershell
+& $launcher copy-last-output --history $scrollback
+$LASTEXITCODE
+notepad.exe
+```
+
+Expected: exit code `0` and `OK: copied_bytes=` followed by the byte count. In Notepad, press Ctrl+V; the same two output lines appear. Do not press Enter or execute the pasted text. Close Notepad without saving.
+
+Finally check fail-closed behavior:
+
+```powershell
+$emptyHistory = Join-Path $testRoot 'empty-history.jsonl'
+New-Item -ItemType File -Force -Path $emptyHistory | Out-Null
+& $configTool copy-last-output --history $emptyHistory
+$LASTEXITCODE
+& $configTool search-scrollback --history $scrollback --query ' '
+$LASTEXITCODE
+```
+
+Expected: the first exits `1` with `output_unavailable`; the second exits `1` with `empty_scrollback_query`.
+
+Actual palette: ______  Result: ______
+Actual copy/search: ______  Result: ______
+Actual clipboard: ______  Result: ______
+Actual empty-query/output handling: ______  Result: ______
+
+## 20. Cleanup and report
 
 Close every window created by the checklist, then run:
 

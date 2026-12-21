@@ -2,7 +2,7 @@
 
 ## Status and boundary
 
-Design and pure-logic core only, researched on 2026-12-20. The core prepares an argument vector and writes a local metadata log; it does **not** execute an agent, access a network, or capture terminal output. No agent CLI, local model, cloud service, or physical Windows integration has been executed or verified by the agent.
+Provider research is dated 2026-12-20. The platform-independent helper prepares an argument vector and writes a local metadata log; it does **not** execute an agent, access a network, or capture terminal output. A separate `Win32AgentRunner` now provides the missing process adapter behind default-off and per-call confirmation gates. **Nothing in this change has run on Windows**: no agent CLI, local model, cloud service, clipboard, or physical Windows integration has been executed or verified here.
 
 The intended flow is:
 
@@ -11,9 +11,10 @@ The intended flow is:
 3. `ContextBuilder` constructs a bounded prompt and applies best-effort secret redaction.
 4. `ConfiguredAgentProvider` resolves the executable and returns an executable-plus-argv vector. It never constructs a shell command string.
 5. `AgentHelper::prepare_call` requires `user_triggered=true`, appends metadata to `AgentCallLog`, and only then returns the prepared call. A logging failure prevents the call from being returned.
-6. A future UI must show the prepared request and any suggested commands to the user. Suggested commands are copy/confirm text, never automatically executed.
+6. `AgentRunner::run` independently requires `user_confirmed=true` and an enabled runner. `Win32AgentRunner` also requires `agent_helper.runner_enabled=true`, then executes direct argv with output caps, a timeout, and a kill-on-close job. Outcome metadata is appended before any reply is returned.
+7. The UI or CLI shows the answer and suggested commands to the user. Suggested commands are copy/confirm text, never automatically executed.
 
-There is intentionally no process-execution method in `AgentHelper`, `AgentProvider`, or `ConfiguredAgentProvider`. A future executor must preserve the explicit-trigger, argv, logging, and confirmation boundaries rather than bypassing them.
+There is intentionally no process-execution method in `AgentHelper`, `AgentProvider`, or `ConfiguredAgentProvider`; execution is isolated in the runner implementation. Every executor must preserve the explicit-trigger, argv, logging, confirmation, and cancellation boundaries rather than bypassing them.
 
 ## Provider research
 
@@ -32,7 +33,7 @@ A Windows `.cmd` or `.bat` shim is not directly equivalent to an executable for 
 
 ### Configuration
 
-`default_configuration()` contains disabled entries with IDs `claude-code`, `codex`, `gemini-cli`, `aider`, `local-lfm`, and `local-jarvis`. Codex includes the `exec` prefix; Claude Code and Gemini CLI use `-p`; aider uses `--message`. LFM and JARVIS are first-class local entries but remain disabled until the user supplies their local executable and argv convention.
+`default_configuration()` contains disabled entries with IDs `claude-code`, `codex`, `gemini-cli`, `aider`, `local-lfm`, and `local-jarvis`, plus `agent_helper.runner_enabled=false`. Enabling a provider alone does not enable execution. Codex includes the `exec` prefix; Claude Code and Gemini CLI use `-p`; aider uses `--message`. LFM and JARVIS are first-class local entries but remain disabled until the user supplies their local executable and argv convention. Automatic local selection tries `local-lfm` first, then `local-jarvis`, and never falls back to cloud.
 
 Each entry has:
 
@@ -87,7 +88,7 @@ Redaction is **not a guarantee** that all secrets are removed. Unknown formats, 
 - Redacted prompt byte count.
 - Redaction match count.
 
-They do not contain the question, prompt, command, output, working directory, environment, argv, or suggested commands. `AgentHelper` logs every call it prepares; because this core has no executor, it does not claim to log independent calls made outside `AgentHelper`.
+Outcome entries additionally record the event name, confirmation/process-start flags, exit code, timeout state, and reply byte count. They do not contain the question, prompt, command, output, working directory, environment, argv, stderr, reply, or suggested commands. `AgentHelper` logs every call it prepares and `Win32AgentRunner` logs its outcome; independent calls that bypass both interfaces are outside this audit guarantee and must not be added.
 
 ## Verification and unexecuted gates
 

@@ -69,6 +69,12 @@ std::string log_json(const AgentCallLogEntry& entry)
     object.emplace("output_lines", detail::Json(static_cast<std::int64_t>(entry.output_lines)));
     object.emplace("prompt_bytes", detail::Json(static_cast<std::int64_t>(entry.prompt_bytes)));
     object.emplace("redaction_count", detail::Json(static_cast<std::int64_t>(entry.redaction_count)));
+    object.emplace("event", detail::Json(entry.event));
+    object.emplace("user_confirmed", detail::Json(entry.user_confirmed));
+    object.emplace("process_started", detail::Json(entry.process_started));
+    object.emplace("timed_out", detail::Json(entry.timed_out));
+    object.emplace("exit_code", detail::Json(static_cast<std::int64_t>(entry.exit_code)));
+    object.emplace("reply_bytes", detail::Json(static_cast<std::int64_t>(entry.reply_bytes)));
     return detail::stringify_json(root);
 }
 
@@ -277,6 +283,7 @@ PreparedAgentCall AgentHelper::prepare_call(
         built.prompt.size(),
         built.redaction_count,
     };
+    entry.user_confirmed = user_triggered;
     log_.append(entry);
     return PreparedAgentCall{ std::move(arguments), std::move(built), entry };
 }

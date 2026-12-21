@@ -324,8 +324,11 @@ AgentHelperSettings parse_agent_helper(const Json::Object& root)
         return settings;
     }
     const auto& object = value->as_object();
-    allow_fields(object, { "selected_provider", "providers" });
+    allow_fields(object, { "selected_provider", "providers", "runner_enabled" });
     settings.selected_provider = optional_string(object, "selected_provider");
+    if (const auto* enabled = optional(object, "runner_enabled")) {
+        settings.runner_enabled = enabled->as_bool();
+    }
     if (const auto* providers = optional(object, "providers")) {
         for (const auto& provider : providers->as_array()) {
             settings.providers.push_back(parse_agent_provider(provider));
@@ -339,6 +342,7 @@ Json agent_helper_json(const AgentHelperSettings& settings)
     auto result = Json::object();
     auto& object = result.as_object();
     object.emplace("selected_provider", Json(settings.selected_provider));
+    object.emplace("runner_enabled", Json(settings.runner_enabled));
     auto providers = Json::array();
     for (const auto& provider : settings.providers) {
         providers.as_array().push_back(agent_provider_json(provider));

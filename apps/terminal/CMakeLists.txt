@@ -22,6 +22,7 @@ add_library(terminal_core
     src/model.cpp
     src/palette.cpp
     src/safety.cpp
+    src/scrollback.cpp
     src/startup.cpp
     src/wt_import.cpp
 )
@@ -66,6 +67,11 @@ if(BUILD_TESTING)
     target_compile_features(terminal_picks_tests PRIVATE cxx_std_17)
     terminal_compile_options(terminal_picks_tests)
     add_test(NAME terminal_picks_tests COMMAND terminal_picks_tests)
+    add_executable(terminal_scrollback_tests tests/test_scrollback.cpp)
+    target_link_libraries(terminal_scrollback_tests PRIVATE terminal_core)
+    target_compile_features(terminal_scrollback_tests PRIVATE cxx_std_17)
+    terminal_compile_options(terminal_scrollback_tests)
+    add_test(NAME terminal_scrollback_tests COMMAND terminal_scrollback_tests)
     add_executable(terminal_color_scheme_tests tests/test_color_scheme.cpp)
     target_link_libraries(terminal_color_scheme_tests PRIVATE terminal_core)
     target_compile_features(terminal_color_scheme_tests PRIVATE cxx_std_17)
@@ -96,6 +102,7 @@ if(BUILD_TESTING)
 endif()
 
 if(WIN32)
+    target_sources(terminal_core PRIVATE src/win32_agent_runner.cpp)
     add_executable(terminal_launcher src/win32_main.cpp)
     target_link_libraries(terminal_launcher PRIVATE terminal_core)
     target_compile_features(terminal_launcher PRIVATE cxx_std_17)
@@ -106,5 +113,9 @@ if(WIN32)
         target_compile_features(terminal_owner_probe PRIVATE cxx_std_17)
         target_compile_definitions(terminal_owner_probe PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
         terminal_compile_options(terminal_owner_probe)
+        add_executable(terminal_agent_provider_probe tests/agent_provider_probe.cpp)
+        target_compile_features(terminal_agent_provider_probe PRIVATE cxx_std_17)
+        target_compile_definitions(terminal_agent_provider_probe PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+        terminal_compile_options(terminal_agent_provider_probe)
     endif()
 endif()

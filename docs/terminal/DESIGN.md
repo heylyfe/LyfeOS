@@ -12,11 +12,11 @@ In scope:
 - Read-only import of existing Windows Terminal profiles into new custom profiles and an imported project.
 - A capped, explicitly clearable recent-session list and injectable launch-timing hooks.
 - Windows Terminal launch through `wt.exe`, with a conhost-backed console fallback, plus optional WezTerm or Alacritty hosts.
-- A command-palette model that lists and fuzzy-filters launch actions.
+- A command-palette model that lists and fuzzy-filters launch and scrollback actions.
 - Saved per-project layouts (tabs and split panes) opened in one Windows Terminal window.
 - Local, capped, redacted command/output history with search and next-command prediction.
 - A warn-and-ask safety check for risky commands, applied to predictions and agent suggestions.
-- A quick agent pane and an error explainer over the existing agent helper, behind an `AgentRunner` trait.
+- A quick agent pane and an error explainer over the existing agent helper, with a default-disabled, explicitly confirmed Win32 `AgentRunner` and local LFM first.
 - An optional text-only startup line.
 - An explicit-trigger agent-helper core with selectable/redacted context, headless provider argv, local provider entries, and metadata-only logs.
 - A platform-independent C++17 core, fake-platform Linux tests, and an MSVC compile/test job.
@@ -26,7 +26,7 @@ Out of scope:
 - Writing a shell, parsing shell scripts, implementing terminal emulation, or forking/modifying Windows Terminal.
 - Running commands through `cmd.exe /c`, PowerShell `-Command`, `system`, or another command-string interpreter.
 - Drawing tabs or panes ourselves, rendering, key bindings, theming, elevating processes, or changing Windows Terminal settings. Layouts only ask Windows Terminal to open its own tabs and panes.
-- Agent process execution, network access, automatic execution of suggested commands, or unattended context disclosure.
+- Direct network access in the core, automatic execution of suggested commands, or unattended context disclosure. Provider software may have its own network and tool permissions, which must be separately confined.
 - Storing credentials. Environment values are plaintext configuration and must not contain secrets.
 
 ## Components
@@ -40,15 +40,16 @@ apps/terminal/
   tools/                  Repeatable MSVC compile-check entry point
 ```
 
-The launch, import, history, timing, and agent logic has no process-creation or network dependency. `Platform` supplies executable discovery, directory checks, WSL distribution names, inherited environment lookup, the Windows Terminal path, and the bootstrap executable path. Linux tests supply a fake; Windows supplies a Win32 implementation. Configuration storage uses `MoveFileExW` only in its `_WIN32` file-replacement branch so an existing config can be replaced on Windows; process creation remains in the Win32 adapter.
+The platform-independent launch, import, history, timing, scrollback, and agent-preparation logic has no process-creation or network dependency. `Platform` supplies executable discovery, directory checks, WSL distribution names, inherited environment lookup, the Windows Terminal path, and the bootstrap executable path. Linux tests supply a fake; Windows supplies a Win32 implementation. Configuration storage uses `MoveFileExW` only in its `_WIN32` file-replacement branch. Session and agent process creation, and clipboard access, remain in Win32 adapters.
 
 `terminal_config` is a cross-platform offline validator. It checks syntax, schema, and session references without launching processes or claiming that machine-local paths and programs exist.
 
-`terminal_launcher.exe` contains the Win32 adapter. It has three entry modes:
+`terminal_launcher.exe` contains the Win32 adapters:
 
-1. `launch` loads configuration, resolves an explicitly selected project session, and creates the selected host process.
-2. `open` resolves the project's saved `startup_session_id` and creates that session in one call.
-3. `--bootstrap` runs inside a Windows Terminal tab, restores the resolved request, and starts the requested console program attached to that tab's console.
+1. `launch`, `open`, and `layout` resolve saved sessions and create the selected host process.
+2. `agent-ask` and `agent-explain` require `runner_enabled=true` and `--confirm` on every invocation before starting a provider.
+3. `copy-last-output` copies the newest captured output to the Windows clipboard as UTF-8.
+4. `--bootstrap` runs inside a host tab, restores the resolved request, and starts the requested console program attached to that tab's console.
 
 The bootstrap is a process launcher, not a shell. It does not interpret command text.
 
@@ -253,7 +254,13 @@ Both hosts receive the same resolved `wsl.exe --distribution <name> --cd <workin
 
 ## Command palette
 
-`palette_entries()` builds launch actions from configuration: valid recent sessions first, then `Open <project>` for projects with a startup session, then remaining sessions, deduplicated case-insensitively. `filter_palette()` lowercases ASCII, splits the query on whitespace, and keeps entries where every word matches the label or `project/session` IDs. A word scores 3 for a word-start substring, 2 for any substring, 1 for letters in order; ties keep the original order, and an optional limit caps results. The model only lists entries; launching still goes through `Launcher`. `terminal_config palette --config <path> [--query <text>]` prints the result.
+`palette_entries()` builds actions from configuration: valid recent sessions first, then `Open <project>` for projects with a startup session, remaining sessions, and finally **Copy last output** and **Search scrollback**. `filter_palette()` lowercases ASCII, splits the query on whitespace, and keeps entries where every word matches the label or `project/session` IDs. A word scores 3 for a word-start substring, 2 for any substring, 1 for letters in order; ties keep the original order, and an optional limit caps results. The model only lists entries; host adapters execute them. `terminal_config palette --config <path> [--query <text>]` prints the result.
+
+## Scrollback actions
+
+`copy_last_output()` finds the newest history entry with a nonempty `output_tail`, joins its lines with newlines, and fails rather than returning an empty or over-cap result (64 KiB default). `search_scrollback()` searches the command and each output line independently, case-insensitively, with every query word required in the same line. Results are newest-entry first and capped at 100; blank queries and invalid limits fail closed. Both reuse the redacted, size-capped `CommandHistory` file rather than creating a second store.
+
+`terminal_config copy-last-output --history <path>` prints the copy text for verification. `terminal_launcher.exe copy-last-output --history <path>` instead writes it to the clipboard as `CF_UTF8` and reports only the byte count. `terminal_config search-scrollback --history <path> --query <text>` prints `entry:line`, the matching text, and a count. None of these commands executes copied or suggested text.
 
 ## Layouts
 
@@ -284,9 +291,13 @@ CLI (local files only): `history-add`, `history-search`, `predict`, `check-comma
 
 ## Agent pane and error explainer
 
-`AgentPane` wraps the existing `AgentHelper` (explicit trigger, context selection, redaction, 12,000-byte prompt cap, metadata log). `ask()` adds a fixed instruction asking for `$ `-prefixed commands. `explain_error()` sends the failed command, exit code, and up to 40 output lines, and refuses entries that did not fail. Replies are capped at 16,000 bytes, redacted, and split into text plus at most 5 copy-only suggestions, each safety-checked. The transcript keeps the last 20 turns. `local_agent_provider()` picks an enabled `local-jarvis`, then `local-lfm`, and never falls back to a cloud provider; `selected_agent_provider()` uses `agent_helper.selected_provider`.
+`AgentPane` wraps the existing `AgentHelper` (explicit trigger, context selection, redaction, 12,000-byte prompt cap, metadata log). `ask()` adds a fixed instruction asking for `$ `-prefixed commands. `explain_error()` sends the failed command, exit code, and up to 40 output lines, and refuses entries that did not fail. Replies are capped at 16,000 bytes, redacted, and split into text plus at most 5 copy-only suggestions, each safety-checked. The transcript keeps the last 20 turns. `local_agent_provider()` picks an enabled `local-lfm`, then `local-jarvis`, and never falls back to a cloud provider; `selected_agent_provider()` uses `agent_helper.selected_provider`. Both selectors return no provider while `agent_helper.runner_enabled` is false (the default).
 
-Provider processes run only through the `AgentRunner` trait; tests use a fake. **No Windows runner exists yet**, so nothing in this change starts Claude Code, Codex, JARVIS, or a model.
+`AgentRunner::run()` independently requires a fresh `user_confirmed=true` and an enabled runner before calling the implementation. `AgentPane` applies the same gates before preparing or logging a call. `Win32AgentRunner` defaults to disabled and accepts only an absolute executable plus argv, quoted with the existing Windows rules and passed directly to `CreateProcessW`; no shell or command string interpreter is used. Stdin is `NUL`. Stdout and stderr are drained separately with default caps of 65,536 and 16,384 bytes. A timeout (60 seconds by default), output overflow, or `request_stop()` terminates a kill-on-close job containing the provider process. The console adapter maps Ctrl+C/Ctrl+Break to `request_stop()`.
+
+`terminal_launcher.exe agent-ask --config <path> --log <path> --query <text> --confirm` uses the first local provider, LFM first. `agent-explain` additionally requires `--history <path>` and selects the newest failed entry. `--provider`, `--timeout-ms`, and `--output-cap` are explicit per-invocation overrides. Replies and `$ ` suggestions are printed only for the user to copy.
+
+Prepared and outcome JSONL entries contain provider name, context-selection flags, prompt/reply byte counts, redaction count, confirmation/process flags, event, exit code, and timeout state. They never contain the question, prompt, command/output content, working directory, environment, argv, stderr, or reply. A prepared-log failure prevents execution; an outcome-log failure prevents the reply from being returned. **The Win32 runner and real providers have not run on Windows here.**
 
 `redact_secrets` now bounds the identifier parts of its key/flag patterns to 48 characters. Before, one 16,000-character line took about 50 seconds to redact on the Linux test machine because of regex backtracking; it now takes well under a second.
 
@@ -307,11 +318,11 @@ Provider processes run only through the `AgentRunner` trait; tests use a fake. *
 
 ## Verification and delivery gates
 
-Linux verification uses a fake platform and real temporary configuration files. Tests cover default and WSL profiles, per-project persistence, repeated replacement, BOM input, environment precedence, WSL `--cd` and `WSLENV`, host selection, missing resources, spaces, quotes, empty arguments, trailing backslashes, Unicode, shell metacharacters, Windows Terminal semicolons, bootstrap round trips, and exhaustive short Windows quoting round trips. Extension tests cover startup resolution, JSONC/read-only import, dynamic/hidden profile skipping, recent-list caps/clearing, and deterministic timing. Agent tests cover argv, explicit triggers, context selection, redaction, size limits, metadata-only logs, and provider configuration. Host/palette tests cover WezTerm and Alacritty argv, bootstrap round trips through those hosts, missing/relative host executables, launcher paths that would need quoting, host configuration round trips and legacy files, palette ordering, deduplication, stale recent entries, word-start ranking, multi-word and fuzzy matching, and limits. Picks tests cover layout argv and per-pane bootstrap requests, layout validation and size limits, reserved bootstrap prefixes, safety rules on risky and harmless commands, history redaction, caps, search and persistence, prediction ranking, agent reply parsing, local-only provider selection, the agent pane and explainer with a fake runner, and startup lines. The eight-test CTest suite also exercises the offline validator, CLI import source-hash preservation, same-file rejection, recent display/clearing, palette ranking, and accepted/rejected outputs.
+Linux verification uses a fake platform and real temporary configuration files. Tests cover default and WSL profiles, per-project persistence, repeated replacement, BOM input, environment precedence, WSL `--cd` and `WSLENV`, host selection, missing resources, spaces, quotes, empty arguments, trailing backslashes, Unicode, shell metacharacters, Windows Terminal semicolons, bootstrap round trips, and exhaustive short Windows quoting round trips. Extension tests cover startup resolution, JSONC/read-only import, dynamic/hidden profile skipping, recent-list caps/clearing, and deterministic timing. Agent tests cover argv, explicit triggers, context selection, redaction, size limits, metadata-only logs, and provider configuration. Host/palette tests cover WezTerm and Alacritty argv, bootstrap round trips through those hosts, missing/relative host executables, launcher paths that would need quoting, host configuration round trips and legacy files, palette ordering, deduplication, stale recent entries, word-start ranking, multi-word and fuzzy matching, and limits. Picks tests cover layout argv and per-pane bootstrap requests, layout validation and size limits, reserved bootstrap prefixes, safety rules on risky and harmless commands, history redaction, caps, search and persistence, prediction ranking, agent reply parsing, LFM-first local selection, default-disabled/per-call runner gates, the agent pane and explainer with a fake runner, and startup lines. Scrollback tests cover newest-output copy, redaction preservation, byte caps, line-level multiword search, ordering, and result limits. The ten-test CTest suite also exercises the offline validator, CLI import source-hash preservation, same-file rejection, recent display/clearing, palette ranking and utility actions, copy/search output, and accepted/rejected outputs.
 
-`tools/msvc-compile-check.bat` configures a Visual Studio 2022 x64 build with warnings as errors and UTF-8 source/execution encoding. It builds the core, config tool, Win32 adapter, all test executables, and owner probe. `.github/workflows/terminal.yml` runs Ubuntu and matching `windows-2022` MSVC jobs. Compilation does not prove runtime integration.
+`tools/msvc-compile-check.bat` configures a Visual Studio 2022 x64 build with warnings as errors and UTF-8 source/execution encoding. It builds the core, config tool, Win32 adapters, all test executables, the owner probe, and the owner-driven agent provider probe (which is not added to CTest). `.github/workflows/terminal.yml` runs Ubuntu and matching `windows-2022` MSVC jobs. Compilation does not prove runtime integration.
 
-The [owner test checklist](OWNER-TEST.md) provides exact physical Windows 11 steps and expected results for Store/unpackaged Windows Terminal discovery, PowerShell/cmd/WSL launch, environment inheritance, paths containing semicolons and spaces, embedded-quote arguments, conhost fallback, project opening, recent history, read-only import, and opt-in timing output. It is explicitly unexecuted by the agent; no physical Windows result, Ctrl+C result, agent CLI result, or performance benchmark is claimed by headless tests. Future UI work must separately satisfy keyboard, screen-reader, DPI, contrast, reduced-motion, and focus behavior gates.
+The [owner test checklist](OWNER-TEST.md) provides exact physical Windows 11 steps and expected results for Store/unpackaged Windows Terminal discovery, PowerShell/cmd/WSL launch, environment inheritance, paths containing semicolons and spaces, embedded-quote arguments, conhost fallback, project opening, recent history, read-only import, opt-in timing output, scrollback/clipboard actions, and default-disabled/confirmed agent execution with a fake local provider. **Nothing in this change has run on Windows.** No physical Windows result, Ctrl+C result, real agent CLI/LFM result, clipboard result, or performance benchmark is claimed by Linux tests. Future UI work must separately satisfy keyboard, screen-reader, DPI, contrast, reduced-motion, and focus behavior gates.
 
 ## References
 

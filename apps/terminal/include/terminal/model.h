@@ -118,6 +118,7 @@ struct AgentProviderConfig {
 struct AgentHelperSettings {
     std::string selected_provider;
     std::vector<AgentProviderConfig> providers;
+    bool runner_enabled = false;
 };
 
 struct Configuration {

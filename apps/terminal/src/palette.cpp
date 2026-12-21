@@ -82,7 +82,17 @@ PaletteEntry session_entry(const Project& project, const Session& session)
 
 const char* to_string(PaletteAction action) noexcept
 {
-    return action == PaletteAction::open_project ? "open" : "launch";
+    switch (action) {
+    case PaletteAction::open_project:
+        return "open";
+    case PaletteAction::launch_session:
+        return "launch";
+    case PaletteAction::copy_last_output:
+        return "copy-last-output";
+    case PaletteAction::search_scrollback:
+        return "search-scrollback";
+    }
+    return "launch";
 }
 
 std::vector<PaletteEntry> palette_entries(const Configuration& configuration)
@@ -111,6 +121,8 @@ std::vector<PaletteEntry> palette_entries(const Configuration& configuration)
             add_session(project, session);
         }
     }
+    entries.push_back(PaletteEntry{ PaletteAction::copy_last_output, {}, {}, "Copy last output" });
+    entries.push_back(PaletteEntry{ PaletteAction::search_scrollback, {}, {}, "Search scrollback" });
     return entries;
 }
 

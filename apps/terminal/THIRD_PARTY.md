@@ -2,7 +2,7 @@
 
 ## Application
 
-Terminal core and its Win32 adapter are original project source. They contain no third-party source libraries and redistribute no Windows Terminal, WSL, conhost, compiler, CMake, or other binaries. Windows Terminal, WSL, and conhost are external Windows components invoked through documented interfaces; no upstream source is forked or copied.
+Terminal core, its Win32 adapters, and the agent provider probe are original project source. They contain no third-party source libraries and redistribute no Windows Terminal, WSL, conhost, agent provider, compiler, CMake, or other binaries. Windows components and agent providers are external software invoked through documented interfaces; no upstream source is forked or copied. The runner, scrollback actions, and probe add no dependencies.
 
 ## Optional external hosts (launched, never bundled)
 
