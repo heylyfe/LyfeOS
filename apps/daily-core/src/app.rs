@@ -3,13 +3,16 @@ use crate::calendar::{
     datetime_from_ms, Calendar, CalendarError, CalendarView, DayView, Event, EventTime, Frequency,
     Recurrence, RecurrenceRule,
 };
-use crate::clock::{Clock, ClockError, ClockNow, FiredKind, TimerStatus};
+use crate::clock::{
+    AlarmRepeat, Clock, ClockError, ClockNow, FiredKind, TimerStatus, FOCUS_TIMER_MS,
+};
 use crate::notes::{Note, Notes, NotesError};
 use crate::time::{self, TimeError};
 use crate::world_clock::WorldClocks;
 use chrono::{NaiveDate, NaiveDateTime};
 use chrono_tz::Tz;
 use notifications_core::{DeliveryBackend, Notifier};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -97,6 +100,10 @@ pub enum Command {
     AlarmAdd {
         label: String,
         when: String,
+    },
+    AlarmRepeat {
+        label: String,
+        repeat: AlarmRepeat,
     },
     AlarmCancel(u64),
     WorldAdd(String),
@@ -313,6 +320,11 @@ impl<B: DeliveryBackend> Daily<B> {
                 let at_unix_ms = time::parse_when(&when)?;
                 let id = self.update_clock(|clock| clock.add_alarm(&label, at_unix_ms, now))?;
                 Ok(Response::one(format!("alarm {id} set for {when}")))
+            }
+            Command::AlarmRepeat { label, repeat } => {
+                let id =
+                    self.update_clock(|clock| clock.add_repeating_alarm(&label, repeat, now))?;
+                Ok(Response::one(format!("repeating alarm {id} set")))
             }
             Command::AlarmCancel(id) => {
                 self.update_clock(|clock| clock.cancel_alarm(id))?;
@@ -587,7 +599,13 @@ impl<B: DeliveryBackend> Daily<B> {
                     "alarm {} @{} {}: {}",
                     alarm.id,
                     alarm.at_unix_ms,
-                    if alarm.fired { "fired" } else { "pending" },
+                    if alarm.repeat.is_some() {
+                        "repeating"
+                    } else if alarm.fired {
+                        "fired"
+                    } else {
+                        "pending"
+                    },
                     alarm.label
                 ));
             }
@@ -704,6 +722,14 @@ fn parse_timer(rest: &str) -> Option<Command> {
         .map(|(action, tail)| (action, tail.trim()))
         .unwrap_or((rest, ""));
     match action {
+        "pomodoro" | "focus" => Some(Command::TimerStart {
+            label: if tail.is_empty() {
+                "Pomodoro focus".to_owned()
+            } else {
+                tail.to_owned()
+            },
+            duration_ms: FOCUS_TIMER_MS,
+        }),
         "pause" | "resume" | "cancel" => {
             let id = parse_id(tail)?;
             match action {
@@ -743,6 +769,25 @@ fn parse_alarm(rest: &str) -> Option<Command> {
     if action == "cancel" {
         return Some(Command::AlarmCancel(parse_id(tail)?));
     }
+    if action == "repeat" {
+        let mut parts = tail.split_whitespace();
+        let minute_of_day = parse_local_minute(parts.next()?)?;
+        let weekdays = parse_weekdays(parts.next()?)?;
+        let timezone = parts.next()?.to_owned();
+        let label = parts.collect::<Vec<_>>().join(" ");
+        return Some(Command::AlarmRepeat {
+            label: if label.is_empty() {
+                "alarm".to_owned()
+            } else {
+                label
+            },
+            repeat: AlarmRepeat {
+                weekdays,
+                timezone,
+                minute_of_day,
+            },
+        });
+    }
     let (when, label) = if action == "add" {
         tail.split_once(char::is_whitespace)
             .map(|(when, label)| (when, label.trim()))
@@ -759,6 +804,38 @@ fn parse_alarm(rest: &str) -> Option<Command> {
         label: label.to_owned(),
         when: when.to_owned(),
     })
+}
+
+fn parse_local_minute(value: &str) -> Option<u32> {
+    let (hour, minute) = value.split_once(':')?;
+    let hour = hour.parse::<u32>().ok()?;
+    let minute = minute.parse::<u32>().ok()?;
+    if hour >= 24 || minute >= 60 {
+        return None;
+    }
+    Some(hour * 60 + minute)
+}
+
+fn parse_weekdays(value: &str) -> Option<BTreeSet<u8>> {
+    let mut days = BTreeSet::new();
+    for part in value.split(',') {
+        let day = match part.to_ascii_lowercase().as_str() {
+            "mon" | "monday" => 0,
+            "tue" | "tuesday" => 1,
+            "wed" | "wednesday" => 2,
+            "thu" | "thursday" => 3,
+            "fri" | "friday" => 4,
+            "sat" | "saturday" => 5,
+            "sun" | "sunday" => 6,
+            _ => return None,
+        };
+        days.insert(day);
+    }
+    if days.is_empty() {
+        None
+    } else {
+        Some(days)
+    }
 }
 
 fn parse_world(rest: &str) -> Option<Command> {
@@ -927,9 +1004,9 @@ pub fn help_lines() -> Vec<String> {
     [
         "calc <expression> | sci <expression>",
         "convert <length|mass|temperature|time|data|speed|volume> <value> <from> <to>",
-        "timer start <duration> [label] | timer pause|resume|cancel <id>",
+        "timer start <duration> [label] | timer pomodoro|focus [label] | timer pause|resume|cancel <id>",
         "stopwatch start|pause|reset | status | tick",
-        "alarm add <YYYY-MM-DDTHH:MM[:SS]|@unix-ms> [label] | alarm cancel <id>",
+        "alarm add <YYYY-MM-DDTHH:MM[:SS]|@unix-ms> [label] | alarm repeat <HH:MM> <Mon,Wed,Fri> <IANA-zone> [label] | alarm cancel <id>",
         "world list | world add|remove <IANA-zone>",
         "calendar today | calendar week <YYYY-MM-DD> | calendar month <YYYY-MM>",
         "event add <start> <end> <IANA-zone> <summary> | event repeat <uid> <DAILY|WEEKLY|MONTHLY|YEARLY> <interval>",

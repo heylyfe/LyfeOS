@@ -62,6 +62,7 @@ fn execute(
             | Command::StopwatchPause
             | Command::StopwatchReset
             | Command::AlarmAdd { .. }
+            | Command::AlarmRepeat { .. }
             | Command::AlarmCancel(_)
             | Command::WorldAdd(_)
             | Command::WorldRemove(_)
@@ -78,9 +79,9 @@ fn execute(
 
 fn help_lines() -> Vec<String> {
     [
-        "timer start <duration> [label] | timer pause|resume|cancel <id>",
+        "timer start <duration> [label] | timer pomodoro|focus [label] | timer pause|resume|cancel <id>",
         "stopwatch start|pause|reset",
-        "alarm add <YYYY-MM-DDTHH:MM[:SS]|@unix-ms> [label] | alarm cancel <id>",
+        "alarm add <YYYY-MM-DDTHH:MM[:SS]|@unix-ms> [label] | alarm repeat <HH:MM> <Mon,Wed,Fri> <IANA-zone> [label] | alarm cancel <id>",
         "world list | world add|remove <IANA-zone>",
         "status | tick",
     ]

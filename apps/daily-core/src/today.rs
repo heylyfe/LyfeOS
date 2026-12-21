@@ -58,7 +58,13 @@ pub fn today(config: &Config, now: ClockNow, timezone: Tz) -> Result<Vec<TodayEn
             subtitle: format!(
                 "Alarm · {} · {}",
                 local.format("%Y-%m-%d %H:%M %Z"),
-                if alarm.fired { "fired" } else { "pending" }
+                if alarm.repeat.is_some() {
+                    "repeating"
+                } else if alarm.fired {
+                    "fired"
+                } else {
+                    "pending"
+                }
             ),
             kind: TodayEntryKind::Alarm,
             start_unix_ms: alarm.at_unix_ms as i64,

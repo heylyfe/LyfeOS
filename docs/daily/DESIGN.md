@@ -35,9 +35,9 @@ The Win32 front-end keeps the five-column keypad, 25 Standard keys and ten Scien
 
 ## 3. Clock
 
-Existing absolute-deadline timers, one stopwatch, and one-shot alarms are unchanged. `world_clock.rs` adds a strict, bounded JSON store with at most 16 IANA zones. Defaults are UTC, Asia/Tokyo, and America/New_York. Zone offsets come from `chrono-tz`; no network time service is used.
+Existing absolute-deadline timers, one stopwatch, and one-shot alarms are unchanged. `timer pomodoro`/`timer focus` starts one 25-minute timer with no automatic break cycle. Repeating alarms add an optional record with chosen weekdays, local minute, and IANA zone to the same alarm store; one-shot records omit it. Successful repeats advance to the next valid local occurrence, skipping spring-forward gaps and choosing the earlier fall-back instant. Missed repeats produce at most one catch-up notification before advancing, and occurrence-specific dedup keys prevent suppression of later occurrences. `world_clock.rs` adds a strict, bounded JSON store with at most 16 IANA zones. Defaults are UTC, Asia/Tokyo, and America/New_York. Zone offsets come from `chrono-tz`; no network time service is used.
 
-The window exposes quick actions and the full command syntax. Status is the default active view; choosing World clocks moves the non-overlapping shiori to that view. It refreshes functional status once per second only while open. `Daily::tick_clock` delivers only timers/alarms through `notifications-core`; it does not tick calendar reminders. Nothing fires while Clock is closed. Overdue unfinished items are submitted on the next launch, and the existing crash-window duplicate limitation remains.
+The window exposes quick actions, Focus 25m, a Repeat alarm command template, and the full command syntax. Status is the default active view; choosing World clocks moves the non-overlapping shiori to that view. It refreshes functional status once per second only while open. `Daily::tick_clock` delivers only timers/alarms through `notifications-core`; it does not tick calendar reminders. Nothing fires while Clock is closed. Overdue unfinished items are submitted on the next launch, and the existing crash-window duplicate limitation remains.
 
 ## 4. Notes
 
