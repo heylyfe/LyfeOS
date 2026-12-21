@@ -3,14 +3,22 @@
 `vibe/main` is `main` plus all the draft PRs and feature branches from the vibe work, combined with normal merge commits so that everything builds and tests together. Created 2026-12-20 at Marie's request.
 
 - `main` is untouched. Nothing was pushed to, merged into or changed on `main`.
-- The original PRs (#9, #13 to #115, except #76) are still open drafts, unchanged. `vibe/main` only reads their branches.
+- The original PRs (#9, #13 to #123, except #76) are still open drafts, unchanged. `vibe/main` only reads their branches.
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
-## Status of every open PR (twenty-fourth pass, 2026-12-21, vibe/main at `a81fc82` + docs)
+## Status of every open PR (twenty-fifth pass, 2026-12-21, vibe/main at `25dcc6f` + docs)
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
+| #123 | Security review: safety gaps in Echo, JARVIS and the notes vault | `9398aa7` | Yes (twenty-fifth pass). Browsers can't connect to Echo; risky names, Return and Space ask first in Background and Drive; on-screen names stay off Mistral by default. |
+| #122 | Shared native UI kit and motion | `748b1cd` | Yes (twenty-fifth pass). New drawing helpers in `design-tokens`; no app uses them yet. |
+| #121 | Desktop Agent: streaming planner | `586a73b` | Yes (twenty-fifth pass; the PR branch itself was rebuilt on top of #123) |
+| #120 | Desktop Agent phase 6: instant commands, macros and local history | `00ecf8e` | Yes (twenty-fifth pass; the PR branch itself was rebuilt on top of #123 and #121). Macros are plain JSON on the PC and can hold typed text. |
+| #119 | Daily follow-ups | `6d9876d` | Yes (twenty-fifth pass) |
+| #118 | Media: library, quick edit and subtitles | `8429b6e` | Yes (twenty-fifth pass; one Windows lint fixed on vibe/main) |
+| #117 | Echo acting indicator (pill and outline) | `102f10a` | Yes (twenty-fifth pass) |
+| #116 | JARVIS vault memory and morning brief | `500bc49` | Yes (twenty-fifth pass). Memory writes always ask, even in Full Access. |
 | #115 | JARVIS host: Desktop Agent voice tool always confirms (my fix) | `a31071a` | Yes (twenty-fourth pass) |
 | #114 | Desktop Agent phases 4 and 5: vision fallback and voice tasks | `ea72c49` | Yes (twenty-fourth pass). Screenshots off by default and only to a loopback vision endpoint; voice always Guide mode. |
 | #113 | JARVIS: hand screen tasks to Echo in Guide mode | `c602b12` | Yes (twenty-third pass). Always confirms (even with Full Access), always sends `mode: guide`, never starts Echo or changes Drive by itself. |
@@ -251,6 +259,10 @@ Checked locally only, as described in [TEST-REPORT.md](TEST-REPORT.md): tests wi
 | 62 | PR #54 | `claude/project-thread-ln9gz0` | `b9e0b72` | `4465edc` | Workspaces round 2 (43 tests) |
 | 63 | PR #57 | `claude/project-thread-2ya4zf-hosts` | `0045ab6` | `73addc7` | Terminal WezTerm/Alacritty hosts and command palette (7 CTest suites) |
 | 64 | PR #58 | `claude/project-thread-i4q6vq-local-checks` | `6a20379` | `d150ab0` | `scripts/local-checks.sh`, `deny.toml`, `tests/cross-crate-smoke` (28th crate in CRATES), `docs/TEST-REPORT.md` |
+
+Twenty-fifth pass (2026-12-21, no CI): eight draft PRs merged. #116 JARVIS vault memory and morning brief (`500bc49`), #117 Echo acting indicator (`102f10a`), #118 Media library, quick edit and subtitles (`8429b6e`), #119 Daily follow-ups (`6d9876d`) and #122 shared UI kit (`748b1cd`) merged without conflicts. Then the overlapping Echo PRs, in the order the security review asked for: #123 (`9398aa7`), #121 streaming planner (`586a73b`), #120 instant commands, macros and history (`00ecf8e`). Their first heads (`3cb93ef`, `d12e207`) conflicted with #117, #123 and each other; the security thread resolved that on the PR branches, so all three merged cleanly here. How they fit together: the session first asks the planner for a `local_directive` (instant command or macro replay, no model); only model replies stream. Every line, local or streamed, goes through `drive_queue` and its per-task gate, and a refusal wins over a macro's own confirm. Mistral's streaming path hides on-screen text like the normal one.
+
+Direct fixes on vibe/main: lock files refreshed for JARVIS's and `design-tokens`' new dependencies, and one lint each in Media (`div_ceil`) and `design-tokens` (`motion.rs`). Local checks: Desktop Agent 84 tests (session and security tests 60 of 60 runs each), JARVIS 168, JARVIS host 39, Vault MCP 25, Notepad 177, Media 43, daily-core 68, design-tokens 39, cross-crate smoke 1. Every crate that changed or depends on a changed one was checked; only the known failures remain. Nothing ran on Windows. Only #76 stays out (superseded by #78).
 
 Twenty-fourth pass (2026-12-21, no CI): #114 Desktop Agent phases 4 and 5 (`ea72c49`) merged without conflicts. Checked in the code: `send_screenshots` defaults to `false`; with a vision endpoint configured, the primary planner stays text-only unless `primary_send_screenshots` is also set; the vision URL must pass the same loopback-only check as the local planner. The voice path always sends `mode: "guide"` to the existing control port, and the host's `desktop_agent` tool needs Core confirmation. That tool used `ActionClass::Launch`, which Core stops confirming once Full Access is on (latent: the host does not wire Full Access yet), so my PR #115 switches it to #113's always-confirm `ActionClass::Echo`, with a unit test. Local checks: Desktop Agent 39, JARVIS host 38, pill 23, JARVIS 156; clippy, fmt (except JARVIS's known diffs), GNU, deny and audit pass. New limits: jarvis-host now links `desktop-agent` and so `ureq`/rustls/`ring`, so its MSVC check can't run here either (follow-up idea: put Desktop Agent's HTTP planners behind a feature so the host only gets the control client); `jarvis-host/tests/desktop_risky.rs` fails about 1 run in 20 at `brain.join()` with `"peer gone"` after all its safety assertions (in-memory session treats a client drop at shutdown as an error). Only #76 stays out.
 
