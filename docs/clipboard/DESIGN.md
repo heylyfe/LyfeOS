@@ -78,7 +78,7 @@ The popup has `Pinned` and `History` sections. The first nine visible pins recei
 
 ### Popup theme model
 
-The popup embeds a byte-for-byte snapshot of PR #18's canonical `crates/design-tokens/design-tokens.json`; `apps/clipboard/tokens/PROVENANCE.md` records the commit, Git blob, and SHA-256. PR #18 has no root Cargo workspace, so a path or Git dependency on its subdirectory crate would not resolve cleanly for this standalone crate. The reviewed snapshot keeps builds offline and prevents a mutable open PR from changing the UI silently. No theme data is downloaded at runtime.
+The popup reads `design_tokens::EMBEDDED_JSON` through the shared `design-tokens` path dependency. The old PR #18 snapshot and its provenance file are removed, so theme updates have one canonical source and no theme data is downloaded at runtime. The shared crate currently has no licence metadata; Clipboard's licence validator is blocked until the owner resolves that separately, and no terms are inferred here.
 
 `theme.rs` resolves canonical aliases and maps light, dark, and high-contrast colors, spacing, radii, and typography sizes into actual `egui::Style` values. The default is System with a light fallback; manual System/Light/Dark/High contrast overrides are session-local. Canonical font stacks are retained as data, but no font files are supplied, so egui proportional/monospace families are used at the exact token sizes.
 

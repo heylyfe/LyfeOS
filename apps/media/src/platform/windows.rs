@@ -9,6 +9,7 @@ pub use backend::WindowsMediaBackend;
 use crate::{
     icon_rgba, MediaError, MediaKind, MediaSession, PlaybackStatus, PositionStore, Result, Theme,
 };
+use design_tokens::ui::colorref;
 use dib::Dib;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -157,7 +158,7 @@ pub fn run(initial_path: Option<PathBuf>) -> Result<()> {
             None,
         )
         .map_err(|error| os("status window creation", error))?;
-        let status_brush = Brush(CreateSolidBrush(COLORREF(Theme::colorref(theme.surface))));
+        let status_brush = Brush(CreateSolidBrush(COLORREF(colorref(theme.surface))));
         let icon = Dib::from_rgba(64, 64, &icon_rgba(64, theme), theme)?;
         let host = Box::new(Host {
             hwnd,
@@ -651,7 +652,7 @@ impl Host {
         self.theme = system_theme();
         self.session.backend_mut().set_theme(self.theme);
         self.status_brush =
-            Brush(unsafe { CreateSolidBrush(COLORREF(Theme::colorref(self.theme.surface))) });
+            Brush(unsafe { CreateSolidBrush(COLORREF(colorref(self.theme.surface))) });
         let result = Dib::from_rgba(64, 64, &icon_rgba(64, self.theme), self.theme)
             .map(|icon| self.icon = icon)
             .map_err(MediaError::from);
@@ -858,7 +859,7 @@ impl Host {
             right: width,
             bottom: (surface_height + 2).min(height),
         };
-        fill(hdc, &accent, self.theme.sky);
+        fill(hdc, &accent, self.theme.accent);
     }
 }
 
@@ -954,7 +955,7 @@ unsafe fn dispatch(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> 
         WM_CTLCOLORSTATIC if lparam.0 == host.status_window.0 as isize => {
             let hdc = HDC(wparam.0 as *mut c_void);
             SetBkMode(hdc, TRANSPARENT);
-            SetTextColor(hdc, COLORREF(Theme::colorref(host.theme.muted)));
+            SetTextColor(hdc, COLORREF(colorref(host.theme.text_muted)));
             LRESULT(host.status_brush.0 .0 as isize)
         }
         message if message == WM_SYSCOLORCHANGE || message == WM_SETTINGCHANGE => {
@@ -1116,7 +1117,7 @@ fn draw_dib(
 }
 
 fn fill(hdc: windows::Win32::Graphics::Gdi::HDC, rectangle: &RECT, color: design_tokens::Rgb) {
-    let brush = Brush(unsafe { CreateSolidBrush(COLORREF(Theme::colorref(color))) });
+    let brush = Brush(unsafe { CreateSolidBrush(COLORREF(colorref(color))) });
     unsafe { FillRect(hdc, rectangle, brush.0) };
 }
 
@@ -1130,7 +1131,7 @@ fn draw_text(
     let mut wide: Vec<u16> = text.encode_utf16().collect();
     unsafe {
         SetBkMode(hdc, TRANSPARENT);
-        SetTextColor(hdc, COLORREF(Theme::colorref(color)));
+        SetTextColor(hdc, COLORREF(colorref(color)));
         DrawTextW(hdc, &mut wide, rectangle, format);
     }
 }

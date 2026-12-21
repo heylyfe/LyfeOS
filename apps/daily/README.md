@@ -11,7 +11,7 @@ cargo build --locked --release
 .\target\release\daily.exe
 ```
 
-The solid window has Calculator, Clock, Calendar, Notes, and Run buttons, a command field, a Markdown editor, and an output pane. `help` lists commands. Calendar month/week views are text agenda views in this interim shell, not a graphical grid.
+The solid window has Calculator, Clock, Calendar, Notes, and Run buttons, a command field, a Markdown editor, and an output pane. Buttons are owner-drawn with `UiTheme::dark()`: raised surface fill, 8 px radius, border colour, accent Run fill/text, a shiori on the active mode, and a 2 px focus ring at 96 DPI, scaled with `Metrics`. `help` lists commands. Calendar month/week views are text agenda views in this interim shell, not a graphical grid.
 
 ```text
 calc 0.1 + 0.2
@@ -64,3 +64,9 @@ Launcher's optional `daily-adapter` feature supplies today's events and alarms t
 - No Python, cloud, telemetry, admin features, registry writes, default-app changes, or binaries in Git.
 
 Exact dependencies and upstream revisions are in [SBOM.md](SBOM.md).
+
+## Verification
+
+- `cargo test --locked --all-targets`: 46 tests passed on Linux.
+- `cargo check --locked --all-targets --target x86_64-pc-windows-msvc` and strict Clippy for that target passed as cross-checks.
+- **Nothing ran on Windows.** Owner-draw painting, focus visibility, fonts, and DPI still require the owner test.

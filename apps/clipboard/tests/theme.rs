@@ -21,6 +21,7 @@ fn assert_contrast(foreground: Rgb, background: Rgb, minimum: f64, usage: &str) 
 
 #[test]
 fn canonical_json_loads_themes_aliases_and_zero_motion() {
+    assert_eq!(CANONICAL_JSON, design_tokens::EMBEDDED_JSON);
     let tokens = TokenSet::from_json(CANONICAL_JSON).unwrap();
     assert_eq!(tokens.version().unwrap(), "0.1.0");
     let mut theme_names = tokens.theme_names();

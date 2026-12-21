@@ -8,12 +8,7 @@ use std::error::Error;
 use std::fmt::{Display, Formatter};
 use std::sync::OnceLock;
 
-pub const CANONICAL_JSON: &str = include_str!("../tokens/design-tokens.json");
-pub const TOKEN_SOURCE_PR: u16 = 18;
-pub const TOKEN_SOURCE_COMMIT: &str = "af1105cef96996c75ed9f2e6cdee05fbd063550f";
-pub const TOKEN_SOURCE_BLOB_SHA: &str = "74f4cf38ce3eecea4aa35f3961a4a1ddc6debc82";
-pub const TOKEN_SOURCE_SHA256: &str =
-    "5c510a57f051a670a9eacaa64087fbf5397f18e25d6b8bf4898ce0a20afd2a36";
+pub const CANONICAL_JSON: &str = design_tokens::EMBEDDED_JSON;
 const MAX_RESOLUTION_DEPTH: usize = 16;
 
 #[derive(Debug)]

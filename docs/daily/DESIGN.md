@@ -120,7 +120,7 @@ Activation keeps Launcher's existing safety model: `ShellExecuteW("open", <Daily
 
 ## 8. Win32 and visual design
 
-Daily retains solid design-token surfaces, standard controls, keyboard focus, per-monitor DPI layout, and no glass, blur, shader, or continuous animation. A Calendar button exposes today/month/week agenda commands in the output pane. Launcher adds original calendar and alarm icons to its existing solid icon set; both result types also have text labels and kind labels.
+Daily retains solid design-token surfaces, standard input controls, per-monitor DPI layout, and no glass, blur, shader, or continuous animation. Calculator, Clock, Calendar, Notes, and Run use `BS_OWNERDRAW`/`WM_DRAWITEM` with `UiTheme::dark()`: raised surface fill, 8 px radius, border colour, accent Run fill/text, a shiori on the active mode, and a 2 px focus ring at 96 DPI, scaled with `Metrics`. Daily intentionally remains dark when Windows high contrast is enabled; that mismatch requires owner review. A Calendar button exposes today/month/week agenda commands in the output pane. Launcher adds original calendar and alarm icons to its existing solid icon set; both result types also have text labels and kind labels.
 
 Not implemented or verified: a graphical month grid, event editing form, toast activation, Narrator announcements, IME behavior, focus appearance, 100/200% DPI inspection, high-contrast transitions, reduced-motion inspection, screenshots, and measured CPU/working set. These remain owner-test items.
 
