@@ -164,7 +164,7 @@ cargo test --locked --manifest-path apps/automation/Cargo.toml --features test-w
 Expected:
 
 - Resource Engine passes 18 tests, including two network-adapter tests. Adapter reads do not increase the fake probe call count, and unknown/stale states remain unknown.
-- Automation passes 37 tests on the standard runner, including three network-trigger tests; any pre-existing owner-only test remains ignored rather than being forced. Events are limited to `entered-unstable`, `entered-bad`, and `recovered-good`, and reading a trigger does not increase the fake probe call count.
+- Automation passes 51 tests with `test-workers,network-trigger` on the standard runner, including three network-trigger tests; any pre-existing owner-only test remains ignored rather than being forced. Events are limited to `entered-unstable`, `entered-bad`, and `recovered-good`, and reading a trigger does not increase the fake probe call count.
 - The new network tests send no ICMP or DNS traffic and execute no automation action. Pre-existing worker tests retain their temporary-file/process boundaries. A `UserTrigger` remains plan data subject to dry run and explicit approval.
 
 ### 5.2 Run explicit live target checks
@@ -258,7 +258,7 @@ Automated MSVC checks (53 tests, fmt, Clippy, examples): NOT RUN
 Six inspector scenarios plus synthetic insights and three gaming fakes: NOT RUN
 Synthetic history good/unstable/bad/unknown queries and Monitor lines: NOT RUN
 Resource Engine adapter tests (18 expected): NOT RUN
-Automation tests (37 expected on standard runner, three network-trigger tests): NOT RUN
+Automation tests (51 expected with test-workers,network-trigger; three network-trigger tests): NOT RUN
 Gaming target/resolved target and observed_at intervals: NOT RUN
 Gaming states/reasons, timeouts versus errors, and actual load observations: NOT RUN
 Live history opt-in append/query, redaction, and cleanup: NOT RUN
