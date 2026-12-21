@@ -7,4 +7,4 @@ Windows 11 enhancement suite; standalone apps first. Functional names only, no c
 
 ## Owner PC validation
 
-**Nothing ran on Windows for the Clipboard and Archive polish task.** The agent tested on Linux only. The [owner PC runbook](docs/OWNER-PC-CLIPBOARD-ARCHIVE.md) contains the manual Windows build and daily-use checks.
+**Nothing ran on Windows for the Clipboard/Archive polish or the Clipboard Notepad follow-ups.** The agent tested on Linux only. Manual Windows runbooks: [Clipboard config and Notepad vault](docs/OWNER-PC-CLIPBOARD-NOTEPAD.md) and [Clipboard/Archive polish](docs/OWNER-PC-CLIPBOARD-ARCHIVE.md).

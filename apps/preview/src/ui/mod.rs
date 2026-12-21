@@ -4,7 +4,7 @@ mod view;
 use crate::explorer::{ExplorerEnvelope, ExplorerRequest, PreviewEnvelope, PreviewEvent};
 use crate::{
     parse_explorer_message, render_path_page_cancellable, FileIdentity, NavigationDirection,
-    Preview, PreviewOptions, ProcessRenderer, RenderCancellation,
+    Preview, PreviewError, PreviewOptions, ProcessRenderer, RenderCancellation,
 };
 use eframe::egui;
 use std::path::Path;
@@ -60,7 +60,7 @@ struct RenderOutcome {
     generation: u64,
     file: FileIdentity,
     page: usize,
-    result: Result<Preview, String>,
+    result: Result<Preview, PreviewError>,
 }
 
 impl PreviewApp {
@@ -207,7 +207,7 @@ impl PreviewApp {
                     .is_some_and(|pending| pending.generation == generation)
                 {
                     self.pending = None;
-                    self.status = Some(concise(&message));
+                    self.status = Some(status_for_message(&message));
                 } else if self
                     .loading
                     .as_ref()
@@ -215,7 +215,7 @@ impl PreviewApp {
                 {
                     self.cancel_load();
                     self.preview = None;
-                    self.status = Some(concise(&message));
+                    self.status = Some(status_for_message(&message));
                 } else {
                     self.status = Some("Stale Explorer error response discarded".to_string());
                 }
@@ -307,6 +307,10 @@ impl PreviewApp {
         }
         self.loading = None;
         match outcome.result {
+            Ok(Preview::Unsupported(preview)) => {
+                self.preview = None;
+                self.status = Some(unsupported_message(&preview.reason));
+            }
             Ok(preview) => match UiPreview::new(ctx, outcome.generation, preview) {
                 Ok(preview) => {
                     self.page = outcome.page;
@@ -320,7 +324,7 @@ impl PreviewApp {
             },
             Err(error) => {
                 self.preview = None;
-                self.status = Some(concise(&error));
+                self.status = Some(status_for_error(&error));
             }
         }
     }
@@ -699,18 +703,78 @@ fn render_identity(
     page: u32,
     options: &PreviewOptions,
     cancellation: &RenderCancellation,
-) -> Result<Preview, String> {
+) -> Result<Preview, PreviewError> {
     match file.matches_current_file() {
         Ok(true) => {}
-        Ok(false) => return Err("File identity changed before preview".to_string()),
-        Err(error) => return Err(error.to_string()),
+        Ok(false) => {
+            return Err(PreviewError::InvalidData(
+                "File identity changed before preview".to_string(),
+            ));
+        }
+        Err(error) => return Err(error),
     }
-    let result = render_path_page_cancellable(renderer, &file.path, page, options, cancellation)
-        .map_err(|error| error.to_string());
+    let result = render_path_page_cancellable(renderer, &file.path, page, options, cancellation);
     match file.matches_current_file() {
         Ok(true) => result,
-        Ok(false) => Err("File identity changed during preview".to_string()),
-        Err(error) => Err(error.to_string()),
+        Ok(false) => Err(PreviewError::InvalidData(
+            "File identity changed during preview".to_string(),
+        )),
+        Err(error) => Err(error),
+    }
+}
+
+fn too_large_message(detail: &str) -> String {
+    format!(
+        "File too large or over a safety limit\n{}\nChoose a smaller file. Nothing was opened, extracted, or executed.",
+        concise(detail)
+    )
+}
+
+fn blocked_message(detail: &str) -> String {
+    format!(
+        "Preview blocked by the sandbox\n{}\nThe file was not opened, extracted, or executed.",
+        concise(detail)
+    )
+}
+
+fn unsupported_message(detail: &str) -> String {
+    format!(
+        "Unsupported file type\n{}\nChoose a supported file type. Nothing was opened, extracted, or executed.",
+        concise(detail)
+    )
+}
+
+fn is_blocked_input(message: &str) -> bool {
+    message.contains("regular file") || message.contains("blocked by policy")
+}
+
+fn status_for_message(message: &str) -> String {
+    if message.starts_with("input exceeds the ") || message.starts_with("preview limit exceeded:") {
+        too_large_message(message)
+    } else if message.starts_with("unsupported preview format:") {
+        unsupported_message(message)
+    } else if message.starts_with("sandbox unavailable:")
+        || message.starts_with("blocked")
+        || is_blocked_input(message)
+    {
+        blocked_message(message)
+    } else {
+        concise(message)
+    }
+}
+
+fn status_for_error(error: &PreviewError) -> String {
+    match error {
+        PreviewError::InputTooLarge { .. } | PreviewError::LimitExceeded(_) => {
+            too_large_message(&error.to_string())
+        }
+        PreviewError::UnsupportedFormat(_) => unsupported_message(&error.to_string()),
+        PreviewError::SandboxUnavailable(_) => blocked_message(&error.to_string()),
+        PreviewError::InvalidData(message) if is_blocked_input(message) => {
+            blocked_message(&error.to_string())
+        }
+        PreviewError::Worker(message) => status_for_message(message),
+        _ => concise(&error.to_string()),
     }
 }
 
@@ -731,7 +795,7 @@ fn concise(message: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{PreviewEvent, TextPreview};
+    use crate::{PreviewEvent, TextPreview, UnsupportedPreview};
     use eframe::egui::{Event, Key, Modifiers, RawInput};
 
     fn app() -> (PreviewApp, Sender<String>, Receiver<PreviewEnvelope>) {
@@ -739,6 +803,35 @@ mod tests {
         let (outgoing, outgoing_receiver) = channel();
         let app = PreviewApp::new("/nonexistent/preview-worker", incoming, outgoing).unwrap();
         (app, incoming_sender, outgoing_receiver)
+    }
+
+    fn apply_result(
+        app: &mut PreviewApp,
+        ctx: &egui::Context,
+        result: Result<Preview, PreviewError>,
+    ) {
+        let file = FileIdentity {
+            path: "/tmp/a.txt".into(),
+            size: 1,
+            modified_unix_ms: 1,
+        };
+        app.current_file = Some(file.clone());
+        app.generation = 1;
+        app.loading = Some(LoadState {
+            generation: 1,
+            file: file.clone(),
+            page: 0,
+            cancellation: RenderCancellation::default(),
+        });
+        app.render_sender
+            .send(RenderOutcome {
+                generation: 1,
+                file,
+                page: 0,
+                result,
+            })
+            .unwrap();
+        app.poll(ctx);
     }
 
     fn key(ctx: &egui::Context, key: Key, app: &mut PreviewApp) {
@@ -887,6 +980,74 @@ mod tests {
     }
 
     #[test]
+    fn too_large_files_have_a_clear_fallback() {
+        let (mut app, _incoming, _outgoing) = app();
+        let ctx = egui::Context::default();
+        apply_result(
+            &mut app,
+            &ctx,
+            Err(PreviewError::InputTooLarge { limit: 3 }),
+        );
+        let status = app.status().unwrap();
+        assert!(status.starts_with("File too large or over a safety limit\n"));
+        assert!(status.contains("input exceeds the 3-byte limit"));
+        assert!(status.contains("Nothing was opened, extracted, or executed."));
+        assert!(app.preview_format().is_none());
+
+        let worker_status = status_for_error(&PreviewError::Worker(
+            "input exceeds the 4-byte limit".to_string(),
+        ));
+        assert!(worker_status.starts_with("File too large or over a safety limit\n"));
+    }
+
+    #[test]
+    fn blocked_files_have_a_clear_fallback() {
+        let (mut app, _incoming, _outgoing) = app();
+        let ctx = egui::Context::default();
+        apply_result(
+            &mut app,
+            &ctx,
+            Err(PreviewError::SandboxUnavailable(
+                "worker policy denied launch".to_string(),
+            )),
+        );
+        let status = app.status().unwrap();
+        assert!(status.starts_with("Preview blocked by the sandbox\n"));
+        assert!(status.contains("sandbox unavailable: worker policy denied launch"));
+        assert!(status.contains("The file was not opened, extracted, or executed."));
+        assert!(app.preview_format().is_none());
+
+        let input_status = status_for_error(&PreviewError::InvalidData(
+            "preview input must be a regular file".to_string(),
+        ));
+        assert!(input_status.starts_with("Preview blocked by the sandbox\n"));
+    }
+
+    #[test]
+    fn unsupported_files_have_a_clear_fallback() {
+        let (mut app, _incoming, _outgoing) = app();
+        let ctx = egui::Context::default();
+        apply_result(
+            &mut app,
+            &ctx,
+            Ok(Preview::Unsupported(UnsupportedPreview {
+                reason: "unknown extension".to_string(),
+            })),
+        );
+        let status = app.status().unwrap();
+        assert!(status.starts_with("Unsupported file type\n"));
+        assert!(status.contains("unknown extension"));
+        assert!(status.contains("Choose a supported file type."));
+        assert!(status.contains("Nothing was opened, extracted, or executed."));
+        assert!(app.preview_format().is_none());
+
+        let worker_status = status_for_error(&PreviewError::Worker(
+            "unsupported preview format: xyz".to_string(),
+        ));
+        assert!(worker_status.starts_with("Unsupported file type\n"));
+    }
+
+    #[test]
     fn worker_errors_use_the_fallback_state() {
         let (mut app, _incoming, _outgoing) = app();
         let ctx = egui::Context::default();
@@ -908,7 +1069,7 @@ mod tests {
                 generation: 1,
                 file,
                 page: 0,
-                result: Err("worker wall-clock deadline exceeded".to_string()),
+                result: Err(PreviewError::WorkerTimeout),
             })
             .unwrap();
         app.poll(&ctx);

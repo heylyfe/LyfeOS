@@ -72,6 +72,7 @@ fn print_snapshot(label: &str, snapshot: &Snapshot) {
         snapshot.connectivity.has_local_connectivity()
     );
     println!("dns={:?}", snapshot.dns);
+    println!("metered={:?}", snapshot.metered);
     for issue in &snapshot.issues {
         println!(
             "issue adapter={:?} operation={} status={} message={}",

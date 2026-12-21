@@ -1,12 +1,16 @@
+mod common;
+
 use std::{
     env,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
+use common::TestDir;
 use jarvis_core::{
     CancelToken, CoreError, IntentSchemaMode, JarvisCore, LlamaServerConfig, LlamaServerProvider,
-    ModelProvider, ModelRequest, ModelRole, ModelSpec, ResourceUsage, Result, RouteSource,
+    MemoryStore, ModelProvider, ModelRequest, ModelRole, ModelSpec, ResourceUsage, Result,
+    RouteSource,
 };
 
 fn required_path(name: &str) -> Result<PathBuf> {
@@ -290,13 +294,23 @@ fn real_cpu_core_escalation_timeout_and_unload() -> Result<()> {
         matches!(&error, CoreError::Timeout(_)),
         "timeout probe returned an unexpected error: {error}"
     );
+    let timeout_wall = timeout_started.elapsed();
+    let timeout_message = error.to_string();
+    assert!(
+        timeout_message.contains("exceeded 250 ms"),
+        "timeout message was not clear: {timeout_message}"
+    );
+    assert!(
+        timeout_wall < Duration::from_secs(5),
+        "timeout probe took too long: {timeout_wall:?}"
+    );
     assert!(!provider.is_loaded());
     assert!(!provider.needs_cleanup());
     assert!(provider.cleanup_error().is_none());
     assert_eq!(provider.usage().resident_bytes, Some(0));
     println!(
         "real_timeout_cleanup: wall_ms={:.3} error={error} is_loaded={} needs_cleanup={} usage={:?}",
-        timeout_started.elapsed().as_secs_f64() * 1000.0,
+        timeout_wall.as_secs_f64() * 1000.0,
         provider.is_loaded(),
         provider.needs_cleanup(),
         provider.usage()
@@ -304,5 +318,72 @@ fn real_cpu_core_escalation_timeout_and_unload() -> Result<()> {
     println!("real_timeout_telemetry: {:?}", provider.telemetry());
     provider.unload(&cancel)?;
     println!("real_timeout_unload: usage={:?}", provider.usage());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires explicit real llama-server, GGUF, and key-file environment"]
+fn real_cpu_three_turn_memory_recall() -> Result<()> {
+    let server = required_path("JARVIS_TEST_LLAMA_SERVER")?;
+    let model = required_path("JARVIS_TEST_LLAMA_MODEL")?;
+    let key_file = required_path("JARVIS_TEST_API_KEY_FILE")?;
+    let memory_port = port("JARVIS_TEST_MEMORY_PORT", 9943)?;
+    let model_bytes = std::fs::metadata(&model)
+        .map_err(|error| CoreError::InvalidInput(format!("Cannot inspect GGUF: {error}")))?
+        .len();
+    let directory = TestDir::new("real-memory");
+    let store = MemoryStore::open(directory.path().join("memory.json"))?;
+    let mut builder = JarvisCore::builder().with_memory_store(store);
+    builder.register_model(
+        spec("memory", ModelRole::Core, model_bytes),
+        Box::new(LlamaServerProvider::new(config(
+            &server,
+            &model,
+            &key_file,
+            memory_port,
+        )?)),
+    )?;
+    builder.set_core_model("memory")?;
+    let mut core = builder.build()?;
+    let tool_names = core
+        .tool_availability()
+        .into_iter()
+        .map(|tool| tool.definition.name)
+        .collect::<Vec<_>>();
+    for name in tool_names {
+        core.tools_mut().policy_mut().deny_tool(&name);
+    }
+
+    let cancel = CancelToken::new();
+    // Since PR #81, memory writes are proposed and need an explicit confirm.
+    let pending = core.remember("My favorite color is teal", &cancel)?;
+    core.confirm(pending.id(), &cancel)?;
+    let entry = core.memory().expect("memory store").entries()[0].clone();
+    assert_eq!(entry.id, 1);
+    println!("memory_turn=1 operation=remember response={:?}", entry.text);
+
+    let second = core.handle_text("What is two plus two?", &cancel)?;
+    assert_eq!(second.route, RouteSource::Model);
+    println!("memory_turn=2 response={:?}", second.response);
+
+    let third = core.handle_text("What is my favorite color?", &cancel)?;
+    assert_eq!(third.route, RouteSource::Model);
+    assert!(
+        third.response.to_lowercase().contains("teal"),
+        "turn 3 did not recall the turn-1 fact: {:?}",
+        third.response
+    );
+    assert_eq!(core.models().load_count("memory"), 1);
+    assert_eq!(core.status().memory_entries, 1);
+    println!(
+        "memory_turn=3 response={:?} primary_loads={}",
+        third.response,
+        core.models().load_count("memory")
+    );
+    print_core_metrics("memory_turn_3", &core, "memory");
+
+    let unloaded = core.emergency_stop(&CancelToken::new())?;
+    assert_eq!(unloaded, vec!["memory"]);
+    assert!(core.status().loaded_models.is_empty());
     Ok(())
 }

@@ -2,9 +2,9 @@
 
 ## Decision
 
-Use a small, clean-room, per-file content-defined chunker (`updater-cdc-v1`) with SHA-256 chunk descriptors and a signed delta sidecar. Reuse unchanged files and identical old chunks, download only missing ranges, and use the existing verified full-file download when missing ranges cost at least the whole file or chunk download/assembly fails. The embedding caller must select the full release when a sidecar is absent or fails verification; no high-level sidecar-fetch fallback is implemented yet. Do not import any of the researched projects in this change.
+Use a small, clean-room, per-file content-defined chunker (`updater-cdc-v1`) with SHA-256 chunk descriptors and a signed delta sidecar. Reuse unchanged files and identical old chunks, download only missing ranges, and use the existing verified full-file download when missing ranges cost at least the whole file or chunk download/assembly fails. `Updater::update` now derives and fetches the optional sidecar itself and restarts from clean staging into full download when the sidecar is absent, invalid, unsupported, or unsuccessful. Do not import any of the researched projects in this change.
 
-This is a functional reference implementation, not a bandwidth benchmark or a claim of production readiness. The current `OldFile` API holds file data in memory for deterministic tests. A production integrator must replace that with bounded streaming I/O, free-space checks, and a persistent cache-size limit before enabling delta updates for large applications. `Updater::update` continues to use the existing full-download path until that integration is reviewed.
+This is a functional implementation, not a bandwidth benchmark or a claim of production readiness. `OldFile` supports deterministic byte-backed tests and file-backed streaming for the real updater. The updater keeps one target’s persistent chunk cache and clears it after healthy activation; it does not impose an independent cache-byte cap. Production HTTPS/range transport and free-space checks remain integration work. Full download remains the fallback.
 
 ## Upstream research
 
@@ -27,7 +27,9 @@ No performance figures from upstream are treated as LyfeOS measurements. No upst
 
 `verify_delta` requires the sidecar signature and checks the full release binding: release ID, application, version, complete file set, paths, sizes, whole-file hashes, and URLs must match the already verified `app-release-v1` manifest. This prevents a valid delta for one release being applied to another. Sidecars are limited to 4 MiB and 65,536 total chunks. Unknown fields, non-canonical JSON, duplicate or unsorted files, invalid paths, overlapping chunks, non-HTTPS URLs, and invalid hashes are rejected.
 
-The sidecar is separate so existing full manifests remain valid and older clients can ignore it and use the full download. A production release index must also be signed; `app-release-index-v1` provides signed stable/beta candidates and a monotonic sequence for the embedding app to persist.
+`ReleaseSource::fetch_range(url, offset, length, output)` must return exactly `length` bytes starting at the zero-based `offset` in the referenced HTTPS resource, or return an error. The packaging helper points chunk URLs at the full file and uses its file offsets. A transport that ignores the range and returns a larger response fails the bounded writer and enters verified full fallback; it is never accepted as a chunk.
+
+The sidecar is separate so existing full manifests remain valid and older clients can ignore it and use the full download. Its URL is the full manifest URL path plus `.delta`, with the query preserved; for example, `https://releases.test/manifest.json?channel=stable` maps to `https://releases.test/manifest.json.delta?channel=stable`. Release packaging must sign the canonical `DeltaManifest` with the release key and keep every full-file URL identical to the signed full manifest. A production release index must also be signed; `app-release-index-v1` provides signed stable/beta candidates and a monotonic sequence for the embedding app to persist.
 
 ## Chunking and planning
 
@@ -35,7 +37,7 @@ The clean-room chunker uses a deterministic gear-table rolling hash. A boundary 
 
 Planning performs these checks:
 
-1. Hash the caller-supplied old file data before reuse. Proving that those bytes belong to the verified active release remains the embedding caller’s responsibility.
+1. The integrated updater verifies the active release before constructing file-backed old sources. Standalone callers must supply trustworthy old data. Every whole-file or chunk reuse is still hashed against the new signed metadata.
 2. Reuse a whole file only when its actual size and SHA-256 equal the new signed file.
 3. Chunk old data with the new file’s signed parameters and match chunks by both length and SHA-256.
 4. Download only missing ranges. If metadata is missing or missing ranges cost at least the whole file, select full download instead.
@@ -45,8 +47,10 @@ The initial implementation chunks per file rather than across file boundaries. C
 
 ## Resume, retry, and fallback
 
-Completed chunks are stored by their verified SHA-256 under the integrator-supplied cache root. Every cache hit is read and re-hashed. A corrupt cache entry is deleted and fetched again. Incomplete `.part` and assembly files are never trusted and are removed on failure. Completed chunks and fully assembled outputs survive an interrupted call. A later call re-hashes an existing output and skips it only when its signed size and whole-file hash match; an invalid existing output is rejected rather than overwritten. Resume is at completed-chunk/file granularity, not a byte offset within an interrupted chunk.
+Completed chunks are stored by their verified SHA-256 under the cache root. Every cache hit is read and re-hashed. A corrupt cache entry is deleted and fetched again. Incomplete `.part` and assembly files are never trusted and are removed on failure. At the low-level `download_files` boundary, a caller-preserved output root also allows fully assembled outputs to be re-hashed and skipped; invalid existing outputs are rejected rather than overwritten.
+
+The real `Updater::update` flow preserves verified chunks under `delta-cache/<target-release-id>` after a failed attempt, but deletes staging. Its cross-attempt resume is therefore at completed-chunk granularity, not a byte offset within a chunk or a preserved output file. Starting another target prunes older target caches, and healthy activation clears the cache.
 
 `DownloadOptions` allows 1–4 attempts per missing chunk, defaulting to 2. `fallback_on_error` defaults to true. A full fallback uses the existing `ReleaseSource`, restarts the whole file, enforces its signed size, and verifies its whole-file SHA-256 before output. A bad chunk or bad full response is never accepted. Cache roots must be on the same volume as staging, protected by ACLs, and subjected to free-space and cache-size checks by the integrator.
 
-Functional tests cover deterministic chunking, reuse after insertions, signed-sidecar tampering, completed-chunk resume, resume after an earlier file was fully output, corrupt caches, automatic retry, full fallback, bad full hashes, and unchanged-file reuse. They do not measure compression ratio, network savings, memory use, or Windows filesystem behavior.
+Functional tests cover deterministic and streaming-equivalent chunking, reuse after insertions, signed-sidecar tampering, completed-chunk resume, resume after an earlier file was fully output at the low-level boundary, corrupt caches, automatic retry, full fallback, bad full hashes, unchanged-file reuse, and file-backed/byte-backed equivalence. End-to-end `Updater::update` tests cover range-only installation, missing and tampered sidecars, full-only transports, and cross-attempt cache resume without repeating a completed range or fetching the full file on retry. They do not measure compression ratio, network savings, memory use, or Windows filesystem behavior.

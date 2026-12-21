@@ -23,9 +23,10 @@ pub use channel::{
 };
 pub use chunk::{chunk_bytes, ChunkDescriptor, ChunkError, ChunkParams, CHUNK_ALGORITHM};
 pub use delta::{
-    download_files, plan_delta, verify_delta, DeltaChunk, DeltaError, DeltaFile, DeltaManifest,
-    DeltaPlan, DownloadOptions, DownloadReport, FilePlan, OldFile, PlannedChunk, RangeSource,
-    SignedDelta, VerifiedDelta, DELTA_FORMAT, MAX_DELTA_BYTES, MAX_DELTA_CHUNKS,
+    delta_manifest_url, download_files, plan_delta, verify_delta, DeltaChunk, DeltaError,
+    DeltaFile, DeltaManifest, DeltaPlan, DownloadOptions, DownloadReport, FilePlan, OldFile,
+    PlannedChunk, SignedDelta, VerifiedDelta, DELTA_FORMAT, DELTA_URL_SUFFIX, MAX_DELTA_BYTES,
+    MAX_DELTA_CHUNKS,
 };
 pub use error::{DownloadError, UpdateError};
 pub use health::{HealthCheck, PayloadHealth};

@@ -271,7 +271,7 @@ fn validate_image(width: u32, height: u32, actual_bytes: usize) -> Result<(), Co
     Ok(())
 }
 
-fn validate_local_path(path: &str) -> Result<(), ContentError> {
+pub(crate) fn validate_local_path(path: &str) -> Result<(), ContentError> {
     let bytes = path.as_bytes();
     let windows_drive = bytes.len() >= 3
         && bytes[0].is_ascii_alphabetic()

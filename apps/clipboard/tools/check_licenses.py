@@ -27,8 +27,9 @@ def collect():
     direct = set()
     for target in TARGETS:
         data = metadata(target)
+        root = data["resolve"]["root"]
         for package in data["packages"]:
-            if package.get("source") is None:
+            if package["id"] == root:
                 direct.update(dependency["name"] for dependency in package["dependencies"])
                 continue
             key = (package["name"], package["version"], package["source"])

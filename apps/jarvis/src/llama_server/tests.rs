@@ -1274,6 +1274,7 @@ fn tcp_timeout_is_a_client_event_not_proof_of_server_exit() {
         api_key: "test-secret".to_string(),
         timeout: Duration::from_millis(20),
     };
+    let started = Instant::now();
     let error = transport
         .request(
             "POST",
@@ -1283,6 +1284,16 @@ fn tcp_timeout_is_a_client_event_not_proof_of_server_exit() {
         )
         .expect_err("client deadline must expire");
     assert!(matches!(error, CoreError::Timeout(_)), "{error:?}");
+    let message = error.to_string();
+    assert!(
+        message.contains("20 ms"),
+        "timeout message was not clear: {message}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "loopback timeout took too long: {:?}",
+        started.elapsed()
+    );
     server.join().expect("server thread");
 }
 

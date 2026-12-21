@@ -1,8 +1,8 @@
 use clap::{Parser, Subcommand};
 use clipboard_history::{
-    default_history_path, default_pins_path, export_pin_bundle, import_pin_bundle,
-    platform_clipboard, CaptureOutcome, ClipboardContent, History, PinDraft, PinStorage, PinStore,
-    Storage, StorageError,
+    default_history_path, default_notepad_folder, default_pins_path, export_pin_bundle,
+    import_pin_bundle, platform_clipboard, send_to_notepad_vault, CaptureOutcome, ClipboardContent,
+    History, NotepadOutcome, PinDraft, PinStorage, PinStore, Storage, StorageError,
 };
 use std::error::Error;
 use std::io::Read;
@@ -47,6 +47,18 @@ enum Command {
     },
     Copy {
         id: u64,
+    },
+    #[command(
+        about = "Save a history item as a new Markdown note in the Notepad vault",
+        alias = "notepad-vault",
+        alias = "send-to-notepad-vault"
+    )]
+    SendToNotepad {
+        history_id: u64,
+        #[arg(long)]
+        folder: Option<PathBuf>,
+        #[arg(long)]
+        title: Option<String>,
     },
     Clear,
     #[command(about = "Clear all history entries; pins and categories are preserved")]
@@ -248,6 +260,33 @@ fn run() -> Result<(), Box<dyn Error>> {
                 .ok_or_else(|| invalid_input(format!("history entry {id} does not exist")))?;
             platform_clipboard().write(&entry.content)?;
             println!("copied entry {id}");
+        }
+        Command::SendToNotepad {
+            history_id,
+            folder,
+            title,
+        } => {
+            let workspace = load_workspace(&history_storage, &pin_storage, true, false)?;
+            let entry = workspace.history.entry(history_id).ok_or_else(|| {
+                invalid_input(format!("history entry {history_id} does not exist"))
+            })?;
+            let folder = match folder {
+                Some(folder) => folder,
+                None => default_notepad_folder()?,
+            };
+            let outcome = send_to_notepad_vault(
+                entry,
+                workspace.history.config(),
+                &folder,
+                title.as_deref(),
+                unix_time_ms()?,
+            )?;
+            match outcome {
+                NotepadOutcome::Created(path) => {
+                    println!("created Notepad note {}", path.display())
+                }
+                NotepadOutcome::Skipped(reason) => println!("skipped: {reason}"),
+            }
         }
         Command::Clear | Command::ClearAll => {
             if history_storage.clear()? {

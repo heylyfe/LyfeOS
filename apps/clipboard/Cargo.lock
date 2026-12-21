@@ -720,6 +720,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
+name = "clipboard-config"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "clipboard-history"
 version = "0.1.0"
 dependencies = [
@@ -727,6 +734,7 @@ dependencies = [
  "base64",
  "chacha20poly1305",
  "clap",
+ "clipboard-config",
  "eframe",
  "egui",
  "global-hotkey",

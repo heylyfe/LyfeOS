@@ -270,3 +270,95 @@ fn cli_excludes_password_manager_sources_and_formats_by_default() {
         assert!(!pins.exists());
     }
 }
+
+#[test]
+fn cli_send_to_notepad_creates_new_markdown_files_without_overwriting() {
+    let directory = tempfile::tempdir().unwrap();
+    let history = directory.path().join("history.json");
+    let pins = directory.path().join("pins.json");
+    let folder = directory.path().join("vault");
+    let output = run(
+        &history,
+        &pins,
+        &["capture", "--stdin", "--app", "editor"],
+        Some("note body"),
+    );
+    assert!(output.status.success(), "{output:?}");
+    let folder_argument = folder.to_str().unwrap();
+    let output = run(
+        &history,
+        &pins,
+        &[
+            "send-to-notepad",
+            "1",
+            "--folder",
+            folder_argument,
+            "--title",
+            "Owner / Note",
+        ],
+        None,
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("created Notepad note"));
+    let first = fs::read_dir(&folder)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert!(first
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .contains("-clipboard-1-owner-note.md"));
+    let first_bytes = fs::read(&first).unwrap();
+    assert!(String::from_utf8_lossy(&first_bytes).contains("note body"));
+
+    let output = run(
+        &history,
+        &pins,
+        &[
+            "notepad-vault",
+            "1",
+            "--folder",
+            folder_argument,
+            "--title",
+            "Owner / Note",
+        ],
+        None,
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+    assert_eq!(fs::read(&first).unwrap(), first_bytes);
+}
+
+#[test]
+fn cli_send_to_notepad_skips_an_excluded_legacy_source() {
+    let directory = tempfile::tempdir().unwrap();
+    let history_path = directory.path().join("history.json");
+    let pins_path = directory.path().join("pins.json");
+    let folder = directory.path().join("must-not-exist");
+    let mut history = History::new(HistoryConfig {
+        excluded_apps: Default::default(),
+        max_age_seconds: None,
+        ..HistoryConfig::default()
+    })
+    .unwrap();
+    history
+        .capture("legacy ordinary text".to_string(), Some("KeePassXC"), 1_000)
+        .unwrap();
+    let mut value = serde_json::to_value(&history).unwrap();
+    value["config"]["excluded_apps"] = serde_json::json!(["keepassxc"]);
+    let history: History = serde_json::from_value(value).unwrap();
+    Storage::new(&history_path).save(&history, None).unwrap();
+
+    let output = run(
+        &history_path,
+        &pins_path,
+        &["send-to-notepad", "1", "--folder", folder.to_str().unwrap()],
+        None,
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("skipped:"));
+    assert!(!folder.exists());
+}

@@ -7,63 +7,9 @@ use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
-/// Bud to bloom. Bottom-aligned when drawn, so the stem stays put.
-const FRAMES: [&str; 6] = [
-    "          .
-          |
-          |
-          |",
-    "         (,)
-          |
-          |
-          |",
-    "         .-.
-        ( @ )
-         \\|/
-          |
-          |
-          |",
-    "        .-~-.
-      .' .-. '.
-     (  ( @ )  )
-      '. '-' .'
-        '-|-'
-          |
-     .-.  |
-    (   '.|",
-    "       .-~~~-.
-     .'  .-.  '.
-    /  .' @ '.  \\
-   (  (  (_)  )  )
-    \\  '.___.'  /
-     '.       .'
-       '-._.-'
-          |
-     .-.  |
-    (   '.|  .-.
-     '-._ | '   )
-         '|_.-'
-          |",
-    "      .-~~~~~-.
-    .'  .---.  '.
-   /  .'  @  '.  \\
-  (  (  (  _)  )  )
-  (   \\  '._.'  /  )
-   \\   '._   _.'  /
-    '.    '~'   .'
-      '-.,___,.-'
-          |
-     .-.  |
-    (   '.|  .-.
-     '-._ | '   )
-         '|_.-'
-          |",
-];
+use crate::bloom;
 
-const ROSE: &str = "\x1b[38;5;211m"; // pink, the "Bloom" preset in docs/DESIGN.md
-const LEAF: &str = "\x1b[38;5;65m"; // moss green
-const RESET: &str = "\x1b[0m";
-const FRAME_TIME: Duration = Duration::from_millis(160);
+const FRAME_TIME: Duration = Duration::from_micros(1_000_000 / bloom::FPS as u64);
 
 /// How the rose may be drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,59 +18,61 @@ pub struct Look {
     pub motion: bool,
     /// ANSI colours and cursor moves work in this console.
     pub ansi: bool,
+    /// The console window's columns and rows; the rose grows to fit.
+    pub size: (usize, usize),
 }
 
-/// One frame as lines, padded at the top to the tallest frame's height.
-fn frame(i: usize) -> Vec<&'static str> {
-    let height = FRAMES.iter().map(|f| f.lines().count()).max().unwrap_or(0);
-    let lines: Vec<&str> = FRAMES[i].lines().collect();
-    let mut out = vec![""; height - lines.len()];
-    out.extend(lines);
-    out
-}
-
-/// Petals and bud are rose, the stem and leaves below them green.
-fn paint(lines: &[&str], ansi: bool) -> String {
-    let mut out = String::new();
-    let stem = lines
-        .iter()
-        .position(|l| l.trim() == "|")
-        .unwrap_or(lines.len());
-    for (row, line) in lines.iter().enumerate() {
-        if ansi {
-            out.push_str("\x1b[2K"); // clear what the last frame left
-            out.push_str(if row < stem { ROSE } else { LEAF });
-            out.push_str(line);
-            out.push_str(RESET);
-        } else {
-            out.push_str(line);
-        }
-        out.push('\n');
-    }
-    out
-}
-
-/// Draws the rose: frame by frame in place (about one second, 6 fps), or
-/// just the open flower. `skip` is polled between frames: a key press jumps
-/// straight to the open rose.
+/// The Bloom startup (see `bloom.rs`): about twelve seconds at 24 fps, drawn in
+/// place, ending with the title on the top row so the questions follow it
+/// as one page. `skip` is polled every frame: a key press jumps to the end.
+/// Reduced motion or a plain console: the open rose once, then the title.
 pub fn bloom(out: &mut dyn Write, look: Look, skip: &mut dyn FnMut() -> bool) {
-    let last = FRAMES.len() - 1;
-    let first = if look.motion && look.ansi { 0 } else { last };
-    let height = frame(0).len();
-    let mut i = first;
-    while i <= last {
-        if i > first {
-            std::thread::sleep(FRAME_TIME);
-            if skip() {
-                i = last;
-            }
-            let _ = write!(out, "\x1b[{height}A"); // back to the top of the rose
+    if !(look.motion && look.ansi) {
+        let canvas = bloom::Frame::fit(look.size.0, look.size.1);
+        let _ = write!(out, "{}", bloom::render(&bloom::still(&canvas), look.ansi));
+        if look.ansi {
+            let title = bloom::render(&bloom::title_frame(canvas.w), true);
+            let _ = writeln!(out, "\n{title}");
+        } else {
+            // Plain consoles (and screen readers) get the words, not the
+            // big letters.
+            let [a, b, c] = bloom::TITLE_LINES;
+            let _ = writeln!(out, "\n{a} {b}\n{c}\n");
         }
-        let _ = write!(out, "{}", paint(&frame(i), look.ansi));
         let _ = out.flush();
-        i += 1;
+        return;
     }
-    let _ = writeln!(out, "\n      Welcome to LyfeOS\n      Bienvenue\n");
+    let canvas = bloom::Frame::fit(look.size.0, look.size.1);
+    let h = canvas.h;
+    // Make room (scrolling if needed) and hide the cursor while drawing.
+    let _ = write!(out, "\x1b[?25l{}", "\n".repeat(h));
+    let frames = (bloom::END * bloom::FPS as f32).ceil() as u32;
+    let start = std::time::Instant::now();
+    for i in 0..=frames {
+        let t = if i == frames || (i > 0 && skip()) {
+            bloom::END
+        } else {
+            i as f32 / bloom::FPS as f32
+        };
+        let _ = write!(
+            out,
+            "\x1b[{h}A{}",
+            bloom::render(&bloom::at(&canvas, t), true)
+        );
+        let _ = out.flush();
+        if t >= bloom::END {
+            break;
+        }
+        // Keep to the clock, never faster than 24 fps.
+        let due = FRAME_TIME * (i + 1);
+        if let Some(wait) = due.checked_sub(start.elapsed()) {
+            std::thread::sleep(wait);
+        }
+    }
+    // The title is now at the top: drop the empty rows under it and carry
+    // on writing right below, as one page.
+    let _ = write!(out, "\x1b[{}A\x1b[J\n\x1b[?25h", h - bloom::TITLE_H);
+    let _ = out.flush();
 }
 
 /// What the welcome screen asks, saved as `preferences.json`.
@@ -245,50 +193,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rose_frames_line_up_and_open_without_motion() {
-        let h = frame(0).len();
-        assert!((0..FRAMES.len()).all(|i| frame(i).len() == h));
-        // Every frame keeps the stem on the same column, ASCII only.
-        for f in FRAMES {
-            assert!(f.is_ascii());
-            assert_eq!(f.lines().last().unwrap().find('|'), Some(10), "{f}");
-        }
+    fn bloom_ends_on_the_title_and_skips() {
         // Reduced motion and plain consoles get the open rose once, no escapes.
         let mut out = Vec::new();
-        bloom(
-            &mut out,
-            Look {
-                motion: false,
-                ansi: false,
-            },
-            &mut || false,
-        );
+        let plain = Look {
+            motion: false,
+            ansi: false,
+            size: (0, 0),
+        };
+        bloom(&mut out, plain, &mut || false);
         let text = String::from_utf8(out).unwrap();
-        assert!(!text.contains('\x1b'));
-        assert!(text.contains(FRAMES[5].lines().next().unwrap()));
-        assert!(!text.contains("(,)"));
-        // With motion, every frame is drawn and redrawn in place.
+        assert!(!text.contains('\x1b') && text.contains("Welcome to LyfeOS"));
+        assert!(text.contains('@'));
+        // Reduced motion with colour: the still rose, then the big title.
         let mut out = Vec::new();
-        bloom(
-            &mut out,
-            Look {
-                motion: true,
-                ansi: true,
-            },
-            &mut || false,
-        );
+        let still = Look {
+            motion: false,
+            ansi: true,
+            size: (120, 30),
+        };
+        bloom(&mut out, still, &mut || false);
         let text = String::from_utf8(out).unwrap();
-        assert_eq!(text.matches(&format!("\x1b[{h}A")).count(), 5);
-        // A key press after the first frame jumps to the open rose.
+        assert!(text.contains("Welcome to") && text.contains("##########"));
+        // A key press after the first frame jumps to the title: two frames.
         let mut out = Vec::new();
         let look = Look {
             motion: true,
             ansi: true,
+            size: (120, 30),
         };
         bloom(&mut out, look, &mut || true);
         let text = String::from_utf8(out).unwrap();
-        assert_eq!(text.matches(&format!("\x1b[{h}A")).count(), 1);
-        assert!(text.contains(FRAMES[5].lines().next().unwrap()));
+        assert_eq!(text.matches(&format!("\x1b[{}A", bloom::MIN.1)).count(), 2);
+        assert!(text.ends_with("\x1b[J\n\x1b[?25h"));
+        assert!(text.contains("\x1b[?25l"));
     }
 
     #[test]

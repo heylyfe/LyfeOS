@@ -10,6 +10,10 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::delta::{
+    delta_manifest_url, download_files, plan_delta, verify_delta, DownloadOptions, DownloadReport,
+    OldFile, VerifiedDelta, MAX_DELTA_BYTES,
+};
 use crate::error::{io_error, DownloadError, UpdateError};
 use crate::health::{HealthCheck, PayloadHealth};
 use crate::layout::{ensure_directory, valid_release_id, Layout};
@@ -28,6 +32,18 @@ const MAX_CURRENT_BYTES: u64 = 4096;
 
 pub trait ReleaseSource {
     fn fetch(&mut self, url: &str, output: &mut dyn Write) -> Result<(), DownloadError>;
+
+    fn fetch_range(
+        &mut self,
+        _url: &str,
+        _offset: u64,
+        _length: u64,
+        _output: &mut dyn Write,
+    ) -> Result<(), DownloadError> {
+        Err(DownloadError::new(
+            "range requests are not supported by this release source",
+        ))
+    }
 }
 
 pub trait UpdateReporter {
@@ -47,6 +63,8 @@ pub enum UpdateEvent {
     ManifestVerified { version: Version },
     Downloading { path: String, expected_bytes: u64 },
     FileVerified { path: String, bytes: u64 },
+    DeltaVerified { files: usize, chunks: usize },
+    DeltaFallback { reason: String },
     Activating { version: Version },
     RollingBack { version: Version },
 }
@@ -234,9 +252,12 @@ impl Updater {
             }
         }
 
-        if let Err(failure) = self.stage_release(source, &target, reporter) {
-            return self.unchanged_after_failure(current, Some(target_version), failure);
-        }
+        let staging = match self.stage_release(source, manifest_url, &current, &target, reporter) {
+            Ok(staging) => staging,
+            Err(failure) => {
+                return self.unchanged_after_failure(current, Some(target_version), failure);
+            }
+        };
 
         reporter.publish(UpdateEvent::Activating {
             version: target_version.clone(),
@@ -260,6 +281,11 @@ impl Updater {
                 let mut message =
                     "target release is active, verified, and passed the configured health check"
                         .to_string();
+                message.push_str("; ");
+                message.push_str(&staging.message());
+                if let Err(error) = self.clear_delta_cache() {
+                    message.push_str(&format!("; delta cache cleanup deferred: {error}"));
+                }
                 match self.apply_retention(Some(&current.release_id)) {
                     Ok(report) => {
                         if !report.deleted.is_empty() || report.over_cap_bytes > 0 {
@@ -434,9 +460,11 @@ impl Updater {
     fn stage_release(
         &self,
         source: &mut dyn ReleaseSource,
+        manifest_url: &str,
+        current: &InstallState,
         target: &VerifiedRelease,
         reporter: &mut dyn UpdateReporter,
-    ) -> Result<(), StageFailure> {
+    ) -> Result<StageReport, StageFailure> {
         let mut staging = self
             .create_staging()
             .map_err(|error| StageFailure::new(UpdateStage::Download, error))?;
@@ -452,6 +480,131 @@ impl Updater {
         write_new_file(&staging.path.join("release.json"), &envelope)
             .map_err(|error| StageFailure::new(UpdateStage::Download, error))?;
 
+        let (download, delta_used, fallback_reason) =
+            match self.stage_delta(source, manifest_url, current, target, &payload, reporter) {
+                Ok(download) => (download, true, None),
+                Err(failure) => {
+                    let reason = failure.error.to_string();
+                    reporter.publish(UpdateEvent::DeltaFallback {
+                        reason: reason.clone(),
+                    });
+                    Self::reset_download_directory(&payload)?;
+                    Self::reset_download_directory(&parts)?;
+                    let download = self.stage_full(source, target, &payload, &parts, reporter)?;
+                    (download, false, Some(reason))
+                }
+            };
+
+        fs::remove_dir_all(&parts)
+            .map_err(|error| io_error("removing empty part directory", &parts, error))
+            .map_err(|error| StageFailure::new(UpdateStage::Download, error))?;
+        self.finish_staging(&mut staging, target)?;
+        Ok(StageReport {
+            download,
+            delta_used,
+            fallback_reason,
+        })
+    }
+
+    fn stage_delta(
+        &self,
+        source: &mut dyn ReleaseSource,
+        manifest_url: &str,
+        current: &InstallState,
+        target: &VerifiedRelease,
+        payload: &Path,
+        reporter: &mut dyn UpdateReporter,
+    ) -> Result<DownloadReport, StageFailure> {
+        let delta = self.fetch_delta(source, manifest_url, target)?;
+        let chunks = delta
+            .manifest()
+            .files
+            .iter()
+            .map(|file| file.chunks.len())
+            .sum();
+        reporter.publish(UpdateEvent::DeltaVerified {
+            files: delta.manifest().files.len(),
+            chunks,
+        });
+        let cache = self
+            .prepare_delta_cache(target.release_id())
+            .map_err(|error| StageFailure::new(UpdateStage::Download, error))?;
+        let current_release = self
+            .verified_release(&current.release_id)
+            .map_err(|error| StageFailure::new(UpdateStage::Verify, error))?;
+        let current_payload = self.layout.release_dir(&current.release_id).join("payload");
+        let old_files: Vec<OldFile> = current_release
+            .manifest()
+            .files
+            .iter()
+            .map(|file| {
+                OldFile::from_file(
+                    file.path.clone(),
+                    payload_path(&current_payload, &file.path),
+                )
+            })
+            .collect();
+        let plan = plan_delta(&old_files, &delta)
+            .map_err(|error| delta_failure(UpdateStage::Verify, error))?;
+        for file in &target.manifest().files {
+            reporter.publish(UpdateEvent::Downloading {
+                path: file.path.clone(),
+                expected_bytes: file.size,
+            });
+        }
+        let report = download_files(
+            &plan,
+            &old_files,
+            payload,
+            &cache,
+            source,
+            DownloadOptions::default(),
+        )
+        .map_err(|error| delta_failure(UpdateStage::Download, error))?;
+        for file in &target.manifest().files {
+            reporter.publish(UpdateEvent::FileVerified {
+                path: file.path.clone(),
+                bytes: file.size,
+            });
+        }
+        for path in &report.full_fallbacks {
+            reporter.publish(UpdateEvent::DeltaFallback {
+                reason: format!("verified full file used for {path}"),
+            });
+        }
+        Ok(report)
+    }
+
+    fn fetch_delta(
+        &self,
+        source: &mut dyn ReleaseSource,
+        manifest_url: &str,
+        target: &VerifiedRelease,
+    ) -> Result<VerifiedDelta, StageFailure> {
+        let url = delta_manifest_url(manifest_url)
+            .map_err(|error| delta_failure(UpdateStage::Check, error))?;
+        let mut writer = LimitedWriter::new(Vec::new(), MAX_DELTA_BYTES as u64);
+        source.fetch(&url, &mut writer).map_err(|error| {
+            StageFailure::new(
+                UpdateStage::Download,
+                UpdateError::Download {
+                    message: error.to_string(),
+                },
+            )
+        })?;
+        verify_delta(&writer.into_inner(), &self.verifying_key, target)
+            .map_err(|error| delta_failure(UpdateStage::Verify, error))
+    }
+
+    fn stage_full(
+        &self,
+        source: &mut dyn ReleaseSource,
+        target: &VerifiedRelease,
+        payload: &Path,
+        parts: &Path,
+        reporter: &mut dyn UpdateReporter,
+    ) -> Result<DownloadReport, StageFailure> {
+        let mut report = DownloadReport::default();
         for (index, file) in target.manifest().files.iter().enumerate() {
             reporter.publish(UpdateEvent::Downloading {
                 path: file.path.clone(),
@@ -459,24 +612,55 @@ impl Updater {
             });
             let part = parts.join(format!("{index}.part"));
             self.download_file(source, &part, file)?;
-            let destination = payload_path(&payload, &file.path);
+            let destination = payload_path(payload, &file.path);
             if let Some(parent) = destination.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|error| io_error("creating payload parent", parent, error))
+                ensure_directory(parent)
                     .map_err(|error| StageFailure::new(UpdateStage::Download, error))?;
             }
             fs::rename(&part, &destination)
                 .map_err(|error| io_error("moving verified payload into staging", &part, error))
                 .map_err(|error| StageFailure::new(UpdateStage::Download, error))?;
+            report.downloaded_bytes = report.downloaded_bytes.saturating_add(file.size);
             reporter.publish(UpdateEvent::FileVerified {
                 path: file.path.clone(),
                 bytes: file.size,
             });
         }
+        Ok(report)
+    }
 
-        fs::remove_dir_all(&parts)
-            .map_err(|error| io_error("removing empty part directory", &parts, error))
-            .map_err(|error| StageFailure::new(UpdateStage::Download, error))?;
+    fn reset_download_directory(path: &Path) -> Result<(), StageFailure> {
+        match fs::symlink_metadata(path) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                    return Err(StageFailure::new(
+                        UpdateStage::Download,
+                        UpdateError::InvalidState(format!(
+                            "{} is not a real directory",
+                            path.display()
+                        )),
+                    ));
+                }
+                fs::remove_dir_all(path)
+                    .map_err(|error| io_error("resetting download directory", path, error))
+                    .map_err(|error| StageFailure::new(UpdateStage::Download, error))?;
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(StageFailure::new(
+                    UpdateStage::Download,
+                    io_error("inspecting download directory", path, error),
+                ));
+            }
+        }
+        ensure_directory(path).map_err(|error| StageFailure::new(UpdateStage::Download, error))
+    }
+
+    fn finish_staging(
+        &self,
+        staging: &mut StagingGuard,
+        target: &VerifiedRelease,
+    ) -> Result<(), StageFailure> {
         self.inspect_release_dir(&staging.path, target.release_id())
             .map_err(|error| StageFailure::new(UpdateStage::Verify, error))?;
 
@@ -492,7 +676,7 @@ impl Updater {
                 return Err(StageFailure::new(
                     UpdateStage::Download,
                     io_error("inspecting final release directory", &final_dir, error),
-                ))
+                ));
             }
         }
 
@@ -510,6 +694,77 @@ impl Updater {
             })
             .map_err(|error| StageFailure::new(UpdateStage::Download, error))?;
         Ok(())
+    }
+
+    fn prepare_delta_cache(&self, release_id: &str) -> Result<PathBuf, UpdateError> {
+        let entries = self.delta_cache_entries()?;
+        for (name, path) in &entries {
+            if name != release_id {
+                fs::remove_dir_all(path)
+                    .map_err(|error| io_error("pruning old delta cache", path, error))?;
+            }
+        }
+        let cache = self.layout.delta_cache_dir().join(release_id);
+        ensure_directory(&cache)?;
+        Ok(cache)
+    }
+
+    fn clear_delta_cache(&self) -> Result<(), UpdateError> {
+        for (_, path) in self.delta_cache_entries()? {
+            fs::remove_dir_all(&path)
+                .map_err(|error| io_error("clearing delta cache", &path, error))?;
+        }
+        Ok(())
+    }
+
+    fn delta_cache_entries(&self) -> Result<Vec<(String, PathBuf)>, UpdateError> {
+        let root = self.layout.delta_cache_dir();
+        ensure_directory(&root)?;
+        let entries =
+            fs::read_dir(&root).map_err(|error| io_error("reading delta cache", &root, error))?;
+        let mut caches = Vec::new();
+        for entry in entries {
+            let entry =
+                entry.map_err(|error| io_error("reading delta cache entry", &root, error))?;
+            let name = entry.file_name().into_string().map_err(|_| {
+                UpdateError::InvalidState("delta cache name is not UTF-8".to_string())
+            })?;
+            if !valid_release_id(&name) {
+                return Err(UpdateError::InvalidState(format!(
+                    "invalid delta cache entry {}",
+                    entry.path().display()
+                )));
+            }
+            let path = entry.path();
+            let metadata = fs::symlink_metadata(&path)
+                .map_err(|error| io_error("inspecting delta cache entry", &path, error))?;
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                return Err(UpdateError::InvalidState(format!(
+                    "delta cache entry is not a real directory: {}",
+                    path.display()
+                )));
+            }
+            caches.push((name, path));
+        }
+        Ok(caches)
+    }
+
+    fn verified_release(&self, release_id: &str) -> Result<VerifiedRelease, UpdateError> {
+        if !valid_release_id(release_id) {
+            return Err(UpdateError::InvalidState("invalid release ID".to_string()));
+        }
+        let release_dir = self.layout.release_dir(release_id);
+        ensure_directory(&release_dir)?;
+        let manifest_path = release_dir.join("release.json");
+        let bytes = read_limited(&manifest_path, MAX_MANIFEST_BYTES)?;
+        let verified = verify_release(&bytes, &self.verifying_key, &self.application)?;
+        if verified.release_id() != release_id {
+            return Err(UpdateError::InvalidState(format!(
+                "release ID mismatch: expected {release_id}, found {}",
+                verified.release_id()
+            )));
+        }
+        Ok(verified)
     }
 
     fn download_file(
@@ -764,6 +1019,40 @@ impl Updater {
 struct CurrentPointer {
     format: String,
     release: String,
+}
+
+struct StageReport {
+    download: DownloadReport,
+    delta_used: bool,
+    fallback_reason: Option<String>,
+}
+
+impl StageReport {
+    fn message(&self) -> String {
+        if self.delta_used {
+            let mut message = format!(
+                "delta verified: {} downloaded payload bytes, {} reused payload bytes",
+                self.download.downloaded_bytes, self.download.reused_bytes
+            );
+            if !self.download.full_fallbacks.is_empty() {
+                message.push_str(&format!(
+                    "; full download used for {}",
+                    self.download.full_fallbacks.join(", ")
+                ));
+            }
+            message
+        } else {
+            format!(
+                "delta unavailable ({}); verified full download of {} payload bytes used",
+                self.fallback_reason.as_deref().unwrap_or("unknown error"),
+                self.download.downloaded_bytes
+            )
+        }
+    }
+}
+
+fn delta_failure(stage: UpdateStage, error: impl ToString) -> StageFailure {
+    StageFailure::new(stage, UpdateError::Delta(error.to_string()))
 }
 
 struct StageFailure {
