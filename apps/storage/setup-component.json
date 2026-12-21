@@ -1,0 +1,7 @@
+{
+  "id": "storage",
+  "name": "Storage",
+  "depends": [],
+  "exe": "storage/storage.exe",
+  "features": []
+}

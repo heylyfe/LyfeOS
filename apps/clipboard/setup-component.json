@@ -1,0 +1,7 @@
+{
+  "id": "clipboard",
+  "name": "Clipboard",
+  "depends": [],
+  "exe": "clipboard/clipboard.exe",
+  "features": []
+}

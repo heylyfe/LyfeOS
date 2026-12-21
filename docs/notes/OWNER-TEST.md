@@ -19,8 +19,8 @@ cargo build --locked --release --manifest-path apps/notes/Cargo.toml
 
 ## Quick capture, colours, and Notepad Inbox
 
-1. With the manager open, press `Ctrl+Alt+N` twice. Expected: two new note windows open immediately with distinct UTC-timestamped titles and plain Markdown files; no dialog is needed. Close Notes completely and confirm the shortcut no longer acts as a background/global service.
-2. If `Ctrl+Alt+N` is already assigned by another running app, expected: Notes reports that it is unavailable and leaves the other app's shortcut unchanged. **New note** still works. Do not change the other app's shortcut for this test.
+1. With the manager open, press `Ctrl+Alt+M` twice. Expected: two new note windows open immediately with distinct UTC-timestamped titles and plain Markdown files; no dialog is needed. Close Notes completely and confirm the shortcut no longer acts as a background/global service.
+2. If `Ctrl+Alt+M` is already assigned by another running app, expected: Notes reports that it is unavailable and leaves the other app's shortcut unchanged. **New note** still works. Do not change the other app's shortcut for this test.
 3. In note A, cycle **Colour** through Theme, Sakura, Mint, Butter, Sky, and Lilac. Expected: only solid token colours change, text remains readable, and the file contents do not change. Close/reopen A; expected: Theme returns because colour is session-only.
 4. Repeat the colour checks with Windows light, dark, and high contrast. Expected: high contrast uses the shared high-contrast surface/text roles rather than pastel fills; focus remains visible.
 5. Edit A without saving, then choose **Send to Inbox**. Expected: the current edit is saved first, a new `%USERPROFILE%\Documents\LyfeOS Notes\Inbox\Notes owner test A.md` file appears, and the original sticky note remains. Choose **Send to Inbox** again; expected: `Notes owner test A-2.md` is created and the first Inbox file is byte-for-byte unchanged.

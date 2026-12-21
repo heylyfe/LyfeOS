@@ -24,8 +24,9 @@ struct Cli {
     file: PathBuf,
     #[arg(long, global = true)]
     pins_file: Option<PathBuf>,
+    /// Opens the popup when no command is given (the Start menu shortcut).
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
@@ -184,7 +185,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let pins_file = pins_file(&cli);
     let history_storage = Storage::new(&cli.file);
     let pin_storage = PinStorage::new(&pins_file);
-    match cli.command {
+    match cli.command.unwrap_or(Command::Popup) {
         Command::Capture {
             app,
             stdin,

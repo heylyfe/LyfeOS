@@ -9,9 +9,19 @@ fn main() -> ExitCode {
         .and_then(|me| {
             let root = me.parent().ok_or("no parent folder")?.to_path_buf();
             let exe = setup_launcher::resolve(&root)?;
-            Command::new(&exe)
+            let mut command = Command::new(&exe);
+            command
                 .args(env::args_os().skip(1))
-                .current_dir(exe.parent().unwrap_or(&root))
+                .current_dir(exe.parent().unwrap_or(&root));
+            // Most apps are console programs that open a window; without this
+            // each one also opens an empty console. Setup itself needs its console.
+            #[cfg(windows)]
+            if !root.ends_with("setup") {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                command.creation_flags(CREATE_NO_WINDOW);
+            }
+            command
                 .spawn()
                 .map_err(|e| format!("{}: {e}", exe.display()))
         });

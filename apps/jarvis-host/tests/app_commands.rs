@@ -163,15 +163,15 @@ fn fake_pipeline_play_music_uses_typed_core_confirmation() {
 }
 
 #[test]
-fn missing_per_user_apps_are_skipped() {
+fn missing_apps_are_skipped() {
     let directory = tempfile::tempdir().unwrap();
     let system32 = directory.path().join("System32");
     fs::create_dir(&system32).unwrap();
     fs::write(system32.join("notepad.exe"), b"fake executable").unwrap();
-    fs::write(system32.join("SnippingTool.exe"), b"fake executable").unwrap();
 
     let table = VoiceAppTable::load(directory.path()).unwrap();
-    assert_eq!(table.iter().count(), 2);
+    assert_eq!(table.iter().count(), 1);
+    assert!(table.resolve("take a screenshot").is_none());
     assert!(table.resolve("open sketch").is_none());
     assert!(table.resolve("play music").is_none());
     assert!(table.resolve("open launcher").is_none());
