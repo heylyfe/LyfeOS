@@ -76,7 +76,7 @@ fn read_json(path: &Path) -> Value {
 #[test]
 fn defaults_come_from_design_tokens_and_clipboard_config() {
     let registry = provider_registry();
-    assert_eq!(registry.len(), 15);
+    assert_eq!(registry.len(), 22);
     let theme = registry.schema(THEME_SETTING).unwrap();
     assert_eq!(theme.default_value(), &SettingValue::from("system"));
     let SettingRule::Choice { options } = theme.rule() else {

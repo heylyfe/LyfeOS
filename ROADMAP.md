@@ -15,6 +15,7 @@ Upstreams are unverified candidates; audit before adoption. Each app requires a 
 | P2 | Audio | EarTrumpet; per-app mixer, device hotplug |
 | P2 | Archive | 7-Zip; safe extraction, integrity |
 | P2 | Clipboard | Local history, sensitive exclusions |
+| P2 | Screenshot | Fast local capture, instant clipboard, optional annotation |
 | P2 | Workspaces | FancyZones; multi-monitor layouts |
 | P3 | AI | Unsloth/Strata preferred, llama.cpp fallback, AMD benchmarks |
 | P3 | Sandbox | T3 Code separate input/session, iGPU preference verified, resource caps |
@@ -26,7 +27,7 @@ Upstreams are unverified candidates; audit before adoption. Each app requires a 
 | P4 | Resource engine | Adaptive contention management, no gaming overlays |
 | P5 | Setup | Modular install/uninstall and optional shell integration |
 
-Later backlog: screenshot, text editor, calculator, image viewer, media player, clock, notifications, peripherals, battery. Only build genuine improvements.
+Later backlog: text editor, calculator, image viewer, media player, clock, notifications, peripherals, battery. Only build genuine improvements.
 
 ## Phase gates
 | Phase | Name | Gate |
@@ -81,6 +82,9 @@ EarTrumpet-inspired per-app mixer and device hotplug. View app audio streams, pe
 
 ### Clipboard (P2)
 Local history with sensitive-data exclusions: passwords, authentication tokens and other sensitive content, per-app exclusions, history retention, manual clearing, local storage only, user control. Must not become a background data-collection service.
+
+### Screenshot (P2)
+Local-only region, monitor, active-window and desktop capture with DIB-first clipboard paste, delayed PNG, optional auto-save and minimal annotation. Use documented per-user Windows APIs only; no recorder, cloud, telemetry, injection, hooks, protection bypass or admin requirement. The specification, performance evidence limits and owner acceptance steps live in [docs/screenshot/DESIGN.md](docs/screenshot/DESIGN.md) and [docs/screenshot/OWNER-TEST.md](docs/screenshot/OWNER-TEST.md).
 
 ### Workspaces (P2)
 FancyZones-inspired multi-monitor layouts: repeatable window arrangements, workspace-specific layouts, fast switching, app positioning, display topology changes, recovery when monitors disconnect. Separate desktop/work environments and fully isolated graphical sessions are different ideas that need their own design decision; do not conflate them with layouts.

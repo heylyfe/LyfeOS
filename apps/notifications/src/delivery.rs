@@ -1,9 +1,78 @@
 use crate::model::{valid_route, Action, Activation, Notification, Source};
 use std::fmt;
+use std::path::{Path, PathBuf};
 
 /// URI scheme used in toast activation arguments. Registering it is Setup's
 /// job (per-user, reversible); clicking only ever opens an app screen.
 pub const ACTIVATION_SCHEME: &str = "lyfeos-notify";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Thumbnail {
+    path: PathBuf,
+    alt: String,
+    uri: String,
+}
+
+impl Thumbnail {
+    pub fn new(path: impl Into<PathBuf>, alt: impl Into<String>) -> Result<Self, DeliveryError> {
+        let path = path.into();
+        let alt = alt.into();
+        if alt.trim().is_empty() || alt.chars().count() > 128 || alt.chars().any(char::is_control) {
+            return Err(DeliveryError(
+                "thumbnail alt text must contain 1-128 non-control characters".to_owned(),
+            ));
+        }
+        let text = path
+            .to_str()
+            .ok_or_else(|| DeliveryError("thumbnail path is not valid UTF-8".to_owned()))?;
+        if text.is_empty()
+            || text.chars().any(char::is_control)
+            || text.starts_with("\\\\")
+            || text.starts_with("//")
+            || text.split(['/', '\\']).any(|component| component == "..")
+        {
+            return Err(DeliveryError(
+                "thumbnail path must be a local absolute path without parent components".to_owned(),
+            ));
+        }
+        let bytes = text.as_bytes();
+        let windows = bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'\\' | b'/');
+        let unix = text.starts_with('/');
+        if !windows && !unix {
+            return Err(DeliveryError(
+                "thumbnail path must be a local absolute path".to_owned(),
+            ));
+        }
+        if windows && text[2..].contains(':') {
+            return Err(DeliveryError(
+                "thumbnail path contains an invalid colon or alternate data stream".to_owned(),
+            ));
+        }
+        let normalized = if windows {
+            text.replace('\\', "/")
+        } else {
+            text.to_owned()
+        };
+        let encoded = percent_encode(&normalized, windows);
+        let uri = if windows {
+            format!("file:///{encoded}")
+        } else {
+            format!("file://{encoded}")
+        };
+        Ok(Self { path, alt, uri })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn alt(&self) -> &str {
+        &self.alt
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Delivery<'a> {
@@ -11,6 +80,14 @@ pub struct Delivery<'a> {
     pub notification: &'a Notification,
     /// false: no popup or sound, straight to the notification center.
     pub popup: bool,
+    pub thumbnail: Option<&'a Thumbnail>,
+    pub silent: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NotifyOptions<'a> {
+    pub thumbnail: Option<&'a Thumbnail>,
+    pub silent: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,6 +113,8 @@ pub struct FakeBackend {
     pub shown: Vec<(u64, Notification, bool)>,
     pub withdrawn: Vec<u64>,
     pub fail_next: Option<String>,
+    pub thumbnails: Vec<(u64, PathBuf)>,
+    pub silent: Vec<(u64, bool)>,
 }
 
 impl DeliveryBackend for FakeBackend {
@@ -45,6 +124,10 @@ impl DeliveryBackend for FakeBackend {
         }
         self.shown
             .push((delivery.id, delivery.notification.clone(), delivery.popup));
+        self.silent.push((delivery.id, delivery.silent));
+        if let Some(thumbnail) = delivery.thumbnail {
+            self.thumbnails.push((delivery.id, thumbnail.path.clone()));
+        }
         Ok(())
     }
 
@@ -64,8 +147,8 @@ pub fn activation_uri(id: u64, source: &Source, route: &str) -> String {
     format!("{ACTIVATION_SCHEME}:open?id={id}&source={source}&route={route}")
 }
 
-/// Parses activation arguments. Only `open` is understood; there is no way
-/// to express an approval, so a crafted URI can at most open an app screen.
+/// Parses activation arguments. Only `open` is understood; any other verb is
+/// ignored. A crafted URI can never approve anything.
 pub fn parse_activation(uri: &str) -> Option<Activation> {
     let rest = uri
         .strip_prefix(ACTIVATION_SCHEME)?
@@ -118,6 +201,13 @@ pub fn toast_xml(delivery: &Delivery<'_>) -> String {
     if !n.body.is_empty() {
         xml.push_str(&format!("<text>{}</text>", escape(&n.body)));
     }
+    if let Some(thumbnail) = delivery.thumbnail {
+        xml.push_str(&format!(
+            "<image src=\"{}\" alt=\"{}\"/>",
+            escape(&thumbnail.uri),
+            escape(&thumbnail.alt)
+        ));
+    }
     xml.push_str(&format!(
         "<text placement=\"attribution\">{}</text></binding></visual>",
         escape(n.source.as_str())
@@ -138,9 +228,24 @@ pub fn toast_xml(delivery: &Delivery<'_>) -> String {
         }
         xml.push_str("</actions>");
     }
-    if !delivery.popup {
+    if !delivery.popup || delivery.silent {
         xml.push_str("<audio silent=\"true\"/>");
     }
     xml.push_str("</toast>");
     xml
+}
+
+fn percent_encode(value: &str, windows: bool) -> String {
+    let mut output = String::new();
+    for (index, byte) in value.bytes().enumerate() {
+        if byte.is_ascii_alphanumeric()
+            || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/')
+            || (windows && index == 1 && byte == b':')
+        {
+            output.push(char::from(byte));
+        } else {
+            output.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    output
 }

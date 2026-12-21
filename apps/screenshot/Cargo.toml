@@ -1,0 +1,47 @@
+[package]
+name = "screenshot"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+description = "Local-only, fast Windows screenshot capture with a headless tested core"
+readme = "README.md"
+default-run = "screenshot"
+
+[workspace]
+
+[[bin]]
+name = "screenshot"
+path = "src/main.rs"
+
+[[bin]]
+name = "screenshot-bench"
+path = "src/bin/screenshot-bench.rs"
+
+[dependencies]
+design-tokens = { path = "../../crates/design-tokens" }
+font8x8 = "=0.3.1"
+notifications-core = { path = "../notifications" }
+png = "=0.18.1"
+screenshot-config = { path = "../../crates/screenshot-config" }
+settings = { path = "../settings" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_SystemInformation",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[lints.rust]
+unsafe_code = "deny"

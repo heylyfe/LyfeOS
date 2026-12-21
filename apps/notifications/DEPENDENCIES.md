@@ -1,6 +1,6 @@
 # notifications-core dependencies
 
-Generated from `cargo metadata --locked` on 2026-12-20 (linux + windows-msvc targets). No GPL, LGPL or AGPL. Retain upstream licence notices when redistributing. In-repo path dependencies: `settings`, `resource-engine`, `clipboard-config`, `design-tokens` (first-party).
+Generated from `cargo metadata --locked` on 2026-12-21 (linux + windows-msvc targets). No GPL, LGPL or AGPL. Retain upstream licence notices when redistributing. In-repo path dependencies: `settings`, `resource-engine`, `clipboard-config`, `screenshot-config`, `design-tokens` (first-party).
 
 | Package | Version | Licence | Upstream | Why |
 |---|---|---|---|---|

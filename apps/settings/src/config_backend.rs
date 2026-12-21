@@ -1,9 +1,12 @@
 use crate::providers::{
-    clipboard_values, normalize_clipboard_hotkey, normalize_excluded_apps, schema_for_key,
-    ThemePreference, CLIPBOARD_EXCLUDED_APPS, CLIPBOARD_HOTKEY, REDUCED_MOTION_SETTING,
-    THEME_SETTING,
+    clipboard_values, normalize_clipboard_hotkey, normalize_excluded_apps,
+    normalize_screenshot_hotkey, normalize_screenshot_save_folder, schema_for_key, ThemePreference,
+    CLIPBOARD_EXCLUDED_APPS, CLIPBOARD_HOTKEY, REDUCED_MOTION_SETTING, SCREENSHOT_HOTKEY,
+    SCREENSHOT_SAVE_FOLDER, THEME_SETTING,
 };
-use crate::{BackendError, BackendKind, SettingValue, SettingsBackend};
+use crate::{
+    BackendError, BackendKind, SettingSchema, SettingValue, SettingsBackend, SettingsProvider,
+};
 use clipboard_config::ClipboardConfig;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,6 +24,7 @@ static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 pub struct PerUserConfigBackend {
     path: PathBuf,
     values: BTreeMap<String, SettingValue>,
+    additional_schemas: BTreeMap<String, SettingSchema>,
     loaded: bool,
 }
 
@@ -29,8 +33,30 @@ impl PerUserConfigBackend {
         Self {
             path: path.into(),
             values: BTreeMap::new(),
+            additional_schemas: BTreeMap::new(),
             loaded: false,
         }
+    }
+
+    pub fn register_provider(
+        &mut self,
+        provider: &dyn SettingsProvider,
+    ) -> Result<(), BackendError> {
+        let mut pending = BTreeMap::new();
+        for schema in provider.settings() {
+            let key = schema.key();
+            if schema_for_key(key).is_some()
+                || self.additional_schemas.contains_key(key)
+                || pending.contains_key(key)
+            {
+                return Err(BackendError::new(format!(
+                    "duplicate per-user setting schema: {key}"
+                )));
+            }
+            pending.insert(key.to_owned(), schema);
+        }
+        self.additional_schemas.extend(pending);
+        Ok(())
     }
 
     pub fn path(&self) -> &Path {
@@ -82,12 +108,12 @@ impl PerUserConfigBackend {
                 if file.version != CONFIG_FILE_VERSION {
                     return Err(self.decode_error("inconsistent config version".to_owned()));
                 }
-                self.values = validate_values(file.values)?;
+                self.values = validate_values(file.values, &self.additional_schemas)?;
             }
             1 => {
                 let file: ConfigFileV1 = serde_json::from_slice(&bytes)
                     .map_err(|error| self.decode_error(error.to_string()))?;
-                self.values = migrate_v1(file)?;
+                self.values = migrate_v1(file, &self.additional_schemas)?;
                 self.save_values()?;
             }
             version => {
@@ -148,7 +174,7 @@ impl SettingsBackend for PerUserConfigBackend {
             ));
         }
         self.ensure_loaded()?;
-        let value = normalize_value(key, value)?;
+        let value = normalize_value(key, value, &self.additional_schemas)?;
         let previous = self.values.clone();
         self.values.insert(key.to_owned(), value);
         if let Err(error) = self.save_values() {
@@ -189,7 +215,10 @@ struct ClipboardConfigV1 {
     excluded_apps: BTreeSet<String>,
 }
 
-fn migrate_v1(file: ConfigFileV1) -> Result<BTreeMap<String, SettingValue>, BackendError> {
+fn migrate_v1(
+    file: ConfigFileV1,
+    additional_schemas: &BTreeMap<String, SettingSchema>,
+) -> Result<BTreeMap<String, SettingValue>, BackendError> {
     if file.version != 1 {
         return Err(BackendError::new("invalid version-1 config header"));
     }
@@ -214,20 +243,33 @@ fn migrate_v1(file: ConfigFileV1) -> Result<BTreeMap<String, SettingValue>, Back
         REDUCED_MOTION_SETTING.to_owned(),
         SettingValue::Bool(file.reduced_motion),
     );
-    validate_values(values)
+    validate_values(values, additional_schemas)
 }
 
 fn validate_values(
     values: BTreeMap<String, SettingValue>,
+    additional_schemas: &BTreeMap<String, SettingSchema>,
 ) -> Result<BTreeMap<String, SettingValue>, BackendError> {
     values
         .iter()
-        .map(|(key, value)| Ok((key.clone(), normalize_value(key, value)?)))
+        .map(|(key, value)| {
+            Ok((
+                key.clone(),
+                normalize_value(key, value, additional_schemas)?,
+            ))
+        })
         .collect()
 }
 
-fn normalize_value(key: &str, value: &SettingValue) -> Result<SettingValue, BackendError> {
-    let schema = schema_for_key(key)
+fn normalize_value(
+    key: &str,
+    value: &SettingValue,
+    additional_schemas: &BTreeMap<String, SettingSchema>,
+) -> Result<SettingValue, BackendError> {
+    let schema = additional_schemas
+        .get(key)
+        .cloned()
+        .or_else(|| schema_for_key(key))
         .ok_or_else(|| BackendError::new(format!("unsupported per-user setting: {key}")))?;
     schema
         .validate(value)
@@ -260,6 +302,22 @@ fn normalize_value(key: &str, value: &SettingValue) -> Result<SettingValue, Back
                 ));
             }
             Ok(SettingValue::StringList(normalized))
+        }
+        SCREENSHOT_HOTKEY => {
+            let hotkey = value
+                .as_str()
+                .ok_or_else(|| BackendError::new("Screenshot hotkey must be a string"))?;
+            normalize_screenshot_hotkey(hotkey)
+                .map(SettingValue::String)
+                .map_err(|error| BackendError::new(error.message))
+        }
+        SCREENSHOT_SAVE_FOLDER => {
+            let folder = value
+                .as_str()
+                .ok_or_else(|| BackendError::new("Screenshot save folder must be a string"))?;
+            normalize_screenshot_save_folder(folder)
+                .map(SettingValue::String)
+                .map_err(|error| BackendError::new(error.message))
         }
         _ => Ok(value.clone()),
     }

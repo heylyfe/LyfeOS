@@ -19,7 +19,7 @@ pub const HISTORY_MAX_AGE_DAYS: &str = "notifications.history.max_age_days";
 /// Sources that get their own settings rows, with their default minimum
 /// severity. Network and Resource Engine change state often, so they start
 /// at Warning; everything else starts at Info.
-pub const KNOWN_SOURCES: [(&str, Severity); 7] = [
+pub const KNOWN_SOURCES: [(&str, Severity); 8] = [
     (Source::AUTOMATION, Severity::Info),
     (Source::NETWORK, Severity::Warning),
     (Source::UPDATER, Severity::Info),
@@ -27,6 +27,7 @@ pub const KNOWN_SOURCES: [(&str, Severity); 7] = [
     (Source::RESOURCE_ENGINE, Severity::Warning),
     (Source::SANDBOX, Severity::Info),
     (Source::AUDIO, Severity::Info),
+    (Source::SCREENSHOT, Severity::Info),
 ];
 
 pub fn source_enabled_key(source: &str) -> String {

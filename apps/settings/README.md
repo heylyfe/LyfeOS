@@ -8,6 +8,10 @@ Rust crate for typed app settings, schema validation, explicit safety policy, pe
 - Reduced motion: an app override ORed with the OS preference.
 - Clipboard: retention, sensitive filtering, hotkey, and excluded apps using the shared `clipboard-config` types and defaults.
 - JARVIS pill: on/off, show over full screen, and reduced motion as validated per-user booleans.
+- Updater: stable/beta/pinned channel, pinned version, and opt-in automatic updates.
+- Screenshot: hotkey, mode, save folder, auto-save, sound, notification, and annotation using the shared `screenshot-config` types and defaults.
+
+Hosts can register additional providers with both the registry and `PerUserConfigBackend::register_provider` before opening the store; Screenshot uses this for Notifications. Unknown keys remain rejected.
 
 `PerUserConfigBackend` stores only LyfeOS's own versioned JSON values. Windows defaults to `%LOCALAPPDATA%\LyfeOS\Settings\config.json`; tests use explicit temporary paths. It rejects privileged requests and contains no registry or system-settings API. Version-1 flat prototype files migrate to namespaced version 2 on first access; invalid and future versions fail without rewriting.
 
@@ -21,6 +25,7 @@ From the repository root:
 cargo test --manifest-path apps/settings/Cargo.toml
 cargo clippy --manifest-path apps/settings/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path crates/clipboard-config/Cargo.toml
+cargo test --manifest-path crates/screenshot-config/Cargo.toml
 cargo test --manifest-path crates/design-tokens/Cargo.toml
 cargo check --manifest-path apps/settings/Cargo.toml --target x86_64-pc-windows-msvc --all-targets
 ```

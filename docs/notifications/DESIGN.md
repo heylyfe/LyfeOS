@@ -156,12 +156,16 @@ follow-up in that crate):
 - AUMID `LyfeOS.Notifications`; click scheme `lyfeos-notify:`. Registering
   both is Setup's job (P5), per user under HKCU, removable. This crate writes
   nothing to the registry.
-- No `scenario="urgent"`, no sounds beyond Windows defaults, no images yet.
+- No `scenario="urgent"` and no sounds beyond Windows defaults. `NotifyOptions`
+  can mute sound without suppressing the popup and can attach one validated
+  local thumbnail. Thumbnail paths must be absolute local files without `..`,
+  UNC/device paths, or Windows alternate data streams; callers retain the file
+  while Windows renders the toast. Remote images are not supported.
 
 ## 10. Not done / limits
 
-- Not run on Windows. Toast display, `SuppressPopup`, expiry and withdraw
-  are compile-checked only.
+- Not run on Windows. Toast display, `SuppressPopup`, expiry, local thumbnail
+  rendering, and withdraw are compile-checked only.
 - AUMID and URI scheme registration are not implemented (Setup).
 - The click handler (an app receiving `lyfeos-notify:` and calling
   `parse_activation`) is not built.

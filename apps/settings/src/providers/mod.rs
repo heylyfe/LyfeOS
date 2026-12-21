@@ -1,5 +1,6 @@
 mod clipboard;
 mod pill;
+mod screenshot;
 mod theme;
 mod updater;
 
@@ -12,6 +13,12 @@ pub use clipboard::{
 pub use pill::{
     PillSettingsProvider, JARVIS_PILL_ENABLED, JARVIS_PILL_REDUCED_MOTION,
     JARVIS_PILL_SHOW_OVER_FULLSCREEN,
+};
+pub use screenshot::{
+    normalize_screenshot_hotkey, normalize_screenshot_save_folder, screenshot_config_from_values,
+    screenshot_values, ScreenshotSettingsProvider, SCREENSHOT_ANNOTATE, SCREENSHOT_AUTO_SAVE,
+    SCREENSHOT_DEFAULT_MODE, SCREENSHOT_HOTKEY, SCREENSHOT_NOTIFICATION, SCREENSHOT_SAVE_FOLDER,
+    SCREENSHOT_SOUND,
 };
 pub use theme::{
     effective_reduced_motion, theme_background, ReducedMotionSettingsProvider, ResolvedTheme,
@@ -52,6 +59,7 @@ pub fn register_providers(registry: &mut Registry) -> Result<(), RegistryError> 
     registry.register_provider(&ClipboardSettingsProvider)?;
     registry.register_provider(&UpdaterSettingsProvider)?;
     registry.register_provider(&PillSettingsProvider)?;
+    registry.register_provider(&ScreenshotSettingsProvider)?;
     Ok(())
 }
 
@@ -63,5 +71,6 @@ pub fn schema_for_key(key: &str) -> Option<SettingSchema> {
         .chain(ClipboardSettingsProvider.settings())
         .chain(UpdaterSettingsProvider.settings())
         .chain(PillSettingsProvider.settings())
+        .chain(ScreenshotSettingsProvider.settings())
         .find(|schema| schema.key() == key)
 }
