@@ -3,14 +3,16 @@
 `vibe/main` is `main` plus all the draft PRs and feature branches from the vibe work, combined with normal merge commits so that everything builds and tests together. Created 2026-12-20 at Marie's request.
 
 - `main` is untouched. Nothing was pushed to, merged into or changed on `main`.
-- The original PRs (#9, #13 to #111, except #76) are still open drafts, unchanged. `vibe/main` only reads their branches.
+- The original PRs (#9, #13 to #113, except #76) are still open drafts, unchanged. `vibe/main` only reads their branches.
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
-## Status of every open PR (twenty-second pass, 2026-12-21, vibe/main at `4eb9db7` + docs)
+## Status of every open PR (twenty-third pass, 2026-12-21, vibe/main at `c7ca484` + docs)
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
+| #113 | JARVIS: hand screen tasks to Echo in Guide mode | `c602b12` | Yes (twenty-third pass). Always confirms (even with Full Access), always sends `mode: guide`, never starts Echo or changes Drive by itself. |
+| #112 | Daily: split into Calculator, Clock, Notes and Calendar over `daily-core` | `63887fb` | Yes (twenty-third pass) |
 | #111 | Desktop Agent phase 3: connect Echo Rust session | `12b99bf` | Yes (twenty-second pass). Drive off by default (`echo.drive_enabled` = false) and also needs per-session consent. MSVC check not runnable on Linux (`ring`). |
 | #110 | Local checks: allow Echo's pinned git source and find the gate fixture (my fix) | `a0229ff` | Yes (twenty-first pass) |
 | #109 | UI: finish shared app look (Media and Clipboard use the shared theme) | `a37c947` | Yes (twenty-first pass). Clipboard's own licence validator still stops on `design-tokens` having no licence (parked). |
@@ -247,6 +249,8 @@ Checked locally only, as described in [TEST-REPORT.md](TEST-REPORT.md): tests wi
 | 62 | PR #54 | `claude/project-thread-ln9gz0` | `b9e0b72` | `4465edc` | Workspaces round 2 (43 tests) |
 | 63 | PR #57 | `claude/project-thread-2ya4zf-hosts` | `0045ab6` | `73addc7` | Terminal WezTerm/Alacritty hosts and command palette (7 CTest suites) |
 | 64 | PR #58 | `claude/project-thread-i4q6vq-local-checks` | `6a20379` | `d150ab0` | `scripts/local-checks.sh`, `deny.toml`, `tests/cross-crate-smoke` (28th crate in CRATES), `docs/TEST-REPORT.md` |
+
+Twenty-third pass (2026-12-21, no CI): #112 Daily split (`63887fb`) and #113 JARVIS to Echo handoff (`c602b12`) merged without conflicts. #112 moves `apps/daily` to the headless `apps/daily-core` and adds four Win32 apps (`apps/calculator`, `apps/clock`, `apps/notes`, `apps/calendar`); the old combined Daily window is removed and data paths are unchanged. rust.yml lists all 50 crates and launcher.yml stays PR-only. #113's `screen_task` and `start_echo` tools use a new `ActionClass::Echo` that always needs confirmation, even in Full Access; the handoff always sends `mode: "guide"`, a not-running Echo produces a separate confirmed start offer with no automatic retry, and nothing in JARVIS can enable Drive. Local checks: daily-core 52 tests, Launcher 20 (quick actions included), Setup 37, design-tokens 30, the four new apps 1 CLI test each, all nine checks green except design-tokens' known lints; JARVIS 156, JARVIS host 29, voice bridge 13, pill 22, cross-crate smoke 1, all green except JARVIS's known fmt diffs (same 24 files as before). Only #76 stays out.
 
 Twenty-second pass (2026-12-21, no CI): #111 Desktop Agent phase 3 (`12b99bf`) merged without conflicts. It adds the Settings key `echo.drive_enabled` (boolean, default `false`; a missing value reads as `false`), and Drive starts only when that setting is on **and** the session asks with explicit consent. Guide never posts input, and confirmations are never auto-approved (Echo's timeout denies). Local checks: Desktop Agent 28 tests, Settings 37 (registry count updated by the PR), Workspaces 61, Echo gate 44, all with clippy, fmt, GNU check, deny and audit passing; Desktop Agent's MSVC check still can't run here (`ring` needs the Windows SDK). Every crate that depends on Settings still passes its tests (Updater 48, Notepad 176, Screenshot 59, JARVIS host 29, Notifications 23, Sketch 59, JARVIS pill 22, Vault MCP 21, Recovery 50, Setup 36, Launcher 20, Daily 46, cross-crate smoke 1). Only #76 stays out.
 

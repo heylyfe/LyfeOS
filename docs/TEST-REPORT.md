@@ -2,7 +2,7 @@
 
 Date: 2026-12-20. GitHub Actions is paused because Marie's included minutes ran out, so every check below ran locally on a Linux machine (Ubuntu 24.04, Rust 1.97 stable, nightly for Miri and AddressSanitizer). **None of this is a Windows runtime result.** The Windows lines are compile checks and lints against the Windows targets, not tests on Windows.
 
-Tree tested: `vibe/main` at `d6940c5` (2026-12-20 evening rerun, Preview rechecked 2026-12-21), which adds PRs #9 (roadmap only), #50 (Updater delta updates), #60/#61 (Notifications), #62 (Terminal round 3), #63 (Voice wake word), #64 (bug fixes), #65 (syntax highlighting), #66 (Setup) and #67 (Sandbox audit log) to the first sweep's tree (`3ca76e9` plus PRs #52 to #58). The first sweep's numbers are in this file's history.
+Tree tested: `vibe/main` at `c7ca484` (2026-12-20 evening rerun, Preview rechecked 2026-12-21), which adds PRs #9 (roadmap only), #50 (Updater delta updates), #60/#61 (Notifications), #62 (Terminal round 3), #63 (Voice wake word), #64 (bug fixes), #65 (syntax highlighting), #66 (Setup) and #67 (Sandbox audit log) to the first sweep's tree (`3ca76e9` plus PRs #52 to #58). The first sweep's numbers are in this file's history.
 
 ## How to rerun (on Marie's PC or anywhere)
 
@@ -56,7 +56,7 @@ Numbers are tests passed (0 failed everywhere). `fail` means the check reported 
 
 | Crate | test | test --all-features | clippy | fmt | MSVC check | GNU check | clippy (MSVC) | deny | audit |
 |---|---|---|---|---|---|---|---|---|---|
-| `apps/jarvis` | 147 | 147 | ok | fail | ok | ok | ok | ok | ok |
+| `apps/jarvis` | 156 | 156 | ok | fail | ok | ok | ok | ok | ok |
 | `services/voice` | 76 | 77 | fail | fail | ok | ok | fail | ok | ok |
 | `services/voice-espeak` | 3 | 3 | fail | fail | ok | ok | fail | ok | ok |
 | `services/voice-tinyasr` | 5 | 5 | fail | fail | ok | ok | fail | ok | ok |
@@ -72,7 +72,11 @@ Numbers are tests passed (0 failed everywhere). `fail` means the check reported 
 | `apps/clipboard` | 57 | 57 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/media` | 30 | 30 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/notepad` | 176 | 176 | ok | ok | ok | ok | ok | ok | ok |
-| `apps/daily` | 46 | 46 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/daily-core` | 52 | 52 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/calculator` | 1 | 1 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/clock` | 1 | 1 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/notes` | 1 | 1 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/calendar` | 1 | 1 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/screenshot` | 59 | 59 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/preview` | 73 | 91 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/packages` | 46 | 46 | ok | ok | ok | ok | ok | ok | ok |
@@ -93,7 +97,7 @@ Numbers are tests passed (0 failed everywhere). `fail` means the check reported 
 | `apps/workspaces` | 61 | 61 | ok | ok | ok | ok | ok | ok | ok |
 | `tests/cross-crate-smoke` | 1 | 1 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/notifications` | 23 | 23 | ok | ok | ok | ok | ok | ok | ok |
-| `apps/setup` | 36 | 36 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/setup` | 37 | 37 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/launcher` | 20 | 20 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/setup/launcher` | 3 | 3 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/setup/cli` | 10 | 10 | ok | ok | ok | ok | ok | ok | ok |
