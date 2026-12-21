@@ -4,7 +4,7 @@ use std::thread;
 use std::time::Duration;
 use zeroize::Zeroizing;
 
-use super::{ClipboardBackend, ClipboardError, ClipboardSnapshot};
+use super::{history_allowed, ClipboardBackend, ClipboardError, ClipboardSnapshot};
 use crate::content::ClipboardContent;
 use crate::theme::reduced_motion_from_system;
 
@@ -144,6 +144,13 @@ impl ClipboardBackend for WindowsClipboard {
         let _clipboard = open_clipboard()?;
         if clipboard_format_available("ExcludeClipboardContentFromMonitorProcessing")? {
             return Err(ClipboardError::ExcludedByOwner);
+        }
+        if clipboard_format_available("CanIncludeInClipboardHistory")? {
+            let format = register_clipboard_format("CanIncludeInClipboardHistory")?;
+            let answer = read_global_bytes(format).ok().flatten();
+            if !history_allowed(answer.as_deref().map(Vec::as_slice)) {
+                return Err(ClipboardError::ExcludedByOwner);
+            }
         }
         let source_app = unsafe { clipboard_owner_path() };
 

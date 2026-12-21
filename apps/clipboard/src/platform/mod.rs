@@ -80,6 +80,15 @@ impl From<ContentError> for ClipboardError {
     }
 }
 
+/// What `CanIncludeInClipboardHistory` says: a DWORD, zero for "do not keep
+/// this". Browsers set it for private windows. Unreadable counts as zero.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn history_allowed(answer: Option<&[u8]>) -> bool {
+    answer
+        .and_then(|bytes| bytes.first_chunk::<4>())
+        .is_some_and(|dword| u32::from_le_bytes(*dword) != 0)
+}
+
 pub trait ClipboardBackend {
     fn read(&mut self) -> Result<Option<ClipboardSnapshot>, ClipboardError>;
     fn write(&mut self, content: &ClipboardContent) -> Result<(), ClipboardError>;
@@ -145,5 +154,18 @@ pub fn platform_listener() -> Box<dyn ClipboardListener> {
     #[cfg(not(windows))]
     {
         Box::new(UnsupportedListener)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_zero_or_unreadable_history_answer_means_do_not_keep() {
+        assert!(history_allowed(Some(&[1, 0, 0, 0])));
+        assert!(history_allowed(Some(&[1, 0, 0, 0, 0, 0, 0, 0])));
+        for no in [None, Some(&[0u8, 0, 0, 0][..]), Some(&[1][..]), Some(&[])] {
+            assert!(!history_allowed(no), "{no:?}");
+        }
     }
 }

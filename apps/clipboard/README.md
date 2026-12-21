@@ -16,7 +16,7 @@ The privacy and pin models are specified in [docs/clipboard/DESIGN.md](../../doc
 - CLI `capture` is always explicit and on demand.
 - [Helper](../helper/README.md) can record while the popup is closed, but only after you tick **Save everything I copy** there and confirm. It is off by default. It runs `capture --background` once per copy, with the same rules and limits as the popup. Exit code 3 means the history is encrypted and was not touched.
 - `popup --show` opens at once and exits when closed. Clipboard does the same when Helper owns Ctrl+Alt+V.
-- `ExcludeClipboardContentFromMonitorProcessing` is honored before clipboard content is read. Default password-manager process exclusions and content heuristics run before history persistence.
+- `ExcludeClipboardContentFromMonitorProcessing`, and a zero in `CanIncludeInClipboardHistory`, are honored before clipboard content is read. Default password-manager process exclusions and content heuristics run before history persistence.
 
 History and pins use separate files, so history clearing and retention cannot delete pins:
 
