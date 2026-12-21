@@ -7,12 +7,12 @@ use std::time::Instant;
 use crate::{PillInput, PillModel};
 
 /// `None` for events that do not change the pill (partials, synthesis start,
-/// listening started at pipeline launch).
+/// listening started at pipeline launch, push-to-talk release).
 pub fn input_from_voice(event: &VoiceEvent) -> Option<PillInput> {
     match event {
         VoiceEvent::Input(input) => match input {
             VoiceInputEvent::PushToTalk { pressed: true, .. } => Some(PillInput::Woken),
-            VoiceInputEvent::PushToTalk { pressed: false, .. } => Some(PillInput::Cancelled),
+            VoiceInputEvent::PushToTalk { pressed: false, .. } => None,
             VoiceInputEvent::WakeWord { .. } => Some(PillInput::Woken),
             VoiceInputEvent::SegmentStarted { .. } => Some(PillInput::SpeechStarted),
             VoiceInputEvent::TranscriptionFinal { transcription, .. } => {

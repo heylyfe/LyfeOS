@@ -1,0 +1,33 @@
+[package]
+name = "jarvis-host"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "UNLICENSED"
+publish = false
+description = "Per-user long-running JARVIS Voice host and wake-pill frontend"
+
+[features]
+default = []
+native-audio = ["lyfe-voice/native-audio"]
+
+[dependencies]
+jarvis-core = { path = "../jarvis" }
+jarvis-pill = { path = "../jarvis-pill" }
+lyfe-voice = { path = "../../services/voice", default-features = false }
+notifications-core = { path = "../notifications" }
+resource-engine = { path = "../resource-engine" }
+settings = { path = "../settings" }
+
+[target.'cfg(windows)'.dependencies]
+resource-engine-bench = { path = "../resource-engine-bench" }
+
+[dev-dependencies]
+tempfile = "=3.27.0"
+
+[[bin]]
+name = "jarvis-host"
+path = "src/main.rs"
+
+[lints.rust]
+unsafe_code = "deny"
