@@ -122,6 +122,7 @@ jobs:
               {"name": "Notepad", "path": "apps/notepad"},
               {"name": "Daily", "path": "apps/daily"},
               {"name": "Screenshot", "path": "apps/screenshot"},
+              {"name": "Sketch", "path": "apps/sketch"},
               {"name": "Preview", "path": "apps/preview"},
               {"name": "Packages", "path": "apps/packages"},
               {"name": "Packages bench", "path": "apps/packages-bench"},

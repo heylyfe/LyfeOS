@@ -1,0 +1,7 @@
+{
+  "id": "sketch",
+  "name": "Sketch",
+  "depends": [],
+  "exe": "sketch/sketch.exe",
+  "features": []
+}

@@ -1,0 +1,50 @@
+[package]
+name = "sketch"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+description = "Sketch: local-only Windows 11 painting with a headless tested core"
+readme = "README.md"
+default-run = "sketch"
+
+[workspace]
+resolver = "2"
+
+[[bin]]
+name = "sketch"
+path = "src/main.rs"
+
+[[bin]]
+name = "sketch-bench"
+path = "src/bench.rs"
+
+[dependencies]
+design-tokens = { path = "../../crates/design-tokens" }
+png = "=0.18.1"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+settings = { path = "../settings" }
+tiny-skia = { version = "=0.12.0", default-features = false, features = ["std"] }
+zip = { version = "=9.0.0", default-features = false, features = ["deflate-flate2"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Controls",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Input_Pointer",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[lints.rust]
+unsafe_code = "deny"
+
+[profile.release]
+debug = false
+overflow-checks = true
