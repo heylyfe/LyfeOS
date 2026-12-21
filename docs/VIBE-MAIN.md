@@ -7,7 +7,7 @@
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
-## Status of every open PR (sixteenth pass, 2026-12-21, vibe/main at `f5b42c9`)
+## Status of every open PR (sixteenth pass, 2026-12-21, vibe/main at `3650a4d` + docs)
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
