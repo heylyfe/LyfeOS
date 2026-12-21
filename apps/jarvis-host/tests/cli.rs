@@ -11,6 +11,7 @@ fn no_arguments_is_off_and_starts_nothing() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("off by default"));
     assert!(stdout.contains("no audio or workers were started"));
+    assert!(stdout.contains("--vault-root DIR"));
 }
 
 #[test]

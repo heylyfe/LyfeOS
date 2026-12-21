@@ -1,4 +1,5 @@
 use crate::apps::VoiceAppTable;
+use crate::notes::{parse_note_command, NoteVault};
 use jarvis_core::adapters::LauncherPort;
 use jarvis_core::tools::ToolAdapters;
 use jarvis_core::voice::TranscriptionResult;
@@ -15,6 +16,7 @@ use std::sync::{Arc, Mutex};
 pub struct HostCoreAdapter {
     core: Mutex<JarvisCore>,
     apps: VoiceAppTable,
+    notes: NoteVault,
     cancel: CancelToken,
     next_request_id: AtomicU64,
 }
@@ -31,6 +33,14 @@ impl HostCoreAdapter {
         apps: VoiceAppTable,
         launcher: Arc<dyn LauncherPort>,
     ) -> VoiceResult<Self> {
+        Self::with_app_launcher_and_notes(apps, launcher, NoteVault::from_user())
+    }
+
+    pub fn with_app_launcher_and_notes(
+        apps: VoiceAppTable,
+        launcher: Arc<dyn LauncherPort>,
+        notes: NoteVault,
+    ) -> VoiceResult<Self> {
         let mut policy = PermissionPolicy::default();
         policy.set_launch_enabled(true);
         for app in apps.iter() {
@@ -45,29 +55,47 @@ impl HostCoreAdapter {
             .with_adapters(adapters)
             .build()
             .map_err(|error| VoiceError::Core(error.to_string()))?;
-        Ok(Self::with_core_and_apps(core, apps))
+        Ok(Self::with_core_and_apps(core, apps, notes))
     }
 
     #[cfg(windows)]
     pub fn with_native_apps(apps: VoiceAppTable) -> VoiceResult<Self> {
-        Self::with_app_launcher(apps, Arc::new(jarvis_core::adapters::NativeLauncher))
+        Self::with_native_apps_and_notes(apps, NoteVault::from_user())
+    }
+
+    #[cfg(windows)]
+    pub fn with_native_apps_and_notes(apps: VoiceAppTable, notes: NoteVault) -> VoiceResult<Self> {
+        Self::with_app_launcher_and_notes(
+            apps,
+            Arc::new(jarvis_core::adapters::NativeLauncher),
+            notes,
+        )
     }
 
     #[cfg(not(windows))]
-    pub fn with_native_apps(_apps: VoiceAppTable) -> VoiceResult<Self> {
+    pub fn with_native_apps(apps: VoiceAppTable) -> VoiceResult<Self> {
+        Self::with_native_apps_and_notes(apps, NoteVault::from_user())
+    }
+
+    #[cfg(not(windows))]
+    pub fn with_native_apps_and_notes(
+        _apps: VoiceAppTable,
+        _notes: NoteVault,
+    ) -> VoiceResult<Self> {
         Err(VoiceError::Core(
             "native per-user app launching requires Windows".to_string(),
         ))
     }
 
     pub fn with_core(core: JarvisCore) -> Self {
-        Self::with_core_and_apps(core, VoiceAppTable::default())
+        Self::with_core_and_apps(core, VoiceAppTable::default(), NoteVault::from_user())
     }
 
-    fn with_core_and_apps(core: JarvisCore, apps: VoiceAppTable) -> Self {
+    fn with_core_and_apps(core: JarvisCore, apps: VoiceAppTable, notes: NoteVault) -> Self {
         Self {
             core: Mutex::new(core),
             apps,
+            notes,
             cancel: CancelToken::new(),
             next_request_id: AtomicU64::new(1),
         }
@@ -126,6 +154,17 @@ impl CoreAdapter for HostCoreAdapter {
         } else {
             CoreLanguage::English
         };
+        if let Some(command) = parse_note_command(&transcription.text) {
+            let response = note_response(command, &self.notes);
+            cancel.check()?;
+            return Ok(speech_response_directive(
+                response,
+                language,
+                fallback_language,
+                transcription.segment_id,
+                &self.next_request_id,
+            ));
+        }
         let confirmation = confirmation_command(&transcription.text);
         let text = if confirmation.is_none() {
             self.apps
@@ -185,6 +224,16 @@ impl CoreAdapter for HostCoreAdapter {
     }
 }
 
+fn note_response(command: Result<String, String>, notes: &NoteVault) -> String {
+    match command {
+        Ok(name) => match notes.read_by_name(&name) {
+            Ok(note) => format!("Reading note {}. {}", note.name, note.text),
+            Err(error) => format!("I could not read that note. {error}"),
+        },
+        Err(error) => format!("I could not read that note. {error}"),
+    }
+}
+
 #[derive(Clone, Copy)]
 enum ConfirmationAction {
     Confirm,
@@ -211,12 +260,27 @@ fn speech_directive(
     segment_id: u64,
     next_request_id: &AtomicU64,
 ) -> CoreDirective {
-    let response = turn.response.trim().to_string();
+    speech_response_directive(
+        turn.response.trim().to_string(),
+        turn.language,
+        fallback_language,
+        segment_id,
+        next_request_id,
+    )
+}
+
+fn speech_response_directive(
+    response: String,
+    language: CoreLanguage,
+    fallback_language: CoreLanguage,
+    segment_id: u64,
+    next_request_id: &AtomicU64,
+) -> CoreDirective {
     if response.is_empty() {
         return CoreDirective::None;
     }
-    let response_language = if turn.language.is_supported() {
-        to_voice_language(turn.language)
+    let response_language = if language.is_supported() {
+        to_voice_language(language)
     } else {
         to_voice_language(fallback_language)
     };

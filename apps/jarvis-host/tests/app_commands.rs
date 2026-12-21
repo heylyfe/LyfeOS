@@ -19,23 +19,32 @@ struct Fixture {
     table: VoiceAppTable,
     notepad: PathBuf,
     snipping_tool: PathBuf,
+    sketch: PathBuf,
+    media: PathBuf,
+    launcher: PathBuf,
     decoy: PathBuf,
 }
 
 fn fixture() -> Fixture {
     let directory = tempfile::tempdir().unwrap();
     let system32 = directory.path().join("System32");
-    fs::create_dir(&system32).unwrap();
     let notepad = system32.join("notepad.exe");
     let snipping_tool = system32.join("SnippingTool.exe");
+    let sketch = directory.path().join("Programs/LyfeOS/sketch/launch.exe");
+    let media = directory.path().join("Programs/LyfeOS/media/launch.exe");
+    let launcher = directory.path().join("Programs/LyfeOS/launcher/launch.exe");
     let decoy = system32.join("decoy.exe");
-    for path in [&notepad, &snipping_tool, &decoy] {
+    for path in [&notepad, &snipping_tool, &sketch, &media, &launcher, &decoy] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, b"fake executable").unwrap();
     }
     let table = VoiceAppTable::load(directory.path()).unwrap();
     Fixture {
         notepad: fs::canonicalize(notepad).unwrap(),
         snipping_tool: fs::canonicalize(snipping_tool).unwrap(),
+        sketch: fs::canonicalize(sketch).unwrap(),
+        media: fs::canonicalize(media).unwrap(),
+        launcher: fs::canonicalize(launcher).unwrap(),
         decoy: fs::canonicalize(decoy).unwrap(),
         table,
         _directory: directory,
@@ -95,6 +104,77 @@ fn fake_pipeline_screenshot_command_uses_typed_core_confirmation() {
     host.submit_text(&format!(":confirm {id}"), Language::English)
         .unwrap();
     assert_eq!(*calls.lock().unwrap(), vec![fixture.snipping_tool.clone()]);
+}
+
+#[test]
+fn sketch_media_and_launcher_phrases_launch_only_after_confirmation() {
+    let fixture = fixture();
+    let launcher = RecordingLauncher::default();
+    let calls = launcher.calls();
+    let adapter = adapter(&fixture, &launcher);
+    let cases = [
+        ("open sketch", &fixture.sketch),
+        ("launch sketch", &fixture.sketch),
+        ("open media", &fixture.media),
+        ("launch media", &fixture.media),
+        ("play music", &fixture.media),
+        ("open launcher", &fixture.launcher),
+        ("launch launcher", &fixture.launcher),
+    ];
+
+    for (index, (phrase, expected)) in cases.into_iter().enumerate() {
+        let segment_id = (index * 2 + 1) as u64;
+        let directive = final_transcription(&adapter, segment_id, phrase);
+        let CoreDirective::Speak(request) = directive else {
+            panic!("expected confirmation speech for {phrase}");
+        };
+        assert!(request.text.contains("Confirmation required"));
+        assert_eq!(calls.lock().unwrap().len(), index);
+        final_transcription(&adapter, segment_id + 1, "confirm");
+        let recorded = calls.lock().unwrap();
+        assert_eq!(recorded.len(), index + 1);
+        assert_eq!(&recorded[index], expected);
+    }
+}
+
+#[test]
+fn fake_pipeline_play_music_uses_typed_core_confirmation() {
+    let fixture = fixture();
+    let launcher = RecordingLauncher::default();
+    let calls = launcher.calls();
+    let input = Arc::new(FakeAudioInput::new(Vec::new(), Duration::ZERO));
+    let host = VoiceHost::with_core(
+        PipelineConfig::default(),
+        input,
+        Arc::new(MockAsrProvider::new("unused", Language::English)),
+        Arc::new(adapter(&fixture, &launcher)),
+        Arc::new(MockTtsProvider::default()),
+        Arc::new(NullAudioOutput),
+        Box::new(DisabledWakeWord),
+    )
+    .unwrap();
+
+    host.submit_text("play music", Language::English).unwrap();
+    assert!(calls.lock().unwrap().is_empty());
+    let id = host.pending_confirmation_id().unwrap().unwrap();
+    host.submit_text(&format!(":confirm {id}"), Language::English)
+        .unwrap();
+    assert_eq!(*calls.lock().unwrap(), vec![fixture.media.clone()]);
+}
+
+#[test]
+fn missing_per_user_apps_are_skipped() {
+    let directory = tempfile::tempdir().unwrap();
+    let system32 = directory.path().join("System32");
+    fs::create_dir(&system32).unwrap();
+    fs::write(system32.join("notepad.exe"), b"fake executable").unwrap();
+    fs::write(system32.join("SnippingTool.exe"), b"fake executable").unwrap();
+
+    let table = VoiceAppTable::load(directory.path()).unwrap();
+    assert_eq!(table.iter().count(), 2);
+    assert!(table.resolve("open sketch").is_none());
+    assert!(table.resolve("play music").is_none());
+    assert!(table.resolve("open launcher").is_none());
 }
 
 #[test]
