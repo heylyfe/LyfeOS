@@ -1,0 +1,24 @@
+//! JARVIS wake status pill.
+//!
+//! When JARVIS is woken, a small solid pill grows at the top centre of the
+//! screen and shows listening, thinking, speaking, done or error, then
+//! shrinks away. This crate holds the framework-neutral parts:
+//!
+//! - [`PillModel`]: state machine + animation timeline, driven by explicit time.
+//! - [`input_from_voice`]: maps Voice contract events to [`PillInput`].
+//! - [`paint`]: software painter into premultiplied BGRA, plus the
+//!   [`PillRenderer`] seam for a future UI framework.
+//! - `windows::Overlay` (Windows only): topmost, click-through, no-focus window.
+//!
+//! The pill never captures audio; the mic meter only takes levels Voice
+//! already computed. With JARVIS off it shows nothing.
+
+mod model;
+pub mod paint;
+mod voice;
+#[cfg(windows)]
+pub mod windows;
+
+pub use model::{ease_standard, PillConfig, PillFrame, PillInput, PillModel, PillState, Shape};
+pub use paint::{paint, Canvas, Colors, PillRenderer};
+pub use voice::input_from_voice;
