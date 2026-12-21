@@ -1,0 +1,7 @@
+{
+  "id": "control-centre",
+  "name": "Control Centre",
+  "depends": [],
+  "exe": "control-centre/control-centre.exe",
+  "features": []
+}
