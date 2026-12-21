@@ -341,6 +341,7 @@ fn project(t: Option<&str>, a: Option<&str>) -> Project {
         terminal_session: t.map(Into::into),
         audio_preset: a.map(Into::into),
         folders: Vec::new(),
+        agent_task: None,
     }
 }
 
@@ -368,6 +369,7 @@ fn project_runs_every_step_and_reports_each() {
             terminal: Some(&mut t),
             audio: Some(&mut a),
             folders: None,
+            agent: None,
         },
     );
     assert!(r.layout.unwrap().all_placed());

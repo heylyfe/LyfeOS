@@ -38,6 +38,9 @@ const NAMES: &[&str] = &[
     "gamebar.exe",
     "gamebarftserver.exe",
     "rockstarlauncher.exe",
+    // Echo desktop agent: its top orb and companion cursor are overlays.
+    "echo.exe",
+    "freefall-windows.exe",
 ];
 
 const PATH_PARTS: &[&str] = &[
