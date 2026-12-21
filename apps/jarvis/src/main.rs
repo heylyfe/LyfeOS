@@ -14,8 +14,8 @@ use jarvis_core::{
     },
     model::mock::ScriptedProvider,
     CancelSource, CoreError, ForegroundClass, IntentSchemaMode, JarvisBuilder, JarvisCore,
-    LlamaServerConfig, LlamaServerProvider, MemoryStore, ModelRole, ModelSpec, PermissionPolicy,
-    ResourcePolicy, ResourceSample, Result, TurnResult,
+    LlamaServerConfig, LlamaServerProvider, MemoryStore, ModelRole, ModelSpec, PendingAction,
+    PermissionPolicy, ResourcePolicy, ResourceSample, Result, TurnResult,
 };
 
 #[derive(Default)]
@@ -260,8 +260,13 @@ fn run_interactive(
             break;
         }
         if trimmed == ":help" {
-            println!(":status | :tools | :memories | :remember <text> | :forget <id> | :confirm <id> | :deny <id>");
-            println!(":normal | :gaming | :pressure | :standby | :stop | :quit");
+            println!(":status | :tools | :actions | :memories | :remember <text> | :forget <id>");
+            println!(":confirm <id> | :deny <id> | :normal | :gaming | :pressure | :standby | :stop | :quit");
+            println!("Changing actions require an explicit yes; :actions shows the last 20.");
+            continue;
+        }
+        if matches!(trimmed, ":actions" | ":log") {
+            println!("{}", core.action_log());
             continue;
         }
         if trimmed == ":status" {
@@ -294,7 +299,7 @@ fn run_interactive(
         }
         if let Some(text) = trimmed.strip_prefix(":remember ") {
             match core.remember(text, &cancel.token()) {
-                Ok(entry) => println!("Remembered memory entry {}", entry.id),
+                Ok(pending) => print_pending(&pending),
                 Err(error) => eprintln!("error [{}]: {error}", error.category()),
             }
             continue;
@@ -302,7 +307,7 @@ fn run_interactive(
         if let Some(id) = trimmed.strip_prefix(":forget ") {
             match id.trim().parse::<u64>() {
                 Ok(id) => match core.forget(id, &cancel.token()) {
-                    Ok(entry) => println!("Forgot memory entry {}", entry.id),
+                    Ok(pending) => print_pending(&pending),
                     Err(error) => eprintln!("error [{}]: {error}", error.category()),
                 },
                 Err(_) => eprintln!("error [invalid_input]: :forget needs a numeric memory ID"),
@@ -337,23 +342,15 @@ fn run_interactive(
                     ForegroundClass::Normal
                 },
             };
-            match core.observe_resource(sample, &cancel.token()) {
-                Ok(update) => println!(
-                    "resource={} unloaded={:?}",
-                    update.state.as_str(),
-                    update.unloaded_models
-                ),
+            match core.request_resource_observation(sample, &cancel.token()) {
+                Ok(pending) => print_pending(&pending),
                 Err(error) => eprintln!("error [{}]: {error}", error.category()),
             }
             continue;
         }
         if trimmed == ":standby" {
-            match core.standby(&cancel.token()) {
-                Ok(update) => println!(
-                    "resource={} unloaded={:?}",
-                    update.state.as_str(),
-                    update.unloaded_models
-                ),
+            match core.request_standby(&cancel.token()) {
+                Ok(pending) => print_pending(&pending),
                 Err(error) => eprintln!("error [{}]: {error}", error.category()),
             }
             continue;
@@ -372,6 +369,15 @@ fn run_interactive(
         }
     }
     Ok(())
+}
+
+fn print_pending(pending: &PendingAction) {
+    println!(
+        "Confirmation required: {}. Say or type 'yes' to approve or 'no' to deny. Typed commands: :confirm {} or :deny {}.",
+        pending.summary(),
+        pending.id(),
+        pending.id()
+    );
 }
 
 fn print_turn(turn: &TurnResult) {

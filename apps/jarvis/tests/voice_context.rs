@@ -2,6 +2,8 @@ mod common;
 
 use std::sync::Arc;
 
+use common::{policy, TestDir};
+
 use jarvis_core::{
     adapters::{
         mock::{MockMonitorPort, MockSearchPort, RecordingLauncher},
@@ -13,7 +15,7 @@ use jarvis_core::{
         validate_audio_frame, AudioFrame, SpeechEvent, SpeechRequest, TextToSpeech,
         TranscriptionResult, VoiceSession,
     },
-    CancelToken, CoreError, InputProcessor, JarvisCore, Language, Result, RouteSource,
+    CancelToken, CoreError, InputProcessor, JarvisCore, Language, Result, RouteSource, TurnStatus,
 };
 
 fn transcript(text: &str, language: Language, is_final: bool) -> TranscriptionResult {
@@ -101,6 +103,62 @@ fn final_french_transcript_reaches_core_and_mock_tts() {
     .unwrap();
     assert_eq!(tts.requests.len(), 1);
     assert_eq!(events.len(), 2);
+}
+
+#[test]
+fn final_voice_yes_and_no_control_pending_file_changes() {
+    let root = TestDir::new("voice-confirmation");
+    let approved = root.path().join("approved");
+    let denied = root.path().join("denied");
+    let mut core = JarvisCore::builder()
+        .with_policy(policy(root.path(), true, false))
+        .build()
+        .unwrap();
+
+    let pending = core
+        .handle_transcription(
+            &transcript(
+                &format!("create folder {}", approved.display()),
+                Language::English,
+                true,
+            ),
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(pending.status, TurnStatus::ConfirmationRequired);
+    assert!(!approved.exists());
+    assert!(matches!(
+        core.handle_transcription(
+            &transcript("yes", Language::English, false),
+            &CancelToken::new()
+        ),
+        Err(CoreError::InvalidInput(_))
+    ));
+    assert!(!approved.exists());
+    let confirmed = core
+        .handle_transcription(
+            &transcript("yes", Language::English, true),
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(confirmed.status, TurnStatus::Completed);
+    assert!(approved.is_dir());
+
+    let pending = core
+        .handle_text(
+            &format!("create folder {}", denied.display()),
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(pending.status, TurnStatus::ConfirmationRequired);
+    let refused = core
+        .handle_transcription(
+            &transcript("non", Language::French, true),
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(refused.status, TurnStatus::Refused);
+    assert!(!denied.exists());
 }
 
 #[test]

@@ -12,13 +12,13 @@ Clean-room Rust prototype for the owner-authorised JARVIS exception. It provides
 | Persistent memory and tool availability/timeouts | Linux-tested; memory is explicit opt-in and timeouts are cooperative |
 | `llama-server` lifecycle, schema, cancellation, cleanup and telemetry enforcement | Linux-tested with explicit process/HTTP test doubles |
 | Loopback HTTP authentication and framing | Linux-tested against a local test HTTP server; not a model |
-| Real GGUF inference | Provider and benchmark implemented; not run because no server binary or model is installed |
+| Real GGUF inference | Not rerun for this daily-safety branch; earlier Linux CPU container results are historical evidence only |
 | Search, Monitor and launcher ports | Mock-tested; default adapters return explicit unavailable errors |
 | ASR, TTS and audio devices | Traits/contract only; transcript and TTS mocks tested |
 | `NativeLauncher` (`ShellExecuteW`, `cfg(windows)`) | Static analysis only; not Windows-compiled or tested |
-| Windows, RX 9060 XT, Vulkan, VRAM and owner-PC targets | Not verified; unmeasured GPU offload is refused |
-| Clippy | Passed for all targets with warnings denied |
-| `rustfmt` | New/rewritten files formatted; the full crate has pre-existing formatting differences |
+| Windows, RX 9060 XT, Vulkan, VRAM and owner-PC targets | **Nothing ran on Windows for this branch**, including MSVC cross-checks; all remain unverified |
+| Clippy | Passed for Linux `cargo clippy --all-targets` with warnings denied; no Windows Clippy run |
+| `rustfmt` | Not run because the component is unavailable; `git diff --check` passed |
 
 See [verification evidence](../../docs/jarvis/VERIFICATION.md), [architecture](../../docs/jarvis/ARCHITECTURE.md), and [voice contract](../../docs/jarvis/VOICE-CONTRACT.md).
 
@@ -32,7 +32,7 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo build --release --locked --bins
 ```
 
-The crate uses Rust 2021, `serde` and `serde_json`; `Cargo.lock` is included. The deterministic prototype needs no model runtime. Real inference additionally requires a user-supplied `llama-server` and GGUF; Core does not download either one.
+The crate uses Rust 2021, `serde` and `serde_json`; `Cargo.lock` is included. The deterministic prototype needs no model runtime. Real inference additionally requires a user-supplied `llama-server` and GGUF; Core does not download either one. The checks above were run locally on Linux only for this branch.
 
 ## Text interaction
 
@@ -57,7 +57,13 @@ cargo run --locked --bin jarvis -- \
   --enable-launch
 ```
 
-Write and launch tools always require confirmation. At the prompt, use `:confirm <id>` or `:deny <id>`. Other commands are `:status`, `:tools`, `:memories`, `:remember <text>`, `:forget <id>`, `:normal`, `:gaming`, `:pressure`, `:standby`, `:stop`, `:help`, and `:quit`.
+Every file-, settings- or network-changing tool requires an explicit **yes**, even if its definition says `ConfirmationRequirement::Never`; launching also requires confirmation. Read-only tools keep their existing behavior. While one action is pending, typed or final-voice-transcript `yes`/`no` (and French `oui`/`non`) approves or denies it. Any other input leaves the action pending and causes no side effects. `:confirm <id>` and `:deny <id>` remain available as explicit compatibility commands.
+
+Manual `:remember`, `:forget`, `:normal`, `:gaming`, `:pressure` and `:standby` commands use the same confirmation path. Automatic pressure eviction and the explicit emergency `:stop` remain immediate for safety. Other commands are `:status`, `:tools`, `:actions` (alias `:log`), `:memories`, `:help` and `:quit`.
+
+Core currently registers no production settings- or network-changing tool. Those action classes are enforced for any registered tool and tested with local scripted doubles; this is not a claim of operational Settings or network integration.
+
+`:actions`, or the natural-language command `what did you just do`, lists up to the last 20 action outcomes in plain language, newest first. It uses the bounded local audit history and excludes raw queries, tool arguments, memory text, ordinary turns and pending-request noise. It is a recent-activity view, not a rollback log or a complete security audit.
 
 One-shot examples:
 
@@ -79,7 +85,7 @@ Persistent memory is disabled by default. Opt in with an explicit path whose par
 cargo run --locked --bin jarvis -- --memory-file /absolute/private/jarvis-memory.json
 ```
 
-Only the local `:remember <text>` command writes an entry. `:memories` inspects entries, `:forget <id>` deletes one, and `:status` shows whether memory is enabled and its entry count. These commands are not registered as model tools; ordinary conversation, tool results, and model proposals are never persisted as memory.
+Only the local `:remember <text>` command writes an entry, and only after explicit confirmation. `:memories` inspects entries, `:forget <id>` requests a confirmed deletion, and `:status` shows whether memory is enabled and its entry count. These commands are not registered as model tools; ordinary conversation, tool results, and model proposals are never persisted as memory.
 
 The versioned JSON store allows 32 entries, 1,024 bytes/512 characters per entry, and 16 KiB total text. It never evicts silently. Writes use a same-directory temporary file, sync, and backup/rename replacement; failed writes roll back the in-memory change. New files use mode `0600` on Unix. This is atomic replacement, not a power-loss durability guarantee or multi-process locking. Keep the file in a user-only directory and review its sensitive contents before sharing.
 
@@ -153,7 +159,7 @@ cargo run --release --locked --bin jarvis -- \
 
 Specialist flags require a configured real primary and a distinct port. Each model has independent server binary, GGUF, key file, port, thread and context settings. Create and protect the specialist key file by the same local process described above. Core performs no model download and accepts no cloud fallback.
 
-GPU `Auto` mode currently fails closed because per-process VRAM telemetry is unavailable. CPU mode passes `--device none`, `--gpu-layers 0`, and `--no-op-offload`, so zero VRAM is a configuration fact rather than an unknown measurement. `x86_64-pc-windows-msvc` all-target check and Clippy pass with warnings denied; this is compile-only evidence, and Windows RAM/CPU sampling and launching have not been run on Windows.
+GPU `Auto` mode currently fails closed because per-process VRAM telemetry is unavailable. CPU mode passes `--device none`, `--gpu-layers 0`, and `--no-op-offload`, so zero VRAM is a configuration fact rather than an unknown measurement. Earlier Core baselines recorded `x86_64-pc-windows-msvc` compile/lint checks; **this daily-safety branch ran no MSVC check, Windows executable or Windows runtime test**.
 
 ## Controlled specialist escalation
 
@@ -208,6 +214,7 @@ Natural routes include:
 - `create folder <absolute-path>` / `crée dossier <absolute-path>`
 - `open <absolute-path>` / `ouvre <absolute-path>`
 - `monitor cpu|memory|gpu` / `utilisation cpu`
+- `what did you just do` / `qu'as-tu fait` for the recent local action log
 
 Shell and destructive requests are refused. Unmatched input goes to a registered model or returns a no-action response.
 

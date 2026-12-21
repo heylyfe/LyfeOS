@@ -467,7 +467,7 @@ fn quoted_json_string(value: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tool::{ConfirmationRequirement, PermissionLevel};
+    use crate::tool::{ActionClass, ConfirmationRequirement, PermissionLevel};
 
     fn tool(name: &str, parameters: Value) -> ToolDefinition {
         ToolDefinition {
@@ -475,6 +475,7 @@ mod tests {
             description: "test tool".to_string(),
             permission: PermissionLevel::Read,
             confirmation: ConfirmationRequirement::Never,
+            action: ActionClass::ReadOnly,
             parameters,
         }
     }

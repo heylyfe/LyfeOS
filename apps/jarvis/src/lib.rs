@@ -37,6 +37,6 @@ pub use resource::{
 };
 pub use resource::DEFAULT_RESIDENT_BUDGET_BYTES;
 pub use tool::{
-    ExecutionRecord, PendingAction, PermissionPolicy, Tool, ToolAvailability, ToolCall,
-    ToolDefinition, ToolResult, Verification, VerificationStatus,
+    ActionClass, ActionRequest, ExecutionRecord, PendingAction, PermissionPolicy, Tool,
+    ToolAvailability, ToolCall, ToolDefinition, ToolResult, Verification, VerificationStatus,
 };

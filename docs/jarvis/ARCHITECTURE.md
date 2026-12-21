@@ -1,6 +1,6 @@
 # JARVIS Core prototype architecture
 
-Status: isolated owner-authorised prototype on a feature branch. Handoff v3 remains the architecture reference; the Explorer/Monitor/Search product gate is unchanged.
+Status: isolated owner-authorised prototype on a feature branch. Handoff v3 remains the architecture reference; the Explorer/Monitor/Search product gate is unchanged. The daily-safety branch was checked locally on Linux only; **nothing ran on Windows**, including MSVC cross-checks.
 
 ## Request flow
 
@@ -13,7 +13,7 @@ Text or final transcription
   -> typed argument validation
   -> independent permission policy
   -> canonical path/context validation
-  -> explicit confirmation when required
+  -> explicit yes for every file/settings/network change and other sensitive action
   -> structured tool execution
   -> postcondition/result verification
   -> deterministic action response
@@ -25,6 +25,8 @@ A model can propose only a tool call, response, or no-op. It cannot execute a to
 ## Trust and security boundaries
 
 - No shell tool is registered. `PermissionLevel::Destructive` is always denied. Launch and write are disabled by default and always require confirmation.
+- `ActionClass` marks read-only, file-change, settings-change, network-change and launch tools. Every non-read-only class requires confirmation even when its definition says `ConfirmationRequirement::Never`; existing permission policy still applies independently. No production settings/network-changing tool is registered yet; those classes are tested with local scripted doubles.
+- One pending action accepts an explicit typed or final-transcript `yes`/`no` (`oui`/`non` in French). Other input returns `ConfirmationPending` without executing it. Manual memory and resource commands use this same path; automatic pressure eviction and emergency stop remain immediate.
 - Pending approvals have IDs and expiry, are consumed once, and revalidate current policy, arguments, path scope and target state. A failed approval is not blindly retried.
 - Paths must be absolute, contain no parent-directory components or controls, and resolve inside an explicitly allowed canonical root. Symbolic links and Windows reparse points are rejected. New targets must not already exist.
 - Disabled tools are denied before path-context probing. Allowed path tools validate context before confirmation and again during execution.
@@ -32,7 +34,7 @@ A model can propose only a tool call, response, or no-op. It cannot execute a to
 - Only a primary request with a configured specialist may include the structured `escalate` intent. Core selects the specialist; model text cannot select a provider or grant authority. Specialist and fallback requests forbid further escalation. Both models use the same tool registry, independent policy broker, confirmation lifecycle and verifier.
 - Search results and other external content are data, not instructions. Tool results are not automatically added to model context or activated.
 - Launch receipts are `Unverified`: shell acceptance is not proof of a window/process postcondition. Monitor sensor accuracy is also not independently verified.
-- Conversation context is bounded to 32 messages/32 KiB and is not persisted. Audit history is bounded to 256 events and records categories rather than raw user input, memory text, or tool arguments. Persistent memory is a separate explicit-opt-in store, never an automatic conversation log.
+- Conversation context is bounded to 32 messages/32 KiB and is not persisted. Audit history is bounded to 256 events and records categories rather than raw user input, memory text, or tool arguments. `:actions` and `what did you just do` format up to 20 recent action outcomes, newest first, without raw queries, arguments or memory text. Persistent memory is a separate explicit-opt-in store, never an automatic conversation log.
 - Tool cancellation is cooperative and bounded by a shared-scheduler watchdog with a 30-second default timeout. Parent cancellation remains distinct from timeout. Late results are verified but return an explicit uncertain-timeout error because side effects may have committed. Cancellation is not rollback.
 - Real inference HTTP timeout, cancellation, malformed responses, post-response errors and detected crashes all enter bounded direct-child cleanup. Confirmed kill/wait success reconciles provider and manager state. Cleanup failure is explicit, retains cleanup-pending usage as unavailable, blocks specialist tool dispatch and fallback, and remains retryable. There is no descendant/process-tree guarantee after an OS cleanup failure.
 - The real provider accepts only loopback connections, reads a user-supplied API-key file, verifies server health/model identity/context, disables web UI/agent/built-in tools, and rejects native model tool calls. Its constrained JSON proposal still passes through Core's independent intent parser and policy broker.
@@ -49,13 +51,13 @@ A model can propose only a tool call, response, or no-op. It cannot execute a to
 | `llama_server.rs`, `llama_server/schema.rs`, `llama_server/streaming.rs` | Isolated real `llama-server` lifecycle, authenticated loopback HTTP, fail-closed type-first GBNF/Legacy constraints, optional SSE timing and inference telemetry |
 | `diagnostics.rs` | Explicit Linux/Windows child process memory and CPU-time sampling |
 | `resource.rs` | Manual telemetry samples, pressure/hysteresis state machine and active budgets |
-| `tool.rs` | Tool definitions, policy availability, confirmation lifecycle, dispatch and cooperative watchdog |
+| `tool.rs` | Action classes, tool definitions, policy availability, generalized pending actions, dispatch and cooperative watchdog |
 | `tools.rs` | Scoped file tools and Search/Monitor/launcher tool adapters |
 | `security.rs` | Canonical root/link validation and display-only Windows path normalization |
-| `core.rs` | Lifecycle, primary/specialist orchestration, bounded handoff/fallback, response generation, status and emergency stop |
-| `audit.rs` | Bounded structured diagnostics |
-| `voice.rs` | Streaming ASR/TTS traits and final-transcript entry point |
-| `main.rs` | Interactive and one-shot text client with optional real CPU inference |
+| `core.rs` | Lifecycle, primary/specialist orchestration, bounded handoff/fallback, confirmation answers, response generation, status and emergency stop |
+| `audit.rs` | Bounded structured diagnostics and privacy-safe recent-action formatting |
+| `voice.rs` | Streaming ASR/TTS traits and final-transcript entry point, including explicit confirmation answers |
+| `main.rs` | Interactive and one-shot text client, `:actions`, and optional real CPU inference |
 | `bin/jarvis-bench.rs` | Scripted/deterministic latency/RSS harness |
 | `bin/jarvis-inference-bench.rs` | Real user-supplied server/GGUF load, token, context, RAM and CPU harness |
 
@@ -76,7 +78,7 @@ Unavailable adapters return `ToolUnavailable`; they never emulate success.
 
 ## Memory and tool runtime
 
-`MemoryStore` is absent unless the caller explicitly supplies a file. `JarvisCore::remember` and `forget` are direct local-user operations, not registered tools, and normal turns never call them. Entries have monotonic IDs and timestamps, with 32-entry, 1,024-byte/512-character per-entry and 16 KiB total-text bounds. Full stores reject new writes rather than evicting silently. Versioned JSON is validated on load, including unknown fields, IDs and bounds.
+`MemoryStore` is absent unless the caller explicitly supplies a file. `JarvisCore::remember` and `forget` create confirmed local-user pending actions, not registered model tools, and normal turns never call them; mutation occurs only after approval. Direct `MemoryStore` setup APIs remain separate embedding APIs. Entries have monotonic IDs and timestamps, with 32-entry, 1,024-byte/512-character per-entry and 16 KiB total-text bounds. Full stores reject new writes rather than evicting silently. Versioned JSON is validated on load, including unknown fields, IDs and bounds.
 
 Persistence writes and syncs a unique same-directory temporary file, renames any original to a backup, then renames the temporary file into place. Failed writes restore the prior in-memory state and attempt to restore the original file. New files use `0600` on Unix. The design does not provide multi-process locking or directory-fsync power-loss durability. Model context receives at most 4 KiB of actual serialized JSON from the newest entries, labelled as untrusted data. Memory audit details contain IDs/categories only.
 
@@ -94,13 +96,13 @@ Persistence writes and syncs a unique same-directory temporary file, renames any
 | Pressure | 0 | 0 | Evict all and block inference |
 | Standby | 0 | 0 | Evict all and block inference |
 
-Dedicated and shared VRAM have separate caps as well as the total cap. State transitions use two-sample hysteresis, three-sample normal recovery and a 30-second recovery cooldown; pressure takes one sample. Resource eviction still runs when the originating request token is already cancelled.
+Dedicated and shared VRAM have separate caps as well as the total cap. State transitions use two-sample hysteresis, three-sample normal recovery and a 30-second recovery cooldown; pressure takes one sample. Resource eviction still runs when the originating request token is already cancelled. Manual CLI resource-state and standby commands require explicit confirmation, while automatic pressure eviction remains immediate.
 
 These are policy defaults, not measured hardware capabilities. The 4 GiB aggregate resident cap in normal, heavy-app and gaming states includes every tracked primary, specialist and cleanup-pending provider; it can refuse a real primary-plus-specialist combination rather than silently relaxing the budget. Pressure and standby remain zero. Set `--resident-budget-bytes N` in the CLI or `ResourcePolicy::with_resident_budget_bytes(N)` in configuration to override those three states. Specialist-first eviction and the independent VRAM caps are unchanged. `ResourceSample` is caller-supplied. Core's internal DXGI, available-memory/foreground integration and Monitor telemetry remain disconnected. The separate `apps/resource-engine-jarvis` adapter can gate a caller-owned `ModelManager` with engine directives and can host bench telemetry inside a worker; it does not replace Core's internal governor or automatically instrument an external inference worker.
 
 `ResourceUsage` keeps total resident, private resident, shared resident, private commit, virtual memory, dedicated VRAM and shared VRAM as separate `Option<u64>` measurements. Unknown values and unknown aggregates remain `None`. Total resident memory and dedicated/shared VRAM are mandatory for provider reporting. Private/shared/commit/virtual measurements are required only when their finite caps are enabled; `u64::MAX` disables those optional caps. `reporting_complete(budget)` and enforcement use the active budget, and missing required telemetry fails closed.
 
-On Linux, total/peak resident and virtual size come from `/proc/<pid>/status` (`VmRSS`, `VmHWM`, `VmSize`). Private and shared resident totals come from complete `smaps_rollup` or full `smaps` fields: `Private_Clean + Private_Dirty` and `Shared_Clean + Shared_Dirty`. RSS and `RssAnon` are never reclassified as private bytes. Partial split data is unavailable, and Linux private commit is not inferred from resident or anonymous memory. On Windows, working-set/peak working-set and `PROCESS_MEMORY_COUNTERS_EX.PrivateUsage` are mapped as total/peak resident and private commit respectively; private/shared working-set split and total virtual size remain unavailable. Windows mapping has compile/lint evidence only, not Windows runtime evidence.
+On Linux, total/peak resident and virtual size come from `/proc/<pid>/status` (`VmRSS`, `VmHWM`, `VmSize`). Private and shared resident totals come from complete `smaps_rollup` or full `smaps` fields: `Private_Clean + Private_Dirty` and `Shared_Clean + Shared_Dirty`. RSS and `RssAnon` are never reclassified as private bytes. Partial split data is unavailable, and Linux private commit is not inferred from resident or anonymous memory. On Windows, working-set/peak working-set and `PROCESS_MEMORY_COUNTERS_EX.PrivateUsage` are mapped as total/peak resident and private commit respectively; private/shared working-set split and total virtual size remain unavailable. Windows mapping has historical compile/lint evidence only, not Windows runtime evidence; it was not rerun on this daily-safety branch.
 
 ## Real inference provider
 

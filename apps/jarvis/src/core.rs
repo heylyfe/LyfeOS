@@ -17,11 +17,13 @@ use crate::{
     resource::{ResourceGovernor, ResourcePolicy, ResourceSample, ResourceState},
     router::{DeterministicRouter, RouteDecision},
     tool::{
-        Dispatch, ExecutionRecord, PendingAction, PermissionPolicy, ToolAvailability, ToolCall,
-        ToolRegistry, VerificationStatus,
+        ActionRequest, Dispatch, ExecutionRecord, PendingAction, PermissionPolicy, ToolAvailability,
+        ToolCall, ToolRegistry, VerificationStatus,
     },
     tools::{register_default_tools, ToolAdapters},
 };
+
+const ACTION_LOG_LIMIT: usize = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RouteSource {
@@ -268,7 +270,27 @@ impl JarvisCore {
         cancel: &CancelToken,
     ) -> Result<TurnResult> {
         if self.pending.is_some() {
-            return Err(CoreError::ConfirmationPending);
+            match confirmation_answer(text) {
+                Some(true) => {
+                    let id = self
+                        .pending
+                        .as_ref()
+                        .expect("pending action checked")
+                        .id()
+                        .to_string();
+                    return self.confirm(&id, cancel);
+                }
+                Some(false) => {
+                    let id = self
+                        .pending
+                        .as_ref()
+                        .expect("pending action checked")
+                        .id()
+                        .to_string();
+                    return self.deny(&id);
+                }
+                None => return Err(CoreError::ConfirmationPending),
+            }
         }
         cancel.check()?;
         let request_id = self.next_request_id();
@@ -350,6 +372,13 @@ impl JarvisCore {
             RouteDecision::Tool(call) => {
                 self.dispatch_tool(call, request_id, processed.language, RouteSource::Deterministic, cancel)
             }
+            RouteDecision::ActionLog => Ok(self.draft(
+                request_id,
+                processed.language,
+                RouteSource::Deterministic,
+                TurnStatus::Completed,
+                self.action_log(),
+            )),
             RouteDecision::Model => self.model_turn(request_id, processed, history, cancel),
         }
     }
@@ -692,7 +721,7 @@ impl JarvisCore {
             }
             Ok(Dispatch::ConfirmationRequired(pending)) => {
                 let response = format!(
-                    "Confirmation required: {}. Use :confirm {} or :deny {}.",
+                    "Confirmation required: {}. Say or type 'yes' to approve or 'no' to deny. Typed commands: :confirm {} or :deny {}.",
                     pending.summary(),
                     pending.id(),
                     pending.id()
@@ -744,18 +773,64 @@ impl JarvisCore {
         if pending.id() != pending_id {
             return Err(CoreError::ConfirmationNotFound);
         }
+        if std::time::SystemTime::now() > pending.expires_at() {
+            self.pending = None;
+            return Err(CoreError::ConfirmationExpired);
+        }
         let request_id = pending.request_id().to_string();
-        let tool_name = pending.call().tool.clone();
+        let action = pending.action().clone();
+        let audit_tool = action.audit_tool();
+        let audit_kind = action_audit_kind(&action);
         let started = Instant::now();
         self.pending = None;
-        self.context.push_user(
-            format!("Confirmed {pending_id}"),
-            Language::Unknown,
-        );
-        match self.tools.execute_approved(&pending, cancel) {
-            Ok(execution) => {
-                let response = execution_response(&execution);
-                let outcome = if execution.verification.status == VerificationStatus::Unverified {
+        self.context
+            .push_user(format!("Confirmed {pending_id}"), Language::Unknown);
+        let result = match action {
+            ActionRequest::Tool(_) => self
+                .tools
+                .execute_approved(&pending, cancel)
+                .map(|execution| {
+                    let response = execution_response(&execution);
+                    (response, Some(execution), "execution_recorded".to_string())
+                }),
+            ActionRequest::Remember(text) => self
+                .apply_remember(&text)
+                .map(|entry| {
+                    (
+                        format!("Remembered local memory entry {}.", entry.id),
+                        None,
+                        format!("remembered entry {}", entry.id),
+                    )
+                }),
+            ActionRequest::Forget(id) => self.apply_forget(id).map(|entry| {
+                (
+                    format!("Forgot local memory entry {}.", entry.id),
+                    None,
+                    format!("forgot entry {}", entry.id),
+                )
+            }),
+            ActionRequest::Resource(sample) => self
+                .apply_resource_observation(sample, cancel)
+                .map(|update| {
+                    (
+                        resource_response("Resource state updated", &update),
+                        None,
+                        update.state.as_str().to_string(),
+                    )
+                }),
+            ActionRequest::Standby => self.apply_standby(cancel).map(|update| {
+                (
+                    resource_response("Standby enabled", &update),
+                    None,
+                    update.state.as_str().to_string(),
+                )
+            }),
+        };
+        match result {
+            Ok((response, execution, detail)) => {
+                let outcome = if execution.as_ref().is_some_and(|execution| {
+                    execution.verification.status == VerificationStatus::Unverified
+                }) {
                     AuditOutcome::Unverified
                 } else {
                     AuditOutcome::Success
@@ -763,18 +838,19 @@ impl JarvisCore {
                 self.audit.record(
                     request_id.clone(),
                     AuditEventKind::ConfirmationApproved,
-                    Some(tool_name.clone()),
+                    audit_tool.clone(),
                     AuditOutcome::Success,
                     "approval_consumed",
                 );
                 self.audit.record(
                     request_id.clone(),
-                    AuditEventKind::ToolExecution,
-                    Some(tool_name),
+                    audit_kind,
+                    audit_tool,
                     outcome,
-                    "execution_recorded",
+                    detail,
                 );
-                self.context.push_assistant(response.clone(), Language::Unknown);
+                self.context
+                    .push_assistant(response.clone(), Language::Unknown);
                 let mut turn = self.draft(
                     &request_id,
                     Language::Unknown,
@@ -782,16 +858,20 @@ impl JarvisCore {
                     TurnStatus::Completed,
                     response,
                 );
-                turn.execution = Some(execution);
+                turn.execution = execution;
                 turn.elapsed = started.elapsed();
                 Ok(turn)
             }
             Err(error) => {
                 self.audit.record(
                     request_id,
-                    AuditEventKind::ToolExecution,
-                    Some(tool_name),
-                    AuditOutcome::Failure,
+                    audit_kind,
+                    audit_tool,
+                    if matches!(error, CoreError::PermissionDenied(_)) {
+                        AuditOutcome::Denied
+                    } else {
+                        AuditOutcome::Failure
+                    },
                     error.category(),
                 );
                 Err(error)
@@ -806,8 +886,8 @@ impl JarvisCore {
         }
         self.pending = None;
         let request_id = pending.request_id().to_string();
-        let tool_name = pending.call().tool.clone();
-        let response = "Action denied; no tool execution was started.".to_string();
+        let audit_tool = pending.action().audit_tool();
+        let response = "Action denied; no changes were made.".to_string();
         self.context
             .push_user(format!("Denied {pending_id}"), Language::Unknown);
         self.context
@@ -815,7 +895,7 @@ impl JarvisCore {
         self.audit.record(
             request_id.clone(),
             AuditEventKind::ConfirmationDenied,
-            Some(tool_name),
+            audit_tool,
             AuditOutcome::Denied,
             "approval_denied",
         );
@@ -834,43 +914,73 @@ impl JarvisCore {
         cancel: &CancelToken,
     ) -> Result<ResourceUpdate> {
         let previous = self.resources.state();
-        let state = self.resources.observe(sample, Instant::now());
-        let budget = self.resources.budget();
-        let residency_cancel = if cancel.is_cancelled() {
-            CancelToken::new()
-        } else {
-            cancel.clone()
-        };
-        let unloaded_models = self.models.synchronize(state, budget, &residency_cancel)?;
-        if state != previous || !unloaded_models.is_empty() {
+        let update = self.apply_resource_observation(sample, cancel)?;
+        if update.state != previous || !update.unloaded_models.is_empty() {
             self.audit.record(
                 "resource",
                 AuditEventKind::ResourceChange,
-                None,
+                Some("resource".to_string()),
                 AuditOutcome::Success,
-                state.as_str(),
+                update.state.as_str(),
             );
         }
+        Ok(update)
+    }
+
+    pub fn request_resource_observation(
+        &mut self,
+        sample: ResourceSample,
+        cancel: &CancelToken,
+    ) -> Result<PendingAction> {
+        self.request_confirmation(
+            ActionRequest::Resource(sample),
+            format!(
+                "apply resource sample: foreground={:?}, memory pressure={}, available memory={} bytes",
+                sample.foreground, sample.memory_pressure, sample.available_memory_bytes
+            ),
+            cancel,
+        )
+    }
+
+    pub fn request_standby(&mut self, cancel: &CancelToken) -> Result<PendingAction> {
+        self.request_confirmation(
+            ActionRequest::Standby,
+            "enter standby and unload local models".to_string(),
+            cancel,
+        )
+    }
+
+    fn apply_resource_observation(
+        &mut self,
+        sample: ResourceSample,
+        cancel: &CancelToken,
+    ) -> Result<ResourceUpdate> {
+        let state = self.resources.observe(sample, Instant::now());
+        let unloaded_models = self.synchronize_resources(cancel)?;
         Ok(ResourceUpdate {
             state,
             unloaded_models,
         })
     }
 
-    pub fn standby(&mut self, cancel: &CancelToken) -> Result<ResourceUpdate> {
+    fn apply_standby(&mut self, cancel: &CancelToken) -> Result<ResourceUpdate> {
         self.resources.standby(Instant::now());
         let state = self.resources.state();
+        let unloaded_models = self.synchronize_resources(cancel)?;
+        Ok(ResourceUpdate {
+            state,
+            unloaded_models,
+        })
+    }
+
+    fn synchronize_resources(&mut self, cancel: &CancelToken) -> Result<Vec<String>> {
         let budget = self.resources.budget();
         let residency_cancel = if cancel.is_cancelled() {
             CancelToken::new()
         } else {
             cancel.clone()
         };
-        let unloaded_models = self.models.synchronize(state, budget, &residency_cancel)?;
-        Ok(ResourceUpdate {
-            state,
-            unloaded_models,
-        })
+        self.models.synchronize(self.resources.state(), budget, &residency_cancel)
     }
 
     pub fn emergency_stop(&mut self, cancel: &CancelToken) -> Result<Vec<String>> {
@@ -879,80 +989,83 @@ impl JarvisCore {
         self.models.shutdown(&CancelToken::new())
     }
 
-    pub fn remember(&mut self, text: &str, cancel: &CancelToken) -> Result<MemoryEntry> {
-        if self.pending.is_some() {
-            return Err(CoreError::ConfirmationPending);
+    pub fn remember(&mut self, text: &str, cancel: &CancelToken) -> Result<PendingAction> {
+        if self.memory.is_none() {
+            return Err(CoreError::PermissionDenied(
+                "Persistent memory is disabled; pass --memory-file to opt in".to_string(),
+            ));
         }
-        cancel.check()?;
-        let request_id = self.next_request_id();
-        let result = self
-            .memory
-            .as_mut()
-            .ok_or_else(|| {
-                CoreError::PermissionDenied(
-                    "Persistent memory is disabled; pass --memory-file to opt in".to_string(),
-                )
-            })?
-            .remember(text);
-        match result {
-            Ok(entry) => {
-                self.audit.record(
-                    request_id,
-                    AuditEventKind::MemoryChange,
-                    Some("persistent_memory".to_string()),
-                    AuditOutcome::Success,
-                    format!("remembered entry {}", entry.id),
-                );
-                Ok(entry)
-            }
-            Err(error) => {
-                self.audit.record(
-                    request_id,
-                    AuditEventKind::MemoryChange,
-                    Some("persistent_memory".to_string()),
-                    AuditOutcome::Failure,
-                    error.category(),
-                );
-                Err(error)
-            }
-        }
+        self.request_confirmation(
+            ActionRequest::Remember(text.to_string()),
+            "save one fact to local persistent memory".to_string(),
+            cancel,
+        )
     }
 
-    pub fn forget(&mut self, id: u64, cancel: &CancelToken) -> Result<MemoryEntry> {
+    pub fn forget(&mut self, id: u64, cancel: &CancelToken) -> Result<PendingAction> {
+        if self.memory.is_none() {
+            return Err(CoreError::PermissionDenied("Persistent memory is disabled".to_string()));
+        }
+        self.request_confirmation(
+            ActionRequest::Forget(id),
+            format!("delete local memory entry {id}"),
+            cancel,
+        )
+    }
+
+    fn apply_remember(&mut self, text: &str) -> Result<MemoryEntry> {
+        self.memory_mut()?.remember(text)
+    }
+
+    fn apply_forget(&mut self, id: u64) -> Result<MemoryEntry> {
+        self.memory_mut()?.forget(id)
+    }
+
+    fn memory_mut(&mut self) -> Result<&mut MemoryStore> {
+        self.memory.as_mut().ok_or_else(|| {
+            CoreError::PermissionDenied("Persistent memory is disabled".to_string())
+        })
+    }
+
+    fn request_confirmation(
+        &mut self,
+        action: ActionRequest,
+        summary: String,
+        cancel: &CancelToken,
+    ) -> Result<PendingAction> {
         if self.pending.is_some() {
             return Err(CoreError::ConfirmationPending);
         }
         cancel.check()?;
         let request_id = self.next_request_id();
-        let result = self
-            .memory
-            .as_mut()
-            .ok_or_else(|| {
-                CoreError::PermissionDenied("Persistent memory is disabled".to_string())
-            })?
-            .forget(id);
-        match result {
-            Ok(entry) => {
-                self.audit.record(
-                    request_id,
-                    AuditEventKind::MemoryChange,
-                    Some("persistent_memory".to_string()),
-                    AuditOutcome::Success,
-                    format!("forgot entry {}", entry.id),
-                );
-                Ok(entry)
-            }
-            Err(error) => {
-                self.audit.record(
-                    request_id,
-                    AuditEventKind::MemoryChange,
-                    Some("persistent_memory".to_string()),
-                    AuditOutcome::Failure,
-                    error.category(),
-                );
-                Err(error)
-            }
+        let audit_tool = action.audit_tool();
+        let pending = self.tools.prepare_confirmation(&request_id, action, summary);
+        self.audit.record(
+            request_id,
+            AuditEventKind::ConfirmationRequested,
+            audit_tool,
+            AuditOutcome::Pending,
+            "confirmation_required",
+        );
+        self.pending = Some(pending.clone());
+        Ok(pending)
+    }
+
+    pub fn recent_actions(&self) -> Vec<String> {
+        self.audit.recent_actions(ACTION_LOG_LIMIT)
+    }
+
+    pub fn action_log(&self) -> String {
+        let actions = self.recent_actions();
+        if actions.is_empty() {
+            return "No actions have been recorded yet.".to_string();
         }
+        actions
+            .iter()
+            .enumerate()
+            .map(|(index, action)| format!("{}. {action}", index + 1))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     pub fn memory(&self) -> Option<&MemoryStore> {
@@ -1027,6 +1140,35 @@ impl JarvisCore {
     fn next_request_id(&self) -> String {
         let sequence = self.next_request.fetch_add(1, Ordering::Relaxed);
         format!("req-{}-{sequence}", std::process::id())
+    }
+}
+
+fn action_audit_kind(action: &ActionRequest) -> AuditEventKind {
+    match action {
+        ActionRequest::Tool(_) => AuditEventKind::ToolExecution,
+        ActionRequest::Remember(_) | ActionRequest::Forget(_) => AuditEventKind::MemoryChange,
+        ActionRequest::Resource(_) | ActionRequest::Standby => AuditEventKind::ResourceChange,
+    }
+}
+
+fn resource_response(prefix: &str, update: &ResourceUpdate) -> String {
+    format!(
+        "{prefix}: {}. Unloaded {} model(s).",
+        update.state.as_str(),
+        update.unloaded_models.len()
+    )
+}
+
+fn confirmation_answer(text: &str) -> Option<bool> {
+    let normalized = text
+        .trim()
+        .trim_matches(['.', '!', '?', ','])
+        .trim()
+        .to_lowercase();
+    match normalized.as_str() {
+        "yes" | "oui" => Some(true),
+        "no" | "non" => Some(false),
+        _ => None,
     }
 }
 

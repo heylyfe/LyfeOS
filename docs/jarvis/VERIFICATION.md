@@ -1,17 +1,19 @@
 # JARVIS Core verification
 
-Code-state checks: 2026-12-20 UTC. Current branch: `vibe/jarvis-speed-lowrisk-7c32a2`, based on Core `409a001f3d44cc005b823adc7c6f0f80a1918599` (`vibe/jarvis-7c32a2`) and targeting a separate draft PR. It preserves the earlier resource-accounting, cleanup, hierarchical-escalation and language work. Sections labelled as earlier or historical record the Core baseline; the speed A/B section below records the current branch.
+Code-state checks: 2026-12-21 UTC. Current branch: `vibe/jarvis-daily-safety-7c32a2`, based on `0a335abfd92bae95fe5971aa9cd790ce2990482a` (`origin/vibe/main`) and targeting a draft PR against `vibe/main`. This change adds explicit confirmation for file/settings/network changes and a privacy-safe last-20 action log.
 
-Evidence is separated below into scripted/unit tests, real Linux CPU inference, compile-only Windows checks and unverified behavior. No result from one category is presented as evidence for another.
+**Nothing ran on Windows for this branch.** No Windows executable, MSVC cross-check, Windows Clippy, Windows CI or owner-hardware test was run. Earlier Windows and real-inference sections below are historical baseline evidence, not results for this change.
+
+Current evidence is separated into local Linux scripted/unit/CLI checks and unverified behavior. Historical real Linux CPU inference and compile-only Windows material is labelled as such; no result from one category is presented as evidence for another.
 
 ## Environment
 
 - Linux x86_64 sandbox, kernel `6.18.62`; 5 available CPUs, 6,359,326,720 bytes of RAM and no swap. This is not the owner PC.
 - `rustc 1.100.1 (20ddd0171 2026-11-25)`, LLVM 23.1.5.
 - `cargo 1.100.1 (3acc79c0c 2026-11-05)`.
-- Installed Rust targets are exactly `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-msvc`.
-- Windows checks are cross-target compile/lint evidence only. No Windows executable was run and no Windows runtime result is claimed.
-- Owner-approved real-inference assets were placed only in ignored `apps/jarvis/target/real-inference/`. Core and the tests perform no automatic download. Model weights, runtime binaries, generated keys and logs are not committed.
+- The only installed Rust target is `x86_64-unknown-linux-gnu`.
+- No Windows target, executable, cross-check or runtime result was used for this branch.
+- Real-inference assets and results below belong to earlier Core baselines. They were not rerun for this safety change; Core performs no automatic download, and weights, runtime binaries, generated keys and logs are not committed.
 
 ## Automated checks
 
@@ -19,20 +21,21 @@ Run from `apps/jarvis` against the final change set:
 
 | Command | Actual result |
 |---|---|
-| `cargo test --all-targets --locked` | **118 passed; 0 failed; 2 ignored.** The ignored tests are the explicitly enabled real-inference lifecycle and tool-visible evaluation tests. |
-| `RUSTFLAGS='-D warnings' cargo check --all-targets --locked` | Passed with warnings denied. |
-| `cargo clippy --all-targets --locked -- -D warnings` | Passed with warnings denied. |
-| `cargo build --release --locked --bins` | Passed for `jarvis`, `jarvis-bench` and `jarvis-inference-bench`. |
-| `RUSTFLAGS='-D warnings' cargo check --all-targets --locked --target x86_64-pc-windows-msvc` | Passed; compile-only. |
-| `cargo clippy --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings` | Passed; compile-only. |
+| `cargo test --all-targets --locked` | **124 passed; 0 failed; 2 ignored.** The ignored tests are the explicitly enabled real-inference lifecycle and tool-visible evaluation tests; neither was rerun. |
+| `RUSTFLAGS='-D warnings' cargo check --all-targets --locked` | Passed on Linux with warnings denied. |
+| `cargo clippy --all-targets --locked -- -D warnings` | Passed on Linux with warnings denied. |
+| `cargo build --release --locked --bins` | Passed on Linux for `jarvis`, `jarvis-bench` and `jarvis-inference-bench`. |
+| Release CLI smoke with disposable local directories | Passed typed `no`/`yes`, denied/approved folder outcomes, memory confirmation and redaction, manual resource denial/standby, `:actions`, and `what did you just do`. |
 | `git diff --check` | Passed. |
+| Windows, MSVC and hosted CI | **Not run for this branch.** |
 
-The 118 normally running tests comprise:
+The 124 normally running tests comprise:
 
 | Target | Passed |
 |---|---:|
-| `src/lib.rs` unit tests | 40 |
+| `src/lib.rs` unit tests | 41 |
 | `tests/core_flow.rs` | 12 |
+| `tests/daily_safety.rs` | 4 |
 | `tests/escalation.rs` | 15 |
 | `tests/memory.rs` | 8 |
 | `tests/model_resource.rs` | 16 |
@@ -40,16 +43,17 @@ The 118 normally running tests comprise:
 | `tests/resource_usage.rs` | 6 |
 | `tests/security.rs` | 7 |
 | `tests/tool_runtime.rs` | 4 |
-| `tests/voice_context.rs` | 6 |
+| `tests/voice_context.rs` | 7 |
 
-`tests/real_inference.rs` and `src/core/real_evaluation.rs` are ignored during this normal run and were then executed explicitly with real assets as documented below.
+`tests/real_inference.rs` and `src/core/real_evaluation.rs` remain ignored in this branch's normal run. The real-asset executions documented below are historical and were not repeated for this safety change.
 
-No clean crate-wide `cargo fmt --all -- --check` result is claimed because the original crate has pre-existing formatting differences; unrelated formatting-only hunks were reverted.
+No crate-wide `cargo fmt --all -- --check` result is claimed: the rustfmt component is unavailable in this Linux container and the original crate has pre-existing formatting differences. Changed files were kept in the surrounding style, and `git diff --check` passed.
 
 ### Unit and integration evidence
 
 The normal tests use scripted providers, synthetic resource samples, explicit process/HTTP test doubles, disposable local files and mock application adapters. They cover:
 
+- Daily safety: file/settings/network action classes require explicit typed `yes` even with `ConfirmationRequirement::Never`; execution counters on local scripted doubles prove no pre-approval or denied side effects (no operational Settings/network integration is claimed); read-only tools remain immediate; final voice `yes`/`non` and partial-transcript rejection; manual memory/resource confirmation; and a newest-first 20-item action log that excludes raw input, arguments and memory text.
 - Deterministic English/French routing, scoped metadata/folder operations, approval/denial/expiry/revalidation, disabled launch, honest unverified receipts, shell/destructive refusal, unavailable adapters, traversal/parent/link rejection, prompt-injection containment, bounded audit/context and strict model JSON/arguments.
 - Model self-approval prevention, independent policy enforcement, budgets, specialist-first eviction, pressure, reload cooldown, final/partial voice transcripts, mock TTS and audio validation.
 - Explicit opt-in memory, no conversation persistence, monotonic IDs, full-store refusal, reload/deletion, corrupt/versioned input rejection, rollback, bounded untrusted context, audit redaction and Unix `0600` permissions.
@@ -58,14 +62,14 @@ The normal tests use scripted providers, synthetic resource samples, explicit pr
 - Type-first GBNF requires per-type fields and typed tool arguments with escalation/tool authority restrictions; the Legacy single intent `type` enum remains a tested fallback. Exactly one JSON-schema-constrained repair is allowed for a known intent missing a required field, using the selected tool's argument schema when applicable. Two malformed responses fail closed after two completion requests; both requests and `total_repairs` remain in telemetry.
 - JSON-correct scripted tool fixtures for Windows paths, including a regression test that round-trips `C:\Temp\specialist-folder` through the strict intent parser.
 - French-only same-language prompt construction, an independent French example, unchanged English prompt construction, and conservative English/French/unknown reply-language detection.
-- Display-only Windows path normalization strips `\\?\` and maps `\\?\UNC\` to `\\` in user/model-facing outputs while resolvers retain canonical paths for permission checks and filesystem operations. Plain, spaced and UNC helper tests plus plain/spaced tool integration tests pass on Linux. The Windows-only canonical-internal and UNC Search-result tests compile with MSVC but still require execution on Windows CI.
+- Display-only Windows path normalization strips `\\?\` and maps `\\?\UNC\` to `\\` in user/model-facing outputs while resolvers retain canonical paths for permission checks and filesystem operations. Plain, spaced and UNC helper tests plus plain/spaced tool integration tests pass on Linux. Earlier baselines compiled the Windows-only canonical-internal and UNC Search-result tests with MSVC; this branch did not rerun that check, and Windows execution remains required.
 - Voice-session JSON acceptance of `unknown`/`en`/`fr` and rejection of `auto`. Rejected partial, unknown-language, bad-confidence and bad-timestamp transcripts cause no Search call, launch call, audit event or conversation-context change.
 - Default 4 GiB resident policy, custom configuration/status reporting and admission of an approximately 1.2 GB GGUF plus 256 MiB overhead estimate.
 
 ### Memory measurement semantics
 
 - Linux total resident/peak resident/virtual values come from `VmRSS`/`VmHWM`/`VmSize`. Private and shared resident values come only from complete `Private_Clean + Private_Dirty` and `Shared_Clean + Shared_Dirty` fields in `smaps_rollup` or full `smaps`. RSS is not silently reclassified as private memory, and Linux private commit is not inferred.
-- Windows maps working set/peak working set and `PROCESS_MEMORY_COUNTERS_EX.PrivateUsage` as private commit. Private/shared working-set split and total virtual size remain unavailable. This mapping has compile/test-double evidence only, not Windows runtime evidence.
+- Windows maps working set/peak working set and `PROCESS_MEMORY_COUNTERS_EX.PrivateUsage` as private commit. Private/shared working-set split and total virtual size remain unavailable. This mapping has historical compile/test-double evidence only, not Windows runtime evidence, and was not rerun on this branch.
 - Unavailable measurements and unknown aggregates remain `None`, not zero. Finite budgets reject missing required measurements; `reporting_complete` and enforcement fail closed. Optional caps set to `u64::MAX` do not invent measurements.
 - CPU mode configures zero GPU layers/offload. Zero dedicated/shared VRAM in CPU mode is a configuration fact, not a VRAM measurement.
 
@@ -75,7 +79,7 @@ Unit/process doubles cover HTTP deadline, cancellation, malformed responses, HTT
 
 Direct-child cleanup is guaranteed only when OS kill/wait succeeds and exit is confirmed within the shutdown bound. Cleanup failure is explicit and remains resource-tracked for retry. There is no descendant/process-tree guarantee. The real Linux test below proves one successful direct-child timeout cleanup case, not every OS failure mode.
 
-## Real inference assets and provenance
+## Historical real inference assets and provenance — not rerun for daily safety
 
 The following owner-approved assets were used for the real Linux CPU container smoke. `sha256sum -c SHA256SUMS` passed for every row.
 
@@ -94,7 +98,7 @@ Model: official `LiquidAI/LFM3-1.7B-GGUF`, revision `cd0c74c575b5c416f3011b5b4c2
 
 All real runs used loopback-only authenticated HTTP, one slot, 4 server threads, 1,024 context tokens, CPU `--device none`, zero GPU layers and disabled operation offload. No cloud fallback, CUDA assumption, AMD/Vulkan claim or VRAM measurement is involved.
 
-## Actual real-inference measurements
+## Historical actual real-inference measurements — not rerun for daily safety
 
 These are **Linux CPU container numbers, not owner-hardware, Windows or AMD GPU results**.
 
@@ -291,7 +295,7 @@ The example uses `Bonjour, qui es-tu ?`, which is distinct from all evaluation p
 
 The conditional Core mismatch retry was **not added**: the final run had zero English replies in either the four new French prompts or the four exact PR #16 transcripts. The heuristic detector is used for evaluation and input-language detection, remains bounded and returns `unknown` when markers are tied or absent. These 28 fixed cases do not prove generalized bilingual quality, and no Windows/AMD/runtime claim is made.
 
-## Speed implementation A/B — current speed branch
+## Historical speed implementation A/B — not rerun for daily safety
 
 These are **single-run Linux CPU container measurements on one LFM3 1.7B Q4_K_M model**, not owner-hardware, Windows or AMD GPU results. Every row used the pinned assets above, 4 server threads, 1,024 context tokens, CPU `--device none`, zero GPU layers, one slot and the same fixed prompts and sampling settings. The same GGUF was the primary and stand-in specialist. No model or binary was downloaded by Core or the tests.
 
@@ -403,9 +407,9 @@ For A/B controls, set `JARVIS_TEST_SCHEMA_MODE=legacy`, `JARVIS_TEST_PROMPT_CACH
 4. Only after a pinned Vulkan build passes `test-backend-ops` on the selected RX 9060 XT, compare CPU against Vulkan full offload, then partial offload if needed. Test flash attention `off`/`auto`/`on` separately and record shader/pipeline compilation apart from warm turns. Keep CPU fallback available.
 5. Measure dedicated/shared graphics memory with owner-verified DXGI or driver tooling before enabling any VRAM budget or offload default. Core's current CPU zeros are configuration facts, not AMD VRAM telemetry. If measurement is unavailable, mark the gate not run rather than claiming Vulkan, flash-attention or gaming safety.
 
-## Scripted/deterministic baseline — not inference
+## Historical scripted/deterministic baseline — not inference and not rerun
 
-Final command: `target/release/jarvis-bench 2000`.
+Historical command: `target/release/jarvis-bench 2000`.
 
 | Measurement | Mean | p50 | p95 | Max |
 |---|---:|---:|---:|---:|
@@ -421,7 +425,9 @@ These numbers measure deterministic/scripted code only and must not be compared 
 
 ## CLI smoke tests
 
-Using the final locked release binaries:
+Current daily-safety release smoke on 2026-12-21 used disposable local directories and passed: typed `no` left the requested folder absent; typed `yes` created the approved folder; `:actions` showed the denial and completed folder creation; denied/approved `:remember` flows confirmed before writing; memory text stayed out of output and the action log; manual `:pressure` denial and confirmed `:standby` followed the same path; and one-shot `what did you just do` returned the empty-log message.
+
+The following earlier baseline smokes are historical and were not rerun for this branch:
 
 - `target/release/jarvis --help`: passed and displayed `--resident-budget-bytes` plus primary/specialist flags.
 - `target/release/jarvis-inference-bench --help`: passed and retained explicit local server/model/key requirements and no-download/no-mock behavior.
@@ -432,19 +438,17 @@ Using the final locked release binaries:
 ## Resource default and voice contract
 
 - Normal, heavy-app and gaming aggregate resident defaults are now 4 GiB. Pressure and standby remain zero. `--resident-budget-bytes N` and `ResourcePolicy::with_resident_budget_bytes(N)` override those three states. Independent VRAM caps and specialist-first eviction are unchanged.
-- `docs/jarvis/VOICE-CONTRACT.md` now matches draft PR #14: Core `VoiceSession` language JSON accepts only `unknown`/`en`/`fr`, not `auto`. Voice-internal `auto` maps to Core `unknown` or an absent hint. Only final transcripts with resolved `en`/`fr` language may route; unknown/partial transcripts are rejected before actions or context changes. Actual ASR/TTS/audio integration remains Voice-owned and is not verified here.
+- `docs/jarvis/VOICE-CONTRACT.md` matches draft PR #14 and this safety change: Core `VoiceSession` language JSON accepts only `unknown`/`en`/`fr`, not `auto`. Voice-internal `auto` maps to Core `unknown` or an absent hint. Only final transcripts with resolved `en`/`fr` language may route; unknown/partial transcripts are rejected before actions or context changes. A final `yes`/`no` or `oui`/`non` answers one pending confirmation. Actual ASR/TTS/audio integration remains Voice-owned and is not verified here.
 
 ## GitHub CI status
 
-The Core base branch has no workflow of its own. Draft PR #15 separately proposes a multi-crate Windows workflow; its earlier run `50614973436`, JARVIS job `156201054621`, tested Core commit `9066d8545b095412f65fa16552ceca665194ce53` and failed two escalation fixtures. Those fixtures were subsequently fixed on the Core base, but that historical result is not evidence for this speed branch.
-
-This speed branch adds `.github/workflows/jarvis.yml`, a JARVIS-only Windows build/test/Clippy workflow using the same pinned Actions as PR #15. It does not modify PR #15 or trigger its unrelated crate matrix. Local MSVC check/Clippy is compile-only evidence, not GitHub CI; the actual head commit and check result are reported in the draft PR and final delivery rather than claimed in advance here.
+Earlier PR #15 and speed-branch runs are historical and are not evidence for this daily-safety change. This branch adds no workflow and intends local Linux checks only; its commit uses `[skip ci]`. No hosted CI, Windows CI or MSVC result is claimed here.
 
 ## What remains unverified or incomplete
 
-- Windows execution, native launcher/memory behavior and MSVC-linked runtime behavior; only compile/lint checks passed.
+- Windows execution, native launcher/memory behavior and MSVC-linked runtime behavior. **Nothing ran on Windows for this branch**, including compile/lint cross-checks.
 - AMD Radeon RX 9060 XT, Vulkan offload, dedicated/shared VRAM telemetry, gaming impact and all owner-hardware measurements.
-- Generalization beyond the fixed 24-prompt tool-visible sample and four-case PR #16 transcript language reproduction, a distinct specialist GGUF, broader bilingual/model quality, automatic confidence/failure detection and autonomous multi-step planning. Type-first GBNF measured 0/20 repairs on this one model/run, but other models, quants, tools and prompts remain unverified; production token streaming to Voice/TTS is not implemented by the opt-in telemetry path.
+- Generalization beyond the historical fixed 24-prompt tool-visible sample and four-case PR #16 transcript language reproduction, a distinct specialist GGUF, broader bilingual/model quality, automatic confidence/failure detection and autonomous multi-step planning. Type-first GBNF measured 0/20 repairs in that earlier model/run, but other models, quants, tools and prompts remain unverified; production token streaming to Voice/TTS is not implemented by the opt-in telemetry path.
 - Network-blocked offline testing, packaging, installation, rollback and distribution/commercial license approval.
 - Operational Search, Monitor, Explorer or Storage integration; existing ports/adapters do not prove those applications are merged or operational.
 - Real ASR, TTS, wake word, audio devices, barge-in and speech accuracy.
@@ -456,6 +460,6 @@ This speed branch adds `.github/workflows/jarvis.yml`, a JARVIS-only Windows bui
 1. Test on Windows and the owner's Ryzen/Radeon hardware; add per-process AMD/Vulkan VRAM telemetry before enabling GPU offload.
 2. Evaluate a distinct specialist and real tool-visible intent accuracy with a larger held-out bilingual suite; re-run the Legacy/GBNF quality and repair comparison for every model, quant and tool-schema change without weakening strict validation or policy.
 3. Reduce context/model footprint or revisit the resident target using owner-hardware measurements rather than hiding memory or weakening accounting.
-4. Run the new branch's Windows JARVIS workflow and report only checks GitHub actually reports; keep PR #15's separate multi-crate workflow and ownership unchanged.
+4. When separately approved, run Windows JARVIS checks and report only checks GitHub actually reports; this daily-safety branch intentionally ran none.
 5. Connect Search first through its typed API; keep Monitor read-only and unavailable integrations explicit.
 6. Complete Voice-owned hardware/ASR/TTS verification against the aligned contract without changing the Core/Voice ownership boundary.

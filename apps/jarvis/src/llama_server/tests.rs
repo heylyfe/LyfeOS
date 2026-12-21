@@ -11,7 +11,7 @@ use crate::{
     input::Language,
     model::{ModelManager, ModelRole},
     resource::ResourceState,
-    tool::{PermissionLevel, ToolDefinition},
+    tool::{ActionClass, PermissionLevel, ToolDefinition},
 };
 
 #[derive(Default)]
@@ -355,6 +355,7 @@ fn request() -> ModelRequest {
             description: "Search approved content".to_string(),
             permission: PermissionLevel::Read,
             confirmation: ConfirmationRequirement::Never,
+            action: ActionClass::ReadOnly,
             parameters: json!({
                 "type": "object",
                 "properties": {"query": {"type": "string", "minLength": 1}},
@@ -1123,6 +1124,7 @@ fn intent_schema_matches_escalation_authority_and_available_tools() {
         description: "Search approved content".to_string(),
         permission: PermissionLevel::Read,
         confirmation: ConfirmationRequirement::Never,
+        action: ActionClass::ReadOnly,
         parameters: json!({
             "type": "object",
             "properties": {"query": {"type": "string", "minLength": 1}},

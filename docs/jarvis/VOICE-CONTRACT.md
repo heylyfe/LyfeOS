@@ -44,6 +44,8 @@ TranscriptionResult {
 
 Core `Language` JSON accepts only `unknown`, `en` and `fr`; `auto` is rejected. Voice-internal automatic language selection maps to Core `unknown` (or an absent requested-language hint), never to a Core `auto` value. Only a final transcript with a resolved, detected or explicitly confirmed provider language of `en`/`fr` may trigger actions. Automatic selection without a detected language remains `unknown` and is rejected before routing, tool execution or conversation-context changes.
 
+When Core has one pending action, a final transcript containing exactly `yes`/`no` or French `oui`/`non` approves or denies it. Partial transcripts are still rejected, and any other final text returns `ConfirmationPending` without executing the action or changing files, settings or network state.
+
 ## Streaming, ordering and backpressure
 
 Audio sequence numbers must increase monotonically within a session. ASR may emit partial transcripts, but only one final transcript is accepted per segment. The voice agent must apply backpressure when Core or the callback queue is busy; unbounded audio and event queues are forbidden. Core processing is synchronous in the prototype, so the voice agent must not send a second final segment for the same session until the prior callback returns.
