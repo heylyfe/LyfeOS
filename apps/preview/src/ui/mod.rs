@@ -1,0 +1,918 @@
+mod tokens;
+mod view;
+
+use crate::explorer::{ExplorerEnvelope, ExplorerRequest, PreviewEnvelope, PreviewEvent};
+use crate::{
+    parse_explorer_message, render_path_page_cancellable, FileIdentity, NavigationDirection,
+    Preview, PreviewOptions, ProcessRenderer, RenderCancellation,
+};
+use eframe::egui;
+use std::path::Path;
+use std::sync::mpsc::{channel, Receiver, Sender};
+
+use tokens::{apply_theme, ThemeColors, TokenSet};
+pub use tokens::{ResolvedTheme, ThemeChoice, CANONICAL_TOKENS, TOKEN_SHA256, TOKEN_SOURCE_COMMIT};
+use view::{UiPreview, ViewAction};
+
+pub struct PreviewApp {
+    renderer: ProcessRenderer,
+    options: PreviewOptions,
+    tokens: TokenSet,
+    colors: ThemeColors,
+    resolved_theme: ResolvedTheme,
+    theme_choice: ThemeChoice,
+    incoming: Receiver<String>,
+    outgoing: Sender<PreviewEnvelope>,
+    render_sender: Sender<RenderOutcome>,
+    render_receiver: Receiver<RenderOutcome>,
+    next_request_id: u64,
+    last_explorer_request_id: u64,
+    generation: u64,
+    next_generation: u64,
+    current_file: Option<FileIdentity>,
+    preview: Option<UiPreview>,
+    page: usize,
+    loading: Option<LoadState>,
+    pending: Option<PendingRequest>,
+    status: Option<String>,
+    close_sent: bool,
+}
+
+struct LoadState {
+    generation: u64,
+    file: FileIdentity,
+    page: usize,
+    cancellation: RenderCancellation,
+}
+
+struct PendingRequest {
+    generation: u64,
+    kind: PendingKind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PendingKind {
+    Open,
+    Navigate(NavigationDirection),
+}
+
+struct RenderOutcome {
+    generation: u64,
+    file: FileIdentity,
+    page: usize,
+    result: Result<Preview, String>,
+}
+
+impl PreviewApp {
+    pub fn new(
+        worker_path: impl AsRef<Path>,
+        incoming: Receiver<String>,
+        outgoing: Sender<PreviewEnvelope>,
+    ) -> Result<Self, String> {
+        let tokens = TokenSet::embedded()?;
+        let colors = tokens.colors(ResolvedTheme::Light)?;
+        let (render_sender, render_receiver) = channel();
+        Ok(Self {
+            renderer: ProcessRenderer::new(worker_path),
+            options: PreviewOptions::default(),
+            tokens,
+            colors,
+            resolved_theme: ResolvedTheme::Light,
+            theme_choice: ThemeChoice::System,
+            incoming,
+            outgoing,
+            render_sender,
+            render_receiver,
+            next_request_id: 1,
+            last_explorer_request_id: 0,
+            generation: 0,
+            next_generation: 0,
+            current_file: None,
+            preview: None,
+            page: 0,
+            loading: None,
+            pending: None,
+            status: None,
+            close_sent: false,
+        })
+    }
+
+    pub fn handle_explorer_message(&mut self, ctx: &egui::Context, message: &str) {
+        match parse_explorer_message(message) {
+            Ok(envelope) => self.handle_explorer_envelope(ctx, envelope),
+            Err(error) => {
+                self.status = Some(concise(&format!("Explorer request rejected: {error}")))
+            }
+        }
+    }
+
+    pub fn poll(&mut self, ctx: &egui::Context) {
+        match apply_theme(ctx, &self.tokens, self.theme_choice) {
+            Ok(theme) => {
+                self.resolved_theme = theme;
+                match self.tokens.colors(theme) {
+                    Ok(colors) => self.colors = colors,
+                    Err(error) => self.status = Some(concise(&error)),
+                }
+            }
+            Err(error) => self.status = Some(concise(&error)),
+        }
+
+        while let Ok(message) = self.incoming.try_recv() {
+            self.handle_explorer_message(ctx, &message);
+        }
+        while let Ok(outcome) = self.render_receiver.try_recv() {
+            self.apply_render_outcome(ctx, outcome);
+        }
+        if ctx.input(|input| input.viewport().close_requested()) && !self.close_sent {
+            let generation = self.active_generation();
+            self.close(ctx, generation, true);
+        }
+    }
+
+    pub fn status(&self) -> Option<&str> {
+        self.status.as_deref()
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn current_file(&self) -> Option<&FileIdentity> {
+        self.current_file.as_ref()
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.loading.is_some()
+    }
+
+    pub fn preview_format(&self) -> Option<String> {
+        self.preview.as_ref().map(UiPreview::format_label)
+    }
+
+    fn handle_explorer_envelope(&mut self, ctx: &egui::Context, envelope: ExplorerEnvelope) {
+        let (request_id, generation) = request_fields(&envelope.request);
+        if request_id <= self.last_explorer_request_id {
+            self.status = Some("Stale Explorer request discarded".to_string());
+            return;
+        }
+        self.last_explorer_request_id = request_id;
+        match envelope.request {
+            ExplorerRequest::Open { file, .. } => {
+                if self.pending_matches(generation, PendingKind::Open)
+                    || (self.pending.is_none() && generation > self.next_generation)
+                {
+                    self.start_file_load(ctx, file, generation);
+                } else {
+                    self.status =
+                        Some("Stale or mismatched Explorer open response discarded".to_string());
+                }
+            }
+            ExplorerRequest::Navigate {
+                generation: message_generation,
+                direction,
+                file,
+                ..
+            } => {
+                if self.pending_matches(message_generation, PendingKind::Navigate(direction))
+                    || (self.pending.is_none() && message_generation > self.next_generation)
+                {
+                    self.start_file_load(ctx, file, message_generation);
+                } else {
+                    self.status = Some(
+                        "Stale or mismatched Explorer navigation response discarded".to_string(),
+                    );
+                }
+            }
+            ExplorerRequest::Empty { generation, .. } => {
+                if self
+                    .pending
+                    .as_ref()
+                    .is_some_and(|pending| pending.generation == generation)
+                {
+                    self.pending = None;
+                    self.status = Some("No adjacent file is available".to_string());
+                } else {
+                    self.status = Some("Stale Explorer empty response discarded".to_string());
+                }
+            }
+            ExplorerRequest::Error {
+                generation,
+                message,
+                ..
+            } => {
+                if self
+                    .pending
+                    .as_ref()
+                    .is_some_and(|pending| pending.generation == generation)
+                {
+                    self.pending = None;
+                    self.status = Some(concise(&message));
+                } else if self
+                    .loading
+                    .as_ref()
+                    .is_some_and(|loading| loading.generation == generation)
+                {
+                    self.cancel_load();
+                    self.preview = None;
+                    self.status = Some(concise(&message));
+                } else {
+                    self.status = Some("Stale Explorer error response discarded".to_string());
+                }
+            }
+            ExplorerRequest::Cancel { generation, .. } => {
+                if self
+                    .pending
+                    .as_ref()
+                    .is_some_and(|pending| pending.generation == generation)
+                {
+                    self.pending = None;
+                    self.status = Some("Explorer request cancelled".to_string());
+                } else if self
+                    .loading
+                    .as_ref()
+                    .is_some_and(|loading| loading.generation == generation)
+                {
+                    self.cancel_load();
+                    self.status = Some("Preview cancelled".to_string());
+                } else {
+                    self.status = Some("Stale Explorer cancellation discarded".to_string());
+                }
+            }
+            ExplorerRequest::Close { generation, .. } => {
+                if generation == self.active_generation() {
+                    self.close(ctx, generation, false);
+                } else {
+                    self.status = Some("Stale Explorer close request discarded".to_string());
+                }
+            }
+        }
+    }
+
+    fn start_file_load(&mut self, ctx: &egui::Context, file: FileIdentity, generation: u64) {
+        if generation <= self.generation {
+            self.status = Some("Stale Explorer generation discarded".to_string());
+            return;
+        }
+        self.pending = None;
+        self.start_load(ctx, file, generation, 0);
+    }
+
+    fn start_load(
+        &mut self,
+        ctx: &egui::Context,
+        file: FileIdentity,
+        generation: u64,
+        page: usize,
+    ) {
+        self.cancel_load();
+        self.next_generation = self.next_generation.max(generation);
+        self.generation = generation;
+        self.current_file = Some(file.clone());
+        self.page = page;
+        self.preview = None;
+        self.status = None;
+        let cancellation = RenderCancellation::default();
+        self.loading = Some(LoadState {
+            generation,
+            file: file.clone(),
+            page,
+            cancellation: cancellation.clone(),
+        });
+        let renderer = self.renderer.clone();
+        let options = self.options.clone();
+        let sender = self.render_sender.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = render_identity(&renderer, &file, page as u32, &options, &cancellation);
+            let _ = sender.send(RenderOutcome {
+                generation,
+                file,
+                page,
+                result,
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    fn apply_render_outcome(&mut self, ctx: &egui::Context, outcome: RenderOutcome) {
+        let Some(loading) = &self.loading else {
+            return;
+        };
+        if loading.generation != outcome.generation
+            || loading.page != outcome.page
+            || loading.file != outcome.file
+        {
+            return;
+        }
+        self.loading = None;
+        match outcome.result {
+            Ok(preview) => match UiPreview::new(ctx, outcome.generation, preview) {
+                Ok(preview) => {
+                    self.page = outcome.page;
+                    self.preview = Some(preview);
+                    self.status = None;
+                }
+                Err(error) => {
+                    self.preview = None;
+                    self.status = Some(concise(&format!("Invalid worker image: {error}")));
+                }
+            },
+            Err(error) => {
+                self.preview = None;
+                self.status = Some(concise(&error));
+            }
+        }
+    }
+
+    fn handle_keys(&mut self, ctx: &egui::Context) {
+        if self.close_sent || !ctx.input(|input| input.viewport().visible().unwrap_or(true)) {
+            return;
+        }
+        let mut actions = Vec::new();
+        ctx.input_mut(|input| {
+            let space_pressed = input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::Space,
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    }
+                )
+            });
+            for (key, action) in [
+                (egui::Key::Escape, KeyAction::Close),
+                (egui::Key::Space, KeyAction::Space),
+                (egui::Key::ArrowLeft, KeyAction::PreviousFile),
+                (egui::Key::ArrowUp, KeyAction::PreviousFile),
+                (egui::Key::ArrowRight, KeyAction::NextFile),
+                (egui::Key::ArrowDown, KeyAction::NextFile),
+                (egui::Key::PageUp, KeyAction::PreviousPage),
+                (egui::Key::PageDown, KeyAction::NextPage),
+                (egui::Key::Plus, KeyAction::ZoomIn),
+                (egui::Key::Equals, KeyAction::ZoomIn),
+                (egui::Key::Minus, KeyAction::ZoomOut),
+                (egui::Key::Num0, KeyAction::ZoomReset),
+            ] {
+                if input.consume_key(egui::Modifiers::NONE, key)
+                    && (key != egui::Key::Space || space_pressed)
+                {
+                    actions.push(action);
+                }
+            }
+        });
+        for action in actions {
+            match action {
+                KeyAction::Close => {
+                    let generation = self.active_generation();
+                    self.close(ctx, generation, true);
+                }
+                KeyAction::Space => self.space(ctx),
+                KeyAction::PreviousFile => {
+                    self.request_file_navigation(NavigationDirection::Previous)
+                }
+                KeyAction::NextFile => self.request_file_navigation(NavigationDirection::Next),
+                KeyAction::PreviousPage => self.request_page(-1, ctx),
+                KeyAction::NextPage => self.request_page(1, ctx),
+                KeyAction::ZoomIn => self.adjust_zoom(0.25),
+                KeyAction::ZoomOut => self.adjust_zoom(-0.25),
+                KeyAction::ZoomReset => self.reset_zoom(),
+            }
+            if self.close_sent {
+                break;
+            }
+        }
+    }
+
+    fn space(&mut self, ctx: &egui::Context) {
+        if self.current_file.is_some() || self.pending.is_some() || self.loading.is_some() {
+            let generation = self.active_generation();
+            self.close(ctx, generation, true);
+            return;
+        }
+        let generation = self.fresh_generation();
+        self.pending = Some(PendingRequest {
+            generation,
+            kind: PendingKind::Open,
+        });
+        self.status = Some("Waiting for Explorer to open the selected file".to_string());
+        self.emit(|request_id| PreviewEvent::Open {
+            request_id,
+            generation,
+        });
+    }
+
+    fn request_file_navigation(&mut self, direction: NavigationDirection) {
+        if self.pending.is_some() || self.current_file.is_none() {
+            return;
+        }
+        self.cancel_load();
+        let generation = self.fresh_generation();
+        self.pending = Some(PendingRequest {
+            generation,
+            kind: PendingKind::Navigate(direction),
+        });
+        self.status = Some("Waiting for Explorer to select the adjacent file".to_string());
+        self.emit(|request_id| PreviewEvent::Navigate {
+            request_id,
+            generation,
+            direction,
+        });
+    }
+
+    fn request_page(&mut self, delta: isize, ctx: &egui::Context) {
+        if self.loading.is_some() || self.pending.is_some() {
+            return;
+        }
+        let Some(preview) = &self.preview else {
+            return;
+        };
+        let total = preview.page_count();
+        if total <= 1 {
+            return;
+        }
+        let target = (self.page as isize + delta).clamp(0, total as isize - 1) as usize;
+        if target == self.page {
+            return;
+        }
+        if matches!(preview, UiPreview::Document(_)) {
+            self.page = target;
+            return;
+        }
+        if matches!(preview, UiPreview::Pdf(_)) {
+            if let Some(file) = self.current_file.clone() {
+                let generation = self.fresh_generation();
+                self.start_load(ctx, file, generation, target);
+            }
+        }
+    }
+
+    fn adjust_zoom(&mut self, amount: f32) {
+        if let Some(preview) = &mut self.preview {
+            preview.adjust_zoom(amount);
+        }
+    }
+
+    fn reset_zoom(&mut self) {
+        if let Some(preview) = &mut self.preview {
+            preview.reset_zoom();
+        }
+    }
+
+    fn handle_view_action(&mut self, ctx: &egui::Context, action: ViewAction) {
+        match action {
+            ViewAction::PagePrevious => self.request_page(-1, ctx),
+            ViewAction::PageNext => self.request_page(1, ctx),
+            ViewAction::ZoomIn => self.adjust_zoom(0.25),
+            ViewAction::ZoomOut => self.adjust_zoom(-0.25),
+            ViewAction::ZoomReset => self.reset_zoom(),
+        }
+    }
+
+    fn draw(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let mut close_clicked = false;
+        let mut open_clicked = false;
+        let mut file_navigation = None;
+        let mut theme_choice = self.theme_choice;
+        let file_summary = self
+            .current_file
+            .as_ref()
+            .map(|file| format!("{} — {} bytes", file.path.display(), file.size));
+        let format = self.preview_format();
+        let status = self.status.clone();
+        let loading = self.loading.is_some();
+        let pending = self.pending.is_some();
+        let can_open = self.current_file.is_none() && !pending && !loading;
+        let can_navigate = self.current_file.is_some() && !pending;
+        let mut view_actions = Vec::new();
+
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(self.colors.background)
+                    .inner_margin(egui::Margin::same(16)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.heading("Preview");
+                    ui.separator();
+                    if let Some(summary) = &file_summary {
+                        ui.add(egui::Label::new(summary).selectable(true));
+                    } else {
+                        ui.label("No file open");
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Close").clicked() {
+                            close_clicked = true;
+                        }
+                        egui::ComboBox::new("preview-theme", "Theme")
+                            .selected_text(theme_choice.label())
+                            .show_ui(ui, |ui| {
+                                for choice in ThemeChoice::ALL {
+                                    ui.selectable_value(&mut theme_choice, choice, choice.label());
+                                }
+                            });
+                    });
+                });
+                if let Some(format) = format {
+                    ui.label(format);
+                }
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(can_open, egui::Button::new("Open selected"))
+                        .clicked()
+                    {
+                        open_clicked = true;
+                    }
+                    if ui
+                        .add_enabled(can_navigate, egui::Button::new("Previous file"))
+                        .clicked()
+                    {
+                        file_navigation = Some(NavigationDirection::Previous);
+                    }
+                    if ui
+                        .add_enabled(can_navigate, egui::Button::new("Next file"))
+                        .clicked()
+                    {
+                        file_navigation = Some(NavigationDirection::Next);
+                    }
+                });
+                ui.separator();
+                if let Some(status) = status {
+                    ui.add(egui::Label::new(status).selectable(true).wrap());
+                }
+                if loading {
+                    ui.label("Loading in a sandboxed worker…");
+                } else if pending && self.status.is_none() {
+                    ui.label("Waiting for Explorer…");
+                }
+                if let Some(preview) = &mut self.preview {
+                    view_actions = preview.draw(ui, self.page, self.colors);
+                } else if !loading && self.status.is_none() {
+                    ui.label("Space opens the file selected in Explorer.");
+                    ui.label("Esc closes Preview. Arrow keys ask Explorer for adjacent files.");
+                }
+                ui.separator();
+                ui.small("Space open/close · Esc close · Arrows files · PgUp/PgDn pages · +/− zoom · 0 reset");
+            });
+
+        self.theme_choice = theme_choice;
+        if open_clicked {
+            self.space(&ctx);
+        }
+        if let Some(direction) = file_navigation {
+            self.request_file_navigation(direction);
+        }
+        for action in view_actions {
+            self.handle_view_action(&ctx, action);
+        }
+        if close_clicked {
+            let generation = self.active_generation();
+            self.close(&ctx, generation, true);
+        }
+    }
+
+    fn fresh_generation(&mut self) -> u64 {
+        self.next_generation = self.next_generation.max(self.generation).saturating_add(1);
+        self.next_generation
+    }
+
+    fn pending_matches(&self, generation: u64, kind: PendingKind) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|pending| pending.generation == generation && pending.kind == kind)
+    }
+
+    fn active_generation(&self) -> u64 {
+        self.pending
+            .as_ref()
+            .map(|pending| pending.generation)
+            .unwrap_or(self.generation)
+            .max(1)
+    }
+
+    fn cancel_load(&mut self) {
+        if let Some(loading) = self.loading.take() {
+            loading.cancellation.cancel();
+        }
+    }
+
+    fn close(&mut self, ctx: &egui::Context, generation: u64, notify: bool) {
+        if self.close_sent {
+            return;
+        }
+        self.cancel_load();
+        self.pending = None;
+        if notify {
+            self.emit(|request_id| PreviewEvent::Close {
+                request_id,
+                generation,
+            });
+        }
+        self.close_sent = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    fn emit(&mut self, event: impl FnOnce(u64) -> PreviewEvent) {
+        let request_id = self.next_request_id;
+        self.next_request_id = self.next_request_id.saturating_add(1).max(1);
+        let _ = self.outgoing.send(PreviewEnvelope::new(event(request_id)));
+    }
+}
+
+impl eframe::App for PreviewApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll(ctx);
+        self.handle_keys(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.draw(ui);
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        self.colors.background.to_normalized_gamma_f32()
+    }
+
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
+}
+
+impl Drop for PreviewApp {
+    fn drop(&mut self) {
+        self.cancel_load();
+    }
+}
+
+#[derive(Clone, Copy)]
+enum KeyAction {
+    Close,
+    Space,
+    PreviousFile,
+    NextFile,
+    PreviousPage,
+    NextPage,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+}
+
+fn request_fields(request: &ExplorerRequest) -> (u64, u64) {
+    match request {
+        ExplorerRequest::Open {
+            request_id,
+            generation,
+            ..
+        }
+        | ExplorerRequest::Navigate {
+            request_id,
+            generation,
+            ..
+        }
+        | ExplorerRequest::Empty {
+            request_id,
+            generation,
+        }
+        | ExplorerRequest::Cancel {
+            request_id,
+            generation,
+        }
+        | ExplorerRequest::Close {
+            request_id,
+            generation,
+        }
+        | ExplorerRequest::Error {
+            request_id,
+            generation,
+            ..
+        } => (*request_id, *generation),
+    }
+}
+
+fn render_identity(
+    renderer: &ProcessRenderer,
+    file: &FileIdentity,
+    page: u32,
+    options: &PreviewOptions,
+    cancellation: &RenderCancellation,
+) -> Result<Preview, String> {
+    match file.matches_current_file() {
+        Ok(true) => {}
+        Ok(false) => return Err("File identity changed before preview".to_string()),
+        Err(error) => return Err(error.to_string()),
+    }
+    let result = render_path_page_cancellable(renderer, &file.path, page, options, cancellation)
+        .map_err(|error| error.to_string());
+    match file.matches_current_file() {
+        Ok(true) => result,
+        Ok(false) => Err("File identity changed during preview".to_string()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn concise(message: &str) -> String {
+    message
+        .chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .take(512)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{PreviewEvent, TextPreview};
+    use eframe::egui::{Event, Key, Modifiers, RawInput};
+
+    fn app() -> (PreviewApp, Sender<String>, Receiver<PreviewEnvelope>) {
+        let (incoming_sender, incoming) = channel();
+        let (outgoing, outgoing_receiver) = channel();
+        let app = PreviewApp::new("/nonexistent/preview-worker", incoming, outgoing).unwrap();
+        (app, incoming_sender, outgoing_receiver)
+    }
+
+    fn key(ctx: &egui::Context, key: Key, app: &mut PreviewApp) {
+        key_event(ctx, key, false, true, app);
+    }
+
+    fn key_with_repeat(ctx: &egui::Context, key: Key, repeat: bool, app: &mut PreviewApp) {
+        key_event(ctx, key, repeat, false, app);
+    }
+
+    fn key_event(ctx: &egui::Context, key: Key, repeat: bool, release: bool, app: &mut PreviewApp) {
+        let mut events = vec![Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat,
+            modifiers: Modifiers::NONE,
+        }];
+        if release {
+            events.push(Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: false,
+                repeat,
+                modifiers: Modifiers::NONE,
+            });
+        }
+        let _ = ctx.run_ui(
+            RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| app.handle_keys(ui.ctx()),
+        );
+    }
+
+    #[test]
+    fn space_opens_and_escape_closes_with_versioned_events() {
+        let (mut app, _incoming, outgoing) = app();
+        let ctx = egui::Context::default();
+        key_with_repeat(&ctx, Key::Space, false, &mut app);
+        let event = outgoing.try_recv().unwrap();
+        assert_eq!(event.version, 1);
+        assert!(matches!(
+            event.event,
+            PreviewEvent::Open { generation: 1, .. }
+        ));
+        key_with_repeat(&ctx, Key::Space, true, &mut app);
+        let repeated = outgoing.try_recv();
+        assert!(repeated.is_err(), "{repeated:?}");
+        key(&ctx, Key::Escape, &mut app);
+        let event = outgoing.try_recv().unwrap();
+        assert!(matches!(event.event, PreviewEvent::Close { .. }));
+    }
+
+    #[test]
+    fn arrows_emit_navigation_and_empty_response_preserves_the_file() {
+        let (mut app, _incoming, outgoing) = app();
+        app.current_file = Some(FileIdentity {
+            path: "/tmp/a.txt".into(),
+            size: 1,
+            modified_unix_ms: 1,
+        });
+        app.generation = 2;
+        let ctx = egui::Context::default();
+        key(&ctx, Key::ArrowRight, &mut app);
+        let event = outgoing.try_recv().unwrap();
+        assert!(matches!(
+            event.event,
+            PreviewEvent::Navigate {
+                generation: 3,
+                direction: NavigationDirection::Next,
+                ..
+            }
+        ));
+        app.handle_explorer_message(
+            &ctx,
+            "{\"version\":1,\"request\":{\"type\":\"empty\",\"request_id\":1,\"generation\":3}}",
+        );
+        assert!(app.current_file().is_some());
+        assert_eq!(app.generation(), 2);
+        assert_eq!(app.status(), Some("No adjacent file is available"));
+        app.handle_explorer_message(
+            &ctx,
+            "{\"version\":1,\"request\":{\"type\":\"navigate\",\"request_id\":2,\"generation\":3,\"direction\":\"next\",\"file\":{\"path\":\"/tmp/late.txt\",\"size\":1,\"modified_unix_ms\":1}}}",
+        );
+        assert_eq!(app.generation(), 2);
+        assert!(!app.is_loading());
+        key(&ctx, Key::ArrowRight, &mut app);
+        let event = outgoing.try_recv().unwrap();
+        assert!(matches!(
+            event.event,
+            PreviewEvent::Navigate {
+                generation: 4,
+                direction: NavigationDirection::Next,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn stale_render_results_are_discarded() {
+        let (mut app, _incoming, _outgoing) = app();
+        let ctx = egui::Context::default();
+        let file = FileIdentity {
+            path: "/tmp/a.txt".into(),
+            size: 1,
+            modified_unix_ms: 1,
+        };
+        app.current_file = Some(file.clone());
+        app.generation = 2;
+        app.loading = Some(LoadState {
+            generation: 2,
+            file: file.clone(),
+            page: 0,
+            cancellation: RenderCancellation::default(),
+        });
+        app.render_sender
+            .send(RenderOutcome {
+                generation: 1,
+                file: file.clone(),
+                page: 0,
+                result: Ok(Preview::Text(TextPreview {
+                    text: "stale".to_string(),
+                    truncated: false,
+                })),
+            })
+            .unwrap();
+        app.poll(&ctx);
+        assert!(app.preview_format().is_none());
+        assert!(app.is_loading());
+        app.render_sender
+            .send(RenderOutcome {
+                generation: 2,
+                file,
+                page: 0,
+                result: Ok(Preview::Text(TextPreview {
+                    text: "current".to_string(),
+                    truncated: false,
+                })),
+            })
+            .unwrap();
+        app.poll(&ctx);
+        assert_eq!(app.preview_format().as_deref(), Some("Text"));
+        assert!(!app.is_loading());
+    }
+
+    #[test]
+    fn worker_errors_use_the_fallback_state() {
+        let (mut app, _incoming, _outgoing) = app();
+        let ctx = egui::Context::default();
+        let file = FileIdentity {
+            path: "/tmp/a.txt".into(),
+            size: 1,
+            modified_unix_ms: 1,
+        };
+        app.current_file = Some(file.clone());
+        app.generation = 1;
+        app.loading = Some(LoadState {
+            generation: 1,
+            file: file.clone(),
+            page: 0,
+            cancellation: RenderCancellation::default(),
+        });
+        app.render_sender
+            .send(RenderOutcome {
+                generation: 1,
+                file,
+                page: 0,
+                result: Err("worker wall-clock deadline exceeded".to_string()),
+            })
+            .unwrap();
+        app.poll(&ctx);
+        assert_eq!(app.status(), Some("worker wall-clock deadline exceeded"));
+        assert!(app.preview_format().is_none());
+    }
+}

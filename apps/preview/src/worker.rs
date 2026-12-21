@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 #[cfg(target_os = "linux")]
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const PROTOCOL_VERSION: u32 = 2;
@@ -39,6 +41,21 @@ impl ProcessRenderer {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct RenderCancellation {
+    cancelled: Arc<AtomicBool>,
+}
+
+impl RenderCancellation {
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+}
+
 impl Renderer for ProcessRenderer {
     fn render(
         &self,
@@ -56,6 +73,22 @@ impl Renderer for ProcessRenderer {
         page: u32,
         options: &PreviewOptions,
     ) -> Result<Preview, PreviewError> {
+        self.render_page_cancellable(kind, bytes, page, options, &RenderCancellation::default())
+    }
+}
+
+impl ProcessRenderer {
+    pub fn render_page_cancellable(
+        &self,
+        kind: PreviewKind,
+        bytes: &[u8],
+        page: u32,
+        options: &PreviewOptions,
+        cancellation: &RenderCancellation,
+    ) -> Result<Preview, PreviewError> {
+        if cancellation.is_cancelled() {
+            return Err(PreviewError::Cancelled);
+        }
         options.validate()?;
         if bytes.len() > options.max_input_bytes {
             return Err(PreviewError::InputTooLarge {
@@ -76,7 +109,7 @@ impl Renderer for ProcessRenderer {
                 "request header exceeds 4096 bytes".to_string(),
             ));
         }
-        let arguments = worker_arguments(options, None);
+        let arguments = worker_arguments(options, kind, None);
         let SpawnedWorker {
             mut child,
             mut stdin,
@@ -102,7 +135,8 @@ impl Renderer for ProcessRenderer {
                 stdout.take(limit).read_to_end(&mut response)?;
                 Ok(response)
             });
-            let wait_result = wait_for_child(&mut child, options.worker_timeout);
+            let wait_result =
+                wait_for_child(&mut child, options.worker_timeout, Some(cancellation));
             let write_result = writer
                 .join()
                 .map_err(|_| PreviewError::WorkerProtocol("writer thread panicked".to_string()));
@@ -250,9 +284,18 @@ fn unsupported_sandbox() -> PreviewError {
     )
 }
 
-fn wait_for_child(child: &mut WorkerChild, timeout: Duration) -> Result<ExitStatus, PreviewError> {
+fn wait_for_child(
+    child: &mut WorkerChild,
+    timeout: Duration,
+    cancellation: Option<&RenderCancellation>,
+) -> Result<ExitStatus, PreviewError> {
     let start = Instant::now();
     loop {
+        if cancellation.is_some_and(RenderCancellation::is_cancelled) {
+            child.kill()?;
+            let _ = child.wait();
+            return Err(PreviewError::Cancelled);
+        }
         if let Some(status) = child.try_wait()? {
             return Ok(status);
         }
@@ -277,6 +320,7 @@ struct WorkerArgs {
     cpu_seconds: u64,
     self_test: bool,
     network_target: Option<SocketAddr>,
+    svg_fonts: bool,
 }
 
 pub fn worker_main() -> i32 {
@@ -300,7 +344,11 @@ pub fn worker_main() -> i32 {
             return 2;
         }
     };
-    if let Err(error) = crate::sandbox::initialize(arguments.memory_bytes, arguments.cpu_seconds) {
+    if let Err(error) = crate::sandbox::initialize(
+        arguments.memory_bytes,
+        arguments.cpu_seconds,
+        arguments.svg_fonts,
+    ) {
         if arguments.self_test {
             println!("sandbox initialization failed: {error}");
         } else {
@@ -324,7 +372,7 @@ pub fn worker_main() -> i32 {
             }
         };
     }
-    match run_worker() {
+    match run_worker(arguments.svg_fonts) {
         Ok(()) => 0,
         Err(error) => {
             eprintln!("{error}");
@@ -338,6 +386,7 @@ fn parse_args(arguments: &[String]) -> Result<WorkerArgs, String> {
     let mut cpu = None;
     let mut self_test = false;
     let mut network_target = None;
+    let mut svg_fonts = false;
     let mut arguments = arguments.iter();
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
@@ -362,6 +411,7 @@ fn parse_args(arguments: &[String]) -> Result<WorkerArgs, String> {
                 );
             }
             "--self-test" => self_test = true,
+            "--svg-fonts" => svg_fonts = true,
             "--network-target" => {
                 let value = arguments
                     .next()
@@ -380,16 +430,24 @@ fn parse_args(arguments: &[String]) -> Result<WorkerArgs, String> {
         cpu_seconds: cpu.ok_or_else(|| "missing CPU limit".to_string())?,
         self_test,
         network_target,
+        svg_fonts,
     })
 }
 
-fn worker_arguments(options: &PreviewOptions, network_target: Option<SocketAddr>) -> Vec<String> {
+fn worker_arguments(
+    options: &PreviewOptions,
+    kind: PreviewKind,
+    network_target: Option<SocketAddr>,
+) -> Vec<String> {
     let mut arguments = vec![
         "--memory-limit".to_string(),
         options.max_worker_memory_bytes.to_string(),
         "--cpu-seconds".to_string(),
         options.worker_cpu_seconds.to_string(),
     ];
+    if kind == PreviewKind::Svg {
+        arguments.push("--svg-fonts".to_string());
+    }
     if let Some(target) = network_target {
         arguments.push("--self-test".to_string());
         arguments.push("--network-target".to_string());
@@ -403,7 +461,7 @@ fn parent_self_test() -> Result<(), PreviewError> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     listener.set_nonblocking(true)?;
     let target = listener.local_addr()?;
-    let arguments = worker_arguments(&options, Some(target));
+    let arguments = worker_arguments(&options, PreviewKind::Text, Some(target));
     let worker_path = std::env::current_exe()?;
     let SpawnedWorker {
         mut child,
@@ -411,7 +469,7 @@ fn parent_self_test() -> Result<(), PreviewError> {
         stdout,
     } = spawn_worker(&worker_path, &arguments, &options)?;
     drop(stdin);
-    let status = wait_for_child(&mut child, options.worker_timeout)?;
+    let status = wait_for_child(&mut child, options.worker_timeout, None)?;
     let mut output = Vec::new();
     stdout.take(4097).read_to_end(&mut output)?;
     if output.len() > 4096 {
@@ -444,10 +502,20 @@ fn parent_self_test() -> Result<(), PreviewError> {
     }
 }
 
-fn run_worker() -> Result<(), PreviewError> {
+fn validate_font_mode(kind: PreviewKind, svg_fonts: bool) -> Result<(), PreviewError> {
+    if (kind == PreviewKind::Svg) != svg_fonts {
+        return Err(PreviewError::WorkerProtocol(
+            "worker font mode does not match the request kind".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn run_worker(svg_fonts: bool) -> Result<(), PreviewError> {
     let stdin = std::io::stdin();
     let mut stdin = stdin.lock();
     let (kind, page, options, input) = read_request(&mut stdin)?;
+    validate_font_mode(kind, svg_fonts)?;
     let response = WorkerResponse {
         result: preview_bytes_page(kind, &input, page, &options).map_err(|error| error.to_string()),
     };
@@ -529,9 +597,58 @@ mod tests {
             .unwrap();
         let mut child = WorkerChild::Standard(child);
         let started = Instant::now();
-        let result = wait_for_child(&mut child, Duration::from_millis(20));
+        let result = wait_for_child(&mut child, Duration::from_millis(20), None);
         assert!(matches!(result, Err(PreviewError::WorkerTimeout)));
         assert!(started.elapsed() < Duration::from_secs(2));
         assert!(child.try_wait().unwrap().is_some());
+    }
+
+    #[test]
+    fn cancellation_kills_and_reaps_the_child() {
+        let child = Command::new("sleep")
+            .arg("30")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut child = WorkerChild::Standard(child);
+        let cancellation = RenderCancellation::default();
+        let trigger = cancellation.clone();
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            trigger.cancel();
+        });
+        let started = Instant::now();
+        let result = wait_for_child(&mut child, Duration::from_secs(5), Some(&cancellation));
+        thread.join().unwrap();
+        assert!(matches!(result, Err(PreviewError::Cancelled)));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(child.try_wait().unwrap().is_some());
+    }
+}
+
+#[cfg(test)]
+mod argument_tests {
+    use super::*;
+
+    #[test]
+    fn svg_font_flag_is_only_added_for_svg() {
+        let options = PreviewOptions::default();
+        assert!(!worker_arguments(&options, PreviewKind::Text, None)
+            .iter()
+            .any(|argument| argument == "--svg-fonts"));
+        assert!(worker_arguments(&options, PreviewKind::Svg, None)
+            .iter()
+            .any(|argument| argument == "--svg-fonts"));
+        let arguments = worker_arguments(&options, PreviewKind::Svg, None);
+        assert!(parse_args(&arguments).unwrap().svg_fonts);
+    }
+
+    #[test]
+    fn request_kind_must_match_font_mode() {
+        assert!(validate_font_mode(PreviewKind::Svg, true).is_ok());
+        assert!(validate_font_mode(PreviewKind::Text, false).is_ok());
+        assert!(validate_font_mode(PreviewKind::Svg, false).is_err());
+        assert!(validate_font_mode(PreviewKind::Text, true).is_err());
     }
 }

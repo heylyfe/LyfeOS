@@ -1,18 +1,22 @@
 use crate::PreviewError;
 use std::net::SocketAddr;
 
-pub(crate) fn initialize(memory_bytes: u64, cpu_seconds: u64) -> Result<(), PreviewError> {
+pub(crate) fn initialize(
+    memory_bytes: u64,
+    cpu_seconds: u64,
+    svg_fonts: bool,
+) -> Result<(), PreviewError> {
     #[cfg(target_os = "linux")]
     {
-        initialize_linux(memory_bytes, cpu_seconds)
+        initialize_linux(memory_bytes, cpu_seconds, svg_fonts)
     }
     #[cfg(target_os = "windows")]
     {
-        crate::windows_sandbox::initialize_worker(memory_bytes, cpu_seconds)
+        crate::windows_sandbox::initialize_worker(memory_bytes, cpu_seconds, svg_fonts)
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
-        let _ = (memory_bytes, cpu_seconds);
+        let _ = (memory_bytes, cpu_seconds, svg_fonts);
         Err(PreviewError::SandboxUnavailable(
             "this target has no Preview worker sandbox backend".to_string(),
         ))
@@ -20,14 +24,20 @@ pub(crate) fn initialize(memory_bytes: u64, cpu_seconds: u64) -> Result<(), Prev
 }
 
 #[cfg(target_os = "linux")]
-fn initialize_linux(memory_bytes: u64, cpu_seconds: u64) -> Result<(), PreviewError> {
+fn initialize_linux(
+    memory_bytes: u64,
+    cpu_seconds: u64,
+    svg_fonts: bool,
+) -> Result<(), PreviewError> {
     rlimit::Resource::AS
         .set(memory_bytes, memory_bytes)
         .map_err(|error| PreviewError::SandboxUnavailable(error.to_string()))?;
     rlimit::Resource::CPU
         .set(cpu_seconds, cpu_seconds.saturating_add(1))
         .map_err(|error| PreviewError::SandboxUnavailable(error.to_string()))?;
-    crate::image_preview::initialize_svg_fonts();
+    if svg_fonts {
+        crate::image_preview::initialize_svg_fonts();
+    }
     apply_seccomp()
 }
 

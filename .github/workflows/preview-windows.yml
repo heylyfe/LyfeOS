@@ -1,0 +1,76 @@
+name: Preview Windows
+
+on:
+  pull_request:
+    paths:
+      - "apps/preview/**"
+      - "docs/preview/**"
+      - ".github/workflows/preview-windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: preview-windows-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  test:
+    name: Preview worker and UI tests
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/preview
+    steps:
+      - name: Check out the PR head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+          cargo --version
+          git rev-parse HEAD
+      - name: Verify canonical token bytes
+        working-directory: .
+        run: |
+          git check-attr text eol -- apps/preview/design-tokens.json
+          if LC_ALL=C grep -q $'\r' apps/preview/design-tokens.json; then
+            echo "::error title=CRLF token snapshot::apps/preview/design-tokens.json must checkout with LF bytes"
+            exit 1
+          fi
+          echo "5c510a57f051a670a9eacaa64087fbf5397f18e25d6b8bf4898ce0a20afd2a36  apps/preview/design-tokens.json" | sha256sum --check -
+      - name: Check restricted worker startup
+        run: cargo test --locked --test worker parent_self_test_checks_loopback_and_process_lockdown -- --exact --test-threads=1
+      - name: Run worker-only and UI suites
+        run: |
+          set -o pipefail
+          status=0
+          cargo test --locked --all-targets --no-fail-fast 2>&1 | tee ci-test-worker.log || status=$?
+          cargo test --locked --features ui --all-targets --no-fail-fast 2>&1 | tee ci-test-ui.log || status=$?
+          for log in ci-test-worker.log ci-test-ui.log; do
+            echo "--- ${log} totals ---"
+            awk '
+              /^test result:/ {
+                for (i = 1; i <= NF; i++) {
+                  if ($i == "passed;") passed += $(i - 1)
+                  if ($i == "failed;") failed += $(i - 1)
+                }
+              }
+              END {
+                printf "Tests passed: %d; failed: %d\n", passed, failed
+                if (passed == 0 || failed > 0) exit 1
+              }
+            ' "${log}" || status=$?
+          done
+          exit "${status}"

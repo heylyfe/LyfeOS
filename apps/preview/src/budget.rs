@@ -23,6 +23,10 @@ impl Deadline {
             Ok(())
         }
     }
+
+    pub(crate) fn remaining(&self) -> Duration {
+        self.timeout.saturating_sub(self.start.elapsed())
+    }
 }
 
 pub(crate) fn read_bounded(

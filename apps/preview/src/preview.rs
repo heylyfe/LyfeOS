@@ -1,0 +1,80 @@
+use preview::{PreviewApp, PreviewEnvelope, MAX_EXPLORER_MESSAGE_BYTES};
+use std::error::Error;
+use std::io::{self, BufRead, Read, Write};
+use std::sync::mpsc::channel;
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let (incoming_sender, incoming) = channel();
+    std::thread::spawn(move || read_explorer_messages(incoming_sender));
+    let (outgoing, outgoing_receiver) = channel::<PreviewEnvelope>();
+    std::thread::spawn(move || write_preview_events(outgoing_receiver));
+
+    let executable = std::env::current_exe()?;
+    let worker_name = if cfg!(target_os = "windows") {
+        "preview-worker.exe"
+    } else {
+        "preview-worker"
+    };
+    let worker_path = executable.with_file_name(worker_name);
+    let options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_inner_size([640.0, 480.0])
+            .with_min_inner_size([320.0, 240.0]),
+        renderer: eframe::Renderer::Glow,
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Preview",
+        options,
+        Box::new(move |_context| {
+            let app = PreviewApp::new(worker_path, incoming, outgoing).map_err(io::Error::other)?;
+            Ok(Box::new(app))
+        }),
+    )?;
+    Ok(())
+}
+
+fn read_explorer_messages(sender: std::sync::mpsc::Sender<String>) {
+    let stdin = io::stdin();
+    loop {
+        let mut message = String::new();
+        let read = stdin
+            .lock()
+            .take((MAX_EXPLORER_MESSAGE_BYTES + 3) as u64)
+            .read_line(&mut message);
+        match read {
+            Ok(0) => break,
+            Ok(_) => {
+                let oversized = message.len() > MAX_EXPLORER_MESSAGE_BYTES + 2
+                    || (message.len() > MAX_EXPLORER_MESSAGE_BYTES && !message.ends_with('\n'));
+                if sender.send(message).is_err() || oversized {
+                    break;
+                }
+            }
+            Err(error) => {
+                eprintln!("Preview Explorer input failed: {error}");
+                break;
+            }
+        }
+    }
+}
+
+fn write_preview_events(receiver: std::sync::mpsc::Receiver<PreviewEnvelope>) {
+    let stdout = io::stdout();
+    for envelope in receiver {
+        match envelope.to_json() {
+            Ok(message) => {
+                if writeln!(stdout.lock(), "{message}")
+                    .and_then(|_| stdout.lock().flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            Err(error) => {
+                eprintln!("Preview Explorer output failed: {error}");
+                break;
+            }
+        }
+    }
+}

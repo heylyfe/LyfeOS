@@ -61,6 +61,13 @@ impl NetworkBlock {
     }
 }
 
+fn filter_weight() -> FWP_VALUE0 {
+    let mut weight: FWP_VALUE0 = unsafe { zeroed() };
+    weight.r#type = FWP_UINT8;
+    weight.Anonymous.uint8 = 15;
+    weight
+}
+
 fn add_filter(
     engine: HANDLE,
     layer: GUID,
@@ -76,8 +83,7 @@ fn add_filter(
     filter.displayData.name = name.cast_mut();
     filter.layerKey = layer;
     filter.subLayerKey = FWPM_SUBLAYER_UNIVERSAL;
-    filter.weight.r#type = FWP_UINT32;
-    filter.weight.Anonymous.uint32 = 15;
+    filter.weight = filter_weight();
     filter.numFilterConditions = 1;
     filter.filterCondition = &mut condition;
     filter.action.r#type = FWP_ACTION_BLOCK;
@@ -130,4 +136,16 @@ fn filter_layers() -> [(GUID, PCWSTR); 8] {
 fn wide_null(value: &std::ffi::OsStr) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
     value.encode_wide().chain(Some(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn weight_uses_the_documented_range_identifier() {
+        let weight = filter_weight();
+        assert_eq!(weight.r#type, FWP_UINT8);
+        assert_eq!(unsafe { weight.Anonymous.uint8 }, 15);
+    }
 }

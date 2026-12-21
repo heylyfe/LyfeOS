@@ -2,7 +2,7 @@
 
 ## Status
 
-The Windows backend is implemented behind `ProcessRenderer` and compile-checked for `x86_64-pc-windows-msvc`. **It has not been executed on Windows in the Linux build sandbox.** Do not treat the compile-check as a security validation. The owner must complete the runbook below on her Windows 11 PC before Preview opens untrusted files there.
+The Windows backend is implemented behind `ProcessRenderer`, compile-checked for `x86_64-pc-windows-msvc`, and exercised by the PR-local `windows-latest` workflow. PR #23 records the observed CI results. Neither the compile-check nor CI is a substitute for security validation on the owner's physical Windows 11 PC. The owner must complete the runbook below before Preview opens untrusted files there.
 
 Any API, privilege, job-assignment, WFP, token, or self-test failure returns `SandboxUnavailable` or a worker error. Preview must fail closed; do not add an unsandboxed fallback and do not run the whole app elevated as a workaround.
 
@@ -19,9 +19,9 @@ Each open or page navigation creates a fresh worker using the existing protocol 
    - no breakaway or silent-breakaway permission;
    - desktop, display-setting, exit-Windows, global-atom, handle, clipboard, and system-parameter UI restrictions.
 3. The parent creates a restricted/LUA token with `DISABLE_MAX_PRIVILEGE | LUA_TOKEN` and marks the built-in Administrators SID deny-only where present. It does **not** use `SANDBOX_INERT` or bypass AppLocker.
-4. `CreateProcessAsUserW` starts the worker **suspended** with the restricted primary token, the Job Object supplied through `PROC_THREAD_ATTRIBUTE_JOB_LIST`, and `PROCESS_CREATION_CHILD_PROCESS_RESTRICTED`.
+4. `CreateProcessAsUserW` starts the worker **suspended** with the restricted primary token, the Job Object supplied through `PROC_THREAD_ATTRIBUTE_JOB_LIST`, and `PROCESS_CREATION_CHILD_PROCESS_RESTRICTED`. An empty `lpDesktop` selects a noninteractive window station/desktop rather than inheriting the parent's interactive desktop and its DACL.
 5. `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` allows exactly three inherited handles: worker stdin, worker stdout, and `NUL` for stderr. No Explorer pipe, user-file handle, job handle, token handle, or arbitrary inheritable handle is included. The environment contains only `SYSTEMROOT`; the working directory is the worker's install directory.
-6. Before the first resume, the parent verifies job membership and queries the exact memory, CPU, active-process, and UI limits. The worker then re-queries its current job and token, checks that it is not elevated, preloads trusted fonts, and applies child-process and extension-point-disable mitigations before reading untrusted input.
+6. Before the first resume, the parent verifies job membership and queries the exact memory, CPU, active-process, and UI limits. The worker then re-queries its current job and token, checks that it is not elevated, preloads a bounded core set of trusted in-memory fonts for SVG requests only, and applies child-process and extension-point-disable mitigations before reading untrusted input.
 7. The existing parent wall-clock timeout terminates and reaps the whole job. Closing the parent handles also kills the job and removes dynamic WFP rules.
 
 Unsafe Win32 FFI is confined to `src/windows_sandbox/`; the rest of the crate denies unsafe code. `windows-sys` 0.52.0 is exact-pinned under MIT OR Apache-2.0.
@@ -29,7 +29,7 @@ Unsafe Win32 FFI is confined to `src/windows_sandbox/`; the rest of the crate de
 ## Deliberate limits
 
 - **This is not AppContainer and not a complete filesystem sandbox.** The restricted/LUA token removes privileges but retains the owner's ordinary file permissions. Denying the user SID would also prevent Windows from loading a worker installed in her own `D:\LyfeOS` directory. Workers receive no file path, inherit no user-file handles, and current parsers have no external-file resolver, but a future parser or native-code compromise must not be assumed unable to open files. AppContainer or a separate low-privilege worker account is a later hardening option.
-- The worker inherits the default desktop. Job UI restrictions reduce window/message attack surface, but a separate restricted desktop is not implemented.
+- The worker does not inherit the parent's interactive desktop. Empty `lpDesktop` selects a noninteractive window station/desktop associated with the restricted token, but this is not a dedicated per-worker desktop and objects may be reused for the same token. Job UI restrictions reduce window/message attack surface; the remaining object-reuse and messaging surface requires owner verification.
 - Microsoft documents that `PROCESS_CREATION_CHILD_PROCESS_RESTRICTED` is only fully effective in sandboxed applications that cannot access privileged process handles. The one-process Job Object limit and lack of breakaway are the primary child-process boundary; the creation policy is defense in depth.
 - WFP filters are specific to the dedicated worker executable and the listed IP layers. They are not a claim about every kernel component or broker. A normal UI executable has a different app ID; the parent-self-test uses the same binary for parent and child and creates its listener before installing filters.
 - Dynamic WFP sessions can be denied by machine policy or privileges. That is a fail-closed result, not a reason to disable networking checks.
@@ -68,7 +68,7 @@ Preview sandbox parent self-test passed
 This single command checks all of the following:
 
 - dynamic WFP session and all eight filters can be installed;
-- restricted-token process creation and explicit three-handle inheritance work;
+- restricted-token process creation, noninteractive desktop initialization, and explicit three-handle inheritance work;
 - the parent verifies job assignment and exact default limits before resume;
 - the worker re-queries its job and confirms a non-elevated token;
 - child-process creation fails;

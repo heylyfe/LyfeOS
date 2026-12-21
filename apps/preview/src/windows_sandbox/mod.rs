@@ -128,7 +128,7 @@ impl Job {
 
     pub(super) fn verify_assignment(&self, process: HANDLE) -> Result<(), PreviewError> {
         let mut assigned = 0;
-        if unsafe { IsProcessInJob(self.raw(), process, &mut assigned) } == 0 {
+        if unsafe { IsProcessInJob(process, self.raw(), &mut assigned) } == 0 {
             return Err(last_error("IsProcessInJob"));
         }
         if assigned == 0 {
@@ -204,10 +204,16 @@ pub(super) fn create_restricted_token() -> Result<OwnedHandle, PreviewError> {
     OwnedHandle::new(restricted, "CreateRestrictedToken")
 }
 
-pub(crate) fn initialize_worker(memory_bytes: u64, cpu_seconds: u64) -> Result<(), PreviewError> {
+pub(crate) fn initialize_worker(
+    memory_bytes: u64,
+    cpu_seconds: u64,
+    svg_fonts: bool,
+) -> Result<(), PreviewError> {
     verify_current_job(memory_bytes, cpu_seconds)?;
     verify_token()?;
-    crate::image_preview::initialize_svg_fonts();
+    if svg_fonts {
+        crate::image_preview::initialize_svg_fonts();
+    }
     set_mitigation(ProcessChildProcessPolicy, 1)?;
     set_mitigation(ProcessExtensionPointDisablePolicy, 1)
 }
