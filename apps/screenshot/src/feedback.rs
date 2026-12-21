@@ -47,18 +47,25 @@ impl<B: notifications_core::DeliveryBackend> Feedback<B> {
         if let Some(error) = &image.save_error {
             body.push_str(&format!("\n{error}"));
         }
+        if let Some(error) = &image.history_error {
+            body.push_str(&format!("\n{error}"));
+        }
+        let warning = image.save_error.is_some() || image.history_error.is_some();
+        let title = if image.save_error.is_some() {
+            "Copied; auto-save failed"
+        } else if image.history_error.is_some() {
+            "Copied; history not updated"
+        } else {
+            "Copied"
+        };
         let notification = Notification::new(
             Source::new(Source::SCREENSHOT)?,
-            if image.save_error.is_some() {
+            if warning {
                 Severity::Warning
             } else {
                 Severity::Info
             },
-            if image.save_error.is_some() {
-                "Copied; auto-save failed"
-            } else {
-                "Copied"
-            },
+            title,
         )
         .body(clip_text(&body))
         .dedup_key(format!("copied-{}", self.sequence));
@@ -67,6 +74,46 @@ impl<B: notifications_core::DeliveryBackend> Feedback<B> {
             now,
             NotifyOptions {
                 thumbnail,
+                silent: !self.sound,
+            },
+        )?;
+        Ok(Some(receipt))
+    }
+
+    pub fn text_copied(
+        &mut self,
+        characters: usize,
+        warning: Option<&str>,
+        now: notifications_core::Now,
+    ) -> Result<Option<Receipt>, NotificationError> {
+        if !self.enabled {
+            return Ok(None);
+        }
+        self.sequence += 1;
+        let mut body = format!("{characters} characters · ready to paste");
+        if let Some(warning) = warning {
+            body.push_str(&format!("\n{warning}"));
+        }
+        let notification = Notification::new(
+            Source::new(Source::SCREENSHOT)?,
+            if warning.is_some() {
+                Severity::Warning
+            } else {
+                Severity::Info
+            },
+            if warning.is_some() {
+                "Text copied; warning"
+            } else {
+                "Text copied"
+            },
+        )
+        .body(clip_text(&body))
+        .dedup_key(format!("text-copied-{}", self.sequence));
+        let receipt = self.notifier.notify_with_options(
+            notification,
+            now,
+            NotifyOptions {
+                thumbnail: None,
                 silent: !self.sound,
             },
         )?;

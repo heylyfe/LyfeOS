@@ -52,6 +52,7 @@ pub struct OverlayGroup {
     host: HWND,
     windows: Vec<OverlayWindow>,
     capturing: bool,
+    ocr_mode: bool,
 }
 
 impl Default for OverlayGroup {
@@ -60,14 +61,21 @@ impl Default for OverlayGroup {
             host: null_mut(),
             windows: Vec::new(),
             capturing: false,
+            ocr_mode: false,
         }
     }
 }
 
 impl OverlayGroup {
-    pub fn show(&mut self, host: HWND, desktop: &DesktopFrame) -> std::io::Result<()> {
+    pub fn show(
+        &mut self,
+        host: HWND,
+        desktop: &DesktopFrame,
+        ocr_mode: bool,
+    ) -> std::io::Result<()> {
         self.hide();
         self.host = host;
+        self.ocr_mode = ocr_mode;
         ACTIVE.store(self, Ordering::SeqCst);
         let result = (|| {
             for (index, monitor) in desktop.monitors.iter().enumerate() {
@@ -92,9 +100,16 @@ impl OverlayGroup {
             let Some(monitor) = desktop.monitors.get(window.monitor_index) else {
                 continue;
             };
-            if let Err(error) =
-                unsafe { paint_window(window, desktop, monitor.bounds, selection, cursor) }
-            {
+            if let Err(error) = unsafe {
+                paint_window(
+                    window,
+                    desktop,
+                    monitor.bounds,
+                    selection,
+                    cursor,
+                    self.ocr_mode,
+                )
+            } {
                 eprintln!("Screenshot overlay: {error}");
             }
         }
@@ -229,6 +244,7 @@ unsafe fn paint_window(
     monitor: Rect,
     selection: Option<Rect>,
     cursor: Point,
+    ocr_mode: bool,
 ) -> std::io::Result<()> {
     let local = Rect::new(
         monitor.left - desktop.bounds.left,
@@ -334,11 +350,19 @@ unsafe fn paint_window(
         let x = (local.left + thickness + 8).clamp(0, (width - readout_width).max(0));
         let y = (local.top - readout_height - 8).clamp(0, (height - readout_height).max(0));
         let readout = Rect::new(x, y, x + readout_width, y + readout_height);
-        let text = wide(&format!(
-            "{} × {}\nEsc cancel · F monitor · A window · 1-9 monitor",
-            selection.width(),
-            selection.height()
-        ));
+        let text = if ocr_mode {
+            wide(&format!(
+                "{} × {}\nOCR text · release to copy · Esc cancel",
+                selection.width(),
+                selection.height()
+            ))
+        } else {
+            wide(&format!(
+                "{} × {}\nEsc cancel · F monitor · A window · 1-9 monitor",
+                selection.width(),
+                selection.height()
+            ))
+        };
         let mut draw_rect = raw_rect(readout);
         unsafe {
             FillRect(memory, &draw_rect, paper_brush);

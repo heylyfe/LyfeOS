@@ -1,6 +1,7 @@
 use crate::geometry::Rect;
 use std::error::Error;
 use std::fmt;
+use std::io::Cursor;
 use std::sync::Arc;
 
 pub const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
@@ -117,6 +118,18 @@ impl Frame {
         rgba
     }
 
+    pub fn to_packed_bgra(&self) -> Vec<u8> {
+        let row_bytes = self.width as usize * 4;
+        let mut packed = vec![0; row_bytes * self.height as usize];
+        for y in 0..self.height as usize {
+            let source = y * self.stride;
+            let target = y * row_bytes;
+            packed[target..target + row_bytes]
+                .copy_from_slice(&self.pixels[source..source + row_bytes]);
+        }
+        packed
+    }
+
     pub fn from_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Self, ImageError> {
         let stride = row_stride(width)?;
         let expected = stride
@@ -229,6 +242,7 @@ pub enum ImageError {
     InvalidDib(&'static str),
     TooLarge,
     Png(String),
+    PngDecode(String),
 }
 
 impl fmt::Display for ImageError {
@@ -242,6 +256,7 @@ impl fmt::Display for ImageError {
             Self::InvalidDib(message) => return write!(formatter, "invalid DIB: {message}"),
             Self::TooLarge => "image exceeds the bounded capture memory budget",
             Self::Png(message) => return write!(formatter, "PNG encoding failed: {message}"),
+            Self::PngDecode(message) => return write!(formatter, "PNG decoding failed: {message}"),
         };
         formatter.write_str(message)
     }
@@ -342,6 +357,39 @@ pub fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, 
             .map_err(|error| ImageError::Png(error.to_string()))?;
     }
     Ok(bytes)
+}
+
+pub fn decode_png(bytes: &[u8]) -> Result<Frame, ImageError> {
+    let decoder = png::Decoder::new(Cursor::new(bytes));
+    let mut reader = decoder
+        .read_info()
+        .map_err(|error| ImageError::PngDecode(error.to_string()))?;
+    let output_size = reader
+        .output_buffer_size()
+        .ok_or_else(|| ImageError::PngDecode("missing output buffer size".to_owned()))?;
+    if output_size > MAX_FRAME_BYTES {
+        return Err(ImageError::TooLarge);
+    }
+    let mut buffer = vec![0; output_size];
+    let info = reader
+        .next_frame(&mut buffer)
+        .map_err(|error| ImageError::PngDecode(error.to_string()))?;
+    if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
+        return Err(ImageError::PngDecode(
+            "only 8-bit RGBA PNG images are supported".to_owned(),
+        ));
+    }
+    let expected = (info.width as usize)
+        .checked_mul(info.height as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or(ImageError::DimensionsOverflow)?;
+    if expected > MAX_FRAME_BYTES {
+        return Err(ImageError::TooLarge);
+    }
+    if info.buffer_size() != expected || expected > buffer.len() {
+        return Err(ImageError::InvalidBuffer);
+    }
+    Frame::from_rgba(info.width, info.height, &buffer[..expected])
 }
 
 fn validate_dimensions(

@@ -44,7 +44,7 @@ Undeclared first-party license metadata is not a grant of redistribution rights.
 | `unicode-ident` | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | Both | [dtolnay/unicode-ident](https://github.com/dtolnay/unicode-ident); derive identifiers. Unicode-3.0 notice obligations apply. |
 | `zlib-rs` | 0.6.10 | Zlib | Both | [trifectatechfoundation/zlib-rs](https://github.com/trifectatechfoundation/zlib-rs); resolved DEFLATE implementation. |
 | `zmij` | 1.0.23 | MIT | Both | [dtolnay/zmij](https://github.com/dtolnay/zmij); float formatting for `serde_json`. |
-| `windows` | 0.101.0 | MIT OR Apache-2.0 | Windows | [microsoft/windows-rs](https://github.com/microsoft/windows-rs); Notifications toast and presence APIs, pulled in through `notifications-core`. |
+| `windows` | 0.101.0 | MIT OR Apache-2.0 | Windows | [microsoft/windows-rs](https://github.com/microsoft/windows-rs); direct local `Windows.Media.Ocr.OcrEngine`, `SoftwareBitmap`, and buffer APIs for offline OCR, plus Notifications toast/presence APIs through `notifications-core`. Uses installed user-profile recognizer languages; no OCR model or language pack is bundled or downloaded. |
 | `windows-collections` | 0.101.0 | MIT OR Apache-2.0 | Windows | [microsoft/windows-rs](https://github.com/microsoft/windows-rs); `windows` support crate. |
 | `windows-core` | 0.101.0 | MIT OR Apache-2.0 | Windows | [microsoft/windows-rs](https://github.com/microsoft/windows-rs); COM/WinRT support. |
 | `windows-future` | 0.101.0 | MIT OR Apache-2.0 | Windows | [microsoft/windows-rs](https://github.com/microsoft/windows-rs); async support for Windows APIs. |

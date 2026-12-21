@@ -19,7 +19,7 @@ impl fmt::Display for ClipboardError {
             Self::Locked => formatter.write_str(
                 "the clipboard is locked by another app; close its clipboard dialog and try again",
             ),
-            Self::Unsupported => formatter.write_str("image clipboard access is unsupported"),
+            Self::Unsupported => formatter.write_str("clipboard access is unsupported"),
             Self::InvalidPayload(message) => {
                 write!(formatter, "invalid clipboard payload: {message}")
             }
@@ -39,6 +39,10 @@ impl From<ImageError> for ClipboardError {
 
 pub trait ClipboardBackend {
     fn write(&mut self, payload: &ClipboardPayload, defer_png: bool) -> Result<(), ClipboardError>;
+
+    fn write_text(&mut self, _text: &str) -> Result<(), ClipboardError> {
+        Err(ClipboardError::Unsupported)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,10 +80,27 @@ pub fn write_with_retry(
     policy: RetryPolicy,
     sleep: &mut dyn FnMut(Duration),
 ) -> Result<usize, ClipboardError> {
+    retry_write(policy, sleep, || backend.write(payload, defer_png))
+}
+
+pub fn write_text_with_retry(
+    backend: &mut dyn ClipboardBackend,
+    text: &str,
+    policy: RetryPolicy,
+    sleep: &mut dyn FnMut(Duration),
+) -> Result<usize, ClipboardError> {
+    retry_write(policy, sleep, || backend.write_text(text))
+}
+
+fn retry_write(
+    policy: RetryPolicy,
+    sleep: &mut dyn FnMut(Duration),
+    mut write: impl FnMut() -> Result<(), ClipboardError>,
+) -> Result<usize, ClipboardError> {
     let policy = policy.validate()?;
     let mut delay = policy.initial_delay;
     for attempt in 1..=policy.attempts {
-        match backend.write(payload, defer_png) {
+        match write() {
             Ok(()) => return Ok(attempt),
             Err(ClipboardError::Locked) if attempt < policy.attempts => {
                 sleep(delay);
@@ -104,6 +125,7 @@ pub struct FakeClipboard {
     pub writes: Vec<FakeWrite>,
     pub failures: VecDeque<ClipboardError>,
     pub payload: Option<ClipboardPayload>,
+    pub texts: Vec<String>,
 }
 
 impl FakeClipboard {
@@ -152,6 +174,15 @@ impl ClipboardBackend for FakeClipboard {
             png_bytes,
         });
         self.payload = Some(payload.clone());
+        Ok(())
+    }
+
+    fn write_text(&mut self, text: &str) -> Result<(), ClipboardError> {
+        if let Some(error) = self.failures.pop_front() {
+            return Err(error);
+        }
+        self.texts.push(text.to_owned());
+        self.payload = None;
         Ok(())
     }
 }

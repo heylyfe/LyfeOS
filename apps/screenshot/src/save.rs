@@ -1,4 +1,4 @@
-use crate::image::ClipboardPayload;
+use crate::image::{ClipboardPayload, Frame};
 use screenshot_config::validate_save_folder;
 use std::error::Error;
 use std::fmt;
@@ -90,7 +90,11 @@ pub fn save_png(
     folder: &str,
     unix_ms: i64,
 ) -> Result<PathBuf, SaveError> {
-    let png = payload.render_png()?;
+    save_frame_png(payload.frame(), folder, unix_ms)
+}
+
+pub fn save_frame_png(frame: &Frame, folder: &str, unix_ms: i64) -> Result<PathBuf, SaveError> {
+    let png = frame.encode_png()?;
     save_bytes(&png, folder, unix_ms)
 }
 

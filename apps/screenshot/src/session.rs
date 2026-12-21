@@ -2,7 +2,7 @@ use crate::annotation::AnnotationDocument;
 use crate::capture::{CaptureBackend, CaptureError, DesktopFrame};
 use crate::clipboard::{write_with_retry, ClipboardBackend, ClipboardError, RetryPolicy};
 use crate::geometry::{same_topology, Point, Rect};
-use crate::image::{ClipboardPayload, ImageError};
+use crate::image::{ClipboardPayload, Frame, ImageError};
 use crate::save::{default_save_folder, save_png};
 use crate::selection::{SelectionError, SelectionMachine, SelectionMode};
 use screenshot_config::ScreenshotConfig;
@@ -16,12 +16,14 @@ pub struct CopiedImage {
     pub clipboard_attempts: usize,
     pub saved_path: Option<std::path::PathBuf>,
     pub save_error: Option<String>,
+    pub history_error: Option<String>,
 }
 
 #[derive(Clone, Debug)]
 pub enum CommitOutcome {
     Copied(CopiedImage),
     Annotate(AnnotationDocument),
+    Ocr(Frame),
 }
 
 #[derive(Debug)]
@@ -33,6 +35,7 @@ pub enum SessionError {
     TopologyChanged,
     Clock,
     NoDesktop,
+    NoHistory,
 }
 
 impl fmt::Display for SessionError {
@@ -47,6 +50,7 @@ impl fmt::Display for SessionError {
             }
             Self::Clock => formatter.write_str("the system clock is before the Unix epoch"),
             Self::NoDesktop => formatter.write_str("press the Screenshot hotkey before committing"),
+            Self::NoHistory => formatter.write_str("no earlier screenshot is in memory"),
         }
     }
 }
@@ -171,6 +175,11 @@ impl<C: CaptureBackend, B: ClipboardBackend> ScreenshotSession<C, B> {
         self.commit_annotation_at_with(unix_time_ms()?, &mut thread_sleep)
     }
 
+    pub fn commit_ocr(&mut self) -> Result<CommitOutcome, SessionError> {
+        let (desktop, region) = self.commit_desktop()?;
+        crop_region(&desktop, region).map(CommitOutcome::Ocr)
+    }
+
     pub fn commit_at_with(
         &mut self,
         unix_ms: i64,
@@ -193,6 +202,11 @@ impl<C: CaptureBackend, B: ClipboardBackend> ScreenshotSession<C, B> {
         sleep: &mut dyn FnMut(Duration),
         annotate: bool,
     ) -> Result<CommitOutcome, SessionError> {
+        let (desktop, region) = self.commit_desktop()?;
+        self.commit_region(desktop, region, unix_ms, sleep, annotate)
+    }
+
+    fn commit_desktop(&mut self) -> Result<(DesktopFrame, Rect), SessionError> {
         let desktop = self.desktop.as_ref().ok_or(SessionError::NoDesktop)?;
         if !same_topology(&desktop.monitors, &self.capture.monitors()?) {
             self.desktop = None;
@@ -201,9 +215,8 @@ impl<C: CaptureBackend, B: ClipboardBackend> ScreenshotSession<C, B> {
         }
         let region = self.selection.commit()?;
         let desktop = self.desktop.take().ok_or(SessionError::NoDesktop)?;
-        let result = self.commit_region(desktop, region, unix_ms, sleep, annotate);
         self.selection.reset();
-        result
+        Ok((desktop, region))
     }
 
     fn commit_region(
@@ -214,13 +227,7 @@ impl<C: CaptureBackend, B: ClipboardBackend> ScreenshotSession<C, B> {
         sleep: &mut dyn FnMut(Duration),
         annotate: bool,
     ) -> Result<CommitOutcome, SessionError> {
-        let local = Rect::new(
-            checked_offset(region.left, desktop.bounds.left)?,
-            checked_offset(region.top, desktop.bounds.top)?,
-            checked_offset(region.right, desktop.bounds.left)?,
-            checked_offset(region.bottom, desktop.bounds.top)?,
-        );
-        let frame = desktop.image.crop(local)?;
+        let frame = crop_region(&desktop, region)?;
         if annotate {
             return Ok(CommitOutcome::Annotate(AnnotationDocument::new(frame)));
         }
@@ -235,6 +242,16 @@ impl<C: CaptureBackend, B: ClipboardBackend> ScreenshotSession<C, B> {
         )
         .map(CommitOutcome::Copied)
     }
+}
+
+fn crop_region(desktop: &DesktopFrame, region: Rect) -> Result<Frame, SessionError> {
+    let local = Rect::new(
+        checked_offset(region.left, desktop.bounds.left)?,
+        checked_offset(region.top, desktop.bounds.top)?,
+        checked_offset(region.right, desktop.bounds.left)?,
+        checked_offset(region.bottom, desktop.bounds.top)?,
+    );
+    Ok(desktop.image.crop(local)?)
 }
 
 pub fn complete_copy(
@@ -267,6 +284,7 @@ pub fn complete_copy(
         clipboard_attempts,
         saved_path,
         save_error,
+        history_error: None,
     })
 }
 

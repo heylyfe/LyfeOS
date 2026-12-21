@@ -47,6 +47,8 @@ fn rejects_dangerous_reserved_and_conflicting_hotkeys() {
         "Ctrl+Esc",
         "Esc",
         "Ctrl+Alt+V",
+        "Ctrl+Alt+R",
+        "Ctrl+Alt+T",
         "Shift+S",
         "S",
         "F12",

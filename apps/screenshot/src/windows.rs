@@ -4,6 +4,7 @@ mod annotation;
 mod capture;
 mod clipboard;
 mod icon;
+mod ocr;
 mod overlay;
 
 use annotation::{AnnotationEditor, WM_ANNOTATION_CANCEL, WM_ANNOTATION_COMMIT};
@@ -11,11 +12,11 @@ use capture::{cursor_position, WindowsCapture};
 use clipboard::WindowsClipboard;
 use notifications_core::windows::{ToastBackend, WindowsPresence, DEFAULT_AUMID};
 use notifications_core::{FixedActivity, Now, PolicyState, Thumbnail};
+use ocr::WindowsOcr;
 use overlay::{MouseEvent, MouseKind, OverlayGroup, WM_SELECTION_MOUSE};
 use screenshot_config::{CaptureMode, Modifiers};
 use std::error::Error;
 use std::mem::{size_of, zeroed};
-use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicPtr, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -41,8 +42,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::{
-    complete_copy, load_settings, monitor_at, save_bytes, CommitOutcome, CopiedImage, Feedback,
-    LoadedSettings, Point, Rect, RetryPolicy, ScreenshotSession, SelectionError, SelectionMode,
+    complete_copy, copy_text, default_save_folder, load_settings, monitor_at, save_frame_png,
+    write_with_retry, CaptureHistory, CommitOutcome, CopiedImage, Feedback, Frame, LoadedSettings,
+    OcrBackend, Point, Rect, RetryPolicy, ScreenshotSession, SelectionError, SelectionMode,
     SelectionState, SessionError,
 };
 
@@ -53,6 +55,8 @@ const ID_ACTIVE: i32 = 4;
 const ID_DESKTOP: i32 = 5;
 const ID_COMMIT: i32 = 6;
 const ID_DESKTOP_ALT: i32 = 7;
+const ID_HISTORY: i32 = 8;
+const ID_OCR: i32 = 9;
 const ID_MONITOR_FIRST: i32 = 10;
 const ID_MONITOR_LAST: i32 = 18;
 
@@ -67,7 +71,8 @@ struct WindowsApp {
     annotation: Option<Box<AnnotationEditor>>,
     feedback: Option<Feedback<ToastBackend>>,
     selection_hotkeys: Vec<i32>,
-    thumbnail_path: Option<PathBuf>,
+    history: CaptureHistory,
+    ocr_mode: bool,
 }
 
 impl WindowsApp {
@@ -90,11 +95,12 @@ impl WindowsApp {
             annotation: None,
             feedback,
             selection_hotkeys: Vec::new(),
-            thumbnail_path: None,
+            history: CaptureHistory::default(),
+            ocr_mode: false,
         }
     }
 
-    fn register_capture_hotkey(&mut self) -> std::io::Result<()> {
+    fn register_global_hotkeys(&mut self) -> std::io::Result<()> {
         let hotkey = &self.settings.screenshot.hotkey;
         let mut modifiers = MOD_NOREPEAT;
         if hotkey.modifiers.contains(Modifiers::ALT) {
@@ -112,13 +118,40 @@ impl WindowsApp {
         let key = hotkey.virtual_key().ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::InvalidInput, "unsupported hotkey")
         })?;
-        if unsafe { RegisterHotKey(self.hwnd, ID_CAPTURE, modifiers, key) } == 0 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::AddrInUse,
-                format!("cannot register {hotkey}; another app may own it"),
-            ));
+        let capture_label = hotkey.to_string();
+        let hotkeys = [
+            (ID_CAPTURE, modifiers, key, capture_label.as_str()),
+            (
+                ID_HISTORY,
+                MOD_NOREPEAT | MOD_CONTROL | MOD_ALT,
+                u32::from(b'R'),
+                "Ctrl+Alt+R history",
+            ),
+            (
+                ID_OCR,
+                MOD_NOREPEAT | MOD_CONTROL | MOD_ALT,
+                u32::from(b'T'),
+                "Ctrl+Alt+T OCR",
+            ),
+        ];
+        for (id, modifiers, key, label) in hotkeys {
+            if unsafe { RegisterHotKey(self.hwnd, id, modifiers, key) } == 0 {
+                self.unregister_global_hotkeys();
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AddrInUse,
+                    format!("cannot register {label}; another app may own it"),
+                ));
+            }
         }
         Ok(())
+    }
+
+    fn unregister_global_hotkeys(&self) {
+        for id in [ID_CAPTURE, ID_HISTORY, ID_OCR] {
+            unsafe {
+                UnregisterHotKey(self.hwnd, id);
+            }
+        }
     }
 
     fn register_selection_hotkeys(&mut self) -> std::io::Result<()> {
@@ -161,7 +194,7 @@ impl WindowsApp {
         }
     }
 
-    fn begin_selection(&mut self) {
+    fn begin_selection(&mut self, ocr_mode: bool) {
         if self.annotation.is_some() {
             return;
         }
@@ -179,6 +212,7 @@ impl WindowsApp {
             self.report_error(&error.to_string());
             return;
         }
+        self.ocr_mode = ocr_mode;
         let immediate = self.settings.screenshot.default_mode != CaptureMode::Region;
         self.session = Some(session);
         if immediate {
@@ -196,7 +230,7 @@ impl WindowsApp {
             .and_then(|session| session.desktop())
             .expect("selection has a desktop")
             .clone();
-        if let Err(error) = self.overlays.show(self.hwnd, &desktop) {
+        if let Err(error) = self.overlays.show(self.hwnd, &desktop, self.ocr_mode) {
             self.finish_selection();
             self.report_error(&error.to_string());
             return;
@@ -212,6 +246,7 @@ impl WindowsApp {
         self.overlays.hide();
         self.unregister_selection_hotkeys();
         self.session = None;
+        self.ocr_mode = false;
     }
 
     fn commit_selection(&mut self, annotate: bool) {
@@ -219,7 +254,9 @@ impl WindowsApp {
             let Some(session) = self.session.as_mut() else {
                 return;
             };
-            if annotate {
+            if self.ocr_mode {
+                session.commit_ocr()
+            } else if annotate {
                 session.commit_annotation()
             } else {
                 session.commit()
@@ -228,7 +265,11 @@ impl WindowsApp {
         match result {
             Ok(CommitOutcome::Copied(copied)) => {
                 self.finish_selection();
-                self.show_copied(copied);
+                self.record_and_show_copied(copied);
+            }
+            Ok(CommitOutcome::Ocr(frame)) => {
+                self.finish_selection();
+                self.copy_text(frame);
             }
             Ok(CommitOutcome::Annotate(document)) => {
                 self.finish_selection();
@@ -249,7 +290,9 @@ impl WindowsApp {
 
     fn handle_hotkey(&mut self, id: i32) {
         match id {
-            ID_CAPTURE => self.begin_selection(),
+            ID_CAPTURE => self.begin_selection(false),
+            ID_HISTORY => self.recopy_previous(),
+            ID_OCR => self.begin_selection(true),
             ID_CANCEL => self.cancel_selection(),
             ID_COMMIT => self.commit_selection(false),
             ID_MONITOR => {
@@ -349,10 +392,18 @@ impl WindowsApp {
         self.overlays.update(&desktop, selection, cursor);
     }
 
+    fn record_and_show_copied(&mut self, mut copied: CopiedImage) {
+        if let Err(error) = self.history.push_frame(copied.payload.frame()) {
+            copied.history_error = Some(format!("history was not updated: {error}"));
+        }
+        self.show_copied(copied);
+    }
+
     fn show_copied(&mut self, copied: CopiedImage) {
-        let thumbnail = self
-            .make_thumbnail(&copied)
-            .and_then(|path| Thumbnail::new(path, "Copied screenshot thumbnail").ok());
+        let thumbnail = copied
+            .saved_path
+            .as_ref()
+            .and_then(|path| Thumbnail::new(path.clone(), "Copied screenshot").ok());
         if let Some(feedback) = self.feedback.as_mut() {
             if let Err(error) = feedback.copied(&copied, thumbnail.as_ref(), now()) {
                 eprintln!("Screenshot notification: {error}");
@@ -360,28 +411,81 @@ impl WindowsApp {
         }
     }
 
-    fn make_thumbnail(&mut self, copied: &CopiedImage) -> Option<PathBuf> {
-        let result = (|| -> Result<PathBuf, Box<dyn Error>> {
-            let png = copied.payload.render_thumbnail_png(160)?;
-            let base = std::env::var_os("LOCALAPPDATA")
-                .map(PathBuf::from)
-                .ok_or("LOCALAPPDATA is not set")?;
-            let folder = base.join("LyfeOS").join("Screenshot").join("thumbnails");
-            let folder = folder.to_string_lossy().into_owned();
-            let path = save_bytes(&png, &folder, unix_time_ms()?)?;
-            Ok(path)
+    fn recopy_previous(&mut self) {
+        let result = (|| -> Result<CopiedImage, SessionError> {
+            let payload = self
+                .history
+                .recopy_payload()?
+                .ok_or(SessionError::NoHistory)?;
+            let clipboard_attempts = write_with_retry(
+                self.clipboard.as_mut().expect("clipboard is initialized"),
+                &payload,
+                true,
+                RetryPolicy::default(),
+                &mut |duration| std::thread::sleep(duration),
+            )?;
+            Ok(CopiedImage {
+                payload,
+                clipboard_attempts,
+                saved_path: None,
+                save_error: None,
+                history_error: None,
+            })
         })();
         match result {
-            Ok(path) => {
-                if let Some(previous) = self.thumbnail_path.replace(path.clone()) {
-                    let _ = std::fs::remove_file(previous);
+            Ok(copied) => {
+                self.history.mark_recopied();
+                self.show_copied(copied);
+            }
+            Err(error) => self.report_error(&error.to_string()),
+        }
+    }
+
+    fn copy_text(&mut self, frame: Frame) {
+        let recognized = std::thread::scope(|scope| {
+            scope
+                .spawn(|| WindowsOcr::new().recognize(&frame))
+                .join()
+                .map_err(|_| crate::OcrError::Backend("OCR worker panicked".to_owned()))?
+        });
+        let result = recognized.and_then(|text| {
+            copy_text(
+                self.clipboard.as_mut().expect("clipboard is initialized"),
+                &text,
+                RetryPolicy::default(),
+                &mut |duration| std::thread::sleep(duration),
+            )
+        });
+        match result {
+            Ok(copied) => {
+                let mut warnings = Vec::new();
+                if self.settings.screenshot.auto_save {
+                    let save_result = (|| -> Result<(), Box<dyn Error>> {
+                        let folder = if self.settings.screenshot.save_folder.is_empty() {
+                            default_save_folder()?
+                        } else {
+                            self.settings.screenshot.save_folder.clone()
+                        };
+                        save_frame_png(&frame, &folder, unix_time_ms()?)?;
+                        Ok(())
+                    })();
+                    if let Err(error) = save_result {
+                        warnings.push(format!("auto-save failed: {error}"));
+                    }
                 }
-                Some(path)
+                if let Err(error) = self.history.push_frame(&frame) {
+                    warnings.push(format!("history was not updated: {error}"));
+                }
+                let warning = (!warnings.is_empty()).then(|| warnings.join("\n"));
+                if let Some(feedback) = self.feedback.as_mut() {
+                    if let Err(error) =
+                        feedback.text_copied(copied.text.chars().count(), warning.as_deref(), now())
+                    {
+                        eprintln!("Screenshot notification: {error}");
+                    }
+                }
             }
-            Err(error) => {
-                eprintln!("Screenshot thumbnail: {error}");
-                None
-            }
+            Err(error) => self.report_error(&error.to_string()),
         }
     }
 
@@ -405,7 +509,7 @@ impl WindowsApp {
             Ok(copied)
         })();
         match result {
-            Ok(copied) => self.show_copied(copied),
+            Ok(copied) => self.record_and_show_copied(copied),
             Err(error) => {
                 self.annotation = Some(editor);
                 self.report_error(&error.to_string());
@@ -473,8 +577,8 @@ impl WindowsApp {
             WM_DESTROY => {
                 self.overlays.hide();
                 self.unregister_selection_hotkeys();
+                self.unregister_global_hotkeys();
                 unsafe {
-                    UnregisterHotKey(self.hwnd, ID_CAPTURE);
                     PostQuitMessage(0);
                 }
                 Some(0)
@@ -487,9 +591,9 @@ impl WindowsApp {
         self.finish_selection();
         self.annotation = None;
         if !self.hwnd.is_null() {
+            self.unregister_global_hotkeys();
             unsafe {
                 RemoveClipboardFormatListener(self.hwnd);
-                UnregisterHotKey(self.hwnd, ID_CAPTURE);
                 if IsWindow(self.hwnd) != 0 {
                     DestroyWindow(self.hwnd);
                 }
@@ -524,7 +628,7 @@ pub fn run_windows() -> Result<(), Box<dyn Error>> {
     let result = (|| -> Result<(), Box<dyn Error>> {
         app.hwnd = create_host_window()?;
         app.clipboard = Some(WindowsClipboard::new(app.hwnd)?);
-        app.register_capture_hotkey()?;
+        app.register_global_hotkeys()?;
         if unsafe { AddClipboardFormatListener(app.hwnd) } == 0 {
             return Err(std::io::Error::last_os_error().into());
         }
