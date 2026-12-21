@@ -33,6 +33,12 @@ impl From<image::ImageError> for MediaError {
     }
 }
 
+impl From<serde_json::Error> for MediaError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::new(error.to_string())
+    }
+}
+
 impl From<crate::BackendError> for MediaError {
     fn from(error: crate::BackendError) -> Self {
         Self::new(error.to_string())

@@ -1,6 +1,6 @@
 # Media dependency SBOM
 
-Generated 2026-12-21 from `cargo metadata --locked --format-version 1` and target-filtered metadata for `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-msvc`. `Cargo.lock` contains 54 packages including first-party paths. Filtered metadata contains 34 Linux packages and 51 Windows packages; three optional serde-related lock entries occur in neither current filtered graph and are labeled **Locked optional** below. Exact checksums are in `Cargo.lock`.
+Generated 2026-12-21 from `cargo metadata --locked --format-version 1` and target-filtered metadata for `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-msvc`. `Cargo.lock` contains 54 packages including first-party paths. Filtered metadata contains 40 Linux packages and 54 Windows packages; all 54 locked packages occur in the Windows graph. Exact checksums are in `Cargo.lock`.
 
 This is a dependency and declared-license metadata inventory, not a line-by-line source security audit, legal opinion, or Windows compatibility result. Crates are not vendored. A distribution must retain applicable copyright, license, and notice texts, including Unicode-3.0 where applicable.
 
@@ -15,12 +15,13 @@ This is a dependency and declared-license metadata inventory, not a line-by-line
 
 - [`image =0.25.9`](https://github.com/image-rs/image), **MIT OR Apache-2.0**: pure-Rust BMP/GIF/JPEG/PNG/WebP decoding and pixel rotation. Default features are disabled; AVIF and unrelated formats are not enabled.
 - [`kamadak-exif =0.6.1`](https://github.com/kamadak/exif-rs), **BSD-2-Clause**: bounded EXIF field/orientation reading without a native library.
-- [`windows` and `windows-core =0.101.0`](https://github.com/microsoft/windows-rs), **MIT OR Apache-2.0**, Windows only: documented Win32, GDI, clipboard, COM, and Media Foundation declarations. Windows supplies codecs; none are bundled.
+- [`windows` and `windows-core =0.101.0`](https://github.com/microsoft/windows-rs), **MIT OR Apache-2.0**, Windows only: documented Win32, GDI, clipboard, global-hotkey, COM, and Media Foundation declarations. Windows supplies codecs; none are bundled.
+- [`serde =1.0.230`](https://github.com/serde-rs/serde) with `derive` and [`serde_json =1.0.157`](https://github.com/serde-rs/json), **MIT OR Apache-2.0**: versioned, bounded video-resume JSON serialization. These packages were already locked and are now active on both targets.
 - `design-tokens` is the only path dependency. No UI framework, ffmpeg/mpv worker, native codec, Python package, network client, or telemetry SDK is used.
 
 ## All locked third-party packages
 
-“Both” means present in the current Linux and Windows filtered graphs. “Windows” means present only in the Windows filtered graph. “Locked optional” means retained in the lock/all-target metadata but absent from both current filtered graphs; it is not claimed as a current runtime dependency.
+“Both” means present in the current Linux and Windows filtered graphs. “Windows” means present only in the Windows filtered graph. “Build” identifies proc-macro/build-only support packages.
 
 | Package | Version | Declared licence | Target | Upstream and why |
 |---|---:|---|---|---|
@@ -46,18 +47,18 @@ This is a dependency and declared-license metadata inventory, not a line-by-line
 | `mutate_once` | 0.1.2 | BSD-2-Clause | Both | [kamadak/mutate_once-rs](https://github.com/kamadak/mutate_once-rs); write-once interior mutability used by `kamadak-exif`. |
 | `num-traits` | 0.2.19 | MIT OR Apache-2.0 | Both | [rust-num/num-traits](https://github.com/rust-num/num-traits); numeric abstractions for image and color math. |
 | `png` | 0.18.1 | MIT OR Apache-2.0 | Both | [image-rs/image-png](https://github.com/image-rs/image-png); PNG decoder selected by `image`. |
-| `proc-macro2` | 1.0.107 | MIT OR Apache-2.0 | Windows (build) | [dtolnay/proc-macro2](https://github.com/dtolnay/proc-macro2); token support for Windows binding macros. |
+| `proc-macro2` | 1.0.107 | MIT OR Apache-2.0 | Both (build) | [dtolnay/proc-macro2](https://github.com/dtolnay/proc-macro2); token support for serde and Windows binding macros. |
 | `pxfm` | 0.1.30 | BSD-3-Clause OR Apache-2.0 | Both | [awxkee/pxfm](https://github.com/awxkee/pxfm); floating-point math used by `moxcms`. |
 | `quick-error` | 2.0.1 | MIT/Apache-2.0 | Both | [tailhook/quick-error](https://github.com/tailhook/quick-error); error derivation for `image-webp`. |
-| `quote` | 1.0.47 | MIT OR Apache-2.0 | Windows (build) | [dtolnay/quote](https://github.com/dtolnay/quote); quoting support for Windows binding macros. |
-| `serde` | 1.0.230 | MIT OR Apache-2.0 | Locked optional | [serde-rs/serde](https://github.com/serde-rs/serde); optional `serde_json` lock edge, absent from both current filtered graphs. |
-| `serde_core` | 1.0.230 | MIT OR Apache-2.0 | Both | [serde-rs/serde](https://github.com/serde-rs/serde); core traits used by `serde_json` for design-token parsing. |
-| `serde_derive` | 1.0.230 | MIT OR Apache-2.0 | Locked optional (build) | [serde-rs/serde](https://github.com/serde-rs/serde); optional derive lock edge, absent from both current filtered graphs. |
-| `serde_json` | 1.0.157 | MIT OR Apache-2.0 | Both | [serde-rs/json](https://github.com/serde-rs/json); embedded design-token JSON parsing. |
+| `quote` | 1.0.47 | MIT OR Apache-2.0 | Both (build) | [dtolnay/quote](https://github.com/dtolnay/quote); quoting support for serde and Windows binding macros. |
+| `serde` | 1.0.230 | MIT OR Apache-2.0 | Both | [serde-rs/serde](https://github.com/serde-rs/serde); direct derive/serialization support for the versioned video-resume store. |
+| `serde_core` | 1.0.230 | MIT OR Apache-2.0 | Both | [serde-rs/serde](https://github.com/serde-rs/serde); core traits used by `serde`/`serde_json` for resume data and design tokens. |
+| `serde_derive` | 1.0.230 | MIT OR Apache-2.0 | Both (build) | [serde-rs/serde](https://github.com/serde-rs/serde); derive macros for resume-store serialization. |
+| `serde_json` | 1.0.157 | MIT OR Apache-2.0 | Both | [serde-rs/json](https://github.com/serde-rs/json); direct video-resume JSON and embedded design-token parsing. |
 | `simd-adler32` | 0.3.10 | MIT | Both | [mcountryman/simd-adler32](https://github.com/mcountryman/simd-adler32); Adler-32 implementation used by PNG. |
 | `syn` | 2.0.119 | MIT OR Apache-2.0 | Windows (build) | [dtolnay/syn](https://github.com/dtolnay/syn); parsing for Windows interface/implement macros. |
-| `syn` | 3.0.10 | MIT OR Apache-2.0 | Locked optional (build) | [dtolnay/syn](https://github.com/dtolnay/syn); optional `serde_derive` lock edge, absent from both current filtered graphs. |
-| `unicode-ident` | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | Windows (build) | [dtolnay/unicode-ident](https://github.com/dtolnay/unicode-ident); identifier validation for macros. Unicode-3.0 notice obligations apply. |
+| `syn` | 3.0.10 | MIT OR Apache-2.0 | Both (build) | [dtolnay/syn](https://github.com/dtolnay/syn); parsing for `serde_derive`. |
+| `unicode-ident` | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | Both (build) | [dtolnay/unicode-ident](https://github.com/dtolnay/unicode-ident); identifier validation for serde and Windows macros. Unicode-3.0 notice obligations apply. |
 | `weezl` | 0.1.12 | MIT OR Apache-2.0 | Both | [image-rs/weezl](https://github.com/image-rs/weezl); LZW compression/decompression for GIF. |
 | `windows` | 0.101.0 | MIT OR Apache-2.0 | Windows | [microsoft/windows-rs](https://github.com/microsoft/windows-rs); direct Win32/GDI/Media Foundation APIs. |
 | `windows-collections` | 0.101.0 | MIT OR Apache-2.0 | Windows | [microsoft/windows-rs](https://github.com/microsoft/windows-rs); collection support resolved by `windows`. |

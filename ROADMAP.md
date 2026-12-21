@@ -17,7 +17,7 @@ Upstreams are unverified candidates; audit before adoption. Each app requires a 
 | P2 | Archive | 7-Zip; safe extraction, integrity |
 | P2 | Clipboard | Local history, sensitive exclusions |
 | P2 | Screenshot | Fast local capture, instant clipboard, optional annotation |
-| P2 | Media | Local image viewing and Media Foundation playback; no bundled codecs |
+| P2 | Media | Local playlist/images/slideshow and Media Foundation playback; video resume, no bundled codecs |
 | P2 | Workspaces | FancyZones; multi-monitor layouts |
 | P3 | AI | Unsloth/Strata preferred, llama.cpp fallback, AMD benchmarks |
 | P3 | Sandbox | T3 Code separate input/session, iGPU preference verified, resource caps |

@@ -1,7 +1,7 @@
 mod common;
 
 use common::TestFolder;
-use media::{MediaKind, MediaLibrary};
+use media::{MediaKind, MediaLibrary, Repeat};
 
 #[test]
 fn scans_only_supported_files_and_sorts_names_case_insensitively() {
@@ -21,26 +21,49 @@ fn scans_only_supported_files_and_sorts_names_case_insensitively() {
 }
 
 #[test]
-fn next_and_previous_stay_within_the_current_kind_and_wrap() {
+fn playlist_wraps_and_repeat_controls_change_navigation() {
     let folder = TestFolder::new();
     let first = folder.write("a.png", b"a");
     folder.write("b.mp3", b"b");
-    let third = folder.write("c.jpg", b"c");
-    folder.write("d.mp4", b"d");
+    folder.write("c.jpg", b"c");
+    let last = folder.write("d.mp4", b"d");
 
     let library = MediaLibrary::open(&first).expect("open folder");
-    let next = library.candidate(1).expect("next image");
-    assert_eq!(library.items()[next].path(), third);
-    let previous = MediaLibrary::open(&third)
-        .expect("open second image")
-        .candidate(-1)
-        .expect("previous image");
-    assert_eq!(previous, 0);
-    let wrapped = MediaLibrary::open(&third)
-        .expect("open second image")
-        .candidate(1)
-        .expect("wrapped image");
-    assert_eq!(wrapped, 0);
+    assert_eq!(library.candidate(1), Some(1));
+    let mut library = MediaLibrary::open(&last).expect("open last item");
+    assert_eq!(library.candidate(1), Some(0));
+    assert_eq!(library.cycle_repeat(), Repeat::One);
+    assert_eq!(library.candidate(1), Some(3));
+    assert_eq!(library.cycle_repeat(), Repeat::Off);
+    assert_eq!(library.candidate(1), None);
+    let mut first_library = MediaLibrary::open(&first).expect("open first item");
+    first_library.cycle_repeat();
+    first_library.cycle_repeat();
+    assert_eq!(first_library.candidate(-1), None);
+}
+
+#[test]
+fn queue_and_deterministic_shuffle_preserve_the_current_item() {
+    let folder = TestFolder::new();
+    let first = folder.write("a.png", b"a");
+    folder.write("b.mp3", b"b");
+    folder.write("c.jpg", b"c");
+    folder.write("d.mp4", b"d");
+    let mut library = MediaLibrary::open(&first).expect("open folder");
+    library.enqueue(2).expect("queue third item");
+    assert_eq!(library.candidate(1), Some(2));
+    assert_eq!(library.queue_len(), 1);
+    library.clear_queue();
+    assert_eq!(library.queue_len(), 0);
+
+    let mut other = MediaLibrary::open(&first).expect("open second library");
+    library.set_shuffle(true, 42);
+    other.set_shuffle(true, 42);
+    assert_eq!(library.order(), other.order());
+    assert_eq!(library.current().path(), first);
+    assert!(library.shuffled());
+    library.set_shuffle(false, 42);
+    assert_eq!(library.order(), &[0, 1, 2, 3]);
 }
 
 #[test]
