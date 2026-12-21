@@ -2,8 +2,8 @@
 use jarvis_host::ResourceEngineActivity;
 use jarvis_host::{
     load_host_settings, platform_hotkey, run_host, ActivityPoll, FakeAudioInput, FixedActivity,
-    HostControl, HostCoreAdapter, HotkeyBackend, HostRenderer, NoopHotkey,
-    RestartingAsrProvider, RestartingTtsProvider, VoiceAppTable, VoiceHost,
+    HostControl, HostCoreAdapter, HostRenderer, HotkeyBackend, NoopHotkey, RestartingAsrProvider,
+    RestartingTtsProvider, VoiceAppTable, VoiceHost,
 };
 use jarvis_pill::{PillConfig, PillFrame};
 use lyfe_voice::asr::{MockAsrProvider, ProcessAsrProvider};
@@ -206,7 +206,14 @@ fn run_mic_test(options: SettingsOptions) -> Result<(), String> {
         "mic-test: push-to-talk hotkey setting is {hotkey_label}; global registration is not used."
     );
     let mut hotkey = NoopHotkey;
-    let metrics = run_frontend(host, &mut activity, &mut hotkey, pill_config, controls, true)?;
+    let metrics = run_frontend(
+        host,
+        &mut activity,
+        &mut hotkey,
+        pill_config,
+        controls,
+        true,
+    )?;
     println!("mic-test complete: {metrics:?}");
     Ok(())
 }
@@ -254,16 +261,8 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
     } else {
         Box::new(NoopHotkey)
     };
-    let host = VoiceHost::with_core(
-        config,
-        input,
-        asr,
-        Arc::new(core),
-        tts,
-        output,
-        wake_word,
-    )
-    .map_err(|error| error.to_string())?;
+    let host = VoiceHost::with_core(config, input, asr, Arc::new(core), tts, output, wake_word)
+        .map_err(|error| error.to_string())?;
     spawn_console_controls(sender, push_to_talk);
     let metrics = run_frontend(
         host,
@@ -454,13 +453,12 @@ fn spawn_console_controls(sender: Sender<HostControl>, push_to_talk: bool) {
                 }
             } else if matches!(command, "q" | "quit" | "exit") {
                 break;
-            } else if !command.is_empty() {
-                if sender
+            } else if !command.is_empty()
+                && sender
                     .send(HostControl::SubmitText(command.to_string()))
                     .is_err()
-                {
-                    return;
-                }
+            {
+                return;
             }
         }
         let _ = sender.send(HostControl::Quit);

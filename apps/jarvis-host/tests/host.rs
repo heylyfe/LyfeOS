@@ -1,6 +1,6 @@
 use jarvis_host::{
-    run_host, ActivityPoll, FakeAudioInput, FixedActivity, HostControl, HotkeyBackend,
-    HostCoreAdapter, HostRenderer, NoopHotkey, ResourceEngineActivity, VoiceHost,
+    run_host, ActivityPoll, FakeAudioInput, FixedActivity, HostControl, HostCoreAdapter,
+    HostRenderer, HotkeyBackend, NoopHotkey, ResourceEngineActivity, VoiceHost,
 };
 use jarvis_pill::{PillConfig, PillFrame, PillInput, PillModel, PillState};
 use lyfe_voice::asr::MockAsrProvider;

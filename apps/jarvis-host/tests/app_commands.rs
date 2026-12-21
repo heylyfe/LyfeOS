@@ -1,9 +1,7 @@
 use jarvis_core::adapters::mock::RecordingLauncher;
 use jarvis_host::{FakeAudioInput, HostCoreAdapter, VoiceAppTable, VoiceHost};
 use lyfe_voice::asr::MockAsrProvider;
-use lyfe_voice::contract::{
-    Language, Transcription, VoiceInputEvent, VOICE_CONTRACT_VERSION,
-};
+use lyfe_voice::contract::{Language, Transcription, VoiceInputEvent, VOICE_CONTRACT_VERSION};
 use lyfe_voice::core::{CoreAdapter, CoreDirective};
 use lyfe_voice::io::NullAudioOutput;
 use lyfe_voice::pipeline::PipelineConfig;

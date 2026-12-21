@@ -1,7 +1,7 @@
 use jarvis_pill::PillConfig;
 use settings::{
-    normalize_clipboard_hotkey, normalize_screenshot_hotkey, schema_for_key,
-    PerUserConfigBackend, PushToTalkHotkey, SettingValue, SettingsBackend, CLIPBOARD_HOTKEY,
+    normalize_clipboard_hotkey, normalize_screenshot_hotkey, schema_for_key, PerUserConfigBackend,
+    PushToTalkHotkey, SettingValue, SettingsBackend, CLIPBOARD_HOTKEY,
     JARVIS_HOST_PUSH_TO_TALK_HOTKEY, SCREENSHOT_HOTKEY,
 };
 use std::path::PathBuf;
@@ -19,11 +19,9 @@ pub fn load_host_settings(path: Option<PathBuf>) -> Result<HostSettings, String>
     let mut backend = PerUserConfigBackend::new(path);
     let pill = jarvis_pill::settings::config_from_backend(&mut backend)
         .map_err(|error| error.to_string())?;
-    let hotkey = PushToTalkHotkey::parse(&read_string(
-        &mut backend,
-        JARVIS_HOST_PUSH_TO_TALK_HOTKEY,
-    )?)
-    .map_err(|error| error.to_string())?;
+    let hotkey =
+        PushToTalkHotkey::parse(&read_string(&mut backend, JARVIS_HOST_PUSH_TO_TALK_HOTKEY)?)
+            .map_err(|error| error.to_string())?;
     let clipboard = normalize_clipboard_hotkey(&read_string(&mut backend, CLIPBOARD_HOTKEY)?)
         .map_err(|error| error.to_string())?;
     if hotkey.label() == clipboard {
@@ -61,10 +59,7 @@ pub fn load_host_settings(path: Option<PathBuf>) -> Result<HostSettings, String>
     })
 }
 
-fn read_string(
-    backend: &mut dyn SettingsBackend,
-    key: &str,
-) -> Result<String, String> {
+fn read_string(backend: &mut dyn SettingsBackend, key: &str) -> Result<String, String> {
     let value = match backend.read(key).map_err(|error| error.to_string())? {
         Some(value) => value,
         None => schema_for_key(key)

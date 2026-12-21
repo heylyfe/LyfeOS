@@ -153,9 +153,7 @@ impl CoreAdapter for HostCoreAdapter {
             match confirmation {
                 Some((action, requested_id)) => {
                     let result = match (action, requested_id) {
-                        (ConfirmationAction::Confirm, Some(id)) => {
-                            core.confirm(&id, &self.cancel)
-                        }
+                        (ConfirmationAction::Confirm, Some(id)) => core.confirm(&id, &self.cancel),
                         (ConfirmationAction::Deny, Some(id)) => core.deny(&id),
                         (action, None) => {
                             let id = core
@@ -165,9 +163,7 @@ impl CoreAdapter for HostCoreAdapter {
                                 .ok_or(CoreError::ConfirmationNotFound)
                                 .map_err(map_core_error)?;
                             match action {
-                                ConfirmationAction::Confirm => {
-                                    core.confirm(&id, &self.cancel)
-                                }
+                                ConfirmationAction::Confirm => core.confirm(&id, &self.cancel),
                                 ConfirmationAction::Deny => core.deny(&id),
                             }
                         }

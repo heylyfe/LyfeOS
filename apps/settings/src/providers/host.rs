@@ -39,9 +39,7 @@ impl PushToTalkHotkey {
                 "ctrl" | "control" => set_modifier(&mut hotkey.control, "Ctrl")?,
                 "alt" => set_modifier(&mut hotkey.alt, "Alt")?,
                 "shift" => set_modifier(&mut hotkey.shift, "Shift")?,
-                "win" | "windows" | "super" | "meta" => {
-                    set_modifier(&mut hotkey.windows, "Win")?
-                }
+                "win" | "windows" | "super" | "meta" => set_modifier(&mut hotkey.windows, "Win")?,
                 _ => {
                     if key.is_some() {
                         return Err(ProviderError::new(
@@ -104,16 +102,14 @@ pub struct JarvisHostSettingsProvider;
 
 impl SettingsProvider for JarvisHostSettingsProvider {
     fn settings(&self) -> Vec<SettingSchema> {
-        vec![
-            SettingSchema::new(
-                JARVIS_HOST_PUSH_TO_TALK_HOTKEY,
-                SettingValue::String(DEFAULT_JARVIS_HOST_PUSH_TO_TALK_HOTKEY.to_string()),
-                SettingRule::String {
-                    max_length: Some(64),
-                },
-            )
-            .expect("JARVIS host hotkey schema is valid"),
-        ]
+        vec![SettingSchema::new(
+            JARVIS_HOST_PUSH_TO_TALK_HOTKEY,
+            SettingValue::String(DEFAULT_JARVIS_HOST_PUSH_TO_TALK_HOTKEY.to_string()),
+            SettingRule::String {
+                max_length: Some(64),
+            },
+        )
+        .expect("JARVIS host hotkey schema is valid")]
     }
 }
 

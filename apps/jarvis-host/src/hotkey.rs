@@ -100,7 +100,8 @@ impl WindowsHotkey {
                     "another application: {error}. Choose a different ",
                     "jarvis.host.push_to_talk_hotkey"
                 ),
-                hotkey.label()
+                hotkey.label(),
+                error = error
             ));
         }
         Ok(Self {
