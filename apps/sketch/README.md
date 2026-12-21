@@ -28,7 +28,7 @@ Wintab is deliberately deferred to Phase B. The app has no network code, cloud s
 
 ## Build and test
 
-Use Rust **1.88 or newer**. The manifest retains the requested `rust-version = "1.85"`, but every zip 9.x release currently declares a newer minimum; zip 9.0.0 requires Rust 1.88. Claiming a Rust 1.85 build would therefore be false.
+Use Rust **1.89 or newer**. The manifest retains the requested `rust-version = "1.85"`, but every zip 9.x release currently declares a newer minimum; zip 9.10.0 requires Rust 1.89. Claiming a Rust 1.85 build would therefore be false.
 
 ```powershell
 cd apps\sketch
