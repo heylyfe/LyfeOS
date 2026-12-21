@@ -31,7 +31,7 @@ approved Explorer design in [DESIGN.md](../DESIGN.md).
 | Window padding | 16 px | `layout.windowPadding` |
 | Gap between controls | 8 px | `layout.gap` |
 | Control height | 32 px (buttons, inputs, rows) | `layout.controlHeight` |
-| Radius | 8 px controls, 12 px cards | `radii.md`, `radii.lg` |
+| Radius | 8 px controls and stat cards, 12 px panels | `radii.md`, `radii.lg` |
 | Focus | 2 px ring in `focusRing`, never removed, never colour-only on a fill | `layout.focusWidth` |
 | Primary button | `accentFill` with `accentText` (tested 4.5:1, 7:1 in high contrast) | `UiTheme` |
 | Links, selected text | `accent` | `UiTheme` |
@@ -39,20 +39,91 @@ approved Explorer design in [DESIGN.md](../DESIGN.md).
 | Errors | `danger` text plus words; never colour alone | `UiTheme` |
 | Shiori ribbon | Rose, 4 × 12 px, 12 px from the left edge, active item only | palette `rose` |
 | Secondary button | `surfaceRaised` fill, 1 px `border` hairline, 8 px radius | `UiTheme` |
-| Shortcuts | Small keycaps (`Ctrl` `O`), muted text, 4 px radius, never "· Ctrl+O" | — |
-| Icons | Original, 20 px, solid pastel fill + ink glyph (see Launcher `icon.rs`) | `layout.icon` |
+| Shortcuts | Small keycaps (`Ctrl` `O`), 12 px mono text, 1 px border, 4 px radius, never "· Ctrl+O" | `fonts::MONO`, `radii.sm` |
+| Icons | Original, 20 px by default and 32 px in empty states, solid fills (see Launcher `icon.rs`) | `layout.icon` |
 
 All sizes are 96-DPI pixels. Scale with `Metrics::scale(px, dpi)`.
 
-## Empty states
+## Components
 
-One short sentence saying what goes here, one action, and the shortcut as keycaps.
-Muted text, centred, no illustration bigger than a 20 px icon. Example (Media):
-"Open a local image, audio file, or video. You can also drop a file here."
+The shared blocks live in `design_tokens::ui`. Pure layout, state and colour maths is
+cross-platform and tested on Linux; GDI drawing is isolated in `design_tokens::ui::win32` on
+Windows. Every size starts at 96 DPI and scales through `Metrics::scale`. These blocks are not
+wired into any app yet.
+
+### Stat card
+
+`draw_card` uses a solid `surface` fill, a 1 px `border` and an 8 px radius. The title is 12 px
+muted, the value is 20 px, and the caption is 12 px muted. Use 16 px internal padding. No shadow,
+glass, glow or gradient.
+
+### Meter
+
+`meter_layout` returns static segment rectangles and the filled count; `draw_meter` paints them
+with the accent fill. At 90% or more the fill turns Rose. Always show the numeric label, for
+example `3.1 / 4.0 GiB`, so meaning never depends on colour alone. Never animate the fill.
+
+### Empty state
+
+`draw_empty_state` centres one original 32 px icon, one line of title and one muted hint. Reserve
+room for one button below the hint. Use a short sentence saying what belongs here and one clear
+action. Do not import illustrations or icon libraries.
+
+### Command palette row
+
+`palette_row_layout` reserves right-aligned keycaps before placing the label. `draw_kbd` draws
+12 px mono keycaps with a 1 px border and 4 px radius. The selected row uses `shiori_layout`; the
+rose ribbon must never intersect the label or keycaps, and is omitted if there is insufficient
+room. Group headers are 12 px muted capitals.
+
+### Tabs
+
+`tab_layout` returns the tab rectangles. The active tab has bold text and the rose 4 × 12 px
+shiori, 12 px from its left edge, positioned so it never covers the label. Switching is instant,
+or opacity-only using `motion::durations().fast`. Never use a sliding indicator.
+
+### Table rules
+
+`table_row_layout` provides 32 px rows and 1 px dividers. Do not use zebra stripes. Right-align
+numbers, use 12 px muted headers, and mark the selected row with the shiori as well as text
+contrast. Keep the numeric value visible.
+
+### Filter chip
+
+`draw_chip` uses a 24 px pill. When on, use a solid Sakura, Sky or Mint pastel fill with Ink text;
+when off, draw a border only. The 2 px focus ring stays visible whenever the chip is focused, in
+both states, and is tested against the adjacent background.
+
+### Loading placeholder
+
+`draw_placeholder_lines` draws static muted bars. No shimmer, spinner loop or other repeating
+animation. Replace the bars with the real text as soon as it is ready.
+
+Ideas inspired by transitions.dev, uiarc.dev, kobra.systems, bencho.dev, boardui.com,
+affectui.com; no third-party code or art copied.
+
+## Motion
+
+`design_tokens::ui::motion` is the only source for shared timing behaviour:
+
+- `durations()` reads `fast` 100 ms, `normal` 200 ms and `slow` 300 ms from the existing `motion`
+  block in `design-tokens.json`; the Rust API does not duplicate those values.
+- `ease_standard(t)` evaluates `cubic-bezier(0.2, 0, 0, 1)` without another crate. Its endpoints
+  are exact and the curve is monotonic.
+- On Windows, `reduced_motion()` is true when `SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION)`
+  reports animation effects are off. Other targets return false. Reduced motion makes all
+  durations and the shake offset zero.
+- `shake_offset_px(t)` is one DPI-scaled 4 px shake over 280 ms, with no repeat. Use it only for
+  wrong input, never as decoration or a recurring attention signal.
+
+No component loops or animates while idle. Meters and placeholders are static; tabs are instant
+or opacity-only. Essential state changes remain visible when motion is reduced. The Windows-only
+`examples/ui_gallery.rs` shows every block in light, dark and high-contrast themes. Press Space to
+trigger its single wrong-input shake; reduced motion skips the shake and its timer.
 
 ## Never
 
-Glass, blur, transparency, gradients behind text, glows, perpetual animation,
+Glass, blur, transparency, gradients behind text, glows, shimmer, perpetual or looping animation,
 emoji as icons, white system controls on a dark window, `DEFAULT_GUI_FONT`.
 
 ## App audit (2026-12-21, vibe/main 747a1cf)
