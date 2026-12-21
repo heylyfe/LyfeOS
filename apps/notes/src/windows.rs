@@ -1,9 +1,9 @@
 #![allow(unsafe_code)]
 
 use daily_core::app::Config;
-use daily_core::notes::{Note, Notes};
+use daily_core::notes::{Note, NoteColor, Notes};
 use design_tokens::ui::win32::{self, AppClass, Brushes, IconKind};
-use design_tokens::ui::Metrics;
+use design_tokens::ui::{colorref, Metrics};
 use std::collections::BTreeSet;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -12,6 +12,7 @@ use windows_sys::Win32::Foundation as foundation;
 use windows_sys::Win32::Graphics::Gdi as gdi;
 use windows_sys::Win32::UI::Controls as controls;
 use windows_sys::Win32::UI::HiDpi as hidpi;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse as input;
 use windows_sys::Win32::UI::WindowsAndMessaging as ui;
 
 const IDC_LIST: i32 = 100;
@@ -25,6 +26,9 @@ const IDC_SAVE: i32 = 301;
 const IDC_TOPMOST: i32 = 302;
 const IDC_NOTE_DISPLAY: i32 = 303;
 const IDC_NOTE_STATUS: i32 = 304;
+const IDC_COLOR: i32 = 305;
+const IDC_INBOX: i32 = 306;
+const QUICK_CAPTURE_HOTKEY_ID: i32 = 1;
 const GWLP_USERDATA: i32 = -21;
 
 static OPEN_NOTES: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
@@ -109,8 +113,12 @@ struct NoteState {
     editor: foundation::HWND,
     save: foundation::HWND,
     topmost: foundation::HWND,
+    color_button: foundation::HWND,
+    inbox: foundation::HWND,
     status: foundation::HWND,
     common: Common,
+    color: NoteColor,
+    color_brush: gdi::HBRUSH,
     notice: String,
     _registration: OpenRegistration,
 }
@@ -229,6 +237,32 @@ impl ManagerState {
         }
     }
 
+    fn quick_capture(&mut self) {
+        let captured = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| format!("system clock is before the Unix epoch: {error}"))
+            .and_then(|duration| {
+                u64::try_from(duration.as_millis())
+                    .map_err(|_| "system clock timestamp is out of range".to_owned())
+            })
+            .and_then(|unix_ms| {
+                self.notes
+                    .quick_capture(unix_ms)
+                    .map_err(|error| error.to_string())
+            });
+        match captured {
+            Ok(note) => {
+                self.notice = format!("created {}", note.path);
+                self.refresh_list();
+                open_note(self, &note.path);
+            }
+            Err(error) => {
+                self.notice = error;
+                win32::set_text(self.display, &self.notice);
+            }
+        }
+    }
+
     fn open_selected(&mut self) {
         if let Some(path) = self.selected_path() {
             open_note(self, &path);
@@ -263,6 +297,12 @@ impl NoteState {
         let note = notes.open(&path).ok()?;
         let registration = OpenRegistration::new(note.path.clone())?;
         let common = Common::new(hwnd)?;
+        let color = NoteColor::Theme;
+        let colors = color.colors(common.brushes.theme());
+        let color_brush = unsafe { gdi::CreateSolidBrush(colorref(colors.surface)) };
+        if color_brush.is_null() {
+            return None;
+        }
         let state = Box::new(Self {
             path: note.path.clone(),
             notes,
@@ -270,8 +310,12 @@ impl NoteState {
             editor: win32::edit(hwnd, IDC_EDITOR, &note.markdown, 0, 0, 1, 1, true, false),
             save: win32::button(hwnd, IDC_SAVE, "Save", 0, 0, 1, 1),
             topmost: win32::checkbox(hwnd, IDC_TOPMOST, "Always on top", 0, 0, 1, 1),
+            color_button: win32::button(hwnd, IDC_COLOR, "Colour: Theme", 0, 0, 1, 1),
+            inbox: win32::button(hwnd, IDC_INBOX, "Send to Inbox", 0, 0, 1, 1),
             status: win32::static_control(hwnd, IDC_NOTE_STATUS, &note.path, 0, 0, 1, 1),
             common,
+            color,
+            color_brush,
             notice: String::new(),
             _registration: registration,
         });
@@ -279,6 +323,8 @@ impl NoteState {
             || state.editor.is_null()
             || state.save.is_null()
             || state.topmost.is_null()
+            || state.color_button.is_null()
+            || state.inbox.is_null()
             || state.status.is_null()
         {
             return None;
@@ -288,6 +334,8 @@ impl NoteState {
             state.editor,
             state.save,
             state.topmost,
+            state.color_button,
+            state.inbox,
             state.status,
         ] {
             win32::set_font(control, state.common.font);
@@ -296,13 +344,62 @@ impl NoteState {
         Some(state)
     }
 
-    fn save(&mut self) {
+    fn save(&mut self) -> Result<(), String> {
         let markdown = win32::window_text(self.editor);
-        match self.notes.save(&self.path, &markdown) {
-            Ok(_) => self.notice = format!("saved {}", self.path),
+        let result = self
+            .notes
+            .save(&self.path, &markdown)
+            .map(|_| ())
+            .map_err(|error| error.to_string());
+        self.notice = match &result {
+            Ok(()) => format!("saved {}", self.path),
+            Err(error) => error.clone(),
+        };
+        win32::set_text(self.status, &self.notice);
+        result
+    }
+
+    fn cycle_color(&mut self, hwnd: foundation::HWND) {
+        self.color = self.color.next();
+        win32::set_text(
+            self.color_button,
+            &format!("Colour: {}", self.color.label()),
+        );
+        self.refresh_color(hwnd);
+    }
+
+    fn refresh_color(&mut self, hwnd: foundation::HWND) {
+        let colors = self.color.colors(self.common.brushes.theme());
+        let brush = unsafe { gdi::CreateSolidBrush(colorref(colors.surface)) };
+        if brush.is_null() {
+            self.notice = "could not create the note colour brush".into();
+            win32::set_text(self.status, &self.notice);
+            return;
+        }
+        unsafe {
+            gdi::DeleteObject(self.color_brush);
+        }
+        self.color_brush = brush;
+        win32::invalidate_tree(hwnd);
+    }
+
+    fn send_to_inbox(&mut self) {
+        if self.save().is_err() {
+            return;
+        }
+        match self.notes.send_to_inbox(&self.path) {
+            Ok(inbox) => self.notice = format!("created {inbox}; original kept"),
             Err(error) => self.notice = error.to_string(),
         }
         win32::set_text(self.status, &self.notice);
+    }
+}
+
+impl Drop for NoteState {
+    fn drop(&mut self) {
+        unsafe {
+            gdi::DeleteObject(self.color_brush);
+        }
     }
 }
 
@@ -332,7 +429,7 @@ fn open_note(manager: &mut ManagerState, path: &str) {
         (*manager.class).create(
             &format!("Notes · {path}"),
             340,
-            340,
+            420,
             &params as *const CreateParams as *const c_void,
         )
     };
@@ -348,12 +445,26 @@ pub fn run() -> Result<(), String> {
         class: &class,
         kind: CreateKind::Manager,
     };
-    class.create(
+    let hwnd = class.create(
         "Sticky Notes",
         560,
         500,
         &params as *const CreateParams as *const c_void,
     )?;
+    unsafe {
+        if input::RegisterHotKey(
+            hwnd,
+            QUICK_CAPTURE_HOTKEY_ID,
+            input::MOD_CONTROL | input::MOD_ALT | input::MOD_NOREPEAT,
+            0x4e,
+        ) == 0
+        {
+            win32::show_error(
+                hwnd,
+                "Ctrl+Alt+N is unavailable. Use New note; no other app's hotkey was changed.",
+            );
+        }
+    }
     win32::message_loop()
 }
 
@@ -424,12 +535,30 @@ fn layout(hwnd: foundation::HWND, state: &State) {
                 ui::MoveWindow(state.display, padding, padding, content, display_height, 1);
                 let editor_y = padding + display_height + gap;
                 let row_y = client.bottom - padding - status_height - gap - row_height;
+                let color_y = row_y - row_height - gap;
                 ui::MoveWindow(
                     state.editor,
                     padding,
                     editor_y,
                     content,
-                    (row_y - editor_y - gap).max(scale(120)),
+                    (color_y - editor_y - gap).max(scale(120)),
+                    1,
+                );
+                let color_width = (content - gap) / 2;
+                ui::MoveWindow(
+                    state.color_button,
+                    padding,
+                    color_y,
+                    color_width,
+                    row_height,
+                    1,
+                );
+                ui::MoveWindow(
+                    state.inbox,
+                    padding + color_width + gap,
+                    color_y,
+                    content - color_width - gap,
+                    row_height,
                     1,
                 );
                 let save_width = scale(88);
@@ -457,6 +586,13 @@ fn layout(hwnd: foundation::HWND, state: &State) {
 
 unsafe fn state_of<'a>(hwnd: foundation::HWND) -> Option<&'a mut State> {
     (ui::GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State).as_mut()
+}
+
+unsafe fn note_control_colors(state: &NoteState, hdc: gdi::HDC) -> isize {
+    let colors = state.color.colors(state.common.brushes.theme());
+    gdi::SetTextColor(hdc, colorref(colors.text));
+    gdi::SetBkColor(hdc, colorref(colors.surface));
+    state.color_brush as isize
 }
 
 unsafe extern "system" fn window_proc(
@@ -495,10 +631,16 @@ unsafe extern "system" fn window_proc(
             let dpi = hidpi::GetDpiForWindow(hwnd).max(96);
             let (width, height) = match state_of(hwnd) {
                 Some(State::Manager(_)) => (520, 460),
-                _ => (320, 320),
+                _ => (320, 400),
             };
             info.ptMinTrackSize.x = Metrics::scale(width, dpi);
             info.ptMinTrackSize.y = Metrics::scale(height, dpi);
+            0
+        }
+        ui::WM_HOTKEY if wparam == QUICK_CAPTURE_HOTKEY_ID as usize => {
+            if let Some(State::Manager(state)) = state_of(hwnd) {
+                state.quick_capture();
+            }
             0
         }
         ui::WM_COMMAND => {
@@ -516,7 +658,11 @@ unsafe extern "system" fn window_proc(
                     _ => {}
                 },
                 State::Note(state) => match id {
-                    IDC_SAVE => state.save(),
+                    IDC_SAVE => {
+                        let _ = state.save();
+                    }
+                    IDC_COLOR => state.cycle_color(hwnd),
+                    IDC_INBOX => state.send_to_inbox(),
                     IDC_TOPMOST => {
                         let checked = ui::SendMessageW(state.topmost, ui::BM_GETCHECK, 0, 0)
                             == controls::BST_CHECKED as isize;
@@ -554,11 +700,29 @@ unsafe extern "system" fn window_proc(
             );
             1
         }
-        ui::WM_CTLCOLOREDIT | ui::WM_CTLCOLORSTATIC | ui::WM_CTLCOLORLISTBOX => {
+        ui::WM_CTLCOLOREDIT => {
             let Some(state) = state_of(hwnd) else {
                 return 0;
             };
-            win32::static_colors(&state.common().brushes, wparam as gdi::HDC, true, false) as isize
+            match state {
+                State::Note(note) if lparam as foundation::HWND == note.editor => {
+                    note_control_colors(note, wparam as gdi::HDC)
+                }
+                _ => win32::static_colors(&state.common().brushes, wparam as gdi::HDC, true, false)
+                    as isize,
+            }
+        }
+        ui::WM_CTLCOLORSTATIC | ui::WM_CTLCOLORLISTBOX => {
+            let Some(state) = state_of(hwnd) else {
+                return 0;
+            };
+            match state {
+                State::Note(note) if lparam as foundation::HWND == note.display => {
+                    note_control_colors(note, wparam as gdi::HDC)
+                }
+                _ => win32::static_colors(&state.common().brushes, wparam as gdi::HDC, true, false)
+                    as isize,
+            }
         }
         ui::WM_CTLCOLORBTN => {
             let Some(state) = state_of(hwnd) else {
@@ -575,11 +739,19 @@ unsafe extern "system" fn window_proc(
         ui::WM_SETTINGCHANGE | ui::WM_THEMECHANGED => {
             if let Some(state) = state_of(hwnd) {
                 state.common_mut().brushes.refresh();
-                win32::invalidate_tree(hwnd);
+                match state {
+                    State::Note(note) => note.refresh_color(hwnd),
+                    State::Manager(_) => win32::invalidate_tree(hwnd),
+                }
             }
             0
         }
-        ui::WM_DESTROY => 0,
+        ui::WM_DESTROY => {
+            if matches!(state_of(hwnd), Some(State::Manager(_))) {
+                input::UnregisterHotKey(hwnd, QUICK_CAPTURE_HOTKEY_ID);
+            }
+            0
+        }
         ui::WM_NCDESTROY => {
             let pointer = ui::SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) as *mut State;
             if !pointer.is_null() {
