@@ -11,10 +11,10 @@
 //!
 //! - opens files from the command line (Explorer "Open with") and via
 //!   drag-and-drop, and restores the previous session after a crash;
-//! - shows the active tab's text in a read-only multiline control (the
-//!   first 64 KiB of the scanned region) — interactive editing in the
-//!   window is intentionally NOT implemented here, because all editing
-//!   logic belongs to the tested headless core, not to a UI toolkit;
+//! - shows the active tab in Windows' multiline Edit control; what is typed
+//!   there becomes core edits (`windows/typing.rs`), so undo, autosave,
+//!   encodings and line endings stay in the tested headless core. Very large
+//!   files show their first 64 KiB read-only;
 //! - shows a status bar with the visible encoding indicator, line endings,
 //!   line/column, language and modified flag from the core's status model;
 //! - saves the active tab atomically with Ctrl+S, cycles tabs with
@@ -31,6 +31,7 @@
 mod graph;
 mod palette;
 mod settings;
+mod typing;
 
 use crate::editor::App;
 use crate::frontend::{Frontend, FrontendError};
@@ -57,6 +58,11 @@ type COLORREF = u32;
 
 const WM_DESTROY: u32 = 0x0002;
 const WM_SIZE: u32 = 0x0005;
+const WM_SETFOCUS: u32 = 0x0007;
+const WM_CLOSE: u32 = 0x0010;
+const WM_QUERYENDSESSION: u32 = 0x0011;
+const WM_CHAR: u32 = 0x0102;
+const EN_CHANGE: usize = 0x0300;
 const WM_SETTEXT: u32 = 0x000C;
 const WM_SETFONT: u32 = 0x0030;
 const WM_ERASEBKGND: u32 = 0x0014;
@@ -75,7 +81,6 @@ const WS_VISIBLE: u32 = 0x1000_0000;
 const WS_VSCROLL: u32 = 0x0020_0000;
 const WS_HSCROLL: u32 = 0x0010_0000;
 const ES_MULTILINE: u32 = 0x0004;
-const ES_READONLY: u32 = 0x0800;
 const ES_AUTOVSCROLL: u32 = 0x0040;
 const ES_AUTOHSCROLL: u32 = 0x0080;
 const SW_HIDE: i32 = 0;
@@ -86,6 +91,11 @@ const VK_TAB: i32 = 0x09;
 const VK_RETURN: i32 = 0x0D;
 const VK_SHIFT: i32 = 0x10;
 const VK_CONTROL: i32 = 0x11;
+const VK_MENU: i32 = 0x12;
+const VK_A: i32 = 0x41;
+const VK_N: i32 = 0x4E;
+const VK_Y: i32 = 0x59;
+const VK_Z: i32 = 0x5A;
 const VK_ESCAPE: i32 = 0x1B;
 const VK_UP: i32 = 0x26;
 const VK_DOWN: i32 = 0x28;
@@ -100,7 +110,6 @@ const DEFAULT_GUI_FONT: i32 = 17;
 const TIMER_ID: usize = 1;
 const TIMER_MS: u32 = 400;
 const STATUS_HEIGHT: i32 = 24;
-const MAX_VIEW_BYTES: usize = 64 * 1024;
 
 #[repr(C)]
 struct RECT {
@@ -193,6 +202,7 @@ extern "system" {
     fn IsWindow(hwnd: HWND) -> Bool;
     fn SetForegroundWindow(hwnd: HWND) -> Bool;
     fn SetFocus(hwnd: HWND) -> HWND;
+    fn GetFocus() -> HWND;
     fn GetParent(hwnd: HWND) -> HWND;
     fn GetWindowTextLengthW(hwnd: HWND) -> i32;
     fn GetWindowTextW(hwnd: HWND, buffer: *mut u16, length: i32) -> i32;
@@ -265,6 +275,7 @@ struct UiState {
     app: *mut App,
     instance: HINSTANCE,
     edit: HWND,
+    shown: typing::Shown,
     status: HWND,
     palette: palette::PalettePanel,
     settings_window: HWND,
@@ -370,6 +381,7 @@ unsafe fn run_window(app: &mut App) -> Result<(), FrontendError> {
         app: app as *mut App,
         instance,
         edit,
+        shown: Default::default(),
         status,
         palette,
         settings_window: std::ptr::null_mut(),
@@ -395,6 +407,7 @@ unsafe fn run_window(app: &mut App) -> Result<(), FrontendError> {
     refresh(hwnd);
     ShowWindow(hwnd, SW_SHOW);
     UpdateWindow(hwnd);
+    SetFocus(edit);
 
     let mut msg: MSG = std::mem::zeroed();
     loop {
@@ -408,9 +421,19 @@ unsafe fn run_window(app: &mut App) -> Result<(), FrontendError> {
         if result == 0 {
             break;
         }
-        let (palette_visible, settings_window) = state_of(hwnd)
-            .map(|state| (state.palette.visible, state.settings_window))
-            .unwrap_or((false, std::ptr::null_mut()));
+        let (palette_visible, settings_window, in_text) = state_of(hwnd)
+            .map(|state| {
+                (
+                    state.palette.visible,
+                    state.settings_window,
+                    msg.hwnd == state.edit,
+                )
+            })
+            .unwrap_or((false, std::ptr::null_mut(), false));
+        // The Edit control would insert Ctrl+Backspace as a character.
+        if in_text && msg.message == WM_CHAR && msg.wParam == 0x7F {
+            continue;
+        }
         let palette_key = msg.message == WM_KEYDOWN
             && palette_visible
             && matches!(
@@ -422,6 +445,8 @@ unsafe fn run_window(app: &mut App) -> Result<(), FrontendError> {
             );
         let command_key = msg.message == WM_KEYDOWN
             && GetKeyState(VK_CONTROL) < 0
+            // AltGr is Ctrl+Alt, and types characters on many keyboards.
+            && GetKeyState(VK_MENU) >= 0
             && (msg.wParam == VK_S as usize
                 || msg.wParam == VK_TAB as usize
                 || msg.wParam == VK_G as usize
@@ -429,7 +454,12 @@ unsafe fn run_window(app: &mut App) -> Result<(), FrontendError> {
                 || msg.wParam == VK_P as usize
                 || msg.wParam == VK_R as usize
                 || msg.wParam == VK_OEM_COMMA as usize
-                || (msg.wParam == VK_V as usize && !palette_visible));
+                || (in_text
+                    && (msg.wParam == VK_A as usize
+                        || msg.wParam == VK_N as usize
+                        || msg.wParam == VK_Y as usize
+                        || msg.wParam == VK_Z as usize
+                        || (msg.wParam == VK_V as usize && !typing::clipboard_has_text()))));
         let settings_key = msg.message == WM_KEYDOWN
             && !settings_window.is_null()
             && IsWindow(settings_window) != 0
@@ -455,11 +485,11 @@ unsafe fn create_edit(parent: HWND, instance: HINSTANCE, wrap: bool) -> HWND {
     let class = wide("Edit");
     let name = wide("");
     let wrapping = if wrap { 0 } else { WS_HSCROLL | ES_AUTOHSCROLL };
-    CreateWindowExW(
+    let edit = CreateWindowExW(
         0,
         class.as_ptr(),
         name.as_ptr(),
-        WS_CHILD | WS_VISIBLE | WS_VSCROLL | wrapping | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
+        WS_CHILD | WS_VISIBLE | WS_VSCROLL | wrapping | ES_MULTILINE | ES_AUTOVSCROLL,
         0,
         0,
         100,
@@ -468,7 +498,9 @@ unsafe fn create_edit(parent: HWND, instance: HINSTANCE, wrap: bool) -> HWND {
         std::ptr::null_mut(),
         instance,
         std::ptr::null_mut(),
-    )
+    );
+    typing::prepare_control(edit);
+    edit
 }
 
 unsafe fn create_status(parent: HWND, instance: HINSTANCE) -> HWND {
@@ -503,30 +535,28 @@ unsafe fn refresh(hwnd: HWND) {
     let Some(state) = state_of(hwnd) else {
         return;
     };
+    if !typing::sync(state) {
+        return;
+    }
     let app = &mut *state.app;
     let Some(id) = app.active_tab_id() else {
         return;
     };
     let wrap = app.active_tab().map(|tab| tab.wrap).unwrap_or(false);
     if wrap != state.edit_wrap {
+        let focused = GetFocus() == state.edit;
         DestroyWindow(state.edit);
         state.edit = create_edit(hwnd, state.instance, wrap);
+        state.shown.reset();
+        if focused {
+            SetFocus(state.edit);
+        }
         state.edit_wrap = wrap;
         state.font_family.clear();
         layout(hwnd, state);
     }
     ensure_font(hwnd, state);
-    let tab = match app.tab_mut(id) {
-        Ok(t) => t,
-        Err(_) => return,
-    };
-    let scanned = tab.buffer.scanned_len();
-    let text = tab
-        .buffer
-        .slice(0, scanned.min(MAX_VIEW_BYTES))
-        .unwrap_or_default();
-    let wide_text: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
-    SendMessageW(state.edit, WM_SETTEXT, 0, wide_text.as_ptr() as LPARAM);
+    typing::render(state, id);
     let status = match app.status_line(id) {
         Ok(s) => s,
         Err(_) => return,
@@ -537,7 +567,7 @@ unsafe fn refresh(hwnd: HWND) {
         .map(|message| format!(" | {message}"))
         .unwrap_or_default();
     let line = format!(
-        "{} | {} | {} | line {}, col {} | {} | wrap {} | zoom {}%{}{}{}",
+        "{} | {} | {} | line {}, col {} | {} | wrap {} | zoom {}%{}{}{}{}",
         status.title,
         status.encoding_indicator,
         status.line_ending,
@@ -556,6 +586,7 @@ unsafe fn refresh(hwnd: HWND) {
                 status.total_chars.unwrap_or(0)
             )
         },
+        typing::read_only_note(state),
         notice
     );
     let wide_status = wide(&line);
@@ -781,10 +812,14 @@ unsafe extern "system" fn window_proc(
         }
         WM_TIMER => {
             if wparam == TIMER_ID {
-                if let Some(state) = state_of(hwnd) {
+                if let Some(state) = state_of(hwnd).filter(|state| !state.shown.typing_now()) {
+                    typing::sync(state);
                     let app = &mut *state.app;
                     if let Some(id) = app.active_tab_id() {
                         let _ = app.scan_step(id);
+                    }
+                    let tabs: Vec<_> = app.tabs().iter().map(|tab| tab.id).collect();
+                    for id in tabs {
                         let _ = app.maybe_autosave(id);
                     }
                     refresh(hwnd);
@@ -794,14 +829,46 @@ unsafe extern "system" fn window_proc(
         }
         WM_COMMAND => {
             if let Some(state) = state_of(hwnd) {
+                if lparam as HWND == state.edit {
+                    if (wparam >> 16) == EN_CHANGE {
+                        state.shown.changed();
+                    }
+                    return 0;
+                }
+                typing::sync(state);
                 if palette::handle_command(hwnd, state, wparam, lparam) {
                     return 0;
                 }
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
+        WM_SETFOCUS => {
+            if let Some(state) = state_of(hwnd) {
+                palette::focus(state);
+            }
+            0
+        }
+        WM_CLOSE => {
+            if state_of(hwnd).is_none_or(|state| typing::keep_unsaved(hwnd, state, true)) {
+                DestroyWindow(hwnd);
+            }
+            0
+        }
+        WM_QUERYENDSESSION => {
+            if let Some(state) = state_of(hwnd) {
+                typing::keep_unsaved(hwnd, state, false);
+            }
+            1
+        }
         WM_KEYDOWN => {
             if let Some(state) = state_of(hwnd) {
+                if !typing::sync(state) {
+                    error_box(
+                        hwnd,
+                        "The last change could not be applied. Copy your text somewhere safe.",
+                    );
+                    return 0;
+                }
                 if palette::handle_key(hwnd, state, wparam) {
                     return 0;
                 }
@@ -810,10 +877,32 @@ unsafe extern "system" fn window_proc(
             let shift = GetKeyState(VK_SHIFT) < 0;
             if ctrl && wparam == VK_S as usize {
                 if let Some(state) = state_of(hwnd) {
+                    typing::save(hwnd, state, shift);
+                    refresh(hwnd);
+                }
+                0
+            } else if ctrl && wparam == VK_A as usize {
+                if let Some(state) = state_of(hwnd) {
+                    typing::select_all(state.edit);
+                }
+                0
+            } else if ctrl && wparam == VK_N as usize {
+                if let Some(state) = state_of(hwnd) {
+                    (*state.app).new_tab();
+                    refresh(hwnd);
+                }
+                0
+            } else if ctrl && (wparam == VK_Z as usize || wparam == VK_Y as usize) {
+                if let Some(state) = state_of(hwnd) {
                     let app = &mut *state.app;
                     if let Some(id) = app.active_tab_id() {
-                        if let Err(error) = app.save_tab(id) {
-                            error_box(hwnd, &format!("Save failed: {error}"));
+                        let result = if wparam == VK_Y as usize || shift {
+                            app.redo(id)
+                        } else {
+                            app.undo(id)
+                        };
+                        if let Err(error) = result {
+                            error_box(hwnd, &format!("Undo failed: {error}"));
                         }
                         refresh(hwnd);
                     }
@@ -860,10 +949,7 @@ unsafe extern "system" fn window_proc(
                                 error_box(hwnd, &format!("Image paste failed: {error}"));
                             }
                         },
-                        Ok(None) => error_box(
-                            hwnd,
-                            "The clipboard has no PNG or DIB image. Text paste is unchanged.",
-                        ),
+                        Ok(None) => {}
                         Err(error) => {
                             error_box(hwnd, &format!("Clipboard image read failed: {error}"));
                         }
@@ -921,6 +1007,7 @@ unsafe extern "system" fn window_proc(
             }
             DragFinish(drop);
             if let Some(state) = state_of(hwnd) {
+                typing::sync(state);
                 let app = &mut *state.app;
                 for file in files {
                     if let Err(error) = app.open_file(&file) {

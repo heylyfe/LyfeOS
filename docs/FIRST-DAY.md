@@ -36,17 +36,18 @@ It replaces reading the separate `OWNER-TEST.md` files on day one. Use those lat
    | Search | Alt+Space, type an app name | It is listed; Enter opens it |
    | Storage | Scan one folder | A treemap |
    | Launcher | Ctrl+Space, type `calc 0.1+0.2` | `0.3` |
-   | Notepad | Drag a text file onto it | Its text shows (typing in the window is not built yet) |
+   | Notepad | Drag a text file onto it, type a word, Ctrl+S | The file is saved with the word in it |
    | Media | Open one photo, one song, one video | All three play or show |
    | Sketch | Draw a line, undo, save | Line goes and the file opens again |
    | Calculator | `1 + 2 x 3 =` | `7` |
-   | Clock | Close Clock, then in Launcher type `timer 1m test`, Enter | Clock opens; a Windows notification after a minute |
+   | Clock | In Launcher type `timer 1m test`, Enter, then close Clock | A Windows notification after a minute |
    | Notes | Ctrl+Alt+M | A new sticky note |
    | Calendar | Add an event today | It shows in Launcher too |
    | Clipboard | Copy text, then Ctrl+Alt+V | The text is in the list |
+   | Control Centre | Play a sound, move that app's slider | Only that app gets quieter |
    | Screenshot | Leave it running, press Print Screen, drag, then paste | The cropped picture |
 
-5. Check the apps do not break each other. Leave Notes, Calculator, Clipboard, Search, Launcher and Screenshot open together. Expect: no "hotkey is unavailable" message.
+5. Check the apps do not break each other. Leave Notes, Calculator, Clipboard, Search, Launcher and Screenshot open together. Expect: no "hotkey is unavailable" message. Close them, open Helper, and press Ctrl+Alt+A and Print Screen. Expect: Control Centre, then a screenshot.
 6. In Notepad, change the font size in its settings. Then close and reopen Screenshot and Sketch. Expect: both still start.
 7. Start a game you own with anti-cheat, with the apps open. Expect: it starts as usual.
 

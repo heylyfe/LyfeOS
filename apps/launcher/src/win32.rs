@@ -305,7 +305,7 @@ fn run_inner(args: impl Iterator<Item = String>) -> Result<std::process::ExitCod
         ui::SetWindowLongPtrW(hwnd, ui::GWLP_USERDATA, &mut *app as *mut App as isize);
         let result = (|| {
             app.initialize()?;
-            if options.show {
+            if options.show || !app.hotkey_registered {
                 app.show();
             }
             let mut message: ui::MSG = zeroed();
@@ -414,14 +414,8 @@ impl App {
                 self.hotkey.modifiers | input::MOD_NOREPEAT,
                 self.hotkey.key,
             );
-            if registered == 0 {
-                return Err(format!(
-                    "could not register {}: {}. Choose another hotkey in config.json",
-                    self.hotkey.label(),
-                    std::io::Error::last_os_error()
-                ));
-            }
-            self.hotkey_registered = true;
+            // Helper may own the hotkey. Launcher then opens its window instead.
+            self.hotkey_registered = registered != 0;
             Ok(())
         }
     }

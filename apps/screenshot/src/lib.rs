@@ -17,6 +17,13 @@ mod vault;
 #[cfg(windows)]
 mod windows;
 
+/// One capture without staying in the background: `screenshot capture`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OneShot {
+    Image,
+    Text,
+}
+
 pub use annotation::{
     Annotation, AnnotationDocument, AnnotationError, MAX_ANNOTATIONS, MAX_PEN_POINTS,
     MAX_TEXT_CHARS,

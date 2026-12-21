@@ -1,9 +1,11 @@
 use crate::calendar::{datetime_from_ms, resolve_local};
+use crate::schedule::{self, HandedOff, SCHEDULE_HORIZON_MS};
 use crate::storage::atomic_write;
 use chrono::{Datelike, Duration};
 use chrono_tz::Tz;
 use notifications_core::{
-    DeliveryBackend, Notification, NotificationError, Notifier, Outcome, Severity, Source,
+    DeliveryBackend, Notification, NotificationError, Notifier, Outcome, Scheduled, Severity,
+    Source,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -391,109 +393,151 @@ impl Clock {
         self.stopwatch = Stopwatch::default();
     }
 
+    fn due(&self, now: ClockNow) -> Vec<(u64, u64, FiredKind)> {
+        let mut due = self
+            .pending()
+            .filter(|(deadline, _, _)| *deadline <= now.unix_ms)
+            .collect::<Vec<_>>();
+        due.sort_by_key(|(deadline, id, kind)| (*deadline, *id, *kind == FiredKind::Alarm));
+        due
+    }
+
+    fn pending(&self) -> impl Iterator<Item = (u64, u64, FiredKind)> + '_ {
+        let timers = self
+            .timers
+            .iter()
+            .filter(|timer| timer.status == TimerStatus::Running)
+            .filter_map(|timer| Some((timer.ends_at_ms?, timer.id, FiredKind::Timer)));
+        let alarms = self
+            .alarms
+            .iter()
+            .filter(|alarm| !alarm.fired)
+            .map(|alarm| (alarm.at_unix_ms, alarm.id, FiredKind::Alarm));
+        timers.chain(alarms)
+    }
+
+    fn describe(
+        &self,
+        deadline: u64,
+        id: u64,
+        kind: FiredKind,
+    ) -> Result<(String, Notification), ClockError> {
+        match kind {
+            FiredKind::Timer => {
+                let timer = self
+                    .timers
+                    .iter()
+                    .find(|timer| timer.id == id)
+                    .ok_or_else(|| invalid(format!("unknown timer {id}")))?;
+                Ok((
+                    timer.label.clone(),
+                    notification(
+                        "Timer finished",
+                        &timer.label,
+                        Severity::Warning,
+                        format!("daily-timer-{id}"),
+                    ),
+                ))
+            }
+            FiredKind::Alarm => {
+                let alarm = self
+                    .alarms
+                    .iter()
+                    .find(|alarm| alarm.id == id)
+                    .ok_or_else(|| invalid(format!("unknown alarm {id}")))?;
+                let dedup = if alarm.repeat.is_some() {
+                    format!("daily-alarm-{id}-{deadline}")
+                } else {
+                    format!("daily-alarm-{id}")
+                };
+                Ok((
+                    alarm.label.clone(),
+                    notification("Alarm", &alarm.label, Severity::Critical, dedup),
+                ))
+            }
+        }
+    }
+
+    fn complete(&mut self, id: u64, kind: FiredKind, now: ClockNow) -> Result<(), ClockError> {
+        match kind {
+            FiredKind::Timer => {
+                let timer = self.timer_mut(id)?;
+                timer.status = TimerStatus::Completed;
+                timer.remaining_ms = 0;
+                timer.ends_at_ms = None;
+            }
+            FiredKind::Alarm => {
+                let alarm = self
+                    .alarms
+                    .iter_mut()
+                    .find(|alarm| alarm.id == id)
+                    .ok_or_else(|| invalid(format!("unknown alarm {id}")))?;
+                match &alarm.repeat {
+                    Some(repeat) => {
+                        alarm.at_unix_ms = next_alarm_occurrence(repeat, now.unix_ms)?;
+                        alarm.fired = false;
+                    }
+                    None => alarm.fired = true,
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// What the system should show if Clock is closed, soonest first.
+    pub fn upcoming(&self, now: ClockNow) -> Result<Vec<Scheduled>, ClockError> {
+        let horizon = now.unix_ms + SCHEDULE_HORIZON_MS;
+        let mut items = Vec::new();
+        for (deadline, id, kind) in self.pending() {
+            let repeat = self
+                .alarms
+                .iter()
+                .find(|alarm| kind == FiredKind::Alarm && alarm.id == id)
+                .and_then(|alarm| alarm.repeat.as_ref());
+            let mut at = deadline;
+            while at <= horizon {
+                if at > now.unix_ms {
+                    items.push(Scheduled {
+                        at_unix_ms: at,
+                        notification: self.describe(at, id, kind)?.1,
+                    });
+                }
+                let Some(repeat) = repeat else { break };
+                at = next_alarm_occurrence(repeat, at)?;
+            }
+        }
+        Ok(schedule::soonest(items))
+    }
+
+    /// Marks items the system already showed while Clock was closed, so they
+    /// do not ring a second time.
+    pub fn settle(&mut self, now: ClockNow, handed: &HandedOff) -> Result<Vec<Fired>, ClockError> {
+        let mut settled = Vec::new();
+        for (deadline, id, kind) in self.due(now) {
+            let (label, notification) = self.describe(deadline, id, kind)?;
+            if handed.shown_by_system(&notification, deadline, now) {
+                self.complete(id, kind, now)?;
+                settled.push(Fired { id, label, kind });
+            }
+        }
+        Ok(settled)
+    }
+
     pub fn tick<B: DeliveryBackend>(
         &mut self,
         now: ClockNow,
         notifier: &mut Notifier<B>,
     ) -> Result<TickReport, ClockError> {
-        let mut due = Vec::new();
-        for timer in &self.timers {
-            if timer.status == TimerStatus::Running
-                && timer
-                    .ends_at_ms
-                    .is_some_and(|deadline| deadline <= now.unix_ms)
-            {
-                due.push((
-                    timer.ends_at_ms.unwrap_or(now.unix_ms),
-                    timer.id,
-                    FiredKind::Timer,
-                ));
-            }
-        }
-        for alarm in &self.alarms {
-            if !alarm.fired && alarm.at_unix_ms <= now.unix_ms {
-                due.push((alarm.at_unix_ms, alarm.id, FiredKind::Alarm));
-            }
-        }
-        due.sort_by_key(|(deadline, id, kind)| (*deadline, *id, *kind == FiredKind::Alarm));
         let mut report = TickReport::default();
-        for (deadline, id, kind) in due {
-            let (name, notification, next_repeat) = match kind {
-                FiredKind::Timer => {
-                    let timer = self
-                        .timers
-                        .iter()
-                        .find(|timer| timer.id == id)
-                        .ok_or_else(|| invalid(format!("timer {id} disappeared while ticking")))?;
-                    (
-                        timer.label.clone(),
-                        notification(
-                            "Timer finished",
-                            &timer.label,
-                            Severity::Warning,
-                            format!("daily-timer-{id}"),
-                        ),
-                        None,
-                    )
-                }
-                FiredKind::Alarm => {
-                    let alarm = self
-                        .alarms
-                        .iter()
-                        .find(|alarm| alarm.id == id)
-                        .ok_or_else(|| invalid(format!("alarm {id} disappeared while ticking")))?;
-                    let next_repeat = alarm
-                        .repeat
-                        .as_ref()
-                        .map(|repeat| next_alarm_occurrence(repeat, now.unix_ms))
-                        .transpose()?;
-                    let dedup = if next_repeat.is_some() {
-                        format!("daily-alarm-{id}-{deadline}")
-                    } else {
-                        format!("daily-alarm-{id}")
-                    };
-                    (
-                        alarm.label.clone(),
-                        notification("Alarm", &alarm.label, Severity::Critical, dedup),
-                        next_repeat,
-                    )
-                }
-            };
+        for (deadline, id, kind) in self.due(now) {
+            let (label, notification) = self.describe(deadline, id, kind)?;
             let receipt = notifier.notify(notification, now.notification_time())?;
             if matches!(receipt.outcome, Outcome::Failed(_)) {
-                report.retry.push(name);
+                report.retry.push(label);
                 continue;
             }
-            match kind {
-                FiredKind::Timer => {
-                    let timer = self
-                        .timers
-                        .iter_mut()
-                        .find(|timer| timer.id == id)
-                        .ok_or_else(|| invalid(format!("timer {id} disappeared while ticking")))?;
-                    timer.status = TimerStatus::Completed;
-                    timer.remaining_ms = 0;
-                    timer.ends_at_ms = None;
-                }
-                FiredKind::Alarm => {
-                    let alarm = self
-                        .alarms
-                        .iter_mut()
-                        .find(|alarm| alarm.id == id)
-                        .ok_or_else(|| invalid(format!("alarm {id} disappeared while ticking")))?;
-                    if let Some(next) = next_repeat {
-                        alarm.at_unix_ms = next;
-                        alarm.fired = false;
-                    } else {
-                        alarm.fired = true;
-                    }
-                }
-            }
-            report.fired.push(Fired {
-                id,
-                label: name,
-                kind,
-            });
+            self.complete(id, kind, now)?;
+            report.fired.push(Fired { id, label, kind });
         }
         Ok(report)
     }

@@ -8,6 +8,7 @@ pub mod ics;
 pub mod notes;
 pub mod programmer;
 pub mod runtime;
+pub mod schedule;
 pub mod storage;
 pub mod time;
 pub mod today;

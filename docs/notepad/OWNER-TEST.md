@@ -53,9 +53,9 @@ Expected:
   150 ms (Linux measured 5.2 ms for 115.8 MB; record the Windows number).
 - The window opens quickly showing the first screen of text; the status bar
   shows `[scanning N/M]` and the count climbs on its own (400 ms timer).
-- Typing is not possible yet (the shell is read-only by design until the UI
-  framework is picked) — scrolling and the status bar must stay responsive
-  while the scan completes.
+- This file is over 2 million characters, so the status bar says it is
+  read-only here. Scrolling and the status bar must stay responsive while the
+  scan completes.
 
 Record: cold-open ms, time until `scanning` disappears, RAM of the process
 (Task Manager) while the 100 MB file is open. It should be far below the file
@@ -345,10 +345,9 @@ Set-Content $recentB "beta"
    and `zoom out`; the status percentage changes.
 2. Open the palette and run **Settings…**, **Open recent…**, **New tab** and
    **Save active tab**. Settings opens Test 11's dialog; Open recent changes
-   to recent mode; New tab creates an untitled tab; Save either saves or shows
-   an explicit unnamed-tab error. Undo/Redo can only be smoke-tested for
-   no-history behavior in this read-only shell; their real edit execution is
-   covered by the Linux core tests.
+   to recent mode; New tab creates an untitled tab; Save saves, or asks
+   for a name when the tab has none. Type a few words, then run Undo and Redo;
+   the words go and come back.
 3. Run **Open default vault** and **Rebuild vault index**. Expected: the status
    bar shows the open/rebuild notice and no file outside the cache is changed.
    Run **Open today's daily note** and confirm `Daily/YYYY-MM-DD.md` opens
@@ -383,3 +382,21 @@ The vault folder contains only plain Markdown and attachment files you created;
 the app never deletes anything there itself. Uninstall = delete the Notepad
 data folder + the binary, and restore or clean the shared Settings values as
 above.
+
+## Test 14 — Typing
+
+1. Open a small text file and type, including accents, AltGr characters, an
+   emoji (Win+.) and Japanese IME input if installed. Expected: everything
+   appears once, and the status bar shows `[modified]` after a short pause.
+2. Press **Ctrl+Z** several times, then **Ctrl+Y**. Expected: words disappear
+   and return in small steps with the caret at the change.
+3. Copy text from a web page and press **Ctrl+V**. Expected: normal text paste.
+   Copy an image and paste in a vault note: the image link appears instead.
+4. Press **Ctrl+N**, type something, press **Ctrl+S**, and choose a name.
+   Expected: the file exists with that text.
+5. Press **Ctrl+N**, type something, and close the window at once. Expected: no
+   question, and the text is back in its tab at the next start.
+6. Open a file here and change it in another editor, then type here and press
+   **Ctrl+S**. Expected: Notepad asks before replacing the other version.
+7. With Narrator on, move by character and line. Expected: it reads the text
+   and says it is an edit field.

@@ -31,6 +31,6 @@ tick
 
 Each event remains one plain UTF-8 `.ics` file in `%APPDATA%\LyfeOS\Daily\calendar\events`; receipts remain in `calendar-reminders.json`. Local times require an IANA zone, floating/all-day/custom-zone events are rejected, ambiguous fall-back times choose the earlier instant, and nonexistent spring-forward times are errors.
 
-Reminders are checked once per minute only while Calendar runs. Nothing fires while it is closed; failed deliveries remain pending, and a crash between toast acceptance and receipt saving can duplicate a reminder.
+Reminders due in the next 30 days (at most 64) are handed to Windows, so they show with Calendar closed; repeating events further out are topped up each time Calendar runs. While it is open, Calendar checks once per minute and shows them itself. Windows drops a reminder if the PC is off at that time. Failed deliveries remain pending, and a crash between toast acceptance and receipt saving can duplicate a reminder.
 
 No cloud, telemetry, admin features, autostart, glass, blur, or animation is used. Dependencies and licenses are in [SBOM.md](SBOM.md).

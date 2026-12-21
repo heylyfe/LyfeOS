@@ -15,6 +15,7 @@ Start-Process -FilePath (Resolve-Path .\target\release\screenshot.exe)
 
 Default controls:
 
+- **One capture, then exit:** `screenshot.exe capture` or `screenshot.exe capture text`. Helper uses these, and opening Screenshot does the same when Helper already has its hotkeys.
 - **Print Screen:** capture an image. Drag and release to copy immediately. Hold Ctrl on release to annotate once instead.
 - **Ctrl+Alt+R:** re-copy the newest retained capture. Repeated presses walk backward through history; a new capture resets to newest. Re-copy adds no history entry and saves no duplicate file.
 - **Ctrl+Alt+T:** capture a region for local OCR. Release to copy recognized Unicode text, not an image.

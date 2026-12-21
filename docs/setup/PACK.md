@@ -50,7 +50,7 @@ Two separate signatures:
 
 ## Build a pack (build machine, PowerShell)
 
-The short way builds all 13 windowed apps, writes the catalogue from each app's `setup-component.json`, makes the key once and signs everything:
+The short way builds all 15 windowed apps, writes the catalogue from each app's `setup-component.json`, makes the key once and signs everything:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build-pack.ps1

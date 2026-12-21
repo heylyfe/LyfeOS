@@ -1,8 +1,8 @@
 use design_tokens::ui::{
     card_layout, chip_colors, colorref, empty_state_layout, fonts, kbd_colors, kbd_width,
     meter_fill_color, meter_label, meter_layout, meter_layout_dpi, motion, palette_row_layout_dpi,
-    placeholder_layout_dpi, scale_rect, shiori_layout, tab_layout_dpi, table_row_layout_dpi,
-    ChipTone, Metrics, Rect, UiTheme, THEME_NAMES,
+    placeholder_layout_dpi, saved_theme, scale_rect, shiori_layout, tab_layout_dpi,
+    table_row_layout_dpi, ChipTone, Metrics, Rect, UiTheme, THEME_NAMES,
 };
 use design_tokens::{Rgb, TokenSet};
 
@@ -484,4 +484,17 @@ fn chip_and_keycap_text_contrast_passes_in_every_theme() {
         let ratio = kbd.foreground.contrast_ratio(&kbd.background);
         assert!(ratio >= text_minimum, "{name} keycap text: {ratio:.2}:1");
     }
+}
+
+#[test]
+fn saved_theme_follows_windows_unless_a_theme_was_chosen() {
+    let file = |value: &str| {
+        format!(
+            r#"{{"version":2,"values":{{"appearance.theme":{{"type":"string","value":"{value}"}}}}}}"#
+        )
+    };
+    assert_eq!(saved_theme(&file("light")), Some("light"));
+    assert_eq!(saved_theme(&file("system")), None);
+    assert_eq!(saved_theme("{}"), None);
+    assert_eq!(saved_theme("not json"), None);
 }

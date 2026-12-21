@@ -1,9 +1,11 @@
 use crate::clock::ClockNow;
+use crate::schedule::{self, HandedOff, SCHEDULE_HORIZON_MS};
 use crate::storage::{atomic_create, atomic_write};
 use chrono::{DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use notifications_core::{
-    DeliveryBackend, Notification, NotificationError, Notifier, Outcome, Severity, Source,
+    DeliveryBackend, Notification, NotificationError, Notifier, Outcome, Scheduled, Severity,
+    Source,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -308,6 +310,8 @@ pub struct ImportReport {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReminderReport {
+    /// Shown by the system while Calendar was closed.
+    pub settled: Vec<String>,
     pub notified: Vec<String>,
     pub retry: Vec<String>,
 }
@@ -388,6 +392,14 @@ impl ReminderState {
             .map_err(|error| CalendarError::Format(error.to_string()))?;
         atomic_write(path, &bytes).map_err(CalendarError::Io)
     }
+}
+
+struct PendingReminder {
+    key: String,
+    at_ms: u64,
+    end_ms: u64,
+    summary: String,
+    notification: Notification,
 }
 
 #[derive(Clone, Debug)]
@@ -614,25 +626,19 @@ impl Calendar {
         Ok(CalendarView { timezone, days })
     }
 
-    pub fn tick<B: DeliveryBackend>(
-        &mut self,
+    fn reminders(
+        &self,
         now: ClockNow,
         timezone: Tz,
-        notifier: &mut Notifier<B>,
-    ) -> Result<ReminderReport, CalendarError> {
+    ) -> Result<Vec<PendingReminder>, CalendarError> {
         let current = datetime_from_ms(now.unix_ms)?;
         let occurrences =
             self.occurrences_between(current - Duration::days(38), current + Duration::days(366))?;
-        let mut report = ReminderReport::default();
-        let mut changed = false;
+        let mut pending = Vec::new();
         for occurrence in occurrences {
             let Some(minutes) = occurrence.event.reminder_minutes else {
                 continue;
             };
-            let reminder_at = occurrence.start - Duration::minutes(i64::from(minutes));
-            if reminder_at > current {
-                continue;
-            }
             let key = format!(
                 "{}:{}:{}",
                 occurrence.event.uid,
@@ -642,13 +648,7 @@ impl Calendar {
             if self.reminders.fired.contains_key(&key) {
                 continue;
             }
-            let expiry = occurrence.end.timestamp_millis().max(0) as u64;
-            if occurrence.end <= current {
-                self.reminders.fired.insert(key, expiry);
-                changed = true;
-                continue;
-            }
-            let local_start = occurrence.start.with_timezone(&timezone);
+            let at = occurrence.start - Duration::minutes(i64::from(minutes));
             let notification = Notification::new(
                 Source::new("daily").expect("daily is a valid notification source"),
                 Severity::Warning,
@@ -657,17 +657,65 @@ impl Calendar {
             .body(format!(
                 "{} — {}",
                 occurrence.event.summary,
-                local_start.format("%Y-%m-%d %H:%M %Z")
+                occurrence
+                    .start
+                    .with_timezone(&timezone)
+                    .format("%Y-%m-%d %H:%M %Z")
             ))
             .dedup_key(format!("daily-event-reminder-{key}"));
-            let receipt = notifier.notify(notification, now.notification_time())?;
-            if matches!(receipt.outcome, Outcome::Failed(_)) {
-                report.retry.push(occurrence.event.summary);
-            } else {
-                self.reminders.fired.insert(key, expiry);
-                report.notified.push(occurrence.event.summary);
-                changed = true;
+            pending.push(PendingReminder {
+                key,
+                at_ms: at.timestamp_millis().max(0) as u64,
+                end_ms: occurrence.end.timestamp_millis().max(0) as u64,
+                summary: occurrence.event.summary,
+                notification,
+            });
+        }
+        Ok(pending)
+    }
+
+    /// What the system should show if Calendar is closed, soonest first.
+    pub fn upcoming(&self, now: ClockNow, timezone: Tz) -> Result<Vec<Scheduled>, CalendarError> {
+        let range = now.unix_ms + 1..=now.unix_ms + SCHEDULE_HORIZON_MS;
+        Ok(schedule::soonest(
+            self.reminders(now, timezone)?
+                .into_iter()
+                .filter(|reminder| range.contains(&reminder.at_ms))
+                .map(|reminder| Scheduled {
+                    at_unix_ms: reminder.at_ms,
+                    notification: reminder.notification,
+                })
+                .collect(),
+        ))
+    }
+
+    pub fn tick<B: DeliveryBackend>(
+        &mut self,
+        now: ClockNow,
+        timezone: Tz,
+        handed: &HandedOff,
+        notifier: &mut Notifier<B>,
+    ) -> Result<ReminderReport, CalendarError> {
+        let current = datetime_from_ms(now.unix_ms)?;
+        let mut report = ReminderReport::default();
+        let mut changed = false;
+        for reminder in self.reminders(now, timezone)? {
+            if reminder.at_ms > now.unix_ms {
+                continue;
             }
+            let shown = handed.shown_by_system(&reminder.notification, reminder.at_ms, now);
+            if shown {
+                report.settled.push(reminder.summary);
+            } else if reminder.end_ms > now.unix_ms {
+                let receipt = notifier.notify(reminder.notification, now.notification_time())?;
+                if matches!(receipt.outcome, Outcome::Failed(_)) {
+                    report.retry.push(reminder.summary);
+                    continue;
+                }
+                report.notified.push(reminder.summary);
+            }
+            self.reminders.fired.insert(reminder.key, reminder.end_ms);
+            changed = true;
         }
         let prune_before = (current - Duration::days(40)).timestamp_millis().max(0) as u64;
         let before = self.reminders.fired.len();

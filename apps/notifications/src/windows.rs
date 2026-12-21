@@ -3,7 +3,7 @@
 //! APIs only. Compile-checked in this repository; not yet run on real
 //! hardware (see docs/notifications/DESIGN.md, owner tests).
 
-use crate::delivery::{toast_tag, toast_xml, Delivery, DeliveryBackend, DeliveryError};
+use crate::delivery::{toast_tag, toast_xml, Delivery, DeliveryBackend, DeliveryError, Scheduled};
 use crate::model::Source;
 use crate::policy::{SystemPresence, SystemPresenceSource};
 use windows::core::{Interface, HSTRING};
@@ -13,7 +13,9 @@ use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_BUSY, QUNS_NOT_PRESENT, QUNS_PRESENTATION_MODE,
     QUNS_QUIET_TIME, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
-use windows::UI::Notifications::{ToastNotification, ToastNotificationManager, ToastNotifier};
+use windows::UI::Notifications::{
+    ScheduledToastNotification, ToastNotification, ToastNotificationManager, ToastNotifier,
+};
 
 /// Default AppUserModelID. Setup registers it per user under
 /// `HKCU\Software\Classes\AppUserModelId\LyfeOS.Notifications` (reversible).
@@ -70,6 +72,44 @@ impl DeliveryBackend for ToastBackend {
                 )
             })
             .map_err(err)
+    }
+
+    fn replace_schedule(&mut self, group: &str, items: &[Scheduled]) -> Result<(), DeliveryError> {
+        let group = HSTRING::from(group);
+        let pending = self
+            .notifier
+            .GetScheduledToastNotifications()
+            .map_err(err)?;
+        for index in 0..pending.Size().map_err(err)? {
+            let toast = pending.GetAt(index).map_err(err)?;
+            if toast.Group().map_err(err)? == group {
+                self.notifier.RemoveFromSchedule(&toast).map_err(err)?;
+            }
+        }
+        for (index, item) in items.iter().enumerate() {
+            let xml = XmlDocument::new().map_err(err)?;
+            xml.LoadXml(&HSTRING::from(toast_xml(&Delivery {
+                id: 0,
+                notification: &item.notification,
+                popup: true,
+                thumbnail: None,
+                silent: false,
+            })))
+            .map_err(err)?;
+            let toast = ScheduledToastNotification::CreateScheduledToastNotification(
+                &xml,
+                DateTime {
+                    universal_time: item.at_unix_ms as i64 * 10_000 + EPOCH_DIFF_SECS * 10_000_000,
+                },
+            )
+            .map_err(err)?;
+            toast
+                .SetTag(&HSTRING::from(format!("s{index}")))
+                .map_err(err)?;
+            toast.SetGroup(&group).map_err(err)?;
+            self.notifier.AddToSchedule(&toast).map_err(err)?;
+        }
+        Ok(())
     }
 }
 

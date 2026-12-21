@@ -48,15 +48,26 @@ impl PopupStores {
     }
 }
 
-pub fn run_popup(stores: PopupStores) -> Result<(), Box<dyn Error>> {
-    let hotkey = HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyV);
-    let manager = GlobalHotKeyManager::new()?;
-    manager.register(hotkey)?;
+/// Without `show`, wait hidden for Ctrl+Alt+V. With `show`, or when Helper owns
+/// that hotkey, open at once and exit when the popup closes.
+pub fn run_popup(stores: PopupStores, show: bool) -> Result<(), Box<dyn Error>> {
+    let manager = if show {
+        None
+    } else {
+        let manager = GlobalHotKeyManager::new()?;
+        let hotkey = HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyV);
+        match manager.register(hotkey) {
+            Ok(()) => Some(manager),
+            Err(global_hotkey::Error::AlreadyRegistered(_)) => None,
+            Err(error) => return Err(error.into()),
+        }
+    };
+    let show = manager.is_none();
     let options = NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([700.0, 460.0])
             .with_min_inner_size([480.0, 320.0])
-            .with_visible(false)
+            .with_visible(show)
             .with_always_on_top(),
         ..NativeOptions::default()
     };
@@ -82,7 +93,7 @@ pub fn run_popup(stores: PopupStores) -> Result<(), Box<dyn Error>> {
                     minimum_size.0,
                     minimum_size.1,
                 )));
-            let hotkey_pressed = Arc::new(AtomicBool::new(false));
+            let hotkey_pressed = Arc::new(AtomicBool::new(show));
             let flag = Arc::clone(&hotkey_pressed);
             let context = creation.egui_ctx.clone();
             GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
@@ -153,7 +164,8 @@ struct HistoryRow {
 
 struct PopupApp {
     stores: PopupStores,
-    _hotkey_manager: GlobalHotKeyManager,
+    /// `None` when opened for one use.
+    hotkey_manager: Option<GlobalHotKeyManager>,
     hotkey_pressed: Arc<AtomicBool>,
     listener: Option<Box<dyn ClipboardListener>>,
     backend: Box<dyn ClipboardBackend>,
@@ -178,12 +190,12 @@ struct PopupApp {
 impl PopupApp {
     fn new(
         stores: PopupStores,
-        manager: GlobalHotKeyManager,
+        hotkey_manager: Option<GlobalHotKeyManager>,
         hotkey_pressed: Arc<AtomicBool>,
     ) -> Self {
         Self {
             stores,
-            _hotkey_manager: manager,
+            hotkey_manager,
             hotkey_pressed,
             listener: None,
             backend: platform_clipboard(),
@@ -242,7 +254,7 @@ impl PopupApp {
             match listener.start() {
                 Ok(()) => {
                     self.listener = Some(listener);
-                    self.status = Some("Listening only while this popup is visible".to_string());
+                    self.status = Some("Listening while this popup is open".to_string());
                 }
                 Err(error) => self.status = Some(error.to_string()),
             }
@@ -255,6 +267,10 @@ impl PopupApp {
                 }
             }
             self.status = Some("Hidden: clipboard listening is stopped".to_string());
+            if self.hotkey_manager.is_none() {
+                self.exiting = true;
+                context.send_viewport_cmd(ViewportCommand::Close);
+            }
         }
     }
 
@@ -772,7 +788,7 @@ impl App for PopupApp {
         eframe::egui::CentralPanel::default().show(context, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("Clipboard");
-                ui.label("Local only; capture stops when hidden");
+                ui.label("Local only");
                 if ui.button("Pin current").clicked() {
                     actions.push(UiAction::PinCurrent);
                 }

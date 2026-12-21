@@ -1,0 +1,40 @@
+[package]
+name = "helper"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+description = "Tray helper: hotkeys that open LyfeOS apps on demand, and opt-in clipboard recording"
+publish = false
+
+[workspace]
+
+[lib]
+name = "helper_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "helper"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"
+settings = { path = "../settings" }
+setup-launcher = { path = "../setup/launcher" }
+
+[target.'cfg(windows)'.dependencies]
+design-tokens = { path = "../../crates/design-tokens", features = ["win32"] }
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_DataExchange",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+tempfile = "3.23"
+
+[profile.release]
+debug = false

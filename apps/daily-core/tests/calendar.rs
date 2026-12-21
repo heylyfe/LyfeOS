@@ -353,6 +353,7 @@ fn reminders_fire_through_notifications_and_survive_reload() {
         .tick(
             now("2026-01-15T09:44:00Z"),
             chrono_tz::Tz::UTC,
+            &Default::default(),
             &mut notifications
         )
         .unwrap()
@@ -362,6 +363,7 @@ fn reminders_fire_through_notifications_and_survive_reload() {
         .tick(
             now("2026-01-15T09:45:00Z"),
             chrono_tz::Tz::UTC,
+            &Default::default(),
             &mut notifications,
         )
         .unwrap();
@@ -375,6 +377,7 @@ fn reminders_fire_through_notifications_and_survive_reload() {
         .tick(
             now("2026-01-15T09:46:00Z"),
             chrono_tz::Tz::UTC,
+            &Default::default(),
             &mut after_restart
         )
         .unwrap()
@@ -398,6 +401,7 @@ fn failed_reminder_delivery_stays_pending_for_retry() {
         .tick(
             now("2026-01-15T09:45:00Z"),
             chrono_tz::Tz::UTC,
+            &Default::default(),
             &mut notifications,
         )
         .unwrap();
@@ -406,6 +410,7 @@ fn failed_reminder_delivery_stays_pending_for_retry() {
         .tick(
             now("2026-01-15T09:46:00Z"),
             chrono_tz::Tz::UTC,
+            &Default::default(),
             &mut notifications,
         )
         .unwrap();

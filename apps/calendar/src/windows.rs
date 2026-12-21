@@ -232,7 +232,11 @@ impl State {
         let mut next_grid = None;
         if let Some(app) = self.app.as_mut() {
             match app.tick_calendar(now, timezone) {
-                Ok(reminders) => lines.extend(reminders),
+                Ok(reminders) if !reminders.is_empty() => {
+                    self.notice = reminders.join("\n");
+                    lines.push(self.notice.clone());
+                }
+                Ok(_) => {}
                 Err(error) => lines.push(error.to_string()),
             }
             match crate::execute(app, self.view.clone(), now) {
@@ -412,7 +416,7 @@ pub fn run() -> Result<(), String> {
     )?;
     let hwnd = class.create("Calendar", 780, 860, null())?;
     unsafe {
-        ui::SetTimer(hwnd, TIMER_ID, 60_000, None);
+        start_minute_timer(hwnd);
     }
     win32::message_loop()
 }
@@ -690,6 +694,12 @@ fn draw_day(item: &controls::DRAWITEMSTRUCT, state: &State, cell: &CalendarGridC
     }
 }
 
+/// Fires just after each minute starts, so reminders are on time.
+unsafe fn start_minute_timer(hwnd: foundation::HWND) {
+    let into_minute = (daily_core::time::system_now().unix_ms % 60_000) as u32;
+    ui::SetTimer(hwnd, TIMER_ID, 60_050 - into_minute, None);
+}
+
 unsafe fn state_of<'a>(hwnd: foundation::HWND) -> Option<&'a mut State> {
     (ui::GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State).as_mut()
 }
@@ -725,6 +735,7 @@ unsafe extern "system" fn window_proc(
             0
         }
         ui::WM_TIMER => {
+            start_minute_timer(hwnd);
             if let Some(state) = state_of(hwnd) {
                 state.refresh_output(hwnd);
             }

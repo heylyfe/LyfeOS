@@ -38,6 +38,9 @@ enum Command {
         stdin: bool,
         #[arg(long)]
         encrypt: bool,
+        /// Never ask for a passphrase: exit with code 3 when the store is encrypted
+        #[arg(long)]
+        background: bool,
     },
     List {
         #[arg(long, default_value = "")]
@@ -143,7 +146,11 @@ enum Command {
         #[arg(long)]
         allow_sensitive: bool,
     },
-    Popup,
+    Popup {
+        /// Open at once, register no hotkey, and exit when closed
+        #[arg(long)]
+        show: bool,
+    },
 }
 
 struct Workspace {
@@ -170,11 +177,26 @@ impl Workspace {
     }
 }
 
+/// `capture --background` met an encrypted store and may not prompt.
+#[derive(Debug)]
+struct PassphraseNeeded;
+
+impl std::fmt::Display for PassphraseNeeded {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("the clipboard history is encrypted and needs its passphrase")
+    }
+}
+
+impl Error for PassphraseNeeded {}
+
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("error: {error}");
+            if error.is::<PassphraseNeeded>() {
+                return ExitCode::from(3);
+            }
             ExitCode::FAILURE
         }
     }
@@ -185,12 +207,16 @@ fn run() -> Result<(), Box<dyn Error>> {
     let pins_file = pins_file(&cli);
     let history_storage = Storage::new(&cli.file);
     let pin_storage = PinStorage::new(&pins_file);
-    match cli.command.unwrap_or(Command::Popup) {
+    match cli.command.unwrap_or(Command::Popup { show: false }) {
         Command::Capture {
             app,
             stdin,
             encrypt,
+            background,
         } => {
+            if background && (history_storage.is_encrypted()? || pin_storage.is_encrypted()?) {
+                return Err(PassphraseNeeded.into());
+            }
             let mut workspace = load_workspace(&history_storage, &pin_storage, true, encrypt)?;
             let (content, detected_app) = if stdin {
                 (ClipboardContent::Text(read_stdin()?), None)
@@ -533,9 +559,9 @@ fn run() -> Result<(), Box<dyn Error>> {
                 report.pins_added, report.categories_added
             );
         }
-        Command::Popup => {
+        Command::Popup { show } => {
             let workspace = load_workspace(&history_storage, &pin_storage, true, false)?;
-            popup(workspace)?;
+            popup(workspace, show)?;
         }
     }
     Ok(())
@@ -651,18 +677,21 @@ fn invalid_input(message: impl Into<String>) -> std::io::Error {
 }
 
 #[cfg(windows)]
-fn popup(workspace: Workspace) -> Result<(), Box<dyn Error>> {
-    clipboard_history::run_popup(clipboard_history::PopupStores {
-        history: workspace.history,
-        pins: workspace.pins,
-        history_storage: workspace.history_storage,
-        pin_storage: workspace.pin_storage,
-        passphrase: workspace.passphrase,
-    })?;
+fn popup(workspace: Workspace, show: bool) -> Result<(), Box<dyn Error>> {
+    clipboard_history::run_popup(
+        clipboard_history::PopupStores {
+            history: workspace.history,
+            pins: workspace.pins,
+            history_storage: workspace.history_storage,
+            pin_storage: workspace.pin_storage,
+            passphrase: workspace.passphrase,
+        },
+        show,
+    )?;
     Ok(())
 }
 
 #[cfg(not(windows))]
-fn popup(_workspace: Workspace) -> Result<(), Box<dyn Error>> {
+fn popup(_workspace: Workspace, _show: bool) -> Result<(), Box<dyn Error>> {
     Err(invalid_input("the popup is supported only on Windows").into())
 }

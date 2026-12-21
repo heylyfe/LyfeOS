@@ -95,7 +95,8 @@ fn print_help() {
         println!("{line}");
     }
     println!(
-        "Alarms use Notifications while Clock is running. Offline only; no autostart or telemetry."
+        "Alarms and timers are handed to Windows for the next 30 days, so they ring with Clock closed.\n\
+         Windows drops them if the PC is off at that time. Offline only; no autostart or telemetry."
     );
 }
 
