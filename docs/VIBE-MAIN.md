@@ -3,14 +3,16 @@
 `vibe/main` is `main` plus all the draft PRs and feature branches from the vibe work, combined with normal merge commits so that everything builds and tests together. Created 2026-12-20 at Marie's request.
 
 - `main` is untouched. Nothing was pushed to, merged into or changed on `main`.
-- The original PRs (#9, #13 to #113, except #76) are still open drafts, unchanged. `vibe/main` only reads their branches.
+- The original PRs (#9, #13 to #115, except #76) are still open drafts, unchanged. `vibe/main` only reads their branches.
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
-## Status of every open PR (twenty-third pass, 2026-12-21, vibe/main at `c7ca484` + docs)
+## Status of every open PR (twenty-fourth pass, 2026-12-21, vibe/main at `a81fc82` + docs)
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
+| #115 | JARVIS host: Desktop Agent voice tool always confirms (my fix) | `a31071a` | Yes (twenty-fourth pass) |
+| #114 | Desktop Agent phases 4 and 5: vision fallback and voice tasks | `ea72c49` | Yes (twenty-fourth pass). Screenshots off by default and only to a loopback vision endpoint; voice always Guide mode. |
 | #113 | JARVIS: hand screen tasks to Echo in Guide mode | `c602b12` | Yes (twenty-third pass). Always confirms (even with Full Access), always sends `mode: guide`, never starts Echo or changes Drive by itself. |
 | #112 | Daily: split into Calculator, Clock, Notes and Calendar over `daily-core` | `63887fb` | Yes (twenty-third pass) |
 | #111 | Desktop Agent phase 3: connect Echo Rust session | `12b99bf` | Yes (twenty-second pass). Drive off by default (`echo.drive_enabled` = false) and also needs per-session consent. MSVC check not runnable on Linux (`ring`). |
@@ -249,6 +251,8 @@ Checked locally only, as described in [TEST-REPORT.md](TEST-REPORT.md): tests wi
 | 62 | PR #54 | `claude/project-thread-ln9gz0` | `b9e0b72` | `4465edc` | Workspaces round 2 (43 tests) |
 | 63 | PR #57 | `claude/project-thread-2ya4zf-hosts` | `0045ab6` | `73addc7` | Terminal WezTerm/Alacritty hosts and command palette (7 CTest suites) |
 | 64 | PR #58 | `claude/project-thread-i4q6vq-local-checks` | `6a20379` | `d150ab0` | `scripts/local-checks.sh`, `deny.toml`, `tests/cross-crate-smoke` (28th crate in CRATES), `docs/TEST-REPORT.md` |
+
+Twenty-fourth pass (2026-12-21, no CI): #114 Desktop Agent phases 4 and 5 (`ea72c49`) merged without conflicts. Checked in the code: `send_screenshots` defaults to `false`; with a vision endpoint configured, the primary planner stays text-only unless `primary_send_screenshots` is also set; the vision URL must pass the same loopback-only check as the local planner. The voice path always sends `mode: "guide"` to the existing control port, and the host's `desktop_agent` tool needs Core confirmation. That tool used `ActionClass::Launch`, which Core stops confirming once Full Access is on (latent: the host does not wire Full Access yet), so my PR #115 switches it to #113's always-confirm `ActionClass::Echo`, with a unit test. Local checks: Desktop Agent 39, JARVIS host 38, pill 23, JARVIS 156; clippy, fmt (except JARVIS's known diffs), GNU, deny and audit pass. New limits: jarvis-host now links `desktop-agent` and so `ureq`/rustls/`ring`, so its MSVC check can't run here either (follow-up idea: put Desktop Agent's HTTP planners behind a feature so the host only gets the control client); `jarvis-host/tests/desktop_risky.rs` fails about 1 run in 20 at `brain.join()` with `"peer gone"` after all its safety assertions (in-memory session treats a client drop at shutdown as an error). Only #76 stays out.
 
 Twenty-third pass (2026-12-21, no CI): #112 Daily split (`63887fb`) and #113 JARVIS to Echo handoff (`c602b12`) merged without conflicts. #112 moves `apps/daily` to the headless `apps/daily-core` and adds four Win32 apps (`apps/calculator`, `apps/clock`, `apps/notes`, `apps/calendar`); the old combined Daily window is removed and data paths are unchanged. rust.yml lists all 50 crates and launcher.yml stays PR-only. #113's `screen_task` and `start_echo` tools use a new `ActionClass::Echo` that always needs confirmation, even in Full Access; the handoff always sends `mode: "guide"`, a not-running Echo produces a separate confirmed start offer with no automatic retry, and nothing in JARVIS can enable Drive. Local checks: daily-core 52 tests, Launcher 20 (quick actions included), Setup 37, design-tokens 30, the four new apps 1 CLI test each, all nine checks green except design-tokens' known lints; JARVIS 156, JARVIS host 29, voice bridge 13, pill 22, cross-crate smoke 1, all green except JARVIS's known fmt diffs (same 24 files as before). Only #76 stays out.
 
