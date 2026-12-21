@@ -31,7 +31,7 @@ P2 standalone prototype in `apps/clipboard`, expanding draft PR #22. The require
 
 - Ctrl+Alt+V opens the popup. The host can wait hidden but does not read the clipboard while hidden. Opening captures once; listening and rendering occur only while visible. Exit is explicit and there is no autostart.
 - History defaults to 100 entries, 30 days, and 16 MiB. Text/RTF/image/file-list limits are 64 KiB, 1 MiB, 4 MiB RGBA, and 64 KiB/1,024 paths respectively.
-- History and pins are separate files. Clear deletes only history; retention never mutates pins. A custom history path defaults to a sibling `pins.json`.
+- History and pins are separate files. `clear` and `clear-all` delete all history entries only; retention never mutates pins or categories. A custom history path defaults to a sibling `pins.json`.
 - Pins default to 500 items, 50 user categories, and 32 MiB. Limits reject new items rather than evicting existing pins. `General` remains first and cannot be renamed, moved, or deleted.
 - Pins are manual only. Excluded apps and password-manager formats are hard blocks. Other sensitive heuristics require an explicit warning override. Image pin dialogs warn that pixels are not OCR-scanned.
 - Search is case-insensitive and requires all terms. The first nine visible pins map to 1–9 when results have focus, preserving numeric input in search.
@@ -57,7 +57,7 @@ Core dependencies cover serialization, Base64, regular expressions, Argon2id, XC
 - Storage: plaintext/encrypted round trips, wrong passphrases, tampering, domain separation, local exchange, history clear/retention preserving pins, atomic replacement, malformed input, and Unix `0600` permissions.
 - Platform: fake whole-content backend and start/stop/notification listener traits on Linux.
 - Theme: canonical aliases and sizes, actual `egui::Style` mapping for all three themes, every declared and popup-used WCAG pair, focus over active/selected controls, system/manual resolution, zero reduced motion, and 100/150/200% DPI fitting/readability on Linux.
-- CLI: capture/list/show/clear, pin creation/edit/search, sensitive warnings, local export/import, and expiry before reveal.
+- CLI: capture/list/show/clear/clear-all, pin creation/edit/search, default password-manager app/format exclusions, sensitive warnings, local export/import, and expiry before reveal.
 - Windows: all targets compile and pass Clippy with warnings denied for `x86_64-pc-windows-msvc`, including the actual popup and listener.
 - Licenses: `python3 tools/check_licenses.py` passes for the supported-target union.
 
@@ -79,4 +79,4 @@ No benchmarks are claimed. Measure release builds on the repository's Ryzen 5 96
 
 Primary risks are heuristic false positives/negatives, unavailable source identity, image/RTF format gaps, passphrase loss, global-hotkey conflicts, and untested physical Windows behavior. This remains a draft and is not evidence of runtime validation.
 
-Code rollback removes `apps/clipboard` and `docs/clipboard`. User rollback deletes the selected history/pin files and explicit export files. `clear` removes history while preserving pins. There is no installer, service, startup entry, driver, or OS configuration to roll back.
+Code rollback removes `apps/clipboard` and `docs/clipboard`. User rollback deletes the selected history/pin files and explicit export files. `clear` and `clear-all` remove history while preserving pins and categories. There is no installer, service, startup entry, driver, or OS configuration to roll back.

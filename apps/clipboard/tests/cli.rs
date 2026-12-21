@@ -212,3 +212,61 @@ fn cli_prunes_expired_entries_before_revealing_them() {
         .unwrap()
         .contains("expired text"));
 }
+
+#[test]
+fn cli_clear_all_removes_history_and_preserves_pins() {
+    let directory = tempfile::tempdir().unwrap();
+    let history = directory.path().join("history.json");
+    let pins = directory.path().join("pins.json");
+    let output = run(
+        &history,
+        &pins,
+        &["capture", "--stdin", "--app", "editor"],
+        Some("clear this history"),
+    );
+    assert!(output.status.success(), "{output:?}");
+    let output = run(
+        &history,
+        &pins,
+        &["pin", "1", "--label", "Keep me", "--category", "Emails"],
+        None,
+    );
+    assert!(output.status.success(), "{output:?}");
+
+    let output = run(&history, &pins, &["clear-all"], None);
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("pins were preserved"));
+    assert!(!history.exists());
+
+    let output = run(&history, &pins, &["list"], None);
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let output = run(&history, &pins, &["pins", "--query", "keep"], None);
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Keep me"));
+}
+
+#[test]
+fn cli_excludes_password_manager_sources_and_formats_by_default() {
+    let directory = tempfile::tempdir().unwrap();
+    let history = directory.path().join("history.json");
+    let pins = directory.path().join("pins.json");
+    for (app, input) in [
+        ("KeePassXC.exe", "ordinary-looking text"),
+        (
+            "editor",
+            "Title,Username,Password,URL\nexample,user,fake-value,https://example.test",
+        ),
+    ] {
+        let output = run(
+            &history,
+            &pins,
+            &["capture", "--stdin", "--app", app],
+            Some(input),
+        );
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("excluded:"));
+        assert!(!history.exists());
+        assert!(!pins.exists());
+    }
+}

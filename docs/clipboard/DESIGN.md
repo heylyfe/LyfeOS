@@ -12,7 +12,7 @@ History and pins have separate stores:
 - `%LOCALAPPDATA%\Clipboard\pins.json` contains categories and pins.
 - `CLIPBOARD_HISTORY_FILE` and `CLIPBOARD_PINS_FILE` can override those paths for portable/local use and tests.
 
-Clearing history deletes only the history store and does not require access to the pin store. Retention applies only to history. Pins are never automatically captured, expired, or evicted by history policy. Pin-specific safety limits reject new pins rather than deleting existing pins.
+Clearing history with `clear` or `clear-all` deletes only the history store and does not require access to the pin store. Pins and categories are preserved. Retention applies only to history. Pins are never automatically captured, expired, or evicted by history policy. Pin-specific safety limits reject new pins rather than deleting existing pins.
 
 Both stores support optional authenticated encryption with independent random salts and nonces. Encryption is off by default. A passphrase is prompted interactively, is never persisted, and has no recovery mechanism. Plaintext export requires an explicit warning. Writes use same-directory temporary files, flushing, and atomic replacement. Unix files use mode `0600`; Windows files inherit the per-user profile ACL.
 

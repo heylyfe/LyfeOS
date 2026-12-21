@@ -49,6 +49,8 @@ enum Command {
         id: u64,
     },
     Clear,
+    #[command(about = "Clear all history entries; pins and categories are preserved")]
+    ClearAll,
     ExcludeApp {
         name: String,
     },
@@ -247,7 +249,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             platform_clipboard().write(&entry.content)?;
             println!("copied entry {id}");
         }
-        Command::Clear => {
+        Command::Clear | Command::ClearAll => {
             if history_storage.clear()? {
                 println!(
                     "removed {}; pins were preserved",
