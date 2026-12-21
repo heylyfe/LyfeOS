@@ -11,8 +11,10 @@ pub enum OverwriteBehavior {
     Error,
     /// Keep the existing file, skip the entry, and record it in the report.
     Skip,
-    /// Replace the existing file. Symlinks and non-regular files are still
-    /// refused ([`ArchiveError::UnsafeOverwrite`](crate::ArchiveError::UnsafeOverwrite)).
+    /// Ask the supplied [`ExtractionControl`](crate::ExtractionControl) before
+    /// replacing a regular file. Without confirmation, extraction fails with
+    /// [`ArchiveError::OverwriteConfirmationRequired`](crate::ArchiveError::OverwriteConfirmationRequired).
+    /// Symlinks and non-regular files are always refused.
     Replace,
 }
 

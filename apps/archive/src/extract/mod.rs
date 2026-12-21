@@ -16,7 +16,8 @@ use std::io::Read;
 
 use sha2::{Digest, Sha256};
 
-use crate::dest::{Destination, ExistingFile};
+use crate::control::{ExtractionControl, ExtractionPhase, ExtractionProgress};
+use crate::dest::{Destination, ExistingFile, OutputFile};
 use crate::error::ArchiveError;
 use crate::options::{
     EntryReport, ExtractionLimits, ExtractionOptions, SkipReason, SkippedEntry, SymlinkPolicy,
@@ -48,6 +49,7 @@ pub(crate) struct PlannedEntry {
     pub name: String,
     pub rel: std::path::PathBuf,
     pub action: PlanAction,
+    pub declared_size: u64,
 }
 
 /// Validates all entries up front and returns the extraction plan. Skipped
@@ -70,12 +72,14 @@ pub(crate) fn plan_entries(
                 actual: count,
             });
         }
+        let declared_size = raw.declared_size;
 
         if raw.is_anti_item {
             plan.push(PlannedEntry {
                 name: raw.name,
                 rel: std::path::PathBuf::new(),
                 action: PlanAction::Skip(SkipReason::AntiItem),
+                declared_size,
             });
             continue;
         }
@@ -92,6 +96,7 @@ pub(crate) fn plan_entries(
                         name: raw.name,
                         rel,
                         action: PlanAction::Skip(SkipReason::Link),
+                        declared_size,
                     });
                     continue;
                 }
@@ -102,6 +107,7 @@ pub(crate) fn plan_entries(
                 name: raw.name,
                 rel,
                 action: PlanAction::Skip(SkipReason::SpecialFile),
+                declared_size,
             });
             continue;
         }
@@ -116,6 +122,7 @@ pub(crate) fn plan_entries(
             name: raw.name,
             rel,
             action,
+            declared_size,
         });
     }
     Ok(plan)
@@ -149,39 +156,71 @@ fn check_declared_limits(raw: &RawEntry, limits: &ExtractionLimits) -> Result<()
 pub(crate) struct Extractor<'a> {
     dest: &'a Destination,
     options: &'a ExtractionOptions,
+    control: &'a mut dyn ExtractionControl,
     pub entries: Vec<EntryReport>,
     pub skipped: Vec<SkippedEntry>,
     pub total_bytes: u64,
+    total_entries: usize,
+    total_bytes_expected: u64,
+    completed_entries: usize,
 }
 
 impl<'a> Extractor<'a> {
-    pub(crate) fn new(dest: &'a Destination, options: &'a ExtractionOptions) -> Self {
+    pub(crate) fn new(
+        dest: &'a Destination,
+        options: &'a ExtractionOptions,
+        control: &'a mut dyn ExtractionControl,
+    ) -> Self {
         Extractor {
             dest,
             options,
+            control,
             entries: Vec::new(),
             skipped: Vec::new(),
             total_bytes: 0,
+            total_entries: 0,
+            total_bytes_expected: 0,
+            completed_entries: 0,
         }
     }
 
-    /// Applies one planned entry. `reader` yields the entry's decompressed
-    /// content (empty for directories). `map_read_error` converts format
-    /// specific read failures into [`ArchiveError`].
+    pub(crate) fn start(&mut self, plan: &[PlannedEntry]) -> Result<(), ArchiveError> {
+        self.total_entries = plan.len();
+        self.total_bytes_expected = plan.iter().fold(0u64, |total, entry| {
+            total.saturating_add(entry.declared_size)
+        });
+        self.control.progress(ExtractionProgress::planning(
+            self.total_entries,
+            self.total_bytes_expected,
+        ))
+    }
+
+    pub(crate) fn finish(&mut self) -> Result<(), ArchiveError> {
+        self.control.progress(ExtractionProgress {
+            phase: ExtractionPhase::Completed,
+            entry_index: self.total_entries,
+            completed_entries: self.completed_entries,
+            total_entries: self.total_entries,
+            current_entry: None,
+            current_entry_bytes: 0,
+            current_entry_size: 0,
+            total_bytes_processed: self.total_bytes,
+            total_bytes_expected: self.total_bytes_expected,
+        })
+    }
+
     pub(crate) fn apply(
         &mut self,
         plan: &PlannedEntry,
         reader: &mut dyn Read,
         map_read_error: &dyn Fn(std::io::Error, &str) -> ArchiveError,
     ) -> Result<(), ArchiveError> {
-        match &plan.action {
+        let entry_index = self.completed_entries;
+        self.emit_entry(plan, entry_index, 0)?;
+        let result = match &plan.action {
             PlanAction::Directory => self.dest.create_directory(&plan.rel, &plan.name),
             PlanAction::Skip(reason) => {
-                // The reader must be drained even for skipped entries: in
-                // solid archives (7z, tar.gz) later entries depend on earlier
-                // stream position. Drained bytes still count toward the total
-                // cap so a skipped bomb entry cannot bypass the limits.
-                drain(reader, &mut self.total_bytes, &self.options.limits, &plan.name, map_read_error)?;
+                self.drain(reader, plan, map_read_error)?;
                 self.skipped.push(SkippedEntry {
                     name: plan.name.clone(),
                     reason: *reason,
@@ -189,7 +228,30 @@ impl<'a> Extractor<'a> {
                 Ok(())
             }
             PlanAction::File => self.write_file(plan, reader, map_read_error),
+        };
+        if result.is_ok() {
+            self.completed_entries += 1;
         }
+        result
+    }
+
+    fn emit_entry(
+        &mut self,
+        plan: &PlannedEntry,
+        entry_index: usize,
+        entry_bytes: u64,
+    ) -> Result<(), ArchiveError> {
+        self.control.progress(ExtractionProgress {
+            phase: ExtractionPhase::Extracting,
+            entry_index,
+            completed_entries: self.completed_entries,
+            total_entries: self.total_entries,
+            current_entry: Some(plan.name.as_str()),
+            current_entry_bytes: entry_bytes,
+            current_entry_size: plan.declared_size,
+            total_bytes_processed: self.total_bytes,
+            total_bytes_expected: self.total_bytes_expected,
+        })
     }
 
     fn write_file(
@@ -198,34 +260,41 @@ impl<'a> Extractor<'a> {
         reader: &mut dyn Read,
         map_read_error: &dyn Fn(std::io::Error, &str) -> ArchiveError,
     ) -> Result<(), ArchiveError> {
-        match self
-            .dest
-            .open_output(&plan.rel, &plan.name, self.options.overwrite)?
-        {
+        match self.dest.open_output(
+            &plan.rel,
+            &plan.name,
+            self.options.overwrite,
+            &mut *self.control,
+        )? {
             ExistingFile::Skip => {
-                drain(
-                    reader,
-                    &mut self.total_bytes,
-                    &self.options.limits,
-                    &plan.name,
-                    map_read_error,
-                )?;
+                self.drain(reader, plan, map_read_error)?;
                 self.skipped.push(SkippedEntry {
                     name: plan.name.clone(),
                     reason: SkipReason::AlreadyExists,
                 });
                 Ok(())
             }
-            ExistingFile::Write(mut file) => {
-                match pump(
-                    reader,
-                    &mut file,
-                    &mut self.total_bytes,
-                    &self.options.limits,
-                    &plan.name,
-                    map_read_error,
-                ) {
+            ExistingFile::Write(output) => {
+                let OutputFile {
+                    mut file,
+                    temporary,
+                    destination,
+                } = output;
+                let cleanup = temporary.clone().unwrap_or_else(|| destination.clone());
+                match self.pump(reader, &mut file, plan, map_read_error) {
                     Ok((size, sha256)) => {
+                        if let Err(error) = file.sync_all() {
+                            drop(file);
+                            self.dest.cleanup_output(&cleanup);
+                            return Err(error.into());
+                        }
+                        drop(file);
+                        if let Some(temporary) = temporary {
+                            if let Err(error) = self.dest.commit_replace(&temporary, &destination) {
+                                self.dest.cleanup_output(&cleanup);
+                                return Err(error);
+                            }
+                        }
                         self.entries.push(EntryReport {
                             path: plan.rel.clone(),
                             size_bytes: size,
@@ -233,81 +302,83 @@ impl<'a> Extractor<'a> {
                         });
                         Ok(())
                     }
-                    Err(e) => {
-                        self.dest.cleanup_partial(&plan.rel);
-                        Err(e)
+                    Err(error) => {
+                        drop(file);
+                        self.dest.cleanup_output(&cleanup);
+                        Err(error)
                     }
                 }
             }
         }
     }
-}
 
-/// Copies `reader` to `writer` in 64 KiB chunks while enforcing the byte
-/// limits and computing SHA-256. Never buffers a whole entry in memory.
-fn pump(
-    reader: &mut dyn Read,
-    writer: &mut impl std::io::Write,
-    total: &mut u64,
-    limits: &ExtractionLimits,
-    entry_name: &str,
-    map_read_error: &dyn Fn(std::io::Error, &str) -> ArchiveError,
-) -> Result<(u64, String), ArchiveError> {
-    let mut hasher = Sha256::new();
-    let mut entry_bytes = 0u64;
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = reader
-            .read(&mut buf)
-            .map_err(|e| map_read_error(e, entry_name))?;
-        if n == 0 {
-            break;
+    fn pump(
+        &mut self,
+        reader: &mut dyn Read,
+        writer: &mut dyn std::io::Write,
+        plan: &PlannedEntry,
+        map_read_error: &dyn Fn(std::io::Error, &str) -> ArchiveError,
+    ) -> Result<(u64, String), ArchiveError> {
+        let limits = self.options.limits;
+        let mut hasher = Sha256::new();
+        let mut entry_bytes = 0u64;
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = reader
+                .read(&mut buf)
+                .map_err(|e| map_read_error(e, &plan.name))?;
+            if n == 0 {
+                break;
+            }
+            entry_bytes += n as u64;
+            self.total_bytes += n as u64;
+            if entry_bytes > limits.max_entry_size_bytes {
+                return Err(ArchiveError::LimitExceeded {
+                    limit: "max_entry_size_bytes",
+                    limit_value: limits.max_entry_size_bytes,
+                    actual: entry_bytes,
+                });
+            }
+            if self.total_bytes > limits.max_total_size_bytes {
+                return Err(ArchiveError::LimitExceeded {
+                    limit: "max_total_size_bytes",
+                    limit_value: limits.max_total_size_bytes,
+                    actual: self.total_bytes,
+                });
+            }
+            hasher.update(&buf[..n]);
+            writer.write_all(&buf[..n])?;
+            self.emit_entry(plan, self.completed_entries, entry_bytes)?;
         }
-        entry_bytes += n as u64;
-        *total += n as u64;
-        if entry_bytes > limits.max_entry_size_bytes {
-            return Err(ArchiveError::LimitExceeded {
-                limit: "max_entry_size_bytes",
-                limit_value: limits.max_entry_size_bytes,
-                actual: entry_bytes,
-            });
-        }
-        if *total > limits.max_total_size_bytes {
-            return Err(ArchiveError::LimitExceeded {
-                limit: "max_total_size_bytes",
-                limit_value: limits.max_total_size_bytes,
-                actual: *total,
-            });
-        }
-        hasher.update(&buf[..n]);
-        writer.write_all(&buf[..n])?;
+        Ok((entry_bytes, hex_digest(&hasher)))
     }
-    Ok((entry_bytes, hex_digest(&hasher)))
-}
 
-/// Reads and discards an entry stream while enforcing the total byte cap.
-fn drain(
-    reader: &mut dyn Read,
-    total: &mut u64,
-    limits: &ExtractionLimits,
-    entry_name: &str,
-    map_read_error: &dyn Fn(std::io::Error, &str) -> ArchiveError,
-) -> Result<(), ArchiveError> {
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = reader
-            .read(&mut buf)
-            .map_err(|e| map_read_error(e, entry_name))?;
-        if n == 0 {
-            return Ok(());
-        }
-        *total += n as u64;
-        if *total > limits.max_total_size_bytes {
-            return Err(ArchiveError::LimitExceeded {
-                limit: "max_total_size_bytes",
-                limit_value: limits.max_total_size_bytes,
-                actual: *total,
-            });
+    fn drain(
+        &mut self,
+        reader: &mut dyn Read,
+        plan: &PlannedEntry,
+        map_read_error: &dyn Fn(std::io::Error, &str) -> ArchiveError,
+    ) -> Result<(), ArchiveError> {
+        let limits = self.options.limits;
+        let mut entry_bytes = 0u64;
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = reader
+                .read(&mut buf)
+                .map_err(|e| map_read_error(e, &plan.name))?;
+            if n == 0 {
+                return Ok(());
+            }
+            entry_bytes += n as u64;
+            self.total_bytes += n as u64;
+            if self.total_bytes > limits.max_total_size_bytes {
+                return Err(ArchiveError::LimitExceeded {
+                    limit: "max_total_size_bytes",
+                    limit_value: limits.max_total_size_bytes,
+                    actual: self.total_bytes,
+                });
+            }
+            self.emit_entry(plan, self.completed_entries, entry_bytes)?;
         }
     }
 }

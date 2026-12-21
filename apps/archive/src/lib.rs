@@ -11,8 +11,9 @@
 //! * **Destination validation**: the destination must be a directory and must
 //!   not itself be a symlink.
 //! * **Safe overwrite**: existing files cause an error by default; `Skip` and
-//!   `Replace` are opt-in, and `Replace` still refuses symlinks and
-//!   non-regular files.
+//!   `Replace` are opt-in. `Replace` requires explicit confirmation, refuses
+//!   symlinks and non-regular files, and commits a temporary file only after
+//!   the replacement is complete.
 //! * **Zip bombs**: configurable caps on entry count, per-entry size, total
 //!   size, and compression ratio are enforced while streaming.
 //! * **Corrupt archives**: malformed input maps to clear
@@ -24,6 +25,7 @@
 //! * **Streaming**: entries are copied in 64 KiB chunks; whole archives and
 //!   entries are never buffered in memory.
 
+mod control;
 mod dest;
 mod error;
 mod extract;
@@ -35,7 +37,10 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
+use control::NoopControl;
+pub use control::{ExtractionControl, ExtractionPhase, ExtractionProgress, OverwriteDecision};
 pub use error::ArchiveError;
+use integrity::sha256_file_with_progress;
 pub use integrity::{sha256_file, verify_archive_digest};
 pub use options::{
     EntryReport, ExtractionLimits, ExtractionOptions, ExtractionReport, OverwriteBehavior,
@@ -104,10 +109,32 @@ pub fn extract_archive(
     dest_dir: &Path,
     options: &ExtractionOptions,
 ) -> Result<ExtractionReport, ArchiveError> {
+    let mut control = NoopControl;
+    extract_archive_impl(archive_path, dest_dir, options, &mut control)
+}
+
+pub fn extract_archive_with_control(
+    archive_path: &Path,
+    dest_dir: &Path,
+    options: &ExtractionOptions,
+    control: &mut dyn ExtractionControl,
+) -> Result<ExtractionReport, ArchiveError> {
+    extract_archive_impl(archive_path, dest_dir, options, control)
+}
+
+fn extract_archive_impl(
+    archive_path: &Path,
+    dest_dir: &Path,
+    options: &ExtractionOptions,
+    control: &mut dyn ExtractionControl,
+) -> Result<ExtractionReport, ArchiveError> {
     let format = detect_format(archive_path)?;
-    let archive_sha256 = sha256_file(archive_path)?;
+    let archive_sha256 = sha256_file_with_progress(archive_path, |completed, total| {
+        control.progress(ExtractionProgress::hashing(completed, total))
+    })?;
+    control.progress(ExtractionProgress::planning(0, 0))?;
     let dest = Destination::new(dest_dir)?;
-    let mut extractor = Extractor::new(&dest, options);
+    let mut extractor = Extractor::new(&dest, options, control);
     match format {
         ArchiveFormat::Zip => extract::zip::extract(archive_path, options, &mut extractor)?,
         ArchiveFormat::Tar => extract::tar::extract_tar(archive_path, options, &mut extractor)?,
@@ -116,6 +143,7 @@ pub fn extract_archive(
         }
         ArchiveFormat::SevenZ => extract::sevenz::extract(archive_path, options, &mut extractor)?,
     }
+    extractor.finish()?;
     Ok(ExtractionReport {
         archive_sha256,
         entries: std::mem::take(&mut extractor.entries),

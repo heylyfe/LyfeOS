@@ -48,6 +48,8 @@ pub enum ArchiveError {
     DestinationSymlink(PathBuf),
     /// The output file already exists and the overwrite policy is `Error`.
     AlreadyExists(PathBuf),
+    OverwriteConfirmationRequired(PathBuf),
+    Cancelled,
     /// Overwriting this path is unsafe (it is a symlink or not a regular file).
     UnsafeOverwrite(PathBuf),
     /// Extracted data does not match the checksum stored in the archive.
@@ -127,6 +129,12 @@ impl fmt::Display for ArchiveError {
                 "output file '{}' already exists and overwrite policy is 'error'",
                 p.display()
             ),
+            ArchiveError::OverwriteConfirmationRequired(p) => write!(
+                f,
+                "output file '{}' already exists; explicit overwrite confirmation is required",
+                p.display()
+            ),
+            ArchiveError::Cancelled => write!(f, "extraction cancelled by user"),
             ArchiveError::UnsafeOverwrite(p) => write!(
                 f,
                 "refusing to overwrite '{}': it is a symlink or not a regular file",
