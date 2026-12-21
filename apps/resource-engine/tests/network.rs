@@ -60,6 +60,8 @@ fn adapter_maps_versioned_health_and_never_polls() {
     assert_eq!(signal.error_ratio, Some(0.0));
     assert_eq!(signal.target, "192.0.2.10");
     assert!(signal.reason.contains("below warning thresholds"));
+    assert!(signal.monitor_line().starts_with("Good:"));
+    assert!(signal.monitor_line().contains(&signal.reason));
     assert_eq!(probe.call_count(), 10);
 
     let _ = adapter.read();
@@ -76,10 +78,14 @@ fn adapter_preserves_unknown_and_stale_states() {
     assert_eq!(baseline.state, None);
     assert!(baseline.fresh);
     assert!(baseline.reason.contains("9/10"));
+    assert!(baseline.monitor_line().starts_with("Unknown:"));
+    assert!(baseline.monitor_line().contains("9/10"));
 
     clock.advance(Duration::from_secs(11));
     let stale = adapter.read();
     assert_eq!(stale.state, None);
     assert!(!stale.fresh);
     assert!(stale.reason.contains("stale"));
+    assert!(stale.monitor_line().starts_with("Unknown:"));
+    assert!(stale.monitor_line().contains("stale"));
 }

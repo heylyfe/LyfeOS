@@ -10,6 +10,7 @@ pub const MIN_GAMING_PROBE_INTERVAL: Duration = Duration::from_secs(2);
 pub const MAX_GAMING_PROBE_INTERVAL: Duration = Duration::from_secs(60);
 pub const MAX_GAMING_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 pub const MIN_HEALTH_SAMPLES: usize = 10;
+pub const MONITOR_LINE_MAX_CHARS: usize = 320;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ProbeTarget {
@@ -221,6 +222,22 @@ pub enum GamingHealthState {
     Bad,
 }
 
+impl GamingHealthState {
+    pub const fn monitor_explanation(self) -> &'static str {
+        match self {
+            Self::Good => {
+                "Good: latency and jitter are below the warning thresholds for this target."
+            }
+            Self::Unstable => {
+                "Unstable: latency, jitter, timeouts, or probe errors may make the connection feel inconsistent."
+            }
+            Self::Bad => {
+                "Bad: high latency, jitter, or timeouts may interfere with gaming."
+            }
+        }
+    }
+}
+
 impl fmt::Display for GamingHealthState {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -251,6 +268,34 @@ pub struct GamingHealthSnapshot {
     pub error_ratio: Option<f64>,
     pub last_outcome: Option<ProbeOutcome>,
     pub last_error: Option<String>,
+}
+
+impl GamingHealthSnapshot {
+    pub fn monitor_line(&self) -> String {
+        monitor_line_for(self.state, &self.reason)
+    }
+}
+
+pub fn monitor_line_for(state: Option<GamingHealthState>, reason: &str) -> String {
+    let explanation = state.map_or(
+        "Unknown: there is not enough fresh evidence to judge this connection.",
+        GamingHealthState::monitor_explanation,
+    );
+    let combined = format!("{explanation} {reason}");
+    let mut line = String::new();
+    for character in combined.chars().take(4096) {
+        if character.is_control() || character.is_whitespace() {
+            if !line.is_empty() && !line.ends_with(' ') {
+                line.push(' ');
+            }
+        } else {
+            line.push(character);
+        }
+        if line.chars().count() >= MONITOR_LINE_MAX_CHARS {
+            break;
+        }
+    }
+    line.trim_end().to_string()
 }
 
 pub trait GamingHealthSource: Send + Sync {

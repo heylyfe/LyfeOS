@@ -2,6 +2,7 @@ mod adapters;
 mod connectivity;
 mod dns;
 mod gaming;
+mod history;
 mod performance;
 
 use windows::core::Error;
@@ -13,6 +14,7 @@ use crate::{
 use performance::PerformanceCounters;
 
 pub use gaming::WindowsPingProbe;
+pub(crate) use history::replace_file;
 
 pub struct WindowsDiagnostics {
     dns_query: String,

@@ -1,13 +1,26 @@
 use std::env;
 use std::net::IpAddr;
+use std::path::PathBuf;
 use std::time::Duration;
+
+#[cfg(windows)]
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[cfg(windows)]
+use network_diagnostics::{HealthHistory, HistoryLimits};
 
 use network_diagnostics::{
     FakeClock, FakePingProbe, GamingHealthSnapshot, GamingHealthState, GamingPingConfig,
     GamingPingMonitor, ProbeOutcome, ProbeTarget, PublicDnsProvider,
 };
 
-const USAGE: &str = "usage:\n  gaming-ping --fake good|unstable|bad\n  gaming-ping --live --target IPV4_OR_HOSTNAME [--count 1..150]\n  gaming-ping --live --gateway ADAPTER_ID [--count 1..150]\n  gaming-ping --live --public-dns cloudflare|google|quad9 [--count 1..150]";
+const USAGE: &str = concat!(
+    "usage:\n",
+    "  gaming-ping --fake good|unstable|bad\n",
+    "  gaming-ping --live --target IPV4_OR_HOSTNAME [--count 1..150] [--history-file PATH]\n",
+    "  gaming-ping --live --gateway ADAPTER_ID [--count 1..150] [--history-file PATH]\n",
+    "  gaming-ping --live --public-dns cloudflare|google|quad9 [--count 1..150] [--history-file PATH]"
+);
 
 fn main() {
     if let Err(error) = run() {
@@ -25,8 +38,8 @@ fn run() -> Result<(), String> {
         .first()
         .is_some_and(|argument| argument == "--live")
     {
-        let (target, count) = parse_live_target(&arguments[1..])?;
-        return run_live(target, count);
+        let (target, count, history_file) = parse_live_target(&arguments[1..])?;
+        return run_live(target, count, history_file);
     }
     Err("expected an explicit fake scenario or live target".to_string())
 }
@@ -82,9 +95,12 @@ fn alternating_replies(first: u64, second: u64) -> Vec<ProbeOutcome> {
         .collect()
 }
 
-fn parse_live_target(arguments: &[String]) -> Result<(ProbeTarget, usize), String> {
+fn parse_live_target(
+    arguments: &[String],
+) -> Result<(ProbeTarget, usize, Option<PathBuf>), String> {
     let mut target = None;
     let mut count = 10_usize;
+    let mut history_file = None;
     let mut index = 0;
     while index < arguments.len() {
         match arguments[index].as_str() {
@@ -115,6 +131,14 @@ fn parse_live_target(arguments: &[String]) -> Result<(ProbeTarget, usize), Strin
                 set_target(&mut target, ProbeTarget::public_dns(provider))?;
                 index += 2;
             }
+            "--history-file" => {
+                if history_file.is_some() {
+                    return Err("--history-file may only be supplied once".to_string());
+                }
+                let value = required_value(arguments, index, "--history-file")?;
+                history_file = Some(PathBuf::from(value));
+                index += 2;
+            }
             "--count" => {
                 let value = required_value(arguments, index, "--count")?;
                 count = value
@@ -129,7 +153,7 @@ fn parse_live_target(arguments: &[String]) -> Result<(ProbeTarget, usize), Strin
     }
     let target = target.ok_or_else(|| "live mode requires exactly one target".to_string())?;
     target.validate().map_err(|error| error.to_string())?;
-    Ok((target, count))
+    Ok((target, count, history_file))
 }
 
 fn required_value<'a>(
@@ -152,7 +176,11 @@ fn set_target(target: &mut Option<ProbeTarget>, value: ProbeTarget) -> Result<()
 }
 
 #[cfg(windows)]
-fn run_live(target: ProbeTarget, count: usize) -> Result<(), String> {
+fn run_live(
+    target: ProbeTarget,
+    count: usize,
+    history_file: Option<PathBuf>,
+) -> Result<(), String> {
     use network_diagnostics::{MonotonicClock, WindowsPingProbe};
 
     println!("mode=live; only the explicitly selected target will be probed");
@@ -164,21 +192,47 @@ fn run_live(target: ProbeTarget, count: usize) -> Result<(), String> {
         MonotonicClock::default(),
     )
     .map_err(|error| error.to_string())?;
-    run_polls(&mut monitor, count)
+    let history = history_file
+        .map(|path| HealthHistory::open(path, HistoryLimits::default()))
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    run_polls(&mut monitor, count, history)
 }
 
 #[cfg(not(windows))]
-fn run_live(_target: ProbeTarget, _count: usize) -> Result<(), String> {
+fn run_live(
+    _target: ProbeTarget,
+    _count: usize,
+    _history_file: Option<PathBuf>,
+) -> Result<(), String> {
     Err("the live gaming probe backend is available only on Windows; use --fake for synthetic tests".to_string())
 }
 
 #[cfg(windows)]
-fn run_polls(monitor: &mut GamingPingMonitor, count: usize) -> Result<(), String> {
+fn run_polls(
+    monitor: &mut GamingPingMonitor,
+    count: usize,
+    mut history: Option<HealthHistory>,
+) -> Result<(), String> {
     let mut completed = 0;
     while completed < count {
         if let Some(snapshot) = monitor.poll().map_err(|error| error.to_string())? {
             completed += 1;
             print_snapshot(&snapshot);
+            if let Some(history) = history.as_mut() {
+                let recorded_at = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_err(|error| error.to_string())?;
+                let recorded_at = i64::try_from(recorded_at.as_secs())
+                    .map_err(|_| "wall-clock timestamp exceeds i64 seconds".to_string())?;
+                let appended = history
+                    .append_snapshot(&snapshot, recorded_at)
+                    .map_err(|error| error.to_string())?;
+                println!(
+                    "history=retained={} removed={} rewritten={} bytes={}",
+                    appended.retained, appended.removed, appended.rewritten, appended.bytes
+                );
+            }
         } else {
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -215,6 +269,7 @@ fn print_snapshot(snapshot: &GamingHealthSnapshot) {
         optional_ratio(snapshot.error_ratio)
     );
     println!("reason={}", snapshot.reason);
+    println!("monitor={}", snapshot.monitor_line());
     if let Some(error) = &snapshot.last_error {
         println!("last_error={error}");
     }

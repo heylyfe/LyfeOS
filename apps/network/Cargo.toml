@@ -7,6 +7,10 @@ publish = false
 [lib]
 path = "src/lib.rs"
 
+[[bin]]
+name = "network-history"
+path = "src/bin/network-history.rs"
+
 [[example]]
 name = "inspect"
 path = "examples/inspect.rs"
@@ -30,6 +34,7 @@ windows = { version = "0.58.0", features = [
     "Win32_NetworkManagement_Ndis",
     "Win32_Networking_NetworkListManager",
     "Win32_Networking_WinSock",
+    "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Performance",
 ] }
