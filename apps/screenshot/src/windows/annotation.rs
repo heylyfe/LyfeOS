@@ -2,7 +2,7 @@ use super::capture::cursor_position;
 use super::icon::handle as icon_handle;
 use super::wide;
 use crate::theme::ScreenshotColors;
-use crate::{Annotation, AnnotationDocument, Point, Rect};
+use crate::{Annotation, AnnotationDocument, AnnotationError, Point, Rect, MAX_PEN_POINTS};
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicPtr, Ordering};
@@ -39,6 +39,7 @@ static ACTIVE_INPUT: AtomicPtr<TextInput> = AtomicPtr::new(null_mut());
 enum Tool {
     Arrow,
     Outline,
+    Pen,
     Text,
     Blur,
     Redact,
@@ -49,17 +50,19 @@ impl Tool {
         match self {
             Self::Arrow => "Arrow",
             Self::Outline => "Box",
+            Self::Pen => "Pen",
             Self::Text => "Text",
-            Self::Blur => "Blur",
+            Self::Blur => "Blur out",
             Self::Redact => "Redact",
         }
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Drag {
     start: Point,
     current: Point,
+    pen_points: Vec<Point>,
 }
 
 pub struct AnnotationEditor {
@@ -158,6 +161,7 @@ impl AnnotationEditor {
                     key if key == VK_RETURN as u32 => self.notify_host(WM_ANNOTATION_COMMIT),
                     key if key == u32::from(b'A') => self.set_tool(Tool::Arrow),
                     key if key == u32::from(b'B') => self.set_tool(Tool::Outline),
+                    key if key == u32::from(b'P') => self.set_tool(Tool::Pen),
                     key if key == u32::from(b'T') => self.set_tool(Tool::Text),
                     key if key == u32::from(b'L') => self.set_tool(Tool::Blur),
                     key if key == u32::from(b'R') => self.set_tool(Tool::Redact),
@@ -183,6 +187,7 @@ impl AnnotationEditor {
                     self.drag = Some(Drag {
                         start: point,
                         current: point,
+                        pen_points: vec![point],
                     });
                     unsafe {
                         SetCapture(self.hwnd);
@@ -194,6 +199,12 @@ impl AnnotationEditor {
                 let point = self.image_point(lparam);
                 if let Some(drag) = self.drag.as_mut() {
                     drag.current = point;
+                    if self.tool == Tool::Pen
+                        && drag.pen_points.last() != Some(&point)
+                        && drag.pen_points.len() < MAX_PEN_POINTS
+                    {
+                        drag.pen_points.push(point);
+                    }
                     self.repaint();
                 }
                 Some(0)
@@ -203,8 +214,13 @@ impl AnnotationEditor {
                     unsafe {
                         ReleaseCapture();
                     }
+                    let pen_truncated = self.tool == Tool::Pen
+                        && drag.pen_points.len() == MAX_PEN_POINTS
+                        && drag.pen_points.last() != Some(&drag.current);
                     let annotation = self.annotation_for_drag(drag);
-                    if let Some(annotation) = annotation {
+                    if pen_truncated {
+                        self.status = AnnotationError::InvalidPen.to_string();
+                    } else if let Some(annotation) = annotation {
                         self.add(annotation);
                     }
                     self.repaint();
@@ -247,6 +263,14 @@ impl AnnotationEditor {
                 end: drag.current,
             }),
             Tool::Outline => Some(Annotation::Outline(rect)),
+            Tool::Pen => {
+                let mut points = drag.pen_points;
+                if points.last() != Some(&drag.current) && points.len() < MAX_PEN_POINTS {
+                    points.push(drag.current);
+                }
+                (points.len() >= 2 && points.last() == Some(&drag.current))
+                    .then_some(Annotation::Pen(points))
+            }
             Tool::Blur => Some(Annotation::Blur(rect)),
             Tool::Redact => Some(Annotation::Redact(rect)),
             _ => None,
@@ -296,7 +320,7 @@ impl AnnotationEditor {
             SetBkMode(dc, TRANSPARENT as i32);
         }
         let instructions = wide(&format!(
-            "{} · B box · A arrow · T text · L blur · R redact · Ctrl+Z undo · Enter copy · Esc cancel\n{}",
+            "{} · B box · A arrow · P pen · T text · L blur out · R redact · Ctrl+Z undo · Enter copy · Esc cancel\n{}",
             self.tool.label(),
             self.status
         ));
@@ -316,7 +340,7 @@ impl AnnotationEditor {
             );
         }
         let mut document = self.document.clone();
-        if let Some(drag) = self.drag {
+        if let Some(drag) = self.drag.clone() {
             if let Some(annotation) = self.annotation_for_drag(drag) {
                 let _ = document.add(annotation);
             }

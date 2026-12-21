@@ -1,8 +1,8 @@
 # Screenshot owner test — Marie's Windows 11 PC
 
-**Nothing in this Screenshot change ran on Windows.** Linux tests and compile-only MSVC checks do not establish Windows behavior. No hotkey, capture, clipboard paste, OCR recognition, history shortcut, idle-resource, or latency result has been measured on a physical Windows PC. The steps below are acceptance tests, not reported results.
+**Nothing in this Screenshot change ran on Windows.** Linux tests and compile-only MSVC checks do not establish Windows behavior. No hotkey, capture, clipboard paste, annotation input, vault export/link resolution, OCR recognition, history shortcut, idle-resource, or latency result has been measured on a physical Windows PC. The steps below are acceptance tests, not reported results.
 
-Tester: Marie. Build: history/OCR follow-up branch `vibe/screenshot-history-ocr-baad06` (the initial capture shipped in merged PR #85). Record Windows build, GPU driver, display/DPI layout, Screenshot commit, and installed OCR languages. Do not test on a work device or game where capture tools are forbidden.
+Tester: Marie. Build: annotation/vault follow-up branch `vibe/screenshot-annotate-vault-baad06` (initial capture shipped in PR #85; history/OCR in PR #89). Record Windows build, GPU driver, display/DPI layout, Screenshot commit, and installed OCR languages. Do not test on a work device or game where capture tools are forbidden.
 
 ## 1. Build and start
 
@@ -16,7 +16,7 @@ Tester: Marie. Build: history/OCR follow-up branch `vibe/screenshot-history-ocr-
    ```
 
 3. Confirm one host starts, no admin prompt appears, no browser/network prompt appears, and no recorder starts.
-4. If Print Screen is owned by another application, close that owner or run `screenshot.exe config set screenshot.hotkey Ctrl+Alt+S`, then restart Screenshot. Ctrl+Alt+R and Ctrl+Alt+T are fixed and cannot be assigned as the capture hotkey.
+4. If Print Screen is owned by another application, close that owner or run `screenshot.exe config set screenshot.hotkey Ctrl+Alt+S`, then restart Screenshot. Ctrl+Alt+R, Ctrl+Alt+T, and Ctrl+Alt+N are fixed and cannot be assigned as the capture hotkey.
 
 Expected: clear conflict/error text rather than silent failure. Actual: ______.
 
@@ -78,7 +78,27 @@ Expected: files only with auto-save, including successful OCR source captures; r
 
 Expected: installed-language local OCR, correct Unicode/newlines, large-image scaling, no cloud/Python/model download, no-text/no-language/error leaves the clipboard unchanged, and locked clipboard retries then fails clearly. Recognition accuracy is not guaranteed and must be recorded honestly. Actual languages, samples, errors, and accuracy: ______.
 
-## 8. Protected content, game, and idle behavior
+## 8. Optional screenshot-then-annotate step
+
+1. With `screenshot.annotate` false, press Print Screen, drag, and release without Ctrl. Confirm there is no editor and an immediate paste works.
+2. Repeat but hold Ctrl while releasing. Confirm the small editor opens. Use **A** and drag an arrow, **B** and drag a box, **L** and drag a blur-out region, and **P** to draw a freehand pen stroke. Use Ctrl+Z once and confirm only the last operation is removed.
+3. Press Enter. Confirm the editor closes and an immediate paste into Paint contains the arrow, box, blur-out, and remaining pen pixels. There must be no second confirmation dialog.
+4. Open the editor again and press Escape. Confirm the previous clipboard is unchanged. Enable `screenshot.annotate`, restart, and confirm every capture now opens the editor; disable it again for instant capture.
+5. Repeat pen and box input at 100% and 150%/200% DPI. Check that marks land under the pointer and the exported image keeps its original dimensions.
+
+Expected: annotation is opt-in, all four requested tools render before copy, undo/cancel are safe, and mixed-DPI input is aligned. Actual: ______.
+
+## 9. Send to Notepad vault
+
+1. Create a disposable vault folder with a note at its root. Set an absolute path with `screenshot.exe config set screenshot.notepad_vault "C:\path\to\disposable-vault"` and restart Screenshot. Also verify relative, UNC, and traversal paths are rejected without creating files.
+2. Press **Ctrl+Alt+N**, drag a region, and release. Confirm exactly one timestamped PNG appears in the vault's `Attachments/` folder and the clipboard contains `![](/Attachments/…)`, not an image. Paste the link into the root note and confirm it resolves in Notepad or the permitted Markdown viewer.
+3. Repeat the same export. Confirm a numeric suffix creates a second file and the first file's hash/content is unchanged. Confirm no `.md` note is created and Notepad is not launched by Screenshot.
+4. Hold the clipboard lock and export again. After bounded retries, confirm a clear error includes the saved attachment path, the PNG still exists, and the previous clipboard is unchanged. Release the lock and verify a later export succeeds.
+5. Clear `screenshot.notepad_vault` to empty and, only if safe, repeat once to confirm the default `%USERPROFILE%\Documents\LyfeOS Notes\Attachments` location. Remove only the disposable attachments afterward.
+
+Expected: save-then-copy order, vault-absolute Markdown, create-new collision handling, custom/default roots, no note/process/network, and no deletion on clipboard failure. Actual: ______.
+
+## 10. Protected content, game, and idle behavior
 
 1. Open a DRM/protected video or window. Capture it and confirm protected content remains black as Windows presents it. Do not attempt any bypass.
 2. With permission, open a fullscreen game with anti-cheat. Leave anti-cheat untouched; do not inject, hook, or change its files/settings. Test only if the game's rules explicitly allow external capture.
@@ -87,12 +107,12 @@ Expected: installed-language local OCR, correct Unicode/newlines, large-image sc
 
 Expected: no protection bypass, no anti-cheat interference, near-zero idle CPU and bounded memory, reduced-motion respected. Actual: ______. If any game/anti-cheat warning occurs, stop testing and report it; do not try to evade it.
 
-## 9. Settings, startup, and rollback
+## 11. Settings, startup, and rollback
 
-1. Change hotkey, default mode, save folder, auto-save, sound, notification, and annotate settings through the existing Settings UI/CLI. Restart and verify each value persists per user.
-2. Try dangerous/conflicting hotkeys and Ctrl+Alt+R/Ctrl+Alt+T as the configurable capture hotkey; confirm validation rejects them.
+1. Change hotkey, default mode, save folder, auto-save, sound, notification, annotate, and notepad_vault settings through the existing Settings UI/CLI. Restart and verify each value persists per user.
+2. Try dangerous/conflicting hotkeys and Ctrl+Alt+R/Ctrl+Alt+T/Ctrl+Alt+N as the configurable capture hotkey; confirm validation rejects them.
 3. Enable autostart only through Setup's opt-in feature. Sign out/in and confirm one host starts under HKCU without admin.
-4. Disable startup and uninstall through Setup. Remove local Settings/auto-save files separately if desired. Confirm capture/hotkeys stop and no history files remain.
+4. Disable startup and uninstall through Setup. Remove local Settings, auto-save files, and explicitly exported vault attachments separately if desired. Confirm capture/hotkeys stop and no history files remain.
 
 Expected: reversible per-user behavior and no direct HKCU write by Screenshot. Actual: ______.
 

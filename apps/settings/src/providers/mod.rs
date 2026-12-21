@@ -23,8 +23,8 @@ pub use pill::{
 pub use screenshot::{
     normalize_screenshot_hotkey, normalize_screenshot_save_folder, screenshot_config_from_values,
     screenshot_values, ScreenshotSettingsProvider, SCREENSHOT_ANNOTATE, SCREENSHOT_AUTO_SAVE,
-    SCREENSHOT_DEFAULT_MODE, SCREENSHOT_HOTKEY, SCREENSHOT_NOTIFICATION, SCREENSHOT_SAVE_FOLDER,
-    SCREENSHOT_SOUND,
+    SCREENSHOT_DEFAULT_MODE, SCREENSHOT_HOTKEY, SCREENSHOT_NOTEPAD_VAULT, SCREENSHOT_NOTIFICATION,
+    SCREENSHOT_SAVE_FOLDER, SCREENSHOT_SOUND,
 };
 pub use theme::{
     effective_reduced_motion, theme_background, ReducedMotionSettingsProvider, ResolvedTheme,

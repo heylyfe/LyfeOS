@@ -26,6 +26,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 pub const WM_SELECTION_MOUSE: u32 = WM_APP + 0x51;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureDestination {
+    Image,
+    Ocr,
+    Vault,
+}
+
 static ACTIVE: AtomicPtr<OverlayGroup> = AtomicPtr::new(null_mut());
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,7 +59,7 @@ pub struct OverlayGroup {
     host: HWND,
     windows: Vec<OverlayWindow>,
     capturing: bool,
-    ocr_mode: bool,
+    destination: CaptureDestination,
 }
 
 impl Default for OverlayGroup {
@@ -61,7 +68,7 @@ impl Default for OverlayGroup {
             host: null_mut(),
             windows: Vec::new(),
             capturing: false,
-            ocr_mode: false,
+            destination: CaptureDestination::Image,
         }
     }
 }
@@ -71,11 +78,11 @@ impl OverlayGroup {
         &mut self,
         host: HWND,
         desktop: &DesktopFrame,
-        ocr_mode: bool,
+        destination: CaptureDestination,
     ) -> std::io::Result<()> {
         self.hide();
         self.host = host;
-        self.ocr_mode = ocr_mode;
+        self.destination = destination;
         ACTIVE.store(self, Ordering::SeqCst);
         let result = (|| {
             for (index, monitor) in desktop.monitors.iter().enumerate() {
@@ -107,7 +114,7 @@ impl OverlayGroup {
                     monitor.bounds,
                     selection,
                     cursor,
-                    self.ocr_mode,
+                    self.destination,
                 )
             } {
                 eprintln!("Screenshot overlay: {error}");
@@ -244,7 +251,7 @@ unsafe fn paint_window(
     monitor: Rect,
     selection: Option<Rect>,
     cursor: Point,
-    ocr_mode: bool,
+    destination: CaptureDestination,
 ) -> std::io::Result<()> {
     let local = Rect::new(
         monitor.left - desktop.bounds.left,
@@ -345,24 +352,21 @@ unsafe fn paint_window(
             );
         }
         let scale = dpi as f32 / 96.0;
-        let readout_width = (300.0 * scale) as i32;
+        let readout_width = (360.0 * scale) as i32;
         let readout_height = (52.0 * scale) as i32;
         let x = (local.left + thickness + 8).clamp(0, (width - readout_width).max(0));
         let y = (local.top - readout_height - 8).clamp(0, (height - readout_height).max(0));
         let readout = Rect::new(x, y, x + readout_width, y + readout_height);
-        let text = if ocr_mode {
-            wide(&format!(
-                "{} × {}\nOCR text · release to copy · Esc cancel",
-                selection.width(),
-                selection.height()
-            ))
-        } else {
-            wide(&format!(
-                "{} × {}\nEsc cancel · F monitor · A window · 1-9 monitor",
-                selection.width(),
-                selection.height()
-            ))
+        let instructions = match destination {
+            CaptureDestination::Image => "Esc cancel · F monitor · A window · 1-9 monitor",
+            CaptureDestination::Ocr => "OCR text · release to copy · Esc cancel",
+            CaptureDestination::Vault => "Notepad · release to save link · Esc cancel",
         };
+        let text = wide(&format!(
+            "{} × {}\n{instructions}",
+            selection.width(),
+            selection.height()
+        ));
         let mut draw_rect = raw_rect(readout);
         unsafe {
             FillRect(memory, &draw_rect, paper_brush);

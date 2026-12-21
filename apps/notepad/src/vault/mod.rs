@@ -43,6 +43,7 @@ pub enum VaultError {
     NotFound(String),
     AlreadyExists(String),
     InvalidPath(String),
+    InvalidImage(String),
     Conflict(String),
     Serialize(String),
 }
@@ -54,6 +55,7 @@ impl fmt::Display for VaultError {
             Self::NotFound(p) => write!(f, "not found: {p}"),
             Self::AlreadyExists(p) => write!(f, "already exists: {p}"),
             Self::InvalidPath(p) => write!(f, "invalid vault path: {p}"),
+            Self::InvalidImage(m) => write!(f, "invalid image: {m}"),
             Self::Conflict(m) => write!(f, "conflict: {m}"),
             Self::Serialize(m) => write!(f, "index serialization error: {m}"),
         }

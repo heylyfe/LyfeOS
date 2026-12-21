@@ -1,9 +1,9 @@
 mod common;
 
 use screenshot::{
-    CaptureError, ClipboardError, CommitOutcome, FakeCapture, FakeClipboard, Point, RetryPolicy,
-    ScreenshotConfig, ScreenshotSession, SelectionError, SelectionMode, SelectionState,
-    SessionError,
+    Annotation, CaptureError, ClipboardError, CommitOutcome, FakeCapture, FakeClipboard, Point,
+    RetryPolicy, ScreenshotConfig, ScreenshotSession, SelectionError, SelectionMode,
+    SelectionState, SessionError,
 };
 use std::time::Duration;
 
@@ -226,12 +226,21 @@ fn annotation_is_opt_in_and_finishes_through_the_same_copy_path() {
     let mut session = make_session(config.clone());
     session.begin(Point::new(0, 0)).unwrap();
     session.drag(Point::new(20, 20)).unwrap();
-    let CommitOutcome::Annotate(document) = session.commit_at_with(0, &mut no_sleep).unwrap()
+    let CommitOutcome::Annotate(mut document) = session.commit_at_with(0, &mut no_sleep).unwrap()
     else {
         panic!("expected annotation");
     };
     assert!(session.clipboard_backend().writes.is_empty());
+    let original = document.frame().to_rgba();
+    document
+        .add(Annotation::Pen(vec![
+            Point::new(1, 1),
+            Point::new(5, 5),
+            Point::new(8, 2),
+        ]))
+        .unwrap();
     let payload = document.into_payload().unwrap();
+    assert_ne!(payload.frame().to_rgba(), original);
     let copied = screenshot::complete_copy(
         session.clipboard_backend_mut(),
         &payload,
@@ -243,6 +252,20 @@ fn annotation_is_opt_in_and_finishes_through_the_same_copy_path() {
     .unwrap();
     assert_eq!(copied.clipboard_attempts, 1);
     assert_eq!(session.clipboard_backend().writes.len(), 1);
+}
+
+#[test]
+fn vault_commit_returns_the_cropped_frame_without_touching_the_clipboard() {
+    let mut session = make_session(ScreenshotConfig::default());
+    session.begin(Point::new(10, 10)).unwrap();
+    session.drag(Point::new(20, 30)).unwrap();
+    let CommitOutcome::Vault(frame) = session.commit_vault().unwrap() else {
+        panic!("expected a vault frame");
+    };
+    assert_eq!((frame.width(), frame.height()), (10, 20));
+    assert!(session.clipboard_backend().writes.is_empty());
+    assert!(session.clipboard_backend().texts.is_empty());
+    assert_eq!(session.selection().state(), &SelectionState::Idle);
 }
 
 #[test]

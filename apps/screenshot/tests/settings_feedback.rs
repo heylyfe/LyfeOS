@@ -10,7 +10,7 @@ use screenshot::{
 };
 use settings::{
     SettingValue, SCREENSHOT_AUTO_SAVE, SCREENSHOT_DEFAULT_MODE, SCREENSHOT_HOTKEY,
-    SCREENSHOT_NOTIFICATION, SCREENSHOT_SOUND,
+    SCREENSHOT_NOTEPAD_VAULT, SCREENSHOT_NOTIFICATION, SCREENSHOT_SOUND,
 };
 
 const NOW: Now = Now {
@@ -97,6 +97,26 @@ fn text_toast_reports_characters_and_history_warnings() {
 }
 
 #[test]
+fn vault_toast_contains_the_markdown_link_and_history_warning() {
+    let mut feedback = feedback(&ScreenshotConfig::default());
+    feedback
+        .vault_link_copied(
+            "![](/Attachments/screenshot.png)",
+            Some("history was not updated"),
+            NOW,
+        )
+        .unwrap();
+    let backend = feedback.notifier().backend();
+    assert_eq!(backend.shown[0].1.title, "Notepad link copied; warning");
+    assert_eq!(backend.shown[0].1.severity, Severity::Warning);
+    assert!(backend.shown[0]
+        .1
+        .body
+        .contains("![](/Attachments/screenshot.png)"));
+    assert!(backend.shown[0].1.body.contains("history was not updated"));
+}
+
+#[test]
 fn image_toast_reports_a_history_warning_without_changing_the_copy() {
     let mut image = copied(None);
     image.history_error = Some("history was not updated".to_owned());
@@ -146,12 +166,23 @@ fn settings_load_defaults_and_persist_through_the_shared_store() {
     write_setting(&path, SCREENSHOT_AUTO_SAVE, SettingValue::Bool(true)).unwrap();
     write_setting(&path, SCREENSHOT_SOUND, SettingValue::Bool(false)).unwrap();
     write_setting(&path, SCREENSHOT_NOTIFICATION, SettingValue::Bool(false)).unwrap();
+    let vault = directory.path().join("vault");
+    write_setting(
+        &path,
+        SCREENSHOT_NOTEPAD_VAULT,
+        SettingValue::from(vault.to_string_lossy().to_string()),
+    )
+    .unwrap();
     let loaded = load_settings_from(&path).unwrap();
     assert_eq!(loaded.screenshot.hotkey.to_string(), "Ctrl+Alt+S");
     assert_eq!(loaded.screenshot.default_mode.as_str(), "monitor");
     assert!(loaded.screenshot.auto_save);
     assert!(!loaded.screenshot.sound);
     assert!(!loaded.screenshot.notification);
+    assert_eq!(
+        loaded.screenshot.notepad_vault,
+        vault.to_string_lossy().to_string()
+    );
 }
 
 #[test]
@@ -178,6 +209,7 @@ fn config_command_values_are_validated_and_read_back() {
     );
     assert!(parse_setting_value(SCREENSHOT_HOTKEY, "Alt+F4").is_err());
     assert!(parse_setting_value(SCREENSHOT_AUTO_SAVE, "yes").is_err());
+    assert!(parse_setting_value(SCREENSHOT_NOTEPAD_VAULT, "relative/vault").is_err());
     assert!(parse_setting_value("screenshot.unknown", "true").is_err());
 
     let directory = common::TempDir::new();

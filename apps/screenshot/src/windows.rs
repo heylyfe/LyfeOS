@@ -13,10 +13,11 @@ use clipboard::WindowsClipboard;
 use notifications_core::windows::{ToastBackend, WindowsPresence, DEFAULT_AUMID};
 use notifications_core::{FixedActivity, Now, PolicyState, Thumbnail};
 use ocr::WindowsOcr;
-use overlay::{MouseEvent, MouseKind, OverlayGroup, WM_SELECTION_MOUSE};
+use overlay::{CaptureDestination, MouseEvent, MouseKind, OverlayGroup, WM_SELECTION_MOUSE};
 use screenshot_config::{CaptureMode, Modifiers};
 use std::error::Error;
 use std::mem::{size_of, zeroed};
+use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicPtr, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -42,10 +43,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::{
-    complete_copy, copy_text, default_save_folder, load_settings, monitor_at, save_frame_png,
-    write_with_retry, CaptureHistory, CommitOutcome, CopiedImage, Feedback, Frame, LoadedSettings,
-    OcrBackend, Point, Rect, RetryPolicy, ScreenshotSession, SelectionError, SelectionMode,
-    SelectionState, SessionError,
+    complete_copy, copy_text, default_notepad_vault, default_save_folder, load_settings,
+    monitor_at, save_frame_png, send_frame_to_vault, write_with_retry, CaptureHistory,
+    CommitOutcome, CopiedImage, Feedback, Frame, LoadedSettings, OcrBackend, Point, Rect,
+    RetryPolicy, ScreenshotSession, SelectionError, SelectionMode, SelectionState, SessionError,
 };
 
 const ID_CAPTURE: i32 = 1;
@@ -59,6 +60,7 @@ const ID_HISTORY: i32 = 8;
 const ID_OCR: i32 = 9;
 const ID_MONITOR_FIRST: i32 = 10;
 const ID_MONITOR_LAST: i32 = 18;
+const ID_VAULT: i32 = 19;
 
 static APP: AtomicPtr<WindowsApp> = AtomicPtr::new(null_mut());
 
@@ -72,7 +74,7 @@ struct WindowsApp {
     feedback: Option<Feedback<ToastBackend>>,
     selection_hotkeys: Vec<i32>,
     history: CaptureHistory,
-    ocr_mode: bool,
+    destination: CaptureDestination,
 }
 
 impl WindowsApp {
@@ -96,7 +98,7 @@ impl WindowsApp {
             feedback,
             selection_hotkeys: Vec::new(),
             history: CaptureHistory::default(),
-            ocr_mode: false,
+            destination: CaptureDestination::Image,
         }
     }
 
@@ -133,6 +135,12 @@ impl WindowsApp {
                 u32::from(b'T'),
                 "Ctrl+Alt+T OCR",
             ),
+            (
+                ID_VAULT,
+                MOD_NOREPEAT | MOD_CONTROL | MOD_ALT,
+                u32::from(b'N'),
+                "Ctrl+Alt+N Notepad vault",
+            ),
         ];
         for (id, modifiers, key, label) in hotkeys {
             if unsafe { RegisterHotKey(self.hwnd, id, modifiers, key) } == 0 {
@@ -147,7 +155,7 @@ impl WindowsApp {
     }
 
     fn unregister_global_hotkeys(&self) {
-        for id in [ID_CAPTURE, ID_HISTORY, ID_OCR] {
+        for id in [ID_CAPTURE, ID_HISTORY, ID_OCR, ID_VAULT] {
             unsafe {
                 UnregisterHotKey(self.hwnd, id);
             }
@@ -194,7 +202,7 @@ impl WindowsApp {
         }
     }
 
-    fn begin_selection(&mut self, ocr_mode: bool) {
+    fn begin_selection(&mut self, destination: CaptureDestination) {
         if self.annotation.is_some() {
             return;
         }
@@ -212,7 +220,7 @@ impl WindowsApp {
             self.report_error(&error.to_string());
             return;
         }
-        self.ocr_mode = ocr_mode;
+        self.destination = destination;
         let immediate = self.settings.screenshot.default_mode != CaptureMode::Region;
         self.session = Some(session);
         if immediate {
@@ -230,7 +238,7 @@ impl WindowsApp {
             .and_then(|session| session.desktop())
             .expect("selection has a desktop")
             .clone();
-        if let Err(error) = self.overlays.show(self.hwnd, &desktop, self.ocr_mode) {
+        if let Err(error) = self.overlays.show(self.hwnd, &desktop, self.destination) {
             self.finish_selection();
             self.report_error(&error.to_string());
             return;
@@ -246,20 +254,20 @@ impl WindowsApp {
         self.overlays.hide();
         self.unregister_selection_hotkeys();
         self.session = None;
-        self.ocr_mode = false;
+        self.destination = CaptureDestination::Image;
     }
 
     fn commit_selection(&mut self, annotate: bool) {
+        let destination = self.destination;
         let result = {
             let Some(session) = self.session.as_mut() else {
                 return;
             };
-            if self.ocr_mode {
-                session.commit_ocr()
-            } else if annotate {
-                session.commit_annotation()
-            } else {
-                session.commit()
+            match destination {
+                CaptureDestination::Image if annotate => session.commit_annotation(),
+                CaptureDestination::Image => session.commit(),
+                CaptureDestination::Ocr => session.commit_ocr(),
+                CaptureDestination::Vault => session.commit_vault(),
             }
         };
         match result {
@@ -270,6 +278,10 @@ impl WindowsApp {
             Ok(CommitOutcome::Ocr(frame)) => {
                 self.finish_selection();
                 self.copy_text(frame);
+            }
+            Ok(CommitOutcome::Vault(frame)) => {
+                self.finish_selection();
+                self.send_vault(frame);
             }
             Ok(CommitOutcome::Annotate(document)) => {
                 self.finish_selection();
@@ -290,9 +302,10 @@ impl WindowsApp {
 
     fn handle_hotkey(&mut self, id: i32) {
         match id {
-            ID_CAPTURE => self.begin_selection(false),
+            ID_CAPTURE => self.begin_selection(CaptureDestination::Image),
             ID_HISTORY => self.recopy_previous(),
-            ID_OCR => self.begin_selection(true),
+            ID_OCR => self.begin_selection(CaptureDestination::Ocr),
+            ID_VAULT => self.begin_selection(CaptureDestination::Vault),
             ID_CANCEL => self.cancel_selection(),
             ID_COMMIT => self.commit_selection(false),
             ID_MONITOR => {
@@ -481,6 +494,43 @@ impl WindowsApp {
                     if let Err(error) =
                         feedback.text_copied(copied.text.chars().count(), warning.as_deref(), now())
                     {
+                        eprintln!("Screenshot notification: {error}");
+                    }
+                }
+            }
+            Err(error) => self.report_error(&error.to_string()),
+        }
+    }
+
+    fn send_vault(&mut self, frame: Frame) {
+        let root = if self.settings.screenshot.notepad_vault.is_empty() {
+            default_notepad_vault()
+        } else {
+            PathBuf::from(&self.settings.screenshot.notepad_vault)
+        };
+        let result = (|| -> Result<_, Box<dyn Error>> {
+            Ok(send_frame_to_vault(
+                self.clipboard.as_mut().expect("clipboard is initialized"),
+                &frame,
+                &root,
+                unix_time_ms()?,
+                RetryPolicy::default(),
+                &mut |duration| std::thread::sleep(duration),
+            )?)
+        })();
+        match result {
+            Ok(copied) => {
+                let warning = self
+                    .history
+                    .push_frame(&frame)
+                    .err()
+                    .map(|error| format!("history was not updated: {error}"));
+                if let Some(feedback) = self.feedback.as_mut() {
+                    if let Err(error) = feedback.vault_link_copied(
+                        &copied.attachment.markdown,
+                        warning.as_deref(),
+                        now(),
+                    ) {
                         eprintln!("Screenshot notification: {error}");
                     }
                 }

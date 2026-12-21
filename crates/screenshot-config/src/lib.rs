@@ -5,6 +5,7 @@ use std::str::FromStr;
 pub const CLIPBOARD_HOTKEY_CONFLICT: &str = "Ctrl+Alt+V";
 pub const HISTORY_HOTKEY: &str = "Ctrl+Alt+R";
 pub const OCR_HOTKEY: &str = "Ctrl+Alt+T";
+pub const NOTEPAD_VAULT_HOTKEY: &str = "Ctrl+Alt+N";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfigError {
@@ -143,6 +144,11 @@ impl Hotkey {
                 "Ctrl+Alt+T is reserved for copy-text OCR mode",
             ));
         }
+        if self.to_string() == NOTEPAD_VAULT_HOTKEY {
+            return Err(ConfigError::new(
+                "Ctrl+Alt+N is reserved for Notepad vault export",
+            ));
+        }
         Ok(())
     }
 
@@ -263,6 +269,7 @@ pub struct ScreenshotConfig {
     pub sound: bool,
     pub notification: bool,
     pub annotate: bool,
+    pub notepad_vault: String,
 }
 
 impl Default for ScreenshotConfig {
@@ -276,6 +283,7 @@ impl Default for ScreenshotConfig {
             sound: true,
             notification: true,
             annotate: false,
+            notepad_vault: String::new(),
         }
     }
 }
@@ -283,7 +291,8 @@ impl Default for ScreenshotConfig {
 impl ScreenshotConfig {
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.hotkey.validate()?;
-        validate_save_folder(&self.save_folder)
+        validate_save_folder(&self.save_folder)?;
+        validate_save_folder(&self.notepad_vault)
     }
 }
 

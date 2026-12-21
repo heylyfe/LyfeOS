@@ -24,6 +24,7 @@ pub enum CommitOutcome {
     Copied(CopiedImage),
     Annotate(AnnotationDocument),
     Ocr(Frame),
+    Vault(Frame),
 }
 
 #[derive(Debug)]
@@ -176,8 +177,16 @@ impl<C: CaptureBackend, B: ClipboardBackend> ScreenshotSession<C, B> {
     }
 
     pub fn commit_ocr(&mut self) -> Result<CommitOutcome, SessionError> {
+        self.commit_frame().map(CommitOutcome::Ocr)
+    }
+
+    pub fn commit_vault(&mut self) -> Result<CommitOutcome, SessionError> {
+        self.commit_frame().map(CommitOutcome::Vault)
+    }
+
+    fn commit_frame(&mut self) -> Result<Frame, SessionError> {
         let (desktop, region) = self.commit_desktop()?;
-        crop_region(&desktop, region).map(CommitOutcome::Ocr)
+        crop_region(&desktop, region)
     }
 
     pub fn commit_at_with(

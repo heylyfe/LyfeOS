@@ -13,6 +13,7 @@ fn defaults_are_clipboard_only_and_opt_in() {
     assert!(config.sound);
     assert!(config.notification);
     assert!(config.save_folder.is_empty());
+    assert!(config.notepad_vault.is_empty());
 }
 
 #[test]
@@ -49,6 +50,7 @@ fn rejects_dangerous_reserved_and_conflicting_hotkeys() {
         "Ctrl+Alt+V",
         "Ctrl+Alt+R",
         "Ctrl+Alt+T",
+        "Ctrl+Alt+N",
         "Shift+S",
         "S",
         "F12",

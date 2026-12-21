@@ -109,10 +109,15 @@ rebuilds from the files; it is never the source of truth.
   `Attachments/` folder, and inserts a relative Markdown link at the caret.
   Existing attachments are never overwritten; files outside the vault are
   rejected.
+- **Screenshot export:** Screenshot's Ctrl+Alt+N hotkey reuses the same
+  create-new attachment writer to save a full-size PNG in `Attachments/` and
+  copies a vault-absolute Markdown embed. It creates no note, launches no
+  process, and never overwrites an existing attachment.
 - **Clipboard Inbox:** the existing Clipboard `send-to-notepad <history-id>`
   command owns text and image export to `Documents\LyfeOS Notes\Inbox`.
   Notepad marks those results in quick switching and `refresh_inbox` indexes
-  external additions, edits and deletions. No second export command exists.
+  external additions, edits and deletions. It remains the only vault export
+  CLI command; Screenshot's hotkey is a separate attachment-only path.
 - Markdown live preview model: headings, lists, tasks, fenced code with syntax
   colors (dark/light), tables, inline bold/italic/code/links/tags.
 - **Safe by design**: never deletes or overwrites user files outside explicit

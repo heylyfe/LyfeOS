@@ -57,6 +57,14 @@ fn print_config(settings: &LoadedSettings) {
     println!("screenshot.sound={}", config.sound);
     println!("screenshot.notification={}", config.notification);
     println!("screenshot.annotate={}", config.annotate);
+    println!(
+        "screenshot.notepad_vault={}",
+        if config.notepad_vault.is_empty() {
+            "<Notepad default>"
+        } else {
+            &config.notepad_vault
+        }
+    );
     println!("notifications.enabled={}", settings.notifications.enabled);
 }
 

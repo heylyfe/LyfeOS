@@ -6,8 +6,8 @@ use screenshot_config::{validate_save_folder, CaptureMode, Hotkey, ScreenshotCon
 use settings::{
     register_providers, screenshot_config_from_values, FilePersistence, PerUserConfigBackend,
     Registry, SettingValue, SettingsStore, SCREENSHOT_ANNOTATE, SCREENSHOT_AUTO_SAVE,
-    SCREENSHOT_DEFAULT_MODE, SCREENSHOT_HOTKEY, SCREENSHOT_NOTIFICATION, SCREENSHOT_SAVE_FOLDER,
-    SCREENSHOT_SOUND,
+    SCREENSHOT_DEFAULT_MODE, SCREENSHOT_HOTKEY, SCREENSHOT_NOTEPAD_VAULT, SCREENSHOT_NOTIFICATION,
+    SCREENSHOT_SAVE_FOLDER, SCREENSHOT_SOUND,
 };
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -44,7 +44,7 @@ pub fn parse_setting_value(key: &str, value: &str) -> Result<SettingValue, Confi
         SCREENSHOT_DEFAULT_MODE => CaptureMode::from_str(value)
             .map(|mode| SettingValue::from(mode.as_str()))
             .map_err(|error| ConfigLoadError(error.message)),
-        SCREENSHOT_SAVE_FOLDER => validate_save_folder(value)
+        SCREENSHOT_SAVE_FOLDER | SCREENSHOT_NOTEPAD_VAULT => validate_save_folder(value)
             .map(|()| SettingValue::from(value))
             .map_err(|error| ConfigLoadError(error.message)),
         SCREENSHOT_AUTO_SAVE | SCREENSHOT_SOUND | SCREENSHOT_NOTIFICATION | SCREENSHOT_ANNOTATE => {

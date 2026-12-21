@@ -7,11 +7,13 @@ use std::fmt;
 
 pub const MAX_ANNOTATIONS: usize = 64;
 pub const MAX_TEXT_CHARS: usize = 256;
+pub const MAX_PEN_POINTS: usize = 4096;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Annotation {
     Arrow { start: Point, end: Point },
     Outline(Rect),
+    Pen(Vec<Point>),
     Text { at: Point, text: String },
     Blur(Rect),
     Redact(Rect),
@@ -80,6 +82,19 @@ impl AnnotationDocument {
                         3,
                     );
                 }
+                Annotation::Pen(points) => {
+                    for segment in points.windows(2) {
+                        draw_line(
+                            &mut pixels,
+                            self.frame.stride(),
+                            self.frame.width(),
+                            self.frame.height(),
+                            segment[0],
+                            segment[1],
+                            self.colors.cobalt,
+                        );
+                    }
+                }
                 Annotation::Text { at, text } => draw_text(
                     &mut pixels,
                     self.frame.stride(),
@@ -144,6 +159,15 @@ impl AnnotationDocument {
                 }
             }
             Annotation::Outline(rect) => Ok(Annotation::Outline(area(rect)?)),
+            Annotation::Pen(points) => {
+                if !(2..=MAX_PEN_POINTS).contains(&points.len())
+                    || points.iter().any(|point| !point_valid(*point))
+                {
+                    Err(AnnotationError::InvalidPen)
+                } else {
+                    Ok(Annotation::Pen(points))
+                }
+            }
             Annotation::Blur(rect) => Ok(Annotation::Blur(area(rect)?)),
             Annotation::Redact(rect) => Ok(Annotation::Redact(area(rect)?)),
             Annotation::Text { at, text } => {
@@ -170,6 +194,7 @@ impl AnnotationDocument {
 pub enum AnnotationError {
     TooManyOperations,
     OutsideImage,
+    InvalidPen,
     InvalidText,
     UnsupportedText,
 }
@@ -179,6 +204,7 @@ impl fmt::Display for AnnotationError {
         let message = match self {
             Self::TooManyOperations => "an annotation can contain at most 64 operations",
             Self::OutsideImage => "the annotation is outside the image or empty",
+            Self::InvalidPen => "a pen stroke needs 2-4096 points inside the image",
             Self::InvalidText => "annotation text must contain 1-256 characters",
             Self::UnsupportedText => {
                 "the minimal editor supports printable ASCII text and newlines"

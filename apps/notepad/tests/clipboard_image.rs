@@ -2,6 +2,8 @@ use notepad::clipboard::{ClipboardImage, ImageError};
 use notepad::editor::{App, Config};
 use notepad::fake::FakeFs;
 use notepad::fs::{FsBackend, RealFs};
+use notepad::vault::inbox::attach_screenshot;
+use notepad::vault::VaultError;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -111,6 +113,38 @@ fn paste_rejects_files_outside_the_open_vault() {
     let error = app.paste_image(&image()).unwrap_err().to_string();
     assert!(error.contains("outside the open vault"), "{error}");
     assert!(!fs.exists(Path::new("/vault/Attachments/clipboard.bmp")));
+}
+
+#[test]
+fn screenshot_attachments_are_validated_and_never_overwritten() {
+    let fs = Arc::new(FakeFs::new());
+    let root = Path::new("/vault");
+    let mut png = vec![0; 24];
+    png[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+    png[12..16].copy_from_slice(b"IHDR");
+    png[16..20].copy_from_slice(&1u32.to_be_bytes());
+    png[20..24].copy_from_slice(&1u32.to_be_bytes());
+
+    let first = attach_screenshot(fs.as_ref(), root, "screenshot-test", &png).unwrap();
+    let mut second_png = png.clone();
+    second_png.push(1);
+    let second = attach_screenshot(fs.as_ref(), root, "screenshot-test", &second_png).unwrap();
+    assert_eq!(first, "Attachments/screenshot-test.png");
+    assert_eq!(second, "Attachments/screenshot-test-2.png");
+    assert_eq!(fs.read_all(&root.join(first)).unwrap(), png);
+    assert_eq!(fs.read_all(&root.join(second)).unwrap(), second_png);
+    assert!(matches!(
+        attach_screenshot(fs.as_ref(), root, "../escape", &png),
+        Err(VaultError::InvalidPath(_))
+    ));
+    assert!(matches!(
+        attach_screenshot(fs.as_ref(), root, "screenshot-test", b"not a png"),
+        Err(VaultError::InvalidImage(_))
+    ));
+    assert!(matches!(
+        attach_screenshot(fs.as_ref(), Path::new("relative"), "screenshot-test", &png),
+        Err(VaultError::InvalidPath(_))
+    ));
 }
 
 #[test]

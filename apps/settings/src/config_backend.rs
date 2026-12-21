@@ -3,7 +3,7 @@ use crate::providers::{
     normalize_push_to_talk_hotkey, normalize_screenshot_hotkey, normalize_screenshot_save_folder,
     schema_for_key, ThemePreference, CLIPBOARD_EXCLUDED_APPS, CLIPBOARD_HOTKEY,
     JARVIS_HOST_PUSH_TO_TALK_HOTKEY, REDUCED_MOTION_SETTING, SCREENSHOT_HOTKEY,
-    SCREENSHOT_SAVE_FOLDER, THEME_SETTING,
+    SCREENSHOT_NOTEPAD_VAULT, SCREENSHOT_SAVE_FOLDER, THEME_SETTING,
 };
 use crate::{
     BackendError, BackendKind, SettingSchema, SettingValue, SettingsBackend, SettingsProvider,
@@ -320,10 +320,10 @@ fn normalize_value(
                 .map(SettingValue::String)
                 .map_err(|error| BackendError::new(error.message))
         }
-        SCREENSHOT_SAVE_FOLDER => {
+        SCREENSHOT_SAVE_FOLDER | SCREENSHOT_NOTEPAD_VAULT => {
             let folder = value
                 .as_str()
-                .ok_or_else(|| BackendError::new("Screenshot save folder must be a string"))?;
+                .ok_or_else(|| BackendError::new("Screenshot folder must be a string"))?;
             normalize_screenshot_save_folder(folder)
                 .map(SettingValue::String)
                 .map_err(|error| BackendError::new(error.message))
