@@ -42,6 +42,7 @@ impl MockCoreAdapter {
         let version = match event {
             VoiceInputEvent::ListeningStarted { contract_version, .. }
             | VoiceInputEvent::ListeningStopped { contract_version, .. }
+            | VoiceInputEvent::PushToTalk { contract_version, .. }
             | VoiceInputEvent::WakeWord { contract_version, .. }
             | VoiceInputEvent::SegmentStarted { contract_version, .. }
             | VoiceInputEvent::TranscriptionPartial { contract_version, .. }

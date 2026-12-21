@@ -15,10 +15,11 @@
 
 mod model;
 pub mod paint;
+pub mod settings;
 mod voice;
 #[cfg(windows)]
 pub mod windows;
 
 pub use model::{ease_standard, PillConfig, PillFrame, PillInput, PillModel, PillState, Shape};
 pub use paint::{paint, Canvas, Colors, PillRenderer};
-pub use voice::input_from_voice;
+pub use voice::{apply_voice_event, input_from_voice};

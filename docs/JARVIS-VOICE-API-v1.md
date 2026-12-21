@@ -220,9 +220,9 @@ A global physical stop control and authenticated Core IPC are not implemented.
 
 ## 7. Legacy UI/provider schema
 
-`services/voice/src/contract.rs` retains `VOICE_CONTRACT_VERSION = 1.0.0` for legacy diagnostics. Its direction/type envelopes include listening, wake-word, segment-start, partial/final transcription, synthesis/playback, cancellation and error events.
+`services/voice/src/contract.rs` retains `VOICE_CONTRACT_VERSION = 1.0.0` for legacy diagnostics. Its direction/type envelopes include listening, push-to-talk press/release, wake-word, segment-start, partial/final transcription, synthesis/playback, cancellation and error events.
 
-These envelopes are **not** canonical Core messages. The legacy pipeline sends partials and UI-only wake/segment-start events only to diagnostics, not to its Core adapter. Legacy `request_id`/`segment_id`/`voice`/`interrupt_previous` TTS fields likewise do not replace canonical `utterance_id`/`session_id`/`voice_id`/`interruptible`.
+These envelopes are **not** canonical Core messages. The legacy pipeline sends partials and UI-only wake/push-to-talk/segment-start events only to diagnostics, not to its Core adapter. Legacy `request_id`/`segment_id`/`voice`/`interrupt_previous` TTS fields likewise do not replace canonical `utterance_id`/`session_id`/`voice_id`/`interruptible`.
 
 ## 8. Integration and verification gate
 

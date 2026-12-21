@@ -6,7 +6,9 @@ use settings::{
     SettingRule, SettingValue, SettingsBackend, SettingsError, SettingsStore, ThemePreference,
     ThemeSettingsProvider, CLIPBOARD_EXCLUDED_APPS, CLIPBOARD_HOTKEY, CLIPBOARD_MAX_AGE_SECONDS,
     CLIPBOARD_MAX_ENTRIES, CLIPBOARD_MAX_ENTRY_BYTES, CLIPBOARD_MAX_TOTAL_BYTES,
-    CLIPBOARD_SENSITIVE_FILTER, CONFIG_FILE_VERSION, REDUCED_MOTION_SETTING, THEME_SETTING,
+    CLIPBOARD_SENSITIVE_FILTER, CONFIG_FILE_VERSION, JARVIS_PILL_ENABLED,
+    JARVIS_PILL_REDUCED_MOTION, JARVIS_PILL_SHOW_OVER_FULLSCREEN, REDUCED_MOTION_SETTING,
+    THEME_SETTING,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -74,7 +76,7 @@ fn read_json(path: &Path) -> Value {
 #[test]
 fn defaults_come_from_design_tokens_and_clipboard_config() {
     let registry = provider_registry();
-    assert_eq!(registry.len(), 12);
+    assert_eq!(registry.len(), 15);
     let theme = registry.schema(THEME_SETTING).unwrap();
     assert_eq!(theme.default_value(), &SettingValue::from("system"));
     let SettingRule::Choice { options } = theme.rule() else {
@@ -125,6 +127,18 @@ fn defaults_come_from_design_tokens_and_clipboard_config() {
     );
     assert_eq!(
         store.get(REDUCED_MOTION_SETTING).unwrap(),
+        SettingValue::Bool(false)
+    );
+    assert_eq!(
+        store.get(JARVIS_PILL_ENABLED).unwrap(),
+        SettingValue::Bool(true)
+    );
+    assert_eq!(
+        store.get(JARVIS_PILL_SHOW_OVER_FULLSCREEN).unwrap(),
+        SettingValue::Bool(false)
+    );
+    assert_eq!(
+        store.get(JARVIS_PILL_REDUCED_MOTION).unwrap(),
         SettingValue::Bool(false)
     );
     assert_eq!(
@@ -186,6 +200,49 @@ fn theme_and_reduced_motion_survive_restart_and_undo() {
     assert_eq!(reopened.history().len(), 4);
     assert_eq!(reopened.history()[2].kind, ChangeKind::Undo);
     assert_eq!(reopened.history()[3].kind, ChangeKind::Undo);
+}
+
+#[test]
+fn pill_toggles_survive_restart_and_undo() {
+    let directory = TestDirectory::new("pill-toggles");
+    let mut store = open_store(&directory);
+    for (key, value) in [
+        (JARVIS_PILL_ENABLED, false),
+        (JARVIS_PILL_SHOW_OVER_FULLSCREEN, true),
+        (JARVIS_PILL_REDUCED_MOTION, true),
+    ] {
+        store
+            .set(key, SettingValue::Bool(value), Default::default())
+            .unwrap();
+    }
+    drop(store);
+
+    let mut reopened = open_store(&directory);
+    for (key, value) in [
+        (JARVIS_PILL_ENABLED, false),
+        (JARVIS_PILL_SHOW_OVER_FULLSCREEN, true),
+        (JARVIS_PILL_REDUCED_MOTION, true),
+    ] {
+        assert_eq!(reopened.get(key).unwrap(), SettingValue::Bool(value));
+    }
+    for (key, previous) in [
+        (JARVIS_PILL_REDUCED_MOTION, true),
+        (JARVIS_PILL_SHOW_OVER_FULLSCREEN, true),
+        (JARVIS_PILL_ENABLED, false),
+    ] {
+        let undo = reopened.undo_last(Default::default()).unwrap().unwrap();
+        assert_eq!(undo.key, key);
+        assert_eq!(undo.previous_value, SettingValue::Bool(previous));
+        assert_eq!(undo.actual_value, SettingValue::Bool(!previous));
+    }
+    assert!(matches!(
+        reopened.set(
+            JARVIS_PILL_ENABLED,
+            SettingValue::Integer(1),
+            Default::default()
+        ),
+        Err(SettingsError::Validation(_))
+    ));
 }
 
 #[test]

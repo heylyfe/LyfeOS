@@ -175,9 +175,19 @@ impl VoicePipeline {
 
     pub fn set_push_to_talk(&self, pressed: bool) {
         let was_pressed = self.push_to_talk.swap(pressed, Ordering::AcqRel);
-        if pressed && !was_pressed && self.config.barge_in {
+        if was_pressed == pressed {
+            return;
+        }
+        if pressed && self.config.barge_in {
             self.interrupt_speech(None);
         }
+        send_input(
+            &self.events,
+            VoiceInputEvent::PushToTalk {
+                contract_version: VOICE_CONTRACT_VERSION.to_string(),
+                pressed,
+            },
+        );
     }
 
     pub fn cancel_speech(&self) {
@@ -840,6 +850,14 @@ mod tests {
                 .count(),
             1
         );
+        let push_to_talk: Vec<bool> = events
+            .iter()
+            .filter_map(|event| match event {
+                VoiceEvent::Input(VoiceInputEvent::PushToTalk { pressed, .. }) => Some(*pressed),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(push_to_talk, [true, false]);
     }
 
     #[derive(Default)]

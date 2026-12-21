@@ -2,20 +2,20 @@
 
 Marie's idea: when JARVIS is woken, a pill pops up at the top of the screen to show when he is ready to listen and what he is doing. Crate: `apps/jarvis-pill`.
 
-Status: **library + Windows overlay + demo. Not wired into a running JARVIS yet. Nothing has run on Windows**; the Windows code is compile-checked only (`cargo check --target x86_64-pc-windows-msvc`).
+Status: **the Voice contract forwarder, Settings schemas/loader, Windows overlay, and scripted Voice-event demo are connected at library/demo level. There is no long-running JARVIS host yet. Nothing has run on Windows.** Local verification for this change is Linux only; every owner step below is **UNRUN**.
 
 ## States
 
 | State | Shown | Enters on | Leaves |
 |---|---|---|---|
-| Hidden | nothing | start, cancel, timeouts | wake word |
-| Listening | rose dot + 5-bar mic meter | `WakeWord` | final transcript; 5.5 s with no speech → hide |
+| Hidden | nothing | start, cancel, timeouts | `WakeWord` or `PushToTalk` pressed |
+| Listening | rose dot + 5-bar mic meter | `WakeWord` or `PushToTalk` pressed | final transcript; `PushToTalk` released; 5.5 s with no speech → hide |
 | Thinking | three dots that fill once (0.6 s apart) and stay | `TranscriptionFinal` (non-empty) | playback starts / text answer; 60 s → error "No answer" |
 | Speaking | rose progress line over the speech length | `PlaybackStarted` | `PlaybackFinished` |
 | Done | green check | playback finished or text answer | 0.9 s → hide |
 | Error | "!" in the error colour | any Voice error except `cancelled` | 2.5 s → hide |
 
-Events that arrive while hidden (a stray `PlaybackFinished`, say) never pop the pill up; only a wake does.
+Stray final, playback, and cancellation events do not pop the pill up while it is hidden. Wake word and push-to-talk open Listening; a Voice failure shows Error with fixed short text.
 
 ## Decisions (defaults, change freely)
 
@@ -28,25 +28,75 @@ Events that arrive while hidden (a stray `PlaybackFinished`, say) never pop the 
 - **Error text**: fixed short phrases per Voice error code; raw messages (which can contain paths) are never shown. The software painter draws icons only (no font yet); `PillFrame.error` carries the phrase for a renderer that has text.
 - **Mic meter**: `set_mic_level_dbfs` takes levels Voice already computes (e.g. `vad::rms_dbfs`). The pill never opens an audio device.
 
+## Settings
+
+`register_providers` in `apps/settings` registers these per-user boolean preferences:
+
+| Key | Default | Effect |
+|---|---:|---|
+| `jarvis.pill.enabled` | `true` | Show the pill and accept Voice events. |
+| `jarvis.pill.show_over_fullscreen` | `false` | Allow the pill when Windows reports busy/full-screen/presentation or Resource Engine reports Gaming. Lock-screen suppression still wins. |
+| `jarvis.pill.reduced_motion` | `false` | Disable pill animation, meter, and progress motion. |
+
+`jarvis_pill::settings::config_from_values` and `config_from_backend` build `PillConfig`. The pill-specific reduced-motion toggle is ORed with `accessibility.reduced_motion`, so either preference can request reduced motion. Settings remains a headless typed core; this change does not add a Settings GUI.
+
 ## Overlay (Windows)
 
 Layered popup window with `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`, `HTTRANSPARENT` hit-test, `MA_NOACTIVATE`, shown with `SW_SHOWNOACTIVATE`. Per-monitor DPI v2 set on the overlay thread only. Pixels go in through `UpdateLayeredWindow` with per-pixel alpha. Per user, no admin, no hooks, no registry writes, nothing installed. Dependencies: `windows-sys =0.61.2` (already pinned by Voice), path crates only; no new third-party crates.
 
-## Wiring (follow-up)
+## Wiring
 
-1. In the process that owns the Voice pipeline, forward each `VoiceEvent` through `input_from_voice` into `PillModel::apply`.
-2. Call `set_presence` from `notifications_core::windows::WindowsPresence` and Resource Engine policy.
-3. Read `enabled` and `reduced_motion` from Settings (JARVIS toggle, Windows "Animation effects").
-4. Loop: sleep until `next_wakeup()` or the next event, then `tick`, `frame`, `Overlay::show`/`hide`.
-5. Later: a UIA live-region announcement so Narrator users hear the state.
+1. `VoicePipeline` emits the existing `VoiceEvent` contract. `PushToTalk` is emitted only on press/release edges, after any barge-in cancellation, so an old playback cancellation cannot hide the new Listening state.
+2. A receiver calls `jarvis_pill::apply_voice_event`, which maps the event through `input_from_voice` and applies it to `PillModel`. Fake-pipeline tests cover wake, listening, thinking, speaking, done, error, and push-to-talk press/release.
+3. The demo uses that same forwarder and polls `notifications_core::windows::WindowsPresence` on Windows. Resource Engine `PolicyState::Gaming` is still not connected; the demo supplies `PolicyState::Normal`.
+4. Settings values load through `config_from_backend`; the demo accepts `--settings PATH` so tests can use an isolated file.
+5. Still follow-up: a long-running JARVIS host, Resource Engine policy feed, live Settings refresh, and a UIA live-region announcement for Narrator.
 
-## Owner steps (Marie's PC)
+## Owner steps (Marie's PC) — UNRUN
 
-From the repo root on the `vibe/main` checkout:
+Nothing in this section has been run by the agent. Use this PR branch, not an older `vibe/main` checkout. The demo intentionally shows an overlay; run it only when you want that on your desktop.
 
-1. `cd apps\jarvis-pill`
-2. `cargo test --locked` — expect 12 passed.
-3. `cargo run --release --bin jarvis-pill-demo` — a pill appears top centre for about 12 s: listen, think, speak, done, then an error. Check: it does not take focus (keep typing in Notepad), clicks go through it, no taskbar button.
-4. Move a window to your second monitor (if any), click it, run again: the pill should follow that monitor and look sharp at its scaling.
-5. Settings → Accessibility → Visual effects → Animation effects **off**, then `cargo run --release --bin jarvis-pill-demo -- --reduced-motion`: states change without movement.
-6. Tell me anything that looks off (position, size, colours, taskbar on top).
+1. Open PowerShell at the repo root:
+
+   ```powershell
+   cd apps\jarvis-pill
+   cargo test --locked
+   cargo test --locked --manifest-path ..\settings\Cargo.toml
+   ```
+
+   Expected: **20 passed** in `tests/pill.rs` (other pill targets have zero tests), then **8 passed** and **21 passed** in the two Settings integration suites.
+
+2. Create an isolated Settings file. This does not read or overwrite your real `%LOCALAPPDATA%\LyfeOS\Settings\config.json`:
+
+   ```powershell
+   $config = Join-Path $env:TEMP 'lyfeos-pill-owner.json'
+   @'
+   {
+     "version": 2,
+     "values": {
+       "jarvis.pill.enabled": { "type": "boolean", "value": true },
+       "jarvis.pill.show_over_fullscreen": { "type": "boolean", "value": false },
+       "jarvis.pill.reduced_motion": { "type": "boolean", "value": false }
+     }
+   }
+   '@ | Set-Content -Encoding ASCII $config
+   cargo run --release --locked --bin jarvis-pill-demo -- --settings $config
+   ```
+
+   Expected stdout starts with `pill settings: enabled=true show_over_fullscreen=false reduced_motion=false`. For about 12 s, expect listen → think → speak → done, then a second wake and error. Keep typing in Notepad: the pill must not take focus. Clicks must go through it, and it must have no taskbar button.
+
+3. Move a window to your second monitor (if any), click it, and rerun the same command. Expected: the pill follows that monitor and remains sharp at its scaling.
+
+4. Edit only `$config` (for example, `notepad $config`). Set `jarvis.pill.enabled` to `false` and rerun. Expected stdout says `enabled=false` and no pill appears for the full 12 s. Set it back to `true`.
+
+5. Set `jarvis.pill.reduced_motion` to `true` and rerun. Expected stdout says `reduced_motion=true`; states change instantly, with no meter or progress animation. Set it back to `false`.
+
+6. For the full-screen check, first leave `jarvis.pill.show_over_fullscreen` as `false`. Intentionally run a full-screen app or presentation and rerun the demo. If Windows reports busy, expect no pill. Change the value to `true` and rerun under the same conditions; expect the pill when Windows reports busy. If Windows does not report busy, paste that observation rather than treating it as a toggle failure. Lock-screen suppression must still hide it.
+
+7. Remove the temporary file:
+
+   ```powershell
+   Remove-Item $config
+   ```
+
+8. Paste back: the test totals; each exact `pill settings:` line; the observed state sequence and approximate timings; focus, click-through, taskbar, monitor/DPI results; reduced-motion and full-screen observations; and anything that looked wrong.

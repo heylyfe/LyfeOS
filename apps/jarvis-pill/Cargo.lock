@@ -89,6 +89,7 @@ dependencies = [
  "design-tokens",
  "lyfe-voice",
  "notifications-core",
+ "settings",
  "windows-sys",
 ]
 

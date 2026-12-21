@@ -1,36 +1,108 @@
-//! Plays a scripted JARVIS turn (wake, listen, think, speak, done, then an
-//! error) so the pill can be seen without Voice or a model.
+//! Plays a scripted Voice contract turn (wake, listen, think, speak, done,
+//! then an error) without audio or a model.
 //!
 //!   jarvis-pill-demo                      Windows: shows the real overlay
 //!   jarvis-pill-demo --frames DIR [--scale 1.5]   any OS: writes PPM frames
-//!   add --reduced-motion to either
+//!   add --reduced-motion or --settings PATH to either
 
 use std::time::{Duration, Instant};
 
-use jarvis_pill::{paint, Colors, PillConfig, PillInput, PillModel};
+use jarvis_pill::{apply_voice_event, paint, Colors, PillConfig, PillModel};
+use lyfe_voice::contract::{
+    AudioOutputEvent, Language, Transcription, VoiceEvent, VoiceInputEvent, WakeWordEvent,
+    VOICE_CONTRACT_VERSION,
+};
+use lyfe_voice::error::ErrorInfo;
+use settings::PerUserConfigBackend;
 
-/// (ms from start, input)
-fn script() -> Vec<(u64, PillInput)> {
+fn input(event: VoiceInputEvent) -> VoiceEvent {
+    VoiceEvent::Input(event)
+}
+
+fn output(event: AudioOutputEvent) -> VoiceEvent {
+    VoiceEvent::Output(event)
+}
+
+fn wake() -> VoiceEvent {
+    input(VoiceInputEvent::WakeWord {
+        contract_version: VOICE_CONTRACT_VERSION.to_string(),
+        event: WakeWordEvent {
+            name: "demo".into(),
+            score: 1.0,
+            timestamp_ms: 0,
+        },
+    })
+}
+
+fn push_to_talk() -> VoiceEvent {
+    input(VoiceInputEvent::PushToTalk {
+        contract_version: VOICE_CONTRACT_VERSION.to_string(),
+        pressed: true,
+    })
+}
+
+fn segment_started() -> VoiceEvent {
+    input(VoiceInputEvent::SegmentStarted {
+        contract_version: VOICE_CONTRACT_VERSION.to_string(),
+        segment_id: 1,
+        start_ms: 0,
+    })
+}
+
+fn final_transcript() -> VoiceEvent {
+    let mut transcription = Transcription::new(
+        1,
+        "hello".into(),
+        Language::English,
+        "scripted-demo".into(),
+    );
+    transcription.is_final = true;
+    input(VoiceInputEvent::TranscriptionFinal {
+        contract_version: VOICE_CONTRACT_VERSION.to_string(),
+        transcription,
+    })
+}
+
+fn playback_started() -> VoiceEvent {
+    output(AudioOutputEvent::PlaybackStarted {
+        contract_version: VOICE_CONTRACT_VERSION.to_string(),
+        request_id: 1,
+        sample_rate: 22_050,
+        duration_ms: 2_400,
+    })
+}
+
+fn playback_finished() -> VoiceEvent {
+    output(AudioOutputEvent::PlaybackFinished {
+        contract_version: VOICE_CONTRACT_VERSION.to_string(),
+        request_id: 1,
+    })
+}
+
+fn voice_error() -> VoiceEvent {
+    input(VoiceInputEvent::Error {
+        contract_version: VOICE_CONTRACT_VERSION.to_string(),
+        error: ErrorInfo {
+            code: "audio_input".into(),
+            message: "scripted microphone failure".into(),
+            segment_id: None,
+            recoverable: true,
+        },
+    })
+}
+
+fn script() -> Vec<(u64, VoiceEvent)> {
     vec![
-        (0, PillInput::Woken),
-        (700, PillInput::SpeechStarted),
-        (2300, PillInput::Heard),
-        (
-            4100,
-            PillInput::SpeakingStarted {
-                duration_ms: Some(2400),
-            },
-        ),
-        (6500, PillInput::SpeakingFinished),
-        (8000, PillInput::Woken),
-        (
-            8900,
-            PillInput::Failed {
-                reason: "Microphone problem".into(),
-            },
-        ),
+        (0, wake()),
+        (700, segment_started()),
+        (2300, final_transcript()),
+        (4100, playback_started()),
+        (6500, playback_finished()),
+        (8000, push_to_talk()),
+        (8900, voice_error()),
     ]
 }
+
 const END_MS: u64 = 12_000;
 
 /// Made-up speech envelope standing in for Voice's `rms_dbfs`.
@@ -50,11 +122,23 @@ fn main() {
             .and_then(|i| args.get(i + 1))
             .cloned()
     };
-    let reduced = args.iter().any(|a| a == "--reduced-motion");
-    let config = PillConfig {
-        reduced_motion: reduced,
-        ..PillConfig::default()
+    let mut config = match flag("--settings") {
+        Some(path) => {
+            let mut backend = PerUserConfigBackend::new(path);
+            jarvis_pill::settings::config_from_backend(&mut backend).unwrap_or_else(|error| {
+                eprintln!("could not load pill settings: {error}");
+                std::process::exit(2);
+            })
+        }
+        None => PillConfig::default(),
     };
+    if args.iter().any(|a| a == "--reduced-motion") {
+        config.reduced_motion = true;
+    }
+    println!(
+        "pill settings: enabled={} show_over_fullscreen={} reduced_motion={}",
+        config.enabled, config.show_over_fullscreen, config.reduced_motion
+    );
     match flag("--frames") {
         Some(dir) => {
             let scale = flag("--scale").and_then(|s| s.parse().ok()).unwrap_or(1.5);
@@ -75,7 +159,8 @@ fn write_frames(dir: &str, scale: f32, config: PillConfig) {
     for (n, ms) in (0..END_MS).step_by(step as usize).enumerate() {
         let now = start + Duration::from_millis(ms);
         while script.peek().is_some_and(|(at, _)| *at <= ms) {
-            model.apply(script.next().unwrap().1, now);
+            let event = script.next().unwrap().1;
+            let _ = apply_voice_event(&mut model, &event, now);
         }
         model.set_mic_level_dbfs(fake_dbfs(ms), now);
         model.tick(now);
@@ -103,8 +188,11 @@ fn write_frames(dir: &str, scale: f32, config: PillConfig) {
 fn run_overlay(config: PillConfig) {
     use jarvis_pill::windows::Overlay;
     use jarvis_pill::PillRenderer;
+    use notifications_core::windows::WindowsPresence;
+    use notifications_core::{PolicyState, SystemPresenceSource};
 
     let mut overlay = Overlay::new().expect("create overlay window");
+    let presence = WindowsPresence;
     let start = Instant::now();
     let mut model = PillModel::new(config, start);
     let mut script = script().into_iter().peekable();
@@ -114,8 +202,10 @@ fn run_overlay(config: PillConfig) {
         if ms >= END_MS {
             break;
         }
+        model.set_presence(presence.system_presence(), PolicyState::Normal);
         while script.peek().is_some_and(|(at, _)| *at <= ms) {
-            model.apply(script.next().unwrap().1, now);
+            let event = script.next().unwrap().1;
+            let _ = apply_voice_event(&mut model, &event, now);
         }
         model.set_mic_level_dbfs(fake_dbfs(ms), now);
         model.tick(now);

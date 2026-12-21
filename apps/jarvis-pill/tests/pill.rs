@@ -1,13 +1,21 @@
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use jarvis_pill::paint::canvas_size;
 use jarvis_pill::{
-    ease_standard, input_from_voice, paint, Colors, PillConfig, PillInput, PillModel, PillState,
-    Shape,
+    apply_voice_event, ease_standard, input_from_voice, paint, Colors, PillConfig, PillInput,
+    PillModel, PillState, Shape,
 };
-use lyfe_voice::contract::{AudioOutputEvent, VoiceEvent, VoiceInputEvent};
+use lyfe_voice::contract::{
+    AudioOutputEvent, Language, Transcription, VoiceEvent, VoiceInputEvent, WakeWordEvent,
+    VOICE_CONTRACT_VERSION,
+};
 use lyfe_voice::error::ErrorInfo;
 use notifications_core::{PolicyState, Severity, SystemPresence};
+use settings::{
+    SettingValue, JARVIS_PILL_ENABLED, JARVIS_PILL_REDUCED_MOTION,
+    JARVIS_PILL_SHOW_OVER_FULLSCREEN, REDUCED_MOTION_SETTING,
+};
 
 fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
@@ -16,6 +24,233 @@ fn ms(n: u64) -> Duration {
 fn model(config: PillConfig) -> (PillModel, Instant) {
     let t0 = Instant::now();
     (PillModel::new(config, t0), t0)
+}
+
+fn input(event: VoiceInputEvent) -> VoiceEvent {
+    VoiceEvent::Input(event)
+}
+
+fn output(event: AudioOutputEvent) -> VoiceEvent {
+    VoiceEvent::Output(event)
+}
+
+fn wake() -> VoiceEvent {
+    input(VoiceInputEvent::WakeWord {
+        contract_version: VOICE_CONTRACT_VERSION.to_string(),
+        event: WakeWordEvent {
+            name: "fake".into(),
+            score: 1.0,
+            timestamp_ms: 0,
+        },
+    })
+}
+
+fn push_to_talk(pressed: bool) -> VoiceEvent {
+    input(VoiceInputEvent::PushToTalk {
+        contract_version: VOICE_CONTRACT_VERSION.to_string(),
+        pressed,
+    })
+}
+
+fn segment_started() -> VoiceEvent {
+    input(VoiceInputEvent::SegmentStarted {
+        contract_version: VOICE_CONTRACT_VERSION.to_string(),
+        segment_id: 1,
+        start_ms: 0,
+    })
+}
+
+fn final_transcript() -> VoiceEvent {
+    let mut transcription = Transcription::new(
+        1,
+        "hello".into(),
+        Language::English,
+        "fake-pipeline".into(),
+    );
+    transcription.is_final = true;
+    input(VoiceInputEvent::TranscriptionFinal {
+        contract_version: VOICE_CONTRACT_VERSION.to_string(),
+        transcription,
+    })
+}
+
+fn playback_started() -> VoiceEvent {
+    output(AudioOutputEvent::PlaybackStarted {
+        contract_version: VOICE_CONTRACT_VERSION.to_string(),
+        request_id: 1,
+        sample_rate: 22_050,
+        duration_ms: 900,
+    })
+}
+
+fn playback_finished() -> VoiceEvent {
+    output(AudioOutputEvent::PlaybackFinished {
+        contract_version: VOICE_CONTRACT_VERSION.to_string(),
+        request_id: 1,
+    })
+}
+
+fn voice_error() -> VoiceEvent {
+    input(VoiceInputEvent::Error {
+        contract_version: VOICE_CONTRACT_VERSION.to_string(),
+        error: ErrorInfo {
+            code: "audio_input".into(),
+            message: "fake microphone failure".into(),
+            segment_id: None,
+            recoverable: true,
+        },
+    })
+}
+
+fn run_fake_pipeline(events: Vec<VoiceEvent>) -> (PillModel, Instant) {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let producer = std::thread::spawn(move || {
+        for event in events {
+            sender.send(event).unwrap();
+        }
+    });
+    let t0 = Instant::now();
+    let mut model = PillModel::new(
+        PillConfig {
+            reduced_motion: true,
+            ..PillConfig::default()
+        },
+        t0,
+    );
+    for (index, event) in receiver.iter().enumerate() {
+        assert!(apply_voice_event(&mut model, &event, t0 + ms(index as u64)).is_none());
+    }
+    producer.join().unwrap();
+    (model, t0)
+}
+
+#[test]
+fn fake_pipeline_wake_opens_listening() {
+    let (model, _) = run_fake_pipeline(vec![wake()]);
+    assert_eq!(model.state(), PillState::Listening);
+}
+
+#[test]
+fn fake_pipeline_segment_started_keeps_listening_open() {
+    let (mut model, t0) = run_fake_pipeline(vec![wake(), segment_started()]);
+    model.tick(t0 + ms(5_500));
+    assert_eq!(model.state(), PillState::Listening);
+}
+
+#[test]
+fn fake_pipeline_final_transcript_shows_thinking() {
+    let (model, _) = run_fake_pipeline(vec![wake(), final_transcript()]);
+    assert_eq!(model.state(), PillState::Thinking);
+}
+
+#[test]
+fn fake_pipeline_playback_started_shows_speaking() {
+    let (model, _) = run_fake_pipeline(vec![wake(), final_transcript(), playback_started()]);
+    assert_eq!(model.state(), PillState::Speaking);
+}
+
+#[test]
+fn fake_pipeline_playback_finished_shows_done() {
+    let (model, _) = run_fake_pipeline(vec![
+        wake(),
+        final_transcript(),
+        playback_started(),
+        playback_finished(),
+    ]);
+    assert_eq!(model.state(), PillState::Done);
+}
+
+#[test]
+fn fake_pipeline_voice_error_shows_error() {
+    let (model, t0) = run_fake_pipeline(vec![wake(), voice_error()]);
+    assert_eq!(model.state(), PillState::Error);
+    assert_eq!(
+        model.frame(t0 + ms(2)).unwrap().error.as_deref(),
+        Some("Microphone problem")
+    );
+}
+
+#[test]
+fn fake_pipeline_push_to_talk_wakes_and_release_hides() {
+    let (mut model, t0) = run_fake_pipeline(vec![push_to_talk(true)]);
+    assert_eq!(model.state(), PillState::Listening);
+    assert!(apply_voice_event(&mut model, &push_to_talk(false), t0 + ms(1)).is_none());
+    assert_eq!(model.state(), PillState::Hidden);
+}
+
+#[derive(Default)]
+struct FakeSettingsBackend {
+    values: BTreeMap<String, SettingValue>,
+}
+
+impl settings::SettingsBackend for FakeSettingsBackend {
+    fn kind(&self) -> settings::BackendKind {
+        settings::BackendKind::AppPreferences
+    }
+
+    fn read(&mut self, key: &str) -> Result<Option<SettingValue>, settings::BackendError> {
+        Ok(self.values.get(key).cloned())
+    }
+
+    fn write(
+        &mut self,
+        key: &str,
+        value: &SettingValue,
+        _privileged: bool,
+    ) -> Result<(), settings::BackendError> {
+        self.values.insert(key.to_string(), value.clone());
+        Ok(())
+    }
+}
+
+#[test]
+fn settings_toggles_load_from_values_and_backend() {
+    let empty = BTreeMap::new();
+    assert_eq!(
+        jarvis_pill::settings::config_from_values(&empty).unwrap(),
+        PillConfig::default()
+    );
+
+    let mut values = BTreeMap::from([
+        (JARVIS_PILL_ENABLED.to_string(), SettingValue::Bool(false)),
+        (
+            JARVIS_PILL_SHOW_OVER_FULLSCREEN.to_string(),
+            SettingValue::Bool(true),
+        ),
+        (
+            JARVIS_PILL_REDUCED_MOTION.to_string(),
+            SettingValue::Bool(false),
+        ),
+        (REDUCED_MOTION_SETTING.to_string(), SettingValue::Bool(true)),
+    ]);
+    let config = jarvis_pill::settings::config_from_values(&values).unwrap();
+    assert!(!config.enabled);
+    assert!(config.show_over_fullscreen);
+    assert!(config.reduced_motion, "global reduced motion wins");
+
+    let mut backend = FakeSettingsBackend {
+        values: values.clone(),
+    };
+    assert_eq!(
+        jarvis_pill::settings::config_from_backend(&mut backend).unwrap(),
+        config
+    );
+
+    values.insert(
+        JARVIS_PILL_REDUCED_MOTION.to_string(),
+        SettingValue::Bool(true),
+    );
+    values.insert(REDUCED_MOTION_SETTING.to_string(), SettingValue::Bool(false));
+    assert!(
+        jarvis_pill::settings::config_from_values(&values)
+            .unwrap()
+            .reduced_motion
+    );
+    values.insert(
+        JARVIS_PILL_ENABLED.to_string(),
+        SettingValue::Integer(1),
+    );
+    assert!(jarvis_pill::settings::config_from_values(&values).is_err());
 }
 
 #[test]

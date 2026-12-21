@@ -9,7 +9,7 @@ Linux tests use both a fake backend and the real file backend with temporary per
 ## Goals
 
 - Give each app a small registration trait and typed setting schemas.
-- Provide theme, reduced-motion, and Clipboard settings with defaults shared with their owning crates.
+- Provide theme, reduced-motion, Clipboard, and JARVIS pill settings with defaults shared with their owning crates.
 - Validate schema, value, backend capability, safety class, and consent before applying a change.
 - Persist confirmed values and history across restarts, with explicit config-version migration.
 - Record the previous, requested, and actual value of every completed change.
@@ -63,7 +63,7 @@ pub trait SettingsProvider {
 }
 ```
 
-The host registers all providers before opening the store. `register_providers` registers the three real providers below. Persisted values are checked against the registered schemas at open; unknown keys, wrong types, invalid ranges, and invalid choices reject the snapshot instead of being applied silently.
+The host registers all providers before opening the store. `register_providers` registers the real providers below. Persisted values are checked against the registered schemas at open; unknown keys, wrong types, invalid ranges, and invalid choices reject the snapshot instead of being applied silently.
 
 ## Real providers and defaults
 
@@ -72,6 +72,7 @@ The host registers all providers before opening the store. `register_providers` 
 | `ThemeSettingsProvider` | `appearance.theme` is a choice derived from `design_tokens::TokenSet`: light, dark, high-contrast, plus system. `theme_background` resolves actual token colors. | System, with light fallback when the consumer cannot supply an OS theme. |
 | `ReducedMotionSettingsProvider` | `accessibility.reduced_motion` is an app override. `effective_reduced_motion` ORs it with the OS preference so the app cannot disable an OS accessibility request. | False (no additional app override). |
 | `ClipboardSettingsProvider` | Exposes entry count, per-entry bytes, total bytes, maximum age, sensitive filtering, hotkey, and excluded apps. `clipboard_config_from_values` produces the shared `ClipboardConfig`/`HistoryConfig`. | 100 entries, 4 MiB per entry, 16 MiB total, 30 days, sensitive filter on, Ctrl+Alt+V, and Clipboard's existing password-manager exclusions. |
+| `PillSettingsProvider` | `jarvis.pill.enabled`, `jarvis.pill.show_over_fullscreen`, and `jarvis.pill.reduced_motion` are per-user booleans consumed by `jarvis_pill::settings::config_from_values`/`config_from_backend`. Pill reduced motion is ORed with `accessibility.reduced_motion`. | Enabled, hidden over full screen, and no pill-specific reduced-motion override. |
 
 Clipboard age `0` means unlimited (`None` in `HistoryConfig`). Excluded apps use a typed string list and the Clipboard crate's normalization: basename, lowercase, and optional `.exe` removal. The backend sorts and deduplicates them; the read-back report shows the normalized actual value. Lists are capped at 256 items and 260 characters per item. Hotkeys require Ctrl or Alt, allow optional Shift, support one alphanumeric/function/named key, reject Windows-logo shortcuts, and are canonicalized before storage.
 
@@ -143,7 +144,7 @@ The complete history is retained so every completed change remains reversible. A
 
 ## Verification
 
-Linux tests cover the original fake backend and the real per-user file backend. Provider tests verify token-derived choices and colors, Clipboard defaults and conversions, normalization, restart persistence, LIFO undo, validation without file changes, privileged/unknown-write rejection, v1→v2 migration, and fail-closed handling of invalid or future files. Clipboard config and design-token suites run independently.
+Linux tests cover the original fake backend and the real per-user file backend. Provider tests verify token-derived choices and colors, Clipboard defaults and conversions, pill toggle defaults/persistence/undo, normalization, restart persistence, LIFO undo, validation without file changes, privileged/unknown-write rejection, v1→v2 migration, and fail-closed handling of invalid or future files. Clipboard config and design-token suites run independently.
 
 Run from the repository root:
 
