@@ -6,8 +6,9 @@
 
 use crate::Brain;
 use serde_json::{json, Value};
+use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -20,6 +21,123 @@ pub fn endpoint_path(port: u16) -> Option<PathBuf> {
             .join(".freefall")
             .join(format!("control-{port}.json")),
     )
+}
+
+#[derive(Clone, Debug)]
+pub struct ControlClient {
+    endpoint: PathBuf,
+    timeout: Duration,
+}
+
+impl ControlClient {
+    pub fn new(endpoint: PathBuf) -> Self {
+        Self {
+            endpoint,
+            timeout: Duration::from_secs(5),
+        }
+    }
+
+    pub fn from_env() -> Result<Self, String> {
+        let port = match std::env::var("FREEFALL_PORT") {
+            Ok(value) => value
+                .parse::<u16>()
+                .ok()
+                .filter(|port| *port != 0)
+                .ok_or_else(|| "FREEFALL_PORT must be a non-zero TCP port".to_string())?,
+            Err(std::env::VarError::NotPresent) => 8765,
+            Err(error) => return Err(format!("FREEFALL_PORT is not readable: {error}")),
+        };
+        let endpoint =
+            endpoint_path(port).ok_or_else(|| "could not find your user folder".to_string())?;
+        Ok(Self::new(endpoint))
+    }
+
+    pub fn call(&self, request: Value) -> Result<Value, String> {
+        self.call_with_timeout(request, self.timeout)
+    }
+
+    pub fn run_task(&self, text: &str) -> Result<Value, String> {
+        self.call(json!({"op": "run_task", "text": text, "mode": "guide"}))
+    }
+
+    pub fn task_status(&self, id: u64) -> Result<Value, String> {
+        self.call_with_timeout(
+            json!({"op": "task_status", "id": id}),
+            self.timeout.min(Duration::from_secs(1)),
+        )
+    }
+
+    pub fn stop(&self) -> Result<Value, String> {
+        self.call(json!({"op": "stop"}))
+    }
+
+    fn call_with_timeout(&self, request: Value, timeout: Duration) -> Result<Value, String> {
+        let file =
+            File::open(&self.endpoint).map_err(|_| "Desktop Agent is not running".to_string())?;
+        let mut bytes = Vec::new();
+        file.take(4097)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "Desktop Agent endpoint could not be read".to_string())?;
+        if bytes.len() > 4096 {
+            return Err("Desktop Agent endpoint is too large".into());
+        }
+        let endpoint: Value = serde_json::from_slice(&bytes)
+            .map_err(|_| "Desktop Agent endpoint is invalid".to_string())?;
+        let port = endpoint
+            .get("port")
+            .and_then(Value::as_u64)
+            .and_then(|port| u16::try_from(port).ok())
+            .filter(|port| *port != 0)
+            .ok_or_else(|| "Desktop Agent endpoint has no valid port".to_string())?;
+        let token = endpoint
+            .get("token")
+            .and_then(Value::as_str)
+            .filter(|token| {
+                !token.is_empty() && token.len() <= 512 && !token.chars().any(|ch| ch.is_control())
+            })
+            .ok_or_else(|| "Desktop Agent endpoint has no valid token".to_string())?;
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let mut stream = TcpStream::connect_timeout(&address, timeout)
+            .map_err(|_| "Desktop Agent is not running".to_string())?;
+        stream
+            .set_read_timeout(Some(timeout))
+            .map_err(|error| error.to_string())?;
+        stream
+            .set_write_timeout(Some(timeout))
+            .map_err(|error| error.to_string())?;
+        let mut request = request;
+        let object = request
+            .as_object_mut()
+            .ok_or_else(|| "Desktop Agent request must be an object".to_string())?;
+        object.insert("token".into(), json!(token));
+        let mut line = serde_json::to_vec(&request).map_err(|error| error.to_string())?;
+        if line.len() > 256 * 1024 {
+            return Err("Desktop Agent request is too large".into());
+        }
+        line.push(b'\n');
+        stream
+            .write_all(&line)
+            .map_err(|error| format!("could not reach Desktop Agent: {error}"))?;
+        let mut reply = String::new();
+        BufReader::new(stream.take(256 * 1024 + 1))
+            .read_line(&mut reply)
+            .map_err(|error| format!("Desktop Agent did not answer: {error}"))?;
+        if reply.len() > 256 * 1024 {
+            return Err("Desktop Agent reply is too large".into());
+        }
+        let reply: Value = serde_json::from_str(&reply)
+            .map_err(|_| "Desktop Agent sent an unreadable answer".to_string())?;
+        if reply.get("error").and_then(Value::as_str) == Some("unauthorized") {
+            return Err("Desktop Agent endpoint is stale or unauthorized".into());
+        }
+        if let Some(error) = reply.get("error").and_then(Value::as_str) {
+            return Err(format!("Desktop Agent refused: {error}"));
+        }
+        reply
+            .get("value")
+            .cloned()
+            .ok_or_else(|| "Desktop Agent reply has no value".to_string())
+    }
 }
 
 pub fn new_token() -> String {

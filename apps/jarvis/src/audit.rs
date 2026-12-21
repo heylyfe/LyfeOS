@@ -175,6 +175,7 @@ pub(crate) fn app_for_tool(tool: &str) -> &'static str {
         "monitor" => "Monitor",
         "file_metadata" | "create_folder" | "open_path" | "file_change" => "Explorer",
         "vault_search" => "Notepad",
+        "desktop_agent" => "Echo",
         "settings_change" => "Settings",
         "network_change" => "Network",
         "screen_task" | "start_echo" => "Echo",

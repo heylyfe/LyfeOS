@@ -33,6 +33,12 @@ Extra whitespace is ignored, but other phrases are not aliases. Startup resolves
 
 The existing Core `NativeLauncher` uses `ShellExecuteW` in the current user's session without elevation. Its receipt explicitly leaves window state, playback, and capture success unverified. Say `confirm` or `deny` while one action is pending. Typed `:confirm ID` and `:deny ID` commands use the same Core adapter and Voice speech queue. A wrong ID does not execute the action.
 
+## Desktop Agent voice tasks
+
+The explicit phrase `Echo, open my inbox` uses the same wake-word or push-to-talk pipeline and routes to a Core `desktop_agent` tool. Core confirmation is required before any task starts. The host then uses the existing token-authenticated Desktop Agent control wire in **Guide** mode only; voice cannot enable Drive. The receipt is asynchronous and unverified until the host polls a terminal status.
+
+The pill maps Thinking to Acting while the task runs, then Done or cancelled. `cancel`, `stop`, a cancellation event, a new wake, and host shutdown request stop. Echo's separate safety-gate Confirm/Deny prompts are never auto-approved. The endpoint defaults to `%USERPROFILE%\.freefall\control-8765.json`, with `FREEFALL_PORT` as the existing port override. See [Desktop Agent phases 4 and 5 owner steps](../desktop-agent/OWNER-TEST.md#optional-phase-5-voice-through-the-existing-jarvis-host) for the PC checklist. Nothing ran on Windows or with a real microphone.
+
 ## Read a Notepad note aloud
 
 Use `read my note NAME aloud` or `read my note aloud NAME`. `NAME` is a case-insensitive Markdown file stem—the part before `.md` or `.markdown` on disk. Do not include the extension; `NAME` is not a path, title search, or fuzzy match. For example, `Shopping.md` is read with `read my note shopping aloud`. Hidden files/directories and symlinks are skipped. Missing names, duplicate stems, invalid UTF-8, empty notes, and read failures produce spoken errors; duplicates are never resolved arbitrarily.
@@ -69,7 +75,7 @@ cargo test --locked -- --test-threads=1
 cargo run --locked --bin jarvis-host
 ```
 
-Expected on Windows: **25 passed** = 1 hotkey-gate unit test + 6 app-command + 5 CLI + 6 host/resource/Core + 4 hotkey/config + 3 note-command tests. `tests/supervision.rs` reports zero tests there because its three scripted-process fixtures are Unix-only. The Linux run has **29 passed**: the same 25 plus those 3 fixtures and the Linux-only no-registration test. The no-argument command prints `jarvis-host is off by default; no audio or workers were started.` and exits without opening audio, registering a hotkey, or starting workers.
+Expected on Windows: **33 passed** = 1 hotkey-gate unit test + 6 app-command + 5 CLI + 7 Desktop Agent voice/host + 1 Desktop Agent risky-line + 6 host/resource/Core + 4 hotkey/config + 3 note-command tests. `tests/supervision.rs` reports zero tests there because its three scripted-process fixtures are Unix-only. The Linux run has **37 passed**: the same 33 plus those 3 fixtures and the Linux-only no-registration test. The no-argument command prints `jarvis-host is off by default; no audio or workers were started.` and exits without opening audio, registering a hotkey, or starting workers.
 
 On Windows, also run:
 
@@ -77,7 +83,7 @@ On Windows, also run:
 cargo test --locked --features native-audio -- --test-threads=1
 ```
 
-Expected: the same **25 passed** on Windows. These tests still use fake audio, fake launchers, fake TTS, and fake hotkeys; this command does not test a physical microphone, real app launch, real eSpeak synthesis, or global registration. Windows crash recovery is not verified by the Unix-only process fixtures.
+Expected: the same **33 passed** on Windows. These tests still use fake audio, fake launchers, fake TTS, fake hotkeys, and fake Desktop Agent/capture/UIA/input backends; this command does not test a physical microphone, real app launch, real eSpeak synthesis, global registration, a real model, or a real desktop. Windows crash recovery is not verified by the Unix-only process fixtures.
 
 Optional shared-settings check from `apps\settings`: `cargo test --locked -- --test-threads=1` should report **37 passed** (2 unit + 10 provider + 4 Screenshot + 21 store/persistence).
 

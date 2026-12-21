@@ -128,6 +128,15 @@ pub fn paint(frame: &PillFrame, scale: f32, colors: &Colors) -> Canvas {
                 c.fill(colors.glyph, a * lit, |x, y| circle(x - dx, y - cy, u(3.5)));
             }
         }
+        PillState::Acting => {
+            for i in 0..3 {
+                let line_y = cy + u((i as f32 - 1.0) * 7.0);
+                let half = if i == 1 { 12.0 } else { 8.0 };
+                c.fill(colors.mark, a, |x, y| {
+                    capsule(x, y, mid - u(half), line_y, mid + u(half), line_y, u(1.8))
+                });
+            }
+        }
         PillState::Speaking => {
             let w = u(2.0);
             c.fill(colors.glyph, a * 0.3, |x, y| {

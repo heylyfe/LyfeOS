@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
 publish = false
-description = "Rust brain for an Echo-style desktop agent, no Python. Phases 2-3: control port, planners, safety gate, Echo session."
+description = "Rust brain for an Echo-style desktop agent, no Python. Phases 2-5: control port, planners, safety gate, Echo session, vision fallback, and JARVIS voice integration."
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

@@ -1,4 +1,4 @@
-//! Desktop Agent brain, phases 2 and 3 of the Rust port of Echo
+//! Desktop Agent brain, phases 2 to 5 of the Rust port of Echo
 //! (https://github.com/deegolol/echo, MIT). See docs/desktop-agent/PLAN.md.
 //!
 //! The control port keeps its original JSON-lines wire. The session module
@@ -10,6 +10,7 @@ pub mod planner;
 pub mod prompt;
 pub mod session;
 pub mod settings;
+pub mod vision;
 
 pub use planner::{LlamaServerPlanner, MistralPlanner, PlannerConfig, PlannerKind};
 pub use settings::EchoSettings;

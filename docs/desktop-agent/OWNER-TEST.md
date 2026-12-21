@@ -1,8 +1,8 @@
-# Desktop Agent phase 3: owner test (Windows)
+# Desktop Agent phases 4 and 5: owner test (Windows)
 
-**Nothing ran on Windows for this branch.** The automated tests ran on Linux with fake capture, UI Automation, input, planner, and loopback WebSocket backends. They did not use a real model, a real desktop, or a cloud API. The steps below are for you to run explicitly on your PC; they are not a claim that the RX 9060 XT/Vulkan path or real Windows input has been verified.
+**Nothing ran on Windows or with a real microphone for this branch.** The automated tests ran on Linux with fake capture, UI Automation, input, planner, vision, voice, and loopback backends. They did not use a real model, microphone, desktop, or cloud API. The steps below are for you to run explicitly on your PC; they are not a claim that the RX 9060 XT/Vulkan path, real Windows input, wake-word accuracy, or audio devices have been verified.
 
-Use a normal, non-elevated user terminal throughout. No administrator rights, Windows service, Python runtime, or additional background service is needed. `desktop-agent serve` holds both the existing control listener and the Echo session listener in one process. Close any older Echo/Python brain first so it cannot hold the control file or port.
+Use a normal, non-elevated user terminal throughout. No administrator rights, Windows service, Python runtime, or new background service is needed. `desktop-agent serve` holds both the existing control listener and the Echo session listener in one process. The JARVIS host is an existing explicit per-user process, not a service. Close any older Echo/Python brain first so it cannot hold the control file or port.
 
 ## Build and start the local planner
 
@@ -32,9 +32,9 @@ Use a normal, non-elevated user terminal throughout. No administrator rights, Wi
    }
    ```
 
-   `llama_url` may instead be the server base URL `http://127.0.0.1:8080`; the agent appends `/v1/chat/completions`. Set `llama_model` to the name reported by your server if it differs. The URL is validated as `127.0.0.1` only and redirects are disabled. Environment overrides are `DESKTOP_AGENT_PLANNER`, `DESKTOP_AGENT_LLAMA_URL`, `DESKTOP_AGENT_LLAMA_MODEL`, `DESKTOP_AGENT_TIMEOUT_MS`, and `DESKTOP_AGENT_SEND_SCREENSHOTS`.
+   `llama_url` may instead be the server base URL `http://127.0.0.1:8080`; the agent appends `/v1/chat/completions`. Set `llama_model` to the name reported by your server if it differs. The URL is validated as `127.0.0.1` only and redirects are disabled. Environment overrides are `DESKTOP_AGENT_PLANNER`, `DESKTOP_AGENT_LLAMA_URL`, `DESKTOP_AGENT_LLAMA_MODEL`, `DESKTOP_AGENT_VISION_URL`, `DESKTOP_AGENT_VISION_MODEL`, `DESKTOP_AGENT_TIMEOUT_MS`, `DESKTOP_AGENT_SEND_SCREENSHOTS`, and `DESKTOP_AGENT_PRIMARY_SEND_SCREENSHOTS`.
 
-   LFM 3 1.7B is a **text-only** model, so `send_screenshots` defaults to `false`. Phase 3 sends frame metadata and the validated UIA table as text; capture still supplies the frame references used by Echo's executor. Only set `send_screenshots` to `true` (or `DESKTOP_AGENT_SEND_SCREENSHOTS=true`) when the selected planner explicitly accepts OpenAI `image_url` content. The separate vision fallback is a later phase, not something this branch downloads or starts.
+   LFM 3 1.7B is a **text-only** model, so `send_screenshots` defaults to `false`. The agent sends frame metadata and the validated UIA table as text by default; capture still supplies the frame references used by Echo's executor. Only set `send_screenshots` to `true` (or `DESKTOP_AGENT_SEND_SCREENSHOTS=true`) when every selected image recipient explicitly accepts OpenAI `image_url` content. This is the shared consent boundary for every image recipient. Without a vision endpoint it retains the phase-3 meaning for the primary planner; with vision configured, the primary stays text-only unless you separately opt in as described below.
 
 ## Run a typed task through Echo's Rust client
 
@@ -49,6 +49,59 @@ Use a normal, non-elevated user terminal throughout. No administrator rights, Wi
 3. Read and accept the client's screen-sharing disclosure only if you intentionally want to share the screen with this local brain. Type `open my inbox`. Watch for the **Echo is acting** indicator. In Guide, no acting line is posted to the app. Confirm and Deny verdicts always require your explicit answer; they are never auto-approved.
 4. Press **Esc twice** to kill the session and release held input. The client also stops on your takeover where its mode rules allow it. If an elevated window prevents the hook from receiving Esc, click a normal-user window first or close the client terminal; do not elevate the agent to bypass this.
 5. Stop the client, agent, and llama-server with Ctrl+C. Check that no model, server binary, screenshot, or other binary was written into the repository.
+
+## Optional phase 4 vision fallback (off by default)
+
+Use this only with a synthetic, non-sensitive custom-drawn window or canvas. The resolver first requires one exact, enabled UI Automation label match. Only a miss or an ambiguous UIA match can call the vision endpoint; an invalid, out-of-bounds, or missing vision answer stops the reply instead of guessing pixels.
+
+1. Supply your own pinned, vision-capable GGUF and any projector file required by its model card. Echo Vision 1 is the planned Apache-2.0 option, but no exact file, quant, quality, or Vulkan compatibility is assumed here. Keep every model and binary outside Git and review its license. The agent never downloads them.
+2. Identify the RX 9060 XT again with `llama-server.exe --list-devices`. Start a **second** server on loopback port 8081, replacing the model, projector, and device with your verified values:
+
+   ```bat
+   llama-server.exe --model "D:\LyfeOS\models\Echo-Vision-1.gguf" --host 127.0.0.1 --port 8081 --device "Vulkan0" --gpu-layers 99 --ctx-size 4096 --parallel 1 --no-webui
+   ```
+
+   If the model card requires a projector, add `--mmproj "D:\LyfeOS\models\your-projector.gguf"`. If Vulkan is unsupported, stop or use the documented CPU fallback; do not elevate or change drivers.
+3. Stop `desktop-agent serve` and add these fields to its existing JSON config, preserving the planner fields:
+
+   ```json
+   {
+     "planner": "local",
+     "llama_url": "http://127.0.0.1:8080/v1/chat/completions",
+     "llama_model": "LFM 3 1.7B",
+     "vision_url": "http://127.0.0.1:8081/v1/chat/completions",
+     "vision_model": "Echo Vision 1",
+     "timeout_ms": 30000,
+     "send_screenshots": true,
+     "primary_send_screenshots": false
+   }
+   ```
+
+   Both `vision_url` and `send_screenshots: true` are required for image fallback. Omitting `vision_url` keeps it off. The URL validator rejects HTTPS, localhost names, remote hosts, queries, fragments, and redirects. **When `vision_url` is present, the primary planner remains text-only by default even when `send_screenshots` is true.** Only an image-capable primary may set `primary_send_screenshots: true` (or `DESKTOP_AGENT_PRIMARY_SEND_SCREENSHOTS=true`); the shared `send_screenshots` boundary must still be on. LFM 3 1.7B must keep `primary_send_screenshots` false.
+4. Restart the agent and Echo Rust client in Guide mode. Ask it to click a named control in your synthetic canvas, for example `click the green Test button`. Watch which path it uses and stop immediately if the target is wrong. No screenshot may go anywhere except 127.0.0.1. The separate Mistral planner is the only cloud image path, and only when you explicitly select it as described below.
+5. Test a target that is not visible. Expected: a visible miss/needs-input result and no click. Test a risky line such as `press alt+f4` separately. Expected: Echo asks for explicit confirmation; vision never approves it. Stop both llama-servers when finished.
+
+## Optional phase 5 voice through the existing JARVIS host
+
+Voice reuse requires your existing TinyASR/eSpeak workers and models. The host does not supply or download them. See [the JARVIS host guide](../jarvis/HOST.md) for worker requirements, audio disclosure, hotkey conflicts, and cleanup. These steps use your real microphone and speakers only when you intentionally run them.
+
+1. Build the existing host without elevation:
+
+   ```bat
+   cargo build --release --manifest-path apps\jarvis-host\Cargo.toml --features native-audio
+   ```
+
+2. Start `desktop-agent serve` and connect the Echo Rust client in **Guide** mode as above. Voice always sends `mode: "guide"` through the existing `%USERPROFILE%\.freefall\control-8765.json` endpoint, even if `echo.drive_enabled` is true. Set `FREEFALL_PORT` only if you deliberately used a different endpoint port.
+3. Start the host with your existing worker paths, using the same isolated Settings file as your other JARVIS tests:
+
+   ```bat
+   cargo run --release --manifest-path apps\jarvis-host\Cargo.toml --features native-audio --bin jarvis-host -- run --enabled --tinyasr-worker "D:\tools\tinyasr-worker.exe" --tinyasr-model "D:\models\tinyasr.bin" --tinyasr-vad "D:\models\vad.bin" --espeak-worker "D:\tools\espeak-ng-worker.exe" --settings "%LOCALAPPDATA%\LyfeOS\Settings\config.json"
+   ```
+
+   Replace every placeholder with your own trusted files. Push-to-talk reuses `jarvis.host.push_to_talk_hotkey` (default `Ctrl+Alt+J`); no new hotkey setting was added. Alternatively, supply the host's existing `--wake-ref WAV` option with your recorded wake template.
+4. Hold the configured push-to-talk hotkey, or wake with your template, then say **“Echo, open my inbox”** and release. Expected sequence: Listening, Thinking, and a Core prompt beginning `Confirmation required:`. **No Desktop Agent task may start yet.** Say `deny` and verify nothing starts; repeat and say `confirm` only if you intentionally want the Guide task.
+5. After Core confirmation, watch the pill for **Acting**, then **Done** (Speaking can also appear for responses). Echo can still show a separate Confirm/Deny prompt for a risky line; the voice path never answers it for you. Say **“cancel”** or **“stop”** during a task and verify it stops. A new wake also attempts to stop the old task first. **Esc twice** remains the immediate Echo kill hook.
+6. Stop the host with `q` then Enter, then stop the Echo client, agent, and llama-servers. Record the exact transcript, both confirmation prompts, pill sequence, and whether any input occurred before your explicit answers.
 
 ## Optional Drive mode (explicit Settings consent required)
 
@@ -65,7 +118,7 @@ Drive is off by default and is not enabled by a task, a WebSocket `drive_consent
 
 If the file already exists, edit its existing `values` object rather than replacing it with this example. Set the value back to `false` to revoke Drive. Restart `desktop-agent serve` after changing it. The Echo client must also explicitly request Drive consent; the brain refuses the session when either choice is missing. Echo's own launcher may additionally require its owner-token proof before it will start a Drive client; follow that launcher's normal per-user process and never put the token in source, logs, or Git.
 
-Drive lets Echo move the mouse and type. Use it only after the Guide test passes and you understand the sharing disclosure. Risky lines still ask, user takeover and Esc-twice still stop, and setting `echo.drive_enabled` does not auto-approve any confirmation.
+Drive lets Echo move the mouse and type. Use it only after the Guide test passes and you understand the sharing disclosure. Risky lines still ask, user takeover and Esc-twice still stop, and setting `echo.drive_enabled` does not auto-approve any confirmation. The phase-5 voice path always uses Guide and cannot enable or escalate to Drive.
 
 ## Workspaces compatibility check
 
@@ -79,8 +132,8 @@ Workspaces still reads `%USERPROFILE%\.freefall\control-8765.json` and sends the
 
 ## Optional Mistral planner
 
-Mistral is off unless `"planner": "mistral"` is selected (or `DESKTOP_AGENT_PLANNER=mistral` is set). `mistral_model` defaults to `mistral-small-latest`. Set `MISTRAL_API_KEY` only in the current process environment, for example with PowerShell's `Read-Host`, and never put it in `desktop-agent.json`, source, logs, or a commit. The client uses `https://api.mistral.ai/v1/chat/completions`; no cloud request was made by the tests. Image upload is independently opt-in with `send_screenshots` and only for a model that supports it.
+Mistral is off unless `"planner": "mistral"` is selected (or `DESKTOP_AGENT_PLANNER=mistral` is set). `mistral_model` defaults to `mistral-small-latest`. Set `MISTRAL_API_KEY` only in the current process environment, for example with PowerShell's `Read-Host`, and never put it in `desktop-agent.json`, source, logs, or a commit. The client uses `https://api.mistral.ai/v1/chat/completions`; no cloud request was made by the tests. Image upload is independently opt-in with `send_screenshots` and only for a model that supports it. The phase-4 `vision_url` never accepts a Mistral or other remote endpoint; this separate planner choice is the only way screenshots can leave loopback. With a vision endpoint also configured, Mistral receives images only when both `send_screenshots` and `primary_send_screenshots` are true.
 
 The default config path can be overridden with `--config PATH` or `DESKTOP_AGENT_CONFIG`. The shared Settings path can be overridden for a test with `--settings PATH`. Unknown planner JSON fields are rejected. See `docs/THIRD_PARTY.md` for the Echo prompt attribution and dependency licenses.
 
-**Again: nothing ran on Windows. Real capture, UIA, Vulkan inference, click/type input, the overlay, and the physical Esc hook remain owner-verification steps.**
+**Again: nothing ran on Windows or with a real microphone. Real capture, UIA, Vulkan inference, vision quality, click/type input, the overlay, physical Esc hook, wake word, STT/TTS, and audio devices remain owner-verification steps.**

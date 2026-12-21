@@ -17,6 +17,7 @@ use std::time::Duration;
 pub const DEFAULT_LLAMA_URL: &str = "http://127.0.0.1:8080/v1/chat/completions";
 pub const DEFAULT_LLAMA_MODEL: &str = "LFM 3 1.7B";
 pub const DEFAULT_MISTRAL_MODEL: &str = "mistral-small-latest";
+pub const DEFAULT_VISION_MODEL: &str = "Echo Vision 1";
 pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 const MISTRAL_URL: &str = "https://api.mistral.ai/v1/chat/completions";
 const MAX_CONFIG_BYTES: u64 = 16 * 1024;
@@ -59,8 +60,11 @@ pub struct PlannerConfig {
     pub llama_url: String,
     pub llama_model: String,
     pub mistral_model: String,
+    pub vision_url: Option<String>,
+    pub vision_model: String,
     pub timeout_ms: u64,
     pub send_screenshots: bool,
+    pub primary_send_screenshots: Option<bool>,
 }
 
 impl Default for PlannerConfig {
@@ -70,8 +74,11 @@ impl Default for PlannerConfig {
             llama_url: DEFAULT_LLAMA_URL.into(),
             llama_model: DEFAULT_LLAMA_MODEL.into(),
             mistral_model: DEFAULT_MISTRAL_MODEL.into(),
+            vision_url: None,
+            vision_model: DEFAULT_VISION_MODEL.into(),
             timeout_ms: DEFAULT_TIMEOUT_MS,
             send_screenshots: false,
+            primary_send_screenshots: None,
         }
     }
 }
@@ -120,6 +127,13 @@ impl PlannerConfig {
         Self::load(None)
     }
 
+    pub fn primary_send_screenshots(&self) -> bool {
+        self.send_screenshots
+            && self
+                .primary_send_screenshots
+                .unwrap_or(self.vision_url.is_none())
+    }
+
     pub fn build(&self) -> Result<Box<dyn Planner>, String> {
         self.validate()?;
         let timeout = Duration::from_millis(self.timeout_ms);
@@ -127,11 +141,11 @@ impl PlannerConfig {
             PlannerKind::Lines => Ok(Box::new(LinesPlanner)),
             PlannerKind::Local => Ok(Box::new(
                 LlamaServerPlanner::with_timeout(&self.llama_url, &self.llama_model, timeout)?
-                    .with_screenshots(self.send_screenshots),
+                    .with_screenshots(self.primary_send_screenshots()),
             )),
             PlannerKind::Mistral => Ok(Box::new(
                 MistralPlanner::from_env_with_timeout(&self.mistral_model, timeout)?
-                    .with_screenshots(self.send_screenshots),
+                    .with_screenshots(self.primary_send_screenshots()),
             )),
         }
     }
@@ -149,6 +163,12 @@ impl PlannerConfig {
         if let Ok(value) = env::var("DESKTOP_AGENT_MISTRAL_MODEL") {
             self.mistral_model = value;
         }
+        if let Ok(value) = env::var("DESKTOP_AGENT_VISION_URL") {
+            self.vision_url = Some(value);
+        }
+        if let Ok(value) = env::var("DESKTOP_AGENT_VISION_MODEL") {
+            self.vision_model = value;
+        }
         if let Ok(value) = env::var("DESKTOP_AGENT_TIMEOUT_MS") {
             self.timeout_ms = value
                 .parse()
@@ -161,6 +181,18 @@ impl PlannerConfig {
                 _ => return Err("DESKTOP_AGENT_SEND_SCREENSHOTS must be true or false".into()),
             };
         }
+        if let Ok(value) = env::var("DESKTOP_AGENT_PRIMARY_SEND_SCREENSHOTS") {
+            self.primary_send_screenshots =
+                Some(match value.trim().to_ascii_lowercase().as_str() {
+                    "1" | "true" | "yes" | "on" => true,
+                    "0" | "false" | "no" | "off" => false,
+                    _ => {
+                        return Err(
+                            "DESKTOP_AGENT_PRIMARY_SEND_SCREENSHOTS must be true or false".into(),
+                        )
+                    }
+                });
+        }
         Ok(())
     }
 
@@ -171,10 +203,14 @@ impl PlannerConfig {
         match self.planner {
             PlannerKind::Lines => {}
             PlannerKind::Local => {
-                local_endpoint(&self.llama_url)?;
+                local_endpoint(&self.llama_url, "planner")?;
                 validate_model(&self.llama_model)?;
             }
             PlannerKind::Mistral => validate_model(&self.mistral_model)?,
+        }
+        if let Some(url) = self.vision_url.as_deref() {
+            local_endpoint(url, "vision")?;
+            validate_model(&self.vision_model)?;
         }
         Ok(())
     }
@@ -209,7 +245,7 @@ impl LlamaServerPlanner {
         }
         validate_model(model)?;
         Ok(Self {
-            endpoint: local_endpoint(url)?,
+            endpoint: local_endpoint(url, "planner")?,
             model: model.trim().to_string(),
             timeout,
             send_screenshots: false,
@@ -322,31 +358,35 @@ fn validate_model(model: &str) -> Result<(), String> {
     }
 }
 
-fn local_endpoint(url: &str) -> Result<String, String> {
+pub(crate) fn local_endpoint(url: &str, kind: &str) -> Result<String, String> {
     let url = url.trim().trim_end_matches('/');
     let rest = url
         .strip_prefix("http://")
-        .ok_or_else(|| "local planner URL must use http://127.0.0.1".to_string())?;
+        .ok_or_else(|| format!("local {kind} URL must use http://127.0.0.1"))?;
     let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
     let port = authority
         .strip_prefix("127.0.0.1")
-        .ok_or_else(|| "local planner URL must use 127.0.0.1 only".to_string())?;
+        .ok_or_else(|| format!("local {kind} URL must use 127.0.0.1 only"))?;
     if !port.is_empty() {
         let port = port
             .strip_prefix(':')
-            .ok_or_else(|| "local planner URL must use 127.0.0.1 only".to_string())?;
+            .ok_or_else(|| format!("local {kind} URL must use 127.0.0.1 only"))?;
         if port.is_empty() || port.parse::<u16>().ok().filter(|port| *port != 0).is_none() {
-            return Err("local planner URL has an invalid port".into());
+            return Err(format!("local {kind} URL has an invalid port"));
         }
     }
     if path.contains('?') || path.contains('#') {
-        return Err("local planner URL must not contain a query or fragment".into());
+        return Err(format!(
+            "local {kind} URL must not contain a query or fragment"
+        ));
     }
     let endpoint = match path.trim_end_matches('/') {
         "" => "v1/chat/completions",
         "v1/chat/completions" => "v1/chat/completions",
         _ => {
-            return Err("local planner URL must be the server base or /v1/chat/completions".into())
+            return Err(format!(
+                "local {kind} URL must be the server base or /v1/chat/completions"
+            ))
         }
     };
     Ok(format!("http://{authority}/{endpoint}"))
@@ -361,13 +401,6 @@ fn chat_completion(
     context: Option<&PlanContext>,
     send_screenshots: bool,
 ) -> Result<String, String> {
-    let agent = ureq::AgentBuilder::new()
-        .redirects(0)
-        .timeout_connect(timeout)
-        .timeout_read(timeout)
-        .timeout_write(timeout)
-        .timeout(timeout)
-        .build();
     let prompt = context.map_or_else(
         || crate::prompt::context(task),
         |context| crate::prompt::context_with_details_and_image(task, context, send_screenshots),
@@ -379,14 +412,44 @@ fn chat_completion(
         ]),
         _ => Value::String(prompt),
     };
+    complete_chat(
+        endpoint,
+        model,
+        api_key,
+        timeout,
+        crate::prompt::SYSTEM_PROMPT,
+        content,
+        600,
+        "planner",
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn complete_chat(
+    endpoint: &str,
+    model: &str,
+    api_key: Option<&str>,
+    timeout: Duration,
+    system: &str,
+    content: Value,
+    max_tokens: u64,
+    kind: &str,
+) -> Result<String, String> {
+    let agent = ureq::AgentBuilder::new()
+        .redirects(0)
+        .timeout_connect(timeout)
+        .timeout_read(timeout)
+        .timeout_write(timeout)
+        .timeout(timeout)
+        .build();
     let body = json!({
         "model": model,
         "messages": [
-            {"role": "system", "content": crate::prompt::SYSTEM_PROMPT},
+            {"role": "system", "content": system},
             {"role": "user", "content": content},
         ],
         "temperature": 0,
-        "max_tokens": 600,
+        "max_tokens": max_tokens,
         "stream": false,
     });
     let mut request = agent
@@ -397,35 +460,37 @@ fn chat_completion(
         let authorization = format!("Bearer {key}");
         request = request.set("Authorization", &authorization);
     }
-    let response = request.send_json(&body).map_err(request_error)?;
+    let response = request
+        .send_json(&body)
+        .map_err(|error| request_error(error, kind))?;
     if response.status() != 200 {
-        return Err(format!("planner HTTP status {}", response.status()));
+        return Err(format!("{kind} HTTP status {}", response.status()));
     }
     let mut bytes = Vec::new();
     response
         .into_reader()
         .take(MAX_RESPONSE_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| "planner response read failed or timed out".to_string())?;
+        .map_err(|_| format!("{kind} response read failed or timed out"))?;
     if bytes.len() as u64 > MAX_RESPONSE_BYTES {
-        return Err("planner response is larger than 1 MiB".into());
+        return Err(format!("{kind} response is larger than 1 MiB"));
     }
     let value: Value = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("planner returned bad JSON: {error}"))?;
+        .map_err(|error| format!("{kind} returned bad JSON: {error}"))?;
     value
         .pointer("/choices/0/message/content")
         .and_then(Value::as_str)
         .filter(|content| !content.trim().is_empty())
         .map(str::to_string)
-        .ok_or_else(|| "planner response is missing choices[0].message.content".into())
+        .ok_or_else(|| format!("{kind} response is missing choices[0].message.content"))
 }
 
-fn request_error(error: ureq::Error) -> String {
+fn request_error(error: ureq::Error, kind: &str) -> String {
     match error {
-        ureq::Error::Status(status, _) => format!("planner HTTP status {status}"),
+        ureq::Error::Status(status, _) => format!("{kind} HTTP status {status}"),
         ureq::Error::Transport(transport) => match transport.kind() {
-            ureq::ErrorKind::Io => "planner request failed or timed out".into(),
-            kind => format!("planner request failed: {kind}"),
+            ureq::ErrorKind::Io => format!("{kind} request failed or timed out"),
+            error_kind => format!("{kind} request failed: {error_kind}"),
         },
     }
 }

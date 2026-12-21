@@ -1,0 +1,273 @@
+use desktop_agent::control::ControlClient;
+use jarvis_core::tool::{
+    ActionClass, ConfirmationRequirement, PermissionLevel, Tool, ToolContext, ToolDefinition,
+};
+use jarvis_core::{CancelToken, CoreError, Result, ToolResult, Verification};
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DesktopTask {
+    pub id: u64,
+    pub title: String,
+    pub state: String,
+    pub outcome: Option<String>,
+    pub notes: Vec<String>,
+}
+
+impl DesktopTask {
+    pub fn from_value(value: &Value) -> Result<Self> {
+        let id = value
+            .get("task_id")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| CoreError::ToolFailed("Desktop Agent returned no task id".into()))?;
+        let state = value
+            .get("state")
+            .and_then(Value::as_str)
+            .ok_or_else(|| CoreError::ToolFailed("Desktop Agent returned no task state".into()))?;
+        if !matches!(state, "running" | "done" | "stopped") {
+            return Err(CoreError::ToolFailed(format!(
+                "Desktop Agent returned unknown task state {state:?}"
+            )));
+        }
+        let outcome = value
+            .get("outcome")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let notes = value
+            .get("notes")
+            .and_then(Value::as_array)
+            .map(|notes| {
+                notes
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(Self {
+            id,
+            title: value
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("Desktop Agent task")
+                .to_string(),
+            state: state.to_string(),
+            outcome,
+            notes,
+        })
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.state == "running"
+    }
+
+    pub fn summary(&self) -> String {
+        match (self.state.as_str(), self.outcome.as_deref()) {
+            ("running", _) => format!("Desktop Agent task {} is acting", self.id),
+            ("stopped", _) => format!("Desktop Agent task {} stopped", self.id),
+            ("done", Some("completed")) => {
+                format!("Desktop Agent task {} completed", self.id)
+            }
+            ("done", Some("needs_input")) => {
+                format!("Desktop Agent task {} needs your input", self.id)
+            }
+            ("done", Some(outcome)) => {
+                format!(
+                    "Desktop Agent task {} finished with outcome {outcome}",
+                    self.id
+                )
+            }
+            ("done", None) => format!("Desktop Agent task {} finished", self.id),
+            _ => format!("Desktop Agent task {} is {}", self.id, self.state),
+        }
+    }
+
+    fn data(&self) -> Value {
+        json!({
+            "task_id": self.id,
+            "title": self.title,
+            "state": self.state,
+            "outcome": self.outcome,
+            "notes": self.notes,
+        })
+    }
+}
+
+pub trait DesktopAgentPort: Send + Sync {
+    fn run_task(&self, task: &str, cancel: &CancelToken) -> Result<DesktopTask>;
+    fn task_status(&self, id: u64, cancel: &CancelToken) -> Result<DesktopTask>;
+    fn stop(&self, cancel: &CancelToken) -> Result<()>;
+
+    fn is_synthetic(&self) -> bool {
+        false
+    }
+}
+
+impl DesktopAgentPort for ControlClient {
+    fn run_task(&self, task: &str, cancel: &CancelToken) -> Result<DesktopTask> {
+        cancel.check()?;
+        let value = self.run_task(task).map_err(agent_error)?;
+        DesktopTask::from_value(&value)
+    }
+
+    fn task_status(&self, id: u64, cancel: &CancelToken) -> Result<DesktopTask> {
+        cancel.check()?;
+        let value = self.task_status(id).map_err(agent_error)?;
+        cancel.check()?;
+        DesktopTask::from_value(&value)
+    }
+
+    fn stop(&self, cancel: &CancelToken) -> Result<()> {
+        cancel.check()?;
+        self.stop().map_err(agent_error)?;
+        cancel.check()?;
+        Ok(())
+    }
+}
+
+fn agent_error(error: String) -> CoreError {
+    CoreError::ToolFailed(error)
+}
+
+#[derive(Default)]
+pub(crate) struct DesktopState {
+    pub current: Option<DesktopTask>,
+}
+
+pub(crate) type SharedDesktopState = Arc<Mutex<DesktopState>>;
+
+#[derive(Clone)]
+pub(crate) struct DesktopContext {
+    pub port: Arc<dyn DesktopAgentPort>,
+    pub state: SharedDesktopState,
+}
+
+pub(crate) struct DesktopAgentTool {
+    context: DesktopContext,
+}
+
+impl DesktopAgentTool {
+    pub(crate) fn new(context: DesktopContext) -> Self {
+        Self { context }
+    }
+}
+
+impl Tool for DesktopAgentTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "desktop_agent".into(),
+            description:
+                "Run one typed Desktop Agent task in Guide mode after explicit confirmation.".into(),
+            permission: PermissionLevel::Launch,
+            confirmation: ConfirmationRequirement::Always,
+            action: ActionClass::Launch,
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "task": {"type": "string", "minLength": 1, "maxLength": 65536}
+                },
+                "required": ["task"],
+                "additionalProperties": false
+            }),
+        }
+    }
+
+    fn validate_arguments(&self, arguments: &Value) -> Result<()> {
+        task_argument(arguments).map(|_| ())
+    }
+
+    fn validate_context(&self, _arguments: &Value, context: &ToolContext<'_>) -> Result<()> {
+        context.cancel.check()?;
+        let state = self
+            .context
+            .state
+            .lock()
+            .map_err(|_| CoreError::Internal("Desktop Agent state lock failed".into()))?;
+        if state.current.as_ref().is_some_and(DesktopTask::is_running) {
+            return Err(CoreError::Busy(
+                "Desktop Agent is already acting; cancel that task first".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn describe_call(&self, arguments: &Value) -> Result<String> {
+        Ok(format!(
+            "Run Desktop Agent Guide task: {}",
+            task_argument(arguments)?
+        ))
+    }
+
+    fn execute(&self, arguments: &Value, context: &ToolContext<'_>) -> Result<ToolResult> {
+        let task = task_argument(arguments)?.trim().to_string();
+        context.cancel.check()?;
+        let accepted = self.context.port.run_task(&task, context.cancel)?;
+        if context.cancel.is_cancelled() {
+            if let Err(error) = self.context.port.stop(&CancelToken::new()) {
+                return Err(CoreError::ToolFailed(format!(
+                    "Desktop Agent task {} was accepted but cancellation failed: {error}",
+                    accepted.id
+                )));
+            }
+            return Err(CoreError::Cancelled);
+        }
+        let mut state = self
+            .context
+            .state
+            .lock()
+            .map_err(|_| CoreError::Internal("Desktop Agent state lock failed".into()))?;
+        if state.current.as_ref().is_some_and(DesktopTask::is_running) {
+            if let Err(error) = self.context.port.stop(&CancelToken::new()) {
+                return Err(CoreError::ToolFailed(format!(
+                    "Desktop Agent started duplicate task {} and stop failed: {error}",
+                    accepted.id
+                )));
+            }
+            return Err(CoreError::Busy(
+                "Desktop Agent started a duplicate task; stop was requested".into(),
+            ));
+        }
+        state.current = Some(accepted.clone());
+        Ok(ToolResult {
+            summary: format!(
+                "Desktop Agent task {} accepted in Guide mode; final outcome is asynchronous",
+                accepted.id
+            ),
+            data: accepted.data(),
+            synthetic: self.context.port.is_synthetic(),
+        })
+    }
+
+    fn verify(
+        &self,
+        _arguments: &Value,
+        _result: &ToolResult,
+        _context: &ToolContext<'_>,
+    ) -> Result<Verification> {
+        Ok(Verification::unverified(
+            "Desktop Agent accepted the task; the host tracks its final outcome separately",
+        ))
+    }
+}
+
+fn task_argument(arguments: &Value) -> Result<&str> {
+    let object = arguments.as_object().ok_or_else(|| {
+        CoreError::InvalidArguments("Desktop Agent arguments must be an object".into())
+    })?;
+    if object.len() != 1 {
+        return Err(CoreError::InvalidArguments(
+            "Desktop Agent accepts only a task argument".into(),
+        ));
+    }
+    let task = object
+        .get("task")
+        .and_then(Value::as_str)
+        .ok_or_else(|| CoreError::InvalidArguments("Desktop Agent task must be text".into()))?;
+    if task.trim().is_empty() || task.len() > 64 * 1024 || task.contains('\0') {
+        return Err(CoreError::InvalidArguments(
+            "Desktop Agent task must be non-empty, at most 64 KiB, and contain no NUL".into(),
+        ));
+    }
+    Ok(task)
+}

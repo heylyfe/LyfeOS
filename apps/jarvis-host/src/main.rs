@@ -1,3 +1,4 @@
+use desktop_agent::control::ControlClient;
 #[cfg(windows)]
 use jarvis_host::ResourceEngineActivity;
 use jarvis_host::{
@@ -245,7 +246,9 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
         Some(root) => NoteVault::new(root.clone()),
         None => NoteVault::from_user(),
     };
-    let core = HostCoreAdapter::with_native_apps_and_notes(apps, notes)
+    let mut core = HostCoreAdapter::with_native_apps_and_notes(apps, notes)
+        .map_err(|error| error.to_string())?;
+    core.attach_desktop_agent(Arc::new(ControlClient::from_env()?))
         .map_err(|error| error.to_string())?;
     let mut activity = live_activity(options.game_allowlist.as_deref())?;
     let (input, output) = live_audio()?;

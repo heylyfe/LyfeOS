@@ -1,4 +1,5 @@
 use desktop_agent::session::{Session, SessionHandle};
+use desktop_agent::vision::VisionResolver;
 use desktop_agent::{Brain, EchoSettings, LinesPlanner, PlanContext, Planner};
 use freefall_client_core::fakes::{self, FakeConfirmer, FakeHandles};
 use freefall_client_core::overlay::{Ink, Overlay};
@@ -62,6 +63,18 @@ impl Planner for SlowPlanner {
     fn plan(&mut self, _task: &str) -> Result<String, String> {
         std::thread::sleep(Duration::from_millis(80));
         Err("planner timed out".into())
+    }
+}
+
+struct StaticVision(Option<(i64, i64)>);
+
+impl VisionResolver for StaticVision {
+    fn locate(
+        &mut self,
+        _target: &str,
+        _context: &PlanContext,
+    ) -> Result<Option<(i64, i64)>, String> {
+        Ok(self.0)
     }
 }
 
@@ -153,9 +166,30 @@ impl Harness {
         backends: freefall_client_core::backend::Backends,
         handles: FakeHandles,
     ) -> Result<Self, String> {
+        Self::start_backends_inner(mode, planner, None, settings, backends, handles)
+    }
+
+    fn start_vision(
+        mode: Mode,
+        planner: Box<dyn Planner>,
+        vision: Box<dyn VisionResolver>,
+        settings: EchoSettings,
+    ) -> Result<Self, String> {
+        let (backends, handles) = fakes::backends(Some(APP));
+        Self::start_backends_inner(mode, planner, Some(vision), settings, backends, handles)
+    }
+
+    fn start_backends_inner(
+        mode: Mode,
+        planner: Box<dyn Planner>,
+        vision: Option<Box<dyn VisionResolver>>,
+        settings: EchoSettings,
+        backends: freefall_client_core::backend::Backends,
+        handles: FakeHandles,
+    ) -> Result<Self, String> {
         let (client_transport, brain_transport) = mem_pair();
         let brain = std::thread::spawn(move || {
-            Session::new(brain_transport, planner, settings, None).run()
+            Session::with_vision(brain_transport, planner, vision, settings, None).run()
         });
         let mut config = ClientConfig::new("freefall-windows/0.3");
         config.mode = mode;
@@ -326,6 +360,43 @@ fn uia_element_click_and_type_use_the_fake_accessibility_backend() {
         "acted={acted:?} events={events:?} results={results:?} said={said:?} log={log:?}"
     );
     assert!(harness.handles.posted.borrow().is_empty());
+    harness.close();
+}
+
+#[test]
+fn vision_fallback_success_executes_the_resolved_click() {
+    let (planner, _) =
+        ScriptedPlanner::new(vec![Ok("click @\"Canvas inbox\"\ndone \"opened\"".into())]);
+    let mut harness = Harness::start_vision(
+        Mode::Background,
+        Box::new(planner),
+        Box::new(StaticVision(Some((600, 320)))),
+        EchoSettings::default(),
+    )
+    .unwrap();
+    run_task(&mut harness, "open my inbox", &["done"]);
+    assert!(!harness.handles.posted.borrow().is_empty());
+    assert!(harness.client().results.iter().all(|result| result.ok));
+    harness.close();
+}
+
+#[test]
+fn vision_fallback_miss_posts_no_input() {
+    let (planner, _) = ScriptedPlanner::new(vec![Ok("click @\"Missing canvas control\"".into())]);
+    let mut harness = Harness::start_vision(
+        Mode::Background,
+        Box::new(planner),
+        Box::new(StaticVision(None)),
+        EchoSettings::default(),
+    )
+    .unwrap();
+    run_task(&mut harness, "open my inbox", &["done"]);
+    assert!(harness.handles.posted.borrow().is_empty());
+    assert!(harness
+        .client()
+        .said
+        .iter()
+        .any(|text| text.contains("could not resolve")));
     harness.close();
 }
 

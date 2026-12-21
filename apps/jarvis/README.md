@@ -62,6 +62,8 @@ cargo run --locked --bin jarvis -- \
 
 Every file-, settings- or network-changing tool requires an explicit **yes**, even if its definition says `ConfirmationRequirement::Never`; launching also requires confirmation. Read-only tools keep their existing behavior. While one action is pending, typed or final-voice-transcript `yes`/`no` (and French `oui`/`non`) approves or denies it. Any other input leaves the action pending and causes no side effects. `:confirm <id>` and `:deny <id>` remain available as explicit compatibility commands.
 
+The deterministic router also recognizes `Echo <task>` and `Echo, <task>`. The route is inert unless the JARVIS host registers its `desktop_agent` tool and explicitly allows it; the host tool always requires confirmation and starts only a Guide-mode task through Desktop Agent's existing control wire. Ordinary `open <path>` routes are unchanged.
+
 Manual `:remember`, `:forget`, `:normal`, `:gaming`, `:pressure` and `:standby` commands use the same confirmation path. Automatic pressure eviction and the explicit emergency `:stop` remain immediate for safety. Other commands are `:status`, `:tools`, `:actions` (alias `:log`), `:settings full-access on|off|status`, `:undo`, `:memories`, `:help` and `:quit`.
 
 Core currently registers no production settings- or network-changing tool. Those action classes are enforced for any registered tool and tested with local scripted doubles; this is not a claim of operational Settings or network integration.
