@@ -117,6 +117,7 @@ jobs:
               {"name": "Syntax highlight", "path": "crates/syntax-highlight"},
               {"name": "Archive", "path": "apps/archive"},
               {"name": "Clipboard", "path": "apps/clipboard"},
+              {"name": "Notepad", "path": "apps/notepad"},
               {"name": "Preview", "path": "apps/preview"},
               {"name": "Packages", "path": "apps/packages"},
               {"name": "Packages bench", "path": "apps/packages-bench"},

@@ -1,0 +1,115 @@
+# Notepad
+
+A quick, performant text editor that replaces Windows Notepad, with a built-in
+Obsidian-style notes vault. Rust, local-only, user-level: no network, no
+telemetry, no cloud, no admin, no registry writes. Everything lives in
+`%APPDATA%\LyfeOS\Notepad` (session, autosave, vault index cache) and in the
+vault folder you pick (default `%USERPROFILE%\Documents\LyfeOS Notes`); delete
+those and the app is gone, fully reversibly.
+
+**Architecture:** the UI framework evaluation (PR #24) has not selected a
+framework, so **all logic lives in this headless core crate with a tested
+API**. Front-ends sit behind the `frontend::Frontend` trait: a scripting
+`HeadlessFrontend`, the CLI, and a thin Win32 shell (`src/windows.rs`,
+hand-written FFI, zero external crates) that is **compile-checked only** — it
+has not run on physical Windows hardware here. Design and defaults are in
+[docs/notepad/DESIGN.md](../../docs/notepad/DESIGN.md); the owner acceptance
+steps are in [docs/notepad/OWNER-TEST.md](../../docs/notepad/OWNER-TEST.md).
+Every dependency with version, license and reason is in
+[DEPENDENCIES.md](DEPENDENCIES.md) (no GPL anywhere in the graph).
+
+## Editor core (headless, tested)
+
+- **Large files without freezing.** Piece-table buffer over a chunked lazy
+  reader: a 115.8 MB file opens in ~5 ms having read ~128 KiB (0.1%);
+  the rest is decoded on demand in 64 KiB chunks through the `FsBackend`
+  trait with a bounded LRU cache. Background `scan_step` advances the scan
+  on idle. Measured on Linux x86_64 release with a real disk — **not
+  measured on Windows**: cold open 5.2 ms, keystroke avg 168 ns / p95 250 ns
+  (targets: <150 ms cold start, <16 ms keystroke), full scan 497 ms, atomic
+  save of 115.8 MB 1.4 s, find-next over 115M chars 121 ms. Run
+  `cargo run --release --bin notepad-bench -- --real` to reproduce.
+- **Encodings, never silent.** UTF-8 (±BOM), UTF-16 LE/BE (±BOM, heuristic
+  when BOM-less), Windows-1252 fallback, all with a visible status indicator
+  (`UTF-16 LE (BOM)`, `Windows-1252`, ...). CRLF/LF/CR are preserved
+  byte-for-byte in unedited regions; Enter inserts the tab's dominant ending;
+  mixed files show `mixed`. Saving re-encodes with the tab's encoding and
+  **fails explicitly** (listing unmappable characters) rather than replacing
+  them. Detection never changes behind your back; `set_encoding` is an
+  explicit action.
+- **Atomic saves + crash recovery.** Save = temp file in the same directory +
+  `sync_all` + atomic replace (`MoveFileExW` replace/write-through on
+  Windows). Autosave stores the undo **script** for file tabs (cheap even for
+  huge files) and full text for unnamed tabs; after a crash, `restore_session`
+  brings unsaved tabs back dirty. A script is only replayed onto a file that
+  is byte-identical to the recorded identity — otherwise the file opens clean
+  with a warning, never overwritten.
+- **Editing.** Undo/redo **tree** (branching preserved, multi-cursor edits and
+  replace-all undo as one step), tabs, find/replace (literal + regex, whole
+  word, case sensitivity), go to line, word wrap, zoom (0.5–3.0), multi-cursor
+  basics (add cursor at next match, multi-caret typing/deleting).
+- **Syntax highlighting** through the existing `crates/syntax-highlight` with
+  colors from `crates/design-tokens` (dark/light/high-contrast). Chosen by
+  file extension; **plain text is the default and fastest path** (one span, no
+  lexing).
+- **Open from Explorer "Open with" / command line**: `notepad file.txt`.
+  The app never registers itself as a default app and never writes the
+  registry.
+
+## Notes vault (Obsidian-style, local, plain files)
+
+A vault is a plain folder of `.md` files. The index is a **rebuildable cache**
+in `%APPDATA%\LyfeOS\Notepad\vault-cache\<hash>\index.json` — delete it and it
+rebuilds from the files; it is never the source of truth.
+
+- `[[wikilinks]]` (aliases, `#heading`, `![[embeds]]`) with **rename-safe
+  updating**: rename shows a preview of every link change, apply re-verifies
+  the vault still matches the preview (any external change aborts, nothing
+  written), and the whole rename **undoes**.
+- Backlinks panel data (with line context), tags (`#tag` + front-matter),
+  front-matter properties (documented YAML subset), daily note
+  (`Daily/YYYY-MM-DD.md` from `Templates/Daily.md` with `{{date}}` etc.),
+  quick switcher (Ctrl+O-style fuzzy by title), full-text search (incremental
+  inverted index, AND semantics, ranked, snippets), outgoing/backlink graph
+  data model (+ simple list view), templates folder, attachments folder
+  (explicit copy-in, never overwrites).
+- Markdown live preview model: headings, lists, tasks, fenced code with syntax
+  colors (dark/light), tables, inline bold/italic/code/links/tags.
+- **Safe by design**: never deletes or overwrites user files outside explicit
+  actions; external edits (e.g. from Obsidian) are detected by the watcher and
+  produce a **conflict copy** (`name (conflict <utc>).md`) instead of
+  clobbering — your unsaved text and the external edit both survive.
+- **Hook points only**: `hooks::NoteAssistant` (JARVIS can later search and
+  append to notes) and `hooks::VaultIndexConsumer` (the Search crate can later
+  index the vault). No hard dependency; Explorer/Search/Storage code is
+  untouched.
+
+## CLI
+
+```sh
+notepad [FILE]...                 # open files (Win32 shell on Windows)
+notepad --status FILE...          # encoding indicator, line endings, size
+notepad --check                   # headless self-check
+notepad --demo                    # scripted headless editing demo
+notepad vault [--root DIR] rebuild | search <q> | quick <q> | backlinks <note>
+notepad vault [--root DIR] graph | tags | daily [--date YYYY-MM-DD]
+notepad vault [--root DIR] rename <from> <to> [--apply]
+notepad vault [--root DIR] render <note>
+cargo run --release --bin notepad-bench -- --real [MB]
+```
+
+## Build and verify
+
+```sh
+cd apps/notepad
+cargo fmt --all -- --check
+cargo test --locked --all-targets
+cargo clippy --locked --all-targets -- -D warnings
+cargo check --locked --all-targets --target x86_64-pc-windows-msvc
+cargo clippy --locked --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+```
+
+Verified on Linux x86_64 (Rust 1.100.1): fmt clean, clippy `-D warnings` clean
+on both targets, **150 tests passing**. The `x86_64-pc-windows-msvc` checks
+are **cross-compile checks from Linux** — nothing was built, run, or
+benchmarked on Windows. See OWNER-TEST.md for the Windows validation steps.
