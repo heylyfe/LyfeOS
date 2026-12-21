@@ -7,13 +7,13 @@ publish = false
 
 [features]
 default = []
-win32 = ["dep:windows-sys"]
+win32 = []
 
 [dependencies]
 serde_json = "1"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "=0.61.2", optional = true, features = [
+windows-sys = { version = "=0.61.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_System_LibraryLoader",

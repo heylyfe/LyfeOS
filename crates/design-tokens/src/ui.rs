@@ -10,7 +10,12 @@
 use crate::color::Rgb;
 use crate::tokens::TokenSet;
 
-#[cfg(all(windows, feature = "win32"))]
+mod components;
+pub mod motion;
+
+pub use components::*;
+
+#[cfg(windows)]
 #[path = "ui/win32.rs"]
 pub mod win32;
 

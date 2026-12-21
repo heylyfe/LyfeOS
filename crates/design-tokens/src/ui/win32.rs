@@ -1,7 +1,13 @@
 #![allow(unsafe_code)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-use super::{colorref, fonts, shiori_layout, Metrics, Rect as UiRect, UiTheme};
+pub use super::IconKind;
+use super::{
+    card_layout, chip_colors, colorref, empty_state_layout, fonts, kbd_colors, meter_fill_color,
+    meter_label, meter_layout_dpi, palette_row_layout_dpi, placeholder_layout_dpi, shiori_layout,
+    tab_layout_dpi, table_row_layout_dpi, ChipTone, EmptyStateLayout, Metrics, Rect as UiRect,
+    UiTheme,
+};
 use crate::{Rgb, TokenSet};
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
@@ -15,14 +21,6 @@ use windows_sys::Win32::UI::Controls as controls;
 use windows_sys::Win32::UI::HiDpi as hidpi;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse as input;
 use windows_sys::Win32::UI::WindowsAndMessaging as ui;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum IconKind {
-    Calculator,
-    Clock,
-    Notes,
-    Calendar,
-}
 
 pub fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(Some(0)).collect()
@@ -122,8 +120,8 @@ impl Drop for Brushes {
     }
 }
 
-pub fn create_font(dpi: u32, size: i32, bold: bool) -> gdi::HFONT {
-    let face = wide(fonts::UI);
+fn create_font_face(dpi: u32, size: i32, bold: bool, family: &str) -> gdi::HFONT {
+    let face = wide(family);
     unsafe {
         gdi::CreateFontW(
             -Metrics::scale(size, dpi.max(96)),
@@ -146,6 +144,10 @@ pub fn create_font(dpi: u32, size: i32, bold: bool) -> gdi::HFONT {
             face.as_ptr(),
         )
     }
+}
+
+pub fn create_font(dpi: u32, size: i32, bold: bool) -> gdi::HFONT {
+    create_font_face(dpi, size, bold, fonts::UI)
 }
 
 pub fn set_font(hwnd: foundation::HWND, font: gdi::HFONT) {
@@ -176,6 +178,593 @@ pub fn fill_rect(hdc: gdi::HDC, rectangle: &foundation::RECT, color: Rgb) {
         let brush = gdi::CreateSolidBrush(colorref(color));
         gdi::FillRect(hdc, rectangle, brush);
         gdi::DeleteObject(brush);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TextAlign {
+    Left,
+    Center,
+    Right,
+}
+
+fn raw_rect(rect: UiRect) -> foundation::RECT {
+    foundation::RECT {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+    }
+}
+
+fn fill_ui_rect(hdc: gdi::HDC, rect: UiRect, color: Rgb) {
+    fill_rect(hdc, &raw_rect(rect), color);
+}
+
+fn rounded_rect(
+    hdc: gdi::HDC,
+    rect: UiRect,
+    fill: Option<Rgb>,
+    border: Rgb,
+    border_width: i32,
+    radius: i32,
+) {
+    if rect.right <= rect.left || rect.bottom <= rect.top {
+        return;
+    }
+    let owned_brush = fill.is_some();
+    unsafe {
+        let brush = match fill {
+            Some(color) => gdi::CreateSolidBrush(colorref(color)),
+            None => gdi::GetStockObject(gdi::NULL_BRUSH) as gdi::HBRUSH,
+        };
+        let pen = gdi::CreatePen(gdi::PS_SOLID, border_width.max(1), colorref(border));
+        let old_brush = gdi::SelectObject(hdc, brush);
+        let old_pen = gdi::SelectObject(hdc, pen);
+        gdi::RoundRect(
+            hdc,
+            rect.left,
+            rect.top,
+            rect.right - 1,
+            rect.bottom - 1,
+            radius.saturating_mul(2),
+            radius.saturating_mul(2),
+        );
+        gdi::SelectObject(hdc, old_pen);
+        gdi::SelectObject(hdc, old_brush);
+        if owned_brush {
+            gdi::DeleteObject(brush);
+        }
+        gdi::DeleteObject(pen);
+    }
+}
+
+fn draw_focus_ring(hdc: gdi::HDC, rect: UiRect, theme: UiTheme, dpi: u32, radius: i32) {
+    let width = Metrics::scale(Metrics::standard().focus_width.max(2), dpi).max(2);
+    let outer = UiRect {
+        left: rect.left - width,
+        top: rect.top - width,
+        right: rect.right + width,
+        bottom: rect.bottom + width,
+    };
+    rounded_rect(
+        hdc,
+        outer,
+        None,
+        theme.focus_ring,
+        width,
+        radius.saturating_add(width),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_text(
+    hdc: gdi::HDC,
+    rect: UiRect,
+    value: &str,
+    size: i32,
+    color: Rgb,
+    bold: bool,
+    mono: bool,
+    align: TextAlign,
+    dpi: u32,
+) {
+    let family = if mono { fonts::MONO } else { fonts::UI };
+    let font = create_font_face(dpi, size, bold, family);
+    if font.is_null() {
+        return;
+    }
+    let value = wide(value);
+    let mut bounds = raw_rect(rect);
+    let alignment = match align {
+        TextAlign::Left => gdi::DT_LEFT,
+        TextAlign::Center => gdi::DT_CENTER,
+        TextAlign::Right => gdi::DT_RIGHT,
+    };
+    unsafe {
+        let old_font = gdi::SelectObject(hdc, font);
+        gdi::SetBkMode(hdc, gdi::TRANSPARENT as i32);
+        gdi::SetTextColor(hdc, colorref(color));
+        gdi::DrawTextW(
+            hdc,
+            value.as_ptr(),
+            value.len() as i32 - 1,
+            &mut bounds,
+            alignment
+                | gdi::DT_SINGLELINE
+                | gdi::DT_VCENTER
+                | gdi::DT_END_ELLIPSIS
+                | gdi::DT_NOPREFIX,
+        );
+        gdi::SelectObject(hdc, old_font);
+        gdi::DeleteObject(font);
+    }
+}
+
+fn measure_text(hdc: gdi::HDC, value: &str, size: i32, bold: bool, dpi: u32) -> (i32, i32) {
+    let font = create_font_face(dpi, size, bold, fonts::UI);
+    if font.is_null() {
+        return (0, Metrics::scale(size, dpi));
+    }
+    let value = wide(value);
+    let mut bounds = foundation::RECT::default();
+    unsafe {
+        let old_font = gdi::SelectObject(hdc, font);
+        gdi::DrawTextW(
+            hdc,
+            value.as_ptr(),
+            value.len() as i32 - 1,
+            &mut bounds,
+            gdi::DT_CALCRECT | gdi::DT_SINGLELINE | gdi::DT_NOPREFIX,
+        );
+        gdi::SelectObject(hdc, old_font);
+        gdi::DeleteObject(font);
+    }
+    (bounds.right - bounds.left, bounds.bottom - bounds.top)
+}
+
+fn draw_shiori(hdc: gdi::HDC, ribbon: UiRect, theme: UiTheme) {
+    let rose = TokenSet::embedded()
+        .palette_color("rose")
+        .unwrap_or(theme.accent);
+    fill_ui_rect(hdc, ribbon, rose);
+}
+
+fn drawing_context(hdc: gdi::HDC) -> (UiTheme, u32) {
+    let hwnd = unsafe { gdi::WindowFromDC(hdc) };
+    let dpi = unsafe {
+        if hwnd.is_null() {
+            hidpi::GetDpiForSystem()
+        } else {
+            hidpi::GetDpiForWindow(hwnd)
+        }
+    }
+    .max(96);
+    (system_theme(), dpi)
+}
+
+pub fn draw_card(hdc: gdi::HDC, rect: UiRect, title: &str, value: &str, caption: &str) {
+    let (theme, dpi) = drawing_context(hdc);
+    draw_card_with_theme(hdc, rect, title, value, caption, theme, dpi);
+}
+
+pub fn draw_card_with_theme(
+    hdc: gdi::HDC,
+    rect: UiRect,
+    title: &str,
+    value: &str,
+    caption: &str,
+    theme: UiTheme,
+    dpi: u32,
+) {
+    let metrics = Metrics::standard();
+    rounded_rect(
+        hdc,
+        rect,
+        Some(theme.surface),
+        theme.border,
+        Metrics::scale(1, dpi).max(1),
+        Metrics::scale(metrics.radius, dpi),
+    );
+    let layout = card_layout(rect, dpi);
+    draw_text(
+        hdc,
+        layout.title,
+        title,
+        metrics.font_small,
+        theme.text_muted,
+        false,
+        false,
+        TextAlign::Left,
+        dpi,
+    );
+    draw_text(
+        hdc,
+        layout.value,
+        value,
+        metrics.font_title,
+        theme.text,
+        true,
+        false,
+        TextAlign::Left,
+        dpi,
+    );
+    draw_text(
+        hdc,
+        layout.caption,
+        caption,
+        metrics.font_small,
+        theme.text_muted,
+        false,
+        false,
+        TextAlign::Left,
+        dpi,
+    );
+}
+
+pub fn draw_meter(hdc: gdi::HDC, rect: UiRect, value: f64, max: f64, segments: usize) {
+    let (theme, dpi) = drawing_context(hdc);
+    draw_meter_with_theme(hdc, rect, value, max, segments, theme, dpi);
+}
+
+pub fn draw_meter_with_theme(
+    hdc: gdi::HDC,
+    rect: UiRect,
+    value: f64,
+    max: f64,
+    segments: usize,
+    theme: UiTheme,
+    dpi: u32,
+) {
+    let metrics = Metrics::standard();
+    let layout = meter_layout_dpi(rect, value, max, segments, dpi);
+    for (index, segment) in layout.segments.iter().enumerate() {
+        let fill = if index < layout.filled {
+            meter_fill_color(theme, layout.warning)
+        } else {
+            theme.surface_raised
+        };
+        rounded_rect(
+            hdc,
+            *segment,
+            Some(fill),
+            theme.border,
+            Metrics::scale(1, dpi).max(1),
+            Metrics::scale(4, dpi),
+        );
+    }
+    draw_text(
+        hdc,
+        layout.label,
+        &meter_label(value, max),
+        metrics.font_small,
+        theme.text,
+        false,
+        false,
+        TextAlign::Right,
+        dpi,
+    );
+}
+
+pub fn draw_empty_state(
+    hdc: gdi::HDC,
+    rect: UiRect,
+    icon: IconKind,
+    title: &str,
+    hint: &str,
+) -> EmptyStateLayout {
+    let (theme, dpi) = drawing_context(hdc);
+    draw_empty_state_with_theme(hdc, rect, icon, title, hint, theme, dpi)
+}
+
+pub fn draw_empty_state_with_theme(
+    hdc: gdi::HDC,
+    rect: UiRect,
+    icon: IconKind,
+    title: &str,
+    hint: &str,
+    theme: UiTheme,
+    dpi: u32,
+) -> EmptyStateLayout {
+    let metrics = Metrics::standard();
+    let layout = empty_state_layout(rect, dpi);
+    let icon_handle = create_icon_for_theme(icon, theme);
+    if !icon_handle.is_null() {
+        unsafe {
+            ui::DrawIconEx(
+                hdc,
+                layout.icon.left,
+                layout.icon.top,
+                icon_handle,
+                layout.icon.right - layout.icon.left,
+                layout.icon.bottom - layout.icon.top,
+                0,
+                null_mut(),
+                ui::DI_NORMAL,
+            );
+            ui::DestroyIcon(icon_handle);
+        }
+    }
+    draw_text(
+        hdc,
+        layout.title,
+        title,
+        metrics.font_body,
+        theme.text,
+        true,
+        false,
+        TextAlign::Center,
+        dpi,
+    );
+    draw_text(
+        hdc,
+        layout.hint,
+        hint,
+        metrics.font_small,
+        theme.text_muted,
+        false,
+        false,
+        TextAlign::Center,
+        dpi,
+    );
+    layout
+}
+
+pub fn draw_kbd(hdc: gdi::HDC, rect: UiRect, label: &str) {
+    let (theme, dpi) = drawing_context(hdc);
+    draw_kbd_with_theme(hdc, rect, label, theme, dpi);
+}
+
+pub fn draw_kbd_with_theme(hdc: gdi::HDC, rect: UiRect, label: &str, theme: UiTheme, dpi: u32) {
+    let metrics = Metrics::standard();
+    let colors = kbd_colors(theme);
+    rounded_rect(
+        hdc,
+        rect,
+        Some(colors.background),
+        theme.border,
+        Metrics::scale(1, dpi).max(1),
+        Metrics::scale(4, dpi),
+    );
+    draw_text(
+        hdc,
+        rect,
+        label,
+        metrics.font_small,
+        colors.foreground,
+        false,
+        true,
+        TextAlign::Center,
+        dpi,
+    );
+}
+
+pub fn draw_group_header(hdc: gdi::HDC, rect: UiRect, label: &str, theme: UiTheme, dpi: u32) {
+    draw_text(
+        hdc,
+        rect,
+        &label.to_uppercase(),
+        Metrics::standard().font_small,
+        theme.text_muted,
+        false,
+        false,
+        TextAlign::Left,
+        dpi,
+    );
+}
+
+pub fn draw_palette_row(
+    hdc: gdi::HDC,
+    row: UiRect,
+    label: &str,
+    keys: &[&str],
+    selected: bool,
+    theme: UiTheme,
+    dpi: u32,
+) {
+    let metrics = Metrics::standard();
+    let (text_width, _) = measure_text(hdc, label, metrics.font_body, selected, dpi);
+    let layout = palette_row_layout_dpi(row, text_width, keys, dpi);
+    if selected {
+        fill_ui_rect(hdc, row, theme.surface_raised);
+        if let Some(ribbon) = layout.shiori {
+            draw_shiori(hdc, ribbon, theme);
+        }
+    }
+    draw_text(
+        hdc,
+        layout.text,
+        label,
+        metrics.font_body,
+        if selected { theme.accent } else { theme.text },
+        selected,
+        false,
+        TextAlign::Left,
+        dpi,
+    );
+    for (label, key) in keys.iter().zip(layout.keycaps.iter()) {
+        draw_kbd_with_theme(hdc, *key, label, theme, dpi);
+    }
+}
+
+pub fn draw_tabs(
+    hdc: gdi::HDC,
+    rect: UiRect,
+    labels: &[&str],
+    widths: &[i32],
+    active: usize,
+    theme: UiTheme,
+    dpi: u32,
+) {
+    let metrics = Metrics::standard();
+    for (index, (label, tab)) in labels
+        .iter()
+        .zip(tab_layout_dpi(rect, labels, widths, dpi).iter())
+        .enumerate()
+    {
+        let selected = index == active;
+        if selected {
+            fill_ui_rect(hdc, *tab, theme.surface);
+        }
+        let (text_width, text_height) = measure_text(hdc, label, metrics.font_body, selected, dpi);
+        if selected {
+            let selection = shiori_layout(*tab, text_width, text_height, dpi);
+            if let Some(ribbon) = selection.ribbon {
+                draw_shiori(hdc, ribbon, theme);
+            }
+            draw_text(
+                hdc,
+                selection.text,
+                label,
+                metrics.font_body,
+                theme.accent,
+                true,
+                false,
+                TextAlign::Left,
+                dpi,
+            );
+        } else {
+            draw_text(
+                hdc,
+                *tab,
+                label,
+                metrics.font_body,
+                theme.text_muted,
+                false,
+                false,
+                TextAlign::Center,
+                dpi,
+            );
+        }
+        let divider_height = Metrics::scale(1, dpi).max(1);
+        fill_ui_rect(
+            hdc,
+            UiRect {
+                left: tab.left,
+                top: tab.bottom - divider_height,
+                right: tab.right,
+                bottom: tab.bottom,
+            },
+            theme.border,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_table_row(
+    hdc: gdi::HDC,
+    rect: UiRect,
+    index: usize,
+    label: &str,
+    value: &str,
+    selected: bool,
+    header: bool,
+    theme: UiTheme,
+    dpi: u32,
+) {
+    let metrics = Metrics::standard();
+    let size = if header {
+        metrics.font_small
+    } else {
+        metrics.font_body
+    };
+    let bold = selected && !header;
+    let (label_width, _) = measure_text(hdc, label, size, bold, dpi);
+    let (value_width, _) = measure_text(hdc, value, size, false, dpi);
+    let layout = table_row_layout_dpi(rect, index, label_width, value_width, dpi);
+    if selected {
+        fill_ui_rect(hdc, layout.row, theme.surface_raised);
+        if let Some(ribbon) = layout.shiori {
+            draw_shiori(hdc, ribbon, theme);
+        }
+    }
+    fill_ui_rect(hdc, layout.divider, theme.border);
+    draw_text(
+        hdc,
+        layout.label,
+        label,
+        size,
+        if header {
+            theme.text_muted
+        } else if selected {
+            theme.accent
+        } else {
+            theme.text
+        },
+        bold,
+        false,
+        TextAlign::Left,
+        dpi,
+    );
+    draw_text(
+        hdc,
+        layout.value,
+        value,
+        size,
+        if header { theme.text_muted } else { theme.text },
+        false,
+        false,
+        TextAlign::Right,
+        dpi,
+    );
+}
+
+pub fn draw_chip(hdc: gdi::HDC, rect: UiRect, label: &str, on: bool) {
+    let (theme, dpi) = drawing_context(hdc);
+    draw_chip_with_theme(hdc, rect, label, on, ChipTone::Sakura, true, theme, dpi);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_chip_with_theme(
+    hdc: gdi::HDC,
+    rect: UiRect,
+    label: &str,
+    on: bool,
+    tone: ChipTone,
+    focused: bool,
+    theme: UiTheme,
+    dpi: u32,
+) {
+    let colors = chip_colors(theme, on, tone);
+    let radius = (rect.bottom - rect.top).max(0) / 2;
+    rounded_rect(
+        hdc,
+        rect,
+        colors.fill,
+        colors.border,
+        Metrics::scale(1, dpi).max(1),
+        radius,
+    );
+    draw_text(
+        hdc,
+        rect,
+        label,
+        Metrics::standard().font_small,
+        colors.text,
+        false,
+        false,
+        TextAlign::Center,
+        dpi,
+    );
+    if focused {
+        draw_focus_ring(hdc, rect, theme, dpi, radius);
+    }
+}
+
+pub fn draw_placeholder_lines(hdc: gdi::HDC, rect: UiRect, lines: usize) {
+    let (theme, dpi) = drawing_context(hdc);
+    draw_placeholder_lines_with_theme(hdc, rect, lines, theme, dpi);
+}
+
+pub fn draw_placeholder_lines_with_theme(
+    hdc: gdi::HDC,
+    rect: UiRect,
+    lines: usize,
+    theme: UiTheme,
+    dpi: u32,
+) {
+    for bar in placeholder_layout_dpi(rect, lines, dpi) {
+        fill_ui_rect(hdc, bar, theme.text_muted);
     }
 }
 
@@ -638,7 +1227,10 @@ fn instance() -> foundation::HINSTANCE {
 }
 
 fn create_icon(kind: IconKind) -> ui::HICON {
-    let theme = UiTheme::dark();
+    create_icon_for_theme(kind, UiTheme::dark())
+}
+
+fn create_icon_for_theme(kind: IconKind, theme: UiTheme) -> ui::HICON {
     let mut image = IconImage::new(theme.surface_raised);
     match kind {
         IconKind::Calculator => {
