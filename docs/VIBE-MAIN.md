@@ -3,16 +3,16 @@
 `vibe/main` is `main` plus all the draft PRs and feature branches from the vibe work, combined with normal merge commits so that everything builds and tests together. Created 2026-12-20 at Marie's request.
 
 - `main` is untouched. Nothing was pushed to, merged into or changed on `main`.
-- The original PRs (#9, #13 to #87, except #76 and #84) are still open drafts, unchanged. `vibe/main` only reads their branches.
+- The original PRs (#9, #13 to #89, except #76) are still open drafts, unchanged. `vibe/main` only reads their branches.
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
-## Status of every open PR (seventeenth pass, 2026-12-21, vibe/main at `51787f6` + docs)
+## Status of every open PR (eighteenth pass, 2026-12-21, vibe/main at `a878edc` + docs)
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
 | #86 | Clipboard: shared history config, Notepad vault export (base vibe/main) | `1b28053` | Yes (seventeenth pass) |
-| #84 | JARVIS: opt-in Full Access mode (base vibe/main at `1fd39fa`) | `6375cf7` | **No.** Written before #81 (confirm before acting) merged, and conflicts with it in 12 JARVIS files (core, tools, schema, main, tests and docs). Both change the same safety code, so it needs the JARVIS Core chat to rebase it onto current vibe/main rather than a hand merge here. |
+| #84 | JARVIS: opt-in Full Access mode (rebased on #81) | `b95dc96` | Yes (eighteenth pass). Off by default and forced off whenever Core is built; turns on only after the Settings disclaimer and the exact typed reply `I understand`. Builds on #81's PendingAction/confirm flow; protected categories still need a separate confirmation every time. |
 | #75 | Setup: Bloom startup as a 3D ASCII rose (base vibe/main) | `1c45df7` | Yes (seventeenth pass) |
 | #74 | JARVIS: language, memory recall and timeout checks (base vibe/main) | `59a7622` | Yes (seventeenth pass; real recall test adapted to #81's confirm step) |
 | #73 | Updater: delta updates and connection-cost safety in the runtime (base vibe/main) | `ab9a83e` | Yes (seventeenth pass) |
@@ -223,6 +223,8 @@ Checked locally only, as described in [TEST-REPORT.md](TEST-REPORT.md): tests wi
 | 62 | PR #54 | `claude/project-thread-ln9gz0` | `b9e0b72` | `4465edc` | Workspaces round 2 (43 tests) |
 | 63 | PR #57 | `claude/project-thread-2ya4zf-hosts` | `0045ab6` | `73addc7` | Terminal WezTerm/Alacritty hosts and command palette (7 CTest suites) |
 | 64 | PR #58 | `claude/project-thread-i4q6vq-local-checks` | `6a20379` | `d150ab0` | `scripts/local-checks.sh`, `deny.toml`, `tests/cross-crate-smoke` (28th crate in CRATES), `docs/TEST-REPORT.md` |
+
+Eighteenth pass (2026-12-21, no CI): Marie's chats updated their PRs. A scan of every open PR and every remote branch found three with new commits: #88 (JARVIS host follow-ups, `8653578`, now including the Windows format-string fix), #84 (Full Access, rebased onto vibe/main with #81, `b95dc96`) and the new #89 (Screenshot history and OCR, `ae2c345`). All three merged without conflicts (#89 auto-merged ROADMAP.md). The other chats' follow-ups had no new commits on any branch. Branch `vibe/jarvis-host-ab58a0` at `7fda918` is an older copy of #88's first commit and was not merged. Full local sweep: no new failures. JARVIS 138 tests, JARVIS host 23, pill 22, Settings 37, Screenshot 53, and every other crate as before.
 
 Seventeenth pass (2026-12-21, no CI): merged PR #81 (`5ca1609`), #83 (`fb9030d`), #82 (`03471c9`) and #85 (`468dcce`). #81, #83 and #82 merged cleanly (rust.yml auto-merged). #85 (Screenshot) conflicted with PR #80's JARVIS pill settings in six places (rust.yml CRATES, Settings `providers/mod.rs`, `lib.rs` re-exports, README, SPEC and the registry count); every one kept both sides. Every `Cargo.toml` is in CRATES and every CRATES entry exists (40 Rust crates).
 The full local sweep found three problems, all fixed: (1) both Settings registry-count tests needed 22 (12 base + 3 pill + 7 Screenshot), fixed in `d50d55e`; (2) the JARVIS host lock lacked `screenshot-config`, which Settings now pulls in, fixed in `d50d55e` (lock addition only); (3) the JARVIS host did not build for Windows (wrong import path for `WindowsSensorSource`) and failed clippy and fmt, because its author had no Windows target, rustfmt or clippy. Fixed in draft PR #87 (`51982c3`), merged as `d949d57`. After that, every crate has the same results as before, except the new ones: Notepad 150 tests, Screenshot 42, screenshot-config 7, JARVIS host 13, all nine checks ok; JARVIS Core 124 and Settings 33 tests. Results: [TEST-REPORT.md](TEST-REPORT.md).
