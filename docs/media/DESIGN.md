@@ -12,7 +12,7 @@ Non-goals: cloud sync, telemetry, accounts, updates, Python, network media, recu
 
 [PR 24's framework evaluation](../design/UI-FRAMEWORK-EVALUATION.md) explicitly selects no framework. Media therefore uses documented Win32 controls, GDI DIB drawing, and Media Foundation rather than introducing egui/WinUI/WPF or claiming a shared-framework winner. Standard menus, dialogs, message boxes, and the STATIC status control retain native keyboard/UI Automation behavior; the custom image surface still needs accessibility validation.
 
-The visual direction is Japanese-inspired and restrained: warm solid surfaces, dark ink, a thin sky accent, square corners, generous empty space, and an original programmatic icon. Colors come from `crates/design-tokens`; there is no glass, blur, gradient, stock artwork, external icon, or perpetual animation. Reduced-motion settings therefore have no app animation to trigger; slideshow advancement is explicit and can be stopped with F5.
+The visual direction is Japanese-inspired and restrained: warm solid surfaces, dark ink, a thin accent, square corners, generous empty space, and an original programmatic icon. Colors come directly from `design_tokens::ui::UiTheme`; the icon reads the shared rose palette, and Windows light/dark/high-contrast detection is unchanged. There is no glass, blur, gradient, stock artwork, external icon, or perpetual animation. Reduced-motion settings therefore have no app animation to trigger; slideshow advancement is explicit and can be stopped with F5.
 
 Defaults chosen for this prototype:
 
@@ -34,7 +34,7 @@ Defaults chosen for this prototype:
 | `view` | Fit/actual-size state, zoom clamp, pan, rotation-aware layout |
 | `playback` | `MediaBackend` trait, backend errors, playback snapshots/status |
 | `session` | Headless open/step/add/queue/transform/copy/play commands, resume coordination, slideshow clock, state-preserving failures |
-| `theme`, `icon` | Token-backed light/dark/high-contrast colors and original RGBA icon generation |
+| `icon` | Original RGBA icon generation using `design_tokens::ui::UiTheme` and the shared rose palette |
 | `platform/windows` | HWND, menus, global hotkeys, mouse, drag-drop, timers, DIB painting, standard status control |
 | `platform/windows/backend` | Media Foundation engine, local byte stream, event callback, play/pause/seek/volume/mute |
 | `platform/windows/clipboard` | Bounded clipboard open retry and global-memory ownership |

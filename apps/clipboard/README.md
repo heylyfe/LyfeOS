@@ -4,7 +4,7 @@ Standalone local clipboard history and pinned collections for Windows 11. The Ru
 
 **Windows verification status: nothing ran on Windows.** The agent ran tests on Linux only. Follow the [owner PC steps](../../docs/OWNER-PC-CLIPBOARD-NOTEPAD.md) for manual Windows validation.
 
-The privacy and pin models are specified in [docs/clipboard/DESIGN.md](../../docs/clipboard/DESIGN.md). `HistoryConfig` has one owner, [`crates/clipboard-config`](../../crates/clipboard-config/README.md), shared with Settings; this crate re-exports it for compatibility. Every dependency in the supported Windows/Linux graphs and its declared license is recorded in [DEPENDENCIES.md](DEPENDENCIES.md); the license check rejects GPL/LGPL/AGPL/SSPL and missing declarations.
+The privacy and pin models are specified in [docs/clipboard/DESIGN.md](../../docs/clipboard/DESIGN.md). `HistoryConfig` has one owner, [`crates/clipboard-config`](../../crates/clipboard-config/README.md), shared with Settings; this crate re-exports it for compatibility. Every dependency in the supported Windows/Linux graphs and its declared license is recorded in [DEPENDENCIES.md](DEPENDENCIES.md); the license check rejects GPL/LGPL/AGPL/SSPL and missing declarations. The new shared `design-tokens` path crate currently has no licence metadata, so that check is blocked and the generated report has not been regenerated. No licence is inferred for the shared crate.
 
 ## Privacy and capture defaults
 
@@ -43,7 +43,7 @@ Encryption is optional and off by default. History and pins use independent salt
 Run `clipboard popup` on Windows. The popup contains searchable **Pinned** and **History** sections, category management, pin editing/reordering, explicit paste controls, and confirmed history clearing.
 
 - The theme defaults to **System**, with light as the fallback when the OS preference is unavailable. System/Light/Dark/High contrast can be selected manually for the current session; the override is not persisted.
-- Colors, spacing, radii, and font sizes come from the byte-for-byte canonical JSON snapshot in [`tokens/design-tokens.json`](tokens/design-tokens.json), recorded in [PROVENANCE.md](tokens/PROVENANCE.md). It is embedded at compile time and never downloaded. The JSON names font stacks but supplies no font files, so egui's proportional and monospace families are used at the exact token sizes.
+- Colors, spacing, radii, and font sizes come from [`design_tokens::EMBEDDED_JSON`](../../crates/design-tokens/src/lib.rs) through the shared `design-tokens` path dependency. The old duplicate JSON snapshot and its provenance file are removed. The JSON is embedded at compile time and never downloaded. It names font stacks but supplies no font files, so egui's proportional and monospace families are used at the exact token sizes.
 - Windows animation settings are polled while the app runs. If either animation flag is disabled, egui animation and scroll durations are zero and loading spinners are disabled.
 - The initial 700×460 logical-pixel window and 480×320 minimum are fitted to 90% of primary work-area width and 85% of height using egui's creation-time scale. Native DPI scaling is retained without a second font multiplier; tests cover 100%, 150%, and 200%.
 - Focus rings are 2 logical pixels, or 3 in high contrast. Active and selected controls use raised surfaces so the ring remains visible; Linux tests check the actual egui colors and WCAG ratios for text, selection, and focus pairs.
@@ -118,6 +118,8 @@ python3 tools/check_licenses.py
 cargo check --locked --all-targets --target x86_64-pc-windows-msvc
 cargo clippy --locked --all-targets --target x86_64-pc-windows-msvc -- -D warnings
 ```
+
+Current licence-check result: **blocked** with `prohibited or missing license: ('design-tokens', '0.1.0', None)`. The shared crate's licence must be resolved by the owner before `DEPENDENCIES.md` can be regenerated; it was not hand-edited.
 
 Use `python3 tools/check_licenses.py --write` only when intentional dependency changes require regenerating the license report. The crate declares Rust 1.85; current verification used Rust 1.100.1. Latest Linux run: **57 tests passed**, fmt and Clippy clean. **Nothing ran on Windows.**
 

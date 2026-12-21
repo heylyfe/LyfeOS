@@ -24,7 +24,7 @@ Media never installs itself, registers file associations, changes default apps, 
 - Videos resume their saved position after Media Foundation reports a duration. Position is saved on navigation, pause/seek, close, and approximately every five seconds while playing. Ended or zero-position entries are removed. Audio does not use video resume entries.
 - **Slideshow** advances every five seconds through images only, skipping audio/video. It stops at a repeat-off boundary and when minimized; manual non-image navigation turns it off.
 - Global play/pause and next use `RegisterHotKey` with no repeat and no low-level hook. If either registration conflicts, Media leaves both keys untouched and shows a warning rather than overriding another app.
-- Windows' per-user app preference selects light or dark tokens, with light as the fallback. High-contrast mode takes precedence; system color/settings changes refresh the theme. There is no manual theme UI or persisted override.
+- Media uses `design_tokens::ui::UiTheme` directly. Windows' per-user app preference selects light or dark tokens, with light as the fallback. High-contrast mode takes precedence; system color/settings changes refresh the theme. There is no manual theme UI or persisted override.
 - The status bar is a standard STATIC control for UI Automation and includes queue/repeat/shuffle/slideshow state and warnings. Menus, Open, and EXIF details use standard Windows controls. The image surface itself still needs a Narrator acceptance pass.
 - Per-monitor DPI awareness is requested. There are no animations, glass, blur, stock icons, or external image assets; the icon is generated in code from design tokens.
 

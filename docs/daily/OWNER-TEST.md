@@ -1,6 +1,6 @@
 # Daily owner test — Windows 11
 
-**Nothing in this Daily change ran on Windows.** Linux tests and MSVC cross-compile-checks do not establish Windows behavior. The steps below are acceptance tests, not reported results. Do not mark an unrun step as a pass.
+**Nothing in this Daily change ran on Windows.** Linux tests and Windows cross-compile-checks do not establish Windows behavior. The steps below are acceptance tests, not reported results. Do not mark an unrun step as a pass.
 
 Tester: ______. Windows build: ______. Daily commit: ______. Time zone/DST status: ______. Display/DPI arrangement: ______.
 
@@ -116,10 +116,11 @@ Actual paths, compatibility result, prompt behavior, and errors: ______.
 With explicit owner permission on the physical PC:
 
 1. Complete every tool using keyboard only. Record focus order, focus visibility, and whether Enter activates the intended control.
-2. Run Narrator and record names/roles/states for the command field, Markdown editor, output, and four buttons. The interim shell has no custom accessible-name layer, so deficiencies are valid findings.
-3. Test 100% and 200% DPI, mixed-DPI monitors, high-contrast themes, and Windows reduced-motion settings. Expected: no clipping, unreadable text, glass/blur, animation, or custom colors defeating high contrast.
-4. Test IME composition in a Japanese sticky note and confirm no composition text is lost on save.
-5. Minimize/hide the window and observe output. Expected: no continuous rendering; only the once-per-second clock state check continues so alarms can fire.
+2. Run Narrator and record names/roles/states for the command field, Markdown editor, output, and all five owner-drawn buttons. The interim shell has no custom accessible-name layer, so deficiencies are valid findings.
+3. Test 100% and 200% DPI and mixed-DPI monitors. Expected: rounded owner-drawn buttons keep raised surface fill, border colour, readable centered text, accent Run fill/text, and a visible focus ring (2 px at 96 DPI, scaled with DPI) with no clipping or grey system-button rectangles. Tab through every button and confirm focus is never colour-only or invisible.
+4. Enable Windows high contrast and reduced-motion settings. Daily intentionally uses `UiTheme::dark()` rather than following high contrast; record that mismatch and any readability issue instead of marking it a pass. Expected otherwise: no glass, blur, or animation.
+5. Test IME composition in a Japanese sticky note and confirm no composition text is lost on save.
+6. Minimize/hide the window and observe output. Expected: no continuous rendering; only the once-per-second clock state check continues so alarms can fire.
 
 Actual: ______.
 

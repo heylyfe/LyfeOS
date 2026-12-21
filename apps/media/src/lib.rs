@@ -5,11 +5,11 @@ mod library;
 mod playback;
 mod positions;
 mod session;
-mod theme;
 mod view;
 
 pub mod platform;
 
+pub use design_tokens::ui::UiTheme as Theme;
 pub use error::{MediaError, Result};
 pub use icon::{icon_rgba, ICON_SIZE};
 pub use image::{decode_bytes, decode_path, DecodedImage, ExifField, ExifMetadata, ImageKind};
@@ -19,5 +19,4 @@ pub use playback::{
 };
 pub use positions::PositionStore;
 pub use session::{MediaSession, SLIDESHOW_INTERVAL};
-pub use theme::Theme;
 pub use view::{ImageLayout, ImageView, MAX_ZOOM, MIN_ZOOM};

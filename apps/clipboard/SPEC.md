@@ -23,7 +23,7 @@ P2 standalone prototype in `apps/clipboard`, expanding draft PR #22. The require
 - `platform/mod.rs`: whole-content backend and start/stop/notification listener traits with unsupported-platform implementations.
 - `platform/windows.rs`: owner opt-out handling, source process lookup, HDROP/RTF/PNG/DIB/Unicode readers, HDROP/RTF/DIB/Unicode writers, primary work-area queries, and animation preferences.
 - `platform/windows/listener.rs`: message-only clipboard notification window; it never reads clipboard data.
-- `theme.rs` and `tokens/design-tokens.json`: canonical token loading, alias resolution, WCAG math, light/dark/high-contrast `egui::Style` mapping, theme resolution, reduced motion, and DPI fitting/readability logic.
+- `theme.rs` with `design_tokens::EMBEDDED_JSON` from the shared path crate: canonical token loading, alias resolution, WCAG math, light/dark/high-contrast `egui::Style` mapping, theme resolution, reduced motion, and DPI fitting/readability logic.
 - `app.rs`: hidden-by-default `egui`/`eframe` popup, Ctrl+Alt+V host, AccessKit, foreground listener lifecycle, search, pin/category editing, numbered paste, confirmed clear, and session-local theme selection.
 - `main.rs`: two-store CLI workspace, whole-content commands, pin/category management, Notepad export, local exchange, encryption, and popup startup.
 - `tools/check_licenses.py`: supported-target metadata license check and `DEPENDENCIES.md` generator.
@@ -42,13 +42,13 @@ P2 standalone prototype in `apps/clipboard`, expanding draft PR #22. The require
 - `HistoryConfig` is owned only by `crates/clipboard-config`; the app and Settings share that type, and the app preserves its existing re-exports and validation messages.
 - `send-to-notepad` defaults to `%USERPROFILE%\Documents\LyfeOS Notes\Inbox`, uses current UTC dates and create-new collision suffixes, and never overwrites. Excluded apps and sensitive content are skipped before folder creation. Rich text exports its plain fallback. Images export as PNG files in the sibling `Attachments/` folder with relative Markdown links; image destinations must be named `Inbox`.
 - Popup theme defaults to System with a light fallback. Manual System/Light/Dark/High contrast overrides last for the current session only.
-- The canonical PR #18 JSON is embedded from a reviewed byte-for-byte snapshot because that draft has no root Cargo workspace and is not a stable standalone dependency. Provenance and hashes are in `tokens/PROVENANCE.md`; there is no runtime download.
+- Canonical JSON comes from `design_tokens::EMBEDDED_JSON` through the `design-tokens` path dependency. The old PR #18 snapshot and provenance file are removed; there is no runtime download.
 - Token font sizes are exact, but the JSON supplies font stacks rather than font files, so egui proportional/monospace families are the fallback. Native DPI scaling is not multiplied again. The 700×460 initial and 480×320 minimum logical sizes fit within 90% of primary work-area width and 85% of height using egui's creation-time scale.
 - Reduced motion zeroes egui animation/scroll durations and disables spinners when either Windows animation flag is off. Focus rings are 2 logical pixels, or 3 for high contrast. Active/selected controls use raised surfaces and selection uses accent text so focused and selected states retain visible, tested contrast.
 
 ## Dependencies and licenses
 
-Core dependencies cover serialization, Base64, regular expressions, Argon2id, XChaCha20-Poly1305, OS randomness, zeroization, prompts, atomic files, and cross-platform `egui` style mapping tests. The local `clipboard-config` path dependency owns shared history policy. Windows-only dependencies provide `eframe`, AccessKit, and global hotkeys; the existing `image` dependency handles Windows decoding and cross-platform PNG attachment encoding. No Chromium or upstream application source is used.
+Core dependencies cover serialization, Base64, regular expressions, Argon2id, XChaCha20-Poly1305, OS randomness, zeroization, prompts, atomic files, and cross-platform `egui` style mapping tests. The local `clipboard-config` path dependency owns shared history policy, and `design-tokens` supplies canonical UI JSON. The latter currently has no licence metadata, so the licence validator is blocked and `DEPENDENCIES.md` has not been regenerated; no terms are inferred. Windows-only dependencies provide `eframe`, AccessKit, and global hotkeys; the existing `image` dependency handles Windows decoding and cross-platform PNG attachment encoding. No Chromium or upstream application source is used.
 
 `DEPENDENCIES.md` is generated from Cargo metadata for the union of the actual `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-gnu` graphs. It records every built package's version, direct/transitive scope, declared license, and targets. The checker fails on missing licenses, GPL/LGPL/AGPL/SSPL expressions (including dual licenses), lockfile changes, and stale reports. Unused packages for other targets can remain in Cargo's lockfile and are identified as outside the supported graphs.
 
@@ -63,7 +63,7 @@ Core dependencies cover serialization, Base64, regular expressions, Argon2id, XC
 - CLI: capture/list/show/clear/clear-all, pin creation/edit/search, default password-manager app/format exclusions, sensitive warnings, local export/import, expiry before reveal, and Notepad creation/collision/skipped-source behavior.
 - Notepad: UTC/leap-date names, safe slugs, Markdown metadata/body, file-list and rich-text representations, create-new repeat sends, excluded legacy sources and images, sensitive skips, native-absolute folder validation, invalid titles, PNG decode/pixel round trips, relative attachment links, image collisions, and non-Inbox image destination rejection.
 - MSVC cross-check on Linux: all targets compile and pass Clippy with warnings denied for `x86_64-pc-windows-msvc`, including the actual popup and listener.
-- Licenses: `python3 tools/check_licenses.py` passes for the supported-target union.
+- Licenses: `python3 tools/check_licenses.py` is **blocked** by `prohibited or missing license: ('design-tokens', '0.1.0', None)`; the owner must resolve the shared crate's licensing before the report can be regenerated.
 
 Physical Windows validation remains for hotkey registration/conflicts, hidden-read absence, listener shutdown, AccessKit/screen readers, DPI/contrast, numeric paste focus, HDROP/RTF/PNG/DIB interoperability, bitmap-only sources, ACLs, Notepad default-folder resolution, image capture/export, create-new note/attachment collisions, and gaming/anticheat compatibility. No screenshots or runtime accessibility claims are made in the headless environment. **Nothing ran on Windows in the agent sandbox.**
 
