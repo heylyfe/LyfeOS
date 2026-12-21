@@ -6,7 +6,9 @@ mod dib;
 
 pub use backend::WindowsMediaBackend;
 
-use crate::{icon_rgba, MediaError, MediaKind, MediaSession, PlaybackStatus, Result, Theme};
+use crate::{
+    icon_rgba, MediaError, MediaKind, MediaSession, PlaybackStatus, PositionStore, Result, Theme,
+};
 use dib::Dib;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -31,8 +33,9 @@ use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_DOWN, VK_LEFT, VK_RIGHT, VK_SHIFT,
-    VK_SPACE, VK_UP,
+    GetKeyState, RegisterHotKey, ReleaseCapture, SetCapture, UnregisterHotKey, MOD_NOREPEAT,
+    VK_CONTROL, VK_DOWN, VK_F5, VK_LEFT, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_RIGHT,
+    VK_SHIFT, VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -40,6 +43,9 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 pub(crate) const WM_MEDIA_EVENT: u32 = WM_APP + 1;
 const TIMER_ID: usize = 1;
 const TIMER_MS: u32 = 250;
+const POSITION_FLUSH_TICKS: u8 = 20;
+const HOTKEY_PLAY: i32 = 1;
+const HOTKEY_NEXT: i32 = 2;
 const ID_OPEN: usize = 1001;
 const ID_PREVIOUS: usize = 1002;
 const ID_NEXT: usize = 1003;
@@ -58,6 +64,12 @@ const ID_SEEK_BACK: usize = 1015;
 const ID_SEEK_FORWARD: usize = 1016;
 const ID_VOLUME_DOWN: usize = 1017;
 const ID_VOLUME_UP: usize = 1018;
+const ID_ADD_PLAYLIST: usize = 1019;
+const ID_ADD_QUEUE: usize = 1020;
+const ID_SHUFFLE: usize = 1021;
+const ID_REPEAT: usize = 1022;
+const ID_CLEAR_QUEUE: usize = 1023;
+const ID_SLIDESHOW: usize = 1024;
 
 pub fn run(initial_path: Option<PathBuf>) -> Result<()> {
     unsafe {
@@ -128,7 +140,8 @@ pub fn run(initial_path: Option<PathBuf>) -> Result<()> {
         DragAcceptFiles(hwnd, true);
         let theme = system_theme();
         let backend = WindowsMediaBackend::new(hwnd, video, theme)?;
-        let session = MediaSession::new(backend);
+        let (positions, position_warning) = PositionStore::load_default();
+        let session = MediaSession::with_positions(backend, positions);
         let status_window = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             PCWSTR(video_class.as_ptr()),
@@ -158,7 +171,10 @@ pub fn run(initial_path: Option<PathBuf>) -> Result<()> {
             icon,
             drag: None,
             status: None,
+            notices: position_warning.into_iter().collect(),
             timer_active: false,
+            global_keys_registered: false,
+            position_ticks: 0,
         });
         let host = Box::into_raw(host);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, host as isize);
@@ -171,6 +187,7 @@ pub fn run(initial_path: Option<PathBuf>) -> Result<()> {
         } else {
             host_ref.open_dialog();
         }
+        host_ref.register_global_keys();
         let mut message = MSG::default();
         loop {
             let result = GetMessageW(&mut message, None, 0, 0);
@@ -199,26 +216,42 @@ struct Host {
     icon: Dib,
     drag: Option<(i32, i32)>,
     status: Option<String>,
+    notices: Vec<String>,
     timer_active: bool,
+    global_keys_registered: bool,
+    position_ticks: u8,
 }
 
 impl Host {
     fn open_dialog(&mut self) {
-        match self.choose_file() {
+        match self.choose_file("Open local media") {
             Ok(Some(path)) => self.open_path(&path),
             Ok(None) => {}
             Err(error) => self.finish(Err(error), false),
         }
     }
 
-    fn choose_file(&self) -> Result<Option<PathBuf>> {
+    fn add_dialog(&mut self, queued: bool) {
+        let title = if queued {
+            "Add to queue"
+        } else {
+            "Add to playlist"
+        };
+        match self.choose_file(title) {
+            Ok(Some(path)) => self.add_path(&path, queued),
+            Ok(None) => {}
+            Err(error) => self.finish(Err(error), false),
+        }
+    }
+
+    fn choose_file(&self, title: &str) -> Result<Option<PathBuf>> {
         use std::os::windows::ffi::OsStringExt;
 
         let filter = wide_null(
             "Supported media\0*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp;*.mp3;*.wav;*.m4a;*.aac;*.wma;*.flac;*.ogg;*.opus;*.mp4;*.m4v;*.mov;*.wmv;*.avi;*.mkv;*.webm;*.mpeg;*.mpg\0All files\0*.*\0\0",
         );
         let mut file = vec![0_u16; 32_768];
-        let title = wide_null("Open local media");
+        let title = wide_null(title);
         let mut dialog = OPENFILENAMEW {
             lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
             hwndOwner: self.hwnd,
@@ -251,26 +284,116 @@ impl Host {
     fn open_path(&mut self, path: &Path) {
         let (width, height) = self.surface_size();
         let result = self.session.open(path, width, height);
-        self.finish(result, true);
+        self.finish_with_save(result, true);
+    }
+
+    fn add_path(&mut self, path: &Path, queued: bool) {
+        let result = self.session.add_path(path, queued);
+        self.finish(result, false);
     }
 
     fn step(&mut self, delta: i32) {
         let (width, height) = self.surface_size();
         let result = self.session.step(delta, width, height);
-        self.finish(result, true);
+        self.finish_with_save(result, true);
+    }
+
+    fn step_images(&mut self) {
+        let (width, height) = self.surface_size();
+        let result = self.session.step_images(width, height);
+        if result.is_err() {
+            let _ = self.session.set_slideshow(false);
+        }
+        self.finish_with_save(result, true);
+    }
+
+    fn close(&mut self) {
+        let result = self.session.flush_positions();
+        if result.is_ok() {
+            self.unregister_global_keys();
+            let _ = unsafe { DestroyWindow(self.hwnd) };
+        } else {
+            self.finish(result, false);
+        }
+    }
+
+    fn register_global_keys(&mut self) {
+        let play = unsafe {
+            RegisterHotKey(
+                Some(self.hwnd),
+                HOTKEY_PLAY,
+                MOD_NOREPEAT,
+                VK_MEDIA_PLAY_PAUSE.0 as u32,
+            )
+        };
+        if play.is_err() {
+            self.notices.push(
+                "Global media keys are unavailable; another app may own play/pause or next. Media will not override either key."
+                    .to_string(),
+            );
+            self.update_status();
+            return;
+        }
+        let next = unsafe {
+            RegisterHotKey(
+                Some(self.hwnd),
+                HOTKEY_NEXT,
+                MOD_NOREPEAT,
+                VK_MEDIA_NEXT_TRACK.0 as u32,
+            )
+        };
+        if next.is_err() {
+            let _ = unsafe { UnregisterHotKey(Some(self.hwnd), HOTKEY_PLAY) };
+            self.notices.push(
+                "Global media keys are unavailable; another app may own play/pause or next. Media will not override either key."
+                    .to_string(),
+            );
+            self.update_status();
+            return;
+        }
+        self.global_keys_registered = true;
+    }
+
+    fn unregister_global_keys(&mut self) {
+        if self.global_keys_registered {
+            let _ = unsafe { UnregisterHotKey(Some(self.hwnd), HOTKEY_PLAY) };
+            let _ = unsafe { UnregisterHotKey(Some(self.hwnd), HOTKEY_NEXT) };
+            self.global_keys_registered = false;
+        }
     }
 
     fn command(&mut self, id: usize) {
         match id {
             ID_OPEN => self.open_dialog(),
-            ID_EXIT => {
-                let _ = unsafe { DestroyWindow(self.hwnd) };
+            ID_EXIT => self.close(),
+            ID_ADD_PLAYLIST => self.add_dialog(false),
+            ID_ADD_QUEUE => self.add_dialog(true),
+            ID_SHUFFLE => {
+                let enabled = !self
+                    .session
+                    .library()
+                    .is_some_and(|library| library.shuffled());
+                let result = self.session.set_shuffle(enabled, random_seed());
+                self.finish(result, false);
+            }
+            ID_REPEAT => {
+                let result = self.session.cycle_repeat().map(|_| ());
+                self.finish(result, false);
+            }
+            ID_CLEAR_QUEUE => {
+                let result = self.session.clear_queue();
+                self.finish(result, false);
+            }
+            ID_SLIDESHOW => {
+                let enabled = !self.session.slideshow_enabled();
+                let result = self.session.set_slideshow(enabled);
+                self.finish(result, false);
             }
             ID_PREVIOUS => self.step(-1),
             ID_NEXT => self.step(1),
             ID_PLAY => {
                 let result = self.session.toggle_playback();
-                self.finish(result, false);
+                self.finish_with_save(result, false);
             }
             ID_SEEK_BACK => self.seek(-10.0),
             ID_SEEK_FORWARD => self.seek(10.0),
@@ -315,7 +438,7 @@ impl Host {
 
     fn seek(&mut self, seconds: f64) {
         let result = self.session.seek_by(seconds);
-        self.finish(result, false);
+        self.finish_with_save(result, false);
     }
 
     fn change_volume(&mut self, delta: f64) {
@@ -337,12 +460,15 @@ impl Host {
             key if key == VK_LEFT.0 as usize => self.command(ID_PREVIOUS),
             key if key == VK_RIGHT.0 as usize => self.command(ID_NEXT),
             key if key == VK_SPACE.0 as usize => self.command(ID_PLAY),
+            key if key == VK_F5.0 as usize => self.command(ID_SLIDESHOW),
             key if key == VK_UP.0 as usize => self.command(ID_VOLUME_UP),
             key if key == VK_DOWN.0 as usize => self.command(ID_VOLUME_DOWN),
             key if control && key == b'O' as usize => self.command(ID_OPEN),
             key if control && key == b'C' as usize => self.command(ID_COPY),
             key if key == b'I' as usize => self.command(ID_DETAILS),
             key if key == b'M' as usize => self.command(ID_MUTE),
+            key if key == b'S' as usize => self.command(ID_SHUFFLE),
+            key if key == b'T' as usize => self.command(ID_REPEAT),
             key if key == b'R' as usize && shift => self.command(ID_ROTATE_LEFT),
             key if key == b'R' as usize => self.command(ID_ROTATE_RIGHT),
             key if key == b'+' as usize || key == b'=' as usize => self.command(ID_ZOOM_IN),
@@ -409,6 +535,33 @@ impl Host {
         self.finish(result, false);
     }
 
+    fn timer_tick(&mut self) {
+        if self
+            .session
+            .slideshow_tick(std::time::Duration::from_millis(u64::from(TIMER_MS)))
+        {
+            self.step_images();
+            return;
+        }
+        self.refresh_playback();
+        if self
+            .session
+            .playback()
+            .is_some_and(|playback| playback.status == PlaybackStatus::Playing)
+        {
+            self.position_ticks += 1;
+            if self.position_ticks >= POSITION_FLUSH_TICKS {
+                self.position_ticks = 0;
+                let result = self.session.flush_positions();
+                if result.is_err() {
+                    self.finish(result, false);
+                }
+            }
+        } else {
+            self.position_ticks = 0;
+        }
+    }
+
     fn size(&mut self, mode: u32) {
         if mode == SIZE_MINIMIZED
             && self
@@ -416,7 +569,8 @@ impl Host {
                 .playback()
                 .is_some_and(|playback| playback.status == PlaybackStatus::Playing)
         {
-            let _ = self.session.toggle_playback();
+            let result = self.session.toggle_playback();
+            self.finish_with_save(result, false);
         }
         self.resize();
     }
@@ -485,6 +639,14 @@ impl Host {
         self.invalidate();
     }
 
+    fn finish_with_save(&mut self, result: Result<()>, reload: bool) {
+        self.finish(result, reload);
+        let save = self.session.flush_positions();
+        if save.is_err() {
+            self.finish(save, false);
+        }
+    }
+
     fn refresh_theme(&mut self) {
         self.theme = system_theme();
         self.session.backend_mut().set_theme(self.theme);
@@ -504,7 +666,7 @@ impl Host {
                 let position = self
                     .session
                     .library()
-                    .map(|library| library.current_index() + 1)
+                    .map(|library| library.position())
                     .unwrap_or(1);
                 let count = self
                     .session
@@ -524,17 +686,24 @@ impl Host {
     }
 
     fn update_timer(&mut self) {
-        let active = self.session.playback().is_some_and(|playback| {
+        let playback_active = self.session.playback().is_some_and(|playback| {
             matches!(
                 playback.status,
                 PlaybackStatus::Playing | PlaybackStatus::Loading
             )
-        }) && !unsafe { IsIconic(self.hwnd) }.as_bool();
+        });
+        let slideshow_active = self.session.slideshow_enabled()
+            && self
+                .session
+                .current_item()
+                .is_some_and(|item| item.kind() == MediaKind::Image);
+        let active =
+            (playback_active || slideshow_active) && !unsafe { IsIconic(self.hwnd) }.as_bool();
         if active && !self.timer_active {
             let timer = unsafe { SetTimer(Some(self.hwnd), TIMER_ID, TIMER_MS, None) };
             self.timer_active = timer != 0;
             if timer == 0 {
-                self.status = Some("could not start the playback timer".to_string());
+                self.status = Some("could not start the media timer".to_string());
             }
         } else if !active && self.timer_active {
             let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_ID) };
@@ -559,21 +728,41 @@ impl Host {
     }
 
     fn status_text(&self) -> String {
-        if let Some(status) = &self.status {
-            return status.clone();
+        let mut status = self
+            .status
+            .clone()
+            .unwrap_or_else(|| self.session.status().to_string());
+        if self.status.is_none() {
+            if let Some(playback) = self.session.playback() {
+                status.push_str(&format!(
+                    "  |  {}{}  |  Volume {:.0}%{}",
+                    format_time(playback.position),
+                    playback
+                        .duration
+                        .map(|duration| format!(" / {}", format_time(duration)))
+                        .unwrap_or_default(),
+                    playback.volume * 100.0,
+                    if playback.muted { " (muted)" } else { "" }
+                ));
+            }
+            if let Some(library) = self.session.library() {
+                status.push_str(&format!(
+                    "  |  Queue {}  |  {}{}",
+                    library.queue_len(),
+                    library.repeat().label(),
+                    if library.shuffled() {
+                        "  |  Shuffle on"
+                    } else {
+                        ""
+                    }
+                ));
+            }
+            if self.session.slideshow_enabled() {
+                status.push_str("  |  Slideshow on");
+            }
         }
-        let mut status = self.session.status().to_string();
-        if let Some(playback) = self.session.playback() {
-            status.push_str(&format!(
-                "  |  {}{}  |  Volume {:.0}%{}",
-                format_time(playback.position),
-                playback
-                    .duration
-                    .map(|duration| format!(" / {}", format_time(duration)))
-                    .unwrap_or_default(),
-                playback.volume * 100.0,
-                if playback.muted { " (muted)" } else { "" }
-            ));
+        for notice in &self.notices {
+            status.push_str(&format!("  |  {notice}"));
         }
         status
     }
@@ -678,6 +867,8 @@ impl Drop for Host {
         if self.timer_active {
             let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_ID) };
         }
+        self.unregister_global_keys();
+        let _ = self.session.flush_positions();
         let _ = unsafe { DestroyMenu(self.menu) };
     }
 }
@@ -748,6 +939,14 @@ unsafe fn dispatch(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> 
             host.key(wparam.0);
             LRESULT(0)
         }
+        WM_HOTKEY => {
+            match wparam.0 as i32 {
+                HOTKEY_PLAY => host.command(ID_PLAY),
+                HOTKEY_NEXT => host.command(ID_NEXT),
+                _ => {}
+            }
+            LRESULT(0)
+        }
         WM_PAINT => {
             host.paint();
             LRESULT(0)
@@ -767,7 +966,7 @@ unsafe fn dispatch(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> 
             LRESULT(0)
         }
         WM_TIMER => {
-            host.refresh_playback();
+            host.timer_tick();
             LRESULT(0)
         }
         WM_MEDIA_EVENT => {
@@ -805,7 +1004,7 @@ unsafe fn dispatch(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> 
             LRESULT(0)
         }
         WM_CLOSE => {
-            let _ = DestroyWindow(hwnd);
+            host.close();
             LRESULT(0)
         }
         WM_NCDESTROY => {
@@ -842,6 +1041,18 @@ fn create_menu(hwnd: HWND) -> Result<HMENU> {
                 (ID_VOLUME_DOWN, "Volume down\tDown"),
                 (ID_VOLUME_UP, "Volume up\tUp"),
                 (ID_MUTE, "&Mute\tM"),
+            ],
+        )?;
+        append_popup(
+            menu,
+            "&Playlist",
+            &[
+                (ID_ADD_PLAYLIST, "&Add to playlist..."),
+                (ID_ADD_QUEUE, "Add to &queue..."),
+                (ID_SHUFFLE, "&Shuffle\tS"),
+                (ID_REPEAT, "Repeat mode\tT"),
+                (ID_CLEAR_QUEUE, "&Clear queue"),
+                (ID_SLIDESHOW, "Slideshow\tF5"),
             ],
         )?;
         append_popup(
@@ -1001,6 +1212,13 @@ fn dimension(value: f64) -> i32 {
 
 fn mouse_position(lparam: LPARAM) -> (i32, i32) {
     ((lparam.0 as i16) as i32, ((lparam.0 >> 16) as i16) as i32)
+}
+
+fn random_seed() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos() as u64)
+        .unwrap_or(0x9e37_79b9_7f4a_7c15)
 }
 
 fn format_time(duration: std::time::Duration) -> String {

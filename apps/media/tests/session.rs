@@ -1,87 +1,8 @@
 mod common;
 
-use common::TestFolder;
+use common::{FakeBackend, TestFolder};
 use image::ImageFormat;
-use media::{
-    BackendError, DecodedImage, MediaBackend, MediaKind, MediaSession, PlaybackSnapshot,
-    PlaybackStatus, UnsupportedBackend,
-};
-use std::path::{Path, PathBuf};
-use std::time::Duration;
-
-#[derive(Debug, Default)]
-struct FakeBackend {
-    snapshot: PlaybackSnapshot,
-    opens: Vec<(PathBuf, MediaKind)>,
-    copies: Vec<(u32, u32)>,
-    closes: usize,
-    fail_open: bool,
-    plays: usize,
-    pauses: usize,
-    seeks: Vec<f64>,
-    volumes: Vec<f64>,
-    muted: Vec<bool>,
-}
-
-impl MediaBackend for FakeBackend {
-    fn open(&mut self, path: &Path, kind: MediaKind) -> Result<(), BackendError> {
-        if self.fail_open {
-            return Err(BackendError::new("injected open failure"));
-        }
-        self.opens.push((path.to_path_buf(), kind));
-        self.snapshot = PlaybackSnapshot {
-            status: PlaybackStatus::Paused,
-            duration: Some(Duration::from_secs(120)),
-            volume: 1.0,
-            ..PlaybackSnapshot::default()
-        };
-        Ok(())
-    }
-
-    fn close(&mut self) {
-        self.closes += 1;
-        self.snapshot = PlaybackSnapshot::default();
-    }
-
-    fn play(&mut self) -> Result<(), BackendError> {
-        self.plays += 1;
-        self.snapshot.status = PlaybackStatus::Playing;
-        Ok(())
-    }
-
-    fn pause(&mut self) -> Result<(), BackendError> {
-        self.pauses += 1;
-        self.snapshot.status = PlaybackStatus::Paused;
-        Ok(())
-    }
-
-    fn seek(&mut self, seconds: f64) -> Result<(), BackendError> {
-        self.seeks.push(seconds);
-        self.snapshot.position = Duration::from_secs_f64(seconds);
-        Ok(())
-    }
-
-    fn set_volume(&mut self, volume: f64) -> Result<(), BackendError> {
-        self.volumes.push(volume);
-        self.snapshot.volume = volume;
-        Ok(())
-    }
-
-    fn set_muted(&mut self, muted: bool) -> Result<(), BackendError> {
-        self.muted.push(muted);
-        self.snapshot.muted = muted;
-        Ok(())
-    }
-
-    fn snapshot(&self) -> PlaybackSnapshot {
-        self.snapshot.clone()
-    }
-
-    fn copy_image(&mut self, image: &DecodedImage) -> Result<(), BackendError> {
-        self.copies.push((image.width(), image.height()));
-        Ok(())
-    }
-}
+use media::{MediaKind, MediaSession, PlaybackStatus, UnsupportedBackend};
 
 #[test]
 fn image_navigation_copy_and_failed_decode_preserve_state() {
@@ -101,7 +22,14 @@ fn image_navigation_copy_and_failed_decode_preserve_state() {
     session.rotate_clockwise().expect("rotate image");
     session.copy_current().expect("copy image");
     assert_eq!(session.backend().copies, vec![(4, 5)]);
-    session.step(1, 100.0, 100.0).expect("wrap to first image");
+    session
+        .step(1, 100.0, 100.0)
+        .expect("open audio in playlist");
+    assert_eq!(
+        session.current_item().expect("current item").name(),
+        "c.mp3"
+    );
+    session.step(1, 100.0, 100.0).expect("wrap to first item");
     assert_eq!(
         session.current_item().expect("current item").name(),
         "a.png"

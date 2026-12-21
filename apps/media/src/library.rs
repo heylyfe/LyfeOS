@@ -1,4 +1,5 @@
 use crate::{MediaError, Result};
+use std::collections::VecDeque;
 #[cfg(windows)]
 use std::path::{Component, Prefix};
 use std::path::{Path, PathBuf};
@@ -8,6 +9,23 @@ pub enum MediaKind {
     Image,
     Audio,
     Video,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Repeat {
+    Off,
+    All,
+    One,
+}
+
+impl Repeat {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "repeat off",
+            Self::All => "repeat all",
+            Self::One => "repeat one",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +55,11 @@ impl MediaItem {
 pub struct MediaLibrary {
     items: Vec<MediaItem>,
     current: usize,
+    order: Vec<usize>,
+    queue: VecDeque<usize>,
+    repeat: Repeat,
+    shuffled: bool,
+    random_state: u64,
 }
 
 fn canonical_local_path(path: &Path) -> Result<PathBuf> {
@@ -124,7 +147,16 @@ impl MediaLibrary {
                 selected_kind.and_then(|kind| items.iter().position(|item| item.kind() == kind))
             })
             .unwrap_or(0);
-        Ok(Self { items, current })
+        let order = (0..items.len()).collect();
+        Ok(Self {
+            items,
+            current,
+            order,
+            queue: VecDeque::new(),
+            repeat: Repeat::All,
+            shuffled: false,
+            random_state: 0,
+        })
     }
 
     pub fn items(&self) -> &[MediaItem] {
@@ -140,27 +172,148 @@ impl MediaLibrary {
     }
 
     pub fn candidate(&self, delta: i32) -> Option<usize> {
+        self.candidate_matching(delta, None)
+    }
+
+    pub(crate) fn candidate_kind(&self, delta: i32, kind: MediaKind) -> Option<usize> {
+        self.candidate_matching(delta, Some(kind))
+    }
+
+    fn candidate_matching(&self, delta: i32, kind: Option<MediaKind>) -> Option<usize> {
         if delta == 0 {
             return Some(self.current);
         }
-        let kind = self.current().kind();
-        let mut index = self.current;
-        for _ in 0..self.items.len() {
-            index = if delta.is_positive() {
-                (index + 1) % self.items.len()
+        if self.items.is_empty() {
+            return None;
+        }
+        let matches = |index: usize| kind.is_none_or(|kind| self.items[index].kind() == kind);
+        if let Some(index) = self.queue.front().copied().filter(|index| matches(*index)) {
+            if delta.is_positive() {
+                return Some(index);
+            }
+        }
+        if self.repeat == Repeat::One && matches(self.current) {
+            return Some(self.current);
+        }
+        let position = self
+            .order
+            .iter()
+            .position(|index| *index == self.current)
+            .unwrap_or(0);
+        for offset in 1..=self.order.len() {
+            if !delta.is_positive() && offset > position && self.repeat != Repeat::All {
+                return None;
+            }
+            let next = if delta.is_positive() {
+                position + offset
             } else {
-                (index + self.items.len() - 1) % self.items.len()
+                position + self.order.len() - offset
             };
-            if self.items[index].kind() == kind {
+            if next >= self.order.len() && self.repeat != Repeat::All {
+                return None;
+            }
+            let index = self.order[next % self.order.len()];
+            if matches(index) {
                 return Some(index);
             }
         }
         None
     }
 
-    fn set_current(&mut self, index: usize) {
-        self.current = index;
+    pub fn position(&self) -> usize {
+        self.order
+            .iter()
+            .position(|index| *index == self.current)
+            .unwrap_or(0)
+            + 1
     }
+
+    pub fn order(&self) -> &[usize] {
+        &self.order
+    }
+
+    pub fn queue_len(&self) -> usize {
+        self.queue.len()
+    }
+
+    pub fn enqueue(&mut self, index: usize) -> Result<()> {
+        if index >= self.items.len() {
+            return Err(MediaError::new("queue item is outside the playlist"));
+        }
+        self.queue.push_back(index);
+        Ok(())
+    }
+
+    pub fn clear_queue(&mut self) {
+        self.queue.clear();
+    }
+
+    pub fn repeat(&self) -> Repeat {
+        self.repeat
+    }
+
+    pub fn cycle_repeat(&mut self) -> Repeat {
+        self.repeat = match self.repeat {
+            Repeat::Off => Repeat::All,
+            Repeat::All => Repeat::One,
+            Repeat::One => Repeat::Off,
+        };
+        self.repeat
+    }
+
+    pub fn set_shuffle(&mut self, enabled: bool, seed: u64) {
+        if self.shuffled == enabled {
+            return;
+        }
+        self.shuffled = enabled;
+        self.random_state = seed;
+        self.order = (0..self.items.len()).collect();
+        if enabled {
+            for index in (1..self.order.len()).rev() {
+                self.random_state = shuffled_random(self.random_state);
+                let other = self.random_state as usize % (index + 1);
+                self.order.swap(index, other);
+            }
+        }
+    }
+
+    pub fn shuffled(&self) -> bool {
+        self.shuffled
+    }
+
+    pub(crate) fn add_item(&mut self, item: MediaItem, queued: bool) -> usize {
+        let index = self
+            .items
+            .iter()
+            .position(|existing| *existing == item)
+            .unwrap_or_else(|| {
+                let index = self.items.len();
+                self.items.push(item);
+                self.order.push(index);
+                index
+            });
+        if queued {
+            self.queue.push_back(index);
+        }
+        index
+    }
+
+    fn set_current(&mut self, index: usize, consume_queue: bool) {
+        self.current = index;
+        if consume_queue && self.queue.front() == Some(&index) {
+            self.queue.pop_front();
+        }
+    }
+}
+
+fn shuffled_random(mut state: u64) -> u64 {
+    if state == 0 {
+        state = 0x9e37_79b9_7f4a_7c15;
+    }
+    state ^= state >> 12;
+    state ^= state << 25;
+    state ^= state >> 27;
+    state.wrapping_mul(0x2545_f491_4f6c_dd1d)
 }
 
 impl MediaItem {
@@ -190,6 +343,6 @@ impl MediaItem {
     }
 }
 
-pub(crate) fn set_library_current(library: &mut MediaLibrary, index: usize) {
-    library.set_current(index);
+pub(crate) fn set_library_current(library: &mut MediaLibrary, index: usize, consume_queue: bool) {
+    library.set_current(index, consume_queue);
 }

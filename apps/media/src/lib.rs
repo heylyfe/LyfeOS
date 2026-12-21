@@ -3,6 +3,7 @@ mod icon;
 mod image;
 mod library;
 mod playback;
+mod positions;
 mod session;
 mod theme;
 mod view;
@@ -12,10 +13,11 @@ pub mod platform;
 pub use error::{MediaError, Result};
 pub use icon::{icon_rgba, ICON_SIZE};
 pub use image::{decode_bytes, decode_path, DecodedImage, ExifField, ExifMetadata, ImageKind};
-pub use library::{MediaItem, MediaKind, MediaLibrary};
+pub use library::{MediaItem, MediaKind, MediaLibrary, Repeat};
 pub use playback::{
     BackendError, MediaBackend, PlaybackSnapshot, PlaybackStatus, UnsupportedBackend,
 };
-pub use session::MediaSession;
+pub use positions::PositionStore;
+pub use session::{MediaSession, SLIDESHOW_INTERVAL};
 pub use theme::Theme;
 pub use view::{ImageLayout, ImageView, MAX_ZOOM, MIN_ZOOM};
