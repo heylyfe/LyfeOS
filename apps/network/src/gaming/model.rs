@@ -3,6 +3,8 @@ use std::fmt;
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 use crate::{ProbeOutcome, SeriesError};
 
 pub const GAMING_PAYLOAD_LENGTH: usize = 32;
@@ -214,11 +216,22 @@ impl fmt::Display for ConfigError {
 
 impl Error for ConfigError {}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum GamingHealthState {
     Good,
     Unstable,
     Bad,
+}
+
+impl GamingHealthState {
+    pub const fn explanation(self) -> &'static str {
+        match self {
+            Self::Good => "The selected target looked healthy in this explicit sample; this does not prove game or Internet performance.",
+            Self::Unstable => "The selected target showed warning signs in this explicit sample; compare Wi-Fi, router, target, and firewall behavior before changing settings.",
+            Self::Bad => "The selected target looked unhealthy in this explicit sample; this does not prove packet loss or identify the cause.",
+        }
+    }
 }
 
 impl fmt::Display for GamingHealthState {
@@ -251,6 +264,15 @@ pub struct GamingHealthSnapshot {
     pub error_ratio: Option<f64>,
     pub last_outcome: Option<ProbeOutcome>,
     pub last_error: Option<String>,
+}
+
+impl GamingHealthSnapshot {
+    pub const fn explanation(&self) -> &'static str {
+        match self.state {
+            Some(state) => state.explanation(),
+            None => "Health is unknown because fresh explicit probe data is missing or insufficient; no good or bad verdict is being made.",
+        }
+    }
 }
 
 pub trait GamingHealthSource: Send + Sync {

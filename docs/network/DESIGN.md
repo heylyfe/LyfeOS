@@ -8,7 +8,7 @@ This is a library with optional command-line inspectors, not a resident service 
 
 The crate also provides platform-neutral latency/timeout timeline and closed-window usage reconciliation models. These transform caller-supplied synthetic or collected data; they do not start probes, query Windows, or collect per-app usage themselves.
 
-The optional [gaming ping monitor](GAMING-PING.md) is a separate explicit-consent consumer of the latency model. It supports user-selected IPv4/hostname/gateway/public-DNS targets, low-rate ICMP echo, a bounded rolling window, and read-only Resource Engine/Automation signals. Construction and health reads never probe; only an explicit `GamingPingMonitor::poll` call can send a probe.
+The optional [gaming ping monitor](GAMING-PING.md) is a separate explicit-consent consumer of the latency model. It supports user-selected IPv4/hostname/gateway/public-DNS targets, low-rate ICMP echo, a bounded rolling window, read-only Resource Engine/Automation signals, Monitor explanation lines, and explicitly opt-in local JSONL history with coverage-aware time summaries. Construction, health reads, and history queries never probe; only an explicit `GamingPingMonitor::poll` call can send a probe.
 
 ## Supported API boundary
 
@@ -23,7 +23,7 @@ The optional [gaming ping monitor](GAMING-PING.md) is a separate explicit-consen
 
 No registry edits, Netsh commands, WMI method calls, driver changes, firewall changes, adapter resets, DNS changes, route changes, QoS changes, or undocumented NCSI interfaces are used. The inspector's DNS query and the gaming monitor's explicitly polled ICMP echo/chosen-hostname resolution are the only active network operations; all other collection is passive. The gaming monitor has no implicit target or background scheduler. The crate has no Linux production backend; Linux uses fakes and synthetic examples only.
 
-The only direct Rust dependency is the target-specific `windows` crate. Exact versions, licenses, upstream links, transitive dependencies, and redistribution limits are recorded in [the crate SBOM](../../apps/network/SBOM.md) and `apps/network/Cargo.lock`.
+Direct Rust dependencies are `serde`/`serde_json` for versioned JSONL history, `tempfile` for same-directory atomic compaction, and the target-specific `windows` crate for live diagnostics. Exact versions, licenses, upstream links, transitive dependencies, and redistribution limits are recorded in [the crate SBOM](../../apps/network/SBOM.md) and `apps/network/Cargo.lock`.
 
 ## Interface and data model
 
@@ -54,6 +54,12 @@ PDH instance names are constructed from the adapter friendly name with `PdhMakeC
 
 The `insights` example uses fixed synthetic inputs on every OS. Its output demonstrates calculations and advice only; it is not a Windows measurement.
 
+### Opt-in gaming history and Monitor text
+
+`HealthHistoryFile` is opened only when the caller supplies an absolute local path. It stores versioned JSONL entries with separate wall-clock timestamps; monotonic snapshot time is not persisted. Retention is capped at seven days, 302,400 entries, or 128 MiB of logical data, with bounded amortized compaction and corrupt-line reporting. Recording happens only after an explicit completed poll. Opening/querying a missing file does not create it, and no history API calls `poll`. A failed append reloads from disk before returning the error so a retry cannot build on unsaved in-memory entries.
+
+`HealthHistoryFile::summarize` uses a five-minute same-target window and reports the worst nearby verdict plus unknown/coverage counts and nearest-sample distance. It returns `unknown` when evidence is absent or only baseline/stale snapshots exist. `GamingHealthSnapshot::explanation()` supplies Monitor's short good/unstable/bad/unknown line independently of the detailed reason. Neither feature changes the two-second minimum probe interval, adds a scheduler, or claims continuous coverage. Full format/privacy/rollback details are in [GAMING-PING.md](GAMING-PING.md).
+
 ## Findings and evidence
 
 `summarize(&Snapshot)` returns structured findings. Each variant stores its evidence rather than only a human-readable string. `Finding::evidence_summary` formats that evidence, and `Summary::evidence_report` combines it with the finding message. `Summary::issue_count` reports non-fatal collection issues without claiming that all optional data is complete. The `inspect` example prints these reports for live Windows samples or explicitly synthetic `--fake` scenarios on any OS.
@@ -73,7 +79,7 @@ If none of these rules match, the summary says only that no targeted fault was d
 - No connect, disconnect, enable, disable, repair, reset, rename, or configuration operation.
 - No captive-portal login, credential collection, browser automation, or arbitrary HTTP probing.
 - No claim that NLM Internet flags or one DNS query prove end-to-end application connectivity.
-- No historical database, background monitor, traffic content inspection, implicit/background gaming probe, or live per-process/attributed-usage collector. Explicit user-targeted gaming ICMP polling is governed by [GAMING-PING.md](GAMING-PING.md).
+- No implicit history, background monitor, traffic content inspection, implicit/background gaming probe, or live per-process/attributed-usage collector. Explicit user-targeted gaming ICMP polling and opt-in local JSONL history are governed by [GAMING-PING.md](GAMING-PING.md).
 - No Linux implementation disguised as the Windows backend; Linux executes deterministic fake-backed tests and explicitly synthetic inspector scenarios only.
 
 ## Known limitations
@@ -83,10 +89,11 @@ If none of these rules match, the summary says only that no targeted fault was d
 - Captive-portal suspicion is deliberately non-confirming and can be a false positive on a working network.
 - Live adapter parsing, COM/NLM calls, DNS FFI, PDH timing, and native MSVC linking require native Windows execution; the owner checklist separates these from synthetic tests.
 - Gaming probes currently support IPv4 only. Hostname resolution, gateway selection, ICMP firewall/target behavior, reply parsing, actual load, and health thresholds require physical Windows validation; see [GAMING-PING.md](GAMING-PING.md).
+- History uses wall-clock time and explicit samples, so clock corrections, process interruption, and gaps between polls reduce coverage. A time summary is not continuous proof. Atomic replacement, file ACLs, and live recording require owner validation on Windows.
 
 ## Validation
 
-1. Run `cargo test --locked --manifest-path apps/network/Cargo.toml` on Linux. The 35 platform-neutral tests cover the fake trait, all finding rules, contradictory captive-portal evidence, down adapters, injected collection issues, evidence formatting, ordered samples, latency statistics/jitter/graphs/advice, usage reconciliation, gaming target/config validation, explicit rate/payload limits, rolling retention, timeout/error separation, health states, stale data, and read-only sources. Run all six `inspect --fake` scenarios, `insights`, and all three `gaming-ping --fake` scenarios as smoke tests.
+1. Run `cargo test --locked --manifest-path apps/network/Cargo.toml` on Linux. The 44 platform-neutral tests cover the fake trait, all finding rules, contradictory captive-portal evidence, down adapters, injected collection issues, evidence formatting, ordered samples, latency statistics/jitter/graphs/advice, usage reconciliation, gaming target/config validation, explicit rate/payload limits, rolling retention, timeout/error separation, health states and Monitor explanations, stale data, read-only sources, and opt-in history retention/queries/compaction/privacy. Run all six `inspect --fake` scenarios, `insights`, all three `gaming-ping --fake` scenarios, and an explicit fake-history record/query smoke test.
 2. Run `cargo clippy --locked --manifest-path apps/network/Cargo.toml --all-targets -- -D warnings` and `cargo fmt --manifest-path apps/network/Cargo.toml -- --check`.
 3. Cross-check both `x86_64-pc-windows-gnu` and `x86_64-pc-windows-msvc` with `cargo check --locked --all-targets` and Clippy. These checks do not link or run native Windows binaries.
 4. The pinned `.github/workflows/network.yml` workflow runs Linux tests and native Windows/MSVC tests, including constructor/link coverage, non-network invalid-input/parser tests, and synthetic `insights`/`gaming-ping` examples. It deliberately does not run live mode, send ICMP/DNS traffic, or supply live probe/usage data. Feature-enabled Resource Engine and Automation workflows test their read-only adapters with fakes.
@@ -94,4 +101,4 @@ If none of these rules match, the summary says only that no targeted fault was d
 
 ## Rollout and rollback
 
-The change adds an isolated library, an opt-in inspector example, documentation, and CI configuration. Consumers opt in by calling `sample` or running the example; there is no installed service, startup hook, or system setting to roll back. Removing the crate and its dependency from a future consumer removes the functionality.
+The change adds an isolated library, opt-in inspector/examples, documentation, and CI configuration. Consumers opt in by calling `sample`, `poll`, or supplying a history path; there is no installed service, startup hook, or system setting to roll back. Removing the crate removes the functionality but does not delete an owner-created history file; retention or explicit owner deletion handles that local file separately.

@@ -259,6 +259,35 @@ fn good_unstable_and_bad_states_have_specific_reasons() {
 }
 
 #[test]
+fn monitor_explanations_cover_all_verdicts_and_unknown() {
+    let (mut good, _, good_clock) = monitor_with(alternating_replies(10, 20, 22));
+    let good = fill(&mut good, &good_clock, 10);
+    assert_eq!(good.explanation(), GamingHealthState::Good.explanation());
+    assert!(good.explanation().contains("does not prove"));
+
+    let (mut unstable, _, unstable_clock) = monitor_with(alternating_replies(10, 20, 60));
+    let unstable = fill(&mut unstable, &unstable_clock, 10);
+    assert_eq!(
+        unstable.explanation(),
+        GamingHealthState::Unstable.explanation()
+    );
+    assert!(unstable.explanation().contains("warning signs"));
+
+    let mut bad_outcomes = vec![reply(20); 9];
+    bad_outcomes.push(ProbeOutcome::Timeout);
+    let (mut bad, _, bad_clock) = monitor_with(bad_outcomes);
+    let bad = fill(&mut bad, &bad_clock, 10);
+    assert_eq!(bad.explanation(), GamingHealthState::Bad.explanation());
+    assert!(bad.explanation().contains("does not prove packet loss"));
+
+    let (monitor, probe, _) = monitor_with(Vec::new());
+    let unknown = monitor.snapshot();
+    assert_eq!(unknown.state, None);
+    assert!(unknown.explanation().contains("Health is unknown"));
+    assert_eq!(probe.call_count(), 0);
+}
+
+#[test]
 fn bad_latency_and_jitter_take_priority_over_unstable() {
     let (mut latency, _, latency_clock) = monitor_with(vec![reply(160); 10]);
     let latency = fill(&mut latency, &latency_clock, 10);

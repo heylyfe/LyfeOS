@@ -6,7 +6,7 @@ Status: **implemented in this draft PR; physical validation pending**. Threshold
 
 Provide an on-demand gaming network health signal for a target the user selects: an IPv4 address, a hostname, one explicitly selected adapter's unambiguous IPv4 gateway, or an explicitly selected public DNS provider. Measure RTT, mean absolute RTT variation (jitter), and timeout/error outcomes over a bounded rolling window. Expose `good`, `unstable`, or `bad` only when fresh evidence is sufficient; otherwise expose no state (`None`) and a reason.
 
-The monitor does not change network settings, routes, DNS, QoS, firewall rules, adapters, or game settings. It has no background thread, startup hook, telemetry upload, history database, or implicit target. Constructing the monitor and reading health do not probe. Only an explicit host call to `GamingPingMonitor::poll` can probe, and only after the configured minimum interval has elapsed since the previous completed attempt.
+The monitor does not change network settings, routes, DNS, QoS, firewall rules, adapters, or game settings. It has no background thread, startup hook, telemetry upload, implicit history, or implicit target. Constructing the monitor and reading health do not probe. Only an explicit host call to `GamingPingMonitor::poll` can probe, and only after the configured minimum interval has elapsed since the previous completed attempt. Local history is disabled unless the caller explicitly supplies an absolute history-file path.
 
 ICMP echo is active measurement, not passive collection. A timeout is a **loss indicator**, not proof of packet loss; a firewall, target, VPN, or ICMP policy can produce the same result. Probe errors remain separate from timeouts and are never included in the timeout denominator. ICMP results do not establish game-server or game-traffic performance.
 
@@ -28,8 +28,8 @@ IPv6 is rejected in this version rather than silently resolving or probing a dif
 - The example's live mode requires both `--live` and exactly one explicit target option. Fake mode performs no OS networking. Tests use only fakes and documentation-reserved addresses; CI never runs live mode.
 - Default interval: **2 seconds after the previous completed attempt**. Valid intervals are 2–60 seconds. Default timeout: **1 second**, always no greater than the interval and capped at 5 seconds.
 - Payload: **32 zero bytes**, fixed by the implementation. No timestamp, user identifier, game data, or unique cookie is placed in the packet. At the default rate this is at most 0.5 requests/second; “no noticeable load” is a design goal, not a measured claim.
-- Default retention: **150 samples or 5 minutes**, whichever removes data first. Capacity is bounded to 10–1,000 samples. No samples are persisted.
-- Snapshot output contains the monotonic `observed_at` timestamp, user-selected target, and latest resolved IPv4 address so the owner can verify rate and destination. `observed_at` is not wall-clock time. Consumers must apply their own retention/redaction policy before logging or sharing it.
+- Default rolling retention: **150 samples or 5 minutes**, whichever removes data first. Capacity is bounded to 10–1,000 samples. These rolling samples are memory-only; the separate opt-in file history is described below.
+- Snapshot output contains the monotonic `observed_at` timestamp, user-selected target, and latest resolved IPv4 address so the owner can verify rate and destination. `observed_at` is not wall-clock time and is not persisted in history. Consumers must apply their own retention/redaction policy before logging or sharing live output.
 - Name resolution and ICMP can block in OS code. The core is synchronous and has no cancellation claim; interactive hosts must isolate calls and apply their own cancellation boundary.
 
 ## Rolling model and measurements
@@ -50,6 +50,27 @@ A verdict requires fresh data and at least **10 measured samples** (`replies + t
 
 Bad conditions take priority over unstable conditions. These values align the existing 5%/150 ms latency advice with the new bad state; they are not universal gaming SLOs.
 
+## Monitor explanation lines
+
+`GamingHealthState::explanation()` provides a static plain-language line for `good`, `unstable`, and `bad`. `GamingHealthSnapshot::explanation()` uses that line when a verdict exists and otherwise says health is unknown because fresh explicit data is missing or insufficient. The `gaming-ping` example prints this as `explanation=` alongside, not instead of, the detailed metric-based `reason=`. Monitor can show the short line without interpreting thresholds or triggering another read/probe. The lines deliberately avoid claiming game performance, continuous connectivity, packet loss, or a proven cause.
+
+## Opt-in local history and time queries
+
+History is disabled by default. Passing `--history ABSOLUTE_FILE` to fake or live mode records each completed explicit poll; omitting it creates no history file. The parent directory must already exist. Relative paths, URLs, UNC/device paths, and duplicate `--history` options are rejected. New Unix files use mode `0600`; Windows files inherit the per-user ACL. Use one writer process at a time. Append reloads from disk after an I/O failure so a retry cannot build on unsaved in-memory entries; report the error and reopen explicitly if desired.
+
+```text
+gaming-ping --fake bad --history /absolute/path/health.jsonl
+gaming-ping --live --target OWNER_CHOSEN_TARGET --count 10 --history /absolute/path/health.jsonl
+gaming-ping --history /absolute/path/health.jsonl --at UNIX_SECONDS
+gaming-ping --history /absolute/path/health.jsonl --at UNIX_SECONDS --target EXACT_TARGET
+```
+
+Each JSONL entry has format version 1, wall-clock `recorded_at_unix_seconds`, sequence, selected target display string, optional state, detailed reason, freshness, sample/outcome counts, RTT/jitter/p95 milliseconds, and timeout/error ratios. It omits monotonic `observed_at`, resolved addresses, raw probe errors, payloads, adapter lists, credentials, and cookies. The selected target can still be sensitive, so redact the file before sharing it.
+
+Retention is capped at **7 days, 302,400 entries, or 128 MiB of logical JSONL data**, whichever is reached first; seven days is a maximum, not a guaranteed full week at every recording rate. Entries older than seven days are excluded immediately on open/append. Compaction is amortized with 8 MiB of slack instead of rewriting the whole file every two seconds, and normal physical size is bounded by that slack plus one 64 KiB line allowance. Open refuses larger external files rather than reading unbounded input. Corrupt/invalid lines and timestamps more than five minutes in the future are counted as skipped; the append report/CLI preserves that pre-compaction count as `history_skipped_lines`, and the next append atomically compacts valid retained entries. Missing final newlines also trigger compaction. Wall-clock regression is rejected rather than silently reordering history.
+
+A query opens the file read-only, prunes expired entries in memory, and never creates a missing file or sends a probe. `--at` uses Unix seconds. The summary examines a **five-minute window**, isolated to one exact target: the nearest snapshot selects the target unless `--target` is supplied. It reports the worst nearby verdict (`bad` over `unstable` over `good`), good/unstable/bad/unknown counts, nearest timestamp/distance/reason, and skipped-line count. No nearby verdict or no nearby snapshots returns `unknown` with an explicit coverage explanation. Even a nearby good/bad result describes only explicit samples, not continuous connectivity or causation.
+
 ## Resource Engine adapter
 
 The optional `resource-engine/network-adapter` feature maps `GamingHealthSnapshot` into a versioned `NetworkHealthSignalV1` through the object-safe `NetworkSignalSource` trait. `NetworkHealthAdapter` accepts `Arc<dyn GamingHealthSource>` and only calls `read_gaming_health`; it has no poll, target-selection, or control method. `GamingHealthSource` is also implemented for `Mutex<GamingPingMonitor>`, allowing a host to share explicit polling with read-only consumers.
@@ -64,6 +85,6 @@ The first valid snapshot establishes a baseline and emits nothing. Unknown/stale
 
 ## Validation and owner gate
 
-- Linux tests use `FakePingProbe` and `FakeClock` for target validation, rate limiting, payload/timeout limits, rolling retention, jitter, timeout/error separation, every health state, stale/insufficient data, adapter mapping, and trigger transitions.
-- Windows GNU/MSVC checks compile the live backend. Native Windows CI runs only fake scenarios and non-network invalid-input tests; it does not send ICMP or DNS traffic.
-- The owner runbook adds explicit live IPv4, hostname, gateway, and public-DNS cases, rate/destination verification, timeout/error interpretation, and Resource Engine/Automation fake integration checks. Live results must be recorded from the owner's PC and are not inferred from compilation or GitHub runners.
+- Linux tests use `FakePingProbe` and `FakeClock` for target validation, rate limiting, payload/timeout limits, rolling retention, jitter, timeout/error separation, every health state and Monitor explanation, stale/insufficient data, adapter mapping, and trigger transitions. History tests cover opt-in creation, JSONL round trips, seven-day boundaries, corrupt-line compaction, target isolation, coverage gaps, invalid input, entry/byte caps, and oversized-file refusal.
+- Windows GNU/MSVC checks compile the live backend and history code. Native Windows CI runs only fake scenarios and non-network invalid-input tests with temporary files; it does not send ICMP or DNS traffic. Nothing has been run on physical Windows for this change.
+- The owner runbook adds explicit live IPv4, hostname, gateway, and public-DNS cases, rate/destination verification, timeout/error interpretation, opt-in history recording/query/coverage checks, and Resource Engine/Automation fake integration checks. Live results must be recorded from the owner's PC and are not inferred from compilation or GitHub runners.
