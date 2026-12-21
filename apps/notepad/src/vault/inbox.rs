@@ -42,6 +42,64 @@ fn write_new_unique(
     )))
 }
 
+pub fn create_inbox_markdown(
+    fs: &dyn FsBackend,
+    root: &Path,
+    stem: &str,
+    markdown: &str,
+) -> Result<String, VaultError> {
+    if !root.is_absolute() {
+        return Err(VaultError::InvalidPath(
+            "vault root must be absolute".to_owned(),
+        ));
+    }
+    let reserved = stem
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if stem.is_empty()
+        || stem.len() > 128
+        || stem.starts_with([' ', '.'])
+        || stem.ends_with([' ', '.'])
+        || stem.chars().any(|character| {
+            character.is_control()
+                || !(character.is_alphanumeric() || matches!(character, '-' | '_' | ' ' | '.'))
+        })
+        || matches!(
+            reserved.as_str(),
+            "con"
+                | "prn"
+                | "aux"
+                | "nul"
+                | "com1"
+                | "com2"
+                | "com3"
+                | "com4"
+                | "com5"
+                | "com6"
+                | "com7"
+                | "com8"
+                | "com9"
+                | "lpt1"
+                | "lpt2"
+                | "lpt3"
+                | "lpt4"
+                | "lpt5"
+                | "lpt6"
+                | "lpt7"
+                | "lpt8"
+                | "lpt9"
+        )
+    {
+        return Err(VaultError::InvalidPath(
+            "Inbox name must be 1-128 letters, digits, spaces, dots, dashes, or underscores"
+                .to_owned(),
+        ));
+    }
+    write_new_unique(fs, root, INBOX_DIR, stem, "md", markdown.as_bytes())
+}
+
 pub fn attach_screenshot(
     fs: &dyn FsBackend,
     root: &Path,

@@ -1,8 +1,8 @@
 #[cfg(windows)]
 mod windows;
 
-use daily_core::calculator::Mode;
-use daily_core::calculator_session::CalculatorSession;
+use daily_core::calculator_session::{CalculatorSession, SessionMode};
+use daily_core::programmer::Base;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -26,16 +26,29 @@ fn evaluate_cli(args: &[String]) -> Result<(), String> {
         print_help();
         return Ok(());
     }
-    let (mode, expression) = match args.first().map(String::as_str) {
-        Some("sci" | "scientific" | "--scientific") => (Mode::Scientific, args[1..].join(" ")),
-        Some("calc") => (Mode::Standard, args[1..].join(" ")),
-        _ => (Mode::Standard, args.join(" ")),
+    let (mode, base, expression) = match args.first().map(String::as_str) {
+        Some("sci" | "scientific" | "--scientific") => {
+            (SessionMode::Scientific, Base::Hex, args[1..].join(" "))
+        }
+        Some("prog" | "programmer" | "--programmer") => {
+            let mut base = Base::Hex;
+            let mut start = 1;
+            if args.get(1).map(String::as_str) == Some("--base") {
+                let name = args.get(2).ok_or("--base requires hex, dec, oct, or bin")?;
+                base = Base::parse(name).ok_or("--base requires hex, dec, oct, or bin")?;
+                start = 3;
+            }
+            (SessionMode::Programmer, base, args[start..].join(" "))
+        }
+        Some("calc") => (SessionMode::Standard, Base::Hex, args[1..].join(" ")),
+        _ => (SessionMode::Standard, Base::Hex, args.join(" ")),
     };
     if expression.trim().is_empty() {
         return Err("enter an expression or --help".into());
     }
     let mut session = CalculatorSession::default();
     session.set_mode(mode);
+    session.set_base(base);
     session
         .push(&expression)
         .map_err(|error| error.to_string())?;
@@ -45,9 +58,11 @@ fn evaluate_cli(args: &[String]) -> Result<(), String> {
 
 fn print_help() {
     println!("calculator [calc|sci] <expression>");
+    println!("calculator prog [--base hex|dec|oct|bin] <expression>");
     println!("calculator convert <category> <value> <from> <to>");
     println!("Standard: digits, decimal, + - * / % and parentheses.");
     println!("Scientific: sqrt(), sin(), cos(), tan(), ln(), exp(), pi, e and ^; radians.");
+    println!("Programmer: unsigned u64, 0x/0b/0o literals, & | ^ ~ << >> and checked arithmetic.");
     println!("Conversions: length, mass, temperature, time, data, speed and volume.");
     println!("Percent is postfix division by 100. Offline only; no telemetry or currency rates.");
 }

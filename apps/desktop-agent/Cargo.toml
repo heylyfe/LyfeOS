@@ -14,9 +14,15 @@ ureq = { version = "=2.12.1", default-features = false, features = ["json", "tls
 data-encoding = "=2.11.1"
 tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 settings = { path = "../settings" }
+jarvis-pill = { path = "../jarvis-pill" }
+notifications-core = { path = "../notifications" }
+resource-engine = { path = "../resource-engine" }
 freefall-client-core = { git = "https://github.com/deegolol/echo", rev = "e0195b65d5f128a620db471ea1a7adeadbde3153" }
 # Echo's own Rust brain crates (MIT), pinned to one audited commit.
 # https://github.com/deegolol/echo clients/brain/lines; the gate is vendored
 # in third_party/echo-gate (upstream misses one file at this commit).
 freefall-gate = { path = "../../third_party/echo-gate" }
 freefall-lines = { git = "https://github.com/deegolol/echo", rev = "e0195b65d5f128a620db471ea1a7adeadbde3153" }
+
+[target.'cfg(windows)'.dependencies]
+resource-engine-bench = { path = "../resource-engine-bench" }

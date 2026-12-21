@@ -4,15 +4,15 @@
 //! Mistral planner is opt-in and reads its credential only from
 //! `MISTRAL_API_KEY`; credentials are never included in errors or logs.
 
-use crate::{LinesPlanner, PlanContext, Planner};
+use crate::{LinesPlanner, PlanContext, Planner, PlannerCancellation};
 use data_encoding::BASE64;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::env;
 use std::fs::File;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const DEFAULT_LLAMA_URL: &str = "http://127.0.0.1:8080/v1/chat/completions";
 pub const DEFAULT_LLAMA_MODEL: &str = "LFM 3 1.7B";
@@ -22,6 +22,7 @@ pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 const MISTRAL_URL: &str = "https://api.mistral.ai/v1/chat/completions";
 const MAX_CONFIG_BYTES: u64 = 16 * 1024;
 const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
+const STREAM_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -65,6 +66,8 @@ pub struct PlannerConfig {
     pub timeout_ms: u64,
     pub send_screenshots: bool,
     pub primary_send_screenshots: Option<bool>,
+    /// Let the Mistral planner see the names and text of on-screen items.
+    pub mistral_send_screen_text: bool,
 }
 
 impl Default for PlannerConfig {
@@ -79,6 +82,7 @@ impl Default for PlannerConfig {
             timeout_ms: DEFAULT_TIMEOUT_MS,
             send_screenshots: false,
             primary_send_screenshots: None,
+            mistral_send_screen_text: false,
         }
     }
 }
@@ -145,7 +149,8 @@ impl PlannerConfig {
             )),
             PlannerKind::Mistral => Ok(Box::new(
                 MistralPlanner::from_env_with_timeout(&self.mistral_model, timeout)?
-                    .with_screenshots(self.primary_send_screenshots()),
+                    .with_screenshots(self.primary_send_screenshots())
+                    .with_screen_text(self.mistral_send_screen_text),
             )),
         }
     }
@@ -192,6 +197,17 @@ impl PlannerConfig {
                         )
                     }
                 });
+        }
+        if let Ok(value) = env::var("DESKTOP_AGENT_MISTRAL_SEND_SCREEN_TEXT") {
+            self.mistral_send_screen_text = match value.trim().to_ascii_lowercase().as_str() {
+                "1" | "true" | "yes" | "on" => true,
+                "0" | "false" | "no" | "off" => false,
+                _ => {
+                    return Err(
+                        "DESKTOP_AGENT_MISTRAL_SEND_SCREEN_TEXT must be true or false".into(),
+                    )
+                }
+            };
         }
         Ok(())
     }
@@ -282,10 +298,51 @@ impl Planner for LlamaServerPlanner {
             self.send_screenshots,
         )
     }
+
+    fn plan_stream(
+        &mut self,
+        task: &str,
+        cancel: &PlannerCancellation,
+        on_chunk: &mut dyn FnMut(&str) -> Result<(), String>,
+    ) -> Result<String, String> {
+        chat_completion_stream(
+            &self.endpoint,
+            &self.model,
+            task,
+            None,
+            self.timeout,
+            None,
+            self.send_screenshots,
+            cancel,
+            on_chunk,
+        )
+    }
+
+    fn plan_stream_with_context(
+        &mut self,
+        task: &str,
+        context: &PlanContext,
+        cancel: &PlannerCancellation,
+        on_chunk: &mut dyn FnMut(&str) -> Result<(), String>,
+    ) -> Result<String, String> {
+        chat_completion_stream(
+            &self.endpoint,
+            &self.model,
+            task,
+            None,
+            self.timeout,
+            Some(context),
+            self.send_screenshots,
+            cancel,
+            on_chunk,
+        )
+    }
 }
 
 /// Optional Mistral API planner. It has no credential-bearing `Debug` output.
 pub struct MistralPlanner {
+    endpoint: String,
+    send_screen_text: bool,
     model: String,
     api_key: String,
     timeout: Duration,
@@ -311,6 +368,8 @@ impl MistralPlanner {
             return Err("MISTRAL_API_KEY must be a non-empty single-line value".into());
         }
         Ok(Self {
+            endpoint: MISTRAL_URL.into(),
+            send_screen_text: false,
             model: model.trim().to_string(),
             api_key,
             timeout,
@@ -322,12 +381,41 @@ impl MistralPlanner {
         self.send_screenshots = enabled;
         self
     }
+
+    pub fn with_screen_text(mut self, enabled: bool) -> Self {
+        self.send_screen_text = enabled;
+        self
+    }
+
+    /// Every request with a context, streaming or not, must go through this.
+    fn may_see(&self, context: &PlanContext) -> PlanContext {
+        if self.send_screen_text {
+            context.clone()
+        } else {
+            without_screen_text(context)
+        }
+    }
+}
+
+/// What a cloud planner may know by default: no item names or field contents,
+/// and only whether earlier commands worked (their errors can quote names).
+/// It can still use `click @"name"`, which is looked up on this computer.
+fn without_screen_text(context: &PlanContext) -> PlanContext {
+    PlanContext {
+        elements: None,
+        history: context
+            .history
+            .iter()
+            .map(|result| result.split(':').next().unwrap_or_default().to_string())
+            .collect(),
+        ..context.clone()
+    }
 }
 
 impl Planner for MistralPlanner {
     fn plan(&mut self, task: &str) -> Result<String, String> {
         chat_completion(
-            MISTRAL_URL,
+            &self.endpoint,
             &self.model,
             task,
             Some(&self.api_key),
@@ -338,14 +426,55 @@ impl Planner for MistralPlanner {
     }
 
     fn plan_with_context(&mut self, task: &str, context: &PlanContext) -> Result<String, String> {
+        let context = self.may_see(context);
         chat_completion(
-            MISTRAL_URL,
+            &self.endpoint,
             &self.model,
             task,
             Some(&self.api_key),
             self.timeout,
-            Some(context),
+            Some(&context),
             self.send_screenshots,
+        )
+    }
+
+    fn plan_stream(
+        &mut self,
+        task: &str,
+        cancel: &PlannerCancellation,
+        on_chunk: &mut dyn FnMut(&str) -> Result<(), String>,
+    ) -> Result<String, String> {
+        chat_completion_stream(
+            &self.endpoint,
+            &self.model,
+            task,
+            Some(&self.api_key),
+            self.timeout,
+            None,
+            self.send_screenshots,
+            cancel,
+            on_chunk,
+        )
+    }
+
+    fn plan_stream_with_context(
+        &mut self,
+        task: &str,
+        context: &PlanContext,
+        cancel: &PlannerCancellation,
+        on_chunk: &mut dyn FnMut(&str) -> Result<(), String>,
+    ) -> Result<String, String> {
+        let context = self.may_see(context);
+        chat_completion_stream(
+            &self.endpoint,
+            &self.model,
+            task,
+            Some(&self.api_key),
+            self.timeout,
+            Some(&context),
+            self.send_screenshots,
+            cancel,
+            on_chunk,
         )
     }
 }
@@ -392,6 +521,20 @@ pub(crate) fn local_endpoint(url: &str, kind: &str) -> Result<String, String> {
     Ok(format!("http://{authority}/{endpoint}"))
 }
 
+fn planner_content(task: &str, context: Option<&PlanContext>, send_screenshots: bool) -> Value {
+    let prompt = context.map_or_else(
+        || crate::prompt::context(task),
+        |context| crate::prompt::context_with_details_and_image(task, context, send_screenshots),
+    );
+    match context.and_then(|context| context.frame_jpeg.as_deref()) {
+        Some(jpeg) if send_screenshots && !jpeg.is_empty() => json!([
+            {"type": "text", "text": prompt},
+            {"type": "image_url", "image_url": {"url": format!("data:image/jpeg;base64,{}", BASE64.encode(jpeg))}},
+        ]),
+        _ => Value::String(prompt),
+    }
+}
+
 fn chat_completion(
     endpoint: &str,
     model: &str,
@@ -401,17 +544,7 @@ fn chat_completion(
     context: Option<&PlanContext>,
     send_screenshots: bool,
 ) -> Result<String, String> {
-    let prompt = context.map_or_else(
-        || crate::prompt::context(task),
-        |context| crate::prompt::context_with_details_and_image(task, context, send_screenshots),
-    );
-    let content = match context.and_then(|context| context.frame_jpeg.as_deref()) {
-        Some(jpeg) if send_screenshots && !jpeg.is_empty() => json!([
-            {"type": "text", "text": prompt},
-            {"type": "image_url", "image_url": {"url": format!("data:image/jpeg;base64,{}", BASE64.encode(jpeg))}},
-        ]),
-        _ => Value::String(prompt),
-    };
+    let content = planner_content(task, context, send_screenshots);
     complete_chat(
         endpoint,
         model,
@@ -422,6 +555,30 @@ fn chat_completion(
         600,
         "planner",
     )
+}
+
+fn chat_body(
+    model: &str,
+    system: &str,
+    content: Value,
+    max_tokens: u64,
+    stream: bool,
+    cache_prompt: bool,
+) -> Value {
+    let mut body = json!({
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": content},
+        ],
+        "temperature": 0,
+        "max_tokens": max_tokens,
+        "stream": stream,
+    });
+    if cache_prompt {
+        body["cache_prompt"] = json!(true);
+    }
+    body
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -442,16 +599,7 @@ pub(crate) fn complete_chat(
         .timeout_write(timeout)
         .timeout(timeout)
         .build();
-    let body = json!({
-        "model": model,
-        "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": content},
-        ],
-        "temperature": 0,
-        "max_tokens": max_tokens,
-        "stream": false,
-    });
+    let body = chat_body(model, system, content, max_tokens, false, api_key.is_none());
     let mut request = agent
         .post(endpoint)
         .set("Accept", "application/json")
@@ -463,6 +611,10 @@ pub(crate) fn complete_chat(
     let response = request
         .send_json(&body)
         .map_err(|error| request_error(error, kind))?;
+    read_json_response(response, kind)
+}
+
+fn read_json_response(response: ureq::Response, kind: &str) -> Result<String, String> {
     if response.status() != 200 {
         return Err(format!("{kind} HTTP status {}", response.status()));
     }
@@ -485,6 +637,222 @@ pub(crate) fn complete_chat(
         .ok_or_else(|| format!("{kind} response is missing choices[0].message.content"))
 }
 
+#[allow(clippy::too_many_arguments)]
+fn chat_completion_stream(
+    endpoint: &str,
+    model: &str,
+    task: &str,
+    api_key: Option<&str>,
+    timeout: Duration,
+    context: Option<&PlanContext>,
+    send_screenshots: bool,
+    cancel: &PlannerCancellation,
+    on_chunk: &mut dyn FnMut(&str) -> Result<(), String>,
+) -> Result<String, String> {
+    cancel.check()?;
+    let content = planner_content(task, context, send_screenshots);
+    match stream_chat_attempt(endpoint, model, api_key, timeout, content, cancel, on_chunk)? {
+        StreamAttempt::Streamed(text) => Ok(text),
+        StreamAttempt::NotStreaming(text) => {
+            cancel.check()?;
+            on_chunk(&text)?;
+            Ok(text)
+        }
+        StreamAttempt::Fallback => {
+            let text = chat_completion(
+                endpoint,
+                model,
+                task,
+                api_key,
+                timeout,
+                context,
+                send_screenshots,
+            )?;
+            cancel.check()?;
+            on_chunk(&text)?;
+            Ok(text)
+        }
+    }
+}
+
+enum StreamAttempt {
+    Streamed(String),
+    NotStreaming(String),
+    Fallback,
+}
+
+fn stream_chat_attempt(
+    endpoint: &str,
+    model: &str,
+    api_key: Option<&str>,
+    timeout: Duration,
+    content: Value,
+    cancel: &PlannerCancellation,
+    on_chunk: &mut dyn FnMut(&str) -> Result<(), String>,
+) -> Result<StreamAttempt, String> {
+    let started = Instant::now();
+    let agent = ureq::AgentBuilder::new()
+        .redirects(0)
+        .timeout_connect(timeout)
+        .timeout_read(STREAM_POLL_INTERVAL)
+        .timeout_write(timeout)
+        .build();
+    let body = chat_body(
+        model,
+        crate::prompt::SYSTEM_PROMPT,
+        content,
+        600,
+        true,
+        api_key.is_none(),
+    );
+    let mut request = agent.post(endpoint).set("Accept", "text/event-stream");
+    if let Some(key) = api_key {
+        let authorization = format!("Bearer {key}");
+        request = request.set("Authorization", &authorization);
+    }
+    let response = match request.send_json(&body) {
+        Ok(response) => response,
+        Err(ureq::Error::Status(status, _)) if fallback_status(status) => {
+            return Ok(StreamAttempt::Fallback)
+        }
+        Err(error) => return Err(request_error(error, "planner")),
+    };
+    if started.elapsed() >= timeout {
+        return Err("planner response read failed or timed out".into());
+    }
+    if response.status() != 200 {
+        if fallback_status(response.status()) {
+            return Ok(StreamAttempt::Fallback);
+        }
+        return Err(format!("planner HTTP status {}", response.status()));
+    }
+    let is_sse = response
+        .header("Content-Type")
+        .map(|value| {
+            value
+                .trim_start()
+                .to_ascii_lowercase()
+                .starts_with("text/event-stream")
+        })
+        .unwrap_or(false);
+    if !is_sse {
+        return read_json_response(response, "planner").map(StreamAttempt::NotStreaming);
+    }
+    read_sse(response.into_reader(), timeout, started, cancel, on_chunk)
+        .map(StreamAttempt::Streamed)
+}
+
+fn fallback_status(status: u16) -> bool {
+    matches!(status, 400 | 404 | 405 | 415 | 501)
+}
+
+fn read_sse<R: Read>(
+    reader: R,
+    timeout: Duration,
+    started: Instant,
+    cancel: &PlannerCancellation,
+    on_chunk: &mut dyn FnMut(&str) -> Result<(), String>,
+) -> Result<String, String> {
+    let mut reader = BufReader::new(reader.take(MAX_RESPONSE_BYTES + 1));
+    let mut text = String::new();
+    let mut data = String::new();
+    let mut total_bytes = 0u64;
+    let mut done = false;
+    let mut line = Vec::new();
+    loop {
+        cancel.check()?;
+        if started.elapsed() >= timeout {
+            return Err("planner response read failed or timed out".into());
+        }
+        let eof = match reader.read_until(b'\n', &mut line) {
+            Ok(0) => true,
+            Ok(_) => false,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
+                ) =>
+            {
+                continue;
+            }
+            Err(_) => return Err("planner response read failed or timed out".into()),
+        };
+        cancel.check()?;
+        if eof && line.is_empty() {
+            break;
+        }
+        total_bytes += line.len() as u64;
+        if total_bytes > MAX_RESPONSE_BYTES {
+            return Err("planner response is larger than 1 MiB".into());
+        }
+        let line = String::from_utf8(std::mem::take(&mut line))
+            .map_err(|_| "planner returned malformed SSE encoding".to_string())?;
+        let line = line.trim_end_matches(['\r', '\n']);
+        if line.is_empty() {
+            if !data.is_empty() {
+                done = handle_sse_data(&data, &mut text, cancel, on_chunk)?;
+                data.clear();
+                if done {
+                    break;
+                }
+            }
+            continue;
+        }
+        if line.starts_with(':') {
+            continue;
+        }
+        if let Some(value) = line.strip_prefix("data:") {
+            data.push_str(value.strip_prefix(' ').unwrap_or(value));
+            data.push('\n');
+            continue;
+        }
+        if line.starts_with("event:") || line.starts_with("id:") || line.starts_with("retry:") {
+            continue;
+        }
+        return Err("planner returned a malformed SSE line".into());
+    }
+    if !data.is_empty() && !done {
+        done = handle_sse_data(&data, &mut text, cancel, on_chunk)?;
+    }
+    if !done {
+        return Err("planner SSE ended before [DONE]".into());
+    }
+    if text.trim().is_empty() {
+        return Err("planner SSE returned no content".into());
+    }
+    Ok(text)
+}
+
+fn handle_sse_data(
+    data: &str,
+    text: &mut String,
+    cancel: &PlannerCancellation,
+    on_chunk: &mut dyn FnMut(&str) -> Result<(), String>,
+) -> Result<bool, String> {
+    cancel.check()?;
+    let data = data.trim_end_matches('\n');
+    if data.trim() == "[DONE]" {
+        return Ok(true);
+    }
+    let value: Value = serde_json::from_str(data)
+        .map_err(|error| format!("planner returned malformed SSE data: {error}"))?;
+    let content = value
+        .pointer("/choices/0/delta/content")
+        .or_else(|| value.pointer("/choices/0/message/content"))
+        .and_then(Value::as_str);
+    if let Some(content) = content.filter(|content| !content.is_empty()) {
+        cancel.check()?;
+        if text.len() + content.len() > MAX_RESPONSE_BYTES as usize {
+            return Err("planner response is larger than 1 MiB".into());
+        }
+        text.push_str(content);
+        on_chunk(content)?;
+    }
+    Ok(false)
+}
+
 fn request_error(error: ureq::Error, kind: &str) -> String {
     match error {
         ureq::Error::Status(status, _) => format!("{kind} HTTP status {status}"),
@@ -492,5 +860,78 @@ fn request_error(error: ureq::Error, kind: &str) -> String {
             ureq::ErrorKind::Io => format!("{kind} request failed or timed out"),
             error_kind => format!("{kind} request failed: {error_kind}"),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    /// The request body the Mistral planner sends for a screen with "Bob's invoice".
+    fn sent(send_screen_text: bool, streaming: bool) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut planner = MistralPlanner {
+            endpoint: format!("http://{}/", listener.local_addr().unwrap()),
+            send_screen_text: false,
+            model: "fake".into(),
+            api_key: "fake".into(),
+            timeout: Duration::from_secs(5),
+            send_screenshots: false,
+        }
+        .with_screen_text(send_screen_text);
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 4096];
+            // The body ends with its last key, "temperature":0}.
+            while !request.ends_with(b":0}") {
+                let n = stream.read(&mut chunk).unwrap();
+                assert!(n > 0, "request ended early");
+                request.extend_from_slice(&chunk[..n]);
+            }
+            let body = r#"{"choices":[{"message":{"content":"done"}}]}"#;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            String::from_utf8_lossy(&request).into_owned()
+        });
+        let table = json!({
+            "table": "t1", "frame_seq": 1, "frame": [400, 300],
+            "elements": [{"n": 1, "role": "button", "title": "Bob's invoice",
+                "x": 10, "y": 10, "w": 40, "h": 20}]
+        });
+        let context = PlanContext {
+            elements: freefall_lines::elements::parse_table(table.as_object().unwrap()).ok(),
+            history: vec!["c_1 failed: no Bob's invoice".into()],
+            ..PlanContext::default()
+        };
+        assert!(context.elements.is_some());
+        if streaming {
+            let cancel = PlannerCancellation::new();
+            planner
+                .plan_stream_with_context("open mail", &context, &cancel, &mut |_| Ok(()))
+                .unwrap();
+        } else {
+            planner.plan_with_context("open mail", &context).unwrap();
+        }
+        server.join().unwrap()
+    }
+
+    #[test]
+    fn mistral_sees_no_screen_text_unless_the_owner_turns_it_on() {
+        for streaming in [false, true] {
+            let default = sent(PlannerConfig::default().mistral_send_screen_text, streaming);
+            assert_eq!(default.contains(r#""stream":true"#), streaming);
+            assert!(default.contains("open mail") && default.contains("c_1 failed"));
+            assert!(!default.contains("invoice"), "{default}");
+            assert!(sent(true, streaming).contains("Bob's invoice"));
+        }
     }
 }

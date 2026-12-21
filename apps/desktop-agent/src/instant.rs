@@ -2,7 +2,7 @@ use crate::speed::{macro_request, LocalState, Macro};
 use crate::uia::{
     find_expected, normalize, parse_named_click, ScreenFingerprint, UiaCache, UiaMatch,
 };
-use crate::{check_lines_with_context, PlanContext, PlanDirective, Planner};
+use crate::{check_lines_with_context, PlanContext, PlanDirective, Planner, PlannerCancellation};
 
 pub struct SpeedPlanner {
     inner: Box<dyn Planner>,
@@ -36,7 +36,26 @@ impl SpeedPlanner {
         }
     }
 
-    fn directive(&mut self, task: &str, context: &PlanContext) -> Result<PlanDirective, String> {
+    /// The full plan in one reply: a local directive, else the inner planner.
+    pub fn plan_directive(
+        &mut self,
+        task: &str,
+        context: &PlanContext,
+    ) -> Result<PlanDirective, String> {
+        match self.local_directive(task, context)? {
+            Some(directive) => Ok(directive),
+            None => self
+                .inner
+                .plan_with_context(task, context)
+                .map(PlanDirective::new),
+        }
+    }
+
+    fn local(
+        &mut self,
+        task: &str,
+        context: &PlanContext,
+    ) -> Result<Option<PlanDirective>, String> {
         if self
             .replay
             .as_ref()
@@ -53,7 +72,7 @@ impl SpeedPlanner {
         }
         if macro_request(task).is_some() {
             self.instant = None;
-            return self.replay(task, context);
+            return self.replay(task, context).map(Some);
         }
         if self
             .instant
@@ -65,23 +84,21 @@ impl SpeedPlanner {
                 return Err("instant command did not receive a fresh frame".into());
             }
             self.instant = None;
-            return Ok(PlanDirective::new(format!(
+            return Ok(Some(PlanDirective::new(format!(
                 "done {}",
                 freefall_lines::commands::quote("instant command finished")
-            )));
+            ))));
         }
         if let Some(directive) = self.instant(task, context)? {
             self.instant = Some(InstantState {
                 request: task.to_string(),
                 turn: context.turn,
             });
-            return Ok(directive);
+            return Ok(Some(directive));
         }
         self.replay = None;
         self.instant = None;
-        self.inner
-            .plan_with_context(task, context)
-            .map(PlanDirective::new)
+        Ok(None)
     }
 
     fn instant(
@@ -214,21 +231,33 @@ impl SpeedPlanner {
 
 impl Planner for SpeedPlanner {
     fn plan(&mut self, task: &str) -> Result<String, String> {
-        self.directive(task, &PlanContext::default())
+        self.plan_directive(task, &PlanContext::default())
             .map(|directive| directive.lines)
     }
 
     fn plan_with_context(&mut self, task: &str, context: &PlanContext) -> Result<String, String> {
-        self.directive(task, context)
+        self.plan_directive(task, context)
             .map(|directive| directive.lines)
     }
 
-    fn plan_directive(
+    fn local_directive(
         &mut self,
         task: &str,
         context: &PlanContext,
-    ) -> Result<PlanDirective, String> {
-        self.directive(task, context)
+    ) -> Result<Option<PlanDirective>, String> {
+        self.local(task, context)
+    }
+
+    /// Streams the inner planner. The session asks `local_directive` first.
+    fn plan_stream_with_context(
+        &mut self,
+        task: &str,
+        context: &PlanContext,
+        cancel: &PlannerCancellation,
+        on_chunk: &mut dyn FnMut(&str) -> Result<(), String>,
+    ) -> Result<String, String> {
+        self.inner
+            .plan_stream_with_context(task, context, cancel, on_chunk)
     }
 }
 

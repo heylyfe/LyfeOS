@@ -7,9 +7,10 @@ use settings::{
     SettingValue, SettingsBackend, SettingsError, SettingsStore, ThemePreference,
     ThemeSettingsProvider, CLIPBOARD_EXCLUDED_APPS, CLIPBOARD_HOTKEY, CLIPBOARD_MAX_AGE_SECONDS,
     CLIPBOARD_MAX_ENTRIES, CLIPBOARD_MAX_ENTRY_BYTES, CLIPBOARD_MAX_TOTAL_BYTES,
-    CLIPBOARD_SENSITIVE_FILTER, CONFIG_FILE_VERSION, ECHO_DRIVE_ENABLED,
-    JARVIS_HOST_PUSH_TO_TALK_HOTKEY, JARVIS_PILL_ENABLED, JARVIS_PILL_REDUCED_MOTION,
-    JARVIS_PILL_SHOW_OVER_FULLSCREEN, REDUCED_MOTION_SETTING, THEME_SETTING,
+    CLIPBOARD_SENSITIVE_FILTER, CONFIG_FILE_VERSION, ECHO_DRIVE_ENABLED, ECHO_SHOW_OUTLINE,
+    ECHO_SHOW_PILL, JARVIS_HOST_PUSH_TO_TALK_HOTKEY, JARVIS_PILL_ENABLED,
+    JARVIS_PILL_REDUCED_MOTION, JARVIS_PILL_SHOW_OVER_FULLSCREEN, REDUCED_MOTION_SETTING,
+    THEME_SETTING,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -77,10 +78,18 @@ fn read_json(path: &Path) -> Value {
 #[test]
 fn defaults_come_from_design_tokens_and_clipboard_config() {
     let registry = provider_registry();
-    assert_eq!(registry.len(), 28);
+    assert_eq!(registry.len(), 30);
     assert_eq!(
         registry.schema(ECHO_DRIVE_ENABLED).unwrap().default_value(),
         &SettingValue::Bool(false)
+    );
+    assert_eq!(
+        registry.schema(ECHO_SHOW_OUTLINE).unwrap().default_value(),
+        &SettingValue::Bool(true)
+    );
+    assert_eq!(
+        registry.schema(ECHO_SHOW_PILL).unwrap().default_value(),
+        &SettingValue::Bool(true)
     );
     assert_eq!(
         registry
@@ -255,6 +264,29 @@ fn pill_toggles_survive_restart_and_undo() {
         ),
         Err(SettingsError::Validation(_))
     ));
+}
+
+#[test]
+fn echo_indicator_toggles_survive_restart_and_undo() {
+    let directory = TestDirectory::new("echo-indicator-toggles");
+    let mut store = open_store(&directory);
+    for key in [ECHO_SHOW_OUTLINE, ECHO_SHOW_PILL] {
+        store
+            .set(key, SettingValue::Bool(false), Default::default())
+            .unwrap();
+    }
+    drop(store);
+
+    let mut reopened = open_store(&directory);
+    for key in [ECHO_SHOW_OUTLINE, ECHO_SHOW_PILL] {
+        assert_eq!(reopened.get(key).unwrap(), SettingValue::Bool(false));
+    }
+    for key in [ECHO_SHOW_PILL, ECHO_SHOW_OUTLINE] {
+        let undo = reopened.undo_last(Default::default()).unwrap().unwrap();
+        assert_eq!(undo.key, key);
+        assert_eq!(undo.previous_value, SettingValue::Bool(false));
+        assert_eq!(undo.actual_value, SettingValue::Bool(true));
+    }
 }
 
 #[test]

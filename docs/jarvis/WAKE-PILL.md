@@ -2,7 +2,7 @@
 
 Marie's idea: when JARVIS is woken, a pill pops up at the top of the screen to show when he is ready to listen and what he is doing. Crate: `apps/jarvis-pill`.
 
-Status: **the Voice contract forwarder, Settings schemas/loader, Windows overlay, scripted demo, opt-in `jarvis-host` prototype, and host-driven Full Access marker are connected at library/demo level. The host is off by default and has no autostart; no running Core-to-pill Full Access integration is claimed. Nothing has run on Windows or with a real microphone.** Local verification is Linux-only; every owner step is **UNRUN**. See [the host guide](HOST.md) for live and fake-mic owner steps.
+Status: **the Voice contract forwarder, Settings schemas/loader, Windows overlay, scripted demo, opt-in `jarvis-host` prototype, host-driven Full Access marker, and Desktop Agent Echo indicator are connected at library/process level. The host is off by default and has no autostart; no running Core-to-pill Full Access integration is claimed. Nothing has run on Windows or with a real microphone.** Local verification is Linux-only; every owner step is **UNRUN**. See [the host guide](HOST.md) for live and fake-mic owner steps and [Desktop Agent owner steps](../desktop-agent/OWNER-TEST.md) for Echo.
 
 ## States
 
@@ -41,6 +41,16 @@ Stray final, playback, and cancellation events do not pop the pill up while it i
 
 `jarvis_pill::settings::config_from_values` and `config_from_backend` build `PillConfig`. The pill-specific reduced-motion toggle is ORed with `accessibility.reduced_motion`, so either preference can request reduced motion. Settings remains a headless typed core; this change does not add a Settings GUI. Full Access is not a shared pill preference: the host must mirror `JarvisCore::full_access_enabled()` through `PillModel::set_full_access` and redraw after changes.
 
+## Echo acting indicator
+
+The Desktop Agent uses the independent `EchoEvent` / `EchoModel` / `EchoFrame` contract; Voice `PillModel` remains a separate contract. Echo shows `Echo · pointing`, `Echo · acting`, `Echo · waiting for you`, `Echo · done`, and `Echo · stopped`. Active states include `Esc Esc to stop`.
+
+- Only **Drive + Acting** draws the outline: a separate 3-physical-pixel, solid design-token rose edge on the active monitor, with a transparent center. It is click-through, never takes focus, and has no glow, blur, content coverage, or looping animation. Guide is pill-only and publishes Pointing rather than Acting. Foreground-monitor/DPI changes request a redraw even when the semantic frame is unchanged.
+- `echo.show_pill` and `echo.show_outline` are independent default-on Settings. Both use `jarvis.pill.show_over_fullscreen`, `jarvis.pill.reduced_motion`, and `accessibility.reduced_motion`; lock-screen suppression always wins.
+- Done/stopped hide the outline immediately and show one 200 ms terminal pill fade-out so the terminal label remains observable; reduced motion hides instantly. Disconnect and watchdog expiry hide both immediately.
+- The session publishes a heartbeat every 500 ms. The 2 s watchdog latches hidden until a fresh Connected event. Event delivery uses a bounded 256-event queue and fails closed to hidden if full or disconnected.
+- Normal session drop, errors, and session-thread panic publish Disconnected. Process termination relies on Windows destroying its top-level windows; no surviving overlay process is claimed.
+
 ## Overlay (Windows)
 
 Layered popup window with `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`, `HTTRANSPARENT` hit-test, `MA_NOACTIVATE`, shown with `SW_SHOWNOACTIVATE`. Per-monitor DPI v2 set on the overlay thread only. Pixels go in through `UpdateLayeredWindow` with per-pixel alpha. Per user, no admin, no hooks, no registry writes, nothing installed. Dependencies: `windows-sys =0.61.2` (already pinned by Voice), path crates only; no new third-party crates.
@@ -67,7 +77,7 @@ Nothing in this section has been run by the agent. Use this PR branch, not an ol
    cargo test --locked --manifest-path ..\settings\Cargo.toml
    ```
 
-   Expected: **23 passed** in `tests/pill.rs` (other pill targets have zero tests), then **8 passed** and **21 passed** in the two Settings integration suites.
+   Expected on this branch: **23 passed** in `tests/pill.rs` and **7 passed** in `tests/echo.rs` (**30 pill tests total**), then **38 Settings tests total** across unit and integration targets.
 
 2. Create an isolated Settings file. This does not read or overwrite your real `%LOCALAPPDATA%\LyfeOS\Settings\config.json`:
 

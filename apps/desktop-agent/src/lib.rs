@@ -6,9 +6,11 @@
 //! Echo's streaming parser and safety gate before it can reach that client.
 
 pub mod control;
+pub mod indicator;
 pub mod instant;
 pub mod planner;
 pub mod prompt;
+mod risk;
 pub mod session;
 pub mod settings;
 pub mod speed;
@@ -25,6 +27,10 @@ use freefall_gate::{Action, Platform, Rules};
 use freefall_lines::elements::ElementTable;
 use freefall_lines::{parse_line, Elements, LineParser, Parsed};
 use serde_json::{json, Value};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 
 /// Echo's input modes. `Drive` exists so it can be refused by name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,6 +99,33 @@ impl PlanDirective {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct PlannerCancellation {
+    cancelled: Arc<AtomicBool>,
+}
+
+impl PlannerCancellation {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    pub fn check(&self) -> Result<(), String> {
+        if self.is_cancelled() {
+            Err("planner cancelled".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
 /// Produces an untrusted planner reply for a task. [`Brain`] always sends the
 /// reply through [`LineParser`] and the safety gate before reporting it.
 pub trait Planner: Send {
@@ -104,13 +137,41 @@ pub trait Planner: Send {
         self.plan(task)
     }
 
-    fn plan_directive(
+    /// Lines this planner knows without a model: instant commands and macros.
+    /// `None` means the task needs a normal plan.
+    fn local_directive(
+        &mut self,
+        _task: &str,
+        _context: &PlanContext,
+    ) -> Result<Option<PlanDirective>, String> {
+        Ok(None)
+    }
+
+    fn plan_stream(
+        &mut self,
+        task: &str,
+        cancel: &PlannerCancellation,
+        on_chunk: &mut dyn FnMut(&str) -> Result<(), String>,
+    ) -> Result<String, String> {
+        cancel.check()?;
+        let lines = self.plan(task)?;
+        cancel.check()?;
+        on_chunk(&lines)?;
+        Ok(lines)
+    }
+
+    fn plan_stream_with_context(
         &mut self,
         task: &str,
         context: &PlanContext,
-    ) -> Result<PlanDirective, String> {
-        self.plan_with_context(task, context)
-            .map(PlanDirective::new)
+        cancel: &PlannerCancellation,
+        on_chunk: &mut dyn FnMut(&str) -> Result<(), String>,
+    ) -> Result<String, String> {
+        cancel.check()?;
+        let lines = self.plan_with_context(task, context)?;
+        cancel.check()?;
+        on_chunk(&lines)?;
+        Ok(lines)
     }
 }
 
@@ -181,22 +242,24 @@ pub(crate) fn context_elements(context: Option<&PlanContext>) -> Option<Elements
     })
 }
 
-pub(crate) fn parse_line_with_context(
-    line: &str,
-    index: i64,
-    context: Option<&PlanContext>,
-) -> Option<Parsed> {
-    let (width, height) = context.map_or((None, None), |context| {
-        (
-            context.frame_width.map(i64::from),
-            context.frame_height.map(i64::from),
-        )
-    });
-    let elements = context_elements(context);
-    parse_line(line, width, height, index, elements.as_ref(), true)
+/// The parts of a parsed line that Echo's rules read.
+pub(crate) fn gate_command(c: &freefall_lines::Command) -> freefall_gate::Command {
+    let a = |k: &str| c.args.get(k);
+    freefall_gate::Command {
+        verb: c.verb.clone(),
+        text: a("text").and_then(Value::as_str).map(str::to_string),
+        keys: a("keys").and_then(Value::as_array).map(|v| {
+            v.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        }),
+        key: a("key").and_then(Value::as_str).map(str::to_string),
+        modifier: a("modifier").and_then(Value::as_bool),
+    }
 }
 
-fn check_parsed(parsed: Parsed, rules: &Rules) -> Option<Checked> {
+pub(crate) fn check_parsed(parsed: Parsed, rules: &Rules) -> Option<Checked> {
     match parsed {
         Parsed::Rejected(r) => Some(Checked {
             line: r.raw,
@@ -204,20 +267,7 @@ fn check_parsed(parsed: Parsed, rules: &Rules) -> Option<Checked> {
             reason: r.reason,
         }),
         Parsed::Command(c) => {
-            let a = |k: &str| c.args.get(k);
-            let gate = freefall_gate::Command {
-                verb: c.verb.clone(),
-                text: a("text").and_then(Value::as_str).map(str::to_string),
-                keys: a("keys").and_then(Value::as_array).map(|v| {
-                    v.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_string)
-                        .collect()
-                }),
-                key: a("key").and_then(Value::as_str).map(str::to_string),
-                modifier: a("modifier").and_then(Value::as_bool),
-            };
-            let (verdict, reason) = match rules.rule_check(&gate, &[]) {
+            let (verdict, reason) = match rules.rule_check(&gate_command(&c), &[]) {
                 Some(v) => (v.action, v.reason),
                 None => (Action::Allow, String::new()),
             };

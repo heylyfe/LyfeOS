@@ -61,6 +61,27 @@ fn clock_cli_persists_timers_and_world_clocks_in_isolated_data() {
         .unwrap()
         .contains("Europe/London"));
 
+    let focus = dir.command().args(["timer", "pomodoro"]).output().unwrap();
+    assert!(focus.status.success());
+    let repeating = dir
+        .command()
+        .args([
+            "alarm",
+            "repeat",
+            "07:30",
+            "Mon,Wed,Fri",
+            "UTC",
+            "Owner",
+            "repeat",
+        ])
+        .output()
+        .unwrap();
+    assert!(repeating.status.success());
+    let status = dir.command().arg("status").output().unwrap();
+    let status = String::from_utf8(status.stdout).unwrap();
+    assert!(status.contains("Pomodoro focus"));
+    assert!(status.contains("repeating"));
+
     let wrong_app = dir.command().args(["calc", "1+1"]).output().unwrap();
     assert!(!wrong_app.status.success());
 }

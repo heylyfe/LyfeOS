@@ -49,6 +49,24 @@ fn run_command(line: &str) -> Result<(), String> {
                 .map_err(|error| error.to_string())?;
             println!("created {}", note.path);
         }
+        Command::NoteCapture => {
+            let unix_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|error| format!("system clock is before the Unix epoch: {error}"))?
+                .as_millis();
+            let unix_ms = u64::try_from(unix_ms)
+                .map_err(|_| "system clock timestamp is outside the supported range".to_owned())?;
+            let note = notes
+                .quick_capture(unix_ms)
+                .map_err(|error| error.to_string())?;
+            println!("created {}", note.path);
+        }
+        Command::NoteInbox { path } => {
+            let inbox = notes
+                .send_to_inbox(&path)
+                .map_err(|error| error.to_string())?;
+            println!("created {inbox}; original {path} kept");
+        }
         Command::NoteOpen { path } => {
             let note = notes.open(&path).map_err(|error| error.to_string())?;
             print!("{}", note.markdown);
@@ -69,8 +87,8 @@ fn run_command(line: &str) -> Result<(), String> {
 }
 
 fn print_help() {
-    println!("note list | note new <title> | note open <file.md>");
-    println!("note save <file.md> < Markdown-from-stdin | note delete <file.md>");
+    println!("note list | note new <title> | note capture | note open <file.md>");
+    println!("note save <file.md> < Markdown-from-stdin | note delete|inbox <file.md>");
     println!(
         "Notes are plain UTF-8 Markdown in the existing LyfeOS Notes vault; no cloud or telemetry."
     );

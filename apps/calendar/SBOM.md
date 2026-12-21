@@ -4,6 +4,8 @@ Generated from `cargo metadata --locked --format-version 1` and separate `cargo 
 
 Scope labels describe the current default-feature graph. **Normal graph** identifies ordinary/target dependencies (including their proc-macro crates), **build support** is added by the normal+build graph, and **dev-test only** is added only when dev edges are included. **Inactive lock entry** means the package is locked but absent from the combined normal+build+dev graph; it is recorded separately rather than implied to be shipped. Target-specific rows can require review even when the current host does not compile them.
 
+The grid front-end directly declares the already-activated exact `chrono` 0.4.46 and `chrono-tz` 0.10.4 packages for date/zone types. This changes no package version, source revision, license, or resolved graph scope.
+
 ## First-party path graph
 
 Undeclared license metadata is not a grant of redistribution rights. Paths are relative to the repository root.

@@ -23,10 +23,13 @@ Expected: one Calculator window and its original generated icon, no admin/networ
 6. Use only the keyboard: digits, operators, decimal, parentheses, Enter/`=`, Backspace, Esc/Delete, and F2. Expected: every input reaches the same expression as the buttons.
 7. Type `convert length 12 in ft` and press Enter. Expected: `1` and a conversion history row. Confirm `convert currency 1 USD EUR` shows an error and performs no network request.
 8. Tab to History and move with arrow keys. Expected: selection recalls that expression without losing keyboard navigation. Tab through every key; expected: a visible 2 px focus ring and no keyboard trap.
+9. Cycle to Programmer. Enter `0xF0 & 0b10110000` and press Enter. Expected: `0xB0`. Use the base button to select Dec, Oct, and Bin; expected: `176`, `0o260`, and `0b10110000`, with the original history row unchanged. Test A–F, AND/OR/XOR/NOT and shifts; confirm overflow, negative values, division by zero, and shifts ≥64 show errors.
+10. Evaluate a result, then press `Ctrl+Alt+C` while another app is focused and paste into a disposable text file. Expected: the result in the selected base. Also test **Copy** and window-local `Ctrl+C`. If the global hotkey conflicts, expected: a visible warning and no change to the other app's shortcut.
+11. Select **Mini**. Expected: a compact always-on-top Standard keypad with history hidden and keys still at least 48 px. Switch to another app and verify Calculator remains above normal windows. Select **Full**; expected: normal stacking and the previous mode return. Restart Calculator; expected: mini is off.
 
 ## Appearance and cleanup
 
-1. At 100% and 200% DPI, resize to the minimum and a large window. Expected: every key is at least 48 px after scaling, the display remains readable, history remains visible, and nothing clips.
+1. At 100% and 200% DPI, resize to the minimum and a large window in every mode, including mini. Expected: every key is at least 48 px after scaling, the display remains readable, history remains visible outside mini, and nothing clips.
 2. Switch Windows app mode between light and dark, then enable and disable high contrast. Expected: solid themed surfaces, readable text, visible borders/focus, accent `=` button, a rose shiori on the mode button that never covers its label, and no white system boxes on dark surfaces or blur.
 3. Record any Narrator control names or keyboard issues; no accessibility result is pre-claimed.
 4. Close Calculator. There is no app data to roll back. Remove the owner-built executable using the normal per-user module cleanup.

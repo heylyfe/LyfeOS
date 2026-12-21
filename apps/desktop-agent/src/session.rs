@@ -1,24 +1,29 @@
+use crate::risk::LineGate;
 use crate::settings::EchoSettings;
 use crate::speed::{FinishedTask, LocalState, RecordedStep};
 use crate::uia::{ElementExpectation, ScreenFingerprint, UiaCache};
-use crate::vision::VisionResolver;
+use crate::vision::{NamedClickResolver, VisionResolver};
 use crate::{
-    check_lines_with_context, parse_line_with_context, Checked, PlanContext, PlanDirective,
-    Planner, PlannerConfig,
+    check_parsed, Checked, PlanContext, PlanDirective, Planner, PlannerCancellation, PlannerConfig,
 };
 use freefall_client_core::media::{self, MediaKind};
 use freefall_client_core::owner::{self, OwnerToken, Role};
 use freefall_client_core::protocol::brain::{self, ClientEvent, Incoming as ClientIncoming};
 use freefall_client_core::protocol::{self, ev, Mode as ClientMode};
 use freefall_client_core::transport::{Incoming, Transport};
+use freefall_gate::Rules;
 use freefall_lines::elements::ElementStore;
-use freefall_lines::{Command, Parsed};
+use freefall_lines::{Command, LineParser, Parsed};
+use jarvis_pill::{EchoEvent, EchoMode};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
 use std::net::{Shutdown, TcpListener, TcpStream};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::mpsc::{
+    channel, sync_channel, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError,
+};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -30,6 +35,8 @@ pub const MAX_TURNS: usize = 6;
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 const MAX_TEXT_BYTES: usize = 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
+const PLANNER_RECLAIM_TIMEOUT: Duration = Duration::from_millis(100);
+const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(500);
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Default)]
@@ -42,6 +49,7 @@ pub struct SessionHandle {
 struct Hub {
     sender: Option<Sender<ControlTask>>,
     tasks: BTreeMap<u64, Value>,
+    events: Vec<SyncSender<EchoEvent>>,
 }
 
 struct ControlTask {
@@ -152,6 +160,22 @@ impl SessionHandle {
             .unwrap_or_default()
     }
 
+    pub fn subscribe(&self) -> Result<Receiver<EchoEvent>, String> {
+        let (sender, receiver) = sync_channel(256);
+        self.inner
+            .lock()
+            .map_err(|_| "Echo session lock failed".to_string())?
+            .events
+            .push(sender);
+        Ok(receiver)
+    }
+
+    fn publish(&self, event: EchoEvent) {
+        if let Ok(mut hub) = self.inner.lock() {
+            hub.events.retain(|sender| sender.try_send(event).is_ok());
+        }
+    }
+
     fn register(&self, sender: Sender<ControlTask>) -> Result<(), String> {
         let mut hub = self
             .inner
@@ -196,24 +220,24 @@ pub fn bind(port: u16) -> Result<TcpListener, String> {
 pub fn serve(
     listener: TcpListener,
     config: PlannerConfig,
-    settings: EchoSettings,
+    settings_path: Option<PathBuf>,
 ) -> Result<(), String> {
-    serve_inner(listener, config, settings, None)
+    serve_inner(listener, config, settings_path, None)
 }
 
 pub fn serve_with_handle(
     listener: TcpListener,
     config: PlannerConfig,
-    settings: EchoSettings,
+    settings_path: Option<PathBuf>,
     handle: SessionHandle,
 ) -> Result<(), String> {
-    serve_inner(listener, config, settings, Some(handle))
+    serve_inner(listener, config, settings_path, Some(handle))
 }
 
 fn serve_inner(
     listener: TcpListener,
     config: PlannerConfig,
-    settings: EchoSettings,
+    settings_path: Option<PathBuf>,
     handle: Option<SessionHandle>,
 ) -> Result<(), String> {
     let owner_token = OwnerToken::from_env();
@@ -222,7 +246,14 @@ fn serve_inner(
         let config = config.clone();
         let owner_token = owner_token.clone();
         let handle = handle.clone();
+        let settings_path = settings_path.clone();
         std::thread::spawn(move || {
+            // Read again for every session, so turning Drive off in Settings works
+            // without a restart. Unreadable settings mean Drive is off.
+            let settings = EchoSettings::load(settings_path.as_deref()).unwrap_or_else(|error| {
+                eprintln!("{error}; Drive stays off");
+                EchoSettings::default()
+            });
             let result = serve_connection(stream, config, settings, owner_token, handle);
             if let Err(error) = result {
                 eprintln!("Echo session ended: {error}");
@@ -291,34 +322,183 @@ pub struct Session<T: Transport> {
     planner: Option<Box<dyn Planner>>,
     vision: Option<Box<dyn VisionResolver>>,
     uia_cache: UiaCache,
-    planner_rx: Option<Receiver<PlannerOutcome>>,
+    planner_rx: Option<Receiver<PlannerEvent>>,
     planner_job: Option<JoinHandle<()>>,
+    planner_cancel: Option<PlannerCancellation>,
+    planner_stream: Option<PlannerStream>,
     settings: EchoSettings,
     owner_token: Option<OwnerToken>,
     session_id: Option<String>,
     mode: ClientMode,
     started: Instant,
+    last_heartbeat: Instant,
     event_id: u64,
     command_id: u64,
     task_id: u64,
     task: Option<Task>,
     frame: Option<Frame>,
+    /// A screenshot whose size has not arrived yet.
+    incoming_jpeg: Option<(u32, Vec<u8>)>,
     elements: ElementStore,
+    gate: LineGate,
     control: Option<ControlChannel>,
 }
 
 struct PlannerOutcome {
     task_id: u64,
-    result: Result<PlannedReply, String>,
+    /// Lines the planner knew without a model. Streamed lines came as chunks.
+    result: Result<Vec<PlannedChunk>, String>,
     planner: Box<dyn Planner>,
     vision: Option<Box<dyn VisionResolver>>,
     uia_cache: UiaCache,
 }
 
-struct PlannedReply {
-    directive: PlanDirective,
-    lines: String,
-    context: PlanContext,
+/// One planner line, ready for the parser.
+#[derive(Default)]
+struct PlannedChunk {
+    text: String,
+    /// The line before its name was looked up on screen, as a macro stores it.
+    source: Option<String>,
+    force_confirm: bool,
+    defer_turn: bool,
+}
+
+impl PlannedChunk {
+    fn from_directive(directive: &PlanDirective, resolved: &str) -> Vec<Self> {
+        let sources = directive
+            .source_lines
+            .as_deref()
+            .unwrap_or(&directive.lines)
+            .split('\n')
+            .collect::<Vec<_>>();
+        let aligned = sources.len() == resolved.split('\n').count();
+        resolved
+            .split('\n')
+            .enumerate()
+            .map(|(index, line)| Self {
+                text: format!("{line}\n"),
+                source: aligned.then(|| sources[index].to_string()),
+                force_confirm: directive.force_confirm,
+                defer_turn: directive.defer_turn,
+            })
+            .collect()
+    }
+}
+
+enum PlannerEvent {
+    Chunk { task_id: u64, chunk: PlannedChunk },
+    Outcome(PlannerOutcome),
+}
+
+struct PlannerStream {
+    task_id: u64,
+    parser: LineParser,
+    rules: Rules,
+    saw_line: bool,
+}
+
+impl PlannerStream {
+    fn new(task_id: u64, context: &PlanContext) -> Result<Self, String> {
+        let (width, height) = (
+            context.frame_width.map(i64::from),
+            context.frame_height.map(i64::from),
+        );
+        Ok(Self {
+            task_id,
+            parser: LineParser::new(
+                width,
+                height,
+                "pixels",
+                crate::context_elements(Some(context)),
+                true,
+            )?,
+            rules: Rules::new(freefall_gate::Platform::Windows),
+            saw_line: false,
+        })
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_turn(
+    id: u64,
+    text: &str,
+    context: &PlanContext,
+    planner: &mut dyn Planner,
+    vision: Option<&mut (dyn VisionResolver + 'static)>,
+    uia_cache: &mut UiaCache,
+    cancel: &PlannerCancellation,
+    sender: &Sender<PlannerEvent>,
+) -> Result<Vec<PlannedChunk>, String> {
+    if let Some(directive) = planner.local_directive(text, context)? {
+        let vision = vision.filter(|_| directive.allow_vision);
+        let lines = crate::vision::resolve_named_clicks_with_cache(
+            &directive.lines,
+            context,
+            vision,
+            uia_cache,
+        )?;
+        return Ok(PlannedChunk::from_directive(&directive, &lines));
+    }
+    let mut pending = String::new();
+    let mut resolver = NamedClickResolver::new(context, vision, uia_cache);
+    planner.plan_stream_with_context(text, context, cancel, &mut |chunk| {
+        stream_resolved_chunk(
+            id,
+            &mut pending,
+            chunk,
+            false,
+            &mut resolver,
+            cancel,
+            sender,
+        )
+    })?;
+    stream_resolved_chunk(id, &mut pending, "", true, &mut resolver, cancel, sender)?;
+    Ok(Vec::new())
+}
+
+fn stream_resolved_chunk(
+    task_id: u64,
+    pending: &mut String,
+    chunk: &str,
+    flush: bool,
+    resolver: &mut NamedClickResolver<'_, '_, '_>,
+    cancel: &PlannerCancellation,
+    sender: &Sender<PlannerEvent>,
+) -> Result<(), String> {
+    cancel.check()?;
+    pending.push_str(chunk);
+    while let Some(index) = pending.find('\n') {
+        let line = pending[..index].to_string();
+        pending.drain(..=index);
+        let resolved = resolver.resolve_line(&line)?;
+        cancel.check()?;
+        sender
+            .send(PlannerEvent::Chunk {
+                task_id,
+                chunk: PlannedChunk {
+                    text: format!("{resolved}\n"),
+                    source: Some(line),
+                    ..PlannedChunk::default()
+                },
+            })
+            .map_err(|_| "planner event receiver stopped".to_string())?;
+    }
+    if flush && !pending.is_empty() {
+        let line = std::mem::take(pending);
+        let resolved = resolver.resolve_line(&line)?;
+        cancel.check()?;
+        sender
+            .send(PlannerEvent::Chunk {
+                task_id,
+                chunk: PlannedChunk {
+                    text: format!("{resolved}\n"),
+                    source: Some(line),
+                    ..PlannedChunk::default()
+                },
+            })
+            .map_err(|_| "planner event receiver stopped".to_string())?;
+    }
+    Ok(())
 }
 
 struct Task {
@@ -446,17 +626,22 @@ impl<T: Transport> Session<T> {
             uia_cache: UiaCache::default(),
             planner_rx: None,
             planner_job: None,
+            planner_cancel: None,
+            planner_stream: None,
             settings,
             owner_token,
             session_id: None,
             mode: ClientMode::Guide,
             started: Instant::now(),
+            last_heartbeat: Instant::now(),
             event_id: 0,
             command_id: 0,
             task_id: 0,
             task: None,
             frame: None,
+            incoming_jpeg: None,
             elements: ElementStore::default(),
+            gate: LineGate::default(),
             control,
         }
     }
@@ -471,6 +656,9 @@ impl<T: Transport> Session<T> {
 
     fn run_inner(&mut self) -> Result<(), String> {
         loop {
+            if self.session_id.is_some() && self.last_heartbeat.elapsed() >= HEARTBEAT_INTERVAL {
+                self.publish(EchoEvent::Heartbeat);
+            }
             self.poll_control()?;
             self.poll_planner()?;
             match self.transport.recv(POLL_INTERVAL) {
@@ -621,6 +809,9 @@ impl<T: Transport> Session<T> {
             }
             control.registered = true;
         }
+        self.publish(EchoEvent::Connected {
+            mode: echo_mode(self.mode),
+        });
         Ok(())
     }
 
@@ -636,10 +827,17 @@ impl<T: Transport> Session<T> {
         if text.is_empty() || text.len() > 64 * 1024 {
             return Err("task text must be non-empty and at most 64 KiB".into());
         }
-        if self.task.is_some() || self.planner.is_none() {
+        if self.task.is_some() {
+            return Err("Echo is already running a task".into());
+        }
+        if self.planner.is_none() {
+            self.reclaim_planner()?;
+        }
+        if self.planner.is_none() {
             return Err("Echo is already running a task".into());
         }
         self.task_id += 1;
+        self.gate = LineGate::default();
         let id = self.task_id;
         let title = text
             .lines()
@@ -719,71 +917,53 @@ impl<T: Transport> Session<T> {
             (task.id, task.text.clone(), task.turn, task.history.clone())
         };
         let context = self.make_context(turn, &history);
+        let stream = PlannerStream::new(id, &context)?;
         let Some(mut planner) = self.planner.take() else {
             self.send_error("busy", "the previous planner is still stopping")?;
             return Ok(());
         };
         let mut vision = self.vision.take();
         let mut uia_cache = std::mem::take(&mut self.uia_cache);
+        let cancel = PlannerCancellation::new();
         if let Some(task) = self.task.as_mut() {
             task.planning_frame = self.frame.as_ref().map(|frame| frame.seq);
             task.waiting_frame = false;
         }
         let (tx, rx) = channel();
+        let worker_cancel = cancel.clone();
         let job = std::thread::Builder::new()
             .name(format!("echo-planner-{id}"))
             .spawn(move || {
-                let result = match planner.plan_directive(&text, &context) {
-                    Ok(directive) => {
-                        let resolved = if directive.allow_vision {
-                            match vision.as_mut() {
-                                Some(resolver) => crate::vision::resolve_named_clicks_with_cache(
-                                    &directive.lines,
-                                    &context,
-                                    Some(&mut **resolver),
-                                    &mut uia_cache,
-                                ),
-                                None => crate::vision::resolve_named_clicks_with_cache(
-                                    &directive.lines,
-                                    &context,
-                                    None,
-                                    &mut uia_cache,
-                                ),
-                            }
-                        } else {
-                            crate::vision::resolve_named_clicks_with_cache(
-                                &directive.lines,
-                                &context,
-                                None,
-                                &mut uia_cache,
-                            )
-                        };
-                        resolved.map(|lines| PlannedReply {
-                            directive,
-                            lines,
-                            context,
-                        })
-                    }
-                    Err(error) => Err(error),
-                };
-                let _ = tx.send(PlannerOutcome {
+                let result = plan_turn(
+                    id,
+                    &text,
+                    &context,
+                    planner.as_mut(),
+                    vision.as_deref_mut(),
+                    &mut uia_cache,
+                    &worker_cancel,
+                    &tx,
+                );
+                let _ = tx.send(PlannerEvent::Outcome(PlannerOutcome {
                     task_id: id,
                     result,
                     planner,
                     vision,
                     uia_cache,
-                });
+                }));
             })
             .map_err(|error| format!("could not start planner worker: {error}"))?;
         self.planner_rx = Some(rx);
         self.planner_job = Some(job);
+        self.planner_cancel = Some(cancel);
+        self.planner_stream = Some(stream);
         Ok(())
     }
 
     fn poll_planner(&mut self) -> Result<(), String> {
-        let outcome = match self.planner_rx.as_ref() {
+        let event = match self.planner_rx.as_ref() {
             Some(rx) => match rx.try_recv() {
-                Ok(outcome) => Some(outcome),
+                Ok(event) => Some(event),
                 Err(TryRecvError::Empty) => None,
                 Err(TryRecvError::Disconnected) => {
                     self.planner_rx = None;
@@ -793,15 +973,46 @@ impl<T: Transport> Session<T> {
                     self.planner = None;
                     self.vision = None;
                     self.uia_cache = UiaCache::default();
+                    self.planner_cancel = None;
+                    self.planner_stream = None;
                     self.finish_needs_input("planner worker stopped".into())?;
                     None
                 }
             },
             None => None,
         };
-        let Some(outcome) = outcome else {
+        match event {
+            Some(PlannerEvent::Chunk { task_id, chunk }) => self.accept_chunk(task_id, &chunk),
+            Some(PlannerEvent::Outcome(outcome)) => self.accept_outcome(outcome),
+            None => Ok(()),
+        }
+    }
+
+    fn accept_chunk(&mut self, task_id: u64, chunk: &PlannedChunk) -> Result<(), String> {
+        if self.task.as_ref().map(|task| task.id) != Some(task_id) {
             return Ok(());
+        }
+        let (parsed, rules) = {
+            let Some(stream) = self.planner_stream.as_mut() else {
+                return Ok(());
+            };
+            if stream.task_id != task_id {
+                return Ok(());
+            }
+            let parsed = stream.parser.feed(&chunk.text);
+            if !parsed.is_empty() {
+                stream.saw_line = true;
+            }
+            (parsed, stream.rules.clone())
         };
+        self.enqueue(parsed, &rules, chunk);
+        self.drive_queue()
+    }
+
+    fn collect_planner(
+        &mut self,
+        outcome: PlannerOutcome,
+    ) -> (u64, Result<Vec<PlannedChunk>, String>) {
         self.planner_rx = None;
         if let Some(job) = self.planner_job.take() {
             let _ = job.join();
@@ -816,11 +1027,75 @@ impl<T: Transport> Session<T> {
         self.planner = Some(planner);
         self.vision = vision;
         self.uia_cache = uia_cache;
-        if self.task.as_ref().map(|task| task.id) != Some(task_id) {
+        self.planner_cancel = None;
+        (task_id, result)
+    }
+
+    fn reclaim_planner(&mut self) -> Result<(), String> {
+        if self.planner.is_some() || self.planner_rx.is_none() {
             return Ok(());
         }
+        let deadline = Instant::now() + PLANNER_RECLAIM_TIMEOUT;
+        loop {
+            let event = match self.planner_rx.as_ref() {
+                Some(rx) => match rx.try_recv() {
+                    Ok(event) => Some(event),
+                    Err(TryRecvError::Empty) => None,
+                    Err(TryRecvError::Disconnected) => {
+                        self.planner_rx = None;
+                        if let Some(job) = self.planner_job.take() {
+                            let _ = job.join();
+                        }
+                        self.planner_cancel = None;
+                        self.planner_stream = None;
+                        return Err("planner worker stopped".into());
+                    }
+                },
+                None => None,
+            };
+            match event {
+                Some(PlannerEvent::Chunk { .. }) => {}
+                Some(PlannerEvent::Outcome(outcome)) => {
+                    let _ = self.collect_planner(outcome);
+                    self.planner_stream = None;
+                    return Ok(());
+                }
+                None => {}
+            }
+            if Instant::now() >= deadline {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn accept_outcome(&mut self, outcome: PlannerOutcome) -> Result<(), String> {
+        let (task_id, result) = self.collect_planner(outcome);
+        let Some(stream) = self.planner_stream.take() else {
+            return Ok(());
+        };
+        if self.task.as_ref().map(|task| task.id) != Some(task_id) || stream.task_id != task_id {
+            return Ok(());
+        }
+        let PlannerStream {
+            mut parser,
+            rules,
+            mut saw_line,
+            ..
+        } = stream;
         match result {
-            Ok(reply) => self.accept_reply(reply),
+            Ok(chunks) => {
+                for chunk in &chunks {
+                    let parsed = parser.feed(&chunk.text);
+                    saw_line |= !parsed.is_empty();
+                    self.enqueue(parsed, &rules, chunk);
+                }
+                if !saw_line {
+                    self.say("The planner returned no command lines.")?;
+                    return self.finish_needs_input("planner returned no command lines".into());
+                }
+                self.drive_queue()
+            }
             Err(error) => {
                 self.say(&error)?;
                 self.finish_needs_input(error)
@@ -828,58 +1103,37 @@ impl<T: Transport> Session<T> {
         }
     }
 
-    fn accept_reply(&mut self, reply: PlannedReply) -> Result<(), String> {
-        let PlannedReply {
-            directive,
-            lines,
-            context,
-        } = reply;
-        let checked = check_lines_with_context(&lines, Some(&context));
-        if checked.is_empty() {
-            self.say("The planner returned no command lines.")?;
-            return self.finish_needs_input("planner returned no command lines".into());
+    fn enqueue(&mut self, parsed: Vec<Parsed>, rules: &Rules, chunk: &PlannedChunk) {
+        // A macro may only store a line that is exactly what the planner wrote.
+        let source = chunk.source.as_ref().filter(|_| parsed.len() == 1);
+        let mut queue = VecDeque::new();
+        for parsed in parsed {
+            let command = match &parsed {
+                Parsed::Command(command) => Some(command.clone()),
+                Parsed::Rejected(_) => None,
+            };
+            let Some(checked) = check_parsed(parsed, rules) else {
+                continue;
+            };
+            queue.push_back(PlannedLine {
+                checked,
+                command,
+                approved: false,
+                prepared: None,
+                source_line: source.cloned().unwrap_or_default(),
+                recordable: source.is_some(),
+                force_confirm: chunk.force_confirm,
+                defer_turn: chunk.defer_turn,
+            });
         }
-        let source_lines = directive
-            .source_lines
-            .as_deref()
-            .unwrap_or(&directive.lines);
-        let sources = source_lines.split('\n').collect::<Vec<_>>();
-        let aligned = sources.len() == checked.len();
-        let queue = checked
-            .into_iter()
-            .enumerate()
-            .map(|(index, checked)| {
-                let command =
-                    match parse_line_with_context(&checked.line, index as i64, Some(&context)) {
-                        Some(Parsed::Command(command)) => Some(command),
-                        _ => None,
-                    };
-                PlannedLine {
-                    source_line: if aligned {
-                        sources[index].to_string()
-                    } else {
-                        checked.line.clone()
-                    },
-                    recordable: aligned,
-                    force_confirm: directive.force_confirm,
-                    defer_turn: directive.defer_turn,
-                    checked,
-                    command,
-                    approved: false,
-                    prepared: None,
-                }
-            })
-            .collect::<VecDeque<_>>();
         if let Some(task) = self.task.as_mut() {
             task.notes.extend(
                 queue
                     .iter()
                     .map(|line| format!("{}: {}", line.checked.verdict, line.checked.line)),
             );
-            task.macroable &= aligned;
-            task.queue = queue;
+            task.queue.extend(queue);
         }
-        self.drive_queue()
     }
 
     fn drive_queue(&mut self) -> Result<(), String> {
@@ -892,6 +1146,9 @@ impl<T: Transport> Session<T> {
             }
             let next = self.task.as_mut().and_then(|task| task.queue.pop_front());
             let Some(mut line) = next else {
+                if self.planner_stream.is_some() {
+                    return Ok(());
+                }
                 let saw_command = self.task.as_ref().is_some_and(|task| task.saw_command);
                 if saw_command {
                     if let Some(task) = self.task.as_mut() {
@@ -901,18 +1158,31 @@ impl<T: Transport> Session<T> {
                 }
                 return self.finish_task("done", None);
             };
-            if (line.checked.verdict == "confirm" || line.force_confirm) && !line.approved {
-                return self.ask_confirmation(line);
+            let table = self.make_context(0, &[]).elements;
+            let posts_input = matches!(self.mode, ClientMode::Background | ClientMode::Drive);
+            if let Some(command) = line.command.as_ref().filter(|_| posts_input) {
+                if !line.approved {
+                    if let Some(verdict) = self.gate.check(command, table.as_ref()) {
+                        line.checked.verdict = verdict.action.as_str();
+                        line.checked.reason = verdict.reason;
+                    }
+                }
             }
             if matches!(line.checked.verdict, "deny" | "rejected") {
                 let message = format!("Blocked: {} ({})", line.checked.line, line.checked.reason);
                 self.say(&message)?;
                 return self.finish_needs_input(message);
             }
+            if (line.checked.verdict == "confirm" || line.force_confirm) && !line.approved {
+                return self.ask_confirmation(line);
+            }
             if line.command.is_none() {
                 let message = format!("Rejected: {} ({})", line.checked.line, line.checked.reason);
                 self.say(&message)?;
                 return self.finish_needs_input(message);
+            }
+            if let Some(command) = &line.command {
+                self.gate.note_ran(command, table.as_ref());
             }
             self.dispatch_allowed(&mut line)?;
             if self.task.is_none() {
@@ -923,6 +1193,11 @@ impl<T: Transport> Session<T> {
 
     fn dispatch_allowed(&mut self, line: &mut PlannedLine) -> Result<(), String> {
         let command = line.command.clone().ok_or("missing parsed command")?;
+        self.publish(if self.mode == ClientMode::Guide {
+            EchoEvent::Pointing
+        } else {
+            EchoEvent::Acting
+        });
         let verb = command.verb.as_str();
         let text = command
             .args
@@ -1052,7 +1327,9 @@ impl<T: Transport> Session<T> {
                 summary,
                 countdown_s: 10.0,
             },
-        )
+        )?;
+        self.publish(EchoEvent::WaitingForYou);
+        Ok(())
     }
 
     fn handle_confirm_reply(&mut self, reply: brain::ConfirmReply) -> Result<(), String> {
@@ -1125,6 +1402,9 @@ impl<T: Transport> Session<T> {
                 ..Frame::default()
             };
         }
+        if let Some((_, jpeg)) = self.incoming_jpeg.take_if(|(of, _)| *of == seq) {
+            frame.jpeg = Some(jpeg);
+        }
         frame.width = meta.width;
         frame.height = meta.height;
         frame.display = meta.display;
@@ -1163,19 +1443,11 @@ impl<T: Transport> Session<T> {
             self.send_error("bad_request", "screen frame is too large")?;
             return Ok(());
         }
-        let replace = self
-            .frame
-            .as_ref()
-            .map(|frame| frame.seq != seq)
-            .unwrap_or(true);
-        if replace {
-            self.frame = Some(Frame {
-                seq,
-                jpeg: Some(jpeg.to_vec()),
-                ..Frame::default()
-            });
-        } else if let Some(frame) = self.frame.as_mut() {
-            frame.jpeg = Some(jpeg.to_vec());
+        match self.frame.as_mut() {
+            Some(frame) if frame.seq == seq => frame.jpeg = Some(jpeg.to_vec()),
+            // Keep the last whole frame until the size arrives: without a size,
+            // no element can be found and the safety gate cannot see names.
+            _ => self.incoming_jpeg = Some((seq, jpeg.to_vec())),
         }
         Ok(())
     }
@@ -1319,6 +1591,15 @@ impl<T: Transport> Session<T> {
                 _ => "unknown",
             })
             .to_string();
+        if let Some(cancel) = self.planner_cancel.take() {
+            cancel.cancel();
+        }
+        self.planner_stream = None;
+        let event = match state {
+            "done" => Some(EchoEvent::Done),
+            "stopped" => Some(EchoEvent::Stopped),
+            _ => None,
+        };
         self.send_task_update(state, note)?;
         if let Some(task) = self.task.take() {
             if let Some(control) = &self.control {
@@ -1338,12 +1619,22 @@ impl<T: Transport> Session<T> {
                 }
             }
         }
-        self.set_label("Listening", Some("Esc twice to stop"))
+        self.set_label("Listening", Some("Esc twice to stop"))?;
+        if let Some(event) = event {
+            self.publish(event);
+        }
+        Ok(())
     }
 
     fn acting_label(&mut self) -> Result<(), String> {
         self.set_label("Working", Some("Echo is acting · Esc twice to stop"))?;
-        self.set_label("Echo is acting", Some("Esc twice to stop"))
+        self.set_label("Echo is acting", Some("Esc twice to stop"))?;
+        self.publish(if self.mode == ClientMode::Guide {
+            EchoEvent::Pointing
+        } else {
+            EchoEvent::Acting
+        });
+        Ok(())
     }
 
     fn set_label(&mut self, label: &str, detail: Option<&str>) -> Result<(), String> {
@@ -1366,6 +1657,7 @@ impl<T: Transport> Session<T> {
     }
 
     fn draw_note(&mut self, x: f64, y: f64, text: &str) -> Result<(), String> {
+        self.publish(EchoEvent::Pointing);
         self.send(
             ev::INK_DRAW,
             &json!({
@@ -1387,6 +1679,13 @@ impl<T: Transport> Session<T> {
         )
     }
 
+    fn publish(&mut self, event: EchoEvent) {
+        self.last_heartbeat = Instant::now();
+        if let Some(control) = &self.control {
+            control.handle.publish(event);
+        }
+    }
+
     fn send(&mut self, kind: &str, data: &impl Serialize) -> Result<(), String> {
         self.event_id += 1;
         let text = protocol::encode(
@@ -1402,11 +1701,20 @@ impl<T: Transport> Session<T> {
 
 impl<T: Transport> Drop for Session<T> {
     fn drop(&mut self) {
+        self.publish(EchoEvent::Disconnected);
         if let Some(control) = &self.control {
             if control.registered {
                 control.handle.clear();
             }
         }
+    }
+}
+
+fn echo_mode(mode: ClientMode) -> EchoMode {
+    match mode {
+        ClientMode::Guide => EchoMode::Guide,
+        ClientMode::Drive => EchoMode::Drive,
+        ClientMode::DryRun | ClientMode::Background => EchoMode::Other,
     }
 }
 
@@ -1490,7 +1798,14 @@ impl ServerTransport {
                 tungstenite::handshake::server::Response,
                 tungstenite::handshake::server::ErrorResponse,
             > {
-                if request.uri().path() == protocol::SESSION_PATH {
+                if request.headers().contains_key("origin") {
+                    // Only browsers send Origin: a web page must not pose as Echo.
+                    let mut response = tungstenite::handshake::server::ErrorResponse::new(Some(
+                        "browsers are not allowed".to_string(),
+                    ));
+                    *response.status_mut() = tungstenite::http::StatusCode::FORBIDDEN;
+                    Err(response)
+                } else if request.uri().path() == protocol::SESSION_PATH {
                     Ok(response)
                 } else {
                     let mut response = tungstenite::handshake::server::ErrorResponse::new(Some(
@@ -1590,5 +1905,47 @@ impl Transport for ServerTransport {
 impl Drop for ServerTransport {
     fn drop(&mut self) {
         let _ = self.socket.shutdown(Shutdown::Both);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use freefall_client_core::transport::mem_pair;
+
+    /// A planner reply can land after a new screenshot but before its size.
+    #[test]
+    fn a_half_received_frame_keeps_the_last_whole_one_and_its_elements() {
+        let (_client, brain) = mem_pair();
+        let planner = Box::new(crate::LinesPlanner);
+        let mut session = Session::new(brain, planner, EchoSettings::default(), None);
+        let frame = |seq| media::encode(MediaKind::ScreenFrame, 0.0, seq, &[1, 2, 3]);
+        let meta = |seq: u32| {
+            serde_json::from_value(json!({
+                "seq": seq, "width": 400, "height": 300, "display": 1
+            }))
+            .unwrap()
+        };
+        session.handle_binary(&frame(1)).unwrap();
+        session.handle_frame_meta(meta(1)).unwrap();
+        let table = json!({
+            "table": "t1", "frame_seq": 1, "frame": [400, 300],
+            "elements": [{"n": 1, "role": "button", "title": "Send", "x": 10, "y": 10, "w": 40, "h": 20}]
+        });
+        session
+            .elements
+            .receive(table.as_object().unwrap())
+            .unwrap();
+
+        session.handle_binary(&frame(2)).unwrap();
+        let between = session.make_context(1, &[]);
+        assert_eq!(between.frame_seq, Some(1));
+        assert!(between.elements.is_some());
+
+        session.handle_frame_meta(meta(2)).unwrap();
+        let after = session.make_context(1, &[]);
+        assert_eq!(after.frame_seq, Some(2));
+        assert_eq!(after.frame_jpeg.as_deref(), Some(&[1, 2, 3][..]));
+        assert!(after.elements.is_some());
     }
 }

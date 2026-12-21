@@ -11,11 +11,13 @@ use serde_json::{json, Value};
 use crate::{
     action_log::UndoRecord,
     adapters::{
-        EchoPort, EchoReceipt, LaunchReceipt, LauncherPort, MonitorMetric, MonitorPort,
-        MonitorSample, SearchPort, SearchResult, UnavailableEcho, UnavailableLauncher,
-        UnavailableMonitor, UnavailableSearch, UnavailableVault, VaultPort, VaultSearchHit,
+        DailyPort, EchoPort, EchoReceipt, LaunchReceipt, LauncherPort, MonitorMetric, MonitorPort,
+        MonitorSample, SearchPort, SearchResult, UnavailableDaily, UnavailableEcho,
+        UnavailableLauncher, UnavailableMonitor, UnavailableSearch, UnavailableVault, VaultPort,
+        VaultSearchHit,
     },
     error::{CoreError, Result},
+    memory_tools::{MorningBriefTool, VaultForgetTool, VaultRememberTool, VaultTopicTool},
     security::{display_path, resolve_existing_path, resolve_new_path},
     tool::{
         ActionClass, ConfirmationRequirement, PermissionLevel, Tool, ToolContext, ToolDefinition,
@@ -29,6 +31,7 @@ pub struct ToolAdapters {
     pub monitor: Arc<dyn MonitorPort>,
     pub launcher: Arc<dyn LauncherPort>,
     pub vault: Arc<dyn VaultPort>,
+    pub daily: Arc<dyn DailyPort>,
     pub echo: Arc<dyn EchoPort>,
 }
 
@@ -39,6 +42,7 @@ impl Default for ToolAdapters {
             monitor: Arc::new(UnavailableMonitor),
             launcher: Arc::new(UnavailableLauncher),
             vault: Arc::new(UnavailableVault),
+            daily: Arc::new(UnavailableDaily),
             echo: Arc::new(UnavailableEcho),
         }
     }
@@ -55,12 +59,18 @@ impl ToolAdapters {
             monitor,
             launcher,
             vault: Arc::new(UnavailableVault),
+            daily: Arc::new(UnavailableDaily),
             echo: Arc::new(UnavailableEcho),
         }
     }
 
     pub fn with_vault(mut self, vault: Arc<dyn VaultPort>) -> Self {
         self.vault = vault;
+        self
+    }
+
+    pub fn with_daily(mut self, daily: Arc<dyn DailyPort>) -> Self {
+        self.daily = daily;
         self
     }
 
@@ -84,6 +94,19 @@ pub fn register_default_tools(registry: &mut ToolRegistry, adapters: &ToolAdapte
     }))?;
     registry.register(Box::new(VaultSearchTool {
         port: Arc::clone(&adapters.vault),
+    }))?;
+    registry.register(Box::new(VaultRememberTool {
+        port: Arc::clone(&adapters.vault),
+    }))?;
+    registry.register(Box::new(VaultForgetTool {
+        port: Arc::clone(&adapters.vault),
+    }))?;
+    registry.register(Box::new(VaultTopicTool {
+        port: Arc::clone(&adapters.vault),
+    }))?;
+    registry.register(Box::new(MorningBriefTool {
+        daily: Arc::clone(&adapters.daily),
+        vault: Arc::clone(&adapters.vault),
     }))?;
     registry.register(Box::new(ScreenTaskTool {
         port: Arc::clone(&adapters.echo),
@@ -653,8 +676,11 @@ impl Tool for ScreenTaskTool {
     }
 
     fn describe_call(&self, arguments: &Value) -> Result<String> {
-        parse_screen_task_args(arguments)?;
-        Ok("I'll ask Echo to handle this screen task in Guide mode. Echo keeps its own confirmations and Esc-twice kill; JARVIS cannot enable Drive".to_string())
+        let args = parse_screen_task_args(arguments)?;
+        Ok(format!(
+            "I'll ask Echo to handle this screen task in Guide mode: {:?}. Echo keeps its own confirmations and Esc-twice kill; JARVIS cannot enable Drive",
+            args.task
+        ))
     }
 
     fn execute(&self, arguments: &Value, context: &ToolContext<'_>) -> Result<ToolResult> {
@@ -878,7 +904,7 @@ impl Tool for OpenPathTool {
     }
 }
 
-fn parse_args<T: DeserializeOwned>(arguments: &Value) -> Result<T> {
+pub(crate) fn parse_args<T: DeserializeOwned>(arguments: &Value) -> Result<T> {
     serde_json::from_value(arguments.clone())
         .map_err(|error| CoreError::InvalidArguments(format!("Invalid tool arguments: {error}")))
 }
@@ -920,7 +946,7 @@ fn path_schema() -> Value {
     })
 }
 
-fn validate_query(query: &str) -> Result<()> {
+pub(crate) fn validate_query(query: &str) -> Result<()> {
     if query.trim().is_empty()
         || query.chars().count() > 512
         || query.chars().any(char::is_control)

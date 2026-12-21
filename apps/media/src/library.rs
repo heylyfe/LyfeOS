@@ -62,7 +62,7 @@ pub struct MediaLibrary {
     random_state: u64,
 }
 
-fn canonical_local_path(path: &Path) -> Result<PathBuf> {
+pub(crate) fn canonical_local_path(path: &Path) -> Result<PathBuf> {
     #[cfg(windows)]
     reject_non_local_prefix(path)?;
     let path = std::fs::canonicalize(path)
@@ -282,8 +282,21 @@ impl MediaLibrary {
     }
 
     pub(crate) fn add_item(&mut self, item: MediaItem, queued: bool) -> usize {
-        let index = self
-            .items
+        let index = self.upsert_item(item);
+        if queued {
+            self.queue.push_back(index);
+        }
+        index
+    }
+
+    pub(crate) fn add_item_next(&mut self, item: MediaItem) -> usize {
+        let index = self.upsert_item(item);
+        self.queue.push_front(index);
+        index
+    }
+
+    fn upsert_item(&mut self, item: MediaItem) -> usize {
+        self.items
             .iter()
             .position(|existing| *existing == item)
             .unwrap_or_else(|| {
@@ -291,11 +304,7 @@ impl MediaLibrary {
                 self.items.push(item);
                 self.order.push(index);
                 index
-            });
-        if queued {
-            self.queue.push_back(index);
-        }
-        index
+            })
     }
 
     fn set_current(&mut self, index: usize, consume_queue: bool) {
@@ -318,29 +327,38 @@ fn shuffled_random(mut state: u64) -> u64 {
 
 impl MediaItem {
     fn from_path(path: &Path) -> Result<Self> {
-        let extension = path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        let kind = match extension.as_str() {
-            "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" => MediaKind::Image,
-            "mp3" | "wav" | "m4a" | "aac" | "wma" | "flac" | "ogg" | "opus" => MediaKind::Audio,
-            "mp4" | "m4v" | "mov" | "wmv" | "avi" | "mkv" | "webm" | "mpeg" | "mpg" => {
-                MediaKind::Video
-            }
-            _ => {
-                return Err(MediaError::new(format!(
-                    "unsupported media extension: {}",
-                    path.display()
-                )))
-            }
-        };
         Ok(Self {
             path: path.to_path_buf(),
-            kind,
+            kind: kind_for_path(path)?,
         })
     }
+
+    pub(crate) fn from_local_path(path: &Path) -> Result<Self> {
+        Self::from_path(&canonical_local_path(path)?)
+    }
+}
+
+fn kind_for_path(path: &Path) -> Result<MediaKind> {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match extension.as_str() {
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" => Ok(MediaKind::Image),
+        "mp3" | "wav" | "m4a" | "aac" | "wma" | "flac" | "ogg" | "opus" => Ok(MediaKind::Audio),
+        "mp4" | "m4v" | "mov" | "wmv" | "avi" | "mkv" | "webm" | "mpeg" | "mpg" => {
+            Ok(MediaKind::Video)
+        }
+        _ => Err(MediaError::new(format!(
+            "unsupported media extension: {}",
+            path.display()
+        ))),
+    }
+}
+
+pub(crate) fn audio_path(path: &Path) -> bool {
+    kind_for_path(path) == Ok(MediaKind::Audio)
 }
 
 pub(crate) fn set_library_current(library: &mut MediaLibrary, index: usize, consume_queue: bool) {

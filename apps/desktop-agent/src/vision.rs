@@ -107,6 +107,60 @@ impl VisionResolver for LlamaVisionResolver {
     }
 }
 
+pub(crate) struct NamedClickResolver<'context, 'vision, 'object> {
+    context: &'context PlanContext,
+    vision: Option<&'vision mut (dyn VisionResolver + 'object)>,
+    cache: &'vision mut UiaCache,
+    named: usize,
+}
+
+impl<'context, 'vision, 'object> NamedClickResolver<'context, 'vision, 'object> {
+    pub(crate) fn new(
+        context: &'context PlanContext,
+        vision: Option<&'vision mut (dyn VisionResolver + 'object)>,
+        cache: &'vision mut UiaCache,
+    ) -> Self {
+        Self {
+            context,
+            vision,
+            cache,
+            named: 0,
+        }
+    }
+
+    pub(crate) fn resolve_line(&mut self, line: &str) -> Result<String, String> {
+        let Some(target) = parse_named_click(line)? else {
+            return Ok(line.to_string());
+        };
+        self.named += 1;
+        if self.named > named_click_limit() {
+            return Err(format!(
+                "at most {} named clicks are allowed per reply",
+                named_click_limit()
+            ));
+        }
+        if let UiaMatch::Unique(element) = self.cache.resolve(&target, self.context) {
+            return Ok(format!("press #{element}"));
+        }
+        let point = match self.vision.as_mut() {
+            Some(resolver) => resolver.locate(&target, self.context)?,
+            None => None,
+        };
+        let Some((x, y)) = point else {
+            return Err(format!(
+                "could not resolve {target:?} through UI Automation or the configured local vision fallback"
+            ));
+        };
+        // The point alone loses the name the safety gate has to judge.
+        if crate::risk::risky(&target) {
+            let note = format!("{}{target}", crate::risk::TARGET_NOTE);
+            let note = freefall_lines::commands::quote(&note);
+            return Ok(format!("note {note}\nclick {x} {y}"));
+        }
+        Ok(format!("click {x} {y}"))
+    }
+}
+
 pub fn resolve_named_clicks(
     reply: &str,
     context: &PlanContext,
@@ -115,40 +169,16 @@ pub fn resolve_named_clicks(
     resolve_named_clicks_with_cache(reply, context, vision, &mut UiaCache::default())
 }
 
-pub fn resolve_named_clicks_with_cache(
+pub fn resolve_named_clicks_with_cache<'vision, 'object>(
     reply: &str,
     context: &PlanContext,
-    mut vision: Option<&mut dyn VisionResolver>,
-    cache: &mut UiaCache,
+    vision: Option<&'vision mut (dyn VisionResolver + 'object)>,
+    cache: &'vision mut UiaCache,
 ) -> Result<String, String> {
+    let mut resolver = NamedClickResolver::new(context, vision, cache);
     let mut resolved = Vec::new();
-    let mut named = 0;
     for line in reply.split('\n') {
-        let Some(target) = parse_named_click(line)? else {
-            resolved.push(line.to_string());
-            continue;
-        };
-        named += 1;
-        if named > named_click_limit() {
-            return Err(format!(
-                "at most {} named clicks are allowed per reply",
-                named_click_limit()
-            ));
-        }
-        if let UiaMatch::Unique(element) = cache.resolve(&target, context) {
-            resolved.push(format!("press #{element}"));
-            continue;
-        }
-        let point = match vision.as_mut() {
-            Some(resolver) => resolver.locate(&target, context)?,
-            None => None,
-        };
-        let Some((x, y)) = point else {
-            return Err(format!(
-                "could not resolve {target:?} through UI Automation or the configured local vision fallback"
-            ));
-        };
-        resolved.push(format!("click {x} {y}"));
+        resolved.push(resolver.resolve_line(line)?);
     }
     Ok(resolved.join("\n"))
 }
