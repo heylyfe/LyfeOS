@@ -42,6 +42,40 @@ impl DeterministicRouter {
                     .to_string(),
             );
         }
+        if command == "remember this" {
+            return RouteDecision::Respond(
+                "What short fact or preference should I save? Use 'remember this <fact>'.".to_string(),
+            );
+        }
+        if let Some(fact) = strip_prefix(&input.text, "remember this ") {
+            return RouteDecision::Tool(ToolCall {
+                tool: "vault_remember".to_string(),
+                arguments: json!({ "fact": fact }),
+            });
+        }
+        if command == "forget that" {
+            return RouteDecision::Tool(ToolCall {
+                tool: "vault_forget".to_string(),
+                arguments: json!({}),
+            });
+        }
+        if command == "what do you know about" {
+            return RouteDecision::Respond(
+                "What topic should I answer from your included vault notes?".to_string(),
+            );
+        }
+        if let Some(topic) = strip_prefix(&input.text, "what do you know about ") {
+            return RouteDecision::Tool(ToolCall {
+                tool: "vault_topic".to_string(),
+                arguments: json!({ "topic": topic }),
+            });
+        }
+        if command == "morning brief" {
+            return RouteDecision::Tool(ToolCall {
+                tool: "morning_brief".to_string(),
+                arguments: json!({}),
+            });
+        }
         if let Some(metric) = monitor_metric(&lower) {
             return RouteDecision::Tool(ToolCall {
                 tool: "monitor".to_string(),
@@ -211,10 +245,10 @@ fn is_blocked(lower: &str) -> bool {
 fn help_text(language: Language) -> &'static str {
     match language {
         Language::French => {
-            "Commandes : screen task <texte>, ask my vault <texte>, find <texte>, file info <chemin>, create folder <chemin>, open <chemin>, monitor cpu|memory|gpu. Les changements de fichiers, réglages ou réseau demandent un oui explicite. Dites « qu'as-tu fait » pour les 20 dernières actions."
+            "Commandes : remember this <fait>, forget that, what do you know about <sujet>, morning brief, screen task <texte>, ask my vault <texte>, find <texte>, file info <chemin>, create folder <chemin>, open <chemin>, monitor cpu|memory|gpu. Les changements de fichiers, réglages, réseau et mémoire vault demandent un oui explicite. Dites « qu'as-tu fait » pour les 20 dernières actions."
         }
         _ => {
-            "Commands: screen task <text>, ask my vault <text>, find <text>, file info <path>, create folder <path>, open <path>, monitor cpu|memory|gpu. File, settings and network changes require an explicit yes. Say 'what did you just do' for the last 20 actions."
+            "Commands: remember this <fact>, forget that, what do you know about <topic>, morning brief, screen task <text>, ask my vault <text>, find <text>, file info <path>, create folder <path>, open <path>, monitor cpu|memory|gpu. File, settings, network and vault-memory changes require an explicit yes. Say 'what did you just do' for the last 20 actions."
         }
     }
 }

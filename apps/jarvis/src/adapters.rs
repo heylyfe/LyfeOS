@@ -61,6 +61,45 @@ pub struct VaultSearchHit {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultNote {
+    pub title: String,
+    pub rel_path: String,
+    pub excerpt: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultNoteReceipt {
+    pub title: String,
+    pub rel_path: String,
+    pub trash_path: Option<String>,
+    pub content_bytes: usize,
+    pub verified: bool,
+    pub synthetic: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DailyEntryKind {
+    Event,
+    Alarm,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DailyEntry {
+    pub id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub kind: DailyEntryKind,
+    pub start_unix_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DailyBrief {
+    pub entries: Vec<DailyEntry>,
+    pub synthetic: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EchoReceipt {
     pub task_id: String,
     pub outcome: Option<String>,
@@ -98,6 +137,49 @@ pub trait VaultPort: Send + Sync {
         limit: usize,
         cancel: &CancelToken,
     ) -> Result<Vec<VaultSearchHit>>;
+
+    fn remember(&self, _fact: &str, _cancel: &CancelToken) -> Result<VaultNoteReceipt> {
+        Err(CoreError::ToolUnavailable(
+            "Vault memory writes are not connected; pass --vault-root with an existing absolute Notepad vault path".to_string(),
+        ))
+    }
+
+    fn forget(&self, _cancel: &CancelToken) -> Result<VaultNoteReceipt> {
+        Err(CoreError::ToolUnavailable(
+            "Vault memory writes are not connected; pass --vault-root with an existing absolute Notepad vault path".to_string(),
+        ))
+    }
+
+    fn topic(
+        &self,
+        topic: &str,
+        limit: usize,
+        cancel: &CancelToken,
+    ) -> Result<Vec<VaultNote>> {
+        Ok(self
+            .search(topic, limit, cancel)?
+            .into_iter()
+            .map(|hit| VaultNote {
+                title: hit.title,
+                rel_path: hit.rel_path,
+                excerpt: String::new(),
+            })
+            .collect())
+    }
+
+    fn today(&self, _cancel: &CancelToken) -> Result<Vec<VaultNote>> {
+        Err(CoreError::ToolUnavailable(
+            "Vault #today reading is not connected; pass --vault-root with an existing absolute Notepad vault path".to_string(),
+        ))
+    }
+
+    fn is_synthetic(&self) -> bool {
+        false
+    }
+}
+
+pub trait DailyPort: Send + Sync {
+    fn today(&self, cancel: &CancelToken) -> Result<DailyBrief>;
 
     fn is_synthetic(&self) -> bool {
         false
@@ -163,6 +245,17 @@ impl VaultPort for UnavailableVault {
     ) -> Result<Vec<VaultSearchHit>> {
         Err(CoreError::ToolUnavailable(
             "No local vault is connected; pass --vault-root with an existing absolute Notepad vault path".to_string(),
+        ))
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct UnavailableDaily;
+
+impl DailyPort for UnavailableDaily {
+    fn today(&self, _cancel: &CancelToken) -> Result<DailyBrief> {
+        Err(CoreError::ToolUnavailable(
+            "Daily is not connected; no approved Calendar/Clock adapter is available".to_string(),
         ))
     }
 }
@@ -258,6 +351,23 @@ pub mod mock {
                 value,
                 unit: unit.to_string(),
                 captured_unix_ms,
+                synthetic: true,
+            })
+        }
+
+        fn is_synthetic(&self) -> bool {
+            true
+        }
+    }
+
+    #[derive(Clone, Debug, Default)]
+    pub struct MockDailyPort;
+
+    impl DailyPort for MockDailyPort {
+        fn today(&self, cancel: &CancelToken) -> Result<DailyBrief> {
+            cancel.check()?;
+            Ok(DailyBrief {
+                entries: Vec::new(),
                 synthetic: true,
             })
         }

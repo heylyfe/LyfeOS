@@ -137,6 +137,30 @@ impl AuditLog {
                             (Some("screen_task"), AuditOutcome::Unverified) => Some(format!(
                                 "[{app}] handed to Echo; screen outcome unverified."
                             )),
+                            (Some("vault_remember"), AuditOutcome::Success) => {
+                                Some(format!("[{app}] remembered in vault Inbox."))
+                            }
+                            (Some("vault_remember"), AuditOutcome::Unverified) => Some(format!(
+                                "[{app}] remembered in vault Inbox without verification."
+                            )),
+                            (Some("vault_forget"), AuditOutcome::Success) => {
+                                Some(format!("[{app}] moved note to .trash."))
+                            }
+                            (Some("vault_forget"), AuditOutcome::Unverified) => Some(format!(
+                                "[{app}] moved note to .trash without verification."
+                            )),
+                            (Some("vault_topic"), AuditOutcome::Success) => {
+                                Some(format!("[{app}] answered from vault notes."))
+                            }
+                            (Some("vault_topic"), AuditOutcome::Unverified) => Some(format!(
+                                "[{app}] answered from vault notes without verification."
+                            )),
+                            (Some("morning_brief"), AuditOutcome::Success) => {
+                                Some(format!("[{app}] morning brief completed."))
+                            }
+                            (Some("morning_brief"), AuditOutcome::Unverified) => Some(format!(
+                                "[{app}] morning brief completed without verification."
+                            )),
                             _ => Some(format!("[{app}] {tool} {outcome}.")),
                         }
                     }
@@ -174,7 +198,8 @@ pub(crate) fn app_for_tool(tool: &str) -> &'static str {
         "search" => "Search",
         "monitor" => "Monitor",
         "file_metadata" | "create_folder" | "open_path" | "file_change" => "Explorer",
-        "vault_search" => "Notepad",
+        "vault_search" | "vault_remember" | "vault_forget" | "vault_topic" => "Notepad",
+        "morning_brief" => "Daily",
         "desktop_agent" => "Echo",
         "settings_change" => "Settings",
         "network_change" => "Network",

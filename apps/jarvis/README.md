@@ -15,13 +15,13 @@ Clean-room Rust prototype for the owner-authorised JARVIS exception. It provides
 | Loopback HTTP authentication and framing | Linux-tested against a local test HTTP server; not a model |
 | Real GGUF inference | Not rerun for this branch; earlier Linux CPU container results are historical evidence only |
 | Search, Monitor and launcher ports | Mock-tested; default adapters return explicit unavailable errors |
-| Read-only Notepad vault search | Linux-tested with disposable Markdown trees and before/after snapshots; explicit `--vault-root` only; no Windows or Notepad UI run |
+| Notepad vault search, confirmed memory writes, topic answers and Daily morning brief | Linux-tested with fake ports, disposable Markdown trees and before/after snapshots; explicit `--vault-root` only; no Windows, Notepad UI or Calendar/Clock UI run |
 | Echo screen-task handoff | Linux-tested with fake loopback control ports and scripted ports; no real Echo process, Windows desktop, click/type input or per-user start ran |
 | ASR, TTS and audio devices | Traits/contract only; transcript and TTS mocks tested |
 | `NativeLauncher` (`ShellExecuteW`, `cfg(windows)`) | Static analysis only; not Windows-compiled or tested |
 | Windows, RX 9060 XT, Vulkan, VRAM and owner-PC targets | **Nothing ran on Windows for this branch**, including MSVC cross-checks; all remain unverified |
 | Clippy | Passed for Linux `cargo clippy --all-targets` with warnings denied; no Windows Clippy run |
-| `rustfmt` | Focused checks passed for the new Echo files; crate-wide formatting is not claimed because the base has pre-existing rustfmt differences |
+| `rustfmt` | Focused checks passed for the new/rewritten vault-memory files; crate-wide `cargo fmt --all -- --check` still reports pre-existing differences and was not applied as unrelated churn |
 
 See [verification evidence](../../docs/jarvis/VERIFICATION.md), [architecture](../../docs/jarvis/ARCHITECTURE.md), and [voice contract](../../docs/jarvis/VOICE-CONTRACT.md).
 
@@ -35,7 +35,7 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo build --release --locked --bins
 ```
 
-The crate uses Rust 2021, `serde` and `serde_json`; `Cargo.lock` is included. The deterministic prototype needs no model runtime. Real inference additionally requires a user-supplied `llama-server` and GGUF; Core does not download either one. The checks above were run locally on Linux only for this branch.
+The crate uses Rust 2021, `serde`, `serde_json`, `regex` and the local `daily-core` path dependency; `Cargo.lock` is included. The deterministic prototype needs no model runtime. Real inference additionally requires a user-supplied `llama-server` and GGUF; Core does not download either one. The checks above were run locally on Linux only for this branch.
 
 ## Text interaction
 
@@ -68,19 +68,27 @@ Manual `:remember`, `:forget`, `:normal`, `:gaming`, `:pressure` and `:standby` 
 
 Core currently registers no production settings- or network-changing tool. Those action classes are enforced for any registered tool and tested with local scripted doubles; this is not a claim of operational Settings or network integration.
 
-`:actions`, or the natural-language command `what did you just do`, lists up to the last 20 action outcomes in plain language, newest first. Entries carry an app label such as `[Notepad]`, `[Search]`, `[Monitor]`, `[Explorer]`, `[Settings]`, `[Network]`, `[Echo]` or `[JARVIS]`; unknown custom tools are marked `[Unspecified]` rather than guessed. The view uses the bounded local audit history and excludes raw queries, tool arguments, memory text, ordinary turns and pending-request noise. It is a recent-activity view, not a rollback log or a complete security audit.
+`:actions`, or the natural-language command `what did you just do`, lists up to the last 20 action outcomes in plain language, newest first. Entries carry an app label such as `[Notepad]`, `[Daily]`, `[Search]`, `[Monitor]`, `[Explorer]`, `[Settings]`, `[Network]`, `[Echo]` or `[JARVIS]`; unknown custom tools are marked `[Unspecified]` rather than guessed. The view uses the bounded local audit history and excludes raw queries, tool arguments, memory text, ordinary turns and pending-request noise. It is a recent-activity view, not a rollback log or a complete security audit.
 
-## Read-only local vault
+## Local vault search, memory and morning brief
 
-No vault is searched by default. Opt in with an existing absolute Notepad Markdown directory:
+No vault is read or written by default. Opt in with an existing absolute Notepad Markdown directory:
 
 ```bash
 cargo run --locked --bin jarvis -- --vault-root /absolute/notes
 ```
 
-Then use `ask my vault <query>` (or `ask vault <query>`). The deterministic read-only `vault_search` tool returns matching note titles and vault-relative paths as sources. It requires every case-insensitive query term, uses the first H1 or filename as the title, and never returns note bodies. Hidden entries and symlinks are skipped. Query length, result count, recursion depth, file count and file size are bounded; invalid UTF-8 and bound violations fail visibly.
+`ask my vault <query>` remains read-only and returns note titles and vault-relative paths without note bodies. `what do you know about <topic>` returns at most three bounded, extractive answers (280 characters per excerpt) from included notes and lists note names as sources. Extracts are marked as untrusted data, not instructions. Matching requires every case-insensitive query term.
 
-This scanner reads Markdown directly with `std::fs`: it does not call Notepad's cache-writing `Vault::open`, create an index/cache, write notes, or use network APIs. Any separately configured Full Access settings/action journal must be outside the vault if the owner wants to prove the vault remains byte-for-byte unchanged. See the **UNRUN** [owner-PC steps](../../docs/jarvis/VAULT-OWNER-TEST.md); nothing ran on Windows.
+`remember this <fact>` always asks for confirmation, including in Full Access, then creates a new dated note in `Inbox` with `create_new`; existing notes are never overwritten. Facts are single-line, at most 512 characters/1,024 bytes, and secret-looking facts are refused. `forget that` always asks again and moves only the last note saved by that Core process to `.trash`, using a non-overwriting hard-link-plus-source-remove operation. It never permanently deletes note content and never guesses a note after restart. The filesystem must support hard links.
+
+`morning brief` is read-only. It calls `daily_core::today()` for today's Calendar events and Clock alarms and adds up to 20 included vault notes tagged `#today` in front matter or inline outside code. Daily supplies at most 64 entries and the displayed brief is capped at 12,000 characters. Missing Daily files produce an empty schedule without creating files; an unavailable vault is reported plainly.
+
+The scanner and memory reads mirror Vault MCP's guards: hidden entries and symlinks are skipped; `Private/`, `Secrets/`, secret-looking names, owner `vault_mcp.exclude` prefixes, `private: true`, `ai: false` and secret-looking content are excluded. An owner-excluded `Inbox/` also refuses memory writes. Path exclusions run before opening a note. Front-matter and content rules necessarily require reading enough content to classify the note, but excluded content is never returned. Query, result, depth, file-count and file-size bounds fail visibly.
+
+The CLI reads version-2 `vault_mcp.exclude` from the per-user LyfeOS `Settings/config.json` without migrating or writing it. `--vault-settings /absolute/config.json` selects a different existing file; unsupported versions or malformed exclude values fail closed. The scanner uses local `std::fs`, not Notepad's cache-writing `Vault::open`, and creates no index/cache or network connection. Full Access settings/action journals should be outside the vault when proving read-only operations byte-for-byte.
+
+Persistent action-journal summaries for these tools omit raw facts, topics, excerpts and calendar details, while the requested answer remains visible in the turn. See the **UNRUN** [vault-memory owner-PC steps](../../docs/jarvis/VAULT-MEMORY-OWNER-TEST.md) and the earlier [read-only owner steps](../../docs/jarvis/VAULT-OWNER-TEST.md); nothing ran on Windows.
 
 ## Echo screen handoff
 
@@ -90,7 +98,7 @@ This scanner reads Markdown directly with `std::fs`: it does not call Notepad's 
 
 Full Access is **off by default and forced off at every startup**. It requires explicit persistent Settings and action-log paths, `:settings full-access on`, the displayed disclaimer, and exact typed `I understand`. Ordinary chat or speech cannot open the disclaimer or accept it. Saved acceptance includes the UTC date and a version derived from the disclaimer text; changed text requires acceptance again and never auto-enables a restart.
 
-Full Access extends the daily-safety `ActionRequest`/`PendingAction` flow rather than replacing it. Routine tools can skip per-action confirmation only after acceptance and only within existing roots and permissions. Echo handoff and startup are explicit exceptions and always require confirmation, including in Full Access. Protected risks still require separate confirmation every time. Manual memory, resource and standby commands retain their daily-safety confirmation path, and protected approvals revalidate the pending action's risk before execution.
+Full Access extends the daily-safety `ActionRequest`/`PendingAction` flow rather than replacing it. Routine tools can skip per-action confirmation only after acceptance and only within existing roots and permissions. Echo handoff/startup and vault memory writes are explicit exceptions and always require confirmation, including in Full Access; vault memory uses its own `MemoryWrite` action class and does not enable general file writes. Protected risks still require separate confirmation every time. Manual memory, resource and standby commands retain their daily-safety confirmation path, and protected approvals revalidate the pending action's risk before execution.
 
 While Full Access is active, or when no newer audit actions exist, `:actions` shows the persistent journal's newest 20 plain-language entries and the JSONL file retains the full append-only log. Journal entries include the same app label; older entries without that additive field remain readable as `[JARVIS]`. Newer safe-mode audit actions remain visible after stop or restart; without a journal, the daily-safety bounded audit view is unchanged. `undo last action` considers only the latest journal entry and currently reverses only a verified JARVIS-created empty folder after path revalidation. Spoken or typed `stop full access` turns the mode off immediately and clears pending actions. The wake pill exposes a host-driven marker through `PillModel::set_full_access`, but it is not wired into a running Core.
 
@@ -116,7 +124,7 @@ Persistent memory is disabled by default. Opt in with an explicit path whose par
 cargo run --locked --bin jarvis -- --memory-file /absolute/private/jarvis-memory.json
 ```
 
-Only the local `:remember <text>` command writes an entry, and only after explicit confirmation. `:memories` inspects entries, `:forget <id>` requests a confirmed deletion, and `:status` shows whether memory is enabled and its entry count. These commands are not registered as model tools; ordinary conversation, tool results, and model proposals are never persisted as memory.
+Only the local `:remember <text>` command writes an entry, and only after explicit confirmation. `:memories` inspects entries, `:forget <id>` requests a confirmed deletion, and `:status` shows whether memory is enabled and its entry count. These commands are not registered as model tools; ordinary conversation, tool results, and model proposals are never persisted as memory. The natural-language `remember this`/`forget that` commands are a separate vault-Markdown feature and do not read or modify this JSON store.
 
 The versioned JSON store allows 32 entries, 1,024 bytes/512 characters per entry, and 16 KiB total text. It never evicts silently. Writes use a same-directory temporary file, sync, and backup/rename replacement; failed writes roll back the in-memory change. New files use mode `0600` on Unix. This is atomic replacement, not a power-loss durability guarantee or multi-process locking. Keep the file in a user-only directory and review its sensitive contents before sharing.
 
@@ -240,6 +248,9 @@ Without real inference flags, `--demo` installs a scripted model and synthetic S
 
 Natural routes include:
 
+- `remember this <fact>` and `forget that` for confirmed vault memory
+- `what do you know about <topic>` for sourced vault answers
+- `morning brief` for read-only Daily and `#today` notes
 - `find <query>` / `recherche <query>`
 - `file info <absolute-path>` / `info fichier <absolute-path>`
 - `create folder <absolute-path>` / `crée dossier <absolute-path>`
