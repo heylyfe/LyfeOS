@@ -2,8 +2,8 @@
 use jarvis_host::ResourceEngineActivity;
 use jarvis_host::{
     load_host_settings, platform_hotkey, run_host, ActivityPoll, FakeAudioInput, FixedActivity,
-    HostControl, HostCoreAdapter, HostRenderer, HotkeyBackend, NoopHotkey, RestartingAsrProvider,
-    RestartingTtsProvider, VoiceAppTable, VoiceHost,
+    HostControl, HostCoreAdapter, HostRenderer, HotkeyBackend, NoopHotkey, NoteVault,
+    RestartingAsrProvider, RestartingTtsProvider, VoiceAppTable, VoiceHost,
 };
 use jarvis_pill::{PillConfig, PillFrame};
 use lyfe_voice::asr::{MockAsrProvider, ProcessAsrProvider};
@@ -58,6 +58,7 @@ struct LiveOptions {
     tinyasr_french_model: Option<PathBuf>,
     espeak_worker: Option<PathBuf>,
     game_allowlist: Option<PathBuf>,
+    vault_root: Option<PathBuf>,
     wake_refs: Vec<PathBuf>,
     language: Language,
 }
@@ -73,6 +74,7 @@ impl Default for LiveOptions {
             tinyasr_french_model: None,
             espeak_worker: None,
             game_allowlist: None,
+            vault_root: None,
             wake_refs: Vec::new(),
             language: Language::English,
         }
@@ -165,6 +167,9 @@ fn parse_live_args(args: Vec<String>) -> Result<LiveOptions, String> {
             "--game-allowlist" => {
                 options.game_allowlist = Some(PathBuf::from(value("--game-allowlist")?));
             }
+            "--vault-root" => {
+                options.vault_root = Some(PathBuf::from(value("--vault-root")?));
+            }
             "--wake-ref" => options.wake_refs.push(PathBuf::from(value("--wake-ref")?)),
             "--language" => {
                 options.language = match value("--language")?.as_str() {
@@ -236,7 +241,12 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
     let tts = make_tts(&espeak_worker)?;
     let wake_word = make_wake_word(&options.wake_refs)?;
     let apps = VoiceAppTable::load_system()?;
-    let core = HostCoreAdapter::with_native_apps(apps).map_err(|error| error.to_string())?;
+    let notes = match &options.vault_root {
+        Some(root) => NoteVault::new(root.clone()),
+        None => NoteVault::from_user(),
+    };
+    let core = HostCoreAdapter::with_native_apps_and_notes(apps, notes)
+        .map_err(|error| error.to_string())?;
     let mut activity = live_activity(options.game_allowlist.as_deref())?;
     let (input, output) = live_audio()?;
     let capture_mode = if options.wake_refs.is_empty() {
@@ -534,7 +544,8 @@ fn usage() -> &'static str {
         "  jarvis-host mic-test [--settings PATH]\n",
         "  jarvis-host run --enabled --tinyasr-worker PATH --tinyasr-model PATH ",
         "--tinyasr-vad PATH --espeak-worker PATH [--tinyasr-french-model PATH] ",
-        "[--game-allowlist FILE] [--wake-ref WAV ...] [--language en|fr] [--settings PATH]\n\n",
+        "[--game-allowlist FILE] [--vault-root DIR] [--wake-ref WAV ...] ",
+        "[--language en|fr] [--settings PATH]\n\n",
         "Live mode also requires Windows and --features native-audio. ",
         "No autostart, admin, or service installation is performed."
     )
