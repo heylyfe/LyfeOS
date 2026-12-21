@@ -111,16 +111,12 @@ impl AudioInput for MeteredInput {
         cancel: &CancellationToken,
         on_audio: &mut dyn FnMut(AudioData) -> VoiceResult<()>,
     ) -> VoiceResult<()> {
-        self.inner.capture(
-            device_id,
-            target_sample_rate,
-            cancel,
-            &mut |audio| {
+        self.inner
+            .capture(device_id, target_sample_rate, cancel, &mut |audio| {
                 self.meter
                     .store(rms_dbfs(&audio.to_mono()).to_bits(), Ordering::Release);
                 on_audio(audio)
-            },
-        )
+            })
     }
 }
 
@@ -143,10 +139,7 @@ impl FakeAudioInput {
                     0.0
                 };
                 let samples = (0..320)
-                    .map(|sample| {
-                        amplitude
-                            * (sample as f32 * 0.07 + index as f32 * 0.11).sin()
-                    })
+                    .map(|sample| amplitude * (sample as f32 * 0.07 + index as f32 * 0.11).sin())
                     .collect();
                 AudioData::mono(samples, 16_000)
             })
@@ -273,9 +266,9 @@ where
     let mut pushed = initial_push_to_talk;
     loop {
         let now = Instant::now();
-        if last_activity.is_none_or(|at| {
-            now.saturating_duration_since(at) >= Duration::from_secs(1)
-        }) {
+        if last_activity
+            .is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_secs(1))
+        {
             match activity.poll() {
                 Ok(state) => activity_state = state,
                 Err(error) => {
@@ -285,9 +278,9 @@ where
             }
             last_activity = Some(now);
         }
-        if last_presence.is_none_or(|at| {
-            now.saturating_duration_since(at) >= Duration::from_millis(200)
-        }) {
+        if last_presence
+            .is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_millis(200))
+        {
             presence_state = presence.system_presence();
             last_presence = Some(now);
         }

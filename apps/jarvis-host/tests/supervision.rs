@@ -57,10 +57,7 @@ printf 'recovered transcript'
     let inner = ProcessAsrProvider::new(
         "crash-test-asr",
         worker,
-        vec![
-            count.to_string_lossy().into_owned(),
-            "{audio}".to_string(),
-        ],
+        vec![count.to_string_lossy().into_owned(), "{audio}".to_string()],
         Duration::from_secs(2),
     )
     .unwrap();
@@ -96,10 +93,7 @@ exit 42
     let inner = ProcessAsrProvider::new(
         "crash-test-asr",
         worker,
-        vec![
-            count.to_string_lossy().into_owned(),
-            "{audio}".to_string(),
-        ],
+        vec![count.to_string_lossy().into_owned(), "{audio}".to_string()],
         Duration::from_secs(2),
     )
     .unwrap();

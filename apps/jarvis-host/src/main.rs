@@ -1,12 +1,14 @@
+#[cfg(windows)]
+use jarvis_host::ResourceEngineActivity;
 use jarvis_host::{
     run_host, ActivityPoll, FakeAudioInput, FixedActivity, HostControl, HostRenderer,
     RestartingAsrProvider, RestartingTtsProvider, VoiceHost,
 };
-#[cfg(windows)]
-use jarvis_host::ResourceEngineActivity;
 use jarvis_pill::{PillConfig, PillFrame};
 use lyfe_voice::asr::{MockAsrProvider, ProcessAsrProvider};
 use lyfe_voice::contract::Language;
+#[cfg(feature = "native-audio")]
+use lyfe_voice::cpal_io::{CpalAudioInput, CpalAudioOutput};
 use lyfe_voice::io::{AudioInput, AudioOutput, NullAudioOutput};
 use lyfe_voice::metrics::MetricsSnapshot;
 use lyfe_voice::pipeline::{CaptureMode, PipelineConfig};
@@ -15,13 +17,11 @@ use lyfe_voice::wake_word::{
     DisabledWakeWord, TemplateWakeWord, TemplateWakeWordConfig, WakeWordDetector,
 };
 use lyfe_voice::{AsrProvider, TtsProvider};
-#[cfg(feature = "native-audio")]
-use lyfe_voice::cpal_io::{CpalAudioInput, CpalAudioOutput};
+#[cfg(windows)]
+use notifications_core::windows::WindowsPresence;
 use notifications_core::PolicyState;
 #[cfg(not(windows))]
 use notifications_core::{FixedPresence, SystemPresence};
-#[cfg(windows)]
-use notifications_core::windows::WindowsPresence;
 #[cfg(windows)]
 use resource_engine::PolicyConfig;
 use settings::PerUserConfigBackend;
@@ -32,14 +32,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 #[cfg(windows)]
-use resource_engine_bench::{sensors::SensorOptions, WindowsSensorSource};
+use resource_engine_bench::sensors::{SensorOptions, WindowsSensorSource};
+
+type AudioPair = (Arc<dyn AudioInput>, Arc<dyn AudioOutput>);
 
 const WORKER_TIMEOUT: Duration = Duration::from_secs(30);
 
 enum Command {
     Disabled,
     MicTest(SettingsOptions),
-    Run(LiveOptions),
+    Run(Box<LiveOptions>),
 }
 
 #[derive(Default)]
@@ -92,7 +94,7 @@ fn run() -> Result<(), String> {
             Ok(())
         }
         Command::MicTest(options) => run_mic_test(options),
-        Command::Run(options) => run_live(options),
+        Command::Run(options) => run_live(*options),
     }
 }
 
@@ -110,7 +112,7 @@ fn parse_args() -> Result<Command, String> {
     }
     match command.as_str() {
         "mic-test" => Ok(Command::MicTest(parse_settings_args(args)?)),
-        "run" => parse_live_args(args).map(Command::Run),
+        "run" => parse_live_args(args).map(|options| Command::Run(Box::new(options))),
         _ => Err(format!("unknown command {command:?}\n{}", usage())),
     }
 }
@@ -154,9 +156,8 @@ fn parse_live_args(args: Vec<String>) -> Result<LiveOptions, String> {
                 options.tinyasr_vad = Some(PathBuf::from(value("--tinyasr-vad")?));
             }
             "--tinyasr-french-model" => {
-                options.tinyasr_french_model = Some(PathBuf::from(
-                    value("--tinyasr-french-model")?,
-                ));
+                options.tinyasr_french_model =
+                    Some(PathBuf::from(value("--tinyasr-french-model")?));
             }
             "--espeak-worker" => {
                 options.espeak_worker = Some(PathBuf::from(value("--espeak-worker")?));
@@ -181,10 +182,12 @@ fn parse_live_args(args: Vec<String>) -> Result<LiveOptions, String> {
 
 fn run_mic_test(options: SettingsOptions) -> Result<(), String> {
     let pill_config = load_pill_config(options.path)?;
-    let mut config = PipelineConfig::default();
-    config.capture_mode = CaptureMode::PushToTalk;
-    config.language = Language::English;
-    config.barge_in = false;
+    let config = PipelineConfig {
+        capture_mode: CaptureMode::PushToTalk,
+        language: Language::English,
+        barge_in: false,
+        ..PipelineConfig::default()
+    };
     let host = VoiceHost::new(
         config,
         Arc::new(FakeAudioInput::mic_test()),
@@ -219,16 +222,19 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
     let wake_word = make_wake_word(&options.wake_refs)?;
     let mut activity = live_activity(options.game_allowlist.as_deref())?;
     let (input, output) = live_audio()?;
-    let mut config = PipelineConfig::default();
-    config.language = options.language;
-    config.capture_mode = if options.wake_refs.is_empty() {
+    let capture_mode = if options.wake_refs.is_empty() {
         CaptureMode::PushToTalk
     } else {
         CaptureMode::WakeWord {
             listen_timeout_ms: 5_000,
         }
     };
-    config.barge_in = true;
+    let config = PipelineConfig {
+        language: options.language,
+        capture_mode,
+        barge_in: true,
+        ..PipelineConfig::default()
+    };
     let push_to_talk = matches!(config.capture_mode, CaptureMode::PushToTalk);
     let host = VoiceHost::new(config, input, asr, tts, output, wake_word)
         .map_err(|error| error.to_string())?;
@@ -330,12 +336,12 @@ fn make_wake_word(refs: &[PathBuf]) -> Result<Box<dyn WakeWordDetector>, String>
 }
 
 #[cfg(feature = "native-audio")]
-fn live_audio() -> Result<(Arc<dyn AudioInput>, Arc<dyn AudioOutput>), String> {
+fn live_audio() -> Result<AudioPair, String> {
     Ok((Arc::new(CpalAudioInput), Arc::new(CpalAudioOutput)))
 }
 
 #[cfg(not(feature = "native-audio"))]
-fn live_audio() -> Result<(Arc<dyn AudioInput>, Arc<dyn AudioOutput>), String> {
+fn live_audio() -> Result<AudioPair, String> {
     Err("live audio requires rebuilding with --features native-audio".to_string())
 }
 
@@ -360,9 +366,8 @@ fn live_activity(_allowlist: Option<&Path>) -> Result<FixedActivity, String> {
 
 #[cfg(windows)]
 fn read_allowlist(path: &Path) -> Result<Vec<String>, String> {
-    let content = std::fs::read_to_string(path).map_err(|error| {
-        format!("could not read game allowlist {}: {error}", path.display())
-    })?;
+    let content = std::fs::read_to_string(path)
+        .map_err(|error| format!("could not read game allowlist {}: {error}", path.display()))?;
     Ok(content
         .lines()
         .map(str::trim)

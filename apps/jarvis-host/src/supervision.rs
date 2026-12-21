@@ -45,8 +45,7 @@ impl AsrProvider for RestartingAsrProvider {
             .transcribe(segment, language, cancel, &mut *on_partial)
         {
             Err(VoiceError::Asr(_) | VoiceError::Disconnected) => {
-                self.inner
-                    .transcribe(segment, language, cancel, on_partial)
+                self.inner.transcribe(segment, language, cancel, on_partial)
             }
             result => result,
         }
