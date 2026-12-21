@@ -5,6 +5,7 @@ pub mod calendar;
 pub mod clock;
 pub mod ics;
 pub mod notes;
+pub mod programmer;
 pub mod runtime;
 pub mod storage;
 pub mod time;

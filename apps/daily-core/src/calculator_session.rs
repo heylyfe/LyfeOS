@@ -1,10 +1,45 @@
 use crate::calculator::{
     convert_text, evaluate, evaluate_text, format_decimal, CalculatorError, Category, Mode,
 };
+use crate::programmer::{self, Base};
+use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
 
 const MAX_EXPRESSION_CHARS: usize = 256;
 const MAX_HISTORY: usize = 32;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SessionMode {
+    #[default]
+    Standard,
+    Scientific,
+    Programmer,
+}
+
+impl SessionMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Standard => "Standard",
+            Self::Scientific => "Scientific",
+            Self::Programmer => "Programmer",
+        }
+    }
+
+    fn next(self) -> Self {
+        match self {
+            Self::Standard => Self::Scientific,
+            Self::Scientific => Self::Programmer,
+            Self::Programmer => Self::Standard,
+        }
+    }
+
+    fn evaluator_mode(self) -> Mode {
+        match self {
+            Self::Standard | Self::Programmer => Mode::Standard,
+            Self::Scientific => Mode::Scientific,
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryEntry {
@@ -15,18 +50,22 @@ pub struct HistoryEntry {
 #[derive(Clone, Debug)]
 pub struct CalculatorSession {
     expression: String,
-    mode: Mode,
+    mode: SessionMode,
+    base: Base,
     memory: Decimal,
     history: Vec<HistoryEntry>,
+    last_result: Option<String>,
 }
 
 impl Default for CalculatorSession {
     fn default() -> Self {
         Self {
             expression: String::new(),
-            mode: Mode::Standard,
+            mode: SessionMode::Standard,
+            base: Base::Hex,
             memory: Decimal::ZERO,
             history: Vec::new(),
+            last_result: None,
         }
     }
 }
@@ -36,8 +75,12 @@ impl CalculatorSession {
         &self.expression
     }
 
-    pub fn mode(&self) -> Mode {
+    pub fn mode(&self) -> SessionMode {
         self.mode
+    }
+
+    pub fn base(&self) -> Base {
+        self.base
     }
 
     pub fn memory(&self) -> Decimal {
@@ -48,15 +91,35 @@ impl CalculatorSession {
         &self.history
     }
 
-    pub fn set_mode(&mut self, mode: Mode) {
+    pub fn last_result(&self) -> Option<&str> {
+        self.last_result.as_deref()
+    }
+
+    pub fn set_mode(&mut self, mode: SessionMode) {
         self.mode = mode;
     }
 
     pub fn toggle_mode(&mut self) {
-        self.mode = match self.mode {
-            Mode::Standard => Mode::Scientific,
-            Mode::Scientific => Mode::Standard,
-        };
+        self.mode = self.mode.next();
+    }
+
+    pub fn set_base(&mut self, base: Base) {
+        self.base = base;
+        if self.mode == SessionMode::Programmer {
+            if let Some(value) = self
+                .last_result
+                .as_deref()
+                .and_then(|result| programmer::parse_value(result).ok())
+            {
+                let formatted = programmer::format(value, base);
+                self.expression = formatted.clone();
+                self.last_result = Some(formatted);
+            }
+        }
+    }
+
+    pub fn cycle_base(&mut self) {
+        self.set_base(self.base.next());
     }
 
     pub fn clear(&mut self) {
@@ -95,7 +158,10 @@ impl CalculatorSession {
 
     pub fn evaluate(&mut self) -> Result<String, CalculatorError> {
         let expression = self.expression.trim().to_owned();
-        let result = evaluate_expression(&expression, self.mode)?;
+        let result = match self.mode {
+            SessionMode::Programmer => programmer::evaluate_text(&expression, self.base)?,
+            _ => evaluate_expression(&expression, self.mode.evaluator_mode())?,
+        };
         self.history.push(HistoryEntry {
             expression,
             result: result.clone(),
@@ -104,11 +170,16 @@ impl CalculatorSession {
             self.history.remove(0);
         }
         self.expression = result.clone();
+        self.last_result = Some(result.clone());
         Ok(result)
     }
 
     pub fn memory_add(&mut self, subtract: bool) -> Result<Decimal, CalculatorError> {
-        let value = evaluate(&self.expression, self.mode)?;
+        let value = if self.mode == SessionMode::Programmer {
+            Decimal::from(programmer::evaluate(&self.expression)?)
+        } else {
+            evaluate(&self.expression, self.mode.evaluator_mode())?
+        };
         self.memory = if subtract {
             self.memory
                 .checked_sub(value)
@@ -121,8 +192,16 @@ impl CalculatorSession {
         Ok(self.memory)
     }
 
-    pub fn memory_recall(&mut self) {
-        self.expression = format_decimal(self.memory);
+    pub fn memory_recall(&mut self) -> Result<(), CalculatorError> {
+        self.expression = if self.mode == SessionMode::Programmer {
+            let value = self.memory.to_u64().ok_or_else(|| {
+                CalculatorError("memory is outside the unsigned 64-bit range".into())
+            })?;
+            programmer::format(value, self.base)
+        } else {
+            format_decimal(self.memory)
+        };
+        Ok(())
     }
 
     pub fn recall(&mut self, index: usize) -> Result<(), CalculatorError> {

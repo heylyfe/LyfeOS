@@ -27,11 +27,11 @@ Existing data is deliberately **not migrated**:
 
 ## 2. Calculator
 
-`calculator_session.rs` owns expression input, Standard/Scientific mode, session memory, sign toggle, backspace/clear, evaluation, recall, and a 32-entry session history. The evaluator retains exact `rust_decimal` Standard arithmetic and approximate Scientific functions in radians. Percent is postfix division by 100, not contextual percent-of-left-operand.
+`calculator_session.rs` owns expression input, Standard/Scientific/Programmer modes, session memory, sign toggle, backspace/clear, evaluation, recall, last-result copying, and a 32-entry session history. The evaluator retains exact `rust_decimal` Standard arithmetic and approximate Scientific functions in radians. Percent is postfix division by 100, not contextual percent-of-left-operand. Programmer mode is checked unsigned `u64` with hex/binary/octal literals, bitwise operators, shifts, and Hex/Dec/Oct/Bin result formatting.
 
 The evaluator also retains offline length, mass, temperature, time, data, speed, and volume conversions; currency conversion remains unavailable. Typed `convert <category> <value> <from> <to>` commands use the same session and history as keypad expressions.
 
-The Win32 front-end has a five-column keypad, 25 Standard keys and ten Scientific keys. Keys are 52 px at 96 DPI and never below 48 px. The display uses a 28 px font. Owner-draw buttons use `BS_OWNERDRAW` and `WM_DRAWITEM`, `UiTheme` surface/border colors, an 8 px radius, accent fill for `=`, and a scaled focus ring of at least 2 px. The mode button carries the rose shiori, positioned by `shiori_layout` so it never covers the label. Keyboard input calls the same session methods as button input. History is session-only; memory is session-only.
+The Win32 front-end keeps the five-column keypad, 25 Standard keys and ten Scientific keys, and adds twelve Programmer keys plus a base selector. Keys are 52 px at 96 DPI and never below 48 px. The display uses a 28 px font. Owner-draw buttons use `BS_OWNERDRAW` and `WM_DRAWITEM`, `UiTheme` surface/border colors, an 8 px radius, accent fill for `=`, and a scaled focus ring of at least 2 px. The mode button carries the rose shiori, positioned by `shiori_layout` so it never covers the label. Keyboard input calls the same session methods as button input. History is session-only; memory is session-only. Default-off mini mode hides history, shows the Standard keypad always-on-top, and restores the previous mode on exit. Copy button, window-local `Ctrl+C`, and default `Ctrl+Alt+C` copy the last result; registration conflicts are reported without overriding another app.
 
 ## 3. Clock
 
