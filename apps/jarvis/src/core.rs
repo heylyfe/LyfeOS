@@ -7,7 +7,7 @@ use std::{
 
 use crate::{
     action_log::{ActionJournal, ActionLogKind, ActionLogOutcome, UndoRecord},
-    audit::{AuditEventKind, AuditLog, AuditOutcome},
+    audit::{app_for_tool, AuditEventKind, AuditLog, AuditOutcome},
     cancellation::CancelToken,
     context::{recent_messages, ContextMessage, ConversationContext},
     error::{CoreError, Result},
@@ -629,14 +629,19 @@ impl JarvisCore {
         })();
         match result {
             Ok(summary) => {
-                if let Err(error) = self.action_journal.record_undo(entry.id, summary.clone()) {
+                if let Err(error) = self.action_journal.record_undo_with_app(
+                    entry.app.as_str(),
+                    entry.id,
+                    summary.clone(),
+                ) {
                     self.force_full_access_off();
                     return Err(CoreError::Internal(format!(
                         "Undo completed, but Full Access was turned off because the undo could not be logged: {error}"
                     )));
                 }
                 let turn = self.command_turn("undo last action", summary, TurnStatus::Completed);
-                self.audit.record(
+                self.audit.record_for_app(
+                    entry.app.as_str(),
                     turn.request_id.clone(),
                     AuditEventKind::ToolExecution,
                     Some("undo".to_string()),
@@ -646,7 +651,8 @@ impl JarvisCore {
                 Ok(turn)
             }
             Err(error) => {
-                if let Err(log_error) = self.record_action(
+                if let Err(log_error) = self.record_action_with_app(
+                    entry.app.as_str(),
                     format!("Undo failed: {}", entry.summary),
                     ActionLogOutcome::Failed,
                     None,
@@ -672,8 +678,9 @@ impl JarvisCore {
                     ""
                 };
                 format!(
-                    "{}. {} ({}){reversible}",
+                    "{}. [{}] {} ({}){reversible}",
                     entry.id,
+                    entry.app,
                     entry.summary,
                     entry.outcome.as_str()
                 )
@@ -709,10 +716,23 @@ impl JarvisCore {
         outcome: ActionLogOutcome,
         undo: Option<UndoRecord>,
     ) -> Result<()> {
+        self.record_action_with_app("JARVIS", summary, outcome, undo)
+    }
+
+    fn record_action_with_app(
+        &mut self,
+        app: impl Into<String>,
+        summary: impl Into<String>,
+        outcome: ActionLogOutcome,
+        undo: Option<UndoRecord>,
+    ) -> Result<()> {
         if !self.full_access_enabled() {
             return Ok(());
         }
-        if let Err(error) = self.action_journal.record(summary, outcome, undo) {
+        if let Err(error) = self
+            .action_journal
+            .record_with_app(app, summary, outcome, undo)
+        {
             self.force_full_access_off();
             return Err(CoreError::Internal(format!(
                 "Full Access was turned off because its action log could not be written; the last action result may be uncertain: {error}"
@@ -1077,6 +1097,7 @@ impl JarvisCore {
         cancel: &CancelToken,
     ) -> Result<TurnResult> {
         let tool_name = call.tool.clone();
+        let app = app_for_tool(&tool_name);
         match self.tools.dispatch(call, request_id, cancel) {
             Ok(Dispatch::Executed(execution)) => {
                 let response = execution_response(&execution);
@@ -1097,7 +1118,8 @@ impl JarvisCore {
                     VerificationStatus::Unverified => ActionLogOutcome::Unverified,
                     VerificationStatus::Failed => ActionLogOutcome::Failed,
                 };
-                self.record_action(
+                self.record_action_with_app(
+                    app,
                     execution.result.summary.clone(),
                     log_outcome,
                     execution.undo.clone(),
@@ -1126,7 +1148,8 @@ impl JarvisCore {
                     AuditOutcome::Pending,
                     "confirmation_required",
                 );
-                self.record_action(
+                self.record_action_with_app(
+                    app,
                     pending.summary().to_string(),
                     ActionLogOutcome::Pending,
                     None,
@@ -1165,7 +1188,8 @@ impl JarvisCore {
                 } else {
                     ActionLogOutcome::Failed
                 };
-                if let Err(log_error) = self.record_action(
+                if let Err(log_error) = self.record_action_with_app(
+                    app,
                     format!("{} failed ({})", tool_name.replace('_', " "), error.category()),
                     log_outcome,
                     None,
@@ -1190,6 +1214,10 @@ impl JarvisCore {
         let request_id = pending.request_id().to_string();
         let action = pending.action().clone();
         let audit_tool = action.audit_tool();
+        let action_app = audit_tool
+            .as_deref()
+            .map(app_for_tool)
+            .unwrap_or("JARVIS");
         let audit_kind = action_audit_kind(&action);
         let started = Instant::now();
         self.pending = None;
@@ -1265,13 +1293,19 @@ impl JarvisCore {
                         VerificationStatus::Unverified => ActionLogOutcome::Unverified,
                         VerificationStatus::Failed => ActionLogOutcome::Failed,
                     };
-                    self.record_action(
+                    self.record_action_with_app(
+                        action_app,
                         execution.result.summary.clone(),
                         log_outcome,
                         execution.undo.clone(),
                     )?;
                 } else {
-                    self.record_action(response.clone(), ActionLogOutcome::Completed, None)?;
+                    self.record_action_with_app(
+                        action_app,
+                        response.clone(),
+                        ActionLogOutcome::Completed,
+                        None,
+                    )?;
                 }
                 self.context
                     .push_assistant(response.clone(), Language::Unknown);
@@ -1304,7 +1338,8 @@ impl JarvisCore {
                     ActionLogOutcome::Failed
                 };
                 let action_name = action.audit_tool().unwrap_or_else(|| "action".to_string());
-                if let Err(log_error) = self.record_action(
+                if let Err(log_error) = self.record_action_with_app(
+                    action_app,
                     format!("{} failed ({})", action_name.replace('_', " "), error.category()),
                     outcome,
                     None,
@@ -1324,6 +1359,10 @@ impl JarvisCore {
         self.pending = None;
         let request_id = pending.request_id().to_string();
         let audit_tool = pending.action().audit_tool();
+        let action_app = audit_tool
+            .as_deref()
+            .map(app_for_tool)
+            .unwrap_or("JARVIS");
         let response = "Action denied; no changes were made.".to_string();
         self.context
             .push_user(format!("Denied {pending_id}"), Language::Unknown);
@@ -1336,7 +1375,8 @@ impl JarvisCore {
             AuditOutcome::Denied,
             "approval_denied",
         );
-        self.record_action(
+        self.record_action_with_app(
+            action_app,
             format!("Denied: {}", pending.summary()),
             ActionLogOutcome::Denied,
             None,
@@ -1520,6 +1560,10 @@ impl JarvisCore {
         cancel.check()?;
         let request_id = self.next_request_id();
         let audit_tool = action.audit_tool();
+        let action_app = audit_tool
+            .as_deref()
+            .map(app_for_tool)
+            .unwrap_or("JARVIS");
         let pending = self.tools.prepare_confirmation(&request_id, action, summary);
         self.audit.record(
             request_id,
@@ -1528,7 +1572,8 @@ impl JarvisCore {
             AuditOutcome::Pending,
             "confirmation_required",
         );
-        self.record_action(
+        self.record_action_with_app(
+            action_app,
             pending.summary().to_string(),
             ActionLogOutcome::Pending,
             None,

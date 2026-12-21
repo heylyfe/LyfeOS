@@ -275,7 +275,7 @@ pub struct PermissionPolicy {
 
 impl Default for PermissionPolicy {
     fn default() -> Self {
-        let allowed_tools = ["search", "monitor", "file_metadata"]
+        let allowed_tools = ["search", "monitor", "file_metadata", "vault_search"]
             .into_iter()
             .map(str::to_string)
             .collect();

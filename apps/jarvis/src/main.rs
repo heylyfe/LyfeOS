@@ -14,8 +14,9 @@ use jarvis_core::{
     },
     model::mock::ScriptedProvider,
     ActionJournal, CancelSource, CoreError, ForegroundClass, FullAccessSettings, IntentSchemaMode,
-    JarvisBuilder, JarvisCore, LlamaServerConfig, LlamaServerProvider, MemoryStore, ModelRole,
-    ModelSpec, PendingAction, PermissionPolicy, ResourcePolicy, ResourceSample, Result, TurnResult,
+    JarvisBuilder, JarvisCore, LlamaServerConfig, LlamaServerProvider, LocalVault, MemoryStore,
+    ModelRole, ModelSpec, PendingAction, PermissionPolicy, ResourcePolicy, ResourceSample, Result,
+    TurnResult,
 };
 
 #[derive(Default)]
@@ -30,6 +31,7 @@ struct Options {
     memory_file: Option<PathBuf>,
     full_access_settings: Option<PathBuf>,
     action_log: Option<PathBuf>,
+    vault_root: Option<PathBuf>,
     resident_budget_bytes: Option<u64>,
 }
 
@@ -125,7 +127,7 @@ fn run() -> std::result::Result<(), Box<dyn Error>> {
     if options.demo || options.enable_launch {
         policy.set_launch_enabled(true);
     }
-    let adapters = if options.demo {
+    let mut adapters = if options.demo {
         ToolAdapters::new(
             Arc::new(MockSearchPort::new(vec![SearchResult {
                 id: "synthetic:report".to_string(),
@@ -140,6 +142,9 @@ fn run() -> std::result::Result<(), Box<dyn Error>> {
     } else {
         ToolAdapters::default()
     };
+    if let Some(root) = options.vault_root.as_ref() {
+        adapters = adapters.with_vault(Arc::new(LocalVault::new(root)?));
+    }
     let mut builder = JarvisCore::builder()
         .with_policy(policy)
         .with_adapters(adapters);
@@ -282,6 +287,7 @@ fn run_interactive(
             println!(":confirm <id> | :deny <id> | :settings full-access on|off|status | :undo");
             println!(":normal | :gaming | :pressure | :standby | :stop | :quit");
             println!("Safe-mode changes require an explicit yes; :actions shows the last 20.");
+            println!("ask my vault <text> searches the configured local Markdown notes read-only.");
             continue;
         }
         if matches!(trimmed, ":actions" | ":log") {
@@ -474,6 +480,15 @@ fn parse_options() -> Result<Option<Options>> {
                 options.roots.push(path);
             }
             "--once" => options.once = Some(next_value(&mut args, "--once")?),
+            "--vault-root" => {
+                let root = PathBuf::from(next_value(&mut args, "--vault-root")?);
+                if !root.is_absolute() {
+                    return Err(CoreError::InvalidInput(
+                        "--vault-root requires an absolute path".to_string(),
+                    ));
+                }
+                options.vault_root = Some(root);
+            }
             "--memory-file" => {
                 options.memory_file = Some(PathBuf::from(next_value(&mut args, "--memory-file")?));
             }
@@ -681,8 +696,8 @@ fn next_value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<Str
 
 fn print_usage() {
     println!("jarvis [--demo] [--allow-root ABSOLUTE_PATH]... [--enable-write] [--enable-launch] [--once TEXT]");
-    println!("       [--memory-file PATH] [--full-access-settings PATH --action-log PATH] [--resident-budget-bytes N]");
+    println!("       [--vault-root ABSOLUTE_PATH] [--memory-file PATH] [--full-access-settings PATH --action-log PATH] [--resident-budget-bytes N]");
     println!("       [--llama-server PATH --llama-model PATH --api-key-file PATH [--port N] [--threads N] [--context-tokens N] [--cache-ram-mib N] [--no-prompt-cache] [--legacy-intent-schema | --gbnf-intent-schema]]");
     println!("       [--specialist-llama-server PATH --specialist-llama-model PATH --specialist-api-key-file PATH [--specialist-port N] [--specialist-threads N] [--specialist-context-tokens N] [--specialist-cache-ram-mib N] [--specialist-no-prompt-cache] [--specialist-legacy-intent-schema | --specialist-gbnf-intent-schema]]");
-    println!("Specialist flags require primary real inference and default to port 9932. Demo adapters are synthetic. Without real inference flags, --demo also uses a scripted model. Safe mode is the default; Full Access requires the Settings disclaimer and exact typed acceptance.");
+    println!("Specialist flags require primary real inference and default to port 9932. Demo adapters are synthetic. Without real inference flags, --demo also uses a scripted model. --vault-root enables read-only local Markdown search; it creates no index or cache. Safe mode is the default; Full Access requires the Settings disclaimer and exact typed acceptance.");
 }

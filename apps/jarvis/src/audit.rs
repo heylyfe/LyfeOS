@@ -32,6 +32,7 @@ pub struct AuditEvent {
     pub request_id: String,
     pub kind: AuditEventKind,
     pub tool: Option<String>,
+    pub app: String,
     pub outcome: AuditOutcome,
     pub detail: String,
 }
@@ -62,6 +63,19 @@ impl AuditLog {
         outcome: AuditOutcome,
         detail: impl Into<String>,
     ) {
+        let app = app_for_event(kind, tool.as_deref());
+        self.record_for_app(app, request_id, kind, tool, outcome, detail);
+    }
+
+    pub(crate) fn record_for_app(
+        &mut self,
+        app: impl Into<String>,
+        request_id: impl Into<String>,
+        kind: AuditEventKind,
+        tool: Option<String>,
+        outcome: AuditOutcome,
+        detail: impl Into<String>,
+    ) {
         let sequence = self.next_sequence;
         self.next_sequence = self.next_sequence.saturating_add(1);
         let timestamp_unix_ms = SystemTime::now()
@@ -69,12 +83,18 @@ impl AuditLog {
             .unwrap_or_default()
             .as_millis()
             .min(u64::MAX as u128) as u64;
+        let app = app.into();
         self.events.push_back(AuditEvent {
             sequence,
             timestamp_unix_ms,
             request_id: request_id.into(),
             kind,
             tool,
+            app: if app.trim().is_empty() {
+                "JARVIS".to_string()
+            } else {
+                app
+            },
             outcome,
             detail: detail.into(),
         });
@@ -102,6 +122,7 @@ impl AuditLog {
             .filter(|event| event.outcome != AuditOutcome::Pending)
             .filter_map(|event| {
                 let outcome = action_outcome(event.outcome);
+                let app = event.app.as_str();
                 match event.kind {
                     AuditEventKind::ToolExecution => {
                         let tool = event
@@ -109,25 +130,25 @@ impl AuditLog {
                             .as_deref()
                             .unwrap_or("unknown tool")
                             .replace('_', " ");
-                        Some(format!("{tool} {outcome}."))
+                        Some(format!("[{app}] {tool} {outcome}."))
                     }
                     AuditEventKind::PermissionDenied => {
-                        Some("An action was denied by safety policy.".to_string())
+                        Some(format!("[{app}] An action was denied by safety policy."))
                     }
-                    AuditEventKind::ConfirmationDenied => Some(
-                        "You declined the requested action; nothing was changed.".to_string(),
-                    ),
+                    AuditEventKind::ConfirmationDenied => Some(format!(
+                        "[{app}] You declined the requested action; nothing was changed."
+                    )),
                     AuditEventKind::MemoryChange => {
-                        Some(format!("Persistent memory update {outcome}."))
+                        Some(format!("[{app}] Persistent memory update {outcome}."))
                     }
                     AuditEventKind::ResourceChange => Some(format!(
-                        "Resource and model residency update {outcome}."
+                        "[{app}] Resource and model residency update {outcome}."
                     )),
                     AuditEventKind::ModelEscalation => {
-                        Some(format!("Specialist model handoff {outcome}."))
+                        Some(format!("[{app}] Specialist model handoff {outcome}."))
                     }
                     AuditEventKind::FullAccessChange => {
-                        Some(format!("Full Access {}: {outcome}.", event.detail))
+                        Some(format!("[{app}] Full Access {}: {outcome}.", event.detail))
                     }
                     AuditEventKind::Turn
                     | AuditEventKind::ConfirmationRequested
@@ -137,6 +158,29 @@ impl AuditLog {
             })
             .take(limit)
             .collect()
+    }
+}
+
+pub(crate) fn app_for_tool(tool: &str) -> &'static str {
+    match tool {
+        "search" => "Search",
+        "monitor" => "Monitor",
+        "file_metadata" | "create_folder" | "open_path" | "file_change" => "Explorer",
+        "vault_search" => "Notepad",
+        "settings_change" => "Settings",
+        "network_change" => "Network",
+        _ => "Unspecified",
+    }
+}
+
+fn app_for_event(kind: AuditEventKind, tool: Option<&str>) -> &'static str {
+    match kind {
+        AuditEventKind::ToolExecution
+        | AuditEventKind::PermissionDenied
+        | AuditEventKind::ConfirmationRequested
+        | AuditEventKind::ConfirmationApproved
+        | AuditEventKind::ConfirmationDenied => tool.map(app_for_tool).unwrap_or("JARVIS"),
+        _ => "JARVIS",
     }
 }
 

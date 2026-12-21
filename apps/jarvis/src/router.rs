@@ -48,6 +48,19 @@ impl DeterministicRouter {
                 arguments: json!({ "metric": metric }),
             });
         }
+        for prefix in ["ask my vault", "ask vault"] {
+            if lower == prefix {
+                return RouteDecision::Respond(
+                    "What should I search in your local Notepad vault?".to_string(),
+                );
+            }
+            if let Some(query) = strip_prefix(&input.text, &format!("{prefix} ")) {
+                return RouteDecision::Tool(ToolCall {
+                    tool: "vault_search".to_string(),
+                    arguments: json!({ "query": query, "limit": 5 }),
+                });
+            }
+        }
         for prefix in ["search for", "search", "find", "recherche", "rechercher", "cherche", "trouve"] {
             if lower == prefix {
                 return RouteDecision::Respond("What should I search for?".to_string());
@@ -152,10 +165,10 @@ fn is_blocked(lower: &str) -> bool {
 fn help_text(language: Language) -> &'static str {
     match language {
         Language::French => {
-            "Commandes : find <texte>, file info <chemin>, create folder <chemin>, open <chemin>, monitor cpu|memory|gpu. Les changements de fichiers, réglages ou réseau demandent un oui explicite. Dites « qu'as-tu fait » pour les 20 dernières actions."
+            "Commandes : ask my vault <texte>, find <texte>, file info <chemin>, create folder <chemin>, open <chemin>, monitor cpu|memory|gpu. Les changements de fichiers, réglages ou réseau demandent un oui explicite. Dites « qu'as-tu fait » pour les 20 dernières actions."
         }
         _ => {
-            "Commands: find <text>, file info <path>, create folder <path>, open <path>, monitor cpu|memory|gpu. File, settings and network changes require an explicit yes. Say 'what did you just do' for the last 20 actions."
+            "Commands: ask my vault <text>, find <text>, file info <path>, create folder <path>, open <path>, monitor cpu|memory|gpu. File, settings and network changes require an explicit yes. Say 'what did you just do' for the last 20 actions."
         }
     }
 }

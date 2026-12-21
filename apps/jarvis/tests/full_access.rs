@@ -512,9 +512,10 @@ fn actions_are_written_to_the_full_disk_log_and_last_twenty_view() {
     let disk = fs::read_to_string(&fixture.log).unwrap();
     assert!(disk.contains("Full Access enabled"));
     assert!(disk.contains("Created folder"));
+    assert!(disk.contains("\"app\":\"Explorer\""));
     assert_eq!(disk.lines().count(), 2);
     let recent = core.action_log();
-    assert!(recent.contains("Created folder"));
+    assert!(recent.contains("[Explorer] Created folder"));
     assert!(recent.contains("[undo available]"));
     assert_eq!(core.action_journal().recent().len(), 2);
 }
@@ -537,6 +538,8 @@ fn undo_last_action_removes_only_the_created_empty_folder() {
         core.action_journal().last().unwrap().kind,
         ActionLogKind::Undo
     );
+    assert_eq!(core.action_journal().last().unwrap().app, "Explorer");
+    assert!(core.action_log().contains("[Explorer] Undid action"));
     let again = core
         .handle_text("undo last action", &CancelToken::new())
         .unwrap();
