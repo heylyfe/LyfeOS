@@ -4,11 +4,13 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
 publish = false
-description = "Rust brain for an Echo-style desktop agent, no Python. Phase 1: control port, tasks, modes, safety gate."
+description = "Rust brain for an Echo-style desktop agent, no Python. Phase 2: control port, tasks, planners, safety gate."
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 getrandom = "0.3"
+ureq = { version = "=2.12.1", default-features = false, features = ["json", "tls"] }
 # Echo's own Rust brain crates (MIT), pinned to one audited commit.
 # https://github.com/deegolol/echo clients/brain/lines; the gate is vendored
 # in third_party/echo-gate (upstream misses one file at this commit).

@@ -1,0 +1,361 @@
+//! HTTP planners and their optional JSON configuration.
+//!
+//! The local planner is restricted to an HTTP endpoint on 127.0.0.1. The
+//! Mistral planner is opt-in and reads its credential only from
+//! `MISTRAL_API_KEY`; credentials are never included in errors or logs.
+
+use crate::{LinesPlanner, Planner};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::env;
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+pub const DEFAULT_LLAMA_URL: &str = "http://127.0.0.1:8080/v1/chat/completions";
+pub const DEFAULT_LLAMA_MODEL: &str = "LFM 3 1.7B";
+pub const DEFAULT_MISTRAL_MODEL: &str = "mistral-small-latest";
+pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
+const MISTRAL_URL: &str = "https://api.mistral.ai/v1/chat/completions";
+const MAX_CONFIG_BYTES: u64 = 16 * 1024;
+const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PlannerKind {
+    #[default]
+    Lines,
+    Local,
+    Mistral,
+}
+
+impl PlannerKind {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "lines" => Ok(Self::Lines),
+            "local" => Ok(Self::Local),
+            "mistral" => Ok(Self::Mistral),
+            _ => Err("planner must be one of: lines, local, mistral".into()),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Lines => "lines",
+            Self::Local => "local",
+            Self::Mistral => "mistral",
+        }
+    }
+}
+
+/// Settings accepted in `desktop-agent.json`. Unknown fields are rejected so
+/// a credential cannot accidentally be stored in this file.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PlannerConfig {
+    pub planner: PlannerKind,
+    pub llama_url: String,
+    pub llama_model: String,
+    pub mistral_model: String,
+    pub timeout_ms: u64,
+}
+
+impl Default for PlannerConfig {
+    fn default() -> Self {
+        Self {
+            planner: PlannerKind::Lines,
+            llama_url: DEFAULT_LLAMA_URL.into(),
+            llama_model: DEFAULT_LLAMA_MODEL.into(),
+            mistral_model: DEFAULT_MISTRAL_MODEL.into(),
+            timeout_ms: DEFAULT_TIMEOUT_MS,
+        }
+    }
+}
+
+impl PlannerConfig {
+    /// Load an optional JSON file, then apply `DESKTOP_AGENT_*` overrides.
+    /// An explicitly named file must exist; the default file may be absent.
+    pub fn load(path: Option<&Path>) -> Result<Self, String> {
+        let (path, required) = if let Some(path) = path {
+            (path.to_path_buf(), true)
+        } else if let Some(path) = env::var_os("DESKTOP_AGENT_CONFIG") {
+            (PathBuf::from(path), true)
+        } else if let Some(path) = default_config_path() {
+            (path, false)
+        } else {
+            (PathBuf::new(), false)
+        };
+
+        let mut config = if path.as_os_str().is_empty() {
+            Self::default()
+        } else {
+            match File::open(&path) {
+                Ok(file) => {
+                    let mut bytes = Vec::new();
+                    file.take(MAX_CONFIG_BYTES + 1)
+                        .read_to_end(&mut bytes)
+                        .map_err(|error| format!("{}: {error}", path.display()))?;
+                    if bytes.len() as u64 > MAX_CONFIG_BYTES {
+                        return Err(format!("{} is larger than 16 KiB", path.display()));
+                    }
+                    serde_json::from_slice(&bytes)
+                        .map_err(|error| format!("{}: invalid config: {error}", path.display()))?
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound && !required => {
+                    Self::default()
+                }
+                Err(error) => return Err(format!("{}: {error}", path.display())),
+            }
+        };
+        config.apply_env()?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    pub fn from_env() -> Result<Self, String> {
+        Self::load(None)
+    }
+
+    pub fn build(&self) -> Result<Box<dyn Planner>, String> {
+        self.validate()?;
+        let timeout = Duration::from_millis(self.timeout_ms);
+        match self.planner {
+            PlannerKind::Lines => Ok(Box::new(LinesPlanner)),
+            PlannerKind::Local => Ok(Box::new(LlamaServerPlanner::with_timeout(
+                &self.llama_url,
+                &self.llama_model,
+                timeout,
+            )?)),
+            PlannerKind::Mistral => Ok(Box::new(MistralPlanner::from_env_with_timeout(
+                &self.mistral_model,
+                timeout,
+            )?)),
+        }
+    }
+
+    fn apply_env(&mut self) -> Result<(), String> {
+        if let Ok(value) = env::var("DESKTOP_AGENT_PLANNER") {
+            self.planner = PlannerKind::parse(&value)?;
+        }
+        if let Ok(value) = env::var("DESKTOP_AGENT_LLAMA_URL") {
+            self.llama_url = value;
+        }
+        if let Ok(value) = env::var("DESKTOP_AGENT_LLAMA_MODEL") {
+            self.llama_model = value;
+        }
+        if let Ok(value) = env::var("DESKTOP_AGENT_MISTRAL_MODEL") {
+            self.mistral_model = value;
+        }
+        if let Ok(value) = env::var("DESKTOP_AGENT_TIMEOUT_MS") {
+            self.timeout_ms = value
+                .parse()
+                .map_err(|_| "DESKTOP_AGENT_TIMEOUT_MS must be a positive integer".to_string())?;
+        }
+        Ok(())
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if self.timeout_ms == 0 {
+            return Err("timeout_ms must be greater than zero".into());
+        }
+        match self.planner {
+            PlannerKind::Lines => {}
+            PlannerKind::Local => {
+                local_endpoint(&self.llama_url)?;
+                validate_model(&self.llama_model)?;
+            }
+            PlannerKind::Mistral => validate_model(&self.mistral_model)?,
+        }
+        Ok(())
+    }
+}
+
+pub fn default_config_path() -> Option<PathBuf> {
+    env::var_os("USERPROFILE")
+        .or_else(|| env::var_os("HOME"))
+        .map(|home| {
+            PathBuf::from(home)
+                .join(".freefall")
+                .join("desktop-agent.json")
+        })
+}
+
+#[derive(Clone, Debug)]
+pub struct LlamaServerPlanner {
+    endpoint: String,
+    model: String,
+    timeout: Duration,
+}
+
+impl LlamaServerPlanner {
+    pub fn new(url: &str, model: &str) -> Result<Self, String> {
+        Self::with_timeout(url, model, Duration::from_millis(DEFAULT_TIMEOUT_MS))
+    }
+
+    pub fn with_timeout(url: &str, model: &str, timeout: Duration) -> Result<Self, String> {
+        if timeout.is_zero() {
+            return Err("planner timeout must be greater than zero".into());
+        }
+        validate_model(model)?;
+        Ok(Self {
+            endpoint: local_endpoint(url)?,
+            model: model.trim().to_string(),
+            timeout,
+        })
+    }
+}
+
+impl Planner for LlamaServerPlanner {
+    fn plan(&mut self, task: &str) -> Result<String, String> {
+        chat_completion(&self.endpoint, &self.model, task, None, self.timeout)
+    }
+}
+
+/// Optional Mistral API planner. It has no credential-bearing `Debug` output.
+pub struct MistralPlanner {
+    model: String,
+    api_key: String,
+    timeout: Duration,
+}
+
+impl MistralPlanner {
+    pub fn from_env(model: &str) -> Result<Self, String> {
+        Self::from_env_with_timeout(model, Duration::from_millis(DEFAULT_TIMEOUT_MS))
+    }
+
+    pub(crate) fn from_env_with_timeout(model: &str, timeout: Duration) -> Result<Self, String> {
+        if timeout.is_zero() {
+            return Err("planner timeout must be greater than zero".into());
+        }
+        validate_model(model)?;
+        let api_key = env::var("MISTRAL_API_KEY")
+            .map_err(|_| "MISTRAL_API_KEY is required for the mistral planner".to_string())?;
+        if api_key.trim().is_empty()
+            || api_key.trim() != api_key
+            || api_key.chars().any(|c| matches!(c, '\r' | '\n'))
+        {
+            return Err("MISTRAL_API_KEY must be a non-empty single-line value".into());
+        }
+        Ok(Self {
+            model: model.trim().to_string(),
+            api_key,
+            timeout,
+        })
+    }
+}
+
+impl Planner for MistralPlanner {
+    fn plan(&mut self, task: &str) -> Result<String, String> {
+        chat_completion(
+            MISTRAL_URL,
+            &self.model,
+            task,
+            Some(&self.api_key),
+            self.timeout,
+        )
+    }
+}
+
+fn validate_model(model: &str) -> Result<(), String> {
+    if model.trim().is_empty() {
+        Err("planner model must not be empty".into())
+    } else {
+        Ok(())
+    }
+}
+
+fn local_endpoint(url: &str) -> Result<String, String> {
+    let url = url.trim().trim_end_matches('/');
+    let rest = url
+        .strip_prefix("http://")
+        .ok_or_else(|| "local planner URL must use http://127.0.0.1".to_string())?;
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let port = authority
+        .strip_prefix("127.0.0.1")
+        .ok_or_else(|| "local planner URL must use 127.0.0.1 only".to_string())?;
+    if !port.is_empty() {
+        let port = port
+            .strip_prefix(':')
+            .ok_or_else(|| "local planner URL must use 127.0.0.1 only".to_string())?;
+        if port.is_empty() || port.parse::<u16>().ok().filter(|port| *port != 0).is_none() {
+            return Err("local planner URL has an invalid port".into());
+        }
+    }
+    if path.contains('?') || path.contains('#') {
+        return Err("local planner URL must not contain a query or fragment".into());
+    }
+    let endpoint = match path.trim_end_matches('/') {
+        "" => "v1/chat/completions",
+        "v1/chat/completions" => "v1/chat/completions",
+        _ => {
+            return Err("local planner URL must be the server base or /v1/chat/completions".into())
+        }
+    };
+    Ok(format!("http://{authority}/{endpoint}"))
+}
+
+fn chat_completion(
+    endpoint: &str,
+    model: &str,
+    task: &str,
+    api_key: Option<&str>,
+    timeout: Duration,
+) -> Result<String, String> {
+    let agent = ureq::AgentBuilder::new()
+        .redirects(0)
+        .timeout_connect(timeout)
+        .timeout_read(timeout)
+        .timeout_write(timeout)
+        .timeout(timeout)
+        .build();
+    let body = json!({
+        "model": model,
+        "messages": [
+            {"role": "system", "content": crate::prompt::SYSTEM_PROMPT},
+            {"role": "user", "content": crate::prompt::context(task)},
+        ],
+        "temperature": 0,
+        "max_tokens": 600,
+        "stream": false,
+    });
+    let mut request = agent
+        .post(endpoint)
+        .set("Accept", "application/json")
+        .timeout(timeout);
+    if let Some(key) = api_key {
+        let authorization = format!("Bearer {key}");
+        request = request.set("Authorization", &authorization);
+    }
+    let response = request.send_json(&body).map_err(request_error)?;
+    if response.status() != 200 {
+        return Err(format!("planner HTTP status {}", response.status()));
+    }
+    let mut bytes = Vec::new();
+    response
+        .into_reader()
+        .take(MAX_RESPONSE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "planner response read failed or timed out".to_string())?;
+    if bytes.len() as u64 > MAX_RESPONSE_BYTES {
+        return Err("planner response is larger than 1 MiB".into());
+    }
+    let value: Value = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("planner returned bad JSON: {error}"))?;
+    value
+        .pointer("/choices/0/message/content")
+        .and_then(Value::as_str)
+        .filter(|content| !content.trim().is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| "planner response is missing choices[0].message.content".into())
+}
+
+fn request_error(error: ureq::Error) -> String {
+    match error {
+        ureq::Error::Status(status, _) => format!("planner HTTP status {status}"),
+        ureq::Error::Transport(transport) => match transport.kind() {
+            ureq::ErrorKind::Io => "planner request failed or timed out".into(),
+            kind => format!("planner request failed: {kind}"),
+        },
+    }
+}

@@ -36,7 +36,7 @@ fn run_task_then_status_like_echo() {
 }
 
 #[test]
-fn plain_language_needs_input_until_phase_2() {
+fn plain_language_needs_input_with_lines_planner() {
     let r = brain().handle(&json!({"op": "run_task", "text": "show me my unread mail"}));
     assert_eq!(r["value"]["outcome"], "needs_input");
 }

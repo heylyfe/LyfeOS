@@ -1,16 +1,20 @@
-//! Desktop Agent brain, phase 1 of the Rust port of Echo
+//! Desktop Agent brain, phase 2 of the Rust port of Echo
 //! (https://github.com/deegolol/echo, MIT). See docs/desktop-agent/PLAN.md.
 //!
-//! Phase 1 is the part every caller talks to: Echo's control requests
-//! (`run_task`, `task_status`, `tasks`, `act`, `stop`, `set_mode`), the
-//! task list, the modes, and Echo's own Rust safety gate and command-line
-//! parser on every line. Nothing here touches the screen, mouse or
-//! keyboard yet: every line is checked and reported, never sent.
+//! Every caller talks to Echo's control requests (`run_task`, `task_status`,
+//! `tasks`, `act`, `stop`, `set_mode`), the task list, the modes, and Echo's
+//! own Rust safety gate and streaming command-line parser on every line.
+//! Nothing here touches the screen, mouse or keyboard yet: every line is
+//! checked and reported, never sent.
 
 pub mod control;
+pub mod planner;
+pub mod prompt;
+
+pub use planner::{LlamaServerPlanner, MistralPlanner, PlannerConfig, PlannerKind};
 
 use freefall_gate::{Action, Platform, Rules};
-use freefall_lines::{parse_line, Parsed};
+use freefall_lines::{parse_line, LineParser, Parsed};
 use serde_json::{json, Value};
 
 /// Echo's input modes. `Drive` exists so it can be refused by name.
@@ -42,16 +46,15 @@ impl Mode {
     }
 }
 
-/// Writes the command lines for a task. Phase 2 adds a local llama-server
-/// planner (LFM 3) and optional cloud planners; phase 1 ships
-/// [`LinesPlanner`] and test fakes.
+/// Produces an untrusted planner reply for a task. [`Brain`] always sends the
+/// reply through [`LineParser`] and the safety gate before reporting it.
 pub trait Planner: Send {
-    /// Lines in Echo's grammar (`click 10 20`, `type "hi"`, `press ctrl+t`),
-    /// or Err with a question for the user.
+    /// Reply text in Echo's grammar (`click 10 20`, `type "hi"`, `press ctrl+t`),
+    /// or Err with a question for the user. This is not an approval to act.
     fn plan(&mut self, task: &str) -> Result<String, String>;
 }
 
-/// Phase 1 planner: the task text is already command lines. Anything else
+/// The default planner: the task text is already command lines. Anything else
 /// ends on a plain question, so a caller never mistakes it for done.
 pub struct LinesPlanner;
 
@@ -66,7 +69,7 @@ impl Planner for LinesPlanner {
         if any {
             Ok(task.to_string())
         } else {
-            Err("No planner yet (phase 2): give command lines such as `press ctrl+t`.".into())
+            Err("Lines planner expects command lines such as `press ctrl+t`; select `local` or `mistral` in config for plain language.".into())
         }
     }
 }
@@ -80,45 +83,52 @@ pub struct Checked {
     pub reason: String,
 }
 
-/// Parse and gate every line, as Echo's brain does before acting.
+/// Parse a complete reply with Echo's streaming parser and gate every line.
+/// Prose and code fences are not commands; rejected lines remain visible.
 pub fn check_lines(lines: &str) -> Vec<Checked> {
+    let mut parser = LineParser::new(None, None, "pixels", None, true)
+        .expect("pixels is a valid coordinate space");
+    let mut parsed = parser.feed(lines);
+    parsed.extend(parser.flush());
     let rules = Rules::new(Platform::Windows);
-    let mut out = Vec::new();
-    for (i, raw) in lines.lines().enumerate() {
-        match parse_line(raw, None, None, i as i64, None, true) {
-            None => {}
-            Some(Parsed::Rejected(r)) => out.push(Checked {
-                line: r.raw,
-                verdict: "rejected",
-                reason: r.reason,
-            }),
-            Some(Parsed::Command(c)) => {
-                let a = |k: &str| c.args.get(k);
-                let gate = freefall_gate::Command {
-                    verb: c.verb.clone(),
-                    text: a("text").and_then(Value::as_str).map(str::to_string),
-                    keys: a("keys").and_then(Value::as_array).map(|v| {
-                        v.iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_string)
-                            .collect()
-                    }),
-                    key: a("key").and_then(Value::as_str).map(str::to_string),
-                    modifier: a("modifier").and_then(Value::as_bool),
-                };
-                let (verdict, reason) = match rules.rule_check(&gate, &[]) {
-                    Some(v) => (v.action, v.reason),
-                    None => (Action::Allow, String::new()),
-                };
-                out.push(Checked {
-                    line: c.as_written().to_string(),
-                    verdict: verdict.as_str(),
-                    reason,
-                });
-            }
+    parsed
+        .into_iter()
+        .filter_map(|parsed| check_parsed(parsed, &rules))
+        .collect()
+}
+
+fn check_parsed(parsed: Parsed, rules: &Rules) -> Option<Checked> {
+    match parsed {
+        Parsed::Rejected(r) => Some(Checked {
+            line: r.raw,
+            verdict: "rejected",
+            reason: r.reason,
+        }),
+        Parsed::Command(c) => {
+            let a = |k: &str| c.args.get(k);
+            let gate = freefall_gate::Command {
+                verb: c.verb.clone(),
+                text: a("text").and_then(Value::as_str).map(str::to_string),
+                keys: a("keys").and_then(Value::as_array).map(|v| {
+                    v.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                }),
+                key: a("key").and_then(Value::as_str).map(str::to_string),
+                modifier: a("modifier").and_then(Value::as_bool),
+            };
+            let (verdict, reason) = match rules.rule_check(&gate, &[]) {
+                Some(v) => (v.action, v.reason),
+                None => (Action::Allow, String::new()),
+            };
+            Some(Checked {
+                line: c.as_written().to_string(),
+                verdict: verdict.as_str(),
+                reason,
+            })
         }
     }
-    out
 }
 
 struct Task {
@@ -201,7 +211,15 @@ impl Brain {
                         task.asked = true;
                     }
                     Ok(lines) => {
-                        for c in check_lines(&lines) {
+                        let checked = check_lines(&lines);
+                        if checked.is_empty() {
+                            task.asked = true;
+                            task.notes.push("planner returned no command lines".into());
+                        }
+                        for c in checked {
+                            if c.verdict != "allow" {
+                                task.asked = true;
+                            }
                             task.notes.push(note(&c, mode));
                         }
                     }
@@ -250,7 +268,7 @@ impl Brain {
                 self.mode = self.mode_for(Some(s("mode").ok_or("set_mode needs mode")?))?;
                 Ok(json!({ "mode": self.mode.as_str() }))
             }
-            "observe" | "decide" => Err("not in phase 1: no screen capture yet".into()),
+            "observe" | "decide" => Err("not in phase 2: no screen capture yet".into()),
             other => Err(format!("unknown op {other:?}")),
         }
     }
@@ -258,7 +276,7 @@ impl Brain {
 
 fn note(c: &Checked, mode: Mode) -> String {
     let what = match c.verdict {
-        "allow" => format!("would {} ({}, not sent in phase 1)", c.line, mode.as_str()),
+        "allow" => format!("would {} ({}, not sent in phase 2)", c.line, mode.as_str()),
         "confirm" => format!("needs your OK: {} ({})", c.line, c.reason),
         "deny" => format!("blocked: {} ({})", c.line, c.reason),
         _ => format!("not a command: {} ({})", c.line, c.reason),
