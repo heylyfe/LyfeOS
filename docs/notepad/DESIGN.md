@@ -1,8 +1,8 @@
 # Notepad design
 
 Status: headless core complete and tested on Linux; thin Win32 shell
-compile-checked only. **Nothing in this document claims Windows behavior was
-run or measured.** See `OWNER-TEST.md` for physical validation.
+compile-checked only. **Nothing ran on Windows.** No Windows behavior or
+performance is claimed. See `OWNER-TEST.md` for physical validation.
 
 ## 1. Framework decision
 
@@ -85,8 +85,9 @@ measures them on the target PC.
 | Daily note | `Daily/YYYY-MM-DD.md`; from `Templates/Daily.md` when present (`{{date}}`, `{{yesterday}}`, `{{tomorrow}}`, `{{time}}` UTC), else `# <date>` skeleton; existing file opened, never overwritten | dates are UTC (documented; local-time daily notes are a follow-up) |
 | Templates / attachments | `Templates/*.md`; attachments copied into `Attachments/` on explicit attach, `-2`, `-3`… on collision, source never modified | embed link `![[name]]` returned |
 | Full-text search | inverted index, lowercased alphanumeric terms, AND semantics, ranked by hit count; ≤ 64 positions per term per note; incremental on write, rebuildable | snippets ~60 chars around first hit |
-| Quick switcher | subsequence fuzzy with consecutive/boundary bonuses, title weighted over path | Ctrl+O is a front-end binding; core exposes `quick_switch` |
-| Graph | nodes = notes, links = resolved outgoing wikilinks (embeds excluded, self-links excluded, deduped); `graph_list` renders the interim list view | graph view UI beyond the list is follow-up |
+| Quick switcher | subsequence fuzzy with consecutive/boundary bonuses, title weighted over path; `QuickPick::is_inbox` marks PR #86's `Inbox/` results; CLI quick refreshes Inbox first | Ctrl+O remains a front-end binding; core exposes `quick_switch` and `refresh_inbox` |
+| Graph | nodes = notes, links = resolved outgoing wikilinks (embeds excluded, self-links excluded, deduped); deterministic circular layout with bounds and pointer hit-testing over the same model | Ctrl+G opens the default vault if needed and shows the Win32 graph; click opens through `App::open_vault_note`; Escape closes; `graph_list` remains available |
+| Clipboard images | PNG bytes with validated signature/IHDR dimensions, or uncompressed 24/32-bit BI_RGB DIB converted to BMP | ≤16 MiB, ≤4096 per axis, ≤1,048,576 pixels; unique `Attachments/clipboard.png` or `.bmp`; relative Markdown link inserted at the caret; active file must be inside the open vault |
 | Watcher | `poll_external_changes` compares disk vs index (len + mtime, then content hash); Added/Deleted update the index (cache only); Modified is reported | with local unsaved edits → `conflict_copy` writes `name (conflict <UTC stamp>).md` (unique suffix on repeat) and accepts the external version; original never overwritten |
 | Markdown preview | line-based block parser: front-matter, headings, paragraphs, lists, tasks, fenced code (highlighted per theme), tables, thematic breaks; inline: code, bold, italic, wikilinks, tags | documented subset, not CommonMark |
 | Hooks | `hooks::NoteAssistant` (search + append via the vault's atomic write path) and `hooks::VaultIndexConsumer` (index entries) | no dependency on JARVIS/Search code; those apps are untouched |
@@ -97,11 +98,11 @@ measures them on the target PC.
 - **Never silent.** Encoding/line-ending changes need an explicit API call;
   unmappable characters fail the save; decode errors are errors; corrupt
   session/index files are errors or rebuilds, never silent data loss.
-- **Never clobber.** Atomic writes everywhere; rename verifies the world still
-  matches its preview; external edits produce conflict copies; `create_note`
-  refuses to overwrite; `write_note` refuses missing files; renames refuse
-  existing targets; path validation blocks vault escapes (`..`, absolute,
-  drive paths).
+- **Never clobber.** Existing-file saves use atomic replacement; rename verifies
+  the world still matches its preview; external edits produce conflict copies;
+  image attachments use filesystem create-new writes; `create_note` refuses
+  to overwrite; `write_note` refuses missing files; renames refuse existing targets; path
+  validation blocks vault escapes (`..`, absolute, drive paths).
 - **Reversible.** All state lives in the data dir and the vault folder;
   deleting `%APPDATA%\LyfeOS\Notepad` removes every trace. No registry, no
   services, no autostart, no default-app changes.
@@ -111,11 +112,13 @@ measures them on the target PC.
 
 ## 5. Testing evidence (Linux x86_64, Rust 1.100.1)
 
-- `cargo fmt --all -- --check` — clean.
+- `cargo fmt -- --check` — clean for the Notepad package. (`--all` also checks
+  the unrelated `design-tokens` path crate, whose pre-existing formatting is
+  outside this PR.)
 - `cargo clippy --locked --all-targets -- -D warnings` — clean (Linux).
 - `cargo clippy --locked --all-targets --target x86_64-pc-windows-msvc -- -D warnings` — clean (**cross-check from Linux; compile only**).
 - `cargo check --locked --all-targets --target x86_64-pc-windows-msvc` — clean (**cross-check; not a Windows build**).
-- `cargo test --locked --all-targets` — **150 tests, 0 failures**, including
+- `cargo test --locked --all-targets` — **164 tests, 0 failures**, including
   property tests (random edit sequences vs a reference model; random
   undo/redo vs a linear history model; encoding round trips over random bytes
   and random Unicode text; streaming decoder at every split point) and
@@ -125,13 +128,24 @@ measures them on the target PC.
 Test files: `tests/buffer.rs` (15), `tests/encoding.rs` (20), `tests/undo.rs`
 (10), `tests/find.rs` (15), `tests/save.rs` (12), `tests/editor.rs` (15),
 `tests/wikilink.rs` (14), `tests/vault_index.rs` (19), `tests/conflicts.rs`
-(8), `tests/markdown.rs` (11), `tests/hooks.rs` (4), `tests/cli.rs` (7).
+(8), `tests/markdown.rs` (11), `tests/hooks.rs` (4), `tests/cli.rs` (7),
+`tests/graph_view.rs` (6), `tests/clipboard_image.rs` (6), `tests/inbox.rs` (2).
+Clipboard's full Linux suite also passes **57 tests**, including PR #86 image
+export, PNG pixel round trips, attachment collisions, and excluded images.
 
 ## 6. Known limitations (honest list)
 
-- The Win32 shell is **compile-checked only**; no window was shown, no
-  keystroke was sent, no Narrator/DPI/IME pass was run. It is a viewer +
-  status + save shell, not the final editor UI (framework pick pending).
+- The Win32 shell and graph window are **compile-checked only**; no window was
+  shown, no keystroke or mouse click was sent, no clipboard was read, and no
+  Narrator/DPI/IME pass was run. It is a viewer + status + save shell, not the
+  final editor UI (framework pick pending). **Nothing ran on Windows.**
+- Graph layout is deterministic and circular, not a force-directed simulation.
+  The interactive Ctrl+O quick-switcher window is still not implemented; the
+  tested core API and CLI expose Inbox-aware quick switching.
+- Clipboard PNG validation checks the signature, IHDR and dimensions, not every
+  chunk/CRC. Only uncompressed 24/32-bit BI_RGB DIB is converted; bitmap-only,
+  paletted/compressed DIB and other formats fail explicitly. Physical clipboard
+  interoperability and Markdown renderer BMP support need owner validation.
 - All performance numbers are Linux; Windows numbers are unmeasured.
 - Highlighting is per visual line; multi-line comments/strings highlight per
   line.

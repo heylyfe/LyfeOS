@@ -234,8 +234,15 @@ fn vault_command(args: &[String]) -> Result<(), String> {
         }
         "quick" => {
             let query = rest.get(1).ok_or("quick: missing query")?;
+            vault.refresh_inbox().map_err(|e| e.to_string())?;
             for pick in vault.quick_switch(query) {
-                println!("{} ({}) [{}]", pick.title, pick.rel_path, pick.score);
+                println!(
+                    "{} ({}) [{}]{}",
+                    pick.title,
+                    pick.rel_path,
+                    pick.score,
+                    if pick.is_inbox { " [Inbox]" } else { "" }
+                );
             }
         }
         "backlinks" => {

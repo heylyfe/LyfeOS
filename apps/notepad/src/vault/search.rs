@@ -8,6 +8,8 @@ pub struct QuickPick {
     pub rel_path: String,
     pub title: String,
     pub score: i64,
+    #[serde(default)]
+    pub is_inbox: bool,
 }
 
 /// A full-text search hit.
@@ -77,6 +79,7 @@ pub fn rank_quick_picks(
             (None, None) => continue,
         };
         picks.push(QuickPick {
+            is_inbox: super::inbox::is_inbox_path(&rel_path),
             rel_path,
             title,
             score,

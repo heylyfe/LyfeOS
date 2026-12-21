@@ -16,8 +16,8 @@ cd D:\LyfeOS
 rustc --version
 git status --short
 git fetch origin
-git checkout vibe/clipboard-notepad-vault-64f74d
-git pull --ff-only origin vibe/clipboard-notepad-vault-64f74d
+git checkout vibe/notepad-followups-5b1843
+git pull --ff-only origin vibe/notepad-followups-5b1843
 ```
 
 Stop if the status output contains changes you need to preserve. Do not reset or
@@ -112,7 +112,43 @@ Documents folder is redirected, use `--folder` with that location instead.
 After inspection, delete only the specific test note printed by the command if
 you no longer want it; do not remove the whole Inbox.
 
-## 5. Verify an excluded legacy source is skipped
+## 5. Verify image export into Attachments
+
+Use a new disposable vault and history. Copy a disposable image from Paint or
+Snipping Tool, then run:
+
+```powershell
+$imageVault = Join-Path $test "Image Vault"
+$imageHistory = Join-Path $test "image-history.json"
+$imagePins = Join-Path $test "image-pins.json"
+& $clip --file $imageHistory --pins-file $imagePins capture --app Paint
+$imageOutput = & $clip --file $imageHistory --pins-file $imagePins send-to-notepad 1 --folder "$imageVault\Inbox" --title "Owner Image"
+$imageOutput
+$imageNote = ($imageOutput -replace "^created Notepad note ", "").Trim()
+Get-Content $imageNote -Raw
+Get-ChildItem "$imageVault\Attachments"
+$firstPng = Get-ChildItem "$imageVault\Attachments" | Select-Object -First 1
+$firstPngHash = (Get-FileHash $firstPng).Hash
+```
+
+Expected: entry `1` is an image, the command creates a UTC-dated note in
+`Image Vault\Inbox`, the note links to `../Attachments/…`, and a PNG exists in
+`Image Vault\Attachments`.
+
+Repeat the same export and compare:
+
+```powershell
+& $clip --file $imageHistory --pins-file $imagePins send-to-notepad 1 --folder "$imageVault\Inbox" --title "Owner Image"
+$firstPngHash -eq (Get-FileHash $firstPng).Hash
+@(Get-ChildItem "$imageVault\Inbox").Count
+@(Get-ChildItem "$imageVault\Attachments").Count
+```
+
+Expected: `True`, `2`, `2`. The second note and PNG have numeric suffixes and
+the first PNG is unchanged. Also try `--folder $imageVault` with an image:
+expected: a clear `Inbox`-folder error and no image file.
+
+## 6. Verify an excluded legacy source is skipped
 
 This uses ordinary fake text and only a disposable policy file. It temporarily
 allows then re-excludes KeePassXC so the selected history item predates the
@@ -134,7 +170,7 @@ Expected: the export reports `skipped: source application is excluded`, no note
 is created, and `Test-Path` returns `False`. No real password-manager copy is
 needed.
 
-## 6. Report actual Windows observations
+## 7. Report actual Windows observations
 
 Send the following with your results:
 
@@ -147,6 +183,7 @@ UTC date shown by PowerShell and the note filename:
 First/second paths and hash comparison:
 Default-folder result (if tested):
 Excluded-source output and Test-Path result:
+Image note/PNG paths, link, repeat counts, and hash comparison:
 Any errors or unexpected behavior:
 ```
 

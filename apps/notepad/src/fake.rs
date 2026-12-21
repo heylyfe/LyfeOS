@@ -206,6 +206,24 @@ impl FsBackend for FakeFs {
         Ok(())
     }
 
+    fn write_new(&self, path: &Path, data: &[u8]) -> io::Result<()> {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.files.contains_key(path) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "target exists",
+            ));
+        }
+        inner.clock += 1;
+        let clock = inner.clock;
+        inner.files.insert(path.to_path_buf(), data.to_vec());
+        inner.modified.insert(path.to_path_buf(), clock);
+        if let Some(parent) = path.parent() {
+            inner.dirs.insert(parent.to_path_buf());
+        }
+        Ok(())
+    }
+
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         let mut inner = self.inner.lock().unwrap();
         if let Some(f) = Self::take_failure(&mut inner, "rename", from) {

@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
-use crate::content::{validate_local_path, ClipboardContent, ContentError};
+use crate::content::{validate_local_path, ClipboardContent, ContentError, ImageContent};
 use crate::history::{ClipboardEntry, ExclusionReason, HistoryConfig};
 use crate::sensitivity;
 
@@ -23,10 +23,12 @@ pub enum NotepadOutcome {
 pub enum NotepadError {
     Content(ContentError),
     Json(serde_json::Error),
+    Image(image::ImageError),
     Io(std::io::Error),
     UnsupportedContent(&'static str),
     InvalidTitle,
     InvalidFolder,
+    InvalidImageFolder,
     InvalidTimestamp,
     TooManyCollisions,
     HomeNotFound,
@@ -37,6 +39,7 @@ impl Display for NotepadError {
         match self {
             Self::Content(error) => write!(formatter, "invalid history content: {error}"),
             Self::Json(error) => write!(formatter, "could not encode Notepad note: {error}"),
+            Self::Image(error) => write!(formatter, "could not encode Notepad image: {error}"),
             Self::Io(error) => write!(formatter, "could not write Notepad note: {error}"),
             Self::UnsupportedContent(kind) => write!(
                 formatter,
@@ -46,6 +49,10 @@ impl Display for NotepadError {
             Self::InvalidFolder => write!(
                 formatter,
                 "Notepad folder must be an absolute local path; UNC, device, and URL paths are not allowed"
+            ),
+            Self::InvalidImageFolder => write!(
+                formatter,
+                "image export requires an Inbox folder so the sibling vault Attachments folder can be used"
             ),
             Self::InvalidTimestamp => write!(formatter, "note timestamp is outside the supported range"),
             Self::TooManyCollisions => {
@@ -64,6 +71,7 @@ impl Error for NotepadError {
         match self {
             Self::Content(source) => Some(source),
             Self::Json(source) => Some(source),
+            Self::Image(source) => Some(source),
             Self::Io(source) => Some(source),
             _ => None,
         }
@@ -79,6 +87,12 @@ impl From<ContentError> for NotepadError {
 impl From<serde_json::Error> for NotepadError {
     fn from(error: serde_json::Error) -> Self {
         Self::Json(error)
+    }
+}
+
+impl From<image::ImageError> for NotepadError {
+    fn from(error: image::ImageError) -> Self {
+        Self::Image(error)
     }
 }
 
@@ -128,9 +142,35 @@ pub fn send_to_notepad_vault(
     validate_local_path(folder_text).map_err(|_| NotepadError::InvalidFolder)?;
     let title = note_title(entry, title)?;
     let date = utc_date(now_unix_ms)?;
-    let note = Zeroizing::new(render_note(entry, &title, &date)?);
+    if let ClipboardContent::Image(image) = &entry.content {
+        return send_image_to_notepad(entry, folder, &title, &date, image);
+    }
+    let note = Zeroizing::new(render_note(entry, &title, &date, None)?);
     fs::create_dir_all(folder)?;
     write_new_note(folder, &date, entry.id, &title, &note)
+}
+
+fn send_image_to_notepad(
+    entry: &ClipboardEntry,
+    folder: &Path,
+    title: &str,
+    date: &str,
+    image: &ImageContent,
+) -> Result<NotepadOutcome, NotepadError> {
+    let attachment = write_new_image(folder, date, entry.id, title, image)?;
+    let result = (|| {
+        let file_name = attachment
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(NotepadError::InvalidImageFolder)?;
+        let link = format!("../Attachments/{file_name}");
+        let note = Zeroizing::new(render_note(entry, title, date, Some(&link))?);
+        write_new_note(folder, date, entry.id, title, &note)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(attachment);
+    }
+    result
 }
 
 fn note_title(entry: &ClipboardEntry, title: Option<&str>) -> Result<String, NotepadError> {
@@ -178,7 +218,12 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (year, month, day)
 }
 
-fn render_note(entry: &ClipboardEntry, title: &str, date: &str) -> Result<String, NotepadError> {
+fn render_note(
+    entry: &ClipboardEntry,
+    title: &str,
+    date: &str,
+    image_link: Option<&str>,
+) -> Result<String, NotepadError> {
     let mut note = String::from("---\n");
     push_json_field(&mut note, "title", title)?;
     push_json_field(&mut note, "date", date)?;
@@ -204,7 +249,8 @@ fn render_note(entry: &ClipboardEntry, title: &str, date: &str) -> Result<String
             note.push_str("\n```\n");
         }
         ClipboardContent::Image(_) => {
-            return Err(NotepadError::UnsupportedContent("image"));
+            let link = image_link.ok_or(NotepadError::UnsupportedContent("image"))?;
+            push_body(&mut note, &format!("![]({link})"));
         }
     }
     Ok(note)
@@ -225,6 +271,57 @@ fn push_body(note: &mut String, text: &str) {
     }
 }
 
+fn note_stem(date: &str, history_id: u64, title: &str) -> String {
+    format!("{date}-clipboard-{history_id}-{}", slugify(title))
+}
+
+fn write_new_image(
+    folder: &Path,
+    date: &str,
+    history_id: u64,
+    title: &str,
+    content: &ImageContent,
+) -> Result<PathBuf, NotepadError> {
+    if folder.file_name().and_then(|name| name.to_str()) != Some("Inbox") {
+        return Err(NotepadError::InvalidImageFolder);
+    }
+    let vault = folder.parent().ok_or(NotepadError::InvalidImageFolder)?;
+    let attachments = vault.join("Attachments");
+    let rgba = content.decoded_rgba()?;
+    let pixels = image::RgbaImage::from_raw(content.width, content.height, rgba)
+        .ok_or(ContentError::InvalidImage)?;
+    let image = image::DynamicImage::ImageRgba8(pixels);
+    fs::create_dir_all(folder)?;
+    fs::create_dir_all(&attachments)?;
+    let stem = note_stem(date, history_id, title);
+    for attempt in 0..MAX_NAME_ATTEMPTS {
+        let file_name = if attempt == 0 {
+            format!("{stem}.png")
+        } else {
+            format!("{stem}-{}.png", attempt + 1)
+        };
+        let path = attachments.join(file_name);
+        match create_new_file(&path) {
+            Ok(mut file) => {
+                let result = (|| -> Result<(), NotepadError> {
+                    image.write_to(&mut file, image::ImageFormat::Png)?;
+                    file.sync_all()?;
+                    Ok(())
+                })();
+                if let Err(error) = result {
+                    drop(file);
+                    let _ = fs::remove_file(&path);
+                    return Err(error);
+                }
+                return Ok(path);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(NotepadError::TooManyCollisions)
+}
+
 fn write_new_note(
     folder: &Path,
     date: &str,
@@ -232,7 +329,7 @@ fn write_new_note(
     title: &str,
     note: &str,
 ) -> Result<NotepadOutcome, NotepadError> {
-    let stem = format!("{date}-clipboard-{history_id}-{}", slugify(title));
+    let stem = note_stem(date, history_id, title);
     for attempt in 0..MAX_NAME_ATTEMPTS {
         let file_name = if attempt == 0 {
             format!("{stem}.md")
@@ -240,7 +337,7 @@ fn write_new_note(
             format!("{stem}-{}.md", attempt + 1)
         };
         let path = folder.join(file_name);
-        match create_note_file(&path) {
+        match create_new_file(&path) {
             Ok(mut file) => {
                 if let Err(error) = write_and_sync(&mut file, note) {
                     drop(file);
@@ -256,7 +353,7 @@ fn write_new_note(
     Err(NotepadError::TooManyCollisions)
 }
 
-fn create_note_file(path: &Path) -> std::io::Result<fs::File> {
+fn create_new_file(path: &Path) -> std::io::Result<fs::File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]

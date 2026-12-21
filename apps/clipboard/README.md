@@ -100,9 +100,9 @@ Other commands include `exclude-app`, `allow-app`, `exclusions`, and `encrypt`. 
 - The default folder is `%USERPROFILE%\Documents\LyfeOS Notes\Inbox`. Use `--folder` when Documents is redirected or stored elsewhere.
 - Filenames use the current UTC date: `YYYY-MM-DD-clipboard-<id>-<slug>.md`. Repeat sends add `-2`, `-3`, and so on. Files are opened with `create_new`, so an existing file is never overwritten.
 - Notes contain YAML-style frontmatter with the title, export date, history ID, capture timestamp, optional source app, and content kind. Text is preserved as Markdown; rich text uses its plain-text fallback and says that RTF formatting is not preserved; file lists are fenced JSON metadata and are never opened.
-- Images are rejected with a clear unsupported-content error rather than silently losing image data.
+- Images export as uniquely named PNG files in the sibling vault `Attachments/` folder, with a `../Attachments/…` Markdown link in the note. Image export requires the destination folder to be named `Inbox` (the default); other custom folders remain valid for text, rich text, and file lists. Existing images and notes are never overwritten.
 - Excluded source apps and sensitive-looking content are skipped before the destination folder is created. This re-check also protects legacy history whose policy has since changed. There is no sensitive-export override.
-- Folder arguments must be absolute local paths; relative, UNC, device, and URL paths are rejected. Unix notes use mode `0600`; Windows notes inherit the per-user ACL.
+- Folder arguments must be absolute local paths; relative, UNC, device, and URL paths are rejected. Unix notes and images use mode `0600`; Windows files inherit the per-user ACL.
 
 See the [owner PC runbook](../../docs/OWNER-PC-CLIPBOARD-NOTEPAD.md) for manual Windows checks. **Nothing ran on Windows in the agent sandbox.**
 
@@ -110,7 +110,7 @@ See the [owner PC runbook](../../docs/OWNER-PC-CLIPBOARD-NOTEPAD.md) for manual 
 
 ```sh
 cd apps/clipboard
-cargo fmt --all -- --check
+cargo fmt -- --check
 cargo test --locked --all-targets
 cargo clippy --locked --all-targets -- -D warnings
 cargo build --locked
@@ -119,7 +119,7 @@ cargo check --locked --all-targets --target x86_64-pc-windows-msvc
 cargo clippy --locked --all-targets --target x86_64-pc-windows-msvc -- -D warnings
 ```
 
-Use `python3 tools/check_licenses.py --write` only when intentional dependency changes require regenerating the license report. The crate declares Rust 1.85; current verification used Rust 1.100.1.
+Use `python3 tools/check_licenses.py --write` only when intentional dependency changes require regenerating the license report. The crate declares Rust 1.85; current verification used Rust 1.100.1. Latest Linux run: **57 tests passed**, fmt and Clippy clean. **Nothing ran on Windows.**
 
 ## Storage and security limits
 

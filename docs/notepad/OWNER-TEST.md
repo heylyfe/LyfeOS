@@ -3,7 +3,7 @@
 Purpose: physically validate on Windows 11 what CI and this repo cannot —
 the Win32 shell actually running, crash recovery, encoding round trips,
 vault link rename, and external-edit conflicts. Everything is user-level and
-reversible. **Do these on Marie's PC, not in a VM.**
+reversible. **Nothing ran on Windows. Do these on Marie's PC, not in a VM.**
 
 Preparation (once, from the PR branch):
 
@@ -11,13 +11,17 @@ Preparation (once, from the PR branch):
 cd LyfeOS\apps\notepad
 cargo build --release --locked
 # the binary is at ..\..\target\release\notepad.exe (or apps\notepad\target\release\notepad.exe)
-cargo test --release --locked        # optional: run the 150 tests on Windows too
+cargo test --release --locked        # optional: run the 164 tests on Windows too
+cd ..\clipboard
+cargo build --release --locked
+cd ..\notepad
 ```
 
 Set a shortcut for the tests below:
 
 ```powershell
 $NP = (Resolve-Path ".\target\release\notepad.exe").Path
+$CLIP = (Resolve-Path "..\clipboard\target\release\clipboard.exe").Path
 ```
 
 All app state lives in `$env:APPDATA\LyfeOS\Notepad`. To reset everything
@@ -180,6 +184,101 @@ vault rebuild/search). Targets: cold open < 150 ms, keystroke < 16 ms.
 
 ---
 
+## Test 8 — Vault graph window and click-to-open
+
+```powershell
+$vault = "$env:USERPROFILE\Documents\LyfeOS Notes"
+New-Item -ItemType Directory -Force $vault | Out-Null
+Set-Content "$vault\Graph A.md" "# Graph A`n`n[[Graph B]]"
+Set-Content "$vault\Graph B.md" "# Graph B"
+& $NP "$vault\Graph A.md"
+```
+
+1. Press **Ctrl+G**. If no vault is open, this explicitly opens the default
+   vault above and shows the graph window.
+2. Confirm solid surfaces, visible nodes/edges, and labels. Resize the window;
+   nodes must remain inside the client area.
+3. Click **Graph B**. Expected: the main window opens `Graph B.md`.
+4. Press **Escape** in the graph window. Expected: only the graph closes.
+
+The layout and click path have Linux headless tests. **The actual window,
+painting, DPI, keyboard routing and mouse hit-testing have not run on
+Windows.**
+
+## Test 9 — Paste an image into a vault note without overwriting
+
+```powershell
+Set-Content "$vault\ImageTarget.md" "before`nafter"
+& $NP "$vault\ImageTarget.md"
+```
+
+1. Press **Ctrl+G**, then **Escape** to open the default vault explicitly and
+   return to the note.
+2. Copy a disposable image from Paint or Snipping Tool. In Notepad press
+   **Ctrl+V**, then **Ctrl+S**.
+3. Inspect:
+
+```powershell
+Get-ChildItem "$vault\Attachments"
+Get-Content "$vault\ImageTarget.md"
+```
+
+Expected: `Attachments/clipboard.png` or `clipboard.bmp` appears and the note
+contains a matching `![](Attachments/…)` link. Copy and paste the same image
+again. Expected: `clipboard-2.png` or `clipboard-2.bmp` and a second link; the
+first file's hash and first link remain unchanged. Try a file outside the
+vault: expected: a clear error and no attachment.
+
+Supported input is PNG or uncompressed 24/32-bit BI_RGB DIB. Bitmap-only,
+compressed/paletted DIB and other formats may show an explicit unsupported
+error. **No physical clipboard format or image paste ran on Windows.**
+
+## Test 10 — PR #86 Inbox export, image attachments, and quick switching
+
+Use a disposable history and the existing Clipboard command; do not use a
+second export command:
+
+```powershell
+$history = Join-Path $env:TEMP "LyfeOSNotepadFollowup-history.json"
+$pins = Join-Path $env:TEMP "LyfeOSNotepadFollowup-pins.json"
+"owner inbox body" | & $CLIP --file $history --pins-file $pins capture --stdin --app editor
+& $CLIP --file $history --pins-file $pins send-to-notepad 1 --folder "$vault\Inbox" --title "Owner Inbox"
+& $NP vault --root $vault quick "Owner Inbox"
+```
+
+Expected: a UTC-dated `Inbox/*-clipboard-1-owner-inbox.md` note is created and
+quick switching lists it with `[Inbox]`. Repeat the same `send-to-notepad`
+command. Expected: a `-2` note and no change to the first file.
+
+Copy a disposable image, capture it as history entry 2, and export it through
+the same command:
+
+```powershell
+& $CLIP --file $history --pins-file $pins capture --app Paint
+& $CLIP --file $history --pins-file $pins send-to-notepad 2 --folder "$vault\Inbox" --title "Owner Image"
+Get-ChildItem "$vault\Attachments"
+Get-ChildItem "$vault\Inbox" | Select-Object -Last 1 | Get-Content
+```
+
+Expected: a uniquely named PNG in the sibling `Attachments` folder and an
+Inbox note containing `![](../Attachments/…)`. Image export to a folder not
+named `Inbox` must fail clearly. Excluded sources must still be skipped before
+folder creation.
+
+Finally, edit the disposable Inbox note externally and refresh quick switching:
+
+```powershell
+$note = Get-ChildItem "$vault\Inbox\*-owner-inbox.md" | Select-Object -First 1
+Set-Content $note "# Owner Inbox`n`nchanged externally"
+& $NP vault --root $vault quick "Owner Inbox"
+& $NP vault --root $vault search "changed externally"
+```
+
+Expected: the external edit is indexed and searchable and is not clobbered.
+**Nothing in these Clipboard/Windows UI steps ran on Windows.**
+
+---
+
 ## Rollback
 
 Close Notepad, then:
@@ -189,5 +288,5 @@ Remove-Item -Recurse -Force "$env:APPDATA\LyfeOS\Notepad"   # session, autosave,
 Remove-Item -Recurse -Force "$env:USERPROFILE\Documents\LyfeOS Notes"  # only if you created it for testing
 ```
 
-The vault folder contains only plain `.md` files you created; the app never
-deletes anything there itself. Uninstall = delete the folder + the binary.
+The vault folder contains only plain Markdown and attachment files you created;
+the app never deletes anything there itself. Uninstall = delete the folder + the binary.

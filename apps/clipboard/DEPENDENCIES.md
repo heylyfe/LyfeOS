@@ -14,7 +14,7 @@ Any missing license or GPL/LGPL/AGPL/SSPL expression fails the check, including 
 | accesskit_consumer | 0.28.0 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc |
 | accesskit_windows | 0.27.0 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc |
 | accesskit_winit | 0.27.0 | transitive | Apache-2.0 | x86_64-pc-windows-msvc |
-| adler2 | 2.0.1 | transitive | 0BSD OR MIT OR Apache-2.0 | x86_64-pc-windows-msvc |
+| adler2 | 2.0.1 | transitive | 0BSD OR MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | aead | 0.5.2 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | ahash | 0.8.17 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | aho-corasick | 1.1.5 | transitive | Unlicense OR MIT | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
@@ -25,7 +25,7 @@ Any missing license or GPL/LGPL/AGPL/SSPL expression fails the check, including 
 | anstyle-wincon | 3.0.12 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc |
 | arboard | 3.7.0 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc |
 | argon2 | 0.5.3 | direct | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
-| autocfg | 1.5.2 | transitive | Apache-2.0 OR MIT | x86_64-pc-windows-msvc |
+| autocfg | 1.5.2 | transitive | Apache-2.0 OR MIT | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | base64 | 0.22.1 | direct | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | base64ct | 1.8.3 | transitive | Apache-2.0 OR MIT | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | bitflags | 2.13.2 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
@@ -33,7 +33,7 @@ Any missing license or GPL/LGPL/AGPL/SSPL expression fails the check, including 
 | block-buffer | 0.10.4 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | bytemuck | 1.25.2 | transitive | Zlib OR Apache-2.0 OR MIT | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | bytemuck_derive | 1.12.1 | transitive | Zlib OR Apache-2.0 OR MIT | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
-| byteorder-lite | 0.1.0 | transitive | Unlicense OR MIT | x86_64-pc-windows-msvc |
+| byteorder-lite | 0.1.0 | transitive | Unlicense OR MIT | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | cfg-if | 1.0.5 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | cfg_aliases | 0.2.2 | transitive | MIT | x86_64-pc-windows-msvc |
 | chacha20 | 0.9.1 | transitive | Apache-2.0 OR MIT | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
@@ -45,10 +45,10 @@ Any missing license or GPL/LGPL/AGPL/SSPL expression fails the check, including 
 | clap_lex | 1.1.2 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | clipboard-config | 0.1.0 | direct | MIT | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | clipboard-win | 5.5.0 | transitive | BSL-1.0 | x86_64-pc-windows-msvc |
-| color_quant | 1.1.0 | transitive | MIT | x86_64-pc-windows-msvc |
+| color_quant | 1.1.0 | transitive | MIT | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | colorchoice | 1.0.6 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | cpufeatures | 0.2.17 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
-| crc32fast | 1.5.6 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc |
+| crc32fast | 1.5.6 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | crossbeam-channel | 0.5.17 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc |
 | crossbeam-utils | 0.8.23 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc |
 | crypto-common | 0.1.7 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
@@ -68,15 +68,15 @@ Any missing license or GPL/LGPL/AGPL/SSPL expression fails the check, including 
 | errno | 0.3.15 | transitive | MIT OR Apache-2.0 | x86_64-unknown-linux-gnu |
 | error-code | 3.4.0 | transitive | BSL-1.0 | x86_64-pc-windows-msvc |
 | fastrand | 2.5.0 | transitive | Apache-2.0 OR MIT | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
-| fax | 0.2.7 | transitive | MIT | x86_64-pc-windows-msvc |
-| fdeflate | 0.3.7 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc |
-| flate2 | 1.1.11 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc |
+| fax | 0.2.7 | transitive | MIT | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
+| fdeflate | 0.3.7 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
+| flate2 | 1.1.11 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | foldhash | 0.1.5 | transitive | Zlib | x86_64-pc-windows-msvc |
 | form_urlencoded | 1.2.3 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc |
 | generic-array | 0.14.7 | transitive | MIT | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | getrandom | 0.2.17 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | getrandom | 0.4.4 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
-| gif | 0.14.2 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc |
+| gif | 0.14.2 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | gl_generator | 0.14.0 | transitive | Apache-2.0 | x86_64-pc-windows-msvc |
 | global-hotkey | 0.11.0 | direct | Apache-2.0 OR MIT | x86_64-pc-windows-msvc |
 | glow | 0.16.0 | transitive | MIT OR Apache-2.0 OR Zlib | x86_64-pc-windows-msvc |
@@ -84,7 +84,7 @@ Any missing license or GPL/LGPL/AGPL/SSPL expression fails the check, including 
 | glutin-winit | 0.5.0 | transitive | MIT | x86_64-pc-windows-msvc |
 | glutin_egl_sys | 0.7.1 | transitive | Apache-2.0 | x86_64-pc-windows-msvc |
 | glutin_wgl_sys | 0.6.1 | transitive | Apache-2.0 | x86_64-pc-windows-msvc |
-| half | 2.7.1 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc |
+| half | 2.7.1 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | hashbrown | 0.15.5 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc |
 | heck | 0.5.0 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | icu_collections | 2.4.0 | transitive | Unicode-3.0 | x86_64-pc-windows-msvc |
@@ -96,7 +96,7 @@ Any missing license or GPL/LGPL/AGPL/SSPL expression fails the check, including 
 | icu_provider | 2.4.0 | transitive | Unicode-3.0 | x86_64-pc-windows-msvc |
 | idna | 1.1.0 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc |
 | idna_adapter | 1.2.2 | transitive | Apache-2.0 OR MIT | x86_64-pc-windows-msvc |
-| image | 0.25.9 | direct | MIT OR Apache-2.0 | x86_64-pc-windows-msvc |
+| image | 0.25.9 | direct | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | inout | 0.1.4 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | is_terminal_polyfill | 1.70.2 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | itoa | 1.0.19 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
@@ -111,11 +111,11 @@ Any missing license or GPL/LGPL/AGPL/SSPL expression fails the check, including 
 | log | 0.4.35 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | memchr | 2.8.4 | transitive | Unlicense OR MIT | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | memoffset | 0.9.1 | transitive | MIT | x86_64-pc-windows-msvc |
-| miniz_oxide | 0.8.9 | transitive | MIT OR Zlib OR Apache-2.0 | x86_64-pc-windows-msvc |
-| miniz_oxide | 0.9.1 | transitive | MIT OR Zlib OR Apache-2.0 | x86_64-pc-windows-msvc |
-| moxcms | 0.7.11 | transitive | BSD-3-Clause OR Apache-2.0 | x86_64-pc-windows-msvc |
+| miniz_oxide | 0.8.9 | transitive | MIT OR Zlib OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
+| miniz_oxide | 0.9.1 | transitive | MIT OR Zlib OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
+| moxcms | 0.7.11 | transitive | BSD-3-Clause OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | nohash-hasher | 0.2.0 | transitive | Apache-2.0 OR MIT | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
-| num-traits | 0.2.19 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc |
+| num-traits | 0.2.19 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | once_cell | 1.21.4 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | once_cell_polyfill | 1.70.2 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc |
 | opaque-debug | 0.3.1 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
@@ -125,14 +125,14 @@ Any missing license or GPL/LGPL/AGPL/SSPL expression fails the check, including 
 | password-hash | 0.5.0 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | percent-encoding | 2.3.2 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc |
 | pin-project-lite | 0.2.19 | transitive | Apache-2.0 OR MIT | x86_64-pc-windows-msvc |
-| png | 0.18.1 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc |
+| png | 0.18.1 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | poly1305 | 0.8.0 | transitive | Apache-2.0 OR MIT | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | potential_utf | 0.1.6 | transitive | Unicode-3.0 | x86_64-pc-windows-msvc |
 | ppv-lite86 | 0.2.21 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | proc-macro2 | 1.0.107 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | profiling | 1.0.18 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
-| pxfm | 0.1.30 | transitive | BSD-3-Clause OR Apache-2.0 | x86_64-pc-windows-msvc |
-| quick-error | 2.0.1 | transitive | MIT/Apache-2.0 | x86_64-pc-windows-msvc |
+| pxfm | 0.1.30 | transitive | BSD-3-Clause OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
+| quick-error | 2.0.1 | transitive | MIT/Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | quote | 1.0.47 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | rand | 0.8.8 | direct | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | rand_chacha | 0.3.1 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
@@ -149,7 +149,7 @@ Any missing license or GPL/LGPL/AGPL/SSPL expression fails the check, including 
 | serde_core | 1.0.230 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | serde_derive | 1.0.230 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | serde_json | 1.0.157 | direct | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
-| simd-adler32 | 0.3.10 | transitive | MIT | x86_64-pc-windows-msvc |
+| simd-adler32 | 0.3.10 | transitive | MIT | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | smallvec | 1.16.7 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | smol_str | 0.2.2 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc |
 | stable_deref_trait | 1.2.1 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc |
@@ -162,7 +162,7 @@ Any missing license or GPL/LGPL/AGPL/SSPL expression fails the check, including 
 | tempfile | 3.27.0 | direct | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | thiserror | 2.0.21 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc |
 | thiserror-impl | 2.0.21 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc |
-| tiff | 0.10.3 | transitive | MIT | x86_64-pc-windows-msvc |
+| tiff | 0.10.3 | transitive | MIT | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | tinystr | 0.8.5 | transitive | Unicode-3.0 | x86_64-pc-windows-msvc |
 | tracing | 0.1.45 | transitive | MIT | x86_64-pc-windows-msvc |
 | tracing-attributes | 0.1.32 | transitive | MIT | x86_64-pc-windows-msvc |
@@ -179,7 +179,7 @@ Any missing license or GPL/LGPL/AGPL/SSPL expression fails the check, including 
 | version_check | 0.9.5 | transitive | MIT/Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | web-time | 1.1.0 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc |
 | webbrowser | 1.2.8 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc |
-| weezl | 0.1.12 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc |
+| weezl | 0.1.12 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | winapi | 0.3.9 | transitive | MIT/Apache-2.0 | x86_64-pc-windows-msvc |
 | windows | 0.61.3 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc |
 | windows-collections | 0.2.0 | transitive | MIT OR Apache-2.0 | x86_64-pc-windows-msvc |
@@ -213,9 +213,9 @@ Any missing license or GPL/LGPL/AGPL/SSPL expression fails the check, including 
 | zerotrie | 0.2.5 | transitive | Unicode-3.0 | x86_64-pc-windows-msvc |
 | zerovec | 0.11.9 | transitive | Unicode-3.0 | x86_64-pc-windows-msvc |
 | zerovec-derive | 0.11.7 | transitive | Unicode-3.0 | x86_64-pc-windows-msvc |
-| zlib-rs | 0.6.10 | transitive | Zlib | x86_64-pc-windows-msvc |
+| zlib-rs | 0.6.10 | transitive | Zlib | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
 | zmij | 1.0.23 | transitive | MIT | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
-| zune-core | 0.4.12 | transitive | MIT OR Apache-2.0 OR Zlib | x86_64-pc-windows-msvc |
-| zune-core | 0.5.5 | transitive | MIT OR Apache-2.0 OR Zlib | x86_64-pc-windows-msvc |
-| zune-jpeg | 0.4.21 | transitive | MIT OR Apache-2.0 OR Zlib | x86_64-pc-windows-msvc |
-| zune-jpeg | 0.5.17 | transitive | MIT OR Apache-2.0 OR Zlib | x86_64-pc-windows-msvc |
+| zune-core | 0.4.12 | transitive | MIT OR Apache-2.0 OR Zlib | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
+| zune-core | 0.5.5 | transitive | MIT OR Apache-2.0 OR Zlib | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
+| zune-jpeg | 0.4.21 | transitive | MIT OR Apache-2.0 OR Zlib | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |
+| zune-jpeg | 0.5.17 | transitive | MIT OR Apache-2.0 OR Zlib | x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu |

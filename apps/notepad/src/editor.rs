@@ -1230,6 +1230,59 @@ impl App {
         Ok(())
     }
 
+    pub fn open_vault_note(&mut self, rel_path: &str) -> Result<TabId, EditorError> {
+        crate::vault::validate_rel_path(rel_path)?;
+        let root = self
+            .vault
+            .as_ref()
+            .ok_or_else(|| EditorError::Message("no vault is open".to_string()))?
+            .root()
+            .to_path_buf();
+        let path = root.join(rel_path);
+        if !self.fs.is_file(&path) {
+            return Err(VaultError::NotFound(rel_path.to_string()).into());
+        }
+        self.open_file(&path)
+    }
+
+    pub fn paste_image(
+        &mut self,
+        image: &crate::clipboard::ClipboardImage,
+    ) -> Result<String, EditorError> {
+        let id = self
+            .active_tab_id()
+            .ok_or_else(|| EditorError::Message("no active note".to_string()))?;
+        let path = self.tab(id)?.path.clone().ok_or(EditorError::UnnamedTab)?;
+        let vault = self.vault.as_ref().ok_or_else(|| {
+            EditorError::Message("open a vault before pasting an image".to_string())
+        })?;
+        let rel_path = path
+            .strip_prefix(vault.root())
+            .map_err(|_| {
+                EditorError::Message("the active file is outside the open vault".to_string())
+            })?
+            .to_string_lossy()
+            .replace('\\', "/");
+        crate::vault::validate_rel_path(&rel_path)?;
+        let attachment = vault.attach_image(image)?;
+        let parent_depth = Path::new(&rel_path)
+            .parent()
+            .map(|parent| parent.components().count())
+            .unwrap_or(0);
+        let markdown = format!("![]({}{attachment})", "../".repeat(parent_depth));
+        if let Err(error) = self.insert_text(id, &markdown) {
+            return Err(EditorError::Message(format!(
+                "image was saved to {attachment}, but the link could not be inserted: {error}"
+            )));
+        }
+        Ok(markdown)
+    }
+
+    pub fn open_default_vault(&mut self) -> Result<(), EditorError> {
+        let root = self.config.default_vault.clone();
+        self.open_vault(&root)
+    }
+
     pub fn close_vault(&mut self) {
         self.vault = None;
     }
