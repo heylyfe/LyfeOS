@@ -81,7 +81,7 @@ No new third-party package family is introduced. The apps reuse the existing exa
 
 ## 9. Verification and owner steps
 
-Linux checks cover formatting, Clippy with warnings denied, core/app/Launcher tests, and Setup fragment validation. Current suites include 52 `daily-core` tests, 20 Launcher tests (19 with no default features), one CLI integration test per new app, 30 design-token tests, and 37 Setup tests. MSVC commands are compile/lint checks only. The full design-token crate retains its documented pre-existing `TokenSet::from_str` Clippy lint and formatting differences in four untouched files; the changed token files are rustfmt-clean, and MSVC Clippy passes when only that legacy lint is allowed.
+Linux checks cover formatting, Clippy with warnings denied, core/app/Launcher tests, and Setup fragment validation. Current suites include 69 `daily-core` tests with `notepad-inbox` enabled, 20 Launcher tests (19 with no default features), CLI integration suites for each app, 30 design-token tests, and 37 Setup tests. MSVC commands are compile/lint checks only. The full design-token crate retains its documented pre-existing `TokenSet::from_str` Clippy lint and formatting differences in four untouched files; the changed token files are rustfmt-clean, and MSVC Clippy passes when only that legacy lint is allowed.
 
 Manual PC procedures are separated per app:
 
