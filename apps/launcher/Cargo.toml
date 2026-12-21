@@ -20,7 +20,10 @@ default = ["search-adapter"]
 search-adapter = ["dep:search_core"]
 
 [dependencies]
+daily = { path = "../daily" }
 design-tokens = { path = "../../crates/design-tokens" }
+jarvis-core = { path = "../jarvis" }
+notifications-core = { path = "../notifications" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 setup-launcher = { path = "../setup/launcher" }

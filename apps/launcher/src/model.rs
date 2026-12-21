@@ -10,6 +10,10 @@ pub enum ItemKind {
     Folder,
     Workspace,
     Jarvis,
+    Calculator,
+    Timer,
+    Note,
+    Screenshot,
 }
 
 impl ItemKind {
@@ -21,6 +25,10 @@ impl ItemKind {
             Self::Folder => "Folder",
             Self::Workspace => "Workspaces",
             Self::Jarvis => "JARVIS",
+            Self::Calculator => "Calculator",
+            Self::Timer => "Timer",
+            Self::Note => "Sticky note",
+            Self::Screenshot => "Screenshot",
         }
     }
 }
@@ -29,12 +37,18 @@ impl ItemKind {
 #[serde(rename_all = "snake_case")]
 pub enum LaunchTarget {
     OpenPath(PathBuf),
+    Inline,
+    Timer { label: String, duration_ms: u64 },
+    Note { title: String, text: String },
+    AskJarvis(String),
+    JarvisConfirm { id: String, approve: bool },
 }
 
 impl LaunchTarget {
-    pub fn path(&self) -> &Path {
+    pub fn path(&self) -> Option<&Path> {
         match self {
-            Self::OpenPath(path) => path,
+            Self::OpenPath(path) => Some(path),
+            _ => None,
         }
     }
 }
@@ -69,8 +83,29 @@ impl Item {
         }
     }
 
+    pub fn inline(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        kind: ItemKind,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            subtitle: subtitle.into(),
+            kind,
+            target: LaunchTarget::Inline,
+            keywords: Vec::new(),
+        }
+    }
+
     pub fn with_keywords(mut self, keywords: Vec<String>) -> Self {
         self.keywords = keywords;
+        self
+    }
+
+    pub fn with_target(mut self, target: LaunchTarget) -> Self {
+        self.target = target;
         self
     }
 }

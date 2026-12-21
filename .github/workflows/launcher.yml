@@ -4,9 +4,16 @@ on:
   pull_request:
     paths:
       - "apps/launcher/**"
+      - "apps/daily/**"
+      - "apps/jarvis/**"
+      - "apps/notifications/**"
+      - "apps/resource-engine/**"
       - "apps/search/**"
+      - "apps/settings/**"
       - "apps/setup/launcher/**"
+      - "crates/clipboard-config/**"
       - "crates/design-tokens/**"
+      - "crates/screenshot-config/**"
       - "docs/launcher/**"
       - ".github/workflows/launcher.yml"
   workflow_dispatch:
@@ -43,3 +50,25 @@ jobs:
         run: cargo test --locked
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
+
+  msvc:
+    name: MSVC compile-check only
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/launcher
+    steps:
+      - name: Check out this ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add x86_64-pc-windows-msvc
+          rustc --version
+          cargo --version
+      - name: Compile check without running
+        run: cargo check --locked --all-targets --target x86_64-pc-windows-msvc

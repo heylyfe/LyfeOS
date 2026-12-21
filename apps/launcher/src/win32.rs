@@ -2,7 +2,8 @@
 
 use crate::config::Hotkey;
 use crate::icon::icon;
-use crate::{Config, Item, ItemKind, Launcher, RecentStore, SearchServiceAdapter};
+use crate::system::SystemActions;
+use crate::{Activation, Config, Item, ItemKind, Launcher, RecentStore, SearchServiceAdapter};
 use design_tokens::{Rgb, TokenSet};
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
@@ -22,13 +23,17 @@ use windows_sys::Win32::UI::WindowsAndMessaging as ui;
 const HOTKEY_ID: i32 = 1;
 const WM_SHOW: u32 = ui::WM_APP + 1;
 const CLASS_NAME: &str = "LyfeOS.Launcher.Window";
-const KINDS: [ItemKind; 6] = [
+const KINDS: [ItemKind; 10] = [
     ItemKind::WindowsApp,
     ItemKind::LyfeOsApp,
     ItemKind::File,
     ItemKind::Folder,
     ItemKind::Workspace,
     ItemKind::Jarvis,
+    ItemKind::Calculator,
+    ItemKind::Timer,
+    ItemKind::Note,
+    ItemKind::Screenshot,
 ];
 
 fn wide(text: &str) -> Vec<u16> {
@@ -182,7 +187,9 @@ fn run_inner(args: impl Iterator<Item = String>) -> Result<std::process::ExitCod
         .ok_or_else(|| "LOCALAPPDATA is not available".to_string())?;
     let recents = RecentStore::load(recents_path, config.recent_limit);
     let search = SearchServiceAdapter::new(&config);
-    let mut launcher = Launcher::new(search, install_root, recents, config);
+    let actions = SystemActions::new(config.clone());
+    let mut launcher =
+        Launcher::new(search, install_root, recents, config).with_actions(Box::new(actions));
     if options.clear_recents {
         launcher
             .clear_recents()
@@ -625,15 +632,62 @@ impl App {
         let Some(item) = self.items.get(index).cloned() else {
             return;
         };
+        self.activating = true;
+        match self.launcher.activate(&item, daily::time::system_now()) {
+            Ok(Activation::OpenPath(path)) => match self.open_path(&path) {
+                Ok(()) => {
+                    self.activating = false;
+                    let _ = self.launcher.record_activation(&item);
+                    self.previous = null_mut();
+                    self.hide(false);
+                }
+                Err(error) => self.show_error(format!("Could not open {}\n\n{error}", item.title)),
+            },
+            Ok(Activation::OpenDaily(path)) => match self.open_path(&path) {
+                Ok(()) => {
+                    self.activating = false;
+                    self.previous = null_mut();
+                    self.hide(false);
+                }
+                Err(error) => {
+                    self.activating = false;
+                    self.items = vec![Item::inline(
+                        "action:timer:created",
+                        "Timer created — open Daily manually",
+                        "Do not enter the same timer again; it was already saved",
+                        ItemKind::Timer,
+                    )];
+                    self.populate_list();
+                    self.show_message(
+                        "Timer created, but Daily did not open",
+                        &format!(
+                            "{error}\n\nThe timer was already saved. Open Daily from the app grid; do not retry the same timer."
+                        ),
+                    );
+                }
+            },
+            Ok(Activation::Results(items)) => {
+                let result = self.show_action_results(items);
+                self.activating = false;
+                if let Err(error) = result {
+                    self.show_error(error);
+                }
+            }
+            Ok(Activation::None) => {
+                self.activating = false;
+                unsafe {
+                    input::SetFocus(self.edit);
+                }
+            }
+            Err(error) => self.show_error(error),
+        }
+    }
+
+    fn open_path(&self, path: &std::path::Path) -> Result<(), String> {
         unsafe {
-            self.activating = true;
             let operation = wide("open");
-            let path = wide(&item.target.path().to_string_lossy());
-            let directory = item
-                .target
-                .path()
-                .parent()
-                .map(|parent| wide(&parent.to_string_lossy()));
+            let directory = path.parent().map(|parent| wide(&parent.to_string_lossy()));
+            let path = wide(&path.to_string_lossy());
             let result = shell::ShellExecuteW(
                 self.hwnd,
                 operation.as_ptr(),
@@ -646,25 +700,49 @@ impl App {
                 ui::SW_SHOWNORMAL,
             );
             if result as isize > 32 {
-                self.activating = false;
-                let _ = self.launcher.record_activation(&item);
-                self.previous = null_mut();
-                self.hide(false);
+                Ok(())
             } else {
-                let message = wide(&format!(
-                    "Could not open {}\n\nShellExecute returned {}.",
-                    item.title, result as isize
-                ));
-                let title = wide("Launcher");
-                ui::MessageBoxW(
-                    self.hwnd,
-                    message.as_ptr(),
-                    title.as_ptr(),
-                    ui::MB_OK | ui::MB_ICONERROR,
-                );
-                self.activating = false;
-                input::SetFocus(self.edit);
+                Err(format!("ShellExecute returned {}.", result as isize))
             }
+        }
+    }
+
+    fn show_action_results(&mut self, items: Vec<Item>) -> Result<(), String> {
+        unsafe {
+            self.suppress_change = true;
+            let empty = wide("");
+            ui::SetWindowTextW(self.edit, empty.as_ptr());
+            self.suppress_change = false;
+        }
+        self.items = items;
+        if self.mode != Some(ViewMode::Results) {
+            self.create_list(ViewMode::Results)?;
+        }
+        self.populate_list();
+        unsafe {
+            input::SetFocus(self.edit);
+        }
+        Ok(())
+    }
+
+    fn show_error(&mut self, error: String) {
+        self.show_message("Launcher", &error);
+        self.activating = false;
+    }
+
+    fn show_message(&mut self, title: &str, message: &str) {
+        unsafe {
+            self.activating = true;
+            let message = wide(message);
+            let title = wide(title);
+            ui::MessageBoxW(
+                self.hwnd,
+                message.as_ptr(),
+                title.as_ptr(),
+                ui::MB_OK | ui::MB_ICONERROR,
+            );
+            self.activating = false;
+            input::SetFocus(self.edit);
         }
     }
 

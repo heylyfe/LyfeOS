@@ -2,7 +2,9 @@ use launcher_core::catalog::installed_apps;
 use launcher_core::config::{Config, Hotkey, MOD_ALT, MOD_CONTROL, VK_SPACE};
 use launcher_core::fuzzy::score_item;
 use launcher_core::icon::icon;
-use launcher_core::{Item, ItemKind, Launcher, RankedItem, RecentStore, SearchProvider};
+use launcher_core::{
+    Item, ItemKind, LaunchTarget, Launcher, RankedItem, RecentStore, SearchProvider,
+};
 use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -107,6 +109,46 @@ fn config_is_bounded_and_unknown_fields_are_refused() {
 }
 
 #[test]
+fn jarvis_config_is_default_off_and_validates_roots() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("config.json");
+    let config = Config::load(&path).unwrap();
+    assert!(config.jarvis_allow_roots.is_empty());
+    assert!(!config.jarvis_enable_write);
+    assert!(!config.jarvis_enable_launch);
+
+    fs::write(&path, r#"{"jarvis_allow_roots":["relative"]}"#).unwrap();
+    assert!(Config::load(&path).is_err());
+    let roots = (0..17)
+        .map(|index| std::env::temp_dir().join(format!("launcher-root-{index}")))
+        .collect::<Vec<_>>();
+    fs::write(
+        &path,
+        serde_json::to_vec(&serde_json::json!({ "jarvis_allow_roots": roots })).unwrap(),
+    )
+    .unwrap();
+    assert!(Config::load(&path).is_err());
+
+    let root = std::env::temp_dir();
+    fs::write(
+        &path,
+        serde_json::to_vec(&serde_json::json!({
+            "jarvis_allow_roots": [root.join("b"), root.join("a"), root.join("a")],
+            "jarvis_enable_write": true,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let config = Config::load(&path).unwrap();
+    assert_eq!(
+        config.jarvis_allow_roots,
+        vec![root.join("a"), root.join("b")]
+    );
+    assert!(config.jarvis_enable_write);
+    assert!(!config.jarvis_enable_launch);
+}
+
+#[test]
 fn fuzzy_matching_supports_subsequences_keywords_and_exact_ranking() {
     let launcher = item("launcher", "Launcher", Path::new("launcher.exe"))
         .with_keywords(vec!["start".to_string(), "apps".to_string()]);
@@ -135,7 +177,10 @@ fn setup_discovery_uses_stable_launcher_and_classifies_special_apps() {
         .unwrap();
     assert_eq!(jarvis_item.title, "JARVIS");
     assert_eq!(jarvis_item.kind, ItemKind::Jarvis);
-    assert_eq!(jarvis_item.target.path(), jarvis.join("launch.exe"));
+    assert_eq!(
+        jarvis_item.target.path().map(Path::to_path_buf),
+        Some(jarvis.join("launch.exe"))
+    );
     assert!(items.iter().any(|item| item.kind == ItemKind::Workspace));
 
     write_setup_app(dir.path(), "jarvis", 'd');
@@ -148,8 +193,9 @@ fn setup_discovery_uses_stable_launcher_and_classifies_special_apps() {
             .find(|item| item.id == "lyfeos:jarvis")
             .unwrap()
             .target
-            .path(),
-        jarvis.join("launch.exe")
+            .path()
+            .map(Path::to_path_buf),
+        Some(jarvis.join("launch.exe"))
     );
 }
 
@@ -180,6 +226,32 @@ fn recents_are_persistent_bounded_and_deduplicated() {
     assert!(RecentStore::load(path.clone(), 2).items().is_empty());
     fs::write(&path, vec![b' '; 65_537]).unwrap();
     assert!(RecentStore::load(path, 2).items().is_empty());
+}
+
+#[test]
+fn recents_ignore_action_entries_when_loading() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("recents.json");
+    let visible = item("one", "One", Path::new("one.exe"));
+    let note = Item::inline("action:note:create", "Note", "Private", ItemKind::Note).with_target(
+        LaunchTarget::Note {
+            title: "Private".to_string(),
+            text: "do not load this text".to_string(),
+        },
+    );
+    let screenshot = item(
+        "action:screenshot",
+        "Screenshot",
+        Path::new("screenshot.exe"),
+    );
+    let bytes = serde_json::to_vec(&serde_json::json!({
+        "format": "launcher-recents-v1",
+        "items": [note, screenshot, visible.clone()],
+    }))
+    .unwrap();
+    fs::write(&path, bytes).unwrap();
+    let loaded = RecentStore::load(path, 8);
+    assert_eq!(loaded.items(), &[visible]);
 }
 
 #[test]
@@ -249,6 +321,10 @@ fn original_icons_are_sized_and_distinct() {
         ItemKind::Folder,
         ItemKind::Workspace,
         ItemKind::Jarvis,
+        ItemKind::Calculator,
+        ItemKind::Timer,
+        ItemKind::Note,
+        ItemKind::Screenshot,
     ];
     let icons: Vec<_> = kinds.into_iter().map(|kind| icon(kind, 32)).collect();
     for bitmap in &icons {

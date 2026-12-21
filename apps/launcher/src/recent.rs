@@ -1,4 +1,4 @@
-use crate::Item;
+use crate::{Item, LaunchTarget};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Read;
@@ -29,7 +29,7 @@ impl RecentStore {
             limit: limit.min(32),
             items: Vec::new(),
         };
-        for item in items.into_iter().take(store.limit) {
+        for item in items.into_iter().filter(recordable).take(store.limit) {
             if !store.items.iter().any(|existing| existing.id == item.id) {
                 store.items.push(item);
             }
@@ -42,7 +42,7 @@ impl RecentStore {
     }
 
     pub fn record(&mut self, item: &Item) -> std::io::Result<()> {
-        if self.limit == 0 {
+        if self.limit == 0 || !recordable(item) {
             return Ok(());
         }
         self.items.retain(|existing| existing.id != item.id);
@@ -66,6 +66,10 @@ impl RecentStore {
         })?;
         fs::write(&self.path, bytes)
     }
+}
+
+fn recordable(item: &Item) -> bool {
+    !item.id.starts_with("action:") && matches!(&item.target, LaunchTarget::OpenPath(_))
 }
 
 fn read_items(path: &Path) -> Option<Vec<Item>> {

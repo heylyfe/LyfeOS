@@ -25,6 +25,10 @@ pub fn icon(kind: ItemKind, size: u32) -> IconBitmap {
         ItemKind::Folder => color("butter"),
         ItemKind::Workspace => color("mint"),
         ItemKind::Jarvis => color("rose"),
+        ItemKind::Calculator => color("butter"),
+        ItemKind::Timer => color("sky"),
+        ItemKind::Note => color("lavender"),
+        ItemKind::Screenshot => color("mint"),
     };
     let mut bitmap = IconBitmap {
         size,
@@ -73,6 +77,38 @@ pub fn icon(kind: ItemKind, size: u32) -> IconBitmap {
             bitmap.rect(7, 12, 2, 3, paper);
             bitmap.rect(1, 7, 3, 2, paper);
             bitmap.rect(12, 7, 3, 2, paper);
+        }
+        ItemKind::Calculator => {
+            bitmap.rect(3, 2, 10, 12, paper);
+            bitmap.outline(3, 2, 10, 12, ink);
+            bitmap.rect(5, 4, 6, 2, cobalt);
+            for (x, y) in [(5, 8), (8, 8), (11, 8), (5, 11), (8, 11), (11, 11)] {
+                bitmap.rect(x, y, 1, 1, ink);
+            }
+        }
+        ItemKind::Timer => {
+            bitmap.rect(6, 1, 4, 2, ink);
+            bitmap.rect(7, 3, 2, 2, paper);
+            bitmap.circle(8, 9, 5, paper);
+            bitmap.circle(8, 9, 4, background);
+            bitmap.rect(8, 6, 1, 4, ink);
+            bitmap.rect(8, 9, 3, 1, ink);
+        }
+        ItemKind::Note => {
+            bitmap.rect(3, 2, 10, 12, paper);
+            bitmap.outline(3, 2, 10, 12, ink);
+            bitmap.rect(9, 2, 4, 4, color("rose"));
+            for y in [7, 9, 11] {
+                bitmap.rect(5, y, 6, 1, cobalt);
+            }
+        }
+        ItemKind::Screenshot => {
+            bitmap.rect(2, 5, 12, 8, paper);
+            bitmap.outline(2, 5, 12, 8, ink);
+            bitmap.rect(5, 3, 5, 2, paper);
+            bitmap.circle(8, 9, 3, cobalt);
+            bitmap.circle(8, 9, 1, paper);
+            bitmap.rect(11, 6, 2, 1, ink);
         }
     }
     bitmap
