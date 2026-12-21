@@ -28,18 +28,21 @@ pub const END: f32 = 10.1; // title has slid up to the top row
 /// The title, as the page's first lines.
 pub const TITLE_LINES: [&str; 2] = ["Welcome to LyfeOS", "Bienvenue"];
 
-const PETALS: usize = 30;
-const RAMP: &[u8] = b":=+*o%#&@";
+const PETALS: usize = 15;
+const RAMP: &[u8] = b".:-=+*o%#@";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Cell {
     pub ch: char,
     pub rgb: [u8; 3],
+    /// Background shade; black means the console's own background.
+    pub bg: [u8; 3],
 }
 
 const EMPTY: Cell = Cell {
     ch: ' ',
     rgb: [0, 0, 0],
+    bg: [0, 0, 0],
 };
 
 /// A `w` x `h` grid of cells, row by row.
@@ -140,12 +143,12 @@ fn petal(k: usize, open: f32, nu: usize, nv: usize) -> (Vec<V3>, usize, usize) {
     let o = smooth(0.0, 1.0, open * 1.5 - (1.0 - layer) * 0.5);
     let r0 = 0.05 + 0.15 * layer;
     let len = 0.5 + 0.45 * layer;
-    let width = 1.6 + 1.4 * layer;
+    let width = 2.2 + 1.6 * layer;
     let lean = 0.05 + o * (0.05 + 0.3 * layer);
     // Outer tips roll outwards as they open; the heart's tips stay tucked in.
     let curl = o * 0.9 * layer * layer - (1.0 - layer) * 0.5 * (1.0 - 0.6 * o);
     let base = -0.1 * layer;
-    let cup = o * 1.0 * layer;
+    let cup = o * 1.6 * layer;
 
     // The petal's spine: lean grows towards the tip, which curls outwards.
     let mut spine = Vec::with_capacity(nv);
@@ -156,7 +159,7 @@ fn petal(k: usize, open: f32, nu: usize, nv: usize) -> (Vec<V3>, usize, usize) {
         // Outer petals leave the base almost flat, cup upwards, then curl.
         let a = cup * (1.0 - v).powf(1.5) + lean * v.powf(0.8) + curl * smooth(0.55, 1.0, v);
         r += a.sin() * len / (nv - 1) as f32;
-        y += 1.4 * a.cos() * len / (nv - 1) as f32; // a little taller than wide
+        y += 1.2 * a.cos() * len / (nv - 1) as f32; // a little taller than wide
     }
 
     let mut pts = Vec::with_capacity(nu * nv);
@@ -174,13 +177,100 @@ fn petal(k: usize, open: f32, nu: usize, nv: usize) -> (Vec<V3>, usize, usize) {
     (pts, nu, nv)
 }
 
-/// The rose at `size` (0..1) and `open` (0..1), turned by `yaw`.
+/// What a surface is made of: sets its colour and how it is shaded.
+#[derive(Clone, Copy, PartialEq)]
+enum Stuff {
+    Petal,
+    Leaf,
+    Stem,
+}
+
+/// The stem: a thin, slightly bent tube hanging from the head.
+fn stem(len: f32, nu: usize, nv: usize) -> Vec<V3> {
+    let mut pts = Vec::with_capacity(nu * nv);
+    for j in 0..nv {
+        let v = j as f32 / (nv - 1) as f32;
+        let (cx, cy) = (0.12 * v * v, -0.05 - v * len);
+        for i in 0..nu {
+            let a = i as f32 / (nu - 1) as f32 * 2.0 * PI;
+            pts.push([cx + 0.025 * a.cos(), cy, 0.025 * a.sin()]);
+        }
+    }
+    pts
+}
+
+/// A leaf leaving the stem at `at` (0 top, 1 bottom) towards `dir`.
+fn leaf(stem_len: f32, at: f32, dir: f32, nu: usize, nv: usize) -> Vec<V3> {
+    let (sx, sy) = (0.12 * at * at, -0.05 - at * stem_len);
+    let (dx, dz) = (dir.cos(), dir.sin());
+    let len = 0.55;
+    let mut pts = Vec::with_capacity(nu * nv);
+    for j in 0..nv {
+        let v = j as f32 / (nv - 1) as f32;
+        // Out and up, then the tip droops.
+        let out = v * len;
+        let up = (0.45 * v - 0.55 * v * v) * len;
+        let half = 0.17 * (PI * v).sin().powf(0.8);
+        for i in 0..nu {
+            let u = i as f32 / (nu - 1) as f32 - 0.5;
+            let across = 2.0 * u * half;
+            // Folded a little along the midrib.
+            let fold = 0.08 * (2.0 * u).abs() * half;
+            pts.push([
+                sx + dx * out - dz * across,
+                sy + up + fold,
+                dz * out + dx * across,
+            ]);
+        }
+    }
+    pts
+}
+
+/// Picks an outline character from the direction of open space around a
+/// cell (`nx`, `ny` in cells, y down). Cells are about twice as tall as wide.
+fn edge(nx: f32, ny: f32) -> Option<char> {
+    let (x, y) = (nx, ny * 2.0);
+    if x == 0.0 && y == 0.0 {
+        return None;
+    }
+    Some(if y.abs() >= 2.2 * x.abs() {
+        if y > 0.0 {
+            '_'
+        } else {
+            '-'
+        }
+    } else if x.abs() >= 2.2 * y.abs() {
+        if x < 0.0 {
+            '('
+        } else {
+            ')'
+        }
+    } else if x * y > 0.0 {
+        '/'
+    } else {
+        '\\'
+    })
+}
+
+fn leaf_colour(l: f32) -> [u8; 3] {
+    let l = l.clamp(0.0, 1.0);
+    [
+        lerp(18.0, 150.0, l) as u8,
+        lerp(40.0, 196.0, l) as u8,
+        lerp(24.0, 120.0, l) as u8,
+    ]
+}
+
+/// The plant at `size` (0..1) and `open` (0..1), turned by `yaw`: the rose
+/// head, a stem and two leaves, outlined and shaded.
 fn rose(mut frame: Frame, size: f32, open: f32, yaw: f32) -> Frame {
     let (w, h) = (frame.w, frame.h);
     let mut depth = vec![f32::MAX; w * h];
     let mut lum = vec![0.0f32; w * h];
+    let mut id = vec![0u16; w * h];
+    let mut stuff = vec![Stuff::Petal; w * h];
     let (cy, sy) = (yaw.cos(), yaw.sin());
-    let pitch: f32 = 0.4; // seen from a little above
+    let pitch: f32 = 0.7; // seen from above, so the spiral shows
     let (cp, sp) = (pitch.cos(), pitch.sin());
     let light = norm([-0.5, 0.8, -0.6]);
     let view = |p: V3| -> V3 {
@@ -188,9 +278,11 @@ fn rose(mut frame: Frame, size: f32, open: f32, yaw: f32) -> Frame {
         let (y, z) = (p[1] * cp + z * sp, z * cp - p[1] * sp);
         [x, y, z]
     };
-    let sy_ = 0.42 * h as f32 * size;
+    // Head above the middle, stem below it.
+    let sy_ = 0.38 * h as f32 * size;
     let sx = 2.0 * sy_;
     let (ox, oy) = (w as f32 / 2.0, h as f32 / 2.0 + 0.5);
+    let centre = -0.15;
     // Enough points that no cell between them is missed.
     let nu = ((w as f32 * 1.3 * size) as usize).max(8);
     let nv = ((h as f32 * 1.3 * size) as usize).max(6);
@@ -201,17 +293,43 @@ fn rose(mut frame: Frame, size: f32, open: f32, yaw: f32) -> Frame {
         frame.cells[(h / 2) * w + w / 2] = Cell {
             ch: if size < 0.05 { '.' } else { 'o' },
             rgb: rose_colour(0.6 + 0.4 * b),
+            bg: [0; 3],
         };
         return frame;
     }
 
+    // The stem grows with the bud; leaves unfold as the flower opens.
+    let stem_len = 1.25 * smooth(0.12, 0.5, size);
+    let leaf_open = smooth(0.0, 0.6, open);
+    let mut surfaces: Vec<(Vec<V3>, usize, usize, Stuff, f32)> = Vec::new();
     for k in 0..PETALS {
         let (pts, nu, nv) = petal(k, open, nu, nv);
+        surfaces.push((pts, nu, nv, Stuff::Petal, 0.0));
+    }
+    if stem_len > 0.05 {
+        surfaces.push((stem(stem_len, 8, nv), 8, nv, Stuff::Stem, 0.0));
+    }
+    if leaf_open > 0.0 {
+        for (at, dir) in [(0.55, 0.4), (0.8, PI + 0.6)] {
+            let mut pts = leaf(stem_len, at, dir, nu / 2, nv / 2);
+            // Unfold from the stem.
+            let (bx, by) = (0.12 * at * at, -0.05 - at * stem_len);
+            for p in &mut pts {
+                p[0] = bx + (p[0] - bx) * leaf_open;
+                p[1] = by + (p[1] - by) * leaf_open;
+                p[2] *= leaf_open;
+            }
+            surfaces.push((pts, nu / 2, nv / 2, Stuff::Leaf, 0.0));
+        }
+    }
+
+    for (n, (pts, nu, nv, what, _)) in surfaces.iter().enumerate() {
+        let (nu, nv) = (*nu, *nv);
         for j in 0..nv {
             for i in 0..nu {
                 let p = view(pts[j * nu + i]);
                 let x = (ox + p[0] * sx).round();
-                let y = (oy - (p[1] - 0.5) * sy_).round();
+                let y = (oy - (p[1] - centre) * sy_).round();
                 if x < 0.0 || y < 0.0 || x >= w as f32 || y >= h as f32 {
                     continue;
                 }
@@ -220,6 +338,8 @@ fn rose(mut frame: Frame, size: f32, open: f32, yaw: f32) -> Frame {
                     continue;
                 }
                 depth[at] = p[2];
+                id[at] = n as u16 + 1;
+                stuff[at] = *what;
                 let du = sub(
                     pts[j * nu + (i + 1).min(nu - 1)],
                     pts[j * nu + i.saturating_sub(1)],
@@ -228,48 +348,86 @@ fn rose(mut frame: Frame, size: f32, open: f32, yaw: f32) -> Frame {
                     pts[(j + 1).min(nv - 1) * nu + i],
                     pts[j.saturating_sub(1) * nu + i],
                 );
-                let mut n = view(norm(cross(du, dv)));
-                if n[2] > 0.0 {
-                    n = n.map(|c| -c); // two-sided: face the viewer
+                let mut nrm = view(norm(cross(du, dv)));
+                if nrm[2] > 0.0 {
+                    nrm = nrm.map(|c| -c); // two-sided: face the viewer
                 }
+                let diffuse = dot(nrm, view(light)).max(0.0);
                 let v = j as f32 / (nv - 1) as f32;
-                let u = (i as f32 / (nu - 1) as f32 - 0.5).abs() * 2.0;
-                let diffuse = dot(n, view(light)).max(0.0);
-                let rim = 0.12 * smooth(0.8, 1.0, v.max(u));
-                // Petal lips catch the light, their bases sink into shadow:
-                // that is what makes rings of petals read at this size.
-                lum[at] = (0.3 + 0.6 * v.powf(1.4)) * (0.4 + 0.6 * diffuse) + rim;
+                lum[at] = match what {
+                    // Lips catch the light, bases sink into the heart.
+                    Stuff::Petal => (0.4 + 0.5 * v.powf(1.4)) * (0.4 + 0.6 * diffuse),
+                    _ => 0.2 + 0.8 * diffuse,
+                };
             }
         }
     }
-    // Where a nearer petal overlaps a farther one, shade the far side so
-    // each petal reads on its own; open air around the flower lights edges.
-    for y in 0..h {
-        for x in 0..w {
-            let at = y * w + x;
-            if depth[at] == f32::MAX {
+
+    // Outlines: a cell whose neighbour is open air or a farther surface is
+    // an edge, drawn with a character that follows the edge's direction.
+    // A cell just behind a nearer surface is shaded, so layers separate.
+    let at_xy = |x: i32, y: i32| -> Option<usize> {
+        (x >= 0 && y >= 0 && x < w as i32 && y < h as i32).then(|| y as usize * w + x as usize)
+    };
+    let step = 0.15 * size.max(0.3);
+    for y in 0..h as i32 {
+        for x in 0..w as i32 {
+            let at = y as usize * w + x as usize;
+            if id[at] == 0 {
                 continue;
             }
-            let mut l = lum[at];
-            for (dx, dy) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)] {
-                let (nx, ny) = (x as i32 + dx, y as i32 + dy);
-                if nx < 0 || ny < 0 || nx >= w as i32 || ny >= h as i32 {
-                    continue;
-                }
-                let d = depth[ny as usize * w + nx as usize];
-                if d < depth[at] - 0.08 * size.max(0.3) {
-                    l *= 0.25;
-                    break;
+            let (mut nx, mut ny, mut behind) = (0.0f32, 0.0f32, false);
+            for (dx, dy) in [
+                (-1, 0),
+                (1, 0),
+                (0, -1),
+                (0, 1),
+                (-1, -1),
+                (1, -1),
+                (-1, 1),
+                (1, 1),
+            ] {
+                let outside = match at_xy(x + dx, y + dy) {
+                    None => true,
+                    Some(o) => {
+                        if id[o] != 0 && id[o] != id[at] && depth[o] < depth[at] - step {
+                            behind = true;
+                        }
+                        id[o] == 0 || (id[o] != id[at] && depth[o] > depth[at] + step)
+                    }
+                };
+                if outside {
+                    nx += dx as f32;
+                    ny += dy as f32;
                 }
             }
-            // The darkest folds stay black: gaps between petals.
-            if l < 0.09 {
-                continue;
-            }
-            let c = ((l * RAMP.len() as f32) as usize).min(RAMP.len() - 1);
-            frame.cells[at] = Cell {
-                ch: RAMP[c] as char,
-                rgb: rose_colour(l.powf(1.3)),
+            let l = lum[at];
+            let what = stuff[at];
+            let outline = edge(nx, ny).filter(|_| what != Stuff::Stem);
+            let colour = |l: f32| match what {
+                Stuff::Petal => rose_colour(l.powf(1.2)),
+                _ => leaf_colour(l),
+            };
+            frame.cells[at] = if let Some(ch) = outline {
+                Cell {
+                    ch,
+                    rgb: colour((l + 0.35).max(0.7)),
+                    bg: scale(colour(l), 0.8),
+                }
+            } else {
+                let l = if behind { l * 0.4 } else { l };
+                let c = ((l * RAMP.len() as f32) as usize).min(RAMP.len() - 1);
+                // A solid shade under each glyph carries the shape; the
+                // glyph, a little lighter, gives it texture.
+                Cell {
+                    ch: if what == Stuff::Stem {
+                        '|'
+                    } else {
+                        RAMP[c] as char
+                    },
+                    rgb: colour((l + 0.25).min(1.0)),
+                    bg: scale(colour(l), 0.8),
+                }
             };
         }
     }
@@ -299,6 +457,7 @@ fn seed(frame: &mut Frame, cx: f32, cy: f32, glow: f32) {
                     '*'
                 },
                 rgb: scale([255, 176, 58], 0.4 + 0.6 * l),
+                bg: scale([150, 90, 20], l),
             };
         }
     }
@@ -342,6 +501,8 @@ fn blow(from: &Frame, t: f32) -> Frame {
                 '.'
             },
             rgb: scale(cell.rgb, life),
+            // Loose petals lose their solid shade first.
+            bg: scale(cell.bg, life * life * (1.0 - a / 0.3).max(0.0)),
         };
     }
     frame
@@ -351,7 +512,11 @@ fn write_text(frame: &mut Frame, row: usize, text: &str, rgb: [u8; 3]) {
     let start = frame.w.saturating_sub(text.chars().count()) / 2;
     for (i, ch) in text.chars().enumerate() {
         if let Some(c) = frame.cells.get_mut(row * frame.w + start + i) {
-            *c = Cell { ch, rgb };
+            *c = Cell {
+                ch,
+                rgb,
+                bg: [0; 3],
+            };
         }
     }
 }
@@ -418,15 +583,25 @@ pub fn render(frame: &Frame, ansi: bool) -> String {
         if ansi {
             out.push_str("\x1b[2K");
         }
-        let mut last = None;
+        let (mut fg, mut bg) = (None, [0u8; 3]);
         for c in &row[..end] {
-            if ansi && c.ch != ' ' && last != Some(c.rgb) {
+            if ansi && c.bg != bg {
+                if c.bg == [0; 3] {
+                    out.push_str("\x1b[49m");
+                } else {
+                    let [r, g, b] = c.bg;
+                    out.push_str(&format!("\x1b[48;2;{r};{g};{b}m"));
+                }
+                bg = c.bg;
+            }
+            if ansi && c.ch != ' ' && fg != Some(c.rgb) {
                 let [r, g, b] = c.rgb;
                 out.push_str(&format!("\x1b[38;2;{r};{g};{b}m"));
-                last = Some(c.rgb);
+                fg = Some(c.rgb);
             }
             out.push(c.ch);
         }
+        let last = fg.or((bg != [0; 3]).then_some(bg));
         if ansi && last.is_some() {
             out.push_str("\x1b[0m");
         }
@@ -522,7 +697,10 @@ mod tests {
             let s: String = f
                 .cells
                 .iter()
-                .map(|c| format!("{} {} {} {}\n", c.ch as u32, c.rgb[0], c.rgb[1], c.rgb[2]))
+                .map(|c| {
+                    let ([r, g, b], [x, y, z]) = (c.rgb, c.bg);
+                    format!("{} {r} {g} {b} {x} {y} {z}\n", c.ch as u32)
+                })
                 .collect();
             std::fs::write(dir.join(format!("{i:04}.txt")), s).unwrap();
         }
