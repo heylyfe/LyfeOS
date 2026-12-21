@@ -6,7 +6,7 @@
 
 use design_tokens::{Rgb, TokenSet};
 
-use crate::{PillFrame, PillState, Shape};
+use crate::{EchoFrame, PillFrame, PillState, Shape};
 
 /// Anything that can put a frame on screen.
 pub trait PillRenderer {
@@ -15,8 +15,19 @@ pub trait PillRenderer {
     fn hide(&mut self) -> Result<(), Self::Error>;
 }
 
+pub trait EchoRenderer {
+    type Error;
+    fn show(&mut self, frame: &EchoFrame) -> Result<(), Self::Error>;
+    fn hide(&mut self) -> Result<(), Self::Error>;
+    fn pump(&mut self) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
+}
+
 /// Gap between the top of the work area and the pill, in DIPs.
 pub const TOP_MARGIN: f32 = 8.0;
+pub const ECHO_PILL_WIDTH: f32 = 320.0;
+pub const ECHO_PILL_HEIGHT: f32 = 56.0;
 const SIDE: f32 = 8.0;
 
 /// Premultiplied BGRA, top-down rows, `width * 4` bytes per row.
@@ -31,6 +42,12 @@ pub struct Canvas {
 pub fn canvas_size(scale: f32) -> (u32, u32) {
     let w = ((Shape::MAX.width + 2.0 * SIDE) * scale).ceil() as u32;
     let h = ((Shape::MAX.height + TOP_MARGIN + SIDE) * scale).ceil() as u32;
+    (w, h)
+}
+
+pub fn echo_canvas_size(scale: f32) -> (u32, u32) {
+    let w = ((ECHO_PILL_WIDTH + 2.0 * SIDE) * scale).ceil() as u32;
+    let h = ((ECHO_PILL_HEIGHT + TOP_MARGIN + SIDE) * scale).ceil() as u32;
     (w, h)
 }
 
@@ -194,7 +211,83 @@ pub fn paint(frame: &PillFrame, scale: f32, colors: &Colors) -> Canvas {
     c
 }
 
+pub fn paint_echo(frame: &EchoFrame, scale: f32, colors: &Colors) -> Canvas {
+    let (width, height) = echo_canvas_size(scale);
+    let mut canvas = Canvas {
+        width,
+        height,
+        pixels: vec![0; (width * height * 4) as usize],
+    };
+    let alpha = frame.opacity.clamp(0.0, 1.0);
+    if !frame.show_pill || alpha <= 0.0 {
+        return canvas;
+    }
+    let cx = width as f32 / 2.0;
+    let cy = (TOP_MARGIN + ECHO_PILL_HEIGHT / 2.0) * scale;
+    let hw = ECHO_PILL_WIDTH * scale / 2.0;
+    let hh = ECHO_PILL_HEIGHT * scale / 2.0;
+    canvas.fill(colors.border, alpha, |x, y| {
+        rounded_box(x - cx, y - cy, hw, hh)
+    });
+    let border = scale;
+    canvas.fill(colors.surface, alpha, |x, y| {
+        rounded_box(x - cx, y - cy, hw - border, hh - border)
+    });
+    let mark_x = cx - hw + 20.0 * scale;
+    canvas.fill(colors.mark, alpha, |x, y| {
+        circle(x - mark_x, y - cy, 5.0 * scale)
+    });
+    canvas
+}
+
+pub fn paint_echo_outline(frame: &EchoFrame, width: u32, height: u32, colors: &Colors) -> Canvas {
+    let mut canvas = Canvas {
+        width,
+        height,
+        pixels: vec![0; width as usize * height as usize * 4],
+    };
+    let Some(outline) = frame.outline else {
+        return canvas;
+    };
+    let alpha = outline.opacity.clamp(0.0, 1.0);
+    if alpha <= 0.0 || width == 0 || height == 0 {
+        return canvas;
+    }
+    let thickness = outline.thickness_px.clamp(2, 3).min(width).min(height);
+    canvas.fill_rect(0, 0, width, thickness, colors.mark, alpha);
+    canvas.fill_rect(0, height - thickness, width, height, colors.mark, alpha);
+    canvas.fill_rect(
+        0,
+        thickness,
+        thickness,
+        height - thickness,
+        colors.mark,
+        alpha,
+    );
+    canvas.fill_rect(
+        width - thickness,
+        thickness,
+        width,
+        height - thickness,
+        colors.mark,
+        alpha,
+    );
+    canvas
+}
+
 impl Canvas {
+    fn fill_rect(&mut self, x0: u32, y0: u32, x1: u32, y1: u32, color: Rgb, alpha: f32) {
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let index = ((y * self.width + x) * 4) as usize;
+                self.pixels[index] = (color.b as f32 * alpha).round() as u8;
+                self.pixels[index + 1] = (color.g as f32 * alpha).round() as u8;
+                self.pixels[index + 2] = (color.r as f32 * alpha).round() as u8;
+                self.pixels[index + 3] = (255.0 * alpha).round() as u8;
+            }
+        }
+    }
+
     /// Source-over a solid colour with signed-distance coverage (anti-aliased).
     fn fill(&mut self, color: Rgb, alpha: f32, sdf: impl Fn(f32, f32) -> f32) {
         for y in 0..self.height {
