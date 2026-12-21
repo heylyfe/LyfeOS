@@ -9,7 +9,7 @@ Upstreams are unverified candidates; audit before adoption. Each app requires a 
 | P1 | Monitor | Argus; process trees, history, accurate low-overhead metrics |
 | P1 | Settings | Unified preferences, reversible supported settings |
 | P2 | Search | Flow Launcher/Everything; files/apps/actions |
-| P2 | Launcher | Optional search-first hotkey overlay; apps, files, Workspaces and JARVIS entry points |
+| P2 | Launcher | Optional search-first hotkey overlay; apps, files, today items, Workspaces and JARVIS entry points |
 | P2 | Preview | QuickLook; safe format previews |
 | P2 | Packages | UniGetUI/WinGet; trusted install/update |
 | P2 | Storage | WinDirStat; disk accounting, consent before cleanup |
@@ -70,7 +70,7 @@ Control Centre (quick controls and system states, from FlowOS research) is disti
 Safety: reversible wherever possible; never silently modify Windows security settings; do not weaken Defender, Secure Boot, TPM, Windows Update or anti-cheat compatibility; no aggressive debloating or unsupported registry tweaks; ask before privileged or destructive changes.
 
 ### Launcher (P2)
-Optional, reversible search-first overlay with a configurable hotkey, fuzzy results, local recent items and an app grid. It opens Windows apps, Setup-installed LyfeOS apps, files, and Workspaces/JARVIS entry points without replacing the shell or taskbar. The headless core uses Search only through a trait and Setup's stable `launch.exe` convention; a thin Win32 overlay owns focus and activation. Solid surfaces, original icons, no admin, cloud, telemetry or autostart. Specification, verification limits and rollback: [docs/launcher/DESIGN.md](docs/launcher/DESIGN.md) and [docs/launcher/OWNER-TEST.md](docs/launcher/OWNER-TEST.md).
+Optional, reversible search-first overlay with a configurable hotkey, fuzzy results, local recent items, today events/alarms, and an app grid. It opens Windows apps, Setup-installed LyfeOS apps, files, and Workspaces/JARVIS entry points without replacing the shell or taskbar. The headless core uses Search and today sources only through traits and Setup's stable `launch.exe` convention; a thin Win32 overlay owns focus and activation. Solid surfaces, original icons, no admin, cloud, telemetry or autostart. Specification, verification limits and rollback: [docs/launcher/DESIGN.md](docs/launcher/DESIGN.md) and [docs/launcher/OWNER-TEST.md](docs/launcher/OWNER-TEST.md).
 
 ### Packages (P2)
 UniGetUI/WinGet-inspired package management. Candidate sources: WinGet, Microsoft Store, Scoop, WSL-related package management (candidates for supported integration, not approval to bundle every manager). Discover installed apps, search, install, uninstall, update, batch updates, dependencies, version pinning, verified publishers, metadata, installation errors, development tools and environments.
@@ -178,7 +178,7 @@ Signed suite updates with staged rollout and tested rollback; do not interfere w
 | Design tokens | `crates/design-tokens` | P0 | JSON + Rust tokens, WCAG-checked themes |
 | UI framework evaluation | `docs/design/UI-FRAMEWORK-EVALUATION.md` | P0 | Evaluation only; no stack chosen yet |
 | Explorer, Search, Storage | `apps/explorer`, `apps/search`, `apps/storage` | P1 | Working Windows prototypes with tests |
-| Launcher | `apps/launcher`, `docs/launcher` | P2 | Optional hotkey overlay with headless core, local recents, app grid and thin Win32 UI; Linux tests pass, MSVC compile-check only, nothing run on Windows |
+| Launcher | `apps/launcher`, `docs/launcher` | P2 | Optional hotkey overlay with headless core, local recents, app grid, today events/alarms through `TodayProvider`, and thin Win32 UI; Linux tests pass, MSVC compile-check only, nothing run on Windows |
 | Settings | `apps/settings`, `docs/settings/SPEC.md` | P1 | Typed, reversible settings core with safety policy, theme and Clipboard providers, per-user config file, reset to default; no registry or Windows security backend yet |
 | Archive | `apps/archive` | P2 | Safe extraction and integrity library |
 | Preview | `apps/preview` | P2 | Bounded, non-executing preview library |
@@ -186,7 +186,7 @@ Signed suite updates with staged rollout and tested rollback; do not interfere w
 | Workspaces | `apps/workspaces`, `docs/workspaces/DESIGN.md` | P2 | Multi-monitor layout core (grid and custom zones), named TOML workspaces, apply on explicit action only with verified per-window results, undo, capture of the current layout, off-screen window rescue, projects, opt-in switch on monitor change; fake backend for tests; Windows backend checked in CI only, no hooks or injection |
 | Syntax highlighting | `crates/syntax-highlight`, `docs/design/syntax-colours.md` | P0 | Dependency-free highlighter (Rust, JSON, TOML, shell, PowerShell, Markdown) and token colour scopes shared by Terminal and code/log views |
 | Notifications | `apps/notifications`, `docs/notifications/DESIGN.md` | Later backlog | Shared library for LyfeOS apps' notices: settings, de-duplication, rate limits, quiet hours, gaming/full-screen suppression, capped history and a Windows toast backend (uses Windows notifications, not a second notification service) |
-| Daily | `apps/daily`, `docs/daily/DESIGN.md` | Later backlog | Offline decimal calculator and conversions without currency, persistent one-shot timers/alarms and stopwatch through Notifications, and plain Markdown sticky notes compatible with Notepad; headless Linux tests and thin Win32 shell compile-checked only, nothing run on Windows |
+| Daily | `apps/daily`, `docs/daily/DESIGN.md` | Later backlog | Offline calculator/conversions, persistent clock tools, Markdown sticky notes, and plain-file calendar with month/week agendas, recurrence, time zones, ICS import/export, and Notifications reminders; headless Linux tests and thin Win32 shell compile-checked only, nothing run on Windows |
 | Clipboard | `apps/clipboard` | P2 | Local history with sensitive-data exclusions, popup, pins, shared theming |
 | Packages | `docs/packages/`, `apps/packages` | P2 | Spec, research, WinGet source adapter, refresh cache, update checks with dry-run plans, read-only performance benchmark (`apps/packages-bench`) |
 | Resource Engine | `docs/resource-engine/DESIGN.md`, `apps/resource-engine`, `apps/resource-engine-bench`, `apps/resource-engine-jarvis` | P4 | Design, deterministic policy core (replay tests) and a bench that records Windows signals and replays them (directives never executed), and an adapter that gates JARVIS model residency |

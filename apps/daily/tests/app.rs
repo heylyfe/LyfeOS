@@ -7,7 +7,7 @@ use daily::calculator::{Category, Mode};
 const START: u64 = 1_800_000_000_000;
 
 #[test]
-fn command_parser_covers_all_three_tools() {
+fn command_parser_covers_calculator_clock_and_notes() {
     assert_eq!(
         parse_command("calc 0.1 + 0.2").unwrap(),
         Command::Calculate {

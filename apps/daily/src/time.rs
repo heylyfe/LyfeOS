@@ -1,4 +1,6 @@
 use crate::clock::ClockNow;
+use chrono::NaiveDateTime;
+use chrono_tz::Tz;
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -12,6 +14,20 @@ impl fmt::Display for TimeError {
 }
 
 impl std::error::Error for TimeError {}
+
+pub fn system_zone() -> Result<Tz, TimeError> {
+    let name = iana_time_zone::get_timezone()
+        .map_err(|error| TimeError(format!("could not determine local IANA time zone: {error}")))?;
+    name.parse::<Tz>()
+        .map_err(|_| TimeError(format!("unsupported local IANA time zone: {name}")))
+}
+
+pub fn parse_naive(input: &str) -> Result<NaiveDateTime, TimeError> {
+    ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M"]
+        .into_iter()
+        .find_map(|format| NaiveDateTime::parse_from_str(input, format).ok())
+        .ok_or_else(|| TimeError("use YYYY-MM-DDTHH:MM[:SS]".into()))
+}
 
 pub fn system_now() -> ClockNow {
     let unix_ms = SystemTime::now()

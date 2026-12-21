@@ -25,6 +25,8 @@ pub fn icon(kind: ItemKind, size: u32) -> IconBitmap {
         ItemKind::Folder => color("butter"),
         ItemKind::Workspace => color("mint"),
         ItemKind::Jarvis => color("rose"),
+        ItemKind::CalendarEvent => color("sky"),
+        ItemKind::Alarm => color("butter"),
     };
     let mut bitmap = IconBitmap {
         size,
@@ -73,6 +75,22 @@ pub fn icon(kind: ItemKind, size: u32) -> IconBitmap {
             bitmap.rect(7, 12, 2, 3, paper);
             bitmap.rect(1, 7, 3, 2, paper);
             bitmap.rect(12, 7, 3, 2, paper);
+        }
+        ItemKind::CalendarEvent => {
+            bitmap.rect(2, 3, 12, 11, paper);
+            bitmap.rect(2, 3, 12, 3, cobalt);
+            bitmap.rect(4, 1, 2, 4, paper);
+            bitmap.rect(10, 1, 2, 4, paper);
+            bitmap.rect(5, 8, 2, 2, cobalt);
+            bitmap.rect(9, 8, 2, 2, cobalt);
+        }
+        ItemKind::Alarm => {
+            bitmap.circle(8, 9, 6, paper);
+            bitmap.circle(8, 9, 4, cobalt);
+            bitmap.rect(7, 5, 2, 5, paper);
+            bitmap.rect(8, 8, 4, 2, paper);
+            bitmap.rect(2, 1, 4, 2, paper);
+            bitmap.rect(10, 1, 4, 2, paper);
         }
     }
     bitmap

@@ -1,7 +1,13 @@
 use crate::calculator::{self, Category, Mode};
+use crate::calendar::{
+    datetime_from_ms, Calendar, CalendarError, CalendarView, DayView, Event, EventTime, Frequency,
+    Recurrence, RecurrenceRule,
+};
 use crate::clock::{Clock, ClockError, ClockNow, FiredKind, TimerStatus};
 use crate::notes::{Note, Notes, NotesError};
 use crate::time::{self, TimeError};
+use chrono::{NaiveDate, NaiveDateTime};
+use chrono_tz::Tz;
 use notifications_core::{DeliveryBackend, Notifier};
 use std::fmt;
 use std::path::PathBuf;
@@ -51,6 +57,14 @@ impl Config {
     pub fn clock_path(&self) -> PathBuf {
         self.data_dir.join("clock.json")
     }
+
+    pub fn calendar_root(&self) -> PathBuf {
+        self.data_dir.join("calendar").join("events")
+    }
+
+    pub fn reminder_path(&self) -> PathBuf {
+        self.data_dir.join("calendar-reminders.json")
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,6 +94,26 @@ pub enum Command {
         when: String,
     },
     AlarmCancel(u64),
+    CalendarToday,
+    CalendarWeek(NaiveDate),
+    CalendarMonth(i32, u32),
+    CalendarImport(PathBuf),
+    CalendarExport(PathBuf),
+    EventAdd {
+        start: NaiveDateTime,
+        end: NaiveDateTime,
+        timezone: Tz,
+        summary: String,
+    },
+    EventRepeat {
+        uid: String,
+        frequency: Frequency,
+        interval: u32,
+    },
+    EventReminder {
+        uid: String,
+        minutes: u32,
+    },
     Tick,
     Status,
     NotesList,
@@ -134,6 +168,12 @@ impl From<calculator::CalculatorError> for DailyError {
     }
 }
 
+impl From<CalendarError> for DailyError {
+    fn from(error: CalendarError) -> Self {
+        Self(error.to_string())
+    }
+}
+
 impl From<ClockError> for DailyError {
     fn from(error: ClockError) -> Self {
         Self(error.to_string())
@@ -160,21 +200,30 @@ impl From<String> for DailyError {
 
 pub struct Daily<B: DeliveryBackend> {
     config: Config,
+    calendar: Calendar,
     clock: Clock,
     notes: Notes,
     notifier: Notifier<B>,
+    last_reminder_minute: Option<u64>,
 }
 
 impl<B: DeliveryBackend> Daily<B> {
     pub fn load(config: Config, notifier: Notifier<B>) -> Result<Self, DailyError> {
+        let calendar = Calendar::open(config.calendar_root(), config.reminder_path())?;
         let clock = Clock::load(&config.clock_path())?;
         let notes = Notes::new(config.notes_root.clone());
         Ok(Self {
             config,
+            calendar,
             clock,
             notes,
             notifier,
+            last_reminder_minute: None,
         })
+    }
+
+    pub fn calendar(&self) -> &Calendar {
+        &self.calendar
     }
 
     pub fn clock(&self) -> &Clock {
@@ -194,6 +243,17 @@ impl<B: DeliveryBackend> Daily<B> {
         command: Command,
         note_text: &str,
         now: ClockNow,
+    ) -> Result<Response, DailyError> {
+        let timezone = time::system_zone().unwrap_or(chrono_tz::Tz::UTC);
+        self.execute_with_zone(command, note_text, now, timezone)
+    }
+
+    pub fn execute_with_zone(
+        &mut self,
+        command: Command,
+        note_text: &str,
+        now: ClockNow,
+        timezone: Tz,
     ) -> Result<Response, DailyError> {
         match command {
             Command::Calculate { mode, expression } => {
@@ -250,6 +310,79 @@ impl<B: DeliveryBackend> Daily<B> {
                 self.update_clock(|clock| clock.cancel_alarm(id))?;
                 Ok(Response::one(format!("alarm {id} cancelled")))
             }
+            Command::CalendarToday => {
+                self.calendar.reload()?;
+                let date = datetime_from_ms(now.unix_ms)?
+                    .with_timezone(&timezone)
+                    .date_naive();
+                let day = self.calendar.day(date, timezone)?;
+                Ok(Response::lines(format_day(&day, timezone)))
+            }
+            Command::CalendarWeek(start) => {
+                self.calendar.reload()?;
+                let view = self.calendar.week(start, timezone)?;
+                Ok(Response::lines(format_view(&view)))
+            }
+            Command::CalendarMonth(year, month) => {
+                self.calendar.reload()?;
+                let view = self.calendar.month(year, month, timezone)?;
+                Ok(Response::lines(format_view(&view)))
+            }
+            Command::CalendarImport(path) => {
+                let report = self
+                    .calendar
+                    .import_file(&path, datetime_from_ms(now.unix_ms)?)?;
+                Ok(Response::one(format!(
+                    "imported {} event(s); {} duplicate(s) skipped",
+                    report.imported, report.duplicates
+                )))
+            }
+            Command::CalendarExport(path) => {
+                self.calendar.reload()?;
+                self.calendar
+                    .export_file(&path, datetime_from_ms(now.unix_ms)?)?;
+                Ok(Response::one(format!("exported {}", path.display())))
+            }
+            Command::EventAdd {
+                start,
+                end,
+                timezone: event_timezone,
+                summary,
+            } => {
+                let event = Event::new(
+                    Event::generate_uid(),
+                    summary,
+                    EventTime::Local(start, event_timezone),
+                    EventTime::Local(end, event_timezone),
+                );
+                let uid = event.uid.clone();
+                self.calendar
+                    .add_event(event, datetime_from_ms(now.unix_ms)?)?;
+                Ok(Response::one(format!("created event {uid}")))
+            }
+            Command::EventRepeat {
+                uid,
+                frequency,
+                interval,
+            } => {
+                let mut event = self.event(&uid)?;
+                let mut rule = match event.recurrence.clone() {
+                    Recurrence::Repeating { rule, .. } => rule,
+                    Recurrence::Once => RecurrenceRule::default(),
+                };
+                rule.interval = interval;
+                event.recurrence = Recurrence::Repeating { frequency, rule };
+                self.calendar
+                    .replace_event(event, datetime_from_ms(now.unix_ms)?)?;
+                Ok(Response::one(format!("updated recurrence for {uid}")))
+            }
+            Command::EventReminder { uid, minutes } => {
+                let mut event = self.event(&uid)?;
+                event.reminder_minutes = (minutes != 0).then_some(minutes);
+                self.calendar
+                    .replace_event(event, datetime_from_ms(now.unix_ms)?)?;
+                Ok(Response::one(format!("updated reminder for {uid}")))
+            }
             Command::Tick => {
                 let mut next = self.clock.clone();
                 let report = next.tick(now, &mut self.notifier)?;
@@ -279,6 +412,22 @@ impl<B: DeliveryBackend> Daily<B> {
                         .into_iter()
                         .map(|label| format!("notification failed; will retry: {label}")),
                 );
+                let minute = now.unix_ms / 60_000;
+                if self.last_reminder_minute != Some(minute) {
+                    let mut next_calendar = self.calendar.clone();
+                    let reminders = next_calendar.tick(now, timezone, &mut self.notifier)?;
+                    self.calendar = next_calendar;
+                    self.last_reminder_minute = Some(minute);
+                    lines.extend(
+                        reminders
+                            .notified
+                            .into_iter()
+                            .map(|summary| format!("event reminder: {summary}")),
+                    );
+                    lines.extend(reminders.retry.into_iter().map(|summary| {
+                        format!("event notification failed; will retry: {summary}")
+                    }));
+                }
                 Ok(Response::lines(lines))
             }
             Command::Status => Ok(Response::lines(self.status(now))),
@@ -323,6 +472,15 @@ impl<B: DeliveryBackend> Daily<B> {
             }
             Command::Help => Ok(Response::lines(help_lines())),
         }
+    }
+
+    fn event(&self, uid: &str) -> Result<Event, DailyError> {
+        self.calendar
+            .events()
+            .iter()
+            .find(|event| event.uid == uid)
+            .cloned()
+            .ok_or_else(|| DailyError(format!("unknown event UID {uid}")))
     }
 
     fn update_clock<R>(
@@ -381,6 +539,36 @@ impl<B: DeliveryBackend> Daily<B> {
     }
 }
 
+fn format_view(view: &CalendarView) -> Vec<String> {
+    view.days
+        .iter()
+        .flat_map(|day| format_day(day, view.timezone))
+        .collect()
+}
+
+fn format_day(day: &DayView, timezone: Tz) -> Vec<String> {
+    let mut lines = vec![format!("{}:", day.date)];
+    if day.events.is_empty() {
+        lines.push("  —".into());
+    }
+    for occurrence in &day.events {
+        lines.push(format!(
+            "  {} — {} | {} | {}",
+            occurrence
+                .start
+                .with_timezone(&timezone)
+                .format("%Y-%m-%d %H:%M %Z"),
+            occurrence
+                .end
+                .with_timezone(&timezone)
+                .format("%Y-%m-%d %H:%M %Z"),
+            occurrence.event.summary,
+            occurrence.event.uid
+        ));
+    }
+    lines
+}
+
 pub fn parse_command(line: &str) -> Result<Command, DailyError> {
     let line = line.trim();
     if line.is_empty() {
@@ -425,6 +613,8 @@ pub fn parse_command(line: &str) -> Result<Command, DailyError> {
             _ => Err(fail()),
         },
         "alarm" => parse_alarm(rest).ok_or_else(fail),
+        "calendar" => parse_calendar(rest).ok_or_else(fail),
+        "event" => parse_event(rest).ok_or_else(fail),
         "tick" if rest.is_empty() => Ok(Command::Tick),
         "status" if rest.is_empty() => Ok(Command::Status),
         "note" | "notes" => parse_note(rest).ok_or_else(fail),
@@ -502,6 +692,79 @@ fn parse_alarm(rest: &str) -> Option<Command> {
         label: label.to_owned(),
         when: when.to_owned(),
     })
+}
+
+fn parse_calendar(rest: &str) -> Option<Command> {
+    let (action, tail) = word(rest);
+    match action {
+        "today" if tail.is_empty() => Some(Command::CalendarToday),
+        "week" => NaiveDate::parse_from_str(tail, "%Y-%m-%d")
+            .ok()
+            .map(Command::CalendarWeek),
+        "month" => {
+            let (year, month) = tail.split_once('-')?;
+            let year = year.parse::<i32>().ok()?;
+            let month = month.parse::<u32>().ok()?;
+            NaiveDate::from_ymd_opt(year, month, 1)?;
+            Some(Command::CalendarMonth(year, month))
+        }
+        "import" if !tail.is_empty() => Some(Command::CalendarImport(PathBuf::from(tail))),
+        "export" if !tail.is_empty() => Some(Command::CalendarExport(PathBuf::from(tail))),
+        _ => None,
+    }
+}
+
+fn parse_event(rest: &str) -> Option<Command> {
+    let (action, tail) = word(rest);
+    match action {
+        "add" => {
+            let (start, tail) = word(tail);
+            let (end, tail) = word(tail);
+            let (timezone, summary) = word(tail);
+            if summary.is_empty() {
+                return None;
+            }
+            Some(Command::EventAdd {
+                start: time::parse_naive(start).ok()?,
+                end: time::parse_naive(end).ok()?,
+                timezone: timezone.parse::<Tz>().ok()?,
+                summary: summary.to_owned(),
+            })
+        }
+        "repeat" => {
+            let (uid, tail) = word(tail);
+            let (frequency, tail) = word(tail);
+            let (interval, extra) = word(tail);
+            if uid.is_empty() || !extra.is_empty() {
+                return None;
+            }
+            Some(Command::EventRepeat {
+                uid: uid.to_owned(),
+                frequency: Frequency::parse(frequency)?,
+                interval: interval.parse::<u32>().ok()?,
+            })
+        }
+        "reminder" => {
+            let (uid, tail) = word(tail);
+            let (minutes, extra) = word(tail);
+            if uid.is_empty() || !extra.is_empty() {
+                return None;
+            }
+            Some(Command::EventReminder {
+                uid: uid.to_owned(),
+                minutes: minutes.parse::<u32>().ok()?,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn word(input: &str) -> (&str, &str) {
+    let input = input.trim();
+    input
+        .split_once(char::is_whitespace)
+        .map(|(word, rest)| (word, rest.trim()))
+        .unwrap_or((input, ""))
 }
 
 fn parse_note(rest: &str) -> Option<Command> {
@@ -586,6 +849,9 @@ pub fn help_lines() -> Vec<String> {
         "timer start <duration> [label] | timer pause|resume|cancel <id>",
         "stopwatch start|pause|reset | status | tick",
         "alarm add <YYYY-MM-DDTHH:MM[:SS]|@unix-ms> [label] | alarm cancel <id>",
+        "calendar today | calendar week <YYYY-MM-DD> | calendar month <YYYY-MM>",
+        "event add <start> <end> <IANA-zone> <summary> | event repeat <uid> <DAILY|WEEKLY|MONTHLY|YEARLY> <interval>",
+        "event reminder <uid> <minutes; 0 disables> | calendar import|export <path.ics>",
         "note list | note new <title> | note open|save|delete <file.md>",
         "Durations: 500ms, 30s, 5m, 2h, 1d, 1h30m; a bare number is seconds.",
         "GUI: the Markdown editor feeds note new/save; CLI note save reads stdin. No currency conversion.",

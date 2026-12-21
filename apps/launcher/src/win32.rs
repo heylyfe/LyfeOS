@@ -22,13 +22,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging as ui;
 const HOTKEY_ID: i32 = 1;
 const WM_SHOW: u32 = ui::WM_APP + 1;
 const CLASS_NAME: &str = "LyfeOS.Launcher.Window";
-const KINDS: [ItemKind; 6] = [
+const KINDS: [ItemKind; 8] = [
     ItemKind::WindowsApp,
     ItemKind::LyfeOsApp,
     ItemKind::File,
     ItemKind::Folder,
     ItemKind::Workspace,
     ItemKind::Jarvis,
+    ItemKind::CalendarEvent,
+    ItemKind::Alarm,
 ];
 
 fn wide(text: &str) -> Vec<u16> {
@@ -182,7 +184,13 @@ fn run_inner(args: impl Iterator<Item = String>) -> Result<std::process::ExitCod
         .ok_or_else(|| "LOCALAPPDATA is not available".to_string())?;
     let recents = RecentStore::load(recents_path, config.recent_limit);
     let search = SearchServiceAdapter::new(&config);
-    let mut launcher = Launcher::new(search, install_root, recents, config);
+    let mut launcher = Launcher::new(search, install_root.clone(), recents, config);
+    #[cfg(feature = "daily-adapter")]
+    {
+        launcher = launcher.with_today_provider(
+            crate::daily::DailyTodayProvider::from_install_root(&install_root),
+        );
+    }
     if options.clear_recents {
         launcher
             .clear_recents()

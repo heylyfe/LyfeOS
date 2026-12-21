@@ -10,6 +10,8 @@ pub enum ItemKind {
     Folder,
     Workspace,
     Jarvis,
+    CalendarEvent,
+    Alarm,
 }
 
 impl ItemKind {
@@ -21,6 +23,8 @@ impl ItemKind {
             Self::Folder => "Folder",
             Self::Workspace => "Workspaces",
             Self::Jarvis => "JARVIS",
+            Self::CalendarEvent => "Event",
+            Self::Alarm => "Alarm",
         }
     }
 }

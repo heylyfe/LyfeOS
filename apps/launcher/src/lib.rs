@@ -1,10 +1,13 @@
 pub mod catalog;
 pub mod config;
+#[cfg(feature = "daily-adapter")]
+pub mod daily;
 pub mod fuzzy;
 pub mod icon;
 pub mod model;
 pub mod recent;
 pub mod search;
+pub mod today;
 
 #[cfg(all(windows, feature = "search-adapter"))]
 pub mod win32;
@@ -15,6 +18,7 @@ pub use recent::RecentStore;
 pub use search::SearchProvider;
 #[cfg(all(windows, feature = "search-adapter"))]
 pub use search::SearchServiceAdapter;
+pub use today::TodayProvider;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -24,6 +28,7 @@ pub struct Launcher<P> {
     install_root: PathBuf,
     recents: RecentStore,
     config: Config,
+    today: Option<Box<dyn TodayProvider>>,
 }
 
 impl<P: SearchProvider> Launcher<P> {
@@ -33,19 +38,30 @@ impl<P: SearchProvider> Launcher<P> {
             install_root,
             recents,
             config,
+            today: None,
         }
+    }
+
+    pub fn with_today_provider<D: TodayProvider + 'static>(mut self, provider: D) -> Self {
+        self.today = Some(Box::new(provider));
+        self
     }
 
     pub fn home(&mut self) -> Vec<Item> {
         let recent_limit = self.config.recent_limit.min(self.config.grid_limit);
-        let mut items: Vec<Item> = self
+        let mut items = self.today_items();
+        for item in self
             .recents
             .items()
             .iter()
             .filter(|item| item.target.path().exists())
             .take(recent_limit)
             .cloned()
-            .collect();
+        {
+            if !items.iter().any(|existing| existing.id == item.id) {
+                items.push(item);
+            }
+        }
         let mut apps = self.search.apps();
         apps.extend(catalog::installed_apps(&self.install_root));
         apps.sort_by(|left, right| {
@@ -83,6 +99,10 @@ impl<P: SearchProvider> Launcher<P> {
                     fuzzy::score_item(&item, query).map(|score| RankedItem::new(item, score))
                 }),
         );
+        ranked.extend(self.today_items().into_iter().filter_map(|item| {
+            fuzzy::score_item(&item, query)
+                .map(|score| RankedItem::new(item, score.saturating_add(20)))
+        }));
         for item in &mut ranked {
             if recent_ids.contains(&item.item.id) {
                 item.score = item.score.saturating_add(30);
@@ -92,6 +112,13 @@ impl<P: SearchProvider> Launcher<P> {
         ranked.dedup_by(|next, previous| next.item.id == previous.item.id);
         ranked.truncate(self.config.result_limit);
         ranked.into_iter().map(|ranked| ranked.item).collect()
+    }
+
+    fn today_items(&mut self) -> Vec<Item> {
+        self.today
+            .as_mut()
+            .map(|provider| provider.today())
+            .unwrap_or_default()
     }
 
     pub fn record_activation(&mut self, item: &Item) -> std::io::Result<()> {
