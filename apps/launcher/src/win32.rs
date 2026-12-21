@@ -294,6 +294,7 @@ fn run_inner(args: impl Iterator<Item = String>) -> Result<std::process::ExitCod
             hiding: false,
             suppress_change: false,
             hotkey_registered: false,
+            opened_by_request: options.show,
             large_icons: 0,
             small_icons: 0,
             brush,
@@ -358,6 +359,7 @@ struct App {
     hiding: bool,
     suppress_change: bool,
     hotkey_registered: bool,
+    opened_by_request: bool,
     large_icons: isize,
     small_icons: isize,
     brush: gdi::HBRUSH,
@@ -414,14 +416,15 @@ impl App {
                 self.hotkey.modifiers | input::MOD_NOREPEAT,
                 self.hotkey.key,
             );
-            if registered == 0 {
+            // The tray helper may own the hotkey and open us with --show.
+            if registered == 0 && !self.opened_by_request {
                 return Err(format!(
                     "could not register {}: {}. Choose another hotkey in config.json",
                     self.hotkey.label(),
                     std::io::Error::last_os_error()
                 ));
             }
-            self.hotkey_registered = true;
+            self.hotkey_registered = registered != 0;
             Ok(())
         }
     }

@@ -45,7 +45,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::{
     complete_copy, copy_text, default_notepad_vault, default_save_folder, load_settings,
     monitor_at, save_frame_png, send_frame_to_vault, write_with_retry, CaptureHistory,
-    CommitOutcome, CopiedImage, Feedback, Frame, LoadedSettings, OcrBackend, Point, Rect,
+    CommitOutcome, CopiedImage, Feedback, Frame, LoadedSettings, OcrBackend, OneShot, Point, Rect,
     RetryPolicy, ScreenshotSession, SelectionError, SelectionMode, SelectionState, SessionError,
 };
 
@@ -75,6 +75,8 @@ struct WindowsApp {
     selection_hotkeys: Vec<i32>,
     history: CaptureHistory,
     destination: CaptureDestination,
+    /// Set once a one-shot capture has started: quit when nothing is open.
+    quit_when_idle: bool,
 }
 
 impl WindowsApp {
@@ -99,6 +101,7 @@ impl WindowsApp {
             selection_hotkeys: Vec::new(),
             history: CaptureHistory::default(),
             destination: CaptureDestination::Image,
+            quit_when_idle: false,
         }
     }
 
@@ -637,6 +640,14 @@ impl WindowsApp {
         }
     }
 
+    fn quit_if_done(&self) {
+        if self.quit_when_idle && self.session.is_none() && self.annotation.is_none() {
+            unsafe {
+                PostQuitMessage(0);
+            }
+        }
+    }
+
     fn shutdown(&mut self) {
         self.finish_selection();
         self.annotation = None;
@@ -661,14 +672,18 @@ unsafe extern "system" fn host_wndproc(
 ) -> LRESULT {
     let app = APP.load(Ordering::SeqCst);
     if !app.is_null() {
-        if let Some(result) = unsafe { &mut *app }.handle_message(message, wparam, lparam) {
+        let app = unsafe { &mut *app };
+        if let Some(result) = app.handle_message(message, wparam, lparam) {
+            app.quit_if_done();
             return result;
         }
     }
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
 }
 
-pub fn run_windows() -> Result<(), Box<dyn Error>> {
+/// Without `one_shot`, wait for the hotkeys. With it, capture once, register
+/// no global hotkey, and exit when the capture is copied or cancelled.
+pub fn run_windows(one_shot: Option<OneShot>) -> Result<(), Box<dyn Error>> {
     let settings = load_settings()?;
     unsafe {
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -678,12 +693,22 @@ pub fn run_windows() -> Result<(), Box<dyn Error>> {
     let result = (|| -> Result<(), Box<dyn Error>> {
         app.hwnd = create_host_window()?;
         app.clipboard = Some(WindowsClipboard::new(app.hwnd)?);
-        app.register_global_hotkeys()?;
+        if one_shot.is_none() {
+            app.register_global_hotkeys()?;
+        }
         if unsafe { AddClipboardFormatListener(app.hwnd) } == 0 {
             return Err(std::io::Error::last_os_error().into());
         }
         unsafe {
             FreeConsole();
+        }
+        if let Some(kind) = one_shot {
+            app.begin_selection(match kind {
+                OneShot::Image => CaptureDestination::Image,
+                OneShot::Text => CaptureDestination::Ocr,
+            });
+            app.quit_when_idle = true;
+            app.quit_if_done();
         }
         unsafe {
             let mut message: MSG = zeroed();

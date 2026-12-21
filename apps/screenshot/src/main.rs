@@ -1,8 +1,10 @@
-use screenshot::{default_settings_path, load_settings, set_setting_from_str, LoadedSettings};
+use screenshot::{
+    default_settings_path, load_settings, set_setting_from_str, LoadedSettings, OneShot,
+};
 use std::error::Error;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: screenshot [config show | config path | config set <key> <value>]";
+const USAGE: &str = "usage: screenshot [capture | capture text | config show | config path | config set <key> <value>]";
 
 fn main() -> ExitCode {
     match run() {
@@ -17,7 +19,9 @@ fn main() -> ExitCode {
 fn run() -> Result<(), Box<dyn Error>> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     match args.as_slice() {
-        [] => run_host(),
+        [] => run_host(None),
+        [command] if command == "capture" => run_host(Some(OneShot::Image)),
+        [command, kind] if command == "capture" && kind == "text" => run_host(Some(OneShot::Text)),
         [flag] if flag == "--help" || flag == "-h" => {
             println!("{USAGE}");
             Ok(())
@@ -69,12 +73,12 @@ fn print_config(settings: &LoadedSettings) {
 }
 
 #[cfg(windows)]
-fn run_host() -> Result<(), Box<dyn Error>> {
-    screenshot::run_windows()
+fn run_host(one_shot: Option<OneShot>) -> Result<(), Box<dyn Error>> {
+    screenshot::run_windows(one_shot)
 }
 
 #[cfg(not(windows))]
-fn run_host() -> Result<(), Box<dyn Error>> {
+fn run_host(_one_shot: Option<OneShot>) -> Result<(), Box<dyn Error>> {
     eprintln!("Screenshot's desktop front-end requires Windows 11; the headless core is tested on this platform.");
     Ok(())
 }
