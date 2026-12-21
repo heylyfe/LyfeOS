@@ -161,7 +161,9 @@ impl Tool for DesktopAgentTool {
                 "Run one typed Desktop Agent task in Guide mode after explicit confirmation.".into(),
             permission: PermissionLevel::Launch,
             confirmation: ConfirmationRequirement::Always,
-            action: ActionClass::Launch,
+            // Echo class: Core asks every time, even with Full Access on
+            // (Launch + Always is skipped under Full Access).
+            action: ActionClass::Echo,
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -270,4 +272,36 @@ fn task_argument(arguments: &Value) -> Result<&str> {
         ));
     }
     Ok(task)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NoPort;
+
+    impl DesktopAgentPort for NoPort {
+        fn run_task(&self, _task: &str, _cancel: &CancelToken) -> Result<DesktopTask> {
+            unreachable!("definition only")
+        }
+
+        fn task_status(&self, _id: u64, _cancel: &CancelToken) -> Result<DesktopTask> {
+            unreachable!("definition only")
+        }
+
+        fn stop(&self, _cancel: &CancelToken) -> Result<()> {
+            unreachable!("definition only")
+        }
+    }
+
+    #[test]
+    fn desktop_agent_tool_uses_the_always_confirm_echo_class() {
+        let tool = DesktopAgentTool::new(DesktopContext {
+            port: Arc::new(NoPort),
+            state: SharedDesktopState::default(),
+        });
+        let definition = tool.definition();
+        assert_eq!(definition.action, ActionClass::Echo);
+        assert_eq!(definition.confirmation, ConfirmationRequirement::Always);
+    }
 }
