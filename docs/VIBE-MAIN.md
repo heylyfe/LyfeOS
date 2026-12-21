@@ -3,14 +3,15 @@
 `vibe/main` is `main` plus all the draft PRs and feature branches from the vibe work, combined with normal merge commits so that everything builds and tests together. Created 2026-12-20 at Marie's request.
 
 - `main` is untouched. Nothing was pushed to, merged into or changed on `main`.
-- The original PRs (#9, #13 to #124, except #76) are still open drafts, unchanged. `vibe/main` only reads their branches.
+- The original PRs (#9, #13 to #125, except #76) are still open drafts, unchanged. `vibe/main` only reads their branches.
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
-## Status of every open PR (twenty-sixth pass, 2026-12-21, vibe/main at `834fb70` + docs)
+## Status of every open PR (twenty-seventh pass, 2026-12-21, vibe/main at `436860e` + docs)
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
+| #125 | Helper, Control Centre, typing in Notepad, closed-app reminders, opt-in clipboard recording | `38ece24` | Yes (twenty-seventh pass). Clipboard recording is off by default and asks first. |
 | #124 | Whole-system check: app clashes, one-command pack, first-day checklist | `736ce12` | Yes (twenty-sixth pass) |
 | #123 | Security review: safety gaps in Echo, JARVIS and the notes vault | `9398aa7` | Yes (twenty-fifth pass). Browsers can't connect to Echo; risky names, Return and Space ask first in Background and Drive; on-screen names stay off Mistral by default. |
 | #122 | Shared native UI kit and motion | `748b1cd` | Yes (twenty-fifth pass). New drawing helpers in `design-tokens`; no app uses them yet. |
@@ -260,6 +261,8 @@ Checked locally only, as described in [TEST-REPORT.md](TEST-REPORT.md): tests wi
 | 62 | PR #54 | `claude/project-thread-ln9gz0` | `b9e0b72` | `4465edc` | Workspaces round 2 (43 tests) |
 | 63 | PR #57 | `claude/project-thread-2ya4zf-hosts` | `0045ab6` | `73addc7` | Terminal WezTerm/Alacritty hosts and command palette (7 CTest suites) |
 | 64 | PR #58 | `claude/project-thread-i4q6vq-local-checks` | `6a20379` | `d150ab0` | `scripts/local-checks.sh`, `deny.toml`, `tests/cross-crate-smoke` (28th crate in CRATES), `docs/TEST-REPORT.md` |
+
+Twenty-seventh pass (2026-12-21, no CI): #125 (`38ece24`) merged without conflicts; it contains #124. New crates `apps/helper` and `apps/control-centre` (52 in rust.yml). Checked in the code: `helper.record_clipboard` defaults to off, falls back to off when settings cannot be read, is read again before every recorded copy, and is only turned on after a Yes/No question that defaults to No; Helper never reads the clipboard itself. Notepad asks before replacing a file another program changed and keeps unsaved text on close. Two direct fixes: Clipboard now also honours a zero in `CanIncludeInClipboardHistory` (documented by Microsoft next to `ExcludeClipboardContentFromMonitorProcessing`, the only marker it honoured before), because recording can now run in the background; and rustfmt in Network. Local checks: 34 changed or dependent crates, only the known failures. Notepad 181 tests, daily-core 74, Clipboard 58, Helper 3, Control Centre 3, Settings 39, Setup 39. The 15 packed apps, Setup and its launcher link for `x86_64-pc-windows-gnu`. Nothing ran on Windows. Only #76 stays out.
 
 Twenty-sixth pass (2026-12-21, no CI): #124 whole-system check (`736ce12`), approved by Marie, merged without conflicts. The shared settings file now keeps keys that belong to other apps and is reloaded before every save; Notes' quick capture moved to Ctrl+Alt+M (Screenshot keeps Ctrl+Alt+N); Notepad imports its drag-and-drop functions from shell32, so it links; the windowed apps have Setup component files; Setup registers the notification id; `scripts/build-pack.ps1` and `docs/FIRST-DAY.md` are new. Local checks: the 26 crates that changed or depend on a changed one, only the known failures (JARVIS fmt, and the MSVC checks of Desktop Agent and JARVIS host that stop at `ring`). Settings 39 tests, Setup 38, Recovery 50, JARVIS host 39, Clipboard 57. New this pass: a real link for Windows (`cargo build --target x86_64-pc-windows-gnu`, debug) of the 13 packed apps, Setup and its launcher. All link; Explorer needed a hand-made import library because mingw-w64 has no `uiautomationcore` (the Windows SDK does). `cargo check` never links, so repeat this when a PR adds Windows imports. Nothing ran on Windows. Only #76 of the PRs up to #124 stays out.
 
