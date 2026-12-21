@@ -1,0 +1,45 @@
+name: Launcher
+
+on:
+  pull_request:
+    paths:
+      - "apps/launcher/**"
+      - "apps/search/**"
+      - "apps/setup/launcher/**"
+      - "crates/design-tokens/**"
+      - "docs/launcher/**"
+      - ".github/workflows/launcher.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: launcher-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux fmt, tests, and clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/launcher
+    steps:
+      - name: Check out this ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+          rustc --version
+          cargo --version
+      - name: Format
+        run: rustfmt --edition 2021 --check src/*.rs tests/*.rs
+      - name: Test
+        run: cargo test --locked
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings

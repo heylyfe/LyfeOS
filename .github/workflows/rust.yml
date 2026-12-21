@@ -140,6 +140,7 @@ jobs:
               {"name": "Cross-crate smoke test", "path": "tests/cross-crate-smoke"},
               {"name": "Notifications", "path": "apps/notifications"},
               {"name": "Setup", "path": "apps/setup"},
+              {"name": "Launcher", "compile_only": true, "path": "apps/launcher"},
               {"name": "Setup launcher", "path": "apps/setup/launcher"},
               {"name": "Setup command", "path": "apps/setup/cli"},
               {"name": "Setup pack builder", "path": "apps/setup/pack"}
@@ -164,6 +165,7 @@ jobs:
           fi
           selected="[]"
           while IFS=$'\t' read -r name path features; do
+            compile_only="$(jq -r --arg n "$name" --arg p "$path" '.[] | select(.name == $n and .path == $p) | (.compile_only // false)' <<< "$CRATES")"
             take=no
             if [ "$EVENT" = "pull_request" ]; then
               for dir in "$path" $(deps_of "$path"); do
@@ -174,7 +176,7 @@ jobs:
               case "$want" in *,all,*|*",${path},"*|*",${path}/,"*) take=yes;; esac
             fi
             if [ "$take" = yes ]; then
-              selected="$(jq -c --arg n "$name" --arg p "$path" --arg f "$features" '. + [{name: $n, path: $p, features: $f}]' <<< "$selected")"
+              selected="$(jq -c --arg n "$name" --arg p "$path" --arg f "$features" --argjson compile_only "$compile_only" '. + [{name: $n, path: $p, features: $f, compile_only: $compile_only}]' <<< "$selected")"
             fi
           done < <(jq -r '.[] | [.name, .path, (.features // "")] | @tsv' <<< "$CRATES")
           count="$(jq 'length' <<< "$selected")"
@@ -209,6 +211,7 @@ jobs:
         env:
           CRATE_PATH: ${{ matrix.path }}
           CRATE_NAME: ${{ matrix.name }}
+          CRATE_COMPILE_ONLY: ${{ matrix.compile_only }}
         run: |
           dir="${CRATE_PATH}"
           if [ ! -f "${dir}/Cargo.toml" ]; then
@@ -224,7 +227,11 @@ jobs:
           echo "Commit: $commit"
           {
             echo "### ${CRATE_NAME}"
-            echo "Tested \`${CRATE_PATH}\` from this ref at \`${commit}\`."
+            if [ "${CRATE_COMPILE_ONLY:-false}" = "true" ]; then
+              echo "MSVC compile-checked \`${CRATE_PATH}\` from this ref at \`${commit}\`; no crate binary was run."
+            else
+              echo "Tested \`${CRATE_PATH}\` from this ref at \`${commit}\`."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Install Rust
@@ -240,11 +247,20 @@ jobs:
           workspaces: ${{ env.CRATE_DIR }}
           key: ${{ matrix.path }}
 
+      - name: MSVC compile check only
+        if: matrix.compile_only == true
+        working-directory: ${{ env.CRATE_DIR }}
+        run: |
+          rustup target add x86_64-pc-windows-msvc
+          cargo check --locked --all-targets --target x86_64-pc-windows-msvc
+
       - name: Build
+        if: matrix.compile_only != true
         working-directory: ${{ env.CRATE_DIR }}
         run: cargo build --locked --all-targets
 
       - name: Test
+        if: matrix.compile_only != true
         working-directory: ${{ env.CRATE_DIR }}
         timeout-minutes: 15
         run: |
@@ -261,7 +277,7 @@ jobs:
       # Crates with optional features (CRATES "features") also run their tests
       # with those features on, e.g. the PR #49 network trigger and adapter.
       - name: Test with optional features
-        if: matrix.features != ''
+        if: matrix.features != '' && matrix.compile_only != true
         working-directory: ${{ env.CRATE_DIR }}
         timeout-minutes: 15
         env:
@@ -281,6 +297,7 @@ jobs:
       # these steps always succeed and raise a warning annotation plus a line in
       # the job summary instead.
       - name: Format (report only)
+        if: matrix.compile_only != true
         working-directory: ${{ env.CRATE_DIR }}
         env:
           CRATE_NAME: ${{ matrix.name }}
@@ -294,6 +311,7 @@ jobs:
           fi
 
       - name: Clippy (report only)
+        if: matrix.compile_only != true
         working-directory: ${{ env.CRATE_DIR }}
         env:
           CRATE_NAME: ${{ matrix.name }}

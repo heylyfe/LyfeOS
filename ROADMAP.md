@@ -9,6 +9,7 @@ Upstreams are unverified candidates; audit before adoption. Each app requires a 
 | P1 | Monitor | Argus; process trees, history, accurate low-overhead metrics |
 | P1 | Settings | Unified preferences, reversible supported settings |
 | P2 | Search | Flow Launcher/Everything; files/apps/actions |
+| P2 | Launcher | Optional search-first hotkey overlay; apps, files, Workspaces and JARVIS entry points |
 | P2 | Preview | QuickLook; safe format previews |
 | P2 | Packages | UniGetUI/WinGet; trusted install/update |
 | P2 | Storage | WinDirStat; disk accounting, consent before cleanup |
@@ -66,6 +67,9 @@ Scope below comes from the roadmap; anything marked "needs a spec" must be speci
 First-class app for unified preferences and reversible supported settings, not a set of config files or a page inside another app. Centralised LyfeOS preferences, consistent app settings, theme and appearance, light/dark, supported system configuration, validation before applying, persistence, clear explanation of what each setting changes, safe handling of unsupported settings, and showing the actual result of a change.
 Control Centre (quick controls and system states, from FlowOS research) is distinct from Settings (detailed persistent configuration). Whether they are one app or two, and who owns which UI, needs a spec.
 Safety: reversible wherever possible; never silently modify Windows security settings; do not weaken Defender, Secure Boot, TPM, Windows Update or anti-cheat compatibility; no aggressive debloating or unsupported registry tweaks; ask before privileged or destructive changes.
+
+### Launcher (P2)
+Optional, reversible search-first overlay with a configurable hotkey, fuzzy results, local recent items and an app grid. It opens Windows apps, Setup-installed LyfeOS apps, files, and Workspaces/JARVIS entry points without replacing the shell or taskbar. The headless core uses Search only through a trait and Setup's stable `launch.exe` convention; a thin Win32 overlay owns focus and activation. Solid surfaces, original icons, no admin, cloud, telemetry or autostart. Specification, verification limits and rollback: [docs/launcher/DESIGN.md](docs/launcher/DESIGN.md) and [docs/launcher/OWNER-TEST.md](docs/launcher/OWNER-TEST.md).
 
 ### Packages (P2)
 UniGetUI/WinGet-inspired package management. Candidate sources: WinGet, Microsoft Store, Scoop, WSL-related package management (candidates for supported integration, not approval to bundle every manager). Discover installed apps, search, install, uninstall, update, batch updates, dependencies, version pinning, verified publishers, metadata, installation errors, development tools and environments.
@@ -173,6 +177,7 @@ Signed suite updates with staged rollout and tested rollback; do not interfere w
 | Design tokens | `crates/design-tokens` | P0 | JSON + Rust tokens, WCAG-checked themes |
 | UI framework evaluation | `docs/design/UI-FRAMEWORK-EVALUATION.md` | P0 | Evaluation only; no stack chosen yet |
 | Explorer, Search, Storage | `apps/explorer`, `apps/search`, `apps/storage` | P1 | Working Windows prototypes with tests |
+| Launcher | `apps/launcher`, `docs/launcher` | P2 | Optional hotkey overlay with headless core, local recents, app grid and thin Win32 UI; Linux tests pass, MSVC compile-check only, nothing run on Windows |
 | Settings | `apps/settings`, `docs/settings/SPEC.md` | P1 | Typed, reversible settings core with safety policy, theme and Clipboard providers, per-user config file, reset to default; no registry or Windows security backend yet |
 | Archive | `apps/archive` | P2 | Safe extraction and integrity library |
 | Preview | `apps/preview` | P2 | Bounded, non-executing preview library |
