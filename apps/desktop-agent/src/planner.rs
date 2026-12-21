@@ -65,6 +65,8 @@ pub struct PlannerConfig {
     pub timeout_ms: u64,
     pub send_screenshots: bool,
     pub primary_send_screenshots: Option<bool>,
+    /// Let the Mistral planner see the names and text of on-screen items.
+    pub mistral_send_screen_text: bool,
 }
 
 impl Default for PlannerConfig {
@@ -79,6 +81,7 @@ impl Default for PlannerConfig {
             timeout_ms: DEFAULT_TIMEOUT_MS,
             send_screenshots: false,
             primary_send_screenshots: None,
+            mistral_send_screen_text: false,
         }
     }
 }
@@ -145,7 +148,8 @@ impl PlannerConfig {
             )),
             PlannerKind::Mistral => Ok(Box::new(
                 MistralPlanner::from_env_with_timeout(&self.mistral_model, timeout)?
-                    .with_screenshots(self.primary_send_screenshots()),
+                    .with_screenshots(self.primary_send_screenshots())
+                    .with_screen_text(self.mistral_send_screen_text),
             )),
         }
     }
@@ -192,6 +196,17 @@ impl PlannerConfig {
                         )
                     }
                 });
+        }
+        if let Ok(value) = env::var("DESKTOP_AGENT_MISTRAL_SEND_SCREEN_TEXT") {
+            self.mistral_send_screen_text = match value.trim().to_ascii_lowercase().as_str() {
+                "1" | "true" | "yes" | "on" => true,
+                "0" | "false" | "no" | "off" => false,
+                _ => {
+                    return Err(
+                        "DESKTOP_AGENT_MISTRAL_SEND_SCREEN_TEXT must be true or false".into(),
+                    )
+                }
+            };
         }
         Ok(())
     }
@@ -286,6 +301,8 @@ impl Planner for LlamaServerPlanner {
 
 /// Optional Mistral API planner. It has no credential-bearing `Debug` output.
 pub struct MistralPlanner {
+    endpoint: String,
+    send_screen_text: bool,
     model: String,
     api_key: String,
     timeout: Duration,
@@ -311,6 +328,8 @@ impl MistralPlanner {
             return Err("MISTRAL_API_KEY must be a non-empty single-line value".into());
         }
         Ok(Self {
+            endpoint: MISTRAL_URL.into(),
+            send_screen_text: false,
             model: model.trim().to_string(),
             api_key,
             timeout,
@@ -322,12 +341,32 @@ impl MistralPlanner {
         self.send_screenshots = enabled;
         self
     }
+
+    pub fn with_screen_text(mut self, enabled: bool) -> Self {
+        self.send_screen_text = enabled;
+        self
+    }
+}
+
+/// What a cloud planner may know by default: no item names or field contents,
+/// and only whether earlier commands worked (their errors can quote names).
+/// It can still use `click @"name"`, which is looked up on this computer.
+fn without_screen_text(context: &PlanContext) -> PlanContext {
+    PlanContext {
+        elements: None,
+        history: context
+            .history
+            .iter()
+            .map(|result| result.split(':').next().unwrap_or_default().to_string())
+            .collect(),
+        ..context.clone()
+    }
 }
 
 impl Planner for MistralPlanner {
     fn plan(&mut self, task: &str) -> Result<String, String> {
         chat_completion(
-            MISTRAL_URL,
+            &self.endpoint,
             &self.model,
             task,
             Some(&self.api_key),
@@ -338,13 +377,18 @@ impl Planner for MistralPlanner {
     }
 
     fn plan_with_context(&mut self, task: &str, context: &PlanContext) -> Result<String, String> {
+        let context = if self.send_screen_text {
+            context.clone()
+        } else {
+            without_screen_text(context)
+        };
         chat_completion(
-            MISTRAL_URL,
+            &self.endpoint,
             &self.model,
             task,
             Some(&self.api_key),
             self.timeout,
-            Some(context),
+            Some(&context),
             self.send_screenshots,
         )
     }
@@ -492,5 +536,68 @@ fn request_error(error: ureq::Error, kind: &str) -> String {
             ureq::ErrorKind::Io => format!("{kind} request failed or timed out"),
             error_kind => format!("{kind} request failed: {error_kind}"),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    /// The request body the Mistral planner sends for a screen with "Bob's invoice".
+    fn sent(send_screen_text: bool) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut planner = MistralPlanner {
+            endpoint: format!("http://{}/", listener.local_addr().unwrap()),
+            send_screen_text: false,
+            model: "fake".into(),
+            api_key: "fake".into(),
+            timeout: Duration::from_secs(5),
+            send_screenshots: false,
+        }
+        .with_screen_text(send_screen_text);
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 4096];
+            // The body ends with its last key, "temperature":0}.
+            while !request.ends_with(b":0}") {
+                let n = stream.read(&mut chunk).unwrap();
+                assert!(n > 0, "request ended early");
+                request.extend_from_slice(&chunk[..n]);
+            }
+            let body = r#"{"choices":[{"message":{"content":"done"}}]}"#;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            String::from_utf8_lossy(&request).into_owned()
+        });
+        let table = json!({
+            "table": "t1", "frame_seq": 1, "frame": [400, 300],
+            "elements": [{"n": 1, "role": "button", "title": "Bob's invoice",
+                "x": 10, "y": 10, "w": 40, "h": 20}]
+        });
+        let context = PlanContext {
+            elements: freefall_lines::elements::parse_table(table.as_object().unwrap()).ok(),
+            history: vec!["c_1 failed: no Bob's invoice".into()],
+            ..PlanContext::default()
+        };
+        assert!(context.elements.is_some());
+        planner.plan_with_context("open mail", &context).unwrap();
+        server.join().unwrap()
+    }
+
+    #[test]
+    fn mistral_sees_no_screen_text_unless_the_owner_turns_it_on() {
+        let default = sent(PlannerConfig::default().mistral_send_screen_text);
+        assert!(default.contains("open mail") && default.contains("c_1 failed"));
+        assert!(!default.contains("invoice"), "{default}");
+        assert!(sent(true).contains("Bob's invoice"));
     }
 }

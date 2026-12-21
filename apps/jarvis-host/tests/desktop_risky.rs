@@ -150,5 +150,10 @@ fn voice_confirmed_risky_line_still_asks_and_is_never_auto_approved() {
     assert!(client.confirms.iter().any(|(_, approved, _)| !approved));
     assert!(handles.posted.borrow().is_empty());
     drop(client);
-    brain.join().unwrap().unwrap();
+    // The client may leave while the session sends its last label.
+    let ended = brain.join().unwrap();
+    assert!(
+        ended.is_ok() || ended == Err("peer gone".into()),
+        "{ended:?}"
+    );
 }

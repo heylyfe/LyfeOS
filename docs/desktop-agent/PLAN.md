@@ -29,6 +29,6 @@ After phase 3 Echo runs with no Python for typed tasks; after phase 5 for voice 
 - Separate per-user process, loopback only, token on every request.
 - Safety gate on every line; confirm and deny verdicts are never auto-approved.
 - Drive mode (the agent takes the mouse) only with the stored `echo.drive_enabled` Settings choice and explicit session consent; Confirm/Deny are never auto-approved. Voice tasks always use Guide and cannot enable Drive.
-- Screenshots are sent only when `send_screenshots` is on. The vision fallback is loopback-only and the primary stays text-only by default when vision is configured. Sending them to Mistral requires separately selecting the Mistral planner, enabling primary images, and supplying its environment-only key.
+- Screenshots are sent only when `send_screenshots` is on. The vision fallback is loopback-only and the primary stays text-only by default when vision is configured. Sending them to Mistral requires separately selecting the Mistral planner, enabling primary images, and supplying its environment-only key. On-screen names go to Mistral only when `mistral_send_screen_text` is on (default off).
 - MIT notices kept (`apps/desktop-agent/ECHO-LICENSE`, `third_party/echo-gate/LICENSE`, docs/THIRD_PARTY.md).
 - Nothing tested on Windows or with a real microphone yet.

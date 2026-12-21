@@ -288,6 +288,8 @@ pub struct Session<T: Transport> {
     task_id: u64,
     task: Option<Task>,
     frame: Option<Frame>,
+    /// A screenshot whose size has not arrived yet.
+    incoming_jpeg: Option<(u32, Vec<u8>)>,
     elements: ElementStore,
     gate: LineGate,
     control: Option<ControlChannel>,
@@ -427,6 +429,7 @@ impl<T: Transport> Session<T> {
             task_id: 0,
             task: None,
             frame: None,
+            incoming_jpeg: None,
             elements: ElementStore::default(),
             gate: LineGate::default(),
             control,
@@ -1039,6 +1042,9 @@ impl<T: Transport> Session<T> {
                 ..Frame::default()
             };
         }
+        if let Some((_, jpeg)) = self.incoming_jpeg.take_if(|(of, _)| *of == seq) {
+            frame.jpeg = Some(jpeg);
+        }
         frame.width = meta.width;
         frame.height = meta.height;
         frame.display = meta.display;
@@ -1077,19 +1083,11 @@ impl<T: Transport> Session<T> {
             self.send_error("bad_request", "screen frame is too large")?;
             return Ok(());
         }
-        let replace = self
-            .frame
-            .as_ref()
-            .map(|frame| frame.seq != seq)
-            .unwrap_or(true);
-        if replace {
-            self.frame = Some(Frame {
-                seq,
-                jpeg: Some(jpeg.to_vec()),
-                ..Frame::default()
-            });
-        } else if let Some(frame) = self.frame.as_mut() {
-            frame.jpeg = Some(jpeg.to_vec());
+        match self.frame.as_mut() {
+            Some(frame) if frame.seq == seq => frame.jpeg = Some(jpeg.to_vec()),
+            // Keep the last whole frame until the size arrives: without a size,
+            // no element can be found and the safety gate cannot see names.
+            _ => self.incoming_jpeg = Some((seq, jpeg.to_vec())),
         }
         Ok(())
     }
@@ -1509,5 +1507,47 @@ impl Transport for ServerTransport {
 impl Drop for ServerTransport {
     fn drop(&mut self) {
         let _ = self.socket.shutdown(Shutdown::Both);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use freefall_client_core::transport::mem_pair;
+
+    /// A planner reply can land after a new screenshot but before its size.
+    #[test]
+    fn a_half_received_frame_keeps_the_last_whole_one_and_its_elements() {
+        let (_client, brain) = mem_pair();
+        let planner = Box::new(crate::LinesPlanner);
+        let mut session = Session::new(brain, planner, EchoSettings::default(), None);
+        let frame = |seq| media::encode(MediaKind::ScreenFrame, 0.0, seq, &[1, 2, 3]);
+        let meta = |seq: u32| {
+            serde_json::from_value(json!({
+                "seq": seq, "width": 400, "height": 300, "display": 1
+            }))
+            .unwrap()
+        };
+        session.handle_binary(&frame(1)).unwrap();
+        session.handle_frame_meta(meta(1)).unwrap();
+        let table = json!({
+            "table": "t1", "frame_seq": 1, "frame": [400, 300],
+            "elements": [{"n": 1, "role": "button", "title": "Send", "x": 10, "y": 10, "w": 40, "h": 20}]
+        });
+        session
+            .elements
+            .receive(table.as_object().unwrap())
+            .unwrap();
+
+        session.handle_binary(&frame(2)).unwrap();
+        let between = session.make_context(1, &[]);
+        assert_eq!(between.frame_seq, Some(1));
+        assert!(between.elements.is_some());
+
+        session.handle_frame_meta(meta(2)).unwrap();
+        let after = session.make_context(1, &[]);
+        assert_eq!(after.frame_seq, Some(2));
+        assert_eq!(after.frame_jpeg.as_deref(), Some(&[1, 2, 3][..]));
+        assert!(after.elements.is_some());
     }
 }
