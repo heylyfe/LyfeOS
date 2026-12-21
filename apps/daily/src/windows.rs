@@ -1,0 +1,615 @@
+#![allow(
+    non_snake_case,
+    non_camel_case_types,
+    dead_code,
+    clippy::upper_case_acronyms
+)]
+
+use crate::app::{parse_command, Command, Daily};
+use crate::frontend::{Frontend, FrontendError};
+use crate::time::system_now;
+use notifications_core::windows::ToastBackend;
+use std::ffi::c_void;
+
+type Bool = i32;
+type Handle = *mut c_void;
+type HWND = Handle;
+type HINSTANCE = Handle;
+type HICON = Handle;
+type HCURSOR = Handle;
+type HBRUSH = Handle;
+type WPARAM = usize;
+type LPARAM = isize;
+type LRESULT = isize;
+type COLORREF = u32;
+
+const WM_DESTROY: u32 = 0x0002;
+const WM_CLOSE: u32 = 0x0010;
+const WM_SIZE: u32 = 0x0005;
+const WM_SETTEXT: u32 = 0x000C;
+const WM_GETTEXT: u32 = 0x000D;
+const WM_GETTEXTLENGTH: u32 = 0x000E;
+const WM_SETFONT: u32 = 0x0030;
+const WM_COMMAND: u32 = 0x0111;
+const WM_TIMER: u32 = 0x0113;
+const WM_NCDESTROY: u32 = 0x0081;
+const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
+const WS_CHILD: u32 = 0x4000_0000;
+const WS_VISIBLE: u32 = 0x1000_0000;
+const WS_TABSTOP: u32 = 0x0001_0000;
+const WS_BORDER: u32 = 0x0080_0000;
+const WS_VSCROLL: u32 = 0x0020_0000;
+const ES_MULTILINE: u32 = 0x0004;
+const ES_AUTOVSCROLL: u32 = 0x0040;
+const ES_AUTOHSCROLL: u32 = 0x0080;
+const ES_READONLY: u32 = 0x0800;
+const ES_WANTRETURN: u32 = 0x1000;
+const SW_SHOW: i32 = 5;
+const GWLP_USERDATA: i32 = -21;
+const DEFAULT_GUI_FONT: i32 = 17;
+const TIMER_ID: usize = 1;
+const TIMER_MS: u32 = 1000;
+const IDC_CALCULATOR: usize = 101;
+const IDC_CLOCK: usize = 102;
+const IDC_NOTES: usize = 103;
+const IDC_RUN: usize = 104;
+const IDC_COMMAND: usize = 105;
+const IDC_CONTENT: usize = 106;
+const IDC_OUTPUT: usize = 107;
+const EN_CHANGE: usize = 0x0300;
+const MB_YESNOCANCEL: u32 = 0x0000_0003;
+const MB_ICONERROR: u32 = 0x0000_0010;
+const IDYES: i32 = 6;
+const IDNO: i32 = 7;
+
+#[repr(C)]
+struct RECT {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[repr(C)]
+struct POINT {
+    x: i32,
+    y: i32,
+}
+
+#[repr(C)]
+struct MSG {
+    hwnd: HWND,
+    message: u32,
+    wParam: WPARAM,
+    lParam: LPARAM,
+    time: u32,
+    pt: POINT,
+}
+
+type WNDPROC = Option<unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT>;
+
+#[repr(C)]
+struct WNDCLASSW {
+    style: u32,
+    lpfnWndProc: WNDPROC,
+    cbClsExtra: i32,
+    cbWndExtra: i32,
+    hInstance: HINSTANCE,
+    hIcon: HICON,
+    hCursor: HCURSOR,
+    hbrBackground: HBRUSH,
+    lpszMenuName: *const u16,
+    lpszClassName: *const u16,
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetModuleHandleW(module: *const u16) -> HINSTANCE;
+    fn GetLastError() -> u32;
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn SetProcessDpiAwarenessContext(context: Handle) -> Bool;
+    fn GetDpiForWindow(hwnd: HWND) -> u32;
+    fn RegisterClassW(class: *const WNDCLASSW) -> u16;
+    fn CreateWindowExW(
+        ex_style: u32,
+        class: *const u16,
+        name: *const u16,
+        style: u32,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        parent: HWND,
+        menu: Handle,
+        instance: HINSTANCE,
+        param: *mut c_void,
+    ) -> HWND;
+    fn DefWindowProcW(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT;
+    fn GetMessageW(msg: *mut MSG, hwnd: HWND, min: u32, max: u32) -> Bool;
+    fn TranslateMessage(msg: *const MSG) -> Bool;
+    fn DispatchMessageW(msg: *const MSG) -> LRESULT;
+    fn PostQuitMessage(code: i32);
+    fn ShowWindow(hwnd: HWND, cmd: i32) -> Bool;
+    fn UpdateWindow(hwnd: HWND) -> Bool;
+    fn GetClientRect(hwnd: HWND, rect: *mut RECT) -> Bool;
+    fn SetTimer(hwnd: HWND, id: usize, elapse: u32, proc: *const c_void) -> usize;
+    fn KillTimer(hwnd: HWND, id: usize) -> Bool;
+    fn SendMessageW(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT;
+    fn SetWindowLongPtrW(hwnd: HWND, index: i32, value: isize) -> isize;
+    fn GetWindowLongPtrW(hwnd: HWND, index: i32) -> isize;
+    fn MessageBoxW(hwnd: HWND, text: *const u16, caption: *const u16, kind: u32) -> i32;
+    fn GetStockObject(index: i32) -> Handle;
+    fn MoveWindow(hwnd: HWND, x: i32, y: i32, width: i32, height: i32, repaint: Bool) -> Bool;
+    fn DestroyWindow(hwnd: HWND) -> Bool;
+}
+
+#[link(name = "gdi32")]
+extern "system" {
+    fn CreateSolidBrush(color: COLORREF) -> HBRUSH;
+}
+
+struct UiState {
+    app: *mut Daily<ToastBackend>,
+    command: HWND,
+    content: HWND,
+    output: HWND,
+    note_path: Option<String>,
+    dirty: bool,
+    setting_text: bool,
+}
+
+pub struct Win32Frontend;
+
+impl Win32Frontend {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl Default for Win32Frontend {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Frontend<ToastBackend> for Win32Frontend {
+    fn run(&mut self, app: &mut Daily<ToastBackend>) -> Result<(), FrontendError> {
+        unsafe { run_window(app) }
+    }
+}
+
+fn wide(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain(Some(0)).collect()
+}
+
+fn colorref(rgb: design_tokens::Rgb) -> COLORREF {
+    u32::from(rgb.r) | (u32::from(rgb.g) << 8) | (u32::from(rgb.b) << 16)
+}
+
+unsafe fn run_window(app: &mut Daily<ToastBackend>) -> Result<(), FrontendError> {
+    SetProcessDpiAwarenessContext(-4isize as Handle);
+    let instance = GetModuleHandleW(std::ptr::null());
+    if instance.is_null() {
+        return Err(FrontendError("GetModuleHandleW failed".into()));
+    }
+    let rgb = design_tokens::TokenSet::embedded()
+        .theme_color("dark", "background")
+        .unwrap_or(design_tokens::Rgb {
+            r: 0x17,
+            g: 0x17,
+            b: 0x1B,
+        });
+    let background = CreateSolidBrush(colorref(rgb));
+    let class_name = wide("LyfeOSDailyWindow");
+    let mut class: WNDCLASSW = std::mem::zeroed();
+    class.lpfnWndProc = Some(window_proc);
+    class.hInstance = instance;
+    class.hbrBackground = background;
+    class.lpszClassName = class_name.as_ptr();
+    class.hCursor = GetStockObject(32512);
+    if RegisterClassW(&class) == 0 {
+        return Err(FrontendError(format!(
+            "RegisterClassW failed: {}",
+            GetLastError()
+        )));
+    }
+    let title = wide("Daily — calculator, clock, sticky notes");
+    let hwnd = CreateWindowExW(
+        0,
+        class_name.as_ptr(),
+        title.as_ptr(),
+        WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+        0x8000_0000u32 as i32,
+        0x8000_0000u32 as i32,
+        1000,
+        720,
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
+        instance,
+        std::ptr::null_mut(),
+    );
+    if hwnd.is_null() {
+        return Err(FrontendError(format!(
+            "CreateWindowExW failed: {}",
+            GetLastError()
+        )));
+    }
+    let state = Box::new(UiState {
+        app: app as *mut Daily<ToastBackend>,
+        command: create_control(
+            hwnd,
+            instance,
+            IDC_COMMAND,
+            "Edit",
+            "calc 0.1+0.2",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL,
+        ),
+        content: create_control(
+            hwnd,
+            instance,
+            IDC_CONTENT,
+            "Edit",
+            "# Sticky note\n",
+            WS_CHILD
+                | WS_VISIBLE
+                | WS_TABSTOP
+                | WS_BORDER
+                | WS_VSCROLL
+                | ES_MULTILINE
+                | ES_AUTOVSCROLL
+                | ES_WANTRETURN,
+        ),
+        output: create_control(
+            hwnd,
+            instance,
+            IDC_OUTPUT,
+            "Edit",
+            "",
+            WS_CHILD
+                | WS_VISIBLE
+                | WS_TABSTOP
+                | WS_BORDER
+                | WS_VSCROLL
+                | ES_MULTILINE
+                | ES_AUTOVSCROLL
+                | ES_READONLY,
+        ),
+        note_path: None,
+        dirty: false,
+        setting_text: false,
+    });
+    for control in [state.command, state.content, state.output] {
+        if control.is_null() {
+            return Err(FrontendError("Daily control creation failed".into()));
+        }
+        SendMessageW(
+            control,
+            WM_SETFONT,
+            GetStockObject(DEFAULT_GUI_FONT) as WPARAM,
+            1,
+        );
+    }
+    for (id, text) in [
+        (IDC_CALCULATOR, "Calculator"),
+        (IDC_CLOCK, "Clock"),
+        (IDC_NOTES, "Notes"),
+        (IDC_RUN, "Run"),
+    ] {
+        let control = create_control(
+            hwnd,
+            instance,
+            id,
+            "Button",
+            text,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+        );
+        if control.is_null() {
+            return Err(FrontendError("Daily button creation failed".into()));
+        }
+        SendMessageW(
+            control,
+            WM_SETFONT,
+            GetStockObject(DEFAULT_GUI_FONT) as WPARAM,
+            1,
+        );
+    }
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
+    SetTimer(hwnd, TIMER_ID, TIMER_MS, std::ptr::null());
+    if let Some(state) = state_of(hwnd) {
+        set_output(state, crate::app::help_lines().join("\n"));
+        tick(state);
+    }
+    ShowWindow(hwnd, SW_SHOW);
+    UpdateWindow(hwnd);
+    layout(hwnd);
+
+    let mut message: MSG = std::mem::zeroed();
+    loop {
+        let result = GetMessageW(&mut message, std::ptr::null_mut(), 0, 0);
+        if result == -1 {
+            return Err(FrontendError(format!(
+                "GetMessageW failed: {}",
+                GetLastError()
+            )));
+        }
+        if result == 0 {
+            break;
+        }
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+    }
+    Ok(())
+}
+
+unsafe fn create_control(
+    parent: HWND,
+    instance: HINSTANCE,
+    id: usize,
+    class: &str,
+    text: &str,
+    style: u32,
+) -> HWND {
+    let class = wide(class);
+    let text = wide(text);
+    CreateWindowExW(
+        0,
+        class.as_ptr(),
+        text.as_ptr(),
+        style,
+        0,
+        0,
+        100,
+        30,
+        parent,
+        id as Handle,
+        instance,
+        std::ptr::null_mut(),
+    )
+}
+
+unsafe fn state_of(hwnd: HWND) -> Option<&'static mut UiState> {
+    let pointer = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if pointer == 0 {
+        None
+    } else {
+        Some(&mut *(pointer as *mut UiState))
+    }
+}
+
+unsafe fn text_of(control: HWND) -> String {
+    let length = SendMessageW(control, WM_GETTEXTLENGTH, 0, 0) as usize;
+    let mut buffer = vec![0u16; length + 1];
+    SendMessageW(
+        control,
+        WM_GETTEXT,
+        buffer.len() as WPARAM,
+        buffer.as_mut_ptr() as LPARAM,
+    );
+    let end = buffer
+        .iter()
+        .position(|character| *character == 0)
+        .unwrap_or(length);
+    String::from_utf16_lossy(&buffer[..end])
+}
+
+unsafe fn set_text(control: HWND, value: &str) {
+    let value = wide(value);
+    SendMessageW(control, WM_SETTEXT, 0, value.as_ptr() as LPARAM);
+}
+
+unsafe fn set_output(state: &mut UiState, value: String) {
+    set_text(state.output, &value);
+}
+
+unsafe fn append_output(state: &mut UiState, value: &str) {
+    if value.is_empty() {
+        return;
+    }
+    let current = text_of(state.output);
+    let next = if current.is_empty() {
+        value.to_owned()
+    } else {
+        format!("{current}\n{value}")
+    };
+    set_output(state, next);
+}
+
+unsafe fn set_content(state: &mut UiState, value: &str) {
+    state.setting_text = true;
+    set_text(state.content, value);
+    state.setting_text = false;
+    state.dirty = false;
+}
+
+unsafe fn execute(state: &mut UiState) {
+    let command_text = text_of(state.command);
+    let content = text_of(state.content);
+    let command = match parse_command(&command_text) {
+        Ok(command) => command,
+        Err(error) => {
+            set_output(state, format!("Error: {error}"));
+            return;
+        }
+    };
+    let app = &mut *state.app;
+    match app.execute(command.clone(), &content, system_now()) {
+        Ok(response) => {
+            set_output(state, response.lines.join("\n"));
+            if let Some(note) = response.editor {
+                state.note_path = Some(note.path);
+                set_content(state, &note.markdown);
+            }
+            if matches!(command, Command::NoteDelete { .. }) {
+                state.note_path = None;
+                set_content(state, "");
+            }
+        }
+        Err(error) => set_output(state, format!("Error: {error}")),
+    }
+}
+
+unsafe fn tick(state: &mut UiState) {
+    let app = &mut *state.app;
+    match app.execute(Command::Tick, "", system_now()) {
+        Ok(response) => append_output(state, &response.lines.join("\n")),
+        Err(error) => append_output(state, &format!("Clock error: {error}")),
+    }
+}
+
+unsafe fn layout(hwnd: HWND) {
+    let Some(state) = state_of(hwnd) else {
+        return;
+    };
+    let mut rect: RECT = std::mem::zeroed();
+    GetClientRect(hwnd, &mut rect);
+    let dpi = GetDpiForWindow(hwnd).max(96);
+    let scale = |value: i32| value * dpi as i32 / 96;
+    let margin = scale(12);
+    let gap = scale(8);
+    let button_height = scale(32);
+    let command_height = scale(30);
+    let status_height = scale(24);
+    let width = (rect.right - rect.left).max(scale(320));
+    let height = (rect.bottom - rect.top).max(scale(240));
+    let button_width = (width - 2 * margin - 3 * gap) / 4;
+    for (index, id) in [IDC_CALCULATOR, IDC_CLOCK, IDC_NOTES, IDC_RUN]
+        .into_iter()
+        .enumerate()
+    {
+        let control = GetDlgItem(hwnd, id as i32);
+        MoveWindow(
+            control,
+            margin + index as i32 * (button_width + gap),
+            margin,
+            button_width,
+            button_height,
+            1,
+        );
+    }
+    let command_y = margin + button_height + gap;
+    MoveWindow(
+        state.command,
+        margin,
+        command_y,
+        width - 2 * margin,
+        command_height,
+        1,
+    );
+    let content_y = command_y + command_height + gap;
+    let available = height - content_y - status_height - 3 * gap;
+    let pane_height = (available / 2).max(scale(40));
+    MoveWindow(
+        state.content,
+        margin,
+        content_y,
+        width - 2 * margin,
+        pane_height,
+        1,
+    );
+    MoveWindow(
+        state.output,
+        margin,
+        content_y + pane_height + gap,
+        width - 2 * margin,
+        pane_height,
+        1,
+    );
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn GetDlgItem(hwnd: HWND, id: i32) -> HWND;
+}
+
+unsafe extern "system" fn window_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match message {
+        WM_SIZE => {
+            layout(hwnd);
+            0
+        }
+        WM_TIMER => {
+            if wparam == TIMER_ID {
+                if let Some(state) = state_of(hwnd) {
+                    tick(state);
+                }
+            }
+            0
+        }
+        WM_COMMAND => {
+            let id = wparam & 0xFFFF;
+            let notification = wparam >> 16;
+            if let Some(state) = state_of(hwnd) {
+                match id {
+                    IDC_RUN => execute(state),
+                    IDC_CALCULATOR => {
+                        set_text(state.command, "calc 0.1+0.2");
+                        set_output(state, "Calculator\ncalc <expression>\nsci <expression>\nconvert <category> <value> <from> <to>".into());
+                    }
+                    IDC_CLOCK => {
+                        set_text(state.command, "status");
+                        set_output(state, "Clock\ntimer start 5m tea\nstopwatch start\nalarm add 2030-01-02T03:04 stretch\nstatus".into());
+                    }
+                    IDC_NOTES => {
+                        set_text(state.command, "note list");
+                        set_output(state, "Sticky notes\nnote new <title> uses the Markdown editor.\nnote open|save|delete <file.md>".into());
+                    }
+                    IDC_CONTENT if notification == EN_CHANGE => {
+                        if !state.setting_text && state.note_path.is_some() {
+                            state.dirty = true;
+                        }
+                    }
+                    _ => return DefWindowProcW(hwnd, message, wparam, lparam),
+                }
+            }
+            0
+        }
+        WM_CLOSE => {
+            if let Some(state) = state_of(hwnd) {
+                if state.dirty && state.note_path.is_some() {
+                    let text = wide("Save the current sticky note before closing?");
+                    let caption = wide("Daily");
+                    match MessageBoxW(hwnd, text.as_ptr(), caption.as_ptr(), MB_YESNOCANCEL) {
+                        IDYES => {
+                            let path = state.note_path.clone().unwrap_or_default();
+                            let content = text_of(state.content);
+                            let app = &mut *state.app;
+                            match app.execute(Command::NoteSave { path }, &content, system_now()) {
+                                Ok(_) => state.dirty = false,
+                                Err(error) => {
+                                    set_output(state, format!("Save failed: {error}"));
+                                    return 0;
+                                }
+                            }
+                        }
+                        IDNO => state.dirty = false,
+                        _ => return 0,
+                    }
+                }
+                DestroyWindow(hwnd);
+            }
+            0
+        }
+        WM_DESTROY => {
+            KillTimer(hwnd, TIMER_ID);
+            PostQuitMessage(0);
+            0
+        }
+        WM_NCDESTROY => {
+            let pointer = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+            if pointer != 0 {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                drop(Box::from_raw(pointer as *mut UiState));
+            }
+            DefWindowProcW(hwnd, message, wparam, lparam)
+        }
+        _ => DefWindowProcW(hwnd, message, wparam, lparam),
+    }
+}
