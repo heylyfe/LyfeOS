@@ -33,6 +33,7 @@ pub mod palette;
 pub mod recent;
 pub mod session;
 pub mod settings;
+pub mod text_view;
 pub mod theme;
 pub mod undo;
 pub mod vault;

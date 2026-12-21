@@ -1,9 +1,11 @@
 use super::{
-    error_box, layout as layout_main, refresh, show_graph, show_settings, wide, Handle, UiState,
-    ES_AUTOHSCROLL, HINSTANCE, HWND, LPARAM, SW_HIDE, SW_SHOW, VK_DOWN, VK_ESCAPE, VK_RETURN,
-    VK_UP, WM_SETFONT, WM_SETTEXT, WPARAM, WS_CHILD, WS_HSCROLL, WS_VSCROLL,
+    error_box, layout as layout_main, refresh, show_graph, show_settings, typing, wide, Handle,
+    UiState, ES_AUTOHSCROLL, HINSTANCE, HWND, LPARAM, SW_HIDE, SW_SHOW, VK_DOWN, VK_ESCAPE,
+    VK_RETURN, VK_UP, WM_SETFONT, WM_SETTEXT, WPARAM, WS_CHILD, WS_HSCROLL, WS_VSCROLL,
 };
-use crate::palette::{CommandPalette, PaletteItem, PaletteMode, PaletteOutcome};
+use crate::palette::{
+    CommandId, CommandPalette, PaletteItem, PaletteItemId, PaletteMode, PaletteOutcome,
+};
 
 const QUERY_ID: usize = 0x4e01;
 const LIST_ID: usize = 0x4e02;
@@ -265,6 +267,11 @@ unsafe fn execute(hwnd: HWND, state: &mut UiState) {
     let Some(item) = state.palette.items.get(selected).cloned() else {
         return;
     };
+    if item.id == PaletteItemId::Command(CommandId::Save) {
+        typing::save(hwnd, state, false);
+        hide(hwnd, state);
+        return;
+    }
     let outcome = state.palette.core.execute(&mut *state.app, &item);
     match outcome {
         Ok(PaletteOutcome::Close) => hide(hwnd, state),
@@ -282,6 +289,15 @@ unsafe fn execute(hwnd: HWND, state: &mut UiState) {
         }
         Err(error) => error_box(hwnd, &format!("Command failed: {error}")),
     }
+}
+
+/// Give the keyboard to the text, or to the palette's search box.
+pub(super) unsafe fn focus(state: &UiState) {
+    super::SetFocus(if state.palette.visible {
+        state.palette.query
+    } else {
+        state.edit
+    });
 }
 
 unsafe fn window_text(hwnd: HWND) -> String {

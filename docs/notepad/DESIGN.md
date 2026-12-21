@@ -17,16 +17,21 @@ with a tested API, and adds only a **thin front-end behind the
 - `HeadlessFrontend` — scripted command driver (CLI `--demo`, tests).
 - `windows::Win32Frontend` — hand-written FFI, zero external crates (same
   convention as `apps/explorer`). It opens files from the command line and
-  drag-and-drop, restores the session, shows the active tab read-only (first
-  64 KiB of the scanned region), shows encoding/line-ending/wrap/zoom status,
-  saves atomically on Ctrl+S, cycles tabs on Ctrl+Tab, and advances the
+  drag-and-drop, restores the session, lets you type in the active tab, shows encoding/line-ending/wrap/zoom status,
+  saves atomically on Ctrl+S (Ctrl+Shift+S chooses a name), cycles tabs on Ctrl+Tab, and advances the
   background scan on a 400 ms timer. Ctrl+, opens the four-tab settings dialog;
   Ctrl+R, Ctrl+O and Ctrl+Shift+P drive the tested recent-file and palette
-  core. **Interactive editing inside the window is deliberately not
-  implemented** — binding a UI toolkit's edit control to the core buffer would
-  duplicate core logic in the UI. When the framework pick lands, the real
-  editor UI implements `Frontend` against the same `App`/`ViewModel` API the
-  tests use.
+  core. **Typing** uses Windows' own Edit control, so IME,
+  Narrator and selection behave as in any Windows app, but the core still owns
+  the text. After a half-second pause, and before any command, the window
+  compares the control with the core text and applies the difference as one
+  core edit (`text_view.rs`, tested on Linux). Undo, autosave, encodings and
+  each line's original ending therefore stay in the core. Ctrl+Z/Ctrl+Y use
+  the core's undo tree. Files that are still loading, over 2 million
+  characters, or contain a NUL character stay read-only with a note in the
+  status bar. Closing never asks to save: unsaved tabs come back at the next
+  start. Saving a file another program changed asks first. The control is
+  single-colour.
 
 Design language follows `AGENTS.md` and the design tokens: solid surfaces
 (paper/cobalt/sky/lilac/ink), no glass, no blur, no perpetual animation,

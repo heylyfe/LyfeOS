@@ -67,6 +67,9 @@ fields that still need owner clarification.
   20–500. The whole candidate is validated before any write; valid values
   apply to existing and new tabs and persist through the shared Settings
   crate. `appearance.theme` is shared with other LyfeOS apps.
+- **Type in the window.** Ctrl+N new tab, Ctrl+S save, Ctrl+Shift+S save as,
+  Ctrl+Z/Ctrl+Y undo and redo. Unsaved tabs come back after closing. Files over
+  2 million characters are read-only in the window.
 - **Ctrl+R opens recent files.** The 20 most recently opened absolute paths
   are deduplicated in MRU order and written atomically to
   `%APPDATA%\LyfeOS\Notepad\recent.json`. Filtering preserves the original
@@ -78,7 +81,7 @@ fields that still need owner clarification.
   Up/Down and Enter, or Escape to close. Full-text search is also available as
   a palette mode.
 - The thin Win32 shell applies the selected font, wrap on/off, UI theme and
-  syntax text/background colours. Its basic read-only Edit control wraps at
+  syntax text/background colours. Its basic Edit control wraps at
   the window edge and is still **single-colour**: the Syntax colours tab shows
   keyword/string/comment token previews, but exact column wrapping and
   per-span editor rendering wait for the framework pick.
