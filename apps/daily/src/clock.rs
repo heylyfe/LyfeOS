@@ -1,0 +1,494 @@
+use crate::storage::atomic_write;
+use notifications_core::{
+    DeliveryBackend, Notification, NotificationError, Notifier, Outcome, Severity, Source,
+};
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::Path;
+
+pub const STATE_VERSION: u8 = 1;
+pub const MAX_LABEL_CHARS: usize = 128;
+pub const MAX_DURATION_MS: u64 = 365 * 24 * 60 * 60 * 1000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClockNow {
+    pub unix_ms: u64,
+    pub local_minute: u16,
+}
+
+impl ClockNow {
+    pub fn notification_time(self) -> notifications_core::Now {
+        notifications_core::Now {
+            unix_secs: self.unix_ms / 1000,
+            local_minute: self.local_minute,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Timer {
+    pub id: u64,
+    pub label: String,
+    pub duration_ms: u64,
+    pub remaining_ms: u64,
+    pub ends_at_ms: Option<u64>,
+    pub status: TimerStatus,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum TimerStatus {
+    Running,
+    Paused,
+    Completed,
+}
+
+impl Timer {
+    pub fn remaining(&self, now_ms: u64) -> u64 {
+        match self.status {
+            TimerStatus::Running => self.ends_at_ms.unwrap_or(now_ms).saturating_sub(now_ms),
+            TimerStatus::Paused => self.remaining_ms,
+            TimerStatus::Completed => 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Alarm {
+    pub id: u64,
+    pub label: String,
+    pub at_unix_ms: u64,
+    pub fired: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Stopwatch {
+    pub accumulated_ms: u64,
+    pub started_at_ms: Option<u64>,
+}
+
+impl Stopwatch {
+    pub fn elapsed(&self, now_ms: u64) -> u64 {
+        self.accumulated_ms.saturating_add(
+            self.started_at_ms
+                .map(|started| now_ms.saturating_sub(started))
+                .unwrap_or(0),
+        )
+    }
+
+    pub fn running(&self) -> bool {
+        self.started_at_ms.is_some()
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Clock {
+    format_version: u8,
+    next_id: u64,
+    timers: Vec<Timer>,
+    alarms: Vec<Alarm>,
+    stopwatch: Stopwatch,
+}
+
+impl Default for Clock {
+    fn default() -> Self {
+        Self {
+            format_version: STATE_VERSION,
+            next_id: 1,
+            timers: Vec::new(),
+            alarms: Vec::new(),
+            stopwatch: Stopwatch::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fired {
+    pub id: u64,
+    pub label: String,
+    pub kind: FiredKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FiredKind {
+    Timer,
+    Alarm,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TickReport {
+    pub fired: Vec<Fired>,
+    pub retry: Vec<String>,
+}
+
+#[derive(Debug)]
+pub enum ClockError {
+    Io(io::Error),
+    Format(String),
+    Invalid(String),
+    Notification(NotificationError),
+}
+
+impl fmt::Display for ClockError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => write!(f, "clock I/O error: {error}"),
+            Self::Format(error) => write!(f, "clock state error: {error}"),
+            Self::Invalid(error) => write!(f, "invalid clock operation: {error}"),
+            Self::Notification(error) => write!(f, "notification error: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for ClockError {}
+
+impl From<io::Error> for ClockError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+impl From<NotificationError> for ClockError {
+    fn from(error: NotificationError) -> Self {
+        Self::Notification(error)
+    }
+}
+
+fn invalid(message: impl Into<String>) -> ClockError {
+    ClockError::Invalid(message.into())
+}
+
+fn label(value: &str) -> Result<String, ClockError> {
+    let value = value.trim();
+    if value.is_empty()
+        || value.chars().count() > MAX_LABEL_CHARS
+        || value.chars().any(char::is_control)
+    {
+        return Err(invalid("label must contain 1-128 non-control characters"));
+    }
+    Ok(value.to_owned())
+}
+
+impl Clock {
+    pub fn timers(&self) -> &[Timer] {
+        &self.timers
+    }
+
+    pub fn alarms(&self) -> &[Alarm] {
+        &self.alarms
+    }
+
+    pub fn stopwatch(&self) -> &Stopwatch {
+        &self.stopwatch
+    }
+
+    pub fn start_timer(
+        &mut self,
+        name: &str,
+        duration_ms: u64,
+        now: ClockNow,
+    ) -> Result<u64, ClockError> {
+        if duration_ms == 0 || duration_ms > MAX_DURATION_MS {
+            return Err(invalid("timer duration must be between 1 ms and 365 days"));
+        }
+        let name = label(name)?;
+        let ends_at_ms = now
+            .unix_ms
+            .checked_add(duration_ms)
+            .ok_or_else(|| invalid("timer deadline is outside the supported range"))?;
+        let id = self.allocate_id()?;
+        self.timers.push(Timer {
+            id,
+            label: name,
+            duration_ms,
+            remaining_ms: duration_ms,
+            ends_at_ms: Some(ends_at_ms),
+            status: TimerStatus::Running,
+        });
+        Ok(id)
+    }
+
+    pub fn pause_timer(&mut self, id: u64, now: ClockNow) -> Result<(), ClockError> {
+        let timer = self.timer_mut(id)?;
+        if timer.status != TimerStatus::Running {
+            return Err(invalid("only a running timer can be paused"));
+        }
+        let remaining = timer.remaining(now.unix_ms);
+        if remaining == 0 {
+            return Err(invalid("timer is already due; tick it before pausing"));
+        }
+        timer.remaining_ms = remaining;
+        timer.ends_at_ms = None;
+        timer.status = TimerStatus::Paused;
+        Ok(())
+    }
+
+    pub fn resume_timer(&mut self, id: u64, now: ClockNow) -> Result<(), ClockError> {
+        let timer = self.timer_mut(id)?;
+        if timer.status != TimerStatus::Paused || timer.remaining_ms == 0 {
+            return Err(invalid("only a paused timer with time left can resume"));
+        }
+        timer.ends_at_ms = Some(
+            now.unix_ms
+                .checked_add(timer.remaining_ms)
+                .ok_or_else(|| invalid("timer deadline is outside the supported range"))?,
+        );
+        timer.status = TimerStatus::Running;
+        Ok(())
+    }
+
+    pub fn cancel_timer(&mut self, id: u64) -> Result<Timer, ClockError> {
+        let index = self
+            .timers
+            .iter()
+            .position(|timer| timer.id == id)
+            .ok_or_else(|| invalid(format!("unknown timer {id}")))?;
+        Ok(self.timers.remove(index))
+    }
+
+    pub fn add_alarm(
+        &mut self,
+        name: &str,
+        at_unix_ms: u64,
+        now: ClockNow,
+    ) -> Result<u64, ClockError> {
+        if at_unix_ms <= now.unix_ms {
+            return Err(invalid("alarm time must be in the future"));
+        }
+        let name = label(name)?;
+        let id = self.allocate_id()?;
+        self.alarms.push(Alarm {
+            id,
+            label: name,
+            at_unix_ms,
+            fired: false,
+        });
+        Ok(id)
+    }
+
+    pub fn cancel_alarm(&mut self, id: u64) -> Result<Alarm, ClockError> {
+        let index = self
+            .alarms
+            .iter()
+            .position(|alarm| alarm.id == id)
+            .ok_or_else(|| invalid(format!("unknown alarm {id}")))?;
+        Ok(self.alarms.remove(index))
+    }
+
+    pub fn start_stopwatch(&mut self, now: ClockNow) -> Result<(), ClockError> {
+        if self.stopwatch.running() {
+            return Err(invalid("stopwatch is already running"));
+        }
+        self.stopwatch.started_at_ms = Some(now.unix_ms);
+        Ok(())
+    }
+
+    pub fn pause_stopwatch(&mut self, now: ClockNow) -> Result<(), ClockError> {
+        let started = self
+            .stopwatch
+            .started_at_ms
+            .take()
+            .ok_or_else(|| invalid("stopwatch is not running"))?;
+        self.stopwatch.accumulated_ms = self
+            .stopwatch
+            .accumulated_ms
+            .saturating_add(now.unix_ms.saturating_sub(started));
+        Ok(())
+    }
+
+    pub fn reset_stopwatch(&mut self) {
+        self.stopwatch = Stopwatch::default();
+    }
+
+    pub fn tick<B: DeliveryBackend>(
+        &mut self,
+        now: ClockNow,
+        notifier: &mut Notifier<B>,
+    ) -> Result<TickReport, ClockError> {
+        let mut due = Vec::new();
+        for timer in &self.timers {
+            if timer.status == TimerStatus::Running
+                && timer
+                    .ends_at_ms
+                    .is_some_and(|deadline| deadline <= now.unix_ms)
+            {
+                due.push((
+                    timer.ends_at_ms.unwrap_or(now.unix_ms),
+                    timer.id,
+                    FiredKind::Timer,
+                ));
+            }
+        }
+        for alarm in &self.alarms {
+            if !alarm.fired && alarm.at_unix_ms <= now.unix_ms {
+                due.push((alarm.at_unix_ms, alarm.id, FiredKind::Alarm));
+            }
+        }
+        due.sort_by_key(|(deadline, id, kind)| (*deadline, *id, *kind == FiredKind::Alarm));
+        let mut report = TickReport::default();
+        for (_, id, kind) in due {
+            let (name, notification) = match kind {
+                FiredKind::Timer => {
+                    let timer = self
+                        .timers
+                        .iter()
+                        .find(|timer| timer.id == id)
+                        .ok_or_else(|| invalid(format!("timer {id} disappeared while ticking")))?;
+                    (
+                        timer.label.clone(),
+                        notification(
+                            "Timer finished",
+                            &timer.label,
+                            Severity::Warning,
+                            format!("daily-timer-{id}"),
+                        ),
+                    )
+                }
+                FiredKind::Alarm => {
+                    let alarm = self
+                        .alarms
+                        .iter()
+                        .find(|alarm| alarm.id == id)
+                        .ok_or_else(|| invalid(format!("alarm {id} disappeared while ticking")))?;
+                    (
+                        alarm.label.clone(),
+                        notification(
+                            "Alarm",
+                            &alarm.label,
+                            Severity::Critical,
+                            format!("daily-alarm-{id}"),
+                        ),
+                    )
+                }
+            };
+            let receipt = notifier.notify(notification, now.notification_time())?;
+            if matches!(receipt.outcome, Outcome::Failed(_)) {
+                report.retry.push(name);
+                continue;
+            }
+            match kind {
+                FiredKind::Timer => {
+                    let timer = self
+                        .timers
+                        .iter_mut()
+                        .find(|timer| timer.id == id)
+                        .ok_or_else(|| invalid(format!("timer {id} disappeared while ticking")))?;
+                    timer.status = TimerStatus::Completed;
+                    timer.remaining_ms = 0;
+                    timer.ends_at_ms = None;
+                }
+                FiredKind::Alarm => {
+                    let alarm = self
+                        .alarms
+                        .iter_mut()
+                        .find(|alarm| alarm.id == id)
+                        .ok_or_else(|| invalid(format!("alarm {id} disappeared while ticking")))?;
+                    alarm.fired = true;
+                }
+            }
+            report.fired.push(Fired {
+                id,
+                label: name,
+                kind,
+            });
+        }
+        Ok(report)
+    }
+
+    pub fn load(path: &Path) -> Result<Self, ClockError> {
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(error) => return Err(ClockError::Io(error)),
+        };
+        let clock: Self = serde_json::from_slice(&bytes)
+            .map_err(|error| ClockError::Format(error.to_string()))?;
+        clock.validate()?;
+        Ok(clock)
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), ClockError> {
+        self.validate()?;
+        let json = serde_json::to_vec_pretty(self)
+            .map_err(|error| ClockError::Format(error.to_string()))?;
+        atomic_write(path, &json).map_err(ClockError::Io)
+    }
+
+    fn validate(&self) -> Result<(), ClockError> {
+        if self.format_version != STATE_VERSION {
+            return Err(ClockError::Format(format!(
+                "unsupported version {}",
+                self.format_version
+            )));
+        }
+        if self.next_id == 0 {
+            return Err(ClockError::Format("next id is zero".into()));
+        }
+        for timer in &self.timers {
+            label(&timer.label)?;
+            if timer.id == 0
+                || timer.id >= self.next_id
+                || timer.duration_ms == 0
+                || timer.duration_ms > MAX_DURATION_MS
+                || (timer.status == TimerStatus::Running) != timer.ends_at_ms.is_some()
+                || (timer.status == TimerStatus::Paused
+                    && (timer.remaining_ms == 0 || timer.remaining_ms > timer.duration_ms))
+                || (timer.status == TimerStatus::Completed && timer.remaining_ms != 0)
+            {
+                return Err(ClockError::Format(format!("invalid timer {}", timer.id)));
+            }
+        }
+        for alarm in &self.alarms {
+            label(&alarm.label)?;
+            if alarm.id == 0 || alarm.id >= self.next_id {
+                return Err(ClockError::Format(format!("invalid alarm {}", alarm.id)));
+            }
+        }
+        let mut ids = self
+            .timers
+            .iter()
+            .map(|timer| timer.id)
+            .chain(self.alarms.iter().map(|alarm| alarm.id))
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        if ids.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(ClockError::Format("duplicate timer or alarm id".into()));
+        }
+        if self.stopwatch.accumulated_ms > u64::MAX / 2 {
+            return Err(ClockError::Format("stopwatch value is too large".into()));
+        }
+        Ok(())
+    }
+
+    fn allocate_id(&mut self) -> Result<u64, ClockError> {
+        let id = self.next_id;
+        self.next_id = self
+            .next_id
+            .checked_add(1)
+            .ok_or_else(|| invalid("timer and alarm id space is exhausted"))?;
+        Ok(id)
+    }
+
+    fn timer_mut(&mut self, id: u64) -> Result<&mut Timer, ClockError> {
+        self.timers
+            .iter_mut()
+            .find(|timer| timer.id == id)
+            .ok_or_else(|| invalid(format!("unknown timer {id}")))
+    }
+}
+
+fn notification(title: &str, body: &str, severity: Severity, key: String) -> Notification {
+    Notification::new(
+        Source::new("daily").expect("daily is a valid notification source"),
+        severity,
+        title,
+    )
+    .body(body)
+    .dedup_key(key)
+}

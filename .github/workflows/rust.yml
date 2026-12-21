@@ -119,6 +119,7 @@ jobs:
               {"name": "Archive", "path": "apps/archive"},
               {"name": "Clipboard", "path": "apps/clipboard"},
               {"name": "Notepad", "path": "apps/notepad"},
+              {"name": "Daily", "path": "apps/daily"},
               {"name": "Screenshot", "path": "apps/screenshot"},
               {"name": "Preview", "path": "apps/preview"},
               {"name": "Packages", "path": "apps/packages"},

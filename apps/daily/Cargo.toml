@@ -1,0 +1,26 @@
+[package]
+name = "daily"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Daily: offline calculator, persistent clock and Markdown sticky notes for LyfeOS"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "daily"
+path = "src/main.rs"
+
+[dependencies]
+design-tokens = { path = "../../crates/design-tokens" }
+notifications-core = { path = "../notifications" }
+rust_decimal = { version = "=1.43.0", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+notepad = { path = "../notepad" }
+
+[profile.release]
+debug = false
