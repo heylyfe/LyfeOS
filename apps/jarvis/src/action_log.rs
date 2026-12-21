@@ -16,6 +16,11 @@ const LOG_ENTRY_VERSION: u32 = 1;
 const RECENT_ACTION_LIMIT: usize = 20;
 const MAX_LOG_LINE_BYTES: usize = 16 * 1024;
 const MAX_SUMMARY_CHARS: usize = 4096;
+const MAX_APP_CHARS: usize = 64;
+
+fn default_action_app() -> String {
+    "JARVIS".to_string()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -60,6 +65,8 @@ pub struct ActionLogEntry {
     pub timestamp_unix_ms: u64,
     pub date_utc: String,
     pub kind: ActionLogKind,
+    #[serde(default = "default_action_app")]
+    pub app: String,
     pub summary: String,
     pub outcome: ActionLogOutcome,
     pub undo_of: Option<u64>,
@@ -164,18 +171,30 @@ impl ActionJournal {
         outcome: ActionLogOutcome,
         undo: Option<UndoRecord>,
     ) -> Result<ActionLogEntry> {
-        let entry = self.new_entry(ActionLogKind::Action, summary, outcome, None, undo)?;
+        self.record_with_app("JARVIS", summary, outcome, undo)
+    }
+
+    pub(crate) fn record_with_app(
+        &mut self,
+        app: impl Into<String>,
+        summary: impl Into<String>,
+        outcome: ActionLogOutcome,
+        undo: Option<UndoRecord>,
+    ) -> Result<ActionLogEntry> {
+        let entry = self.new_entry(ActionLogKind::Action, app.into(), summary, outcome, None, undo)?;
         self.append(entry.clone())?;
         Ok(entry)
     }
 
-    pub(crate) fn record_undo(
+    pub(crate) fn record_undo_with_app(
         &mut self,
+        app: impl Into<String>,
         undo_of: u64,
         summary: impl Into<String>,
     ) -> Result<ActionLogEntry> {
         let entry = self.new_entry(
             ActionLogKind::Undo,
+            app.into(),
             summary,
             ActionLogOutcome::Completed,
             Some(undo_of),
@@ -188,6 +207,7 @@ impl ActionJournal {
     fn new_entry(
         &self,
         kind: ActionLogKind,
+        app: String,
         summary: impl Into<String>,
         outcome: ActionLogOutcome,
         undo_of: Option<u64>,
@@ -196,6 +216,12 @@ impl ActionJournal {
         if self.next_id == u64::MAX {
             return Err(CoreError::ResourceExceeded(
                 "Full Access action-log ID sequence is exhausted".to_string(),
+            ));
+        }
+        let app = sanitize_app(app);
+        if app.is_empty() {
+            return Err(CoreError::InvalidInput(
+                "Full Access action-log apps cannot be empty".to_string(),
             ));
         }
         let summary = sanitize_summary(summary.into());
@@ -211,6 +237,7 @@ impl ActionJournal {
             timestamp_unix_ms,
             date_utc: utc_date(timestamp_unix_ms),
             kind,
+            app,
             summary,
             outcome,
             undo_of,
@@ -264,6 +291,9 @@ impl ActionJournal {
 fn validate_entry(entry: &ActionLogEntry) -> Result<()> {
     if entry.version != LOG_ENTRY_VERSION
         || entry.id == 0
+        || entry.app.trim().is_empty()
+        || entry.app.chars().count() > MAX_APP_CHARS
+        || entry.app.chars().any(char::is_control)
         || entry.summary.trim().is_empty()
         || entry.summary.chars().count() > MAX_SUMMARY_CHARS
         || (entry.kind == ActionLogKind::Undo) != entry.undo_of.is_some()
@@ -274,6 +304,21 @@ fn validate_entry(entry: &ActionLogEntry) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+fn sanitize_app(app: String) -> String {
+    app.chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .take(MAX_APP_CHARS)
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 fn sanitize_summary(summary: String) -> String {
@@ -332,6 +377,21 @@ mod tests {
             .unwrap();
         assert_eq!(entry.id, 26);
         assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 26);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn entries_without_an_app_remain_readable() {
+        let path = test_path("legacy-app");
+        fs::write(
+            &path,
+            "{\"version\":1,\"id\":1,\"timestamp_unix_ms\":0,\"date_utc\":\"1970-01-01\",\"kind\":\"action\",\"summary\":\"Old action\",\"outcome\":\"completed\",\"undo_of\":null,\"undo\":null}\n",
+        )
+        .unwrap();
+
+        let journal = ActionJournal::open(&path).unwrap();
+
+        assert_eq!(journal.recent()[0].app, "JARVIS");
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

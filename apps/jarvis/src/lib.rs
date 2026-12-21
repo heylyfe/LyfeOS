@@ -16,6 +16,7 @@ pub mod router;
 pub mod security;
 pub mod tool;
 pub mod tools;
+pub mod vault;
 pub mod voice;
 
 pub use action_log::{ActionJournal, ActionLogEntry, ActionLogKind, ActionLogOutcome, UndoRecord};
@@ -48,3 +49,4 @@ pub use tool::{
     PermissionPolicy, Tool, ToolAvailability, ToolCall, ToolDefinition, ToolResult, Verification,
     VerificationStatus,
 };
+pub use vault::LocalVault;

@@ -72,6 +72,37 @@ fn french_search_and_monitor_routes_are_deterministic() {
 }
 
 #[test]
+fn action_log_labels_builtin_apps() {
+    let root = TestDir::new("action-app-labels");
+    let file = root.write("note.txt", "contents");
+    let adapters = ToolAdapters::new(
+        Arc::new(MockSearchPort::new(vec![search_result()])),
+        Arc::new(MockMonitorPort),
+        Arc::new(RecordingLauncher::default()),
+    );
+    let mut core = JarvisCore::builder()
+        .with_policy(policy(root.path(), false, false))
+        .with_adapters(adapters)
+        .build()
+        .unwrap();
+    core.handle_text("find report", &CancelToken::new())
+        .unwrap();
+    core.handle_text("monitor cpu", &CancelToken::new())
+        .unwrap();
+    core.handle_text(
+        &format!("file info {}", file.display()),
+        &CancelToken::new(),
+    )
+    .unwrap();
+
+    let log = core.action_log();
+
+    assert!(log.contains("[Search]"), "{log}");
+    assert!(log.contains("[Monitor]"), "{log}");
+    assert!(log.contains("[Explorer]"), "{log}");
+}
+
+#[test]
 fn write_requires_confirmation_and_approval_is_consumed_once() {
     let root = TestDir::new("confirm");
     let target = root.path().join("new-folder");

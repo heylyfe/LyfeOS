@@ -12,7 +12,8 @@ use crate::{
     action_log::UndoRecord,
     adapters::{
         LaunchReceipt, LauncherPort, MonitorMetric, MonitorPort, MonitorSample, SearchPort,
-        SearchResult, UnavailableLauncher, UnavailableMonitor, UnavailableSearch,
+        SearchResult, UnavailableLauncher, UnavailableMonitor, UnavailableSearch, UnavailableVault,
+        VaultPort, VaultSearchHit,
     },
     error::{CoreError, Result},
     security::{display_path, resolve_existing_path, resolve_new_path},
@@ -27,6 +28,7 @@ pub struct ToolAdapters {
     pub search: Arc<dyn SearchPort>,
     pub monitor: Arc<dyn MonitorPort>,
     pub launcher: Arc<dyn LauncherPort>,
+    pub vault: Arc<dyn VaultPort>,
 }
 
 impl Default for ToolAdapters {
@@ -35,6 +37,7 @@ impl Default for ToolAdapters {
             search: Arc::new(UnavailableSearch),
             monitor: Arc::new(UnavailableMonitor),
             launcher: Arc::new(UnavailableLauncher),
+            vault: Arc::new(UnavailableVault),
         }
     }
 }
@@ -49,7 +52,13 @@ impl ToolAdapters {
             search,
             monitor,
             launcher,
+            vault: Arc::new(UnavailableVault),
         }
+    }
+
+    pub fn with_vault(mut self, vault: Arc<dyn VaultPort>) -> Self {
+        self.vault = vault;
+        self
     }
 }
 
@@ -64,6 +73,9 @@ pub fn register_default_tools(registry: &mut ToolRegistry, adapters: &ToolAdapte
     }))?;
     registry.register(Box::new(OpenPathTool {
         port: Arc::clone(&adapters.launcher),
+    }))?;
+    registry.register(Box::new(VaultSearchTool {
+        port: Arc::clone(&adapters.vault),
     }))?;
     Ok(())
 }
@@ -385,6 +397,123 @@ impl Tool for SearchTool {
             "Validated {} structured result(s); no activation was performed",
             results.len()
         )))
+    }
+}
+
+pub struct VaultSearchTool {
+    port: Arc<dyn VaultPort>,
+}
+
+impl Tool for VaultSearchTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "vault_search".to_string(),
+            description: "Search local Notepad Markdown notes read-only and return note names as sources.".to_string(),
+            permission: PermissionLevel::Read,
+            confirmation: ConfirmationRequirement::Never,
+            action: ActionClass::ReadOnly,
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "minLength": 1, "maxLength": 512 },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 20, "default": 5 }
+                },
+                "required": ["query"],
+                "additionalProperties": false
+            }),
+        }
+    }
+
+    fn validate_arguments(&self, arguments: &Value) -> Result<()> {
+        let args = parse_args::<SearchArgs>(arguments)?;
+        validate_query(&args.query)?;
+        if !(1..=20).contains(&args.limit) {
+            return Err(CoreError::InvalidArguments(
+                "Vault search limit must be between 1 and 20".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn describe_call(&self, arguments: &Value) -> Result<String> {
+        let args = parse_args::<SearchArgs>(arguments)?;
+        Ok(format!(
+            "Search local Notepad notes for '{}' with limit {}",
+            args.query, args.limit
+        ))
+    }
+
+    fn execute(&self, arguments: &Value, context: &ToolContext<'_>) -> Result<ToolResult> {
+        let args = parse_args::<SearchArgs>(arguments)?;
+        self.validate_arguments(arguments)?;
+        context.cancel.check()?;
+        let results = self
+            .port
+            .search(&args.query, args.limit, context.cancel)?;
+        context.cancel.check()?;
+        if results.len() > args.limit
+            || results.iter().any(|result| {
+                result.title.trim().is_empty() || result.rel_path.trim().is_empty()
+            })
+        {
+            return Err(CoreError::ToolFailed(
+                "Vault adapter returned invalid note sources".to_string(),
+            ));
+        }
+        let count = results.len();
+        let synthetic = self.port.is_synthetic();
+        let sources = results
+            .iter()
+            .map(|result| format!("{} ({})", result.title, result.rel_path))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let prefix = if synthetic { "Synthetic vault" } else { "Local Notepad vault" };
+        let summary = if results.is_empty() {
+            format!("{prefix} found no matching notes")
+        } else {
+            format!("{prefix} found {count} note(s). Sources: {sources}")
+        };
+        Ok(ToolResult {
+            summary,
+            data: json!({ "sources": results, "synthetic": synthetic }),
+            synthetic,
+        })
+    }
+
+    fn verify(
+        &self,
+        arguments: &Value,
+        result: &ToolResult,
+        _context: &ToolContext<'_>,
+    ) -> Result<Verification> {
+        let args = parse_args::<SearchArgs>(arguments)?;
+        let sources: Vec<VaultSearchHit> = serde_json::from_value(
+            result
+                .data
+                .get("sources")
+                .cloned()
+                .ok_or_else(|| CoreError::VerificationFailed("Vault sources are missing".to_string()))?,
+        )
+        .map_err(|error| CoreError::VerificationFailed(format!("Invalid vault sources: {error}")))?;
+        if sources.len() > args.limit
+            || sources.iter().any(|source| {
+                source.title.trim().is_empty() || source.rel_path.trim().is_empty()
+            })
+        {
+            return Ok(Verification::failed(
+                "Vault sources exceeded the limit or contained invalid note names",
+            ));
+        }
+        if result.synthetic || self.port.is_synthetic() {
+            Ok(Verification::unverified(
+                "Synthetic vault sources were schema-valid; no local notes were searched",
+            ))
+        } else {
+            Ok(Verification::verified(format!(
+                "Validated {} local note source(s); no write tool was called",
+                sources.len()
+            )))
+        }
     }
 }
 

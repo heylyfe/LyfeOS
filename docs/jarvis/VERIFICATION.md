@@ -1,10 +1,29 @@
 # JARVIS Core verification
 
-Code-state checks: 2026-12-21 UTC. Current branch: `vibe/jarvis-full-access-7c32a2`, rebased onto `3290d73f9c6684dc33b8d12b2b9b07c6efb9990b` (`origin/vibe/main`), which includes PR #81's generalized confirmation flow and PR #74. Draft PR #84 remains targeted at `vibe/main`. Full Access stays off by default and at every restart, and extends rather than replaces `ActionRequest`/`PendingAction`, `confirm`, `deny`, and typed/final-transcript `yes`/`no`.
+Code-state checks: 2026-12-21 UTC. Current branch: `vibe/jarvis-vault-7c32a2`, based on `747a1cf1398550f48eb6bfb8a64456ffdf51d45a` (`origin/vibe/main`). This change adds an explicitly configured read-only Notepad Markdown vault route and app labels to recent and persistent action logs. Full Access remains off by default and keeps the existing `ActionRequest`/`PendingAction` confirmation flow.
 
-**Nothing ran on Windows for this rebase.** No Windows executable, MSVC cross-check, Windows Clippy, Windows CI, overlay, or owner-hardware test was run. Earlier Windows and real-inference sections below are historical baseline evidence, not results for this head.
+**Nothing ran on Windows for this branch.** No Windows executable, MSVC cross-check, Windows Clippy, Windows CI, Notepad UI, vault integration, overlay or owner-hardware test was run. Earlier Windows and real-inference sections below are historical baseline evidence, not results for this head.
 
-## Full Access rebase verification
+## Read-only vault and app-label verification
+
+| Command or check | Actual result on this working tree |
+|---|---|
+| Core: `cargo test --all-targets --locked` | **147 passed; 0 failed; 3 ignored.** The ignored tests are the explicit real-model evaluation and two real-inference tests; none was rerun. |
+| Core: `RUSTFLAGS='-D warnings' cargo check --all-targets --locked` | Passed on Linux with warnings denied. |
+| Core: `cargo clippy --all-targets --locked -- -D warnings` | Passed on Linux with warnings denied. |
+| Focused `rustfmt --edition 2021 --check apps/jarvis/src/vault.rs apps/jarvis/tests/vault.rs` | Passed for both new Rust files. Crate-wide formatting is not claimed because the base has pre-existing rustfmt differences; unrelated formatting-only changes were excluded from the diff. |
+| Debug CLI smoke through `cargo run --locked --bin jarvis` | Passed `ask my vault lantern`, source titles/relative paths, hidden-note exclusion, `what did you just do`, and file metadata. Output contained `[Notepad] vault search completed.` and `[Explorer] file metadata completed.` |
+| CLI smoke before/after vault comparison | SHA-256 hashes for every file and the complete recursive file/directory listing were identical before and after the searches. No cache, index or other vault entry was created. |
+| `git diff --check` | Passed. |
+| Windows, MSVC, Notepad UI and hosted CI | **Not run.** The head commit retains `[skip ci]`; no hosted CI success is claimed. |
+
+The 147 normally running Core tests comprise 45 library unit tests, 13 `core_flow`, 4 `daily_safety`, 15 `escalation`, 11 `full_access`, 8 `memory`, 16 `model_resource`, 4 `process_memory`, 6 `resource_usage`, 7 `security`, 4 `tool_runtime`, 7 `vault`, and 7 `voice_context` tests.
+
+The seven vault integration tests use real disposable Markdown trees, not Notepad's cache-writing `Vault::open`. They prove deterministic source names and paths, no note-body disclosure, hidden/non-Markdown exclusion, Unix file/directory symlink exclusion, query/limit/cancellation handling, explicit-root availability, read-only/no-confirmation tool metadata, and unchanged before/after directory snapshots. A Full Access case proves the persistent JSONL entry is labeled `Notepad` while its settings and log remain outside the vault. Another test proves legacy JSONL entries without the additive app field still load as `JARVIS`. Built-in audit labels cover Search, Monitor, Explorer and Notepad; daily-safety fixtures cover Explorer, Settings and Network, and unknown custom tools are labeled `Unspecified` rather than guessed.
+
+The scanner uses only local `std::fs` reads and has no network code. It does not claim operational Notepad UI integration or Windows path/symlink behavior. The owner-PC procedure in [VAULT-OWNER-TEST.md](VAULT-OWNER-TEST.md) is explicitly **UNRUN**.
+
+## Earlier Full Access rebase verification (historical)
 
 | Command or check | Actual result on the rebased working tree |
 |---|---|

@@ -54,6 +54,12 @@ pub struct LaunchReceipt {
     pub synthetic: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultSearchHit {
+    pub title: String,
+    pub rel_path: String,
+}
+
 pub trait SearchPort: Send + Sync {
     fn search(&self, query: &str, limit: usize, cancel: &CancelToken) -> Result<Vec<SearchResult>>;
 
@@ -72,6 +78,19 @@ pub trait MonitorPort: Send + Sync {
 
 pub trait LauncherPort: Send + Sync {
     fn open(&self, path: &Path, cancel: &CancelToken) -> Result<LaunchReceipt>;
+
+    fn is_synthetic(&self) -> bool {
+        false
+    }
+}
+
+pub trait VaultPort: Send + Sync {
+    fn search(
+        &self,
+        query: &str,
+        limit: usize,
+        cancel: &CancelToken,
+    ) -> Result<Vec<VaultSearchHit>>;
 
     fn is_synthetic(&self) -> bool {
         false
@@ -107,6 +126,22 @@ impl LauncherPort for UnavailableLauncher {
     fn open(&self, _path: &Path, _cancel: &CancelToken) -> Result<LaunchReceipt> {
         Err(CoreError::ToolUnavailable(
             "No native launcher adapter is connected".to_string(),
+        ))
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct UnavailableVault;
+
+impl VaultPort for UnavailableVault {
+    fn search(
+        &self,
+        _query: &str,
+        _limit: usize,
+        _cancel: &CancelToken,
+    ) -> Result<Vec<VaultSearchHit>> {
+        Err(CoreError::ToolUnavailable(
+            "No local vault is connected; pass --vault-root with an existing absolute Notepad vault path".to_string(),
         ))
     }
 }

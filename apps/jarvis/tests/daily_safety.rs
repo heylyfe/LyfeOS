@@ -112,10 +112,10 @@ fn core_with_tools(tools: Vec<CountingTool>, responses: Vec<String>) -> JarvisCo
 
 #[test]
 fn file_settings_and_network_changes_require_an_explicit_yes() {
-    for (name, action) in [
-        ("file_change", ActionClass::FileChange),
-        ("settings_change", ActionClass::SettingsChange),
-        ("network_change", ActionClass::NetworkChange),
+    for (name, action, app) in [
+        ("file_change", ActionClass::FileChange, "Explorer"),
+        ("settings_change", ActionClass::SettingsChange, "Settings"),
+        ("network_change", ActionClass::NetworkChange, "Network"),
     ] {
         let (tool, executions) = CountingTool::new(name, action);
         let response = tool_response(name, json!({"private": "raw-argument-marker"}));
@@ -143,7 +143,9 @@ fn file_settings_and_network_changes_require_an_explicit_yes() {
         let denied = core.handle_text("no", &CancelToken::new()).unwrap();
         assert_eq!(denied.status, TurnStatus::Refused);
         assert_eq!(executions.load(Ordering::SeqCst), 1);
-        assert!(!core.action_log().contains("raw-argument-marker"));
+        let log = core.action_log();
+        assert!(log.contains(&format!("[{app}]")), "{log}");
+        assert!(!log.contains("raw-argument-marker"));
     }
 }
 
@@ -208,8 +210,8 @@ fn action_log_is_newest_first_limited_to_twenty_and_excludes_raw_input() {
         .unwrap();
     let lines = turn.response.lines().collect::<Vec<_>>();
     assert_eq!(lines.len(), 20);
-    assert_eq!(lines[0], "1. action 24 completed.");
-    assert_eq!(lines[19], "20. action 05 completed.");
+    assert_eq!(lines[0], "1. [Unspecified] action 24 completed.");
+    assert_eq!(lines[19], "20. [Unspecified] action 05 completed.");
     assert!(!turn.response.contains("action 04 completed"));
     assert!(!turn.response.contains("raw-argument"));
     assert!(!turn.response.contains("please advise"));
