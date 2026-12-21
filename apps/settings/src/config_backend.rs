@@ -254,10 +254,16 @@ fn validate_values(
     values
         .iter()
         .map(|(key, value)| {
-            Ok((
-                key.clone(),
-                normalize_value(key, value, additional_schemas)?,
-            ))
+            // Apps share this file and each knows only some of its settings.
+            // Another app's setting is kept as it is; reading or writing it
+            // here still fails.
+            let known = additional_schemas.contains_key(key) || schema_for_key(key).is_some();
+            let value = if known {
+                normalize_value(key, value, additional_schemas)?
+            } else {
+                value.clone()
+            };
+            Ok((key.clone(), value))
         })
         .collect()
 }

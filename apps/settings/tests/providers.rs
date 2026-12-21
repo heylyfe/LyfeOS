@@ -8,7 +8,7 @@ use settings::{
     ThemeSettingsProvider, CLIPBOARD_EXCLUDED_APPS, CLIPBOARD_HOTKEY, CLIPBOARD_MAX_AGE_SECONDS,
     CLIPBOARD_MAX_ENTRIES, CLIPBOARD_MAX_ENTRY_BYTES, CLIPBOARD_MAX_TOTAL_BYTES,
     CLIPBOARD_SENSITIVE_FILTER, CONFIG_FILE_VERSION, ECHO_DRIVE_ENABLED, ECHO_SHOW_OUTLINE,
-    ECHO_SHOW_PILL, JARVIS_HOST_PUSH_TO_TALK_HOTKEY, JARVIS_PILL_ENABLED,
+    ECHO_SHOW_PILL, HELPER_RECORD_CLIPBOARD, JARVIS_HOST_PUSH_TO_TALK_HOTKEY, JARVIS_PILL_ENABLED,
     JARVIS_PILL_REDUCED_MOTION, JARVIS_PILL_SHOW_OVER_FULLSCREEN, REDUCED_MOTION_SETTING,
     THEME_SETTING,
 };
@@ -78,7 +78,7 @@ fn read_json(path: &Path) -> Value {
 #[test]
 fn defaults_come_from_design_tokens_and_clipboard_config() {
     let registry = provider_registry();
-    assert_eq!(registry.len(), 30);
+    assert_eq!(registry.len(), 31);
     assert_eq!(
         registry.schema(ECHO_DRIVE_ENABLED).unwrap().default_value(),
         &SettingValue::Bool(false)
@@ -409,6 +409,33 @@ fn invalid_values_do_not_change_the_config_or_history() {
         assert_eq!(fs::read(directory.config_path()).unwrap(), original);
         assert_eq!(store.history(), original_history);
     }
+}
+
+#[test]
+fn another_apps_setting_survives_and_does_not_break_loading() {
+    let directory = TestDirectory::new("other-app");
+    let path = directory.config_path();
+    let mut backend = PerUserConfigBackend::new(&path);
+    backend
+        .write(THEME_SETTING, &SettingValue::from("dark"), false)
+        .unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let foreign = json["values"][THEME_SETTING].clone();
+    json["values"]["otherapp.colour"] = foreign.clone();
+    std::fs::write(&path, json.to_string()).unwrap();
+
+    let mut backend = PerUserConfigBackend::new(&path);
+    assert_eq!(
+        backend.read(THEME_SETTING).unwrap(),
+        Some(SettingValue::from("dark"))
+    );
+    backend
+        .write(HELPER_RECORD_CLIPBOARD, &SettingValue::Bool(true), false)
+        .unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(saved["values"]["otherapp.colour"], foreign);
 }
 
 #[test]

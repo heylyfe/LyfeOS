@@ -63,7 +63,7 @@ pub trait SettingsProvider {
 }
 ```
 
-The host registers all providers before opening the store. `register_providers` registers the built-in providers below; hosts can register additional providers such as Notifications. Persisted values are checked against the registered schemas at open; unknown keys, wrong types, invalid ranges, and invalid choices reject the snapshot instead of being applied silently. `PerUserConfigBackend::register_provider` registers the same additional schemas with the file backend before it opens, without relaxing unknown-key rejection.
+The host registers all providers before opening the store. `register_providers` registers the built-in providers below; hosts can register additional providers such as Notifications. Persisted values are checked against the registered schemas at open; unknown keys, wrong types, invalid ranges, and invalid choices reject the snapshot instead of being applied silently. `PerUserConfigBackend::register_provider` registers the same additional schemas with the file backend before it opens. Reading or writing a key without a schema still fails, but a key that another app saved in the shared file is kept as it is and does not stop this app from loading.
 
 ## Real providers and defaults
 
@@ -139,7 +139,7 @@ Undo is deliberately LIFO so reverting an older value cannot overwrite a newer u
 
 `FilePersistence` stores confirmed values and reversible history in a binary format with length limits and trailing-data checks. String lists use value tag 3; the format remains version 1 because the core has not been released outside the draft PR. Saves write and sync a temporary file in the same directory before replacement. Unix replacement uses `rename`; Windows replacement uses a same-directory backup and restores it if installing the new file fails.
 
-`PerUserConfigBackend` separately stores actual provider values in typed, namespaced JSON. Version 2 is the first format written for these real providers. Its `values` map uses tagged `SettingValue` objects and rejects unknown fields, unknown keys, invalid values, and files over 1 MiB. The default Windows path is `%LOCALAPPDATA%\LyfeOS\Settings\config.json`; Linux tests always supply an explicit temporary path. The backend never reads or writes Clipboard history, the registry, or OS configuration.
+`PerUserConfigBackend` separately stores actual provider values in typed, namespaced JSON. Version 2 is the first format written for these real providers. Its `values` map uses tagged `SettingValue` objects and rejects unknown fields, invalid values for keys it knows, and files over 1 MiB. The default Windows path is `%LOCALAPPDATA%\LyfeOS\Settings\config.json`; Linux tests always supply an explicit temporary path. The backend never reads or writes Clipboard history, the registry, or OS configuration.
 
 For migration compatibility, version 1 is defined as a flat prototype document with `theme`, `reduced_motion`, and a `clipboard` object containing `max_entries`, `max_age_seconds`, `hotkey`, and `excluded_apps`. On first access, a valid v1 file is upgraded immediately to v2: `high_contrast` becomes `high-contrast`, hotkeys and app names are normalized, null age becomes `0`, and newly introduced retention/sensitive-filter fields receive Clipboard defaults. Migration creates no user-change history entry. Invalid v1 data and unknown future versions fail without rewriting the file. No released per-user file exists on `main`; the v1 shape is an explicit compatibility decision for this draft, not a claim about a deployed format.
 
