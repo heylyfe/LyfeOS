@@ -1,0 +1,13 @@
+{
+  "id": "screenshot",
+  "name": "Screenshot",
+  "depends": [],
+  "exe": "screenshot/screenshot.exe",
+  "features": [
+    {
+      "id": "startup",
+      "label": "Start Screenshot with Windows",
+      "kind": "startup"
+    }
+  ]
+}

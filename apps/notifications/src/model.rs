@@ -33,6 +33,7 @@ impl Source {
     pub const RESOURCE_ENGINE: &'static str = "resource_engine";
     pub const SANDBOX: &'static str = "sandbox";
     pub const AUDIO: &'static str = "audio";
+    pub const SCREENSHOT: &'static str = "screenshot";
 
     pub fn new(name: impl Into<String>) -> Result<Self, NotificationError> {
         let name = name.into();

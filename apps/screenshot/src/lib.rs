@@ -1,0 +1,45 @@
+mod annotation;
+mod capture;
+mod clipboard;
+mod config;
+mod feedback;
+mod geometry;
+mod icon;
+mod image;
+mod save;
+mod selection;
+mod session;
+pub mod theme;
+
+#[cfg(windows)]
+mod windows;
+
+pub use annotation::{
+    Annotation, AnnotationDocument, AnnotationError, MAX_ANNOTATIONS, MAX_TEXT_CHARS,
+};
+pub use capture::{CaptureBackend, CaptureError, DesktopFrame, FakeCapture, UnsupportedCapture};
+pub use clipboard::{
+    write_with_retry, ClipboardBackend, ClipboardError, FakeClipboard, FakeWrite, RetryPolicy,
+    UnsupportedClipboard,
+};
+pub use config::{
+    default_settings_path, load_settings, load_settings_from, parse_setting_value,
+    set_setting_from_str, write_setting, ConfigLoadError, LoadedSettings,
+};
+pub use feedback::Feedback;
+pub use geometry::{
+    logical_to_physical, monitor_at, physical_to_logical, same_topology, virtual_bounds,
+    GeometryError, Monitor, Point, Rect,
+};
+pub use icon::{icon_frame, ICON_SIZE};
+pub use image::{
+    build_dib, decode_dib, encode_png_rgba, ClipboardPayload, Frame, ImageError, MAX_FRAME_BYTES,
+    MAX_PAYLOAD_BYTES,
+};
+pub use save::{default_save_folder, file_name_at, save_bytes, save_png, SaveError};
+pub use screenshot_config::{CaptureMode, ConfigError, Hotkey, Modifiers, ScreenshotConfig};
+pub use selection::{Selection, SelectionError, SelectionMachine, SelectionMode, SelectionState};
+pub use session::{complete_copy, CommitOutcome, CopiedImage, ScreenshotSession, SessionError};
+
+#[cfg(windows)]
+pub use windows::run_windows;

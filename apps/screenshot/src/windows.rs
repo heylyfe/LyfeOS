@@ -1,0 +1,615 @@
+#![allow(unsafe_code)]
+
+mod annotation;
+mod capture;
+mod clipboard;
+mod icon;
+mod overlay;
+
+use annotation::{AnnotationEditor, WM_ANNOTATION_CANCEL, WM_ANNOTATION_COMMIT};
+use capture::{cursor_position, WindowsCapture};
+use clipboard::WindowsClipboard;
+use notifications_core::windows::{ToastBackend, WindowsPresence, DEFAULT_AUMID};
+use notifications_core::{FixedActivity, Now, PolicyState, Thumbnail};
+use overlay::{MouseEvent, MouseKind, OverlayGroup, WM_SELECTION_MOUSE};
+use screenshot_config::{CaptureMode, Modifiers};
+use std::error::Error;
+use std::mem::{size_of, zeroed};
+use std::path::PathBuf;
+use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicPtr, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, SYSTEMTIME, WPARAM};
+use windows_sys::Win32::System::Console::FreeConsole;
+use windows_sys::Win32::System::DataExchange::{
+    AddClipboardFormatListener, RemoveClipboardFormatListener,
+};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+use windows_sys::Win32::UI::HiDpi::{
+    SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
+    VK_1, VK_9, VK_CONTROL, VK_ESCAPE, VK_RETURN,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, IsWindow,
+    PostQuitMessage, RegisterClassExW, TranslateMessage, MSG, WM_CLIPBOARDUPDATE, WM_DESTROY,
+    WM_DESTROYCLIPBOARD, WM_DISPLAYCHANGE, WM_HOTKEY, WM_RENDERALLFORMATS, WM_RENDERFORMAT,
+    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+};
+
+use crate::{
+    complete_copy, load_settings, monitor_at, save_bytes, CommitOutcome, CopiedImage, Feedback,
+    LoadedSettings, Point, Rect, RetryPolicy, ScreenshotSession, SelectionError, SelectionMode,
+    SelectionState, SessionError,
+};
+
+const ID_CAPTURE: i32 = 1;
+const ID_CANCEL: i32 = 2;
+const ID_MONITOR: i32 = 3;
+const ID_ACTIVE: i32 = 4;
+const ID_DESKTOP: i32 = 5;
+const ID_COMMIT: i32 = 6;
+const ID_DESKTOP_ALT: i32 = 7;
+const ID_MONITOR_FIRST: i32 = 10;
+const ID_MONITOR_LAST: i32 = 18;
+
+static APP: AtomicPtr<WindowsApp> = AtomicPtr::new(null_mut());
+
+struct WindowsApp {
+    hwnd: HWND,
+    settings: LoadedSettings,
+    clipboard: Option<WindowsClipboard>,
+    session: Option<ScreenshotSession<WindowsCapture, WindowsClipboard>>,
+    overlays: OverlayGroup,
+    annotation: Option<Box<AnnotationEditor>>,
+    feedback: Option<Feedback<ToastBackend>>,
+    selection_hotkeys: Vec<i32>,
+    thumbnail_path: Option<PathBuf>,
+}
+
+impl WindowsApp {
+    fn new(settings: LoadedSettings) -> Self {
+        let feedback = ToastBackend::new(DEFAULT_AUMID).ok().map(|backend| {
+            Feedback::new(
+                &settings.screenshot,
+                settings.notifications.clone(),
+                backend,
+                Box::new(FixedActivity(PolicyState::Normal)),
+                Box::new(WindowsPresence),
+            )
+        });
+        Self {
+            hwnd: null_mut(),
+            settings,
+            clipboard: None,
+            session: None,
+            overlays: OverlayGroup::default(),
+            annotation: None,
+            feedback,
+            selection_hotkeys: Vec::new(),
+            thumbnail_path: None,
+        }
+    }
+
+    fn register_capture_hotkey(&mut self) -> std::io::Result<()> {
+        let hotkey = &self.settings.screenshot.hotkey;
+        let mut modifiers = MOD_NOREPEAT;
+        if hotkey.modifiers.contains(Modifiers::ALT) {
+            modifiers |= MOD_ALT;
+        }
+        if hotkey.modifiers.contains(Modifiers::CTRL) {
+            modifiers |= MOD_CONTROL;
+        }
+        if hotkey.modifiers.contains(Modifiers::SHIFT) {
+            modifiers |= MOD_SHIFT;
+        }
+        if hotkey.modifiers.contains(Modifiers::WIN) {
+            modifiers |= windows_sys::Win32::UI::Input::KeyboardAndMouse::MOD_WIN;
+        }
+        let key = hotkey.virtual_key().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "unsupported hotkey")
+        })?;
+        if unsafe { RegisterHotKey(self.hwnd, ID_CAPTURE, modifiers, key) } == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AddrInUse,
+                format!("cannot register {hotkey}; another app may own it"),
+            ));
+        }
+        Ok(())
+    }
+
+    fn register_selection_hotkeys(&mut self) -> std::io::Result<()> {
+        self.unregister_selection_hotkeys();
+        let hotkeys = [
+            (ID_CANCEL, 0, VK_ESCAPE as u32),
+            (ID_MONITOR, 0, u32::from(b'F')),
+            (ID_ACTIVE, 0, u32::from(b'A')),
+            (ID_DESKTOP, MOD_SHIFT, u32::from(b'F')),
+            (ID_DESKTOP_ALT, 0, u32::from(b'D')),
+            (ID_COMMIT, 0, VK_RETURN as u32),
+            (ID_MONITOR_FIRST, 0, VK_1 as u32),
+            (ID_MONITOR_FIRST + 1, 0, VK_1 as u32 + 1),
+            (ID_MONITOR_FIRST + 2, 0, VK_1 as u32 + 2),
+            (ID_MONITOR_FIRST + 3, 0, VK_1 as u32 + 3),
+            (ID_MONITOR_FIRST + 4, 0, VK_1 as u32 + 4),
+            (ID_MONITOR_FIRST + 5, 0, VK_1 as u32 + 5),
+            (ID_MONITOR_FIRST + 6, 0, VK_1 as u32 + 6),
+            (ID_MONITOR_FIRST + 7, 0, VK_1 as u32 + 7),
+            (ID_MONITOR_LAST, 0, VK_9 as u32),
+        ];
+        for (id, modifiers, key) in hotkeys {
+            if unsafe { RegisterHotKey(self.hwnd, id, MOD_NOREPEAT | modifiers, key) } == 0 {
+                self.unregister_selection_hotkeys();
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AddrInUse,
+                    format!("cannot register selection hotkey {id}; another app may own it"),
+                ));
+            }
+            self.selection_hotkeys.push(id);
+        }
+        Ok(())
+    }
+
+    fn unregister_selection_hotkeys(&mut self) {
+        for id in self.selection_hotkeys.drain(..) {
+            unsafe {
+                UnregisterHotKey(self.hwnd, id);
+            }
+        }
+    }
+
+    fn begin_selection(&mut self) {
+        if self.annotation.is_some() {
+            return;
+        }
+        self.finish_selection();
+        let point = cursor_position().unwrap_or_default();
+        let mut session = ScreenshotSession::new(
+            WindowsCapture::new(),
+            self.clipboard
+                .as_ref()
+                .expect("clipboard is initialized")
+                .clone(),
+            self.settings.screenshot.clone(),
+        );
+        if let Err(error) = session.begin(point) {
+            self.report_error(&error.to_string());
+            return;
+        }
+        let immediate = self.settings.screenshot.default_mode != CaptureMode::Region;
+        self.session = Some(session);
+        if immediate {
+            self.commit_selection(false);
+            return;
+        }
+        if let Err(error) = self.register_selection_hotkeys() {
+            self.finish_selection();
+            self.report_error(&error.to_string());
+            return;
+        }
+        let desktop = self
+            .session
+            .as_ref()
+            .and_then(|session| session.desktop())
+            .expect("selection has a desktop")
+            .clone();
+        if let Err(error) = self.overlays.show(self.hwnd, &desktop) {
+            self.finish_selection();
+            self.report_error(&error.to_string());
+            return;
+        }
+        self.update_overlay(point);
+    }
+
+    fn cancel_selection(&mut self) {
+        self.finish_selection();
+    }
+
+    fn finish_selection(&mut self) {
+        self.overlays.hide();
+        self.unregister_selection_hotkeys();
+        self.session = None;
+    }
+
+    fn commit_selection(&mut self, annotate: bool) {
+        let result = {
+            let Some(session) = self.session.as_mut() else {
+                return;
+            };
+            if annotate {
+                session.commit_annotation()
+            } else {
+                session.commit()
+            }
+        };
+        match result {
+            Ok(CommitOutcome::Copied(copied)) => {
+                self.finish_selection();
+                self.show_copied(copied);
+            }
+            Ok(CommitOutcome::Annotate(document)) => {
+                self.finish_selection();
+                match AnnotationEditor::show(self.hwnd, document) {
+                    Ok(editor) => self.annotation = Some(editor),
+                    Err(error) => self.report_error(&error.to_string()),
+                }
+            }
+            Err(SessionError::Selection(SelectionError::EmptySelection)) => {
+                self.report_error("Drag a region with a non-zero width and height");
+            }
+            Err(error) => {
+                self.finish_selection();
+                self.report_error(&error.to_string());
+            }
+        }
+    }
+
+    fn handle_hotkey(&mut self, id: i32) {
+        match id {
+            ID_CAPTURE => self.begin_selection(),
+            ID_CANCEL => self.cancel_selection(),
+            ID_COMMIT => self.commit_selection(false),
+            ID_MONITOR => {
+                let point = cursor_position().unwrap_or_default();
+                let index = self
+                    .session
+                    .as_ref()
+                    .and_then(|session| session.desktop())
+                    .and_then(|desktop| monitor_at(&desktop.monitors, point))
+                    .unwrap_or(0);
+                self.choose_mode(SelectionMode::Monitor(index));
+            }
+            ID_ACTIVE => self.choose_mode(SelectionMode::ActiveWindow),
+            ID_DESKTOP | ID_DESKTOP_ALT => self.choose_mode(SelectionMode::Desktop),
+            ID_MONITOR_FIRST..=ID_MONITOR_LAST => {
+                self.choose_mode(SelectionMode::Monitor((id - ID_MONITOR_FIRST) as usize));
+            }
+            _ => {}
+        }
+    }
+
+    fn choose_mode(&mut self, mode: SelectionMode) {
+        let result = self
+            .session
+            .as_mut()
+            .expect("selection hotkey has a session")
+            .choose(mode);
+        if let Err(error) = result {
+            self.report_error(&error.to_string());
+        } else {
+            self.commit_selection(false);
+        }
+    }
+
+    fn handle_mouse(&mut self, event: MouseEvent) {
+        if self.session.is_none() {
+            return;
+        }
+        match event.kind {
+            MouseKind::Down => {
+                let result = self
+                    .session
+                    .as_mut()
+                    .expect("mouse event has a session")
+                    .adjust(event.point, event.point);
+                if let Err(error) = result {
+                    self.report_error(&error.to_string());
+                }
+                self.update_overlay(event.point);
+            }
+            MouseKind::Move => {
+                if event.dragging {
+                    let result = self
+                        .session
+                        .as_mut()
+                        .expect("mouse event has a session")
+                        .drag(event.point);
+                    if let Err(error) = result {
+                        self.report_error(&error.to_string());
+                    }
+                }
+                self.update_overlay(event.point);
+            }
+            MouseKind::Up => {
+                let result = self
+                    .session
+                    .as_mut()
+                    .expect("mouse event has a session")
+                    .drag(event.point);
+                if let Err(error) = result {
+                    self.report_error(&error.to_string());
+                    return;
+                }
+                let annotate = unsafe { GetKeyState(i32::from(VK_CONTROL)) } < 0;
+                self.commit_selection(annotate);
+            }
+        }
+    }
+
+    fn update_overlay(&mut self, cursor: Point) {
+        let Some(session) = self.session.as_ref() else {
+            return;
+        };
+        let Some(desktop) = session.desktop().cloned() else {
+            return;
+        };
+        let selection = match session.selection().state() {
+            SelectionState::Selecting(selection) => match selection.mode {
+                SelectionMode::Region => {
+                    let region = Rect::from_points(selection.anchor, selection.current);
+                    region.intersection(selection.desktop)
+                }
+                _ => selection.region().ok(),
+            },
+            _ => None,
+        };
+        self.overlays.update(&desktop, selection, cursor);
+    }
+
+    fn show_copied(&mut self, copied: CopiedImage) {
+        let thumbnail = self
+            .make_thumbnail(&copied)
+            .and_then(|path| Thumbnail::new(path, "Copied screenshot thumbnail").ok());
+        if let Some(feedback) = self.feedback.as_mut() {
+            if let Err(error) = feedback.copied(&copied, thumbnail.as_ref(), now()) {
+                eprintln!("Screenshot notification: {error}");
+            }
+        }
+    }
+
+    fn make_thumbnail(&mut self, copied: &CopiedImage) -> Option<PathBuf> {
+        let result = (|| -> Result<PathBuf, Box<dyn Error>> {
+            let png = copied.payload.render_thumbnail_png(160)?;
+            let base = std::env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .ok_or("LOCALAPPDATA is not set")?;
+            let folder = base.join("LyfeOS").join("Screenshot").join("thumbnails");
+            let folder = folder.to_string_lossy().into_owned();
+            let path = save_bytes(&png, &folder, unix_time_ms()?)?;
+            Ok(path)
+        })();
+        match result {
+            Ok(path) => {
+                if let Some(previous) = self.thumbnail_path.replace(path.clone()) {
+                    let _ = std::fs::remove_file(previous);
+                }
+                Some(path)
+            }
+            Err(error) => {
+                eprintln!("Screenshot thumbnail: {error}");
+                None
+            }
+        }
+    }
+
+    fn finish_annotation(&mut self, commit: bool) {
+        let Some(editor) = self.annotation.take() else {
+            return;
+        };
+        if !commit {
+            return;
+        }
+        let result = (|| -> Result<CopiedImage, Box<dyn Error>> {
+            let payload = editor.document().into_payload()?;
+            let copied = complete_copy(
+                self.clipboard.as_mut().expect("clipboard is initialized"),
+                &payload,
+                &self.settings.screenshot,
+                RetryPolicy::default(),
+                unix_time_ms()?,
+                &mut |duration| std::thread::sleep(duration),
+            )?;
+            Ok(copied)
+        })();
+        match result {
+            Ok(copied) => self.show_copied(copied),
+            Err(error) => {
+                self.annotation = Some(editor);
+                self.report_error(&error.to_string());
+            }
+        }
+    }
+
+    fn report_error(&mut self, message: &str) {
+        eprintln!("Screenshot: {message}");
+        if let Some(feedback) = self.feedback.as_mut() {
+            let _ = feedback.error(message, now());
+        }
+    }
+
+    fn handle_message(&mut self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+        match message {
+            WM_HOTKEY => {
+                self.handle_hotkey(wparam as i32);
+                Some(0)
+            }
+            WM_SELECTION_MOUSE => {
+                let event = unsafe { *(lparam as *const MouseEvent) };
+                self.handle_mouse(event);
+                Some(0)
+            }
+            WM_ANNOTATION_COMMIT => {
+                self.finish_annotation(true);
+                Some(0)
+            }
+            WM_ANNOTATION_CANCEL => {
+                self.finish_annotation(false);
+                Some(0)
+            }
+            WM_DISPLAYCHANGE => {
+                if self.session.is_some() {
+                    self.finish_selection();
+                    self.report_error("Monitors changed during selection; try again");
+                }
+                Some(0)
+            }
+            WM_CLIPBOARDUPDATE => {
+                if let Some(clipboard) = &self.clipboard {
+                    clipboard.clear_if_owner_changed();
+                }
+                Some(0)
+            }
+            WM_DESTROYCLIPBOARD => {
+                if let Some(clipboard) = &self.clipboard {
+                    clipboard.clear();
+                }
+                Some(0)
+            }
+            WM_RENDERFORMAT => {
+                if let Some(clipboard) = &self.clipboard {
+                    clipboard.render_format(wparam as u32);
+                }
+                Some(0)
+            }
+            WM_RENDERALLFORMATS => {
+                if let Some(clipboard) = &self.clipboard {
+                    clipboard.render_all_formats();
+                }
+                Some(0)
+            }
+            WM_DESTROY => {
+                self.overlays.hide();
+                self.unregister_selection_hotkeys();
+                unsafe {
+                    UnregisterHotKey(self.hwnd, ID_CAPTURE);
+                    PostQuitMessage(0);
+                }
+                Some(0)
+            }
+            _ => None,
+        }
+    }
+
+    fn shutdown(&mut self) {
+        self.finish_selection();
+        self.annotation = None;
+        if !self.hwnd.is_null() {
+            unsafe {
+                RemoveClipboardFormatListener(self.hwnd);
+                UnregisterHotKey(self.hwnd, ID_CAPTURE);
+                if IsWindow(self.hwnd) != 0 {
+                    DestroyWindow(self.hwnd);
+                }
+            }
+        }
+        self.clipboard = None;
+    }
+}
+
+unsafe extern "system" fn host_wndproc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let app = APP.load(Ordering::SeqCst);
+    if !app.is_null() {
+        if let Some(result) = unsafe { &mut *app }.handle_message(message, wparam, lparam) {
+            return result;
+        }
+    }
+    unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+}
+
+pub fn run_windows() -> Result<(), Box<dyn Error>> {
+    let settings = load_settings()?;
+    unsafe {
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    let mut app = Box::new(WindowsApp::new(settings));
+    APP.store(&mut *app, Ordering::SeqCst);
+    let result = (|| -> Result<(), Box<dyn Error>> {
+        app.hwnd = create_host_window()?;
+        app.clipboard = Some(WindowsClipboard::new(app.hwnd)?);
+        app.register_capture_hotkey()?;
+        if unsafe { AddClipboardFormatListener(app.hwnd) } == 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        unsafe {
+            FreeConsole();
+        }
+        unsafe {
+            let mut message: MSG = zeroed();
+            loop {
+                let result = GetMessageW(&mut message, null_mut(), 0, 0);
+                if result == -1 {
+                    return Err(std::io::Error::last_os_error().into());
+                }
+                if result == 0 {
+                    break;
+                }
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+        Ok(())
+    })();
+    app.shutdown();
+    APP.store(null_mut(), Ordering::SeqCst);
+    result
+}
+
+fn create_host_window() -> std::io::Result<HWND> {
+    unsafe {
+        let instance = GetModuleHandleW(null());
+        let class = wide("LyfeOS.Screenshot.Host");
+        let window_class = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(host_wndproc),
+            hInstance: instance,
+            hIcon: icon::handle(),
+            hIconSm: icon::handle(),
+            lpszClassName: class.as_ptr(),
+            ..zeroed()
+        };
+        RegisterClassExW(&window_class);
+        let title = wide("Screenshot");
+        let hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            class.as_ptr(),
+            title.as_ptr(),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            null_mut(),
+            null_mut(),
+            instance,
+            null(),
+        );
+        if hwnd.is_null() {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(hwnd)
+        }
+    }
+}
+
+pub fn wide(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain(Some(0)).collect()
+}
+
+fn unix_time_ms() -> Result<i64, Box<dyn Error>> {
+    Ok(i64::try_from(
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis(),
+    )?)
+}
+
+fn now() -> Now {
+    let unix_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    let mut local = SYSTEMTIME::default();
+    unsafe {
+        GetLocalTime(&mut local);
+    }
+    Now {
+        unix_secs,
+        local_minute: local.wHour * 60 + local.wMinute,
+    }
+}

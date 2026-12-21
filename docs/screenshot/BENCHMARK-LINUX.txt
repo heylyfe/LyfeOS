@@ -1,0 +1,13 @@
+Screenshot core benchmark — actual Linux result, 2026-12-21
+Command: cd apps/screenshot && cargo run --locked --release --bin screenshot-bench -- 20
+Host: x86_64 Linux 6.18.62; INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.30GHz
+Target PC: Ryzen 5 9600X / RX 9060 XT 16 GB / 16 GB DDR5 — NOT MEASURED
+Windows capture, clipboard, overlay, end-to-end hotkey latency: NOT MEASURED ON WINDOWS
+All 20 samples are included; warm-up outliers were not removed. Median is the conventional average of the two middle samples for this even-sized run.
+
+platform=linux capture=not_measured clipboard=not_measured windows_runtime=false
+fixture=1920x1080 crop=1000x600 iterations=20
+crop_ms: median=0.479 min=0.436 max=1.954 samples=[1.953939, 0.512696, 0.484529, 0.477847, 0.526419, 0.439562, 0.465093, 0.478518, 0.438106, 0.443407, 0.444681, 0.478894, 0.557838, 0.48313700000000004, 0.443369, 0.514988, 0.48583699999999996, 0.487917, 0.43872, 0.435971]
+dib_and_dibv5_ms: median=0.949 min=0.858 max=5.013 samples=[4.412293, 5.013297, 1.3303200000000002, 0.973448, 0.9128499999999999, 0.910391, 0.913988, 1.070894, 0.902649, 0.924005, 0.912788, 0.9886980000000001, 0.9065740000000001, 2.703184, 0.915129, 1.1041320000000001, 0.8667739999999999, 0.858237, 1.00366, 1.007128]
+png_ms: median=5.401 min=5.192 max=7.539 samples=[5.374937, 5.373475, 5.337504, 5.236675, 5.1915770000000006, 5.302325, 5.249091, 5.301878, 5.427981, 5.635451, 5.228663, 5.552033, 5.362451, 5.571069, 5.7031920000000005, 7.538635, 6.595694, 5.427403, 5.6418989999999996, 5.490443]
+payload_bytes=7200164

@@ -18,13 +18,16 @@ pub use persistence::{
 };
 pub use providers::{
     clipboard_config_from_values, clipboard_values, effective_reduced_motion,
-    normalize_clipboard_hotkey, normalize_excluded_apps, register_providers, schema_for_key,
-    theme_background, ClipboardSettingsProvider, ProviderError, ReducedMotionSettingsProvider,
-    ResolvedTheme, ThemePreference, ThemeSettingsProvider, UpdaterSettingsProvider,
-    CLIPBOARD_EXCLUDED_APPS, CLIPBOARD_HOTKEY, CLIPBOARD_MAX_AGE_SECONDS, CLIPBOARD_MAX_ENTRIES,
-    CLIPBOARD_MAX_ENTRY_BYTES, CLIPBOARD_MAX_TOTAL_BYTES, CLIPBOARD_SENSITIVE_FILTER,
-    REDUCED_MOTION_SETTING, THEME_SETTING, UPDATES_AUTOMATIC, UPDATES_CHANNEL,
-    UPDATES_PINNED_VERSION,
+    normalize_clipboard_hotkey, normalize_excluded_apps, normalize_screenshot_hotkey,
+    normalize_screenshot_save_folder, register_providers, schema_for_key,
+    screenshot_config_from_values, screenshot_values, theme_background, ClipboardSettingsProvider,
+    ProviderError, ReducedMotionSettingsProvider, ResolvedTheme, ScreenshotSettingsProvider,
+    ThemePreference, ThemeSettingsProvider, UpdaterSettingsProvider, CLIPBOARD_EXCLUDED_APPS,
+    CLIPBOARD_HOTKEY, CLIPBOARD_MAX_AGE_SECONDS, CLIPBOARD_MAX_ENTRIES, CLIPBOARD_MAX_ENTRY_BYTES,
+    CLIPBOARD_MAX_TOTAL_BYTES, CLIPBOARD_SENSITIVE_FILTER, REDUCED_MOTION_SETTING,
+    SCREENSHOT_ANNOTATE, SCREENSHOT_AUTO_SAVE, SCREENSHOT_DEFAULT_MODE, SCREENSHOT_HOTKEY,
+    SCREENSHOT_NOTIFICATION, SCREENSHOT_SAVE_FOLDER, SCREENSHOT_SOUND, THEME_SETTING,
+    UPDATES_AUTOMATIC, UPDATES_CHANNEL, UPDATES_PINNED_VERSION,
 };
 pub use registry::{Registry, RegistryError, SettingsProvider};
 pub use schema::{

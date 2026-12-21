@@ -7,6 +7,7 @@ Generated from `cargo metadata --format-version 1 --locked` in `apps/settings`. 
 | settings | 0.1.0 | MIT | 1.75 | Root crate |
 | clipboard-config | 0.1.0 | MIT | 1.75 | Internal path dependency |
 | design-tokens | 0.1.0 | **Undeclared** | Unspecified | Internal path dependency; redistribution blocker |
+| screenshot-config | 0.1.0 | MIT | 1.75 | Direct internal path dependency for Screenshot preferences |
 | serde | 1.0.230 | MIT OR Apache-2.0 | 1.71 | Direct |
 | serde_json | 1.0.157 | MIT OR Apache-2.0 | 1.71 | Direct and design-token dependency |
 | serde_core | 1.0.230 | MIT OR Apache-2.0 | 1.71 | Transitive |

@@ -17,7 +17,7 @@ pub mod windows;
 
 pub use delivery::{
     activation_uri, parse_activation, toast_tag, toast_xml, Delivery, DeliveryBackend,
-    DeliveryError, FakeBackend, ACTIVATION_SCHEME,
+    DeliveryError, FakeBackend, NotifyOptions, Thumbnail, ACTIVATION_SCHEME,
 };
 pub use history::{History, HistoryEntry, Outcome};
 pub use model::{
@@ -122,6 +122,15 @@ impl<B: DeliveryBackend> Notifier<B> {
         notification: Notification,
         now: Now,
     ) -> Result<Receipt, NotificationError> {
+        self.notify_with_options(notification, now, NotifyOptions::default())
+    }
+
+    pub fn notify_with_options(
+        &mut self,
+        notification: Notification,
+        now: Now,
+        options: NotifyOptions<'_>,
+    ) -> Result<Receipt, NotificationError> {
         notification.validate()?;
         let decision = self.memory.decide(
             &self.config,
@@ -161,6 +170,8 @@ impl<B: DeliveryBackend> Notifier<B> {
                     id,
                     notification: &notification,
                     popup,
+                    thumbnail: options.thumbnail,
+                    silent: options.silent,
                 };
                 match (self.backend.show(&delivery), decision) {
                     (Err(error), _) => {

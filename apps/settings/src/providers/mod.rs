@@ -1,4 +1,5 @@
 mod clipboard;
+mod screenshot;
 mod theme;
 mod updater;
 
@@ -7,6 +8,12 @@ pub use clipboard::{
     normalize_excluded_apps, ClipboardSettingsProvider, CLIPBOARD_EXCLUDED_APPS, CLIPBOARD_HOTKEY,
     CLIPBOARD_MAX_AGE_SECONDS, CLIPBOARD_MAX_ENTRIES, CLIPBOARD_MAX_ENTRY_BYTES,
     CLIPBOARD_MAX_TOTAL_BYTES, CLIPBOARD_SENSITIVE_FILTER,
+};
+pub use screenshot::{
+    normalize_screenshot_hotkey, normalize_screenshot_save_folder, screenshot_config_from_values,
+    screenshot_values, ScreenshotSettingsProvider, SCREENSHOT_ANNOTATE, SCREENSHOT_AUTO_SAVE,
+    SCREENSHOT_DEFAULT_MODE, SCREENSHOT_HOTKEY, SCREENSHOT_NOTIFICATION, SCREENSHOT_SAVE_FOLDER,
+    SCREENSHOT_SOUND,
 };
 pub use theme::{
     effective_reduced_motion, theme_background, ReducedMotionSettingsProvider, ResolvedTheme,
@@ -46,6 +53,7 @@ pub fn register_providers(registry: &mut Registry) -> Result<(), RegistryError> 
     registry.register_provider(&ReducedMotionSettingsProvider)?;
     registry.register_provider(&ClipboardSettingsProvider)?;
     registry.register_provider(&UpdaterSettingsProvider)?;
+    registry.register_provider(&ScreenshotSettingsProvider)?;
     Ok(())
 }
 
@@ -56,5 +64,6 @@ pub fn schema_for_key(key: &str) -> Option<SettingSchema> {
         .chain(ReducedMotionSettingsProvider.settings())
         .chain(ClipboardSettingsProvider.settings())
         .chain(UpdaterSettingsProvider.settings())
+        .chain(ScreenshotSettingsProvider.settings())
         .find(|schema| schema.key() == key)
 }

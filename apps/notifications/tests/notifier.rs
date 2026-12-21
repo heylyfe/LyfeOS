@@ -381,6 +381,8 @@ fn toast_xml_is_escaped_and_never_urgent() {
         id: 7,
         notification: &n,
         popup: false,
+        thumbnail: None,
+        silent: false,
     });
     assert!(xml.contains("&lt;Update&gt; &amp; &quot;go&quot;"));
     assert!(xml.contains("a&apos;b"));
