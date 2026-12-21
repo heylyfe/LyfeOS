@@ -49,6 +49,10 @@ fn sha(bytes: &[u8]) -> String {
 }
 
 fn envelope(key: &SigningKey, app: &str, files: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    envelope_v(key, app, "1.0.0", files)
+}
+
+fn envelope_v(key: &SigningKey, app: &str, version: &str, files: &[(&str, Vec<u8>)]) -> Vec<u8> {
     let mut files: Vec<ReleaseFile> = files
         .iter()
         .map(|(path, bytes)| ReleaseFile {
@@ -62,7 +66,7 @@ fn envelope(key: &SigningKey, app: &str, files: &[(&str, Vec<u8>)]) -> Vec<u8> {
     let manifest = ReleaseManifest {
         format: MANIFEST_FORMAT.to_owned(),
         application: app.to_owned(),
-        version: Version::parse("1.0.0").unwrap(),
+        version: Version::parse(version).unwrap(),
         files,
     };
     let signature = hex::encode(key.sign(&serde_json::to_vec(&manifest).unwrap()).to_bytes());
@@ -95,6 +99,11 @@ fn add_release(host: &mut FakeHost, key: &SigningKey, app: &str, files: Vec<(&st
 }
 
 fn fixture() -> (Setup<FakeHost, TestReleases>, Catalogue) {
+    let (setup, cat, _) = fixture_with_key();
+    (setup, cat)
+}
+
+fn fixture_with_key() -> (Setup<FakeHost, TestReleases>, Catalogue, SigningKey) {
     let mut secret = [0u8; 32];
     OsRng.fill_bytes(&mut secret);
     let key = SigningKey::from_bytes(&secret);
@@ -140,7 +149,7 @@ fn fixture() -> (Setup<FakeHost, TestReleases>, Catalogue) {
     };
     let setup = Setup::new(host, releases, paths());
     let catalogue = setup.load_catalogue(&bundle()).unwrap();
-    (setup, catalogue)
+    (setup, catalogue, key)
 }
 
 fn install(setup: &mut Setup<FakeHost, TestReleases>, cat: &Catalogue, ids: &[&str]) -> Report {
@@ -1263,4 +1272,78 @@ fn checker_regressions_data_orphan_setup_folder_and_interruptions() {
         Vec::<String>::new()
     );
     assert_eq!(snapshot(&setup.host), before);
+}
+
+#[test]
+fn update_screen_lists_what_a_newer_pack_offers() {
+    let (mut setup, cat, key) = fixture_with_key();
+    assert!(install(&mut setup, &cat, &["explorer"]).ok());
+    let pack = PathBuf::from("/media/pack2");
+    let files = [("bin/explorer.exe", b"explorer 2".to_vec())];
+    setup
+        .host
+        .write_new(
+            &pack.join("explorer/release.json"),
+            &envelope_v(&key, "explorer", "2.0.0", &files),
+        )
+        .unwrap();
+    let rows = setup.updates(&cat, &pack).unwrap();
+    let names: Vec<_> = rows.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(names, ["explorer", "setup", "storage"]);
+    assert!(rows[0].has_update());
+    assert!(rows[0].describe().ends_with("1.0.0 -> 2.0.0"), "{rows:?}");
+    assert!(!rows[1].has_update() && rows[1].available.is_none());
+    // A release signed with another key is refused, not offered.
+    let mut other = [0u8; 32];
+    OsRng.fill_bytes(&mut other);
+    setup
+        .host
+        .remove_file(&pack.join("explorer/release.json"))
+        .unwrap();
+    setup
+        .host
+        .write_new(
+            &pack.join("explorer/release.json"),
+            &envelope_v(&SigningKey::from_bytes(&other), "explorer", "2.0.0", &files),
+        )
+        .unwrap();
+    assert!(setup.updates(&cat, &pack).is_err());
+    // Features are not apps, and apps not installed cannot be updated.
+    assert!(setup.update_app("search", &pack).is_err());
+}
+
+#[test]
+fn update_from_a_pack_goes_through_the_real_updater() {
+    let (mut setup, cat, key) = fixture_with_key();
+    assert!(install(&mut setup, &cat, &["explorer"]).ok());
+    let dir = tempfile::tempdir().unwrap();
+    for (path, bytes) in &setup.host.files {
+        if let Ok(rel) = path.strip_prefix(&paths().root) {
+            let out = dir.path().join("root").join(rel);
+            std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+            std::fs::write(out, bytes).unwrap();
+        }
+    }
+    let app = dir.path().join("root/explorer");
+    let pack = dir.path().join("pack/explorer");
+    let files = [("bin/explorer.exe", b"explorer 2".to_vec())];
+    std::fs::create_dir_all(pack.join("payload/bin")).unwrap();
+    std::fs::write(
+        pack.join("release.json"),
+        envelope_v(&key, "explorer", "2.0.0", &files),
+    )
+    .unwrap();
+    // Tampered payload: refused, nothing changes.
+    std::fs::write(pack.join("payload/bin/explorer.exe"), b"explorer X").unwrap();
+    let real = &setup.releases.inner;
+    assert!(real.update(&app, "explorer", &pack).is_err());
+    assert_eq!(real.inspect(&app, "explorer").unwrap(), "1.0.0");
+    // Good payload: updated, and the launcher starts the new release.
+    std::fs::write(pack.join("payload/bin/explorer.exe"), b"explorer 2").unwrap();
+    assert_eq!(real.update(&app, "explorer", &pack).unwrap(), "2.0.0");
+    assert_eq!(real.inspect(&app, "explorer").unwrap(), "2.0.0");
+    let exe = setup_launcher::resolve(&app).unwrap();
+    assert_eq!(std::fs::read(exe).unwrap(), b"explorer 2");
+    // Same pack again: nothing newer, nothing changes.
+    assert_eq!(real.update(&app, "explorer", &pack).unwrap(), "2.0.0");
 }

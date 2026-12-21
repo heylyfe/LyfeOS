@@ -3,8 +3,11 @@
 //! library (docs/setup/DESIGN.md); this is the plain-language front end.
 #![cfg_attr(not(windows), allow(dead_code))]
 
+mod welcome;
+
 use setup::{
-    human_size, Catalogue, Finding, Host, Phase, Plan, Releases, Report, Setup, SetupError, CORE,
+    human_size, Catalogue, Finding, Host, Phase, Plan, Releases, Report, Setup, SetupError,
+    UpdateRow, CORE,
 };
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -13,7 +16,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const HELP: &str = "\
 LyfeOS Setup
 
-  setup                          pick apps to install
+  setup                          pick apps to install (and update what's there)
+  setup update [apps]            update installed apps from this pack
   setup install [apps] [--launch]
   setup uninstall [apps] [--remove-folder]   no apps = everything
   setup features <app> [--on f..] [--off f..]
@@ -23,6 +27,7 @@ LyfeOS Setup
 
   --yes          do not ask before changing anything
   --from <dir>   install media (default: the folder setup.exe is in)
+  --plain        no animation on the welcome screen
 
 Your data and files you put in app folders are kept unless you use
 --remove-folder. Nothing needs admin rights.";
@@ -42,6 +47,7 @@ struct Args {
     remove_folder: bool,
     launch: bool,
     clean: bool,
+    plain: bool,
     from: Option<PathBuf>,
     /// Running from a %TEMP% copy so Setup can remove its own files.
     temp_copy: bool,
@@ -61,6 +67,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "--remove-folder" => out.remove_folder = true,
             "--launch" => out.launch = true,
             "--clean" => out.clean = true,
+            "--plain" => out.plain = true,
             "--temp-copy" => out.temp_copy = true,
             "--from" => out.from = Some(args.next().ok_or("--from needs a folder")?.into()),
             "--on" => list = Some("on"),
@@ -68,7 +75,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "-h" | "--help" | "/?" => out.command = "help".into(),
             a if a.starts_with('-') => return Err(format!("unknown option {a}")),
             "install" | "uninstall" | "modify" | "features" | "repair" | "check" | "list"
-            | "help"
+            | "update" | "help"
                 if first =>
             {
                 out.command = arg;
@@ -149,6 +156,10 @@ struct App<'a, H: Host, R: Releases> {
     setup: Setup<H, R>,
     media: Option<PathBuf>,
     ui: Ui<'a>,
+    /// How the welcome rose is drawn (reduced motion, console abilities).
+    look: welcome::Look,
+    /// True once a key was pressed: skips the rest of the bloom.
+    key_pressed: fn() -> bool,
 }
 
 impl<H: Host, R: Releases> App<'_, H, R> {
@@ -165,6 +176,79 @@ impl<H: Host, R: Releases> App<'_, H, R> {
             Some(m) => self.setup.load_catalogue(m),
             None => self.setup.load_installed_catalogue(),
         }
+    }
+
+    fn prefs_path(&self) -> PathBuf {
+        self.setup
+            .paths
+            .app_root(CORE)
+            .join("data")
+            .join("preferences.json")
+    }
+
+    /// First run only: the rose, then language, theme and code colours.
+    fn welcome(&mut self) -> Option<welcome::Prefs> {
+        if self.ui.yes || self.prefs_path().exists() {
+            return None;
+        }
+        let key = self.key_pressed;
+        welcome::bloom(&mut *self.ui.out, self.look, &mut || key());
+        let ui = std::cell::RefCell::new(&mut self.ui);
+        let prefs = welcome::questions(
+            &mut |line| ui.borrow_mut().say(line),
+            &mut |q| ui.borrow_mut().ask(q),
+            !self.look.motion,
+        );
+        Some(prefs)
+    }
+
+    /// The single update screen: every installed app, what this pack has,
+    /// one question. `quiet`: say nothing when there is nothing to update.
+    fn update_all(&mut self, only: &[String], quiet: bool) -> Result<bool, String> {
+        let s = |e: SetupError| e.to_string();
+        let media = self.media()?;
+        let cat = self.setup.load_catalogue(&media).map_err(s)?;
+        let rows: Vec<UpdateRow> = self
+            .setup
+            .updates(&cat, &media)
+            .map_err(s)?
+            .into_iter()
+            .filter(|r| only.is_empty() || only.contains(&r.id))
+            .collect();
+        let todo: Vec<&UpdateRow> = rows.iter().filter(|r| r.has_update()).collect();
+        if quiet && todo.is_empty() {
+            return Ok(true);
+        }
+        self.ui.say("Updates");
+        for r in &rows {
+            self.ui.say(format!("  {}", r.describe()));
+        }
+        if todo.is_empty() {
+            self.ui.say("Everything is up to date with this pack.");
+            return Ok(true);
+        }
+        let question = format!(
+            "Update {} app(s)? Data and settings stay; the old version is kept to go back to.",
+            todo.len()
+        );
+        if !self.ui.confirm(&question, true) {
+            self.ui.say("Nothing was changed.");
+            return Ok(quiet);
+        }
+        let mut ok = true;
+        for r in todo {
+            match self.setup.update_app(&r.id, &media) {
+                Ok(v) => self.ui.say(format!("  {} is now {v}.", r.name)),
+                Err(e) => {
+                    ok = false;
+                    self.ui.say(format!(
+                        "  {} was not updated and still works as before: {e}",
+                        r.name
+                    ));
+                }
+            }
+        }
+        Ok(ok)
     }
 
     fn components(&self) -> Result<Vec<String>, SetupError> {
@@ -227,12 +311,20 @@ impl<H: Host, R: Releases> App<'_, H, R> {
                     .say("\nTo add apps, run setup.exe from the LyfeOS pack.");
                 Ok(true)
             }
+            "update" => self.update_all(&args.apps, false),
             "install" | "modify" => {
                 let media = self.media()?;
                 let cat = self.setup.load_catalogue(&media).map_err(s)?;
                 let mut apps = args.apps.clone();
+                let mut prefs = None;
                 if apps.is_empty() {
                     let installed = self.components().map_err(s)?;
+                    if installed.is_empty() {
+                        prefs = self.welcome();
+                    } else if !self.ui.yes {
+                        // A newer pack: offer its updates first, on one screen.
+                        self.update_all(&[], true)?;
+                    }
                     let choices: Vec<String> = cat
                         .components
                         .iter()
@@ -265,6 +357,11 @@ impl<H: Host, R: Releases> App<'_, H, R> {
                 let plan = self.setup.plan_install(&cat, &media, &ids).map_err(s)?;
                 if !self.go(&plan)? {
                     return Ok(false);
+                }
+                if let Some(prefs) = prefs {
+                    if let Err(e) = welcome::save(&self.prefs_path(), &prefs) {
+                        self.ui.say(format!("Could not save your choices: {e}"));
+                    }
                 }
                 self.offer_launch(&plan, args.launch);
                 Ok(true)
@@ -491,7 +588,10 @@ fn windows_main() -> Result<bool, String> {
     // a %TEMP% copy that deletes itself when done.
     if me.starts_with(&paths.root)
         && !args.temp_copy
-        && matches!(args.command.as_str(), "uninstall" | "repair" | "modify")
+        && matches!(
+            args.command.as_str(),
+            "uninstall" | "repair" | "modify" | "update"
+        )
     {
         let copy = std::env::temp_dir().join(format!("LyfeOS-Setup-{}.exe", std::process::id()));
         std::fs::copy(&me, &copy).map_err(|e| e.to_string())?;
@@ -541,6 +641,7 @@ fn windows_main() -> Result<bool, String> {
     let stdin = std::io::stdin();
     let mut input = stdin.lock();
     let mut out = std::io::stdout();
+    let (look, restore) = console_look(args.plain);
     let mut app = App {
         setup: Setup::new(SystemHost, UpdaterReleases::new(key), paths),
         media,
@@ -549,8 +650,11 @@ fn windows_main() -> Result<bool, String> {
             out: &mut out,
             yes: args.yes,
         },
+        look,
+        key_pressed,
     };
     let result = app.run(&args);
+    restore();
     if args.temp_copy {
         // shortcut: a hidden cmd waits ~2 s then deletes this copy; if that
         // fails the file stays in %TEMP%, which Windows Storage Sense clears.
@@ -570,6 +674,80 @@ fn windows_main() -> Result<bool, String> {
         let _ = app.ui.ask("Press Enter to close.");
     }
     result
+}
+
+/// Whether the rose may move and use colour here, and how to put the
+/// console back as it was. Reduced motion follows Windows' "Animation
+/// effects" switch (Settings > Accessibility > Visual effects) or --plain.
+#[cfg(windows)]
+fn console_look(plain: bool) -> (welcome::Look, Box<dyn FnOnce()>) {
+    use std::io::IsTerminal;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Console::{
+        GetConsoleMode, GetStdHandle, SetConsoleMode, CONSOLE_MODE,
+        ENABLE_VIRTUAL_TERMINAL_PROCESSING, STD_OUTPUT_HANDLE,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    };
+
+    let mut animations = windows::core::BOOL(1);
+    let animations = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some(&mut animations as *mut _ as *mut _),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    }
+    .map_or(true, |()| animations.as_bool());
+
+    let mut before = None::<(HANDLE, CONSOLE_MODE)>;
+    let ansi = std::io::stdout().is_terminal()
+        && std::env::var_os("NO_COLOR").is_none()
+        && unsafe {
+            let Ok(out) = GetStdHandle(STD_OUTPUT_HANDLE) else {
+                return (
+                    welcome::Look {
+                        motion: false,
+                        ansi: false,
+                    },
+                    Box::new(|| ()) as Box<dyn FnOnce()>,
+                );
+            };
+            let mut mode = CONSOLE_MODE(0);
+            GetConsoleMode(out, &mut mode).is_ok()
+                && (mode.contains(ENABLE_VIRTUAL_TERMINAL_PROCESSING)
+                    || SetConsoleMode(out, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING)
+                        .inspect(|()| before = Some((out, mode)))
+                        .is_ok())
+        };
+    let look = welcome::Look {
+        motion: animations && !plain,
+        ansi,
+    };
+    let restore: Box<dyn FnOnce()> = Box::new(move || {
+        if let Some((out, mode)) = before {
+            let _ = unsafe { SetConsoleMode(out, mode) };
+        }
+    });
+    (look, restore)
+}
+
+/// A key waiting in the console (and eats it), from the C runtime.
+#[cfg(windows)]
+fn key_pressed() -> bool {
+    extern "C" {
+        fn _kbhit() -> i32;
+        fn _getch() -> i32;
+    }
+    unsafe {
+        let hit = _kbhit() != 0;
+        if hit {
+            _getch();
+        }
+        hit
+    }
 }
 
 #[cfg(not(windows))]
