@@ -2,7 +2,7 @@
 
 Date: 2026-12-20. GitHub Actions is paused because Marie's included minutes ran out, so every check below ran locally on a Linux machine (Ubuntu 24.04, Rust 1.97 stable, nightly for Miri and AddressSanitizer). **None of this is a Windows runtime result.** The Windows lines are compile checks and lints against the Windows targets, not tests on Windows.
 
-Tree tested: `vibe/main` at `fe3c03b` (2026-12-20 evening rerun), which adds PRs #9 (roadmap only), #50 (Updater delta updates), #60/#61 (Notifications), #62 (Terminal round 3), #63 (Voice wake word), #64 (bug fixes), #65 (syntax highlighting), #66 (Setup) and #67 (Sandbox audit log) to the first sweep's tree (`3ca76e9` plus PRs #52 to #58). The first sweep's numbers are in this file's history.
+Tree tested: `vibe/main` at `2212641` (2026-12-20 evening rerun), which adds PRs #9 (roadmap only), #50 (Updater delta updates), #60/#61 (Notifications), #62 (Terminal round 3), #63 (Voice wake word), #64 (bug fixes), #65 (syntax highlighting), #66 (Setup) and #67 (Sandbox audit log) to the first sweep's tree (`3ca76e9` plus PRs #52 to #58). The first sweep's numbers are in this file's history.
 
 ## How to rerun (on Marie's PC or anywhere)
 
@@ -86,8 +86,10 @@ Numbers are tests passed (0 failed everywhere). `fail` means the check reported 
 | `apps/workspaces` | 57 | 57 | ok | ok | ok | ok | ok | ok | ok |
 | `tests/cross-crate-smoke` | 1 | 1 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/notifications` | 19 | 19 | ok | ok | ok | ok | ok | ok | ok |
-| `apps/setup` | 22 | 22 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/setup` | 31 | 31 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/setup/launcher` | 3 | 3 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/setup/cli` | 3 | 3 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/setup/pack` | 1 | 1 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/terminal` (C++) | 9 CTest suites | n/a | GCC `-Wall -Wextra -Werror`: ok | n/a | not run (no MSVC here) | n/a | ASan+UBSan: 0 errors | n/a | n/a |
 
 Notes:
@@ -101,7 +103,7 @@ Notes:
 
 Unmaintained-crate notices (no fix available, reported by `cargo audit` as warnings): `chrono` (Preview), `ttf-parser`, `zbus_names`, `zvariant`, `zvariant_derive` (Clipboard's UI stack, Linux-only accessibility parts), `sevenz-rust` (Preview).
 
-**Evening rerun (2026-12-20, `7bacc96`):** the sweep found one new break. PR #50 made `updater-core` depend on `resource-engine` and `network-diagnostics`, so Recovery's lock file (Recovery reaches the Updater by path) went stale and every `--locked` Recovery build failed. Fixed on vibe/main in `7bacc96` (lock additions only); Recovery passes all nine checks with 50 tests. Voice now passes `deny` and `audit` (PR #63). After PRs #66 and #67, the same thing happened to Setup (it also reaches `updater-core` by path): fixed in `e323964` (lock additions only), after which Setup passes all nine checks. PR #66's second commit (stable launcher) needed one more one-line lock fix (`bdf15c1`); Setup's bug-hunt fixes (PR #68) brings Setup to 22 tests; Setup and the new `apps/setup/launcher` (3 tests) pass all nine checks. Sandbox passes all nine with 47 tests (PR #67 adds the torn-line test). Every other result is unchanged from the first sweep.
+**Evening rerun (2026-12-20, `7bacc96`):** the sweep found one new break. PR #50 made `updater-core` depend on `resource-engine` and `network-diagnostics`, so Recovery's lock file (Recovery reaches the Updater by path) went stale and every `--locked` Recovery build failed. Fixed on vibe/main in `7bacc96` (lock additions only); Recovery passes all nine checks with 50 tests. Voice now passes `deny` and `audit` (PR #63). After PRs #66 and #67, the same thing happened to Setup (it also reaches `updater-core` by path): fixed in `e323964` (lock additions only), after which Setup passes all nine checks. PR #66's second commit (stable launcher) needed one more one-line lock fix (`bdf15c1`); Setup's bug-hunt fixes (PR #68) brings Setup to 22 tests; PR #69 (`2212641`) adds `setup.exe` (`apps/setup/cli`), the pack builder (`apps/setup/pack`) and the checker, bringing Setup to 31 tests. Setup, the launcher (3 tests), the setup command (3) and the pack builder (1) pass all nine checks. Sandbox passes all nine with 47 tests (PR #67 adds the torn-line test). Every other result is unchanged from the first sweep.
 
 ## Fixed by this sweep (draft PRs against vibe/main)
 
