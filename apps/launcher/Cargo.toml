@@ -16,8 +16,9 @@ name = "launcher"
 path = "src/main.rs"
 
 [features]
-default = ["search-adapter"]
+default = ["search-adapter", "daily-adapter"]
 search-adapter = ["dep:search_core"]
+daily-adapter = []
 
 [dependencies]
 daily = { path = "../daily" }

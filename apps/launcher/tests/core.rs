@@ -3,7 +3,7 @@ use launcher_core::config::{Config, Hotkey, MOD_ALT, MOD_CONTROL, VK_SPACE};
 use launcher_core::fuzzy::score_item;
 use launcher_core::icon::icon;
 use launcher_core::{
-    Item, ItemKind, LaunchTarget, Launcher, RankedItem, RecentStore, SearchProvider,
+    Item, ItemKind, LaunchTarget, Launcher, RankedItem, RecentStore, SearchProvider, TodayProvider,
 };
 use std::cell::Cell;
 use std::fs;
@@ -19,6 +19,16 @@ fn item(id: &str, title: &str, path: &Path) -> Item {
         ItemKind::WindowsApp,
         path.to_path_buf(),
     )
+}
+
+struct FakeToday {
+    items: Vec<Item>,
+}
+
+impl TodayProvider for FakeToday {
+    fn today(&mut self) -> Vec<Item> {
+        self.items.clone()
+    }
 }
 
 struct FakeSearch {
@@ -325,6 +335,8 @@ fn original_icons_are_sized_and_distinct() {
         ItemKind::Timer,
         ItemKind::Note,
         ItemKind::Screenshot,
+        ItemKind::CalendarEvent,
+        ItemKind::Alarm,
     ];
     let icons: Vec<_> = kinds.into_iter().map(|kind| icon(kind, 32)).collect();
     for bitmap in &icons {
@@ -385,4 +397,114 @@ fn fake_provider_can_disable_file_search() {
     );
     assert!(launcher.query("anything").is_empty());
     assert!(!include_files.get());
+}
+
+#[test]
+fn today_provider_adds_typed_event_and_alarm_results_to_home_and_query() {
+    let dir = TempDir::new().unwrap();
+    let launch = dir.path().join("daily-launch.exe");
+    fs::write(&launch, b"stable").unwrap();
+    let event = Item::new(
+        "daily-event:1",
+        "Planning",
+        "Event · 09:00",
+        ItemKind::CalendarEvent,
+        launch.clone(),
+    )
+    .with_keywords(vec!["daily".into(), "calendar".into()]);
+    let alarm = Item::new(
+        "daily-alarm:2",
+        "Stretch",
+        "Alarm · 17:00 · pending",
+        ItemKind::Alarm,
+        launch,
+    )
+    .with_keywords(vec!["daily".into(), "alarm".into()]);
+    let search = FakeSearch {
+        apps: Vec::new(),
+        hits: Vec::new(),
+        include_files: Rc::new(Cell::new(false)),
+    };
+    let mut launcher = Launcher::new(
+        search,
+        dir.path().join("installed"),
+        RecentStore::load(dir.path().join("recents.json"), 8),
+        Config::default(),
+    )
+    .with_today_provider(FakeToday {
+        items: vec![event.clone(), alarm.clone()],
+    });
+
+    let home = launcher.home();
+    assert_eq!(home.len(), 2);
+    assert_eq!(home[0].kind, ItemKind::CalendarEvent);
+    assert_eq!(home[1].kind, ItemKind::Alarm);
+    assert_eq!(home[0].target.path(), event.target.path());
+    let results = launcher.query("planning");
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].id, event.id);
+    let results = launcher.query("alarm");
+    assert!(results.iter().any(|item| item.id == alarm.id));
+    assert!(launcher.query("unrelated").is_empty());
+}
+
+#[cfg(feature = "daily-adapter")]
+#[test]
+fn daily_adapter_maps_real_files_and_reports_errors_without_hiding_launcher() {
+    use daily::app::Config as DailyConfig;
+    use daily::calendar::{datetime_from_ms, resolve_local, Calendar, Event, EventTime};
+    use daily::clock::Clock;
+    use daily::time::{system_now, system_zone};
+    use launcher_core::daily::DailyTodayProvider;
+
+    let dir = TempDir::new().unwrap();
+    let config = DailyConfig {
+        data_dir: dir.path().join("data"),
+        notes_root: dir.path().join("notes"),
+    };
+    let launch = dir.path().join("launch.exe");
+    fs::write(&launch, b"stable").unwrap();
+    let now = system_now();
+    let timezone = system_zone().unwrap();
+    let current = datetime_from_ms(now.unix_ms).unwrap();
+    let date = current.with_timezone(&timezone).date_naive();
+    let start = date.and_hms_opt(12, 0, 0).unwrap();
+    let end = date.and_hms_opt(13, 0, 0).unwrap();
+    let mut calendar = Calendar::open(config.calendar_root(), config.reminder_path()).unwrap();
+    calendar
+        .add_event(
+            Event::new(
+                "adapter-event",
+                "Adapter event",
+                EventTime::Local(start, timezone),
+                EventTime::Local(end, timezone),
+            ),
+            current,
+        )
+        .unwrap();
+    let alarm_time = resolve_local(start, timezone).unwrap().timestamp_millis() as u64;
+    let mut clock = Clock::default();
+    if alarm_time > now.unix_ms {
+        clock.add_alarm("Adapter alarm", alarm_time, now).unwrap();
+        clock.save(&config.clock_path()).unwrap();
+    }
+
+    let mut provider = DailyTodayProvider::new(config.clone(), launch);
+    let items = provider.today();
+    let event_id = format!(
+        "daily-event:adapter-event:{}",
+        resolve_local(start, timezone).unwrap().timestamp_millis()
+    );
+    assert!(items
+        .iter()
+        .any(|item| item.id == event_id && item.kind == ItemKind::CalendarEvent));
+    if alarm_time > now.unix_ms {
+        assert!(items.iter().any(|item| item.kind == ItemKind::Alarm));
+    }
+
+    fs::write(config.reminder_path(), b"not json").unwrap();
+    let items = provider.today();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].id, "daily:error");
+    assert!(items[0].subtitle.contains("calendar"));
 }

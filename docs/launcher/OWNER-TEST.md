@@ -1,5 +1,5 @@
-
-**STATUS: NOT RUN. Nothing in this document has been tried on Windows.** The Linux headless tests and MSVC-target compile/lint checks do not prove the Win32 overlay, global hotkey, focus behavior, Search adapter, Setup discovery, accessibility, DPI, Daily integration, toast delivery, Screenshot hosting, JARVIS confirmation, or activation works on a physical PC.
+# Launcher owner test (Windows 11 PC)
+**STATUS: NOT RUN. Nothing in this document has been tried on Windows.** The Linux headless tests and MSVC-target compile/lint checks do not prove the Win32 overlay, global hotkey, focus behavior, Search or Daily today adapters, Setup discovery, accessibility, DPI, Daily integration, toast delivery, Screenshot hosting, JARVIS confirmation, or activation works on a physical PC.
 
 Run these steps only with the owner's explicit permission, on the owner's PC or a genuinely isolated Windows test session, signed in as a normal user. No step needs administrator rights. Do not run GUI automation on the active desktop without separate permission. Estimated time: 60–90 minutes, excluding build time and optional timer waits. Optional JARVIS launch testing needs separate explicit approval.
 
@@ -209,6 +209,10 @@ Record the Windows build, PC hardware, Launcher commit, and the step number plus
 5. Leave Launcher hidden for 60 seconds while watching Task Manager.
    - Expected: no visible window, recurring rendering, or query activity. Daily may have its own legitimate one-second tick while open; measure the processes separately. Record CPU and working-set observations as measurements, not estimates.
 6. If the owner wants performance evidence, measure cold open and input-to-paint over at least 20 repeated runs on the named PC, including variance and working set. Do not compare these numbers with another PC or claim a gaming/anti-cheat result.
+
+## Part E: Daily today results
+
+Follow [Daily OWNER-TEST section 13](../daily/OWNER-TEST.md#13-launcher-today-results) with dedicated test data. It covers current-zone events and alarms, empty-query and typed ranking, safe activation through Daily's stable `launch.exe`, corrupt-data fallback, read-only behavior while Daily is closed, keyboard/Narrator names, DPI, and high contrast. Launcher must not deliver reminders or open an ICS file. Record actual titles, subtitles, activation behavior, and failures here; an unrun step remains **not verified**.
 
 ## Cleanup and rollback
 

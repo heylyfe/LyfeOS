@@ -14,6 +14,8 @@ pub enum ItemKind {
     Timer,
     Note,
     Screenshot,
+    CalendarEvent,
+    Alarm,
 }
 
 impl ItemKind {
@@ -29,6 +31,8 @@ impl ItemKind {
             Self::Timer => "Timer",
             Self::Note => "Sticky note",
             Self::Screenshot => "Screenshot",
+            Self::CalendarEvent => "Event",
+            Self::Alarm => "Alarm",
         }
     }
 }

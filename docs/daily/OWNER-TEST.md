@@ -132,6 +132,65 @@ Actual: ______.
 
 Actual measurements and rollback result: ______.
 
+## 11. Calendar views, plain files, recurrence, and ICS
+
+Use only dedicated test events and back up `%APPDATA%\LyfeOS\Daily` before starting.
+
+1. Run `calendar month 2026-01` and `calendar week 2026-01-12`. Expected: 31 day rows and 7 day rows respectively, with solid readable output and no window/layout clipping.
+2. Run `event add 2026-01-15T10:00 2026-01-15T11:00 UTC Owner calendar test`. Record the returned UID. Expected: `%APPDATA%\LyfeOS\Daily\calendar\events\<UID>.ics` is a readable UTF-8 VCALENDAR file containing that UID and the correct UTC times.
+3. Repeat the month/week commands. Expected: the event appears on January 15 in both views. Run `event repeat <UID> WEEKLY 2` and verify it appears on January 15 and January 29, not January 22.
+4. Run `event reminder <UID> 15`, then `calendar export %USERPROFILE%\Documents\Daily-owner-test.ics`. Expected: export succeeds atomically and includes `RRULE` and `TRIGGER:-PT15M`.
+5. Import the same file with `calendar import %USERPROFILE%\Documents\Daily-owner-test.ics`. Expected: one duplicate is skipped and the original event is not overwritten. Back up and move only the dedicated test `<UID>.ics` out of the events folder, import again, and verify exactly one copy is restored.
+6. Import a test file containing an all-day `VALUE=DATE` event, a floating local time without `TZID`, an unknown zone, `BYMONTH`, or a non-display alarm. Expected: a clear error and no silently simplified event.
+7. Test monthly January 31 and yearly February 29 fixtures. Expected: monthly clamping to February 28/March 31 and yearly occurrence only in leap years. Test a recurrence beyond the documented expansion bound and verify an explicit error rather than a partial view.
+
+Actual files, views, recurrence dates, import/export results, and errors: ______.
+
+## 12. IANA zones, DST, and reminder restart behavior
+
+The following fixture tests future DST rules without changing the PC clock. Save it as `Daily-dst-test.ics` in a test folder:
+
+```ics
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//LyfeOS//Daily owner test//EN
+BEGIN:VEVENT
+UID:owner-dst@example
+DTSTAMP:20260101T000000Z
+DTSTART;TZID=America/New_York:20260307T013000
+DTEND;TZID=America/New_York:20260307T014500
+RRULE:FREQ=DAILY;COUNT=4
+SUMMARY:Owner DST test
+BEGIN:VALARM
+ACTION:DISPLAY
+DESCRIPTION:Owner DST test
+TRIGGER:-PT15M
+END:VALARM
+END:VEVENT
+END:VCALENDAR
+```
+
+1. Import the fixture and inspect March 7–10, 2026 in Daily and Launcher. Expected local starts: March 7 at 01:30 EST (06:30Z), March 8 at 01:30 EST (06:30Z), March 9 at 01:30 EDT (05:30Z), and March 10 at 01:30 EDT (05:30Z).
+2. Run `event add 2026-03-08T02:30 2026-03-08T03:30 America/New_York Nonexistent test`. Expected: a clear nonexistent-local-time error and no event file.
+3. Import a one-shot event at `2026-11-01T01:30 America/New_York`. Expected: the earlier instant is chosen, 05:30Z/EDT, not 06:30Z/EST. Record the actual zone label.
+4. Create a Tokyo event at `2026-01-15T09:00 Asia/Tokyo`. Expected: it appears on January 15 in Tokyo and January 14 in New York. Change the Windows time zone only with explicit owner permission, verify the absolute instant does not move, then restore the original zone.
+5. With the AUMID registered, create a dedicated event two minutes ahead in the current zone and set a one-minute reminder. Close Daily before the reminder. **Expected limitation:** no reminder while closed. Reopen after the reminder but before the event ends: expected one overdue notification through Windows. Reopen again: expected no duplicate. After the event ends, expected no late reminder.
+6. Repeat with toast delivery deliberately unavailable through the approved test harness. Expected: a retry message and pending receipt, not a falsely recorded success. Restore the harness afterward.
+
+Actual zone, UTC offsets, DST labels, reminder behavior, and any duplicates: ______.
+
+## 13. Launcher today results
+
+1. Install Daily and Launcher through the normal per-user Setup test process so `%LOCALAPPDATA%\Programs\LyfeOS\daily\launch.exe` exists. Create one event and one alarm on the current local date.
+2. Open Launcher with an empty query. Expected: `Event` and `Alarm` result types with distinct original icons, correct local times, and today's items before ordinary apps/recents.
+3. Type parts of the event and alarm titles. Expected: fuzzy filtering finds the corresponding result and unrelated queries do not show it.
+4. Activate each result. Expected: Daily's stable `launch.exe` opens with no parameters; no `.ics` file association, command window, or event-specific route is claimed.
+5. Back up and corrupt only the dedicated test `calendar-reminders.json`. Expected: a visible `Daily unavailable` result and ordinary app search still works. Restore the backup and verify today's results return.
+6. Close Daily and confirm Launcher still displays today's data read-only but sends no reminders itself. Open Daily separately and verify reminder delivery resumes.
+7. Test keyboard selection, Narrator result names/kind labels, 100%/200% DPI, high contrast, and focus restoration. Record any deficiency; no accessibility result is pre-claimed.
+
+Actual result titles/subtitles, activation behavior, error fallback, and accessibility findings: ______.
+
 ## Result
 
 Pass / fail / blocked: ______. Sanitized notes and owner-approved evidence location: ______. Do not commit binaries, personal notes, screenshots, secrets, or media. Any unrun Windows step remains **not verified**.

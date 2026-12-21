@@ -1,5 +1,5 @@
-
-**Status: prototype. Eighteen headless integration tests pass on Linux; formatting and Linux/MSVC-target Clippy pass with warnings denied. The Win32 overlay, Windows Search adapter, and Windows action adapter pass an MSVC-target compile check only. Nothing has run on Windows, and no GUI, Narrator, DPI, hotkey, focus, toast, timer-delivery, JARVIS, or performance result is claimed.**
+# Launcher design
+**Status: prototype. Headless integration tests pass on Linux (18 from quick actions plus the Daily today tests); formatting and Linux/MSVC-target Clippy pass with warnings denied. The Win32 overlay, Windows Search adapter, Daily today adapter, and Windows action adapter pass MSVC-target compile checks only. Nothing has run on Windows, and no GUI, Narrator, DPI, hotkey, focus, toast, timer-delivery, JARVIS, or performance result is claimed.**
 
 ## Scope
 
@@ -9,9 +9,10 @@ Launcher is an optional search-first window on top of Windows 11. It opens:
 - LyfeOS apps installed by Setup;
 - files and folders found by Search's bounded local providers;
 - the Setup-installed Workspaces and JARVIS entry points, with their own original icon kinds;
-- local recent items from earlier successful path activations.
+- local recent items from earlier successful path activations;
+- today's Daily calendar events and clock alarms through `TodayProvider`.
 
-It provides fuzzy matching, an empty-query app grid with recent items first, and a ranked result list for typed queries. Quick actions add inline Daily calculator answers, Daily timers and sticky notes, a Screenshot host shortcut, and deterministic JARVIS Core turns with explicit pending-action confirmation.
+It provides fuzzy matching, an empty-query app grid with today items and recent items first, and a ranked result list for typed queries. Quick actions add inline Daily calculator answers, Daily timers and sticky notes, a Screenshot host shortcut, and deterministic JARVIS Core turns with explicit pending-action confirmation.
 
 ### Non-goals
 
@@ -27,7 +28,8 @@ It provides fuzzy matching, an empty-query app grid with recent items first, and
 |---|---|---|
 | Startup | Hidden; no window and no autostart | The user opts in by running the executable and pressing the hotkey. |
 | Hotkey | `Ctrl+Space` | `Alt+Space` and `Ctrl+Alt+Space` are rejected because Search reserves them. |
-| Empty query | Up to 8 recent items, then up to 96 total grid items | Recent access without hiding the app grid. |
+| Empty query | Today items first, up to 8 recent items, then up to 96 total grid items | Daily agenda and recent access without hiding the app grid. |
+| Daily adapter | Default `daily-adapter` feature; read-only, maximum 64 today items | Useful agenda without a resident process; opt out with `--no-default-features`. |
 | Typed results | 20 | Keeps the list readable and bounded. |
 | Recents | 8, maximum configurable value 32 | Small local history; `0` disables recording. Action prompts/results are never recorded. |
 | File search | On, using Search's bounded local scanner | Files work without Everything or a new index. |
@@ -50,7 +52,9 @@ It provides fuzzy matching, an empty-query app grid with recent items first, and
 
 ```text
 apps/launcher/src/
-  lib.rs       Launcher<P>: home/query ranking, quick dispatch, activation, recents
+  lib.rs       Launcher<P>: home/query ranking, quick dispatch, today/recent boost, activation, recents
+  today.rs     TodayProvider trait for local agenda result sources
+  daily.rs     optional read-only Daily today adapter and visible error fallback
   model.rs     Item, ItemKind, RankedItem, LaunchTarget
   actions.rs   ActionBackend, CoreActions, quick parsing, Daily/JARVIS helpers
   config.rs    bounded JSON config, JARVIS opt-ins, validated hotkey parsing
@@ -64,14 +68,20 @@ apps/launcher/src/
   main.rs      thin executable entry point
 ```
 
-The core has no Win32 types. `Launcher<P>` accepts a `SearchProvider`, so Linux tests use a fake provider and do not link Search. Search, Explorer, and Storage are not edited. The production Search adapter is compiled only for Windows because the existing Search crate uses Windows file-sharing APIs.
+The core has no Win32 types. `Launcher<P>` accepts a `SearchProvider`, so Linux tests use a fake provider and do not link Search. Search, Explorer, and Storage are not edited. The production Search adapter is compiled only for Windows because the existing Search crate uses Windows file-sharing APIs. A separate optional `TodayProvider` supplies Daily results without coupling the ranking core to Daily.
 
 ```rust
 pub trait SearchProvider {
     fn apps(&mut self) -> Vec<Item>;
     fn search(&mut self, query: &str, limit: usize, include_files: bool) -> Vec<RankedItem>;
 }
+
+pub trait TodayProvider {
+    fn today(&mut self) -> Vec<Item>;
+}
 ```
+
+The default `daily-adapter` feature maps Daily's local events and alarms to `CalendarEvent` and `Alarm` items. It reads files but creates no directories and delivers no notifications. Missing Daily data produces no items; corrupt data produces a visible `Daily unavailable` result. Activating either kind opens only Daily's stable Setup `launch.exe` with no arguments, never an ICS file or command line. Daily must run separately for reminders.
 
 The adapter converts only Search `App`, `File`, and `Folder` hits with `Action::OpenPath`. Settings, recent-search pseudo-actions, and URI actions are not accepted by Launcher. Search remains responsible for its matching, ranking, cancellation, and bounded file scan; Launcher does not call Explorer or Storage.
 
@@ -125,8 +135,8 @@ A pending Core turn produces clickable Yes/No items. While that pending id is pr
 
 ## Query and recent behavior
 
-- Empty query returns existing recent items first, then alphabetized Windows and Setup apps, deduplicated by stable id and truncated to the grid limit. Recent targets that no longer exist are omitted.
-- Typed query combines ranked Search hits with locally fuzzy-scored Setup apps unless a quick action matches first. Exact and prefix matches outrank subsequence matches; every whitespace-separated term must match the title or keywords.
+- Empty query returns today items first, then existing recent items, then alphabetized Windows and Setup apps, deduplicated by stable id and truncated to the grid limit. Recent targets that no longer exist are omitted.
+- Typed query combines ranked today items, Search hits, and locally fuzzy-scored Setup apps unless a quick action matches first. Exact and prefix matches outrank subsequence matches; every whitespace-separated term must match the title or keywords. Today items receive a small ranking boost.
 - A recent id receives a small ranking boost. Results are deduplicated and truncated.
 - Recents are recorded only after successful ordinary `ShellExecuteW` activation, newest first, with duplicate ids removed. Inline items, action ids, timers, notes, calculator answers, JARVIS turns/confirmations, and the `shot` action are excluded even if their target is a path.
 - `%APPDATA%\LyfeOS\Launcher\recents.json` uses format `launcher-recents-v1`, is capped at 64 KiB on load, and stores eligible item metadata and paths locally. Invalid, oversized, or action-shaped entries are ignored rather than crashing startup or reintroducing quick-action text.
@@ -178,7 +188,7 @@ During path activation, blur dismissal is suppressed until `ShellExecuteW` retur
 
 - Solid Paper surface, Ink text, Cobalt accents, Slate secondary text, and Sky/Lilac/Mint/Butter/Rose/Lavender icon backgrounds from the shared design tokens.
 - No layered window, DWM blur, acrylic, transparency effect, live shader, or continuous animation.
-- Ten original geometric icon families are generated in memory at 16 and 32 pixels: Windows app, LyfeOS app, file, folder, Workspaces, JARVIS, Calculator, Timer, Note, and Screenshot. There are no icon files or third-party assets in Git.
+- Twelve original geometric icon families are generated in memory at 16 and 32 pixels: Windows app, LyfeOS app, file, folder, Workspaces, JARVIS, Calculator, Timer, Note, Screenshot, calendar event, and alarm. There are no icon files or third-party assets in Git.
 - Per-monitor DPI v2, monitor work-area placement, DPI-scaled controls and fonts, and suggested-rectangle handling on `WM_DPICHANGED`.
 - Standard edit/list-view controls provide keyboard focus, selection, and platform accessibility. High contrast switches text and surfaces to system colors. Icons remain decorative and every item also has a text label.
 - There is no reduced-motion setting because there is no animation to reduce.
@@ -204,12 +214,12 @@ Windows Defender, Windows Update, Secure Boot, TPM, drivers, Store, Xbox/Game Pa
 Locally completed on Linux:
 
 - `rustfmt` scoped to Launcher sources: clean.
-- `cargo test --locked --no-default-features`: 18 integration tests passed; no tests failed.
-- `cargo clippy --locked --no-default-features --all-targets -- -D warnings`: passed.
+- `cargo test --locked --no-default-features`: 18 integration tests passed (quick-actions PR); `cargo test --locked`: 12 passed (Daily today PR). The merged count is in docs/TEST-REPORT.md.
+- `cargo clippy --locked --all-targets -- -D warnings`, with and without default features: passed.
 - `cargo check --locked --all-targets --target x86_64-pc-windows-msvc`: passed as a compile check only.
 - `cargo clippy --locked --all-targets --target x86_64-pc-windows-msvc -- -D warnings`: passed; this is still not a Windows runtime result.
 
-Tests cover hotkey validation and reserved shortcuts, config bounds and malformed input, fuzzy matching, Setup release switches and stable targets, broken/symlinked installs, persistent bounded recents and action-entry filtering, home/query merging, file-search toggling, original icons, inline calculator precedence, timer install gating and real Daily clock persistence, real Daily note creation, Screenshot targeting, JARVIS approve/deny/wrong-id/replay behavior, default-deny launch policy, and recents exclusion using fake notification/tool backends.
+Tests cover hotkey validation and reserved shortcuts, config bounds and malformed input, fuzzy matching, Setup release switches and stable targets, broken/symlinked installs, persistent bounded recents and action-entry filtering, home/query merging, file-search toggling, original icons, inline calculator precedence, timer install gating and real Daily clock persistence, real Daily note creation, Screenshot targeting, JARVIS approve/deny/wrong-id/replay behavior, default-deny launch policy, recents exclusion using fake notification/tool backends, fake and real `TodayProvider` ranking, zone-sensitive Daily results, and visible adapter-error fallback. Linux and MSVC `--no-default-features` checks cover building without the Daily today adapter.
 
 Not verified or not implemented:
 
@@ -219,6 +229,7 @@ Not verified or not implemented:
 - JARVIS write/launch opt-ins and their physical effects are not tested. No live model, voice, microphone, or Full Access path is enabled.
 - Query and Core work are synchronous on the UI thread. The 150 ms scanner budget limits one provider operation but does not bound total input-to-paint latency; no performance baseline or memory measurement exists.
 - Saved Workspace layouts are not listed or applied, Screenshot is not automatically captured, and JARVIS live voice is not enabled.
+- Today results open Daily generally, not a specific event or alarm. Launcher does not deliver reminders, and Daily shows text agendas rather than a graphical month grid.
 - Recent writes are not atomic and there is no cross-process recent-history coordination; the single-instance mutex covers the normal Launcher UI only. A persistence failure does not block activation and may leave history only in memory or invalidated on disk.
 - No screenshots, working-set measurements, cold-open timings, or anti-cheat/game compatibility claims are made.
 

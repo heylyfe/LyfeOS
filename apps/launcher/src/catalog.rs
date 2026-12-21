@@ -79,6 +79,7 @@ fn display_name(id: &str) -> String {
         "clipboard" => "Clipboard".to_string(),
         "screenshot" => "Screenshot".to_string(),
         "notepad" => "Notepad".to_string(),
+        "daily" => "Daily".to_string(),
         _ => id
             .split('-')
             .map(|part| {

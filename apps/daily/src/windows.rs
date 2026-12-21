@@ -56,6 +56,7 @@ const IDC_RUN: usize = 104;
 const IDC_COMMAND: usize = 105;
 const IDC_CONTENT: usize = 106;
 const IDC_OUTPUT: usize = 107;
+const IDC_CALENDAR: usize = 108;
 const EN_CHANGE: usize = 0x0300;
 const MB_YESNOCANCEL: u32 = 0x0000_0003;
 const MB_ICONERROR: u32 = 0x0000_0010;
@@ -295,6 +296,7 @@ unsafe fn run_window(app: &mut Daily<ToastBackend>) -> Result<(), FrontendError>
     for (id, text) in [
         (IDC_CALCULATOR, "Calculator"),
         (IDC_CLOCK, "Clock"),
+        (IDC_CALENDAR, "Calendar"),
         (IDC_NOTES, "Notes"),
         (IDC_RUN, "Run"),
     ] {
@@ -474,8 +476,8 @@ unsafe fn layout(hwnd: HWND) {
     let status_height = scale(24);
     let width = (rect.right - rect.left).max(scale(320));
     let height = (rect.bottom - rect.top).max(scale(240));
-    let button_width = (width - 2 * margin - 3 * gap) / 4;
-    for (index, id) in [IDC_CALCULATOR, IDC_CLOCK, IDC_NOTES, IDC_RUN]
+    let button_width = (width - 2 * margin - 4 * gap) / 5;
+    for (index, id) in [IDC_CALCULATOR, IDC_CLOCK, IDC_CALENDAR, IDC_NOTES, IDC_RUN]
         .into_iter()
         .enumerate()
     {
@@ -556,6 +558,10 @@ unsafe extern "system" fn window_proc(
                     IDC_CLOCK => {
                         set_text(state.command, "status");
                         set_output(state, "Clock\ntimer start 5m tea\nstopwatch start\nalarm add 2030-01-02T03:04 stretch\nstatus".into());
+                    }
+                    IDC_CALENDAR => {
+                        set_text(state.command, "calendar today");
+                        set_output(state, "Calendar\ncalendar today\ncalendar week 2026-01-12\ncalendar month 2026-01\nevent add 2026-01-15T10:00 2026-01-15T11:00 UTC Planning".into());
                     }
                     IDC_NOTES => {
                         set_text(state.command, "note list");
