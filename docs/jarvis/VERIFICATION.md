@@ -1,12 +1,32 @@
 # JARVIS Core verification
 
-Code-state checks: 2026-12-21 UTC. Current branch: `vibe/jarvis-daily-safety-7c32a2`, based on `0a335abfd92bae95fe5971aa9cd790ce2990482a` (`origin/vibe/main`) and targeting a draft PR against `vibe/main`. This change adds explicit confirmation for file/settings/network changes and a privacy-safe last-20 action log.
+Code-state checks: 2026-12-21 UTC. Current branch: `vibe/jarvis-full-access-7c32a2`, rebased onto `3290d73f9c6684dc33b8d12b2b9b07c6efb9990b` (`origin/vibe/main`), which includes PR #81's generalized confirmation flow and PR #74. Draft PR #84 remains targeted at `vibe/main`. Full Access stays off by default and at every restart, and extends rather than replaces `ActionRequest`/`PendingAction`, `confirm`, `deny`, and typed/final-transcript `yes`/`no`.
 
-**Nothing ran on Windows for this branch.** No Windows executable, MSVC cross-check, Windows Clippy, Windows CI or owner-hardware test was run. Earlier Windows and real-inference sections below are historical baseline evidence, not results for this change.
+**Nothing ran on Windows for this rebase.** No Windows executable, MSVC cross-check, Windows Clippy, Windows CI, overlay, or owner-hardware test was run. Earlier Windows and real-inference sections below are historical baseline evidence, not results for this head.
 
-Current evidence is separated into local Linux scripted/unit/CLI checks and unverified behavior. Historical real Linux CPU inference and compile-only Windows material is labelled as such; no result from one category is presented as evidence for another.
+## Full Access rebase verification
 
-## Language and memory follow-up (PR #74)
+| Command or check | Actual result on the rebased working tree |
+|---|---|
+| Core: `cargo test --all-targets --locked` | **138 passed; 0 failed; 3 ignored.** The ignored tests are the explicit real-model evaluation and two real-inference tests; none was rerun. |
+| Pill: `cargo test --all-targets --locked` | **22 passed; 0 failed; 0 ignored.** |
+| Core: `RUSTFLAGS='-D warnings' cargo check --all-targets --locked` | Passed on Linux with warnings denied. |
+| Core and pill: `cargo clippy --all-targets --locked -- -D warnings` | Passed on Linux with warnings denied. |
+| Core and pill: `cargo build --release --locked --bins` | Passed on Linux. |
+| Core release CLI smoke with disposable local files | Passed off-at-restart, Settings-only typed acceptance, routine folder bypass, persistent journal, empty-folder undo, instant stop, and the daily-safety `no` path after restart. |
+| Pill release demo with isolated Settings and `--full-access` | Produced 364 offscreen PPM frames on Linux. No overlay or window was shown. |
+| Core and pill: `cargo fmt --all -- --check` | **Ran but is not clean.** After installing the standard rustfmt component, both commands reported formatting differences across the existing crates and path dependencies. Unrelated files were not reformatted, and no crate-wide formatting pass is claimed. |
+| Focused `rustfmt --edition 2021 --check` | Passed for new `action_log.rs`, `full_access.rs`, `tests/full_access.rs`, and `jarvis-pill/src/model.rs`. |
+| `git diff --check` | Passed. |
+| Windows, MSVC and hosted CI | **Not run.** The rebased head retains `[skip ci]`; no hosted CI success is claimed. |
+
+The 138 normally running Core tests comprise 44 library unit tests, 12 `core_flow`, 4 `daily_safety`, 15 `escalation`, 11 `full_access`, 8 `memory`, 16 `model_resource`, 4 `process_memory`, 6 `resource_usage`, 7 `security`, 4 `tool_runtime`, and 7 `voice_context` tests. The pill suite contributes another 22 passed tests.
+
+The rebase specifically preserves PR #81's `ActionRequest` variants for tools, memory, resources and standby. A focused Full Access regression proves a protected tool still produces `ActionRequest::Tool`, retains its `ActionRisk`, and executes or denies through typed `yes`/`no`. Existing daily-safety, memory, resource, voice and PR #74 tests all remain in the passing suite. Protected approvals revalidate policy and risk; routine bypass never expands roots, allowlists, write/launch switches or destructive policy. A restart regression also proves newer safe-mode deny actions remain visible instead of being hidden by an older persistent journal.
+
+## Language and memory follow-up (PR #74) — historical base evidence
+
+The results below belong to the earlier PR #74/base verification, not to this Full Access rebase.
 
 **Nothing ran on Windows.** No Windows build, cross-target check, test, runtime, audio or GPU check was performed for this follow-up. Every result in this section is from local Linux x86_64 checks; no GitHub Actions run was started.
 

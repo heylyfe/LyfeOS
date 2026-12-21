@@ -2,25 +2,25 @@
 
 Marie's idea: when JARVIS is woken, a pill pops up at the top of the screen to show when he is ready to listen and what he is doing. Crate: `apps/jarvis-pill`.
 
-Status: **the Voice contract forwarder, Settings schemas/loader, Windows overlay, scripted demo, and opt-in `jarvis-host` prototype are connected. The host is off by default and has no autostart. Nothing has run on Windows or with a real microphone.** Local verification is Linux-only; every owner step is **UNRUN**. See [the host guide](HOST.md) for live and fake-mic owner steps.
+Status: **the Voice contract forwarder, Settings schemas/loader, Windows overlay, scripted demo, opt-in `jarvis-host` prototype, and host-driven Full Access marker are connected at library/demo level. The host is off by default and has no autostart; no running Core-to-pill Full Access integration is claimed. Nothing has run on Windows or with a real microphone.** Local verification is Linux-only; every owner step is **UNRUN**. See [the host guide](HOST.md) for live and fake-mic owner steps.
 
 ## States
 
 | State | Shown | Enters on | Leaves |
 |---|---|---|---|
-| Hidden | nothing | start, cancel, timeouts | `WakeWord` or `PushToTalk` pressed |
+| Hidden | nothing, or a static red Full Access exclamation marker | start, cancel, timeouts | `WakeWord` or `PushToTalk` pressed |
 | Listening | rose dot + 5-bar mic meter | `WakeWord` or `PushToTalk` pressed | final transcript; cancellation; 5.5 s with no speech → hide |
 | Thinking | three dots that fill once (0.6 s apart) and stay | `TranscriptionFinal` (non-empty) | playback starts / text answer; 60 s → error "No answer" |
 | Speaking | rose progress line over the speech length | `PlaybackStarted` | `PlaybackFinished` |
 | Done | green check | playback finished or text answer | 0.9 s → hide |
 | Error | "!" in the error colour | any Voice error except `cancelled` | 2.5 s → hide |
 
-Stray final, playback, and cancellation events do not pop the pill up while it is hidden. Wake word and push-to-talk open Listening; a Voice failure shows Error with fixed short text.
+Stray final, playback, and cancellation events do not pop the pill up while it is hidden. Wake word and push-to-talk open Listening; a Voice failure shows Error with fixed short text. The explicit Full Access safety marker is the exception: `set_full_access(true)` shows a static red exclamation while hidden and adds it to wake states, without bypassing JARVIS-disabled or presence-suppressed hiding.
 
 ## Decisions (defaults, change freely)
 
 - **Shape**: solid ink pill, 1 DIP dark border, 40 DIP tall, 96–248 DIP wide by state, 8 DIP below the top of the work area of the monitor with the foreground window. No glass, blur or shadow.
-- **Colours** come from `crates/design-tokens`: ink surface, paper glyphs, rose mark (same rose as the Setup welcome), dark-theme success/error for done/error.
+- **Colours** come from `crates/design-tokens`: ink surface, paper glyphs, rose mark (same rose as the Setup welcome), dark-theme success/error for done/error. Full Access uses the error colour for a clear red exclamation.
 - **Motion** uses the motion tokens: grow 300 ms, morph 200 ms, shrink 200 ms, standard easing `cubic-bezier(0.2,0,0,1)`. 60 Hz only while the outline moves, 24 Hz for the meter/progress (token cap). **No loops**: thinking dots fill once, speaking is a progress line. Hidden pill requests no frames.
 - **Reduced motion**: every change is instant, the meter stays still, dots show full, no progress line.
 - **JARVIS off** (`enabled = false`): nothing shows, inputs are ignored, and turning it off hides the pill mid-animation.
@@ -38,7 +38,7 @@ Stray final, playback, and cancellation events do not pop the pill up while it i
 | `jarvis.pill.show_over_fullscreen` | `false` | Allow the pill when Windows reports busy/full-screen/presentation or Resource Engine reports Gaming. Lock-screen suppression still wins. |
 | `jarvis.pill.reduced_motion` | `false` | Disable pill animation, meter, and progress motion. |
 
-`jarvis_pill::settings::config_from_values` and `config_from_backend` build `PillConfig`. The pill-specific reduced-motion toggle is ORed with `accessibility.reduced_motion`, so either preference can request reduced motion. Settings remains a headless typed core; this change does not add a Settings GUI.
+`jarvis_pill::settings::config_from_values` and `config_from_backend` build `PillConfig`. The pill-specific reduced-motion toggle is ORed with `accessibility.reduced_motion`, so either preference can request reduced motion. Settings remains a headless typed core; this change does not add a Settings GUI. Full Access is not a shared pill preference: the host must mirror `JarvisCore::full_access_enabled()` through `PillModel::set_full_access` and redraw after changes.
 
 ## Overlay (Windows)
 
@@ -51,7 +51,8 @@ Layered popup window with `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | W
 3. The demo uses that same forwarder and polls `notifications_core::windows::WindowsPresence` on Windows. The demo itself supplies `PolicyState::Normal`.
 4. `jarvis-host run --enabled` owns the long-running event loop, forwards the same events, and polls both Windows presence and Resource Engine. Gaming suppresses the pill unless `show_over_fullscreen` is enabled; sensor failure suppresses it until two fresh samples recover.
 5. Settings values load through `config_from_backend`; the demo and host accept `--settings PATH` so tests can use an isolated file.
-6. Still follow-up: autostart/service packaging, live Settings refresh, and a UIA live-region announcement for Narrator. Host owner steps are in [HOST.md](HOST.md).
+6. Mirror `JarvisCore::full_access_enabled()` through `PillModel::set_full_access` and redraw immediately after every change. The hidden marker is static and needs no periodic wakeup; the demo's `--full-access` flag only renders the marker and does not enable Core Full Access.
+7. Still follow-up: autostart/service packaging, live Settings refresh, running Core-to-pill Full Access status, and a UIA live-region announcement for Narrator. Host owner steps are in [HOST.md](HOST.md).
 
 ## Owner steps (Marie's PC) — UNRUN
 
@@ -65,7 +66,7 @@ Nothing in this section has been run by the agent. Use this PR branch, not an ol
    cargo test --locked --manifest-path ..\settings\Cargo.toml
    ```
 
-   Expected: **21 passed** in `tests/pill.rs` (other pill targets have zero tests), then **8 passed** and **21 passed** in the two Settings integration suites.
+   Expected: **22 passed** in `tests/pill.rs` (other pill targets have zero tests), then **8 passed** and **21 passed** in the two Settings integration suites.
 
 2. Create an isolated Settings file. This does not read or overwrite your real `%LOCALAPPDATA%\LyfeOS\Settings\config.json`:
 
@@ -94,10 +95,12 @@ Nothing in this section has been run by the agent. Use this PR branch, not an ol
 
 6. For the full-screen check, first leave `jarvis.pill.show_over_fullscreen` as `false`. Intentionally run a full-screen app or presentation and rerun the demo. If Windows reports busy, expect no pill. Change the value to `true` and rerun under the same conditions; expect the pill when Windows reports busy. If Windows does not report busy, paste that observation rather than treating it as a toggle failure. Lock-screen suppression must still hide it.
 
-7. Remove the temporary file:
+7. Run `cargo run --release --locked --bin jarvis-pill-demo -- --settings $config --full-access`. Expect the red exclamation in wake states and the static marker between wakes. This flag only demonstrates the marker; it does not enable Core Full Access.
+
+8. Remove the temporary file:
 
    ```powershell
    Remove-Item $config
    ```
 
-8. Paste back: the test totals; each exact `pill settings:` line; the observed state sequence and approximate timings; focus, click-through, taskbar, monitor/DPI results; reduced-motion and full-screen observations; and anything that looked wrong.
+9. Paste back: the test totals; each exact `pill settings:` line; the observed state sequence and approximate timings; focus, click-through, taskbar, monitor/DPI results; reduced-motion, full-screen and Full Access marker observations; and anything that looked wrong.

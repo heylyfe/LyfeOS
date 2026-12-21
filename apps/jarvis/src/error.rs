@@ -7,6 +7,7 @@ pub enum CoreError {
     ConfirmationPending,
     ConfirmationNotFound,
     ConfirmationExpired,
+    FullAccessAcceptanceRequired,
     PermissionDenied(String),
     ToolNotFound(String),
     InvalidArguments(String),
@@ -32,6 +33,7 @@ impl CoreError {
             Self::ConfirmationPending => "confirmation_pending",
             Self::ConfirmationNotFound => "confirmation_not_found",
             Self::ConfirmationExpired => "confirmation_expired",
+            Self::FullAccessAcceptanceRequired => "full_access_acceptance_required",
             Self::PermissionDenied(_) => "permission_denied",
             Self::ToolNotFound(_) => "tool_not_found",
             Self::InvalidArguments(_) => "invalid_arguments",
@@ -71,6 +73,9 @@ impl Display for CoreError {
             }
             Self::ConfirmationNotFound => f.write_str("No matching pending confirmation exists"),
             Self::ConfirmationExpired => f.write_str("The pending confirmation expired"),
+            Self::FullAccessAcceptanceRequired => {
+                f.write_str("Full Access requires the current disclaimer and an exact typed acceptance")
+            }
             Self::LanguageRequired => {
                 f.write_str("A supported final transcript language is required")
             }

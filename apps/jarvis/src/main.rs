@@ -13,9 +13,9 @@ use jarvis_core::{
         SearchResult,
     },
     model::mock::ScriptedProvider,
-    CancelSource, CoreError, ForegroundClass, IntentSchemaMode, JarvisBuilder, JarvisCore,
-    LlamaServerConfig, LlamaServerProvider, MemoryStore, ModelRole, ModelSpec, PendingAction,
-    PermissionPolicy, ResourcePolicy, ResourceSample, Result, TurnResult,
+    ActionJournal, CancelSource, CoreError, ForegroundClass, FullAccessSettings, IntentSchemaMode,
+    JarvisBuilder, JarvisCore, LlamaServerConfig, LlamaServerProvider, MemoryStore, ModelRole,
+    ModelSpec, PendingAction, PermissionPolicy, ResourcePolicy, ResourceSample, Result, TurnResult,
 };
 
 #[derive(Default)]
@@ -28,6 +28,8 @@ struct Options {
     llama: Option<LlamaOptions>,
     specialist_llama: Option<LlamaOptions>,
     memory_file: Option<PathBuf>,
+    full_access_settings: Option<PathBuf>,
+    action_log: Option<PathBuf>,
     resident_budget_bytes: Option<u64>,
 }
 
@@ -180,6 +182,22 @@ fn run() -> std::result::Result<(), Box<dyn Error>> {
     if let Some(path) = options.memory_file.as_ref() {
         builder = builder.with_memory_store(MemoryStore::open(path)?);
     }
+    match (
+        options.full_access_settings.as_ref(),
+        options.action_log.as_ref(),
+    ) {
+        (Some(settings), Some(log)) => {
+            builder = builder
+                .with_full_access_settings(FullAccessSettings::open(settings)?)
+                .with_action_journal(ActionJournal::open(log)?);
+        }
+        (None, None) => {}
+        _ => {
+            return Err(Box::new(CoreError::InvalidInput(
+                "--full-access-settings and --action-log must be supplied together".to_string(),
+            )))
+        }
+    }
     let real_model = options.llama.is_some() || options.specialist_llama.is_some();
     let mut core = builder.build()?;
     if let Some(input) = options.once {
@@ -261,12 +279,54 @@ fn run_interactive(
         }
         if trimmed == ":help" {
             println!(":status | :tools | :actions | :memories | :remember <text> | :forget <id>");
-            println!(":confirm <id> | :deny <id> | :normal | :gaming | :pressure | :standby | :stop | :quit");
-            println!("Changing actions require an explicit yes; :actions shows the last 20.");
+            println!(":confirm <id> | :deny <id> | :settings full-access on|off|status | :undo");
+            println!(":normal | :gaming | :pressure | :standby | :stop | :quit");
+            println!("Safe-mode changes require an explicit yes; :actions shows the last 20.");
             continue;
         }
         if matches!(trimmed, ":actions" | ":log") {
             println!("{}", core.action_log());
+            continue;
+        }
+        if trimmed == ":undo" {
+            match core.undo_last_action(&cancel.token()) {
+                Ok(turn) => print_turn(&turn),
+                Err(error) => eprintln!("error [{}]: {error}", error.category()),
+            }
+            continue;
+        }
+        if trimmed == ":settings full-access status" {
+            let disclaimer = core.full_access_settings().disclaimer();
+            println!(
+                "full_access={} disclaimer_version={} disclaimer_changed={}",
+                core.full_access_enabled(),
+                disclaimer.version,
+                disclaimer.changed
+            );
+            if let Some(acceptance) = core.full_access_settings().acceptance() {
+                println!(
+                    "accepted_date={} accepted_version={}",
+                    acceptance.accepted_date_utc, acceptance.disclaimer_version
+                );
+            }
+            println!("action_log={:?}", core.action_journal().path());
+            continue;
+        }
+        if trimmed == ":settings full-access on" {
+            match core.request_full_access(&cancel.token()) {
+                Ok(turn) => print_turn(&turn),
+                Err(error) => eprintln!("error [{}]: {error}", error.category()),
+            }
+            continue;
+        }
+        if matches!(
+            trimmed,
+            ":settings full-access off" | ":stop-full-access"
+        ) {
+            match core.stop_full_access() {
+                Ok(turn) => print_turn(&turn),
+                Err(error) => eprintln!("error [{}]: {error}", error.category()),
+            }
             continue;
         }
         if trimmed == ":status" {
@@ -416,6 +476,15 @@ fn parse_options() -> Result<Option<Options>> {
             "--once" => options.once = Some(next_value(&mut args, "--once")?),
             "--memory-file" => {
                 options.memory_file = Some(PathBuf::from(next_value(&mut args, "--memory-file")?));
+            }
+            "--full-access-settings" => {
+                options.full_access_settings = Some(PathBuf::from(next_value(
+                    &mut args,
+                    "--full-access-settings",
+                )?));
+            }
+            "--action-log" => {
+                options.action_log = Some(PathBuf::from(next_value(&mut args, "--action-log")?));
             }
             "--resident-budget-bytes" => {
                 let value = next_value(&mut args, "--resident-budget-bytes")?;
@@ -612,8 +681,8 @@ fn next_value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<Str
 
 fn print_usage() {
     println!("jarvis [--demo] [--allow-root ABSOLUTE_PATH]... [--enable-write] [--enable-launch] [--once TEXT]");
-    println!("       [--memory-file PATH] [--resident-budget-bytes N]");
+    println!("       [--memory-file PATH] [--full-access-settings PATH --action-log PATH] [--resident-budget-bytes N]");
     println!("       [--llama-server PATH --llama-model PATH --api-key-file PATH [--port N] [--threads N] [--context-tokens N] [--cache-ram-mib N] [--no-prompt-cache] [--legacy-intent-schema | --gbnf-intent-schema]]");
     println!("       [--specialist-llama-server PATH --specialist-llama-model PATH --specialist-api-key-file PATH [--specialist-port N] [--specialist-threads N] [--specialist-context-tokens N] [--specialist-cache-ram-mib N] [--specialist-no-prompt-cache] [--specialist-legacy-intent-schema | --specialist-gbnf-intent-schema]]");
-    println!("Specialist flags require primary real inference and default to port 9932. Demo adapters are synthetic. Without real inference flags, --demo also uses a scripted model. Write and launch always require confirmation.");
+    println!("Specialist flags require primary real inference and default to port 9932. Demo adapters are synthetic. Without real inference flags, --demo also uses a scripted model. Safe mode is the default; Full Access requires the Settings disclaimer and exact typed acceptance.");
 }

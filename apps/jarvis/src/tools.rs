@@ -9,6 +9,7 @@ use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
 
 use crate::{
+    action_log::UndoRecord,
     adapters::{
         LaunchReceipt, LauncherPort, MonitorMetric, MonitorPort, MonitorSample, SearchPort,
         SearchResult, UnavailableLauncher, UnavailableMonitor, UnavailableSearch,
@@ -17,7 +18,7 @@ use crate::{
     security::{display_path, resolve_existing_path, resolve_new_path},
     tool::{
         ActionClass, ConfirmationRequirement, PermissionLevel, Tool, ToolContext, ToolDefinition,
-        ToolRegistry, ToolResult, Verification,
+        ToolRegistry, ToolResult, Verification, VerificationStatus,
     },
 };
 
@@ -266,6 +267,21 @@ impl Tool for CreateFolderTool {
                 "The new folder could not be verified after creation",
             )),
         }
+    }
+
+    fn undo_action(
+        &self,
+        arguments: &Value,
+        _result: &ToolResult,
+        verification: &Verification,
+        context: &ToolContext<'_>,
+    ) -> Result<Option<UndoRecord>> {
+        if verification.status != VerificationStatus::Verified {
+            return Ok(None);
+        }
+        let args = parse_path_args(arguments)?;
+        let path = resolve_existing_path(Path::new(&args.path), context.allowed_roots)?;
+        Ok(Some(UndoRecord::RemoveCreatedFolder { path }))
     }
 }
 

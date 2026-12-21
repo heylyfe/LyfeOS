@@ -45,6 +45,7 @@ pub enum PillInput {
 pub struct PillConfig {
     /// JARVIS on. Off means the pill never shows and inputs are ignored.
     pub enabled: bool,
+    pub full_access: bool,
     /// Windows "Show animations" off or LyfeOS reduced motion on.
     pub reduced_motion: bool,
     /// Wake word with no speech after this collapses the pill. Voice's own
@@ -65,6 +66,7 @@ impl Default for PillConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            full_access: false,
             reduced_motion: false,
             listen_timeout: Duration::from_millis(5_500),
             think_timeout: Duration::from_secs(60),
@@ -126,6 +128,7 @@ impl Shape {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PillFrame {
     pub state: PillState,
+    pub full_access: bool,
     pub shape: Shape,
     /// Mic level 0..=1 while listening. Always 0 with reduced motion.
     pub level: f32,
@@ -207,6 +210,10 @@ impl PillModel {
         if !enabled {
             self.snap_hidden(now);
         }
+    }
+
+    pub fn set_full_access(&mut self, enabled: bool) {
+        self.config.full_access = enabled;
     }
 
     pub fn set_reduced_motion(&mut self, reduced: bool) {
@@ -303,9 +310,18 @@ impl PillModel {
         if !self.config.enabled || self.suppressed {
             return None;
         }
-        let shape = self.shape_at(now);
-        if self.state == PillState::Hidden && !self.transitioning(now) {
+        let mut shape = self.shape_at(now);
+        let hidden_marker =
+            self.state == PillState::Hidden && !self.transitioning(now) && self.config.full_access;
+        if self.state == PillState::Hidden && !self.transitioning(now) && !hidden_marker {
             return None;
+        }
+        if hidden_marker {
+            shape = Shape {
+                width: 40.0,
+                height: 40.0,
+                opacity: 1.0,
+            };
         }
         let held = now.saturating_duration_since(self.entered);
         let reduced = self.config.reduced_motion;
@@ -321,13 +337,16 @@ impl PillModel {
             _ => 0,
         };
         // Glyphs appear once the outline has mostly grown; hidden fades with it.
-        let content_opacity = if self.state == PillState::Hidden {
+        let content_opacity = if hidden_marker {
+            1.0
+        } else if self.state == PillState::Hidden {
             shape.opacity
         } else {
             self.eased(now).max(if reduced { 1.0 } else { 0.0 }).powi(2)
         };
         Some(PillFrame {
             state: self.state,
+            full_access: self.config.full_access,
             shape,
             level: if self.state == PillState::Listening {
                 self.level

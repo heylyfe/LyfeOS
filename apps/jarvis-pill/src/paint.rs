@@ -87,7 +87,7 @@ pub fn paint(frame: &PillFrame, scale: f32, colors: &Colors) -> Canvas {
     });
 
     let a = alpha * frame.content_opacity.clamp(0.0, 1.0);
-    if a <= 0.0 || frame.state == PillState::Hidden {
+    if a <= 0.0 || (frame.state == PillState::Hidden && !frame.full_access) {
         return c;
     }
     let left = cx - hw;
@@ -95,13 +95,15 @@ pub fn paint(frame: &PillFrame, scale: f32, colors: &Colors) -> Canvas {
     let u = |dip: f32| dip * scale;
 
     // Mark: a small rose dot, JARVIS's presence. Error tints it.
-    let mark = if frame.state == PillState::Error {
-        colors.error
-    } else {
-        colors.mark
-    };
-    let (mx, r) = (left + u(20.0), u(5.0));
-    c.fill(mark, a, |x, y| circle(x - mx, y - cy, r));
+    if frame.state != PillState::Hidden {
+        let mark = if frame.state == PillState::Error {
+            colors.error
+        } else {
+            colors.mark
+        };
+        let (mx, r) = (left + u(20.0), u(5.0));
+        c.fill(mark, a, |x, y| circle(x - mx, y - cy, r));
+    }
 
     // Content area right of the mark.
     let (x0, x1) = (left + u(36.0), right - u(16.0));
@@ -159,6 +161,26 @@ pub fn paint(frame: &PillFrame, scale: f32, colors: &Colors) -> Canvas {
             });
         }
         PillState::Hidden => {}
+    }
+    if frame.full_access {
+        let (mx, my, radius) = if frame.state == PillState::Hidden {
+            (cx, cy, u(9.0))
+        } else {
+            (right - u(8.0), cy - u(11.0), u(5.0))
+        };
+        c.fill(colors.error, a, |x, y| circle(x - mx, y - my, radius));
+        let width = if frame.state == PillState::Hidden {
+            u(1.8)
+        } else {
+            u(1.2)
+        };
+        c.fill(colors.glyph, a, |x, y| {
+            capsule(x, y, mx, my - radius * 0.55, mx, my + radius * 0.1, width).min(circle(
+                x - mx,
+                y - (my + radius * 0.55),
+                width * 0.85,
+            ))
+        });
     }
     c
 }

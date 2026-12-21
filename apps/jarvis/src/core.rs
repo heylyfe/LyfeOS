@@ -1,13 +1,17 @@
 use std::{
+    fs,
+    path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
 use crate::{
+    action_log::{ActionJournal, ActionLogKind, ActionLogOutcome, UndoRecord},
     audit::{AuditEventKind, AuditLog, AuditOutcome},
     cancellation::CancelToken,
     context::{recent_messages, ContextMessage, ConversationContext},
     error::{CoreError, Result},
+    full_access::{FullAccessAcceptance, FullAccessSettings, FULL_ACCESS_ACCEPTANCE},
     input::{InputProcessor, Language, ProcessedInput},
     memory::{MemoryEntry, MemoryStore},
     model::{
@@ -16,6 +20,7 @@ use crate::{
     },
     resource::{ResourceGovernor, ResourcePolicy, ResourceSample, ResourceState},
     router::{DeterministicRouter, RouteDecision},
+    security::resolve_existing_path,
     tool::{
         ActionRequest, Dispatch, ExecutionRecord, PendingAction, PermissionPolicy, ToolAvailability,
         ToolCall, ToolRegistry, VerificationStatus,
@@ -32,6 +37,7 @@ pub enum RouteSource {
     Specialist,
     Safety,
     Confirmation,
+    FullAccess,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +74,10 @@ pub struct CoreStatus {
     pub audit_events: usize,
     pub persistent_memory: bool,
     pub memory_entries: usize,
+    pub full_access: bool,
+    pub full_access_acceptance: Option<FullAccessAcceptance>,
+    pub full_access_disclaimer_version: String,
+    pub action_log_path: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,6 +115,8 @@ pub struct JarvisBuilder {
     tool_timeout: Duration,
     max_model_output_bytes: usize,
     memory: Option<MemoryStore>,
+    full_access: FullAccessSettings,
+    action_journal: ActionJournal,
 }
 
 impl Default for JarvisBuilder {
@@ -121,6 +133,8 @@ impl Default for JarvisBuilder {
             tool_timeout: Duration::from_secs(30),
             max_model_output_bytes: 16 * 1024,
             memory: None,
+            full_access: FullAccessSettings::default(),
+            action_journal: ActionJournal::default(),
         }
     }
 }
@@ -171,6 +185,16 @@ impl JarvisBuilder {
         self
     }
 
+    pub fn with_full_access_settings(mut self, settings: FullAccessSettings) -> Self {
+        self.full_access = settings;
+        self
+    }
+
+    pub fn with_action_journal(mut self, journal: ActionJournal) -> Self {
+        self.action_journal = journal;
+        self
+    }
+
     pub fn register_model(
         &mut self,
         spec: ModelSpec,
@@ -212,9 +236,12 @@ impl JarvisBuilder {
                 "A specialist requires a configured primary model".to_string(),
             ));
         }
+        let mut full_access = self.full_access;
+        full_access.force_off();
         let mut tools = ToolRegistry::new(self.policy)
             .with_confirmation_timeout(self.confirmation_timeout)
             .with_execution_timeout(self.tool_timeout);
+        tools.set_full_access(false);
         register_default_tools(&mut tools, &self.adapters)?;
         Ok(JarvisCore {
             input: InputProcessor::default(),
@@ -228,6 +255,9 @@ impl JarvisBuilder {
             last_escalation: None,
             max_model_output_bytes: self.max_model_output_bytes,
             memory: self.memory,
+            full_access,
+            action_journal: self.action_journal,
+            full_access_prompt: false,
             context: ConversationContext::default(),
             audit: AuditLog::default(),
             pending: None,
@@ -248,6 +278,9 @@ pub struct JarvisCore {
     last_escalation: Option<Instant>,
     max_model_output_bytes: usize,
     memory: Option<MemoryStore>,
+    full_access: FullAccessSettings,
+    action_journal: ActionJournal,
+    full_access_prompt: bool,
     context: ConversationContext,
     audit: AuditLog,
     pending: Option<PendingAction>,
@@ -269,6 +302,28 @@ impl JarvisCore {
         language_hint: Option<Language>,
         cancel: &CancelToken,
     ) -> Result<TurnResult> {
+        let command = text
+            .trim()
+            .trim_matches(['.', '!', '?'])
+            .to_lowercase();
+        if matches!(
+            command.as_str(),
+            "stop full access" | ":stop-full-access" | ":settings full-access off"
+        ) {
+            return self.stop_full_access();
+        }
+        if self.full_access_prompt {
+            cancel.check()?;
+            if language_hint.is_some() {
+                return Err(CoreError::InvalidInput(format!(
+                    "Full Access acceptance must be typed exactly '{FULL_ACCESS_ACCEPTANCE}'; spoken acceptance is not accepted"
+                )));
+            }
+            return self.accept_full_access(text, cancel);
+        }
+        if command.eq_ignore_ascii_case(FULL_ACCESS_ACCEPTANCE) {
+            return Err(CoreError::FullAccessAcceptanceRequired);
+        }
         if self.pending.is_some() {
             match confirmation_answer(text) {
                 Some(true) => {
@@ -293,6 +348,16 @@ impl JarvisCore {
             }
         }
         cancel.check()?;
+        if command == ":settings full-access on" {
+            return self.request_full_access(cancel);
+        }
+        if matches!(command.as_str(), "undo last action" | ":undo") {
+            return self.undo_last_action(cancel);
+        }
+        if matches!(command.as_str(), ":actions" | ":log") {
+            let log = self.action_log();
+            return Ok(self.command_turn(text, log, TurnStatus::Completed));
+        }
         let request_id = self.next_request_id();
         let started = Instant::now();
         let processed = self.input.process_with_hint(text, language_hint)?;
@@ -336,6 +401,324 @@ impl JarvisCore {
                 Err(error)
             }
         }
+    }
+
+    pub fn full_access_enabled(&self) -> bool {
+        self.full_access.is_enabled()
+    }
+
+    pub fn full_access_settings(&self) -> &FullAccessSettings {
+        &self.full_access
+    }
+
+    pub fn action_journal(&self) -> &ActionJournal {
+        &self.action_journal
+    }
+
+    pub fn request_full_access(&mut self, cancel: &CancelToken) -> Result<TurnResult> {
+        cancel.check()?;
+        if self.pending.is_some() {
+            return Err(CoreError::ConfirmationPending);
+        }
+        if self.full_access_enabled() {
+            return Ok(self.command_turn(
+                "turn on full access",
+                "Full Access is already on for this process.".to_string(),
+                TurnStatus::Completed,
+            ));
+        }
+        if !self.full_access.is_persistent() || !self.action_journal.is_persistent() {
+            return Err(CoreError::PermissionDenied(
+                "Full Access requires both --full-access-settings and --action-log".to_string(),
+            ));
+        }
+        let disclaimer = self.full_access.disclaimer();
+        self.full_access_prompt = true;
+        let changed = if disclaimer.changed {
+            " The disclaimer changed since the last recorded acceptance, so a new acceptance is required."
+        } else {
+            ""
+        };
+        let response = format!(
+            "Full Access is OFF. Disclaimer (version {}): {}{changed}\n\nType exactly '{FULL_ACCESS_ACCEPTANCE}' to accept. Any other response leaves Full Access off.",
+            disclaimer.version, disclaimer.text
+        );
+        let turn = self.command_turn(
+            "turn on full access",
+            response,
+            TurnStatus::ConfirmationRequired,
+        );
+        self.audit.record(
+            turn.request_id.clone(),
+            AuditEventKind::ConfirmationRequested,
+            Some("full_access".to_string()),
+            AuditOutcome::Pending,
+            "disclaimer_required",
+        );
+        Ok(turn)
+    }
+
+    fn accept_full_access(&mut self, text: &str, cancel: &CancelToken) -> Result<TurnResult> {
+        cancel.check()?;
+        if !self.full_access_prompt {
+            return Err(CoreError::FullAccessAcceptanceRequired);
+        }
+        if text.trim() != FULL_ACCESS_ACCEPTANCE {
+            return Err(CoreError::InvalidInput(format!(
+                "Full Access remains off. Type exactly '{FULL_ACCESS_ACCEPTANCE}' to accept the current disclaimer."
+            )));
+        }
+        if !self.action_journal.is_persistent() {
+            return Err(CoreError::PermissionDenied(
+                "Full Access requires a persistent action log".to_string(),
+            ));
+        }
+        let acceptance = self.full_access.accept(text.trim())?;
+        self.tools.set_full_access(true);
+        self.full_access_prompt = false;
+        if let Err(error) = self.action_journal.record(
+            format!(
+                "Full Access enabled; disclaimer {} accepted {}",
+                acceptance.disclaimer_version, acceptance.accepted_date_utc
+            ),
+            ActionLogOutcome::Completed,
+            None,
+        ) {
+            self.force_full_access_off();
+            return Err(CoreError::Internal(format!(
+                "The acceptance was saved, but Full Access stayed off because its action log could not be written: {error}"
+            )));
+        }
+        let response = format!(
+            "Full Access is ON for this process. Accepted on {} with disclaimer version {}. Defender, Updates, Secure Boot, TPM, drivers, Store, Xbox, anti-cheat, outside-user deletion, admin and firewall actions still need separate confirmation every time. Say or type 'stop full access' to turn it off immediately.",
+            acceptance.accepted_date_utc, acceptance.disclaimer_version
+        );
+        let turn = self.command_turn(text, response, TurnStatus::Completed);
+        self.audit.record(
+            turn.request_id.clone(),
+            AuditEventKind::FullAccessChange,
+            Some("full_access".to_string()),
+            AuditOutcome::Success,
+            "enabled",
+        );
+        Ok(turn)
+    }
+
+    pub fn stop_full_access(&mut self) -> Result<TurnResult> {
+        let was_active = self.full_access_enabled() || self.full_access_prompt;
+        let had_pending = self.pending.take().is_some();
+        self.force_full_access_off();
+        let log_result = if was_active {
+            self.action_journal
+                .record(
+                    "Full Access turned off",
+                    ActionLogOutcome::Completed,
+                    None,
+                )
+                .map(|_| ())
+        } else {
+            Ok(())
+        };
+        let response = if was_active {
+            format!(
+                "Full Access is OFF immediately.{}",
+                if had_pending {
+                    " Pending actions were cancelled."
+                } else {
+                    ""
+                }
+            )
+        } else {
+            "Full Access is already OFF.".to_string()
+        };
+        let mut turn = self.command_turn("stop full access", response, TurnStatus::Completed);
+        if was_active {
+            self.audit.record(
+                turn.request_id.clone(),
+                AuditEventKind::FullAccessChange,
+                Some("full_access".to_string()),
+                AuditOutcome::Success,
+                "disabled",
+            );
+        }
+        if let Err(error) = log_result {
+            turn.notice = Some(format!(
+                "Full Access is off, but the turn-off action could not be written to the log: {error}"
+            ));
+        }
+        Ok(turn)
+    }
+
+    pub fn undo_last_action(&mut self, cancel: &CancelToken) -> Result<TurnResult> {
+        cancel.check()?;
+        if self.pending.is_some() {
+            return Err(CoreError::ConfirmationPending);
+        }
+        if !self.full_access_enabled() {
+            return Ok(self.command_turn(
+                "undo last action",
+                "Undo is available only while Full Access is on; no action was taken.".to_string(),
+                TurnStatus::Refused,
+            ));
+        }
+        let Some(entry) = self.action_journal.last().cloned() else {
+            return Ok(self.command_turn(
+                "undo last action",
+                "No Full Access action is available to undo.".to_string(),
+                TurnStatus::NoAction,
+            ));
+        };
+        if entry.kind == ActionLogKind::Undo {
+            return Ok(self.command_turn(
+                "undo last action",
+                "The last action was already undone; no older action was changed.".to_string(),
+                TurnStatus::NoAction,
+            ));
+        }
+        if !entry.is_reversible() {
+            return Ok(self.command_turn(
+                "undo last action",
+                "The last action is not reversible; no older action was changed.".to_string(),
+                TurnStatus::NoAction,
+            ));
+        }
+        let Some(UndoRecord::RemoveCreatedFolder { path }) = entry.undo.clone() else {
+            return Ok(self.command_turn(
+                "undo last action",
+                "The last action is not reversible; no older action was changed.".to_string(),
+                TurnStatus::NoAction,
+            ));
+        };
+        let result = (|| -> Result<String> {
+            let resolved = resolve_existing_path(&path, self.tools.policy().allowed_roots())?;
+            if resolved != path {
+                return Err(CoreError::PermissionDenied(
+                    "The recorded folder identity changed; undo was refused".to_string(),
+                ));
+            }
+            let metadata = fs::metadata(&resolved).map_err(|error| {
+                CoreError::ToolFailed(format!("Cannot inspect the folder before undo: {error}"))
+            })?;
+            if !metadata.is_dir() {
+                return Err(CoreError::PermissionDenied(
+                    "The recorded path is no longer a folder; undo was refused".to_string(),
+                ));
+            }
+            let mut entries = fs::read_dir(&resolved).map_err(|error| {
+                CoreError::ToolFailed(format!("Cannot read the folder before undo: {error}"))
+            })?;
+            match entries.next() {
+                Some(Ok(_)) => {
+                    return Err(CoreError::PermissionDenied(
+                        "The created folder is not empty; undo was refused to protect its contents"
+                            .to_string(),
+                    ))
+                }
+                Some(Err(error)) => {
+                    return Err(CoreError::ToolFailed(format!(
+                        "Cannot check the folder before undo: {error}"
+                    )))
+                }
+                None => {}
+            }
+            cancel.check()?;
+            fs::remove_dir(&resolved).map_err(|error| {
+                CoreError::ToolFailed(format!("Undo could not remove the created folder: {error}"))
+            })?;
+            Ok(format!("Undid action {}: {}", entry.id, entry.summary))
+        })();
+        match result {
+            Ok(summary) => {
+                if let Err(error) = self.action_journal.record_undo(entry.id, summary.clone()) {
+                    self.force_full_access_off();
+                    return Err(CoreError::Internal(format!(
+                        "Undo completed, but Full Access was turned off because the undo could not be logged: {error}"
+                    )));
+                }
+                let turn = self.command_turn("undo last action", summary, TurnStatus::Completed);
+                self.audit.record(
+                    turn.request_id.clone(),
+                    AuditEventKind::ToolExecution,
+                    Some("undo".to_string()),
+                    AuditOutcome::Success,
+                    "undo_recorded",
+                );
+                Ok(turn)
+            }
+            Err(error) => {
+                if let Err(log_error) = self.record_action(
+                    format!("Undo failed: {}", entry.summary),
+                    ActionLogOutcome::Failed,
+                    None,
+                ) {
+                    return Err(CoreError::Internal(format!("{error}; {log_error}")));
+                }
+                Err(error)
+            }
+        }
+    }
+
+    fn journal_action_log(&self) -> String {
+        let entries = self.action_journal.recent();
+        if entries.is_empty() {
+            return "No Full Access actions have been recorded.".to_string();
+        }
+        entries
+            .into_iter()
+            .map(|entry| {
+                let reversible = if entry.is_reversible() {
+                    " [undo available]"
+                } else {
+                    ""
+                };
+                format!(
+                    "{}. {} ({}){reversible}",
+                    entry.id,
+                    entry.summary,
+                    entry.outcome.as_str()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn command_turn(&mut self, command: &str, response: String, status: TurnStatus) -> TurnResult {
+        let request_id = self.next_request_id();
+        self.context
+            .push_user(command.to_string(), Language::Unknown);
+        self.context
+            .push_assistant(response.clone(), Language::Unknown);
+        self.draft(
+            &request_id,
+            Language::Unknown,
+            RouteSource::FullAccess,
+            status,
+            response,
+        )
+    }
+
+    fn force_full_access_off(&mut self) {
+        self.full_access.force_off();
+        self.tools.set_full_access(false);
+        self.full_access_prompt = false;
+    }
+
+    fn record_action(
+        &mut self,
+        summary: impl Into<String>,
+        outcome: ActionLogOutcome,
+        undo: Option<UndoRecord>,
+    ) -> Result<()> {
+        if !self.full_access_enabled() {
+            return Ok(());
+        }
+        if let Err(error) = self.action_journal.record(summary, outcome, undo) {
+            self.force_full_access_off();
+            return Err(CoreError::Internal(format!(
+                "Full Access was turned off because its action log could not be written; the last action result may be uncertain: {error}"
+            )));
+        }
+        Ok(())
     }
 
     fn process_turn(
@@ -709,6 +1092,16 @@ impl JarvisCore {
                     outcome,
                     "execution_recorded",
                 );
+                let log_outcome = match execution.verification.status {
+                    VerificationStatus::Verified => ActionLogOutcome::Completed,
+                    VerificationStatus::Unverified => ActionLogOutcome::Unverified,
+                    VerificationStatus::Failed => ActionLogOutcome::Failed,
+                };
+                self.record_action(
+                    execution.result.summary.clone(),
+                    log_outcome,
+                    execution.undo.clone(),
+                )?;
                 let mut turn = self.draft(
                     request_id,
                     language,
@@ -733,6 +1126,11 @@ impl JarvisCore {
                     AuditOutcome::Pending,
                     "confirmation_required",
                 );
+                self.record_action(
+                    pending.summary().to_string(),
+                    ActionLogOutcome::Pending,
+                    None,
+                )?;
                 self.pending = Some(pending.clone());
                 let mut turn = self.draft(
                     request_id,
@@ -758,10 +1156,22 @@ impl JarvisCore {
                 self.audit.record(
                     request_id,
                     kind,
-                    Some(tool_name),
+                    Some(tool_name.clone()),
                     outcome,
                     error.category(),
                 );
+                let log_outcome = if outcome == AuditOutcome::Denied {
+                    ActionLogOutcome::Denied
+                } else {
+                    ActionLogOutcome::Failed
+                };
+                if let Err(log_error) = self.record_action(
+                    format!("{} failed ({})", tool_name.replace('_', " "), error.category()),
+                    log_outcome,
+                    None,
+                ) {
+                    return Err(CoreError::Internal(format!("{error}; {log_error}")));
+                }
                 Err(error)
             }
         }
@@ -785,7 +1195,7 @@ impl JarvisCore {
         self.pending = None;
         self.context
             .push_user(format!("Confirmed {pending_id}"), Language::Unknown);
-        let result = match action {
+        let result = match action.clone() {
             ActionRequest::Tool(_) => self
                 .tools
                 .execute_approved(&pending, cancel)
@@ -849,6 +1259,20 @@ impl JarvisCore {
                     outcome,
                     detail,
                 );
+                if let Some(execution) = execution.as_ref() {
+                    let log_outcome = match execution.verification.status {
+                        VerificationStatus::Verified => ActionLogOutcome::Completed,
+                        VerificationStatus::Unverified => ActionLogOutcome::Unverified,
+                        VerificationStatus::Failed => ActionLogOutcome::Failed,
+                    };
+                    self.record_action(
+                        execution.result.summary.clone(),
+                        log_outcome,
+                        execution.undo.clone(),
+                    )?;
+                } else {
+                    self.record_action(response.clone(), ActionLogOutcome::Completed, None)?;
+                }
                 self.context
                     .push_assistant(response.clone(), Language::Unknown);
                 let mut turn = self.draft(
@@ -874,6 +1298,19 @@ impl JarvisCore {
                     },
                     error.category(),
                 );
+                let outcome = if matches!(error, CoreError::PermissionDenied(_)) {
+                    ActionLogOutcome::Denied
+                } else {
+                    ActionLogOutcome::Failed
+                };
+                let action_name = action.audit_tool().unwrap_or_else(|| "action".to_string());
+                if let Err(log_error) = self.record_action(
+                    format!("{} failed ({})", action_name.replace('_', " "), error.category()),
+                    outcome,
+                    None,
+                ) {
+                    return Err(CoreError::Internal(format!("{error}; {log_error}")));
+                }
                 Err(error)
             }
         }
@@ -899,6 +1336,11 @@ impl JarvisCore {
             AuditOutcome::Denied,
             "approval_denied",
         );
+        self.record_action(
+            format!("Denied: {}", pending.summary()),
+            ActionLogOutcome::Denied,
+            None,
+        )?;
         Ok(self.draft(
             &request_id,
             Language::Unknown,
@@ -923,6 +1365,15 @@ impl JarvisCore {
                 AuditOutcome::Success,
                 update.state.as_str(),
             );
+            self.record_action(
+                format!(
+                    "Resource state changed to {}; unloaded {} model(s)",
+                    update.state.as_str(),
+                    update.unloaded_models.len()
+                ),
+                ActionLogOutcome::Completed,
+                None,
+            )?;
         }
         Ok(update)
     }
@@ -986,7 +1437,37 @@ impl JarvisCore {
     pub fn emergency_stop(&mut self, cancel: &CancelToken) -> Result<Vec<String>> {
         cancel.cancel();
         self.pending = None;
-        self.models.shutdown(&CancelToken::new())
+        let was_active = self.full_access_enabled() || self.full_access_prompt;
+        self.force_full_access_off();
+        let access_log = if was_active {
+            self.action_journal
+                .record(
+                    "Full Access turned off by emergency stop",
+                    ActionLogOutcome::Completed,
+                    None,
+                )
+                .map(|_| ())
+        } else {
+            Ok(())
+        };
+        let shutdown = self.models.shutdown(&CancelToken::new());
+        if was_active {
+            let request_id = self.next_request_id();
+            self.audit.record(
+                request_id,
+                AuditEventKind::FullAccessChange,
+                Some("full_access".to_string()),
+                AuditOutcome::Success,
+                "emergency_disabled",
+            );
+        }
+        match (access_log, shutdown) {
+            (Err(access), Err(shutdown)) => Err(CoreError::Internal(format!(
+                "Full Access log failure: {access}; model shutdown failure: {shutdown}"
+            ))),
+            (Err(access), Ok(_)) => Err(access),
+            (Ok(()), shutdown) => shutdown,
+        }
     }
 
     pub fn remember(&mut self, text: &str, cancel: &CancelToken) -> Result<PendingAction> {
@@ -1047,6 +1528,11 @@ impl JarvisCore {
             AuditOutcome::Pending,
             "confirmation_required",
         );
+        self.record_action(
+            pending.summary().to_string(),
+            ActionLogOutcome::Pending,
+            None,
+        )?;
         self.pending = Some(pending.clone());
         Ok(pending)
     }
@@ -1057,6 +1543,12 @@ impl JarvisCore {
 
     pub fn action_log(&self) -> String {
         let actions = self.recent_actions();
+        if self.action_journal.is_persistent()
+            && !self.action_journal.recent().is_empty()
+            && (self.full_access_enabled() || self.full_access_prompt || actions.is_empty())
+        {
+            return self.journal_action_log();
+        }
         if actions.is_empty() {
             return "No actions have been recorded yet.".to_string();
         }
@@ -1088,6 +1580,10 @@ impl JarvisCore {
                 .as_ref()
                 .map(|memory| memory.entries().len())
                 .unwrap_or(0),
+            full_access: self.full_access_enabled(),
+            full_access_acceptance: self.full_access.acceptance().cloned(),
+            full_access_disclaimer_version: self.full_access.disclaimer().version,
+            action_log_path: self.action_journal.path().map(|path| path.to_path_buf()),
         }
     }
 
