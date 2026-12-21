@@ -1,9 +1,17 @@
+mod apps;
+mod config;
 mod core_adapter;
 mod host;
+mod hotkey;
 mod resource;
 mod supervision;
 
+pub use apps::{VoiceApp, VoiceAppDefinition, VoiceAppTable, VOICE_APP_DEFINITIONS};
+pub use config::{load_host_settings, HostSettings};
 pub use core_adapter::HostCoreAdapter;
 pub use host::{run_host, FakeAudioInput, HostControl, HostRenderer, VoiceHost};
+pub use hotkey::{platform_hotkey, HotkeyBackend, NoopHotkey};
+#[cfg(windows)]
+pub use hotkey::WindowsHotkey;
 pub use resource::{ActivityPoll, FixedActivity, ResourceEngineActivity};
 pub use supervision::{RestartingAsrProvider, RestartingTtsProvider};

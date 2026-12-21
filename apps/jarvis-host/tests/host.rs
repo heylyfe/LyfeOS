@@ -1,6 +1,6 @@
 use jarvis_host::{
-    run_host, ActivityPoll, FakeAudioInput, FixedActivity, HostControl, HostCoreAdapter,
-    HostRenderer, ResourceEngineActivity, VoiceHost,
+    run_host, ActivityPoll, FakeAudioInput, FixedActivity, HostControl, HotkeyBackend,
+    HostCoreAdapter, HostRenderer, NoopHotkey, ResourceEngineActivity, VoiceHost,
 };
 use jarvis_pill::{PillConfig, PillFrame, PillInput, PillModel, PillState};
 use lyfe_voice::asr::MockAsrProvider;
@@ -16,6 +16,7 @@ use resource_engine::{
     FakeSensorSource, ForegroundSignal, GpuMemorySignal, MemorySignal, PolicyConfig, PowerSignal,
     SensorError, SensorSource, SignalSample, GIB,
 };
+use std::collections::VecDeque;
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
@@ -67,11 +68,13 @@ fn mic_test_shows_listening_pill_and_fake_level_meter() {
     let mut activity = FixedActivity::new(PolicyState::Normal);
     let presence = FixedPresence(SystemPresence::Available);
     let mut renderer = TestRenderer::default();
+    let mut hotkey = NoopHotkey;
     let metrics = run_host(
         host,
         &mut renderer,
         &mut activity,
         &presence,
+        &mut hotkey,
         PillConfig::default(),
         controls,
         true,
@@ -124,11 +127,13 @@ fn quit_cancels_voice_joins_and_hides() {
         let mut activity = FixedActivity::new(PolicyState::Normal);
         let presence = FixedPresence(SystemPresence::Available);
         let mut renderer = TestRenderer::default();
+        let mut hotkey = NoopHotkey;
         let result = run_host(
             host,
             &mut renderer,
             &mut activity,
             &presence,
+            &mut hotkey,
             PillConfig::default(),
             controls,
             false,
@@ -236,6 +241,67 @@ fn real_core_adapter_turns_final_transcript_into_speech() {
     };
     assert!(!request.text.trim().is_empty());
     assert_eq!(request.segment_id, Some(7));
+}
+
+struct FakeHotkey {
+    sender: mpsc::Sender<HostControl>,
+    controls: VecDeque<HostControl>,
+    pumps: usize,
+}
+
+impl HotkeyBackend for FakeHotkey {
+    fn pump(&mut self) -> Result<(), String> {
+        self.pumps += 1;
+        if let Some(control) = self.controls.pop_front() {
+            self.sender
+                .send(control)
+                .map_err(|_| "fake hotkey receiver disconnected".to_string())?;
+            thread::sleep(Duration::from_millis(30));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn fake_hotkey_drives_push_to_talk_edges_through_host_loop() {
+    let (started_sender, started) = mpsc::channel();
+    let host = host_with_input(Arc::new(BlockingInput {
+        started: started_sender,
+    }));
+    let (control_sender, controls) = mpsc::channel();
+    let mut hotkey = FakeHotkey {
+        sender: control_sender,
+        controls: VecDeque::from([
+            HostControl::SetPushToTalk(true),
+            HostControl::SetPushToTalk(true),
+            HostControl::SetPushToTalk(false),
+            HostControl::SetPushToTalk(false),
+            HostControl::Quit,
+        ]),
+        pumps: 0,
+    };
+    let mut activity = FixedActivity::new(PolicyState::Normal);
+    let presence = FixedPresence(SystemPresence::Available);
+    let mut renderer = TestRenderer::default();
+    run_host(
+        host,
+        &mut renderer,
+        &mut activity,
+        &presence,
+        &mut hotkey,
+        PillConfig::default(),
+        controls,
+        false,
+    )
+    .unwrap();
+
+    assert!(started.try_recv().is_ok());
+    assert_eq!(hotkey.pumps, 5);
+    assert!(renderer
+        .frames
+        .iter()
+        .any(|frame| frame.state == PillState::Listening));
+    assert!(renderer.hides > 0);
 }
 
 fn normal_at(seconds: u64) -> SignalSample {

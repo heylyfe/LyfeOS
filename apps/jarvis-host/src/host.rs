@@ -1,8 +1,9 @@
 use crate::core_adapter::HostCoreAdapter;
+use crate::hotkey::HotkeyBackend;
 use crate::resource::ActivityPoll;
 use jarvis_pill::{apply_voice_event, PillConfig, PillFrame, PillModel};
 use lyfe_voice::asr::AsrProvider;
-use lyfe_voice::contract::VoiceEvent;
+use lyfe_voice::contract::{Language, VoiceEvent};
 use lyfe_voice::error::VoiceResult;
 use lyfe_voice::io::{AudioDeviceInfo, AudioInput, AudioOutput};
 use lyfe_voice::metrics::MetricsSnapshot;
@@ -20,6 +21,8 @@ use std::time::{Duration, Instant};
 
 pub enum HostControl {
     TogglePushToTalk,
+    SetPushToTalk(bool),
+    SubmitText(String),
     Quit,
 }
 
@@ -54,6 +57,14 @@ impl VoiceHost {
             output,
             wake_word,
         )
+    }
+
+    pub fn submit_text(&self, text: &str, language: Language) -> VoiceResult<u64> {
+        self.pipeline.submit_text(text, language)
+    }
+
+    pub fn pending_confirmation_id(&self) -> VoiceResult<Option<String>> {
+        self.core.pending_confirmation_id()
     }
 
     pub fn with_core(
@@ -179,11 +190,13 @@ impl AudioInput for FakeAudioInput {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run_host<R, A, P>(
     host: VoiceHost,
     renderer: &mut R,
     activity: &mut A,
     presence: &P,
+    hotkey: &mut dyn HotkeyBackend,
     pill_config: PillConfig,
     controls: Receiver<HostControl>,
     initial_push_to_talk: bool,
@@ -224,6 +237,7 @@ where
         renderer,
         activity,
         presence,
+        hotkey,
         &mut model,
         &controls,
         initial_push_to_talk,
@@ -250,6 +264,7 @@ fn event_loop<R, A, P>(
     renderer: &mut R,
     activity: &mut A,
     presence: &P,
+    hotkey: &mut dyn HotkeyBackend,
     model: &mut PillModel,
     controls: &Receiver<HostControl>,
     initial_push_to_talk: bool,
@@ -265,6 +280,7 @@ where
     let mut last_presence = None;
     let mut pushed = initial_push_to_talk;
     loop {
+        hotkey.pump()?;
         let now = Instant::now();
         if last_activity
             .is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_secs(1))
@@ -290,6 +306,17 @@ where
                 HostControl::TogglePushToTalk => {
                     pushed = !pushed;
                     pipeline.set_push_to_talk(pushed);
+                }
+                HostControl::SetPushToTalk(pressed) => {
+                    if pushed != pressed {
+                        pushed = pressed;
+                        pipeline.set_push_to_talk(pressed);
+                    }
+                }
+                HostControl::SubmitText(text) => {
+                    if let Err(error) = pipeline.submit_text(&text, Language::English) {
+                        eprintln!("jarvis-host: Core command failed: {error}");
+                    }
                 }
                 HostControl::Quit => return Ok(()),
             }

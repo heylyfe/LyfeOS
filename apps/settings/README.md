@@ -8,6 +8,7 @@ Rust crate for typed app settings, schema validation, explicit safety policy, pe
 - Reduced motion: an app override ORed with the OS preference.
 - Clipboard: retention, sensitive filtering, hotkey, and excluded apps using the shared `clipboard-config` types and defaults.
 - JARVIS pill: on/off, show over full screen, and reduced motion as validated per-user booleans.
+- JARVIS host: normalized `jarvis.host.push_to_talk_hotkey`, default `Ctrl+Alt+J`, with modifier/key validation. The host checks Clipboard, Search, Screenshot, and OS registration conflicts before live startup.
 - Updater: stable/beta/pinned channel, pinned version, and opt-in automatic updates.
 - Screenshot: hotkey, mode, save folder, auto-save, sound, notification, and annotation using the shared `screenshot-config` types and defaults.
 
@@ -30,4 +31,4 @@ cargo test --manifest-path crates/design-tokens/Cargo.toml
 cargo check --manifest-path apps/settings/Cargo.toml --target x86_64-pc-windows-msvc --all-targets
 ```
 
-Linux tests use fake and real temporary-file backends. The MSVC command compile-checks the library and tests; it does not run Windows integration tests.
+Linux tests use fake and real temporary-file backends; the current suite has **35 passing tests** (10 provider, 4 Screenshot, and 21 store/persistence). The MSVC command compile-checks the library and tests; it does not run Windows integration tests. Nothing in the new hotkey tests registers a global shortcut.

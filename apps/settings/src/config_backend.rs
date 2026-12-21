@@ -1,7 +1,8 @@
 use crate::providers::{
     clipboard_values, normalize_clipboard_hotkey, normalize_excluded_apps,
-    normalize_screenshot_hotkey, normalize_screenshot_save_folder, schema_for_key, ThemePreference,
-    CLIPBOARD_EXCLUDED_APPS, CLIPBOARD_HOTKEY, REDUCED_MOTION_SETTING, SCREENSHOT_HOTKEY,
+    normalize_push_to_talk_hotkey, normalize_screenshot_hotkey, normalize_screenshot_save_folder,
+    schema_for_key, ThemePreference, CLIPBOARD_EXCLUDED_APPS, CLIPBOARD_HOTKEY,
+    JARVIS_HOST_PUSH_TO_TALK_HOTKEY, REDUCED_MOTION_SETTING, SCREENSHOT_HOTKEY,
     SCREENSHOT_SAVE_FOLDER, THEME_SETTING,
 };
 use crate::{
@@ -288,6 +289,14 @@ fn normalize_value(
                 .as_str()
                 .ok_or_else(|| BackendError::new("Clipboard hotkey must be a string"))?;
             normalize_clipboard_hotkey(hotkey)
+                .map(SettingValue::String)
+                .map_err(|error| BackendError::new(error.message))
+        }
+        JARVIS_HOST_PUSH_TO_TALK_HOTKEY => {
+            let hotkey = value
+                .as_str()
+                .ok_or_else(|| BackendError::new("Push-to-talk hotkey must be a string"))?;
+            normalize_push_to_talk_hotkey(hotkey)
                 .map(SettingValue::String)
                 .map_err(|error| BackendError::new(error.message))
         }

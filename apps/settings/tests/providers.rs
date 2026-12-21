@@ -1,13 +1,15 @@
 use clipboard_config::{ClipboardConfig, HistoryConfig};
 use serde_json::Value;
 use settings::{
-    clipboard_config_from_values, clipboard_values, effective_reduced_motion, register_providers,
-    theme_background, ChangeKind, FilePersistence, PerUserConfigBackend, Registry, ResolvedTheme,
-    SettingRule, SettingValue, SettingsBackend, SettingsError, SettingsStore, ThemePreference,
+    clipboard_config_from_values, clipboard_values, effective_reduced_motion,
+    normalize_push_to_talk_hotkey, register_providers, theme_background, ChangeKind,
+    FilePersistence, PerUserConfigBackend, PushToTalkHotkey, Registry, ResolvedTheme, SettingRule,
+    SettingValue, SettingsBackend, SettingsError, SettingsStore, ThemePreference,
     ThemeSettingsProvider, CLIPBOARD_EXCLUDED_APPS, CLIPBOARD_HOTKEY, CLIPBOARD_MAX_AGE_SECONDS,
     CLIPBOARD_MAX_ENTRIES, CLIPBOARD_MAX_ENTRY_BYTES, CLIPBOARD_MAX_TOTAL_BYTES,
-    CLIPBOARD_SENSITIVE_FILTER, CONFIG_FILE_VERSION, JARVIS_PILL_ENABLED,
-    JARVIS_PILL_REDUCED_MOTION, JARVIS_PILL_SHOW_OVER_FULLSCREEN, REDUCED_MOTION_SETTING,
+    CLIPBOARD_SENSITIVE_FILTER, CONFIG_FILE_VERSION, JARVIS_HOST_PUSH_TO_TALK_HOTKEY,
+    JARVIS_PILL_ENABLED, JARVIS_PILL_REDUCED_MOTION, JARVIS_PILL_SHOW_OVER_FULLSCREEN,
+    REDUCED_MOTION_SETTING,
     THEME_SETTING,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -76,7 +78,14 @@ fn read_json(path: &Path) -> Value {
 #[test]
 fn defaults_come_from_design_tokens_and_clipboard_config() {
     let registry = provider_registry();
-    assert_eq!(registry.len(), 22);
+    assert_eq!(registry.len(), 23);
+    assert_eq!(
+        registry
+            .schema(JARVIS_HOST_PUSH_TO_TALK_HOTKEY)
+            .unwrap()
+            .default_value(),
+        &SettingValue::from("Ctrl+Alt+J")
+    );
     let theme = registry.schema(THEME_SETTING).unwrap();
     assert_eq!(theme.default_value(), &SettingValue::from("system"));
     let SettingRule::Choice { options } = theme.rule() else {
@@ -484,4 +493,52 @@ fn invalid_or_future_configs_fail_without_rewriting() {
         Err(SettingsError::Backend(_))
     ));
     assert_eq!(fs::read(&path).unwrap(), invalid_v1);
+}
+
+#[test]
+fn jarvis_host_hotkey_normalizes_and_rejects_ambiguous_forms() {
+    assert_eq!(
+        normalize_push_to_talk_hotkey("alt+control+j").unwrap(),
+        "Ctrl+Alt+J"
+    );
+    let hotkey = PushToTalkHotkey::parse("Ctrl+Shift+F12").unwrap();
+    assert_eq!(hotkey.label(), "Ctrl+Shift+F12");
+    assert_eq!(hotkey.virtual_key(), 0x7B);
+    assert!(hotkey.control && hotkey.shift && !hotkey.alt && !hotkey.windows);
+
+    for invalid in [
+        "J",
+        "Ctrl+J",
+        "Shift+J",
+        "Ctrl+Alt+",
+        "Ctrl+Ctrl+J",
+        "Ctrl+Alt+J+K",
+        "Ctrl+Alt+NotAKey",
+    ] {
+        assert!(
+            PushToTalkHotkey::parse(invalid).is_err(),
+            "accepted invalid hotkey {invalid}"
+        );
+    }
+}
+
+#[test]
+fn per_user_backend_normalizes_jarvis_host_hotkey() {
+    let directory = TestDirectory::new("jarvis-host-hotkey");
+    let path = directory.config_path();
+    fs::write(
+        &path,
+        r#"{
+  "version": 2,
+  "values": {
+    "jarvis.host.push_to_talk_hotkey": { "type": "string", "value": "alt+control+j" }
+  }
+}"#,
+    )
+    .unwrap();
+    let mut backend = PerUserConfigBackend::new(path);
+    assert_eq!(
+        backend.read(JARVIS_HOST_PUSH_TO_TALK_HOTKEY).unwrap(),
+        Some(SettingValue::from("Ctrl+Alt+J"))
+    );
 }

@@ -1,4 +1,5 @@
 mod clipboard;
+mod host;
 mod pill;
 mod screenshot;
 mod theme;
@@ -9,6 +10,10 @@ pub use clipboard::{
     normalize_excluded_apps, ClipboardSettingsProvider, CLIPBOARD_EXCLUDED_APPS, CLIPBOARD_HOTKEY,
     CLIPBOARD_MAX_AGE_SECONDS, CLIPBOARD_MAX_ENTRIES, CLIPBOARD_MAX_ENTRY_BYTES,
     CLIPBOARD_MAX_TOTAL_BYTES, CLIPBOARD_SENSITIVE_FILTER,
+};
+pub use host::{
+    normalize_push_to_talk_hotkey, JarvisHostSettingsProvider, PushToTalkHotkey,
+    DEFAULT_JARVIS_HOST_PUSH_TO_TALK_HOTKEY, JARVIS_HOST_PUSH_TO_TALK_HOTKEY,
 };
 pub use pill::{
     PillSettingsProvider, JARVIS_PILL_ENABLED, JARVIS_PILL_REDUCED_MOTION,
@@ -60,6 +65,7 @@ pub fn register_providers(registry: &mut Registry) -> Result<(), RegistryError> 
     registry.register_provider(&UpdaterSettingsProvider)?;
     registry.register_provider(&PillSettingsProvider)?;
     registry.register_provider(&ScreenshotSettingsProvider)?;
+    registry.register_provider(&JarvisHostSettingsProvider)?;
     Ok(())
 }
 
@@ -72,5 +78,6 @@ pub fn schema_for_key(key: &str) -> Option<SettingSchema> {
         .chain(UpdaterSettingsProvider.settings())
         .chain(PillSettingsProvider.settings())
         .chain(ScreenshotSettingsProvider.settings())
+        .chain(JarvisHostSettingsProvider.settings())
         .find(|schema| schema.key() == key)
 }
