@@ -1,5 +1,6 @@
 use crate::budget::Deadline;
-use crate::{PreviewError, TextPreview};
+use crate::{HighlightedTextPreview, PreviewError, TextPreview};
+use syntax_highlight::{highlight, Language, Scope, Span};
 
 pub(crate) fn preview(
     bytes: &[u8],
@@ -11,6 +12,29 @@ pub(crate) fn preview(
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let (text, truncated) = bounded_text(source, max_bytes, true, deadline)?;
     Ok(TextPreview { text, truncated })
+}
+
+pub(crate) fn highlighted(
+    preview: TextPreview,
+    language: Option<Language>,
+    deadline: &Deadline,
+) -> Result<HighlightedTextPreview, PreviewError> {
+    deadline.check()?;
+    let spans = match language {
+        Some(language) => highlight(language, &preview.text),
+        None if preview.text.is_empty() => Vec::new(),
+        None => vec![Span {
+            start: 0,
+            end: preview.text.len(),
+            scope: Scope::Text,
+        }],
+    };
+    deadline.check()?;
+    Ok(HighlightedTextPreview {
+        text: preview.text,
+        truncated: preview.truncated,
+        spans,
+    })
 }
 
 pub(crate) fn bounded_text(

@@ -4,7 +4,7 @@
 
 Protocol version **1** and the Preview-side state machine are implemented. The current native executable uses a temporary UTF-8 JSON-lines adapter: one incoming object per stdin line and one outgoing object per stdout line. This makes the window testable without stealing Explorer focus or injecting input.
 
-The Windows named pipe, its ACL, and the Explorer hook are **not implemented**. The target production transport remains `\\.\pipe\ExplorerPreview-<session>` with protocol `PREVIEW-IPC/1`, restricted to the current user and the expected Explorer/Preview executables. Explorer-side Space handling and adjacent-selection lookup remain later integration work. Workers use the separate, existing bincode protocol version 2 over their own stdin/stdout pipes; they receive no Explorer path, pipe, or adapter handle.
+The Windows named pipe, its ACL, and the Explorer hook are **not implemented**. The target production transport remains `\\.\pipe\ExplorerPreview-<session>` with protocol `PREVIEW-IPC/1`, restricted to the current user and the expected Explorer/Preview executables. Explorer-side Space handling and adjacent-selection lookup remain later integration work. Workers use the separate bincode protocol version 3 over their own stdin/stdout pipes; they receive no Explorer path, pipe, or adapter handle. Path-based renders send only an optional shared language enum for syntax highlighting.
 
 ## Message rules
 
@@ -104,7 +104,7 @@ For a file navigation, Preview cancels the old worker, emits `navigate` with a f
 | `+` or `=` / `-` | Zoom an image or PDF page in/out, bounded to 25–400%. |
 | `0` / Reset zoom | Restore 100%. |
 
-Every action also has a visible button where applicable. Text and errors are selectable plain labels; archive names and document text are not hyperlinks. No content is opened externally.
+Every action also has a visible button where applicable. Text and errors are selectable labels; archive names and document text are not hyperlinks. Content is never opened externally without an explicit **Open in…** click. That handoff is local to Preview, emits no Explorer event, uses a fixed per-user launcher, and performs no default-app writes.
 
 ## Production integration gates
 

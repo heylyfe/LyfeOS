@@ -1,5 +1,5 @@
 use crate::renderer::Renderer;
-use crate::{preview_bytes_page, Preview, PreviewError, PreviewKind, PreviewOptions};
+use crate::{Preview, PreviewError, PreviewKind, PreviewOptions};
 use bincode::Options as _;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
@@ -11,14 +11,16 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use syntax_highlight::Language;
 
-const PROTOCOL_VERSION: u32 = 2;
+const PROTOCOL_VERSION: u32 = 3;
 const MAX_HEADER_BYTES: usize = 4096;
 
 #[derive(Debug, Serialize, Deserialize)]
 struct WorkerHeader {
     version: u32,
     kind: PreviewKind,
+    language: Option<Language>,
     page: u32,
     options: PreviewOptions,
 }
@@ -26,6 +28,14 @@ struct WorkerHeader {
 #[derive(Debug, Serialize, Deserialize)]
 struct WorkerResponse {
     result: Result<Preview, String>,
+}
+
+struct WorkerRequest {
+    kind: PreviewKind,
+    language: Option<Language>,
+    page: u32,
+    options: PreviewOptions,
+    input: Vec<u8>,
 }
 
 #[derive(Debug, Clone)]
@@ -75,6 +85,24 @@ impl Renderer for ProcessRenderer {
     ) -> Result<Preview, PreviewError> {
         self.render_page_cancellable(kind, bytes, page, options, &RenderCancellation::default())
     }
+
+    fn render_page_with_language(
+        &self,
+        kind: PreviewKind,
+        bytes: &[u8],
+        page: u32,
+        options: &PreviewOptions,
+        language: Option<Language>,
+    ) -> Result<Preview, PreviewError> {
+        self.render_page_cancellable_with_language(
+            kind,
+            bytes,
+            page,
+            options,
+            &RenderCancellation::default(),
+            language,
+        )
+    }
 }
 
 impl ProcessRenderer {
@@ -86,10 +114,23 @@ impl ProcessRenderer {
         options: &PreviewOptions,
         cancellation: &RenderCancellation,
     ) -> Result<Preview, PreviewError> {
+        self.render_page_cancellable_with_language(kind, bytes, page, options, cancellation, None)
+    }
+
+    pub(crate) fn render_page_cancellable_with_language(
+        &self,
+        kind: PreviewKind,
+        bytes: &[u8],
+        page: u32,
+        options: &PreviewOptions,
+        cancellation: &RenderCancellation,
+        language: Option<Language>,
+    ) -> Result<Preview, PreviewError> {
         if cancellation.is_cancelled() {
             return Err(PreviewError::Cancelled);
         }
         options.validate()?;
+        validate_language(kind, language)?;
         if bytes.len() > options.max_input_bytes {
             return Err(PreviewError::InputTooLarge {
                 limit: options.max_input_bytes,
@@ -98,6 +139,7 @@ impl ProcessRenderer {
         let header = WorkerHeader {
             version: PROTOCOL_VERSION,
             kind,
+            language,
             page,
             options: options.clone(),
         };
@@ -502,6 +544,21 @@ fn parent_self_test() -> Result<(), PreviewError> {
     }
 }
 
+fn validate_language(kind: PreviewKind, language: Option<Language>) -> Result<(), PreviewError> {
+    let valid = match kind {
+        PreviewKind::Code => language != Some(Language::Markdown),
+        PreviewKind::Markdown => language.is_none_or(|language| language == Language::Markdown),
+        _ => language.is_none(),
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(PreviewError::WorkerProtocol(
+            "worker language does not match the request kind".to_string(),
+        ))
+    }
+}
+
 fn validate_font_mode(kind: PreviewKind, svg_fonts: bool) -> Result<(), PreviewError> {
     if (kind == PreviewKind::Svg) != svg_fonts {
         return Err(PreviewError::WorkerProtocol(
@@ -514,10 +571,18 @@ fn validate_font_mode(kind: PreviewKind, svg_fonts: bool) -> Result<(), PreviewE
 fn run_worker(svg_fonts: bool) -> Result<(), PreviewError> {
     let stdin = std::io::stdin();
     let mut stdin = stdin.lock();
-    let (kind, page, options, input) = read_request(&mut stdin)?;
+    let WorkerRequest {
+        kind,
+        language,
+        page,
+        options,
+        input,
+    } = read_request(&mut stdin)?;
     validate_font_mode(kind, svg_fonts)?;
+    validate_language(kind, language)?;
     let response = WorkerResponse {
-        result: preview_bytes_page(kind, &input, page, &options).map_err(|error| error.to_string()),
+        result: crate::preview_bytes_page_with_language(kind, &input, page, &options, language)
+            .map_err(|error| error.to_string()),
     };
     let mut encoded = codec()
         .serialize(&response)
@@ -539,9 +604,7 @@ fn run_worker(svg_fonts: bool) -> Result<(), PreviewError> {
     Ok(())
 }
 
-fn read_request(
-    reader: &mut impl Read,
-) -> Result<(PreviewKind, u32, PreviewOptions, Vec<u8>), PreviewError> {
+fn read_request(reader: &mut impl Read) -> Result<WorkerRequest, PreviewError> {
     let mut length = [0_u8; 4];
     reader.read_exact(&mut length)?;
     let length = u32::from_le_bytes(length) as usize;
@@ -561,6 +624,7 @@ fn read_request(
             "unsupported request version".to_string(),
         ));
     }
+    validate_language(header.kind, header.language)?;
     header.options.validate()?;
     let mut input_length = [0_u8; 8];
     reader.read_exact(&mut input_length)?;
@@ -580,7 +644,13 @@ fn read_request(
             "trailing request bytes".to_string(),
         ));
     }
-    Ok((header.kind, header.page, header.options, input))
+    Ok(WorkerRequest {
+        kind: header.kind,
+        language: header.language,
+        page: header.page,
+        options: header.options,
+        input,
+    })
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -650,5 +720,15 @@ mod argument_tests {
         assert!(validate_font_mode(PreviewKind::Text, false).is_ok());
         assert!(validate_font_mode(PreviewKind::Svg, false).is_err());
         assert!(validate_font_mode(PreviewKind::Text, true).is_err());
+    }
+
+    #[test]
+    fn request_kind_must_match_language() {
+        assert!(validate_language(PreviewKind::Code, Some(Language::Rust)).is_ok());
+        assert!(validate_language(PreviewKind::Code, None).is_ok());
+        assert!(validate_language(PreviewKind::Markdown, Some(Language::Markdown)).is_ok());
+        assert!(validate_language(PreviewKind::Code, Some(Language::Markdown)).is_err());
+        assert!(validate_language(PreviewKind::Markdown, Some(Language::Rust)).is_err());
+        assert!(validate_language(PreviewKind::Text, Some(Language::Rust)).is_err());
     }
 }

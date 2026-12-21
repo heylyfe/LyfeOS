@@ -14,6 +14,7 @@ pub use render::{to_ansi, to_html, RenderError};
 /// What a piece of code is, for colouring. Names match the design-token
 /// keys under `themes.<name>.syntax`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Scope {
     Text,
     Comment,
@@ -56,6 +57,7 @@ impl Scope {
 /// A byte range of the source and its scope. Ranges are contiguous, cover the
 /// whole input, and always fall on UTF-8 character boundaries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Span {
     pub start: usize,
     pub end: usize,
@@ -63,6 +65,7 @@ pub struct Span {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Language {
     Rust,
     Json,

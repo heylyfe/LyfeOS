@@ -773,6 +773,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
+name = "design-tokens"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2687,6 +2694,7 @@ name = "preview"
 version = "0.1.0"
 dependencies = [
  "bincode",
+ "design-tokens",
  "eframe",
  "flate2",
  "fontdb",
@@ -2703,6 +2711,7 @@ dependencies = [
  "serde_json",
  "sevenz-rust2",
  "sha2",
+ "syntax-highlight",
  "tar",
  "windows-sys 0.52.0",
  "zip",
@@ -3318,6 +3327,14 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "syntax-highlight"
+version = "0.1.0"
+dependencies = [
+ "design-tokens",
+ "serde",
 ]
 
 [[package]]

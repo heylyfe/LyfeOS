@@ -194,7 +194,7 @@ mod worker_tests {
     }
 
     #[test]
-    fn worker_protocol_v2_renders_requested_pages() {
+    fn worker_protocol_v3_renders_requested_pages() {
         let bytes = pdf(&["0 1 0 rg 0 0 200 200 re f", "1 0 0 rg 0 0 200 200 re f"]);
         let preview = worker()
             .render_page(PreviewKind::Pdf, &bytes, 1, &PreviewOptions::default())

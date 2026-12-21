@@ -1,8 +1,9 @@
 use crate::{
-    ArchiveEntry, ArchivePreview, DocumentBlock, DocumentPreview, ImagePreview, PdfPreview,
-    Preview, TextPreview, Thumbnail,
+    ArchiveEntry, ArchivePreview, DocumentBlock, DocumentPreview, HighlightedTextPreview,
+    ImagePreview, PdfPreview, Preview, TextPreview, Thumbnail,
 };
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
+use syntax_highlight::Span;
 
 use super::tokens::ThemeColors;
 
@@ -28,6 +29,7 @@ pub struct TextView {
     pub truncated: bool,
     pub monospace: bool,
     pub label: String,
+    pub spans: Vec<Span>,
 }
 
 pub struct ImageView {
@@ -61,13 +63,16 @@ impl UiPreview {
     pub fn new(ctx: &egui::Context, generation: u64, preview: Preview) -> Result<Self, String> {
         Ok(match preview {
             Preview::Text(preview) => Self::Text(TextView::new("Text", preview, false)),
-            Preview::Code(preview) => Self::Text(TextView::new("Code", preview, true)),
-            Preview::Markdown(preview) => Self::Text(TextView::new("Markdown", preview, false)),
+            Preview::Code(preview) => Self::Text(TextView::highlighted("Code", preview, true)?),
+            Preview::Markdown(preview) => {
+                Self::Text(TextView::highlighted("Markdown", preview, true)?)
+            }
             Preview::Json(preview) => Self::Text(TextView {
                 text: preview.text,
                 truncated: preview.truncated,
                 monospace: true,
                 label: format!("JSON {:?}", preview.root).to_lowercase(),
+                spans: Vec::new(),
             }),
             Preview::Csv(preview) => Self::Text(TextView::new("CSV", preview, true)),
             Preview::Image(preview) => Self::Image(ImageView::new(
@@ -134,7 +139,7 @@ impl UiPreview {
     pub fn draw(&mut self, ui: &mut egui::Ui, page: usize, colors: ThemeColors) -> Vec<ViewAction> {
         match self {
             Self::Text(view) => {
-                view.draw(ui);
+                view.draw(ui, colors);
                 Vec::new()
             }
             Self::Image(view) => {
@@ -179,22 +184,77 @@ impl TextView {
             truncated: preview.truncated,
             monospace,
             label: label.to_string(),
+            spans: Vec::new(),
         }
     }
 
-    fn draw(&self, ui: &mut egui::Ui) {
+    fn highlighted(
+        label: &str,
+        preview: HighlightedTextPreview,
+        monospace: bool,
+    ) -> Result<Self, String> {
+        let mut offset = 0;
+        for span in &preview.spans {
+            if span.start != offset
+                || span.end < span.start
+                || span.end > preview.text.len()
+                || !preview.text.is_char_boundary(span.start)
+                || !preview.text.is_char_boundary(span.end)
+            {
+                return Err("worker returned invalid highlight spans".to_string());
+            }
+            offset = span.end;
+        }
+        if offset != preview.text.len() {
+            return Err("worker returned incomplete highlight spans".to_string());
+        }
+        Ok(Self {
+            text: preview.text,
+            truncated: preview.truncated,
+            monospace,
+            label: label.to_string(),
+            spans: preview.spans,
+        })
+    }
+
+    fn draw(&self, ui: &mut egui::Ui, colors: ThemeColors) {
         if self.truncated {
             ui.label("Text is truncated at the configured safety limit.");
         }
-        egui::ScrollArea::vertical()
+        if self.spans.is_empty() {
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let text = if self.monospace {
+                        egui::RichText::new(&self.text).monospace()
+                    } else {
+                        egui::RichText::new(&self.text)
+                    };
+                    ui.add(egui::Label::new(text).selectable(true).wrap());
+                });
+            return;
+        }
+        egui::ScrollArea::both()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let text = if self.monospace {
-                    egui::RichText::new(&self.text).monospace()
+                let font_id = if self.monospace {
+                    ui.style().text_styles[&egui::TextStyle::Monospace].clone()
                 } else {
-                    egui::RichText::new(&self.text)
+                    ui.style().text_styles[&egui::TextStyle::Body].clone()
                 };
-                ui.add(egui::Label::new(text).selectable(true).wrap());
+                let mut job = egui::text::LayoutJob::default();
+                for span in &self.spans {
+                    job.append(
+                        &self.text[span.start..span.end],
+                        0.0,
+                        egui::text::TextFormat {
+                            font_id: font_id.clone(),
+                            color: colors.syntax(span.scope),
+                            ..Default::default()
+                        },
+                    );
+                }
+                ui.add(egui::Label::new(job).selectable(true));
             });
     }
 }
@@ -383,7 +443,8 @@ fn draw_archive_entry(ui: &mut egui::Ui, entry: &ArchiveEntry, colors: ThemeColo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ImageFormat, JsonRoot};
+    use crate::{HighlightedTextPreview, ImageFormat, JsonRoot};
+    use syntax_highlight::{highlight, Language, Scope, Span};
 
     #[test]
     fn invalid_worker_images_are_rejected_before_allocation() {
@@ -425,6 +486,47 @@ mod tests {
             panic!("wrong preview");
         };
         assert_eq!(view.zoom, 0.25);
+    }
+
+    #[test]
+    fn highlighted_text_is_validated_and_rendered_headlessly() {
+        let ctx = egui::Context::default();
+        let invalid = Preview::Code(HighlightedTextPreview {
+            text: "fn".to_string(),
+            truncated: false,
+            spans: vec![Span {
+                start: 1,
+                end: 2,
+                scope: Scope::Keyword,
+            }],
+        });
+        assert!(UiPreview::new(&ctx, 1, invalid).is_err());
+
+        let text = "fn main() {}";
+        let mut preview = UiPreview::new(
+            &ctx,
+            1,
+            Preview::Code(HighlightedTextPreview {
+                text: text.to_string(),
+                truncated: false,
+                spans: highlight(Language::Rust, text),
+            }),
+        )
+        .unwrap();
+        let UiPreview::Text(view) = &preview else {
+            panic!("wrong preview");
+        };
+        assert!(view.spans.iter().any(|span| span.scope == Scope::Keyword));
+        let tokens = super::super::tokens::TokenSet::embedded().unwrap();
+        let colors = tokens
+            .colors(super::super::tokens::ResolvedTheme::Dark)
+            .unwrap();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                preview.draw(ui, 0, colors);
+            });
+        });
+        assert!(output.platform_output.commands.is_empty());
     }
 
     #[test]

@@ -1,6 +1,7 @@
 use eframe::egui::style::WidgetVisuals;
 use eframe::egui::{self, Color32, FontFamily, FontId, Stroke, TextStyle};
 use serde_json::Value;
+use syntax_highlight::Scope;
 
 pub const CANONICAL_TOKENS: &str = include_str!("../../design-tokens.json");
 pub const TOKEN_SOURCE_COMMIT: &str = "af1105cef96996c75ed9f2e6cdee05fbd063550f";
@@ -48,6 +49,23 @@ impl ResolvedTheme {
     }
 }
 
+pub const SYNTAX_SCOPES: [Scope; 14] = [
+    Scope::Text,
+    Scope::Comment,
+    Scope::Keyword,
+    Scope::Function,
+    Scope::Variable,
+    Scope::Type,
+    Scope::String,
+    Scope::Number,
+    Scope::Constant,
+    Scope::Operator,
+    Scope::Macro,
+    Scope::Property,
+    Scope::Heading,
+    Scope::Link,
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ThemeColors {
     pub background: Color32,
@@ -59,6 +77,29 @@ pub struct ThemeColors {
     pub accent_text: Color32,
     pub focus_ring: Color32,
     pub border: Color32,
+    pub syntax: [Color32; 14],
+}
+
+impl ThemeColors {
+    pub fn syntax(&self, scope: Scope) -> Color32 {
+        let index = match scope {
+            Scope::Text => 0,
+            Scope::Comment => 1,
+            Scope::Keyword => 2,
+            Scope::Function => 3,
+            Scope::Variable => 4,
+            Scope::Type => 5,
+            Scope::String => 6,
+            Scope::Number => 7,
+            Scope::Constant => 8,
+            Scope::Operator => 9,
+            Scope::Macro => 10,
+            Scope::Property => 11,
+            Scope::Heading => 12,
+            Scope::Link => 13,
+        };
+        self.syntax[index]
+    }
 }
 
 pub struct TokenSet {
@@ -85,6 +126,7 @@ impl TokenSet {
             accent_text: self.color(&format!("themes.{name}.colors.accentText"))?,
             focus_ring: self.color(&format!("themes.{name}.colors.focusRing"))?,
             border: self.color(&format!("themes.{name}.colors.border"))?,
+            syntax: syntax_colors(theme)?,
         })
     }
 
@@ -160,6 +202,20 @@ impl TokenSet {
         }
         Some(node)
     }
+}
+
+fn syntax_colors(theme: ResolvedTheme) -> Result<[Color32; 14], String> {
+    let tokens = design_tokens::TokenSet::embedded();
+    let mut colors = Vec::with_capacity(SYNTAX_SCOPES.len());
+    for scope in SYNTAX_SCOPES {
+        let color = tokens
+            .syntax_color(theme.name(), scope.token())
+            .map_err(|error| error.to_string())?;
+        colors.push(Color32::from_rgb(color.r, color.g, color.b));
+    }
+    colors
+        .try_into()
+        .map_err(|_| "syntax token count changed".to_string())
 }
 
 pub fn apply_theme(
@@ -329,6 +385,12 @@ mod tests {
                 3.0
             };
             assert!(contrast(colors.focus_ring, colors.background) >= focus_minimum);
+            for scope in SYNTAX_SCOPES {
+                assert!(
+                    contrast(colors.syntax(scope), colors.background) >= minimum,
+                    "{theme:?} {scope:?}"
+                );
+            }
         }
     }
 

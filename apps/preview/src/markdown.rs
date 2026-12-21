@@ -1,7 +1,7 @@
 use crate::budget::Deadline;
 use crate::text::bounded_text;
 use crate::{PreviewError, TextPreview};
-use pulldown_cmark::{Event, Options, Parser, Tag};
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 pub(crate) fn preview(
     bytes: &[u8],
@@ -23,6 +23,24 @@ pub(crate) fn preview(
             deadline.check()?;
         }
         match event {
+            Event::Start(Tag::Heading { level, .. }) => {
+                push_newline(&mut rendered);
+                rendered.push_str(&"#".repeat(level as usize));
+                rendered.push(' ');
+            }
+            Event::End(TagEnd::Heading(_)) => push_newline(&mut rendered),
+            Event::Start(Tag::CodeBlock(kind)) => {
+                push_newline(&mut rendered);
+                rendered.push_str("```");
+                if let CodeBlockKind::Fenced(language) = kind {
+                    rendered.push_str(&language);
+                }
+                rendered.push('\n');
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                push_newline(&mut rendered);
+                rendered.push_str("```\n");
+            }
             Event::Text(text) | Event::Code(text) => rendered.push_str(&text),
             Event::SoftBreak | Event::HardBreak => rendered.push('\n'),
             Event::Rule => rendered.push_str("\n---\n"),
@@ -45,9 +63,7 @@ fn is_block_start(tag: &Tag<'_>) -> bool {
     matches!(
         tag,
         Tag::Paragraph
-            | Tag::Heading { .. }
             | Tag::BlockQuote(_)
-            | Tag::CodeBlock(_)
             | Tag::Item
             | Tag::FootnoteDefinition(_)
             | Tag::Table(_)
@@ -57,19 +73,17 @@ fn is_block_start(tag: &Tag<'_>) -> bool {
     )
 }
 
-fn is_block_end(tag: &pulldown_cmark::TagEnd) -> bool {
+fn is_block_end(tag: &TagEnd) -> bool {
     matches!(
         tag,
-        pulldown_cmark::TagEnd::Paragraph
-            | pulldown_cmark::TagEnd::Heading(_)
-            | pulldown_cmark::TagEnd::BlockQuote(_)
-            | pulldown_cmark::TagEnd::CodeBlock
-            | pulldown_cmark::TagEnd::Item
-            | pulldown_cmark::TagEnd::FootnoteDefinition
-            | pulldown_cmark::TagEnd::Table
-            | pulldown_cmark::TagEnd::TableHead
-            | pulldown_cmark::TagEnd::TableRow
-            | pulldown_cmark::TagEnd::TableCell
+        TagEnd::Paragraph
+            | TagEnd::BlockQuote(_)
+            | TagEnd::Item
+            | TagEnd::FootnoteDefinition
+            | TagEnd::Table
+            | TagEnd::TableHead
+            | TagEnd::TableRow
+            | TagEnd::TableCell
     )
 }
 

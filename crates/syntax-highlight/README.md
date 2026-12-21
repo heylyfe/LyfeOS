@@ -1,6 +1,6 @@
 # syntax-highlight
 
-Small, dependency-free code highlighter for LyfeOS code, config and log views. It splits text
+Small, lexer-only code highlighter for LyfeOS code, config and log views. It splits text
 into scoped spans (`comment`, `keyword`, `function`, `variable`, `type`, `string`, `number`,
 `constant`, `operator`, `macro`, `property`, `heading`, `link`) whose colours come from
 `themes.<theme>.syntax` in the shared [design tokens](../../docs/design/syntax-colours.md).
@@ -33,8 +33,13 @@ cargo run --example hl -- --light ../../README.md
   names are constants, a name before `(` is a function, after `.` a field. Good enough for a
   viewer; not a compiler.
 
-## Dependencies
+## Serialization and dependencies
 
-Only the in-repo `design-tokens` crate (which uses `serde_json`, MIT OR Apache-2.0). No upstream
-code copied; no GPL. `syntect`, `tree-sitter` and `inkjet` were not used because they add
+The default build has no Serde dependency. The optional `serde` feature derives `Serialize` and
+`Deserialize` for the existing `Language`, `Scope`, and `Span` types so a worker can return the
+shared span model without defining a duplicate wire format.
+
+Runtime rendering uses only the in-repo `design-tokens` crate (which uses `serde_json`, MIT OR
+Apache-2.0); the optional serialization feature uses `serde` with `derive`, MIT OR Apache-2.0. No
+upstream code copied; no GPL. `syntect`, `tree-sitter` and `inkjet` were not used because they add
 grammar data and build cost a viewer does not need.

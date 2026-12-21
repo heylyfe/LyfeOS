@@ -72,7 +72,7 @@ The cooperative two-second parser deadline cannot interrupt hayro. The authorita
 
 ## Verification evidence
 
-- Eight PDF tests pass, including real worker protocol v2 page navigation, active-content exclusion, malformed/truncated input, huge pages, page/pixel/allocation caps, huge inline images, inline-image stack containment, and the locked-Kurbo dash regression.
+- Eight PDF tests pass, including real worker protocol v3 page navigation, active-content exclusion, malformed/truncated input, huge pages, page/pixel/allocation caps, huge inline images, inline-image stack containment, and the locked-Kurbo dash regression.
 - The complete Linux suite passes: **62 tests**.
 - `cargo check --locked --target x86_64-pc-windows-msvc --all-targets` passes. This is a compile-check, not Windows runtime or sandbox validation.
 - Validation memory peaked at 956 MiB in the initial full debug build and 837 MiB in the final debuginfo-disabled Linux test build; both completed without an out-of-memory failure. The final MSVC compile-check peaked at 761 MiB.

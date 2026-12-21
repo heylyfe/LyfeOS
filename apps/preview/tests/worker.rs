@@ -11,6 +11,7 @@ use std::io::{Cursor, Write};
 use std::process::Command;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
+use syntax_highlight::Scope;
 use zip::write::SimpleFileOptions;
 
 static WORKER_TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -108,6 +109,35 @@ fn worker_render_path_detects_and_returns_fallbacks() {
         )
         .unwrap();
     assert!(matches!(preview, Preview::Unsupported(_)));
+}
+
+#[test]
+fn worker_highlights_code_and_markdown_from_path_over_ipc() {
+    let _guard = worker_test_guard();
+    let directory = TestDir::new();
+    let code_path = directory.path().join("main.rs");
+    std::fs::write(&code_path, b"fn main() { let answer = 42; }\n").unwrap();
+    let preview = render_path(&worker(), &code_path, &PreviewOptions::default()).unwrap();
+    let Preview::Code(code) = preview else {
+        panic!("wrong preview kind");
+    };
+    assert!(code.spans.iter().any(|span| span.scope == Scope::Keyword));
+    assert!(code.spans.iter().any(|span| span.scope == Scope::Number));
+
+    let markdown_path = directory.path().join("note.md");
+    std::fs::write(&markdown_path, b"# Title\n\n```rust\nfn main() {}\n```\n").unwrap();
+    let preview = render_path(&worker(), &markdown_path, &PreviewOptions::default()).unwrap();
+    let Preview::Markdown(markdown) = preview else {
+        panic!("wrong preview kind");
+    };
+    assert!(markdown
+        .spans
+        .iter()
+        .any(|span| span.scope == Scope::Heading));
+    assert!(markdown
+        .spans
+        .iter()
+        .any(|span| span.scope == Scope::Keyword));
 }
 
 #[test]
