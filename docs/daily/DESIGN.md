@@ -1,155 +1,88 @@
-# Daily design
+# Daily apps design
 
-Status: calculator, clock, sticky notes, calendar, reminders, ICS, and Launcher today results are implemented. **Daily has 46 passing Linux tests and Launcher has 12.** Formatting and Clippy pass with warnings denied on Linux and for the MSVC target; MSVC all-target checks pass as cross-compile-checks only. **Nothing ran on Windows. No window, IANA-zone detection, DST transition, toast, Launcher hotkey, DPI, Narrator, high-contrast, performance, or physical restart result is claimed.** See [OWNER-TEST.md](OWNER-TEST.md) and [Launcher OWNER-TEST](../launcher/OWNER-TEST.md).
+Status: the combined Daily window is replaced by four independent apps over one headless `daily-core` crate. **Nothing ran on Windows.** Linux tests and MSVC compile/lint checks do not claim window, font, DPI, high-contrast, IANA-zone, toast, or Launcher activation results.
 
-## 1. Scope and architecture
-
-Daily provides:
-
-- Standard/scientific calculator and offline conversions without currency.
-- Persistent one-shot timers, alarms, and one stopwatch.
-- Plain Markdown sticky notes compatible with Notepad.
-- Timed calendar events with month/week/day agenda views, recurrence, reminders, and ICS import/export.
-- Read-only today events and alarms for Launcher through a trait.
+## 1. Architecture and compatibility
 
 ```text
-Win32 agenda/command shell / CLI
-       │ Command + ClockNow + injected or system IANA zone
-       ▼
-Daily<B: DeliveryBackend>
-  ├─ calculator.rs / notes.rs / clock.rs
-  ├─ calendar.rs ── occurrence expansion ── month/week/day views
-  │                  ├─ reminders ── Notifier<B> ── notifications-core
-  │                  └─ today.rs ── events + alarms
-  ├─ ics.rs ── one plain .ics file per event / VCALENDAR import-export
-  └─ storage.rs / time.rs
-
-Launcher TodayProvider ── DailyTodayProvider ── daily::today::today (read-only)
+apps/calculator/calculator.exe ─┐
+apps/clock/clock.exe            │
+apps/notes/notes.exe            ├─► apps/daily-core (daily_core, headless)
+apps/calendar/calendar.exe      │      calculator + session / clock + world clocks
+                                │      notes / calendar + ICS / today / runtime
+apps/launcher ──────────────────┘      notifications-core / design-tokens
 ```
 
-`app.rs` owns commands and transactional clock/calendar mutations. `execute_with_zone` accepts an explicit `chrono_tz::Tz` for deterministic tests; normal execution uses `iana-time-zone` and falls back to UTC only if zone detection fails. Calendar loads are read-only until an explicit add/import/replace/export action.
+Each app has its own executable, top-level window, original generated icon, and `setup-component.json`. Setup fragments name independent `calculator`, `clock`, `notes`, and `calendar` components and have empty `features` lists. Installation remains per-user; no fragment requests startup, context-menu, OpenWith, admin, or machine-wide integration. Any Setup HKCU use remains within Setup's existing reversible per-user mechanism.
 
-Non-goals: cloud sync, telemetry, Python, network rates, all-day/custom floating events, arbitrary command execution, a resident scheduler, autostart, admin/registry behavior, or a final graphical calendar framework.
+The old `apps/daily` package and combined window were removed after the four replacements compiled and Launcher tests passed. `apps/daily-core` has no binary and no Win32 module. Native helper code is opt-in through `design-tokens/win32`; core and Linux builds do not enable it.
 
-## 2. Calculator, clock, and notes
+Existing data is deliberately **not migrated**:
 
-Calculator defaults are unchanged: checked `rust_decimal` arithmetic for standard mode and conversions; approximate 15-significant-digit `f64` intermediates for scientific functions; radians; decimal `KB` versus binary `KiB`; US volume units; no currency or network provider.
+- Clock: `%APPDATA%\LyfeOS\Daily\clock.json`.
+- World clocks: `%APPDATA%\LyfeOS\Daily\world-clocks.json` (new).
+- Events: `%APPDATA%\LyfeOS\Daily\calendar\events\<UID>.ics`.
+- Reminder receipts: `%APPDATA%\LyfeOS\Daily\calendar-reminders.json`.
+- Notes: `%USERPROFILE%\Documents\LyfeOS Notes\Sticky Notes`, including `.trash` and Notepad vault compatibility.
 
-Clock state remains `%APPDATA%\LyfeOS\Daily\clock.json`, with atomic writes, absolute deadlines, one-shot timers/alarms, one stopwatch, and Notifications-core delivery. Desktop toasts are not scheduled: nothing fires while Daily is closed, and overdue unfinished items are submitted on the next launch. Delivery is at least once, so a crash between toast acceptance and the state save can duplicate an item.
+## 2. Calculator
 
-Sticky notes remain UTF-8 Markdown in `%USERPROFILE%\Documents\LyfeOS Notes\Sticky Notes`, with atomic writes, path/symlink protection, and recoverable hidden `.trash`. The real Notepad `Vault` compatibility test remains in the suite.
+`calculator_session.rs` owns expression input, Standard/Scientific mode, session memory, sign toggle, backspace/clear, evaluation, recall, and a 32-entry session history. The evaluator retains exact `rust_decimal` Standard arithmetic and approximate Scientific functions in radians. Percent is postfix division by 100, not contextual percent-of-left-operand.
 
-## 3. Calendar event model and plain files
+The evaluator also retains offline length, mass, temperature, time, data, speed, and volume conversions; currency conversion remains unavailable. Typed `convert <category> <value> <from> <to>` commands use the same session and history as keypad expressions.
 
-Each event is one UTF-8 `.ics` file under:
+The Win32 front-end has a five-column keypad, 25 Standard keys and ten Scientific keys. Keys are 52 px at 96 DPI and never below 48 px. The display uses a 28 px font. Owner-draw buttons use `BS_OWNERDRAW` and `WM_DRAWITEM`, `UiTheme` surface/border colors, an 8 px radius, accent fill for `=`, and a scaled focus ring of at least 2 px. The mode button carries the rose shiori, positioned by `shiori_layout` so it never covers the label. Keyboard input calls the same session methods as button input. History is session-only; memory is session-only.
 
-```text
-%APPDATA%\LyfeOS\Daily\calendar\events\<UID>.ics
-```
+## 3. Clock
 
-There is no event database. Users can back up, inspect, or edit these files directly. `Calendar::open` and Launcher's today provider do not create folders. New events use atomic no-clobber publication; replacements and exports use temporary-file `sync_all` plus atomic replacement. Reminder receipts are separate at `%APPDATA%\LyfeOS\Daily\calendar-reminders.json`.
+Existing absolute-deadline timers, one stopwatch, and one-shot alarms are unchanged. `world_clock.rs` adds a strict, bounded JSON store with at most 16 IANA zones. Defaults are UTC, Asia/Tokyo, and America/New_York. Zone offsets come from `chrono-tz`; no network time service is used.
 
-```rust
-Event {
-    uid, summary, description, location,
-    start: EventTime::Local(NaiveDateTime, Tz) | EventTime::Utc(DateTime<Utc>),
-    end: EventTime,
-    recurrence: Once | Repeating { frequency, rule },
-    reminder_minutes: Option<u32>,
-}
-```
+The window exposes quick actions and the full command syntax. Status is the default active view; choosing World clocks moves the non-overlapping shiori to that view. It refreshes functional status once per second only while open. `Daily::tick_clock` delivers only timers/alarms through `notifications-core`; it does not tick calendar reminders. Nothing fires while Clock is closed. Overdue unfinished items are submitted on the next launch, and the existing crash-window duplicate limitation remains.
 
-Defaults and bounds:
+## 4. Notes
 
-| Area | Default / limit |
-|---|---|
-| Event times | Timed events only; start/end must both be local in one IANA zone or both UTC. Floating and all-day values are errors. |
-| Duration | Positive, maximum 31 days. |
-| Reminder | Off for newly created events; 1 minute to 7 days before start when enabled. |
-| Files | Maximum 256 events, 1 MiB per ICS input/file, 8192 bytes per physical line. |
-| Views | Day, 7-day week, and 28–31-day month agenda views in the existing thin shell; no graphical grid yet. |
-| Expansion | Maximum 450-day query range, 10,000 recurrence steps per event, and 4,096 returned occurrences. Exceeding a bound is an explicit error. |
-| Today results | Events overlapping the viewer's local date plus alarms starting that date, sorted by instant and capped at 64. |
+The manager creates, lists, opens, and moves notes to `.trash`. Each note opens an independent small editor window with Save and a default-off **Always on top** checkbox. The choice is per window and not persisted. A process-local registry prevents two windows editing the same file simultaneously; atomic no-clobber creation and atomic saves remain in core.
 
-UIDs are restricted to 128 ASCII letters/digits/`-_.@`, which makes filenames safe. Summaries, descriptions, locations, invalid UTF-8, symlinks, duplicate UIDs, and corrupt reminder state are validated explicitly.
+Files stay plain UTF-8 Markdown in the existing Notepad-compatible vault. No note content is sent to Launcher recents, cloud, telemetry, or a database.
 
-## 4. Time zones, DST, and recurrence
+## 5. Calendar
 
-Local event times require an IANA `TZID`; UTC values use `Z`. `chrono-tz` supplies the IANA rules and `iana-time-zone` detects the current user zone. Custom `VTIMEZONE` definitions are skipped, not executed or treated as a new zone; a non-IANA zone is rejected.
+The existing event model, plain one-file-per-event ICS store, strict ICS subset, recurrence/DST rules, and month/week/day text agendas are unchanged. There is no graphical month grid and no event database. Today, Week, and Month are exclusive active views, with the shiori moving between their owner-draw buttons.
 
-- **Ambiguous fall-back time:** choose the earlier instant deterministically.
-- **Nonexistent spring-forward time:** return an error naming the local time and zone. Daily does not silently normalize it to 03:00 or skip it.
-- **Recurrence:** candidates are generated in the event's local/UTC timescale and each candidate start/end is resolved separately. A daily 01:30 event therefore stays at 01:30 while its UTC offset changes.
-- **Viewer grouping:** resolved instants are converted into the viewer's zone before day/month/week grouping. A Tokyo morning event can correctly appear on the previous date in New York.
-- **Daily/weekly:** `INTERVAL`, `COUNT`, `UNTIL`, and weekly `BYDAY` are supported. Weeks start Monday; an empty weekly `BYDAY` uses DTSTART's weekday.
-- **Monthly:** the original day is clamped to the target month's last day, so January 31 can produce February 28 and March 31.
-- **Yearly:** invalid dates are skipped, so February 29 occurs only in leap years.
-- **RFC limit:** `COUNT` and `UNTIL` cannot be combined. Unsupported `RRULE` parts such as `BYMONTH` are errors.
+`Daily::tick_calendar` delivers only event reminders, at most once per minute while Calendar runs. Clock alarms and calendar reminders therefore have independent owners. Nothing fires while Calendar is closed; failed deliveries remain pending and the existing crash-window duplicate limitation remains.
 
-Expansion is bounded and includes occurrences before the query when applying `COUNT`. Old or pathological recurrence that reaches the step/result limit fails explicitly rather than returning a partial view.
+## 6. Shared native look
 
-## 5. ICS import and export
+`design_tokens::ui::UiTheme` supplies all color roles and `Metrics` supplies DPI-scaled values. The opt-in Win32 helper reads high contrast and the per-user `AppsUseLightTheme` value read-only, defaulting to dark when unknown. It provides themed brushes, Yu Gothic UI fonts, owner-draw drawing with the upstream rose shiori/non-overlap layout for active views, and original geometric Calculator/Clock/Notes/Calendar icons generated in memory.
 
-The strict codec supports folded lines, UTF-8 text escapes, `UID`, `DTSTAMP`, `DTSTART`, `DTEND`, `SUMMARY`, `DESCRIPTION`, `LOCATION`, `RRULE`, and display `VALARM` with a negative whole-minute `TRIGGER`. Export writes one `VCALENDAR`; each stored event file contains one event in a calendar wrapper.
+All surfaces are solid. There is no glass, blur, transparency effect, gradient, shader, decorative animation, third-party icon asset, or binary in Git. Theme changes invalidate and repaint existing windows. Physical Narrator, focus, high-contrast, and 100%/200% DPI checks remain owner steps.
 
-`VTIMEZONE` blocks are accepted and skipped. Metadata including `DTSTAMP`, `CREATED`, `LAST-MODIFIED`, `SEQUENCE`, `STATUS`, `TRANSP`, `CATEGORIES`, and `COLOR` is accepted but intentionally not preserved on re-export. Unsupported components, properties, all-day values, floating times, non-display alarms, non-IANA zones, and recurrence parts fail explicitly. Import validates the complete input before writing, but an I/O failure during the subsequent per-file writes can leave a partially imported batch; the error is returned and no success is claimed. Export is atomic.
+## 7. Launcher compatibility
 
-## 6. Reminders
+Launcher now imports `daily_core` while keeping its existing `ActionBackend` and `TodayProvider` boundaries:
 
-`Calendar::tick` expands occurrences around the current instant and submits due event reminders to the existing `notifications-core` `Notifier` as source `daily`, severity `Warning`, with occurrence-specific deduplication keys. Shared quiet-hours, gaming, rate-limit, history, and Windows Do Not Disturb policy applies.
+- Inline calc answers still use the shared evaluator and perform no file write.
+- `timer ...` still writes the same `clock.json`, then opens Setup `clock\launch.exe`. The running-window guard checks both `LyfeOS.Clock.Window` and the legacy `LyfeOSDailyWindow` during upgrades; it is not a cross-process lock.
+- `note ...` still creates the same plain Markdown file and returns an inline result without requiring a Setup target or storing note text in recents.
+- Today events open Setup `calendar\launch.exe`; today alarms open Setup `clock\launch.exe`. Missing apps are omitted independently. Corrupt shared data retains the visible error fallback.
+- Launcher delivers no timer, alarm, or calendar reminder itself.
 
-- The app checks reminders at most once per minute, not on every one-second clock tick.
-- Successful or policy-handled receipts persist by event UID, occurrence start, and reminder offset. Failed backend delivery remains pending for retry.
-- Overdue reminders for events still in progress fire on the next launch. Reminders for events already ended are marked handled without a toast.
-- There is no autostart or background service, so no reminder fires while Daily is closed.
-- As with clock alarms, a crash after notification acceptance but before the receipt save can duplicate a reminder.
+## 8. Safety, reversibility, and dependencies
 
-## 7. Launcher today results
+Rust only; no cloud, telemetry, admin feature, autostart, service, default-app change, or new network provider. Rollback is to close the four apps, remove their per-user Setup components, and optionally restore the backed-up data files. Removing the new apps does not delete existing Daily data.
 
-`apps/launcher/src/today.rs` defines:
+No new third-party package family is introduced. The apps reuse the existing exact `windows-sys` 0.61.2 (MIT OR Apache-2.0, https://github.com/microsoft/windows-rs) and the existing `daily-core` dependency graph. New first-party app manifests declare MIT OR Apache-2.0 and include both license texts. Exact versions, upstream revisions, target-specific packages, inactive lock entries, and reproduction commands are recorded in each app's `SBOM.md`, `apps/daily-core/SBOM.md`, `apps/launcher/SBOM.md`, and `docs/THIRD_PARTY.md`. No advisory-scan pass is claimed.
 
-```rust
-pub trait TodayProvider {
-    fn today(&mut self) -> Vec<Item>;
-}
-```
+## 9. Verification and owner steps
 
-`DailyTodayProvider`, behind Launcher's default `daily-adapter` feature, calls `daily::today::today` read-only and maps entries to `ItemKind::CalendarEvent` and `ItemKind::Alarm`. Items appear first on the empty-query home grid and participate in typed fuzzy ranking with a small today boost. Existing recents and result limits still apply. If Daily is not installed, the adapter returns no items. If calendar/clock state is corrupt, it returns a visible `Daily unavailable` item instead of breaking app search.
+Linux checks cover formatting, Clippy with warnings denied, core/app/Launcher tests, and Setup fragment validation. Current suites include 52 `daily-core` tests, 20 Launcher tests (19 with no default features), one CLI integration test per new app, 30 design-token tests, and 37 Setup tests. MSVC commands are compile/lint checks only. The full design-token crate retains its documented pre-existing `TokenSet::from_str` Clippy lint and formatting differences in four untouched files; the changed token files are rustfmt-clean, and MSVC Clippy passes when only that legacy lint is allowed.
 
-Activation keeps Launcher's existing safety model: `ShellExecuteW("open", <Daily stable launch.exe>, no parameters)`. It does not open an `.ics` file, pass event data, or execute a command. A result opens Daily generally, not a specific event route. Launcher does not deliver reminders; Daily must run for that.
+Manual PC procedures are separated per app:
 
-## 8. Win32 and visual design
+- [Calculator OWNER-TEST](../calculator/OWNER-TEST.md)
+- [Clock OWNER-TEST](../clock/OWNER-TEST.md)
+- [Notes OWNER-TEST](../notes/OWNER-TEST.md)
+- [Calendar OWNER-TEST](../calendar/OWNER-TEST.md)
+- [Shared/Launcher OWNER-TEST](OWNER-TEST.md)
 
-Daily retains solid design-token surfaces, standard input controls, per-monitor DPI layout, and no glass, blur, shader, or continuous animation. Calculator, Clock, Calendar, Notes, and Run use `BS_OWNERDRAW`/`WM_DRAWITEM` with `UiTheme::dark()`: raised surface fill, 8 px radius, border colour, accent Run fill/text, a shiori on the active mode, and a 2 px focus ring at 96 DPI, scaled with `Metrics`. Daily intentionally remains dark when Windows high contrast is enabled; that mismatch requires owner review. A Calendar button exposes today/month/week agenda commands in the output pane. Launcher adds original calendar and alarm icons to its existing solid icon set; both result types also have text labels and kind labels.
-
-Not implemented or verified: a graphical month grid, event editing form, toast activation, Narrator announcements, IME behavior, focus appearance, 100/200% DPI inspection, high-contrast transitions, reduced-motion inspection, screenshots, and measured CPU/working set. These remain owner-test items.
-
-## 9. Safety, reversibility, and dependencies
-
-Daily and Launcher use per-user files only. No network, cloud, telemetry, Python, elevation, service, autostart, shell replacement, security-setting, or default-app changes were added. Setup must separately and reversibly register `LyfeOS.Notifications` before toast testing. Rollback is to close the apps, remove their per-user modules, and optionally remove Daily/Launcher data after backing up the plain ICS/Markdown files.
-
-New direct time dependencies are `chrono` 0.4.46, `chrono-tz` 0.10.4, and `iana-time-zone` 0.1.65, all MIT OR Apache-2.0. Launcher's Daily adapter is optional; `--no-default-features` builds pass on Linux and MSVC. Exact source revisions and activated graphs are recorded in [Daily SBOM](../../apps/daily/SBOM.md), [Launcher SBOM](../../apps/launcher/SBOM.md), and [THIRD_PARTY](../THIRD_PARTY.md). `cargo-deny` and `cargo-audit` were unavailable; no advisory-scan pass is claimed.
-
-## 10. Verification
-
-Commands run on Linux x86_64 with Rust 1.100.1:
-
-```sh
-cd apps/daily
-cargo fmt -p daily -- --check
-cargo clippy --locked --all-targets --all-features -- -D warnings
-cargo test --locked --all-targets --all-features
-cargo check --locked --all-targets --all-features --target x86_64-pc-windows-msvc
-cargo clippy --locked --all-targets --all-features --target x86_64-pc-windows-msvc -- -D warnings
-
-cd ../launcher
-cargo fmt -p launcher -- --check
-cargo clippy --locked --all-targets --all-features -- -D warnings
-cargo test --locked --all-targets --all-features
-cargo check --locked --all-targets --all-features --target x86_64-pc-windows-msvc
-cargo clippy --locked --all-targets --all-features --target x86_64-pc-windows-msvc -- -D warnings
-cargo check --locked --all-targets --no-default-features
-cargo check --locked --all-targets --no-default-features --target x86_64-pc-windows-msvc
-```
-
-Results: **46 Daily tests passed** (7 app, 10 calculator, 11 calendar, 8 clock, 7 notes, 3 today) and **12 Launcher tests passed**. Tests cover exact calculator precision, alarm persistence, Notepad compatibility, ICS round trips and all-or-nothing capacity validation, month/week views, IANA-zone date boundaries, spring-forward gaps, fall-back ambiguity, daily/weekly/monthly/yearly recurrence, reminder retry/persistence, Launcher trait ranking, real Daily adapter mapping, and visible error fallback. **The MSVC commands are compile/lint checks only; nothing ran on Windows.**
+**Nothing ran on Windows. No Windows binary was linked or executed during development.**

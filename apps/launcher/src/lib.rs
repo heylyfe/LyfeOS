@@ -24,7 +24,7 @@ pub use search::SearchProvider;
 pub use search::SearchServiceAdapter;
 pub use today::TodayProvider;
 
-use ::daily::clock::ClockNow;
+use ::daily_core::clock::ClockNow;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -138,18 +138,18 @@ impl<P: SearchProvider> Launcher<P> {
             LaunchTarget::OpenPath(path) => Ok(Activation::OpenPath(path.clone())),
             LaunchTarget::Inline => Ok(Activation::None),
             LaunchTarget::Timer { label, duration_ms } => {
-                let daily = catalog::installed_apps(&self.install_root)
+                let clock = catalog::installed_apps(&self.install_root)
                     .into_iter()
-                    .find(|item| item.id == "lyfeos:daily")
+                    .find(|item| item.id == "lyfeos:clock")
                     .ok_or_else(|| {
-                        "Daily is not installed; no timer was created. Install Daily through Setup"
+                        "Clock is not installed; no timer was created. Install Clock through Setup"
                             .to_string()
                     })?;
-                let path = daily
+                let path = clock
                     .target
                     .path()
                     .map(std::path::Path::to_path_buf)
-                    .ok_or_else(|| "Daily has no stable launch.exe target".to_string())?;
+                    .ok_or_else(|| "Clock has no stable launch.exe target".to_string())?;
                 self.actions.start_timer(label, *duration_ms, now)?;
                 Ok(Activation::OpenDaily(path))
             }
@@ -162,7 +162,7 @@ impl<P: SearchProvider> Launcher<P> {
                     } else {
                         response
                     },
-                    "Daily · sticky note created",
+                    "Notes · sticky note created",
                     ItemKind::Note,
                 )]))
             }

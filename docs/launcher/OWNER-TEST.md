@@ -1,5 +1,5 @@
 # Launcher owner test (Windows 11 PC)
-**STATUS: NOT RUN. Nothing in this document has been tried on Windows.** The Linux headless tests and MSVC-target compile/lint checks do not prove the Win32 overlay, global hotkey, focus behavior, Search or Daily today adapters, Setup discovery, accessibility, DPI, Daily integration, toast delivery, Screenshot hosting, JARVIS confirmation, or activation works on a physical PC.
+**STATUS: NOT RUN. Nothing in this document has been tried on Windows.** The Linux headless tests and MSVC-target compile/lint checks do not prove the Win32 overlay, global hotkey, focus behavior, Search or shared today adapters, Setup discovery, accessibility, DPI, Calculator/Clock/Notes/Calendar integration, toast delivery, Screenshot hosting, JARVIS confirmation, or activation works on a physical PC.
 
 Run these steps only with the owner's explicit permission, on the owner's PC or a genuinely isolated Windows test session, signed in as a normal user. No step needs administrator rights. Do not run GUI automation on the active desktop without separate permission. Estimated time: 60–90 minutes, excluding build time and optional timer waits. Optional JARVIS launch testing needs separate explicit approval.
 
@@ -7,8 +7,8 @@ Record the Windows build, PC hardware, Launcher commit, and the step number plus
 
 ## Before starting
 
-1. Close Launcher, Daily, Screenshot, and any JARVIS test instances. Pressing the test hotkey should not interfere with an important window. Do not change IME, notification, or other app settings.
-2. Back up Launcher's real config/recents and Daily's real clock. Keep the backup path; cleanup uses it. Run this in PowerShell and record the printed path:
+1. Close Launcher, Calculator, Clock, Notes, Calendar, the legacy combined Daily app, Screenshot, and any JARVIS test instances. Pressing the test hotkey should not interfere with an important window. Do not change IME, notification, or other app settings.
+2. Back up Launcher's real config/recents and Clock's real clock. Keep the backup path; cleanup uses it. Run this in PowerShell and record the printed path:
 
    ```powershell
    $backup = "$env:USERPROFILE\Desktop\LyfeOS Launcher backup $(Get-Date -Format yyyyMMdd-HHmmss)"
@@ -16,12 +16,12 @@ Record the Windows build, PC hardware, Launcher commit, and the step number plus
    if (Test-Path "$env:APPDATA\LyfeOS\Launcher") {
        Copy-Item "$env:APPDATA\LyfeOS\Launcher" "$backup\Launcher" -Recurse
    }
-   $dailyClock = "$env:APPDATA\LyfeOS\Daily\clock.json"
-   if (Test-Path $dailyClock) { Copy-Item $dailyClock "$backup\clock.json" }
+   $clockFile = "$env:APPDATA\LyfeOS\Daily\clock.json"
+   if (Test-Path $clockFile) { Copy-Item $clockFile "$backup\clock.json" }
    $backup
    ```
 
-   Keep Daily closed while its clock is backed up or restored. Do not delete or restore the real clock while Daily is running.
+   Keep Clock and the legacy Daily app closed while the clock is backed up or restored. Do not delete or restore the real clock while either app is running.
 3. Create a disposable document/JARVIS root and test file:
 
    ```powershell
@@ -30,13 +30,13 @@ Record the Windows build, PC hardware, Launcher commit, and the step number plus
    Set-Content "$testRoot\launcherowner.txt" "Launcher owner test"
    ```
 
-4. Confirm Daily and Screenshot were installed through Setup if those tests will be run. Daily timer/note actions also need Setup's existing per-user `LyfeOS.Notifications` AUMID registration. Do not add registry entries manually. If registration is absent, record the action initialization error and mark the affected steps blocked rather than failed or passed.
+4. Confirm Clock, Notes, Calendar, and Screenshot were installed through Setup if those tests will be run. Timer actions also need Setup's existing per-user `LyfeOS.Notifications` AUMID registration. Do not add registry entries manually. If registration is absent, record the action initialization error and mark the affected steps blocked rather than failed or passed.
 5. Build from the PR checkout. This owner-run build is separate from the agent's compile-only check:
 
    ```powershell
    cargo build --locked --release --manifest-path apps/launcher/Cargo.toml
    $launcher = (Resolve-Path "apps/launcher/target/release/launcher.exe").Path
-   $daily = "$env:LOCALAPPDATA\Programs\LyfeOS\daily\launch.exe"
+   $clock = "$env:LOCALAPPDATA\Programs\LyfeOS\clock\launch.exe"
    $screenshot = "$env:LOCALAPPDATA\Programs\LyfeOS\screenshot\launch.exe"
    ```
 
@@ -124,26 +124,26 @@ Record the Windows build, PC hardware, Launcher commit, and the step number plus
 2. Press Enter on an answer.
    - Expected: nothing else opens and the answer remains available. Clear the query and confirm no Calculator quick action appears in recents.
 
-### C2. Daily note
+### C2. Notes quick action
 
 1. Enter `note LyfeOS Launcher owner test 7d8702` and press Enter.
-   - Expected: one inline result reports Daily's created relative filename. Record that filename exactly; it may have a numeric suffix if a collision was correctly avoided.
+   - Expected: one inline result reports the created relative filename. Record that filename exactly; it may have a numeric suffix if a collision was correctly avoided.
 2. Verify the file exists under `%USERPROFILE%\Documents\LyfeOS Notes\Sticky Notes` and contains only the entered note text. Do not choose an existing real note.
 3. Inspect `%APPDATA%\LyfeOS\Launcher\recents.json` if present.
    - Expected: no `action:` entry and no copy of the note prompt/text. The intentional note file itself is not a recent-history leak.
 4. Leave the note in place until cleanup so the exact created file can be removed safely.
 
-### C3. Daily timer and running-window guard
+### C3. Clock timer and running-window guard
 
-1. If Daily is installed, start it with `& $daily` and leave its window open. In Launcher enter `timer 2m launcher-owner-open-7d8702` and press Enter.
-   - Expected: an error says to close Daily and explicitly says no timer was created. Verify the unique label is absent from `%APPDATA%\LyfeOS\Daily\clock.json`. If the timer was created, stop the test and record the data-safety failure.
-2. Close Daily completely and confirm its window/process is gone. Do not reopen it until the next step finishes. Enter `timer 2m launcher-owner-7d8702` and press Enter.
-   - Expected: Daily opens through its stable Setup launcher and shows the new timer with the same absolute deadline. The label/deadline is in Daily's clock, not Launcher recents.
-3. If Daily instead reports an open failure after the save, expected behavior is a warning that the timer **was already created**. Do not enter the timer again. Record the exact error and open Daily manually once to verify the saved timer.
-4. Close and reopen Daily before the deadline.
+1. If Clock is installed, start it with `& $clock` and leave its window open. In Launcher enter `timer 2m launcher-owner-open-7d8702` and press Enter.
+   - Expected: an error says to close Clock and explicitly says no timer was created. Verify the unique label is absent from `%APPDATA%\LyfeOS\Daily\clock.json`. If the timer was created, stop the test and record the data-safety failure.
+2. Close Clock completely and confirm its window/process is gone. Do not reopen it until the next step finishes. Enter `timer 2m launcher-owner-7d8702` and press Enter.
+   - Expected: Clock opens through its stable Setup launcher and shows the new timer with the same absolute deadline. The label/deadline is in Clock's clock file, not Launcher recents.
+3. If Clock instead reports an open failure after the save, expected behavior is a warning that the timer **was already created**. Do not enter the timer again. Record the exact error and open Clock manually once to verify the saved timer.
+4. Close and reopen Clock before the deadline.
    - Expected: the same timer/id/deadline remains; it does not restart from two minutes.
-5. Leave Daily open until the deadline if the owner agreed to the wait.
-   - Expected: at most one timer completion notification, subject to Windows/Daily quiet-hour policy, and one completed status. Record actual toast behavior, including silence; no delivery success is currently claimed. If Daily is closed, no timer can fire.
+5. Leave Clock open until the deadline if the owner agreed to the wait.
+   - Expected: at most one timer completion notification, subject to Windows/Clock quiet-hour policy, and one completed status. Record actual toast behavior, including silence; no delivery success is currently claimed. If Clock is closed, no timer can fire.
 
 ### C4. Screenshot
 
@@ -207,16 +207,16 @@ Record the Windows build, PC hardware, Launcher commit, and the step number plus
 4. Turn Windows animation effects off only if the owner already intended to change that setting; otherwise skip it.
    - Expected: behavior is unchanged because Launcher has no animation.
 5. Leave Launcher hidden for 60 seconds while watching Task Manager.
-   - Expected: no visible window, recurring rendering, or query activity. Daily may have its own legitimate one-second tick while open; measure the processes separately. Record CPU and working-set observations as measurements, not estimates.
+   - Expected: no visible window, recurring rendering, or query activity. Clock may have its own legitimate one-second tick while open; measure the processes separately. Record CPU and working-set observations as measurements, not estimates.
 6. If the owner wants performance evidence, measure cold open and input-to-paint over at least 20 repeated runs on the named PC, including variance and working set. Do not compare these numbers with another PC or claim a gaming/anti-cheat result.
 
-## Part E: Daily today results
+## Part F: shared today results
 
-Follow [Daily OWNER-TEST section 13](../daily/OWNER-TEST.md#13-launcher-today-results) with dedicated test data. It covers current-zone events and alarms, empty-query and typed ranking, safe activation through Daily's stable `launch.exe`, corrupt-data fallback, read-only behavior while Daily is closed, keyboard/Narrator names, DPI, and high contrast. Launcher must not deliver reminders or open an ICS file. Record actual titles, subtitles, activation behavior, and failures here; an unrun step remains **not verified**.
+Follow the Launcher steps in [the shared owner test](../daily/OWNER-TEST.md#launcher-quick-actions) with dedicated test data. They cover current-zone events and alarms, empty-query and typed ranking, separate Calendar/Clock activation, corrupt-data fallback, read-only behavior while those apps are closed, keyboard/Narrator names, DPI, and high contrast. Launcher must not deliver reminders or open an ICS file. Record actual titles, subtitles, activation behavior, and failures here; an unrun step remains **not verified**.
 
 ## Cleanup and rollback
 
-1. Press Ctrl+Q or Alt+F4 and confirm `launcher.exe` is no longer running. Close Daily before restoring its clock. Close any apps opened by the tests.
+1. Press Ctrl+Q or Alt+F4 and confirm `launcher.exe` is no longer running. Close Clock and the legacy Daily app before restoring the clock. Close any apps opened by the tests.
 2. Run `& $launcher --clear-recents` if a recent-history test remains.
 3. Delete the disposable document/JARVIS root and confirm the Setup fixture under `launcher-owner-test` is gone:
 
@@ -235,9 +235,9 @@ Follow [Daily OWNER-TEST section 13](../daily/OWNER-TEST.md#13-launcher-today-re
    }
    ```
 
-5. Restore Daily's real clock only while Daily is closed:
+5. Restore Clock's real clock only while Clock is closed:
    - If `$backup\clock.json` exists, copy it back to `%APPDATA%\LyfeOS\Daily\clock.json` and verify the test labels are gone.
-   - If no backup existed, open Daily and cancel only the test timer by its reported id; verify both unique test labels are gone. Do not delete the whole clock file or other real timers.
+   - If no backup existed, open Clock and cancel only the test timer by its reported id; verify both unique test labels are gone. Do not delete the whole clock file or other real timers.
 6. Restore the backed-up Launcher config/recents, or remove the test `%APPDATA%\LyfeOS\Launcher\config.json` and `recents.json`. Confirm JARVIS write/launch are off and roots empty in the restored/active config.
 7. Press the tested hotkeys. Expected: nothing from the test Launcher opens. Start, taskbar, Snap, default apps, notification settings, and other Windows settings should be unchanged throughout.
 8. Remove the owner-built executable using the normal per-user module cleanup. No Launcher shell or registry rollback is required; Setup owns any app/AUMID registration and its own rollback.
@@ -258,7 +258,7 @@ Note filename and cleanup confirmed:
 Timer guard/persistence/toast behavior:
 Screenshot behavior:
 JARVIS default-deny/write/launch steps and approval scope:
-Daily clock backup/restore confirmed:
+Clock backup/restore confirmed:
 Measured timings/memory (with sample count):
 Cleanup confirmed:
 ```

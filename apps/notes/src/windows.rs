@@ -1,0 +1,595 @@
+#![allow(unsafe_code)]
+
+use daily_core::app::Config;
+use daily_core::notes::{Note, Notes};
+use design_tokens::ui::win32::{self, AppClass, Brushes, IconKind};
+use design_tokens::ui::Metrics;
+use std::collections::BTreeSet;
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+use windows_sys::Win32::Foundation as foundation;
+use windows_sys::Win32::Graphics::Gdi as gdi;
+use windows_sys::Win32::UI::Controls as controls;
+use windows_sys::Win32::UI::HiDpi as hidpi;
+use windows_sys::Win32::UI::WindowsAndMessaging as ui;
+
+const IDC_LIST: i32 = 100;
+const IDC_TITLE: i32 = 101;
+const IDC_NEW: i32 = 102;
+const IDC_OPEN: i32 = 103;
+const IDC_DELETE: i32 = 104;
+const IDC_MANAGER_DISPLAY: i32 = 105;
+const IDC_EDITOR: i32 = 300;
+const IDC_SAVE: i32 = 301;
+const IDC_TOPMOST: i32 = 302;
+const IDC_NOTE_DISPLAY: i32 = 303;
+const IDC_NOTE_STATUS: i32 = 304;
+const GWLP_USERDATA: i32 = -21;
+
+static OPEN_NOTES: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+static WINDOW_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+struct OpenRegistration(String);
+
+impl OpenRegistration {
+    fn new(path: String) -> Option<Self> {
+        let mut open = OPEN_NOTES.lock().unwrap_or_else(|error| error.into_inner());
+        if open.insert(path.clone()) {
+            Some(Self(path))
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for OpenRegistration {
+    fn drop(&mut self) {
+        OPEN_NOTES
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&self.0);
+    }
+}
+
+struct Common {
+    brushes: Brushes,
+    font: gdi::HFONT,
+    title_font: gdi::HFONT,
+}
+
+impl Common {
+    fn new(hwnd: foundation::HWND) -> Option<Self> {
+        let dpi = unsafe { hidpi::GetDpiForWindow(hwnd) }.max(96);
+        let metrics = Metrics::standard();
+        let font = win32::create_font(dpi, metrics.font_body, false);
+        let title_font = win32::create_font(dpi, metrics.font_title, true);
+        if font.is_null() || title_font.is_null() {
+            unsafe {
+                gdi::DeleteObject(font);
+                gdi::DeleteObject(title_font);
+            }
+            return None;
+        }
+        Some(Self {
+            brushes: Brushes::new(),
+            font,
+            title_font,
+        })
+    }
+}
+
+impl Drop for Common {
+    fn drop(&mut self) {
+        unsafe {
+            gdi::DeleteObject(self.font);
+            gdi::DeleteObject(self.title_font);
+        }
+    }
+}
+
+struct ManagerState {
+    class: *const AppClass,
+    notes: Notes,
+    items: Vec<Note>,
+    display: foundation::HWND,
+    title: foundation::HWND,
+    list: foundation::HWND,
+    new: foundation::HWND,
+    open: foundation::HWND,
+    delete: foundation::HWND,
+    common: Common,
+    notice: String,
+}
+
+struct NoteState {
+    path: String,
+    notes: Notes,
+    display: foundation::HWND,
+    editor: foundation::HWND,
+    save: foundation::HWND,
+    topmost: foundation::HWND,
+    status: foundation::HWND,
+    common: Common,
+    notice: String,
+    _registration: OpenRegistration,
+}
+
+enum State {
+    Manager(ManagerState),
+    Note(NoteState),
+}
+
+impl State {
+    fn common(&self) -> &Common {
+        match self {
+            Self::Manager(state) => &state.common,
+            Self::Note(state) => &state.common,
+        }
+    }
+
+    fn common_mut(&mut self) -> &mut Common {
+        match self {
+            Self::Manager(state) => &mut state.common,
+            Self::Note(state) => &mut state.common,
+        }
+    }
+}
+
+enum CreateKind {
+    Manager,
+    Note(String),
+}
+
+struct CreateParams {
+    class: *const AppClass,
+    kind: CreateKind,
+}
+
+impl ManagerState {
+    fn create(hwnd: foundation::HWND, class: *const AppClass) -> Option<Box<Self>> {
+        let common = Common::new(hwnd)?;
+        let notes = Notes::new(Config::for_user().notes_root);
+        let mut state = Box::new(Self {
+            class,
+            notes,
+            items: Vec::new(),
+            display: win32::static_control(hwnd, IDC_MANAGER_DISPLAY, "Sticky Notes", 0, 0, 1, 1),
+            title: win32::edit(hwnd, IDC_TITLE, "", 0, 0, 1, 1, false, false),
+            list: win32::listbox(hwnd, IDC_LIST, 0, 0, 1, 1),
+            new: win32::button(hwnd, IDC_NEW, "New note", 0, 0, 1, 1),
+            open: win32::button(hwnd, IDC_OPEN, "Open", 0, 0, 1, 1),
+            delete: win32::button(hwnd, IDC_DELETE, "Move to trash", 0, 0, 1, 1),
+            common,
+            notice: "Sticky Notes".into(),
+        });
+        if state.display.is_null()
+            || state.title.is_null()
+            || state.list.is_null()
+            || state.new.is_null()
+            || state.open.is_null()
+            || state.delete.is_null()
+        {
+            return None;
+        }
+        for control in [
+            state.display,
+            state.title,
+            state.list,
+            state.new,
+            state.open,
+            state.delete,
+        ] {
+            win32::set_font(control, state.common.font);
+        }
+        win32::set_font(state.display, state.common.title_font);
+        state.refresh_list();
+        Some(state)
+    }
+
+    fn refresh_list(&mut self) {
+        match self.notes.list() {
+            Ok(items) => self.items = items,
+            Err(error) => {
+                self.notice = error.to_string();
+                self.items.clear();
+            }
+        }
+        unsafe {
+            ui::SendMessageW(self.list, ui::LB_RESETCONTENT, 0, 0);
+            for note in &self.items {
+                let path = win32::wide(&note.path);
+                ui::SendMessageW(self.list, ui::LB_ADDSTRING, 0, path.as_ptr() as isize);
+            }
+        }
+        win32::set_text(self.display, &self.notice);
+    }
+
+    fn selected_path(&self) -> Option<String> {
+        let index = unsafe { ui::SendMessageW(self.list, ui::LB_GETCURSEL, 0, 0) };
+        if index < 0 {
+            return None;
+        }
+        self.items.get(index as usize).map(|note| note.path.clone())
+    }
+
+    fn create_note(&mut self) {
+        let title = win32::window_text(self.title);
+        match self.notes.create(&title, "") {
+            Ok(note) => {
+                self.notice = format!("created {}", note.path);
+                win32::set_text(self.title, "");
+                self.refresh_list();
+                open_note(self, &note.path);
+            }
+            Err(error) => {
+                self.notice = error.to_string();
+                win32::set_text(self.display, &self.notice);
+            }
+        }
+    }
+
+    fn open_selected(&mut self) {
+        if let Some(path) = self.selected_path() {
+            open_note(self, &path);
+        } else {
+            self.notice = "Select a note first.".into();
+            win32::set_text(self.display, &self.notice);
+        }
+    }
+
+    fn delete_selected(&mut self) {
+        let Some(path) = self.selected_path() else {
+            self.notice = "Select a note first.".into();
+            win32::set_text(self.display, &self.notice);
+            return;
+        };
+        match self.notes.delete(&path) {
+            Ok(trash) => {
+                self.notice = format!("moved {path} to {}", trash.display());
+                self.refresh_list();
+            }
+            Err(error) => {
+                self.notice = error.to_string();
+                win32::set_text(self.display, &self.notice);
+            }
+        }
+    }
+}
+
+impl NoteState {
+    fn create(hwnd: foundation::HWND, path: String) -> Option<Box<Self>> {
+        let notes = Notes::new(Config::for_user().notes_root);
+        let note = notes.open(&path).ok()?;
+        let registration = OpenRegistration::new(note.path.clone())?;
+        let common = Common::new(hwnd)?;
+        let state = Box::new(Self {
+            path: note.path.clone(),
+            notes,
+            display: win32::static_control(hwnd, IDC_NOTE_DISPLAY, &note.title, 0, 0, 1, 1),
+            editor: win32::edit(hwnd, IDC_EDITOR, &note.markdown, 0, 0, 1, 1, true, false),
+            save: win32::button(hwnd, IDC_SAVE, "Save", 0, 0, 1, 1),
+            topmost: win32::checkbox(hwnd, IDC_TOPMOST, "Always on top", 0, 0, 1, 1),
+            status: win32::static_control(hwnd, IDC_NOTE_STATUS, &note.path, 0, 0, 1, 1),
+            common,
+            notice: String::new(),
+            _registration: registration,
+        });
+        if state.display.is_null()
+            || state.editor.is_null()
+            || state.save.is_null()
+            || state.topmost.is_null()
+            || state.status.is_null()
+        {
+            return None;
+        }
+        for control in [
+            state.display,
+            state.editor,
+            state.save,
+            state.topmost,
+            state.status,
+        ] {
+            win32::set_font(control, state.common.font);
+        }
+        win32::set_font(state.display, state.common.title_font);
+        Some(state)
+    }
+
+    fn save(&mut self) {
+        let markdown = win32::window_text(self.editor);
+        match self.notes.save(&self.path, &markdown) {
+            Ok(_) => self.notice = format!("saved {}", self.path),
+            Err(error) => self.notice = error.to_string(),
+        }
+        win32::set_text(self.status, &self.notice);
+    }
+}
+
+fn open_note(manager: &mut ManagerState, path: &str) {
+    let note = match manager.notes.open(path) {
+        Ok(note) => note,
+        Err(error) => {
+            manager.notice = error.to_string();
+            win32::set_text(manager.display, &manager.notice);
+            return;
+        }
+    };
+    let duplicate = OPEN_NOTES
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .contains(&note.path);
+    if duplicate {
+        manager.notice = format!("{} is already open", note.path);
+        win32::set_text(manager.display, &manager.notice);
+        return;
+    }
+    let params = CreateParams {
+        class: manager.class,
+        kind: CreateKind::Note(note.path),
+    };
+    let result = unsafe {
+        (*manager.class).create(
+            &format!("Notes · {path}"),
+            340,
+            340,
+            &params as *const CreateParams as *const c_void,
+        )
+    };
+    if let Err(error) = result {
+        manager.notice = error;
+        win32::set_text(manager.display, &manager.notice);
+    }
+}
+
+pub fn run() -> Result<(), String> {
+    let class = AppClass::register("LyfeOS.Notes.Window", IconKind::Notes, Some(window_proc))?;
+    let params = CreateParams {
+        class: &class,
+        kind: CreateKind::Manager,
+    };
+    class.create(
+        "Sticky Notes",
+        560,
+        500,
+        &params as *const CreateParams as *const c_void,
+    )?;
+    win32::message_loop()
+}
+
+fn layout(hwnd: foundation::HWND, state: &State) {
+    let mut client = foundation::RECT::default();
+    unsafe {
+        if ui::GetClientRect(hwnd, &mut client) == 0 {
+            return;
+        }
+    }
+    let dpi = unsafe { hidpi::GetDpiForWindow(hwnd) }.max(96);
+    let scale = |value| Metrics::scale(value, dpi);
+    let padding = scale(Metrics::standard().window_padding);
+    let gap = scale(Metrics::standard().gap);
+    let width = (client.right - client.left).max(scale(280));
+    let content = width - 2 * padding;
+    match state {
+        State::Manager(state) => {
+            let display_height = scale(48);
+            let row_height = scale(40);
+            unsafe {
+                ui::MoveWindow(state.display, padding, padding, content, display_height, 1);
+                let title_y = padding + display_height + gap;
+                let new_width = scale(104);
+                ui::MoveWindow(
+                    state.title,
+                    padding,
+                    title_y,
+                    content - new_width - gap,
+                    row_height,
+                    1,
+                );
+                ui::MoveWindow(
+                    state.new,
+                    padding + content - new_width,
+                    title_y,
+                    new_width,
+                    row_height,
+                    1,
+                );
+                let list_y = title_y + row_height + gap;
+                let button_y = client.bottom - padding - row_height;
+                ui::MoveWindow(
+                    state.list,
+                    padding,
+                    list_y,
+                    content,
+                    (button_y - list_y - gap).max(scale(120)),
+                    1,
+                );
+                let open_width = (content - gap) / 2;
+                ui::MoveWindow(state.open, padding, button_y, open_width, row_height, 1);
+                ui::MoveWindow(
+                    state.delete,
+                    padding + open_width + gap,
+                    button_y,
+                    content - open_width - gap,
+                    row_height,
+                    1,
+                );
+            }
+        }
+        State::Note(state) => {
+            let display_height = scale(44);
+            let row_height = scale(40);
+            let status_height = scale(24);
+            unsafe {
+                ui::MoveWindow(state.display, padding, padding, content, display_height, 1);
+                let editor_y = padding + display_height + gap;
+                let row_y = client.bottom - padding - status_height - gap - row_height;
+                ui::MoveWindow(
+                    state.editor,
+                    padding,
+                    editor_y,
+                    content,
+                    (row_y - editor_y - gap).max(scale(120)),
+                    1,
+                );
+                let save_width = scale(88);
+                ui::MoveWindow(state.save, padding, row_y, save_width, row_height, 1);
+                ui::MoveWindow(
+                    state.topmost,
+                    padding + save_width + gap,
+                    row_y,
+                    content - save_width - gap,
+                    row_height,
+                    1,
+                );
+                ui::MoveWindow(
+                    state.status,
+                    padding,
+                    row_y + row_height + gap,
+                    content,
+                    status_height,
+                    1,
+                );
+            }
+        }
+    }
+}
+
+unsafe fn state_of<'a>(hwnd: foundation::HWND) -> Option<&'a mut State> {
+    (ui::GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State).as_mut()
+}
+
+unsafe extern "system" fn window_proc(
+    hwnd: foundation::HWND,
+    message: u32,
+    wparam: usize,
+    lparam: isize,
+) -> isize {
+    match message {
+        ui::WM_NCCREATE => {
+            let create = &*(lparam as *const ui::CREATESTRUCTW);
+            let params = &*(create.lpCreateParams as *const CreateParams);
+            let state = match &params.kind {
+                CreateKind::Manager => {
+                    ManagerState::create(hwnd, params.class).map(|state| State::Manager(*state))
+                }
+                CreateKind::Note(path) => {
+                    NoteState::create(hwnd, path.clone()).map(|state| State::Note(*state))
+                }
+            };
+            let Some(state) = state else {
+                return 0;
+            };
+            ui::SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(Box::new(state)) as isize);
+            WINDOW_COUNT.fetch_add(1, Ordering::Relaxed);
+            1
+        }
+        ui::WM_SIZE => {
+            if let Some(state) = state_of(hwnd) {
+                layout(hwnd, state);
+            }
+            0
+        }
+        ui::WM_GETMINMAXINFO => {
+            let info = &mut *(lparam as *mut ui::MINMAXINFO);
+            let dpi = hidpi::GetDpiForWindow(hwnd).max(96);
+            let (width, height) = match state_of(hwnd) {
+                Some(State::Manager(_)) => (520, 460),
+                _ => (320, 320),
+            };
+            info.ptMinTrackSize.x = Metrics::scale(width, dpi);
+            info.ptMinTrackSize.y = Metrics::scale(height, dpi);
+            0
+        }
+        ui::WM_COMMAND => {
+            let Some(state) = state_of(hwnd) else {
+                return 0;
+            };
+            let id = (wparam & 0xffff) as i32;
+            let notification = (wparam >> 16) as u32;
+            match state {
+                State::Manager(state) => match id {
+                    IDC_NEW => state.create_note(),
+                    IDC_OPEN => state.open_selected(),
+                    IDC_DELETE => state.delete_selected(),
+                    IDC_LIST if notification == ui::LBN_DBLCLK => state.open_selected(),
+                    _ => {}
+                },
+                State::Note(state) => match id {
+                    IDC_SAVE => state.save(),
+                    IDC_TOPMOST => {
+                        let checked = ui::SendMessageW(state.topmost, ui::BM_GETCHECK, 0, 0)
+                            == controls::BST_CHECKED as isize;
+                        ui::SetWindowPos(
+                            hwnd,
+                            if checked {
+                                ui::HWND_TOPMOST
+                            } else {
+                                ui::HWND_NOTOPMOST
+                            },
+                            0,
+                            0,
+                            0,
+                            0,
+                            ui::SWP_NOMOVE | ui::SWP_NOSIZE | ui::SWP_NOACTIVATE,
+                        );
+                    }
+                    _ => {}
+                },
+            }
+            0
+        }
+        ui::WM_DRAWITEM => {
+            let Some(state) = state_of(hwnd) else {
+                return 0;
+            };
+            let item = &*(lparam as *const controls::DRAWITEMSTRUCT);
+            let primary = item.CtlID as i32 == IDC_NEW || item.CtlID as i32 == IDC_SAVE;
+            win32::draw_button(
+                item,
+                &state.common().brushes,
+                hidpi::GetDpiForWindow(hwnd),
+                primary,
+                false,
+            );
+            1
+        }
+        ui::WM_CTLCOLOREDIT | ui::WM_CTLCOLORSTATIC | ui::WM_CTLCOLORLISTBOX => {
+            let Some(state) = state_of(hwnd) else {
+                return 0;
+            };
+            win32::static_colors(&state.common().brushes, wparam as gdi::HDC, true, false) as isize
+        }
+        ui::WM_CTLCOLORBTN => {
+            let Some(state) = state_of(hwnd) else {
+                return 0;
+            };
+            win32::static_colors(&state.common().brushes, wparam as gdi::HDC, false, false) as isize
+        }
+        ui::WM_ERASEBKGND => {
+            let Some(state) = state_of(hwnd) else {
+                return 0;
+            };
+            win32::erase_background(hwnd, wparam as gdi::HDC, &state.common().brushes) as isize
+        }
+        ui::WM_SETTINGCHANGE | ui::WM_THEMECHANGED => {
+            if let Some(state) = state_of(hwnd) {
+                state.common_mut().brushes.refresh();
+                win32::invalidate_tree(hwnd);
+            }
+            0
+        }
+        ui::WM_DESTROY => 0,
+        ui::WM_NCDESTROY => {
+            let pointer = ui::SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) as *mut State;
+            if !pointer.is_null() {
+                drop(Box::from_raw(pointer));
+                if WINDOW_COUNT.fetch_sub(1, Ordering::Relaxed) == 1 {
+                    ui::PostQuitMessage(0);
+                }
+            }
+            ui::DefWindowProcW(hwnd, message, wparam, lparam)
+        }
+        _ => ui::DefWindowProcW(hwnd, message, wparam, lparam),
+    }
+}

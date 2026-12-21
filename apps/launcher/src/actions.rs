@@ -1,8 +1,8 @@
 use crate::catalog::installed_apps;
 use crate::{Item, ItemKind, LaunchTarget};
-use daily::app::{parse_command, Command, Daily};
-use daily::calculator::{evaluate_text, Mode};
-use daily::clock::ClockNow;
+use daily_core::app::{parse_command, Command, Daily};
+use daily_core::calculator::{evaluate_text, Mode};
+use daily_core::clock::ClockNow;
 use jarvis_core::{CancelToken, JarvisCore, TurnStatus};
 use notifications_core::DeliveryBackend;
 use std::path::{Path, PathBuf};
@@ -196,7 +196,7 @@ pub fn quick_item(query: &str, install_root: &Path, pending_jarvis: Option<&str>
                 Item::inline(
                     format!("action:timer:{duration_ms}:{label}"),
                     format!("Start {query}"),
-                    "Daily · Enter to save the timer and open Daily",
+                    "Clock · Enter to save the timer and open Clock",
                     ItemKind::Timer,
                 )
                 .with_target(LaunchTarget::Timer { label, duration_ms }),
@@ -210,7 +210,7 @@ pub fn quick_item(query: &str, install_root: &Path, pending_jarvis: Option<&str>
                 Item::inline(
                     "action:note:create",
                     "Create sticky note",
-                    format!("Daily · {}", one_line(text, 180)),
+                    format!("Notes · {}", one_line(text, 180)),
                     ItemKind::Note,
                 )
                 .with_target(LaunchTarget::Note {
@@ -293,7 +293,7 @@ fn calculator_answer(expression: &str, mode: Mode, answer: String) -> Item {
     Item::inline(
         format!("action:calculator:{mode:?}:{expression}"),
         format!("= {answer}"),
-        format!("{expression} · Daily calculator"),
+        format!("{expression} · Calculator"),
         ItemKind::Calculator,
     )
 }

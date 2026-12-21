@@ -1,0 +1,7 @@
+{
+  "id": "calendar",
+  "name": "Calendar",
+  "depends": [],
+  "exe": "calendar/calendar.exe",
+  "features": []
+}

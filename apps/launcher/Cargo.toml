@@ -21,7 +21,7 @@ search-adapter = ["dep:search_core"]
 daily-adapter = []
 
 [dependencies]
-daily = { path = "../daily" }
+daily-core = { path = "../daily-core" }
 design-tokens = { path = "../../crates/design-tokens" }
 jarvis-core = { path = "../jarvis" }
 notifications-core = { path = "../notifications" }

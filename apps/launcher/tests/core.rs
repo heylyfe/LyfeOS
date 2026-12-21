@@ -451,10 +451,10 @@ fn today_provider_adds_typed_event_and_alarm_results_to_home_and_query() {
 #[cfg(feature = "daily-adapter")]
 #[test]
 fn daily_adapter_maps_real_files_and_reports_errors_without_hiding_launcher() {
-    use daily::app::Config as DailyConfig;
-    use daily::calendar::{datetime_from_ms, resolve_local, Calendar, Event, EventTime};
-    use daily::clock::Clock;
-    use daily::time::{system_now, system_zone};
+    use daily_core::app::Config as DailyConfig;
+    use daily_core::calendar::{datetime_from_ms, resolve_local, Calendar, Event, EventTime};
+    use daily_core::clock::Clock;
+    use daily_core::time::{system_now, system_zone};
     use launcher_core::daily::DailyTodayProvider;
 
     let dir = TempDir::new().unwrap();
@@ -462,8 +462,10 @@ fn daily_adapter_maps_real_files_and_reports_errors_without_hiding_launcher() {
         data_dir: dir.path().join("data"),
         notes_root: dir.path().join("notes"),
     };
-    let launch = dir.path().join("launch.exe");
-    fs::write(&launch, b"stable").unwrap();
+    let event_launch = dir.path().join("calendar-launch.exe");
+    let alarm_launch = dir.path().join("clock-launch.exe");
+    fs::write(&event_launch, b"stable").unwrap();
+    fs::write(&alarm_launch, b"stable").unwrap();
     let now = system_now();
     let timezone = system_zone().unwrap();
     let current = datetime_from_ms(now.unix_ms).unwrap();
@@ -489,17 +491,25 @@ fn daily_adapter_maps_real_files_and_reports_errors_without_hiding_launcher() {
         clock.save(&config.clock_path()).unwrap();
     }
 
-    let mut provider = DailyTodayProvider::new(config.clone(), launch);
+    let mut provider = DailyTodayProvider::with_launch_paths(
+        config.clone(),
+        event_launch.clone(),
+        alarm_launch.clone(),
+    );
     let items = provider.today();
     let event_id = format!(
         "daily-event:adapter-event:{}",
         resolve_local(start, timezone).unwrap().timestamp_millis()
     );
-    assert!(items
-        .iter()
-        .any(|item| item.id == event_id && item.kind == ItemKind::CalendarEvent));
+    assert!(items.iter().any(|item| {
+        item.id == event_id
+            && item.kind == ItemKind::CalendarEvent
+            && item.target.path() == Some(event_launch.as_path())
+    }));
     if alarm_time > now.unix_ms {
-        assert!(items.iter().any(|item| item.kind == ItemKind::Alarm));
+        assert!(items.iter().any(|item| {
+            item.kind == ItemKind::Alarm && item.target.path() == Some(alarm_launch.as_path())
+        }));
     }
 
     fs::write(config.reminder_path(), b"not json").unwrap();
