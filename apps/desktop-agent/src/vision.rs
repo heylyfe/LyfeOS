@@ -1,11 +1,9 @@
+use crate::uia::{named_click_limit, parse_named_click, UiaCache, UiaMatch};
 use crate::{PlanContext, PlannerConfig};
 use data_encoding::BASE64;
 use freefall_lines::{parse_line, Parsed};
 use serde_json::{json, Value};
 use std::time::Duration;
-
-const MAX_TARGET_CHARS: usize = 256;
-const MAX_NAMED_CLICKS: usize = 4;
 
 pub trait VisionResolver: Send {
     fn locate(&mut self, target: &str, context: &PlanContext)
@@ -112,7 +110,16 @@ impl VisionResolver for LlamaVisionResolver {
 pub fn resolve_named_clicks(
     reply: &str,
     context: &PlanContext,
+    vision: Option<&mut dyn VisionResolver>,
+) -> Result<String, String> {
+    resolve_named_clicks_with_cache(reply, context, vision, &mut UiaCache::default())
+}
+
+pub fn resolve_named_clicks_with_cache(
+    reply: &str,
+    context: &PlanContext,
     mut vision: Option<&mut dyn VisionResolver>,
+    cache: &mut UiaCache,
 ) -> Result<String, String> {
     let mut resolved = Vec::new();
     let mut named = 0;
@@ -122,12 +129,13 @@ pub fn resolve_named_clicks(
             continue;
         };
         named += 1;
-        if named > MAX_NAMED_CLICKS {
+        if named > named_click_limit() {
             return Err(format!(
-                "at most {MAX_NAMED_CLICKS} named clicks are allowed per reply"
+                "at most {} named clicks are allowed per reply",
+                named_click_limit()
             ));
         }
-        if let Some(element) = unique_uia_element(context, &target) {
+        if let UiaMatch::Unique(element) = cache.resolve(&target, context) {
             resolved.push(format!("press #{element}"));
             continue;
         }
@@ -143,80 +151,6 @@ pub fn resolve_named_clicks(
         resolved.push(format!("click {x} {y}"));
     }
     Ok(resolved.join("\n"))
-}
-
-fn parse_named_click(line: &str) -> Result<Option<String>, String> {
-    let line = line.trim().trim_end_matches('\r');
-    let Some(rest) = line.strip_prefix("click") else {
-        return Ok(None);
-    };
-    if !rest.starts_with(char::is_whitespace) {
-        return Ok(None);
-    }
-    let rest = rest.trim_start();
-    if !rest.starts_with('@') {
-        return Ok(None);
-    }
-    let Some(quoted) = rest.strip_prefix("@\"") else {
-        return Err("named click must use click @\"visible description\"".into());
-    };
-    let mut target = String::new();
-    let mut chars = quoted.chars();
-    let mut closed = false;
-    while let Some(ch) = chars.next() {
-        match ch {
-            '"' => {
-                closed = true;
-                break;
-            }
-            '\\' => {
-                let escaped = chars
-                    .next()
-                    .ok_or_else(|| "named click has an unfinished escape".to_string())?;
-                if !matches!(escaped, '\\' | '"') {
-                    return Err("named click only allows escaped quotes and backslashes".into());
-                }
-                target.push(escaped);
-            }
-            ch if ch.is_control() => {
-                return Err("named click target contains a control character".into());
-            }
-            ch => target.push(ch),
-        }
-    }
-    if !closed || !chars.as_str().trim().is_empty() {
-        return Err("named click must contain exactly one quoted target".into());
-    }
-    if target.trim().is_empty() || target.chars().count() > MAX_TARGET_CHARS {
-        return Err(format!(
-            "named click target must contain 1 to {MAX_TARGET_CHARS} characters"
-        ));
-    }
-    Ok(Some(target))
-}
-
-fn unique_uia_element(context: &PlanContext, target: &str) -> Option<i64> {
-    let table = context.elements.as_ref()?;
-    let target = normalize(target);
-    let mut matches = table.elements.iter().filter(|(_, element)| {
-        element.get("enabled") != Some(&Value::Bool(false))
-            && ["title", "label", "placeholder", "value"]
-                .iter()
-                .filter_map(|key| element.get(*key).and_then(Value::as_str))
-                .any(|candidate| normalize(candidate) == target)
-    });
-    let (number, _) = matches.next()?;
-    if matches.next().is_some() {
-        return None;
-    }
-    Some(*number)
-}
-
-fn normalize(text: &str) -> String {
-    text.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
 }
 
 pub fn build(config: &PlannerConfig) -> Result<Option<Box<dyn VisionResolver>>, String> {

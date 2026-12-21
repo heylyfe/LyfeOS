@@ -48,8 +48,8 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<String>,
     /// One task for the desktop agent (Echo), run last, e.g. "open my
-    /// inbox and show me unread mail". Echo runs it in its own safety
-    /// gates; see docs/workspaces/ECHO.md.
+    /// inbox and show me unread mail", or "macro:name" for a saved macro.
+    /// Echo runs it in its own safety gates; see docs/workspaces/ECHO.md.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_task: Option<String>,
 }
@@ -149,7 +149,11 @@ impl Project {
             steps.push(format!("apply audio preset {a:?}"));
         }
         if let Some(t) = &self.agent_task {
-            steps.push(format!("ask Echo: {t:?}"));
+            if let Some(name) = t.strip_prefix("macro:") {
+                steps.push(format!("run saved Echo macro {name:?}"));
+            } else {
+                steps.push(format!("ask Echo: {t:?}"));
+            }
         }
         Ok((p, steps))
     }
@@ -226,6 +230,13 @@ pub fn validate_projects(projects: &[Project], all: &[Workspace]) -> Result<(), 
         }
         if p.agent_task.as_deref().is_some_and(|t| t.trim().is_empty()) {
             return Err(format!("project {:?} has an empty agent_task", p.name));
+        }
+        if p.agent_task
+            .as_deref()
+            .and_then(|task| task.strip_prefix("macro:"))
+            .is_some_and(|name| name.trim().is_empty())
+        {
+            return Err(format!("project {:?} has an empty macro name", p.name));
         }
         p.workspace(all)?;
     }

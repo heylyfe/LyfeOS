@@ -1,6 +1,6 @@
-# Desktop Agent phases 4 and 5: owner test (Windows)
+# Desktop Agent phases 4 to 6: owner test (Windows)
 
-**Nothing ran on Windows or with a real microphone for this branch.** The automated tests ran on Linux with fake capture, UI Automation, input, planner, vision, voice, and loopback backends. They did not use a real model, microphone, desktop, or cloud API. The steps below are for you to run explicitly on your PC; they are not a claim that the RX 9060 XT/Vulkan path, real Windows input, wake-word accuracy, or audio devices have been verified.
+**Nothing ran on Windows or with a real microphone for this branch.** The automated tests ran on Linux with fake capture, UI Automation, input, planner, vision, voice, macro/history stores, and loopback backends. They did not use a real model, microphone, desktop, or cloud API. The steps below are for you to run explicitly on your PC; they are not a claim that the RX 9060 XT/Vulkan path, real Windows input, wake-word accuracy, or audio devices have been verified.
 
 Use a normal, non-elevated user terminal throughout. No administrator rights, Windows service, Python runtime, or new background service is needed. `desktop-agent serve` holds both the existing control listener and the Echo session listener in one process. The JARVIS host is an existing explicit per-user process, not a service. Close any older Echo/Python brain first so it cannot hold the control file or port.
 
@@ -49,6 +49,46 @@ Use a normal, non-elevated user terminal throughout. No administrator rights, Wi
 3. Read and accept the client's screen-sharing disclosure only if you intentionally want to share the screen with this local brain. Type `open my inbox`. Watch for the **Echo is acting** indicator. In Guide, no acting line is posted to the app. Confirm and Deny verdicts always require your explicit answer; they are never auto-approved.
 4. Press **Esc twice** to kill the session and release held input. The client also stops on your takeover where its mode rules allow it. If an elevated window prevents the hook from receiving Esc, click a normal-user window first or close the client terminal; do not elevate the agent to bypass this.
 5. Stop the client, agent, and llama-server with Ctrl+C. Check that no model, server binary, screenshot, or other binary was written into the repository.
+
+## Phase 6 instant commands, saved macros, and Echo history
+
+These checks need no administrator rights and no model. You can stop `llama-server` before the instant-command and macro-replay checks to demonstrate that the fast path does not call it. No real-hardware timing is claimed; the branch's timing output comes only from fake capture/UIA backends.
+
+### Instant commands
+
+1. With the Echo Rust client in **Guide**, try `new tab` and `show desktop`. Expected: the corresponding `ctrl+t` or `win+d` line goes through the normal gate and Guide points instead of posting input.
+2. With a visible enabled **Inbox** UIA element, try `open inbox` (also `open my inbox`). Try `switch to <app>` with the exact visible app/element name. Expected: one exact UIA match resolves immediately without a planner or vision call. A missing or ambiguous match stops with a visible error; it never falls back to a model.
+3. Try a longer request such as `open my inbox and mark it read`. Expected: it remains an ordinary planner task rather than an instant match. Confirm/Deny behavior and **Esc twice** are unchanged.
+
+### Save and replay a macro
+
+1. Finish a short task successfully, then run `desktop-agent.exe history` and note its numeric task id. Only the last 20 finished tasks are available for recording.
+2. While `desktop-agent serve` is running, save it with a name of your choice:
+
+   ```bat
+   desktop-agent.exe save-macro 1 "morning"
+   desktop-agent.exe run-macro "morning"
+   ```
+
+   The second command explicitly starts a **Guide** replay. The plain JSON store is `%USERPROFILE%\.freefall\macros.json`; it contains command lines, UIA expectations, and screen fingerprints, not screenshots. There are at most 32 macros and five recorded actions per macro. Raw coordinates, direct element numbers, incomplete tasks, and tasks needing input are refused.
+3. Replay once without changing the screen. Expected: each step is gate-checked again on a fresh frame. Then change the window content or remove the target and replay again. Expected: the replay stops at the changed screen or missing/ambiguous element rather than guessing or calling vision.
+4. Save and replay a task containing a risky line such as `press alt+f4`, answering its original prompt explicitly. Expected: replay asks again. Deny and verify that no input is posted. Macros recorded in Drive, and every replay started while the client is in Drive, also require fresh confirmation. Guide remains the default and Drive is never enabled by a macro.
+
+### Workspaces macro hook
+
+After saving `morning`, use this in a project instead of a plain-language task:
+
+```toml
+agent_task = "macro:morning"
+```
+
+Activate the project with the Echo client connected in the same mode. Workspaces sends the existing token-authenticated `run_task` request with `text: "macro:morning"` and the optional `macro: "morning"` field. Ordinary `agent_task` requests are unchanged. Replay confirmation and screen/element checks still apply.
+
+### Local Echo history
+
+- `desktop-agent.exe history` prints at most the last 20 task ids, results, modes, and titles. When the agent is running it queries the same loopback control port; otherwise it reads `%USERPROFILE%\.freefall\history.json` directly.
+- `desktop-agent.exe forget-history` clears the running agent's retained finished-task records and the local history file. Saved macros are kept. If the agent is not running, it clears the local file directly.
+- History and macros stay on this PC. No history rows, macro contents, or screen fingerprints are uploaded. For an isolated test, set `DESKTOP_AGENT_STATE_DIR` to a temporary per-user folder before starting the agent and CLI; do not point it at a repository.
 
 ## Optional phase 4 vision fallback (off by default)
 
@@ -136,4 +176,4 @@ Mistral is off unless `"planner": "mistral"` is selected (or `DESKTOP_AGENT_PLAN
 
 The default config path can be overridden with `--config PATH` or `DESKTOP_AGENT_CONFIG`. The shared Settings path can be overridden for a test with `--settings PATH`. Unknown planner JSON fields are rejected. See `docs/THIRD_PARTY.md` for the Echo prompt attribution and dependency licenses.
 
-**Again: nothing ran on Windows or with a real microphone. Real capture, UIA, Vulkan inference, vision quality, click/type input, the overlay, physical Esc hook, wake word, STT/TTS, and audio devices remain owner-verification steps.**
+**Again: nothing ran on Windows or with a real microphone. Real capture, UIA, instant/macro screen matching, Vulkan inference, vision quality, click/type input, the overlay, physical Esc hook, wake word, STT/TTS, and audio devices remain owner-verification steps.**

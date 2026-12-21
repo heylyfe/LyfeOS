@@ -1,4 +1,4 @@
-//! Desktop Agent brain, phases 2 to 5 of the Rust port of Echo
+//! Desktop Agent brain, phases 2 to 6 of the Rust port of Echo
 //! (https://github.com/deegolol/echo, MIT). See docs/desktop-agent/PLAN.md.
 //!
 //! The control port keeps its original JSON-lines wire. The session module
@@ -6,14 +6,19 @@
 //! Echo's streaming parser and safety gate before it can reach that client.
 
 pub mod control;
+pub mod instant;
 pub mod planner;
 pub mod prompt;
 pub mod session;
 pub mod settings;
+pub mod speed;
+pub mod uia;
 pub mod vision;
 
+pub use instant::SpeedPlanner;
 pub use planner::{LlamaServerPlanner, MistralPlanner, PlannerConfig, PlannerKind};
 pub use settings::EchoSettings;
+pub use speed::{HistoryEntry, LocalState, Macro, MacroStep};
 
 use crate::session::SessionHandle;
 use freefall_gate::{Action, Platform, Rules};
@@ -59,10 +64,33 @@ pub struct PlanContext {
     pub frame_width: Option<u32>,
     pub frame_height: Option<u32>,
     pub frame_display: Option<u32>,
+    pub frame_window: Option<String>,
     pub frame_jpeg: Option<Vec<u8>>,
     pub elements: Option<ElementTable>,
     pub history: Vec<String>,
     pub turn: usize,
+    pub mode: Option<Mode>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PlanDirective {
+    pub lines: String,
+    pub source_lines: Option<String>,
+    pub allow_vision: bool,
+    pub force_confirm: bool,
+    pub defer_turn: bool,
+}
+
+impl PlanDirective {
+    pub fn new(lines: String) -> Self {
+        Self {
+            lines,
+            source_lines: None,
+            allow_vision: true,
+            force_confirm: false,
+            defer_turn: false,
+        }
+    }
 }
 
 /// Produces an untrusted planner reply for a task. [`Brain`] always sends the
@@ -74,6 +102,15 @@ pub trait Planner: Send {
 
     fn plan_with_context(&mut self, task: &str, _context: &PlanContext) -> Result<String, String> {
         self.plan(task)
+    }
+
+    fn plan_directive(
+        &mut self,
+        task: &str,
+        context: &PlanContext,
+    ) -> Result<PlanDirective, String> {
+        self.plan_with_context(task, context)
+            .map(PlanDirective::new)
     }
 }
 
@@ -265,6 +302,12 @@ impl Brain {
                 let text = s("text")
                     .filter(|t| !t.trim().is_empty())
                     .ok_or("run_task needs text")?;
+                if let Some(name) = s("macro") {
+                    crate::speed::validate_macro_name(name)?;
+                    if text != format!("macro:{name}") {
+                        return Err("macro and text fields disagree".into());
+                    }
+                }
                 let mode = self.mode_for(s("mode"))?;
                 if let Some(session) = self.session.clone() {
                     let value = session.run_task(text, mode)?;
@@ -336,6 +379,36 @@ impl Brain {
                     Ok(Value::Array(
                         self.tasks.iter().map(Task::describe).collect(),
                     ))
+                }
+            }
+            "save_macro" => {
+                let id = req
+                    .get("id")
+                    .and_then(Value::as_u64)
+                    .ok_or("save_macro needs id")?;
+                let name = s("name").ok_or("save_macro needs name")?;
+                let session = self
+                    .session
+                    .clone()
+                    .ok_or("saving a macro needs a connected Echo session")?;
+                session.save_macro(id, name)
+            }
+            "history" => {
+                if let Some(session) = self.session.clone() {
+                    session.history()
+                } else {
+                    let start = self.tasks.len().saturating_sub(20);
+                    Ok(Value::Array(
+                        self.tasks[start..].iter().map(Task::describe).collect(),
+                    ))
+                }
+            }
+            "forget_history" => {
+                self.tasks.clear();
+                if let Some(session) = self.session.clone() {
+                    session.forget_history()
+                } else {
+                    Ok(json!({ "forgotten": true }))
                 }
             }
             "act" => {

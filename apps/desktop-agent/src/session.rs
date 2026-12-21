@@ -1,7 +1,10 @@
 use crate::settings::EchoSettings;
+use crate::speed::{FinishedTask, LocalState, RecordedStep};
+use crate::uia::{ElementExpectation, ScreenFingerprint, UiaCache};
 use crate::vision::VisionResolver;
 use crate::{
-    check_lines_with_context, parse_line_with_context, Checked, PlanContext, Planner, PlannerConfig,
+    check_lines_with_context, parse_line_with_context, Checked, PlanContext, PlanDirective,
+    Planner, PlannerConfig,
 };
 use freefall_client_core::media::{self, MediaKind};
 use freefall_client_core::owner::{self, OwnerToken, Role};
@@ -32,6 +35,7 @@ static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 #[derive(Clone, Default)]
 pub struct SessionHandle {
     inner: Arc<Mutex<Hub>>,
+    local: Option<LocalState>,
 }
 
 #[derive(Default)]
@@ -50,6 +54,47 @@ struct ControlTask {
 impl SessionHandle {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_local_state(local: LocalState) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(Hub::default())),
+            local: Some(local),
+        }
+    }
+
+    fn wrap_planner(&self, planner: Box<dyn Planner>) -> Box<dyn Planner> {
+        match &self.local {
+            Some(local) => Box::new(crate::SpeedPlanner::new(planner, local.clone())),
+            None => planner,
+        }
+    }
+
+    fn local(&self) -> Result<LocalState, String> {
+        self.local
+            .clone()
+            .ok_or_else(|| "local Echo history is not enabled for this session".to_string())
+    }
+
+    pub fn save_macro(&self, id: u64, name: &str) -> Result<Value, String> {
+        let macro_value = self.local()?.save_macro(id, name)?;
+        Ok(json!({
+            "name": macro_value.name,
+            "task": macro_value.task,
+            "steps": macro_value.steps.len(),
+        }))
+    }
+
+    pub fn history(&self) -> Result<Value, String> {
+        Ok(crate::speed::history_value(&self.local()?.history()?))
+    }
+
+    pub fn forget_history(&self) -> Result<Value, String> {
+        self.local()?.forget_history()?;
+        if let Ok(mut hub) = self.inner.lock() {
+            hub.tasks.clear();
+        }
+        Ok(json!({ "forgotten": true }))
     }
 
     pub fn run_task(&self, text: &str, mode: crate::Mode) -> Result<Value, String> {
@@ -245,6 +290,7 @@ pub struct Session<T: Transport> {
     transport: T,
     planner: Option<Box<dyn Planner>>,
     vision: Option<Box<dyn VisionResolver>>,
+    uia_cache: UiaCache,
     planner_rx: Option<Receiver<PlannerOutcome>>,
     planner_job: Option<JoinHandle<()>>,
     settings: EchoSettings,
@@ -263,9 +309,16 @@ pub struct Session<T: Transport> {
 
 struct PlannerOutcome {
     task_id: u64,
-    result: Result<String, String>,
+    result: Result<PlannedReply, String>,
     planner: Box<dyn Planner>,
     vision: Option<Box<dyn VisionResolver>>,
+    uia_cache: UiaCache,
+}
+
+struct PlannedReply {
+    directive: PlanDirective,
+    lines: String,
+    context: PlanContext,
 }
 
 struct Task {
@@ -282,6 +335,8 @@ struct Task {
     notes: Vec<String>,
     saw_command: bool,
     needs_input: bool,
+    records: Vec<RecordedStep>,
+    macroable: bool,
 }
 
 struct PlannedLine {
@@ -289,6 +344,10 @@ struct PlannedLine {
     command: Option<Command>,
     approved: bool,
     prepared: Option<protocol::WireCommand>,
+    source_line: String,
+    recordable: bool,
+    force_confirm: bool,
+    defer_turn: bool,
 }
 
 struct PendingConfirm {
@@ -333,6 +392,7 @@ impl<T: Transport> Session<T> {
         owner_token: Option<OwnerToken>,
         handle: SessionHandle,
     ) -> Self {
+        let planner = handle.wrap_planner(planner);
         Self::new_inner(
             transport,
             planner,
@@ -351,6 +411,7 @@ impl<T: Transport> Session<T> {
         owner_token: Option<OwnerToken>,
         handle: SessionHandle,
     ) -> Self {
+        let planner = handle.wrap_planner(planner);
         Self::new_inner(
             transport,
             planner,
@@ -382,6 +443,7 @@ impl<T: Transport> Session<T> {
             transport,
             planner: Some(planner),
             vision,
+            uia_cache: UiaCache::default(),
             planner_rx: None,
             planner_job: None,
             settings,
@@ -600,6 +662,8 @@ impl<T: Transport> Session<T> {
             notes: Vec::new(),
             saw_command: false,
             needs_input: false,
+            records: Vec::new(),
+            macroable: true,
         });
         self.send_task_update("running", None)?;
         self.acting_label()?;
@@ -660,6 +724,7 @@ impl<T: Transport> Session<T> {
             return Ok(());
         };
         let mut vision = self.vision.take();
+        let mut uia_cache = std::mem::take(&mut self.uia_cache);
         if let Some(task) = self.task.as_mut() {
             task.planning_frame = self.frame.as_ref().map(|frame| frame.seq);
             task.waiting_frame = false;
@@ -668,15 +733,37 @@ impl<T: Transport> Session<T> {
         let job = std::thread::Builder::new()
             .name(format!("echo-planner-{id}"))
             .spawn(move || {
-                let result = match planner.plan_with_context(&text, &context) {
-                    Ok(lines) => match vision.as_mut() {
-                        Some(resolver) => crate::vision::resolve_named_clicks(
-                            &lines,
-                            &context,
-                            Some(&mut **resolver),
-                        ),
-                        None => crate::vision::resolve_named_clicks(&lines, &context, None),
-                    },
+                let result = match planner.plan_directive(&text, &context) {
+                    Ok(directive) => {
+                        let resolved = if directive.allow_vision {
+                            match vision.as_mut() {
+                                Some(resolver) => crate::vision::resolve_named_clicks_with_cache(
+                                    &directive.lines,
+                                    &context,
+                                    Some(&mut **resolver),
+                                    &mut uia_cache,
+                                ),
+                                None => crate::vision::resolve_named_clicks_with_cache(
+                                    &directive.lines,
+                                    &context,
+                                    None,
+                                    &mut uia_cache,
+                                ),
+                            }
+                        } else {
+                            crate::vision::resolve_named_clicks_with_cache(
+                                &directive.lines,
+                                &context,
+                                None,
+                                &mut uia_cache,
+                            )
+                        };
+                        resolved.map(|lines| PlannedReply {
+                            directive,
+                            lines,
+                            context,
+                        })
+                    }
                     Err(error) => Err(error),
                 };
                 let _ = tx.send(PlannerOutcome {
@@ -684,6 +771,7 @@ impl<T: Transport> Session<T> {
                     result,
                     planner,
                     vision,
+                    uia_cache,
                 });
             })
             .map_err(|error| format!("could not start planner worker: {error}"))?;
@@ -704,6 +792,7 @@ impl<T: Transport> Session<T> {
                     }
                     self.planner = None;
                     self.vision = None;
+                    self.uia_cache = UiaCache::default();
                     self.finish_needs_input("planner worker stopped".into())?;
                     None
                 }
@@ -717,13 +806,21 @@ impl<T: Transport> Session<T> {
         if let Some(job) = self.planner_job.take() {
             let _ = job.join();
         }
-        self.planner = Some(outcome.planner);
-        self.vision = outcome.vision;
-        if self.task.as_ref().map(|task| task.id) != Some(outcome.task_id) {
+        let PlannerOutcome {
+            task_id,
+            result,
+            planner,
+            vision,
+            uia_cache,
+        } = outcome;
+        self.planner = Some(planner);
+        self.vision = vision;
+        self.uia_cache = uia_cache;
+        if self.task.as_ref().map(|task| task.id) != Some(task_id) {
             return Ok(());
         }
-        match outcome.result {
-            Ok(lines) => self.accept_reply(&lines),
+        match result {
+            Ok(reply) => self.accept_reply(reply),
             Err(error) => {
                 self.say(&error)?;
                 self.finish_needs_input(error)
@@ -731,19 +828,23 @@ impl<T: Transport> Session<T> {
         }
     }
 
-    fn accept_reply(&mut self, lines: &str) -> Result<(), String> {
-        let (turn, history) = {
-            let Some(task) = self.task.as_ref() else {
-                return Ok(());
-            };
-            (task.turn, task.history.clone())
-        };
-        let context = self.make_context(turn, &history);
-        let checked = check_lines_with_context(lines, Some(&context));
+    fn accept_reply(&mut self, reply: PlannedReply) -> Result<(), String> {
+        let PlannedReply {
+            directive,
+            lines,
+            context,
+        } = reply;
+        let checked = check_lines_with_context(&lines, Some(&context));
         if checked.is_empty() {
             self.say("The planner returned no command lines.")?;
             return self.finish_needs_input("planner returned no command lines".into());
         }
+        let source_lines = directive
+            .source_lines
+            .as_deref()
+            .unwrap_or(&directive.lines);
+        let sources = source_lines.split('\n').collect::<Vec<_>>();
+        let aligned = sources.len() == checked.len();
         let queue = checked
             .into_iter()
             .enumerate()
@@ -754,6 +855,14 @@ impl<T: Transport> Session<T> {
                         _ => None,
                     };
                 PlannedLine {
+                    source_line: if aligned {
+                        sources[index].to_string()
+                    } else {
+                        checked.line.clone()
+                    },
+                    recordable: aligned,
+                    force_confirm: directive.force_confirm,
+                    defer_turn: directive.defer_turn,
                     checked,
                     command,
                     approved: false,
@@ -767,6 +876,7 @@ impl<T: Transport> Session<T> {
                     .iter()
                     .map(|line| format!("{}: {}", line.checked.verdict, line.checked.line)),
             );
+            task.macroable &= aligned;
             task.queue = queue;
         }
         self.drive_queue()
@@ -791,7 +901,7 @@ impl<T: Transport> Session<T> {
                 }
                 return self.finish_task("done", None);
             };
-            if line.checked.verdict == "confirm" && !line.approved {
+            if (line.checked.verdict == "confirm" || line.force_confirm) && !line.approved {
                 return self.ask_confirmation(line);
             }
             if matches!(line.checked.verdict, "deny" | "rejected") {
@@ -834,6 +944,28 @@ impl<T: Transport> Session<T> {
             "note" | "task" => return Ok(()),
             _ => {}
         }
+        let context = self
+            .task
+            .as_ref()
+            .map_or_else(PlanContext::default, |task| {
+                self.make_context(task.turn, &task.history)
+            });
+        let record = RecordedStep {
+            line: line.source_line.clone(),
+            target: ElementExpectation::from_command(&command),
+            screen: ScreenFingerprint::capture(&context),
+            verdict: line.checked.verdict.to_string(),
+            require_confirm: self.mode == ClientMode::Drive
+                || line.force_confirm
+                || line.checked.verdict == "confirm",
+        };
+        if let Some(task) = self.task.as_mut() {
+            if line.recordable {
+                task.records.push(record);
+            } else {
+                task.macroable = false;
+            }
+        }
         let wire_line = wire_line(&command);
         if self.mode == ClientMode::Guide && matches!(verb, "point_at" | "el_point") {
             if let Some(target) = command_target(&command) {
@@ -845,6 +977,11 @@ impl<T: Transport> Session<T> {
                 self.draw_note(target.x, target.y, label)?;
             }
             self.say(&format!("Guide: {wire_line}"))?;
+            if line.defer_turn {
+                if let Some(task) = self.task.as_mut() {
+                    task.waiting_frame = true;
+                }
+            }
             return Ok(());
         }
         let is_draw = freefall_lines::draw::is_draw_verb(verb);
@@ -861,6 +998,11 @@ impl<T: Transport> Session<T> {
                     .and_then(Value::as_str)
                     .unwrap_or(&text);
                 self.draw_note(target.x, target.y, label)?;
+            }
+            if line.defer_turn {
+                if let Some(task) = self.task.as_mut() {
+                    task.waiting_frame = true;
+                }
             }
             return Ok(());
         }
@@ -890,7 +1032,12 @@ impl<T: Transport> Session<T> {
         let wire = self.make_wire(&line, &id)?;
         line.prepared = Some(wire.clone());
         let confirm_id = format!("confirm_{id}");
-        let summary = format!("{} — {}", line.checked.line, line.checked.reason);
+        let reason = if line.force_confirm && line.checked.reason.is_empty() {
+            "replay requires explicit approval"
+        } else {
+            &line.checked.reason
+        };
+        let summary = format!("{} — {}", line.checked.line, reason);
         if let Some(task) = self.task.as_mut() {
             task.confirm = Some(PendingConfirm {
                 id: confirm_id.clone(),
@@ -1053,10 +1200,17 @@ impl<T: Transport> Session<T> {
             frame_width: width,
             frame_height: height,
             frame_display: frame.and_then(|frame| frame.display),
+            frame_window: frame.and_then(|frame| frame.window.clone()),
             frame_jpeg: frame.and_then(|frame| frame.jpeg.clone()),
             elements,
             history: history.to_vec(),
             turn,
+            mode: Some(match self.mode {
+                ClientMode::DryRun => crate::Mode::DryRun,
+                ClientMode::Background => crate::Mode::Background,
+                ClientMode::Guide => crate::Mode::Guide,
+                ClientMode::Drive => crate::Mode::Drive,
+            }),
         }
     }
 
@@ -1155,8 +1309,35 @@ impl<T: Transport> Session<T> {
         if self.task.is_none() {
             return Ok(());
         }
+        let outcome = self
+            .task
+            .as_ref()
+            .map_or("unknown", |task| match state {
+                "done" if task.needs_input => "needs_input",
+                "done" => "completed",
+                "stopped" => "stopped",
+                _ => "unknown",
+            })
+            .to_string();
         self.send_task_update(state, note)?;
-        self.task = None;
+        if let Some(task) = self.task.take() {
+            if let Some(control) = &self.control {
+                if let Some(local) = &control.handle.local {
+                    let finished = FinishedTask {
+                        id: task.id,
+                        title: task.title,
+                        state: state.to_string(),
+                        outcome,
+                        mode: self.mode.as_str().to_string(),
+                        records: task.records,
+                        macroable: task.macroable,
+                    };
+                    if let Err(error) = local.record_finished(finished) {
+                        eprintln!("desktop-agent: could not record Echo history: {error}");
+                    }
+                }
+            }
+        }
         self.set_label("Listening", Some("Esc twice to stop"))
     }
 
