@@ -9,7 +9,8 @@ mod performance;
 use windows::core::Error;
 
 use crate::{
-    Adapter, CollectionIssue, Connectivity, DiagnosticError, DnsProbe, MeteredStatus, NetworkDiagnostics, Snapshot,
+    Adapter, CollectionIssue, Connectivity, DiagnosticError, DnsProbe, MeteredStatus,
+    NetworkDiagnostics, Snapshot,
 };
 
 use performance::PerformanceCounters;
