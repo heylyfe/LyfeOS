@@ -61,12 +61,8 @@ fn segment_started() -> VoiceEvent {
 }
 
 fn final_transcript() -> VoiceEvent {
-    let mut transcription = Transcription::new(
-        1,
-        "hello".into(),
-        Language::English,
-        "fake-pipeline".into(),
-    );
+    let mut transcription =
+        Transcription::new(1, "hello".into(), Language::English, "fake-pipeline".into());
     transcription.is_final = true;
     input(VoiceInputEvent::TranscriptionFinal {
         contract_version: VOICE_CONTRACT_VERSION.to_string(),
@@ -240,16 +236,16 @@ fn settings_toggles_load_from_values_and_backend() {
         JARVIS_PILL_REDUCED_MOTION.to_string(),
         SettingValue::Bool(true),
     );
-    values.insert(REDUCED_MOTION_SETTING.to_string(), SettingValue::Bool(false));
+    values.insert(
+        REDUCED_MOTION_SETTING.to_string(),
+        SettingValue::Bool(false),
+    );
     assert!(
         jarvis_pill::settings::config_from_values(&values)
             .unwrap()
             .reduced_motion
     );
-    values.insert(
-        JARVIS_PILL_ENABLED.to_string(),
-        SettingValue::Integer(1),
-    );
+    values.insert(JARVIS_PILL_ENABLED.to_string(), SettingValue::Integer(1));
     assert!(jarvis_pill::settings::config_from_values(&values).is_err());
 }
 

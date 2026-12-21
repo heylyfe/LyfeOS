@@ -50,12 +50,8 @@ fn segment_started() -> VoiceEvent {
 }
 
 fn final_transcript() -> VoiceEvent {
-    let mut transcription = Transcription::new(
-        1,
-        "hello".into(),
-        Language::English,
-        "scripted-demo".into(),
-    );
+    let mut transcription =
+        Transcription::new(1, "hello".into(), Language::English, "scripted-demo".into());
     transcription.is_final = true;
     input(VoiceInputEvent::TranscriptionFinal {
         contract_version: VOICE_CONTRACT_VERSION.to_string(),
