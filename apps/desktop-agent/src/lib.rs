@@ -1,20 +1,23 @@
-//! Desktop Agent brain, phase 2 of the Rust port of Echo
+//! Desktop Agent brain, phases 2 and 3 of the Rust port of Echo
 //! (https://github.com/deegolol/echo, MIT). See docs/desktop-agent/PLAN.md.
 //!
-//! Every caller talks to Echo's control requests (`run_task`, `task_status`,
-//! `tasks`, `act`, `stop`, `set_mode`), the task list, the modes, and Echo's
-//! own Rust safety gate and streaming command-line parser on every line.
-//! Nothing here touches the screen, mouse or keyboard yet: every line is
-//! checked and reported, never sent.
+//! The control port keeps its original JSON-lines wire. The session module
+//! speaks Echo's Rust client protocol; every planner line still goes through
+//! Echo's streaming parser and safety gate before it can reach that client.
 
 pub mod control;
 pub mod planner;
 pub mod prompt;
+pub mod session;
+pub mod settings;
 
 pub use planner::{LlamaServerPlanner, MistralPlanner, PlannerConfig, PlannerKind};
+pub use settings::EchoSettings;
 
+use crate::session::SessionHandle;
 use freefall_gate::{Action, Platform, Rules};
-use freefall_lines::{parse_line, LineParser, Parsed};
+use freefall_lines::elements::ElementTable;
+use freefall_lines::{parse_line, Elements, LineParser, Parsed};
 use serde_json::{json, Value};
 
 /// Echo's input modes. `Drive` exists so it can be refused by name.
@@ -46,12 +49,31 @@ impl Mode {
     }
 }
 
+/// The latest client observations supplied to a planner. JPEG bytes are only
+/// used by HTTP planners that support image content; the line parser always
+/// receives the validated element table and frame bounds.
+#[derive(Clone, Debug, Default)]
+pub struct PlanContext {
+    pub frame_seq: Option<u32>,
+    pub frame_width: Option<u32>,
+    pub frame_height: Option<u32>,
+    pub frame_display: Option<u32>,
+    pub frame_jpeg: Option<Vec<u8>>,
+    pub elements: Option<ElementTable>,
+    pub history: Vec<String>,
+    pub turn: usize,
+}
+
 /// Produces an untrusted planner reply for a task. [`Brain`] always sends the
 /// reply through [`LineParser`] and the safety gate before reporting it.
 pub trait Planner: Send {
     /// Reply text in Echo's grammar (`click 10 20`, `type "hi"`, `press ctrl+t`),
     /// or Err with a question for the user. This is not an approval to act.
     fn plan(&mut self, task: &str) -> Result<String, String>;
+
+    fn plan_with_context(&mut self, task: &str, _context: &PlanContext) -> Result<String, String> {
+        self.plan(task)
+    }
 }
 
 /// The default planner: the task text is already command lines. Anything else
@@ -86,7 +108,18 @@ pub struct Checked {
 /// Parse a complete reply with Echo's streaming parser and gate every line.
 /// Prose and code fences are not commands; rejected lines remain visible.
 pub fn check_lines(lines: &str) -> Vec<Checked> {
-    let mut parser = LineParser::new(None, None, "pixels", None, true)
+    check_lines_with_context(lines, None)
+}
+
+pub fn check_lines_with_context(lines: &str, context: Option<&PlanContext>) -> Vec<Checked> {
+    let (width, height) = context.map_or((None, None), |context| {
+        (
+            context.frame_width.map(i64::from),
+            context.frame_height.map(i64::from),
+        )
+    });
+    let elements = context_elements(context);
+    let mut parser = LineParser::new(width, height, "pixels", elements, true)
         .expect("pixels is a valid coordinate space");
     let mut parsed = parser.feed(lines);
     parsed.extend(parser.flush());
@@ -95,6 +128,34 @@ pub fn check_lines(lines: &str) -> Vec<Checked> {
         .into_iter()
         .filter_map(|parsed| check_parsed(parsed, &rules))
         .collect()
+}
+
+pub(crate) fn context_elements(context: Option<&PlanContext>) -> Option<Elements> {
+    context.and_then(|context| {
+        context.elements.as_ref().map(|table| Elements {
+            table: Value::String(table.table.clone()),
+            items: table
+                .elements
+                .iter()
+                .map(|(n, element)| (*n, Value::Object(element.clone())))
+                .collect(),
+        })
+    })
+}
+
+pub(crate) fn parse_line_with_context(
+    line: &str,
+    index: i64,
+    context: Option<&PlanContext>,
+) -> Option<Parsed> {
+    let (width, height) = context.map_or((None, None), |context| {
+        (
+            context.frame_width.map(i64::from),
+            context.frame_height.map(i64::from),
+        )
+    });
+    let elements = context_elements(context);
+    parse_line(line, width, height, index, elements.as_ref(), true)
 }
 
 fn check_parsed(parsed: Parsed, rules: &Rules) -> Option<Checked> {
@@ -160,6 +221,7 @@ pub struct Brain {
     tasks: Vec<Task>,
     next_id: u64,
     planner: Box<dyn Planner>,
+    session: Option<SessionHandle>,
 }
 
 impl Brain {
@@ -169,7 +231,14 @@ impl Brain {
             tasks: Vec::new(),
             next_id: 1,
             planner,
+            session: None,
         }
+    }
+
+    pub fn with_session(planner: Box<dyn Planner>, session: SessionHandle) -> Self {
+        let mut brain = Self::new(planner);
+        brain.session = Some(session);
+        brain
     }
 
     fn mode_for(&self, m: Option<&str>) -> Result<Mode, String> {
@@ -196,6 +265,21 @@ impl Brain {
                     .filter(|t| !t.trim().is_empty())
                     .ok_or("run_task needs text")?;
                 let mode = self.mode_for(s("mode"))?;
+                if let Some(session) = self.session.clone() {
+                    let value = session.run_task(text, mode)?;
+                    let id = value
+                        .get("task_id")
+                        .and_then(Value::as_u64)
+                        .ok_or("Echo session returned no task id")?;
+                    self.tasks.push(Task {
+                        id,
+                        title: text.lines().next().unwrap_or("").chars().take(80).collect(),
+                        state: "running",
+                        notes: Vec::new(),
+                        asked: false,
+                    });
+                    return Ok(value);
+                }
                 let id = self.next_id;
                 self.next_id += 1;
                 let mut task = Task {
@@ -233,15 +317,26 @@ impl Brain {
                     .get("id")
                     .and_then(Value::as_u64)
                     .ok_or("task_status needs id")?;
+                if let Some(session) = self.session.clone() {
+                    return session
+                        .task_status(id)
+                        .ok_or_else(|| "unknown task: not started in this app session".into());
+                }
                 self.tasks
                     .iter()
                     .find(|t| t.id == id)
                     .map(Task::describe)
                     .ok_or_else(|| "unknown task: not started in this app session".into())
             }
-            "tasks" => Ok(Value::Array(
-                self.tasks.iter().map(Task::describe).collect(),
-            )),
+            "tasks" => {
+                if let Some(session) = self.session.clone() {
+                    Ok(Value::Array(session.tasks()))
+                } else {
+                    Ok(Value::Array(
+                        self.tasks.iter().map(Task::describe).collect(),
+                    ))
+                }
+            }
             "act" => {
                 let mode = self.mode_for(None)?;
                 let lines: Vec<&str> = req
@@ -257,6 +352,15 @@ impl Brain {
                     .collect::<Vec<_>>()))
             }
             "stop" => {
+                if let Some(session) = self.session.clone() {
+                    let value = session.stop()?;
+                    for t in &mut self.tasks {
+                        if t.state != "done" {
+                            t.state = "stopped";
+                        }
+                    }
+                    return Ok(value);
+                }
                 for t in &mut self.tasks {
                     if t.state != "done" {
                         t.state = "stopped";
@@ -265,7 +369,11 @@ impl Brain {
                 Ok(json!({ "stopped": true }))
             }
             "set_mode" => {
-                self.mode = self.mode_for(Some(s("mode").ok_or("set_mode needs mode")?))?;
+                let requested = s("mode").ok_or("set_mode needs mode")?;
+                if self.session.is_some() {
+                    return Err("mode is selected by the connected Echo client".into());
+                }
+                self.mode = self.mode_for(Some(requested))?;
                 Ok(json!({ "mode": self.mode.as_str() }))
             }
             "observe" | "decide" => Err("not in phase 2: no screen capture yet".into()),

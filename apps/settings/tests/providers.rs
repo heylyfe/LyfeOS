@@ -7,9 +7,9 @@ use settings::{
     SettingValue, SettingsBackend, SettingsError, SettingsStore, ThemePreference,
     ThemeSettingsProvider, CLIPBOARD_EXCLUDED_APPS, CLIPBOARD_HOTKEY, CLIPBOARD_MAX_AGE_SECONDS,
     CLIPBOARD_MAX_ENTRIES, CLIPBOARD_MAX_ENTRY_BYTES, CLIPBOARD_MAX_TOTAL_BYTES,
-    CLIPBOARD_SENSITIVE_FILTER, CONFIG_FILE_VERSION, JARVIS_HOST_PUSH_TO_TALK_HOTKEY,
-    JARVIS_PILL_ENABLED, JARVIS_PILL_REDUCED_MOTION, JARVIS_PILL_SHOW_OVER_FULLSCREEN,
-    REDUCED_MOTION_SETTING, THEME_SETTING,
+    CLIPBOARD_SENSITIVE_FILTER, CONFIG_FILE_VERSION, ECHO_DRIVE_ENABLED,
+    JARVIS_HOST_PUSH_TO_TALK_HOTKEY, JARVIS_PILL_ENABLED, JARVIS_PILL_REDUCED_MOTION,
+    JARVIS_PILL_SHOW_OVER_FULLSCREEN, REDUCED_MOTION_SETTING, THEME_SETTING,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -77,7 +77,11 @@ fn read_json(path: &Path) -> Value {
 #[test]
 fn defaults_come_from_design_tokens_and_clipboard_config() {
     let registry = provider_registry();
-    assert_eq!(registry.len(), 27);
+    assert_eq!(registry.len(), 28);
+    assert_eq!(
+        registry.schema(ECHO_DRIVE_ENABLED).unwrap().default_value(),
+        &SettingValue::Bool(false)
+    );
     assert_eq!(
         registry
             .schema(JARVIS_HOST_PUSH_TO_TALK_HOTKEY)
