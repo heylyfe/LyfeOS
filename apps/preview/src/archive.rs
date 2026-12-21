@@ -3,7 +3,7 @@ use crate::{
     ArchiveEntry, ArchiveEntryKind, ArchiveFormat, ArchivePreview, PreviewError, PreviewOptions,
 };
 use flate2::read::GzDecoder;
-use sevenz_rust::{Password, SevenZReader};
+use sevenz_rust2::{ArchiveReader, Password};
 use std::cell::Cell;
 use std::io::{Cursor, Read};
 use std::rc::Rc;
@@ -146,10 +146,9 @@ pub(crate) fn seven_zip(
     deadline: &Deadline,
 ) -> Result<ArchivePreview, PreviewError> {
     deadline.check()?;
-    let reader = SevenZReader::new(Cursor::new(bytes), bytes.len() as u64, Password::empty())
-        .map_err(|error| {
-            PreviewError::InvalidData(format!("invalid or encrypted 7z archive: {error}"))
-        })?;
+    let reader = ArchiveReader::new(Cursor::new(bytes), Password::empty()).map_err(|error| {
+        PreviewError::InvalidData(format!("invalid or encrypted 7z archive: {error}"))
+    })?;
     deadline.check()?;
     let archive = reader.archive();
     let total = archive.files.len() as u64;

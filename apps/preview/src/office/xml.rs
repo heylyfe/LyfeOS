@@ -1,7 +1,9 @@
 use crate::budget::Deadline;
 use crate::{PreviewError, PreviewOptions};
-use quick_xml::events::{BytesStart, BytesText, Event};
+use quick_xml::escape::resolve_predefined_entity;
+use quick_xml::events::{BytesRef, BytesStart, BytesText, Event};
 use quick_xml::Reader;
+use quick_xml::XmlVersion;
 
 pub(crate) struct XmlCursor<'a> {
     reader: Reader<&'a [u8]>,
@@ -32,7 +34,7 @@ impl<'a> XmlCursor<'a> {
             .read_event()
             .map_err(|error| PreviewError::InvalidData(format!("invalid OOXML XML: {error}")))?;
         self.events += 1;
-        if self.events % 128 == 0 {
+        if self.events.is_multiple_of(128) {
             self.deadline.check()?;
         }
         match &event {
@@ -55,6 +57,13 @@ impl<'a> XmlCursor<'a> {
                     "OOXML DTD declarations are forbidden".to_string(),
                 ));
             }
+            Event::GeneralRef(reference) => {
+                // quick-xml 0.38+ reports `&amp;` and `&#65;` as separate events
+                // instead of unescaping text. Turn them back into text so the
+                // callers keep seeing one text stream, as with older versions.
+                return resolve_reference(reference)
+                    .map(|text| Event::Text(BytesText::from_escaped(text)));
+            }
             _ => {}
         }
         Ok(event)
@@ -71,7 +80,7 @@ impl<'a> XmlCursor<'a> {
             })?;
             if local_name(attribute.key.as_ref()) == wanted {
                 return attribute
-                    .decode_and_unescape_value(self.reader.decoder())
+                    .decoded_and_normalized_value(XmlVersion::Implicit1_0, self.reader.decoder())
                     .map(|value| Some(value.into_owned()))
                     .map_err(|error| {
                         PreviewError::InvalidData(format!("invalid OOXML attribute: {error}"))
@@ -82,10 +91,30 @@ impl<'a> XmlCursor<'a> {
     }
 
     pub(crate) fn text(&self, text: &BytesText<'_>) -> Result<String, PreviewError> {
-        text.unescape()
+        text.xml10_content()
             .map(|value| value.into_owned())
             .map_err(|error| PreviewError::InvalidData(format!("invalid OOXML text: {error}")))
     }
+}
+
+/// Resolves a character reference (`&#65;`, `&#x41;`) or one of the five
+/// predefined XML entities. Anything else is an error, as before: OOXML has
+/// no DTD (those are refused), so no other entity can be declared.
+fn resolve_reference(reference: &BytesRef<'_>) -> Result<String, PreviewError> {
+    let invalid =
+        |detail: String| PreviewError::InvalidData(format!("invalid OOXML text: {detail}"));
+    if let Some(ch) = reference
+        .resolve_char_ref()
+        .map_err(|error| invalid(error.to_string()))?
+    {
+        return Ok(ch.to_string());
+    }
+    let name = reference
+        .decode()
+        .map_err(|error| invalid(error.to_string()))?;
+    resolve_predefined_entity(&name)
+        .map(str::to_string)
+        .ok_or_else(|| invalid(format!("unknown entity &{name};")))
 }
 
 pub(crate) fn local_name(name: &[u8]) -> &[u8] {
