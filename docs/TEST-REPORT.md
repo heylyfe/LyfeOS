@@ -2,7 +2,7 @@
 
 Date: 2026-12-20. GitHub Actions is paused because Marie's included minutes ran out, so every check below ran locally on a Linux machine (Ubuntu 24.04, Rust 1.97 stable, nightly for Miri and AddressSanitizer). **None of this is a Windows runtime result.** The Windows lines are compile checks and lints against the Windows targets, not tests on Windows.
 
-Tree tested: `vibe/main` at `b32b461` (2026-12-20 evening rerun, Preview rechecked 2026-12-21), which adds PRs #9 (roadmap only), #50 (Updater delta updates), #60/#61 (Notifications), #62 (Terminal round 3), #63 (Voice wake word), #64 (bug fixes), #65 (syntax highlighting), #66 (Setup) and #67 (Sandbox audit log) to the first sweep's tree (`3ca76e9` plus PRs #52 to #58). The first sweep's numbers are in this file's history.
+Tree tested: `vibe/main` at `d6940c5` (2026-12-20 evening rerun, Preview rechecked 2026-12-21), which adds PRs #9 (roadmap only), #50 (Updater delta updates), #60/#61 (Notifications), #62 (Terminal round 3), #63 (Voice wake word), #64 (bug fixes), #65 (syntax highlighting), #66 (Setup) and #67 (Sandbox audit log) to the first sweep's tree (`3ca76e9` plus PRs #52 to #58). The first sweep's numbers are in this file's history.
 
 ## How to rerun (on Marie's PC or anywhere)
 
@@ -56,25 +56,25 @@ Numbers are tests passed (0 failed everywhere). `fail` means the check reported 
 
 | Crate | test | test --all-features | clippy | fmt | MSVC check | GNU check | clippy (MSVC) | deny | audit |
 |---|---|---|---|---|---|---|---|---|---|
-| `apps/jarvis` | 138 | 138 | ok | fail | ok | ok | ok | ok | ok |
+| `apps/jarvis` | 147 | 147 | ok | fail | ok | ok | ok | ok | ok |
 | `services/voice` | 76 | 77 | fail | fail | ok | ok | fail | ok | ok |
 | `services/voice-espeak` | 3 | 3 | fail | fail | ok | ok | fail | ok | ok |
 | `services/voice-tinyasr` | 5 | 5 | fail | fail | ok | ok | fail | ok | ok |
 | `apps/jarvis-voice-bridge` | 13 | 13 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/jarvis-pill` | 22 | 22 | ok | ok | ok | ok | ok | ok | ok |
-| `apps/jarvis-host` | 23 | 23 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/jarvis-host` | 29 | 29 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/storage` | fail | fail | fail | fail | ok | ok | fail | ok | ok |
 | `apps/search` | fail | fail | fail | fail | ok | ok | fail | ok | ok |
 | `apps/explorer` | fail | fail | fail | fail | ok | ok | fail | ok | ok |
-| `crates/design-tokens` | 22 | 22 | fail | fail | ok | ok | fail | ok | ok |
+| `crates/design-tokens` | 30 | 30 | fail | fail | ok | ok | fail | ok | ok |
 | `crates/syntax-highlight` | 11 | 11 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/archive` | 48 | 48 | fail | fail | ok | ok | fail | ok | ok |
 | `apps/clipboard` | 57 | 57 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/media` | 30 | 30 | ok | ok | ok | ok | ok | ok | ok |
-| `apps/notepad` | 175 | 175 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/notepad` | 176 | 176 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/daily` | 46 | 46 | ok | ok | ok | ok | ok | ok | ok |
-| `apps/screenshot` | 53 | 53 | ok | ok | ok | ok | ok | ok | ok |
-| `apps/preview` | 70 | 84 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/screenshot` | 59 | 59 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/preview` | 73 | 91 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/packages` | 46 | 46 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/packages-bench` | 16 | 16 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/resource-engine` | 16 | 18 | ok | ok | ok | ok | ok | ok | ok |
@@ -90,14 +90,18 @@ Numbers are tests passed (0 failed everywhere). `fail` means the check reported 
 | `apps/audio` | 24 | 24 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/network` | 52 | 52 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/sandbox` | 47 | 47 | ok | ok | ok | ok | ok | ok | ok |
-| `apps/workspaces` | 57 | 57 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/workspaces` | 61 | 61 | ok | ok | ok | ok | ok | ok | ok |
 | `tests/cross-crate-smoke` | 1 | 1 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/notifications` | 23 | 23 | ok | ok | ok | ok | ok | ok | ok |
-| `apps/setup` | 35 | 35 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/setup` | 36 | 36 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/launcher` | 20 | 20 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/setup/launcher` | 3 | 3 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/setup/cli` | 10 | 10 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/setup/pack` | 1 | 1 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/vault-mcp` | 21 | 21 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/sketch` | 59 | 59 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/desktop-agent` | 12 | 12 | ok | ok | fail | ok | fail | ok | ok |
+| `third_party/echo-gate` | 44 | 44 | ok | fail | ok | ok | ok | ok | ok |
 | `apps/terminal` (C++) | 10 CTest suites | n/a | GCC `-Wall -Wextra -Werror`: ok | n/a | not run (no MSVC here) | n/a | ASan+UBSan: 0 errors | n/a | n/a |
 
 Notes:
@@ -108,6 +112,8 @@ Notes:
 4. **Voice `deny`/`audit`**: fixed. The optional `rustpotter-provider` wake-word feature (Rustpotter 3.0.2 → `candle-core` 0.2.2 → `zip` 0.6.6 RUSTSEC-2026-0367/0368/0369/0429/0545/0548 and `memmap2` 0.7.1 RUSTSEC-2026-0186, no upstream fix) was removed and replaced with an in-tree template wake word with no dependencies. See the table below.
 5. **Preview `deny`/`audit`**: fixed. PR #23's head `fc7d338` (Windows CI green in [run 50662131386](https://github.com/heylyfe/LyfeOS/actions/runs/50662131386): 66/66 worker and 77/77 UI tests) was merged on 2026-12-21 and still had 15 vulnerabilities: `zip` 2.2.0 (7), `tar` 0.4.43 (2), `serde_json` 1.0.132 (3), `quick-xml` 0.37.5 (2) and `sevenz-rust` 0.6.1 (1, no fix). PR #70 moves to `zip` 9.10, `tar` 0.4.47, `serde_json` 1.0.157, `quick-xml` 0.41 and `sevenz-rust2` 0.28 (as Archive did in PR #55); all nine checks now pass. Windows has not run this new dependency set yet.
 6. **RUSTSEC-2026-0620** (`curve25519-dalek` 4.1.3, via `ed25519-dalek` 2.2 in Updater, Recovery and Automation) is ignored with a reason in `deny.toml` and the script. The wrong results happen only in the AVX-512 backend, which 4.x selects only when built with a **nightly** compiler. LyfeOS builds with stable. The real fix (`curve25519-dalek` 5.1) needs `ed25519-dalek` 3. That's a follow-up, and until then don't build those crates with nightly.
+
+**Twenty-first pass (2026-12-21):** new rows for Vault MCP, Sketch, Desktop Agent and the vendored Echo gate. Expected failures that are not code bugs: `apps/desktop-agent` MSVC check and MSVC clippy (its `ureq` TLS stack uses `ring`, which compiles C and needs the Windows SDK headers; this Linux machine has none, so check it on Marie's PC); `third_party/echo-gate` fmt (vendored upstream code, kept close to upstream). The GNU Windows checks now use `gcc-mingw-w64-x86-64`, installed here for `ring`. The Echo gate's parity tests need Echo's 11 MB `gate_cases.json`, which stays out of Git; `scripts/local-checks.sh` points `ECHO_GATE_FIXTURE` at Cargo's copy from the pinned git dependency (PR #110).
 
 Unmaintained-crate notices (no fix available, reported by `cargo audit` as warnings): `bincode` and `rustybuzz` (Preview), `ttf-parser`, `zbus_names`, `zvariant`, `zvariant_derive` (Clipboard's and Preview's UI stacks, Linux-only accessibility parts).
 
@@ -121,6 +127,8 @@ Unmaintained-crate notices (no fix available, reported by `cargo audit` as warni
 | #55 | Archive: `zip` 4.6.1 (6 advisories) and `sevenz-rust` 0.6.1 (path traversal, unmaintained). Archive never called the affected functions, but shipped them. | `zip` 9.10, `sevenz-rust2` 0.28 (maintained fork); 36 tests pass; `cargo audit` clean |
 | Wake-word PR | Voice wake word: Rustpotter 3.0.2 (unmaintained since 2023) pulled `candle-core` 0.2.2 → `zip` 0.6.6 and `memmap2` 0.7.1 (7 advisories, no fix) and `paste` (unmaintained) | Removed Rustpotter, `half` pin and the `rustpotter-provider` feature; new `TemplateWakeWord` (MFCC + DTW, std only, still off by default); 9 new tests; `cargo audit` and `cargo deny` clean |
 | #56 | Voice crates and both workers: `serde_json` 1.0.149 (stack overflow on untrusted input; the workers parse JSONL from their parent) | `serde_json` 1.0.157 |
+| #107 | Sketch: `zip` 9.0.0 (RUSTSEC-2026-0548, `ZipStreamReader` trusts local-header names; Sketch only uses `ZipArchive`) | `zip` 9.10.0, the Preview pin; 59 tests, deny and audit pass |
+| #110 | Desktop Agent and Echo gate: `cargo deny` rejected Echo's pinned git source; 11 Echo gate parity tests panicked without their out-of-Git fixture | `deny.toml` allows exactly `github.com/deegolol/echo`; local-checks.sh finds the fixture in Cargo's git checkout; 44 tests pass |
 | #70 | Preview (after merging PR #23 `fc7d338`): `zip` 2.2.0, `tar` 0.4.43, `serde_json` 1.0.132, `quick-xml` 0.37.5 and `sevenz-rust` 0.6.1 (15 advisories; Preview parses untrusted files) | `zip` 9.10, `tar` 0.4.47, `serde_json` 1.0.157, `quick-xml` 0.41 (entity references resolved in `XmlCursor`, new test), `sevenz-rust2` 0.28 |
 
 ## Licences (cargo deny)

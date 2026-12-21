@@ -3,14 +3,27 @@
 `vibe/main` is `main` plus all the draft PRs and feature branches from the vibe work, combined with normal merge commits so that everything builds and tests together. Created 2026-12-20 at Marie's request.
 
 - `main` is untouched. Nothing was pushed to, merged into or changed on `main`.
-- The original PRs (#9, #13 to #97, except #76) are still open drafts, unchanged. `vibe/main` only reads their branches.
+- The original PRs (#9, #13 to #110, except #76) are still open drafts, unchanged. `vibe/main` only reads their branches.
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
-## Status of every open PR (twentieth pass, 2026-12-21, vibe/main at `b32b461` + docs)
+## Status of every open PR (twenty-first pass, 2026-12-21, vibe/main at `d6940c5` + docs)
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
+| #110 | Local checks: allow Echo's pinned git source and find the gate fixture (my fix) | `a0229ff` | Yes (twenty-first pass) |
+| #109 | UI: finish shared app look (Media and Clipboard use the shared theme) | `a37c947` | Yes (twenty-first pass). Clipboard's own licence validator still stops on `design-tokens` having no licence (parked). |
+| #108 | UI: shiori signature and owner-drawn Daily buttons (ribbon never covers text) | `5027b06` | Yes (twenty-first pass) |
+| #107 | Sketch: bump zip to 9.10.0, RUSTSEC-2026-0548 (my fix) | `df3317a` | Yes (twenty-first pass) |
+| #106 | UI: shared app look (fonts, spacing, dark inputs) | `79d2dd0` | Yes (twenty-first pass) |
+| #105 | Desktop Agent: Echo brain in Rust, local and Mistral planners | `0f6a8e2` | Yes (twenty-first pass). MSVC check not runnable on Linux (`ring` needs the Windows SDK). |
+| #104 | JARVIS host: app commands and read-aloud notes | `6f2fdf5` | Yes (twenty-first pass) |
+| #103 | Add Sketch painting app (Phase A) | `53a1ba3` | Yes (twenty-first pass) |
+| #102 | Preview: highlighted previews and Open in handoffs | `6fd799c` | Yes (twenty-first pass) |
+| #101 | Workspaces: optional Echo desktop-agent step | `e159a5d` | Yes (twenty-first pass) |
+| #100 | JARVIS: read-only vault search | `0384715` | Yes (twenty-first pass) |
+| #99 | Screenshot: opt-in annotation and Notepad vault export | `d9b5c39` | Yes (twenty-first pass; Settings conflict with #98, both kept) |
+| #98 | Vault MCP: share the notes vault with any AI app | `fe0df8e` | Yes (twenty-first pass) |
 | #97 | Notepad: settings, recent files and command palette | `6021905` | Yes (twentieth pass) |
 | #96 | Daily calendar, reminders, ICS, and Launcher today results | `ab93354` | Yes (twentieth pass; conflicted with #95 in 12 Launcher files, both kept) |
 | #95 | Add Launcher quick actions and JARVIS confirmations | `6e83412` | Yes (twentieth pass) |
@@ -233,6 +246,8 @@ Checked locally only, as described in [TEST-REPORT.md](TEST-REPORT.md): tests wi
 | 62 | PR #54 | `claude/project-thread-ln9gz0` | `b9e0b72` | `4465edc` | Workspaces round 2 (43 tests) |
 | 63 | PR #57 | `claude/project-thread-2ya4zf-hosts` | `0045ab6` | `73addc7` | Terminal WezTerm/Alacritty hosts and command palette (7 CTest suites) |
 | 64 | PR #58 | `claude/project-thread-i4q6vq-local-checks` | `6a20379` | `d150ab0` | `scripts/local-checks.sh`, `deny.toml`, `tests/cross-crate-smoke` (28th crate in CRATES), `docs/TEST-REPORT.md` |
+
+Twenty-first pass (2026-12-21, no CI): thirteen draft PRs merged, in two pushes (`25c240e` and `3180f22` went out early because other work was waiting on #106 and #108). #98 Vault MCP (new crate `apps/vault-mcp`), #99 Screenshot annotation and vault export, #100 JARVIS read-only vault search, #101 Workspaces Echo step, #102 Preview highlighting and Open in handoffs, #103 Sketch (new crate `apps/sketch`), #104 JARVIS host app and note commands, #105 Desktop Agent (new crates `apps/desktop-agent` and vendored `third_party/echo-gate`, both added to rust.yml CRATES on vibe/main, now 46 crates), #106 and #108 shared UI look (latest head with the ribbon that never covers text), #109 Media and Clipboard on the shared theme. Conflicts: #99 vs #98 in Settings (re-export union; provider count 27 = #98's three plus #99's one) and #105 vs #101 in THIRD_PARTY.md (both Echo sections kept). Fixes found by the sweep: Sketch pinned `zip` 9.0.0 with RUSTSEC-2026-0548, fixed by my PR #107 (zip 9.10.0, SBOM/NOTICES/THIRD_PARTY updated); Desktop Agent's git dependencies failed `cargo deny` and 11 Echo gate tests needed an out-of-Git fixture, fixed by my PR #110. Not checkable here: Desktop Agent's MSVC build (`ring` needs the Windows SDK). Known and left: Echo gate fmt (vendored code), Clipboard's licence validator vs undeclared `design-tokens` licence (parked). Everything else: no new failures. The Voice chat's `vibe/jarvis-host-ab58a0` branch still has only the superseded `7fda918`; its new work is #104. Only #76 stays out (superseded by #78).
 
 Twentieth pass (2026-12-21, no CI): four follow-up draft PRs merged: #94 Media playlist, resume, slideshow and media keys (`b81d09d`), #97 Notepad settings, recent files and command palette (`6021905`), #95 Launcher quick actions and JARVIS confirmations (`6e83412`) and #96 Daily calendar, reminders, ICS and Launcher today results (`ab93354`). #94, #97 and #95 merged cleanly. #96 conflicted with #95 in 12 Launcher files (both branched from the nineteenth-pass Launcher); resolved by keeping both sides: twelve item kinds and icons, `actions`/`pending_jarvis` plus `today` fields and builders, Windows startup wiring both the action backend and the Daily today provider, docs and THIRD_PARTY text combined, #96's fuller SBOM plus a `jarvis-core` row, Cargo.lock refreshed with `cargo update -w` (additions only). Two follow-on fixes in the merge: `daily` stays a normal dependency because #95's quick actions use it, so `daily-adapter` now gates only the today results; and `lib.rs` imports `::daily::clock` because #96's local `daily` module shadowed the crate (E0432). #95 had also dropped the H1 heading of four Launcher docs; restored. Separately, #97 gave Notepad a `settings` dependency, so `apps/daily/Cargo.lock` (Daily depends on Notepad by path) needed a one-line refresh, committed on vibe/main. #94 and #95's head commits lack `[skip ci]`; GitHub does not start runs while billing is blocked. Full local sweep: no new failures. All nine checks pass for Launcher 20 tests (also with `--no-default-features`: 19), Daily 46, Media 30, Notepad 175. Every `Cargo.toml` is in CRATES (42 crates). Only #76 stays out (superseded by #78).
 
