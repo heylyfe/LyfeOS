@@ -1,7 +1,8 @@
 use crate::library::set_library_current;
 use crate::{
-    decode_path, DecodedImage, ImageView, MediaBackend, MediaError, MediaItem, MediaKind,
-    MediaLibrary, PlaybackSnapshot, PlaybackStatus, PositionStore, Repeat, Result,
+    decode_path, DecodedImage, ImageView, LibraryBrowse, LibraryRow, MediaBackend, MediaError,
+    MediaItem, MediaKind, MediaLibrary, MusicLibrary, PlaybackSnapshot, PlaybackStatus,
+    PositionStore, Repeat, Result, TagReader,
 };
 use std::path::Path;
 use std::time::Duration;
@@ -18,6 +19,7 @@ enum LoadedMedia {
 pub struct MediaSession<B> {
     backend: B,
     library: Option<MediaLibrary>,
+    music: MusicLibrary,
     loaded: Option<LoadedMedia>,
     view: ImageView,
     status: String,
@@ -36,6 +38,7 @@ impl<B: MediaBackend> MediaSession<B> {
         Self {
             backend,
             library: None,
+            music: MusicLibrary::default(),
             loaded: None,
             view: ImageView::default(),
             status: "Open a local image, audio file, or video file.".to_string(),
@@ -118,6 +121,41 @@ impl<B: MediaBackend> MediaSession<B> {
             item.name()
         );
         Ok(())
+    }
+
+    pub fn add_music_folder(&mut self, path: &Path, reader: &dyn TagReader) -> Result<usize> {
+        let added = self.music.add_folder(path, reader)?;
+        self.status = format!(
+            "Added {added} tracks; library contains {} tracks from {} folders",
+            self.music.len(),
+            self.music.folders().len()
+        );
+        Ok(added)
+    }
+
+    pub fn music_rows(
+        &self,
+        browse: LibraryBrowse,
+        filter: Option<&str>,
+        query: &str,
+    ) -> Vec<LibraryRow> {
+        self.music.rows(browse, filter, query)
+    }
+
+    pub fn queue_next_music(&mut self, index: usize) -> Result<()> {
+        let path = self.music.track_path(index)?;
+        self.require_library()?;
+        let item = MediaItem::from_local_path(&path)?;
+        if item.kind() != MediaKind::Audio {
+            return Err(MediaError::new("queue next requires an audio track"));
+        }
+        self.require_library_mut()?.add_item_next(item);
+        self.status = format!("Queue next: {}", path.display());
+        Ok(())
+    }
+
+    pub fn music(&self) -> &MusicLibrary {
+        &self.music
     }
 
     pub fn cycle_repeat(&mut self) -> Result<Repeat> {

@@ -2,6 +2,7 @@ mod error;
 mod icon;
 mod image;
 mod library;
+mod music;
 mod playback;
 mod positions;
 mod session;
@@ -14,6 +15,10 @@ pub use error::{MediaError, Result};
 pub use icon::{icon_rgba, ICON_SIZE};
 pub use image::{decode_bytes, decode_path, DecodedImage, ExifField, ExifMetadata, ImageKind};
 pub use library::{MediaItem, MediaKind, MediaLibrary, Repeat};
+pub use music::{
+    CoverArt, LibraryBrowse, LibraryRow, LoftyTagReader, MusicLibrary, MusicTrack, TagReader,
+    TrackTags, MAX_COVER_BYTES, MAX_LIBRARY_TRACKS,
+};
 pub use playback::{
     BackendError, MediaBackend, PlaybackSnapshot, PlaybackStatus, UnsupportedBackend,
 };
