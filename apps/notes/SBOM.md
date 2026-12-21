@@ -13,11 +13,13 @@ Undeclared license metadata is not a grant of redistribution rights. Paths are r
 | `clipboard-config` | 0.1.0 | MIT | normal graph Linux/Windows | `crates/clipboard-config` |
 | `daily-core` | 0.1.0 | Undeclared | normal graph Linux/Windows | `apps/daily-core` |
 | `design-tokens` | 0.1.0 | Undeclared | normal graph Linux/Windows | `crates/design-tokens` |
+| `notepad` | 0.1.0 | Undeclared | normal graph Linux/Windows | `apps/notepad` |
 | `notes` | 0.1.0 | MIT OR Apache-2.0 | normal graph Linux/Windows | `apps/notes` |
 | `notifications-core` | 0.1.0 | Undeclared | normal graph Linux/Windows | `apps/notifications` |
 | `resource-engine` | 0.1.0 | Undeclared | normal graph Linux/Windows | `apps/resource-engine` |
 | `screenshot-config` | 0.1.0 | MIT | normal graph Linux/Windows | `crates/screenshot-config` |
 | `settings` | 0.1.0 | MIT | normal graph Linux/Windows | `apps/settings` |
+| `syntax-highlight` | 0.1.0 | Undeclared | normal graph Linux/Windows | `crates/syntax-highlight` |
 
 ## Third-party activated and inactive lock packages
 
@@ -25,6 +27,7 @@ For dual/multi-licensed packages, the distribution may choose a listed permissiv
 
 | Package | Version | Declared license | Scope | Upstream and exact source revision |
 |---|---:|---|---|---|
+| `aho-corasick` | 1.1.5 | Unlicense OR MIT | normal graph Linux/Windows | [upstream](https://github.com/BurntSushi/aho-corasick); `5178060ce73d91938f8582d0360e3be031380440` |
 | `android_system_properties` | 0.1.7 | MIT OR Apache-2.0 | normal graph other target | [upstream](https://github.com/nical/android_system_properties); `1b32e5e5e1e0449438ed4cbc3f8a1418ad17c07c` |
 | `arrayvec` | 0.7.9 | MIT OR Apache-2.0 | normal graph Linux/Windows | [upstream](https://github.com/bluss/arrayvec); `f1a57539648565150cace9873f86240a7186aa0e` |
 | `autocfg` | 1.5.2 | Apache-2.0 OR MIT | build support, target-all | [upstream](https://github.com/cuviper/autocfg); `f6fab9e9151633c787c03d2ad36f27260efd74a8` |
@@ -70,6 +73,9 @@ For dual/multi-licensed packages, the distribution may choose a listed permissiv
 | `rand_chacha` | 0.9.0 | MIT OR Apache-2.0 | inactive lock entry | [upstream](https://github.com/rust-random/rand); `96f8df65ee6b4368d91a006f9c5b4a8050abae49` |
 | `rand_core` | 0.6.4 | MIT OR Apache-2.0 | inactive lock entry | [upstream](https://github.com/rust-random/rand); `89a1336b934c68ddce548127c6f8afd910b35a18` |
 | `rand_core` | 0.9.5 | MIT OR Apache-2.0 | inactive lock entry | [upstream](https://github.com/rust-random/rand); `a34dab266970cd0986ecbefe6b5b7afa619234f4` |
+| `regex` | 1.13.2 | MIT OR Apache-2.0 | normal graph Linux/Windows | [upstream](https://github.com/rust-lang/regex); `4226f214c56e584304520adb9080bcc4c792390e` |
+| `regex-automata` | 0.4.19 | MIT OR Apache-2.0 | normal graph Linux/Windows | [upstream](https://github.com/rust-lang/regex); `4226f214c56e584304520adb9080bcc4c792390e` |
+| `regex-syntax` | 0.8.12 | MIT OR Apache-2.0 | normal graph Linux/Windows | [upstream](https://github.com/rust-lang/regex); `4226f214c56e584304520adb9080bcc4c792390e` |
 | `rust_decimal` | 1.43.0 | MIT | normal graph Linux/Windows | [upstream](https://github.com/paupino/rust-decimal); `8592462ca2d928ea46e6358e530a5c7d4b38f7d6` |
 | `rustversion` | 1.0.23 | MIT OR Apache-2.0 | build support, target-all | [upstream](https://github.com/dtolnay/rustversion); `3a7c76605450b9a7299c6502a421909de9126a59` |
 | `serde` | 1.0.230 | MIT OR Apache-2.0 | normal graph Linux/Windows | [upstream](https://github.com/serde-rs/serde); `0233d417233589e5429d6235cacdb93d738d543a` |

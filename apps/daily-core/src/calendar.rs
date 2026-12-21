@@ -572,6 +572,15 @@ impl Calendar {
         self.view(start, end, timezone)
     }
 
+    pub fn date_range(
+        &self,
+        start: NaiveDate,
+        end: NaiveDate,
+        timezone: Tz,
+    ) -> Result<CalendarView, CalendarError> {
+        self.view(start, end, timezone)
+    }
+
     fn view(
         &self,
         start: NaiveDate,
@@ -581,8 +590,8 @@ impl Calendar {
         let mut dates = Vec::new();
         let mut date = start;
         while date <= end {
-            if dates.len() >= 31 {
-                return Err(CalendarError::Invalid("view is longer than 31 days".into()));
+            if dates.len() >= 42 {
+                return Err(CalendarError::Invalid("view is longer than 42 days".into()));
             }
             dates.push(date);
             date = date

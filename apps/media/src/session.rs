@@ -1,9 +1,12 @@
 use crate::library::set_library_current;
 use crate::{
-    decode_path, DecodedImage, ImageView, MediaBackend, MediaError, MediaItem, MediaKind,
-    MediaLibrary, PlaybackSnapshot, PlaybackStatus, PositionStore, Repeat, Result,
+    decode_path, sketch_launcher_path, AppLauncher, CropRect, DecodedImage, ImageOps, ImageView,
+    LibraryBrowse, LibraryRow, MediaBackend, MediaError, MediaItem, MediaKind, MediaLibrary,
+    MediaSettings, MusicLibrary, PlaybackSnapshot, PlaybackStatus, PositionStore, Repeat, Result,
+    SubtitleBackend, SubtitleSettings, SubtitleTrack, TagReader, MAX_SUBTITLE_DELAY_MS,
+    MAX_SUBTITLE_SIZE, MIN_SUBTITLE_SIZE,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub const SLIDESHOW_INTERVAL: Duration = Duration::from_secs(5);
@@ -18,10 +21,13 @@ enum LoadedMedia {
 pub struct MediaSession<B> {
     backend: B,
     library: Option<MediaLibrary>,
+    music: MusicLibrary,
     loaded: Option<LoadedMedia>,
     view: ImageView,
     status: String,
     positions: PositionStore,
+    settings: MediaSettings,
+    subtitles: Option<SubtitleTrack>,
     resume_position: Option<Duration>,
     slideshow_enabled: bool,
     slideshow_elapsed: Duration,
@@ -33,13 +39,20 @@ impl<B: MediaBackend> MediaSession<B> {
     }
 
     pub fn with_positions(backend: B, positions: PositionStore) -> Self {
+        Self::with_state(backend, positions, MediaSettings::default())
+    }
+
+    pub fn with_state(backend: B, positions: PositionStore, settings: MediaSettings) -> Self {
         Self {
             backend,
             library: None,
+            music: MusicLibrary::default(),
             loaded: None,
             view: ImageView::default(),
             status: "Open a local image, audio file, or video file.".to_string(),
             positions,
+            settings,
+            subtitles: None,
             resume_position: None,
             slideshow_enabled: false,
             slideshow_elapsed: Duration::ZERO,
@@ -56,6 +69,7 @@ impl<B: MediaBackend> MediaSession<B> {
         }
         self.library = Some(library);
         self.loaded = Some(loaded);
+        self.subtitles = None;
         self.view = view;
         self.slideshow_elapsed = Duration::ZERO;
         self.status = format!("Opened {}", item.name());
@@ -97,6 +111,7 @@ impl<B: MediaBackend> MediaSession<B> {
         let library = self.library.as_mut().expect("library checked above");
         set_library_current(library, index, delta.is_positive());
         self.loaded = Some(loaded);
+        self.subtitles = None;
         self.view = view;
         self.slideshow_elapsed = Duration::ZERO;
         self.status = format!("Opened {}", item.name());
@@ -118,6 +133,41 @@ impl<B: MediaBackend> MediaSession<B> {
             item.name()
         );
         Ok(())
+    }
+
+    pub fn add_music_folder(&mut self, path: &Path, reader: &dyn TagReader) -> Result<usize> {
+        let added = self.music.add_folder(path, reader)?;
+        self.status = format!(
+            "Added {added} tracks; library contains {} tracks from {} folders",
+            self.music.len(),
+            self.music.folders().len()
+        );
+        Ok(added)
+    }
+
+    pub fn music_rows(
+        &self,
+        browse: LibraryBrowse,
+        filter: Option<&str>,
+        query: &str,
+    ) -> Vec<LibraryRow> {
+        self.music.rows(browse, filter, query)
+    }
+
+    pub fn queue_next_music(&mut self, index: usize) -> Result<()> {
+        let path = self.music.track_path(index)?;
+        self.require_library()?;
+        let item = MediaItem::from_local_path(&path)?;
+        if item.kind() != MediaKind::Audio {
+            return Err(MediaError::new("queue next requires an audio track"));
+        }
+        self.require_library_mut()?.add_item_next(item);
+        self.status = format!("Queue next: {}", path.display());
+        Ok(())
+    }
+
+    pub fn music(&self) -> &MusicLibrary {
+        &self.music
     }
 
     pub fn cycle_repeat(&mut self) -> Result<Repeat> {
@@ -181,6 +231,11 @@ impl<B: MediaBackend> MediaSession<B> {
         self.positions.flush()
     }
 
+    pub fn flush_state(&mut self) -> Result<()> {
+        self.positions.flush()?;
+        self.settings.flush()
+    }
+
     pub fn zoom_by(&mut self, factor: f64) -> Result<()> {
         self.require_image()?;
         self.view.zoom_by(factor);
@@ -228,6 +283,93 @@ impl<B: MediaBackend> MediaSession<B> {
         Ok(())
     }
 
+    pub fn crop_current(&mut self, rectangle: CropRect, ops: &dyn ImageOps) -> Result<()> {
+        let image = self.require_image()?.clone();
+        let edited = ops.crop(&image, rectangle)?;
+        self.replace_current_image(edited);
+        self.status = "Cropped the in-memory image; the original is unchanged".to_string();
+        Ok(())
+    }
+
+    pub fn crop_to_view(&mut self, ops: &dyn ImageOps) -> Result<()> {
+        let image = self.require_image()?.clone();
+        let rotated = ops.rotate(&image, self.view.rotation())?;
+        let layout = self.view.layout();
+        let (viewport_width, viewport_height) = self.view.viewport();
+        let left = (-layout.x / layout.scale).max(0.0).floor() as u32;
+        let top = (-layout.y / layout.scale).max(0.0).floor() as u32;
+        let right = ((viewport_width - layout.x) / layout.scale)
+            .min(f64::from(rotated.width()))
+            .ceil() as u32;
+        let bottom = ((viewport_height - layout.y) / layout.scale)
+            .min(f64::from(rotated.height()))
+            .ceil() as u32;
+        let rectangle = CropRect {
+            x: left,
+            y: top,
+            width: right.saturating_sub(left),
+            height: bottom.saturating_sub(top),
+        };
+        if rectangle.width == rotated.width() && rectangle.height == rotated.height() {
+            return Err(MediaError::new(
+                "the whole image is visible; zoom or pan to choose a smaller crop",
+            ));
+        }
+        let edited = ops.crop(&rotated, rectangle)?;
+        self.replace_current_image(edited);
+        self.status = format!(
+            "Cropped to {} × {}; the original is unchanged",
+            rectangle.width, rectangle.height
+        );
+        Ok(())
+    }
+
+    pub fn resize_current(&mut self, width: u32, height: u32, ops: &dyn ImageOps) -> Result<()> {
+        let image = self.require_image()?.clone();
+        let rotation = self.view.rotation();
+        let image = if rotation == 0 {
+            image
+        } else {
+            ops.rotate(&image, rotation)?
+        };
+        let edited = ops.resize(&image, width, height)?;
+        self.replace_current_image(edited);
+        self.status = format!("Resized to {width} × {height}; the original is unchanged");
+        Ok(())
+    }
+
+    pub fn save_current_as(&mut self, destination: &Path, ops: &dyn ImageOps) -> Result<PathBuf> {
+        let source = self
+            .current_item()
+            .ok_or_else(|| MediaError::new("no image is open"))?
+            .path()
+            .to_path_buf();
+        let image = self.require_image()?.clone();
+        let rotated = ops.rotate(&image, self.view.rotation())?;
+        let saved = ops.save_png(&rotated, &source, destination)?;
+        self.status = format!("Saved a new PNG: {}", saved.display());
+        Ok(saved)
+    }
+
+    pub fn save_current_as_and_open_sketch(
+        &mut self,
+        destination: &Path,
+        install_root: &Path,
+        ops: &dyn ImageOps,
+        launcher: &dyn AppLauncher,
+    ) -> Result<PathBuf> {
+        let saved = self.save_current_as(destination, ops)?;
+        let executable = sketch_launcher_path(install_root);
+        if let Err(error) = launcher.launch(&executable, &saved) {
+            return Err(MediaError::new(format!(
+                "saved {} but could not open Sketch: {error}",
+                saved.display()
+            )));
+        }
+        self.status = format!("Opened {} in Sketch", saved.display());
+        Ok(saved)
+    }
+
     pub fn toggle_playback(&mut self) -> Result<()> {
         let status = self.require_playback()?.status;
         if status == PlaybackStatus::Playing {
@@ -262,9 +404,31 @@ impl<B: MediaBackend> MediaSession<B> {
             return Err(MediaError::new("volume must be finite"));
         }
         self.require_playback()?;
-        self.backend.set_volume(volume.clamp(0.0, 1.0))?;
+        let volume = volume.clamp(0.0, 1.0);
+        self.backend.set_volume(volume)?;
+        self.settings.set_volume(volume);
         self.refresh_playback()?;
         Ok(())
+    }
+
+    pub fn set_rate(&mut self, rate: f64) -> Result<()> {
+        if !rate.is_finite() {
+            return Err(MediaError::new("playback speed must be finite"));
+        }
+        self.require_playback()?;
+        let rate = rate.clamp(0.5, 2.0);
+        self.backend.set_rate(rate)?;
+        self.settings.set_rate(rate);
+        self.refresh_playback()?;
+        Ok(())
+    }
+
+    pub fn change_rate(&mut self, delta: f64) -> Result<()> {
+        if !delta.is_finite() {
+            return Err(MediaError::new("speed offset must be finite"));
+        }
+        let rate = self.settings.rate();
+        self.set_rate(rate + delta)
     }
 
     pub fn toggle_mute(&mut self) -> Result<()> {
@@ -272,6 +436,106 @@ impl<B: MediaBackend> MediaSession<B> {
         self.backend.set_muted(!muted)?;
         self.refresh_playback()?;
         Ok(())
+    }
+
+    pub fn autoload_subtitles(&mut self, backend: &dyn SubtitleBackend) {
+        self.subtitles = None;
+        let Some(item) = self.current_item().cloned() else {
+            return;
+        };
+        if item.kind() != MediaKind::Video {
+            return;
+        }
+        match backend.load_next_to(item.path()) {
+            Ok(Some(track)) => {
+                self.status = format!(
+                    "Loaded {} subtitle cues; subtitles are {}",
+                    track.cues().len(),
+                    if self.settings.subtitles().enabled {
+                        "on"
+                    } else {
+                        "off"
+                    }
+                );
+                self.subtitles = Some(track);
+            }
+            Ok(None) => self.status = "No same-name SRT/VTT subtitle file found".to_string(),
+            Err(error) => {
+                self.status = format!("Video opened without subtitles: {error}");
+            }
+        }
+    }
+
+    pub fn load_subtitle_file(&mut self, path: &Path, backend: &dyn SubtitleBackend) -> Result<()> {
+        if !self
+            .current_item()
+            .is_some_and(|item| item.kind() == MediaKind::Video)
+        {
+            return Err(MediaError::new("subtitles require a current video"));
+        }
+        let track = backend.load_file(path)?;
+        self.status = format!("Loaded {} subtitle cues", track.cues().len());
+        self.subtitles = Some(track);
+        Ok(())
+    }
+
+    pub fn set_subtitles_enabled(&mut self, enabled: bool) -> Result<()> {
+        let mut settings = self.settings.subtitles();
+        settings.enabled = enabled;
+        self.settings.set_subtitles(settings)?;
+        self.status = format!("Subtitles {}", if enabled { "on" } else { "off" });
+        Ok(())
+    }
+
+    pub fn change_subtitle_size(&mut self, delta: i32) -> Result<()> {
+        let mut settings = self.settings.subtitles();
+        settings.size_px = (i64::from(settings.size_px) + i64::from(delta))
+            .clamp(i64::from(MIN_SUBTITLE_SIZE), i64::from(MAX_SUBTITLE_SIZE))
+            as u32;
+        self.settings.set_subtitles(settings)?;
+        self.status = format!("Subtitle size: {} px", settings.size_px);
+        Ok(())
+    }
+
+    pub fn change_subtitle_delay(&mut self, delta_ms: i64) -> Result<()> {
+        let mut settings = self.settings.subtitles();
+        settings.delay_ms = settings
+            .delay_ms
+            .saturating_add(delta_ms)
+            .clamp(-MAX_SUBTITLE_DELAY_MS, MAX_SUBTITLE_DELAY_MS);
+        self.settings.set_subtitles(settings)?;
+        self.status = format!(
+            "Subtitle delay: {} ms (positive is later)",
+            settings.delay_ms
+        );
+        Ok(())
+    }
+
+    pub fn subtitle_text(&self) -> Option<&str> {
+        let settings = self.settings.subtitles();
+        if !settings.enabled
+            || !self
+                .current_item()
+                .is_some_and(|item| item.kind() == MediaKind::Video)
+        {
+            return None;
+        }
+        let position = self.playback()?.position;
+        self.subtitles
+            .as_ref()?
+            .text_at(position, settings.delay_ms)
+    }
+
+    pub fn subtitles(&self) -> Option<&SubtitleTrack> {
+        self.subtitles.as_ref()
+    }
+
+    pub fn subtitle_settings(&self) -> SubtitleSettings {
+        self.settings.subtitles()
+    }
+
+    pub fn settings(&self) -> &MediaSettings {
+        &self.settings
     }
 
     pub fn refresh_playback(&mut self) -> Result<()> {
@@ -374,7 +638,12 @@ impl<B: MediaBackend> MediaSession<B> {
                 } else {
                     None
                 };
-                self.backend.open(item.path(), item.kind())?;
+                self.backend.open_with_settings(
+                    item.path(),
+                    item.kind(),
+                    self.settings.volume(),
+                    self.settings.rate(),
+                )?;
                 let snapshot = self.backend.snapshot();
                 self.resume_position = resume;
                 Ok((LoadedMedia::Playback(snapshot), ImageView::default()))
@@ -411,6 +680,11 @@ impl<B: MediaBackend> MediaSession<B> {
         self.library
             .as_mut()
             .ok_or_else(|| MediaError::new("no playlist is open"))
+    }
+
+    fn replace_current_image(&mut self, image: DecodedImage) {
+        self.view.reset_image(image.width(), image.height());
+        self.loaded = Some(LoadedMedia::Image(image));
     }
 
     fn require_image(&self) -> Result<&DecodedImage> {

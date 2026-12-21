@@ -23,7 +23,8 @@ pub fn parse_frontmatter(text: &str) -> Option<(FrontMatter, usize)> {
     let mut lines = text.split_inclusive('\n');
     let first = lines.next()?;
     offset += first.len();
-    if first.trim_end_matches(['\r', '\n']).trim() != "---" {
+    // Notepad and other Windows editors may put a byte order mark first.
+    if first.trim_start_matches('\u{feff}').trim() != "---" {
         return None;
     }
     let mut raw = String::from(first);

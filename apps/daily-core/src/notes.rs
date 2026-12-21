@@ -1,10 +1,92 @@
 use crate::storage::{atomic_create, atomic_write};
+use design_tokens::ui::UiTheme;
+use design_tokens::{Rgb, TokenSet};
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
 pub const MAX_NOTE_BYTES: usize = 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NoteColor {
+    #[default]
+    Theme,
+    Sakura,
+    Mint,
+    Butter,
+    Sky,
+    Lilac,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoteColors {
+    pub surface: Rgb,
+    pub text: Rgb,
+}
+
+impl NoteColor {
+    pub const ALL: [Self; 6] = [
+        Self::Theme,
+        Self::Sakura,
+        Self::Mint,
+        Self::Butter,
+        Self::Sky,
+        Self::Lilac,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Theme => "Theme",
+            Self::Sakura => "Sakura",
+            Self::Mint => "Mint",
+            Self::Butter => "Butter",
+            Self::Sky => "Sky",
+            Self::Lilac => "Lilac",
+        }
+    }
+
+    pub fn palette_name(self) -> Option<&'static str> {
+        match self {
+            Self::Theme => None,
+            Self::Sakura => Some("sakura"),
+            Self::Mint => Some("mint"),
+            Self::Butter => Some("butter"),
+            Self::Sky => Some("sky"),
+            Self::Lilac => Some("lilac"),
+        }
+    }
+
+    pub fn next(self) -> Self {
+        let index = Self::ALL
+            .iter()
+            .position(|candidate| *candidate == self)
+            .unwrap_or(0);
+        Self::ALL[(index + 1) % Self::ALL.len()]
+    }
+
+    pub fn colors(self, theme: UiTheme) -> NoteColors {
+        let fallback = NoteColors {
+            surface: theme.surface_raised,
+            text: theme.text,
+        };
+        if theme.name == "high-contrast" {
+            return fallback;
+        }
+        let Some(palette) = self.palette_name() else {
+            return fallback;
+        };
+        let tokens = TokenSet::embedded();
+        let (Ok(surface), Ok(text)) = (tokens.palette_color(palette), tokens.palette_color("ink"))
+        else {
+            return fallback;
+        };
+        if text.contrast_ratio(&surface) < 4.5 {
+            return fallback;
+        }
+        NoteColors { surface, text }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Note {
@@ -19,6 +101,8 @@ pub enum NotesError {
     Invalid(String),
     NotFound(String),
     Format(String),
+    #[cfg(feature = "notepad-inbox")]
+    Inbox(notepad::vault::VaultError),
 }
 
 impl fmt::Display for NotesError {
@@ -28,6 +112,8 @@ impl fmt::Display for NotesError {
             Self::Invalid(error) => write!(f, "invalid note: {error}"),
             Self::NotFound(path) => write!(f, "note not found: {path}"),
             Self::Format(error) => write!(f, "note format error: {error}"),
+            #[cfg(feature = "notepad-inbox")]
+            Self::Inbox(error) => write!(f, "Notepad Inbox error: {error}"),
         }
     }
 }
@@ -91,6 +177,18 @@ impl Notes {
         })
     }
 
+    pub fn quick_capture(&self, unix_ms: u64) -> Result<Note, NotesError> {
+        let milliseconds = i64::try_from(unix_ms)
+            .map_err(|_| invalid("quick-capture timestamp is outside the supported range"))?;
+        let timestamp = chrono::DateTime::from_timestamp_millis(milliseconds)
+            .ok_or_else(|| invalid("quick-capture timestamp is invalid"))?;
+        let title = format!(
+            "Quick capture {}",
+            timestamp.format("%Y-%m-%d %H:%M:%S UTC")
+        );
+        self.create(&title, "")
+    }
+
     pub fn open(&self, relative: &str) -> Result<Note, NotesError> {
         validate_relative(relative)?;
         let path = self.root.join(relative);
@@ -116,6 +214,30 @@ impl Notes {
             title: note_title(relative, &markdown),
             markdown,
         })
+    }
+
+    #[cfg(feature = "notepad-inbox")]
+    pub fn send_to_inbox(&self, relative: &str) -> Result<String, NotesError> {
+        self.send_to_inbox_with_fs(relative, &notepad::fs::RealFs::new())
+    }
+
+    #[cfg(feature = "notepad-inbox")]
+    pub fn send_to_inbox_with_fs(
+        &self,
+        relative: &str,
+        fs: &dyn notepad::fs::FsBackend,
+    ) -> Result<String, NotesError> {
+        let note = self.open(relative)?;
+        let vault_root = self
+            .root
+            .parent()
+            .ok_or_else(|| invalid("sticky-note folder has no Notepad vault parent"))?;
+        let stem = Path::new(relative)
+            .file_stem()
+            .map(|stem| stem.to_string_lossy())
+            .unwrap_or_default();
+        notepad::vault::inbox::create_inbox_markdown(fs, vault_root, &stem, &note.markdown)
+            .map_err(NotesError::Inbox)
     }
 
     pub fn save(&self, relative: &str, markdown: &str) -> Result<Note, NotesError> {

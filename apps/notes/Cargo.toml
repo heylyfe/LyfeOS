@@ -14,7 +14,7 @@ name = "notes"
 path = "src/main.rs"
 
 [dependencies]
-daily-core = { path = "../daily-core" }
+daily-core = { path = "../daily-core", features = ["notepad-inbox"] }
 design-tokens = { path = "../../crates/design-tokens", features = ["win32"] }
 
 [target.'cfg(windows)'.dependencies]

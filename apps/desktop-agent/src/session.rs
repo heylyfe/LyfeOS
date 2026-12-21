@@ -1,3 +1,4 @@
+use crate::risk::LineGate;
 use crate::settings::EchoSettings;
 use crate::vision::{NamedClickResolver, VisionResolver};
 use crate::{check_parsed, Checked, PlanContext, Planner, PlannerCancellation, PlannerConfig};
@@ -9,12 +10,16 @@ use freefall_client_core::transport::{Incoming, Transport};
 use freefall_gate::Rules;
 use freefall_lines::elements::ElementStore;
 use freefall_lines::{Command, LineParser, Parsed};
+use jarvis_pill::{EchoEvent, EchoMode};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
 use std::net::{Shutdown, TcpListener, TcpStream};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::mpsc::{
+    channel, sync_channel, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError,
+};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -27,6 +32,7 @@ const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 const MAX_TEXT_BYTES: usize = 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const PLANNER_RECLAIM_TIMEOUT: Duration = Duration::from_millis(100);
+const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(500);
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Default)]
@@ -38,6 +44,7 @@ pub struct SessionHandle {
 struct Hub {
     sender: Option<Sender<ControlTask>>,
     tasks: BTreeMap<u64, Value>,
+    events: Vec<SyncSender<EchoEvent>>,
 }
 
 struct ControlTask {
@@ -107,6 +114,22 @@ impl SessionHandle {
             .unwrap_or_default()
     }
 
+    pub fn subscribe(&self) -> Result<Receiver<EchoEvent>, String> {
+        let (sender, receiver) = sync_channel(256);
+        self.inner
+            .lock()
+            .map_err(|_| "Echo session lock failed".to_string())?
+            .events
+            .push(sender);
+        Ok(receiver)
+    }
+
+    fn publish(&self, event: EchoEvent) {
+        if let Ok(mut hub) = self.inner.lock() {
+            hub.events.retain(|sender| sender.try_send(event).is_ok());
+        }
+    }
+
     fn register(&self, sender: Sender<ControlTask>) -> Result<(), String> {
         let mut hub = self
             .inner
@@ -151,24 +174,24 @@ pub fn bind(port: u16) -> Result<TcpListener, String> {
 pub fn serve(
     listener: TcpListener,
     config: PlannerConfig,
-    settings: EchoSettings,
+    settings_path: Option<PathBuf>,
 ) -> Result<(), String> {
-    serve_inner(listener, config, settings, None)
+    serve_inner(listener, config, settings_path, None)
 }
 
 pub fn serve_with_handle(
     listener: TcpListener,
     config: PlannerConfig,
-    settings: EchoSettings,
+    settings_path: Option<PathBuf>,
     handle: SessionHandle,
 ) -> Result<(), String> {
-    serve_inner(listener, config, settings, Some(handle))
+    serve_inner(listener, config, settings_path, Some(handle))
 }
 
 fn serve_inner(
     listener: TcpListener,
     config: PlannerConfig,
-    settings: EchoSettings,
+    settings_path: Option<PathBuf>,
     handle: Option<SessionHandle>,
 ) -> Result<(), String> {
     let owner_token = OwnerToken::from_env();
@@ -177,7 +200,14 @@ fn serve_inner(
         let config = config.clone();
         let owner_token = owner_token.clone();
         let handle = handle.clone();
+        let settings_path = settings_path.clone();
         std::thread::spawn(move || {
+            // Read again for every session, so turning Drive off in Settings works
+            // without a restart. Unreadable settings mean Drive is off.
+            let settings = EchoSettings::load(settings_path.as_deref()).unwrap_or_else(|error| {
+                eprintln!("{error}; Drive stays off");
+                EchoSettings::default()
+            });
             let result = serve_connection(stream, config, settings, owner_token, handle);
             if let Err(error) = result {
                 eprintln!("Echo session ended: {error}");
@@ -254,12 +284,16 @@ pub struct Session<T: Transport> {
     session_id: Option<String>,
     mode: ClientMode,
     started: Instant,
+    last_heartbeat: Instant,
     event_id: u64,
     command_id: u64,
     task_id: u64,
     task: Option<Task>,
     frame: Option<Frame>,
+    /// A screenshot whose size has not arrived yet.
+    incoming_jpeg: Option<(u32, Vec<u8>)>,
     elements: ElementStore,
+    gate: LineGate,
     control: Option<ControlChannel>,
 }
 
@@ -463,12 +497,15 @@ impl<T: Transport> Session<T> {
             session_id: None,
             mode: ClientMode::Guide,
             started: Instant::now(),
+            last_heartbeat: Instant::now(),
             event_id: 0,
             command_id: 0,
             task_id: 0,
             task: None,
             frame: None,
+            incoming_jpeg: None,
             elements: ElementStore::default(),
+            gate: LineGate::default(),
             control,
         }
     }
@@ -483,6 +520,9 @@ impl<T: Transport> Session<T> {
 
     fn run_inner(&mut self) -> Result<(), String> {
         loop {
+            if self.session_id.is_some() && self.last_heartbeat.elapsed() >= HEARTBEAT_INTERVAL {
+                self.publish(EchoEvent::Heartbeat);
+            }
             self.poll_control()?;
             self.poll_planner()?;
             match self.transport.recv(POLL_INTERVAL) {
@@ -633,6 +673,9 @@ impl<T: Transport> Session<T> {
             }
             control.registered = true;
         }
+        self.publish(EchoEvent::Connected {
+            mode: echo_mode(self.mode),
+        });
         Ok(())
     }
 
@@ -658,6 +701,7 @@ impl<T: Transport> Session<T> {
             return Err("Echo is already running a task".into());
         }
         self.task_id += 1;
+        self.gate = LineGate::default();
         let id = self.task_id;
         let title = text
             .lines()
@@ -772,7 +816,6 @@ impl<T: Transport> Session<T> {
                         &worker_cancel,
                         &mut on_chunk,
                     );
-                    drop(on_chunk);
                     match result {
                         Ok(_) => stream_resolved_chunk(
                             id,
@@ -991,6 +1034,16 @@ impl<T: Transport> Session<T> {
                 }
                 return self.finish_task("done", None);
             };
+            let table = self.make_context(0, &[]).elements;
+            let posts_input = matches!(self.mode, ClientMode::Background | ClientMode::Drive);
+            if let Some(command) = line.command.as_ref().filter(|_| posts_input) {
+                if !line.approved {
+                    if let Some(verdict) = self.gate.check(command, table.as_ref()) {
+                        line.checked.verdict = verdict.action.as_str();
+                        line.checked.reason = verdict.reason;
+                    }
+                }
+            }
             if line.checked.verdict == "confirm" && !line.approved {
                 return self.ask_confirmation(line);
             }
@@ -1004,6 +1057,9 @@ impl<T: Transport> Session<T> {
                 self.say(&message)?;
                 return self.finish_needs_input(message);
             }
+            if let Some(command) = &line.command {
+                self.gate.note_ran(command, table.as_ref());
+            }
             self.dispatch_allowed(&mut line)?;
             if self.task.is_none() {
                 return Ok(());
@@ -1013,6 +1069,11 @@ impl<T: Transport> Session<T> {
 
     fn dispatch_allowed(&mut self, line: &mut PlannedLine) -> Result<(), String> {
         let command = line.command.clone().ok_or("missing parsed command")?;
+        self.publish(if self.mode == ClientMode::Guide {
+            EchoEvent::Pointing
+        } else {
+            EchoEvent::Acting
+        });
         let verb = command.verb.as_str();
         let text = command
             .args
@@ -1105,7 +1166,9 @@ impl<T: Transport> Session<T> {
                 summary,
                 countdown_s: 10.0,
             },
-        )
+        )?;
+        self.publish(EchoEvent::WaitingForYou);
+        Ok(())
     }
 
     fn handle_confirm_reply(&mut self, reply: brain::ConfirmReply) -> Result<(), String> {
@@ -1178,6 +1241,9 @@ impl<T: Transport> Session<T> {
                 ..Frame::default()
             };
         }
+        if let Some((_, jpeg)) = self.incoming_jpeg.take_if(|(of, _)| *of == seq) {
+            frame.jpeg = Some(jpeg);
+        }
         frame.width = meta.width;
         frame.height = meta.height;
         frame.display = meta.display;
@@ -1216,19 +1282,11 @@ impl<T: Transport> Session<T> {
             self.send_error("bad_request", "screen frame is too large")?;
             return Ok(());
         }
-        let replace = self
-            .frame
-            .as_ref()
-            .map(|frame| frame.seq != seq)
-            .unwrap_or(true);
-        if replace {
-            self.frame = Some(Frame {
-                seq,
-                jpeg: Some(jpeg.to_vec()),
-                ..Frame::default()
-            });
-        } else if let Some(frame) = self.frame.as_mut() {
-            frame.jpeg = Some(jpeg.to_vec());
+        match self.frame.as_mut() {
+            Some(frame) if frame.seq == seq => frame.jpeg = Some(jpeg.to_vec()),
+            // Keep the last whole frame until the size arrives: without a size,
+            // no element can be found and the safety gate cannot see names.
+            _ => self.incoming_jpeg = Some((seq, jpeg.to_vec())),
         }
         Ok(())
     }
@@ -1359,14 +1417,29 @@ impl<T: Transport> Session<T> {
             cancel.cancel();
         }
         self.planner_stream = None;
+        let event = match state {
+            "done" => Some(EchoEvent::Done),
+            "stopped" => Some(EchoEvent::Stopped),
+            _ => None,
+        };
         self.send_task_update(state, note)?;
         self.task = None;
-        self.set_label("Listening", Some("Esc twice to stop"))
+        self.set_label("Listening", Some("Esc twice to stop"))?;
+        if let Some(event) = event {
+            self.publish(event);
+        }
+        Ok(())
     }
 
     fn acting_label(&mut self) -> Result<(), String> {
         self.set_label("Working", Some("Echo is acting · Esc twice to stop"))?;
-        self.set_label("Echo is acting", Some("Esc twice to stop"))
+        self.set_label("Echo is acting", Some("Esc twice to stop"))?;
+        self.publish(if self.mode == ClientMode::Guide {
+            EchoEvent::Pointing
+        } else {
+            EchoEvent::Acting
+        });
+        Ok(())
     }
 
     fn set_label(&mut self, label: &str, detail: Option<&str>) -> Result<(), String> {
@@ -1389,6 +1462,7 @@ impl<T: Transport> Session<T> {
     }
 
     fn draw_note(&mut self, x: f64, y: f64, text: &str) -> Result<(), String> {
+        self.publish(EchoEvent::Pointing);
         self.send(
             ev::INK_DRAW,
             &json!({
@@ -1410,6 +1484,13 @@ impl<T: Transport> Session<T> {
         )
     }
 
+    fn publish(&mut self, event: EchoEvent) {
+        self.last_heartbeat = Instant::now();
+        if let Some(control) = &self.control {
+            control.handle.publish(event);
+        }
+    }
+
     fn send(&mut self, kind: &str, data: &impl Serialize) -> Result<(), String> {
         self.event_id += 1;
         let text = protocol::encode(
@@ -1425,11 +1506,20 @@ impl<T: Transport> Session<T> {
 
 impl<T: Transport> Drop for Session<T> {
     fn drop(&mut self) {
+        self.publish(EchoEvent::Disconnected);
         if let Some(control) = &self.control {
             if control.registered {
                 control.handle.clear();
             }
         }
+    }
+}
+
+fn echo_mode(mode: ClientMode) -> EchoMode {
+    match mode {
+        ClientMode::Guide => EchoMode::Guide,
+        ClientMode::Drive => EchoMode::Drive,
+        ClientMode::DryRun | ClientMode::Background => EchoMode::Other,
     }
 }
 
@@ -1513,7 +1603,14 @@ impl ServerTransport {
                 tungstenite::handshake::server::Response,
                 tungstenite::handshake::server::ErrorResponse,
             > {
-                if request.uri().path() == protocol::SESSION_PATH {
+                if request.headers().contains_key("origin") {
+                    // Only browsers send Origin: a web page must not pose as Echo.
+                    let mut response = tungstenite::handshake::server::ErrorResponse::new(Some(
+                        "browsers are not allowed".to_string(),
+                    ));
+                    *response.status_mut() = tungstenite::http::StatusCode::FORBIDDEN;
+                    Err(response)
+                } else if request.uri().path() == protocol::SESSION_PATH {
                     Ok(response)
                 } else {
                     let mut response = tungstenite::handshake::server::ErrorResponse::new(Some(
@@ -1613,5 +1710,47 @@ impl Transport for ServerTransport {
 impl Drop for ServerTransport {
     fn drop(&mut self) {
         let _ = self.socket.shutdown(Shutdown::Both);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use freefall_client_core::transport::mem_pair;
+
+    /// A planner reply can land after a new screenshot but before its size.
+    #[test]
+    fn a_half_received_frame_keeps_the_last_whole_one_and_its_elements() {
+        let (_client, brain) = mem_pair();
+        let planner = Box::new(crate::LinesPlanner);
+        let mut session = Session::new(brain, planner, EchoSettings::default(), None);
+        let frame = |seq| media::encode(MediaKind::ScreenFrame, 0.0, seq, &[1, 2, 3]);
+        let meta = |seq: u32| {
+            serde_json::from_value(json!({
+                "seq": seq, "width": 400, "height": 300, "display": 1
+            }))
+            .unwrap()
+        };
+        session.handle_binary(&frame(1)).unwrap();
+        session.handle_frame_meta(meta(1)).unwrap();
+        let table = json!({
+            "table": "t1", "frame_seq": 1, "frame": [400, 300],
+            "elements": [{"n": 1, "role": "button", "title": "Send", "x": 10, "y": 10, "w": 40, "h": 20}]
+        });
+        session
+            .elements
+            .receive(table.as_object().unwrap())
+            .unwrap();
+
+        session.handle_binary(&frame(2)).unwrap();
+        let between = session.make_context(1, &[]);
+        assert_eq!(between.frame_seq, Some(1));
+        assert!(between.elements.is_some());
+
+        session.handle_frame_meta(meta(2)).unwrap();
+        let after = session.make_context(1, &[]);
+        assert_eq!(after.frame_seq, Some(2));
+        assert_eq!(after.frame_jpeg.as_deref(), Some(&[1, 2, 3][..]));
+        assert!(after.elements.is_some());
     }
 }

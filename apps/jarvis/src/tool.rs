@@ -41,6 +41,7 @@ pub enum ActionClass {
     NetworkChange,
     Launch,
     Echo,
+    MemoryWrite,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -221,6 +222,7 @@ impl Verification {
 pub struct ExecutionRecord {
     pub tool: String,
     pub result: ToolResult,
+    pub log_summary: String,
     pub verification: Verification,
     pub duration: Duration,
     pub undo: Option<UndoRecord>,
@@ -256,6 +258,9 @@ pub trait Tool: Send + Sync {
         Ok(None)
     }
     fn describe_call(&self, arguments: &Value) -> Result<String>;
+    fn log_summary(&self, _arguments: &Value, result: &ToolResult) -> Result<String> {
+        Ok(result.summary.clone())
+    }
     fn execute(&self, arguments: &Value, context: &ToolContext<'_>) -> Result<ToolResult>;
     fn verify(
         &self,
@@ -281,6 +286,10 @@ impl Default for PermissionPolicy {
             "monitor",
             "file_metadata",
             "vault_search",
+            "vault_remember",
+            "vault_forget",
+            "vault_topic",
+            "morning_brief",
             "screen_task",
             "start_echo",
         ]
@@ -358,7 +367,8 @@ impl PermissionPolicy {
             PermissionLevel::Read => {}
             PermissionLevel::Launch
                 if self.allow_launch || definition.action == ActionClass::Echo => {}
-            PermissionLevel::Write if self.allow_write => {}
+            PermissionLevel::Write
+                if self.allow_write || definition.action == ActionClass::MemoryWrite => {}
             PermissionLevel::Launch => {
                 return Err(CoreError::PermissionDenied(
                     "Application and path launching is disabled by policy".to_string(),
@@ -377,7 +387,10 @@ impl PermissionPolicy {
         }
         Ok(risk.requires_separate_confirmation()
             || self.confirm_reads
-            || definition.action == ActionClass::Echo
+            || matches!(
+                definition.action,
+                ActionClass::Echo | ActionClass::MemoryWrite
+            )
             || (!full_access
                 && (definition.confirmation == ConfirmationRequirement::Always
                     || definition.action != ActionClass::ReadOnly
@@ -685,7 +698,7 @@ impl ToolRegistry {
             cancel: &tool_cancel,
             allowed_roots: self.policy.allowed_roots(),
         };
-        let outcome = (|| -> Result<(ToolResult, Verification, Option<UndoRecord>)> {
+        let outcome = (|| -> Result<(ToolResult, String, Verification, Option<UndoRecord>)> {
             tool.validate_context(&call.arguments, &context)?;
             let result = tool.execute(&call.arguments, &context)?;
             let verification = tool.verify(&call.arguments, &result, &context)?;
@@ -693,7 +706,8 @@ impl ToolRegistry {
                 return Err(CoreError::VerificationFailed(verification.detail));
             }
             let undo = tool.undo_action(&call.arguments, &result, &verification, &context)?;
-            Ok((result, verification, undo))
+            let log_summary = tool.log_summary(&call.arguments, &result)?;
+            Ok((result, log_summary, verification, undo))
         })();
         watchdog.cancel();
         if cancel.is_cancelled() {
@@ -706,10 +720,11 @@ impl ToolRegistry {
                 self.execution_timeout.as_millis()
             )));
         }
-        let (result, verification, undo) = outcome?;
+        let (result, log_summary, verification, undo) = outcome?;
         Ok(ExecutionRecord {
             tool: call.tool.clone(),
             result,
+            log_summary,
             verification,
             duration: started.elapsed(),
             undo,

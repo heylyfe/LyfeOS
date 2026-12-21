@@ -1,7 +1,7 @@
 //! desktop-agent serve [--port 8765] [--config PATH] [--settings PATH]
 //! desktop-agent check "press ctrl+t"                 show what the safety gate says
 
-use desktop_agent::{check_lines, control, session, Brain, EchoSettings, PlannerConfig};
+use desktop_agent::{check_lines, control, indicator, session, Brain, EchoSettings, PlannerConfig};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -61,8 +61,12 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            let settings = match EchoSettings::load(settings_path.as_deref()) {
-                Ok(settings) => settings,
+            if let Err(error) = EchoSettings::load(settings_path.as_deref()) {
+                eprintln!("{error}");
+                return ExitCode::FAILURE;
+            }
+            let indicator_config = match indicator::load_config(settings_path.as_deref()) {
+                Ok(config) => config,
                 Err(error) => {
                     eprintln!("{error}");
                     return ExitCode::FAILURE;
@@ -81,12 +85,20 @@ fn main() -> ExitCode {
             };
             let session_config = config.clone();
             let session_handle = session::SessionHandle::new();
+            let indicator_events = match session_handle.subscribe() {
+                Ok(events) => events,
+                Err(error) => {
+                    eprintln!("{error}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let indicator = indicator::start(indicator_events, indicator_config);
             let control_handle = session_handle.clone();
             std::thread::spawn(move || {
                 if let Err(error) = session::serve_with_handle(
                     session_listener,
                     session_config,
-                    settings,
+                    settings_path,
                     session_handle,
                 ) {
                     eprintln!("Echo session listener stopped: {error}");
@@ -97,7 +109,7 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             };
             let token = control::new_token();
-            match control::bind(&path, &token) {
+            let exit = match control::bind(&path, &token) {
                 Ok((l, _endpoint)) => {
                     println!(
                         "Desktop Agent brain ready ({}); Echo session ws://127.0.0.1:{}/v1/session. Ctrl+C to stop.",
@@ -111,7 +123,9 @@ fn main() -> ExitCode {
                     eprintln!("{e}");
                     ExitCode::FAILURE
                 }
-            }
+            };
+            drop(indicator);
+            exit
         }
         Some("check") => {
             for c in check_lines(&args[1..].join("\n")) {

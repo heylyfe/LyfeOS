@@ -6,8 +6,10 @@
 //! Echo's streaming parser and safety gate before it can reach that client.
 
 pub mod control;
+pub mod indicator;
 pub mod planner;
 pub mod prompt;
+mod risk;
 pub mod session;
 pub mod settings;
 pub mod vision;
@@ -202,6 +204,23 @@ pub(crate) fn context_elements(context: Option<&PlanContext>) -> Option<Elements
     })
 }
 
+/// The parts of a parsed line that Echo's rules read.
+pub(crate) fn gate_command(c: &freefall_lines::Command) -> freefall_gate::Command {
+    let a = |k: &str| c.args.get(k);
+    freefall_gate::Command {
+        verb: c.verb.clone(),
+        text: a("text").and_then(Value::as_str).map(str::to_string),
+        keys: a("keys").and_then(Value::as_array).map(|v| {
+            v.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        }),
+        key: a("key").and_then(Value::as_str).map(str::to_string),
+        modifier: a("modifier").and_then(Value::as_bool),
+    }
+}
+
 pub(crate) fn check_parsed(parsed: Parsed, rules: &Rules) -> Option<Checked> {
     match parsed {
         Parsed::Rejected(r) => Some(Checked {
@@ -210,20 +229,7 @@ pub(crate) fn check_parsed(parsed: Parsed, rules: &Rules) -> Option<Checked> {
             reason: r.reason,
         }),
         Parsed::Command(c) => {
-            let a = |k: &str| c.args.get(k);
-            let gate = freefall_gate::Command {
-                verb: c.verb.clone(),
-                text: a("text").and_then(Value::as_str).map(str::to_string),
-                keys: a("keys").and_then(Value::as_array).map(|v| {
-                    v.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_string)
-                        .collect()
-                }),
-                key: a("key").and_then(Value::as_str).map(str::to_string),
-                modifier: a("modifier").and_then(Value::as_bool),
-            };
-            let (verdict, reason) = match rules.rule_check(&gate, &[]) {
+            let (verdict, reason) = match rules.rule_check(&gate_command(&c), &[]) {
                 Some(v) => (v.action, v.reason),
                 None => (Action::Allow, String::new()),
             };

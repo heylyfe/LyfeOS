@@ -9,13 +9,14 @@ use std::{
 use jarvis_core::tools::ToolAdapters;
 use jarvis_core::{
     adapters::{
-        mock::{MockMonitorPort, MockSearchPort, RecordingLauncher},
+        mock::{MockDailyPort, MockMonitorPort, MockSearchPort, RecordingLauncher},
         SearchResult,
     },
     model::mock::ScriptedProvider,
     ActionJournal, CancelSource, CoreError, EchoControl, ForegroundClass, FullAccessSettings,
-    IntentSchemaMode, JarvisBuilder, JarvisCore, LlamaServerConfig, LlamaServerProvider, LocalVault, MemoryStore,
-    ModelRole, ModelSpec, PendingAction, PermissionPolicy, ResourcePolicy, ResourceSample, Result,
+    IntentSchemaMode, JarvisBuilder, JarvisCore, LlamaServerConfig, LlamaServerProvider, LocalDaily,
+    LocalVault, MemoryStore, ModelRole, ModelSpec, PendingAction, PermissionPolicy, ResourcePolicy,
+    ResourceSample, Result,
     TurnResult,
 };
 
@@ -32,6 +33,7 @@ struct Options {
     full_access_settings: Option<PathBuf>,
     action_log: Option<PathBuf>,
     vault_root: Option<PathBuf>,
+    vault_settings: Option<PathBuf>,
     echo_executable: Option<PathBuf>,
     resident_budget_bytes: Option<u64>,
 }
@@ -143,8 +145,16 @@ fn run() -> std::result::Result<(), Box<dyn Error>> {
     } else {
         ToolAdapters::default()
     };
+    adapters = if options.demo {
+        adapters.with_daily(Arc::new(MockDailyPort))
+    } else {
+        adapters.with_daily(Arc::new(LocalDaily::for_user()))
+    };
     if let Some(root) = options.vault_root.as_ref() {
-        adapters = adapters.with_vault(Arc::new(LocalVault::new(root)?));
+        adapters = adapters.with_vault(Arc::new(LocalVault::from_settings(
+            root,
+            options.vault_settings.as_deref(),
+        )?));
     }
     if let Some(echo) = EchoControl::from_environment(options.echo_executable.clone())? {
         adapters = adapters.with_echo(Arc::new(echo));
@@ -291,7 +301,9 @@ fn run_interactive(
             println!(":confirm <id> | :deny <id> | :settings full-access on|off|status | :undo");
             println!(":normal | :gaming | :pressure | :standby | :stop | :quit");
             println!("Safe-mode changes require an explicit yes; :actions shows the last 20.");
-            println!("ask my vault <text> searches the configured local Markdown notes read-only.");
+            println!("ask my vault <text> searches notes read-only; what do you know about <topic> answers with sources.");
+            println!("remember this <fact> and forget that always require confirmation, even in Full Access.");
+            println!("morning brief reads Daily events/alarms and vault #today notes without writing.");
             println!("screen task <text> asks Echo after confirmation; start echo never runs without confirmation.");
             continue;
         }
@@ -494,6 +506,15 @@ fn parse_options() -> Result<Option<Options>> {
                 }
                 options.vault_root = Some(root);
             }
+            "--vault-settings" => {
+                let path = PathBuf::from(next_value(&mut args, "--vault-settings")?);
+                if !path.is_absolute() {
+                    return Err(CoreError::InvalidInput(
+                        "--vault-settings requires an absolute path".to_string(),
+                    ));
+                }
+                options.vault_settings = Some(path);
+            }
             "--echo-executable" => {
                 let path = PathBuf::from(next_value(&mut args, "--echo-executable")?);
                 if !path.is_absolute() {
@@ -684,6 +705,11 @@ fn parse_options() -> Result<Option<Options>> {
             _ => return Err(CoreError::InvalidInput(format!("Unknown argument '{arg}'"))),
         }
     }
+    if options.vault_settings.is_some() && options.vault_root.is_none() {
+        return Err(CoreError::InvalidInput(
+            "--vault-settings requires --vault-root".to_string(),
+        ));
+    }
     if let Some(llama) = options.llama.as_ref() {
         llama.validate(false)?;
     }
@@ -710,8 +736,8 @@ fn next_value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<Str
 
 fn print_usage() {
     println!("jarvis [--demo] [--allow-root ABSOLUTE_PATH]... [--enable-write] [--enable-launch] [--once TEXT]");
-    println!("       [--vault-root ABSOLUTE_PATH] [--echo-executable ABSOLUTE_PATH] [--memory-file PATH] [--full-access-settings PATH --action-log PATH] [--resident-budget-bytes N]");
+    println!("       [--vault-root ABSOLUTE_PATH [--vault-settings PATH]] [--echo-executable ABSOLUTE_PATH] [--memory-file PATH] [--full-access-settings PATH --action-log PATH] [--resident-budget-bytes N]");
     println!("       [--llama-server PATH --llama-model PATH --api-key-file PATH [--port N] [--threads N] [--context-tokens N] [--cache-ram-mib N] [--no-prompt-cache] [--legacy-intent-schema | --gbnf-intent-schema]]");
     println!("       [--specialist-llama-server PATH --specialist-llama-model PATH --specialist-api-key-file PATH [--specialist-port N] [--specialist-threads N] [--specialist-context-tokens N] [--specialist-cache-ram-mib N] [--specialist-no-prompt-cache] [--specialist-legacy-intent-schema | --specialist-gbnf-intent-schema]]");
-    println!("Specialist flags require primary real inference and default to port 9932. Demo adapters are synthetic. Without real inference flags, --demo also uses a scripted model. --vault-root enables read-only local Markdown search; it creates no index or cache. Safe mode is the default; Full Access requires the Settings disclaimer and exact typed acceptance.");
+    println!("Specialist flags require primary real inference and default to port 9932. Demo adapters are synthetic. Without real inference flags, --demo also uses a scripted model. --vault-root enables guarded local Markdown search, explicit confirmed Inbox memory writes and #today reading; it creates no index or cache. Owner excludes are read from version-2 LyfeOS settings without migration. Safe mode is the default; Full Access requires the Settings disclaimer and exact typed acceptance and never skips memory-write confirmation.");
 }

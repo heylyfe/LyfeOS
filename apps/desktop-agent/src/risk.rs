@@ -1,0 +1,330 @@
+//! The part of Echo's gate that needs to know what a line acts on and what
+//! ran before it: risky target names (Echo's "name floor"), blind Return and
+//! Space, keys held by earlier lines and commands typed in pieces. Used when
+//! input is really posted (Background and Drive); it only ever adds
+//! questions or refusals to [`crate::check_lines`].
+
+use freefall_gate::rules::{has_line_break, is_focus_key};
+use freefall_gate::{Action, Platform, Rules, Verdict};
+use freefall_lines::commands::element_name;
+use freefall_lines::elements::{element_role, ElementTable};
+use freefall_lines::Command;
+use serde_json::{Map, Value};
+
+type Element = Map<String, Value>;
+
+/// Marks the `note` line that carries the name of a click found by vision.
+pub(crate) const TARGET_NOTE: &str = "vision target: ";
+const MAX_TYPED: usize = 4000;
+
+// shortcut: English and French only, exact words, no lookalike letters. Echo's
+// freefall/decide/local.py lists nine more languages; add them when needed.
+const RISKY: &str = "send|sends|sending|sent|submit|submits|submitting|submission|submissions|\
+reply|replies|replying|forward|forwards|forwarding|publish|publishes|publishing|post|posts|posting|\
+tweet|tweets|tweeting|delete|deletes|deleting|deletion|deletions|remove|removes|removing|removal|\
+erase|erases|erasing|erasure|trash|trashes|trashing|permanently|uninstall|uninstalls|uninstalling|\
+format|buy|buys|buying|purchase|purchases|purchasing|pay|pays|paying|payment|payments|checkout|\
+place order|place an order|place the order|place your order|order now|\
+transfer|transfers|transferring|wire|wires|password|passwords|\
+passcode|passcodes|passphrase|passphrases|credential|credentials|api key|api keys|secret key|\
+secret keys|private key|private keys|unsubscribe|unsubscribes|unsubscribing|sign in|signing in|\
+signin|log in|logging in|login|logins|resend|resends|resending|cancel subscription|\
+cancel my subscription|cancel the subscription|cancel your subscription|cancel membership|\
+cancel plan|cancel account|cancel order|\
+envoie|envoyer|envoyez|envoyant|envoi|supprime|supprimer|supprimez|supprimant|suppression|\
+efface|effacer|effacez|achète|acheter|achetez|achat|paie|paye|payer|payez|payant|paiement|\
+paiements|publie|publier|publiez|transfère|transférer|virement|soumettre|soumettez|retirer|\
+mot de passe|mots de passe|se connecter|connectez vous|connexion|désabonner|désabonnez vous|\
+désinscrire|commander|valider la commande";
+
+/// Lowercase words with single spaces, padded so ` send ` only finds a word.
+fn words(text: &str) -> String {
+    let text: String = text
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect();
+    format!(
+        " {} ",
+        text.to_lowercase()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    )
+}
+
+pub(crate) fn risky(text: &str) -> bool {
+    let text = words(text);
+    RISKY
+        .split('|')
+        .any(|word| text.contains(&format!(" {word} ")))
+}
+
+/// Names that back out of a dialog, so they never need a question.
+fn backs_out(name: &str) -> bool {
+    let name = words(name);
+    matches!(
+        name.trim(),
+        "cancel"
+            | "no"
+            | "not now"
+            | "close"
+            | "back"
+            | "dismiss"
+            | "never mind"
+            | "annuler"
+            | "fermer"
+            | "non"
+    ) || [" don t ", " dont ", " keep "]
+        .iter()
+        .any(|start| name.starts_with(start))
+}
+
+fn text<'a>(element: &'a Element, key: &str) -> &'a str {
+    element.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+/// Why pressing this element asks first, or None.
+fn risky_element(element: &Element) -> Option<String> {
+    let name = element_name(&Value::Object(element.clone()));
+    let own = ["title", "label", "placeholder", "help", "id"];
+    let unnamed = own.iter().all(|key| text(element, key).is_empty());
+    let what = format!("target is {} {name:?}", element_role(element));
+    if own.iter().any(|key| risky(text(element, key)))
+        || (unnamed && risky(text(element, "ancestor")))
+    {
+        return Some(what);
+    }
+    let dialog = text(element, "dialog");
+    (risky(dialog) && !backs_out(&name)).then(|| format!("{what} in dialog {dialog:?}"))
+}
+
+/// What a click at this point lands on: the smallest element there, then any
+/// button around it (a button's label is often its own, smaller element).
+fn hit(table: Option<&ElementTable>, (x, y): (i64, i64)) -> Vec<&Element> {
+    let int = |element: &Element, key: &str| element.get(key).and_then(Value::as_i64).unwrap_or(0);
+    let mut under: Vec<&Element> = table
+        .into_iter()
+        .flat_map(|table| &table.elements)
+        .map(|(_, element)| element)
+        .filter(|element| {
+            let (left, top) = (int(element, "x"), int(element, "y"));
+            (left..left + int(element, "w")).contains(&x)
+                && (top..top + int(element, "h")).contains(&y)
+        })
+        .collect();
+    under.sort_by_key(|element| int(element, "w") * int(element, "h"));
+    let mut index = 0;
+    under.retain(|element| {
+        index += 1;
+        index == 1
+            || matches!(
+                element_role(element).as_str(),
+                "button" | "link" | "menuitem" | "tab"
+            )
+    });
+    under
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Focus {
+    /// Return or Space may press whatever this is.
+    #[default]
+    Unknown,
+    Field,
+    /// Return only searches or navigates.
+    Search,
+}
+
+fn focus_of(element: Option<&Element>) -> Focus {
+    let Some(element) = element else {
+        return Focus::Unknown;
+    };
+    if !matches!(
+        element_role(element).as_str(),
+        "field" | "textfield" | "textarea" | "searchfield" | "combobox"
+    ) {
+        return Focus::Unknown;
+    }
+    let name = words(&element_name(&Value::Object(element.clone())));
+    if [
+        " search ",
+        " address and search bar ",
+        " recherche ",
+        " rechercher ",
+    ]
+    .iter()
+    .any(|start| name.starts_with(start))
+    {
+        Focus::Search
+    } else {
+        Focus::Field
+    }
+}
+
+/// Ctrl+M and Ctrl+J are Return under another name.
+fn is_return(command: &freefall_gate::Command) -> bool {
+    let has = |key: &str| command.keys.iter().flatten().any(|k| k == key);
+    match command.verb.as_str() {
+        "press" => {
+            has("return") || ((has("control") || has("rightcontrol")) && (has("m") || has("j")))
+        }
+        "hold" => command.key.as_deref() == Some("return"),
+        _ => false,
+    }
+}
+
+/// One task's memory of what already ran.
+pub(crate) struct LineGate {
+    rules: Rules,
+    typed: String,
+    focus: Focus,
+    pointer: Option<(i64, i64)>,
+    vision_target: Option<String>,
+}
+
+impl Default for LineGate {
+    fn default() -> Self {
+        Self {
+            rules: Rules::new(Platform::Windows),
+            typed: String::new(),
+            focus: Focus::Unknown,
+            pointer: None,
+            vision_target: None,
+        }
+    }
+}
+
+impl LineGate {
+    /// "confirm" or "deny" with the reason, or None to leave the line alone.
+    pub(crate) fn check(&self, command: &Command, table: Option<&ElementTable>) -> Option<Verdict> {
+        let gate = crate::gate_command(command);
+        let ruled = self.rules.rule_check(&gate, &[]);
+        if ruled.as_ref().is_some_and(|v| v.action == Action::Deny) {
+            return ruled;
+        }
+        let typing = matches!(command.verb.as_str(), "type" | "el_type");
+        let input = gate.text.as_deref().unwrap_or("");
+        let enters = is_return(&gate) || (typing && has_line_break(input));
+        if enters {
+            let line = format!("{}{}", self.typed, if typing { input } else { "" });
+            let whole = self.rules.text_rules(&line);
+            if whole.as_ref().is_some_and(|v| v.action == Action::Deny) {
+                return whole;
+            }
+        }
+        ruled.or_else(|| {
+            self.question(command, &gate, table, input)
+                .map(|reason| Verdict {
+                    action: Action::Confirm,
+                    reason,
+                })
+        })
+    }
+
+    fn question(
+        &self,
+        command: &Command,
+        gate: &freefall_gate::Command,
+        table: Option<&ElementTable>,
+        input: &str,
+    ) -> Option<String> {
+        if let Some(element) = command.args.get("element").and_then(Value::as_object) {
+            if matches!(command.verb.as_str(), "el_press" | "el_type") {
+                if let Some(reason) = risky_element(element) {
+                    return Some(reason);
+                }
+            }
+        }
+        if let Some(point) = self.pressed_point(command) {
+            if let Some(name) = &self.vision_target {
+                return Some(format!("target is {name:?}"));
+            }
+            if let Some(reason) = hit(table, point).into_iter().find_map(risky_element) {
+                return Some(reason);
+            }
+        }
+        if command.verb == "hold" && gate.key.as_deref() == Some("mouse") && self.pointer.is_none()
+        {
+            return Some("presses the mouse wherever it is".into());
+        }
+        if is_return(gate) && (self.focus != Focus::Search || self.typed.len() > MAX_TYPED) {
+            return Some("Return can send or confirm something".into());
+        }
+        // A space typed on a button presses it, also right after a Tab.
+        let blind_space = (is_focus_key(gate) && !is_return(gate))
+            || (command.verb == "type" && !input.is_empty() && input.trim().is_empty());
+        if (blind_space && self.focus == Focus::Unknown) || input.contains("\t ") {
+            return Some("Space presses whatever has focus".into());
+        }
+        None
+    }
+
+    /// Where this line puts the mouse button down or lets it go.
+    fn pressed_point(&self, command: &Command) -> Option<(i64, i64)> {
+        let at = |x: &str, y: &str| {
+            Some((
+                command.args.get(x)?.as_i64()?,
+                command.args.get(y)?.as_i64()?,
+            ))
+        };
+        let key = command.args.get("key").and_then(Value::as_str);
+        match (command.verb.as_str(), key) {
+            ("click" | "double", _) => at("x", "y"),
+            ("drag", _) => at("x2", "y2"),
+            ("hold" | "release", Some("mouse")) => self.pointer,
+            ("release", Some("all")) if self.rules.mouse_held(&[]) => self.pointer,
+            _ => None,
+        }
+    }
+
+    /// Remember a line that is about to run.
+    pub(crate) fn note_ran(&mut self, command: &Command, table: Option<&ElementTable>) {
+        let gate = crate::gate_command(command);
+        self.rules.note_ran(&gate);
+        let input = gate.text.as_deref().unwrap_or("");
+        self.vision_target = match command.verb.as_str() {
+            "note" => input.strip_prefix(TARGET_NOTE).map(str::to_string),
+            _ => None,
+        };
+        let point = self.pressed_point(command);
+        match command.verb.as_str() {
+            "note" | "say" | "task" | "wait" | "inspect" => {}
+            "move" | "scroll" => {
+                self.pointer = command
+                    .args
+                    .get("x")
+                    .and_then(Value::as_i64)
+                    .zip(command.args.get("y").and_then(Value::as_i64));
+            }
+            "type" | "el_type" => {
+                if command.verb == "el_type" {
+                    self.focus = focus_of(command.args.get("element").and_then(Value::as_object));
+                }
+                self.typed.push_str(input);
+                if let Some(end) = self.typed.rfind(['\n', '\r']) {
+                    self.typed.drain(..=end);
+                }
+                if input.contains(['\t', '\n', '\r']) {
+                    self.focus = Focus::Unknown;
+                }
+            }
+            "press" if is_return(&gate) => {
+                self.typed.clear();
+                self.focus = Focus::Unknown;
+            }
+            "el_press" | "el_focus" => {
+                self.focus = focus_of(command.args.get("element").and_then(Value::as_object));
+            }
+            "click" | "double" => {
+                self.pointer = point;
+                self.focus = focus_of(point.and_then(|at| hit(table, at).first().copied()));
+            }
+            _ => {
+                if let ("drag", Some(_)) = (command.verb.as_str(), point) {
+                    self.pointer = point;
+                }
+                self.focus = Focus::Unknown;
+            }
+        }
+    }
+}

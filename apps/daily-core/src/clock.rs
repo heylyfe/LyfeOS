@@ -1,8 +1,12 @@
+use crate::calendar::{datetime_from_ms, resolve_local};
 use crate::storage::atomic_write;
+use chrono::{Datelike, Duration};
+use chrono_tz::Tz;
 use notifications_core::{
     DeliveryBackend, Notification, NotificationError, Notifier, Outcome, Severity, Source,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
 use std::io;
@@ -11,6 +15,7 @@ use std::path::Path;
 pub const STATE_VERSION: u8 = 1;
 pub const MAX_LABEL_CHARS: usize = 128;
 pub const MAX_DURATION_MS: u64 = 365 * 24 * 60 * 60 * 1000;
+pub const FOCUS_TIMER_MS: u64 = 25 * 60 * 1000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClockNow {
@@ -58,11 +63,29 @@ impl Timer {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+pub struct AlarmRepeat {
+    pub weekdays: BTreeSet<u8>,
+    pub timezone: String,
+    pub minute_of_day: u32,
+}
+
+impl AlarmRepeat {
+    pub fn zone(&self) -> Result<Tz, ClockError> {
+        self.timezone
+            .parse()
+            .map_err(|_| invalid(format!("unknown alarm time zone {}", self.timezone)))
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct Alarm {
     pub id: u64,
     pub label: String,
     pub at_unix_ms: u64,
     pub fired: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<AlarmRepeat>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -175,6 +198,48 @@ fn label(value: &str) -> Result<String, ClockError> {
     Ok(value.to_owned())
 }
 
+fn validate_repeat(repeat: &AlarmRepeat) -> Result<(), ClockError> {
+    if repeat.weekdays.is_empty() || repeat.weekdays.iter().any(|day| *day > 6) {
+        return Err(invalid(
+            "repeating alarms need weekdays from Monday=0 to Sunday=6",
+        ));
+    }
+    if repeat.minute_of_day >= 24 * 60 {
+        return Err(invalid("alarm minute_of_day must be between 0 and 1439"));
+    }
+    repeat.zone()?;
+    Ok(())
+}
+
+pub fn next_alarm_occurrence(repeat: &AlarmRepeat, after_unix_ms: u64) -> Result<u64, ClockError> {
+    validate_repeat(repeat)?;
+    let zone = repeat.zone()?;
+    let after = datetime_from_ms(after_unix_ms).map_err(|error| invalid(error.to_string()))?;
+    let first_date = after.with_timezone(&zone).date_naive();
+    for offset in 0..=8 {
+        let date = first_date
+            .checked_add_signed(Duration::days(offset))
+            .ok_or_else(|| invalid("alarm date is outside the supported range"))?;
+        let weekday = date.weekday().num_days_from_monday() as u8;
+        if !repeat.weekdays.contains(&weekday) {
+            continue;
+        }
+        let naive = date
+            .and_hms_opt(repeat.minute_of_day / 60, repeat.minute_of_day % 60, 0)
+            .ok_or_else(|| invalid("invalid repeating alarm local time"))?;
+        let Ok(candidate) = resolve_local(naive, zone) else {
+            continue;
+        };
+        if u64::try_from(candidate.timestamp_millis()).is_ok_and(|value| value > after_unix_ms) {
+            return u64::try_from(candidate.timestamp_millis())
+                .map_err(|_| invalid("alarm deadline is outside the supported range"));
+        }
+    }
+    Err(invalid(
+        "could not find the next repeating alarm occurrence",
+    ))
+}
+
 impl Clock {
     pub fn timers(&self) -> &[Timer] {
         &self.timers
@@ -268,6 +333,26 @@ impl Clock {
             label: name,
             at_unix_ms,
             fired: false,
+            repeat: None,
+        });
+        Ok(id)
+    }
+
+    pub fn add_repeating_alarm(
+        &mut self,
+        name: &str,
+        repeat: AlarmRepeat,
+        now: ClockNow,
+    ) -> Result<u64, ClockError> {
+        let name = label(name)?;
+        let at_unix_ms = next_alarm_occurrence(&repeat, now.unix_ms)?;
+        let id = self.allocate_id()?;
+        self.alarms.push(Alarm {
+            id,
+            label: name,
+            at_unix_ms,
+            fired: false,
+            repeat: Some(repeat),
         });
         Ok(id)
     }
@@ -332,8 +417,8 @@ impl Clock {
         }
         due.sort_by_key(|(deadline, id, kind)| (*deadline, *id, *kind == FiredKind::Alarm));
         let mut report = TickReport::default();
-        for (_, id, kind) in due {
-            let (name, notification) = match kind {
+        for (deadline, id, kind) in due {
+            let (name, notification, next_repeat) = match kind {
                 FiredKind::Timer => {
                     let timer = self
                         .timers
@@ -348,6 +433,7 @@ impl Clock {
                             Severity::Warning,
                             format!("daily-timer-{id}"),
                         ),
+                        None,
                     )
                 }
                 FiredKind::Alarm => {
@@ -356,14 +442,20 @@ impl Clock {
                         .iter()
                         .find(|alarm| alarm.id == id)
                         .ok_or_else(|| invalid(format!("alarm {id} disappeared while ticking")))?;
+                    let next_repeat = alarm
+                        .repeat
+                        .as_ref()
+                        .map(|repeat| next_alarm_occurrence(repeat, now.unix_ms))
+                        .transpose()?;
+                    let dedup = if next_repeat.is_some() {
+                        format!("daily-alarm-{id}-{deadline}")
+                    } else {
+                        format!("daily-alarm-{id}")
+                    };
                     (
                         alarm.label.clone(),
-                        notification(
-                            "Alarm",
-                            &alarm.label,
-                            Severity::Critical,
-                            format!("daily-alarm-{id}"),
-                        ),
+                        notification("Alarm", &alarm.label, Severity::Critical, dedup),
+                        next_repeat,
                     )
                 }
             };
@@ -389,7 +481,12 @@ impl Clock {
                         .iter_mut()
                         .find(|alarm| alarm.id == id)
                         .ok_or_else(|| invalid(format!("alarm {id} disappeared while ticking")))?;
-                    alarm.fired = true;
+                    if let Some(next) = next_repeat {
+                        alarm.at_unix_ms = next;
+                        alarm.fired = false;
+                    } else {
+                        alarm.fired = true;
+                    }
                 }
             }
             report.fired.push(Fired {
@@ -448,6 +545,9 @@ impl Clock {
             label(&alarm.label)?;
             if alarm.id == 0 || alarm.id >= self.next_id {
                 return Err(ClockError::Format(format!("invalid alarm {}", alarm.id)));
+            }
+            if let Some(repeat) = &alarm.repeat {
+                validate_repeat(repeat)?;
             }
         }
         let mut ids = self

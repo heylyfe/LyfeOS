@@ -7,7 +7,7 @@ Rust crate for typed app settings, schema validation, explicit safety policy, pe
 - Theme: light, dark, high-contrast, and system, derived from `design-tokens`; system falls back to light.
 - Reduced motion: an app override ORed with the OS preference.
 - Clipboard: retention, sensitive filtering, hotkey, and excluded apps using the shared `clipboard-config` types and defaults.
-- Echo: `echo.drive_enabled`, a per-user boolean defaulting to `false`; desktop-agent also requires explicit session consent before Drive can start.
+- Echo: `echo.drive_enabled` defaults to `false` and still requires explicit session consent before Drive can start. `echo.show_outline` and `echo.show_pill` default to `true` and independently control the acting indicator.
 - JARVIS pill: on/off, show over full screen, and reduced motion as validated per-user booleans.
 - JARVIS host: normalized `jarvis.host.push_to_talk_hotkey`, default `Ctrl+Alt+J`, with modifier/key validation. The host checks Clipboard, Search, Screenshot, and OS registration conflicts before live startup.
 - Updater: stable/beta/pinned channel, pinned version, and opt-in automatic updates.
@@ -32,4 +32,4 @@ cargo test --manifest-path crates/design-tokens/Cargo.toml
 cargo check --manifest-path apps/settings/Cargo.toml --target x86_64-pc-windows-msvc --all-targets
 ```
 
-Linux tests use fake and real temporary-file backends; the current suite has **37 passing tests** (2 unit, 10 provider, 4 Screenshot, and 21 store/persistence). The MSVC command compile-checks the library and tests; it does not run Windows integration tests. Nothing in the new hotkey tests registers a global shortcut.
+Linux tests use fake and real temporary-file backends; the current suite has **38 passing tests** (2 unit, 11 provider, 4 Screenshot, and 21 store/persistence). The MSVC command compile-checks the library and tests; it does not run Windows integration tests. Nothing in the new hotkey tests registers a global shortcut.

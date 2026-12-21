@@ -263,9 +263,22 @@ impl CoreAdapter for HostCoreAdapter {
             CoreLanguage::English
         };
         if is_desktop_cancel(&transcription.text) {
-            if let Some(task) = self.cancel_desktop_task()? {
+            let stopped = self.cancel_desktop_task()?;
+            // A later "confirm" must not run what was just cancelled.
+            let denied = match self.pending_confirmation_id()? {
+                Some(id) => Some(
+                    self.core
+                        .lock()
+                        .map_err(|_| VoiceError::Core("JARVIS Core lock is poisoned".to_string()))?
+                        .deny(&id)
+                        .map_err(map_core_error)?
+                        .response,
+                ),
+                None => None,
+            };
+            if let Some(response) = stopped.map(|task| task.summary()).or(denied) {
                 return Ok(speech_response_directive(
-                    task.summary(),
+                    response,
                     language,
                     fallback_language,
                     transcription.segment_id,

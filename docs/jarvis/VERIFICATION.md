@@ -1,10 +1,30 @@
 # JARVIS Core verification
 
-Code-state checks: 2026-12-21 UTC. Current branch: `vibe/jarvis-echo-7c32a2`, rebased onto `6937df742c550fcfb3566b7eab0524d87b465d4f` (`origin/vibe/main`). This change adds a confirmed `screen_task` intent and Guide-only Echo control-wire handoff, plus a separate confirmed per-user start offer when Echo is not running. PR #111 merged at `4eb9db7846828c8b9f7bb288a4fc4c366109bb9c` during the task; the branch was rebased onto the merged phase-3 base and does not modify Echo's session, Guide/Drive, or kill-hook code.
+Code-state checks: 2026-12-21 UTC; rebased and rechecked after `vibe/main` advanced. Current working tree: `vibe/jarvis-memory-7c32a2`, based on `a05f327e54abb6105efeb1617f74b94b9f77f019` (`origin/vibe/main`, PRs #114/#115). The existing Desktop Agent route and Echo audit mapping are preserved. This change adds confirmed vault-backed `remember this`/`forget that`, sourced `what do you know about <topic>`, and a read-only `morning brief` through `daily-core`, with Vault MCP exclusions and plain-language Notepad/Daily action-log entries.
 
-**Nothing ran on Windows for this branch.** No Windows executable, MSVC cross-check, Windows Clippy, Windows CI, real Echo process, per-user start, screen capture, UI Automation, click/type input, Esc hook, overlay or owner-hardware test was run. Earlier Windows and real-inference sections below are historical baseline evidence, not results for this head.
+**Nothing ran on Windows for this branch.** No Windows executable, MSVC cross-check, Windows Clippy, Windows CI, Notepad UI, Calendar/Clock UI, audio or owner-hardware test was run. Earlier Windows, Echo and real-inference sections below are historical baseline evidence, not results for this working tree.
 
-## Echo screen-handoff verification
+## Vault memory and morning-brief verification
+
+| Command or check | Actual result on this working tree |
+|---|---|
+| Core: `cargo test --all-targets --locked --offline` | **169 passed; 0 failed; 3 ignored.** The ignored tests are the explicit real-model evaluation and two real-inference tests; none was rerun. |
+| Core: `RUSTFLAGS='-D warnings' cargo check --all-targets --locked --offline` | Passed on Linux with warnings denied. |
+| Core: `cargo clippy --all-targets --locked --offline -- -D warnings` | Passed on Linux with warnings denied. |
+| Dependent `cargo check --locked --offline --manifest-path ...` | Passed for `apps/jarvis-host`, `apps/jarvis-voice-bridge`, `apps/launcher` and `apps/resource-engine-jarvis`. Their lockfiles were regenerated for the new `daily-core`/`regex` graph, fetching pinned build dependencies only when they were not cached, and then rechecked with `--locked --offline`. Final lockfile diffs add the required graph without removing or downgrading existing package versions. |
+| Real debug CLI smoke with isolated `XDG_CONFIG_HOME`/`XDG_DATA_HOME` | Passed confirmed save, sourced topic answer, empty-Daily brief with a real `#today` note, action-log display, confirmed forget and final `.trash` content. The owner exclude stayed byte-identical, the excluded note never appeared, Inbox ended empty and the missing Daily data directory was not created. Log: ignored `apps/jarvis/target/vault-memory-cli-smoke/output.log`. |
+| Focused `rustfmt --edition 2021 --config skip_children=true --check` | Passed for new/rewritten `daily.rs`, `memory_tools.rs`, `vault_guard.rs`, `vault.rs` and `tests/vault_memory.rs`. |
+| `cargo fmt --all -- --check` | **Ran but is not clean.** It reports the crate's existing formatting differences across unrelated files and path dependencies. A broad formatting pass was not applied; unrelated formatting churn was reverted and only the new/rewritten files received focused formatting. |
+| `git diff --check` | Passed. |
+| Windows, MSVC, owner PC and hosted CI | **Not run.** Every commit retains `[skip ci]`; no hosted CI success is claimed. |
+
+The nine `tests/vault_memory.rs` tests use fake Vault/Daily ports and real disposable files. They cover save/forget before and after approval, Full Access still requiring both memory-write confirmations, sourced topic answers, a clear brief with no events, path/content exclusions, owner-settings non-migration, duplicate-save and trash-collision non-overwrite, invalid/secret facts, `#today` front matter/inline/code handling, missing-Daily read-only behavior, Unix symlink refusal, and a complete real-adapter Core flow. Four library tests separately prove Vault MCP-compatible guard patterns, front-matter opt-out, inline-tag handling, and that path-excluded notes are never passed to the fake reader. Content-based `ai:false`/secret classification necessarily reads the note for classification; such content is never returned, and this is not claimed to be a zero-read rule for every exclusion type.
+
+Both immediate and confirmed execution paths use a separate plain-language `log_summary`. Tests inspect the in-memory audit, visible last-20 view and full JSONL journal to prove raw facts, topics, excerpts and calendar details are absent from logs while all four operation types remain visible. Real adapters re-read saved content and verify both sides of the `.trash` move; synthetic adapters remain explicitly `Unverified` rather than claiming real writes.
+
+Defaults and limits are documented in `apps/jarvis/README.md`: single-line 512-character/1,024-byte facts, three topic sources with 280-character excerpts, 64 Daily entries plus 20 `#today` notes, a 12,000-character displayed brief, same-process last-saved forget, non-overwriting `create_new`/hard-link operations, and fail-closed version-2 owner settings. The **UNRUN** owner procedure is in [VAULT-MEMORY-OWNER-TEST.md](VAULT-MEMORY-OWNER-TEST.md). No real model quality, Windows hard-link/ACL behavior, Notepad UI or Calendar/Clock UI integration is claimed.
+
+## Earlier Echo screen-handoff verification (historical)
 
 | Command or check | Actual result on this working tree |
 |---|---|

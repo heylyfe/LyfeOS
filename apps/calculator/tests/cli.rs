@@ -30,6 +30,16 @@ fn calculator_cli_evaluates_expressions_and_conversions() {
     assert!(converted.status.success());
     assert_eq!(String::from_utf8(converted.stdout).unwrap().trim(), "1");
 
+    let programmer = Command::new(env!("CARGO_BIN_EXE_calculator"))
+        .args(["prog", "--base", "bin", "0xF0", "&", "0b10110000"])
+        .output()
+        .unwrap();
+    assert!(programmer.status.success());
+    assert_eq!(
+        String::from_utf8(programmer.stdout).unwrap().trim(),
+        "0b10110000"
+    );
+
     let invalid = Command::new(env!("CARGO_BIN_EXE_calculator"))
         .args(["1/0"])
         .output()

@@ -134,6 +134,63 @@ Workspaces still reads `%USERPROFILE%\.freefall\control-8765.json` and sends the
 
 Mistral is off unless `"planner": "mistral"` is selected (or `DESKTOP_AGENT_PLANNER=mistral` is set). `mistral_model` defaults to `mistral-small-latest`. Set `MISTRAL_API_KEY` only in the current process environment, for example with PowerShell's `Read-Host`, and never put it in `desktop-agent.json`, source, logs, or a commit. The client uses `https://api.mistral.ai/v1/chat/completions`; no cloud request was made by the tests. Image upload is independently opt-in with `send_screenshots` and only for a model that supports it. The phase-4 `vision_url` never accepts a Mistral or other remote endpoint; this separate planner choice is the only way screenshots can leave loopback. With a vision endpoint also configured, Mistral receives images only when both `send_screenshots` and `primary_send_screenshots` are true.
 
+Names and text of on-screen items stay on this PC by default. Mistral gets your task and whether earlier commands worked, and can still write `click @"name"`, which is looked up locally. To send it the item list too, set `"mistral_send_screen_text": true` (or `DESKTOP_AGENT_MISTRAL_SEND_SCREEN_TEXT=true`).
+
 The default config path can be overridden with `--config PATH` or `DESKTOP_AGENT_CONFIG`. The shared Settings path can be overridden for a test with `--settings PATH`. Unknown planner JSON fields are rejected. See `docs/THIRD_PARTY.md` for the Echo prompt attribution and dependency licenses.
 
-**Again: nothing ran on Windows or with a real microphone. Real capture, UIA, Vulkan inference, vision quality, click/type input, the overlay, physical Esc hook, wake word, STT/TTS, and audio devices remain owner-verification steps.**
+## Echo acting indicator owner checks — UNRUN
+
+These steps use an isolated Settings file and do not overwrite the real per-user configuration. They require the pinned Echo Rust client; the agent does not supply a fake Windows client or claim that any of these checks has run.
+
+1. From the repository root, run the portable checks:
+
+   ```bat
+   cargo test --locked --manifest-path apps\jarvis-pill\Cargo.toml
+   cargo test --locked --manifest-path apps\settings\Cargo.toml
+   cargo test --locked --manifest-path apps\desktop-agent\Cargo.toml
+   cargo clippy --locked --manifest-path apps\desktop-agent\Cargo.toml --all-targets -- -D warnings
+   cargo check --locked --manifest-path apps\desktop-agent\Cargo.toml --target x86_64-pc-windows-msvc --all-targets
+   ```
+
+   Expected on this branch's Linux runs: 30 pill tests, 38 Settings tests, 23 notifications tests, 38 JARVIS host tests, and 45 Desktop Agent tests pass; strict Clippy passes. The full Desktop Agent and JARVIS host MSVC checks are **blocked in `ring v0.17.14` because `lib.exe` is missing**. If your owner run reaches the same error, install the Visual Studio C++ build tools only through your normal approved process, or paste the exact error; do not claim an MSVC pass. The pill, Settings, and notifications MSVC checks passed separately in Linux cross-checks, but nothing executed on Windows.
+
+2. Create an isolated file in PowerShell (not the real `%LOCALAPPDATA%` file):
+
+   ```powershell
+   $echoSettings = Join-Path $env:TEMP 'lyfeos-echo-indicator-owner.json'
+   @'
+   {
+     "version": 2,
+     "values": {
+       "echo.drive_enabled": { "type": "boolean", "value": false },
+       "echo.show_pill": { "type": "boolean", "value": true },
+       "echo.show_outline": { "type": "boolean", "value": true },
+       "jarvis.pill.show_over_fullscreen": { "type": "boolean", "value": false },
+       "jarvis.pill.reduced_motion": { "type": "boolean", "value": false },
+       "accessibility.reduced_motion": { "type": "boolean", "value": false }
+     }
+   }
+   '@ | Set-Content -Encoding ASCII $echoSettings
+   ```
+
+   Start the agent with `desktop-agent.exe serve --config "%USERPROFILE%\.freefall\desktop-agent.json" --settings $echoSettings` (use the release binary path from the build step). Connect the pinned client in **Guide** mode and run a short task that points, asks for confirmation, finishes, and can be stopped.
+
+3. **Guide states:** expect the pill text `Echo · pointing`, then `Echo · waiting for you` when confirmation is needed, with `Esc Esc to stop` on active states. Expect `Echo · done` after completion and `Echo · stopped` after Esc Esc. There must be **no screen-edge outline in Guide**. Done/stopped remove the outline immediately and use one 200 ms pill fade-out; record the visible labels and approximate timing.
+
+4. **Drive outline:** only after the Guide check passes, stop the agent, change only `echo.drive_enabled` to `true` in `$echoSettings`, restart with the same `--settings`, and explicitly consent to Drive in the client. During an actual acting step, expect `Echo · acting`, `Esc Esc to stop`, and a thin solid rose outline (3 physical pixels) around the **active monitor only**. While waiting for confirmation, expect the waiting pill and no acting outline. Guide must never show the outline even if Drive settings are present.
+
+5. **Window behavior:** while the outline and pill are visible, click and type in an ordinary window underneath them. Both must be click-through, must never take focus or show a taskbar button, and must not obscure window content. The outline must be a solid edge only: no glow, blur, animated loop, or filled center. Move focus to another monitor and repeat; record monitor/DPI observations rather than assuming them.
+
+6. **Settings independence:** with the agent stopped, set `echo.show_outline` to `false` and restart. Drive + Acting must show the pill but no outline. Restore it to `true`, set `echo.show_pill` to `false`, and restart. Drive + Acting must show only the outline. Set both to `false` and restart; neither may appear. Restore both to `true` afterward. These are independent default-on switches, not a single enabled flag.
+
+7. **Reduced motion:** set either `jarvis.pill.reduced_motion` or `accessibility.reduced_motion` to `true` and restart. State changes and terminal hiding must be instant, with no fade. Restore both to `false`.
+
+8. **Fullscreen/games/lock:** with `jarvis.pill.show_over_fullscreen=false`, run a fullscreen app or game and start an Echo state. Expect both indicators to stay hidden when Windows/Resource Engine reports busy or gaming. Set the value to `true` and repeat; they may show when busy/gaming, but must still hide on the lock screen. If the PC does not report the expected presence, paste that observation instead of treating it as a toggle failure.
+
+9. **Stop, disconnect, and watchdog:** during Drive + Acting, press Esc Esc: the outline must disappear immediately and the stopped pill must fade once, then disappear. Disconnect or close the client without Esc: both must disappear immediately. To check the watchdog, keep the client/session visibly active but stop its event/heartbeat delivery using only a safe test method you understand; after 2 s without an event, both must hide and stay hidden until a fresh connection. Do not kill processes or suspend the whole PC merely to force this test. A hard client/agent crash must leave no orphan indicator process or top-level window; Windows destroys windows owned by a terminated process.
+
+10. Stop the client, agent, and planner with Ctrl+C. Confirm no Echo pill/outline remains and no indicator thread/process keeps running. Remove the isolated file with `Remove-Item $echoSettings`. Set `echo.drive_enabled` back to `false` in the real Settings file if you changed it there; this isolated procedure did not change that real file.
+
+11. **Paste back:** exact test totals and Clippy/MSVC output (especially any `lib.exe` error); Guide and Drive state sequences with approximate timings; active-monitor/DPI, click-through, focus, taskbar, and content-visibility observations; each Settings toggle result; reduced-motion, fullscreen/game, and lock-screen results; stop/disconnect/watchdog/crash cleanup results; and any unexpected behavior. Include the isolated Settings values you used, but never tokens, model paths containing private data, or other secrets.
+
+**Again: nothing ran on Windows or with a real microphone. Real capture, UIA, Vulkan inference, vision quality, click/type input, the Echo pill/outline, physical Esc hook, wake word, STT/TTS, and audio devices remain owner-verification steps.**

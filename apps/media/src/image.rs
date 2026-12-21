@@ -143,6 +143,15 @@ impl DecodedImage {
         &self.metadata
     }
 
+    pub(crate) fn with_pixels(&self, pixels: RgbaImage) -> Result<Self> {
+        crate::edit::validate_dimensions(pixels.width(), pixels.height())?;
+        Ok(Self {
+            kind: self.kind,
+            pixels,
+            metadata: self.metadata.clone(),
+        })
+    }
+
     pub fn rotated(&self, quarter_turns: u8) -> Self {
         let mut pixels = self.pixels.clone();
         for _ in 0..quarter_turns % 4 {
