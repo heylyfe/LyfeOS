@@ -42,6 +42,7 @@ pub struct PlaybackSnapshot {
     pub position: Duration,
     pub duration: Option<Duration>,
     pub volume: f64,
+    pub rate: f64,
     pub muted: bool,
     pub message: Option<String>,
 }
@@ -53,6 +54,7 @@ impl Default for PlaybackSnapshot {
             position: Duration::ZERO,
             duration: None,
             volume: 1.0,
+            rate: 1.0,
             muted: false,
             message: None,
         }
@@ -68,6 +70,19 @@ pub trait MediaBackend {
                 "audio and video playback are unsupported on this platform",
             ))
         }
+    }
+
+    fn open_with_settings(
+        &mut self,
+        path: &Path,
+        kind: MediaKind,
+        volume: f64,
+        rate: f64,
+    ) -> Result<(), BackendError> {
+        self.open(path, kind)?;
+        self.set_volume(volume)?;
+        self.set_rate(rate)?;
+        Ok(())
     }
 
     fn close(&mut self) {}
@@ -90,6 +105,10 @@ pub trait MediaBackend {
 
     fn set_muted(&mut self, _muted: bool) -> Result<(), BackendError> {
         Err(BackendError::new("playback is unavailable"))
+    }
+
+    fn set_rate(&mut self, _rate: f64) -> Result<(), BackendError> {
+        Err(BackendError::new("playback speed is unavailable"))
     }
 
     fn snapshot(&self) -> PlaybackSnapshot {

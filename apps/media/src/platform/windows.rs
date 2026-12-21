@@ -2,26 +2,33 @@
 
 mod backend;
 mod clipboard;
+mod dialogs;
 mod dib;
+mod library;
+mod system_media;
 
 pub use backend::WindowsMediaBackend;
 
 use crate::{
-    icon_rgba, MediaError, MediaKind, MediaSession, PlaybackStatus, PositionStore, Result, Theme,
+    default_install_root, icon_rgba, FileSubtitles, LibraryBrowse, LibraryRow, MediaError,
+    MediaKind, MediaSession, MediaSettings, PlaybackStatus, PositionStore, ProcessAppLauncher,
+    PureRustImageOps, Result, Theme,
 };
-use design_tokens::ui::colorref;
+use design_tokens::ui::{colorref, fonts, Metrics};
 use dib::Dib;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
+use system_media::{SystemMedia, SystemMediaCommand, SystemMediaInfo};
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
     COLORREF, ERROR_SUCCESS, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect, InvalidateRect,
-    SetBkMode, SetStretchBltMode, SetTextColor, StretchDIBits, UpdateWindow, DIB_RGB_COLORS,
-    DT_CENTER, DT_VCENTER, DT_WORDBREAK, HALFTONE, HBRUSH, HDC, HGDIOBJ, PAINTSTRUCT, SRCCOPY,
-    TRANSPARENT,
+    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
+    InvalidateRect, SetBkColor, SetBkMode, SetStretchBltMode, SetTextColor, StretchDIBits,
+    UpdateWindow, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
+    DIB_RGB_COLORS, DT_CENTER, DT_VCENTER, DT_WORDBREAK, FF_DONTCARE, FW_NORMAL, HALFTONE, HBRUSH,
+    HDC, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
@@ -30,18 +37,20 @@ use windows::Win32::UI::Controls::Dialogs::{
     CommDlgExtendedError, GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
     OFN_NONETWORKBUTTON, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
+use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT};
 use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, RegisterHotKey, ReleaseCapture, SetCapture, UnregisterHotKey, MOD_NOREPEAT,
-    VK_CONTROL, VK_DOWN, VK_F5, VK_LEFT, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_RIGHT,
+    VK_CONTROL, VK_DOWN, VK_F2, VK_F5, VK_LEFT, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_RIGHT,
     VK_SHIFT, VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub(crate) const WM_MEDIA_EVENT: u32 = WM_APP + 1;
+pub(crate) const WM_SMTC_EVENT: u32 = WM_APP + 2;
 const TIMER_ID: usize = 1;
 const TIMER_MS: u32 = 250;
 const POSITION_FLUSH_TICKS: u8 = 20;
@@ -71,6 +80,33 @@ const ID_SHUFFLE: usize = 1021;
 const ID_REPEAT: usize = 1022;
 const ID_CLEAR_QUEUE: usize = 1023;
 const ID_SLIDESHOW: usize = 1024;
+const ID_MINI: usize = 1025;
+const ID_RATE_DOWN: usize = 1026;
+const ID_RATE_UP: usize = 1027;
+const ID_SUBTITLE_TOGGLE: usize = 1028;
+const ID_SUBTITLE_OPEN: usize = 1029;
+const ID_SUBTITLE_SIZE_DOWN: usize = 1030;
+const ID_SUBTITLE_SIZE_UP: usize = 1031;
+const ID_SUBTITLE_DELAY_DOWN: usize = 1032;
+const ID_SUBTITLE_DELAY_UP: usize = 1033;
+const ID_CROP_VIEW: usize = 1034;
+const ID_SAVE_AS: usize = 1035;
+const ID_OPEN_SKETCH: usize = 1036;
+const ID_RESIZE_HALF: usize = 1037;
+const ID_RESIZE_DOUBLE: usize = 1038;
+const ID_RESIZE_HD: usize = 1039;
+const ID_LIBRARY_ADD: usize = 1040;
+const ID_LIBRARY_SHOW: usize = 1041;
+const ID_LIBRARY_ALL: usize = 1042;
+const ID_LIBRARY_ARTISTS: usize = 1043;
+const ID_LIBRARY_ALBUMS: usize = 1044;
+const ID_LIBRARY_BACK: usize = 1045;
+const ID_LIBRARY_OPEN: usize = 1046;
+const ID_LIBRARY_QUEUE_NEXT: usize = 1047;
+const ID_LIBRARY_LIST: usize = 1048;
+const ID_LIBRARY_SEARCH: usize = 1049;
+const ID_SUBTITLE_WINDOW: usize = 1050;
+const SS_CENTER_STYLE: WINDOW_STYLE = WINDOW_STYLE(0x0001);
 
 pub fn run(initial_path: Option<PathBuf>) -> Result<()> {
     unsafe {
@@ -142,7 +178,9 @@ pub fn run(initial_path: Option<PathBuf>) -> Result<()> {
         let theme = system_theme();
         let backend = WindowsMediaBackend::new(hwnd, video, theme)?;
         let (positions, position_warning) = PositionStore::load_default();
-        let session = MediaSession::with_positions(backend, positions);
+        let (settings, settings_warning) = MediaSettings::load_default();
+        let subtitle_size = settings.subtitles().size_px;
+        let session = MediaSession::with_state(backend, positions, settings);
         let status_window = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             PCWSTR(video_class.as_ptr()),
@@ -158,13 +196,72 @@ pub fn run(initial_path: Option<PathBuf>) -> Result<()> {
             None,
         )
         .map_err(|error| os("status window creation", error))?;
+        let font = create_font(scaled(Metrics::standard().font_body, dpi_scale(hwnd)))
+            .ok_or_else(|| MediaError::new("could not create the shared UI font"))?;
+        let subtitle_font_size = scaled(subtitle_size as i32, dpi_scale(hwnd));
+        let subtitle_font = create_font(subtitle_font_size)
+            .ok_or_else(|| MediaError::new("could not create the subtitle font"))?;
+        let library_search = create_child(
+            hwnd,
+            instance,
+            "Edit",
+            "",
+            WS_CHILD | WS_TABSTOP | WS_BORDER | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+            WINDOW_EX_STYLE(0),
+            ID_LIBRARY_SEARCH,
+        )?;
+        let library_list = create_child(
+            hwnd,
+            instance,
+            "ListBox",
+            "",
+            WS_CHILD
+                | WS_TABSTOP
+                | WS_VSCROLL
+                | WS_BORDER
+                | WINDOW_STYLE(
+                    (LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT)
+                        as u32,
+                ),
+            WS_EX_CLIENTEDGE,
+            ID_LIBRARY_LIST,
+        )?;
+        let subtitle_window = create_child(
+            hwnd,
+            instance,
+            "Static",
+            "",
+            WS_CHILD | SS_CENTER_STYLE,
+            WINDOW_EX_STYLE(0),
+            ID_SUBTITLE_WINDOW,
+        )?;
+        for control in [status_window, library_search, library_list] {
+            set_font(control, font);
+        }
+        set_font(subtitle_window, subtitle_font);
         let status_brush = Brush(CreateSolidBrush(COLORREF(colorref(theme.surface))));
+        let input_brush = Brush(CreateSolidBrush(COLORREF(colorref(theme.surface_raised))));
         let icon = Dib::from_rgba(64, 64, &icon_rgba(64, theme), theme)?;
         let host = Box::new(Host {
             hwnd,
             video,
             status_window,
             status_brush,
+            input_brush,
+            library_list,
+            library_search,
+            library_mode: false,
+            library_browse: LibraryBrowse::All,
+            library_filter: None,
+            library_rows: Vec::new(),
+            library_cover: None,
+            library_warning_count: 0,
+            subtitle_window,
+            font,
+            subtitle_font,
+            subtitle_font_size,
+            mini_player: false,
+            normal_window: None,
             menu,
             session,
             theme,
@@ -172,9 +269,14 @@ pub fn run(initial_path: Option<PathBuf>) -> Result<()> {
             icon,
             drag: None,
             status: None,
-            notices: position_warning.into_iter().collect(),
+            notices: position_warning
+                .into_iter()
+                .chain(settings_warning)
+                .collect(),
             timer_active: false,
             global_keys_registered: false,
+            system_media: None,
+            system_media_info: None,
             position_ticks: 0,
         });
         let host = Box::into_raw(host);
@@ -188,7 +290,7 @@ pub fn run(initial_path: Option<PathBuf>) -> Result<()> {
         } else {
             host_ref.open_dialog();
         }
-        host_ref.register_global_keys();
+        host_ref.initialize_media_integration();
         let mut message = MSG::default();
         loop {
             let result = GetMessageW(&mut message, None, 0, 0);
@@ -210,6 +312,21 @@ struct Host {
     video: HWND,
     status_window: HWND,
     status_brush: Brush,
+    input_brush: Brush,
+    library_list: HWND,
+    library_search: HWND,
+    library_mode: bool,
+    library_browse: LibraryBrowse,
+    library_filter: Option<String>,
+    library_rows: Vec<LibraryRow>,
+    library_cover: Option<Dib>,
+    library_warning_count: usize,
+    subtitle_window: HWND,
+    font: HFONT,
+    subtitle_font: HFONT,
+    subtitle_font_size: i32,
+    mini_player: bool,
+    normal_window: Option<RECT>,
     menu: HMENU,
     session: MediaSession<WindowsMediaBackend>,
     theme: Theme,
@@ -220,6 +337,8 @@ struct Host {
     notices: Vec<String>,
     timer_active: bool,
     global_keys_registered: bool,
+    system_media: Option<SystemMedia>,
+    system_media_info: Option<SystemMediaInfo>,
     position_ticks: u8,
 }
 
@@ -285,6 +404,10 @@ impl Host {
     fn open_path(&mut self, path: &Path) {
         let (width, height) = self.surface_size();
         let result = self.session.open(path, width, height);
+        if result.is_ok() {
+            self.library_mode = false;
+            self.session.autoload_subtitles(&FileSubtitles);
+        }
         self.finish_with_save(result, true);
     }
 
@@ -296,6 +419,9 @@ impl Host {
     fn step(&mut self, delta: i32) {
         let (width, height) = self.surface_size();
         let result = self.session.step(delta, width, height);
+        if result.is_ok() {
+            self.session.autoload_subtitles(&FileSubtitles);
+        }
         self.finish_with_save(result, true);
     }
 
@@ -309,12 +435,108 @@ impl Host {
     }
 
     fn close(&mut self) {
-        let result = self.session.flush_positions();
+        let result = self.session.flush_state();
         if result.is_ok() {
             self.unregister_global_keys();
             let _ = unsafe { DestroyWindow(self.hwnd) };
         } else {
             self.finish(result, false);
+        }
+    }
+
+    fn initialize_media_integration(&mut self) {
+        match SystemMedia::new(self.hwnd) {
+            Ok(system_media) => {
+                self.system_media = Some(system_media);
+                self.update_system_media();
+            }
+            Err(error) => {
+                self.notices.push(format!(
+                    "Windows system media integration is unavailable ({error}); using conflict-safe hotkey fallback"
+                ));
+                self.register_global_keys();
+            }
+        }
+    }
+
+    fn update_system_media(&mut self) {
+        let Some(system_media) = &self.system_media else {
+            return;
+        };
+        let current = self.session.current_item().cloned();
+        let kind = current
+            .as_ref()
+            .map(|item| item.kind())
+            .filter(|kind| *kind != MediaKind::Image);
+        let playback = self
+            .session
+            .playback()
+            .map(|playback| playback.status)
+            .unwrap_or(PlaybackStatus::Idle);
+        let mut info = SystemMediaInfo {
+            kind,
+            title: current
+                .as_ref()
+                .map(|item| item.name())
+                .unwrap_or_else(|| "Media".to_string()),
+            artist: String::new(),
+            album: String::new(),
+            playback,
+        };
+        if let Some(item) = current.filter(|item| item.kind() == MediaKind::Audio) {
+            if let Some(track) = self
+                .session
+                .music()
+                .tracks()
+                .iter()
+                .find(|track| track.path() == item.path())
+            {
+                info.title = track.title();
+                info.artist = track.artist();
+                info.album = track.album();
+            }
+        }
+        if self.system_media_info.as_ref() == Some(&info) {
+            return;
+        }
+        match system_media.update(&info) {
+            Ok(()) => self.system_media_info = Some(info),
+            Err(error) => {
+                self.system_media_info = Some(info);
+                if !self
+                    .notices
+                    .iter()
+                    .any(|notice| notice.contains("SMTC update failed"))
+                {
+                    self.notices.push(format!(
+                        "SMTC update failed: {error}; media keys may be unavailable"
+                    ));
+                }
+            }
+        }
+    }
+
+    fn system_media_command(&mut self, button: i32) {
+        match system_media::command(button) {
+            Some(SystemMediaCommand::Play)
+                if self
+                    .session
+                    .playback()
+                    .is_some_and(|playback| playback.status != PlaybackStatus::Playing) =>
+            {
+                self.command(ID_PLAY);
+            }
+            Some(SystemMediaCommand::Pause)
+                if self
+                    .session
+                    .playback()
+                    .is_some_and(|playback| playback.status == PlaybackStatus::Playing) =>
+            {
+                self.command(ID_PLAY);
+            }
+            Some(SystemMediaCommand::Next) => self.command(ID_NEXT),
+            Some(SystemMediaCommand::Previous) => self.command(ID_PREVIOUS),
+            _ => {}
         }
     }
 
@@ -390,6 +612,52 @@ impl Host {
                 let result = self.session.set_slideshow(enabled);
                 self.finish(result, false);
             }
+            ID_MINI => self.toggle_mini(),
+            ID_RATE_DOWN => {
+                let result = self.session.change_rate(-0.25);
+                self.finish_with_save(result, false);
+            }
+            ID_RATE_UP => {
+                let result = self.session.change_rate(0.25);
+                self.finish_with_save(result, false);
+            }
+            ID_SUBTITLE_TOGGLE => {
+                let enabled = !self.session.subtitle_settings().enabled;
+                let result = self.session.set_subtitles_enabled(enabled);
+                self.finish_with_save(result, false);
+            }
+            ID_SUBTITLE_OPEN => self.open_subtitle_dialog(),
+            ID_SUBTITLE_SIZE_DOWN => {
+                let result = self.session.change_subtitle_size(-2);
+                self.finish_with_save(result, false);
+            }
+            ID_SUBTITLE_SIZE_UP => {
+                let result = self.session.change_subtitle_size(2);
+                self.finish_with_save(result, false);
+            }
+            ID_SUBTITLE_DELAY_DOWN => {
+                let result = self.session.change_subtitle_delay(-500);
+                self.finish_with_save(result, false);
+            }
+            ID_SUBTITLE_DELAY_UP => {
+                let result = self.session.change_subtitle_delay(500);
+                self.finish_with_save(result, false);
+            }
+            ID_LIBRARY_ADD => self.add_library_folder(),
+            ID_LIBRARY_SHOW => self.show_library(),
+            ID_LIBRARY_ALL => self.set_library_browse(LibraryBrowse::All),
+            ID_LIBRARY_ARTISTS => self.set_library_browse(LibraryBrowse::Artists),
+            ID_LIBRARY_ALBUMS => self.set_library_browse(LibraryBrowse::Albums),
+            ID_LIBRARY_BACK => self.library_back(),
+            ID_LIBRARY_OPEN => self.library_activate(),
+            ID_LIBRARY_QUEUE_NEXT => self.queue_next_selected(),
+            ID_CROP_VIEW => {
+                let result = self.session.crop_to_view(&PureRustImageOps);
+                self.finish(result, true);
+            }
+            ID_SAVE_AS => self.save_as(false),
+            ID_OPEN_SKETCH => self.save_as(true),
+            ID_RESIZE_HALF | ID_RESIZE_DOUBLE | ID_RESIZE_HD => self.resize_image(id),
             ID_PREVIOUS => self.step(-1),
             ID_NEXT => self.step(1),
             ID_PLAY => {
@@ -437,6 +705,129 @@ impl Host {
         }
     }
 
+    fn save_as(&mut self, sketch: bool) {
+        if self.session.image().is_none() {
+            self.finish(
+                Err(MediaError::new("quick edit requires a current image")),
+                false,
+            );
+            return;
+        }
+        let Some(source) = self
+            .session
+            .current_item()
+            .map(|item| item.path().to_path_buf())
+        else {
+            self.finish(Err(MediaError::new("no image is open")), false);
+            return;
+        };
+        let destination = match dialogs::choose_png_save(self.hwnd, &source) {
+            Ok(Some(path)) => path,
+            Ok(None) => return,
+            Err(error) => {
+                self.finish(Err(error), false);
+                return;
+            }
+        };
+        let result = if sketch {
+            default_install_root().and_then(|root| {
+                self.session.save_current_as_and_open_sketch(
+                    &destination,
+                    &root,
+                    &PureRustImageOps,
+                    &ProcessAppLauncher,
+                )
+            })
+        } else {
+            self.session
+                .save_current_as(&destination, &PureRustImageOps)
+        };
+        self.finish(result.map(|_| ()), false);
+    }
+
+    fn resize_image(&mut self, id: usize) {
+        let result = self
+            .session
+            .image()
+            .map(|image| {
+                let (width, height) = if self.session.view().rotation() % 2 == 0 {
+                    (image.width(), image.height())
+                } else {
+                    (image.height(), image.width())
+                };
+                match id {
+                    ID_RESIZE_HALF => (width.max(2) / 2, height.max(2) / 2),
+                    ID_RESIZE_DOUBLE => (width.saturating_mul(2), height.saturating_mul(2)),
+                    ID_RESIZE_HD => {
+                        let height = ((u64::from(height) * 1920 + u64::from(width) - 1)
+                            / u64::from(width))
+                        .min(u64::from(u32::MAX)) as u32;
+                        (1920, height.max(1))
+                    }
+                    _ => (width, height),
+                }
+            })
+            .ok_or_else(|| MediaError::new("the current item is not an image"))
+            .and_then(|(width, height)| {
+                self.session
+                    .resize_current(width, height, &PureRustImageOps)
+            });
+        self.finish(result, true);
+    }
+
+    fn open_subtitle_dialog(&mut self) {
+        match dialogs::choose_subtitle(self.hwnd) {
+            Ok(Some(path)) => {
+                let result = self.session.load_subtitle_file(&path, &FileSubtitles);
+                self.finish_with_save(result, false);
+            }
+            Ok(None) => {}
+            Err(error) => self.finish(Err(error), false),
+        }
+    }
+
+    fn toggle_mini(&mut self) {
+        let result = (|| -> Result<()> {
+            unsafe {
+                let mut current = RECT::default();
+                GetWindowRect(self.hwnd, &mut current)
+                    .map_err(|error| os("mini player window query", error))?;
+                if self.mini_player {
+                    let restored = self.normal_window.unwrap_or(current);
+                    SetWindowPos(
+                        self.hwnd,
+                        Some(HWND_NOTOPMOST),
+                        restored.left,
+                        restored.top,
+                        restored.right - restored.left,
+                        restored.bottom - restored.top,
+                        SWP_SHOWWINDOW,
+                    )
+                    .map_err(|error| os("restore from mini player", error))?;
+                    self.normal_window = None;
+                    self.mini_player = false;
+                } else {
+                    self.normal_window = Some(current);
+                    SetWindowPos(
+                        self.hwnd,
+                        Some(HWND_TOPMOST),
+                        current.left,
+                        current.top,
+                        scaled(480, dpi_scale(self.hwnd)),
+                        scaled(220, dpi_scale(self.hwnd)),
+                        SWP_SHOWWINDOW,
+                    )
+                    .map_err(|error| os("enter mini player", error))?;
+                    self.mini_player = true;
+                    self.library_mode = false;
+                }
+            }
+            Ok(())
+        })();
+        self.finish(result, false);
+        self.resize();
+    }
+
     fn seek(&mut self, seconds: f64) {
         let result = self.session.seek_by(seconds);
         self.finish_with_save(result, false);
@@ -449,7 +840,7 @@ impl Host {
             .map(|playback| playback.volume)
             .ok_or_else(|| MediaError::new("the current item is not audio or video"))
             .and_then(|volume| self.session.set_volume(volume + delta));
-        self.finish(result, false);
+        self.finish_with_save(result, false);
     }
 
     fn key(&mut self, key: usize) {
@@ -462,6 +853,10 @@ impl Host {
             key if key == VK_RIGHT.0 as usize => self.command(ID_NEXT),
             key if key == VK_SPACE.0 as usize => self.command(ID_PLAY),
             key if key == VK_F5.0 as usize => self.command(ID_SLIDESHOW),
+            key if key == VK_F2.0 as usize => self.command(ID_MINI),
+            key if key == b',' as usize => self.command(ID_RATE_DOWN),
+            key if key == b'.' as usize => self.command(ID_RATE_UP),
+            key if control && key == b'L' as usize => self.command(ID_LIBRARY_SHOW),
             key if key == VK_UP.0 as usize => self.command(ID_VOLUME_UP),
             key if key == VK_DOWN.0 as usize => self.command(ID_VOLUME_DOWN),
             key if control && key == b'O' as usize => self.command(ID_OPEN),
@@ -553,7 +948,7 @@ impl Host {
             self.position_ticks += 1;
             if self.position_ticks >= POSITION_FLUSH_TICKS {
                 self.position_ticks = 0;
-                let result = self.session.flush_positions();
+                let result = self.session.flush_state();
                 if result.is_err() {
                     self.finish(result, false);
                 }
@@ -588,7 +983,19 @@ impl Host {
                 true,
             )
         };
+        self.refresh_ui_font();
         self.resize();
+    }
+
+    fn refresh_ui_font(&mut self) {
+        let size = scaled(Metrics::standard().font_body, dpi_scale(self.hwnd));
+        if let Some(font) = create_font(size) {
+            for control in [self.status_window, self.library_search, self.library_list] {
+                set_font(control, font);
+            }
+            let previous = std::mem::replace(&mut self.font, font);
+            let _ = unsafe { DeleteObject(HGDIOBJ(previous.0)) };
+        }
     }
 
     fn resize(&mut self) {
@@ -597,6 +1004,13 @@ impl Host {
         self.session
             .set_viewport(width as f64, surface_height as f64);
         let _ = unsafe { MoveWindow(self.video, 0, 0, width, surface_height, true) };
+        let video_visible = !self.library_mode
+            && self
+                .session
+                .current_item()
+                .is_some_and(|item| item.kind() == MediaKind::Video);
+        let _ = unsafe { ShowWindow(self.video, if video_visible { SW_SHOW } else { SW_HIDE }) };
+        self.resize_library(width, surface_height);
         let _ = unsafe {
             MoveWindow(
                 self.status_window,
@@ -607,6 +1021,7 @@ impl Host {
                 true,
             )
         };
+        self.update_subtitles();
         self.update_timer();
         self.update_status();
         self.invalidate();
@@ -625,7 +1040,16 @@ impl Host {
             .session
             .current_item()
             .is_some_and(|item| item.kind() == MediaKind::Video);
-        let _ = unsafe { ShowWindow(self.video, if video { SW_SHOW } else { SW_HIDE }) };
+        let _ = unsafe {
+            ShowWindow(
+                self.video,
+                if video && !self.library_mode {
+                    SW_SHOW
+                } else {
+                    SW_HIDE
+                },
+            )
+        };
         self.resize();
         self.update_title();
         Ok(())
@@ -635,6 +1059,8 @@ impl Host {
         let result = result.and_then(|_| if reload { self.after_load() } else { Ok(()) });
         self.status = result.as_ref().err().map(ToString::to_string);
         self.update_title();
+        self.update_system_media();
+        self.update_subtitles();
         self.update_timer();
         self.update_status();
         self.invalidate();
@@ -642,7 +1068,7 @@ impl Host {
 
     fn finish_with_save(&mut self, result: Result<()>, reload: bool) {
         self.finish(result, reload);
-        let save = self.session.flush_positions();
+        let save = self.session.flush_state();
         if save.is_err() {
             self.finish(save, false);
         }
@@ -653,6 +1079,9 @@ impl Host {
         self.session.backend_mut().set_theme(self.theme);
         self.status_brush =
             Brush(unsafe { CreateSolidBrush(COLORREF(colorref(self.theme.surface))) });
+        self.input_brush =
+            Brush(unsafe { CreateSolidBrush(COLORREF(colorref(self.theme.surface_raised))) });
+        self.update_library_cover();
         let result = Dib::from_rgba(64, 64, &icon_rgba(64, self.theme), self.theme)
             .map(|icon| self.icon = icon)
             .map_err(MediaError::from);
@@ -660,23 +1089,29 @@ impl Host {
     }
 
     fn update_title(&mut self) {
-        let title = self
-            .session
-            .current_item()
-            .map(|item| {
-                let position = self
-                    .session
-                    .library()
-                    .map(|library| library.position())
-                    .unwrap_or(1);
-                let count = self
-                    .session
-                    .library()
-                    .map(|library| library.items().len())
-                    .unwrap_or(1);
-                format!("{} ({position}/{count}) — Media", item.name())
-            })
-            .unwrap_or_else(|| "Media".to_string());
+        let mut title = if self.library_mode {
+            "Music library — Media".to_string()
+        } else {
+            self.session
+                .current_item()
+                .map(|item| {
+                    let position = self
+                        .session
+                        .library()
+                        .map(|library| library.position())
+                        .unwrap_or(1);
+                    let count = self
+                        .session
+                        .library()
+                        .map(|library| library.items().len())
+                        .unwrap_or(1);
+                    format!("{} ({position}/{count}) — Media", item.name())
+                })
+                .unwrap_or_else(|| "Media".to_string())
+        };
+        if self.mini_player {
+            title = format!("Mini — {title}");
+        }
         let title = wide_null(&title);
         let _ = unsafe { SetWindowTextW(self.hwnd, PCWSTR(title.as_ptr())) };
     }
@@ -684,6 +1119,47 @@ impl Host {
     fn update_status(&self) {
         let status = wide_null(&self.status_text());
         let _ = unsafe { SetWindowTextW(self.status_window, PCWSTR(status.as_ptr())) };
+    }
+
+    fn update_subtitles(&mut self) {
+        let settings = self.session.subtitle_settings();
+        let desired_size = scaled(settings.size_px as i32, dpi_scale(self.hwnd));
+        if desired_size != self.subtitle_font_size {
+            if let Some(font) = create_font(desired_size) {
+                set_font(self.subtitle_window, font);
+                let previous = std::mem::replace(&mut self.subtitle_font, font);
+                let _ = unsafe { DeleteObject(HGDIOBJ(previous.0)) };
+                self.subtitle_font_size = desired_size;
+            }
+        }
+        let text = self.session.subtitle_text().map(str::to_owned);
+        let visible = text.is_some()
+            && !self.library_mode
+            && self
+                .session
+                .current_item()
+                .is_some_and(|item| item.kind() == MediaKind::Video);
+        let wide = wide_null(text.as_deref().unwrap_or_default());
+        let _ = unsafe { SetWindowTextW(self.subtitle_window, PCWSTR(wide.as_ptr())) };
+        let (width, height) = client_size(self.hwnd);
+        let surface_height = (height - self.status_height()).max(1);
+        let subtitle_height = scaled(settings.size_px as i32 * 3, dpi_scale(self.hwnd)).max(48);
+        let _ = unsafe {
+            MoveWindow(
+                self.subtitle_window,
+                0,
+                (surface_height - subtitle_height).max(0),
+                width,
+                subtitle_height.min(surface_height),
+                true,
+            )
+        };
+        let _ = unsafe {
+            ShowWindow(
+                self.subtitle_window,
+                if visible { SW_SHOW } else { SW_HIDE },
+            )
+        };
     }
 
     fn update_timer(&mut self) {
@@ -736,14 +1212,15 @@ impl Host {
         if self.status.is_none() {
             if let Some(playback) = self.session.playback() {
                 status.push_str(&format!(
-                    "  |  {}{}  |  Volume {:.0}%{}",
+                    "  |  {}{}  |  Volume {:.0}%{}  |  Speed {}x",
                     format_time(playback.position),
                     playback
                         .duration
                         .map(|duration| format!(" / {}", format_time(duration)))
                         .unwrap_or_default(),
                     playback.volume * 100.0,
-                    if playback.muted { " (muted)" } else { "" }
+                    if playback.muted { " (muted)" } else { "" },
+                    playback.rate
                 ));
             }
             if let Some(library) = self.session.library() {
@@ -761,6 +1238,29 @@ impl Host {
             if self.session.slideshow_enabled() {
                 status.push_str("  |  Slideshow on");
             }
+            if self.session.subtitles().is_some() {
+                let subtitles = self.session.subtitle_settings();
+                status.push_str(&format!(
+                    "  |  Subtitles {} {}px delay {}ms",
+                    if subtitles.enabled { "on" } else { "off" },
+                    subtitles.size_px,
+                    subtitles.delay_ms
+                ));
+            }
+        }
+        if self.library_mode {
+            status.push_str(&format!(
+                "  |  Library {} rows, {} tracks{}",
+                self.library_rows.len(),
+                self.session.music().len(),
+                self.library_filter
+                    .as_ref()
+                    .map(|filter| format!(", filter {filter}"))
+                    .unwrap_or_default()
+            ));
+        }
+        if self.mini_player {
+            status.push_str("  |  Mini player on top");
         }
         for notice in &self.notices {
             status.push_str(&format!("  |  {notice}"));
@@ -769,7 +1269,7 @@ impl Host {
     }
 
     fn status_height(&self) -> i32 {
-        scaled(30, dpi_scale(self.hwnd)).max(20)
+        scaled(48, dpi_scale(self.hwnd)).max(20)
     }
 
     fn surface_size(&self) -> (f64, f64) {
@@ -804,7 +1304,9 @@ impl Host {
             .session
             .current_item()
             .is_some_and(|item| item.kind() == MediaKind::Video);
-        if !is_video {
+        if self.library_mode {
+            self.paint_library(hdc, width, surface_height);
+        } else if !is_video {
             if let Some(dib) = &self.dib {
                 let layout = self.session.view().layout();
                 draw_dib(
@@ -869,8 +1371,10 @@ impl Drop for Host {
             let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_ID) };
         }
         self.unregister_global_keys();
-        let _ = self.session.flush_positions();
+        let _ = self.session.flush_state();
         let _ = unsafe { DestroyMenu(self.menu) };
+        let _ = unsafe { DeleteObject(HGDIOBJ(self.font.0)) };
+        let _ = unsafe { DeleteObject(HGDIOBJ(self.subtitle_font.0)) };
     }
 }
 
@@ -933,8 +1437,27 @@ unsafe fn dispatch(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> 
     let host = &mut *(pointer as *mut Host);
     match message {
         WM_COMMAND => {
-            host.command(wparam.0 & 0xffff);
+            let id = wparam.0 & 0xffff;
+            let notification = (wparam.0 >> 16) as u32;
+            match (id, notification) {
+                (ID_LIBRARY_LIST, LBN_SELCHANGE) => host.library_selection_changed(),
+                (ID_LIBRARY_LIST, LBN_DBLCLK) => host.library_activate(),
+                (ID_LIBRARY_SEARCH, EN_CHANGE) => host.populate_library(),
+                _ => host.command(id),
+            }
             LRESULT(0)
+        }
+        WM_DRAWITEM => {
+            if lparam.0 != 0 {
+                host.draw_library_item(&mut *(lparam.0 as *mut DRAWITEMSTRUCT));
+            }
+            LRESULT(1)
+        }
+        WM_MEASUREITEM => {
+            if lparam.0 != 0 {
+                host.measure_library_item(&mut *(lparam.0 as *mut MEASUREITEMSTRUCT));
+            }
+            LRESULT(1)
         }
         WM_KEYDOWN => {
             host.key(wparam.0);
@@ -955,8 +1478,22 @@ unsafe fn dispatch(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> 
         WM_CTLCOLORSTATIC if lparam.0 == host.status_window.0 as isize => {
             let hdc = HDC(wparam.0 as *mut c_void);
             SetBkMode(hdc, TRANSPARENT);
+            SetBkColor(hdc, COLORREF(colorref(host.theme.surface)));
             SetTextColor(hdc, COLORREF(colorref(host.theme.text_muted)));
             LRESULT(host.status_brush.0 .0 as isize)
+        }
+        WM_CTLCOLORSTATIC if lparam.0 == host.subtitle_window.0 as isize => {
+            let hdc = HDC(wparam.0 as *mut c_void);
+            SetBkMode(hdc, TRANSPARENT);
+            SetBkColor(hdc, COLORREF(colorref(host.theme.surface)));
+            SetTextColor(hdc, COLORREF(colorref(host.theme.text)));
+            LRESULT(host.status_brush.0 .0 as isize)
+        }
+        WM_CTLCOLOREDIT if lparam.0 == host.library_search.0 as isize => {
+            let hdc = HDC(wparam.0 as *mut c_void);
+            SetBkColor(hdc, COLORREF(colorref(host.theme.surface_raised)));
+            SetTextColor(hdc, COLORREF(colorref(host.theme.text)));
+            LRESULT(host.input_brush.0 .0 as isize)
         }
         message if message == WM_SYSCOLORCHANGE || message == WM_SETTINGCHANGE => {
             host.refresh_theme();
@@ -972,6 +1509,10 @@ unsafe fn dispatch(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> 
         }
         WM_MEDIA_EVENT => {
             host.media_event(wparam.0 as u32);
+            LRESULT(0)
+        }
+        WM_SMTC_EVENT => {
+            host.system_media_command(wparam.0 as i32);
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
@@ -1042,6 +1583,9 @@ fn create_menu(hwnd: HWND) -> Result<HMENU> {
                 (ID_VOLUME_DOWN, "Volume down\tDown"),
                 (ID_VOLUME_UP, "Volume up\tUp"),
                 (ID_MUTE, "&Mute\tM"),
+                (ID_RATE_DOWN, "Slower\t,"),
+                (ID_RATE_UP, "Faster\t."),
+                (ID_MINI, "Mini player on top\tF2"),
             ],
         )?;
         append_popup(
@@ -1058,6 +1602,32 @@ fn create_menu(hwnd: HWND) -> Result<HMENU> {
         )?;
         append_popup(
             menu,
+            "&Library",
+            &[
+                (ID_LIBRARY_ADD, "&Add folder..."),
+                (ID_LIBRARY_SHOW, "&Show music library\tCtrl+L"),
+                (ID_LIBRARY_ALL, "All tracks"),
+                (ID_LIBRARY_ARTISTS, "Browse by &artist"),
+                (ID_LIBRARY_ALBUMS, "Browse by al&bum"),
+                (ID_LIBRARY_BACK, "&Back to groups"),
+                (ID_LIBRARY_OPEN, "&Open selected"),
+                (ID_LIBRARY_QUEUE_NEXT, "&Queue next"),
+            ],
+        )?;
+        append_popup(
+            menu,
+            "&Subtitles",
+            &[
+                (ID_SUBTITLE_OPEN, "&Open SRT/VTT..."),
+                (ID_SUBTITLE_TOGGLE, "&Toggle subtitles"),
+                (ID_SUBTITLE_SIZE_DOWN, "Smaller text"),
+                (ID_SUBTITLE_SIZE_UP, "Larger text"),
+                (ID_SUBTITLE_DELAY_DOWN, "500 ms earlier"),
+                (ID_SUBTITLE_DELAY_UP, "500 ms later"),
+            ],
+        )?;
+        append_popup(
+            menu,
             "&Image",
             &[
                 (ID_ZOOM_IN, "Zoom &in\t+"),
@@ -1067,6 +1637,12 @@ fn create_menu(hwnd: HWND) -> Result<HMENU> {
                 (ID_ROTATE_LEFT, "Rotate &left\tShift+R"),
                 (ID_ROTATE_RIGHT, "Rotate &right\tR"),
                 (ID_COPY, "&Copy rotated image\tCtrl+C"),
+                (ID_CROP_VIEW, "Crop to &visible view"),
+                (ID_RESIZE_HALF, "Resize to 50%"),
+                (ID_RESIZE_DOUBLE, "Resize to 200%"),
+                (ID_RESIZE_HD, "Resize to 1920 px wide"),
+                (ID_SAVE_AS, "&Save as new PNG..."),
+                (ID_OPEN_SKETCH, "Save a new PNG and open in &Sketch..."),
                 (ID_DETAILS, "Image details and &EXIF\tI"),
             ],
         )?;
@@ -1233,6 +1809,70 @@ fn format_time(duration: std::time::Duration) -> String {
         )
     } else {
         format!("{}:{:02}", seconds / 60, seconds % 60)
+    }
+}
+
+fn create_child(
+    hwnd: HWND,
+    instance: HINSTANCE,
+    class: &str,
+    text: &str,
+    style: WINDOW_STYLE,
+    ex_style: WINDOW_EX_STYLE,
+    id: usize,
+) -> Result<HWND> {
+    let class = wide_null(class);
+    let text = wide_null(text);
+    unsafe {
+        CreateWindowExW(
+            ex_style,
+            PCWSTR(class.as_ptr()),
+            PCWSTR(text.as_ptr()),
+            style,
+            0,
+            0,
+            1,
+            1,
+            Some(hwnd),
+            Some(HMENU(id as *mut c_void)),
+            Some(instance),
+            None,
+        )
+        .map_err(|error| os("child control creation", error))
+    }
+}
+
+fn create_font(pixel_size: i32) -> Option<HFONT> {
+    let face = wide_null(fonts::UI);
+    let font = unsafe {
+        CreateFontW(
+            -pixel_size.max(1),
+            0,
+            0,
+            0,
+            FW_NORMAL.0 as i32,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY,
+            (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
+            PCWSTR(face.as_ptr()),
+        )
+    };
+    (!font.0.is_null()).then_some(font)
+}
+
+fn set_font(hwnd: HWND, font: HFONT) {
+    unsafe {
+        SendMessageW(
+            hwnd,
+            WM_SETFONT,
+            Some(WPARAM(font.0 as usize)),
+            Some(LPARAM(1)),
+        );
     }
 }
 
