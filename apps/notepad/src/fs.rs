@@ -39,6 +39,7 @@ pub trait FsBackend: Send + Sync {
     /// Atomically replace `path` with `data` (temp file + sync + replace).
     /// The previous content must survive any failure before the replace.
     fn write_atomic(&self, path: &Path, data: &[u8]) -> io::Result<()>;
+    fn write_new(&self, path: &Path, data: &[u8]) -> io::Result<()>;
     /// Rename (move) a file. Must not overwrite an existing target.
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
     /// Copy a file, failing if the target exists.
@@ -182,6 +183,28 @@ impl FsBackend for RealFs {
         })();
         if result.is_err() {
             let _ = fs::remove_file(&temp);
+        }
+        result
+    }
+
+    fn write_new(&self, path: &Path, data: &[u8]) -> io::Result<()> {
+        use io::Write;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut created = false;
+        let result = (|| -> io::Result<()> {
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)?;
+            created = true;
+            file.write_all(data)?;
+            file.sync_all()?;
+            Ok(())
+        })();
+        if result.is_err() && created {
+            let _ = fs::remove_file(path);
         }
         result
     }

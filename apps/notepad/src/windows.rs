@@ -28,6 +28,8 @@
 // purpose, so they stay auditable against the SDK docs.
 #![allow(clippy::upper_case_acronyms)]
 
+mod graph;
+
 use crate::editor::App;
 use crate::frontend::{Frontend, FrontendError};
 use crate::theme::Theme;
@@ -69,6 +71,8 @@ const GWLP_USERDATA: i32 = -21;
 const VK_TAB: i32 = 0x09;
 const VK_CONTROL: i32 = 0x11;
 const VK_S: i32 = 0x53;
+const VK_G: i32 = 0x47;
+const VK_V: i32 = 0x56;
 const DEFAULT_GUI_FONT: i32 = 17;
 const TIMER_ID: usize = 1;
 const TIMER_MS: u32 = 400;
@@ -273,6 +277,17 @@ unsafe fn run_window(app: &mut App) -> Result<(), FrontendError> {
         if result == 0 {
             break;
         }
+        let command_key = msg.message == WM_KEYDOWN
+            && GetKeyState(VK_CONTROL) < 0
+            && (msg.wParam == VK_S as usize
+                || msg.wParam == VK_TAB as usize
+                || msg.wParam == VK_G as usize
+                || msg.wParam == VK_V as usize);
+        if command_key {
+            msg.hwnd = hwnd;
+            DispatchMessageW(&msg);
+            continue;
+        }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
@@ -404,6 +419,12 @@ extern "system" {
     fn MoveWindow(hwnd: HWND, x: i32, y: i32, width: i32, height: i32, repaint: Bool) -> Bool;
 }
 
+unsafe fn error_box(hwnd: HWND, message: &str) {
+    let text = wide(message);
+    let caption = wide("Notepad");
+    MessageBoxW(hwnd, text.as_ptr(), caption.as_ptr(), 0x10);
+}
+
 unsafe extern "system" fn window_proc(
     hwnd: HWND,
     msg: u32,
@@ -450,6 +471,40 @@ unsafe extern "system" fn window_proc(
                     let app = &mut *state.app;
                     app.cycle_tab();
                     refresh(hwnd);
+                }
+                0
+            } else if ctrl && wparam == VK_G as usize {
+                if let Some(state) = state_of(hwnd) {
+                    let app = &mut *state.app;
+                    if app.vault.is_none() {
+                        if let Err(error) = app.open_default_vault() {
+                            error_box(hwnd, &format!("Open vault failed: {error}"));
+                            return 0;
+                        }
+                    }
+                    if let Err(error) = graph::show(hwnd, GetModuleHandleW(std::ptr::null()), app) {
+                        error_box(hwnd, &format!("Graph view failed: {error}"));
+                    }
+                }
+                0
+            } else if ctrl && wparam == VK_V as usize {
+                if let Some(state) = state_of(hwnd) {
+                    let app = &mut *state.app;
+                    match crate::clipboard::read_clipboard_image() {
+                        Ok(Some(image)) => match app.paste_image(&image) {
+                            Ok(_) => refresh(hwnd),
+                            Err(error) => {
+                                error_box(hwnd, &format!("Image paste failed: {error}"));
+                            }
+                        },
+                        Ok(None) => error_box(
+                            hwnd,
+                            "The clipboard has no PNG or DIB image. Text paste is unchanged.",
+                        ),
+                        Err(error) => {
+                            error_box(hwnd, &format!("Clipboard image read failed: {error}"));
+                        }
+                    }
                 }
                 0
             } else {

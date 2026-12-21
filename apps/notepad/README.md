@@ -71,8 +71,21 @@ rebuilds from the files; it is never the source of truth.
   (`Daily/YYYY-MM-DD.md` from `Templates/Daily.md` with `{{date}}` etc.),
   quick switcher (Ctrl+O-style fuzzy by title), full-text search (incremental
   inverted index, AND semantics, ranked, snippets), outgoing/backlink graph
-  data model (+ simple list view), templates folder, attachments folder
-  (explicit copy-in, never overwrites).
+  data model, templates folder, attachments folder (explicit copy-in, never
+  overwrites).
+- **Graph window:** Ctrl+G opens the default vault if needed and shows a
+  deterministic circular graph using the existing graph model. Click a node
+  to open that note; Escape closes the graph. Layout and hit-testing are
+  tested headlessly.
+- **Paste an image:** with a vault note active, Ctrl+V reads a clipboard PNG
+  or uncompressed 24/32-bit DIB, saves a uniquely named file in the vault's
+  `Attachments/` folder, and inserts a relative Markdown link at the caret.
+  Existing attachments are never overwritten; files outside the vault are
+  rejected.
+- **Clipboard Inbox:** the existing Clipboard `send-to-notepad <history-id>`
+  command owns text and image export to `Documents\LyfeOS Notes\Inbox`.
+  Notepad marks those results in quick switching and `refresh_inbox` indexes
+  external additions, edits and deletions. No second export command exists.
 - Markdown live preview model: headings, lists, tasks, fenced code with syntax
   colors (dark/light), tables, inline bold/italic/code/links/tags.
 - **Safe by design**: never deletes or overwrites user files outside explicit
@@ -102,7 +115,7 @@ cargo run --release --bin notepad-bench -- --real [MB]
 
 ```sh
 cd apps/notepad
-cargo fmt --all -- --check
+cargo fmt -- --check
 cargo test --locked --all-targets
 cargo clippy --locked --all-targets -- -D warnings
 cargo check --locked --all-targets --target x86_64-pc-windows-msvc
@@ -110,6 +123,6 @@ cargo clippy --locked --all-targets --target x86_64-pc-windows-msvc -- -D warnin
 ```
 
 Verified on Linux x86_64 (Rust 1.100.1): fmt clean, clippy `-D warnings` clean
-on both targets, **150 tests passing**. The `x86_64-pc-windows-msvc` checks
-are **cross-compile checks from Linux** — nothing was built, run, or
-benchmarked on Windows. See OWNER-TEST.md for the Windows validation steps.
+on both targets, **164 tests passing**. The `x86_64-pc-windows-msvc` checks
+are **cross-compile checks from Linux** — **nothing ran on Windows** and no
+Windows performance was measured. See OWNER-TEST.md for the Windows validation steps.

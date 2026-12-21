@@ -12,6 +12,8 @@
 
 pub mod daily;
 pub mod frontmatter;
+pub mod graph_view;
+pub mod inbox;
 pub mod index;
 pub mod markdown;
 pub mod rename;

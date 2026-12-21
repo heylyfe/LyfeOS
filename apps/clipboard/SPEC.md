@@ -16,7 +16,7 @@ P2 standalone prototype in `apps/clipboard`, expanding draft PR #22. The require
 
 - `content.rs`: tagged text/RTF/RGBA-image/file-list values, validation, summaries, search text, Base64 JSON representation, and redaction.
 - `history.rs`: format-1 history, legacy text-entry decoding, capture policy, deduplication, retention, clear, and search. `HistoryConfig` and app-name normalization are re-exported from the shared `clipboard-config` crate rather than defined here.
-- `notepad.rs`: sensitive-source reassessment, UTC dates, safe filenames, Markdown rendering, local-folder validation, and create-new Notepad export with collision suffixes.
+- `notepad.rs`: sensitive-source reassessment, UTC dates, safe filenames, Markdown rendering, local-folder validation, create-new Notepad export with collision suffixes, and PNG image attachments for Inbox exports.
 - `pins.rs`: independent format-1 pin store, categories, `PinDraft`, editing, compact ordering, sensitive-pin policy, search/shortcuts, and atomic bundle merge.
 - `search.rs` and `sensitivity.rs`: shared case-insensitive all-term search and credential/token/password-manager heuristics.
 - `storage.rs`: separate history/pin codecs, domain-separated encryption, legacy-history decryption, atomic files, and local pin exchange.
@@ -40,7 +40,7 @@ P2 standalone prototype in `apps/clipboard`, expanding draft PR #22. The require
 - Encryption is off by default. History, pins, and exchange bundles use different authentication labels. Export without `--encrypt` prints a plaintext warning.
 - Exchange is local only; URLs, UNC paths, and device paths are rejected. File lists are metadata and are never opened.
 - `HistoryConfig` is owned only by `crates/clipboard-config`; the app and Settings share that type, and the app preserves its existing re-exports and validation messages.
-- `send-to-notepad` defaults to `%USERPROFILE%\Documents\LyfeOS Notes\Inbox`, uses current UTC dates and create-new collision suffixes, and never overwrites. Excluded apps and sensitive content are skipped before folder creation. Rich text exports its plain fallback; images are rejected rather than truncated.
+- `send-to-notepad` defaults to `%USERPROFILE%\Documents\LyfeOS Notes\Inbox`, uses current UTC dates and create-new collision suffixes, and never overwrites. Excluded apps and sensitive content are skipped before folder creation. Rich text exports its plain fallback. Images export as PNG files in the sibling `Attachments/` folder with relative Markdown links; image destinations must be named `Inbox`.
 - Popup theme defaults to System with a light fallback. Manual System/Light/Dark/High contrast overrides last for the current session only.
 - The canonical PR #18 JSON is embedded from a reviewed byte-for-byte snapshot because that draft has no root Cargo workspace and is not a stable standalone dependency. Provenance and hashes are in `tokens/PROVENANCE.md`; there is no runtime download.
 - Token font sizes are exact, but the JSON supplies font stacks rather than font files, so egui proportional/monospace families are the fallback. Native DPI scaling is not multiplied again. The 700×460 initial and 480×320 minimum logical sizes fit within 90% of primary work-area width and 85% of height using egui's creation-time scale.
@@ -48,7 +48,7 @@ P2 standalone prototype in `apps/clipboard`, expanding draft PR #22. The require
 
 ## Dependencies and licenses
 
-Core dependencies cover serialization, Base64, regular expressions, Argon2id, XChaCha20-Poly1305, OS randomness, zeroization, prompts, atomic files, and cross-platform `egui` style mapping tests. The local `clipboard-config` path dependency owns shared history policy. Windows-only dependencies provide `eframe`, AccessKit, global hotkeys, and image decoding. No Chromium or upstream application source is used.
+Core dependencies cover serialization, Base64, regular expressions, Argon2id, XChaCha20-Poly1305, OS randomness, zeroization, prompts, atomic files, and cross-platform `egui` style mapping tests. The local `clipboard-config` path dependency owns shared history policy. Windows-only dependencies provide `eframe`, AccessKit, and global hotkeys; the existing `image` dependency handles Windows decoding and cross-platform PNG attachment encoding. No Chromium or upstream application source is used.
 
 `DEPENDENCIES.md` is generated from Cargo metadata for the union of the actual `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-gnu` graphs. It records every built package's version, direct/transitive scope, declared license, and targets. The checker fails on missing licenses, GPL/LGPL/AGPL/SSPL expressions (including dual licenses), lockfile changes, and stale reports. Unused packages for other targets can remain in Cargo's lockfile and are identified as outside the supported graphs.
 
@@ -61,11 +61,11 @@ Core dependencies cover serialization, Base64, regular expressions, Argon2id, XC
 - Platform: fake whole-content backend and start/stop/notification listener traits on Linux.
 - Theme: canonical aliases and sizes, actual `egui::Style` mapping for all three themes, every declared and popup-used WCAG pair, focus over active/selected controls, system/manual resolution, zero reduced motion, and 100/150/200% DPI fitting/readability on Linux.
 - CLI: capture/list/show/clear/clear-all, pin creation/edit/search, default password-manager app/format exclusions, sensitive warnings, local export/import, expiry before reveal, and Notepad creation/collision/skipped-source behavior.
-- Notepad: UTC/leap-date names, safe slugs, Markdown metadata/body, file-list and rich-text representations, create-new repeat sends, excluded legacy sources, sensitive skips, native-absolute folder validation, invalid titles, and unsupported images.
+- Notepad: UTC/leap-date names, safe slugs, Markdown metadata/body, file-list and rich-text representations, create-new repeat sends, excluded legacy sources and images, sensitive skips, native-absolute folder validation, invalid titles, PNG decode/pixel round trips, relative attachment links, image collisions, and non-Inbox image destination rejection.
 - MSVC cross-check on Linux: all targets compile and pass Clippy with warnings denied for `x86_64-pc-windows-msvc`, including the actual popup and listener.
 - Licenses: `python3 tools/check_licenses.py` passes for the supported-target union.
 
-Physical Windows validation remains for hotkey registration/conflicts, hidden-read absence, listener shutdown, AccessKit/screen readers, DPI/contrast, numeric paste focus, HDROP/RTF/PNG/DIB interoperability, bitmap-only sources, ACLs, Notepad default-folder resolution, create-new collisions, and gaming/anticheat compatibility. No screenshots or runtime accessibility claims are made in the headless environment. **Nothing ran on Windows in the agent sandbox.**
+Physical Windows validation remains for hotkey registration/conflicts, hidden-read absence, listener shutdown, AccessKit/screen readers, DPI/contrast, numeric paste focus, HDROP/RTF/PNG/DIB interoperability, bitmap-only sources, ACLs, Notepad default-folder resolution, image capture/export, create-new note/attachment collisions, and gaming/anticheat compatibility. No screenshots or runtime accessibility claims are made in the headless environment. **Nothing ran on Windows in the agent sandbox.**
 
 ## Performance budgets
 

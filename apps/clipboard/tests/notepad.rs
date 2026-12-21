@@ -106,6 +106,17 @@ fn excluded_sources_and_sensitive_content_are_skipped_before_folder_creation() {
         ))
     );
     assert!(!folder.exists());
+
+    let excluded_image = entry(
+        8,
+        ClipboardContent::image(1, 1, &[1, 2, 3, 4]).unwrap(),
+        Some("KeePassXC"),
+    );
+    assert_eq!(
+        export(&excluded_image, &folder, None).unwrap(),
+        NotepadOutcome::Skipped(ExclusionReason::ExcludedApplication)
+    );
+    assert!(!folder.exists());
 }
 
 #[test]
@@ -135,7 +146,49 @@ fn file_lists_and_rich_text_have_explicit_markdown_representations() {
 }
 
 #[test]
-fn images_and_invalid_export_inputs_are_rejected_without_files() {
+fn image_exports_create_png_attachments_and_collision_safe_markdown_notes() {
+    let directory = tempfile::tempdir().unwrap();
+    let folder = directory.path().join("vault/Inbox");
+    let image = entry(
+        5,
+        ClipboardContent::image(1, 1, &[1, 2, 3, 4]).unwrap(),
+        Some("editor"),
+    );
+    let first = created(export(&image, &folder, Some("Shot")).unwrap());
+    assert_eq!(
+        first.file_name().unwrap().to_string_lossy(),
+        "2024-02-29-clipboard-5-shot.md"
+    );
+    let first_note = fs::read(&first).unwrap();
+    let note = String::from_utf8(first_note.clone()).unwrap();
+    assert!(note.contains("content_kind: \"image\""));
+    assert!(note.contains("![](../Attachments/2024-02-29-clipboard-5-shot.png)"));
+    let attachment = directory
+        .path()
+        .join("vault/Attachments/2024-02-29-clipboard-5-shot.png");
+    let first_image = fs::read(&attachment).unwrap();
+    let decoded = image::load_from_memory(&first_image).unwrap().to_rgba8();
+    assert_eq!(decoded.dimensions(), (1, 1));
+    assert_eq!(decoded.get_pixel(0, 0).0, [1, 2, 3, 4]);
+
+    let second = created(export(&image, &folder, Some("Shot")).unwrap());
+    assert_eq!(
+        second.file_name().unwrap().to_string_lossy(),
+        "2024-02-29-clipboard-5-shot-2.md"
+    );
+    assert!(fs::read_to_string(second)
+        .unwrap()
+        .contains("![](../Attachments/2024-02-29-clipboard-5-shot-2.png)"));
+    assert!(directory
+        .path()
+        .join("vault/Attachments/2024-02-29-clipboard-5-shot-2.png")
+        .is_file());
+    assert_eq!(fs::read(&first).unwrap(), first_note);
+    assert_eq!(fs::read(&attachment).unwrap(), first_image);
+}
+
+#[test]
+fn invalid_export_inputs_are_rejected_without_files() {
     let directory = tempfile::tempdir().unwrap();
     let folder = directory.path().join("notes");
     let image = entry(
@@ -143,11 +196,12 @@ fn images_and_invalid_export_inputs_are_rejected_without_files() {
         ClipboardContent::image(1, 1, &[1, 2, 3, 4]).unwrap(),
         Some("editor"),
     );
+    let custom = directory.path().join("Custom");
     assert!(matches!(
-        export(&image, &folder, None),
-        Err(NotepadError::UnsupportedContent("image"))
+        export(&image, &custom, None),
+        Err(NotepadError::InvalidImageFolder)
     ));
-    assert!(!folder.exists());
+    assert!(!custom.exists());
 
     let text = entry(
         6,

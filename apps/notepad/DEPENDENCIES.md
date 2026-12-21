@@ -33,6 +33,12 @@ obligations. In-repo crates are listed first.
 | `syn` | 3.0.10 | MIT OR Apache-2.0 | https://github.com/dtolnay/syn | macro parsing (by `serde_derive`) |
 | `unicode-ident` | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | https://github.com/dtolnay/unicode-ident | identifier parsing (by `proc-macro2`, `syn`) |
 
+The graph, clipboard-image and Inbox follow-ups added **no upstream crates**.
+PNG header validation, DIB/BMP conversion, unique create-new writes and graph
+layout are implemented in this crate. Clipboard's existing `send-to-notepad`
+command remains the only vault export command; this PR does not add a Notepad
+path dependency to Clipboard.
+
 ## What was deliberately NOT used
 
 - **No UI framework crate.** The framework evaluation (PR #24,
