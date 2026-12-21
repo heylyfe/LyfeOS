@@ -1,7 +1,11 @@
 use crate::risk::LineGate;
 use crate::settings::EchoSettings;
+use crate::speed::{FinishedTask, LocalState, RecordedStep};
+use crate::uia::{ElementExpectation, ScreenFingerprint, UiaCache};
 use crate::vision::{NamedClickResolver, VisionResolver};
-use crate::{check_parsed, Checked, PlanContext, Planner, PlannerCancellation, PlannerConfig};
+use crate::{
+    check_parsed, Checked, PlanContext, PlanDirective, Planner, PlannerCancellation, PlannerConfig,
+};
 use freefall_client_core::media::{self, MediaKind};
 use freefall_client_core::owner::{self, OwnerToken, Role};
 use freefall_client_core::protocol::brain::{self, ClientEvent, Incoming as ClientIncoming};
@@ -38,6 +42,7 @@ static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 #[derive(Clone, Default)]
 pub struct SessionHandle {
     inner: Arc<Mutex<Hub>>,
+    local: Option<LocalState>,
 }
 
 #[derive(Default)]
@@ -57,6 +62,47 @@ struct ControlTask {
 impl SessionHandle {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_local_state(local: LocalState) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(Hub::default())),
+            local: Some(local),
+        }
+    }
+
+    fn wrap_planner(&self, planner: Box<dyn Planner>) -> Box<dyn Planner> {
+        match &self.local {
+            Some(local) => Box::new(crate::SpeedPlanner::new(planner, local.clone())),
+            None => planner,
+        }
+    }
+
+    fn local(&self) -> Result<LocalState, String> {
+        self.local
+            .clone()
+            .ok_or_else(|| "local Echo history is not enabled for this session".to_string())
+    }
+
+    pub fn save_macro(&self, id: u64, name: &str) -> Result<Value, String> {
+        let macro_value = self.local()?.save_macro(id, name)?;
+        Ok(json!({
+            "name": macro_value.name,
+            "task": macro_value.task,
+            "steps": macro_value.steps.len(),
+        }))
+    }
+
+    pub fn history(&self) -> Result<Value, String> {
+        Ok(crate::speed::history_value(&self.local()?.history()?))
+    }
+
+    pub fn forget_history(&self) -> Result<Value, String> {
+        self.local()?.forget_history()?;
+        if let Ok(mut hub) = self.inner.lock() {
+            hub.tasks.clear();
+        }
+        Ok(json!({ "forgotten": true }))
     }
 
     pub fn run_task(&self, text: &str, mode: crate::Mode) -> Result<Value, String> {
@@ -275,6 +321,7 @@ pub struct Session<T: Transport> {
     transport: T,
     planner: Option<Box<dyn Planner>>,
     vision: Option<Box<dyn VisionResolver>>,
+    uia_cache: UiaCache,
     planner_rx: Option<Receiver<PlannerEvent>>,
     planner_job: Option<JoinHandle<()>>,
     planner_cancel: Option<PlannerCancellation>,
@@ -299,13 +346,47 @@ pub struct Session<T: Transport> {
 
 struct PlannerOutcome {
     task_id: u64,
-    result: Result<(), String>,
+    /// Lines the planner knew without a model. Streamed lines came as chunks.
+    result: Result<Vec<PlannedChunk>, String>,
     planner: Box<dyn Planner>,
     vision: Option<Box<dyn VisionResolver>>,
+    uia_cache: UiaCache,
+}
+
+/// One planner line, ready for the parser.
+#[derive(Default)]
+struct PlannedChunk {
+    text: String,
+    /// The line before its name was looked up on screen, as a macro stores it.
+    source: Option<String>,
+    force_confirm: bool,
+    defer_turn: bool,
+}
+
+impl PlannedChunk {
+    fn from_directive(directive: &PlanDirective, resolved: &str) -> Vec<Self> {
+        let sources = directive
+            .source_lines
+            .as_deref()
+            .unwrap_or(&directive.lines)
+            .split('\n')
+            .collect::<Vec<_>>();
+        let aligned = sources.len() == resolved.split('\n').count();
+        resolved
+            .split('\n')
+            .enumerate()
+            .map(|(index, line)| Self {
+                text: format!("{line}\n"),
+                source: aligned.then(|| sources[index].to_string()),
+                force_confirm: directive.force_confirm,
+                defer_turn: directive.defer_turn,
+            })
+            .collect()
+    }
 }
 
 enum PlannerEvent {
-    Chunk { task_id: u64, text: String },
+    Chunk { task_id: u64, chunk: PlannedChunk },
     Outcome(PlannerOutcome),
 }
 
@@ -337,6 +418,44 @@ impl PlannerStream {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn plan_turn(
+    id: u64,
+    text: &str,
+    context: &PlanContext,
+    planner: &mut dyn Planner,
+    vision: Option<&mut (dyn VisionResolver + 'static)>,
+    uia_cache: &mut UiaCache,
+    cancel: &PlannerCancellation,
+    sender: &Sender<PlannerEvent>,
+) -> Result<Vec<PlannedChunk>, String> {
+    if let Some(directive) = planner.local_directive(text, context)? {
+        let vision = vision.filter(|_| directive.allow_vision);
+        let lines = crate::vision::resolve_named_clicks_with_cache(
+            &directive.lines,
+            context,
+            vision,
+            uia_cache,
+        )?;
+        return Ok(PlannedChunk::from_directive(&directive, &lines));
+    }
+    let mut pending = String::new();
+    let mut resolver = NamedClickResolver::new(context, vision, uia_cache);
+    planner.plan_stream_with_context(text, context, cancel, &mut |chunk| {
+        stream_resolved_chunk(
+            id,
+            &mut pending,
+            chunk,
+            false,
+            &mut resolver,
+            cancel,
+            sender,
+        )
+    })?;
+    stream_resolved_chunk(id, &mut pending, "", true, &mut resolver, cancel, sender)?;
+    Ok(Vec::new())
+}
+
 fn stream_resolved_chunk(
     task_id: u64,
     pending: &mut String,
@@ -356,7 +475,11 @@ fn stream_resolved_chunk(
         sender
             .send(PlannerEvent::Chunk {
                 task_id,
-                text: format!("{resolved}\n"),
+                chunk: PlannedChunk {
+                    text: format!("{resolved}\n"),
+                    source: Some(line),
+                    ..PlannedChunk::default()
+                },
             })
             .map_err(|_| "planner event receiver stopped".to_string())?;
     }
@@ -367,7 +490,11 @@ fn stream_resolved_chunk(
         sender
             .send(PlannerEvent::Chunk {
                 task_id,
-                text: resolved,
+                chunk: PlannedChunk {
+                    text: format!("{resolved}\n"),
+                    source: Some(line),
+                    ..PlannedChunk::default()
+                },
             })
             .map_err(|_| "planner event receiver stopped".to_string())?;
     }
@@ -388,6 +515,8 @@ struct Task {
     notes: Vec<String>,
     saw_command: bool,
     needs_input: bool,
+    records: Vec<RecordedStep>,
+    macroable: bool,
 }
 
 struct PlannedLine {
@@ -395,6 +524,10 @@ struct PlannedLine {
     command: Option<Command>,
     approved: bool,
     prepared: Option<protocol::WireCommand>,
+    source_line: String,
+    recordable: bool,
+    force_confirm: bool,
+    defer_turn: bool,
 }
 
 struct PendingConfirm {
@@ -439,6 +572,7 @@ impl<T: Transport> Session<T> {
         owner_token: Option<OwnerToken>,
         handle: SessionHandle,
     ) -> Self {
+        let planner = handle.wrap_planner(planner);
         Self::new_inner(
             transport,
             planner,
@@ -457,6 +591,7 @@ impl<T: Transport> Session<T> {
         owner_token: Option<OwnerToken>,
         handle: SessionHandle,
     ) -> Self {
+        let planner = handle.wrap_planner(planner);
         Self::new_inner(
             transport,
             planner,
@@ -488,6 +623,7 @@ impl<T: Transport> Session<T> {
             transport,
             planner: Some(planner),
             vision,
+            uia_cache: UiaCache::default(),
             planner_rx: None,
             planner_job: None,
             planner_cancel: None,
@@ -724,6 +860,8 @@ impl<T: Transport> Session<T> {
             notes: Vec::new(),
             saw_command: false,
             needs_input: false,
+            records: Vec::new(),
+            macroable: true,
         });
         self.send_task_update("running", None)?;
         self.acting_label()?;
@@ -785,6 +923,7 @@ impl<T: Transport> Session<T> {
             return Ok(());
         };
         let mut vision = self.vision.take();
+        let mut uia_cache = std::mem::take(&mut self.uia_cache);
         let cancel = PlannerCancellation::new();
         if let Some(task) = self.task.as_mut() {
             task.planning_frame = self.frame.as_ref().map(|frame| frame.seq);
@@ -795,45 +934,22 @@ impl<T: Transport> Session<T> {
         let job = std::thread::Builder::new()
             .name(format!("echo-planner-{id}"))
             .spawn(move || {
-                let result = {
-                    let mut pending = String::new();
-                    let vision_ref = vision.as_deref_mut();
-                    let mut resolver = NamedClickResolver::new(&context, vision_ref);
-                    let mut on_chunk = |chunk: &str| {
-                        stream_resolved_chunk(
-                            id,
-                            &mut pending,
-                            chunk,
-                            false,
-                            &mut resolver,
-                            &worker_cancel,
-                            &tx,
-                        )
-                    };
-                    let result = planner.plan_stream_with_context(
-                        &text,
-                        &context,
-                        &worker_cancel,
-                        &mut on_chunk,
-                    );
-                    match result {
-                        Ok(_) => stream_resolved_chunk(
-                            id,
-                            &mut pending,
-                            "",
-                            true,
-                            &mut resolver,
-                            &worker_cancel,
-                            &tx,
-                        ),
-                        Err(error) => Err(error),
-                    }
-                };
+                let result = plan_turn(
+                    id,
+                    &text,
+                    &context,
+                    planner.as_mut(),
+                    vision.as_deref_mut(),
+                    &mut uia_cache,
+                    &worker_cancel,
+                    &tx,
+                );
                 let _ = tx.send(PlannerEvent::Outcome(PlannerOutcome {
                     task_id: id,
                     result,
                     planner,
                     vision,
+                    uia_cache,
                 }));
             })
             .map_err(|error| format!("could not start planner worker: {error}"))?;
@@ -856,6 +972,7 @@ impl<T: Transport> Session<T> {
                     }
                     self.planner = None;
                     self.vision = None;
+                    self.uia_cache = UiaCache::default();
                     self.planner_cancel = None;
                     self.planner_stream = None;
                     self.finish_needs_input("planner worker stopped".into())?;
@@ -865,13 +982,13 @@ impl<T: Transport> Session<T> {
             None => None,
         };
         match event {
-            Some(PlannerEvent::Chunk { task_id, text }) => self.accept_chunk(task_id, &text),
+            Some(PlannerEvent::Chunk { task_id, chunk }) => self.accept_chunk(task_id, &chunk),
             Some(PlannerEvent::Outcome(outcome)) => self.accept_outcome(outcome),
             None => Ok(()),
         }
     }
 
-    fn accept_chunk(&mut self, task_id: u64, text: &str) -> Result<(), String> {
+    fn accept_chunk(&mut self, task_id: u64, chunk: &PlannedChunk) -> Result<(), String> {
         if self.task.as_ref().map(|task| task.id) != Some(task_id) {
             return Ok(());
         }
@@ -882,16 +999,20 @@ impl<T: Transport> Session<T> {
             if stream.task_id != task_id {
                 return Ok(());
             }
-            let parsed = stream.parser.feed(text);
+            let parsed = stream.parser.feed(&chunk.text);
             if !parsed.is_empty() {
                 stream.saw_line = true;
             }
             (parsed, stream.rules.clone())
         };
-        self.accept_parsed(parsed, &rules)
+        self.enqueue(parsed, &rules, chunk);
+        self.drive_queue()
     }
 
-    fn collect_planner(&mut self, outcome: PlannerOutcome) -> (u64, Result<(), String>) {
+    fn collect_planner(
+        &mut self,
+        outcome: PlannerOutcome,
+    ) -> (u64, Result<Vec<PlannedChunk>, String>) {
         self.planner_rx = None;
         if let Some(job) = self.planner_job.take() {
             let _ = job.join();
@@ -901,9 +1022,11 @@ impl<T: Transport> Session<T> {
             result,
             planner,
             vision,
+            uia_cache,
         } = outcome;
         self.planner = Some(planner);
         self.vision = vision;
+        self.uia_cache = uia_cache;
         self.planner_cancel = None;
         (task_id, result)
     }
@@ -957,18 +1080,17 @@ impl<T: Transport> Session<T> {
         let PlannerStream {
             mut parser,
             rules,
-            saw_line,
+            mut saw_line,
             ..
         } = stream;
         match result {
-            Ok(()) => {
-                let parsed = parser.flush();
-                let had_line = saw_line || !parsed.is_empty();
-                self.accept_parsed(parsed, &rules)?;
-                if self.task.as_ref().map(|task| task.id) != Some(task_id) {
-                    return Ok(());
+            Ok(chunks) => {
+                for chunk in &chunks {
+                    let parsed = parser.feed(&chunk.text);
+                    saw_line |= !parsed.is_empty();
+                    self.enqueue(parsed, &rules, chunk);
                 }
-                if !had_line {
+                if !saw_line {
                     self.say("The planner returned no command lines.")?;
                     return self.finish_needs_input("planner returned no command lines".into());
                 }
@@ -981,7 +1103,9 @@ impl<T: Transport> Session<T> {
         }
     }
 
-    fn accept_parsed(&mut self, parsed: Vec<Parsed>, rules: &Rules) -> Result<(), String> {
+    fn enqueue(&mut self, parsed: Vec<Parsed>, rules: &Rules, chunk: &PlannedChunk) {
+        // A macro may only store a line that is exactly what the planner wrote.
+        let source = chunk.source.as_ref().filter(|_| parsed.len() == 1);
         let mut queue = VecDeque::new();
         for parsed in parsed {
             let command = match &parsed {
@@ -996,10 +1120,11 @@ impl<T: Transport> Session<T> {
                 command,
                 approved: false,
                 prepared: None,
+                source_line: source.cloned().unwrap_or_default(),
+                recordable: source.is_some(),
+                force_confirm: chunk.force_confirm,
+                defer_turn: chunk.defer_turn,
             });
-        }
-        if queue.is_empty() {
-            return Ok(());
         }
         if let Some(task) = self.task.as_mut() {
             task.notes.extend(
@@ -1009,7 +1134,6 @@ impl<T: Transport> Session<T> {
             );
             task.queue.extend(queue);
         }
-        self.drive_queue()
     }
 
     fn drive_queue(&mut self) -> Result<(), String> {
@@ -1044,13 +1168,13 @@ impl<T: Transport> Session<T> {
                     }
                 }
             }
-            if line.checked.verdict == "confirm" && !line.approved {
-                return self.ask_confirmation(line);
-            }
             if matches!(line.checked.verdict, "deny" | "rejected") {
                 let message = format!("Blocked: {} ({})", line.checked.line, line.checked.reason);
                 self.say(&message)?;
                 return self.finish_needs_input(message);
+            }
+            if (line.checked.verdict == "confirm" || line.force_confirm) && !line.approved {
+                return self.ask_confirmation(line);
             }
             if line.command.is_none() {
                 let message = format!("Rejected: {} ({})", line.checked.line, line.checked.reason);
@@ -1095,6 +1219,28 @@ impl<T: Transport> Session<T> {
             "note" | "task" => return Ok(()),
             _ => {}
         }
+        let context = self
+            .task
+            .as_ref()
+            .map_or_else(PlanContext::default, |task| {
+                self.make_context(task.turn, &task.history)
+            });
+        let record = RecordedStep {
+            line: line.source_line.clone(),
+            target: ElementExpectation::from_command(&command),
+            screen: ScreenFingerprint::capture(&context),
+            verdict: line.checked.verdict.to_string(),
+            require_confirm: self.mode == ClientMode::Drive
+                || line.force_confirm
+                || line.checked.verdict == "confirm",
+        };
+        if let Some(task) = self.task.as_mut() {
+            if line.recordable {
+                task.records.push(record);
+            } else {
+                task.macroable = false;
+            }
+        }
         let wire_line = wire_line(&command);
         if self.mode == ClientMode::Guide && matches!(verb, "point_at" | "el_point") {
             if let Some(target) = command_target(&command) {
@@ -1106,6 +1252,11 @@ impl<T: Transport> Session<T> {
                 self.draw_note(target.x, target.y, label)?;
             }
             self.say(&format!("Guide: {wire_line}"))?;
+            if line.defer_turn {
+                if let Some(task) = self.task.as_mut() {
+                    task.waiting_frame = true;
+                }
+            }
             return Ok(());
         }
         let is_draw = freefall_lines::draw::is_draw_verb(verb);
@@ -1122,6 +1273,11 @@ impl<T: Transport> Session<T> {
                     .and_then(Value::as_str)
                     .unwrap_or(&text);
                 self.draw_note(target.x, target.y, label)?;
+            }
+            if line.defer_turn {
+                if let Some(task) = self.task.as_mut() {
+                    task.waiting_frame = true;
+                }
             }
             return Ok(());
         }
@@ -1151,7 +1307,12 @@ impl<T: Transport> Session<T> {
         let wire = self.make_wire(&line, &id)?;
         line.prepared = Some(wire.clone());
         let confirm_id = format!("confirm_{id}");
-        let summary = format!("{} — {}", line.checked.line, line.checked.reason);
+        let reason = if line.force_confirm && line.checked.reason.is_empty() {
+            "replay requires explicit approval"
+        } else {
+            &line.checked.reason
+        };
+        let summary = format!("{} — {}", line.checked.line, reason);
         if let Some(task) = self.task.as_mut() {
             task.confirm = Some(PendingConfirm {
                 id: confirm_id.clone(),
@@ -1311,10 +1472,17 @@ impl<T: Transport> Session<T> {
             frame_width: width,
             frame_height: height,
             frame_display: frame.and_then(|frame| frame.display),
+            frame_window: frame.and_then(|frame| frame.window.clone()),
             frame_jpeg: frame.and_then(|frame| frame.jpeg.clone()),
             elements,
             history: history.to_vec(),
             turn,
+            mode: Some(match self.mode {
+                ClientMode::DryRun => crate::Mode::DryRun,
+                ClientMode::Background => crate::Mode::Background,
+                ClientMode::Guide => crate::Mode::Guide,
+                ClientMode::Drive => crate::Mode::Drive,
+            }),
         }
     }
 
@@ -1413,6 +1581,16 @@ impl<T: Transport> Session<T> {
         if self.task.is_none() {
             return Ok(());
         }
+        let outcome = self
+            .task
+            .as_ref()
+            .map_or("unknown", |task| match state {
+                "done" if task.needs_input => "needs_input",
+                "done" => "completed",
+                "stopped" => "stopped",
+                _ => "unknown",
+            })
+            .to_string();
         if let Some(cancel) = self.planner_cancel.take() {
             cancel.cancel();
         }
@@ -1423,7 +1601,24 @@ impl<T: Transport> Session<T> {
             _ => None,
         };
         self.send_task_update(state, note)?;
-        self.task = None;
+        if let Some(task) = self.task.take() {
+            if let Some(control) = &self.control {
+                if let Some(local) = &control.handle.local {
+                    let finished = FinishedTask {
+                        id: task.id,
+                        title: task.title,
+                        state: state.to_string(),
+                        outcome,
+                        mode: self.mode.as_str().to_string(),
+                        records: task.records,
+                        macroable: task.macroable,
+                    };
+                    if let Err(error) = local.record_finished(finished) {
+                        eprintln!("desktop-agent: could not record Echo history: {error}");
+                    }
+                }
+            }
+        }
         self.set_label("Listening", Some("Esc twice to stop"))?;
         if let Some(event) = event {
             self.publish(event);

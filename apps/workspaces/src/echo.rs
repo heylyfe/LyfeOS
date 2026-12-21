@@ -96,8 +96,17 @@ impl EchoAgent {
 
 impl DesktopAgent for EchoAgent {
     fn run_task(&mut self, task: &str) -> Result<String, String> {
-        let value =
-            self.call(json!({ "op": "run_task", "text": task, "mode": self.mode.as_str() }))?;
+        let mut request = json!({ "op": "run_task", "text": task, "mode": self.mode.as_str() });
+        if let Some(name) = task.strip_prefix("macro:") {
+            if name.is_empty()
+                || name.chars().count() > 64
+                || name.chars().any(|ch| ch.is_control())
+            {
+                return Err("Echo macro name is invalid".into());
+            }
+            request["macro"] = json!(name);
+        }
+        let value = self.call(request)?;
         Ok(match value.get("task_id").or_else(|| value.get("id")) {
             Some(id) => format!("Echo started task {id} ({})", self.mode.as_str()),
             None => format!("Echo started the task ({})", self.mode.as_str()),

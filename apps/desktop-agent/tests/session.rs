@@ -1,6 +1,8 @@
 use desktop_agent::session::{Session, SessionHandle};
 use desktop_agent::vision::VisionResolver;
-use desktop_agent::{Brain, EchoSettings, LinesPlanner, LlamaServerPlanner, PlanContext, Planner};
+use desktop_agent::{
+    Brain, EchoSettings, LinesPlanner, LlamaServerPlanner, LocalState, PlanContext, Planner,
+};
 use freefall_client_core::fakes::{self, FakeConfirmer, FakeHandles};
 use freefall_client_core::overlay::{Ink, Overlay};
 use freefall_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
@@ -9,13 +11,13 @@ use freefall_client_core::safety::{ConfirmAnswer, Decision, UserEvent, UserEvent
 use freefall_client_core::transport::{mem_pair, MemTransport, WsTransport};
 use freefall_client_core::{Client, ClientConfig};
 use jarvis_pill::{EchoEvent, EchoMode};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -58,6 +60,15 @@ impl Planner for ScriptedPlanner {
     fn plan_with_context(&mut self, _task: &str, context: &PlanContext) -> Result<String, String> {
         self.contexts.lock().unwrap().push(context.clone());
         self.next()
+    }
+}
+
+struct CountingPlanner(Arc<AtomicUsize>);
+
+impl Planner for CountingPlanner {
+    fn plan(&mut self, _task: &str) -> Result<String, String> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok("done \"model\"".into())
     }
 }
 
@@ -295,6 +306,43 @@ impl Harness {
         )
     }
 
+    fn start_local(
+        mode: Mode,
+        planner: Box<dyn Planner>,
+        settings: EchoSettings,
+        local: LocalState,
+    ) -> Result<(Self, SessionHandle), String> {
+        let (backends, handles) = fakes::backends(Some(APP));
+        let (client_transport, brain_transport) = mem_pair();
+        let handle = SessionHandle::with_local_state(local);
+        let brain_handle = handle.clone();
+        let brain = std::thread::spawn(move || {
+            Session::with_handle(brain_transport, planner, settings, None, brain_handle).run()
+        });
+        let mut config = ClientConfig::new("freefall-windows/0.3");
+        config.mode = mode;
+        config.drive_consent = mode == Mode::Drive;
+        config.scope = CaptureScope::Private {
+            display: 1,
+            binding: APP,
+            name: "FixtureApp".into(),
+        };
+        let mut client = Client::new(config, client_transport, backends);
+        if let Err(error) = client.start(Duration::from_secs(2)) {
+            drop(client);
+            let _ = brain.join();
+            return Err(error);
+        }
+        Ok((
+            Self {
+                client: Some(client),
+                brain: Some(brain),
+                handles,
+            },
+            handle,
+        ))
+    }
+
     fn start_backends_inner(
         mode: Mode,
         planner: Box<dyn Planner>,
@@ -386,6 +434,47 @@ fn run_task(harness: &mut Harness, text: &str, states: &[&str]) -> Vec<BrainEven
     harness.client().capture_once().unwrap();
     harness.client().send_text(text).unwrap();
     wait_for_state(harness, states)
+}
+
+fn local_state(name: &str) -> (LocalState, std::path::PathBuf) {
+    let root = std::env::temp_dir().join(format!(
+        "desktop-agent-session-{name}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    (LocalState::with_root(root.clone()), root)
+}
+
+fn wait_task_id(harness: &mut Harness, id: u64, state: &str) -> Vec<BrainEvent> {
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut events = Vec::new();
+    while Instant::now() < deadline {
+        if let Some(event) = harness.client().pump(Duration::from_millis(40)).unwrap() {
+            let finished = matches!(&event, BrainEvent::TaskUpdated(update) if update.task_id == json!(id) && update.state == state);
+            events.push(event);
+            if finished {
+                return events;
+            }
+        }
+        harness.client().capture_once().unwrap();
+    }
+    let results = harness.client().results.clone();
+    let log = harness.client().log.clone();
+    panic!("task {id} did not reach {state}: events={events:?} results={results:?} log={log:?}");
+}
+
+fn save_macro(control: &mut Brain, id: u64, name: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut last = Value::Null;
+    while Instant::now() < deadline {
+        last = control.handle(&json!({"op": "save_macro", "id": id, "name": name}));
+        if last["value"].is_object() {
+            return last;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("macro was not saved: {last}");
 }
 
 fn wait_for_posted(harness: &mut Harness) {
@@ -1117,4 +1206,224 @@ fn workspaces_control_task_executes_and_reports_session_status() {
         ended.is_ok() || ended == Err("peer gone".into()),
         "{ended:?}"
     );
+}
+
+#[test]
+fn instant_command_uses_fake_uia_without_a_model_and_guide_never_posts() {
+    let (local, root) = local_state("instant");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (mut harness, _handle) = Harness::start_local(
+        Mode::Guide,
+        Box::new(CountingPlanner(calls.clone())),
+        EchoSettings::default(),
+        local,
+    )
+    .unwrap();
+    harness.handles.tree.borrow_mut().push(AxNode {
+        role: "button".into(),
+        title: Some("Inbox".into()),
+        enabled: true,
+        owner: Some(APP),
+        rect: [600, 300, 100, 40],
+        ..Default::default()
+    });
+    run_task(&mut harness, "open inbox", &["done"]);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(harness.handles.posted.borrow().is_empty());
+    assert!(
+        harness
+            .client()
+            .said
+            .iter()
+            .any(|text| text.contains("Guide: press #1")),
+        "{:?}",
+        harness.client().said
+    );
+    harness.close();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn finished_task_macro_replays_without_a_model_and_history_can_be_forgotten() {
+    let (local, root) = local_state("macro");
+    let (planner, contexts) = ScriptedPlanner::new(vec![
+        Ok("press ctrl+t".into()),
+        Ok("done \"finished\"".into()),
+    ]);
+    let (mut harness, handle) = Harness::start_local(
+        Mode::Background,
+        Box::new(planner),
+        EchoSettings::default(),
+        local,
+    )
+    .unwrap();
+    run_task(&mut harness, "open a tab", &["done"]);
+    let mut control = Brain::with_session(Box::new(LinesPlanner), handle.clone());
+    let saved = save_macro(&mut control, 1, "tab macro");
+    assert_eq!(saved["value"]["steps"], 1, "{saved}");
+    let model_calls = contexts.lock().unwrap().len();
+    assert_eq!(model_calls, 2);
+
+    let response = control.handle(&json!({
+        "op": "run_task",
+        "text": "macro:tab macro",
+        "macro": "tab macro",
+        "mode": "background"
+    }));
+    let id = response["value"]["task_id"].as_u64().unwrap();
+    wait_task_id(&mut harness, id, "done");
+    assert_eq!(contexts.lock().unwrap().len(), model_calls);
+    let status = control.handle(&json!({"op": "task_status", "id": id}));
+    assert_eq!(status["value"]["outcome"], "completed", "{status}");
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut history = control.handle(&json!({"op": "history"}));
+    while history["value"].as_array().map_or(0, Vec::len) != 2 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+        history = control.handle(&json!({"op": "history"}));
+    }
+    assert_eq!(history["value"].as_array().unwrap().len(), 2, "{history}");
+    let forgotten = control.handle(&json!({"op": "forget_history"}));
+    assert_eq!(forgotten["value"]["forgotten"], true);
+    assert_eq!(
+        control.handle(&json!({"op": "history"}))["value"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    assert!(root.join("macros.json").exists());
+    assert!(
+        control.handle(&json!({"op": "save_macro", "id": 1, "name": "forgotten"}))["error"]
+            .as_str()
+            .unwrap()
+            .contains("unknown finished task")
+    );
+    harness.close();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn risky_macro_replay_asks_again_and_denial_posts_nothing() {
+    let (local, root) = local_state("risky-macro");
+    let (planner, contexts) = ScriptedPlanner::new(vec![
+        Ok("press alt+f4".into()),
+        Ok("done \"finished\"".into()),
+    ]);
+    let (mut harness, handle) = Harness::start_local(
+        Mode::Background,
+        Box::new(planner),
+        EchoSettings::default(),
+        local,
+    )
+    .unwrap();
+    let confirmer = FakeConfirmer::default();
+    confirmer
+        .script
+        .borrow_mut()
+        .push(Some(ConfirmAnswer::Approved));
+    let asked = confirmer.asked.clone();
+    harness.client().set_confirmer(Box::new(confirmer));
+    run_task(&mut harness, "close this", &["done"]);
+    assert_eq!(asked.borrow().len(), 1);
+    let mut control = Brain::with_session(Box::new(LinesPlanner), handle.clone());
+    save_macro(&mut control, 1, "risky macro");
+    let model_calls = contexts.lock().unwrap().len();
+    let posted_before = harness.handles.posted.borrow().len();
+    assert!(std::fs::read_to_string(root.join("macros.json"))
+        .unwrap()
+        .contains("\"require_confirm\": true"));
+
+    let response = control.handle(&json!({
+        "op": "run_task",
+        "text": "macro:risky macro",
+        "macro": "risky macro",
+        "mode": "background"
+    }));
+    let id = response["value"]["task_id"].as_u64().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while asked.borrow().len() < 2 && Instant::now() < deadline {
+        let _ = harness.client().pump(Duration::from_millis(40)).unwrap();
+        harness.client().capture_once().unwrap();
+    }
+    assert_eq!(asked.borrow().len(), 2);
+    assert_eq!(harness.handles.posted.borrow().len(), posted_before);
+    let pending = harness.client().pending_confirms();
+    assert_eq!(pending.len(), 1);
+    harness
+        .client()
+        .answer_confirm(&pending[0], false, "fake-user")
+        .unwrap();
+    wait_task_id(&mut harness, id, "done");
+    let status = control.handle(&json!({"op": "task_status", "id": id}));
+    assert_eq!(status["value"]["outcome"], "needs_input", "{status}");
+    assert_eq!(harness.handles.posted.borrow().len(), posted_before);
+    assert_eq!(contexts.lock().unwrap().len(), model_calls);
+    harness.close();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn streaming_still_starts_early_with_local_history_and_can_become_a_macro() {
+    let (local, root) = local_state("stream");
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let chunks = vec![
+        sse_event("press ctrl+t\n"),
+        format!("{}data: [DONE]\n\n", sse_event("done \"finished\"")),
+    ];
+    let (url, _requests, server) = fake_sse_server(chunks, Some((1, gate.clone())));
+    let planner = LlamaServerPlanner::new(&url, "test-model").unwrap();
+    let (mut harness, handle) = Harness::start_local(
+        Mode::Background,
+        Box::new(planner),
+        EchoSettings::default(),
+        local,
+    )
+    .unwrap();
+    harness.client().capture_once().unwrap();
+    harness.client().send_text("open a tab").unwrap();
+    wait_for_posted(&mut harness);
+    assert!(!*gate.0.lock().unwrap());
+    release(&gate);
+    wait_for_state(&mut harness, &["done"]);
+    server.join().unwrap();
+    let mut control = Brain::with_session(Box::new(LinesPlanner), handle);
+    let saved = save_macro(&mut control, 1, "streamed tab");
+    assert_eq!(saved["value"]["steps"], 1, "{saved}");
+    harness.close();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn instant_command_on_a_risky_name_asks_first() {
+    let (local, root) = local_state("instant-risky");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (mut harness, _handle) = Harness::start_local(
+        Mode::Background,
+        Box::new(CountingPlanner(calls.clone())),
+        EchoSettings::default(),
+        local,
+    )
+    .unwrap();
+    harness.handles.tree.borrow_mut().push(AxNode {
+        role: "button".into(),
+        title: Some("Delete account".into()),
+        enabled: true,
+        owner: Some(APP),
+        rect: [600, 300, 100, 40],
+        ..Default::default()
+    });
+    let confirmer = FakeConfirmer::default();
+    confirmer
+        .script
+        .borrow_mut()
+        .push(Some(ConfirmAnswer::Denied));
+    let asked = confirmer.asked.clone();
+    harness.client().set_confirmer(Box::new(confirmer));
+    run_task(&mut harness, "switch to Delete account", &["done"]);
+    assert_eq!(asked.borrow().len(), 1);
+    assert!(harness.handles.posted.borrow().is_empty());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    harness.close();
+    std::fs::remove_dir_all(root).unwrap();
 }

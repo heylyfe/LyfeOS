@@ -67,6 +67,19 @@ fn sends_run_task_in_guide_mode_with_token() {
 }
 
 #[test]
+fn sends_a_named_saved_macro_without_changing_the_existing_wire() {
+    let (dir, h) = fake_echo("{\"value\": {\"task_id\": 8}}\n");
+    let out = agent(&dir.0).run_task("macro:morning").unwrap();
+    assert_eq!(out, "Echo started task 8 (guide)");
+    let sent: serde_json::Value = serde_json::from_str(&h.join().unwrap()).unwrap();
+    assert_eq!(sent["op"], "run_task");
+    assert_eq!(sent["text"], "macro:morning");
+    assert_eq!(sent["macro"], "morning");
+    assert_eq!(sent["mode"], "guide");
+    assert_eq!(sent["token"], "secret");
+}
+
+#[test]
 fn echo_errors_are_reported() {
     let (dir, h) = fake_echo("{\"error\": \"busy\"}\n");
     assert_eq!(
