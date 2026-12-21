@@ -3,14 +3,24 @@
 `vibe/main` is `main` plus all the draft PRs and feature branches from the vibe work, combined with normal merge commits so that everything builds and tests together. Created 2026-12-20 at Marie's request.
 
 - `main` is untouched. Nothing was pushed to, merged into or changed on `main`.
-- The original PRs (#9, #13 to #93, except #76) are still open drafts, unchanged. `vibe/main` only reads their branches.
+- The original PRs (#9, #13 to #97, except #76) are still open drafts, unchanged. `vibe/main` only reads their branches.
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
-## Status of every open PR (nineteenth pass, 2026-12-21, vibe/main at `38f4099` + docs)
+## Status of every open PR (twentieth pass, 2026-12-21, vibe/main at `b32b461` + docs)
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
+| #97 | Notepad: settings, recent files and command palette | `6021905` | Yes (twentieth pass) |
+| #96 | Daily calendar, reminders, ICS, and Launcher today results | `ab93354` | Yes (twentieth pass; conflicted with #95 in 12 Launcher files, both kept) |
+| #95 | Add Launcher quick actions and JARVIS confirmations | `6e83412` | Yes (twentieth pass) |
+| #94 | Media: playlist, video resume, slideshow, and safe media keys | `b81d09d` | Yes (twentieth pass) |
+| #93 | Add Media image viewer and Media Foundation player | `2c888fe` | Yes (nineteenth pass) |
+| #92 | Add optional search-first Launcher | `be9dade` | Yes (nineteenth pass) |
+| #91 | Daily: calculator, persistent clock and sticky notes | `b950802` | Yes (nineteenth pass) |
+| #90 | Notepad: graph, image attachments, and Clipboard Inbox | `09e960c` | Yes (nineteenth pass) |
+| #89 | Screenshot: capture history and offline OCR | `ae2c345` | Yes (eighteenth pass) |
+| #88 | JARVIS host: confirmed app commands and push-to-talk hotkey | `8653578` | Yes (eighteenth pass; the earlier head `7fda918` failed the Windows build) |
 | #86 | Clipboard: shared history config, Notepad vault export (base vibe/main) | `1b28053` | Yes (seventeenth pass) |
 | #84 | JARVIS: opt-in Full Access mode (rebased on #81) | `b95dc96` | Yes (eighteenth pass). Off by default and forced off whenever Core is built; turns on only after the Settings disclaimer and the exact typed reply `I understand`. Builds on #81's PendingAction/confirm flow; protected categories still need a separate confirmation every time. |
 | #75 | Setup: Bloom startup as a 3D ASCII rose (base vibe/main) | `1c45df7` | Yes (seventeenth pass) |
@@ -223,6 +233,8 @@ Checked locally only, as described in [TEST-REPORT.md](TEST-REPORT.md): tests wi
 | 62 | PR #54 | `claude/project-thread-ln9gz0` | `b9e0b72` | `4465edc` | Workspaces round 2 (43 tests) |
 | 63 | PR #57 | `claude/project-thread-2ya4zf-hosts` | `0045ab6` | `73addc7` | Terminal WezTerm/Alacritty hosts and command palette (7 CTest suites) |
 | 64 | PR #58 | `claude/project-thread-i4q6vq-local-checks` | `6a20379` | `d150ab0` | `scripts/local-checks.sh`, `deny.toml`, `tests/cross-crate-smoke` (28th crate in CRATES), `docs/TEST-REPORT.md` |
+
+Twentieth pass (2026-12-21, no CI): four follow-up draft PRs merged: #94 Media playlist, resume, slideshow and media keys (`b81d09d`), #97 Notepad settings, recent files and command palette (`6021905`), #95 Launcher quick actions and JARVIS confirmations (`6e83412`) and #96 Daily calendar, reminders, ICS and Launcher today results (`ab93354`). #94, #97 and #95 merged cleanly. #96 conflicted with #95 in 12 Launcher files (both branched from the nineteenth-pass Launcher); resolved by keeping both sides: twelve item kinds and icons, `actions`/`pending_jarvis` plus `today` fields and builders, Windows startup wiring both the action backend and the Daily today provider, docs and THIRD_PARTY text combined, #96's fuller SBOM plus a `jarvis-core` row, Cargo.lock refreshed with `cargo update -w` (additions only). Two follow-on fixes in the merge: `daily` stays a normal dependency because #95's quick actions use it, so `daily-adapter` now gates only the today results; and `lib.rs` imports `::daily::clock` because #96's local `daily` module shadowed the crate (E0432). #95 had also dropped the H1 heading of four Launcher docs; restored. Separately, #97 gave Notepad a `settings` dependency, so `apps/daily/Cargo.lock` (Daily depends on Notepad by path) needed a one-line refresh, committed on vibe/main. #94 and #95's head commits lack `[skip ci]`; GitHub does not start runs while billing is blocked. Full local sweep: no new failures. All nine checks pass for Launcher 20 tests (also with `--no-default-features`: 19), Daily 46, Media 30, Notepad 175. Every `Cargo.toml` is in CRATES (42 crates). Only #76 stays out (superseded by #78).
 
 Nineteenth pass (2026-12-21, no CI): four new draft PRs merged without conflicts: #90 Notepad follow-ups (`09e960c`), #91 Daily (`b950802`, new crate `apps/daily`), #92 Launcher (`be9dade`, new crate `apps/launcher`, plus a PR-only `launcher.yml` workflow) and #93 Media (`2c888fe`, new crate `apps/media`). rust.yml, ROADMAP.md and THIRD_PARTY.md auto-merged; every `Cargo.toml` is in CRATES (42 Rust crates). #92 and #93's head commits lack `[skip ci]`, so opening them queued CI runs; GitHub does not start runs while billing is blocked. Full local sweep: no new failures. New crates pass all nine checks: Daily 32 tests, Launcher 10, Media 22; Notepad 164, Clipboard 57.
 

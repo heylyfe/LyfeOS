@@ -9,7 +9,7 @@ Upstreams are unverified candidates; audit before adoption. Each app requires a 
 | P1 | Monitor | Argus; process trees, history, accurate low-overhead metrics |
 | P1 | Settings | Unified preferences, reversible supported settings |
 | P2 | Search | Flow Launcher/Everything; files/apps/actions |
-| P2 | Launcher | Optional search-first hotkey overlay; apps, files, today items, Workspaces and JARVIS entry points |
+| P2 | Launcher | Optional search-first hotkey overlay; apps, files, today items, quick actions, Workspaces and JARVIS entry points |
 | P2 | Preview | QuickLook; safe format previews |
 | P2 | Packages | UniGetUI/WinGet; trusted install/update |
 | P2 | Storage | WinDirStat; disk accounting, consent before cleanup |
@@ -178,7 +178,7 @@ Signed suite updates with staged rollout and tested rollback; do not interfere w
 | Design tokens | `crates/design-tokens` | P0 | JSON + Rust tokens, WCAG-checked themes |
 | UI framework evaluation | `docs/design/UI-FRAMEWORK-EVALUATION.md` | P0 | Evaluation only; no stack chosen yet |
 | Explorer, Search, Storage | `apps/explorer`, `apps/search`, `apps/storage` | P1 | Working Windows prototypes with tests |
-| Launcher | `apps/launcher`, `docs/launcher` | P2 | Optional hotkey overlay with headless core, local recents, app grid, today events/alarms through `TodayProvider`, and thin Win32 UI; Linux tests pass, MSVC compile-check only, nothing run on Windows |
+| Launcher | `apps/launcher`, `docs/launcher` | P2 | Optional hotkey overlay with headless core, local recents, app grid, today events/alarms through `TodayProvider`, quick actions (calculator, Daily timer and note, `shot`, ask JARVIS with Yes/No confirmation), and thin Win32 UI; Linux tests pass, MSVC compile-check only, nothing run on Windows |
 | Settings | `apps/settings`, `docs/settings/SPEC.md` | P1 | Typed, reversible settings core with safety policy, theme and Clipboard providers, per-user config file, reset to default; no registry or Windows security backend yet |
 | Archive | `apps/archive` | P2 | Safe extraction and integrity library |
 | Preview | `apps/preview` | P2 | Bounded, non-executing preview library |
