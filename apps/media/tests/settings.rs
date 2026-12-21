@@ -42,6 +42,11 @@ fn corrupt_settings_are_rejected_and_not_rewritten() {
         "settings.json",
         br#"{"version":1,"volume":1.0,"rate":9.0,"subtitles":{"enabled":false,"size_px":20,"delay_ms":0}}"#,
     );
+    assert!(MediaSettings::load(path.clone()).is_err());
+    folder.write(
+        "settings.json",
+        br#"{"version":1,"volume":1.0,"rate":1.0,"subtitles":{"enabled":false,"size_px":20,"delay_ms":-9223372036854775808}}"#,
+    );
     assert!(MediaSettings::load(path).is_err());
 }
 

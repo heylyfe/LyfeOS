@@ -251,13 +251,14 @@ impl MusicLibrary {
     ) -> Vec<LibraryRow> {
         let query = query.trim();
         if let Some(filter) = filter {
+            let filter = filter.to_lowercase();
             return self.track_rows(
                 self.tracks
                     .iter()
                     .enumerate()
                     .filter(|(_, track)| match browse {
-                        LibraryBrowse::Artists => track.artist() == filter,
-                        LibraryBrowse::Albums => track.album() == filter,
+                        LibraryBrowse::Artists => track.artist().to_lowercase() == filter,
+                        LibraryBrowse::Albums => track.album().to_lowercase() == filter,
                         LibraryBrowse::All => true,
                     })
                     .map(|(index, _)| index),
@@ -300,19 +301,21 @@ impl MusicLibrary {
     }
 
     fn group_rows(&self, query: &str, value: fn(&MusicTrack) -> String) -> Vec<LibraryRow> {
-        let mut groups: BTreeMap<String, (String, usize)> = BTreeMap::new();
+        let query = query.trim();
+        let folded_query = query.to_lowercase();
+        let mut groups: BTreeMap<String, (String, usize, bool)> = BTreeMap::new();
         for track in &self.tracks {
             let label = value(track);
             let key = label.to_lowercase();
-            let entry = groups.entry(key).or_insert_with(|| (label, 0));
+            let matches = query.is_empty() || key.contains(&folded_query) || track.matches(query);
+            let entry = groups.entry(key).or_insert_with(|| (label, 0, false));
             entry.1 += 1;
+            entry.2 |= matches;
         }
         groups
             .into_values()
-            .filter(|(label, _)| {
-                query.is_empty() || label.to_lowercase().contains(&query.to_lowercase())
-            })
-            .map(|(label, count)| LibraryRow::group(label, count))
+            .filter(|(_, _, matches)| *matches)
+            .map(|(label, count, _)| LibraryRow::group(label, count))
             .collect()
     }
 

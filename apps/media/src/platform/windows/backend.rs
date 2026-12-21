@@ -191,6 +191,15 @@ impl MediaBackend for WindowsMediaBackend {
         if kind == MediaKind::Image {
             return Ok(());
         }
+        if !volume.is_finite()
+            || !(0.0..=1.0).contains(&volume)
+            || !rate.is_finite()
+            || !(0.5..=2.0).contains(&rate)
+        {
+            return Err(BackendError::new(
+                "saved volume or playback speed is outside its supported range",
+            ));
+        }
         let (engine, notify) = self.create_engine(path)?;
         let configuration = (|| -> Result<(), BackendError> {
             unsafe { engine.SetVolume(volume) }

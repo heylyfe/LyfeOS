@@ -3,7 +3,8 @@ mod common;
 use common::{encoded_image, FakeBackend, TestFolder};
 use image::ImageFormat;
 use media::{
-    CoverArt, LibraryBrowse, LoftyTagReader, MediaError, MediaSession, Result, TagReader, TrackTags,
+    CoverArt, LibraryBrowse, LoftyTagReader, MediaError, MediaSession, MusicLibrary, Result,
+    TagReader, TrackTags,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -94,10 +95,40 @@ fn chosen_folders_scan_tags_browse_search_and_read_cover_on_demand() {
             .len(),
         1
     );
+    let artist_match = session.music_rows(LibraryBrowse::Artists, None, "alpha");
+    assert_eq!(artist_match.len(), 1);
+    assert_eq!(artist_match[0].label, "Artist B");
+    let album_match = session.music_rows(LibraryBrowse::Albums, None, "b.flac");
+    assert_eq!(album_match.len(), 1);
+    assert_eq!(album_match[0].label, "Album X");
 
     let cover = session.music().cover(0, &reader).unwrap().unwrap();
     assert_eq!(cover.mime_type, "image/png");
     assert_eq!(cover.data, vec![1, 2, 3]);
+
+    std::fs::create_dir(folder.path().join("case")).unwrap();
+    let first = folder.write("case/a.mp3", b"first");
+    let second = folder.write("case/b.mp3", b"second");
+    let mut case_reader = FakeTags::default();
+    case_reader
+        .tags
+        .insert(first, tags("First", "Mixed Artist", "Mixed Album"));
+    case_reader
+        .tags
+        .insert(second, tags("Second", "mixed artist", "mixed album"));
+    let mut library = MusicLibrary::default();
+    library
+        .add_folder(&folder.path().join("case"), &case_reader)
+        .unwrap();
+    for browse in [LibraryBrowse::Artists, LibraryBrowse::Albums] {
+        let groups = library.rows(browse, None, "");
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].detail, "2 tracks");
+        assert_eq!(
+            library.rows(browse, groups[0].group.as_deref(), "").len(),
+            2
+        );
+    }
 }
 
 #[test]

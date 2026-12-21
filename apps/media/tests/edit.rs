@@ -137,6 +137,14 @@ fn session_crop_resize_save_and_sketch_use_injected_operations() {
         &["rotate", "crop", "resize", "rotate", "save"]
     );
     assert_eq!(std::fs::read(&source).unwrap(), original);
+
+    session.rotate_clockwise().unwrap();
+    let rotated = session.image().unwrap().rotated(1);
+    let expected = PureRustImageOps.resize(&rotated, 12, 16).unwrap();
+    session.resize_current(12, 16, &ops).unwrap();
+    assert_eq!(session.image().unwrap().pixels(), expected.pixels());
+    assert_eq!(session.view().rotation(), 0);
+    assert_eq!(std::fs::read(&source).unwrap(), original);
 }
 
 #[test]

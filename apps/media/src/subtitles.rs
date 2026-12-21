@@ -1,3 +1,4 @@
+use crate::library::canonical_local_path;
 use crate::{MediaError, Result};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -30,7 +31,7 @@ impl Default for SubtitleSettings {
 impl SubtitleSettings {
     pub fn validate(self) -> Result<Self> {
         if !(MIN_SUBTITLE_SIZE..=MAX_SUBTITLE_SIZE).contains(&self.size_px)
-            || self.delay_ms.abs() > MAX_SUBTITLE_DELAY_MS
+            || !(-MAX_SUBTITLE_DELAY_MS..=MAX_SUBTITLE_DELAY_MS).contains(&self.delay_ms)
         {
             return Err(MediaError::new(
                 "subtitle settings are outside their supported limits",
@@ -98,14 +99,15 @@ impl SubtitleBackend for FileSubtitles {
     }
 
     fn load_file(&self, path: &Path) -> Result<SubtitleTrack> {
-        let metadata = std::fs::metadata(path)?;
+        let path = canonical_local_path(path)?;
+        let metadata = std::fs::metadata(&path)?;
         if !metadata.is_file() || metadata.len() > MAX_SUBTITLE_BYTES {
             return Err(MediaError::new(format!(
                 "{} is not a subtitle file within the 4 MiB limit",
                 path.display()
             )));
         }
-        let bytes = std::fs::read(path)?;
+        let bytes = std::fs::read(&path)?;
         parse_subtitles(&bytes)
             .map_err(|error| MediaError::new(format!("{}: {error}", path.display())))
     }

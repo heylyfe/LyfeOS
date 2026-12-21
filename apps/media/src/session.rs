@@ -326,6 +326,12 @@ impl<B: MediaBackend> MediaSession<B> {
 
     pub fn resize_current(&mut self, width: u32, height: u32, ops: &dyn ImageOps) -> Result<()> {
         let image = self.require_image()?.clone();
+        let rotation = self.view.rotation();
+        let image = if rotation == 0 {
+            image
+        } else {
+            ops.rotate(&image, rotation)?
+        };
         let edited = ops.resize(&image, width, height)?;
         self.replace_current_image(edited);
         self.status = format!("Resized to {width} × {height}; the original is unchanged");
