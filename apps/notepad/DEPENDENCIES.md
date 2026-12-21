@@ -40,11 +40,14 @@ clarification remains a repository owner action.
 | `unicode-ident` | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | https://github.com/dtolnay/unicode-ident | identifier parsing (by `proc-macro2`, `syn`) |
 
 The Settings follow-up added the in-repo `settings`, `clipboard-config` and
-`screenshot-config` packages to Notepad's graph, but **no new upstream crates**.
-The graph, clipboard-image, Inbox, recent-file and palette implementations use
-the existing dependencies or the Rust standard library. Clipboard's existing
-`send-to-notepad` command remains the only vault export command; this PR does
-not add a Notepad path dependency to Clipboard.
+`screenshot-config` packages to Notepad's graph. The graph, clipboard-image,
+Inbox, recent-file, palette, and Screenshot-attachment implementations use
+existing dependencies or the Rust standard library; these follow-ups added
+**no new upstream crates** to Notepad's graph. Screenshot uses Notepad as a
+first-party path dependency for the shared attachment writer, activating
+Notepad's already audited regex and Settings graphs in Screenshot's binary.
+Clipboard's existing `send-to-notepad` command remains the only vault export
+CLI command; no Notepad path dependency to Clipboard was added.
 
 ## What was deliberately NOT used
 

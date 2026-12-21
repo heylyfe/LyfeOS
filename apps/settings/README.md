@@ -10,7 +10,7 @@ Rust crate for typed app settings, schema validation, explicit safety policy, pe
 - JARVIS pill: on/off, show over full screen, and reduced motion as validated per-user booleans.
 - JARVIS host: normalized `jarvis.host.push_to_talk_hotkey`, default `Ctrl+Alt+J`, with modifier/key validation. The host checks Clipboard, Search, Screenshot, and OS registration conflicts before live startup.
 - Updater: stable/beta/pinned channel, pinned version, and opt-in automatic updates.
-- Screenshot: hotkey, mode, save folder, auto-save, sound, notification, and annotation using the shared `screenshot-config` types and defaults.
+- Screenshot: hotkey, mode, save folder, auto-save, sound, notification, annotation, and Notepad vault using the shared `screenshot-config` types and defaults.
 
 Hosts can register additional providers with both the registry and `PerUserConfigBackend::register_provider` before opening the store; Screenshot uses this for Notifications. Unknown keys remain rejected.
 

@@ -2,13 +2,13 @@ Screenshot core benchmark — actual Linux result, 2026-12-21
 Command: cd apps/screenshot && cargo run --locked --release --bin screenshot-bench -- 20
 Host: x86_64 Linux 6.18.62; INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.30GHz
 Target PC: Ryzen 5 9600X / RX 9060 XT 16 GB / 16 GB DDR5 — NOT MEASURED
-Windows capture, clipboard, overlay, OCR recognition, history hotkeys, end-to-end hotkey latency: NOT MEASURED ON WINDOWS
-History retention PNG compression and OCR preparation/copy are not included in this core benchmark.
+Windows capture, clipboard, overlay, annotation input, vault export, OCR recognition, history hotkeys, end-to-end hotkey latency: NOT MEASURED ON WINDOWS
+History retention PNG compression, annotation rendering, vault export, and OCR preparation/copy are not included in this core benchmark.
 All 20 samples are included; warm-up outliers were not removed. Median is the conventional average of the two middle samples for this even-sized run.
 
 platform=linux capture=not_measured clipboard=not_measured windows_runtime=false
 fixture=1920x1080 crop=1000x600 iterations=20
-crop_ms: median=0.419 min=0.387 max=1.655 samples=[1.654984, 0.428716, 0.42017299999999996, 0.42219700000000004, 0.39781, 0.39956600000000003, 0.430634, 0.387327, 0.41413300000000003, 0.38792699999999997, 0.42039699999999997, 0.42738, 0.446795, 0.417517, 0.445052, 0.387171, 0.414024, 0.590503, 0.413607, 0.41741100000000003]
-dib_and_dibv5_ms: median=0.833 min=0.798 max=4.320 samples=[3.905762, 4.3196520000000005, 1.1000770000000002, 0.813491, 0.883641, 0.836042, 0.833885, 0.825374, 0.827436, 0.857759, 0.806556, 0.8330949999999999, 0.798438, 0.8332879999999999, 0.949201, 0.826935, 0.797913, 0.8490979999999999, 0.824279, 0.826251]
-png_ms: median=5.222 min=5.070 max=5.374 samples=[5.318527, 5.32322, 5.206957, 5.215445, 5.192565, 5.2483130000000005, 5.1983630000000005, 5.1441539999999994, 5.141489, 5.227856, 5.230309, 5.237635, 5.283623, 5.201008, 5.198396, 5.232169, 5.206304, 5.373565999999999, 5.070075999999999, 5.357429000000001]
+crop_ms: median=0.426 min=0.390 max=1.705 samples=[1.705345, 0.423253, 0.439461, 0.40564300000000003, 0.430838, 0.432018, 0.392566, 0.423334, 0.427701, 0.43148, 0.45964, 0.469711, 0.401374, 0.402563, 0.410072, 0.40897900000000004, 0.391036, 0.460017, 0.389902, 0.49820699999999996]
+dib_and_dibv5_ms: median=0.869 min=0.805 max=4.261 samples=[3.733492, 4.261476999999999, 1.478939, 0.891489, 0.900763, 0.98559, 0.861187, 0.804739, 0.903347, 0.8701260000000001, 0.942461, 0.823834, 0.8681300000000001, 0.8303339999999999, 0.827228, 0.883614, 0.831114, 0.843156, 0.867751, 0.844943]
+png_ms: median=5.333 min=5.208 max=6.411 samples=[5.5011280000000005, 5.5181960000000005, 5.306534, 5.294085, 5.208394, 5.2282969999999995, 5.29032, 5.625364, 5.343356, 5.2593, 5.366183, 5.462473, 5.775722, 5.322977, 5.240512, 5.59897, 5.405, 5.303993, 5.310715, 6.410774]
 payload_bytes=7200164

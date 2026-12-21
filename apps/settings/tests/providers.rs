@@ -77,7 +77,7 @@ fn read_json(path: &Path) -> Value {
 #[test]
 fn defaults_come_from_design_tokens_and_clipboard_config() {
     let registry = provider_registry();
-    assert_eq!(registry.len(), 23);
+    assert_eq!(registry.len(), 24);
     assert_eq!(
         registry
             .schema(JARVIS_HOST_PUSH_TO_TALK_HOTKEY)

@@ -11,6 +11,7 @@ pub const SCREENSHOT_AUTO_SAVE: &str = "screenshot.auto_save";
 pub const SCREENSHOT_SOUND: &str = "screenshot.sound";
 pub const SCREENSHOT_NOTIFICATION: &str = "screenshot.notification";
 pub const SCREENSHOT_ANNOTATE: &str = "screenshot.annotate";
+pub const SCREENSHOT_NOTEPAD_VAULT: &str = "screenshot.notepad_vault";
 
 pub struct ScreenshotSettingsProvider;
 
@@ -46,6 +47,13 @@ impl SettingsProvider for ScreenshotSettingsProvider {
             schema(SCREENSHOT_SOUND, &defaults, SettingRule::Boolean),
             schema(SCREENSHOT_NOTIFICATION, &defaults, SettingRule::Boolean),
             schema(SCREENSHOT_ANNOTATE, &defaults, SettingRule::Boolean),
+            schema(
+                SCREENSHOT_NOTEPAD_VAULT,
+                &defaults,
+                SettingRule::String {
+                    max_length: Some(4096),
+                },
+            ),
         ]
     }
 }
@@ -83,6 +91,12 @@ pub fn screenshot_config_from_values(
         config.save_folder = value
             .as_str()
             .ok_or_else(|| ProviderError::new("Screenshot save folder must be a string"))?
+            .to_owned();
+    }
+    if let Some(value) = values.get(SCREENSHOT_NOTEPAD_VAULT) {
+        config.notepad_vault = value
+            .as_str()
+            .ok_or_else(|| ProviderError::new("Screenshot Notepad vault must be a string"))?
             .to_owned();
     }
     set_bool(values, SCREENSHOT_AUTO_SAVE, &mut config.auto_save)?;
@@ -129,6 +143,10 @@ pub fn screenshot_values(
         (
             SCREENSHOT_ANNOTATE.to_owned(),
             SettingValue::Bool(config.annotate),
+        ),
+        (
+            SCREENSHOT_NOTEPAD_VAULT.to_owned(),
+            SettingValue::String(config.notepad_vault.clone()),
         ),
     ]))
 }

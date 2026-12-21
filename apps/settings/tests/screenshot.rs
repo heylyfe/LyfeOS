@@ -2,7 +2,7 @@ use screenshot_config::{CaptureMode, ScreenshotConfig};
 use settings::{
     register_providers, screenshot_config_from_values, screenshot_values, PerUserConfigBackend,
     Registry, SettingValue, SettingsBackend, SCREENSHOT_AUTO_SAVE, SCREENSHOT_DEFAULT_MODE,
-    SCREENSHOT_HOTKEY, SCREENSHOT_SAVE_FOLDER,
+    SCREENSHOT_HOTKEY, SCREENSHOT_NOTEPAD_VAULT, SCREENSHOT_SAVE_FOLDER,
 };
 use std::collections::BTreeMap;
 
@@ -10,13 +10,18 @@ use std::collections::BTreeMap;
 fn screenshot_provider_registers_and_round_trips_every_setting() {
     let mut registry = Registry::new();
     register_providers(&mut registry).unwrap();
-    assert_eq!(registry.len(), 23);
+    assert_eq!(registry.len(), 24);
     let config = ScreenshotConfig {
         default_mode: CaptureMode::ActiveWindow,
         auto_save: true,
         sound: false,
         notification: false,
         annotate: true,
+        notepad_vault: if cfg!(windows) {
+            r"C:\Users\Marie\Documents\LyfeOS Notes".to_owned()
+        } else {
+            "/tmp/LyfeOS Notes".to_owned()
+        },
         save_folder: if cfg!(windows) {
             r"C:\Users\Marie\Pictures\Screenshots".to_owned()
         } else {
@@ -67,6 +72,13 @@ fn per_user_backend_normalizes_hotkey_and_rejects_unsafe_paths() {
         .write(
             SCREENSHOT_SAVE_FOLDER,
             &SettingValue::from(r"\\server\share"),
+            false
+        )
+        .is_err());
+    assert!(backend
+        .write(
+            SCREENSHOT_NOTEPAD_VAULT,
+            &SettingValue::from("relative/vault"),
             false
         )
         .is_err());

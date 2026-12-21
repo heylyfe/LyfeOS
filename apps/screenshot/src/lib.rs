@@ -12,12 +12,14 @@ mod save;
 mod selection;
 mod session;
 pub mod theme;
+mod vault;
 
 #[cfg(windows)]
 mod windows;
 
 pub use annotation::{
-    Annotation, AnnotationDocument, AnnotationError, MAX_ANNOTATIONS, MAX_TEXT_CHARS,
+    Annotation, AnnotationDocument, AnnotationError, MAX_ANNOTATIONS, MAX_PEN_POINTS,
+    MAX_TEXT_CHARS,
 };
 pub use capture::{CaptureBackend, CaptureError, DesktopFrame, FakeCapture, UnsupportedCapture};
 pub use clipboard::{
@@ -50,10 +52,15 @@ pub use save::{
     default_save_folder, file_name_at, save_bytes, save_frame_png, save_png, SaveError,
 };
 pub use screenshot_config::{
-    CaptureMode, ConfigError, Hotkey, Modifiers, ScreenshotConfig, HISTORY_HOTKEY, OCR_HOTKEY,
+    CaptureMode, ConfigError, Hotkey, Modifiers, ScreenshotConfig, HISTORY_HOTKEY,
+    NOTEPAD_VAULT_HOTKEY, OCR_HOTKEY,
 };
 pub use selection::{Selection, SelectionError, SelectionMachine, SelectionMode, SelectionState};
 pub use session::{complete_copy, CommitOutcome, CopiedImage, ScreenshotSession, SessionError};
+pub use vault::{
+    default_notepad_vault, send_frame_to_vault, send_frame_to_vault_with_fs, VaultAttachment,
+    VaultCopy, VaultExportError,
+};
 
 #[cfg(windows)]
 pub use windows::run_windows;

@@ -3,7 +3,7 @@ mod common;
 use screenshot::theme::ScreenshotColors;
 use screenshot::{
     file_name_at, save_bytes, Annotation, AnnotationDocument, AnnotationError, Frame, Point, Rect,
-    MAX_ANNOTATIONS,
+    MAX_ANNOTATIONS, MAX_PEN_POINTS,
 };
 
 #[test]
@@ -87,6 +87,33 @@ fn annotation_tools_render_and_redaction_uses_tokens() {
     assert_eq!(colors.cobalt.channels(), [245, 69, 24, 255]);
     assert!(document.undo());
     assert_eq!(document.operations().len(), 4);
+}
+
+#[test]
+fn pen_renders_freehand_segments_and_validates_bounds() {
+    let frame = Frame::packed_bgra(20, 20, vec![255; 20 * 20 * 4]).unwrap();
+    let mut document = AnnotationDocument::new(frame);
+    document
+        .add(Annotation::Pen(vec![
+            Point::new(1, 1),
+            Point::new(5, 5),
+            Point::new(10, 2),
+        ]))
+        .unwrap();
+    let rendered = document.render().unwrap();
+    assert_ne!(rendered.pixel(3, 3), Some([255, 255, 255, 255]));
+    assert_eq!(
+        document.add(Annotation::Pen(vec![Point::new(1, 1)])),
+        Err(AnnotationError::InvalidPen)
+    );
+    assert_eq!(
+        document.add(Annotation::Pen(vec![Point::new(1, 1), Point::new(20, 20),])),
+        Err(AnnotationError::InvalidPen)
+    );
+    assert_eq!(
+        document.add(Annotation::Pen(vec![Point::new(0, 0); MAX_PEN_POINTS + 1])),
+        Err(AnnotationError::InvalidPen)
+    );
 }
 
 #[test]

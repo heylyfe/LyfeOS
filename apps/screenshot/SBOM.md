@@ -10,6 +10,8 @@ Generated 2026-12-21 from `cargo metadata --locked --format-version 1 --filter-p
 | `screenshot-config` | 0.1.0 | MIT | Dependency-free hotkey, mode, and save-path validation shared with Settings. |
 | `settings` | 0.1.0 | MIT | Typed, persistent, reversible app preferences. |
 | `notifications-core` | 0.1.0 | Undeclared | Shared policy and Windows toast delivery, including local thumbnails. |
+| `notepad` | 0.1.0 | Undeclared | Existing local vault paths, filesystem abstraction, and create-new attachment writer reused by Screenshot vault export. |
+| `syntax-highlight` | 0.1.0 | Undeclared | Existing Notepad path graph; no highlighter UI is added to Screenshot. |
 | `design-tokens` | 0.1.0 | Undeclared | Canonical colors for the original icon, overlay, and annotation tools. |
 | `clipboard-config` | 0.1.0 | MIT | Existing Settings path graph; not used for image clipboard formats. |
 | `resource-engine` | 0.1.0 | Undeclared | Existing Notifications policy types; Screenshot currently supplies fixed Normal activity. |
@@ -20,6 +22,7 @@ Undeclared first-party license metadata is not a grant of redistribution rights.
 
 | Package | Version | Declared license | Targets | Upstream and why |
 |---|---:|---|---|---|
+| `aho-corasick` | 1.1.5 | Unlicense OR MIT | Both | [BurntSushi/aho-corasick](https://github.com/BurntSushi/aho-corasick); multi-pattern search activated by Notepad's `regex-automata` dependency. |
 | `adler2` | 2.0.1 | 0BSD OR MIT OR Apache-2.0 | Both | [oyvindln/adler2](https://github.com/oyvindln/adler2); Adler-32 used transitively by PNG/flate2. |
 | `bitflags` | 2.13.2 | MIT OR Apache-2.0 | Both | [bitflags/bitflags](https://github.com/bitflags/bitflags); feature flags in the resolved graph. |
 | `cfg-if` | 1.0.5 | MIT OR Apache-2.0 | Both | [rust-lang/cfg-if](https://github.com/rust-lang/cfg-if); conditional compilation in compression dependencies. |
@@ -32,6 +35,9 @@ Undeclared first-party license metadata is not a grant of redistribution rights.
 | `miniz_oxide` | 0.8.9 | MIT OR Zlib OR Apache-2.0 | Both | [Frommi/miniz_oxide](https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide); compression backend. |
 | `miniz_oxide` | 0.9.1 | MIT OR Zlib OR Apache-2.0 | Both | [Frommi/miniz_oxide](https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide); second resolved compression backend version. |
 | `png` | 0.18.1 | MIT OR Apache-2.0 | Both | [image-rs/image-png](https://github.com/image-rs/image-png); lazy PNG encoding and decode verification tests. |
+| `regex` | 1.13.2 | MIT OR Apache-2.0 | Both | [rust-lang/regex](https://github.com/rust-lang/regex); existing Notepad search dependency activated by the first-party vault path graph. |
+| `regex-automata` | 0.4.19 | MIT OR Apache-2.0 | Both | [rust-lang/regex](https://github.com/rust-lang/regex/tree/master/regex-automata); regex engine activated by Notepad. |
+| `regex-syntax` | 0.8.12 | MIT OR Apache-2.0 | Both | [rust-lang/regex](https://github.com/rust-lang/regex/tree/master/regex-syntax); regex parser activated by Notepad. |
 | `proc-macro2` | 1.0.107 | MIT OR Apache-2.0 | Both | [dtolnay/proc-macro2](https://github.com/dtolnay/proc-macro2); derive-macro support. |
 | `quote` | 1.0.47 | MIT OR Apache-2.0 | Both | [dtolnay/quote](https://github.com/dtolnay/quote); derive-macro support. |
 | `serde` | 1.0.230 | MIT OR Apache-2.0 | Both | [serde-rs/serde](https://github.com/serde-rs/serde); Settings and Notifications persistence. |

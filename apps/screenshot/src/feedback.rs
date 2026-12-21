@@ -120,6 +120,46 @@ impl<B: notifications_core::DeliveryBackend> Feedback<B> {
         Ok(Some(receipt))
     }
 
+    pub fn vault_link_copied(
+        &mut self,
+        markdown: &str,
+        warning: Option<&str>,
+        now: notifications_core::Now,
+    ) -> Result<Option<Receipt>, NotificationError> {
+        if !self.enabled {
+            return Ok(None);
+        }
+        self.sequence += 1;
+        let mut body = markdown.to_owned();
+        if let Some(warning) = warning {
+            body.push_str(&format!("\n{warning}"));
+        }
+        let notification = Notification::new(
+            Source::new(Source::SCREENSHOT)?,
+            if warning.is_some() {
+                Severity::Warning
+            } else {
+                Severity::Info
+            },
+            if warning.is_some() {
+                "Notepad link copied; warning"
+            } else {
+                "Notepad link copied"
+            },
+        )
+        .body(clip_text(&body))
+        .dedup_key(format!("vault-{}", self.sequence));
+        let receipt = self.notifier.notify_with_options(
+            notification,
+            now,
+            NotifyOptions {
+                thumbnail: None,
+                silent: !self.sound,
+            },
+        )?;
+        Ok(Some(receipt))
+    }
+
     pub fn error(
         &mut self,
         message: &str,
