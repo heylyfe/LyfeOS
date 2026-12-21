@@ -1,4 +1,4 @@
-use desktop_agent::{Brain, LlamaServerPlanner, Planner, PlannerConfig, PlannerKind};
+use desktop_agent::{Brain, LlamaServerPlanner, PlanContext, Planner, PlannerConfig, PlannerKind};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -158,10 +158,64 @@ fn bad_json_is_an_error() {
 }
 
 #[test]
+fn text_only_planner_omits_jpeg_by_default() {
+    let (url, requests, handle) = fake_server(reply("done \"ok\""), Duration::ZERO);
+    let mut planner = LlamaServerPlanner::new(&url, "test-model").unwrap();
+    let context = PlanContext {
+        frame_seq: Some(7),
+        frame_width: Some(1280),
+        frame_height: Some(800),
+        frame_jpeg: Some(vec![0xff, 0xd8, 0xff, 0xd9]),
+        ..PlanContext::default()
+    };
+    planner
+        .plan_with_context("open my inbox", &context)
+        .unwrap();
+    let request = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    let body = request_json(&request);
+    let content = body["messages"][1]["content"].as_str().unwrap();
+    assert!(content.contains("No screenshot is attached"));
+    assert!(!content.contains("data:image"));
+    handle.join().unwrap();
+}
+
+#[test]
+fn context_reply_attaches_the_frame_and_turn_details() {
+    let (url, requests, handle) = fake_server(reply("done \"ok\""), Duration::ZERO);
+    let mut planner = LlamaServerPlanner::new(&url, "test-model")
+        .unwrap()
+        .with_screenshots(true);
+    let context = PlanContext {
+        frame_seq: Some(7),
+        frame_width: Some(1280),
+        frame_height: Some(800),
+        frame_jpeg: Some(vec![0xff, 0xd8, 0xff, 0xd9]),
+        history: vec!["c_1 ok".into()],
+        turn: 2,
+        ..PlanContext::default()
+    };
+    let result = planner
+        .plan_with_context("open my inbox", &context)
+        .unwrap();
+    assert_eq!(result, "done \"ok\"");
+    let request = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    let body = request_json(&request);
+    let content = body["messages"][1]["content"].as_array().unwrap();
+    assert!(content[0]["text"].as_str().unwrap().contains("frame 7"));
+    assert!(content[0]["text"].as_str().unwrap().contains("Turn 2 of 6"));
+    assert!(content[1]["image_url"]["url"]
+        .as_str()
+        .unwrap()
+        .starts_with("data:image/jpeg;base64,"));
+    handle.join().unwrap();
+}
+
+#[test]
 fn config_defaults_to_lines_and_local_url_is_loopback_only() {
     let config = PlannerConfig::default();
     assert_eq!(config.planner, PlannerKind::Lines);
     assert_eq!(config.llama_model, "LFM 3 1.7B");
+    assert!(!config.send_screenshots);
     let parsed: PlannerConfig = serde_json::from_str(
         r#"{"planner":"local","llama_url":"http://127.0.0.1:9000","llama_model":"test-model"}"#,
     )

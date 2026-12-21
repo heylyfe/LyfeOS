@@ -4,7 +4,8 @@
 //! Mistral planner is opt-in and reads its credential only from
 //! `MISTRAL_API_KEY`; credentials are never included in errors or logs.
 
-use crate::{LinesPlanner, Planner};
+use crate::{LinesPlanner, PlanContext, Planner};
+use data_encoding::BASE64;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::env;
@@ -59,6 +60,7 @@ pub struct PlannerConfig {
     pub llama_model: String,
     pub mistral_model: String,
     pub timeout_ms: u64,
+    pub send_screenshots: bool,
 }
 
 impl Default for PlannerConfig {
@@ -69,6 +71,7 @@ impl Default for PlannerConfig {
             llama_model: DEFAULT_LLAMA_MODEL.into(),
             mistral_model: DEFAULT_MISTRAL_MODEL.into(),
             timeout_ms: DEFAULT_TIMEOUT_MS,
+            send_screenshots: false,
         }
     }
 }
@@ -122,15 +125,14 @@ impl PlannerConfig {
         let timeout = Duration::from_millis(self.timeout_ms);
         match self.planner {
             PlannerKind::Lines => Ok(Box::new(LinesPlanner)),
-            PlannerKind::Local => Ok(Box::new(LlamaServerPlanner::with_timeout(
-                &self.llama_url,
-                &self.llama_model,
-                timeout,
-            )?)),
-            PlannerKind::Mistral => Ok(Box::new(MistralPlanner::from_env_with_timeout(
-                &self.mistral_model,
-                timeout,
-            )?)),
+            PlannerKind::Local => Ok(Box::new(
+                LlamaServerPlanner::with_timeout(&self.llama_url, &self.llama_model, timeout)?
+                    .with_screenshots(self.send_screenshots),
+            )),
+            PlannerKind::Mistral => Ok(Box::new(
+                MistralPlanner::from_env_with_timeout(&self.mistral_model, timeout)?
+                    .with_screenshots(self.send_screenshots),
+            )),
         }
     }
 
@@ -151,6 +153,13 @@ impl PlannerConfig {
             self.timeout_ms = value
                 .parse()
                 .map_err(|_| "DESKTOP_AGENT_TIMEOUT_MS must be a positive integer".to_string())?;
+        }
+        if let Ok(value) = env::var("DESKTOP_AGENT_SEND_SCREENSHOTS") {
+            self.send_screenshots = match value.trim().to_ascii_lowercase().as_str() {
+                "1" | "true" | "yes" | "on" => true,
+                "0" | "false" | "no" | "off" => false,
+                _ => return Err("DESKTOP_AGENT_SEND_SCREENSHOTS must be true or false".into()),
+            };
         }
         Ok(())
     }
@@ -186,6 +195,7 @@ pub struct LlamaServerPlanner {
     endpoint: String,
     model: String,
     timeout: Duration,
+    send_screenshots: bool,
 }
 
 impl LlamaServerPlanner {
@@ -202,13 +212,39 @@ impl LlamaServerPlanner {
             endpoint: local_endpoint(url)?,
             model: model.trim().to_string(),
             timeout,
+            send_screenshots: false,
         })
+    }
+
+    pub fn with_screenshots(mut self, enabled: bool) -> Self {
+        self.send_screenshots = enabled;
+        self
     }
 }
 
 impl Planner for LlamaServerPlanner {
     fn plan(&mut self, task: &str) -> Result<String, String> {
-        chat_completion(&self.endpoint, &self.model, task, None, self.timeout)
+        chat_completion(
+            &self.endpoint,
+            &self.model,
+            task,
+            None,
+            self.timeout,
+            None,
+            self.send_screenshots,
+        )
+    }
+
+    fn plan_with_context(&mut self, task: &str, context: &PlanContext) -> Result<String, String> {
+        chat_completion(
+            &self.endpoint,
+            &self.model,
+            task,
+            None,
+            self.timeout,
+            Some(context),
+            self.send_screenshots,
+        )
     }
 }
 
@@ -217,6 +253,7 @@ pub struct MistralPlanner {
     model: String,
     api_key: String,
     timeout: Duration,
+    send_screenshots: bool,
 }
 
 impl MistralPlanner {
@@ -241,7 +278,13 @@ impl MistralPlanner {
             model: model.trim().to_string(),
             api_key,
             timeout,
+            send_screenshots: false,
         })
+    }
+
+    pub fn with_screenshots(mut self, enabled: bool) -> Self {
+        self.send_screenshots = enabled;
+        self
     }
 }
 
@@ -253,6 +296,20 @@ impl Planner for MistralPlanner {
             task,
             Some(&self.api_key),
             self.timeout,
+            None,
+            self.send_screenshots,
+        )
+    }
+
+    fn plan_with_context(&mut self, task: &str, context: &PlanContext) -> Result<String, String> {
+        chat_completion(
+            MISTRAL_URL,
+            &self.model,
+            task,
+            Some(&self.api_key),
+            self.timeout,
+            Some(context),
+            self.send_screenshots,
         )
     }
 }
@@ -301,6 +358,8 @@ fn chat_completion(
     task: &str,
     api_key: Option<&str>,
     timeout: Duration,
+    context: Option<&PlanContext>,
+    send_screenshots: bool,
 ) -> Result<String, String> {
     let agent = ureq::AgentBuilder::new()
         .redirects(0)
@@ -309,11 +368,22 @@ fn chat_completion(
         .timeout_write(timeout)
         .timeout(timeout)
         .build();
+    let prompt = context.map_or_else(
+        || crate::prompt::context(task),
+        |context| crate::prompt::context_with_details_and_image(task, context, send_screenshots),
+    );
+    let content = match context.and_then(|context| context.frame_jpeg.as_deref()) {
+        Some(jpeg) if send_screenshots && !jpeg.is_empty() => json!([
+            {"type": "text", "text": prompt},
+            {"type": "image_url", "image_url": {"url": format!("data:image/jpeg;base64,{}", BASE64.encode(jpeg))}},
+        ]),
+        _ => Value::String(prompt),
+    };
     let body = json!({
         "model": model,
         "messages": [
             {"role": "system", "content": crate::prompt::SYSTEM_PROMPT},
-            {"role": "user", "content": crate::prompt::context(task)},
+            {"role": "user", "content": content},
         ],
         "temperature": 0,
         "max_tokens": 600,
