@@ -1,16 +1,15 @@
 use crate::risk::LineGate;
 use crate::settings::EchoSettings;
-use crate::vision::VisionResolver;
-use crate::{
-    check_lines_with_context, parse_line_with_context, Checked, PlanContext, Planner, PlannerConfig,
-};
+use crate::vision::{NamedClickResolver, VisionResolver};
+use crate::{check_parsed, Checked, PlanContext, Planner, PlannerCancellation, PlannerConfig};
 use freefall_client_core::media::{self, MediaKind};
 use freefall_client_core::owner::{self, OwnerToken, Role};
 use freefall_client_core::protocol::brain::{self, ClientEvent, Incoming as ClientIncoming};
 use freefall_client_core::protocol::{self, ev, Mode as ClientMode};
 use freefall_client_core::transport::{Incoming, Transport};
+use freefall_gate::Rules;
 use freefall_lines::elements::ElementStore;
-use freefall_lines::{Command, Parsed};
+use freefall_lines::{Command, LineParser, Parsed};
 use jarvis_pill::{EchoEvent, EchoMode};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -32,6 +31,7 @@ pub const MAX_TURNS: usize = 6;
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 const MAX_TEXT_BYTES: usize = 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
+const PLANNER_RECLAIM_TIMEOUT: Duration = Duration::from_millis(100);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(500);
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -275,8 +275,10 @@ pub struct Session<T: Transport> {
     transport: T,
     planner: Option<Box<dyn Planner>>,
     vision: Option<Box<dyn VisionResolver>>,
-    planner_rx: Option<Receiver<PlannerOutcome>>,
+    planner_rx: Option<Receiver<PlannerEvent>>,
     planner_job: Option<JoinHandle<()>>,
+    planner_cancel: Option<PlannerCancellation>,
+    planner_stream: Option<PlannerStream>,
     settings: EchoSettings,
     owner_token: Option<OwnerToken>,
     session_id: Option<String>,
@@ -297,9 +299,79 @@ pub struct Session<T: Transport> {
 
 struct PlannerOutcome {
     task_id: u64,
-    result: Result<String, String>,
+    result: Result<(), String>,
     planner: Box<dyn Planner>,
     vision: Option<Box<dyn VisionResolver>>,
+}
+
+enum PlannerEvent {
+    Chunk { task_id: u64, text: String },
+    Outcome(PlannerOutcome),
+}
+
+struct PlannerStream {
+    task_id: u64,
+    parser: LineParser,
+    rules: Rules,
+    saw_line: bool,
+}
+
+impl PlannerStream {
+    fn new(task_id: u64, context: &PlanContext) -> Result<Self, String> {
+        let (width, height) = (
+            context.frame_width.map(i64::from),
+            context.frame_height.map(i64::from),
+        );
+        Ok(Self {
+            task_id,
+            parser: LineParser::new(
+                width,
+                height,
+                "pixels",
+                crate::context_elements(Some(context)),
+                true,
+            )?,
+            rules: Rules::new(freefall_gate::Platform::Windows),
+            saw_line: false,
+        })
+    }
+}
+
+fn stream_resolved_chunk(
+    task_id: u64,
+    pending: &mut String,
+    chunk: &str,
+    flush: bool,
+    resolver: &mut NamedClickResolver<'_, '_, '_>,
+    cancel: &PlannerCancellation,
+    sender: &Sender<PlannerEvent>,
+) -> Result<(), String> {
+    cancel.check()?;
+    pending.push_str(chunk);
+    while let Some(index) = pending.find('\n') {
+        let line = pending[..index].to_string();
+        pending.drain(..=index);
+        let resolved = resolver.resolve_line(&line)?;
+        cancel.check()?;
+        sender
+            .send(PlannerEvent::Chunk {
+                task_id,
+                text: format!("{resolved}\n"),
+            })
+            .map_err(|_| "planner event receiver stopped".to_string())?;
+    }
+    if flush && !pending.is_empty() {
+        let line = std::mem::take(pending);
+        let resolved = resolver.resolve_line(&line)?;
+        cancel.check()?;
+        sender
+            .send(PlannerEvent::Chunk {
+                task_id,
+                text: resolved,
+            })
+            .map_err(|_| "planner event receiver stopped".to_string())?;
+    }
+    Ok(())
 }
 
 struct Task {
@@ -418,6 +490,8 @@ impl<T: Transport> Session<T> {
             vision,
             planner_rx: None,
             planner_job: None,
+            planner_cancel: None,
+            planner_stream: None,
             settings,
             owner_token,
             session_id: None,
@@ -617,7 +691,13 @@ impl<T: Transport> Session<T> {
         if text.is_empty() || text.len() > 64 * 1024 {
             return Err("task text must be non-empty and at most 64 KiB".into());
         }
-        if self.task.is_some() || self.planner.is_none() {
+        if self.task.is_some() {
+            return Err("Echo is already running a task".into());
+        }
+        if self.planner.is_none() {
+            self.reclaim_planner()?;
+        }
+        if self.planner.is_none() {
             return Err("Echo is already running a task".into());
         }
         self.task_id += 1;
@@ -699,47 +779,75 @@ impl<T: Transport> Session<T> {
             (task.id, task.text.clone(), task.turn, task.history.clone())
         };
         let context = self.make_context(turn, &history);
+        let stream = PlannerStream::new(id, &context)?;
         let Some(mut planner) = self.planner.take() else {
             self.send_error("busy", "the previous planner is still stopping")?;
             return Ok(());
         };
         let mut vision = self.vision.take();
+        let cancel = PlannerCancellation::new();
         if let Some(task) = self.task.as_mut() {
             task.planning_frame = self.frame.as_ref().map(|frame| frame.seq);
             task.waiting_frame = false;
         }
         let (tx, rx) = channel();
+        let worker_cancel = cancel.clone();
         let job = std::thread::Builder::new()
             .name(format!("echo-planner-{id}"))
             .spawn(move || {
-                let result = match planner.plan_with_context(&text, &context) {
-                    Ok(lines) => match vision.as_mut() {
-                        Some(resolver) => crate::vision::resolve_named_clicks(
-                            &lines,
-                            &context,
-                            Some(&mut **resolver),
+                let result = {
+                    let mut pending = String::new();
+                    let vision_ref = vision.as_deref_mut();
+                    let mut resolver = NamedClickResolver::new(&context, vision_ref);
+                    let mut on_chunk = |chunk: &str| {
+                        stream_resolved_chunk(
+                            id,
+                            &mut pending,
+                            chunk,
+                            false,
+                            &mut resolver,
+                            &worker_cancel,
+                            &tx,
+                        )
+                    };
+                    let result = planner.plan_stream_with_context(
+                        &text,
+                        &context,
+                        &worker_cancel,
+                        &mut on_chunk,
+                    );
+                    match result {
+                        Ok(_) => stream_resolved_chunk(
+                            id,
+                            &mut pending,
+                            "",
+                            true,
+                            &mut resolver,
+                            &worker_cancel,
+                            &tx,
                         ),
-                        None => crate::vision::resolve_named_clicks(&lines, &context, None),
-                    },
-                    Err(error) => Err(error),
+                        Err(error) => Err(error),
+                    }
                 };
-                let _ = tx.send(PlannerOutcome {
+                let _ = tx.send(PlannerEvent::Outcome(PlannerOutcome {
                     task_id: id,
                     result,
                     planner,
                     vision,
-                });
+                }));
             })
             .map_err(|error| format!("could not start planner worker: {error}"))?;
         self.planner_rx = Some(rx);
         self.planner_job = Some(job);
+        self.planner_cancel = Some(cancel);
+        self.planner_stream = Some(stream);
         Ok(())
     }
 
     fn poll_planner(&mut self) -> Result<(), String> {
-        let outcome = match self.planner_rx.as_ref() {
+        let event = match self.planner_rx.as_ref() {
             Some(rx) => match rx.try_recv() {
-                Ok(outcome) => Some(outcome),
+                Ok(event) => Some(event),
                 Err(TryRecvError::Empty) => None,
                 Err(TryRecvError::Disconnected) => {
                     self.planner_rx = None;
@@ -748,26 +856,124 @@ impl<T: Transport> Session<T> {
                     }
                     self.planner = None;
                     self.vision = None;
+                    self.planner_cancel = None;
+                    self.planner_stream = None;
                     self.finish_needs_input("planner worker stopped".into())?;
                     None
                 }
             },
             None => None,
         };
-        let Some(outcome) = outcome else {
+        match event {
+            Some(PlannerEvent::Chunk { task_id, text }) => self.accept_chunk(task_id, &text),
+            Some(PlannerEvent::Outcome(outcome)) => self.accept_outcome(outcome),
+            None => Ok(()),
+        }
+    }
+
+    fn accept_chunk(&mut self, task_id: u64, text: &str) -> Result<(), String> {
+        if self.task.as_ref().map(|task| task.id) != Some(task_id) {
             return Ok(());
+        }
+        let (parsed, rules) = {
+            let Some(stream) = self.planner_stream.as_mut() else {
+                return Ok(());
+            };
+            if stream.task_id != task_id {
+                return Ok(());
+            }
+            let parsed = stream.parser.feed(text);
+            if !parsed.is_empty() {
+                stream.saw_line = true;
+            }
+            (parsed, stream.rules.clone())
         };
+        self.accept_parsed(parsed, &rules)
+    }
+
+    fn collect_planner(&mut self, outcome: PlannerOutcome) -> (u64, Result<(), String>) {
         self.planner_rx = None;
         if let Some(job) = self.planner_job.take() {
             let _ = job.join();
         }
-        self.planner = Some(outcome.planner);
-        self.vision = outcome.vision;
-        if self.task.as_ref().map(|task| task.id) != Some(outcome.task_id) {
+        let PlannerOutcome {
+            task_id,
+            result,
+            planner,
+            vision,
+        } = outcome;
+        self.planner = Some(planner);
+        self.vision = vision;
+        self.planner_cancel = None;
+        (task_id, result)
+    }
+
+    fn reclaim_planner(&mut self) -> Result<(), String> {
+        if self.planner.is_some() || self.planner_rx.is_none() {
             return Ok(());
         }
-        match outcome.result {
-            Ok(lines) => self.accept_reply(&lines),
+        let deadline = Instant::now() + PLANNER_RECLAIM_TIMEOUT;
+        loop {
+            let event = match self.planner_rx.as_ref() {
+                Some(rx) => match rx.try_recv() {
+                    Ok(event) => Some(event),
+                    Err(TryRecvError::Empty) => None,
+                    Err(TryRecvError::Disconnected) => {
+                        self.planner_rx = None;
+                        if let Some(job) = self.planner_job.take() {
+                            let _ = job.join();
+                        }
+                        self.planner_cancel = None;
+                        self.planner_stream = None;
+                        return Err("planner worker stopped".into());
+                    }
+                },
+                None => None,
+            };
+            match event {
+                Some(PlannerEvent::Chunk { .. }) => {}
+                Some(PlannerEvent::Outcome(outcome)) => {
+                    let _ = self.collect_planner(outcome);
+                    self.planner_stream = None;
+                    return Ok(());
+                }
+                None => {}
+            }
+            if Instant::now() >= deadline {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn accept_outcome(&mut self, outcome: PlannerOutcome) -> Result<(), String> {
+        let (task_id, result) = self.collect_planner(outcome);
+        let Some(stream) = self.planner_stream.take() else {
+            return Ok(());
+        };
+        if self.task.as_ref().map(|task| task.id) != Some(task_id) || stream.task_id != task_id {
+            return Ok(());
+        }
+        let PlannerStream {
+            mut parser,
+            rules,
+            saw_line,
+            ..
+        } = stream;
+        match result {
+            Ok(()) => {
+                let parsed = parser.flush();
+                let had_line = saw_line || !parsed.is_empty();
+                self.accept_parsed(parsed, &rules)?;
+                if self.task.as_ref().map(|task| task.id) != Some(task_id) {
+                    return Ok(());
+                }
+                if !had_line {
+                    self.say("The planner returned no command lines.")?;
+                    return self.finish_needs_input("planner returned no command lines".into());
+                }
+                self.drive_queue()
+            }
             Err(error) => {
                 self.say(&error)?;
                 self.finish_needs_input(error)
@@ -775,43 +981,33 @@ impl<T: Transport> Session<T> {
         }
     }
 
-    fn accept_reply(&mut self, lines: &str) -> Result<(), String> {
-        let (turn, history) = {
-            let Some(task) = self.task.as_ref() else {
-                return Ok(());
+    fn accept_parsed(&mut self, parsed: Vec<Parsed>, rules: &Rules) -> Result<(), String> {
+        let mut queue = VecDeque::new();
+        for parsed in parsed {
+            let command = match &parsed {
+                Parsed::Command(command) => Some(command.clone()),
+                Parsed::Rejected(_) => None,
             };
-            (task.turn, task.history.clone())
-        };
-        let context = self.make_context(turn, &history);
-        let checked = check_lines_with_context(lines, Some(&context));
-        if checked.is_empty() {
-            self.say("The planner returned no command lines.")?;
-            return self.finish_needs_input("planner returned no command lines".into());
+            let Some(checked) = check_parsed(parsed, rules) else {
+                continue;
+            };
+            queue.push_back(PlannedLine {
+                checked,
+                command,
+                approved: false,
+                prepared: None,
+            });
         }
-        let queue = checked
-            .into_iter()
-            .enumerate()
-            .map(|(index, checked)| {
-                let command =
-                    match parse_line_with_context(&checked.line, index as i64, Some(&context)) {
-                        Some(Parsed::Command(command)) => Some(command),
-                        _ => None,
-                    };
-                PlannedLine {
-                    checked,
-                    command,
-                    approved: false,
-                    prepared: None,
-                }
-            })
-            .collect::<VecDeque<_>>();
+        if queue.is_empty() {
+            return Ok(());
+        }
         if let Some(task) = self.task.as_mut() {
             task.notes.extend(
                 queue
                     .iter()
                     .map(|line| format!("{}: {}", line.checked.verdict, line.checked.line)),
             );
-            task.queue = queue;
+            task.queue.extend(queue);
         }
         self.drive_queue()
     }
@@ -826,6 +1022,9 @@ impl<T: Transport> Session<T> {
             }
             let next = self.task.as_mut().and_then(|task| task.queue.pop_front());
             let Some(mut line) = next else {
+                if self.planner_stream.is_some() {
+                    return Ok(());
+                }
                 let saw_command = self.task.as_ref().is_some_and(|task| task.saw_command);
                 if saw_command {
                     if let Some(task) = self.task.as_mut() {
@@ -1214,6 +1413,10 @@ impl<T: Transport> Session<T> {
         if self.task.is_none() {
             return Ok(());
         }
+        if let Some(cancel) = self.planner_cancel.take() {
+            cancel.cancel();
+        }
+        self.planner_stream = None;
         let event = match state {
             "done" => Some(EchoEvent::Done),
             "stopped" => Some(EchoEvent::Stopped),

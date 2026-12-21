@@ -1,13 +1,24 @@
-use desktop_agent::{Brain, LlamaServerPlanner, PlanContext, Planner, PlannerConfig, PlannerKind};
+use desktop_agent::{
+    prompt::SYSTEM_PROMPT, Brain, LlamaServerPlanner, PlanContext, Planner, PlannerCancellation,
+    PlannerConfig, PlannerKind,
+};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn fake_server(
     response_body: String,
+    delay: Duration,
+) -> (String, Receiver<String>, JoinHandle<()>) {
+    fake_server_with_content_type(response_body, "application/json", delay)
+}
+
+fn fake_server_with_content_type(
+    response_body: String,
+    content_type: &'static str,
     delay: Duration,
 ) -> (String, Receiver<String>, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -22,7 +33,7 @@ fn fake_server(
         send.send(request).unwrap();
         thread::sleep(delay);
         let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             response_body.len(),
             response_body
         );
@@ -63,6 +74,13 @@ fn request_json(request: &str) -> Value {
 
 fn reply(content: &str) -> String {
     json!({"choices": [{"message": {"content": content}}]}).to_string()
+}
+
+fn sse_event(content: &str) -> String {
+    format!(
+        "data: {}\n\n",
+        json!({"choices": [{"delta": {"content": content}}]})
+    )
 }
 
 fn run_local(response_body: String, task: &str) -> (Value, String, JoinHandle<()>) {
@@ -228,6 +246,261 @@ fn vision_does_not_opt_the_text_primary_into_screenshots() {
     assert!(with_vision.primary_send_screenshots());
     with_vision.send_screenshots = false;
     assert!(!with_vision.primary_send_screenshots());
+}
+
+#[test]
+fn streamed_reply_preserves_chunks_prompt_and_cache_fields() {
+    let body = format!(
+        "{}{}data: [DONE]\n\n",
+        sse_event("press ctrl+"),
+        sse_event("t\n")
+    );
+    let (url, requests, handle) =
+        fake_server_with_content_type(body, "text/event-stream", Duration::ZERO);
+    let mut planner = LlamaServerPlanner::new(&url, "test-model").unwrap();
+    let cancel = PlannerCancellation::new();
+    let mut chunks = Vec::new();
+    let result = planner
+        .plan_stream("open a new tab", &cancel, &mut |chunk| {
+            chunks.push(chunk.to_string());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(result, "press ctrl+t\n");
+    assert_eq!(chunks, ["press ctrl+", "t\n"]);
+    let request = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    let body = request_json(&request);
+    assert_eq!(body["stream"], true);
+    assert_eq!(body["cache_prompt"], true);
+    assert_eq!(body["messages"][0]["content"], SYSTEM_PROMPT);
+    handle.join().unwrap();
+}
+
+#[test]
+fn fragmented_sse_line_survives_read_polls() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (send, requests) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let request = read_request(&stream);
+        send.send(request).unwrap();
+        let body = format!("{}data: [DONE]\n\n", sse_event("press ctrl+t\n"));
+        let split = 23;
+        let headers = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = stream.write_all(headers.as_bytes());
+        let _ = stream.write_all(&body.as_bytes()[..split]);
+        let _ = stream.flush();
+        thread::sleep(Duration::from_millis(75));
+        let _ = stream.write_all(&body.as_bytes()[split..]);
+    });
+    let mut planner = LlamaServerPlanner::with_timeout(
+        &format!("http://{address}"),
+        "test-model",
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    let cancel = PlannerCancellation::new();
+    let mut chunks = Vec::new();
+    let result = planner
+        .plan_stream("open a new tab", &cancel, &mut |chunk| {
+            chunks.push(chunk.to_string());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(result, "press ctrl+t\n");
+    assert_eq!(chunks, ["press ctrl+t\n"]);
+    requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    handle.join().unwrap();
+}
+
+#[test]
+fn json_response_is_accepted_without_a_second_request() {
+    let (url, requests, handle) = fake_server(reply("press ctrl+t\n"), Duration::ZERO);
+    let mut planner = LlamaServerPlanner::new(&url, "test-model").unwrap();
+    let cancel = PlannerCancellation::new();
+    let mut chunks = Vec::new();
+    let result = planner
+        .plan_stream("open a new tab", &cancel, &mut |chunk| {
+            chunks.push(chunk.to_string());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(result, "press ctrl+t\n");
+    assert_eq!(chunks, ["press ctrl+t\n"]);
+    let request = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(request_json(&request)["stream"], true);
+    assert!(requests.recv_timeout(Duration::from_millis(50)).is_err());
+    handle.join().unwrap();
+}
+
+#[test]
+fn http_fallback_uses_nonstreaming_request_with_identical_prompt() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (send, requests) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        for index in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_request(&stream);
+            send.send(request).unwrap();
+            if index == 0 {
+                let _ = stream.write_all(
+                    b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            } else {
+                let body = reply("press ctrl+t\n");
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        }
+    });
+    let mut planner = LlamaServerPlanner::new(&format!("http://{address}"), "test-model").unwrap();
+    let cancel = PlannerCancellation::new();
+    let mut chunks = Vec::new();
+    let result = planner
+        .plan_stream("open a new tab", &cancel, &mut |chunk| {
+            chunks.push(chunk.to_string());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(result, "press ctrl+t\n");
+    assert_eq!(chunks, ["press ctrl+t\n"]);
+    let first = request_json(&requests.recv_timeout(Duration::from_secs(2)).unwrap());
+    let second = request_json(&requests.recv_timeout(Duration::from_secs(2)).unwrap());
+    assert_eq!(first["stream"], true);
+    assert_eq!(second["stream"], false);
+    assert_eq!(first["cache_prompt"], true);
+    assert_eq!(second["cache_prompt"], true);
+    assert_eq!(first["messages"][0]["content"], SYSTEM_PROMPT);
+    assert_eq!(second["messages"][0]["content"], SYSTEM_PROMPT);
+    handle.join().unwrap();
+}
+
+#[test]
+fn malformed_sse_is_an_error() {
+    let (url, requests, handle) = fake_server_with_content_type(
+        "data: not-json\n\n".into(),
+        "text/event-stream",
+        Duration::ZERO,
+    );
+    let mut planner = LlamaServerPlanner::new(&url, "test-model").unwrap();
+    let error = planner
+        .plan_stream("open a new tab", &PlannerCancellation::new(), &mut |_| {
+            Ok(())
+        })
+        .unwrap_err();
+    assert!(error.contains("malformed SSE"), "{error}");
+    requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    handle.join().unwrap();
+}
+
+#[test]
+fn stream_timeout_is_an_error() {
+    let body = format!("{}data: [DONE]\n\n", sse_event("press ctrl+t\n"));
+    let (url, requests, handle) =
+        fake_server_with_content_type(body, "text/event-stream", Duration::from_millis(250));
+    let mut planner =
+        LlamaServerPlanner::with_timeout(&url, "test-model", Duration::from_millis(30)).unwrap();
+    let error = planner
+        .plan_stream("open a new tab", &PlannerCancellation::new(), &mut |_| {
+            Ok(())
+        })
+        .unwrap_err();
+    assert!(error.contains("timed out"), "{error}");
+    requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    handle.join().unwrap();
+}
+
+#[test]
+fn cancel_mid_stream_drops_late_chunks() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (send, requests) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let request = read_request(&stream);
+        send.send(request).unwrap();
+        let first = sse_event("press ctrl+t\n");
+        let second = format!("{}data: [DONE]\n\n", sse_event("press ctrl+l\n"));
+        let headers = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            first.len() + second.len()
+        );
+        let _ = stream.write_all(headers.as_bytes());
+        let _ = stream.write_all(first.as_bytes());
+        let _ = stream.flush();
+        thread::sleep(Duration::from_millis(250));
+        let _ = stream.write_all(second.as_bytes());
+    });
+    let mut planner = LlamaServerPlanner::new(&format!("http://{address}"), "test-model").unwrap();
+    let cancel = PlannerCancellation::new();
+    let mut chunks = Vec::new();
+    let error = planner
+        .plan_stream("open a new tab", &cancel, &mut |chunk| {
+            chunks.push(chunk.to_string());
+            cancel.cancel();
+            Ok(())
+        })
+        .unwrap_err();
+    assert!(error.contains("cancelled"), "{error}");
+    assert_eq!(chunks, ["press ctrl+t\n"]);
+    requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    handle.join().unwrap();
+}
+
+#[test]
+fn external_cancel_interrupts_a_blocked_sse_read() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (send, requests) = mpsc::channel();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let request = read_request(&stream);
+        send.send(request).unwrap();
+        let first = sse_event("press ctrl+t\n");
+        let second = format!("{}data: [DONE]\n\n", sse_event("press ctrl+l\n"));
+        let headers = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            first.len() + second.len()
+        );
+        let _ = stream.write_all(headers.as_bytes());
+        let _ = stream.write_all(first.as_bytes());
+        let _ = stream.flush();
+        thread::sleep(Duration::from_millis(500));
+        let _ = stream.write_all(second.as_bytes());
+    });
+    let mut planner = LlamaServerPlanner::new(&format!("http://{address}"), "test-model").unwrap();
+    let cancel = PlannerCancellation::new();
+    let worker_cancel = cancel.clone();
+    let (first_chunk, first_received) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        planner.plan_stream("open a new tab", &worker_cancel, &mut |chunk| {
+            first_chunk.send(chunk.to_string()).unwrap();
+            Ok(())
+        })
+    });
+    assert_eq!(
+        first_received.recv_timeout(Duration::from_secs(2)).unwrap(),
+        "press ctrl+t\n"
+    );
+    let started = Instant::now();
+    cancel.cancel();
+    let error = worker.join().unwrap().unwrap_err();
+    assert!(error.contains("cancelled"), "{error}");
+    assert!(started.elapsed() < Duration::from_millis(400));
+    assert!(first_received
+        .recv_timeout(Duration::from_millis(50))
+        .is_err());
+    requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    server.join().unwrap();
 }
 
 #[test]

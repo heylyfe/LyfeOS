@@ -1,6 +1,6 @@
 use desktop_agent::session::{Session, SessionHandle};
 use desktop_agent::vision::VisionResolver;
-use desktop_agent::{Brain, EchoSettings, LinesPlanner, PlanContext, Planner};
+use desktop_agent::{Brain, EchoSettings, LinesPlanner, LlamaServerPlanner, PlanContext, Planner};
 use freefall_client_core::fakes::{self, FakeConfirmer, FakeHandles};
 use freefall_client_core::overlay::{Ink, Overlay};
 use freefall_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
@@ -12,8 +12,11 @@ use jarvis_pill::{EchoEvent, EchoMode};
 use serde_json::json;
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -80,6 +83,92 @@ impl VisionResolver for StaticVision {
 }
 
 type Release = Arc<(Mutex<bool>, Condvar)>;
+
+fn sse_event(content: &str) -> String {
+    format!(
+        "data: {}\n\n",
+        json!({"choices": [{"delta": {"content": content}}]})
+    )
+}
+
+fn read_http_request(stream: &TcpStream) -> String {
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut head = String::new();
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(!line.is_empty(), "connection ended before headers");
+        let done = line == "\r\n";
+        head.push_str(&line);
+        if done {
+            break;
+        }
+        assert!(head.len() < 64 * 1024, "headers too large");
+    }
+    let content_length = head
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    let mut body = vec![0; content_length];
+    reader.read_exact(&mut body).unwrap();
+    format!("{head}{}", String::from_utf8_lossy(&body))
+}
+
+fn fake_sse_server(
+    chunks: Vec<String>,
+    pause_before: Option<(usize, Release)>,
+) -> (String, Receiver<String>, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (send, requests) = mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let request = read_http_request(&stream);
+        send.send(request).unwrap();
+        let body = chunks.concat();
+        let headers = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        if stream.write_all(headers.as_bytes()).is_err() {
+            return;
+        }
+        for (index, chunk) in chunks.iter().enumerate() {
+            if pause_before
+                .as_ref()
+                .is_some_and(|(pause, _)| *pause == index)
+            {
+                let (lock, changed) = &*pause_before.as_ref().unwrap().1;
+                let mut released = lock.lock().unwrap();
+                while !*released {
+                    let (next, timeout) = changed
+                        .wait_timeout(released, Duration::from_secs(4))
+                        .unwrap();
+                    released = next;
+                    if timeout.timed_out() {
+                        break;
+                    }
+                }
+            }
+            if stream.write_all(chunk.as_bytes()).is_err() {
+                break;
+            }
+            let _ = stream.flush();
+        }
+    });
+    (format!("http://{address}"), requests, handle)
+}
+
+fn release(gate: &Release) {
+    let (lock, changed) = &**gate;
+    *lock.lock().unwrap() = true;
+    changed.notify_all();
+}
 
 #[derive(Default, Clone)]
 struct RecordingOverlay {
@@ -297,6 +386,29 @@ fn run_task(harness: &mut Harness, text: &str, states: &[&str]) -> Vec<BrainEven
     harness.client().capture_once().unwrap();
     harness.client().send_text(text).unwrap();
     wait_for_state(harness, states)
+}
+
+fn wait_for_posted(harness: &mut Harness) {
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < deadline {
+        if !harness.handles.posted.borrow().is_empty() {
+            return;
+        }
+        let _ = harness.client().pump(Duration::from_millis(20)).unwrap();
+        harness.client().capture_once().unwrap();
+    }
+    panic!("task did not post input: {:?}", harness.client().log);
+}
+
+fn posted_text(harness: &Harness) -> String {
+    harness
+        .handles
+        .posted
+        .borrow()
+        .iter()
+        .map(|(_, event)| event.to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[test]
@@ -650,6 +762,186 @@ fn cancel_interrupts_a_blocked_planner_and_ignores_its_late_reply() {
     changed.notify_all();
     std::thread::sleep(Duration::from_millis(100));
     assert!(harness.handles.posted.borrow().is_empty());
+    harness.close();
+}
+
+#[test]
+fn streamed_first_line_executes_before_the_reply_finishes() {
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let chunks = vec![
+        sse_event("press ctrl+t\n"),
+        format!("{}data: [DONE]\n\n", sse_event("done \"finished\"\n")),
+    ];
+    let (url, _requests, server) = fake_sse_server(chunks, Some((1, gate.clone())));
+    let planner = LlamaServerPlanner::new(&url, "test-model").unwrap();
+    let mut harness =
+        Harness::start(Mode::Background, Box::new(planner), EchoSettings::default()).unwrap();
+    harness.client().capture_once().unwrap();
+    harness.client().send_text("open a tab").unwrap();
+    wait_for_posted(&mut harness);
+    assert!(posted_text(&harness).contains("key_down t"));
+    assert!(!*gate.0.lock().unwrap());
+    release(&gate);
+    wait_for_state(&mut harness, &["done"]);
+    server.join().unwrap();
+    harness.close();
+}
+
+#[test]
+fn streamed_split_line_is_parsed_as_one_command() {
+    let chunks = vec![
+        sse_event("press ctrl+"),
+        sse_event("t\n"),
+        sse_event("done \"split\"\n"),
+        "data: [DONE]\n\n".into(),
+    ];
+    let (url, _requests, server) = fake_sse_server(chunks, None);
+    let planner = LlamaServerPlanner::new(&url, "test-model").unwrap();
+    let mut harness =
+        Harness::start(Mode::Background, Box::new(planner), EchoSettings::default()).unwrap();
+    run_task(&mut harness, "open a tab", &["done"]);
+    assert!(posted_text(&harness).contains("key_down t"));
+    server.join().unwrap();
+    harness.close();
+}
+
+#[test]
+fn streamed_deny_stops_later_lines() {
+    let chunks = vec![
+        sse_event("press ctrl+t\n"),
+        sse_event("type \"format c:\"\n"),
+        sse_event("press ctrl+l\n"),
+        "data: [DONE]\n\n".into(),
+    ];
+    let (url, _requests, server) = fake_sse_server(chunks, None);
+    let planner = LlamaServerPlanner::new(&url, "test-model").unwrap();
+    let mut harness =
+        Harness::start(Mode::Background, Box::new(planner), EchoSettings::default()).unwrap();
+    run_task(&mut harness, "do something", &["done"]);
+    let posted = posted_text(&harness);
+    assert!(posted.contains("key_down t"), "{posted}");
+    assert!(!posted.contains("key_down l"), "{posted}");
+    assert!(harness
+        .client()
+        .said
+        .iter()
+        .any(|text| text.contains("Blocked:")));
+    server.join().unwrap();
+    harness.close();
+}
+
+#[test]
+fn streamed_confirm_waits_and_denial_drops_late_lines() {
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let chunks = vec![
+        sse_event("press alt+f4\n"),
+        format!(
+            "{}{}data: [DONE]\n\n",
+            sse_event("press ctrl+t\n"),
+            sse_event("done \"late\"\n")
+        ),
+    ];
+    let (url, _requests, server) = fake_sse_server(chunks, Some((1, gate.clone())));
+    let planner = LlamaServerPlanner::new(&url, "test-model").unwrap();
+    let mut harness =
+        Harness::start(Mode::Background, Box::new(planner), EchoSettings::default()).unwrap();
+    harness
+        .client()
+        .set_confirmer(Box::new(FakeConfirmer::default()));
+    harness.client().capture_once().unwrap();
+    harness.client().send_text("close this").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while harness.client().pending_confirms().is_empty() && Instant::now() < deadline {
+        let _ = harness.client().pump(Duration::from_millis(20)).unwrap();
+    }
+    let pending = harness.client().pending_confirms();
+    assert_eq!(pending.len(), 1);
+    assert!(harness.handles.posted.borrow().is_empty());
+    release(&gate);
+    std::thread::sleep(Duration::from_millis(100));
+    for _ in 0..4 {
+        let _ = harness.client().pump(Duration::from_millis(20)).unwrap();
+    }
+    assert!(harness.handles.posted.borrow().is_empty());
+    harness
+        .client()
+        .answer_confirm(&pending[0], false, "test")
+        .unwrap();
+    wait_for_state(&mut harness, &["done"]);
+    assert!(harness.handles.posted.borrow().is_empty());
+    server.join().unwrap();
+    harness.close();
+}
+
+#[test]
+fn stop_then_new_input_reclaims_the_streaming_planner() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let server_gate = gate.clone();
+    let (send, _requests) = mpsc::channel();
+    let server = std::thread::spawn(move || {
+        for index in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_http_request(&stream);
+            send.send(request).unwrap();
+            let chunks = if index == 0 {
+                vec![
+                    sse_event("press ctrl+t\n"),
+                    format!("{}data: [DONE]\n\n", sse_event("press ctrl+l\n")),
+                ]
+            } else {
+                vec![sse_event("done \"new task\"\n"), "data: [DONE]\n\n".into()]
+            };
+            let body = chunks.concat();
+            let headers = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            if stream.write_all(headers.as_bytes()).is_err() {
+                continue;
+            }
+            for (chunk_index, chunk) in chunks.iter().enumerate() {
+                if index == 0 && chunk_index == 1 {
+                    let (lock, changed) = &*server_gate;
+                    let mut released = lock.lock().unwrap();
+                    while !*released {
+                        let (next, timeout) = changed
+                            .wait_timeout(released, Duration::from_secs(4))
+                            .unwrap();
+                        released = next;
+                        if timeout.timed_out() {
+                            break;
+                        }
+                    }
+                }
+                if stream.write_all(chunk.as_bytes()).is_err() {
+                    break;
+                }
+                let _ = stream.flush();
+            }
+        }
+    });
+    let planner = LlamaServerPlanner::new(&format!("http://{address}"), "test-model").unwrap();
+    let mut harness =
+        Harness::start(Mode::Background, Box::new(planner), EchoSettings::default()).unwrap();
+    harness.client().capture_once().unwrap();
+    harness.client().send_text("first task").unwrap();
+    wait_for_posted(&mut harness);
+    harness.client().dismiss_task(&json!(1)).unwrap();
+    wait_for_state(&mut harness, &["stopped"]);
+    harness.client().send_text("second task").unwrap();
+    release(&gate);
+    wait_for_state(&mut harness, &["done"]);
+    let posted = posted_text(&harness);
+    assert!(posted.contains("key_down t"), "{posted}");
+    assert!(!posted.contains("key_down l"), "{posted}");
+    assert!(!harness
+        .client()
+        .said
+        .iter()
+        .any(|text| text.contains("late")));
+    server.join().unwrap();
     harness.close();
 }
 
