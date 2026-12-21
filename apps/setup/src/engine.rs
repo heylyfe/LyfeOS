@@ -135,7 +135,7 @@ impl<H: Host, R: Releases> Setup<H, R> {
             .collect())
     }
 
-    fn committed(&self) -> Result<BTreeMap<String, Journal>, SetupError> {
+    pub(crate) fn committed(&self) -> Result<BTreeMap<String, Journal>, SetupError> {
         let journals = self.journals()?;
         let pending: Vec<String> = journals
             .iter()
@@ -148,7 +148,11 @@ impl<H: Host, R: Releases> Setup<H, R> {
         Ok(journals)
     }
 
-    fn release(&self, bundle: &Path, id: &str) -> Result<(Vec<u8>, ReleaseInfo), SetupError> {
+    pub(crate) fn release(
+        &self,
+        bundle: &Path,
+        id: &str,
+    ) -> Result<(Vec<u8>, ReleaseInfo), SetupError> {
         self.release_at(&bundle.join(id).join("release.json"), id)
     }
 

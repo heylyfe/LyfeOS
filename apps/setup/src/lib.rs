@@ -16,6 +16,7 @@ mod plan;
 mod releases;
 #[cfg(windows)]
 mod system;
+mod update;
 
 pub use catalogue::{Catalogue, Component, Feature, FeatureKind, CATALOGUE_FORMAT, CORE};
 pub use check::Finding;
@@ -26,3 +27,4 @@ pub use plan::{human_size, Action, Op, Paths, Plan, Source, Unit};
 pub use releases::{ReleaseFileInfo, ReleaseInfo, Releases, UpdaterReleases};
 #[cfg(windows)]
 pub use system::SystemHost;
+pub use update::UpdateRow;
