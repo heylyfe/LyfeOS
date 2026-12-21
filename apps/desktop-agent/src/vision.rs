@@ -109,30 +109,39 @@ impl VisionResolver for LlamaVisionResolver {
     }
 }
 
-pub fn resolve_named_clicks(
-    reply: &str,
-    context: &PlanContext,
-    mut vision: Option<&mut dyn VisionResolver>,
-) -> Result<String, String> {
-    let mut resolved = Vec::new();
-    let mut named = 0;
-    for line in reply.split('\n') {
+pub(crate) struct NamedClickResolver<'context, 'vision, 'object> {
+    context: &'context PlanContext,
+    vision: Option<&'vision mut (dyn VisionResolver + 'object)>,
+    named: usize,
+}
+
+impl<'context, 'vision, 'object> NamedClickResolver<'context, 'vision, 'object> {
+    pub(crate) fn new(
+        context: &'context PlanContext,
+        vision: Option<&'vision mut (dyn VisionResolver + 'object)>,
+    ) -> Self {
+        Self {
+            context,
+            vision,
+            named: 0,
+        }
+    }
+
+    pub(crate) fn resolve_line(&mut self, line: &str) -> Result<String, String> {
         let Some(target) = parse_named_click(line)? else {
-            resolved.push(line.to_string());
-            continue;
+            return Ok(line.to_string());
         };
-        named += 1;
-        if named > MAX_NAMED_CLICKS {
+        self.named += 1;
+        if self.named > MAX_NAMED_CLICKS {
             return Err(format!(
                 "at most {MAX_NAMED_CLICKS} named clicks are allowed per reply"
             ));
         }
-        if let Some(element) = unique_uia_element(context, &target) {
-            resolved.push(format!("press #{element}"));
-            continue;
+        if let Some(element) = unique_uia_element(self.context, &target) {
+            return Ok(format!("press #{element}"));
         }
-        let point = match vision.as_mut() {
-            Some(resolver) => resolver.locate(&target, context)?,
+        let point = match self.vision.as_mut() {
+            Some(resolver) => resolver.locate(&target, self.context)?,
             None => None,
         };
         let Some((x, y)) = point else {
@@ -140,7 +149,19 @@ pub fn resolve_named_clicks(
                 "could not resolve {target:?} through UI Automation or the configured local vision fallback"
             ));
         };
-        resolved.push(format!("click {x} {y}"));
+        Ok(format!("click {x} {y}"))
+    }
+}
+
+pub fn resolve_named_clicks<'context, 'vision, 'object>(
+    reply: &str,
+    context: &'context PlanContext,
+    vision: Option<&'vision mut (dyn VisionResolver + 'object)>,
+) -> Result<String, String> {
+    let mut resolver = NamedClickResolver::new(context, vision);
+    let mut resolved = Vec::new();
+    for line in reply.split('\n') {
+        resolved.push(resolver.resolve_line(line)?);
     }
     Ok(resolved.join("\n"))
 }
