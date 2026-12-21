@@ -67,7 +67,7 @@ cargo test --locked --features native-audio -- --test-threads=1
 
 Expected: the same **19 passed** on Windows. These tests still use fake audio, fake launchers, and fake hotkeys; this command does not test a physical microphone, real app launch, or global registration. Windows crash recovery is not verified by the Unix-only process fixtures.
 
-Optional shared-settings check from `apps\settings`: `cargo test --locked -- --test-threads=1` should report **35 passed** (10 provider + 4 Screenshot + 21 store/persistence).
+Optional shared-settings check from `apps\settings`: `cargo test --locked -- --test-threads=1` should report **37 passed** (2 unit + 10 provider + 4 Screenshot + 21 store/persistence).
 
 ### 2. Create isolated Settings and game-allowlist files
 
