@@ -3,6 +3,7 @@
 //! library (docs/setup/DESIGN.md); this is the plain-language front end.
 #![cfg_attr(not(windows), allow(dead_code))]
 
+mod bloom;
 mod welcome;
 
 use setup::{
@@ -684,8 +685,8 @@ fn console_look(plain: bool) -> (welcome::Look, Box<dyn FnOnce()>) {
     use std::io::IsTerminal;
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::Console::{
-        GetConsoleMode, GetStdHandle, SetConsoleMode, CONSOLE_MODE,
-        ENABLE_VIRTUAL_TERMINAL_PROCESSING, STD_OUTPUT_HANDLE,
+        GetConsoleMode, GetConsoleScreenBufferInfo, GetStdHandle, SetConsoleMode, CONSOLE_MODE,
+        CONSOLE_SCREEN_BUFFER_INFO, ENABLE_VIRTUAL_TERMINAL_PROCESSING, STD_OUTPUT_HANDLE,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
@@ -711,6 +712,7 @@ fn console_look(plain: bool) -> (welcome::Look, Box<dyn FnOnce()>) {
                     welcome::Look {
                         motion: false,
                         ansi: false,
+                        size: (0, 0),
                     },
                     Box::new(|| ()) as Box<dyn FnOnce()>,
                 );
@@ -722,9 +724,23 @@ fn console_look(plain: bool) -> (welcome::Look, Box<dyn FnOnce()>) {
                         .inspect(|()| before = Some((out, mode)))
                         .is_ok())
         };
+    // The visible window, so the rose can use all of it.
+    let size = unsafe {
+        let mut info = CONSOLE_SCREEN_BUFFER_INFO::default();
+        GetStdHandle(STD_OUTPUT_HANDLE)
+            .and_then(|out| GetConsoleScreenBufferInfo(out, &mut info))
+            .map_or((0, 0), |()| {
+                let w = info.srWindow;
+                (
+                    (w.Right - w.Left + 1).max(0) as usize,
+                    (w.Bottom - w.Top + 1).max(0) as usize,
+                )
+            })
+    };
     let look = welcome::Look {
         motion: animations && !plain,
         ansi,
+        size,
     };
     let restore: Box<dyn FnOnce()> = Box::new(move || {
         if let Some((out, mode)) = before {
