@@ -70,6 +70,7 @@ pub struct FakeBackend {
     pub pauses: usize,
     pub seeks: Vec<f64>,
     pub volumes: Vec<f64>,
+    pub rates: Vec<f64>,
     pub muted: Vec<bool>,
 }
 
@@ -85,6 +86,19 @@ impl MediaBackend for FakeBackend {
             volume: 1.0,
             ..PlaybackSnapshot::default()
         };
+        Ok(())
+    }
+
+    fn open_with_settings(
+        &mut self,
+        path: &Path,
+        kind: MediaKind,
+        volume: f64,
+        rate: f64,
+    ) -> Result<(), BackendError> {
+        self.open(path, kind)?;
+        self.snapshot.volume = volume;
+        self.snapshot.rate = rate;
         Ok(())
     }
 
@@ -120,6 +134,12 @@ impl MediaBackend for FakeBackend {
     fn set_muted(&mut self, muted: bool) -> Result<(), BackendError> {
         self.muted.push(muted);
         self.snapshot.muted = muted;
+        Ok(())
+    }
+
+    fn set_rate(&mut self, rate: f64) -> Result<(), BackendError> {
+        self.rates.push(rate);
+        self.snapshot.rate = rate;
         Ok(())
     }
 

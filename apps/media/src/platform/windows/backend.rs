@@ -178,16 +178,38 @@ impl WindowsMediaBackend {
 
 impl MediaBackend for WindowsMediaBackend {
     fn open(&mut self, path: &Path, kind: MediaKind) -> Result<(), BackendError> {
+        self.open_with_settings(path, kind, 1.0, 1.0)
+    }
+
+    fn open_with_settings(
+        &mut self,
+        path: &Path,
+        kind: MediaKind,
+        volume: f64,
+        rate: f64,
+    ) -> Result<(), BackendError> {
         if kind == MediaKind::Image {
             return Ok(());
         }
         let (engine, notify) = self.create_engine(path)?;
+        let configuration = (|| -> Result<(), BackendError> {
+            unsafe { engine.SetVolume(volume) }
+                .map_err(|error| map_error("applying the saved volume", error))?;
+            unsafe { engine.SetPlaybackRate(rate) }
+                .map_err(|error| map_error("applying the saved playback speed", error))?;
+            Ok(())
+        })();
+        if let Err(error) = configuration {
+            let _ = unsafe { engine.Shutdown() };
+            return Err(error);
+        }
         self.shutdown();
         self.engine = Some(engine);
         self.notify = Some(notify);
         self.snapshot = PlaybackSnapshot {
             status: PlaybackStatus::Loading,
-            volume: 1.0,
+            volume,
+            rate,
             message: Some("Loading local media; playback starts only on request.".to_string()),
             ..PlaybackSnapshot::default()
         };
@@ -251,6 +273,16 @@ impl MediaBackend for WindowsMediaBackend {
         Ok(())
     }
 
+    fn set_rate(&mut self, rate: f64) -> Result<(), BackendError> {
+        if !rate.is_finite() || !(0.5..=2.0).contains(&rate) {
+            return Err(BackendError::new("playback speed must be within 0.5x–2x"));
+        }
+        unsafe { self.engine()?.SetPlaybackRate(rate) }
+            .map_err(|error| map_error("changing playback speed", error))?;
+        self.snapshot.rate = rate;
+        Ok(())
+    }
+
     fn snapshot(&self) -> PlaybackSnapshot {
         let mut snapshot = self.snapshot.clone();
         let Some(engine) = &self.engine else {
@@ -269,6 +301,10 @@ impl MediaBackend for WindowsMediaBackend {
                 snapshot.volume = volume.clamp(0.0, 1.0);
             }
             snapshot.muted = engine.GetMuted().as_bool();
+            let rate = engine.GetPlaybackRate();
+            if rate.is_finite() && rate > 0.0 {
+                snapshot.rate = rate;
+            }
             if engine.IsEnded().as_bool() {
                 snapshot.status = PlaybackStatus::Ended;
             }
