@@ -355,7 +355,10 @@ fn real_cpu_three_turn_memory_recall() -> Result<()> {
     }
 
     let cancel = CancelToken::new();
-    let entry = core.remember("My favorite color is teal", &cancel)?;
+    // Since PR #81, memory writes are proposed and need an explicit confirm.
+    let pending = core.remember("My favorite color is teal", &cancel)?;
+    core.confirm(pending.id(), &cancel)?;
+    let entry = core.memory().expect("memory store").entries()[0].clone();
     assert_eq!(entry.id, 1);
     println!("memory_turn=1 operation=remember response={:?}", entry.text);
 
