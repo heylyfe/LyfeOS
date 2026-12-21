@@ -11,7 +11,7 @@ Preparation (once, from the PR branch):
 cd LyfeOS\apps\notepad
 cargo build --release --locked
 # the binary is at ..\..\target\release\notepad.exe (or apps\notepad\target\release\notepad.exe)
-cargo test --release --locked        # optional: run the 164 tests on Windows too
+cargo test --release --locked        # optional: run the 175 tests on Windows too
 cd ..\clipboard
 cargo build --release --locked
 cd ..\notepad
@@ -22,12 +22,19 @@ Set a shortcut for the tests below:
 ```powershell
 $NP = (Resolve-Path ".\target\release\notepad.exe").Path
 $CLIP = (Resolve-Path "..\clipboard\target\release\clipboard.exe").Path
+$settings = "$env:LOCALAPPDATA\LyfeOS\Settings\config.json"
+$settingsBackup = Join-Path $env:TEMP "LyfeOS-Settings-before-Notepad-test.json"
+$settingsExisted = Test-Path $settings
+if ($settingsExisted) { Copy-Item $settings $settingsBackup -Force }
 ```
 
-All app state lives in `$env:APPDATA\LyfeOS\Notepad`. To reset everything
-between tests: close Notepad, then `Remove-Item -Recurse -Force "$env:APPDATA\LyfeOS\Notepad"`.
-Nothing else on the system is touched; there is no registry entry, no
-default-app change, no service.
+Notepad session, autosave, vault cache and recent history live in
+`$env:APPDATA\LyfeOS\Notepad`. To reset those between tests: close Notepad,
+then `Remove-Item -Recurse -Force "$env:APPDATA\LyfeOS\Notepad"`.
+Settings live separately in the **shared** `$settings` file and include
+`appearance.theme`, which can affect other LyfeOS apps. Do not delete that
+file; restore `$settingsBackup` during rollback. Nothing else on the system is
+touched; there are no registry writes, default-app change or service.
 
 ---
 
@@ -162,7 +169,8 @@ second conflict copy gets a `-2` suffix; nothing is ever overwritten.
 & $NP "$env:USERPROFILE\Desktop\big.txt"   # from Test 1
 # drag a .txt file from Explorer onto the window: it opens as a new tab
 # Ctrl+Tab cycles tabs; Ctrl+S saves the active tab (atomic)
-# status bar shows: title | encoding | line endings | line, col | language | [modified]
+# status bar shows: title | encoding | line endings | line, col | language | wrap | zoom | [modified]
+# Ctrl+, / Ctrl+R / Ctrl+Shift+P / Ctrl+O are exercised in Tests 11–13 below
 ```
 
 Expected: window appears with solid (non-transparent) surfaces, readable
@@ -279,14 +287,99 @@ Expected: the external edit is indexed and searchable and is not clobbered.
 
 ---
 
-## Rollback
+## Test 11 — Tabbed settings and shared persistence
 
-Close Notepad, then:
+1. Run `& $NP "$env:USERPROFILE\Desktop\big.txt"` and press **Ctrl+,**.
+   Expected: a Settings window with **Font**, **Wrap**, **Theme** and **Syntax
+   colours** tabs. Defaults are Consolas 14, wrap off/100 columns, System and
+   Match theme.
+2. On Font choose `Cascadia Mono` and size `18`. On Wrap enable wrap and enter
+   `42`. On Theme choose `Dark`. On Syntax colours choose `Light`; confirm the
+   keyword/string/comment previews change to the light token colours. Click
+   **OK**.
+3. Expected: the editor font and solid colours change and the status bar says
+   `wrap on`. Existing/new core tabs receive the 42-column default; the basic
+   Win32 Edit control wraps at the window edge, not at an exact 42-column
+   pixel width. It is also still single-colour; do not expect per-span syntax
+   rendering yet.
+4. Close and relaunch Notepad. Expected: the values persist and wrap defaults
+   apply to restored and newly created core tabs. Inspect the shared file:
 
 ```powershell
-Remove-Item -Recurse -Force "$env:APPDATA\LyfeOS\Notepad"   # session, autosave, vault index cache
+Get-Content $settings | Select-String 'notepad\.|appearance\.theme'
+```
+
+5. Record `$before = (Get-FileHash $settings).Hash`. Press **Ctrl+,**, enter
+   font size `7`, and click **OK**. Expected: a validation error and no write.
+   Cancel, then compare `(Get-FileHash $settings).Hash` with `$before`.
+6. Check keyboard tab navigation, Narrator names/values, 125%/150% DPI and a
+   Windows light/dark theme change. **The dialog, theme registry read and all
+   visual behavior are unverified until this physical test runs.**
+
+## Test 12 — Open Recent and relative paths
+
+```powershell
+$recentA = "$env:USERPROFILE\Desktop\recent-a.txt"
+$recentB = "$env:USERPROFILE\Desktop\recent-b.txt"
+Set-Content $recentA "alpha"
+Set-Content $recentB "beta"
+& $NP $recentA
+```
+
+1. Drag `recent-b.txt` onto the window, then press **Ctrl+R**. Expected: the
+   Open recent palette lists `recent-b.txt` before `recent-a.txt`.
+2. Type `recent-b`, press **Enter**. Expected: `recent-b.txt` opens and moves to
+   the front. Press **Ctrl+R** again and open `recent-a.txt`; it moves to the
+   front. Up/Down changes the selection and **Escape** closes without opening.
+3. Close Notepad. From the Desktop run `& $NP .\recent-a.txt`, then **Ctrl+R**.
+   Expected: the entry is the absolute path, not a relative path that later
+   breaks when the working directory changes.
+4. Inspect `$env:APPDATA\LyfeOS\Notepad\recent.json`: version 1, absolute paths,
+   no duplicates, at most 20 entries. Core tests cover the cap, MRU
+   deduplication, corrupt JSON and atomic-write failure injection.
+
+## Test 13 — Editor and vault command palette
+
+1. Press **Ctrl+Shift+P**, type `wrap`, and press **Enter**. Expected: the
+   active tab toggles wrap and the status bar changes. Repeat for `zoom in`
+   and `zoom out`; the status percentage changes.
+2. Open the palette and run **Settings…**, **Open recent…**, **New tab** and
+   **Save active tab**. Settings opens Test 11's dialog; Open recent changes
+   to recent mode; New tab creates an untitled tab; Save either saves or shows
+   an explicit unnamed-tab error. Undo/Redo can only be smoke-tested for
+   no-history behavior in this read-only shell; their real edit execution is
+   covered by the Linux core tests.
+3. Run **Open default vault** and **Rebuild vault index**. Expected: the status
+   bar shows the open/rebuild notice and no file outside the cache is changed.
+   Run **Open today's daily note** and confirm `Daily/YYYY-MM-DD.md` opens
+   without overwriting an existing note.
+4. Press **Ctrl+O**. Expected: Vault quick switch opens directly and includes
+   disposable `Inbox/` notes from Test 10. Type a title, use Up/Down and Enter;
+   the note opens. Escape closes the palette.
+5. Press **Ctrl+Shift+P**, run **Search vault full text…**, type a unique word
+   from a disposable note, and press **Enter**. Expected: the matching note
+   opens. Run **Show vault graph** (or Ctrl+G) and confirm Test 8 still works.
+6. Check Narrator focus/announcements and keyboard routing at 125%/150% DPI.
+   **No palette window, shortcut or command has run on Windows.**
+
+---
+
+## Rollback
+
+Close Notepad and every other LyfeOS app, then:
+
+```powershell
+Remove-Item -Recurse -Force "$env:APPDATA\LyfeOS\Notepad"   # session, autosave, vault cache, recent history
+if ($settingsExisted) {
+    New-Item -ItemType Directory -Force (Split-Path $settings) | Out-Null
+    Copy-Item $settingsBackup $settings -Force             # restore all shared values
+} elseif (Test-Path $settings) {
+    Write-Warning "Settings did not exist before the test. Review $settings and remove only values created for this test; do not delete other apps' settings."
+}
 Remove-Item -Recurse -Force "$env:USERPROFILE\Documents\LyfeOS Notes"  # only if you created it for testing
 ```
 
 The vault folder contains only plain Markdown and attachment files you created;
-the app never deletes anything there itself. Uninstall = delete the folder + the binary.
+the app never deletes anything there itself. Uninstall = delete the Notepad
+data folder + the binary, and restore or clean the shared Settings values as
+above.

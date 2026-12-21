@@ -123,16 +123,22 @@ struct GraphState {
     app: *mut App,
     owner: HWND,
     layout: GraphLayout,
+    theme_name: &'static str,
 }
 
-pub(super) unsafe fn show(owner: HWND, instance: HINSTANCE, app: *mut App) -> Result<(), String> {
+pub(super) unsafe fn show(
+    owner: HWND,
+    instance: HINSTANCE,
+    app: *mut App,
+    theme_name: &'static str,
+) -> Result<(), String> {
     let graph = (*app)
         .vault
         .as_ref()
         .ok_or_else(|| "no vault is open".to_string())?
         .graph();
     let layout = layout_graph(&graph, 800.0, 600.0);
-    let theme = Theme::dark();
+    let theme = Theme::by_name(theme_name);
     let background = CreateSolidBrush(super::colorref(theme.background()));
     let class_name = super::wide("LyfeOSNotepadGraphWindow");
     let mut class: WNDCLASSW = std::mem::zeroed();
@@ -162,7 +168,12 @@ pub(super) unsafe fn show(owner: HWND, instance: HINSTANCE, app: *mut App) -> Re
     if hwnd.is_null() {
         return Err(format!("CreateWindowExW failed: {}", GetLastError()));
     }
-    let state = Box::new(GraphState { app, owner, layout });
+    let state = Box::new(GraphState {
+        app,
+        owner,
+        layout,
+        theme_name,
+    });
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
     resize(hwnd);
     ShowWindow(hwnd, SW_SHOW);
@@ -204,7 +215,7 @@ unsafe fn paint(hwnd: HWND) {
     if dc.is_null() {
         return;
     }
-    let theme = Theme::dark();
+    let theme = Theme::by_name(state.theme_name);
     let mut client: RECT = std::mem::zeroed();
     GetClientRect(hwnd, &mut client);
     let background = CreateSolidBrush(super::colorref(theme.background()));

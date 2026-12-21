@@ -10,6 +10,7 @@ use crate::encoding::{self, EncodeError, Encoding, LineEnding, LineEndingCounts}
 use crate::find::{self, FindError, FindOptions, Match};
 use crate::fs::FsBackend;
 use crate::highlight::{highlight_colored, ColoredSpan, Highlighter};
+use crate::recent::RecentStore;
 use crate::session::{self, AutosaveKind, SessionFile, SessionTab};
 use crate::theme::Theme;
 use crate::undo::{Command, UndoTree};
@@ -100,6 +101,8 @@ pub struct Config {
     pub autosave_after_ms: u64,
     pub large_file_threshold: u64,
     pub scan_step_chunks: usize,
+    pub wrap: bool,
+    pub wrap_width: usize,
     /// Ending inserted by Enter in new/empty buffers.
     pub enter_ending_default: LineEnding,
 }
@@ -125,6 +128,8 @@ impl Config {
             autosave_after_ms: 5_000,
             large_file_threshold: DEFAULT_LARGE_FILE_THRESHOLD,
             scan_step_chunks: 4,
+            wrap: false,
+            wrap_width: 100,
             enter_ending_default: if cfg!(windows) {
                 LineEnding::Crlf
             } else {
@@ -215,8 +220,8 @@ impl Tab {
             cursors: vec![Selection::caret(0)],
             undo: UndoTree::new(),
             save_point: None,
-            wrap: false,
-            wrap_width: 100,
+            wrap: config.wrap,
+            wrap_width: config.wrap_width,
             zoom: 1.0,
             scroll_line: 0,
             highlighter: Highlighter::Plain,
@@ -309,11 +314,13 @@ pub struct App {
     clock_override: Option<u64>,
     message: Option<String>,
     restoring: bool,
+    recent: RecentStore,
     pub vault: Option<Vault>,
 }
 
 impl App {
     pub fn new(fs: Arc<dyn FsBackend>, config: Config) -> Self {
+        let recent = RecentStore::new(fs.clone(), &config.data_dir);
         Self {
             fs,
             config,
@@ -324,6 +331,7 @@ impl App {
             clock_override: None,
             message: None,
             restoring: false,
+            recent,
             vault: None,
         }
     }
@@ -334,6 +342,33 @@ impl App {
 
     pub fn fs(&self) -> &Arc<dyn FsBackend> {
         &self.fs
+    }
+
+    pub fn recent_files(&mut self) -> Result<Vec<PathBuf>, EditorError> {
+        Ok(self.recent.paths()?)
+    }
+
+    pub fn open_recent(&mut self, index: usize) -> Result<TabId, EditorError> {
+        let path = self
+            .recent
+            .paths()?
+            .get(index)
+            .cloned()
+            .ok_or_else(|| EditorError::Message(format!("no recent file at index {index}")))?;
+        self.open_file(&path)
+    }
+
+    pub fn set_wrap_defaults(&mut self, wrap: bool, width: usize) {
+        self.config.wrap = wrap;
+        self.config.wrap_width = width.max(1);
+        for tab in &mut self.tabs {
+            tab.wrap = wrap;
+            tab.wrap_width = width.max(1);
+        }
+    }
+
+    pub fn notify(&mut self, message: impl Into<String>) {
+        self.message = Some(message.into());
     }
 
     /// Override the clock (tests). `None` returns to real time.
@@ -405,6 +440,12 @@ impl App {
     /// Open a file. Small files are scanned fully; large files open lazily
     /// with the first chunk ready and scan in the background.
     pub fn open_file(&mut self, path: &Path) -> Result<TabId, EditorError> {
+        let absolute = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            std::env::current_dir()?.join(path)
+        };
+        let path = absolute.as_path();
         let meta = self.fs.meta(path)?;
         let (mut buffer, detection) = Buffer::open_file(self.fs.clone(), path)?;
         if meta.len_bytes <= self.config.large_file_threshold {
@@ -439,6 +480,13 @@ impl App {
         self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
         self.save_session_now()?;
+        let recent_result = self.recent.record(path);
+        if let Err(error) = recent_result {
+            self.notify(format!(
+                "opened {}, but recent history could not be saved: {error}",
+                path.display()
+            ));
+        }
         Ok(id)
     }
 
