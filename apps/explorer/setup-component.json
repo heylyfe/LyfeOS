@@ -1,0 +1,7 @@
+{
+  "id": "explorer",
+  "name": "Explorer",
+  "depends": [],
+  "exe": "explorer/explorer.exe",
+  "features": []
+}

@@ -189,9 +189,6 @@ extern "system" {
     fn GetWindowLongPtrW(hwnd: HWND, index: i32) -> isize;
     fn MessageBoxW(hwnd: HWND, text: *const u16, caption: *const u16, kind: u32) -> i32;
     fn GetStockObject(index: i32) -> Handle;
-    fn DragAcceptFiles(hwnd: HWND, accept: Bool);
-    fn DragQueryFileW(drop: HDROP, index: u32, buffer: *mut u16, len: u32) -> u32;
-    fn DragFinish(drop: HDROP);
     fn DestroyWindow(hwnd: HWND) -> Bool;
     fn IsWindow(hwnd: HWND) -> Bool;
     fn SetForegroundWindow(hwnd: HWND) -> Bool;
@@ -205,6 +202,13 @@ extern "system" {
     fn ReleaseDC(hwnd: HWND, dc: HDC) -> i32;
     fn SystemParametersInfoW(action: u32, param: u32, output: *mut c_void, init: u32) -> Bool;
     fn MoveWindow(hwnd: HWND, x: i32, y: i32, width: i32, height: i32, repaint: Bool) -> Bool;
+}
+
+#[link(name = "shell32")]
+extern "system" {
+    fn DragAcceptFiles(hwnd: HWND, accept: Bool);
+    fn DragQueryFileW(drop: HDROP, index: u32, buffer: *mut u16, len: u32) -> u32;
+    fn DragFinish(drop: HDROP);
 }
 
 #[link(name = "gdi32")]

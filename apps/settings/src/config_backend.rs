@@ -25,6 +25,9 @@ static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 pub struct PerUserConfigBackend {
     path: PathBuf,
     values: BTreeMap<String, SettingValue>,
+    /// Keys other apps keep in this shared file. Kept as they are on save,
+    /// never served by `read`.
+    foreign: BTreeMap<String, serde_json::Value>,
     additional_schemas: BTreeMap<String, SettingSchema>,
     loaded: bool,
 }
@@ -34,6 +37,7 @@ impl PerUserConfigBackend {
         Self {
             path: path.into(),
             values: BTreeMap::new(),
+            foreign: BTreeMap::new(),
             additional_schemas: BTreeMap::new(),
             loaded: false,
         }
@@ -85,6 +89,7 @@ impl PerUserConfigBackend {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 self.values.clear();
+                self.foreign.clear();
                 self.loaded = true;
                 return Ok(());
             }
@@ -109,12 +114,26 @@ impl PerUserConfigBackend {
                 if file.version != CONFIG_FILE_VERSION {
                     return Err(self.decode_error("inconsistent config version".to_owned()));
                 }
-                self.values = validate_values(file.values, &self.additional_schemas)?;
+                let mut values = BTreeMap::new();
+                let mut foreign = BTreeMap::new();
+                for (key, value) in file.values {
+                    if self.additional_schemas.contains_key(&key) || schema_for_key(&key).is_some()
+                    {
+                        let value = serde_json::from_value(value)
+                            .map_err(|error| self.decode_error(format!("{key}: {error}")))?;
+                        values.insert(key, value);
+                    } else {
+                        foreign.insert(key, value);
+                    }
+                }
+                self.values = validate_values(values, &self.additional_schemas)?;
+                self.foreign = foreign;
             }
             1 => {
                 let file: ConfigFileV1 = serde_json::from_slice(&bytes)
                     .map_err(|error| self.decode_error(error.to_string()))?;
                 self.values = migrate_v1(file, &self.additional_schemas)?;
+                self.foreign.clear();
                 self.save_values()?;
             }
             version => {
@@ -128,9 +147,15 @@ impl PerUserConfigBackend {
     }
 
     fn save_values(&self) -> Result<(), BackendError> {
+        let mut values = self.foreign.clone();
+        for (key, value) in &self.values {
+            let value = serde_json::to_value(value)
+                .map_err(|error| self.decode_error(error.to_string()))?;
+            values.insert(key.clone(), value);
+        }
         let file = ConfigFileV2 {
             version: CONFIG_FILE_VERSION,
-            values: self.values.clone(),
+            values,
         };
         let mut bytes = serde_json::to_vec_pretty(&file)
             .map_err(|error| self.decode_error(error.to_string()))?;
@@ -174,6 +199,8 @@ impl SettingsBackend for PerUserConfigBackend {
                 "the per-user config backend never accepts privileged changes",
             ));
         }
+        // Another app may have saved since this one loaded the shared file.
+        self.loaded = false;
         self.ensure_loaded()?;
         let value = normalize_value(key, value, &self.additional_schemas)?;
         let previous = self.values.clone();
@@ -195,7 +222,7 @@ struct VersionProbe {
 #[serde(deny_unknown_fields)]
 struct ConfigFileV2 {
     version: u32,
-    values: BTreeMap<String, SettingValue>,
+    values: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Deserialize)]

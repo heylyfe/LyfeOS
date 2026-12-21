@@ -9,6 +9,7 @@ pub(crate) const UNINSTALL_KEY: &str =
     "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\LyfeOS";
 pub(crate) const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const CLASSES: &str = "Software\\Classes\\";
+const NOTIFICATIONS_KEY: &str = "Software\\Classes\\AppUserModelId\\LyfeOS.Notifications";
 
 /// Where Setup may write. Nothing outside these two folders is ever touched.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -271,10 +272,13 @@ pub(crate) fn feature_actions(component: &Component, feature: &Feature, exe: &Pa
     }
 }
 
-/// The Apps & Features entry, owned by the Setup component.
+/// The Apps & Features entry and the identity every app's toasts are sent
+/// under (`notifications_core::windows::DEFAULT_AUMID`), owned by the Setup
+/// component. Windows drops toasts from an unregistered identity.
 pub(crate) fn uninstall_entry(paths: &Paths, version: &str, setup_exe: &Path) -> Vec<Action> {
     let exe = setup_exe.display();
     vec![
+        sz(NOTIFICATIONS_KEY, "DisplayName", "LyfeOS"),
         sz(UNINSTALL_KEY, "DisplayName", "LyfeOS"),
         sz(UNINSTALL_KEY, "DisplayVersion", version),
         sz(UNINSTALL_KEY, "Publisher", "LyfeOS"),

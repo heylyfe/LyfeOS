@@ -1,0 +1,13 @@
+{
+  "id": "launcher",
+  "name": "Launcher",
+  "depends": [],
+  "exe": "launcher/launcher.exe",
+  "features": [
+    {
+      "id": "startup",
+      "label": "Start Launcher with Windows",
+      "kind": "startup"
+    }
+  ]
+}

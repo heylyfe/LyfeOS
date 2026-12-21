@@ -427,6 +427,32 @@ fn backend_rejects_privileged_and_unknown_writes() {
 }
 
 #[test]
+fn settings_of_other_apps_survive_in_the_shared_file() {
+    let directory = TestDirectory::new("shared-file");
+    let path = directory.config_path();
+    fs::write(
+        &path,
+        r#"{"version":2,"values":{"notepad.font.size":{"type":"integer","value":14}}}"#,
+    )
+    .unwrap();
+    let mut first = PerUserConfigBackend::new(&path);
+    let mut second = PerUserConfigBackend::new(&path);
+    assert_eq!(first.read(THEME_SETTING).unwrap(), None);
+    assert_eq!(second.read("notepad.font.size").unwrap(), None);
+    second
+        .write(REDUCED_MOTION_SETTING, &SettingValue::Bool(true), false)
+        .unwrap();
+    // `first` loaded before `second` saved; its write must not undo that.
+    first
+        .write(THEME_SETTING, &SettingValue::from("dark"), false)
+        .unwrap();
+    let saved = fs::read_to_string(&path).unwrap();
+    for key in ["notepad.font.size", REDUCED_MOTION_SETTING, THEME_SETTING] {
+        assert!(saved.contains(key), "{key} was lost");
+    }
+}
+
+#[test]
 fn version_one_migrates_to_namespaced_version_two() {
     let directory = TestDirectory::new("migration");
     let path = directory.config_path();
