@@ -1,7 +1,10 @@
 mod common;
 
 use common::TestDir;
-use daily_core::notes::{Notes, NotesError};
+use daily_core::notes::{NoteColor, Notes, NotesError};
+use design_tokens::ui::UiTheme;
+#[cfg(feature = "notepad-inbox")]
+use notepad::fake::FakeFs;
 use notepad::fs::RealFs;
 use notepad::vault::Vault;
 use std::sync::Arc;
@@ -108,6 +111,68 @@ fn invalid_utf8_large_notes_and_control_characters_fail_explicitly() {
     assert!(matches!(notes.open("bad.md"), Err(NotesError::Format(_))));
     assert!(notes.create("bad", "a\0b").is_err());
     assert!(notes.create("big", &"x".repeat(1024 * 1024 + 1)).is_err());
+}
+
+#[test]
+fn quick_capture_uses_utc_and_never_reuses_a_filename() {
+    let dir = TestDir::new("quick-capture");
+    let notes = Notes::new(dir.path());
+    let first = notes.quick_capture(0).unwrap();
+    let second = notes.quick_capture(0).unwrap();
+    assert_eq!(first.title, "Quick capture 1970-01-01 00:00:00 UTC");
+    assert_eq!(first.path, "Quick capture 1970-01-01 00-00-00 UTC.md");
+    assert_eq!(second.path, "Quick capture 1970-01-01 00-00-00 UTC-2.md");
+    assert_eq!(notes.list().unwrap().len(), 2);
+}
+
+#[test]
+fn every_note_colour_preserves_text_contrast_and_high_contrast() {
+    for theme_name in ["light", "dark", "high-contrast"] {
+        let theme = UiTheme::named(theme_name);
+        let minimum = if theme_name == "high-contrast" {
+            7.0
+        } else {
+            4.5
+        };
+        let default = NoteColor::Theme.colors(theme);
+        for color in NoteColor::ALL {
+            let colors = color.colors(theme);
+            let ratio = colors.text.contrast_ratio(&colors.surface);
+            assert!(
+                ratio >= minimum,
+                "{theme_name} {} contrast was {ratio}",
+                color.label()
+            );
+            if theme_name == "high-contrast" {
+                assert_eq!(colors, default);
+            }
+        }
+    }
+}
+
+#[cfg(feature = "notepad-inbox")]
+#[test]
+fn inbox_handoff_preserves_source_and_existing_target_with_fake_fs() {
+    let dir = TestDir::new("inbox-handoff");
+    let vault_root = dir.path().join("vault");
+    let notes = Notes::new(vault_root.join("Sticky Notes"));
+    let note = notes.create("Idea", "# Original\n").unwrap();
+    let fs = FakeFs::new();
+    let existing = vault_root.join("Inbox/Idea.md");
+    fs.put_file_direct(&existing, b"do not overwrite");
+
+    let created = notes.send_to_inbox_with_fs(&note.path, &fs).unwrap();
+
+    assert_eq!(created, "Inbox/Idea-2.md");
+    assert_eq!(
+        notepad::fs::FsBackend::read_all(&fs, &existing).unwrap(),
+        b"do not overwrite"
+    );
+    assert_eq!(
+        notepad::fs::FsBackend::read_all(&fs, &vault_root.join(created)).unwrap(),
+        b"# Original\n"
+    );
+    assert_eq!(notes.open(&note.path).unwrap().markdown, "# Original\n");
 }
 
 #[test]

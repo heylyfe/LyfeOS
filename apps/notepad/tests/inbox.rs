@@ -1,6 +1,7 @@
 use notepad::fake::FakeFs;
-use notepad::vault::inbox::{is_inbox_path, INBOX_DIR};
-use notepad::vault::Vault;
+use notepad::fs::FsBackend;
+use notepad::vault::inbox::{create_inbox_markdown, is_inbox_path, INBOX_DIR};
+use notepad::vault::{Vault, VaultError};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -32,6 +33,34 @@ fn pr86_inbox_notes_are_marked_in_quick_switch() {
     assert!(!is_inbox_path("Inbox.md"));
     assert!(!is_inbox_path("Other/Inbox/note.md"));
     assert_eq!(INBOX_DIR, "Inbox");
+}
+
+#[test]
+fn markdown_handoff_uses_create_new_and_preserves_existing_files() {
+    let fs = FakeFs::new();
+    let root = Path::new("/vault");
+    fs.put_file_direct(&root.join("Inbox/Idea.md"), b"original");
+
+    let second = create_inbox_markdown(&fs, root, "Idea", "# Replacement\n").unwrap();
+    let third = create_inbox_markdown(&fs, root, "Idea", "# Third\n").unwrap();
+
+    assert_eq!(second, "Inbox/Idea-2.md");
+    assert_eq!(third, "Inbox/Idea-3.md");
+    assert_eq!(
+        fs.read_all(&root.join("Inbox/Idea.md")).unwrap(),
+        b"original"
+    );
+    assert_eq!(fs.read_all(&root.join(second)).unwrap(), b"# Replacement\n");
+    for invalid in ["../escape", "folder/note", "CON", "bad|name", "trailing."] {
+        assert!(matches!(
+            create_inbox_markdown(&fs, root, invalid, "text"),
+            Err(VaultError::InvalidPath(_))
+        ));
+    }
+    assert!(matches!(
+        create_inbox_markdown(&fs, Path::new("relative"), "Idea", "text"),
+        Err(VaultError::InvalidPath(_))
+    ));
 }
 
 #[test]

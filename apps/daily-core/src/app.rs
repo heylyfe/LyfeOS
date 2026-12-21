@@ -135,6 +135,10 @@ pub enum Command {
     NoteNew {
         title: String,
     },
+    NoteCapture,
+    NoteInbox {
+        path: String,
+    },
     NoteOpen {
         path: String,
     },
@@ -468,6 +472,24 @@ impl<B: DeliveryBackend> Daily<B> {
                     editor: Some(note),
                 })
             }
+            Command::NoteCapture => {
+                let note = self.notes.quick_capture(now.unix_ms)?;
+                Ok(Response {
+                    lines: vec![format!("created {}", note.path)],
+                    editor: Some(note),
+                })
+            }
+            #[cfg(feature = "notepad-inbox")]
+            Command::NoteInbox { path } => {
+                let inbox = self.notes.send_to_inbox(&path)?;
+                Ok(Response::one(format!(
+                    "created {inbox}; original {path} kept"
+                )))
+            }
+            #[cfg(not(feature = "notepad-inbox"))]
+            Command::NoteInbox { .. } => Err(DailyError(
+                "Notepad Inbox handoff is available only in Notes".into(),
+            )),
             Command::NoteOpen { path } => {
                 let note = self.notes.open(&path)?;
                 Ok(Response {
@@ -929,6 +951,9 @@ fn parse_note(rest: &str) -> Option<Command> {
     if rest.is_empty() || rest == "list" {
         return Some(Command::NotesList);
     }
+    if rest == "capture" {
+        return Some(Command::NoteCapture);
+    }
     let (action, value) = rest
         .split_once(char::is_whitespace)
         .map(|(action, value)| (action, value.trim()))
@@ -939,6 +964,9 @@ fn parse_note(rest: &str) -> Option<Command> {
     match action {
         "new" => Some(Command::NoteNew {
             title: value.to_owned(),
+        }),
+        "inbox" => Some(Command::NoteInbox {
+            path: value.to_owned(),
         }),
         "open" => Some(Command::NoteOpen {
             path: value.to_owned(),
@@ -1011,7 +1039,7 @@ pub fn help_lines() -> Vec<String> {
         "calendar today | calendar week <YYYY-MM-DD> | calendar month <YYYY-MM>",
         "event add <start> <end> <IANA-zone> <summary> | event repeat <uid> <DAILY|WEEKLY|MONTHLY|YEARLY> <interval>",
         "event reminder <uid> <minutes; 0 disables> | calendar import|export <path.ics>",
-        "note list | note new <title> | note open|save|delete <file.md>",
+        "note list | note new <title> | note capture | note open|save|delete|inbox <file.md>",
         "Durations: 500ms, 30s, 5m, 2h, 1d, 1h30m; a bare number is seconds.",
         "Apps: Calculator accepts typed convert commands; CLI note save reads stdin. No currency conversion.",
     ]

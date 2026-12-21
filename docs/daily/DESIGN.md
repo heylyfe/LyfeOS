@@ -43,6 +43,10 @@ The window exposes quick actions, Focus 25m, a Repeat alarm command template, an
 
 The manager creates, lists, opens, and moves notes to `.trash`. Each note opens an independent small editor window with Save and a default-off **Always on top** checkbox. The choice is per window and not persisted. A process-local registry prevents two windows editing the same file simultaneously; atomic no-clobber creation and atomic saves remain in core.
 
+While the manager window is open, default `Ctrl+Alt+N` creates and opens a UTC-timestamped quick-capture note; filename suffixes make simultaneous captures unique. Registration conflicts are reported without overriding another app, and there is no autostart or background service. **Colour** cycles through session-only Theme/Sakura/Mint/Butter/Sky/Lilac choices resolved from design tokens. Pastels use token ink text with at least 4.5:1 contrast; high contrast always falls back to shared high-contrast surface/text roles. Colour is not persisted in the Markdown.
+
+**Send to Inbox** saves the current editor and calls Notepad's create-new unique-file writer through the opt-in `daily-core/notepad-inbox` feature, enabled only by Notes. It creates `Inbox/<name>.md`, then numeric suffixes, without overwriting and keeps the source note. Other Daily apps and Launcher do not activate Notepad's editor dependency graph. Notepad's rebuildable index discovers the plain file on its normal refresh/rebuild.
+
 Files stay plain UTF-8 Markdown in the existing Notepad-compatible vault. No note content is sent to Launcher recents, cloud, telemetry, or a database.
 
 ## 5. Calendar
@@ -71,7 +75,7 @@ Launcher now imports `daily_core` while keeping its existing `ActionBackend` and
 
 Rust only; no cloud, telemetry, admin feature, autostart, service, default-app change, or new network provider. Rollback is to close the four apps, remove their per-user Setup components, and optionally restore the backed-up data files. Removing the new apps does not delete existing Daily data.
 
-No new third-party package family is introduced. The apps reuse the existing exact `windows-sys` 0.61.2 (MIT OR Apache-2.0, https://github.com/microsoft/windows-rs) and the existing `daily-core` dependency graph. New first-party app manifests declare MIT OR Apache-2.0 and include both license texts. Exact versions, upstream revisions, target-specific packages, inactive lock entries, and reproduction commands are recorded in each app's `SBOM.md`, `apps/daily-core/SBOM.md`, `apps/launcher/SBOM.md`, and `docs/THIRD_PARTY.md`. No advisory-scan pass is claimed.
+No new third-party package family is introduced. The apps reuse the existing exact `windows-sys` 0.61.2 (MIT OR Apache-2.0, https://github.com/microsoft/windows-rs). Notes alone activates the existing first-party Notepad path dependency and its already-recorded regex graph for the Inbox writer; the other Daily apps retain the smaller default `daily-core` graph. New first-party app manifests declare MIT OR Apache-2.0 and include both license texts. Exact versions, upstream revisions, target-specific packages, inactive lock entries, and reproduction commands are recorded in each app's `SBOM.md`, `apps/daily-core/SBOM.md`, `apps/launcher/SBOM.md`, and `docs/THIRD_PARTY.md`. No advisory-scan pass is claimed.
 
 ## 9. Verification and owner steps
 

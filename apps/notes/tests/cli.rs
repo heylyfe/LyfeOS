@@ -36,6 +36,47 @@ impl Drop for TestDir {
 }
 
 #[test]
+fn quick_capture_and_inbox_handoff_create_unique_files_without_overwriting() {
+    let dir = TestDir::new();
+    for _ in 0..2 {
+        let captured = dir.command().args(["note", "capture"]).output().unwrap();
+        assert!(captured.status.success());
+    }
+    let vault = dir.0.join("lyfeos").join("LyfeOS Notes");
+    let sticky = vault.join("Sticky Notes");
+    assert_eq!(std::fs::read_dir(&sticky).unwrap().count(), 2);
+
+    let created = dir
+        .command()
+        .args(["note", "new", "Inbox owner"])
+        .output()
+        .unwrap();
+    assert!(created.status.success());
+    std::fs::create_dir_all(vault.join("Inbox")).unwrap();
+    let existing = vault.join("Inbox/Inbox owner.md");
+    std::fs::write(&existing, "keep me").unwrap();
+    let sent = dir
+        .command()
+        .args(["note", "inbox", "Inbox owner.md"])
+        .output()
+        .unwrap();
+    assert!(
+        sent.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sent.stderr)
+    );
+    assert!(String::from_utf8(sent.stdout)
+        .unwrap()
+        .contains("Inbox/Inbox owner-2.md"));
+    assert_eq!(std::fs::read_to_string(existing).unwrap(), "keep me");
+    assert_eq!(
+        std::fs::read_to_string(vault.join("Inbox/Inbox owner-2.md")).unwrap(),
+        "# Inbox owner\n"
+    );
+    assert!(sticky.join("Inbox owner.md").exists());
+}
+
+#[test]
 fn notes_cli_round_trips_plain_markdown_and_trash() {
     let dir = TestDir::new();
     let created = dir
