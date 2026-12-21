@@ -34,6 +34,18 @@ const WM_COMMAND: u32 = 0x0111;
 const WM_TIMER: u32 = 0x0113;
 const WM_NCDESTROY: u32 = 0x0081;
 const WM_CTLCOLOREDIT: u32 = 0x0133;
+const WM_DRAWITEM: u32 = 0x002B;
+const BS_OWNERDRAW: u32 = 0x000B;
+const ODS_SELECTED: u32 = 0x0001;
+const ODS_FOCUS: u32 = 0x0010;
+const PS_SOLID: i32 = 0;
+const NULL_BRUSH: i32 = 5;
+const BK_TRANSPARENT: i32 = 1;
+const DT_LEFT: u32 = 0x0000;
+const DT_CENTER: u32 = 0x0001;
+const DT_CALCRECT: u32 = 0x0400;
+const DT_VCENTER: u32 = 0x0004;
+const DT_SINGLELINE: u32 = 0x0020;
 const WM_CTLCOLORSTATIC: u32 = 0x0138;
 const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
 const WS_CHILD: u32 = 0x4000_0000;
@@ -66,6 +78,7 @@ const IDYES: i32 = 6;
 const IDNO: i32 = 7;
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct RECT {
     left: i32,
     top: i32,
@@ -147,6 +160,23 @@ extern "system" {
     fn GetStockObject(index: i32) -> Handle;
     fn MoveWindow(hwnd: HWND, x: i32, y: i32, width: i32, height: i32, repaint: Bool) -> Bool;
     fn DestroyWindow(hwnd: HWND) -> Bool;
+    fn FillRect(hdc: Handle, rect: *const RECT, brush: HBRUSH) -> i32;
+    fn DrawTextW(hdc: Handle, text: *const u16, count: i32, rect: *mut RECT, format: u32) -> i32;
+    fn GetWindowTextW(hwnd: HWND, text: *mut u16, max: i32) -> i32;
+    fn InvalidateRect(hwnd: HWND, rect: *const RECT, erase: Bool) -> Bool;
+}
+
+#[repr(C)]
+struct DRAWITEMSTRUCT {
+    CtlType: u32,
+    CtlID: u32,
+    itemID: u32,
+    itemAction: u32,
+    itemState: u32,
+    hwndItem: HWND,
+    hDC: Handle,
+    rcItem: RECT,
+    itemData: usize,
 }
 
 #[link(name = "gdi32")]
@@ -155,6 +185,10 @@ extern "system" {
     fn DeleteObject(object: Handle) -> Bool;
     fn SetTextColor(hdc: Handle, color: COLORREF) -> COLORREF;
     fn SetBkColor(hdc: Handle, color: COLORREF) -> COLORREF;
+    fn SetBkMode(hdc: Handle, mode: i32) -> i32;
+    fn CreatePen(style: i32, width: i32, color: COLORREF) -> Handle;
+    fn SelectObject(hdc: Handle, object: Handle) -> Handle;
+    fn RoundRect(hdc: Handle, l: i32, t: i32, r: i32, b: i32, w: i32, h: i32) -> Bool;
     #[allow(clippy::too_many_arguments)]
     fn CreateFontW(
         height: i32,
@@ -184,6 +218,8 @@ struct UiState {
     setting_text: bool,
     font: Handle,
     field_brush: HBRUSH,
+    /// The mode button showing the bookmark ribbon (Calculator, Clock, ...).
+    active: usize,
 }
 
 pub struct Win32Frontend;
@@ -324,6 +360,7 @@ unsafe fn run_window(app: &mut Daily<ToastBackend>) -> Result<(), FrontendError>
         setting_text: false,
         font: ui_font(GetDpiForWindow(hwnd)),
         field_brush: CreateSolidBrush(colorref(theme.surface_raised)),
+        active: IDC_CALCULATOR,
     });
     let font = if state.font.is_null() {
         GetStockObject(DEFAULT_GUI_FONT)
@@ -349,7 +386,7 @@ unsafe fn run_window(app: &mut Daily<ToastBackend>) -> Result<(), FrontendError>
             id,
             "Button",
             text,
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
         );
         if control.is_null() {
             return Err(FrontendError("Daily button creation failed".into()));
@@ -499,6 +536,139 @@ unsafe fn tick(state: &mut UiState) {
     }
 }
 
+unsafe fn fill(hdc: Handle, rect: &RECT, color: design_tokens::Rgb) {
+    let brush = CreateSolidBrush(colorref(color));
+    FillRect(hdc, rect, brush);
+    DeleteObject(brush);
+}
+
+/// Paints a Daily button in the shared look: raised surface, hairline,
+/// 8 px radius; Run is the one filled (primary) button; the active mode
+/// carries a small rose bookmark ribbon (shiori) and accent text; keyboard
+/// focus gets the 2 px focus ring.
+unsafe fn draw_button(hwnd: HWND, item: &DRAWITEMSTRUCT) {
+    let theme = design_tokens::ui::UiTheme::dark();
+    let metrics = design_tokens::ui::Metrics::standard();
+    let dpi = GetDpiForWindow(hwnd).max(96);
+    let scale = |v: i32| design_tokens::ui::Metrics::scale(v, dpi);
+    let hdc = item.hDC;
+    let r = item.rcItem;
+    let id = item.CtlID as usize;
+    let pressed = item.itemState & ODS_SELECTED != 0;
+    let focused = item.itemState & ODS_FOCUS != 0;
+    let active = state_of(hwnd).is_some_and(|s| s.active == id);
+    let primary = id == IDC_RUN;
+
+    fill(hdc, &r, theme.background);
+    let (face, text, edge) = if primary {
+        (theme.accent_fill, theme.accent_text, theme.accent_fill)
+    } else if active {
+        (theme.surface_raised, theme.accent, theme.accent)
+    } else {
+        (
+            if pressed {
+                theme.surface
+            } else {
+                theme.surface_raised
+            },
+            theme.text,
+            theme.border,
+        )
+    };
+    let radius = scale(metrics.radius) * 2;
+    let brush = CreateSolidBrush(colorref(face));
+    let pen = CreatePen(PS_SOLID, 1, colorref(edge));
+    let old_brush = SelectObject(hdc, brush);
+    let old_pen = SelectObject(hdc, pen);
+    RoundRect(hdc, r.left, r.top, r.right, r.bottom, radius, radius);
+    SelectObject(hdc, old_pen);
+    SelectObject(hdc, old_brush);
+    DeleteObject(pen);
+    DeleteObject(brush);
+
+    let mut label = [0u16; 64];
+    let length = GetWindowTextW(item.hwndItem, label.as_mut_ptr(), label.len() as i32);
+    let mut measure = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    DrawTextW(
+        hdc,
+        label.as_ptr(),
+        length,
+        &mut measure,
+        DT_SINGLELINE | DT_CALCRECT,
+    );
+    let mut text_rect = r;
+    let mut format = DT_CENTER | DT_VCENTER | DT_SINGLELINE;
+    if active && !primary {
+        // The ribbon never covers the label: shiori_layout moves the label
+        // clear of it, or leaves the ribbon out when there is no room.
+        let layout = design_tokens::ui::shiori_layout(
+            design_tokens::ui::Rect {
+                left: r.left,
+                top: r.top,
+                right: r.right,
+                bottom: r.bottom,
+            },
+            measure.right - measure.left,
+            measure.bottom - measure.top,
+            dpi,
+        );
+        if let Some(ribbon) = layout.ribbon {
+            let rose = design_tokens::TokenSet::embedded()
+                .palette_color("rose")
+                .unwrap_or(theme.accent);
+            let ribbon = RECT {
+                left: ribbon.left,
+                top: ribbon.top,
+                right: ribbon.right,
+                bottom: ribbon.bottom,
+            };
+            fill(hdc, &ribbon, rose);
+            text_rect.left = layout.text.left;
+            format = DT_LEFT | DT_VCENTER | DT_SINGLELINE;
+        }
+    }
+    if pressed {
+        text_rect.top += 1;
+        text_rect.bottom += 1;
+    }
+    SetBkMode(hdc, BK_TRANSPARENT);
+    SetTextColor(hdc, colorref(text));
+    DrawTextW(hdc, label.as_ptr(), length, &mut text_rect, format);
+
+    if focused {
+        let width = scale(metrics.focus_width);
+        let pen = CreatePen(PS_SOLID, width, colorref(theme.focus_ring));
+        let old_pen = SelectObject(hdc, pen);
+        let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+        let inset = width / 2;
+        RoundRect(
+            hdc,
+            r.left + inset,
+            r.top + inset,
+            r.right - inset + 1,
+            r.bottom - inset + 1,
+            radius,
+            radius,
+        );
+        SelectObject(hdc, old_brush);
+        SelectObject(hdc, old_pen);
+        DeleteObject(pen);
+    }
+}
+
+/// Moves the bookmark ribbon to the mode button `id` and repaints the row.
+unsafe fn set_active(hwnd: HWND, state: &mut UiState, id: usize) {
+    state.active = id;
+    for button in [IDC_CALCULATOR, IDC_CLOCK, IDC_CALENDAR, IDC_NOTES] {
+        InvalidateRect(GetDlgItem(hwnd, button as i32), std::ptr::null(), 0);
+    }
+}
+
 unsafe fn layout(hwnd: HWND) {
     let Some(state) = state_of(hwnd) else {
         return;
@@ -591,18 +761,22 @@ unsafe extern "system" fn window_proc(
                 match id {
                     IDC_RUN => execute(state),
                     IDC_CALCULATOR => {
+                        set_active(hwnd, state, IDC_CALCULATOR);
                         set_text(state.command, "calc 0.1+0.2");
                         set_output(state, "Calculator\ncalc <expression>\nsci <expression>\nconvert <category> <value> <from> <to>".into());
                     }
                     IDC_CLOCK => {
+                        set_active(hwnd, state, IDC_CLOCK);
                         set_text(state.command, "status");
                         set_output(state, "Clock\ntimer start 5m tea\nstopwatch start\nalarm add 2030-01-02T03:04 stretch\nstatus".into());
                     }
                     IDC_CALENDAR => {
+                        set_active(hwnd, state, IDC_CALENDAR);
                         set_text(state.command, "calendar today");
                         set_output(state, "Calendar\ncalendar today\ncalendar week 2026-01-12\ncalendar month 2026-01\nevent add 2026-01-15T10:00 2026-01-15T11:00 UTC Planning".into());
                     }
                     IDC_NOTES => {
+                        set_active(hwnd, state, IDC_NOTES);
                         set_text(state.command, "note list");
                         set_output(state, "Sticky notes\nnote new <title> uses the Markdown editor.\nnote open|save|delete <file.md>".into());
                     }
@@ -653,6 +827,11 @@ unsafe extern "system" fn window_proc(
             }
             _ => DefWindowProcW(hwnd, message, wparam, lparam),
         },
+        WM_DRAWITEM => {
+            let item = &*(lparam as *const DRAWITEMSTRUCT);
+            draw_button(hwnd, item);
+            1
+        }
         WM_DESTROY => {
             KillTimer(hwnd, TIMER_ID);
             PostQuitMessage(0);

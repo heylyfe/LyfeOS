@@ -7,6 +7,20 @@ tokens by hand. egui apps (Clipboard, Preview) read the same JSON.
 Explorer, Search and Storage are out of scope here: they follow the
 approved Explorer design in [DESIGN.md](../DESIGN.md).
 
+## Direction
+
+- **Product:** everyday Windows apps, replaced by one calm, local set.
+- **Character:** quiet, exact, a little playful.
+- **World:** Japanese stationery: washi paper, sumi ink, a cobalt stamp.
+- **Moments:** the content itself (a result, a picture, a note). Chrome stays
+  in neutrals and one accent so the content carries the colour.
+- **Signature:** the *shiori*, a small rose bookmark ribbon (4 × 12 px) hanging
+  from the top edge of the active item: the current mode, tab or selected row.
+  One per view. It never carries meaning alone: the item also gets accent text
+  and an accent hairline. It **never covers text or content**: place it with
+  `design_tokens::ui::shiori_layout`, which moves the label clear of it or
+  leaves the ribbon out when there is no room (tested in `tests/ui.rs`).
+
 ## Defaults (chosen 2026-12-21)
 
 | Thing | Rule | Source |
@@ -23,13 +37,16 @@ approved Explorer design in [DESIGN.md](../DESIGN.md).
 | Links, selected text | `accent` | `UiTheme` |
 | Inputs | `surfaceRaised` with `text`, not white system boxes on dark windows | `UiTheme` |
 | Errors | `danger` text plus words; never colour alone | `UiTheme` |
+| Shiori ribbon | Rose, 4 × 12 px, 12 px from the left edge, active item only | palette `rose` |
+| Secondary button | `surfaceRaised` fill, 1 px `border` hairline, 8 px radius | `UiTheme` |
+| Shortcuts | Small keycaps (`Ctrl` `O`), muted text, 4 px radius, never "· Ctrl+O" | — |
 | Icons | Original, 20 px, solid pastel fill + ink glyph (see Launcher `icon.rs`) | `layout.icon` |
 
 All sizes are 96-DPI pixels. Scale with `Metrics::scale(px, dpi)`.
 
 ## Empty states
 
-One short sentence saying what goes here, one action, and the shortcut.
+One short sentence saying what goes here, one action, and the shortcut as keycaps.
 Muted text, centred, no illustration bigger than a 20 px icon. Example (Media):
 "Open a local image, audio file, or video. You can also drop a file here."
 
@@ -45,7 +62,7 @@ x86_64-pc-windows-gnu` passed on Linux.
 
 | App | Before | Now |
 |---|---|---|
-| Daily | MS Sans Serif stock font; white inputs on a dark window; 12 px padding | Yu Gothic UI, dark inputs, 16 px padding, 32 px controls. Buttons are still grey system buttons (needs owner-draw) |
+| Daily | MS Sans Serif stock font; white inputs on a dark window; 12 px padding; grey system buttons | Yu Gothic UI, dark inputs, 16 px padding, 32 px controls; owner-drawn buttons (raised surface, hairline, 8 px radius), Run is the one filled button, active mode shows the shiori, 2 px focus ring |
 | Launcher | Segoe UI 15/22 px; light only | Yu Gothic UI 16/20 px; follows Windows light/dark |
 | Notepad | Stock font in status bar, palette and settings | Yu Gothic UI there; editor font unchanged (Consolas 14) |
 | Media | Follows Windows theme, own `Theme` struct | Unchanged; can switch to `UiTheme` later |

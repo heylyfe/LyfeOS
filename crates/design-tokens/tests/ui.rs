@@ -81,3 +81,56 @@ fn colorref_is_bgr() {
     );
     assert!(!fonts::UI.is_empty() && !fonts::MONO.is_empty());
 }
+
+#[test]
+fn shiori_never_covers_the_label() {
+    use design_tokens::ui::{shiori_layout, Rect};
+    for dpi in [96, 120, 144, 192] {
+        for width in (24..=400).step_by(7) {
+            for text_width in (0..=420).step_by(5) {
+                let item = Rect {
+                    left: 10,
+                    top: 5,
+                    right: 10 + width,
+                    bottom: 5 + 32 * dpi as i32 / 96,
+                };
+                let text_height = 18 * dpi as i32 / 96;
+                let layout = shiori_layout(item, text_width, text_height, dpi);
+                let full = Rect {
+                    left: layout.text.left,
+                    top: layout.text.top,
+                    right: layout.text.left + text_width,
+                    bottom: layout.text.top + text_height,
+                };
+                if let Some(ribbon) = layout.ribbon {
+                    assert!(
+                        !ribbon.intersects(&full),
+                        "dpi {dpi} width {width} text {text_width}"
+                    );
+                    assert!(ribbon.left >= item.left && ribbon.right <= item.right);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn shiori_is_kept_when_there_is_room() {
+    use design_tokens::ui::{shiori_layout, Rect};
+    let item = Rect {
+        left: 0,
+        top: 0,
+        right: 180,
+        bottom: 32,
+    };
+    let layout = shiori_layout(item, 70, 18, 96);
+    assert!(layout.ribbon.is_some());
+    assert_eq!(layout.text.left, 55, "label stays centred");
+    let narrow = Rect {
+        left: 0,
+        top: 0,
+        right: 80,
+        bottom: 32,
+    };
+    assert!(shiori_layout(narrow, 70, 18, 96).ribbon.is_none());
+}
