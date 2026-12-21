@@ -87,7 +87,7 @@ pub fn ease_standard(t: f64) -> f64 {
 pub fn shake_offset_px_for(elapsed_ms: f64, dpi: u32, reduced: bool) -> i32 {
     const DURATION_MS: f64 = 280.0;
     const AMPLITUDE_PX: i32 = 4;
-    if reduced || !elapsed_ms.is_finite() || elapsed_ms < 0.0 || elapsed_ms >= DURATION_MS {
+    if reduced || !elapsed_ms.is_finite() || !(0.0..DURATION_MS).contains(&elapsed_ms) {
         return 0;
     }
     let progress = elapsed_ms / DURATION_MS;
