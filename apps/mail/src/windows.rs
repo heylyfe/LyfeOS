@@ -720,7 +720,7 @@ impl State {
                 }
             }
         }
-        shown.sort_by_key(|(_, mail)| std::cmp::Reverse(mail.when));
+        shown.sort_by_key(|(_, mail)| std::cmp::Reverse(mail.order()));
         let more = words.is_empty() && self.scope().any(|(_, inbox)| inbox.more);
         let last_row = more.then(|| {
             if shown.is_empty() {

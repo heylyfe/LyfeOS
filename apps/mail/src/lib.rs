@@ -139,6 +139,11 @@ pub struct Mail {
 }
 
 impl Mail {
+    /// Newest last. Letters of the same second stay as they came.
+    pub fn order(&self) -> (i64, u32) {
+        (self.when, self.arrival())
+    }
+
     /// Letters are numbered in the order in which they reached the inbox.
     fn arrival(&self) -> u32 {
         let number = self.id.rsplit('.').next().unwrap_or_default();
@@ -211,7 +216,7 @@ pub fn refresh(old: &mut Vec<Mail>, fresh: Vec<Mail>) -> bool {
 }
 
 pub fn newest_first(list: &mut [Mail]) {
-    list.sort_by_key(|mail| std::cmp::Reverse(mail.when));
+    list.sort_by_key(|mail| std::cmp::Reverse(mail.order()));
 }
 
 /// Short, like a wall calendar: the time today, the day this year.
@@ -298,6 +303,9 @@ mod tests {
         assert!(!refresh(&mut list, page(61)));
         assert_eq!(list.len(), PAGE);
         assert_eq!(oldest(&list).unwrap().id, "9.61");
+        let mut same = vec![mail("9.8", 1), mail("9.9", 1)];
+        newest_first(&mut same);
+        assert_eq!(same[0].id, "9.9");
         assert!(refresh(&mut list, page(70)));
         assert_eq!(list.len(), PAGE + 9);
     }
