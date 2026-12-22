@@ -29,6 +29,7 @@ const MIXER_ROWS: usize = 6;
 const WIDTH: i32 = 500;
 /// Saved layouts shown at a time; "Show more" turns the page.
 const TILES: usize = 3;
+const ICON: i32 = 20;
 const IDLE: &str = "Esc closes this window";
 const TIMER: usize = 1;
 
@@ -67,6 +68,8 @@ struct State {
     audio: AudioResult<WindowsAudioBackend>,
     applications: Vec<ApplicationVolume>,
     rows: Vec<MixerRow>,
+    /// One for each application; null when it has none.
+    icons: Vec<ui::HICON>,
     title: HWND,
     settings: HWND,
     connection: HWND,
@@ -93,6 +96,7 @@ struct State {
     /// Where `layout` put the parts that the window itself paints.
     dot: Cell<RECT>,
     cards: Cell<[RECT; 3]>,
+    icon_places: Cell<[RECT; MIXER_ROWS]>,
     field: Cell<RECT>,
     layouts: Vec<Workspace>,
     desktop: WindowsDesktop,
@@ -205,6 +209,7 @@ impl State {
             audio: WindowsAudioBackend::new(),
             applications: Vec::new(),
             rows,
+            icons: Vec::new(),
             title,
             settings,
             connection,
@@ -229,6 +234,7 @@ impl State {
             status,
             dot: Cell::default(),
             cards: Cell::default(),
+            icon_places: Cell::default(),
             field: Cell::default(),
             layouts: Vec::new(),
             desktop: WindowsDesktop::new(),
@@ -329,7 +335,14 @@ impl State {
             return;
         }
         let rows_changed = applications.len() != self.applications.len();
+        let ids = |list: &[ApplicationVolume]| -> Vec<u32> {
+            list.iter().map(|app| app.id.process_id()).collect()
+        };
+        let apps_changed = ids(&applications) != ids(&self.applications);
         self.applications = applications;
+        if apps_changed {
+            self.load_icons();
+        }
         for (index, row) in self.rows.iter().enumerate() {
             let application = self.applications.get(index);
             if let Some(application) = application {
@@ -351,6 +364,16 @@ impl State {
             self.fit_window();
         }
         win32::invalidate_tree(self.hwnd);
+    }
+
+    fn load_icons(&mut self) {
+        destroy_icons(&mut self.icons);
+        let size = Metrics::scale(ICON, self.painter().dpi);
+        self.icons = self
+            .applications
+            .iter()
+            .map(|app| app_icon(app.id.process_id(), size))
+            .collect();
     }
 
     fn set_volume(&mut self, slider: HWND) {
@@ -393,12 +416,20 @@ impl State {
             Err(error) => self.say(&format!("Settings could not be read: {error}")),
         }
         self.brushes.refresh();
+        let corners = dwm::DWMWCP_ROUND;
         let dark = i32::from(self.brushes.theme().name != "light");
         unsafe {
             dwm::DwmSetWindowAttribute(
                 self.hwnd,
                 dwm::DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
                 (&raw const dark).cast(),
+                size_of::<i32>() as u32,
+            );
+            // Windows 11 rounds the window itself; Windows 10 ignores this.
+            dwm::DwmSetWindowAttribute(
+                self.hwnd,
+                dwm::DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                (&raw const corners).cast(),
                 size_of::<i32>() as u32,
             );
         }
@@ -682,17 +713,27 @@ impl State {
             end,
         );
         y += small + gap / 2;
-        let (name, percent, mute) = (scale(112), scale(44), scale(76));
+        let (name, percent, mute) = (scale(104), scale(44), scale(76));
+        let icon = scale(ICON);
+        let mut icon_places = self.icon_places.get();
         for (index, row) in self.rows[..self.applications.len()].iter().enumerate() {
             y += if index == 0 { gap / 2 } else { gap };
             let end = right - mute;
             place(row.name, left, y, name, line);
             place(row.mute, end, y, mute, line);
             place(row.percent, end - padding - percent, y, percent, line);
-            let start = left + name + gap;
+            let start = left + name + gap / 2;
+            icon_places[index] = RECT {
+                left: start,
+                top: y + (line - icon) / 2,
+                right: start + icon,
+                bottom: y + (line - icon) / 2 + icon,
+            };
+            let start = start + icon + inside;
             place(row.slider, start, y, end - padding - percent - start, line);
             y += line;
         }
+        self.icon_places.set(icon_places);
         if self.applications.is_empty() {
             place(self.volume_note, left, y, right - left, small);
             y += small;
@@ -774,6 +815,10 @@ impl State {
         for card in self.cards.get() {
             paint.card(hdc, card);
         }
+        let apps = self.applications.iter().zip(&self.icons);
+        for ((app, icon), place) in apps.zip(self.icon_places.get()) {
+            paint.app_icon(hdc, place, *icon, &app.display_name, self.font);
+        }
         paint.field(hdc, self.field.get(), unsafe { GetFocus() } == self.name);
     }
 
@@ -814,6 +859,7 @@ impl State {
 
 impl Drop for State {
     fn drop(&mut self) {
+        destroy_icons(&mut self.icons);
         unsafe {
             gdi::DeleteObject(self.font);
             gdi::DeleteObject(self.heading_font);
@@ -873,6 +919,37 @@ fn child(parent: HWND, id: i32, class: &str, style: u32) -> HWND {
 
 /// "firefox" for a process that gave its sound no name.
 fn process_name(process: u32) -> Option<String> {
+    let path = process_path(process)?;
+    Some(path.file_stem()?.to_string_lossy().into_owned())
+}
+
+/// The app's own icon, or null. Some Store apps keep it outside the program.
+fn app_icon(process: u32, size: i32) -> ui::HICON {
+    let mut icon = null_mut();
+    let Some(path) = process_path(process) else {
+        return icon;
+    };
+    let path = win32::wide(&path.to_string_lossy());
+    // The call takes a fixed-size name; a longer path has no icon.
+    let mut name = [0u16; 260];
+    if let Some(start) = name.get_mut(..path.len()) {
+        start.copy_from_slice(&path);
+        unsafe {
+            ui::PrivateExtractIconsW(name.as_ptr(), 0, size, size, &mut icon, null_mut(), 1, 0);
+        }
+    }
+    icon
+}
+
+fn destroy_icons(icons: &mut Vec<ui::HICON>) {
+    for icon in icons.drain(..).filter(|icon| !icon.is_null()) {
+        unsafe {
+            ui::DestroyIcon(icon);
+        }
+    }
+}
+
+fn process_path(process: u32) -> Option<PathBuf> {
     let mut path = [0u16; 1024];
     let mut length = path.len() as u32;
     unsafe {
@@ -888,8 +965,9 @@ fn process_name(process: u32) -> Option<String> {
             return None;
         }
     }
-    let path = PathBuf::from(String::from_utf16_lossy(&path[..length as usize]));
-    Some(path.file_stem()?.to_string_lossy().into_owned())
+    Some(PathBuf::from(String::from_utf16_lossy(
+        &path[..length as usize],
+    )))
 }
 
 unsafe extern "system" fn set_child_font(hwnd: HWND, font: isize) -> i32 {
@@ -953,6 +1031,7 @@ unsafe extern "system" fn window_proc(
                 ui::SWP_NOZORDER | ui::SWP_NOACTIVATE,
             );
             state.set_fonts();
+            state.load_icons();
             state.fit_window();
             0
         }

@@ -2,7 +2,7 @@
 
 **Status: not run on Windows.** Normal user, no admin.
 
-1. Play music in one app and a video in another, then open **Control Centre**. Expect both listed by name with their current volume.
+1. Play music in one app and a video in another, then open **Control Centre**. Expect both listed by name, with their logo to the right of it and their current volume. Expect round window corners on Windows 11.
 2. Drag one slider. Expect only that app to change, its percentage to follow, and the Windows volume mixer to agree. Press **Mute**, then **Unmute**.
 3. With Calculator open, press **Light**, then **Dark**. Expect both windows to change at once. Press **Windows** to go back.
 4. Read the line under the title. Turn Wi-Fi off. Expect the words to change and the dot to turn hollow within a few seconds. Turn it on again.

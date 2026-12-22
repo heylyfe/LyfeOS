@@ -5,11 +5,16 @@ use control_centre_core::{layout_map, THEMES};
 use design_tokens::ui::win32::fill_rect;
 use design_tokens::ui::{colorref, Metrics, UiTheme};
 use design_tokens::{Rgb, TokenSet};
+use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi as gdi;
 use windows_sys::Win32::UI::Controls as controls;
 use windows_sys::Win32::UI::WindowsAndMessaging as ui;
 use workspaces_core::Workspace;
+
+/// Softer than the shared 12 and 8 px, as the owner asked for this window.
+const CARD_RADIUS: i32 = 20;
+const RADIUS: i32 = 12;
 
 pub struct Painter {
     pub theme: UiTheme,
@@ -121,7 +126,7 @@ impl Painter {
 
     pub fn card(&self, hdc: gdi::HDC, rect: RECT) {
         let theme = &self.theme;
-        let radius = self.px(Metrics::standard().radius_large);
+        let radius = self.px(CARD_RADIUS);
         let (fill, edge) = (theme.surface, theme.border);
         round_box(hdc, rect, radius, self.px(1), fill, edge, theme.background);
     }
@@ -134,7 +139,7 @@ impl Painter {
         } else {
             (theme.border, 1)
         };
-        let (radius, fill) = (self.px(8), theme.surface_raised);
+        let (radius, fill) = (self.px(RADIUS), theme.surface_raised);
         round_box(hdc, rect, radius, self.px(width), fill, edge, theme.surface);
     }
 
@@ -174,7 +179,7 @@ impl Painter {
         } else {
             (theme.border, 1)
         };
-        let (hdc, radius) = (item.hDC, self.px(8));
+        let (hdc, radius) = (item.hDC, self.px(RADIUS));
         round_box(
             hdc,
             item.rcItem,
@@ -240,14 +245,14 @@ impl Painter {
         let face = self.face(item, false, active);
         let rect = item.rcItem;
         let mut label = RECT {
-            left: rect.left + self.px(10),
+            left: rect.left + self.px(12),
             top: rect.top + self.px(2),
-            right: rect.right - self.px(10),
+            right: rect.right - self.px(12),
             bottom: rect.top + self.px(30),
         };
         if active {
             // The shiori hangs at the right, clear of the name and picture.
-            let right = rect.right - self.px(10);
+            let right = rect.right - self.px(12);
             let ribbon = RECT {
                 left: right - self.px(8),
                 top: rect.top,
@@ -301,7 +306,7 @@ impl Painter {
     fn small_window(&self, hdc: gdi::HDC, rect: RECT, behind: Rgb, theme: UiTheme) {
         let px = |value| self.px(value);
         let (back, edge) = (theme.background, theme.border);
-        round_box(hdc, rect, px(5), px(1), back, edge, behind);
+        round_box(hdc, rect, px(8), px(1), back, edge, behind);
         let bar = |left: i32, top: i32, width: i32, color: Rgb, behind: Rgb| {
             let rect = RECT {
                 left,
@@ -325,7 +330,7 @@ impl Painter {
             right: rect.right - px(7),
             bottom: rect.bottom - px(7),
         };
-        round_box(hdc, card, px(4), px(1), theme.surface, edge, back);
+        round_box(hdc, card, px(5), px(1), theme.surface, edge, back);
         let middle = (card.top + card.bottom) / 2 - px(2);
         let left = card.left + px(6);
         bar(left, middle, whole / 4, theme.text_muted, theme.surface);
@@ -357,7 +362,7 @@ impl Painter {
         let line = self.px(1);
         for screen in &map.screens {
             let (back, edge) = (theme.background, theme.border);
-            round_box(item.hDC, place(screen), self.px(5), line, back, edge, face);
+            round_box(item.hDC, place(screen), self.px(6), line, back, edge, face);
         }
         let colors = ["sky", "sakura", "mint", "butter", "lilac", "peach"];
         for (index, window) in map.windows.iter().enumerate() {
@@ -367,17 +372,60 @@ impl Painter {
             } else {
                 (color, theme.background)
             };
-            // Inside the screen's own line.
-            let rect = inset(place(window), line);
+            // Far enough in to stay clear of the screen's round corners.
+            let rect = inset(place(window), 2 * line);
             round_box(
                 item.hDC,
                 rect,
-                self.px(3),
+                self.px(5),
                 line,
                 fill,
                 edge,
                 theme.background,
             );
+        }
+    }
+
+    /// The app's own icon, or its first letter when it has none.
+    pub fn app_icon(
+        &self,
+        hdc: gdi::HDC,
+        mut rect: RECT,
+        icon: ui::HICON,
+        name: &str,
+        font: gdi::HFONT,
+    ) {
+        let size = rect.right - rect.left;
+        if !icon.is_null() {
+            let (left, top) = (rect.left, rect.top);
+            unsafe {
+                ui::DrawIconEx(
+                    hdc,
+                    left,
+                    top,
+                    icon,
+                    size,
+                    size,
+                    0,
+                    null_mut(),
+                    ui::DI_NORMAL,
+                );
+            }
+            return;
+        }
+        let theme = &self.theme;
+        let (fill, edge) = (theme.surface_raised, theme.border);
+        round_box(hdc, rect, self.px(6), self.px(1), fill, edge, theme.surface);
+        let letter: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
+        let letter: Vec<u16> = letter.encode_utf16().collect();
+        let (length, align) = (letter.len() as i32, gdi::DT_CENTER | gdi::DT_VCENTER);
+        unsafe {
+            let old = gdi::SelectObject(hdc, font);
+            gdi::SetBkMode(hdc, gdi::TRANSPARENT as i32);
+            gdi::SetTextColor(hdc, colorref(theme.text_muted));
+            let align = align | gdi::DT_SINGLELINE | gdi::DT_NOPREFIX;
+            gdi::DrawTextW(hdc, letter.as_ptr(), length, &mut rect, align);
+            gdi::SelectObject(hdc, old);
         }
     }
 
