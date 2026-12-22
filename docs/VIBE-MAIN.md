@@ -3,14 +3,20 @@
 `vibe/main` is `main` plus all the draft PRs and feature branches from the vibe work, combined with normal merge commits so that everything builds and tests together. Created 2026-12-20 at Marie's request.
 
 - `main` is untouched. Nothing was pushed to, merged into or changed on `main`.
-- The original PRs (#9, #13 to #125, except #76) are still open drafts, unchanged. `vibe/main` only reads their branches.
+- The original PRs (#9, #13 to #131, except #76) are still open drafts, unchanged. `vibe/main` only reads their branches.
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
-## Status of every open PR (twenty-seventh pass, 2026-12-21, vibe/main at `436860e` + docs)
+## Status of every open PR (twenty-eighth pass, 2026-12-22, vibe/main at `3c18efa` + docs)
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
+| #131 | Network: one-click "Why is it slow?" window | `ec80de4` | Yes (twenty-eighth pass). Sends nothing until the button is pressed. |
+| #130 | Dictation: offline push-to-talk | `2b909e0` | Yes (twenty-eighth pass). Prototype: started from the command line with local model files; not in the pack or Setup. |
+| #129 | Preview: find and copy text in PDFs | `70e73a7` | Yes (twenty-eighth pass; one test conflict with #127, both kept) |
+| #128 | Screenshot: pin, step markers, colour picker | `3f97cc8` | Yes (twenty-eighth pass; Helper regression fixed on vibe/main) |
+| #127 | 13 app ideas and bug hunt fixes | `25ae889` | Yes (merged by its own thread) |
+| #126 | Control Centre: new layout | `ff67525` | Yes (merged by its own thread) |
 | #125 | Helper, Control Centre, typing in Notepad, closed-app reminders, opt-in clipboard recording | `38ece24` | Yes (twenty-seventh pass). Clipboard recording is off by default and asks first. |
 | #124 | Whole-system check: app clashes, one-command pack, first-day checklist | `736ce12` | Yes (twenty-sixth pass) |
 | #123 | Security review: safety gaps in Echo, JARVIS and the notes vault | `9398aa7` | Yes (twenty-fifth pass). Browsers can't connect to Echo; risky names, Return and Space ask first in Background and Drive; on-screen names stay off Mistral by default. |
@@ -261,6 +267,18 @@ Checked locally only, as described in [TEST-REPORT.md](TEST-REPORT.md): tests wi
 | 62 | PR #54 | `claude/project-thread-ln9gz0` | `b9e0b72` | `4465edc` | Workspaces round 2 (43 tests) |
 | 63 | PR #57 | `claude/project-thread-2ya4zf-hosts` | `0045ab6` | `73addc7` | Terminal WezTerm/Alacritty hosts and command palette (7 CTest suites) |
 | 64 | PR #58 | `claude/project-thread-i4q6vq-local-checks` | `6a20379` | `d150ab0` | `scripts/local-checks.sh`, `deny.toml`, `tests/cross-crate-smoke` (28th crate in CRATES), `docs/TEST-REPORT.md` |
+
+Twenty-eighth pass (2026-12-22, no CI): #128 (`3f97cc8`), #131 (`ec80de4`), #130 (`2b909e0`) and #129 (`70e73a7`), in that order. The only conflict was in `apps/preview/src/ui/mod.rs`, where #127 and #129 added tests at the same place; both are kept. Direct fixes:
+
+- **Preview:** PDFs saved from Chrome came out as "The of / fice af / firms", so find missed common words. Text is now joined by its position on the page, missing spaces are restored, the page on screen gets its text first, and running out of time shortens the text instead of failing the preview.
+- **Screenshot:** #128 had removed the one-capture mode that #125 added, so Print Screen through Helper would have failed. Restored. Pinned captures now fill their window.
+- **Network:** no console behind the window, and the cable is checked before Wi-Fi when both are connected.
+- **Shared UI:** Calculator, Calendar, Clock, Notes and Network had no window title; long text in boxes was cut off; line breaks written as LF would run together in Windows edit boxes.
+- **Calendar:** the days stayed empty until the next full minute after opening.
+- **Dictation:** the new Clipboard and Screenshot hotkeys are reserved. The README no longer says that unknown fields are refused: UI Automation reports "not a password" by default.
+- Nine `Cargo.lock` files left stale by #127 were refreshed without version changes; `build-pack.ps1` uses `--locked` and would have stopped.
+
+Local checks: 42 changed or dependent crates, only the known failures. Preview 77 default and 102 UI tests, Screenshot 65, Network 70, Dictation 15. The 21 packed apps, Setup, its launcher and Dictation link for `x86_64-pc-windows-gnu`. Tried in Wine: the colour picker, pin, step markers, Screenshot with Helper open, and the Network, Notes, Clock, Calculator and Calendar windows. Nothing ran on Windows. **Known problem, not fixed:** Preview is expected to refuse every file on a normal Windows account, see `docs/preview/WINDOWS_SANDBOX.md`. Only #76 stays out.
 
 Twenty-seventh pass (2026-12-21, no CI): #125 (`38ece24`) merged without conflicts; it contains #124. New crates `apps/helper` and `apps/control-centre` (52 in rust.yml). Checked in the code: `helper.record_clipboard` defaults to off, falls back to off when settings cannot be read, is read again before every recorded copy, and is only turned on after a Yes/No question that defaults to No; Helper never reads the clipboard itself. Notepad asks before replacing a file another program changed and keeps unsaved text on close. Two direct fixes: Clipboard now also honours a zero in `CanIncludeInClipboardHistory` (documented by Microsoft next to `ExcludeClipboardContentFromMonitorProcessing`, the only marker it honoured before), because recording can now run in the background; and rustfmt in Network. Local checks: 34 changed or dependent crates, only the known failures. Notepad 181 tests, daily-core 74, Clipboard 58, Helper 3, Control Centre 3, Settings 39, Setup 39. The 15 packed apps, Setup and its launcher link for `x86_64-pc-windows-gnu`. Nothing ran on Windows. Only #76 stays out.
 
