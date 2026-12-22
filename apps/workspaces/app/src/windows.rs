@@ -1,7 +1,9 @@
 #![allow(unsafe_code)]
 
+use design_tokens::ui::win32::smooth::{inset, mix, round_box};
 use design_tokens::ui::win32::{self, AppClass, Brushes, IconKind};
 use design_tokens::ui::Metrics;
+use design_tokens::{Rgb, TokenSet};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
@@ -21,7 +23,7 @@ use workspaces_core::{DenyList, Desktop, History, WindowsDesktop, Workspace};
 const CLASS: &str = "LyfeOS.Workspaces.Window";
 const WIDTH: i32 = 960;
 const HEIGHT: i32 = 820;
-const SMALLEST: (i32, i32) = (820, 720);
+const SMALLEST: (i32, i32) = (820, 780);
 const WM_PICK: u32 = ui::WM_APP + 1;
 const CARD_SUBCLASS: usize = 1;
 const EM_SETLIMITTEXT: u32 = 0xC5;
@@ -68,8 +70,13 @@ struct State {
     name_label: HWND,
     editor_label: HWND,
     results_label: HWND,
+    name_panel: RECT,
+    editor_panel: RECT,
+    results_panel: RECT,
     brushes: Brushes,
     font: gdi::HFONT,
+    bold_font: gdi::HFONT,
+    small_font: gdi::HFONT,
     title_font: gdi::HFONT,
 }
 
@@ -114,7 +121,6 @@ impl State {
             ui::WS_CHILD
                 | ui::WS_VISIBLE
                 | ui::WS_TABSTOP
-                | ui::WS_BORDER
                 | ui::WS_VSCROLL
                 | (ui::LBS_NOTIFY
                     | ui::LBS_NOINTEGRALHEIGHT
@@ -131,10 +137,34 @@ impl State {
             return Err("Could not make the setup cards clickable".to_owned());
         }
         let name_label = label(IDC_NAME_LABEL, "Name");
-        let name = win32::edit(hwnd, IDC_NAME, "", 0, 0, 1, 1, false, false);
+        let name = win32::control(
+            hwnd,
+            IDC_NAME,
+            "Edit",
+            "",
+            ui::WS_CHILD | ui::WS_VISIBLE | ui::WS_TABSTOP | ui::ES_AUTOHSCROLL as u32,
+            0,
+            0,
+            1,
+            1,
+        );
         let rename = button(IDC_RENAME, "Rename");
         let editor_label = label(IDC_EDITOR_LABEL, "Setup TOML");
-        let editor = win32::edit(hwnd, IDC_EDITOR, "", 0, 0, 1, 1, true, false);
+        let editor = win32::control(
+            hwnd,
+            IDC_EDITOR,
+            "Edit",
+            "",
+            ui::WS_CHILD
+                | ui::WS_VISIBLE
+                | ui::WS_TABSTOP
+                | ui::WS_VSCROLL
+                | (ui::ES_MULTILINE | ui::ES_AUTOVSCROLL | ui::ES_WANTRETURN) as u32,
+            0,
+            0,
+            1,
+            1,
+        );
         let save = button(IDC_SAVE, "Save edits");
         let delete = button(IDC_DELETE, "Delete");
         let results_label = label(IDC_RESULTS_LABEL, "Results");
@@ -145,7 +175,6 @@ impl State {
             "",
             ui::WS_CHILD
                 | ui::WS_VISIBLE
-                | ui::WS_BORDER
                 | ui::WS_VSCROLL
                 | (ui::ES_MULTILINE | ui::ES_AUTOVSCROLL | ui::ES_READONLY) as u32,
             0,
@@ -186,8 +215,13 @@ impl State {
             name_label,
             editor_label,
             results_label,
+            name_panel: RECT::default(),
+            editor_panel: RECT::default(),
+            results_panel: RECT::default(),
             brushes: Brushes::new(),
             font: win32::create_font(dpi, metrics.font_body, false),
+            bold_font: win32::create_font(dpi, metrics.font_body, true),
+            small_font: win32::create_font(dpi, metrics.font_small, false),
             title_font: win32::create_font(dpi, metrics.font_title, true),
         });
         state.set_fonts();
@@ -217,9 +251,10 @@ impl State {
     fn set_fonts(&mut self) {
         let dpi = self.dpi();
         let metrics = Metrics::standard();
-        let old = self.font;
-        let old_title = self.title_font;
+        let old = [self.font, self.bold_font, self.small_font, self.title_font];
         self.font = win32::create_font(dpi, metrics.font_body, false);
+        self.bold_font = win32::create_font(dpi, metrics.font_body, true);
+        self.small_font = win32::create_font(dpi, metrics.font_small, false);
         self.title_font = win32::create_font(dpi, metrics.font_title, true);
         unsafe extern "system" fn child(hwnd: HWND, font: isize) -> i32 {
             win32::set_font(hwnd, font as gdi::HFONT);
@@ -227,8 +262,9 @@ impl State {
         }
         unsafe {
             ui::EnumChildWindows(self.hwnd, Some(child), self.font as isize);
-            gdi::DeleteObject(old);
-            gdi::DeleteObject(old_title);
+            for font in old {
+                gdi::DeleteObject(font);
+            }
             ui::SendMessageW(
                 self.cards,
                 ui::LB_SETITEMHEIGHT,
@@ -237,6 +273,7 @@ impl State {
             );
         }
         win32::set_font(self.title, self.title_font);
+        win32::set_font(self.cards_label, self.bold_font);
     }
 
     fn refresh_theme(&mut self) {
@@ -284,6 +321,10 @@ impl State {
 
     fn fill_cards(&mut self) {
         self.filling = true;
+        win32::set_text(
+            self.cards_label,
+            &format!("My setups  ·  {}", self.setups.len()),
+        );
         unsafe {
             ui::SendMessageW(self.cards, ui::WM_SETREDRAW, 0, 0);
             ui::SendMessageW(self.cards, ui::LB_RESETCONTENT, 0, 0);
@@ -537,8 +578,8 @@ impl State {
         let px = |value| Metrics::scale(value, dpi);
         let (edge, gap) = (px(16), px(8));
         let width = client.right - 2 * edge;
-        place(self.title, edge + px(40), px(10), width - px(40), px(34));
-        place(self.intro, edge + px(40), px(44), width - px(40), px(24));
+        place(self.title, edge + px(48), px(10), width - px(48), px(34));
+        place(self.intro, edge + px(48), px(44), width - px(48), px(24));
         let mut y = px(76);
         place(self.new, edge, y, px(120), px(36));
         place(self.capture, edge + px(128), y, px(180), px(36));
@@ -548,32 +589,66 @@ impl State {
         place(self.cards_label, edge, y, width, px(24));
         place(self.cards, edge, y + px(24), width, cards_height);
         y += px(24) + cards_height + px(16);
-        place(self.name_label, edge, y, px(48), px(32));
+
+        let rename_x = client.right - edge - px(96);
+        self.name_panel = RECT {
+            left: edge - px(8),
+            top: y - px(8),
+            right: rename_x - px(8),
+            bottom: y + px(40),
+        };
+        place(self.name_label, edge + px(8), y, px(48), px(32));
+        let name_x = edge + px(64);
         place(
             self.name,
-            edge + px(56),
+            name_x,
             y,
-            width - px(56) - px(104),
+            self.name_panel.right - px(12) - name_x,
             px(32),
         );
-        place(self.rename, client.right - edge - px(96), y, px(96), px(32));
+        place(self.rename, rename_x, y, px(96), px(32));
+
         y += px(48);
-        place(self.editor_label, edge, y, width, px(24));
+        let editor_y = y + px(24);
         let results_height = px(72);
         let results_y = client.bottom - edge - results_height;
-        let actions_y = results_y - px(24) - gap - px(36);
-        let editor_y = y + px(24);
+        self.results_panel = RECT {
+            left: edge - px(8),
+            top: results_y - px(32),
+            right: client.right - edge + px(8),
+            bottom: client.bottom - edge + px(8),
+        };
+        let actions_y = self.results_panel.top - gap - px(36);
+        self.editor_panel = RECT {
+            left: edge - px(8),
+            top: y - px(8),
+            right: client.right - edge + px(8),
+            bottom: actions_y - px(8),
+        };
+        place(self.editor_label, edge + px(8), y, width - px(16), px(24));
         place(
             self.editor,
-            edge,
+            edge + px(8),
             editor_y,
-            width,
-            (actions_y - gap - editor_y).max(px(48)),
+            width - px(16),
+            (self.editor_panel.bottom - px(8) - editor_y).max(px(48)),
         );
         place(self.save, edge, actions_y, px(120), px(36));
         place(self.delete, edge + px(128), actions_y, px(96), px(36));
-        place(self.results_label, edge, results_y - px(24), width, px(24));
-        place(self.results, edge, results_y, width, results_height);
+        place(
+            self.results_label,
+            edge + px(8),
+            results_y - px(24),
+            width - px(16),
+            px(24),
+        );
+        place(
+            self.results,
+            edge + px(8),
+            results_y,
+            width - px(16),
+            results_height,
+        );
         win32::invalidate_tree(self.hwnd);
     }
 
@@ -591,73 +666,266 @@ impl State {
         let theme = self.brushes.theme();
         win32::fill_rect(item.hDC, &item.rcItem, theme.background);
         if item.itemID == u32::MAX {
+            let rectangle = design_tokens::ui::Rect {
+                left: item.rcItem.left,
+                top: item.rcItem.top,
+                right: item.rcItem.right,
+                bottom: item.rcItem.bottom,
+            };
+            win32::draw_empty_state_with_theme(
+                item.hDC,
+                rectangle,
+                IconKind::Workspaces,
+                "No setups yet",
+                "Choose New setup to create your first window layout.",
+                theme,
+                dpi,
+            );
             return;
         }
-        let Some(saved) = self.setups.get(item.itemID as usize) else {
+        let index = item.itemID as usize;
+        let Some(saved) = self.setups.get(index) else {
             return;
         };
-        let inset = Metrics::scale(4, dpi);
+        self.draw_card(item, saved, index);
+    }
+
+    fn draw_card(&self, item: &controls::DRAWITEMSTRUCT, saved: &SavedSetup, index: usize) {
+        let theme = self.brushes.theme();
+        let dpi = self.dpi();
+        let px = |value| Metrics::scale(value, dpi);
+        let selected = self.selected == Some(index);
+        let focused = item.itemState & controls::ODS_FOCUS != 0;
         let card = RECT {
-            left: item.rcItem.left + inset,
-            top: item.rcItem.top + inset,
-            right: item.rcItem.right - inset,
-            bottom: item.rcItem.bottom - inset,
+            left: item.rcItem.left + px(4),
+            top: item.rcItem.top + px(4),
+            right: item.rcItem.right - px(4),
+            bottom: item.rcItem.bottom - px(4),
         };
-        let rectangle = design_tokens::ui::Rect {
-            left: card.left,
-            top: card.top,
-            right: card.right,
-            bottom: card.bottom,
+        let edge = if focused {
+            theme.focus_ring
+        } else if selected {
+            theme.accent
+        } else {
+            theme.border
         };
-        win32::draw_card_with_theme(
+        round_box(
             item.hDC,
-            rectangle,
-            "MY SETUP",
-            &saved.workspace.name,
-            &summary(&saved.workspace),
-            theme,
-            dpi,
+            card,
+            px(16),
+            px(if focused || selected { 2 } else { 1 }),
+            theme.surface,
+            edge,
+            theme.background,
         );
-        if self.selected == Some(item.itemID as usize) {
+        if selected {
             win32::fill_rect(
                 item.hDC,
                 &RECT {
-                    left: card.left + inset,
-                    top: card.top + inset,
-                    right: card.left + inset + Metrics::scale(4, dpi),
-                    bottom: card.top + inset + Metrics::scale(12, dpi),
+                    left: card.left,
+                    top: card.top + px(16),
+                    right: card.left + px(4),
+                    bottom: card.top + px(44),
                 },
                 theme.accent,
             );
         }
-        if item.itemState & controls::ODS_FOCUS != 0 {
-            unsafe {
-                gdi::DrawFocusRect(item.hDC, &item.rcItem);
-            }
+        let preview = RECT {
+            left: card.left + px(16),
+            top: card.top + (card.bottom - card.top - px(56)) / 2,
+            right: card.left + px(96),
+            bottom: card.top + (card.bottom - card.top + px(56)) / 2,
+        };
+        self.draw_layout_preview(item.hDC, preview, &saved.workspace, index);
+        let left = preview.right + px(16);
+        let right = card.right - px(96);
+        draw_text(
+            item.hDC,
+            RECT {
+                left,
+                top: card.top + px(10),
+                right,
+                bottom: card.top + px(40),
+            },
+            &saved.workspace.name,
+            self.title_font,
+            theme.text,
+            gdi::DT_LEFT,
+        );
+        draw_text(
+            item.hDC,
+            RECT {
+                left,
+                top: card.top + px(42),
+                right,
+                bottom: card.top + px(62),
+            },
+            &summary(&saved.workspace),
+            self.small_font,
+            theme.text_muted,
+            gdi::DT_LEFT,
+        );
+        let hint = saved
+            .workspace
+            .hotkey
+            .clone()
+            .unwrap_or_else(|| "Click to apply".to_owned());
+        draw_text(
+            item.hDC,
+            RECT {
+                left,
+                top: card.top + px(66),
+                right,
+                bottom: card.top + px(86),
+            },
+            &hint,
+            self.small_font,
+            if saved.workspace.hotkey.is_some() {
+                theme.accent
+            } else {
+                theme.text_muted
+            },
+            gdi::DT_LEFT,
+        );
+        draw_text(
+            item.hDC,
+            RECT {
+                left: card.right - px(88),
+                top: card.top + px(42),
+                right: card.right - px(16),
+                bottom: card.top + px(66),
+            },
+            "Open →",
+            self.bold_font,
+            theme.accent,
+            gdi::DT_RIGHT,
+        );
+    }
+
+    fn draw_layout_preview(
+        &self,
+        hdc: gdi::HDC,
+        rectangle: RECT,
+        workspace: &Workspace,
+        index: usize,
+    ) {
+        let theme = self.brushes.theme();
+        let dpi = self.dpi();
+        let px = |value| Metrics::scale(value, dpi);
+        let name = ["sky", "lavender", "mint", "sakura"][index % 4];
+        let pastel = TokenSet::embedded()
+            .palette_color(name)
+            .unwrap_or(theme.surface_raised);
+        let pastel = if theme.name == "light" {
+            pastel
+        } else {
+            mix(pastel, theme.surface, 0.65)
+        };
+        round_box(
+            hdc,
+            rectangle,
+            px(8),
+            px(1),
+            pastel,
+            theme.border,
+            theme.surface,
+        );
+        let inner = inset(rectangle, px(6));
+        let Some(slot) = workspace.monitors.first() else {
+            return;
+        };
+        let width = inner.right - inner.left;
+        let height = inner.bottom - inner.top;
+        for (zone_index, zone) in slot.layout.zones().iter().take(6).enumerate() {
+            let zone_rect = RECT {
+                left: inner.left + (zone.left * f64::from(width)).round() as i32,
+                top: inner.top + (zone.top * f64::from(height)).round() as i32,
+                right: inner.left + (zone.right * f64::from(width)).round() as i32,
+                bottom: inner.top + (zone.bottom * f64::from(height)).round() as i32,
+            };
+            let first = zone_index == 0;
+            round_box(
+                hdc,
+                zone_rect,
+                px(2),
+                px(1),
+                if first { theme.accent } else { theme.surface },
+                if first { theme.accent } else { theme.border },
+                pastel,
+            );
         }
     }
 
     fn colors(&self, hdc: gdi::HDC, hwnd: HWND, message: u32) -> isize {
         let theme = self.brushes.theme();
-        let raised = message == ui::WM_CTLCOLOREDIT || hwnd == self.results;
-        let text = if raised || hwnd == self.cards || hwnd == self.title {
+        let paneled = [
+            self.name,
+            self.editor,
+            self.results,
+            self.name_label,
+            self.editor_label,
+            self.results_label,
+        ]
+        .contains(&hwnd);
+        let text = if message == ui::WM_CTLCOLOREDIT
+            || [self.cards, self.cards_label, self.title, self.results].contains(&hwnd)
+        {
             theme.text
         } else {
             theme.text_muted
         };
-        let behind = if raised {
-            theme.surface_raised
+        let behind = if paneled {
+            theme.surface
         } else {
             theme.background
         };
         unsafe {
             gdi::SetTextColor(hdc, design_tokens::ui::colorref(text));
             gdi::SetBkColor(hdc, design_tokens::ui::colorref(behind));
+            gdi::SetDCBrushColor(hdc, design_tokens::ui::colorref(behind));
+            gdi::GetStockObject(gdi::DC_BRUSH) as isize
         }
-        if raised {
-            self.brushes.surface() as isize
-        } else {
-            self.brushes.background() as isize
+    }
+
+    fn paint_background(&self, hdc: gdi::HDC) {
+        let mut client = RECT::default();
+        unsafe {
+            ui::GetClientRect(self.hwnd, &mut client);
+        }
+        let theme = self.brushes.theme();
+        let dpi = self.dpi();
+        let px = |value| Metrics::scale(value, dpi);
+        win32::fill_rect(hdc, &client, theme.background);
+        win32::fill_rect(
+            hdc,
+            &RECT {
+                left: 0,
+                top: px(72),
+                right: client.right,
+                bottom: px(73),
+            },
+            theme.border,
+        );
+        win32::fill_rect(
+            hdc,
+            &RECT {
+                left: px(16),
+                top: px(72),
+                right: px(72),
+                bottom: px(74),
+            },
+            theme.accent,
+        );
+        for panel in [self.name_panel, self.editor_panel, self.results_panel] {
+            round_box(
+                hdc,
+                panel,
+                px(12),
+                px(1),
+                theme.surface,
+                theme.border,
+                theme.background,
+            );
         }
     }
 
@@ -665,13 +933,13 @@ impl State {
         unsafe {
             let mut paint = gdi::PAINTSTRUCT::default();
             let hdc = gdi::BeginPaint(self.hwnd, &mut paint);
-            let size = Metrics::scale(32, self.dpi());
+            let size = Metrics::scale(40, self.dpi());
             let icon = win32::app_icon(IconKind::Workspaces, size);
             if !icon.is_null() {
                 ui::DrawIconEx(
                     hdc,
                     Metrics::scale(16, self.dpi()),
-                    Metrics::scale(12, self.dpi()),
+                    Metrics::scale(10, self.dpi()),
                     icon,
                     size,
                     size,
@@ -689,9 +957,37 @@ impl State {
 impl Drop for State {
     fn drop(&mut self) {
         unsafe {
-            gdi::DeleteObject(self.font);
-            gdi::DeleteObject(self.title_font);
+            for font in [self.font, self.bold_font, self.small_font, self.title_font] {
+                gdi::DeleteObject(font);
+            }
         }
+    }
+}
+
+fn draw_text(
+    hdc: gdi::HDC,
+    mut rectangle: RECT,
+    value: &str,
+    font: gdi::HFONT,
+    color: Rgb,
+    align: u32,
+) {
+    let text: Vec<u16> = value.encode_utf16().collect();
+    if text.is_empty() {
+        return;
+    }
+    unsafe {
+        let old = gdi::SelectObject(hdc, font);
+        gdi::SetBkMode(hdc, gdi::TRANSPARENT as i32);
+        gdi::SetTextColor(hdc, design_tokens::ui::colorref(color));
+        gdi::DrawTextW(
+            hdc,
+            text.as_ptr(),
+            text.len() as i32,
+            &mut rectangle,
+            align | gdi::DT_VCENTER | gdi::DT_SINGLELINE | gdi::DT_END_ELLIPSIS | gdi::DT_NOPREFIX,
+        );
+        gdi::SelectObject(hdc, old);
     }
 }
 
@@ -701,10 +997,13 @@ fn summary(workspace: &Workspace) -> String {
         .iter()
         .map(|monitor| monitor.layout.zone_count())
         .sum();
+    let count =
+        |value: usize, word: &str| format!("{value} {word}{}", if value == 1 { "" } else { "s" });
     format!(
-        "{} monitor(s), {zones} zones, {} app rule(s)",
-        workspace.monitors.len(),
-        workspace.rules.len()
+        "{} · {} · {}",
+        count(workspace.monitors.len(), "monitor"),
+        count(zones, "zone"),
+        count(workspace.rules.len(), "app")
     )
 }
 
@@ -816,7 +1115,8 @@ unsafe extern "system" fn window_proc(
             return state.colors(wparam as gdi::HDC, lparam as HWND, message);
         }
         ui::WM_ERASEBKGND => {
-            return win32::erase_background(hwnd, wparam as gdi::HDC, &state.brushes) as isize;
+            state.paint_background(wparam as gdi::HDC);
+            return 1;
         }
         ui::WM_PAINT => state.paint_logo(),
         ui::WM_SETTINGCHANGE | ui::WM_THEMECHANGED => state.refresh_theme(),
