@@ -18,7 +18,7 @@ This increment provides format detection, a page-aware renderer trait, local par
 | SVG | Dimensions and straight-alpha RGBA8 thumbnail | DTD disabled, node/dimension caps, all image hrefs disabled, scripts ignored, trusted in-memory system fonts only. |
 | DOCX | One document page with text/image blocks | Required OOXML parts only; paragraph text and supported embedded images. VBA and field instructions are ignored. |
 | PPTX | Up to 100 slide pages in presentation order | Text and supported images per slide; notes, macros, and external content are ignored. |
-| XLSX | First sheet with text rows and drawing images | Shared/inline strings and cached values only; formulas are not evaluated; other sheets are ignored. |
+| XLSX | Every sheet with text rows and drawing images, up to 100 | Shared/inline strings and cached values only; formulas are not evaluated; chart sheets are skipped. If a later sheet is over a limit, the sheets before it still show. |
 | ZIP/TAR/TAR.GZ/7z | Bounded entry metadata list | No extraction; unsafe names are flagged and sanitized. |
 | PDF | Zero-based page index, total pages, and bounded RGBA thumbnail | Hayro 0.10.0 renders only the requested page in a fresh worker; annotations, JavaScript, links, forms, and attachments are not executed or opened. |
 | Unknown types | `Unsupported` fallback | No automatic external open and no silent in-process fallback. |
@@ -52,7 +52,7 @@ cargo build --locked --features ui --bin preview
 cargo run --locked --features ui --bin preview
 ```
 
-The UI uses eframe/egui 0.35 with the Glow backend and AccessKit, not WGPU or a WebView. It starts at 640 × 480 logical pixels. Space emits an open request while idle and closes while active; Esc closes; Left/Up and Right/Down ask Explorer for adjacent files; PageUp/PageDown change PDF/document pages; `+`/`-` zoom images and PDF pages; `0` resets zoom. Visible buttons provide the same open, file-navigation, page, zoom, theme, and close actions.
+The UI uses eframe/egui 0.35 with the Glow backend and AccessKit, not WGPU or a WebView. It starts at 640 × 480 logical pixels. Space emits an open request while idle and closes while active; Esc closes; Left/Up and Right/Down ask Explorer for adjacent files; PageUp/PageDown change PDF/document pages; `+`/`-` zoom images and PDF pages; `0` resets zoom. `Ctrl+F` finds text on every page or sheet, ignoring case: Enter goes to the next match, Shift+Enter to the previous one, Esc closes it. Select text and press `Ctrl+C` to copy it, or use **Copy all text** for the page or sheet that is showing (cells are separated by tabs, so they paste into a spreadsheet as cells). PDF pages are pictures, so finding and copying does not work in them yet. Give a file as an argument or drop one on the window to preview it without Explorer. Visible buttons provide the same open, file-navigation, page, zoom, theme, and close actions.
 
 ## Explicit Open in handoff
 

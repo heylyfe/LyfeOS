@@ -1,13 +1,16 @@
 use crate::{
-    ArchiveEntry, ArchivePreview, DocumentBlock, DocumentPreview, HighlightedTextPreview,
-    ImagePreview, PdfPreview, Preview, TextPreview, Thumbnail,
+    ArchiveEntry, ArchivePreview, DocumentBlock, DocumentFormat, DocumentPreview,
+    HighlightedTextPreview, ImagePreview, PdfPreview, Preview, TextPreview, Thumbnail,
 };
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
 use syntax_highlight::Span;
 
+use super::find::Find;
 use super::tokens::ThemeColors;
 
 pub enum ViewAction {
+    /// A sheet of a workbook.
+    Page(usize),
     PagePrevious,
     PageNext,
     ZoomIn,
@@ -136,10 +139,37 @@ impl UiPreview {
         }
     }
 
-    pub fn draw(&mut self, ui: &mut egui::Ui, page: usize, colors: ThemeColors) -> Vec<ViewAction> {
+    /// Text that can be searched and copied: page, block on it, and the text.
+    /// Images and PDF pages are pictures and have none.
+    pub fn texts(&self) -> Vec<(usize, usize, &str)> {
+        match self {
+            Self::Text(view) => vec![(0, 0, &view.text)],
+            Self::Document(view) => {
+                let pages = view.pages.iter().enumerate();
+                pages
+                    .flat_map(|(page, view)| {
+                        let blocks = view.blocks.iter().enumerate();
+                        blocks.filter_map(move |(block, view)| match view {
+                            DocumentBlockView::Text(text) => Some((page, block, text.as_str())),
+                            DocumentBlockView::Image(_) => None,
+                        })
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn draw(
+        &mut self,
+        ui: &mut egui::Ui,
+        page: usize,
+        find: &mut Find,
+        colors: ThemeColors,
+    ) -> Vec<ViewAction> {
         match self {
             Self::Text(view) => {
-                view.draw(ui, colors);
+                view.draw(ui, find, colors);
                 Vec::new()
             }
             Self::Image(view) => {
@@ -162,7 +192,7 @@ impl UiPreview {
                     });
                 actions
             }
-            Self::Document(view) => view.draw(ui, page),
+            Self::Document(view) => view.draw(ui, page, find, colors),
             Self::Archive(view) => {
                 draw_archive(ui, view, colors);
                 Vec::new()
@@ -217,7 +247,7 @@ impl TextView {
         })
     }
 
-    fn draw(&self, ui: &mut egui::Ui, colors: ThemeColors) {
+    fn draw(&self, ui: &mut egui::Ui, find: &mut Find, colors: ThemeColors) {
         if self.truncated {
             ui.label("Text is truncated at the configured safety limit.");
         }
@@ -225,12 +255,8 @@ impl TextView {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    let text = if self.monospace {
-                        egui::RichText::new(&self.text).monospace()
-                    } else {
-                        egui::RichText::new(&self.text)
-                    };
-                    ui.add(egui::Label::new(text).selectable(true).wrap());
+                    let job = plain_job(ui, &self.text, self.monospace, colors);
+                    find.show(ui, job, (0, 0), colors);
                 });
             return;
         }
@@ -254,7 +280,7 @@ impl TextView {
                         },
                     );
                 }
-                ui.add(egui::Label::new(job).selectable(true));
+                find.show(ui, job, (0, 0), colors);
             });
     }
 }
@@ -304,26 +330,42 @@ impl DocumentView {
         Ok(Self { preview, pages })
     }
 
-    fn draw(&mut self, ui: &mut egui::Ui, page: usize) -> Vec<ViewAction> {
-        let actions = page_controls(ui, page, self.pages.len());
+    fn draw(
+        &mut self,
+        ui: &mut egui::Ui,
+        page: usize,
+        find: &mut Find,
+        colors: ThemeColors,
+    ) -> Vec<ViewAction> {
+        let sheets = self.preview.format == DocumentFormat::Xlsx;
+        let actions = if sheets {
+            sheet_tabs(ui, page, &self.pages, colors)
+        } else {
+            page_controls(ui, page, self.pages.len())
+        };
         if self.preview.truncated {
             ui.label("Document output is truncated at the configured safety limit.");
         }
         for warning in &self.preview.warnings {
             ui.label(format!("Warning: {warning}"));
         }
+        let page_index = page;
         let Some(page) = self.pages.get(page) else {
             ui.label("This document has no displayable pages.");
             return actions;
         };
-        ui.heading(&page.label);
+        if !sheets || self.pages.len() == 1 {
+            ui.heading(&page.label);
+        }
         egui::ScrollArea::vertical()
+            .id_salt(page_index)
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                for block in &page.blocks {
+                for (index, block) in page.blocks.iter().enumerate() {
                     match block {
                         DocumentBlockView::Text(text) => {
-                            ui.add(egui::Label::new(text).selectable(true).wrap());
+                            let job = plain_job(ui, text, false, colors);
+                            find.show(ui, job, (page_index, index), colors);
                         }
                         DocumentBlockView::Image(image) => {
                             ui.add(
@@ -338,6 +380,44 @@ impl DocumentView {
             });
         actions
     }
+}
+
+fn plain_job(
+    ui: &egui::Ui,
+    text: &str,
+    monospace: bool,
+    colors: ThemeColors,
+) -> egui::text::LayoutJob {
+    let style = if monospace {
+        egui::TextStyle::Monospace
+    } else {
+        egui::TextStyle::Body
+    };
+    let font = style.resolve(ui.style());
+    egui::text::LayoutJob::simple(text.to_string(), font, colors.text, ui.available_width())
+}
+
+fn sheet_tabs(
+    ui: &mut egui::Ui,
+    page: usize,
+    pages: &[DocumentPageView],
+    colors: ThemeColors,
+) -> Vec<ViewAction> {
+    let mut actions = Vec::new();
+    if pages.len() > 1 {
+        ui.horizontal_wrapped(|ui| {
+            for (index, sheet) in pages.iter().enumerate() {
+                let mut label = egui::RichText::new(&sheet.label);
+                if index == page {
+                    label = label.color(colors.accent_text);
+                }
+                if ui.selectable_label(index == page, label).clicked() {
+                    actions.push(ViewAction::Page(index));
+                }
+            }
+        });
+    }
+    actions
 }
 
 fn load_thumbnail(
@@ -523,7 +603,7 @@ mod tests {
             .unwrap();
         let output = ctx.run_ui(egui::RawInput::default(), |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
-                preview.draw(ui, 0, colors);
+                preview.draw(ui, 0, &mut Find::default(), colors);
             });
         });
         assert!(output.platform_output.commands.is_empty());
@@ -548,7 +628,7 @@ mod tests {
         .unwrap();
         let output = ctx.run_ui(egui::RawInput::default(), |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
-                preview.draw(ui, 0, colors);
+                preview.draw(ui, 0, &mut Find::default(), colors);
             });
         });
         assert!(output.platform_output.commands.is_empty());

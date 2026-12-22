@@ -141,7 +141,7 @@ fn pptx_uses_presentation_order_and_extracts_slide_images() {
 }
 
 #[test]
-fn xlsx_reads_first_sheet_cached_values_and_drawing_images() {
+fn xlsx_reads_every_sheet_with_cached_values_and_drawing_images() {
     let parts = vec![
         (
             "xl/workbook.xml",
@@ -189,7 +189,7 @@ fn xlsx_reads_first_sheet_cached_values_and_drawing_images() {
         (
             "xl/worksheets/sheet2.xml",
             text(
-                r#"<worksheet><sheetData><row><c t="inlineStr"><is><t>WrongSheet</t></is></c></row></sheetData></worksheet>"#,
+                r#"<worksheet><sheetData><row><c t="inlineStr"><is><t>OtherSheet</t></is></c></row></sheetData></worksheet>"#,
             ),
         ),
     ];
@@ -201,15 +201,18 @@ fn xlsx_reads_first_sheet_cached_values_and_drawing_images() {
     .unwrap();
     let document = document(preview);
     assert_eq!(document.format, DocumentFormat::Xlsx);
-    assert_eq!(document.pages.len(), 1);
-    assert_eq!(document.pages[0].label, "First");
+    let labels: Vec<_> = document.pages.iter().map(|page| &*page.label).collect();
+    assert_eq!(labels, ["First", "Second"]);
     let text = all_text(&document);
     assert!(text.contains("Shared"));
     assert!(text.contains("Inline"));
     assert!(text.contains("RichText"));
     assert!(text.contains('2'));
     assert!(!text.contains("1+1"));
-    assert!(!text.contains("WrongSheet"));
+    assert_eq!(
+        document.pages[1].blocks,
+        [DocumentBlock::Text("OtherSheet\n".to_string())]
+    );
     assert_eq!(image_count(&document), 1);
 }
 

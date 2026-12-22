@@ -1,0 +1,25 @@
+{
+  "id": "preview",
+  "name": "Preview",
+  "depends": [],
+  "exe": "preview/preview.exe",
+  "features": [
+    {
+      "id": "open-with",
+      "label": "Offer Preview in Open with",
+      "kind": {
+        "open_with": {
+          "extensions": [
+            ".xlsx",
+            ".docx",
+            ".pptx",
+            ".pdf",
+            ".csv",
+            ".json",
+            ".svg"
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -26,8 +26,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     eframe::run_native(
         "Preview",
         options,
-        Box::new(move |_context| {
-            let app = PreviewApp::new(worker_path, incoming, outgoing).map_err(io::Error::other)?;
+        Box::new(move |context| {
+            let mut app =
+                PreviewApp::new(worker_path, incoming, outgoing).map_err(io::Error::other)?;
+            if let Some(file) = std::env::args_os().nth(1) {
+                app.open_path(&context.egui_ctx, file.as_ref());
+            }
             Ok(Box::new(app))
         }),
     )?;
