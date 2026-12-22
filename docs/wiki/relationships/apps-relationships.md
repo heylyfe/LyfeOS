@@ -6,7 +6,7 @@ Status: seeded from ROADMAP.md and docs/JARVIS-HANDOFF-v3.md at d763fa2, re-chec
 - [verified] Storage Changes is Explorer's history of disk scans. It keeps bounded history, uses no automatic cleanup and has no resident monitor.
 - [verified] Search V1 depends on Explorer. ROADMAP.md requires a versioned, read-only LYFE-STORAGE-FEED exporter that matches `apps/search/STORAGE_ADAPTER.md`.
 - [verified] The contract is on `vibe/main` and `feature/search`, not on `main`. On `vibe/main`, `apps/storage/src/feed.rs` writes the feed and `apps/search/src/storage_feed.rs` reads it. The code was read, not run.
-- [open] ROADMAP.md names the feed "LYFE-STORAGE-FEED 1". AGENTS.md forbids "Lyfe" prefixes. The owner should decide whether to rename it. The name is now the file header that both apps check, so a rename must change both together.
+- [owner] The feed keeps the name `LYFE-STORAGE-FEED 1` as an internal exception to the no-"Lyfe" rule. It is the file header that both apps check. See [decision 0007](../decisions/0007-owner-answers-2026-12-22.md).
 - [verified] The Monitor app is not in the repo. Its Argus fork is on the owner's PC; `feature/monitor-argus-launcher` holds the audit, fork notes and launcher scripts.
 - [verified] Monitor and Argus: ROADMAP.md keeps Argus branding and layout for Monitor until its functionality is mature. Argus is the upstream candidate; Monitor is the app name.
 - [verified] JARVIS is planned to connect to Explorer, Search and Monitor through typed APIs. docs/JARVIS-HANDOFF-v3.md says to build those APIs first and to use Monitor telemetry rather than separate polling. On `vibe/main` those connections sit behind adapters (docs/ARCHITECTURE.md).

@@ -21,6 +21,7 @@ Seeded at commit `d763fa2` on `main`. Re-checked against `vibe/main` at `b9d5e7a
 - [Decision 0004: Explorer and Storage as one UI](decisions/0004-explorer-and-storage-one-ui.md).
 - [Decision 0005: JARVIS deferral, superseded](decisions/0005-jarvis-deferred.md): JARVIS is active.
 - [Decision 0006: Monitor keeps Argus branding](decisions/0006-monitor-keeps-argus-branding.md).
+- [Decision 0007: owner answers, 2026-12-22](decisions/0007-owner-answers-2026-12-22.md): phases, base colours, Search phase, upstream names, feed name.
 - [Architecture (proposed)](entities/architecture.md), [ASCII and startup](entities/ascii-and-startup.md), [storage and caps](entities/storage-and-caps.md).
 - [Upstream candidates](research/upstream-candidates.md): research status of candidate projects. Research is not approval.
 - [Repo documents map](relationships/repo-docs-map.md): how the owner documents relate to each other.
@@ -39,5 +40,4 @@ Seeded at commit `d763fa2` on `main`. Re-checked against `vibe/main` at `b9d5e7a
 ## Open questions
 
 - [open] The shared UI framework is not chosen. See [architecture](entities/architecture.md).
-- [open] AGENTS.md still says "Start P0 only" on both branches, although the owner has since had later-phase apps built. See [LyfeOS](entities/lyfeos.md).
 - [open] Whether subagents load AGENTS.md automatically. Not verified; subagent prompts should name `docs/wiki/index.md` explicitly.
