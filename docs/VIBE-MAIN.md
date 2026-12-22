@@ -3,7 +3,7 @@
 `vibe/main` is `main` plus all the draft PRs and feature branches from the vibe work, combined with normal merge commits so that everything builds and tests together. Created 2026-12-20 at Marie's request.
 
 - `main` is untouched. Nothing was pushed to, merged into or changed on `main`.
-- The original PRs (#9, #13 to #133, except #76, and #132, which its own thread merges next; #134 and #135 (wiki) arrived after this pass) are still open drafts, unchanged. `vibe/main` only reads their branches.
+- The original PRs (#9, #13 to #135, except #76, and #132, which its own thread merges next) are still open drafts, unchanged. `vibe/main` only reads their branches.
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
@@ -11,6 +11,8 @@
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
+| #135 | Correct the wiki against vibe/main | `bc65f99` | Yes (merged by the wiki thread; text only) |
+| #134 | Development wiki | `3f022d8` | Yes (merged by the wiki thread; text only) |
 | #133 | Mail: every inbox in one window | `735a633` | Yes (twenty-ninth pass; fixes below). Reads and searches only. Never tried with a real mailbox. |
 | #131 | Network: one-click "Why is it slow?" window | `ec80de4` | Yes (twenty-eighth pass). Sends nothing until the button is pressed. |
 | #130 | Dictation: offline push-to-talk | `2b909e0` | Yes (twenty-eighth pass). Prototype: started from the command line with local model files; not in the pack or Setup. |
