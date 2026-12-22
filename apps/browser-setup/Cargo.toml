@@ -1,0 +1,29 @@
+[package]
+name = "browser-setup"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Installs Brave, switches off its crypto, VPN and other extras, and guides the import"
+
+[workspace]
+
+[lib]
+name = "browser_setup"
+path = "src/lib.rs"
+
+[[bin]]
+name = "browser-setup"
+path = "src/main.rs"
+
+[target.'cfg(windows)'.dependencies]
+design-tokens = { path = "../../crates/design-tokens", features = ["win32"] }
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

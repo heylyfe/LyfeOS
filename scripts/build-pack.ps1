@@ -30,6 +30,7 @@ function Write-Utf8($path, $text) {
 # id, crate folder, built exe.
 $apps = @(
     @("archive", "apps/archive", "archive"),
+    @("browser-setup", "apps/browser-setup", "browser-setup"),
     @("calculator", "apps/calculator", "calculator"),
     @("calendar", "apps/calendar", "calendar"),
     @("clipboard", "apps/clipboard", "clipboard"),
