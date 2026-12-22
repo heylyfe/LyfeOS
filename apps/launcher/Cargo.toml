@@ -30,9 +30,11 @@ serde_json = "1.0"
 setup-launcher = { path = "../setup/launcher" }
 
 [target.'cfg(windows)'.dependencies]
+audio-core = { path = "../audio" }
 search_core = { package = "lyfe-search", path = "../search", optional = true }
 windows-sys = { version = "=0.61.2", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_System_LibraryLoader",

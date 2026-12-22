@@ -12,6 +12,10 @@ pub enum Activation {
     OpenPath(PathBuf),
     OpenDaily(PathBuf),
     Results(Vec<Item>),
+    /// Nothing left to show. `restore` gives the focus back to the previous window.
+    Done {
+        restore: bool,
+    },
     None,
 }
 
