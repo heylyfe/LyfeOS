@@ -46,3 +46,9 @@ Run on the Ryzen PC with all monitors connected. Nothing here needs admin. Run c
 35. Start a fullscreen game or video while a chat waits: no card. Close it: the card comes.
 36. End an agent in Task Manager while it works: the chat says "Closed". Note if an agent feels slower with its switch on.
 37. Turn both off: their files are as they were before. With Narrator on, note if a new card is read out.
+38. With Helper running, press `Ctrl+Alt+Down` in a normal, a maximised and a snapped window. Press `Ctrl+Alt+Up`: all three are cards. Note for each if the card shows a picture or only an icon. Bring each back: it is in its exact place and state.
+39. Park a window and end Workspaces in Task Manager: the window is still on the taskbar. Bring it back from there: its card is gone.
+40. Try to park a game, Task Manager as administrator, and a fullscreen video: a beep, and nothing happens.
+41. Press **Keep in view** for a window with a video, move and size the small one, click it, then close the real window: the small one closes too. Start a game: it hides.
+42. Press `Ctrl+Alt+Enter` twice, then once more: the terminal comes, goes and comes back with the same tab. In a game nothing happens. Note if a second tab appears.
+43. Give a setup the hotkey `Ctrl+Alt+1` and press it without opening Helper's menu first: the setup opens. Give another one a key that is taken: Helper's menu says so.

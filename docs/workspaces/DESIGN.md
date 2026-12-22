@@ -12,7 +12,7 @@ FancyZones-inspired multi-monitor window layouts. Code: `apps/workspaces` (`work
 
 ## Window
 
-`workspaces-app` (Setup id `workspaces`) shows every setup as a card with a small map of its windows, and chats with coding agents in the tabs beside it (see [Chats](#chats-with-coding-agents)). For setups it has three pages:
+`workspaces-app` (Setup id `workspaces`) shows every setup as a card with a small map of its windows, and has tabs for [parked windows](#parked-windows) and [chats with coding agents](#chats-with-coding-agents). For setups it has three pages:
 
 - **Setups:** click a card, or press Enter on it, to open it. The dots on a card, or Edit, change it. "Save open windows" makes a new setup without the Workspaces window itself.
 - **Edit:** name, the saved apps (take one out, or give it a file, folder or web page to open), "Where I left off", web pages, folders and files that open too, two switches (start closed apps, minimise all other windows), "Use my open windows" and Delete.
@@ -43,6 +43,28 @@ Safety: only whole local paths to `.exe` files start, straight from the process 
 ### Open by name
 
 `workspaces.exe --open "name"` opens a setup, in the window that is open already if there is one. Launcher finds setups by name. JARVIS understands "open setup coding" and "open my coding setup", and asks first every time, in Full Access too.
+
+### Hotkeys and Helper
+
+A setup can have a hotkey, typed in its Edit page. Helper owns all hotkeys, so nothing else has to run: it reads them from the setup files, and Workspaces tells it when one changed. A key that another app has is left alone, and Helper's menu says so.
+
+### Parked windows
+
+`Ctrl+Alt+Down` (Helper) or "Park a window" sets a window aside; `Ctrl+Alt+Up` shows the parked ones as cards. Clicking one brings it back.
+
+- A parked window is only minimised, so Windows itself knows its place and it is on the taskbar too. If Workspaces closes or crashes, nothing is lost. One that comes back from the taskbar leaves the list.
+- What is kept: one small file for each in `%LOCALAPPDATA%\LyfeOS\Parked` with the window, its program, title and time.
+- Cards show Windows' own live picture (`DwmRegisterThumbnail`), only while that tab is open. Windows may keep only a title bar of a minimised window; then the card shows the app's icon. No picture is ever saved.
+- One whose chat needs you comes first.
+- Games, launchers, fullscreen, administrator and untitled windows are left alone, and nothing is parked while a game runs.
+
+### Picture in picture
+
+"Keep in view" shows a live picture of a window in a small one that stays on top (`workspaces.exe --view`). It can be moved and sized, but not clicked through: a click brings the real window forward. It closes with the real window and hides while something fills the screen. A minimised window has no live picture, so the picture stands still then.
+
+### Drop-down terminal
+
+`Ctrl+Alt+Enter` (Helper) runs `wt -w _quake`, Windows Terminal's own drop-down window; the same key puts it away. It takes the top half of the screen and there is one. Windows gives that window no mark, so Helper knows it by its place: in front, at the top, as wide as the screen and not as high.
 
 ### Chats with coding agents
 

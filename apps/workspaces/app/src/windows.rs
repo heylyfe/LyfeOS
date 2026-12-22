@@ -1,6 +1,8 @@
 #![allow(unsafe_code)]
 
 use crate::opener::{open_path, WindowsOpener};
+use crate::view::Pictures;
+use crate::Start;
 use design_tokens::ui::win32::canvas::{
     self, button_face, palette, Canvas, Look, CENTER, LEFT, RIGHT,
 };
@@ -18,21 +20,23 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi as gdi;
 use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows_sys::Win32::UI::Controls as controls;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse as keys;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging as ui;
-use workspaces_app::chats::{now, Agent, ChatState, ChatStore, Listed, Section};
+use workspaces_app::chats::{now, since, Agent, ChatState, ChatStore, Listed, Section};
 use workspaces_app::connect::{linked, set, settings_file, shown_line, Link};
+use workspaces_app::parked::{choices, pick, Parked, ParkedStore};
 use workspaces_app::programs;
 use workspaces_app::{
     capture_current, free_name, how_long_ago, left_alone, opening_text, sort_extras, undo_setup,
     SavedSetup, SetupStore,
 };
 use workspaces_core::{
-    default_folder, layout_map, open_items, open_setup, DenyList, History, OpenItem, OpenStep,
-    Opening, StepState, StoredApp, WindowsDesktop, Workspace,
+    default_folder, layout_map, open_items, open_setup, DenyList, Desktop, History, OpenItem,
+    OpenStep, Opening, StepState, StoredApp, WindowId, WindowsDesktop, Workspace,
 };
 
 const CLASS: &str = "LyfeOS.Workspaces.Window";
@@ -54,6 +58,8 @@ const WM_CARD: u32 = ui::WM_APP + 1;
 const WM_NEWS: u32 = ui::WM_APP + 2;
 /// Open the setup that `--open` named.
 const WM_OPEN_NAMED: u32 = ui::WM_APP + 3;
+/// Show the parked windows.
+const WM_SHOW_PARKED: u32 = ui::WM_APP + 4;
 /// Marks a name sent from a second start of this app.
 const OPEN_NAME: usize = 0x4C57_534F;
 
@@ -79,7 +85,7 @@ const IDC_BACK: i32 = 131;
 const IDC_RETRY: i32 = 132;
 /// The tabs, in the order of `TABS`.
 const IDC_TAB: i32 = 140;
-const IDC_LAST_TAB: i32 = 143;
+const IDC_LAST_TAB: i32 = 144;
 const IDC_CHATS: i32 = 150;
 const IDC_GO: i32 = 151;
 const IDC_SETTLE: i32 = 152;
@@ -90,17 +96,30 @@ const IDC_AGENT: i32 = 160;
 const IDC_CARDS: i32 = 162;
 const IDC_LINES: i32 = 163;
 const IDC_AGENTS_DONE: i32 = 164;
+const IDC_PARKED: i32 = 170;
+const IDC_UNPARK: i32 = 171;
+const IDC_PARK: i32 = 172;
+const IDC_VIEW: i32 = 173;
+const IDC_HOTKEY: i32 = 180;
 
 /// Looks for news of the chats.
 const TIMER_CHATS: usize = 1;
 /// The end of the time to undo.
 const TIMER_UNDO: usize = 2;
-const TABS: [(&str, Option<Section>); 4] = [
-    ("Setups", None),
-    ("Chats", Some(Section::Chats)),
-    ("Working", Some(Section::Working)),
-    ("Settled", Some(Section::Settled)),
+const TABS: [(&str, Tab); 5] = [
+    ("Setups", Tab::Setups),
+    ("Parked", Tab::Parked),
+    ("Chats", Tab::Chats(Section::Chats)),
+    ("Working", Tab::Chats(Section::Working)),
+    ("Settled", Tab::Chats(Section::Settled)),
 ];
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    Setups,
+    Parked,
+    Chats(Section),
+}
 
 struct Fonts {
     title: gdi::HFONT,
@@ -138,6 +157,7 @@ enum View {
     Steps(Box<Run>),
     Chats(Section),
     Agents,
+    Parked,
 }
 
 /// A setup that is opening, or was just opened.
@@ -163,6 +183,7 @@ struct Wall {
 
 struct Editor {
     name: HWND,
+    hotkey: HWND,
     apps: HWND,
     with: HWND,
     take_out: HWND,
@@ -191,6 +212,13 @@ struct Chats {
     agents: HWND,
 }
 
+struct ParkedPage {
+    list: HWND,
+    back: HWND,
+    park: HWND,
+    view: HWND,
+}
+
 struct Agents {
     agents: [HWND; 2],
     cards: HWND,
@@ -215,7 +243,12 @@ struct State {
     wall: Wall,
     editor: Editor,
     steps: Steps,
-    tabs: [HWND; 4],
+    tabs: [HWND; 5],
+    parked: ParkedPage,
+    parked_store: ParkedStore,
+    /// The parked windows, and the ones whose chat needs you.
+    away: Vec<(Parked, bool)>,
+    pictures: RefCell<Pictures>,
     chats: Chats,
     agents: Agents,
     chat_store: ChatStore,
@@ -230,32 +263,77 @@ struct State {
     dpi: u32,
 }
 
-/// Opens the window, or the one that is open already, and then the setup.
-pub fn run(open: Option<String>) -> Result<(), String> {
+/// Sets the window in front aside.
+pub fn park_front() -> Result<(), String> {
+    let desk = WindowsDesktop::new();
+    let front = desk.foreground();
+    // The window for the parked ones is not one to park, and nothing opens
+    // here, because the key can be pressed in the middle of anything.
+    let done = front.map_or(Err("No window is in front.".into()), |id| {
+        park(&desk, &left_alone(), &ParkedStore::for_user()?, id)
+    });
+    if done.is_err() {
+        unsafe { MessageBeep(ui::MB_ICONWARNING) };
+    }
+    done
+}
+
+fn park(
+    desk: &dyn Desktop,
+    deny: &DenyList,
+    store: &ParkedStore,
+    id: WindowId,
+) -> Result<(), String> {
+    let window = pick(desk, deny, id)?;
+    let hwnd = id.0 as HWND;
+    // Kept first, so a window never goes away without being listed.
+    store.add(&Parked {
+        window: id.0,
+        program: programs::program_of(id.0),
+        exe: window.exe,
+        title: window.title,
+        at: now(),
+    })?;
+    // It is their window, so do not wait for it.
+    unsafe { ui::ShowWindowAsync(hwnd, ui::SW_MINIMIZE) };
+    Ok(())
+}
+
+/// Opens the window, or the one that is open already, and then what was asked.
+pub fn run(start: Start) -> Result<(), String> {
     let existing = unsafe { ui::FindWindowW(win32::wide(CLASS).as_ptr(), null()) };
     if !existing.is_null() {
-        return hand_over(existing, open);
+        return hand_over(existing, start);
     }
     let class = AppClass::register(CLASS, IconKind::Workspaces, Some(window_proc))?;
     let hwnd = class.create("Workspaces", SIZE.0, SIZE.1, null::<c_void>())?;
     if let Some(state) = unsafe { state_of(hwnd) } {
-        state.asked = open;
         win32::focus(state.wall.list);
-        if state.asked.is_some() {
-            unsafe { ui::PostMessageW(hwnd, WM_OPEN_NAMED, 0, 0) };
+        match start {
+            Start::Setup(name) => {
+                state.asked = Some(name);
+                unsafe { ui::PostMessageW(hwnd, WM_OPEN_NAMED, 0, 0) };
+            }
+            Start::Parked => state.show_parked(),
+            _ => {}
         }
     }
     win32::message_loop()
 }
 
-fn hand_over(existing: HWND, open: Option<String>) -> Result<(), String> {
+fn hand_over(existing: HWND, start: Start) -> Result<(), String> {
     unsafe {
         if ui::IsIconic(existing) != 0 {
             ui::ShowWindow(existing, ui::SW_RESTORE);
         }
         ui::SetForegroundWindow(existing);
-        let Some(name) = open else {
-            return Ok(());
+        let name = match start {
+            Start::Setup(name) => name,
+            Start::Parked => {
+                ui::PostMessageW(existing, WM_SHOW_PARKED, 0, 0);
+                return Ok(());
+            }
+            _ => return Ok(()),
         };
         let name: Vec<u16> = name.encode_utf16().collect();
         let data = COPYDATASTRUCT {
@@ -305,6 +383,27 @@ fn fill(list: HWND, names: impl Iterator<Item = String>, choose: Option<usize>) 
     send(list, ui::LB_SETTOPINDEX, top, 0);
     send(list, ui::WM_SETREDRAW, 1, 0);
     win32::invalidate_tree(list);
+}
+
+/// Helper owns the hotkeys, so it has to look again.
+fn tell_helper() {
+    unsafe {
+        let helper = ui::FindWindowW(win32::wide("LyfeOS.Helper.Window").as_ptr(), null());
+        let news = ui::RegisterWindowMessageW(win32::wide("LyfeOS.Helper.Reload").as_ptr());
+        if !helper.is_null() && news != 0 {
+            ui::PostMessageW(helper, news, 0, 0);
+        }
+    }
+}
+
+fn parked_text((one, needs): &(Parked, bool)) -> String {
+    let ago = since(now().saturating_sub(one.at));
+    let state = if *needs {
+        "Needs you, parked"
+    } else {
+        "Parked"
+    };
+    format!("{}, {state} {ago}", one.title)
 }
 
 fn item_text(list: HWND, index: usize) -> String {
@@ -390,6 +489,7 @@ impl State {
             },
             editor: Editor {
                 name: line(IDC_NAME),
+                hotkey: line(IDC_HOTKEY),
                 apps: list_box(hwnd, IDC_APPS, false),
                 with: line(IDC_WITH),
                 take_out: button(IDC_TAKE_OUT, "Take out"),
@@ -408,6 +508,15 @@ impl State {
                 back: button(IDC_BACK, "Done"),
                 retry: button(IDC_RETRY, "Try again"),
             },
+            parked: ParkedPage {
+                list: list_box(hwnd, IDC_PARKED, true),
+                back: button(IDC_UNPARK, "Bring back"),
+                park: button(IDC_PARK, "Park a window"),
+                view: button(IDC_VIEW, "Keep in view"),
+            },
+            parked_store: ParkedStore::for_user()?,
+            away: Vec::new(),
+            pictures: RefCell::new(Pictures::new(hwnd)),
             chats: Chats {
                 list: list_box(hwnd, IDC_CHATS, true),
                 go: button(IDC_GO, "Go to chat"),
@@ -445,7 +554,7 @@ impl State {
     }
 
     /// Every control, with the number of the view it belongs to.
-    fn controls(&self) -> [(u8, HWND); 34] {
+    fn controls(&self) -> [(u8, HWND); 40] {
         let (wall, editor, steps) = (&self.wall, &self.editor, &self.steps);
         let (chats, agents) = (&self.chats, &self.agents);
         [
@@ -455,6 +564,7 @@ impl State {
             // Also after opening.
             (3, wall.undo),
             (1, editor.name),
+            (1, editor.hotkey),
             (1, editor.apps),
             (1, editor.with),
             (1, editor.take_out),
@@ -475,6 +585,11 @@ impl State {
             (6, self.tabs[1]),
             (6, self.tabs[2]),
             (6, self.tabs[3]),
+            (6, self.tabs[4]),
+            (7, self.parked.list),
+            (7, self.parked.back),
+            (7, self.parked.park),
+            (7, self.parked.view),
             (4, chats.list),
             (4, chats.go),
             (4, chats.settle),
@@ -515,7 +630,12 @@ impl State {
         let theme = self.brushes.theme();
         canvas::blend_title_bar(self.hwnd, &theme);
         let lists = [self.wall.list, self.editor.apps, self.steps.list];
-        let more = [self.editor.extras, self.chats.list, self.agents.lines];
+        let more = [
+            self.editor.extras,
+            self.chats.list,
+            self.agents.lines,
+            self.parked.list,
+        ];
         for list in lists.into_iter().chain(more) {
             canvas::theme_scroll_bars(list, &theme);
         }
@@ -569,20 +689,23 @@ impl State {
             View::Steps(_) => 2,
             View::Chats(_) => 4,
             View::Agents => 5,
+            View::Parked => 7,
         };
         for (of, control) in self.controls() {
             let seen = of == number
                 || (of == 3 && matches!(number, 0 | 2))
-                || (of == 6 && matches!(number, 0 | 4));
+                || (of == 6 && matches!(number, 0 | 4 | 7));
             // An empty wall shows a picture in place of the list.
             let seen = seen && !(control == self.wall.list && self.setups.is_empty());
             let seen = seen && !(control == self.chats.list && self.shown.is_empty());
+            let seen = seen && !(control == self.parked.list && self.away.is_empty());
             let seen = seen && !(control == self.chats.undo && self.moved.is_none());
             let how = if seen { ui::SW_SHOWNA } else { ui::SW_HIDE };
             unsafe { ui::ShowWindow(control, how) };
         }
         self.enable();
         self.arrange();
+        self.place_pictures();
         win32::focus(match self.view {
             View::Wall if self.setups.is_empty() => self.wall.capture,
             View::Wall => self.wall.list,
@@ -591,6 +714,8 @@ impl State {
             View::Chats(_) if self.shown.is_empty() => self.chats.agents,
             View::Chats(_) => self.chats.list,
             View::Agents => self.agents.agents[0],
+            View::Parked if self.away.is_empty() => self.parked.park,
+            View::Parked => self.parked.list,
         });
     }
 
@@ -606,6 +731,7 @@ impl State {
         set(self.wall.undo, !self.history.is_empty() && !busy);
         set(self.steps.back, !busy);
         set(self.steps.retry, self.failed_step().is_some());
+        set(self.parked.back, chosen(self.parked.list).is_some());
         let chat = self.chosen_chat();
         set(self.chats.go, chat.is_some());
         set(
@@ -815,10 +941,13 @@ impl State {
         let listed = self.chat_store.load(now(), programs::runs);
         let count = |section| listed.iter().filter(|one| one.section == section).count();
         let waiting = listed.iter().filter(|one| one.needs_you()).count();
-        for (tab, (name, section)) in self.tabs.iter().zip(TABS) {
-            let text = match (section, waiting) {
-                (Some(Section::Chats), 1..) => format!("{name}, {waiting} waiting"),
-                (Some(Section::Working), _) if count(Section::Working) > 0 => {
+        for (tab, (name, kind)) in self.tabs.iter().zip(TABS) {
+            let text = match (kind, waiting) {
+                (Tab::Parked, _) if !self.away.is_empty() => {
+                    format!("{name} {}", self.away.len())
+                }
+                (Tab::Chats(Section::Chats), 1..) => format!("{name}, {waiting} waiting"),
+                (Tab::Chats(Section::Working), _) if count(Section::Working) > 0 => {
                     format!("{name} {}", count(Section::Working))
                 }
                 _ => name.to_owned(),
@@ -873,11 +1002,12 @@ impl State {
         self.notice.clear();
         self.forget_move();
         match TABS[index].1 {
-            None => {
+            Tab::Setups => {
                 self.reload(None);
                 self.show(View::Wall);
             }
-            Some(section) => self.show_chats(section),
+            Tab::Parked => self.show_parked(),
+            Tab::Chats(section) => self.show_chats(section),
         }
         // The arrow keys and Enter go on from the tab that was pressed.
         win32::focus(self.tabs[index]);
@@ -957,6 +1087,170 @@ impl State {
         }
     }
 
+    // Parked windows.
+
+    fn show_parked(&mut self) {
+        // What is being edited or opened now comes first.
+        if matches!(self.view, View::Edit(_)) || matches!(&self.view, View::Steps(run) if run.busy)
+        {
+            return;
+        }
+        self.forget_move();
+        self.notice.clear();
+        self.view = View::Parked;
+        send(self.parked.list, ui::LB_SETCURSEL, 0, 0);
+        self.look_at_parked();
+        self.show(View::Parked);
+    }
+
+    /// Reads which windows are parked. The list stays when nothing changed.
+    fn look_at_parked(&mut self) {
+        let chats = &self.listed;
+        let needs = |parked: &Parked| {
+            let its = |one: &Listed| one.needs_you() && one.chat.window as u64 == parked.window;
+            chats.iter().any(its)
+        };
+        let all = self.parked_store.load(programs::still_parked);
+        let mut away: Vec<(Parked, bool)> = all
+            .into_iter()
+            .map(|one| (needs(&one), one))
+            .map(|(needs, one)| (one, needs))
+            .collect();
+        // The ones that need you first.
+        away.sort_by_key(|(_, needs)| !needs);
+        let names: Vec<String> = away.iter().map(parked_text).collect();
+        let was_empty = self.away.is_empty();
+        let list = self.parked.list;
+        let same = away == self.away
+            && send(list, ui::LB_GETCOUNT, 0, 0) == names.len() as isize
+            && (names.iter().enumerate()).all(|(index, name)| *name == item_text(list, index));
+        if same {
+            return;
+        }
+        let key = chosen(list).and_then(|index| Some(self.away.get(index)?.0.window));
+        let choose = away.iter().position(|(one, _)| Some(one.window) == key);
+        self.away = away;
+        let first = (!self.away.is_empty()).then_some(0);
+        fill(list, names.into_iter(), choose.or(first));
+        self.enable();
+        if matches!(self.view, View::Parked) {
+            if was_empty != self.away.is_empty() {
+                let how = if was_empty {
+                    ui::SW_SHOWNA
+                } else {
+                    ui::SW_HIDE
+                };
+                unsafe { ui::ShowWindow(list, how) };
+                win32::invalidate_tree(self.hwnd);
+            }
+            self.place_pictures();
+        }
+    }
+
+    fn unpark(&mut self) {
+        let Some((one, _)) = chosen(self.parked.list).and_then(|index| self.away.get(index)) else {
+            return;
+        };
+        let window = one.window;
+        let done = programs::bring_forward(window as i64);
+        if done.is_ok() {
+            self.parked_store.forget(window);
+        }
+        self.look_at_parked();
+        self.say(done.err().unwrap_or_default());
+    }
+
+    /// Asks for a window with a menu above this button.
+    fn ask_window(&mut self, button: HWND) -> Option<WindowId> {
+        let windows = match choices(&self.desktop, &self.deny) {
+            Ok(windows) if windows.is_empty() => {
+                self.say("There is no other window open now.");
+                return None;
+            }
+            Ok(windows) => windows,
+            Err(error) => {
+                self.say(error);
+                return None;
+            }
+        };
+        let picked = unsafe {
+            let menu = ui::CreatePopupMenu();
+            for (index, window) in windows.iter().enumerate() {
+                let title: String = window.title.chars().take(70).collect();
+                // One & would underline the next letter.
+                let title = win32::wide(&title.replace('&', "&&"));
+                ui::AppendMenuW(menu, ui::MF_STRING, index + 1, title.as_ptr());
+            }
+            let mut at = RECT::default();
+            ui::GetWindowRect(button, &mut at);
+            let how = ui::TPM_RETURNCMD | ui::TPM_NONOTIFY | ui::TPM_BOTTOMALIGN;
+            let top = at.top - self.px(4);
+            let picked = ui::TrackPopupMenu(menu, how, at.left, top, 0, self.hwnd, null());
+            ui::DestroyMenu(menu);
+            picked as usize
+        };
+        Some(windows.get(picked.checked_sub(1)?)?.id)
+    }
+
+    fn park_one(&mut self) {
+        if let Some(id) = self.ask_window(self.parked.park) {
+            let done = park(&self.desktop, &self.deny, &self.parked_store, id);
+            self.say(done.err().unwrap_or_default());
+        }
+    }
+
+    fn view_one(&mut self) {
+        if let Some(id) = self.ask_window(self.parked.view) {
+            let own = std::env::current_exe().map_err(|error| error.to_string());
+            let done = own.and_then(|own| {
+                let mut view = std::process::Command::new(own);
+                let started = view.args(["--view", &id.0.to_string()]).spawn();
+                started.map_err(|error| error.to_string())
+            });
+            self.say(match done {
+                Ok(_) => {
+                    "It stays on top in a small window. Click that to go to the real one.".into()
+                }
+                Err(error) => format!("It did not open: {error}"),
+            });
+        }
+    }
+
+    /// Live pictures on the cards that show, and none anywhere else.
+    fn place_pictures(&self) {
+        let mut places = Vec::new();
+        if matches!(self.view, View::Parked) {
+            let list = self.parked.list;
+            let mut room = RECT::default();
+            unsafe { ui::GetClientRect(list, &mut room) };
+            for (index, (one, _)) in self.away.iter().enumerate() {
+                let mut item = RECT::default();
+                send(list, ui::LB_GETITEMRECT, index, &raw mut item as isize);
+                let whole = item.left >= room.left
+                    && item.right <= room.right
+                    && item.bottom <= room.bottom;
+                if whole {
+                    let mut picture = self.picture_room(item);
+                    unsafe {
+                        let points = (&raw mut picture).cast();
+                        gdi::MapWindowPoints(list, self.hwnd, points, 2);
+                    }
+                    places.push((one.window, picture));
+                }
+            }
+        }
+        self.pictures.borrow_mut().show(&places, self.px(80));
+    }
+
+    /// The part of a parked card that holds the picture.
+    fn picture_room(&self, item: RECT) -> RECT {
+        let inner = inset(item, self.px(6 + 12));
+        RECT {
+            bottom: inner.bottom - self.px(52),
+            ..inner
+        }
+    }
+
     // Agents.
 
     fn show_agents(&mut self) {
@@ -1021,6 +1315,8 @@ impl State {
         self.filling = true;
         let editor = &self.editor;
         win32::set_text(editor.name, &saved.workspace.name);
+        let hotkey = saved.workspace.hotkey.as_deref().unwrap_or_default();
+        win32::set_text(editor.hotkey, hotkey);
         let line = saved.left_off.as_ref().map_or("", |note| &note.line);
         win32::set_text(editor.left_off, line);
         let extras = saved.project.pages.iter().chain(&saved.project.folders);
@@ -1139,6 +1435,8 @@ impl State {
         };
         let (pages, folders) = sort_extras(&win32::window_text(self.editor.extras))?;
         saved.workspace.name = win32::window_text(self.editor.name);
+        let hotkey = win32::window_text(self.editor.hotkey).trim().to_owned();
+        saved.workspace.hotkey = (!hotkey.is_empty()).then_some(hotkey);
         saved.project.pages = pages;
         saved.project.folders = folders;
         self.store.save(saved)?;
@@ -1148,6 +1446,7 @@ impl State {
             self.store.leave_off(saved, &line)?;
             self.store.save(saved)?;
         }
+        tell_helper();
         Ok(())
     }
 
@@ -1190,6 +1489,7 @@ impl State {
         }
         match self.store.delete(&saved) {
             Ok(()) => {
+                tell_helper();
                 self.notice = format!("Deleted {name}.");
                 self.reload(None);
                 self.show(View::Wall);
@@ -1224,7 +1524,8 @@ impl State {
                 },
                 (_, IDC_STEPS) => IDC_RETRY,
                 (_, IDC_CHATS) => IDC_GO,
-                (_, IDC_NAME | IDC_WITH | IDC_LEFT_OFF | IDC_APPS) => IDC_DONE,
+                (_, IDC_PARKED) => IDC_UNPARK,
+                (_, IDC_NAME | IDC_HOTKEY | IDC_WITH | IDC_LEFT_OFF | IDC_APPS) => IDC_DONE,
                 (_, other) => other,
             };
         }
@@ -1235,6 +1536,10 @@ impl State {
             IDC_WALL if notice == ui::LBN_SELCHANGE => self.enable(),
             IDC_TAB..=IDC_LAST_TAB => self.open_tab((id - IDC_TAB) as usize),
             IDC_CHATS if notice == ui::LBN_SELCHANGE => self.enable(),
+            IDC_PARKED if notice == ui::LBN_SELCHANGE => self.enable(),
+            IDC_UNPARK => self.unpark(),
+            IDC_PARK => self.park_one(),
+            IDC_VIEW => self.view_one(),
             IDC_GO => self.go_to_chat(),
             IDC_SETTLE => self.settle(),
             IDC_UNSETTLE => self.undo_move(),
@@ -1376,7 +1681,9 @@ impl State {
             }
             View::Edit(_) => {
                 let editor = &self.editor;
-                place(editor.name, edge, edge, right - edge, px(40));
+                let hotkey = right - px(150);
+                place(editor.name, edge, edge, hotkey - px(8) - edge, px(40));
+                place(editor.hotkey, hotkey, edge, px(150), px(40));
                 let (half, other) = self.halves();
                 let width = half.right - half.left;
                 let field = half.bottom - px(40);
@@ -1409,6 +1716,13 @@ impl State {
                 let (width, height) = (page.right - page.left, page.bottom - page.top);
                 place(self.steps.list, page.left, page.top, width, height);
                 row(&[(self.steps.back, 96), (self.steps.retry, 104)], false);
+            }
+            View::Parked => {
+                let parked = &self.parked;
+                self.arrange_tabs();
+                self.arrange_wall(parked.list);
+                row(&[(parked.back, 112), (parked.park, 136)], false);
+                row(&[(parked.view, 124)], true);
             }
             View::Chats(_) => {
                 let chats = &self.chats;
@@ -1480,7 +1794,7 @@ impl State {
         let (title, below) = (line(EDGE, 40), line(EDGE + 42, 22));
         match &self.view {
             // The tabs are the title.
-            View::Wall | View::Chats(_) => {}
+            View::Wall | View::Chats(_) | View::Parked => {}
             View::Agents => {
                 canvas.text("Agents", title, self.fonts.title, theme.text, LEFT);
                 self.paint_agents(canvas);
@@ -1500,14 +1814,30 @@ impl State {
                 Section::Working => "These are running now. They move to Chats when they are done.",
                 Section::Settled => "Out of the way. Click one to go back to it.",
             },
+            (View::Parked, "") if !self.away.is_empty() => {
+                "Click a window to bring it back to its place. They are on the taskbar too."
+            }
             (View::Agents, "") => "Turn on the agents whose chats you want to see here.",
             (_, notice) => notice,
         };
+        let mut below = below;
+        if matches!(self.view, View::Edit(_)) {
+            let hint = "Hotkey, such as Ctrl+Alt+1";
+            canvas.text(hint, below, self.fonts.small, theme.text_muted, RIGHT);
+            below.right -= canvas.text_width(hint, self.fonts.small) + px(12);
+        }
         canvas.text(notice, below, self.fonts.body, theme.text_muted, LEFT);
         if matches!(self.view, View::Wall) && self.setups.is_empty() {
             let words = (
                 "No setups yet",
                 "Put your windows where you like them, then press Save open windows.",
+            );
+            canvas.empty_state(self.page(), words, self.fonts.title, self.fonts.body);
+        }
+        if matches!(self.view, View::Parked) && self.away.is_empty() {
+            let words = (
+                "Nothing is parked",
+                "Press Ctrl+Alt+Down in any window to set it aside, while Helper runs.",
             );
             canvas.empty_state(self.page(), words, self.fonts.title, self.fonts.body);
         }
@@ -1790,6 +2120,48 @@ impl State {
         canvas.text(&note.line, line, self.fonts.small, ink, LEFT);
     }
 
+    fn paint_parked(&self, item: &controls::DRAWITEMSTRUCT, canvas: &mut Canvas) {
+        let Some((one, needs)) = self.away.get(item.itemID as usize) else {
+            return;
+        };
+        let px = |value| self.px(value);
+        let face = self.card_face(item, canvas);
+        let ink = canvas.pastel(face, 20, if *needs { "sakura" } else { "periwinkle" });
+        let room = self.picture_room(canvas.all);
+        canvas.round(room, px(8), palette("paper"));
+        // Windows draws the live picture over this, when it has one.
+        let app = StoredApp {
+            exe: one.exe.clone(),
+            app_id: None,
+        };
+        self.paint_app(canvas, centered(room, px(32)), &app, palette("ink"));
+        let title = RECT {
+            left: room.left + px(4),
+            right: room.right - px(4),
+            top: room.bottom + px(8),
+            bottom: room.bottom + px(30),
+        };
+        canvas.text(&one.title, title, self.fonts.strong, ink, LEFT);
+        let below = RECT {
+            top: title.bottom,
+            bottom: title.bottom + px(18),
+            ..title
+        };
+        let ago = since(now().saturating_sub(one.at));
+        let state = if *needs {
+            "Needs you, parked"
+        } else {
+            "Parked"
+        };
+        canvas.text(
+            &format!("{state} {ago}"),
+            below,
+            self.fonts.small,
+            ink,
+            LEFT,
+        );
+    }
+
     fn paint_chat(&self, item: &controls::DRAWITEMSTRUCT, canvas: &mut Canvas) {
         let place = self.shown.get(item.itemID as usize);
         let Some(one) = place.and_then(|place| self.listed.get(*place)) else {
@@ -1932,9 +2304,11 @@ impl State {
         let theme = self.brushes.theme();
         let id = item.CtlID as i32;
         let look = match id {
-            IDC_CAPTURE | IDC_DONE | IDC_BACK | IDC_GO | IDC_AGENTS_DONE => Look::Primary,
+            IDC_CAPTURE | IDC_DONE | IDC_BACK | IDC_GO | IDC_AGENTS_DONE | IDC_UNPARK => {
+                Look::Primary
+            }
             IDC_UNDO | IDC_CANCEL | IDC_DELETE | IDC_START | IDC_TIDY => Look::Quiet,
-            IDC_AGENTS | IDC_UNSETTLE | IDC_AGENT..=IDC_CARDS => Look::Quiet,
+            IDC_AGENTS | IDC_VIEW | IDC_UNSETTLE | IDC_AGENT..=IDC_CARDS => Look::Quiet,
             IDC_TAB..=IDC_LAST_TAB if self.on_tab((id - IDC_TAB) as usize) => Look::Primary,
             IDC_TAB..=IDC_LAST_TAB => Look::Quiet,
             _ => Look::Soft,
@@ -1972,8 +2346,8 @@ impl State {
 
     fn on_tab(&self, index: usize) -> bool {
         match (&self.view, TABS[index].1) {
-            (View::Wall, None) => true,
-            (View::Chats(section), Some(tab)) => *section == tab,
+            (View::Wall, Tab::Setups) | (View::Parked, Tab::Parked) => true,
+            (View::Chats(section), Tab::Chats(tab)) => *section == tab,
             _ => false,
         }
     }
@@ -1996,6 +2370,7 @@ impl State {
         match item.CtlID as i32 {
             IDC_WALL => self.paint_card(item, &mut canvas),
             IDC_CHATS => self.paint_chat(item, &mut canvas),
+            IDC_PARKED => self.paint_parked(item, &mut canvas),
             IDC_APPS => self.paint_app_row(item, &mut canvas),
             _ => self.paint_step(item, &mut canvas),
         }
@@ -2048,6 +2423,14 @@ unsafe extern "system" fn wall_proc(
     _: usize,
 ) -> isize {
     let result = DefSubclassProc(hwnd, message, wparam, lparam);
+    // The live pictures belong to the window, so they don't scroll along.
+    if matches!(message, ui::WM_HSCROLL | ui::WM_MOUSEWHEEL | ui::WM_KEYDOWN) {
+        if let Some(state) = state_of(ui::GetParent(hwnd)) {
+            if state.parked.list == hwnd {
+                state.place_pictures();
+            }
+        }
+    }
     if message == ui::WM_LBUTTONUP {
         let at = send(hwnd, ui::LB_ITEMFROMPOINT, 0, lparam);
         let index = (at & 0xffff) as usize;
@@ -2092,7 +2475,7 @@ unsafe extern "system" fn window_proc(
     if message == ui::WM_MEASUREITEM {
         let item = &mut *(lparam as *mut controls::MEASUREITEMSTRUCT);
         let height = match item.CtlID as i32 {
-            IDC_WALL => CARD.1,
+            IDC_WALL | IDC_PARKED => CARD.1,
             IDC_CHATS => CHAT,
             _ => ROW,
         };
@@ -2107,6 +2490,7 @@ unsafe extern "system" fn window_proc(
             state.refresh_theme();
             state.reload(None);
             state.show(View::Wall);
+            state.look_at_parked();
             state.look_at_chats();
             ui::SetTimer(hwnd, TIMER_CHATS, 1000, None);
             // After an update, agents get the new hook too.
@@ -2119,11 +2503,17 @@ unsafe extern "system" fn window_proc(
         }
         ui::WM_TIMER if wparam == TIMER_UNDO => state.forget_move(),
         ui::WM_TIMER => {
-            if ui::IsIconic(hwnd) == 0 && matches!(state.view, View::Wall | View::Chats(_)) {
+            let tabs = matches!(state.view, View::Wall | View::Chats(_) | View::Parked);
+            if ui::IsIconic(hwnd) == 0 && tabs {
+                state.look_at_parked();
                 state.look_at_chats();
             }
         }
-        ui::WM_SIZE => state.arrange(),
+        ui::WM_SIZE => {
+            state.arrange();
+            state.place_pictures();
+        }
+        WM_SHOW_PARKED => state.show_parked(),
         ui::WM_GETMINMAXINFO => {
             let info = &mut *(lparam as *mut ui::MINMAXINFO);
             info.ptMinTrackSize.x = state.px(SMALLEST.0);
@@ -2138,6 +2528,7 @@ unsafe extern "system" fn window_proc(
                 state.go_to_chat();
             }
         }
+        WM_CARD if matches!(state.view, View::Parked) => state.unpark(),
         WM_CARD if lparam == 1 => state.edit_chosen(),
         WM_CARD => state.open(wparam),
         WM_NEWS => state.hear(),
@@ -2185,13 +2576,14 @@ unsafe extern "system" fn window_proc(
             for (id, old) in [
                 (IDC_WALL, &raw mut state.wall.list),
                 (IDC_CHATS, &raw mut state.chats.list),
+                (IDC_PARKED, &raw mut state.parked.list),
             ] {
                 let new = list_box(hwnd, id, true);
                 if !new.is_null() {
                     ui::DestroyWindow(std::mem::replace(&mut *old, new));
                     let how = ui::SWP_NOMOVE | ui::SWP_NOSIZE | ui::SWP_NOACTIVATE;
                     // After the tabs, as before.
-                    ui::SetWindowPos(new, state.tabs[3], 0, 0, 0, 0, how);
+                    ui::SetWindowPos(new, state.tabs[4], 0, 0, 0, 0, how);
                 }
             }
             state.set_fonts();
@@ -2208,6 +2600,9 @@ unsafe extern "system" fn window_proc(
             visible(state.wall.list, wall);
             let chats = matches!(state.view, View::Chats(_)) && !state.shown.is_empty();
             visible(state.chats.list, chats);
+            let parked = matches!(state.view, View::Parked) && !state.away.is_empty();
+            visible(state.parked.list, parked);
+            state.look_at_parked();
             state.look_at_chats();
             let to = &*(lparam as *const RECT);
             let (width, height) = (to.right - to.left, to.bottom - to.top);

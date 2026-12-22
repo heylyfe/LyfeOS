@@ -1,8 +1,9 @@
 //! Finds the program and window of a chat, and brings them back.
 #![allow(unsafe_code)]
 
-use crate::chats::{Chat, ChatStore, Program};
+use crate::chats::{now, Chat, ChatStore, Program};
 use crate::connect::HOOK_EXE;
+use crate::parked::Parked;
 use std::fs;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -12,6 +13,9 @@ use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, 
 use windows_sys::Win32::System::Console;
 use windows_sys::Win32::System::Diagnostics::ToolHelp;
 use windows_sys::Win32::System::Threading as threads;
+use windows_sys::Win32::UI::Shell::{
+    SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging as ui;
 
 pub const CARDS_EXE: &str = "workspaces-cards.exe";
@@ -149,10 +153,16 @@ pub fn go_to(chat: &Chat, open: bool) -> Result<(), String> {
         return resume(chat);
     }
     let window = chat.window as HWND;
+    if !usable(window) {
+        return Err("Its window was not found. It may be in a tab that moved.".into());
+    }
+    bring_forward(chat.window)
+}
+
+/// Shows a window where it was, in front.
+pub fn bring_forward(window: i64) -> Result<(), String> {
+    let window = window as HWND;
     unsafe {
-        if !usable(window) {
-            return Err("Its window was not found. It may be in a tab that moved.".into());
-        }
         if ui::IsIconic(window) != 0 {
             ui::ShowWindow(window, ui::SW_RESTORE);
         }
@@ -161,6 +171,37 @@ pub fn go_to(chat: &Chat, open: bool) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The program that a window belongs to.
+pub fn program_of(window: u64) -> Program {
+    let mut id = 0;
+    unsafe { ui::GetWindowThreadProcessId(window as HWND, &mut id) };
+    let program = started(id).map(|started| Program { id, started });
+    program.unwrap_or_default()
+}
+
+/// Whether this window is still set aside. Windows gives the number of a
+/// closed window to a new one, so its program has to be the same too.
+pub fn still_parked(parked: &Parked) -> bool {
+    let window = parked.window as HWND;
+    // A slow program needs a moment to minimise its window.
+    let new = now().saturating_sub(parked.at) < 3000;
+    let away = unsafe { ui::IsWindow(window) != 0 && (new || ui::IsIconic(window) != 0) };
+    away && program_of(parked.window) == parked.program
+}
+
+/// Whether something fills the screen now, such as a game, a video or slides.
+pub fn screen_is_taken() -> bool {
+    let mut state = 0;
+    let known = unsafe { SHQueryUserNotificationState(&mut state) } >= 0;
+    known
+        && [
+            QUNS_BUSY,
+            QUNS_RUNNING_D3D_FULL_SCREEN,
+            QUNS_PRESENTATION_MODE,
+        ]
+        .contains(&state)
 }
 
 fn resume(chat: &Chat) -> Result<(), String> {

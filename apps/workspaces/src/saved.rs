@@ -51,18 +51,29 @@ pub fn setup_path(folder: &Path, name: &str) -> PathBuf {
 
 /// The names of the setups in `folder`, sorted. Unreadable files are left out.
 pub fn setup_names(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = setups(folder).map(|setup| setup.name).collect();
+    names.sort_by_key(|name| name.to_lowercase());
+    names
+}
+
+/// The setups that have a hotkey, by name, with the hotkey as it was typed.
+pub fn setup_hotkeys(folder: &Path) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = setups(folder)
+        .filter_map(|setup| Some((setup.name, setup.hotkey?)))
+        .collect();
+    found.sort_by_key(|(name, _)| name.to_lowercase());
+    found
+}
+
+fn setups(folder: &Path) -> impl Iterator<Item = Workspace> {
     let entries = fs::read_dir(folder).into_iter().flatten().flatten();
-    let mut names: Vec<String> = entries
+    entries
         .map(|entry| entry.path())
         .filter(|path| {
             path.extension()
                 .is_some_and(|extension| extension == "toml")
         })
         .filter_map(|path| Workspace::from_toml(&fs::read_to_string(path).ok()?).ok())
-        .map(|setup| setup.name)
-        .collect();
-    names.sort_by_key(|name| name.to_lowercase());
-    names
 }
 
 /// A setup's name without what Windows refuses in a file name.

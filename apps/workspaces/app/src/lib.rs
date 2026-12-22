@@ -2,6 +2,7 @@
 
 pub mod chats;
 pub mod connect;
+pub mod parked;
 #[cfg(windows)]
 pub mod programs;
 
