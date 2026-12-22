@@ -222,7 +222,7 @@ Signed suite updates with staged rollout and tested rollback; do not interfere w
 | JARVIS Core, Voice, bridge, pill, host | `apps/jarvis`, `services/voice*`, `apps/jarvis-voice-bridge`, `apps/jarvis-pill`, `apps/jarvis-host` | P3 (active by owner decision) | Prototypes, including prompt-cache reuse and constrained intent decoding for faster turns (PR #46); opt-in per-user host with no autostart, confirmed Notepad/Snipping Tool voice commands and a conflict-checked push-to-talk hotkey; GPL eSpeak stays in a separate worker process; Windows, global-hotkey, app-launch and real-mic verification remain pending |
 | Control Centre | `apps/control-centre` | P2 | Volume, per-app volume and quick buttons in one window; nothing stays running after closing |
 | Helper | `apps/helper` | P2 | Tray icon and hotkeys for the other apps; starts with Windows only if ticked in Setup |
-| Notepad | `apps/notepad`, `docs/notepad/DESIGN.md` | P2 | Text editor with a Markdown notes vault (wikilinks, graph, inbox); local only |
+| Notepad | `apps/notepad`, `docs/notepad/DESIGN.md` | P2 | Text editor with a Markdown notes vault (wikilinks, graph, inbox) and a board for a TODO.md; local only |
 | Screenshot | `apps/screenshot`, `docs/screenshot/DESIGN.md` | P2 | Capture, history, offline text recognition, opt-in annotation, pinning, colour picker |
 | Media | `apps/media`, `docs/media/DESIGN.md` | P2 | Image viewer with quick edit, audio and video playback, music library, subtitles |
 | Sketch | `apps/sketch` | P2 | Painting app, phase A: layers, brushes, OpenRaster files |

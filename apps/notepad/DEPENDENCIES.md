@@ -53,8 +53,11 @@ CLI command; no Notepad path dependency to Clipboard was added.
 
 - **No UI framework crate.** The framework evaluation (PR #24,
   `docs/design/UI-FRAMEWORK-EVALUATION.md`) has not selected a framework, so
-  all logic is headless and the only Windows code is hand-written FFI in
-  `src/windows.rs` (zero external crates, same convention as `apps/explorer`).
+  all logic is headless and the Windows code is hand-written FFI in
+  `src/windows.rs` (same convention as `apps/explorer`). Only the board window
+  uses the shared look of `design-tokens`, and for its types `windows-sys`
+  0.61.2 (MIT OR Apache-2.0, https://github.com/microsoft/windows-rs), which
+  `design-tokens` already brought in.
 - **No `encoding_rs`.** UTF-8/UTF-16 and a clean-room Windows-1252 table are
   implemented in `src/encoding.rs` to keep the graph small and auditable;
   other legacy encodings can be added later behind the same `Encoding` enum.
