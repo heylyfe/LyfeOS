@@ -127,6 +127,7 @@ impl Config {
 pub struct Mail {
     /// The account's address.
     pub account: String,
+    /// The number of the inbox, a dot, and the letter's number in it.
     pub id: String,
     pub from: String,
     pub subject: String,
@@ -138,6 +139,12 @@ pub struct Mail {
 }
 
 impl Mail {
+    /// Letters are numbered in the order in which they reached the inbox.
+    fn arrival(&self) -> u32 {
+        let number = self.id.rsplit('.').next().unwrap_or_default();
+        number.parse().unwrap_or(0)
+    }
+
     pub fn matches(&self, words: &str) -> bool {
         let text = format!("{} {} {}", self.from, self.subject, self.snippet).to_lowercase();
         words
@@ -178,20 +185,29 @@ pub trait Mailbox: Send {
     fn set_read(&mut self, id: &str, read: bool) -> Outcome<()>;
 }
 
+/// The letter that reached the inbox first. Not the one with the oldest date:
+/// an old letter that was moved back into the inbox comes last on the server.
+pub fn oldest(list: &[Mail]) -> Option<&Mail> {
+    list.iter().min_by_key(|mail| mail.arrival())
+}
+
 /// Puts a fresh first page over an older list: letters that left the inbox
-/// disappear, older pages stay.
-pub fn refresh(old: &mut Vec<Mail>, fresh: Vec<Mail>) {
-    let oldest = if fresh.len() < PAGE {
-        i64::MIN // The whole inbox fits in one page.
+/// disappear, older pages stay. `false` when the older pages had to go, because
+/// letters may be missing between them and the fresh page.
+pub fn refresh(old: &mut Vec<Mail>, fresh: Vec<Mail>) -> bool {
+    let touching = old
+        .iter()
+        .any(|mail| fresh.iter().any(|new| new.id == mail.id));
+    let first = oldest(&fresh).map_or(0, Mail::arrival);
+    // Less than a page is the whole inbox.
+    if touching && fresh.len() >= PAGE {
+        old.retain(|mail| mail.arrival() < first);
     } else {
-        fresh.iter().map(|mail| mail.when).min().unwrap_or(i64::MIN)
-    };
-    old.retain(|mail| mail.when <= oldest && fresh.iter().all(|new| new.id != mail.id));
-    if fresh.len() < PAGE {
         old.clear();
     }
     old.extend(fresh);
     newest_first(old);
+    touching
 }
 
 pub fn newest_first(list: &mut [Mail]) {
@@ -267,6 +283,38 @@ mod tests {
         assert!(list.iter().all(|mail| mail.id != "69"));
         refresh(&mut list, vec![mail("70", 70)]);
         assert_eq!(list.len(), 1);
+    }
+
+    /// The PC slept: more mail came than one page holds.
+    #[test]
+    fn mail_between_two_pages_is_never_skipped() {
+        let page = |from: i64| -> Vec<Mail> {
+            (from..from + PAGE as i64)
+                .map(|n| mail(&format!("9.{n}"), n))
+                .collect()
+        };
+        let mut list = page(1);
+        // 51 to 60 are on neither page, so the old page has to be asked again.
+        assert!(!refresh(&mut list, page(61)));
+        assert_eq!(list.len(), PAGE);
+        assert_eq!(oldest(&list).unwrap().id, "9.61");
+        assert!(refresh(&mut list, page(70)));
+        assert_eq!(list.len(), PAGE + 9);
+    }
+
+    /// Moving an old letter into the inbox puts it last on the server.
+    #[test]
+    fn an_old_letter_that_just_arrived_does_not_hide_the_rest() {
+        let mut list: Vec<Mail> = (1..=70)
+            .map(|n| mail(&format!("9.{n}"), 1000 + n))
+            .collect();
+        let mut fresh: Vec<Mail> = (22..=70)
+            .map(|n| mail(&format!("9.{n}"), 1000 + n))
+            .collect();
+        fresh.push(mail("9.71", 5));
+        assert!(refresh(&mut list, fresh));
+        assert_eq!(list.len(), 71);
+        assert_eq!(oldest(&list).unwrap().id, "9.1");
     }
 
     #[test]

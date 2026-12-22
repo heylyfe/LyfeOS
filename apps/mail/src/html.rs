@@ -34,7 +34,36 @@ impl Rich {
         self.spans.iter().map(|span| span.text.as_str()).collect()
     }
 
+    /// Everything a link says, also when part of it is bold.
+    pub fn link_words(&self, link: usize) -> String {
+        let inside = |span: &Span| span.style.link == Some(link);
+        let first = self.spans.iter().position(inside);
+        let last = self.spans.iter().rposition(inside);
+        let (Some(first), Some(last)) = (first, last) else {
+            return String::new();
+        };
+        let spans = &self.spans[first..=last];
+        spans.iter().map(|span| span.text.as_str()).collect()
+    }
+
+    /// Adds another part of the same letter below this one.
+    pub fn join(&mut self, other: Self) {
+        if !self.spans.is_empty() && !other.spans.is_empty() {
+            self.push("\n\n", Style::default());
+        }
+        let before = self.links.len();
+        for Span { text, mut style } in other.spans {
+            style.link = style.link.map(|link| link + before);
+            self.push(&text, style);
+        }
+        self.links.extend(other.links);
+        self.pictures += other.pictures;
+    }
+
     fn push(&mut self, text: &str, style: Style) {
+        if text.is_empty() {
+            return;
+        }
         match self.spans.last_mut() {
             Some(last) if last.style == style => last.text.push_str(text),
             _ => self.spans.push(Span {
@@ -53,7 +82,8 @@ impl Rich {
         {
             return None;
         }
-        self.links.push(address.into());
+        // A quote mark could end the quotes that Windows puts around it.
+        self.links.push(address.replace('"', "%22"));
         Some(self.links.len() - 1)
     }
 }
@@ -84,8 +114,13 @@ fn entities(text: &str) -> String {
     while let Some(at) = rest.find('&') {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
-        let end = rest.bytes().take(32).position(|b| b == b';');
-        let length = end.map_or(1, |end| end + 1);
+        let end = rest
+            .bytes()
+            .take(32)
+            .skip(1)
+            .position(|b| b == b';' || b == b'&' || b.is_ascii_whitespace())
+            .filter(|end| rest.as_bytes()[end + 1] == b';');
+        let length = end.map_or(1, |end| end + 2);
         add_html_token(&mut out, &rest.as_bytes()[..length], false);
         rest = &rest[length..];
     }
@@ -411,8 +446,12 @@ fn host(address: &str) -> Option<String> {
 /// The words look like one website but the link goes to another.
 pub fn misleading(words: &str, address: &str) -> bool {
     let words = words.trim();
-    if words.is_empty() || words.contains(char::is_whitespace) {
-        return false;
+    if words.contains(char::is_whitespace) {
+        // In a sentence only a full address counts: "Node.js" is not a website.
+        return words
+            .split_whitespace()
+            .filter(|word| word.contains("://"))
+            .any(|word| misleading(word.trim_end_matches(['.', ',', ')', '!', '?']), address));
     }
     let shown = if words.contains("://") {
         host(words)
@@ -488,6 +527,7 @@ mod tests {
             read(html);
         }
         assert_eq!(read("a < b").text(), "a < b");
+        assert_eq!(read("Tom & Jerry &amp; co").text(), "Tom & Jerry & co");
         assert_eq!(read("<td>1<td>2").text(), "1 2");
         let deep = "<div>".repeat(100_000) + "x";
         assert_eq!(read(&deep).text(), "x");
@@ -518,10 +558,29 @@ mod tests {
             "https://evil.ru/bank.fr"
         ));
         assert!(misleading("https://bank.fr", "https://bank.fr@evil.ru/"));
+        assert!(misleading(
+            "Log in at https://bank.fr now",
+            "https://evil.ru/"
+        ));
         assert!(!misleading("bank.fr", "https://www.bank.fr/login"));
         assert!(!misleading("bank.fr", "https://click.bank.fr/login"));
         assert!(!misleading("Log in", "https://anything.example"));
         assert!(!misleading("v1.2", "https://anything.example"));
+    }
+
+    #[test]
+    fn a_link_in_several_styles_is_judged_whole() {
+        let rich =
+            read("<a href='https://evil.ru'>www.pay<b>pal</b>.com</a> <a href='http://b.fr'>b</a>");
+        assert_eq!(rich.link_words(0), "www.paypal.com");
+        assert_eq!(rich.link_words(1), "b");
+        assert!(misleading(&rich.link_words(0), &rich.links[0]));
+    }
+
+    #[test]
+    fn a_link_cannot_end_the_quotes_around_it() {
+        let rich = read("<a href='https://ex.fr/\"--x'>a</a>");
+        assert_eq!(rich.links, ["https://ex.fr/%22--x"]);
     }
 
     #[test]

@@ -10,7 +10,7 @@ use mail_core::html::{misleading, Span, Style};
 use mail_core::letter::{self, Attachment, Letter};
 use mail_core::sort::{Tab, TABS};
 use mail_core::worker::{self, Ask, News};
-use mail_core::{config_path, imap, newest_first, refresh, secrets, short_date};
+use mail_core::{config_path, imap, newest_first, oldest, refresh, secrets, short_date};
 use mail_core::{Account, Config, Mail, Outcome, Problem, Provider, PAGE};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
@@ -178,6 +178,8 @@ struct State {
     letter: Option<(u64, Mail)>,
     files: Vec<Attachment>,
     reader: Reader,
+    /// The bottom line shows the address of the link under the mouse.
+    on_link: bool,
     /// Where the keyboard was when another window came in front.
     focus: HWND,
     /// The account being added and the number of the try.
@@ -357,6 +359,7 @@ impl State {
             letter: None,
             files: Vec::new(),
             reader: Reader::default(),
+            on_link: false,
             focus: null_mut(),
             adding: None,
             attempt: 0,
@@ -980,7 +983,8 @@ impl State {
     fn open_link(&self, words: &str, address: &str) {
         if misleading(words, address) {
             let question = format!(
-                "This link says {words}\nbut opens {}\n\nOpen it anyway?",
+                "This link says {}\nbut opens {}\n\nOpen it anyway?",
+                clip(words, 200),
                 clip(address, 200)
             );
             let (question, title) = (win32::wide(&question), win32::wide("Mail"));
@@ -1031,7 +1035,7 @@ impl State {
 
     fn older(&self) {
         for (_, inbox) in self.scope().filter(|(_, inbox)| inbox.more) {
-            if let Some(oldest) = inbox.mails.last() {
+            if let Some(oldest) = oldest(&inbox.mails) {
                 let _ = inbox.asks.send(Ask::Older(oldest.id.clone()));
             }
         }
@@ -1070,13 +1074,14 @@ impl State {
         };
         match news {
             News::Newest(fresh) => {
+                let full = fresh.len() >= PAGE;
+                let kept = refresh(&mut inbox.mails, fresh);
                 // Older pages stay, and so does what is known about their end.
-                if !inbox.loaded || fresh.len() < PAGE {
-                    inbox.more = fresh.len() >= PAGE;
+                if !kept || !full {
+                    inbox.more = full;
                 }
                 inbox.loaded = true;
                 inbox.trouble = None;
-                refresh(&mut inbox.mails, fresh);
                 self.mail_changed();
                 if self.view == View::List && self.searching == 0 {
                     self.say_state();
@@ -2092,11 +2097,12 @@ unsafe extern "system" fn reader_proc(
         ui::WM_MOUSEMOVE => {
             let (x, y) = point(lparam);
             let link = state.reader.link_at(hwnd, x, y);
-            state.say(
-                &link
-                    .map(|(_, address)| clip(address, 300))
-                    .unwrap_or_default(),
-            );
+            // Leaves other news alone, such as where a file was saved.
+            if link.is_some() || state.on_link {
+                state.on_link = link.is_some();
+                let address = link.map(|(_, address)| clip(address, 300));
+                state.say(&address.unwrap_or_default());
+            }
             pass()
         }
         ui::WM_LBUTTONUP => {
