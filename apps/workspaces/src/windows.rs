@@ -26,6 +26,10 @@ use windows::Win32::Graphics::Gdi::{
     MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
 use windows::Win32::System::Threading::{
     OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION,
@@ -37,6 +41,7 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS,
 };
+use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
@@ -203,6 +208,35 @@ fn process_of(h: HWND) -> (String, bool) {
     (exe, elevated)
 }
 
+/// The id that starts a Store app. Other programs are started by their path.
+fn app_id_of(h: HWND, exe: &str) -> Option<String> {
+    let exe = exe.to_lowercase();
+    if exe.ends_with("\\applicationframehost.exe") {
+        // One Windows process draws the frames of many Store apps; the window
+        // itself says which app is inside.
+        return unsafe {
+            let store: IPropertyStore = SHGetPropertyStoreForWindow(h).ok()?;
+            let id = PropVariantToStringAlloc(&store.GetValue(&PKEY_AppUserModel_ID).ok()?).ok()?;
+            let text = id.to_string().ok();
+            CoTaskMemFree(Some(id.0.cast()));
+            text.filter(|text| !text.is_empty())
+        };
+    }
+    if !exe.contains("\\windowsapps\\") {
+        return None;
+    }
+    let mut pid = 0;
+    unsafe {
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 256];
+        let mut len = buf.len() as u32;
+        let found = GetApplicationUserModelId(process, &mut len, Some(PWSTR(buf.as_mut_ptr())));
+        let _ = CloseHandle(process);
+        (found == ERROR_SUCCESS).then(|| wide(&buf))
+    }
+}
+
 impl Desktop for WindowsDesktop {
     fn exclusive_fullscreen_active(&self) -> Result<bool, DesktopError> {
         Ok(unsafe { SHQueryUserNotificationState() }.map_err(os)? == QUNS_RUNNING_D3D_FULL_SCREEN)
@@ -295,8 +329,10 @@ impl Desktop for WindowsDesktop {
                     && monitor_info(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST))
                         .is_some_and(|mi| frame.contains(&rect(mi.monitorInfo.rcMonitor)));
                 let (exe, elevated) = process_of(h);
+                let app_id = app_id_of(h, &exe);
                 Some(Window {
                     id: WindowId(h.0 as usize as u64),
+                    app_id,
                     exe,
                     class,
                     title,

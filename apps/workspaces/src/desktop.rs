@@ -34,6 +34,8 @@ pub struct Window {
     pub exe: String,
     pub class: String,
     pub title: String,
+    /// Application id of a Store app, `None` for other programs.
+    pub app_id: Option<String>,
     /// Visible frame (DWM extended frame bounds), physical pixels.
     pub frame: Rect,
     /// Covers a whole monitor without a caption (borderless or exclusive).

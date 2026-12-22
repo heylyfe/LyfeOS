@@ -53,6 +53,7 @@ fn unicode_and_long_strings_are_fine() {
         exe: r"c:\ユーザー\アプリ.EXE".into(),
         class: String::new(),
         title: "a".repeat(50_000) + "ß日本語" + &"b".repeat(4000),
+        app_id: None,
         frame: Rect::new(0, 0, 10, 10),
         fullscreen: false,
         elevated: false,
@@ -61,7 +62,7 @@ fn unicode_and_long_strings_are_fine() {
     };
     let t = Instant::now();
     // Matching is case-insensitive for ASCII and lower-cases the rest.
-    assert_eq!(ws.rule_for(&w), Some(0));
+    assert_eq!(ws.assign(std::slice::from_ref(&w))[0], Some(0));
     assert!(
         t.elapsed().as_secs() < 5,
         "wildcard matching must stay polynomial"
@@ -84,13 +85,14 @@ fn ten_thousand_rules_parse_and_match_quickly() {
         exe: r"C:\app9999.exe".into(),
         class: String::new(),
         title: "build 9999".into(),
+        app_id: None,
         frame: Rect::new(0, 0, 10, 10),
         fullscreen: false,
         elevated: false,
         state: WindowState::Normal,
         responding: true,
     };
-    assert_eq!(ws.rule_for(&w), Some(9999));
+    assert_eq!(ws.assign(std::slice::from_ref(&w))[0], Some(9999));
     assert!(t.elapsed().as_secs() < 10);
 }
 
@@ -223,7 +225,7 @@ fn fuzz_apply_and_undo_across_random_topology_changes() {
         let matching: usize = d
             .windows
             .values()
-            .filter(|w| ws.rule_for(&w.window).is_some())
+            .filter(|w| ws.assign(std::slice::from_ref(&w.window))[0].is_some())
             .count();
 
         let r = match apply(&ws, &mut d, &DenyList::default()) {

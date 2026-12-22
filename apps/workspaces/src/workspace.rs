@@ -49,6 +49,14 @@ pub struct Rule {
     /// Title pattern with `*` and `?`, case-insensitive.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// The window's title when it was saved. Only a hint for telling several
+    /// windows of one app apart; a different title still matches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_title: Option<String>,
+    /// Application id of a Store app. Its folder changes with every update,
+    /// so the id is compared instead of `exe`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_id: Option<String>,
     pub monitor: String,
     pub zone: usize,
 }
@@ -217,14 +225,63 @@ impl Workspace {
         self.monitors.iter().find(|m| m.id == id)
     }
 
-    /// Index of the first rule that matches this window.
-    pub fn rule_for(&self, w: &Window) -> Option<usize> {
-        self.rules.iter().position(|r| r.matches(w))
+    /// Which rule each window follows. When an app has one saved place, all
+    /// its windows go there. When it has several, windows with a saved title
+    /// go first, the others are paired in order, and extra ones stay put.
+    pub fn assign(&self, windows: &[Window]) -> Vec<Option<usize>> {
+        let mut found: Vec<Option<usize>> = windows
+            .iter()
+            .map(|w| self.rules.iter().position(|r| r.matches(w)))
+            .collect();
+        let mut firsts: Vec<usize> = found.iter().flatten().copied().collect();
+        firsts.sort_unstable();
+        firsts.dedup();
+        for first in firsts {
+            let mut places: Vec<usize> = (first..self.rules.len())
+                .filter(|&i| self.rules[i].same_app(&self.rules[first]))
+                .collect();
+            if places.len() < 2 {
+                continue;
+            }
+            let mut left: Vec<usize> = (0..windows.len())
+                .filter(|&w| found[w] == Some(first))
+                .collect();
+            left.retain(|&w| {
+                let titled = places
+                    .iter()
+                    .position(|&i| self.rules[i].last_title.as_ref() == Some(&windows[w].title));
+                match titled {
+                    Some(at) => {
+                        found[w] = Some(places.remove(at));
+                        false
+                    }
+                    None => true,
+                }
+            });
+            let mut places = places.into_iter();
+            for w in left {
+                found[w] = places.next();
+            }
+        }
+        found
     }
 }
 
 impl Rule {
+    pub(crate) fn same_app(&self, other: &Self) -> bool {
+        let same = |a: &Option<String>, b: &Option<String>| {
+            a.as_deref().map(str::to_lowercase) == b.as_deref().map(str::to_lowercase)
+        };
+        self.exe.eq_ignore_ascii_case(&other.exe)
+            && same(&self.class, &other.class)
+            && same(&self.title, &other.title)
+            && same(&self.app_id, &other.app_id)
+    }
+
     pub fn matches(&self, w: &Window) -> bool {
+        if let (Some(want), Some(have)) = (&self.app_id, &w.app_id) {
+            return want.eq_ignore_ascii_case(have);
+        }
         let norm = |s: &str| s.replace('/', "\\").to_lowercase();
         let (want, have) = (norm(&self.exe), norm(&w.exe));
         let exe_ok = if want.contains('\\') {

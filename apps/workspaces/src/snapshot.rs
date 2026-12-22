@@ -122,8 +122,9 @@ impl History {
 }
 
 /// Save the current arrangement as a workspace: one slot per connected
-/// monitor with `layout_for(monitor)`, and one rule per app (exe + class)
-/// pointing at the zone its window overlaps most. Skipped windows (deny
+/// monitor with `layout_for(monitor)`, and one rule per window pointing at
+/// the zone it overlaps most. Titles are kept only for apps with several
+/// windows, to tell those apart. Skipped windows (deny
 /// list, fullscreen, elevated, hung, minimised, unknown exe) get no rule.
 pub fn capture(
     desk: &dyn Desktop,
@@ -163,20 +164,25 @@ pub fn capture(
         let Some(zone) = nearest_zone(&zones[mi], &w.frame) else {
             continue;
         };
-        if ws
-            .rules
-            .iter()
-            .any(|r| r.exe == w.exe && r.class.as_deref().unwrap_or("") == w.class)
-        {
-            continue; // first window of an app wins
-        }
         ws.rules.push(Rule {
             exe: w.exe,
             class: (!w.class.is_empty()).then_some(w.class),
             title: None,
+            last_title: Some(w.title),
+            app_id: w.app_id,
             monitor: ws.monitors[mi].id.clone(),
             zone,
         });
+    }
+    let alone: Vec<bool> = ws
+        .rules
+        .iter()
+        .map(|a| ws.rules.iter().filter(|b| a.same_app(b)).count() == 1)
+        .collect();
+    for (rule, alone) in ws.rules.iter_mut().zip(alone) {
+        if alone {
+            rule.last_title = None;
+        }
     }
     Ok(ws)
 }

@@ -8,6 +8,7 @@ use crate::game::{game_pause, PauseReason};
 use crate::safety::DenyList;
 use crate::workspace::Workspace;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Implemented by an adapter over the Terminal app (project sessions).
 pub trait TerminalSessions {
@@ -44,14 +45,34 @@ pub struct Project {
     pub terminal_session: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_preset: Option<String>,
-    /// Folders to open, in order.
+    /// Folders and files to open, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<String>,
+    /// Web pages, opened together in one new browser window.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<String>,
+    /// Start the setup's apps that are not open.
+    #[serde(default = "yes")]
+    pub start_apps: bool,
+    /// What an app opens when it is started: its file name, then one file,
+    /// folder or web page.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub open_with: BTreeMap<String, String>,
+    /// Minimise the windows that are not part of the setup. Never closes them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tidy: bool,
+    /// Its note in Notepad's folder. Its first line is where you left off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     /// One task for the desktop agent (Echo), run last, e.g. "open my
     /// inbox and show me unread mail", or "macro:name" for a saved macro.
     /// Echo runs it in its own safety gates; see docs/workspaces/ECHO.md.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_task: Option<String>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,6 +127,23 @@ fn run<T: ?Sized>(
 }
 
 impl Project {
+    /// What a setup without a project file does: arrange, and start its apps.
+    pub fn for_setup(name: &str) -> Self {
+        Self {
+            name: name.into(),
+            workspace: name.into(),
+            terminal_session: None,
+            audio_preset: None,
+            folders: Vec::new(),
+            pages: Vec::new(),
+            start_apps: true,
+            open_with: BTreeMap::new(),
+            tidy: false,
+            note: None,
+            agent_task: None,
+        }
+    }
+
     fn workspace<'a>(&self, all: &'a [Workspace]) -> Result<&'a Workspace, String> {
         all.iter()
             .find(|w| w.name.eq_ignore_ascii_case(&self.workspace))
