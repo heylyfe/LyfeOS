@@ -20,6 +20,8 @@ approved Explorer design in [DESIGN.md](../DESIGN.md).
   and an accent hairline. It **never covers text or content**: place it with
   `design_tokens::ui::shiori_layout`, which moves the label clear of it or
   leaves the ribbon out when there is no room (tested in `tests/ui.rs`).
+  On a picture tile (Control Centre) it is 8 × 16 px with a notched end and hangs
+  at the right, beside the tile's name.
 
 ## Defaults (chosen 2026-12-21)
 
@@ -31,7 +33,7 @@ approved Explorer design in [DESIGN.md](../DESIGN.md).
 | Window padding | 16 px | `layout.windowPadding` |
 | Gap between controls | 8 px | `layout.gap` |
 | Control height | 32 px (buttons, inputs, rows) | `layout.controlHeight` |
-| Radius | 8 px controls and stat cards, 12 px panels | `radii.md`, `radii.lg` |
+| Radius | 8 px controls and stat cards, 12 px panels (Control Centre: 12 and 20 px, asked for by the owner) | `radii.md`, `radii.lg` |
 | Focus | 2 px ring in `focusRing`, never removed, never colour-only on a fill | `layout.focusWidth` |
 | Primary button | `accentFill` with `accentText` (tested 4.5:1, 7:1 in high contrast) | `UiTheme` |
 | Links, selected text | `accent` | `UiTheme` |
