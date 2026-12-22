@@ -1,8 +1,9 @@
 # Agent panel for Tern
 
 A panel in [Tern](https://github.com/stencil-hq/tern)'s sidebar. It shows every
-agent, whether it is working, ready or needs you, the last thing it said (when
-Tern knows it), and the web pages agents have open.
+agent, whether it is working, finished, ready or needs you, the last thing it said
+(when Tern knows it), how many files changed in its folder, and the web pages
+agents have open. A pixel pet beside each agent shows how it is doing.
 
 | Button | Does |
 |---|---|
@@ -10,8 +11,24 @@ Tern knows it), and the web pages agents have open.
 | The agent's name | Goes to its terminal or chat |
 | Message | Sends it a message without leaving what you are doing |
 | Stop, Stop all | Stops the current turn (Ctrl+C for agents other than omp) |
+| 2 changed files | Opens Tern's Git view of the agent's folder. Agents that share a folder share the number |
+| Resume, under Earlier | Starts Claude Code or Codex again in its folder with its last chat, in a new tab. Shows their own list to pick from when there were several. × forgets it |
+| Settings | Pets, and the add-on that shows usage left |
 | Watch, Hide | Shows a page an agent is using, or puts it away while the agent carries on |
 | Check for updates | Asks Tern's build service for the newest version. If there is one, starts your default agent to test it with this panel. It never installs anything |
+
+**Next agent:** Ctrl+Alt+Shift+Z goes to the agent that needs you, then to one that
+finished while you looked elsewhere (green dot).
+
+**Pets:** ten to choose from in Settings, or none. *Make a pet* draws one: 16 by 16
+pixels, two pictures that it switches between. *Copy pet code* gives a text to send
+to someone, who presses *Add a pet* and pastes it. A code holds only a name and
+colours, and anything else is refused.
+
+**Usage left:** Settings can install
+[Agent quota](https://github.com/ohmy-july/tern-agent-quota). It reads nothing
+until you press Connect there. Then it asks the `claude` or `codex` command every
+few minutes. It is someone else's code: this installs the one version we read.
 
 Agents use Tern's own browser (`tern browser`), in the background and without
 your mouse or keyboard. On Windows that is WebView2, which Windows 11 already
@@ -52,7 +69,12 @@ Undo: `tern plugin remove lyfeos-agents`.
   browser` can also reach pages you opened yourself. The text in step 4 asks
   agents to behave; nothing enforces it.
 - A desktop app that an agent starts still opens on your screen.
-- Agents outside Tern are not listed.
+- Agents outside Tern are not listed. In a normal Tern terminal it knows Claude
+  Code, Codex, Gemini, Copilot and OpenCode by their command. Some of them never
+  say when they work, so the panel then says Running.
+- Earlier remembers the folder and the program, not the chat: the program itself
+  finds its last chat. After a restart Tern may also start the agent again with an
+  empty chat; that one can be closed.
 
 ## Updates, and the fork
 
@@ -69,8 +91,8 @@ as it is.
 
 The test is `tern plugin test apps/tern-agents`, run with the new Tern. It needs
 a graphics driver (Mesa's software one will do). `tests/panel.txt` uses stand-in
-agents and a Unix shell; on Windows only `tests/load.txt` is used, which checks
-that the panel loads and takes a click.
+agents and a Unix shell, so it is left out on Windows. The others check that the
+panel loads and takes a click, and that a pet can be chosen, drawn, saved and deleted.
 
 ## Checked
 
@@ -79,10 +101,20 @@ verified: the test above, plus a real window where a stand-in agent opened a
 hidden page, read it, filled in a form and pressed its button, with Watch, Hide
 and Stop.
 The update button was tried for: up to date, a newer version (pretend answer, the
-stand-in agent got the request), a bad answer, and no `tern` command. No real Claude Code or Codex session, and nothing on Windows.
+stand-in agent got the request), a bad answer, and no `tern` command. Also in a real window with a stand-in `claude`: the changed files and their button,
+the finished dot, Ctrl+Alt+Shift+Z, Resume after closing the window and after
+restarting Tern, drawing with the mouse, undo, copying and pasting a pet code, a
+bad code, and installing and opening Agent quota (not connected to an account).
+
+No real Claude Code or Codex session, and nothing on Windows. Resume uses `claude
+--continue` and `--resume` (in Claude Code's documentation) and `codex resume`
+(seen in Codex's issues only).
 
 ## Upstream
 
 | Project | Version | Licence | Use |
 |---|---|---|---|
 | [Tern](https://github.com/stencil-hq/tern) | 1.0.2, source read at 5469cf7 | MIT, plus its `THIRD-PARTY-NOTICES.txt` | Host program, installed by the user. No Tern code is copied here. A build we hand out must keep both files. |
+| [Agent quota](https://github.com/ohmy-july/tern-agent-quota) | 0.12.2, commit 3109ebdee1b6c6e37aa3a249ff9907b58430306c | 0BSD (no conditions) | Optional, downloaded from GitHub when the user presses Install. Not copied here. |
+
+The pets are our own drawings.

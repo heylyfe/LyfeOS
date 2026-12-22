@@ -42,7 +42,7 @@ Upstreams are unverified candidates; audit before adoption. Each app requires a 
 | P3 | JARVIS, Dictation | General voice assistant; offline hold-to-talk typing |
 | P3 | Echo | Screen assistant, in Rust, off by default |
 | P3 | Vault MCP | Lets AI apps read the notes vault |
-| Agent panel for Tern | `apps/tern-agents` | P3 (active by owner decision) | Sidebar panel in Tern: what each agent is doing, its web pages, Message, Stop, Watch; never run on Windows |
+| Agent panel for Tern | `apps/tern-agents` | P3 (active by owner decision) | Sidebar panel in Tern: what each agent is doing, its web pages and changed files, Message, Stop, Watch, Resume, pixel pets and a pet maker; never run on Windows |
 | P3 | Sandbox | T3 Code separate input/session, iGPU preference verified, resource caps |
 | P3 | Network | Supported diagnostics APIs |
 | P3 | Terminal | Windows Terminal; profiles/project sessions |

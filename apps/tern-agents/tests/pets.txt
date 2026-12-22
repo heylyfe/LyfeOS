@@ -1,0 +1,40 @@
+# Runs on every system: choose a pet, draw one with the keyboard, save it, edit it, delete it.
+size 1200 760
+ready
+plugins run plugin.lyfeos-agents.show
+plugins run plugin.lyfeos-agents.settings
+expect-node ".card .tile:nth-child(11)"
+click ".card .tile:nth-child(3)"
+wait 300
+expect-node ".card .tile:nth-child(3)[aria-checked=true]"
+shot settings
+click ".card > div.row .btn"
+wait 300
+click ".card input"
+type "Dot"
+click ".card .grid"
+key Space
+key Right
+key Space
+wait 300
+shot maker
+click ".card .end .main"
+wait 500
+expect-node ".card .tile:nth-child(11)[aria-checked=true]"
+expect-node ".card .tile:nth-child(12)"
+shot saved
+click ".card > div.row .btn:nth-child(3)"
+wait 300
+click ".card input"
+type "ty"
+click ".card .end .main"
+wait 500
+expect-node ".card .tile:nth-child(12)"
+expect-node ".card .tile:nth-child(11)[aria-checked=true]"
+shot edited
+click ".card > div.row .btn:last-child"
+wait 300
+key Return
+wait 500
+expect-node ".card .tile:nth-child(1)[aria-checked=true]"
+shot deleted
