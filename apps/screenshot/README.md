@@ -15,7 +15,7 @@ Start-Process -FilePath (Resolve-Path .\target\release\screenshot.exe)
 
 Default controls:
 
-- **One capture, then exit:** `screenshot.exe capture` or `screenshot.exe capture text`. These commands validate the same host hotkeys as normal startup.
+- **One capture, then exit:** `screenshot.exe capture` or `screenshot.exe capture text`. Helper uses these, and opening Screenshot does the same when Helper already has its hotkeys. Ctrl+Alt+P and Ctrl+Alt+K need the resident host, so they are not available then; the editor's Pin button is.
 - **Print Screen:** capture an image. Drag and release to copy immediately. Hold Ctrl on release to annotate once instead.
 - **Ctrl+Alt+R:** re-copy the newest retained capture. Repeated presses walk backward through history; a new capture resets to newest. Re-copy adds no history entry and saves no duplicate file.
 - **Ctrl+Alt+T:** capture a region for local OCR. Release to copy recognized Unicode text, not an image.
@@ -77,7 +77,7 @@ The no-argument command starts the host. These commands only inspect or change t
 .\target\release\screenshot.exe config set screenshot.notepad_vault "C:\Users\Marie\Documents\LyfeOS Notes"
 ```
 
-Restart the host after a change. Ctrl+Alt+R, Ctrl+Alt+T, Ctrl+Alt+N, Ctrl+Alt+P, and Ctrl+Alt+K are fixed and reserved, so the configurable capture hotkey cannot reuse them. The fixed pin and colour-picker shortcuts were checked against LyfeOS's existing global defaults. If any host key is already owned by another app, Screenshot reports the conflict and refuses to start; it never overrides the other app or silently falls back to one-shot mode. Auto-save defaults to `%USERPROFILE%\Pictures\Screenshots` when enabled without an explicit folder.
+Restart the host after a change. Ctrl+Alt+R, Ctrl+Alt+T, Ctrl+Alt+N, Ctrl+Alt+P, and Ctrl+Alt+K are fixed and reserved, so the configurable capture hotkey cannot reuse them. The fixed pin and colour-picker shortcuts were checked against LyfeOS's existing global defaults. If any host key is already owned by another app, Screenshot takes one capture and exits; it never overrides the other app. Auto-save defaults to `%USERPROFILE%\Pictures\Screenshots` when enabled without an explicit folder.
 
 ## Setup and rollback
 

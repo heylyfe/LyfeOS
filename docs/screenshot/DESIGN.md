@@ -85,7 +85,7 @@ After the file is safely created, Screenshot copies a vault-absolute Markdown em
 
 Settings providers expose `screenshot.hotkey`, `default_mode`, `save_folder`, `auto_save`, `sound`, `notification`, `annotate`, and `notepad_vault`. Defaults: Print Screen, region, auto-save off, sound on, notifications on, annotate off, and Notepad's default vault. Auto-save defaults to `%USERPROFILE%\Pictures\Screenshots` if enabled without an explicit folder. Setup alone controls optional startup. Annotate is a deliberate modifier/settings action, not an automatic editor.
 
-Hotkey validation rejects unparsable shortcuts, dangerous combinations, conflicts, and the reserved Ctrl+Alt+R/Ctrl+Alt+T/Ctrl+Alt+N shortcuts. File saving rejects traversal and invalid names, creates chosen directories only when needed, uses create-new collision suffixes, and syncs writes. All state is per-user; no admin or service is required.
+Hotkey validation rejects unparsable shortcuts, dangerous combinations, conflicts, and the reserved Ctrl+Alt+R/T/N/P/K shortcuts. File saving rejects traversal and invalid names, creates chosen directories only when needed, uses create-new collision suffixes, and syncs writes. All state is per-user; no admin or service is required.
 
 ## Verification boundaries
 
