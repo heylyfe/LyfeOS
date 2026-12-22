@@ -51,7 +51,7 @@ PDH instance names are constructed from the adapter friendly name with `PdhMakeC
 
 `run_slow_check` is platform-neutral decision code over `NetworkDiagnostics` and `PingProbe`; the Win32 shell supplies the live backends only after a valid button click, and tests supply `FakeDiagnostics`/`FakePingProbe`. Website input is trimmed and restricted to nonempty DNS labels of at most 63 ASCII letters, digits, or hyphens, with no leading/trailing hyphen or empty label. URLs, whitespace, underscores, and invalid input are rejected before sampling or probing.
 
-The check prefers an up adapter with an IPv4 gateway (wireless, then Ethernet, then other kinds), falls back to an up adapter, and shows adapter/state, link speed, DNS outcome, the NLM Internet flag, and each completed RTT/timeout/error. Its heuristic answers are deliberately qualified:
+The check prefers an up adapter with an IPv4 gateway (Ethernet, then wireless, then other kinds, because Windows normally prefers the cable), falls back to an up adapter, and shows adapter/state, link speed, DNS outcome, the NLM Internet flag, and each completed RTT/timeout/error. Its heuristic answers are deliberately qualified:
 
 | Evidence | Answer |
 |---|---|

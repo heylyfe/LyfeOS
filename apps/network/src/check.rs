@@ -310,8 +310,9 @@ fn select_adapter(adapters: &[Adapter]) -> Option<&Adapter> {
 
 fn adapter_priority(kind: AdapterKind) -> u8 {
     match kind {
-        AdapterKind::Wireless => 0,
-        AdapterKind::Ethernet => 1,
+        // Windows normally sends traffic over the cable when both are connected.
+        AdapterKind::Ethernet => 0,
+        AdapterKind::Wireless => 1,
         AdapterKind::Other(_) => 2,
         AdapterKind::Tunnel => 3,
         AdapterKind::Loopback => 4,
@@ -673,6 +674,15 @@ mod tests {
         );
 
         assert_eq!(result.verdict, CheckVerdict::Inconclusive);
+    }
+
+    #[test]
+    fn the_cable_is_checked_when_wifi_is_also_connected() {
+        let mut both = snapshot(up_adapter(AdapterKind::Wireless));
+        both.adapters.push(up_adapter(AdapterKind::Ethernet));
+        let (result, _) = run_with(both, [reply(80)]);
+
+        assert_eq!(result.verdict, CheckVerdict::Router);
     }
 
     #[test]
