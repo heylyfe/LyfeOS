@@ -5,8 +5,7 @@ use crate::desktop_win32::WindowsDesktop;
 use crate::system::SystemActions;
 use crate::{Activation, Config, Item, ItemKind, Launcher, RecentStore, SearchServiceAdapter};
 use design_tokens::ui::win32::{app_icon, window_icons};
-use design_tokens::ui::IconKind;
-use design_tokens::ui::{fonts, Metrics, UiTheme};
+use design_tokens::ui::{art, fonts, win32 as shared, IconKind, Metrics, Rect, UiTheme};
 use design_tokens::Rgb;
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
@@ -278,6 +277,9 @@ fn run_inner(args: impl Iterator<Item = String>) -> Result<std::process::ExitCod
             list: null_mut(),
             title: null_mut(),
             footer: null_mut(),
+            nothing: null_mut(),
+            cat: Rect::default(),
+            art: shared::ArtPlayer::default(),
             items: Vec::new(),
             mode: None,
             previous: null_mut(),
@@ -342,6 +344,10 @@ struct App {
     list: foundation::HWND,
     title: foundation::HWND,
     footer: foundation::HWND,
+    /// Shown with a cat in an empty box in place of an empty list.
+    nothing: foundation::HWND,
+    cat: Rect,
+    art: shared::ArtPlayer,
     items: Vec<Item>,
     mode: Option<ViewMode>,
     previous: foundation::HWND,
@@ -382,7 +388,11 @@ impl App {
                 ui::WS_CHILD | ui::WS_VISIBLE,
                 0,
             );
-            if self.title.is_null() || self.edit.is_null() || self.footer.is_null() {
+            self.nothing = self.create_child("STATIC", "Nothing found.", ui::WS_CHILD, 0);
+            if [self.title, self.edit, self.footer, self.nothing]
+                .iter()
+                .any(|child| child.is_null())
+            {
                 return Err(format!(
                     "could not create launcher controls: {}",
                     std::io::Error::last_os_error()
@@ -391,6 +401,7 @@ impl App {
             ui::SendMessageW(self.title, ui::WM_SETFONT, self.title_font as usize, 1);
             ui::SendMessageW(self.edit, ui::WM_SETFONT, self.font as usize, 1);
             ui::SendMessageW(self.footer, ui::WM_SETFONT, self.font as usize, 1);
+            ui::SendMessageW(self.nothing, ui::WM_SETFONT, self.font as usize, 1);
             let cue = wide("Search apps, open windows, files, or type “mute Discord”");
             ui::SendMessageW(
                 self.edit,
@@ -597,6 +608,16 @@ impl App {
                     &mut selected as *mut _ as isize,
                 );
                 ui::SendMessageW(self.list, controls::LVM_ENSUREVISIBLE, 0, 0);
+            }
+            let (list, nothing) = if self.items.is_empty() {
+                (ui::SW_HIDE, ui::SW_SHOWNA)
+            } else {
+                (ui::SW_SHOWNA, ui::SW_HIDE)
+            };
+            ui::ShowWindow(self.list, list);
+            let already = ui::ShowWindow(self.nothing, nothing) != 0;
+            if self.items.is_empty() && !already {
+                self.art.play(self.hwnd);
             }
         }
     }
@@ -839,17 +860,22 @@ impl App {
 
     fn toggle_focus(&mut self) {
         unsafe {
-            if input::GetFocus() == self.edit && !self.list.is_null() {
-                input::SetFocus(self.list);
+            if input::GetFocus() == self.edit {
+                self.focus_list();
             } else {
                 input::SetFocus(self.edit);
             }
         }
     }
 
+    /// In high contrast this window uses the user's own colours: no cat.
+    fn art_area(&self, theme: UiTheme) -> Option<Rect> {
+        (self.items.is_empty() && theme.name != "high-contrast").then_some(self.cat)
+    }
+
     fn focus_list(&mut self) {
         unsafe {
-            if !self.list.is_null() {
+            if !self.list.is_null() && !self.items.is_empty() {
                 input::SetFocus(self.list);
             }
         }
@@ -866,7 +892,7 @@ impl App {
         self.dpi as f32 / 96.0
     }
 
-    fn layout(&self) {
+    fn layout(&mut self) {
         unsafe {
             let mut client: foundation::RECT = zeroed();
             ui::GetClientRect(self.hwnd, &mut client);
@@ -885,6 +911,13 @@ impl App {
             if !self.list.is_null() {
                 ui::MoveWindow(self.list, margin, list_y, width, list_height, 1);
             }
+            ui::MoveWindow(self.nothing, margin, list_y, width, footer_height, 1);
+            self.cat = Rect {
+                left: margin,
+                top: list_y + footer_height + gap,
+                right: margin + width,
+                bottom: list_y + list_height - gap,
+            };
             ui::MoveWindow(
                 self.footer,
                 margin,
@@ -922,7 +955,7 @@ impl App {
             let old_title = self.title_font;
             self.font = font;
             self.title_font = title_font;
-            for child in [self.title, self.edit, self.footer, self.list] {
+            for child in [self.title, self.edit, self.footer, self.nothing, self.list] {
                 if !child.is_null() {
                     let selected = if child == self.title {
                         title_font
@@ -950,7 +983,14 @@ impl App {
             } else {
                 controls::SetWindowTheme(self.edit, empty.as_ptr(), empty.as_ptr());
             }
-            for child in [self.hwnd, self.title, self.edit, self.footer, self.list] {
+            for child in [
+                self.hwnd,
+                self.title,
+                self.edit,
+                self.footer,
+                self.nothing,
+                self.list,
+            ] {
                 if !child.is_null() {
                     gdi::InvalidateRect(child, null(), 1);
                 }
@@ -1148,6 +1188,13 @@ unsafe extern "system" fn wndproc(
     }
     let app = &mut *(pointer as *mut App);
     match message {
+        ui::WM_TIMER if wparam == shared::ArtPlayer::TIMER => {
+            let theme = shared::system_theme();
+            let area = app.art_area(theme).filter(|_| app.visible);
+            let behind = theme.background;
+            app.art.tick(hwnd, area, &art::CAT, theme, behind, app.dpi);
+            0
+        }
         ui::WM_HOTKEY => {
             app.toggle();
             0
@@ -1216,7 +1263,7 @@ unsafe extern "system" fn wndproc(
             let child = lparam as foundation::HWND;
             let color = if child == app.title {
                 app.colors.accent
-            } else if child == app.footer {
+            } else if child == app.footer || child == app.nothing {
                 app.colors.muted
             } else {
                 app.colors.text
@@ -1231,6 +1278,11 @@ unsafe extern "system" fn wndproc(
             let mut client: foundation::RECT = zeroed();
             ui::GetClientRect(hwnd, &mut client);
             gdi::FillRect(dc, &client, app.brush);
+            let theme = shared::system_theme();
+            if let Some(area) = app.art_area(theme) {
+                let (step, behind) = (app.art.step(), theme.background);
+                shared::draw_art(dc, area, &art::CAT, step, theme, behind, app.dpi);
+            }
             gdi::EndPaint(hwnd, &paint);
             0
         }

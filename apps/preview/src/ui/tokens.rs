@@ -36,7 +36,7 @@ pub enum ResolvedTheme {
 }
 
 impl ResolvedTheme {
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Light => "light",
             Self::Dark => "dark",
