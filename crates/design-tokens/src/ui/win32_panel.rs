@@ -532,8 +532,7 @@ impl State {
     fn draw(&self, item: &controls::DRAWITEMSTRUCT) {
         let brushes = self.brushes.borrow();
         if item.CtlID as i32 != IDC_LIST {
-            let primary =
-                item.CtlID as i32 == IDC_BUTTON && item.itemState & controls::ODS_DISABLED == 0;
+            let primary = item.CtlID as i32 == IDC_BUTTON;
             draw_button(item, &brushes, self.dpi(), primary, false);
             return;
         }

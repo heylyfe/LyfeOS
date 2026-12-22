@@ -141,7 +141,7 @@ pub struct Metrics {
     pub control_height: i32,
     /// Focus ring stroke width (never thinner than 2 px).
     pub focus_width: i32,
-    /// Radius of buttons, inputs and pills.
+    /// Radius of buttons, inputs and tiles.
     pub radius: i32,
     /// Radius of cards and panels.
     pub radius_large: i32,
@@ -177,8 +177,8 @@ impl Metrics {
             gap: px("layout.gap", 8),
             control_height: px("layout.controlHeight", 32),
             focus_width: px("layout.focusWidth", 2),
-            radius: px("radii.md", 8),
-            radius_large: px("radii.lg", 12),
+            radius: px("radii.lg", 12),
+            radius_large: px("radii.xl", 20),
             font_body: px("typography.fontSize.sm", 14),
             font_small: px("typography.fontSize.xs", 12),
             font_title: px("typography.fontSize.lg", 20),

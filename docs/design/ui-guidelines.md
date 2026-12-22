@@ -33,14 +33,14 @@ approved Explorer design in [DESIGN.md](../DESIGN.md).
 | Window padding | 16 px | `layout.windowPadding` |
 | Gap between controls | 8 px | `layout.gap` |
 | Control height | 32 px (buttons, inputs, rows) | `layout.controlHeight` |
-| Radius | 8 px controls and stat cards, 12 px panels (Control Centre: 12 and 20 px, asked for by the owner) | `radii.md`, `radii.lg` |
-| Focus | 2 px ring in `focusRing`, never removed, never colour-only on a fill | `layout.focusWidth` |
+| Radius | 12 px controls, 20 px cards and panels. Long text boxes and lists are still square | `radii.lg`, `radii.xl` through `Metrics` |
+| Focus | 2 px ring in `focusRing`, 1 px gap between it and the fill, never removed, never colour-only on a fill | `layout.focusWidth` |
 | Primary button | `accentFill` with `accentText` (tested 4.5:1, 7:1 in high contrast) | `UiTheme` |
 | Links, selected text | `accent` | `UiTheme` |
 | Inputs | `surfaceRaised` with `text`, not white system boxes on dark windows | `UiTheme` |
 | Errors | `danger` text plus words; never colour alone | `UiTheme` |
 | Shiori ribbon | Rose, 4 × 12 px, 12 px from the left edge, active item only | palette `rose` |
-| Secondary button | `surfaceRaised` fill, 1 px `border` hairline, 8 px radius | `UiTheme` |
+| Secondary button | `surfaceRaised` fill, 1 px `border` hairline, 12 px radius | `UiTheme` |
 | Shortcuts | Small keycaps (`Ctrl` `O`), 12 px mono text, 1 px border, 4 px radius, never "· Ctrl+O" | `fonts::MONO`, `radii.sm` |
 | Icons | Original, 20 px by default and 32 px in empty states, solid fills (see Launcher `icon.rs`) | `layout.icon` |
 
@@ -55,7 +55,7 @@ wired into any app yet.
 
 ### Stat card
 
-`draw_card` uses a solid `surface` fill, a 1 px `border` and an 8 px radius. The title is 12 px
+`draw_card` uses a solid `surface` fill, a 1 px `border` and a 20 px radius. The title is 12 px
 muted, the value is 20 px, and the caption is 12 px muted. Use 16 px internal padding. No shadow,
 glass, glow or gradient.
 
@@ -145,7 +145,7 @@ x86_64-pc-windows-gnu` passed on Linux.
 
 | App | Before | Now |
 |---|---|---|
-| Calculator, Clock, Notes, Calendar | Combined Daily used stock fonts, light inputs on dark surfaces, and grey system buttons | Separate solid-surface Win32 windows use shared `UiTheme`, Yu Gothic UI, themed owner-draw buttons, 8 px radii, accent primary actions, the active-view shiori, scaled focus rings, and generated original icons; calculator keys scale to at least 48 px |
+| Calculator, Clock, Notes, Calendar | Combined Daily used stock fonts, light inputs on dark surfaces, and grey system buttons | Separate solid-surface Win32 windows use shared `UiTheme`, Yu Gothic UI, themed owner-draw buttons, 12 px radii, accent primary actions, the active-view shiori, scaled focus rings, and generated original icons; calculator keys scale to at least 48 px |
 | Launcher | Segoe UI 15/22 px; light only | Yu Gothic UI 16/20 px; follows Windows light/dark |
 | Notepad | Stock font in status bar, palette and settings | Yu Gothic UI there; editor font unchanged (Consolas 14) |
 | Media | Followed Windows theme through a custom `Theme` struct | Uses `design_tokens::ui::UiTheme` directly; Windows light/dark/high-contrast detection is retained; owner-drawn music rows use the shared shiori, accent hairline, and focus ring |

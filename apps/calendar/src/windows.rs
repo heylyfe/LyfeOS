@@ -550,32 +550,23 @@ fn draw_day(item: &controls::DRAWITEMSTRUCT, state: &State, cell: &CalendarGridC
     };
     win32::fill_rect(item.hDC, &rectangle, theme.background);
     let radius = scale(metrics.radius);
-    unsafe {
-        let brush = gdi::CreateSolidBrush(colorref(face));
-        let pen = gdi::CreatePen(
-            gdi::PS_SOLID,
-            if selected {
-                scale(2).max(2)
-            } else {
-                scale(1).max(1)
-            },
-            colorref(edge),
+    if focused {
+        let ring = theme.focus_ring;
+        let behind = theme.background;
+        win32::smooth::ringed(
+            item.hDC, rectangle, radius, true, face, edge, behind, ring, dpi,
         );
-        let old_brush = gdi::SelectObject(item.hDC, brush);
-        let old_pen = gdi::SelectObject(item.hDC, pen);
-        gdi::RoundRect(
+    } else {
+        let width = scale(if selected { 2 } else { 1 });
+        win32::smooth::round_box(
             item.hDC,
-            rectangle.left,
-            rectangle.top,
-            rectangle.right,
-            rectangle.bottom,
+            rectangle,
             radius,
-            radius,
+            width,
+            face,
+            edge,
+            theme.background,
         );
-        gdi::SelectObject(item.hDC, old_pen);
-        gdi::SelectObject(item.hDC, old_brush);
-        gdi::DeleteObject(pen);
-        gdi::DeleteObject(brush);
     }
 
     let label = win32::wide(&cell.date.day().to_string());
@@ -662,28 +653,6 @@ fn draw_day(item: &controls::DRAWITEMSTRUCT, state: &State, cell: &CalendarGridC
                 gdi::DeleteObject(brush);
             }
             x += diameter + dot_gap;
-        }
-    }
-
-    if focused {
-        let width = scale(metrics.focus_width.max(2)).max(2);
-        unsafe {
-            let pen = gdi::CreatePen(gdi::PS_SOLID, width, colorref(theme.focus_ring));
-            let old_pen = gdi::SelectObject(item.hDC, pen);
-            let old_brush = gdi::SelectObject(item.hDC, gdi::GetStockObject(gdi::NULL_BRUSH));
-            let inset = width / 2;
-            gdi::RoundRect(
-                item.hDC,
-                rectangle.left + inset,
-                rectangle.top + inset,
-                rectangle.right - inset + 1,
-                rectangle.bottom - inset + 1,
-                radius,
-                radius,
-            );
-            gdi::SelectObject(item.hDC, old_brush);
-            gdi::SelectObject(item.hDC, old_pen);
-            gdi::DeleteObject(pen);
         }
     }
 }

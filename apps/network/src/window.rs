@@ -297,7 +297,7 @@ unsafe extern "system" fn window_proc(
             let Some(state) = state_of(hwnd) else {
                 return 0;
             };
-            let raised = lparam as foundation::HWND == state.details;
+            let raised = [state.details, state.website].contains(&(lparam as foundation::HWND));
             win32::static_colors(&state.brushes, wparam as gdi::HDC, raised, false) as isize
         }
         ui::WM_ERASEBKGND => {

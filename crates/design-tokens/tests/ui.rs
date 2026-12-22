@@ -59,6 +59,7 @@ fn unknown_theme_is_dark() {
 fn metrics_come_from_tokens_and_sit_on_the_4px_grid() {
     let m = Metrics::standard();
     assert_eq!((m.window_padding, m.gap, m.control_height), (16, 8, 32));
+    assert_eq!((m.radius, m.radius_large), (12, 20));
     for v in [
         m.window_padding,
         m.gap,
