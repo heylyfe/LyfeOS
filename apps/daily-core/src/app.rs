@@ -786,7 +786,7 @@ pub fn parse_command(line: &str) -> Result<Command, DailyError> {
             expression: required(rest, fail)?.to_owned(),
         }),
         "sci" | "scientific" => Ok(Command::Calculate {
-            mode: Mode::Scientific,
+            mode: Mode::ScientificDegrees,
             expression: required(rest, fail)?.to_owned(),
         }),
         "convert" => {

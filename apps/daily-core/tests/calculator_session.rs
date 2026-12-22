@@ -82,3 +82,15 @@ fn input_and_history_are_bounded() {
     assert_eq!(session.history()[0].expression, "8");
     assert!(session.recall(32).is_err());
 }
+
+#[test]
+fn scientific_uses_degrees_until_told_otherwise() {
+    let mut session = CalculatorSession::default();
+    session.set_mode(SessionMode::Scientific);
+    session.push("sin(90)").unwrap();
+    assert_eq!(session.evaluate().unwrap(), "1");
+    session.set_degrees(false);
+    session.clear();
+    session.push("cos(pi)").unwrap();
+    assert_eq!(session.evaluate().unwrap(), "-1");
+}

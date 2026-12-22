@@ -280,8 +280,12 @@ fn calculator_result(expression: &str, mode: Mode, explicit: bool) -> Option<Ite
                         .chars()
                         .any(|character| character.is_ascii_alphabetic()))
             {
-                if let Ok(answer) = evaluate_text(expression, Mode::Scientific) {
-                    return Some(calculator_answer(expression, Mode::Scientific, answer));
+                if let Ok(answer) = evaluate_text(expression, Mode::ScientificDegrees) {
+                    return Some(calculator_answer(
+                        expression,
+                        Mode::ScientificDegrees,
+                        answer,
+                    ));
                 }
             }
             None

@@ -263,7 +263,12 @@ impl State {
         win32::set_text(self.display, expression);
         let mode = self.session.mode();
         win32::set_text(self.mode, mode.as_str());
-        win32::set_text(self.base_button, self.session.base().as_str());
+        let base = match mode {
+            SessionMode::Scientific if self.session.degrees() => "Deg",
+            SessionMode::Scientific => "Rad",
+            _ => self.session.base().as_str(),
+        };
+        win32::set_text(self.base_button, base);
         win32::set_text(self.mini_button, if self.mini { "Full" } else { "Mini" });
         let mut status = format!("M = {} · {}", self.session.memory(), mode.as_str());
         if let Some(error) = &self.error {
@@ -285,7 +290,9 @@ impl State {
             for button in &self.buttons {
                 ui::ShowWindow(
                     button.hwnd,
-                    if button.definition.group == group {
+                    if matches!(button.definition.group, Group::Standard)
+                        || button.definition.group == group
+                    {
                         ui::SW_SHOW
                     } else {
                         ui::SW_HIDE
@@ -295,7 +302,7 @@ impl State {
             for (control, visible) in [
                 (self.history, !self.mini),
                 (self.history_label, !self.mini),
-                (self.base_button, mode == SessionMode::Programmer),
+                (self.base_button, mode != SessionMode::Standard),
             ] {
                 ui::ShowWindow(control, if visible { ui::SW_SHOW } else { ui::SW_HIDE });
             }
@@ -368,11 +375,16 @@ impl State {
         self.error = None;
         resize_window(hwnd, self);
         self.refresh(hwnd);
+        win32::invalidate_tree(hwnd);
         win32::focus(hwnd);
     }
 
     fn cycle_base(&mut self, hwnd: foundation::HWND) {
-        self.session.cycle_base();
+        if self.session.mode() == SessionMode::Scientific {
+            self.session.set_degrees(!self.session.degrees());
+        } else {
+            self.session.cycle_base();
+        }
         self.error = None;
         self.refresh(hwnd);
         win32::focus(hwnd);
@@ -500,7 +512,7 @@ fn layout(hwnd: foundation::HWND, state: &State) {
         let mut x = padding;
         ui::MoveWindow(state.mode, x, mode_y, mode_width, mode_height, 1);
         x += mode_width + gap;
-        if state.session.mode() == SessionMode::Programmer {
+        if state.session.mode() != SessionMode::Standard {
             ui::MoveWindow(state.base_button, x, mode_y, base_width, mode_height, 1);
             x += base_width + gap;
         }
@@ -628,7 +640,12 @@ unsafe extern "system" fn window_proc(
             };
             let id = (wparam & 0xffff) as i32;
             let notification = (wparam >> 16) as u32;
-            if id == IDC_MODE {
+            // IsDialogMessageW turns Enter and Esc into these.
+            if id == ui::IDOK {
+                state.run_action(hwnd, Action::Equals);
+            } else if id == ui::IDCANCEL {
+                state.run_action(hwnd, Action::Clear);
+            } else if id == IDC_MODE {
                 state.toggle_mode(hwnd);
             } else if id == IDC_MINI {
                 state.toggle_mini(hwnd);

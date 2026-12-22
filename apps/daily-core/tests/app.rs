@@ -18,7 +18,7 @@ fn command_parser_covers_calculator_clock_and_notes() {
     assert_eq!(
         parse_command("sci sqrt(9)").unwrap(),
         Command::Calculate {
-            mode: Mode::Scientific,
+            mode: Mode::ScientificDegrees,
             expression: "sqrt(9)".into()
         }
     );

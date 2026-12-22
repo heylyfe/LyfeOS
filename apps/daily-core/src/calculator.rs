@@ -9,7 +9,10 @@ const MAX_DEPTH: usize = 64;
 pub enum Mode {
     #[default]
     Standard,
+    /// Angles in radians.
     Scientific,
+    /// Scientific with angles in degrees.
+    ScientificDegrees,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +72,7 @@ pub fn evaluate(expression: &str, mode: Mode) -> Result<Decimal, CalculatorError
         position: 0,
         mode,
         depth: 0,
+        percent: false,
     };
     let value = parser.expression()?;
     if parser.position != tokens.len() {
@@ -218,6 +222,8 @@ struct Parser<'a> {
     position: usize,
     mode: Mode,
     depth: usize,
+    /// The term just read was a plain percentage, such as `10%`.
+    percent: bool,
 }
 
 impl Parser<'_> {
@@ -229,14 +235,16 @@ impl Parser<'_> {
                 match self.peek() {
                     Some(Token::Plus) => {
                         self.position += 1;
+                        let term = self.term()?;
                         value = value
-                            .checked_add(self.term()?)
+                            .checked_add(self.share_of(value, term)?)
                             .ok_or_else(|| error("addition overflow"))?;
                     }
                     Some(Token::Minus) => {
                         self.position += 1;
+                        let term = self.term()?;
                         value = value
-                            .checked_sub(self.term()?)
+                            .checked_sub(self.share_of(value, term)?)
                             .ok_or_else(|| error("subtraction overflow"))?;
                     }
                     _ => break,
@@ -246,6 +254,16 @@ impl Parser<'_> {
         })();
         self.depth -= 1;
         result
+    }
+
+    /// `200 + 10%` means 10% of 200, as on every pocket calculator.
+    fn share_of(&self, value: Decimal, term: Decimal) -> Result<Decimal, CalculatorError> {
+        if !self.percent {
+            return Ok(term);
+        }
+        value
+            .checked_mul(term)
+            .ok_or_else(|| error("percent overflow"))
     }
 
     fn term(&mut self) -> Result<Decimal, CalculatorError> {
@@ -259,6 +277,7 @@ impl Parser<'_> {
                         value = value
                             .checked_mul(self.unary()?)
                             .ok_or_else(|| error("multiplication overflow"))?;
+                        self.percent = false;
                     }
                     Some(Token::Slash) => {
                         self.position += 1;
@@ -269,6 +288,7 @@ impl Parser<'_> {
                         value = value
                             .checked_div(divisor)
                             .ok_or_else(|| error("division overflow"))?;
+                        self.percent = false;
                     }
                     _ => break,
                 }
@@ -302,7 +322,9 @@ impl Parser<'_> {
         self.enter()?;
         let result = (|| {
             let mut base = self.primary()?;
+            self.percent = false;
             while matches!(self.peek(), Some(Token::Percent)) {
+                self.percent = true;
                 self.position += 1;
                 base = base
                     .checked_div(Decimal::from(100))
@@ -314,6 +336,7 @@ impl Parser<'_> {
                 }
                 self.position += 1;
                 let exponent = self.unary()?;
+                self.percent = false;
                 return decimal_power(base, exponent);
             }
             Ok(base)
@@ -405,12 +428,20 @@ impl Parser<'_> {
             "round" => Ok(first.round()),
             "trunc" => Ok(first.trunc()),
             "sqrt" => self.real(first, f64::sqrt),
-            "sin" => self.real(first, f64::sin),
-            "cos" => self.real(first, f64::cos),
-            "tan" => self.real(first, f64::tan),
-            "asin" => self.real(first, f64::asin),
-            "acos" => self.real(first, f64::acos),
-            "atan" => self.real(first, f64::atan),
+            "sin" => self.from_angle(first, f64::sin),
+            "cos" => self.from_angle(first, f64::cos),
+            "tan" => {
+                let right_angle = Decimal::from(90);
+                if self.mode == Mode::ScientificDegrees
+                    && (first % Decimal::from(180)).abs() == right_angle
+                {
+                    return Err(error("tan has no value at 90 degrees"));
+                }
+                self.from_angle(first, f64::tan)
+            }
+            "asin" => self.to_angle(first, f64::asin),
+            "acos" => self.to_angle(first, f64::acos),
+            "atan" => self.to_angle(first, f64::atan),
             "sinh" => self.real(first, f64::sinh),
             "cosh" => self.real(first, f64::cosh),
             "tanh" => self.real(first, f64::tanh),
@@ -428,6 +459,44 @@ impl Parser<'_> {
             return Err(error("function result is not finite"));
         }
         from_f64(output)
+    }
+
+    fn from_angle(
+        &self,
+        angle: Decimal,
+        function: fn(f64) -> f64,
+    ) -> Result<Decimal, CalculatorError> {
+        if self.mode != Mode::ScientificDegrees {
+            return self.real(angle, function);
+        }
+        let turn = angle % Decimal::from(360);
+        let value = self.real(turn, |degrees| degrees.to_radians())?;
+        let value = self.real(value, function)?;
+        // sin(180) and cos(60) are exact on paper but not in binary.
+        Ok(if (turn % Decimal::from(15)).is_zero() {
+            value.round_dp(14)
+        } else {
+            value
+        })
+    }
+
+    fn to_angle(
+        &self,
+        value: Decimal,
+        function: fn(f64) -> f64,
+    ) -> Result<Decimal, CalculatorError> {
+        let angle = self.real(value, function)?;
+        if self.mode != Mode::ScientificDegrees {
+            return Ok(angle);
+        }
+        let degrees = self.real(angle, f64::to_degrees)?;
+        let whole = degrees.round();
+        let close = (degrees - whole).abs() < Decimal::new(1, 12);
+        Ok(if close && !whole.is_zero() {
+            whole
+        } else {
+            degrees
+        })
     }
 
     fn peek(&self) -> Option<&Token> {

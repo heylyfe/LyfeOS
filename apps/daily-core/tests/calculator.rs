@@ -27,7 +27,24 @@ fn standard_arithmetic_is_decimal_exact() {
 #[test]
 fn precedence_parentheses_and_unary_minus_are_consistent() {
     assert_eq!(evaluate_text("50%", Mode::Standard).unwrap(), "0.5");
-    assert_eq!(evaluate_text("200 + 10%", Mode::Standard).unwrap(), "200.1");
+    for (expression, answer) in [
+        ("200 + 10%", "220"),
+        ("200 - 10%", "180"),
+        ("200 + -10%", "180"),
+        ("100 + 10% + 10%", "121"),
+        ("200 * 10%", "20"),
+        ("200 + 50 * 10%", "205"),
+        ("200 + 10% * 2", "200.2"),
+        ("200 + (10%)", "200.1"),
+        ("(100 + 100) + (5 + 5)%", "220"),
+        ("10% + 200", "200.1"),
+    ] {
+        assert_eq!(
+            evaluate_text(expression, Mode::Standard).unwrap(),
+            answer,
+            "{expression}"
+        );
+    }
     assert_eq!(evaluate_text("2 + 3 * 4", Mode::Standard).unwrap(), "14");
     assert_eq!(evaluate_text("(2 + 3) * 4", Mode::Standard).unwrap(), "20");
     assert_eq!(evaluate_text("-2^2", Mode::Scientific).unwrap(), "-4");
@@ -152,4 +169,29 @@ fn unknown_units_and_currency_are_rejected() {
     assert!(Category::parse("currency").is_none());
     assert!(convert_text(Category::Length, "1", "m", "USD").is_err());
     assert!(convert_text(Category::Data, "not-a-number", "KB", "MB").is_err());
+}
+
+#[test]
+fn degrees_are_exact_where_the_answer_is() {
+    for (expression, answer) in [
+        ("sin(30)", "0.5"),
+        ("sin(180)", "0"),
+        ("cos(60)", "0.5"),
+        ("cos(-420)", "0.5"),
+        ("tan(45)", "1"),
+        ("asin(0.5)", "30"),
+        ("acos(0)", "90"),
+        ("atan(1)", "45"),
+        ("sinh(0)", "0"),
+    ] {
+        assert_eq!(
+            evaluate_text(expression, Mode::ScientificDegrees).unwrap(),
+            answer,
+            "{expression}"
+        );
+    }
+    assert!(evaluate("tan(270)", Mode::ScientificDegrees).is_err());
+    assert_eq!(evaluate_text("sin(0)", Mode::Scientific).unwrap(), "0");
+    let small = evaluate_text("sin(0.0000001)", Mode::ScientificDegrees).unwrap();
+    assert!(small.starts_with("0.0000000017453"), "{small}");
 }
