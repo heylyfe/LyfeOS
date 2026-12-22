@@ -8,7 +8,7 @@ Launcher is an optional search-first window on top of Windows 11. It opens:
 - Windows app shortcuts discovered by the existing Search catalog;
 - LyfeOS apps installed by Setup;
 - files and folders found by Search's bounded local providers;
-- the Setup-installed Workspaces and JARVIS entry points, with their own original icon kinds;
+- the Setup-installed Workspaces and JARVIS entry points, with their own logos;
 - local recent items from earlier successful path activations;
 - today's Calendar events and Clock alarms through `TodayProvider`.
 
@@ -63,7 +63,7 @@ apps/launcher/src/
   recent.rs    bounded local JSON recents with action-entry filtering
   search.rs    SearchProvider trait and Windows SearchServiceAdapter
   system.rs    lazy Windows daily-core/JARVIS adapters and Clock/legacy-Daily timer guard
-  icon.rs      original 16/32-pixel BGRA geometric icons
+  icon.rs      which app logo each item shows
   win32.rs     hotkey, window, controls, focus, DPI, image lists, ShellExecuteW
   main.rs      thin executable entry point
 ```
@@ -186,9 +186,9 @@ During path activation, blur dismissal is suppressed until `ShellExecuteW` retur
 
 ## Visual design and accessibility
 
-- Solid Paper surface, Ink text, Cobalt accents, Slate secondary text, and Sky/Lilac/Mint/Butter/Rose/Lavender icon backgrounds from the shared design tokens.
+- Solid Paper surface, Ink text, Cobalt accents, and Slate secondary text from the shared design tokens.
 - No layered window, DWM blur, acrylic, transparency effect, live shader, or continuous animation.
-- Twelve original geometric icon families are generated in memory at 16 and 32 pixels: Windows app, LyfeOS app, file, folder, Workspaces, JARVIS, Calculator, Timer, Note, Screenshot, calendar event, and alarm. There are no icon files or third-party assets in Git.
+- Every LyfeOS app shows its own logo, drawn in memory at 16 and 32 pixels from the SVG text files in `crates/design-tokens/art/logos`. Files, folders, open windows and other apps have a logo each. A LyfeOS part without one shows the plum blossom. There are no third-party assets.
 - Per-monitor DPI v2, monitor work-area placement, DPI-scaled controls and fonts, and suggested-rectangle handling on `WM_DPICHANGED`.
 - Standard edit/list-view controls provide keyboard focus, selection, and platform accessibility. High contrast switches text and surfaces to system colors. Icons remain decorative and every item also has a text label.
 - There is no reduced-motion setting because there is no animation to reduce.

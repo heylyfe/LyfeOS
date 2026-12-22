@@ -42,7 +42,8 @@ approved Explorer design in [DESIGN.md](../DESIGN.md).
 | Shiori ribbon | Rose, 4 × 12 px, 12 px from the left edge, active item only | palette `rose` |
 | Secondary button | `surfaceRaised` fill, 1 px `border` hairline, 8 px radius | `UiTheme` |
 | Shortcuts | Small keycaps (`Ctrl` `O`), 12 px mono text, 1 px border, 4 px radius, never "· Ctrl+O" | `fonts::MONO`, `radii.sm` |
-| Icons | Original, 20 px by default and 32 px in empty states, solid fills (see Launcher `icon.rs`) | `layout.icon` |
+| Icons | Original, 20 px by default and 32 px in empty states, solid fills | `layout.icon` |
+| App logos | One small object per app, no tile behind it, solid colours, a darker front edge; own sizes from 16 px up | `IconKind`, `crates/design-tokens/art/logos` |
 
 All sizes are 96-DPI pixels. Scale with `Metrics::scale(px, dpi)`.
 
@@ -160,5 +161,6 @@ x86_64-pc-windows-gnu` passed on Linux.
 | Preview | egui, own copy of the tokens JSON | Unchanged |
 | Terminal | C++, scheme synced to tokens by test | Unchanged |
 | Archive | CLI only | Shared tool window (`win32::panel`) |
+| Automation | No window | Cards, line icons, own list rows and a small always-on-top stop box, in light, dark and high contrast; opened in Wine (2026-12-22) |
 | Setup, Workspaces, Sandbox, Recovery, Network, Audio | No window yet (CLI or library) | Follow this page when a UI is added |
 | Explorer, Search, Storage | Owner-built | Not touched |

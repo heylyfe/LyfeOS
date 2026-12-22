@@ -48,6 +48,7 @@ It replaces reading the separate `OWNER-TEST.md` files on day one. Use those lat
    | Packages | Open it, press Save this PC, then Open a saved file and pick that file | Every WinGet app says On this PC |
    | Browser setup | Install Brave, then press Clean up Brave, and open `brave://policy` in Brave | One Windows question; the two switches under "Keeps Brave light" are on, the other seven are off, and Brave lists the settings with status OK |
    | Control Centre | Play a sound, move that app's slider | Only that app gets quieter |
+   | Automation | Record two clicks and a word in Notepad, name it, press Play | It repeats them, and Esc stops it |
    | Mail | Add one Gmail address with the steps on screen | Your newest mail shows, in tabs |
    | Screenshot | Leave it running, press Print Screen, drag, then paste | The cropped picture |
 

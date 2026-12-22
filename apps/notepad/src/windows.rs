@@ -342,6 +342,9 @@ unsafe fn run_window(app: &mut App) -> Result<(), FrontendError> {
     class.hbrBackground = background;
     class.lpszClassName = class_name.as_ptr();
     class.hCursor = GetStockObject(32512);
+    // Notepad keeps the old class struct, so Windows shrinks the big logo for the title bar.
+    class.hIcon =
+        design_tokens::ui::win32::window_icons(design_tokens::ui::IconKind::Notepad).0 as _;
     if RegisterClassW(&class) == 0 {
         return Err(FrontendError::Message(format!(
             "RegisterClassW failed: {}",

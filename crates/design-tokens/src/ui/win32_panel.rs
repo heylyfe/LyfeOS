@@ -92,15 +92,20 @@ pub struct View {
     status: foundation::HWND,
     /// Only in the card look.
     headline: foundation::HWND,
-    icons: RefCell<Vec<Option<AppIcon>>>,
+    icons: RefCell<Vec<AppIcon>>,
 }
 
-struct AppIcon(ui::HICON);
+struct AppIcon {
+    kind: IconKind,
+    /// Drawn at this size when the row is painted, so it is always sharp.
+    size: i32,
+    icon: ui::HICON,
+}
 
 impl Drop for AppIcon {
     fn drop(&mut self) {
         unsafe {
-            ui::DestroyIcon(self.0);
+            ui::DestroyIcon(self.icon);
         }
     }
 }
@@ -148,16 +153,19 @@ impl View {
     }
 
     /// Like [`View::set_rows`] for a [`run_cards`] window: label, a muted
-    /// note under it, value, and the app's icon. A row without an icon shows
-    /// its first letter.
+    /// note under it, value, and the app's logo.
     pub fn set_cards<'a>(
         &self,
-        rows: impl IntoIterator<Item = (&'a str, &'a str, &'a str, Option<IconKind>)>,
+        rows: impl IntoIterator<Item = (&'a str, &'a str, &'a str, IconKind)>,
     ) {
         let mut icons = Vec::new();
         let mut texts = Vec::new();
         for (label, note, value, icon) in rows {
-            icons.push(icon.map(|kind| AppIcon(create_icon(kind))));
+            icons.push(AppIcon {
+                kind: icon,
+                size: 0,
+                icon: null_mut(),
+            });
             texts.push((label, format!("{value}\t{note}")));
         }
         self.icons.replace(icons);
@@ -716,7 +724,7 @@ impl State {
         let selected = item.itemState & controls::ODS_SELECTED != 0;
         let focused = item.itemState & controls::ODS_FOCUS != 0;
         fill_rect(hdc, &rect, theme.surface);
-        let mut behind = theme.surface;
+        let behind = theme.surface;
         if selected || focused {
             let (edge, width) = if focused {
                 (theme.focus_ring, 2)
@@ -726,7 +734,6 @@ impl State {
             let radius = scale(SOFT_RADIUS);
             let fill = theme.surface_raised;
             round_box(hdc, rect, radius, scale(width), fill, edge, behind);
-            behind = fill;
         }
         // The words start right of the ribbon, so it never covers them.
         let left = rect.left + scale(28);
@@ -750,7 +757,7 @@ impl State {
             right: right.max(left),
             bottom: rect.top + scale(top + height),
         };
-        let icon = scale(20);
+        let icon = scale(24);
         let end = right - value_width - scale(16);
         let (label_width, _) = measure_text(hdc, label, body, true, dpi);
         let label_end = (left + label_width).min(end - icon - scale(8));
@@ -777,36 +784,29 @@ impl State {
             false,
             TextAlign::Right,
         );
-        let icon_rect = foundation::RECT {
-            left: label_end + scale(8),
-            top: rect.top + scale(7),
-            right: label_end + scale(8) + icon,
-            bottom: rect.top + scale(7) + icon,
-        };
-        match self.view.icons.borrow().get(item.itemID as usize) {
-            Some(Some(app)) => unsafe {
-                let (x, y) = (icon_rect.left, icon_rect.top);
-                // Without the plain edge that a title bar icon has.
-                let art = inset(icon_rect, scale(2));
-                let saved = gdi::SaveDC(hdc);
-                gdi::IntersectClipRect(hdc, art.left, art.top, art.right, art.bottom);
-                ui::DrawIconEx(hdc, x, y, app.0, icon, icon, 0, null_mut(), ui::DI_NORMAL);
-                gdi::RestoreDC(hdc, saved);
-            },
-            Some(None) => {
-                let (radius, fill) = (scale(6), theme.surface_raised);
-                round_box(hdc, icon_rect, radius, scale(1), fill, theme.border, behind);
-                let letter: String = label.chars().take(1).collect();
-                write(
-                    ui_rect(icon_rect),
-                    &letter,
-                    small,
-                    muted,
-                    true,
-                    TextAlign::Center,
+        let mut icons = self.view.icons.borrow_mut();
+        if let Some(app) = icons.get_mut(item.itemID as usize) {
+            if app.size != icon {
+                *app = AppIcon {
+                    kind: app.kind,
+                    size: icon,
+                    icon: app_icon(app.kind, icon),
+                };
+            }
+            let (x, y) = (label_end + scale(8), rect.top + scale(5));
+            unsafe {
+                ui::DrawIconEx(
+                    hdc,
+                    x,
+                    y,
+                    app.icon,
+                    icon,
+                    icon,
+                    0,
+                    null_mut(),
+                    ui::DI_NORMAL,
                 );
             }
-            None => {}
         }
     }
 

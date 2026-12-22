@@ -10,11 +10,12 @@ mod system_media;
 pub use backend::WindowsMediaBackend;
 
 use crate::{
-    default_install_root, icon_rgba, FileSubtitles, LibraryBrowse, LibraryRow, MediaError,
-    MediaKind, MediaSession, MediaSettings, PlaybackStatus, PositionStore, ProcessAppLauncher,
+    default_install_root, FileSubtitles, LibraryBrowse, LibraryRow, MediaError, MediaKind,
+    MediaSession, MediaSettings, PlaybackStatus, PositionStore, ProcessAppLauncher,
     PureRustImageOps, Result, Theme,
 };
-use design_tokens::ui::{colorref, fonts, Metrics};
+use design_tokens::ui::win32::window_icons;
+use design_tokens::ui::{colorref, fonts, IconKind, Metrics};
 use dib::Dib;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -123,7 +124,9 @@ pub fn run(initial_path: Option<PathBuf>) -> Result<()> {
         let instance = HINSTANCE(module.0);
         let class_name = wide_null("LyfeOS.Media.Window");
         let cursor = LoadCursorW(None, IDC_ARROW).map_err(|error| os("cursor", error))?;
+        // Media keeps the old class struct, so Windows shrinks the big logo for the title bar.
         let class = WNDCLASSW {
+            hIcon: HICON(window_icons(IconKind::Media).0),
             style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
             lpfnWndProc: Some(window_proc),
             hInstance: instance,
@@ -249,7 +252,7 @@ pub fn run(initial_path: Option<PathBuf>) -> Result<()> {
         set_font(subtitle_window, subtitle_font);
         let status_brush = Brush(CreateSolidBrush(COLORREF(colorref(theme.surface))));
         let input_brush = Brush(CreateSolidBrush(COLORREF(colorref(theme.surface_raised))));
-        let icon = Dib::from_rgba(64, 64, &icon_rgba(64, theme), theme)?;
+        let icon = Dib::from_rgba(64, 64, &IconKind::Media.rgba(64), theme)?;
         let host = Box::new(Host {
             hwnd,
             video,
@@ -1133,7 +1136,7 @@ impl Host {
         self.input_brush =
             Brush(unsafe { CreateSolidBrush(COLORREF(colorref(self.theme.surface_raised))) });
         self.update_library_cover();
-        let result = Dib::from_rgba(64, 64, &icon_rgba(64, self.theme), self.theme)
+        let result = Dib::from_rgba(64, 64, &IconKind::Media.rgba(64), self.theme)
             .map(|icon| self.icon = icon)
             .map_err(MediaError::from);
         self.finish(result, true);

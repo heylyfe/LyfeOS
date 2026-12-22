@@ -30,6 +30,7 @@ function Write-Utf8($path, $text) {
 # id, crate folder, built exe.
 $apps = @(
     @("archive", "apps/archive", "archive"),
+    @("automation", "apps/automation/app", "automation"),
     @("browser-setup", "apps/browser-setup", "browser-setup"),
     @("calculator", "apps/calculator", "calculator"),
     @("calendar", "apps/calendar", "calendar"),
@@ -82,6 +83,11 @@ foreach ($app in $apps) {
     New-Item -ItemType Directory -Force $dir | Out-Null
     Copy-Item (Join-Path $release "$exe.exe") (Join-Path $dir "$id.exe")
     if ($id -eq "preview") { Copy-Item (Join-Path $release "preview-worker.exe") $dir }
+    if ($id -eq "automation") {
+        # Routines run each step in a second program.
+        Invoke-Cargo build --locked --release --manifest-path (Join-Path $repo "apps/automation/Cargo.toml") --bin automation-worker
+        Copy-Item (Join-Path $release "automation-worker.exe") $dir
+    }
     $components += Get-Content -Raw (Join-Path $repo "$crate/setup-component.json")
 }
 

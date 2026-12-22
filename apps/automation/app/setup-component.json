@@ -1,0 +1,7 @@
+{
+  "id": "automation",
+  "name": "Automation",
+  "depends": [],
+  "exe": "automation/automation.exe",
+  "features": []
+}

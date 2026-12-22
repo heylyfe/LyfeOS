@@ -71,24 +71,6 @@ pub fn run() -> Result<(), String> {
     panel::run_cards(&SPEC, Box::new(window))
 }
 
-fn icon(id: &str) -> Option<IconKind> {
-    Some(match id {
-        "archive" => IconKind::Archive,
-        "browser-setup" => IconKind::Browser,
-        "calculator" => IconKind::Calculator,
-        "calendar" => IconKind::Calendar,
-        "clock" => IconKind::Clock,
-        "control-centre" | "helper" | "network" => IconKind::Controls,
-        "mail" => IconKind::Mail,
-        "notes" => IconKind::Notes,
-        "packages" => IconKind::Packages,
-        "recovery" => IconKind::Recovery,
-        "settings" => IconKind::Settings,
-        "updates" => IconKind::Updates,
-        _ => return None,
-    })
-}
-
 /// Does the job, then reads every app again, so the list shows what is true.
 fn work(job: Job, pack: Option<PathBuf>, stop: &AtomicBool, step: &dyn Fn(String)) -> Outcome {
     let mut out = Outcome::default();
@@ -278,7 +260,7 @@ impl Window {
                 row.name.as_str(),
                 note.as_str(),
                 versions.as_str(),
-                icon(&row.id),
+                IconKind::for_app(&row.id),
             )
         }));
         let place = |id| self.rows.iter().position(|row| row.id == id);
