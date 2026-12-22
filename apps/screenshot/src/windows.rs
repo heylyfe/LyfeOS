@@ -6,14 +6,16 @@ mod clipboard;
 mod icon;
 mod ocr;
 mod overlay;
+mod pin;
 
-use annotation::{AnnotationEditor, WM_ANNOTATION_CANCEL, WM_ANNOTATION_COMMIT};
+use annotation::{AnnotationEditor, WM_ANNOTATION_CANCEL, WM_ANNOTATION_COMMIT, WM_ANNOTATION_PIN};
 use capture::{cursor_position, WindowsCapture};
 use clipboard::WindowsClipboard;
 use notifications_core::windows::{ToastBackend, WindowsPresence, DEFAULT_AUMID};
 use notifications_core::{FixedActivity, Now, PolicyState, Thumbnail};
 use ocr::WindowsOcr;
 use overlay::{CaptureDestination, MouseEvent, MouseKind, OverlayGroup, WM_SELECTION_MOUSE};
+use pin::{PinGroup, WM_PIN_CLOSED};
 use screenshot_config::{CaptureMode, Modifiers};
 use std::error::Error;
 use std::mem::{size_of, zeroed};
@@ -43,10 +45,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::{
-    complete_copy, copy_text, default_notepad_vault, default_save_folder, load_settings,
-    monitor_at, save_frame_png, send_frame_to_vault, write_with_retry, CaptureHistory,
-    CommitOutcome, CopiedImage, Feedback, Frame, LoadedSettings, OcrBackend, OneShot, Point, Rect,
-    RetryPolicy, ScreenshotSession, SelectionError, SelectionMode, SelectionState, SessionError,
+    color_at, complete_copy, copy_color_with_retry, copy_text, default_notepad_vault,
+    default_save_folder, load_settings, monitor_at, save_frame_png, send_frame_to_vault,
+    write_with_retry, CaptureHistory, CommitOutcome, CopiedImage, Feedback, Frame, LoadedSettings,
+    OcrBackend, OneShot, Point, Rect, RetryPolicy, ScreenshotSession, SelectionError,
+    SelectionMode, SelectionState, SessionError, COLOR_PICKER_HOTKEY, PIN_HOTKEY,
 };
 
 const ID_CAPTURE: i32 = 1;
@@ -61,6 +64,8 @@ const ID_OCR: i32 = 9;
 const ID_MONITOR_FIRST: i32 = 10;
 const ID_MONITOR_LAST: i32 = 18;
 const ID_VAULT: i32 = 19;
+const ID_PIN: i32 = 20;
+const ID_COLOR: i32 = 21;
 
 static APP: AtomicPtr<WindowsApp> = AtomicPtr::new(null_mut());
 
@@ -71,6 +76,7 @@ struct WindowsApp {
     session: Option<ScreenshotSession<WindowsCapture, WindowsClipboard>>,
     overlays: OverlayGroup,
     annotation: Option<Box<AnnotationEditor>>,
+    pins: PinGroup,
     feedback: Option<Feedback<ToastBackend>>,
     selection_hotkeys: Vec<i32>,
     history: CaptureHistory,
@@ -97,6 +103,7 @@ impl WindowsApp {
             session: None,
             overlays: OverlayGroup::default(),
             annotation: None,
+            pins: PinGroup::default(),
             feedback,
             selection_hotkeys: Vec::new(),
             history: CaptureHistory::default(),
@@ -144,6 +151,18 @@ impl WindowsApp {
                 u32::from(b'N'),
                 "Ctrl+Alt+N Notepad vault",
             ),
+            (
+                ID_PIN,
+                MOD_NOREPEAT | MOD_CONTROL | MOD_ALT,
+                u32::from(b'P'),
+                PIN_HOTKEY,
+            ),
+            (
+                ID_COLOR,
+                MOD_NOREPEAT | MOD_CONTROL | MOD_ALT,
+                u32::from(b'K'),
+                COLOR_PICKER_HOTKEY,
+            ),
         ];
         for (id, modifiers, key, label) in hotkeys {
             if unsafe { RegisterHotKey(self.hwnd, id, modifiers, key) } == 0 {
@@ -158,7 +177,7 @@ impl WindowsApp {
     }
 
     fn unregister_global_hotkeys(&self) {
-        for id in [ID_CAPTURE, ID_HISTORY, ID_OCR, ID_VAULT] {
+        for id in [ID_CAPTURE, ID_HISTORY, ID_OCR, ID_VAULT, ID_PIN, ID_COLOR] {
             unsafe {
                 UnregisterHotKey(self.hwnd, id);
             }
@@ -167,6 +186,7 @@ impl WindowsApp {
 
     fn register_selection_hotkeys(&mut self) -> std::io::Result<()> {
         self.unregister_selection_hotkeys();
+        let color_only = self.destination == CaptureDestination::Color;
         let hotkeys = [
             (ID_CANCEL, 0, VK_ESCAPE as u32),
             (ID_MONITOR, 0, u32::from(b'F')),
@@ -184,7 +204,10 @@ impl WindowsApp {
             (ID_MONITOR_FIRST + 7, 0, VK_1 as u32 + 7),
             (ID_MONITOR_LAST, 0, VK_9 as u32),
         ];
-        for (id, modifiers, key) in hotkeys {
+        for (id, modifiers, key) in hotkeys
+            .into_iter()
+            .filter(|(id, _, _)| !color_only || matches!(*id, ID_CANCEL | ID_COMMIT))
+        {
             if unsafe { RegisterHotKey(self.hwnd, id, MOD_NOREPEAT | modifiers, key) } == 0 {
                 self.unregister_selection_hotkeys();
                 return Err(std::io::Error::new(
@@ -224,7 +247,8 @@ impl WindowsApp {
             return;
         }
         self.destination = destination;
-        let immediate = self.settings.screenshot.default_mode != CaptureMode::Region;
+        let immediate = destination != CaptureDestination::Color
+            && self.settings.screenshot.default_mode != CaptureMode::Region;
         self.session = Some(session);
         if immediate {
             self.commit_selection(false);
@@ -262,6 +286,10 @@ impl WindowsApp {
 
     fn commit_selection(&mut self, annotate: bool) {
         let destination = self.destination;
+        if destination == CaptureDestination::Color {
+            self.copy_color_at(cursor_position().unwrap_or_default());
+            return;
+        }
         let result = {
             let Some(session) = self.session.as_mut() else {
                 return;
@@ -271,6 +299,7 @@ impl WindowsApp {
                 CaptureDestination::Image => session.commit(),
                 CaptureDestination::Ocr => session.commit_ocr(),
                 CaptureDestination::Vault => session.commit_vault(),
+                CaptureDestination::Color => return,
             }
         };
         match result {
@@ -309,6 +338,8 @@ impl WindowsApp {
             ID_HISTORY => self.recopy_previous(),
             ID_OCR => self.begin_selection(CaptureDestination::Ocr),
             ID_VAULT => self.begin_selection(CaptureDestination::Vault),
+            ID_PIN => self.pin_latest(),
+            ID_COLOR => self.begin_selection(CaptureDestination::Color),
             ID_CANCEL => self.cancel_selection(),
             ID_COMMIT => self.commit_selection(false),
             ID_MONITOR => {
@@ -331,6 +362,9 @@ impl WindowsApp {
     }
 
     fn choose_mode(&mut self, mode: SelectionMode) {
+        if self.destination == CaptureDestination::Color {
+            return;
+        }
         let result = self
             .session
             .as_mut()
@@ -345,6 +379,13 @@ impl WindowsApp {
 
     fn handle_mouse(&mut self, event: MouseEvent) {
         if self.session.is_none() {
+            return;
+        }
+        if self.destination == CaptureDestination::Color {
+            match event.kind {
+                MouseKind::Up => self.copy_color_at(event.point),
+                _ => self.update_overlay(event.point),
+            }
             return;
         }
         match event.kind {
@@ -405,7 +446,62 @@ impl WindowsApp {
             },
             _ => None,
         };
-        self.overlays.update(&desktop, selection, cursor);
+        let color = if self.destination == CaptureDestination::Color {
+            color_at(&desktop, cursor)
+        } else {
+            None
+        };
+        self.overlays.update(&desktop, selection, cursor, color);
+    }
+
+    fn pin_latest(&mut self) {
+        match self.history.previous_payload() {
+            Ok(Some(payload)) => {
+                self.pin_frame(payload.frame().clone());
+            }
+            Ok(None) => self.report_error("capture an image before pinning it"),
+            Err(error) => self.report_error(&error.to_string()),
+        }
+    }
+
+    fn pin_frame(&mut self, frame: Frame) -> bool {
+        let cursor = cursor_position().unwrap_or_default();
+        match self.pins.show(self.hwnd, frame, cursor) {
+            Ok(()) => true,
+            Err(error) => {
+                self.report_error(&error.to_string());
+                false
+            }
+        }
+    }
+
+    fn copy_color_at(&mut self, point: Point) {
+        let color = self
+            .session
+            .as_ref()
+            .and_then(|session| session.desktop())
+            .and_then(|desktop| color_at(desktop, point));
+        let Some(color) = color else {
+            self.report_error("the cursor is outside the captured desktop");
+            return;
+        };
+        let result = copy_color_with_retry(
+            self.clipboard.as_mut().expect("clipboard is initialized"),
+            color,
+            RetryPolicy::default(),
+            &mut |duration| std::thread::sleep(duration),
+        );
+        match result {
+            Ok(hex) => {
+                self.finish_selection();
+                if let Some(feedback) = self.feedback.as_mut() {
+                    if let Err(error) = feedback.color_copied(&hex, now()) {
+                        eprintln!("Screenshot notification: {error}");
+                    }
+                }
+            }
+            Err(error) => self.report_error(&error.to_string()),
+        }
     }
 
     fn record_and_show_copied(&mut self, mut copied: CopiedImage) {
@@ -596,6 +692,21 @@ impl WindowsApp {
                 self.finish_annotation(false);
                 Some(0)
             }
+            WM_ANNOTATION_PIN => {
+                let rendered = self
+                    .annotation
+                    .as_ref()
+                    .map(|editor| editor.document().render());
+                match rendered {
+                    Some(Ok(frame)) => {
+                        self.pin_frame(frame);
+                    }
+                    Some(Err(error)) => self.report_error(&error.to_string()),
+                    None => {}
+                }
+                Some(0)
+            }
+            WM_PIN_CLOSED => Some(0),
             WM_DISPLAYCHANGE => {
                 if self.session.is_some() {
                     self.finish_selection();
@@ -628,6 +739,7 @@ impl WindowsApp {
                 Some(0)
             }
             WM_DESTROY => {
+                self.pins.hide();
                 self.overlays.hide();
                 self.unregister_selection_hotkeys();
                 self.unregister_global_hotkeys();
@@ -641,7 +753,11 @@ impl WindowsApp {
     }
 
     fn quit_if_done(&self) {
-        if self.quit_when_idle && self.session.is_none() && self.annotation.is_none() {
+        if self.quit_when_idle
+            && self.session.is_none()
+            && self.annotation.is_none()
+            && self.pins.is_empty()
+        {
             unsafe {
                 PostQuitMessage(0);
             }
@@ -650,6 +766,7 @@ impl WindowsApp {
 
     fn shutdown(&mut self) {
         self.finish_selection();
+        self.pins.hide();
         self.annotation = None;
         if !self.hwnd.is_null() {
             self.unregister_global_hotkeys();
@@ -692,12 +809,7 @@ pub fn run_windows(one_shot: Option<OneShot>) -> Result<(), Box<dyn Error>> {
     let result = (|| -> Result<(), Box<dyn Error>> {
         app.hwnd = create_host_window()?;
         app.clipboard = Some(WindowsClipboard::new(app.hwnd)?);
-        // When Helper owns the hotkeys, opening Screenshot captures once.
-        let one_shot = one_shot.or_else(|| {
-            app.register_global_hotkeys()
-                .is_err()
-                .then_some(OneShot::Image)
-        });
+        app.register_global_hotkeys()?;
         if unsafe { AddClipboardFormatListener(app.hwnd) } == 0 {
             return Err(std::io::Error::last_os_error().into());
         }

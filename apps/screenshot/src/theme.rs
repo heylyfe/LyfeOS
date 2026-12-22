@@ -1,4 +1,5 @@
-use design_tokens::{Rgb, TokenSet};
+use design_tokens::ui::UiTheme;
+use design_tokens::Rgb;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bgra {
@@ -30,25 +31,24 @@ pub struct ScreenshotColors {
     pub paper: Bgra,
     pub lilac: Bgra,
     pub ink: Bgra,
+    pub on_accent: Bgra,
 }
 
 impl ScreenshotColors {
-    pub fn from_tokens() -> Self {
-        let tokens = TokenSet::embedded();
-        let color = |name| {
-            Bgra::from_rgb(
-                tokens
-                    .palette_color(name)
-                    .unwrap_or_else(|error| panic!("missing Screenshot token {name}: {error}")),
-            )
-        };
+    pub fn from_theme(theme: UiTheme) -> Self {
         Self {
-            cobalt: color("cobalt"),
-            sky: color("sky"),
-            paper: color("paper"),
-            lilac: color("lilac"),
-            ink: color("ink"),
+            cobalt: Bgra::from_rgb(theme.accent_fill),
+            sky: Bgra::from_rgb(theme.focus_ring),
+            paper: Bgra::from_rgb(theme.surface),
+            lilac: Bgra::from_rgb(theme.surface_raised),
+            ink: Bgra::from_rgb(theme.text),
+            on_accent: Bgra::from_rgb(theme.accent_text),
         }
+    }
+
+    #[cfg(windows)]
+    pub fn system() -> Self {
+        Self::from_theme(design_tokens::ui::win32::system_theme())
     }
 
     pub fn win32_rgb(self) -> (u32, u32, u32, u32, u32) {
@@ -67,6 +67,6 @@ impl ScreenshotColors {
 
 impl Default for ScreenshotColors {
     fn default() -> Self {
-        Self::from_tokens()
+        Self::from_theme(UiTheme::dark())
     }
 }

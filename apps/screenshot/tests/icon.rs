@@ -4,7 +4,7 @@ use screenshot::{icon_frame, ICON_SIZE};
 #[test]
 fn original_icon_is_opaque_and_uses_shared_tokens() {
     let icon = icon_frame();
-    let colors = ScreenshotColors::from_tokens();
+    let colors = ScreenshotColors::default();
     assert_eq!((icon.width(), icon.height()), (ICON_SIZE, ICON_SIZE));
     assert_eq!(icon.pixel(0, 0), Some(colors.cobalt.channels()));
     assert_eq!(icon.pixel(16, 16), Some(colors.cobalt.channels()));
@@ -16,7 +16,7 @@ fn original_icon_is_opaque_and_uses_shared_tokens() {
 #[test]
 fn icon_has_a_real_viewfinder_pattern_not_a_solid_placeholder() {
     let icon = icon_frame();
-    let colors = ScreenshotColors::from_tokens();
+    let colors = ScreenshotColors::default();
     let unique = icon
         .pixels()
         .chunks_exact(4)
