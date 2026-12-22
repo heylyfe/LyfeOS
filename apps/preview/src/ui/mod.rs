@@ -8,6 +8,8 @@ use crate::{
     parse_explorer_message, render_path_page_cancellable, FileIdentity, NavigationDirection,
     Preview, PreviewError, PreviewOptions, ProcessRenderer, RenderCancellation,
 };
+use design_tokens::ui::art::{art_colors, Art, FAN};
+use design_tokens::ui::UiTheme;
 use eframe::egui;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -46,6 +48,35 @@ pub struct PreviewApp {
     close_sent: bool,
     /// The file did not come from Explorer, so it has no neighbours to ask for.
     alone: bool,
+}
+
+/// Draws the picture in the free space above `bottom`, if it fits there.
+fn draw_art(ui: &mut egui::Ui, art: &Art, theme: &str, bottom: f32) {
+    let free = ui.available_rect_before_wrap();
+    let area = design_tokens::ui::Rect {
+        left: free.left() as i32,
+        top: free.top() as i32,
+        right: free.right() as i32,
+        bottom: bottom as i32,
+    };
+    let Some(at) = art.layout(area, 96) else {
+        return;
+    };
+    // Sized so one letter is exactly one cell wide.
+    let width =
+        ui.fonts_mut(|fonts| fonts.glyph_width(&egui::FontId::monospace(100.0), '@')) / 100.0;
+    let font = egui::FontId::monospace(at.cell as f32 / width);
+    let (ink, rose) = art_colors(UiTheme::named(theme));
+    for (layer, color) in [(art.ink, ink), (art.rose, rose)] {
+        let color = egui::Color32::from_rgb(color.r, color.g, color.b);
+        for (row, text) in layer.lines().enumerate() {
+            let top = at.rect.top + row as i32 * at.line;
+            let place = egui::pos2(at.rect.left as f32, top as f32);
+            let align = egui::Align2::LEFT_TOP;
+            ui.painter().text(place, align, text, font.clone(), color);
+        }
+    }
+    ui.allocate_space(egui::vec2(1.0, at.rect.bottom as f32 - free.top()));
 }
 
 struct LoadState {
@@ -737,6 +768,9 @@ impl PreviewApp {
                 } else if !loading && self.status.is_none() {
                     ui.label("Drop a file here to preview it. Space opens the file selected in Explorer.");
                     ui.label("Esc closes Preview. Arrow keys ask Explorer for adjacent files.");
+                    // The line of shortcuts below keeps its place.
+                    let bottom = ui.max_rect().bottom() - 48.0;
+                    draw_art(ui, &FAN, self.resolved_theme.name(), bottom);
                 }
                 ui.separator();
                 ui.small("Space open/close · Esc close · Arrows files · PgUp/PgDn pages · Ctrl+F find · Ctrl+C copy selection · +/− zoom · 0 reset");

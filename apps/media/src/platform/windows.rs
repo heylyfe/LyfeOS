@@ -14,7 +14,7 @@ use crate::{
     MediaKind, MediaSession, MediaSettings, PlaybackStatus, PositionStore, ProcessAppLauncher,
     PureRustImageOps, Result, Theme,
 };
-use design_tokens::ui::{colorref, fonts, Metrics};
+use design_tokens::ui::{art, colorref, fonts, win32::draw_art, Metrics};
 use dib::Dib;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -26,11 +26,11 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, ExcludeClipRect,
-    FillRect, IntersectClipRect, InvalidateRect, SetBkColor, SetBkMode, SetStretchBltMode,
-    SetTextColor, StretchDIBits, UpdateWindow, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
-    DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_CENTER, DT_VCENTER, DT_WORDBREAK,
-    FF_DONTCARE, FW_NORMAL, HALFTONE, HBRUSH, HDC, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
-    SRCCOPY, TRANSPARENT,
+    FillRect, IntersectClipRect, InvalidateRect, SelectObject, SetBkColor, SetBkMode,
+    SetStretchBltMode, SetTextColor, StretchDIBits, UpdateWindow, CLEARTYPE_QUALITY,
+    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_CENTER, DT_VCENTER,
+    DT_WORDBREAK, FF_DONTCARE, FW_NORMAL, HALFTONE, HBRUSH, HDC, HFONT, HGDIOBJ,
+    OUT_DEFAULT_PRECIS, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
@@ -1408,16 +1408,31 @@ impl Host {
         if self.library_mode {
             self.paint_library(hdc, width, surface_height);
         } else if !is_video && self.dib.is_none() {
-            let x = (width - self.icon.width) / 2;
-            let y = (surface_height - self.icon.height) / 2 - scaled(48, dpi_scale(self.hwnd));
-            draw_dib(
-                hdc,
-                &self.icon,
-                x,
-                y.max(0),
-                self.icon.width,
-                self.icon.height,
-            );
+            let scale = dpi_scale(self.hwnd);
+            // The words start halfway down, so the bell gets the upper half.
+            let above = design_tokens::ui::Rect {
+                left: 0,
+                top: scaled(16, scale),
+                right: width,
+                bottom: surface_height / 2 - scaled(16, scale),
+            };
+            let dpi = (scale * 96.0).round() as u32;
+            let nothing_open = self.session.current_item().is_none();
+            let bell = nothing_open
+                .then(|| draw_art(hdc.0, above, &art::BELL, self.theme, dpi))
+                .flatten();
+            if bell.is_none() {
+                let x = (width - self.icon.width) / 2;
+                let y = (surface_height - self.icon.height) / 2 - scaled(48, dpi_scale(self.hwnd));
+                draw_dib(
+                    hdc,
+                    &self.icon,
+                    x,
+                    y.max(0),
+                    self.icon.width,
+                    self.icon.height,
+                );
+            }
             let mut rectangle = RECT {
                 left: scaled(24, dpi_scale(self.hwnd)),
                 top: (surface_height / 2).max(0),
@@ -1429,6 +1444,7 @@ impl Host {
             } else {
                 "Open a local image, audio file, or video. You can also drop a file here.\n\nImages: wheel zooms, drag pans, R rotates, Ctrl+C copies, I shows EXIF."
             };
+            let previous_font = unsafe { SelectObject(hdc, self.font.into()) };
             draw_text(
                 hdc,
                 &mut rectangle,
@@ -1436,6 +1452,7 @@ impl Host {
                 self.theme.text,
                 DT_CENTER | DT_VCENTER | DT_WORDBREAK,
             );
+            unsafe { SelectObject(hdc, previous_font) };
         }
     }
 }

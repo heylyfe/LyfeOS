@@ -498,3 +498,48 @@ fn saved_theme_follows_windows_unless_a_theme_was_chosen() {
     assert_eq!(saved_theme("{}"), None);
     assert_eq!(saved_theme("not json"), None);
 }
+
+#[test]
+fn ascii_art_fits_its_space_or_stays_out() {
+    use design_tokens::ui::art::{art_colors, BELL, CAT, CRANE, FAN};
+    for art in [CRANE, FAN, BELL, CAT] {
+        assert!(art.ink.is_ascii() && art.rose.is_ascii());
+        assert_eq!(art.ink.lines().count(), art.rose.lines().count());
+        for (ink, rose) in art.ink.lines().zip(art.rose.lines()) {
+            assert!(!ink
+                .bytes()
+                .zip(rose.bytes())
+                .any(|(a, b)| a != b' ' && b != b' '));
+        }
+        for dpi in [96, 120, 144, 192] {
+            for (right, bottom) in [(5000, 5000), (400, 300), (900, 260), (60, 400), (400, 20)] {
+                let area = Rect {
+                    left: 7,
+                    top: 9,
+                    right,
+                    bottom,
+                };
+                if let Some(at) = art.layout(area, dpi) {
+                    assert!(at.rect.left >= area.left && at.rect.right <= area.right);
+                    assert!(at.rect.top >= area.top && at.rect.bottom <= area.bottom);
+                }
+            }
+            let tiny = Rect {
+                left: 0,
+                top: 0,
+                right: 60,
+                bottom: 400,
+            };
+            assert_eq!(art.layout(tiny, dpi), None);
+        }
+    }
+    for name in design_tokens::ui::THEME_NAMES {
+        let theme = UiTheme::named(name);
+        let (ink, rose) = art_colors(theme);
+        for behind in [theme.background, theme.surface] {
+            assert!(ink.contrast_ratio(&behind) >= 3.0, "{name}");
+            // The brand rose is 2.98 on paper. Fine for decoration, not for words.
+            assert!(rose.contrast_ratio(&behind) >= 2.9, "{name}");
+        }
+    }
+}

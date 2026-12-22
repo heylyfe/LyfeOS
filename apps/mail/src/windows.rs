@@ -4,7 +4,7 @@ use crate::draw::{Fonts, Icon, Mark, Painter, Row, LEFT};
 use crate::picture::{self, Picture};
 use crate::reader::{self, Reader};
 use design_tokens::ui::win32::{self, AppClass, Brushes, IconKind};
-use design_tokens::ui::{colorref, Metrics};
+use design_tokens::ui::{art, colorref, Metrics};
 use design_tokens::Rgb;
 use mail_core::html::{misleading, Span, Style};
 use mail_core::letter::{self, Attachment, Letter};
@@ -754,7 +754,13 @@ impl State {
             }
             .to_owned()
         };
-        change_text(self.empty, &empty);
+        if win32::window_text(self.empty) != empty {
+            win32::set_text(self.empty, &empty);
+            // The crane under the words comes and goes with them.
+            unsafe {
+                gdi::InvalidateRect(self.hwnd, &self.card, 1);
+            }
+        }
         let no_rows = shown.is_empty() && last_row.is_none();
         if self.view == View::List {
             show(self.list, !no_rows);
@@ -1689,6 +1695,18 @@ impl State {
         let theme = &paint.theme;
         let focus = unsafe { GetFocus() };
         paint.card(hdc, self.card);
+        let empty = self.shown.is_empty() && self.last_row.is_none();
+        let trouble = self.scope().any(|(_, inbox)| inbox.trouble.is_some());
+        if self.view == View::List && empty && !trouble {
+            // Under the tabs and the words that say why the list is empty.
+            let area = design_tokens::ui::Rect {
+                left: self.card.left,
+                top: self.card.top + paint.px(152),
+                right: self.card.right,
+                bottom: self.card.bottom - paint.px(16),
+            };
+            win32::draw_art(hdc, area, &art::CRANE, *theme, paint.dpi);
+        }
         let search = self.search_field;
         if search.right > 0 {
             paint.field(hdc, search, focus == self.search, 20, theme.background);

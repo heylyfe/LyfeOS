@@ -71,6 +71,15 @@ example `3.1 / 4.0 GiB`, so meaning never depends on colour alone. Never animate
 room for one button below the hint. Use a short sentence saying what belongs here and one clear
 action. Do not import illustrations or icon libraries.
 
+### ASCII picture
+
+`design_tokens::ui::art` has four: a paper crane (Mail), a fan (Preview), a wind bell (Media) and
+a sleeping cat (Launcher). Windows apps draw one with `win32::draw_art`. Rules: only in an empty
+window, one per window, still, never beside an error. It gets its own area next to the words, never
+under them, and `Art::layout` leaves it out when that area is too small (so Clipboard has none).
+Muted text colour with one rose part; plain text colour in high contrast. How they are made:
+`crates/design-tokens/art/README.md`.
+
 ### Command palette row
 
 `palette_row_layout` reserves right-aligned keycaps before placing the label. `draw_kbd` draws

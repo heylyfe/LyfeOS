@@ -6,6 +6,7 @@ pub mod panel;
 #[path = "win32_smooth.rs"]
 pub mod smooth;
 
+use super::art::{art_colors, Art};
 pub use super::IconKind;
 use super::{
     card_layout, chip_colors, colorref, control_lines, empty_state_layout, fonts, kbd_colors,
@@ -521,6 +522,61 @@ pub fn draw_empty_state_with_theme(
         dpi,
     );
     layout
+}
+
+/// Draws the picture centred in `area` and says where, or `None` without room.
+pub fn draw_art(
+    hdc: gdi::HDC,
+    area: UiRect,
+    art: &Art,
+    theme: UiTheme,
+    dpi: u32,
+) -> Option<UiRect> {
+    let at = art.layout(area, dpi)?;
+    let (ink, rose) = art_colors(theme);
+    let face = wide(fonts::MONO);
+    // Every letter is placed by `step`, so the grid holds in any font.
+    let step = vec![at.cell; art.size().0 as usize];
+    unsafe {
+        let font = gdi::CreateFontW(
+            -at.line,
+            0,
+            0,
+            0,
+            gdi::FW_NORMAL as i32,
+            0,
+            0,
+            0,
+            gdi::DEFAULT_CHARSET as u32,
+            gdi::OUT_DEFAULT_PRECIS as u32,
+            gdi::CLIP_DEFAULT_PRECIS as u32,
+            gdi::CLEARTYPE_QUALITY as u32,
+            0,
+            face.as_ptr(),
+        );
+        let saved = gdi::SaveDC(hdc);
+        gdi::SelectObject(hdc, font as _);
+        gdi::SetBkMode(hdc, gdi::TRANSPARENT as i32);
+        for (layer, color) in [(art.ink, ink), (art.rose, rose)] {
+            gdi::SetTextColor(hdc, colorref(color));
+            for (row, text) in layer.lines().enumerate() {
+                let text: Vec<u16> = text.encode_utf16().collect();
+                gdi::ExtTextOutW(
+                    hdc,
+                    at.rect.left,
+                    at.rect.top + row as i32 * at.line,
+                    0,
+                    null(),
+                    text.as_ptr(),
+                    text.len() as u32,
+                    step.as_ptr(),
+                );
+            }
+        }
+        gdi::RestoreDC(hdc, saved);
+        gdi::DeleteObject(font as _);
+    }
+    Some(at.rect)
 }
 
 pub fn draw_kbd(hdc: gdi::HDC, rect: UiRect, label: &str) {
