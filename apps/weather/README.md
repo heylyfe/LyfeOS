@@ -9,7 +9,7 @@ Type a city and press Enter. When several have that name, pick one, or type more
 | When | Sent to | What |
 |---|---|---|
 | You press Enter or Search | `geocoding-api.open-meteo.com` | The city name you typed |
-| The window opens, you press Refresh, or you come back to it after 15 minutes | `api.open-meteo.com` | The city's position, rounded to about a kilometre |
+| The window opens, you press Refresh, or you come back to it after 15 minutes | `api.open-meteo.com` | The position of the city's centre, from the city list |
 
 - No account, no key, no location service, nothing about you. As with any website, [Open-Meteo](https://open-meteo.com/en/terms) sees the internet address; it says it deletes its logs after 90 days.
 - Nothing runs in the background, and there is no timer. Closing the window ends the program.

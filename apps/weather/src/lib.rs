@@ -115,11 +115,11 @@ pub fn read_places(json: &str, query: &str) -> Result<Vec<Place>, String> {
     Ok(places)
 }
 
-/// Two decimals is about a kilometre: enough for weather, and no more precise
-/// than it needs to be.
+/// Open-Meteo corrects the temperature for the height of this exact spot, so
+/// rounding it to a kilometre could be degrees off for a town in the mountains.
 pub fn forecast_path(place: &Place) -> String {
     format!(
-        "/v1/forecast?latitude={:.2}&longitude={:.2}\
+        "/v1/forecast?latitude={:.4}&longitude={:.4}\
          &current=temperature_2m,apparent_temperature,relative_humidity_2m,is_day,weather_code,wind_speed_10m\
          &hourly=temperature_2m,precipitation_probability,precipitation,weather_code\
          &daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset\
@@ -521,7 +521,7 @@ mod tests {
         assert_eq!(read_places(&quarter, "Paris").unwrap().len(), 3);
         assert_eq!(read_places(&quarter, "Paris, Texas").unwrap().len(), 1);
         assert_eq!(read_places(json, "Paris, Mars").unwrap().len(), 2);
-        assert!(forecast_path(&texas[0]).contains("latitude=33.66&longitude=-95.56&"));
+        assert!(forecast_path(&texas[0]).contains("latitude=33.6609&longitude=-95.5555&"));
         assert_eq!(
             read_places(r#"{"generationtime_ms":0.1}"#, "zz"),
             Ok(vec![])
