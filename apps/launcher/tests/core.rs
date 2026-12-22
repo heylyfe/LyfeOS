@@ -285,10 +285,15 @@ fn home_puts_existing_recents_first_and_query_combines_provider_and_setup_apps()
     );
     let alpha = item("app:alpha", "Alpha", &app_path);
     let other = item("app:other", "Other", &other_path);
+    let mut alps = item("file:alps", "Alps.md", &other_path);
+    alps.kind = ItemKind::File;
     let include_files = Rc::new(Cell::new(false));
     let search = FakeSearch {
         apps: vec![other.clone(), alpha.clone()],
-        hits: vec![RankedItem::new(alpha.clone(), 100)],
+        hits: vec![
+            RankedItem::new(alpha.clone(), 100),
+            RankedItem::new(alps, 900),
+        ],
         include_files: include_files.clone(),
     };
     let mut recents = RecentStore::load(dir.path().join("recents.json"), 8);
@@ -312,6 +317,10 @@ fn home_puts_existing_recents_first_and_query_combines_provider_and_setup_apps()
     assert!(include_files.get());
     assert_eq!(results[0].id, "lyfeos:explorer");
     assert!(results.iter().any(|item| item.id == alpha.id));
+
+    // An app whose name you are typing goes before a better scored file.
+    let results = launcher.query("alp");
+    assert_eq!(results[0].id, alpha.id);
 
     fs::remove_file(recent_path).unwrap();
     assert!(!launcher.home().iter().any(|item| item.id == "file:recent"));

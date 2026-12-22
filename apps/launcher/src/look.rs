@@ -1,11 +1,11 @@
-//! What Launcher's window looks like: tiles, rows, the key hints below, and
-//! the icons that Windows has for apps and files.
+//! What Launcher looks like: a search bar, and a panel below it with big logos,
+//! or one big result and smaller ones. Also the icons Windows has for files.
 #![allow(unsafe_code)]
 
 use crate::{Item, ItemKind, LaunchTarget, WindowAction};
-use design_tokens::ui::win32::canvas::{Canvas, CENTER, LEFT, RIGHT};
-use design_tokens::ui::win32::{app_icon, create_font, smooth, wide};
-use design_tokens::ui::IconKind;
+use design_tokens::ui::win32::canvas::{self, Canvas, CENTER, LEFT, RIGHT};
+use design_tokens::ui::win32::{app_icon, create_font, wide};
+use design_tokens::ui::{IconKind, Metrics};
 use std::collections::HashMap;
 use std::mem::{size_of, zeroed};
 use std::path::{Path, PathBuf};
@@ -22,12 +22,26 @@ use windows_sys::Win32::UI::WindowsAndMessaging as ui;
 
 const IID_IMAGE_LIST: GUID = GUID::from_u128(0x46eb5926_582e_4017_9fdf_e8998daa0950);
 
+/// Sizes at 96 DPI.
+pub const WIDTH: i32 = 640;
+pub const BAR: i32 = 64;
+pub const GAP: i32 = 16;
+pub const BAR_RADIUS: i32 = 32;
+pub const PANEL_RADIUS: i32 = 28;
 /// The height of the words below the cat when nothing is found.
-pub const NOTHING: i32 = 100;
+pub const NOTHING: i32 = 96;
+const PAD: i32 = 16;
+/// Room at both ends of a row of logos for the arrow to the next ones.
+const SIDE: i32 = 40;
+const HERO: i32 = 108;
+const TILE: i32 = 80;
+const SMALL_TILE: i32 = 92;
+const CAPTION: i32 = 28;
 
 pub struct Fonts {
     pub search: gdi::HFONT,
     pub answer: gdi::HFONT,
+    pub title: gdi::HFONT,
     pub strong: gdi::HFONT,
     pub body: gdi::HFONT,
     pub small: gdi::HFONT,
@@ -36,9 +50,10 @@ pub struct Fonts {
 impl Fonts {
     pub fn new(dpi: u32) -> Self {
         Self {
-            search: create_font(dpi, 22, false),
+            search: create_font(dpi, 20, false),
             answer: create_font(dpi, 48, true),
-            strong: create_font(dpi, 15, true),
+            title: create_font(dpi, 24, true),
+            strong: create_font(dpi, 14, true),
             body: create_font(dpi, 14, false),
             small: create_font(dpi, 12, false),
         }
@@ -47,7 +62,14 @@ impl Fonts {
 
 impl Drop for Fonts {
     fn drop(&mut self) {
-        for font in [self.search, self.answer, self.strong, self.body, self.small] {
+        for font in [
+            self.search,
+            self.answer,
+            self.title,
+            self.strong,
+            self.body,
+            self.small,
+        ] {
             unsafe {
                 gdi::DeleteObject(font);
             }
@@ -171,7 +193,7 @@ pub fn action(item: &Item) -> &'static str {
     }
 }
 
-fn is_today(item: &Item) -> bool {
+pub fn is_today(item: &Item) -> bool {
     item.id.starts_with("daily-")
 }
 
@@ -182,24 +204,165 @@ fn detail(item: &Item) -> String {
     }
     let known = |part: &&str| {
         let hint = part.starts_with("Enter to") || *part == "Installed app";
-        !hint && !part.is_empty() && *part != item.kind.label()
+        let said = part.eq_ignore_ascii_case(&item.title) || *part == item.kind.label();
+        !hint && !part.is_empty() && !said
     };
     let parts: Vec<_> = item.subtitle.split(" · ").filter(known).collect();
     parts.join(", ")
 }
 
 /// The clock time in a line such as "Event · 2026-12-22 09:00 CET".
-fn time(item: &Item) -> Option<&str> {
+pub fn time(item: &Item) -> Option<&str> {
     item.subtitle
         .split(' ')
         .find(|word| word.len() == 5 && word.as_bytes()[2] == b':')
 }
 
-fn paint_icon(canvas: &mut Canvas, item: &Item, icons: &mut Icons, fonts: &Fonts, place: RECT) {
-    if let (true, Some(time)) = (is_today(item), time(item)) {
-        let ink = canvas.pastel(place, 12, "sakura");
-        return canvas.text(time, place, fonts.strong, ink, CENTER);
+/// What the panel below the search bar shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    /// Nothing is typed: the logos of your apps.
+    Home,
+    /// The best match in large, the others small.
+    Results,
+    /// One sum.
+    Answer,
+    /// The cat.
+    Empty,
+}
+
+/// Where everything in the panel is.
+pub struct Places {
+    pub height: i32,
+    pub hero: Option<RECT>,
+    /// The item's number and its tile.
+    pub tiles: Vec<(usize, RECT)>,
+    /// The arrows, and the item that each one goes to.
+    pub back: Option<(usize, RECT)>,
+    pub next: Option<(usize, RECT)>,
+}
+
+impl Places {
+    pub fn new(view: View, items: &[Item], chosen: usize, width: i32, dpi: u32) -> Self {
+        let px = |value| Metrics::scale(value, dpi);
+        let pad = px(PAD);
+        let mut places = Self {
+            height: 2 * pad + px(HERO),
+            hero: None,
+            tiles: Vec::new(),
+            back: None,
+            next: None,
+        };
+        let hero = |tall: i32| RECT {
+            left: pad,
+            top: pad,
+            right: width - pad,
+            bottom: pad + tall,
+        };
+        // The first item of the row, how many fit, and the size of one.
+        let (first, fit, top, tall) = match view {
+            View::Empty => {
+                // The cat needs 270 at a good size.
+                places.height = px(400);
+                return places;
+            }
+            View::Answer => {
+                places.hero = Some(hero(px(HERO + 32)));
+                places.height += px(32);
+                return places;
+            }
+            View::Home => (0, 7, pad, px(TILE)),
+            View::Results => {
+                let tall = px(HERO) + if long(items) { px(56) } else { 0 };
+                places.hero = Some(hero(tall));
+                places.height = 2 * pad + tall;
+                (1, 4, pad + tall + px(8), px(SMALL_TILE))
+            }
+        };
+        let count = items.len().saturating_sub(first);
+        if count == 0 {
+            return places;
+        }
+        places.height = top + tall + px(CAPTION) + px(if view == View::Home { 8 } else { 16 });
+        let page = chosen.saturating_sub(first) / fit;
+        let start = page * fit;
+        let shown = fit.min(count - start.min(count - 1));
+        let wide = (width - 2 * px(SIDE)) / fit as i32;
+        // A row that is not full sits in the middle, except on later pages.
+        let used = if page == 0 { shown } else { fit } as i32;
+        let left = (width - used * wide) / 2;
+        for index in 0..shown {
+            let left = left + index as i32 * wide;
+            let place = RECT {
+                left,
+                top,
+                right: left + wide,
+                bottom: top + tall,
+            };
+            places.tiles.push((first + start + index, place));
+        }
+        let arrow = |left: i32| RECT {
+            left,
+            top,
+            right: left + px(SIDE),
+            bottom: top + tall,
+        };
+        if page > 0 {
+            places.back = Some((first + start - fit, arrow(0)));
+        }
+        if start + fit < count {
+            places.next = Some((first + start + fit, arrow(width - px(SIDE))));
+        }
+        places
     }
+
+    /// The item to choose when the mouse is at this point.
+    pub fn at(&self, x: i32, y: i32) -> Option<usize> {
+        let here = |place: &RECT| {
+            (place.left..place.right).contains(&x) && (place.top..place.bottom).contains(&y)
+        };
+        if self.hero.as_ref().is_some_and(here) {
+            return Some(0);
+        }
+        let tile = self.tiles.iter().find(|(_, place)| here(place));
+        tile.map(|(index, _)| *index)
+    }
+
+    /// The item that a click on an arrow goes to.
+    pub fn turn(&self, x: i32, y: i32) -> Option<usize> {
+        let arrows = [&self.back, &self.next].into_iter().flatten();
+        let mut hit = arrows.filter(|(_, place)| {
+            (place.left..place.right).contains(&x) && (place.top..place.bottom).contains(&y)
+        });
+        hit.next().map(|(index, _)| *index)
+    }
+}
+
+/// JARVIS can answer in more sentences than the usual height has room for.
+fn long(items: &[Item]) -> bool {
+    let asks = items.get(1).map_or(0, |item| item.subtitle.len());
+    let mut first = items.iter().take(1);
+    first.any(|item| is_reply(item) && item.title.len() + asks > 160)
+}
+
+fn is_reply(item: &Item) -> bool {
+    item.kind == ItemKind::Jarvis && item.target == LaunchTarget::Inline
+}
+
+/// The middle part of `place`, as a square of this size at 96 DPI.
+fn middle(canvas: &Canvas, place: RECT, size: i32) -> RECT {
+    let size = canvas.px(size);
+    let left = (place.left + place.right - size) / 2;
+    let top = (place.top + place.bottom - size) / 2;
+    RECT {
+        left,
+        top,
+        right: left + size,
+        bottom: top + size,
+    }
+}
+
+fn paint_icon(canvas: &mut Canvas, item: &Item, icons: &mut Icons, place: RECT) {
     // Windows knows the icons of its own apps and of files.
     let theirs = match item.kind {
         ItemKind::WindowsApp | ItemKind::File => item.target.path(),
@@ -207,211 +370,307 @@ fn paint_icon(canvas: &mut Canvas, item: &Item, icons: &mut Icons, fonts: &Fonts
     };
     let icon = theirs.map_or(null_mut(), |path| icons.get(path, item.kind));
     if !icon.is_null() {
-        return canvas.icon(icon, place);
+        // Theirs fill the whole square, and are only sharp at this size.
+        return canvas.icon(icon, middle(canvas, place, 48));
     }
     let logo = icons.logo(item.logo(), place.right - place.left);
     canvas.icon(logo, place);
 }
 
-/// The card behind the chosen tile or row.
-fn paint_chosen(canvas: &mut Canvas, place: RECT, focused: bool) {
+/// The soft square behind the chosen result.
+fn paint_chosen(canvas: &mut Canvas, place: RECT, radius: i32, focused: bool) {
     let theme = canvas.theme;
-    let edge = if focused || theme.name == "high-contrast" {
-        theme.focus_ring
+    let (radius, contrast) = (canvas.px(radius), theme.name == "high-contrast");
+    if focused || contrast {
+        let line = canvas.px(if focused { 2 } else { 1 });
+        canvas.boxed(place, radius, line, theme.surface, theme.focus_ring);
     } else {
-        theme.border
-    };
-    let (radius, line) = (canvas.px(12), canvas.px(if focused { 2 } else { 1 }));
-    canvas.boxed(place, radius, line, theme.surface_raised, edge);
+        canvas.round(place, radius, theme.surface_raised);
+    }
 }
 
-/// How the chosen tile or row stands out: it is chosen, and has the keyboard.
-#[derive(Clone, Copy)]
-pub struct Chosen(pub bool, pub bool);
-
-/// An app on the start page: its icon with its name below.
-pub fn paint_tile(
-    canvas: &mut Canvas,
-    item: &Item,
-    icons: &mut Icons,
-    fonts: &Fonts,
-    Chosen(chosen, focused): Chosen,
-) {
+/// What Enter does, and the key itself, up to `right`. Returns where it starts.
+fn paint_key(canvas: &mut Canvas, words: &str, right: i32, middle: i32, fonts: &Fonts) -> i32 {
     let theme = canvas.theme;
-    let place = smooth::inset(canvas.all, canvas.px(3));
-    canvas.fill(canvas.all, theme.background);
-    if chosen {
-        paint_chosen(canvas, place, focused);
-    }
-    let half = canvas.px(24);
-    let middle = (place.left + place.right) / 2;
-    let icon = RECT {
-        left: middle - half,
-        top: place.top + canvas.px(12),
-        right: middle + half,
-        bottom: place.top + canvas.px(12) + 2 * half,
+    let width = canvas.text_width("Enter", fonts.small) + canvas.px(16);
+    let cap = RECT {
+        left: right - width,
+        top: middle - canvas.px(12),
+        right,
+        bottom: middle + canvas.px(12),
     };
-    paint_icon(canvas, item, icons, fonts, icon);
-    let name = RECT {
-        left: place.left + canvas.px(6),
-        top: icon.bottom + canvas.px(6),
-        right: place.right - canvas.px(6),
-        bottom: icon.bottom + canvas.px(28),
+    let (radius, line) = (canvas.px(8), canvas.px(1));
+    canvas.boxed(cap, radius, line, theme.background, theme.border);
+    canvas.text("Enter", cap, fonts.small, theme.text_muted, CENTER);
+    let end = cap.left - canvas.px(8);
+    let label = RECT {
+        left: end - canvas.text_width(words, fonts.body) - canvas.px(4),
+        right: end,
+        ..cap
     };
-    canvas.text(&item.title, name, fonts.body, theme.text, CENTER);
+    canvas.text(words, label, fonts.body, theme.text, RIGHT);
+    label.left
 }
 
-/// A result: icon, name, what it is.
-pub fn paint_row(
+fn paint_hero(
     canvas: &mut Canvas,
-    item: &Item,
+    items: &[Item],
     icons: &mut Icons,
     fonts: &Fonts,
-    Chosen(chosen, focused): Chosen,
+    place: RECT,
+    (chosen, focused): (bool, bool),
 ) {
+    let Some(item) = items.first() else {
+        return;
+    };
     let theme = canvas.theme;
-    canvas.fill(canvas.all, theme.background);
-    let mut place = canvas.all;
-    place.top += canvas.px(1);
-    place.bottom -= canvas.px(1);
-    if chosen {
-        paint_chosen(canvas, place, focused);
-    }
-    let (px, half) = (canvas.px(12), canvas.px(16));
-    let middle = (place.top + place.bottom) / 2;
+    paint_chosen(canvas, place, 20, chosen && focused);
+    let square = canvas.px(72);
+    let center = (place.top + place.bottom) / 2;
+    let left = place.left + canvas.px(20);
     let icon = RECT {
-        left: place.left + px,
-        top: middle - half,
-        right: place.left + px + 2 * half,
-        bottom: middle + half,
+        left,
+        top: center - square / 2,
+        right: left + square,
+        bottom: center + square / 2,
     };
-    paint_icon(canvas, item, icons, fonts, icon);
-    let kind = item.kind.label();
-    let right = RECT {
-        left: place.right - px - canvas.text_width(kind, fonts.body) - canvas.px(4),
-        right: place.right - px,
-        ..place
-    };
-    canvas.text(kind, right, fonts.body, theme.text_muted, RIGHT);
+    paint_icon(canvas, item, icons, icon);
     let mut words = RECT {
-        left: icon.right + px,
-        right: right.left - px,
+        left: icon.right + canvas.px(20),
+        right: place.right - canvas.px(20),
         ..place
     };
-    canvas.text(&item.title, words, fonts.strong, theme.text, LEFT);
-    words.left += canvas.text_width(&item.title, fonts.strong) + px;
-    if words.left < words.right {
-        let detail = detail(item);
-        canvas.text(&detail, words, fonts.body, theme.text_muted, LEFT);
+    let action = action(item);
+    if chosen && !action.is_empty() {
+        words.right = paint_key(canvas, action, words.right, center, fonts) - canvas.px(12);
     }
+    if is_reply(item) {
+        // What a yes would do matters as much as the answer.
+        let ask = items.get(1).map(detail).unwrap_or_default();
+        let answer = item.title.trim_start_matches("JARVIS: ");
+        words.top += canvas.px(16);
+        words.bottom -= canvas.px(16);
+        let text = format!("{answer}\n{ask}");
+        return canvas.lines(text.trim_end(), words, fonts.body, theme.text);
+    }
+    let detail = match detail(item) {
+        detail if detail.is_empty() => item.kind.label().to_string(),
+        detail => detail,
+    };
+    let upper = RECT {
+        top: center - canvas.px(28),
+        bottom: center + canvas.px(4),
+        ..words
+    };
+    let lower = RECT {
+        top: center + canvas.px(5),
+        bottom: center + canvas.px(27),
+        ..words
+    };
+    canvas.text(&item.title, upper, fonts.title, theme.text, LEFT);
+    canvas.text(&detail, lower, fonts.body, theme.text_muted, LEFT);
 }
 
-/// A sum gets the whole width: what was typed, and the answer in large.
-pub fn paint_answer(canvas: &mut Canvas, item: &Item, fonts: &Fonts) {
-    let theme = canvas.theme;
-    canvas.fill(canvas.all, theme.background);
-    let ink = canvas.pastel(canvas.all, 20, "mint");
-    let upper = RECT {
-        top: canvas.px(20),
-        bottom: canvas.px(44),
-        ..smooth::inset(canvas.all, canvas.px(16))
+/// A sum gets the whole panel: what was typed, and the answer in large.
+fn paint_answer(canvas: &mut Canvas, item: &Item, fonts: &Fonts, place: RECT) {
+    let ink = canvas.pastel(place, 20, "mint");
+    let line = |from: i32, to: i32| RECT {
+        left: place.left + canvas.px(16),
+        top: place.top + canvas.px(from),
+        right: place.right - canvas.px(16),
+        bottom: place.top + canvas.px(to),
     };
+    let (upper, lower) = (line(20, 44), line(48, 116));
     canvas.text(&detail(item), upper, fonts.body, ink, CENTER);
-    let lower = RECT {
-        top: canvas.px(48),
-        bottom: canvas.px(116),
-        ..upper
-    };
     // An answer starts with "= "; an error is a sentence.
     let (font, title) = match item.title.strip_prefix("= ") {
         Some(answer) => (fonts.answer, answer),
-        None => (fonts.strong, item.title.as_str()),
+        None => (fonts.title, item.title.as_str()),
     };
     canvas.text(title, lower, font, ink, CENTER);
 }
 
-/// The search line's magnifier, the thin lines, and what the keys do.
+/// `back` points to the left.
+fn paint_arrow(canvas: &mut Canvas, place: RECT, back: bool) {
+    let unit = canvas.px(1) as f32;
+    let x = (place.left + place.right) as f32 / 2.0;
+    let y = (place.top + place.bottom) as f32 / 2.0;
+    let side = if back { -3.0 * unit } else { 3.0 * unit };
+    let color = canvas.theme.text_muted;
+    for end in [y - 6.0 * unit, y + 6.0 * unit] {
+        canvas.stroke((x - side, end), (x + side, y), 2.0 * unit, color);
+    }
+}
+
+/// Everything in the panel, except the cat.
+pub fn paint_panel(
+    canvas: &mut Canvas,
+    (view, items): (View, &[Item]),
+    places: &Places,
+    icons: &mut Icons,
+    fonts: &Fonts,
+    (chosen, focused): (usize, bool),
+) {
+    let theme = canvas.theme;
+    canvas.fill(canvas.all, theme.background);
+    if let Some(hero) = places.hero {
+        if view == View::Answer {
+            return paint_answer(canvas, &items[0], fonts, hero);
+        }
+        paint_hero(canvas, items, icons, fonts, hero, (chosen == 0, focused));
+    }
+    for (index, place) in &places.tiles {
+        let item = &items[*index];
+        let (index, place) = (*index, *place);
+        if view == View::Home {
+            if index == chosen {
+                let square = middle(canvas, place, TILE - 2);
+                paint_chosen(canvas, square, 18, focused);
+                paint_name(canvas, item, fonts, place);
+            }
+            let icon = middle(canvas, place, 56);
+            paint_icon(canvas, item, icons, icon);
+            continue;
+        }
+        if index == chosen {
+            let inside = RECT {
+                left: place.left + canvas.px(2),
+                right: place.right - canvas.px(2),
+                ..place
+            };
+            paint_chosen(canvas, inside, 16, focused);
+            paint_caption(canvas, item, fonts, place.bottom);
+        }
+        let upper = RECT {
+            bottom: place.top + canvas.px(64),
+            ..place
+        };
+        let icon = middle(canvas, upper, 44);
+        paint_icon(canvas, item, icons, icon);
+        let name = RECT {
+            left: place.left + canvas.px(10),
+            top: upper.bottom - canvas.px(4),
+            right: place.right - canvas.px(10),
+            bottom: upper.bottom + canvas.px(20),
+        };
+        let title = match item.target {
+            LaunchTarget::JarvisConfirm { .. } => action(item),
+            _ => &item.title,
+        };
+        canvas.text(title, name, fonts.body, theme.text, CENTER);
+    }
+    for (arrow, back) in [(&places.back, true), (&places.next, false)] {
+        if let Some((_, place)) = arrow {
+            paint_arrow(canvas, *place, back);
+        }
+    }
+}
+
+/// The name of the chosen logo, below it. It can be wider than the logo.
+fn paint_name(canvas: &mut Canvas, item: &Item, fonts: &Fonts, tile: RECT) {
+    let edge = canvas.px(PAD);
+    let width = canvas.text_width(&item.title, fonts.strong) + canvas.px(8);
+    let width = width.min(canvas.all.right - 2 * edge);
+    let left = (tile.left + tile.right - width) / 2;
+    let left = left.clamp(edge, canvas.all.right - edge - width);
+    let place = RECT {
+        left,
+        top: tile.bottom + canvas.px(2),
+        right: left + width,
+        bottom: tile.bottom + canvas.px(CAPTION),
+    };
+    canvas.text(&item.title, place, fonts.strong, canvas.theme.text, CENTER);
+}
+
+/// More about a small result than its tile has room for.
+fn paint_caption(canvas: &mut Canvas, item: &Item, fonts: &Fonts, top: i32) {
+    let theme = canvas.theme;
+    let place = RECT {
+        left: canvas.px(PAD + 20),
+        top: top + canvas.px(6),
+        right: canvas.all.right - canvas.px(PAD + 20),
+        bottom: top + canvas.px(CAPTION + 6),
+    };
+    let mut words = place;
+    let action = action(item);
+    if !action.is_empty() {
+        let center = (place.top + place.bottom) / 2;
+        words.right = paint_key(canvas, action, place.right, center, fonts) - canvas.px(12);
+    }
+    let detail = match detail(item) {
+        detail if detail.is_empty() => item.title.clone(),
+        detail => format!("{}, {detail}", item.title),
+    };
+    canvas.text(&detail, words, fonts.body, theme.text_muted, LEFT);
+}
+
+/// Where the next event is written in the search bar.
+pub fn chip(canvas: &Canvas, item: &Item, fonts: &Fonts) -> RECT {
+    let words = canvas.text_width(&chip_text(item), fonts.strong);
+    let width = (words + canvas.px(32)).min(canvas.px(260));
+    let right = canvas.all.right - canvas.px(14);
+    let (top, tall) = (canvas.px(14), canvas.px(36));
+    RECT {
+        left: right - width,
+        top,
+        right,
+        bottom: top + tall,
+    }
+}
+
+fn chip_text(item: &Item) -> String {
+    format!("{} {}", time(item).unwrap_or("Today"), item.title)
+}
+
+/// The search bar, and the words below the cat.
 pub fn paint_window(
     canvas: &mut Canvas,
     fonts: &Fonts,
-    (top, bottom): (i32, i32),
-    item: Option<&Item>,
-    typed: bool,
+    next: Option<(&Item, bool)>,
+    empty: Option<bool>,
 ) {
     let theme = canvas.theme;
     let all = canvas.all;
     canvas.fill(all, theme.background);
-    let one = canvas.px(1);
-    let unit = one as f32;
-    let center = (28.0 * unit, top as f32 / 2.0 - 2.0 * unit);
+    let unit = canvas.px(1) as f32;
+    let center = (32.0 * unit, canvas.px(BAR) as f32 / 2.0 - 1.0 * unit);
     canvas.dot(center, 8.0 * unit, theme.text_muted);
     canvas.dot(center, 6.0 * unit, theme.background);
     let end = |by: f32| (center.0 + by * unit, center.1 + by * unit);
     canvas.stroke(end(5.6), end(11.0), 2.2 * unit, theme.text_muted);
-    let thin = |y: i32| RECT {
-        top: y,
-        bottom: y + one,
-        ..all
-    };
-    canvas.fill(thin(top), theme.border);
-
-    let bar = RECT { top: bottom, ..all };
-    canvas.fill(bar, theme.surface);
-    canvas.fill(thin(bottom), theme.border);
-    let mut right = all.right - canvas.px(16);
-    let action = item.map_or("", action);
-    for (words, key) in [("Close", "Esc"), (action, "Enter")] {
-        if words.is_empty() {
-            continue;
+    if let Some((item, chosen)) = next {
+        let place = chip(canvas, item, fonts);
+        let ink = canvas.pastel(place, 18, "sakura");
+        if chosen {
+            // A ring in the words' own colour shows on every pastel.
+            let line = canvas.px(2);
+            let face = if theme.name == "high-contrast" {
+                theme.background
+            } else {
+                canvas::palette("sakura")
+            };
+            canvas.boxed(place, canvas.px(18), line, face, ink);
         }
-        let width = canvas.text_width(key, fonts.small) + canvas.px(14);
-        let middle = (bar.top + bar.bottom + one) / 2;
-        let cap = RECT {
-            left: right - width,
-            top: middle - canvas.px(11),
-            right,
-            bottom: middle + canvas.px(11),
+        let words = RECT {
+            left: place.left + canvas.px(12),
+            right: place.right - canvas.px(12),
+            ..place
         };
-        let (radius, face) = (canvas.px(6), theme.surface_raised);
-        canvas.boxed(cap, radius, one, face, theme.border);
-        canvas.text(key, cap, fonts.small, theme.text, CENTER);
-        let end = cap.left - canvas.px(8);
-        let label = RECT {
-            left: end - canvas.text_width(words, fonts.body) - canvas.px(4),
-            right: end,
-            ..bar
-        };
-        canvas.text(words, label, fonts.body, theme.text, RIGHT);
-        right = label.left - canvas.px(16);
+        canvas.text(&chip_text(item), words, fonts.strong, ink, CENTER);
     }
-    let left = RECT {
-        left: canvas.px(20),
-        right,
-        ..bar
-    };
-    let hint = match item {
-        Some(item) if is_today(item) => match time(item) {
-            Some(time) => format!("{}, today at {time}", item.title),
-            None => format!("{}, today", item.title),
-        },
-        Some(item) if !typed => item.title.clone(),
-        Some(_) => String::new(),
-        None => "Try a sum, “timer 10m tea” or “note buy milk”".into(),
-    };
-    canvas.text(&hint, left, fonts.body, theme.text_muted, LEFT);
-    if item.is_none() {
+    if let Some(typed) = empty {
         let words = if typed {
             ("Nothing found", "Check the spelling, or try fewer letters.")
         } else {
             ("Nothing here yet", "Your apps show up here.")
         };
         let line = |top: i32, height: i32| RECT {
-            top: bottom - canvas.px(top),
-            bottom: bottom - canvas.px(top - height),
+            top: all.bottom - canvas.px(top),
+            bottom: all.bottom - canvas.px(top - height),
             ..all
         };
         let (title, hint) = (line(NOTHING, 36), line(NOTHING - 36, 24));
-        canvas.text(words.0, title, fonts.search, theme.text, CENTER);
+        canvas.text(words.0, title, fonts.title, theme.text, CENTER);
         canvas.text(words.1, hint, fonts.body, theme.text_muted, CENTER);
     }
 }

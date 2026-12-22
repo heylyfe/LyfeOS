@@ -1,4 +1,6 @@
 pub mod actions;
+#[cfg(all(windows, feature = "search-adapter"))]
+mod backdrop;
 pub mod catalog;
 pub mod config;
 #[cfg(feature = "daily-adapter")]
@@ -147,6 +149,19 @@ impl<P: SearchProvider> Launcher<P> {
         for item in &mut ranked {
             if recent_ids.contains(&item.item.id) {
                 item.score = item.score.saturating_add(30);
+            }
+            // The first result is the big one: an app you are typing the name
+            // of goes before a note or file that starts the same way.
+            let typed = query.trim().to_lowercase();
+            let named = |name: &String| name.to_lowercase().starts_with(&typed);
+            let app = match item.item.kind {
+                ItemKind::LyfeOsApp | ItemKind::WindowsApp => named(&item.item.title),
+                // The keyword of an open window is its app.
+                ItemKind::Window => item.item.keywords.iter().any(named),
+                _ => false,
+            };
+            if app {
+                item.score = item.score.saturating_add(10_000);
             }
         }
         ranked.sort_by(compare_ranked);
