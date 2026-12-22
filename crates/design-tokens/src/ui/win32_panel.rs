@@ -51,6 +51,8 @@ pub enum Mark {
     Folder,
     Check,
     Plus,
+    /// The app's logo, right of the title instead of on a badge.
+    Logo(IconKind),
 }
 
 /// What stands at the right of a row.
@@ -924,7 +926,11 @@ impl State {
         }
         let middle = face.bottom / 2;
         let mut left = px(16);
-        if let Some((color, mark)) = &row.badge {
+        let logo = match &row.badge {
+            Some((_, Mark::Logo(kind))) => Some(*kind),
+            _ => None,
+        };
+        if let Some((color, mark)) = row.badge.as_ref().filter(|_| logo.is_none()) {
             canvas.badge((left + px(18), middle), color, mark, fonts.tiny);
             left += px(50);
         }
@@ -971,6 +977,23 @@ impl State {
             words(middle - px(20), middle)
         };
         canvas.text(&row.title, line, fonts.strong, theme.text, LEFT);
+        if let Some(kind) = logo {
+            let size = px(24);
+            let words = canvas.text_width(&row.title, fonts.strong);
+            let left = (line.left + words + px(8)).min(line.right - size);
+            let top = (line.top + line.bottom - size) / 2;
+            let place = foundation::RECT {
+                left,
+                top,
+                right: left + size,
+                bottom: top + size,
+            };
+            let icon = app_icon(kind, size);
+            canvas.icon(icon, place);
+            unsafe {
+                ui::DestroyIcon(icon);
+            }
+        }
         canvas.present(item.hDC, rect.left, rect.top);
     }
 

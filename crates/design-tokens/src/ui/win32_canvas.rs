@@ -250,6 +250,8 @@ impl Canvas {
                 let text: String = text.chars().take(4).collect();
                 self.text(&text, rect, font, ink, CENTER);
             }
+            // Drawn by the row, beside its title.
+            Mark::Logo(_) => {}
             Mark::Check => lines(&[(-6.0, 0.0), (-2.0, 4.0), (6.0, -4.0)]),
             Mark::Plus => {
                 lines(&[(-6.0, 0.0), (6.0, 0.0)]);

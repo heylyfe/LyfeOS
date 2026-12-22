@@ -124,6 +124,8 @@ affectui.com; no third-party code or art copied.
 
 ### Tool window
 
+A list of our own apps shows each logo right of its name: `Mark::Logo` (Updates).
+
 `win32::smooth` draws round boxes and line icons with soft edges (Control Centre,
 Mail). Use it for new icons and cards.
 

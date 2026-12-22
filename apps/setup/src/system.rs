@@ -26,6 +26,21 @@ use windows::Win32::UI::Shell::{
 #[derive(Debug, Default)]
 pub struct SystemHost;
 
+/// One Setup or Updates at a time. The lock file deletes itself when the
+/// returned file is dropped.
+pub fn lock() -> Result<std::fs::File, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+        .open(std::env::temp_dir().join("LyfeOS-Setup.lock"))
+        .map_err(|_| "Setup is already running in another window.".to_owned())
+}
+
 fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain(Some(0)).collect()
 }
