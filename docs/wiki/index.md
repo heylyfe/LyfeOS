@@ -13,7 +13,8 @@ Seeded at commit `d763fa2` on `main`. Tags: `[verified]` checked against repo fi
 - [Decision 0002: no OS changes yet](decisions/0002-no-os-changes-yet.md).
 - [Upstream candidates](research/upstream-candidates.md): research status of candidate projects. Research is not approval.
 - [Repo documents map](relationships/repo-docs-map.md): how the owner documents relate to each other.
-- [Log](log.md): chronological record of wiki changes.
+- [Log](log/): one file per wiki change, in date order.
+- [App relationships](relationships/apps-relationships.md): how Explorer, Search, Monitor and JARVIS depend on each other.
 - [Inbox](inbox/): unprocessed items. Empty when healthy.
 
 ## Owner documents (authoritative, do not rewrite)

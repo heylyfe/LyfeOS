@@ -12,4 +12,7 @@ Status: seeded from ROADMAP.md at d763fa2. ROADMAP.md is authoritative; this pag
 - [verified] Explorer must keep Windows-style relative date groups: Today, Yesterday, Earlier this week, and so on. ROADMAP.md marks this as a P1 acceptance requirement.
 - [verified] V1 priorities dated 2026-12-19 in ROADMAP.md: shared UI palette and static surfaces; Explorer Home, tabs and Storage Changes; Search V1 with a read-only storage feed; Monitor sampling and tray telemetry; JARVIS deferred until Explorer, Monitor and Search are finished.
 - [verified] Upstream candidates per app are listed in docs/RUST_CANDIDATES.md and summarised in [upstream candidates](../research/upstream-candidates.md).
+- [open] Explorer candidate conflict: ROADMAP.md names Arke for P1 Explorer, but docs/RUST_CANDIDATES.md says to check RustyFiles' built-in disk treemap first. Owner must decide.
+- [open] Search candidate: ROADMAP.md names Flow Launcher/Everything; docs/RUST_CANDIDATES.md lists Flux Launcher and Anything. Owner must decide.
+- [open] ROADMAP.md refers to `apps/search/STORAGE_ADAPTER.md` on `feature/search`. Neither exists on `main` (checked at d763fa2).
 - [open] Whether the ROADMAP.md V1 priorities are approved for P0 work. The file says "Current V1 acceptance", but AGENTS.md limits work to P0.

@@ -12,7 +12,7 @@ The wiki keeps project knowledge that outlives one session: decisions and their 
 2. Owner-written documents: AGENTS.md, ROADMAP.md, README.md, CONTRIBUTING.md, agent.md and docs/*.md (except anything under docs/wiki/).
 3. The wiki.
 
-If the wiki contradicts code or an owner document, the wiki is wrong. Fix the wiki in the same change, or record the conflict in `log.md` and the relevant page.
+If the wiki contradicts code or an owner document, the wiki is wrong. Fix the wiki in the same change, or record the conflict in `log/` and the relevant page.
 
 ## Layout
 
@@ -22,7 +22,7 @@ If the wiki contradicts code or an owner document, the wiki is wrong. Fix the wi
 - `research/`: findings about upstream candidates, benchmarks and investigations. Research is not approval.
 - `relationships/`: how systems, documents and apps connect.
 - `inbox/`: unprocessed discoveries. Move each item to a proper page or delete it once it's handled.
-- `log.md`: append-only chronological record of significant wiki changes.
+- `log/`: one file per significant wiki change, named `YYYY-MM-DD-NNNN-slug.md`. Each file is new, so concurrent branches never edit the same log file.
 
 ## Page format
 
@@ -58,17 +58,15 @@ When you do update, prefer editing the existing page to creating a new one. Chec
 
 - Work on a feature branch and submit the wiki change through the normal PR.
 - Keep edits small and focused, so merges stay easy.
-- Append to `log.md` at the end of the file. If a merge conflicts there, keep both entries in chronological order.
+- Add a new file under `log/` rather than editing an existing one. Use the next free number for the date. Never rename or rewrite an entry another branch has already merged.
 - Do not rewrite a page another branch is actively changing. If a page is claimed in a PR, wait for it or add to the `inbox/`.
 - Subagents must be told explicitly to read `docs/wiki/index.md`. Do not assume they see this schema.
 
 ## Log entry format
 
-```
-## [YYYY-MM-DD] operation | short title
-```
+File name: `log/YYYY-MM-DD-NNNN-slug.md`. First line: `# YYYY-MM-DD operation | short title`. Second line: `Operation: <one of>`. Then a short paragraph.
 
-Operations: `seed`, `decision`, `research`, `fact`, `question`, `correct`. Use one line of detail under the heading if needed.
+Operations: `seed`, `decision`, `research`, `fact`, `question`, `correct`.
 
 ## Limits
 

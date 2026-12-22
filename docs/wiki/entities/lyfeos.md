@@ -2,6 +2,7 @@
 
 Status: seeded from repo at d763fa2.
 
+- [verified] Implemented: none. At d763fa2 the repo tracks 22 files, all documentation or agent rules. No application code exists yet.
 - [verified] A Windows 11 enhancement suite. README.md describes it as "Windows 11 enhancement suite; standalone apps first."
 - [verified] Apps are built standalone before any OS integration. AGENTS.md: "Build standalone Windows 11 apps before OS integration."
 - [verified] Functional names only, no codenames or "Lyfe" prefixes. AGENTS.md and README.md say so. ROADMAP.md is an exception: it keeps the Argus branding for Monitor until its functionality is mature.
