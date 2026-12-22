@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="710" viewBox="0 0 940 710" role="img" aria-labelledby="title desc">
+  <title id="title">Sandbox offscreen window preview</title>
+  <desc id="desc">A light-theme LyfeOS Sandbox panel with fixture folder, program, Strict mode, one running PID and session log rows. This is not a running Windows screenshot.</desc>
+  <defs>
+    <clipPath id="labelClip"><rect x="48" y="202" width="270" height="310"/></clipPath>
+    <clipPath id="valueClip"><rect x="326" y="202" width="546" height="310"/></clipPath>
+    <style>
+      .ui{font-family:"Yu Gothic UI","Segoe UI",sans-serif;fill:#17171B}
+      .muted{fill:#565D6D}
+      .small{font-size:12px}
+      .body{font-size:14px}
+      .row{font-size:13px}
+      .button{font-size:13px;text-anchor:middle}
+    </style>
+  </defs>
+  <rect width="940" height="710" fill="#D8D8D2"/>
+  <rect x="20" y="20" width="900" height="650" rx="8" fill="#F5F5F2" stroke="#747B91" stroke-width="1"/>
+  <path d="M20 54H920" stroke="#D8D8D2"/>
+  <g transform="translate(34 26) scale(0.17)">
+    <rect x="10" y="16" width="108" height="104" rx="30" fill="#0D2AA8"/>
+    <rect x="10" y="8" width="108" height="104" rx="30" fill="#1845F5"/>
+    <circle cx="64" cy="38.72" r="16.72" fill="#F2C4D8"/>
+    <circle cx="84.24" cy="53.42" r="16.72" fill="#F2C4D8"/>
+    <circle cx="76.51" cy="77.22" r="16.72" fill="#F2C4D8"/>
+    <circle cx="51.49" cy="77.22" r="16.72" fill="#F2C4D8"/>
+    <circle cx="43.76" cy="53.42" r="16.72" fill="#F2C4D8"/>
+    <circle cx="64" cy="60" r="9.12" fill="#1845F5"/>
+  </g>
+  <text x="62" y="45" class="ui body">Sandbox</text>
+  <text x="816" y="44" class="ui body muted">—</text>
+  <text x="856" y="44" class="ui body muted">□</text>
+  <text x="896" y="44" class="ui body muted">×</text>
+
+  <text x="36" y="76" class="ui small muted">NOT ISOLATED: same user and window station; only Job Object limits and stop are active.</text>
+
+  <text x="36" y="113" class="ui body">Folder</text>
+  <rect x="140" y="92" width="764" height="32" rx="4" fill="#FFFFFF" stroke="#D8D8D2"/>
+  <text x="152" y="113" class="ui body">D:\LyfeOS\work\demo</text>
+  <text x="36" y="153" class="ui body">Program</text>
+  <rect x="140" y="132" width="764" height="32" rx="4" fill="#FFFFFF" stroke="#D8D8D2"/>
+  <text x="152" y="153" class="ui body">C:\Tools\t3\t3.exe</text>
+
+  <text x="36" y="190" class="ui small muted">Protection, running sessions and session log (newest first)</text>
+  <rect x="36" y="202" width="868" height="310" fill="#F5F5F2" stroke="#D8D8D2"/>
+  <g class="ui row">
+    <g clip-path="url(#labelClip)">
+      <text x="48" y="223">AVAILABLE</text>
+      <text x="48" y="255">NOT AVAILABLE</text>
+      <text x="48" y="287">STRICT</text>
+      <text x="48" y="319" font-weight="600">RUNNING s000001</text>
+      <text x="48" y="351">LOG s000001</text>
+      <text x="48" y="383">LOG s000001</text>
+    </g>
+    <g clip-path="url(#valueClip)" text-anchor="end">
+      <text x="872" y="223">Job Object CPU/RAM/process/UI limits and stop inside the job</text>
+      <text x="872" y="255" class="muted">Separate accounts, file/network/input isolation, GPU limits and outside-job sweep: not yet</text>
+      <text x="872" y="287" class="muted">Strict account, Low integrity, read-only source, scratch and network block: not yet</text>
+      <text x="872" y="319">Strict · PID 4242 · CPU 25% · RAM 2048 MiB</text>
+      <text x="872" y="351">#2 started PID 4242: C:\Tools\t3\t3.exe</text>
+      <text x="872" y="383">#1 started strict profile Strict</text>
+    </g>
+    <g stroke="#D8D8D2">
+      <path d="M36 234H904M36 266H904M36 298H904M36 330H904M36 362H904M36 394H904"/>
+    </g>
+  </g>
+
+  <g class="ui button">
+    <rect x="36" y="528" width="138" height="32" rx="8" fill="#1845F5"/>
+    <text x="105" y="549" fill="#F5F5F2" style="fill:#F5F5F2">Start</text>
+    <rect x="182" y="528" width="138" height="32" rx="8" fill="#FFFFFF" stroke="#D8D8D2"/>
+    <text x="251" y="549">Pick folder</text>
+    <rect x="328" y="528" width="138" height="32" rx="8" fill="#FFFFFF" stroke="#D8D8D2"/>
+    <text x="397" y="549">Pick program</text>
+    <rect x="474" y="528" width="138" height="32" rx="8" fill="#FFFFFF" stroke="#1845F5"/>
+    <text x="543" y="549" style="fill:#1845F5">Mode: Strict</text>
+    <rect x="620" y="528" width="138" height="32" rx="8" fill="#FFFFFF" stroke="#D8D8D2"/>
+    <text x="689" y="549">Refresh</text>
+    <rect x="766" y="528" width="138" height="32" rx="8" fill="#FFFFFF" stroke="#D8D8D2"/>
+    <text x="835" y="549">Stop everything</text>
+  </g>
+  <text x="36" y="588" class="ui small">Strict protections NOT available yet; only tighter Job Object limits are active.</text>
+  <text x="36" y="616" class="ui small muted">Fixture data · Refresh reads current PIDs · Stop everything hard-stops tracked jobs</text>
+  <text x="470" y="692" text-anchor="middle" class="ui small muted">Offscreen fixture preview — not run on Windows</text>
+</svg>

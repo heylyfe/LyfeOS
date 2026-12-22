@@ -47,6 +47,7 @@ $apps = @(
     @("notes", "apps/notes", "notes"),
     @("preview", "apps/preview", "preview"),
     @("recovery", "apps/recovery", "recovery"),
+    @("sandbox", "apps/sandbox", "sandbox"),
     @("screenshot", "apps/screenshot", "screenshot"),
     @("search", "apps/search", "lyfe-search"),
     @("settings", "apps/settings/app", "settings"),

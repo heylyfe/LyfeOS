@@ -9,6 +9,7 @@
 //! accounts, window stations, firewall rules and ACL grants are planned data
 //! in `plan.rs`, not yet applied by any backend.
 
+pub mod app;
 pub mod audit;
 pub mod fake;
 pub mod launcher;
@@ -18,6 +19,8 @@ pub mod policy;
 pub mod session;
 pub mod tools;
 
+#[cfg(windows)]
+pub mod window;
 #[cfg(windows)]
 pub mod windows;
 

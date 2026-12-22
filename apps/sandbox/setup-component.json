@@ -1,0 +1,7 @@
+{
+  "id": "sandbox",
+  "name": "Sandbox",
+  "depends": [],
+  "exe": "sandbox/sandbox.exe",
+  "features": []
+}

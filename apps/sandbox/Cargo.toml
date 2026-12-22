@@ -2,12 +2,18 @@
 name = "sandbox-core"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
 publish = false
-description = "Sandbox policy model, launcher trait, audit log and emergency stop for LyfeOS (P3). Works on every Windows edition; no Pro-only features."
+description = "Sandbox policy model, Job Object launcher, audit log and LyfeOS window (P3). Works on every Windows edition; no Pro-only features."
 
 [lib]
 name = "sandbox_core"
 path = "src/lib.rs"
+
+[[bin]]
+name = "sandbox"
+path = "src/main.rs"
 
 [dependencies]
 serde = { version = "=1.0.230", features = ["derive"] }
@@ -15,6 +21,7 @@ serde_json = "=1.0.157"
 sha2 = "=0.10.9"
 
 [target.'cfg(windows)'.dependencies]
+design-tokens = { path = "../../crates/design-tokens", features = ["win32"] }
 windows-sys = { version = "=0.59.0", features = [
     "Win32_Foundation",
     "Win32_Security",

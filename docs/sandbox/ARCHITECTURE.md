@@ -1,9 +1,11 @@
 # Sandbox — architecture (P3)
 
-Status: **design plus a first core crate; nothing tested on the owner's PC.** The Rust core
+Status: **design plus a core crate and a limited same-user window; nothing tested on the owner's PC.** The Rust core
 (`apps/sandbox`) implements the policy model, planning, audit log, agent-tool rules and the
 emergency-stop flow, tested on Linux with fakes; its Windows backend so far applies only the
-Job Object part, for the current user, without administrator rights. Written 2026-12-20 from
+Job Object part, for the current user, without administrator rights. The native window exposes
+folder/program selection, Standard/Strict budgets, current PIDs, a local session log and stop-all;
+[WINDOW.md](WINDOW.md) states its exact protection boundary and verification gaps. Written 2026-12-20 from
 `ROADMAP.md` (P3 Sandbox row), `AGENTS.md`, `docs/ARCHITECTURE.md` and section 10 of the
 owner's roadmap update. Sources were read on 2026-12-20 and are listed in [§14](#14-sources).
 
@@ -643,7 +645,7 @@ from "maybe" to "planned":
 - [PRIOR-ART.md](PRIOR-ART.md) — how existing Windows sandboxes isolate apps without Pro, and what we take from each.
 - [AGENT-TOOLS.md](AGENT-TOOLS.md) — agent-friendly tools (Obscura and others): records, keep/skip calls and how they are exposed safely.
 - [OWNER-TESTS.md](OWNER-TESTS.md) — the step-by-step test list for the owner's Windows PC.
-- `apps/sandbox` — the Rust core (`sandbox-core`): policy model, plan, launcher trait, fakes, audit log, emergency stop, Job Object backend.
+- `apps/sandbox` — the Rust core (`sandbox-core`): policy model, plan, launcher trait, fakes, audit log, emergency stop, Job Object backend, and the limited native window described in [WINDOW.md](WINDOW.md).
 
 ## 14. Sources
 

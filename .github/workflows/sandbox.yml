@@ -1,10 +1,10 @@
-# Sandbox core (apps/sandbox).
+# Sandbox core and window (apps/sandbox).
 #
 # The Windows MSVC build and test run in the main Rust matrix
 # (.github/workflows/rust.yml, "Sandbox core", windows-latest). This workflow
 # adds what that matrix does not cover: the Linux fake-backed tests, and a
-# type check of the Windows backend for the MSVC target from Linux, so a
-# Windows-only compile error shows up even when the Windows job is queued.
+# type check of the Windows backend and shared panel for the MSVC target from
+# Linux, so a Windows-only compile error shows up even when the Windows job is queued.
 # No GPU, no network services, no Python, no administrator steps.
 
 name: Sandbox
