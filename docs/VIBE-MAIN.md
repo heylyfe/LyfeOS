@@ -3,14 +3,15 @@
 `vibe/main` is `main` plus all the draft PRs and feature branches from the vibe work, combined with normal merge commits so that everything builds and tests together. Created 2026-12-20 at Marie's request.
 
 - `main` is untouched. Nothing was pushed to, merged into or changed on `main`.
-- The original PRs (#9, #13 to #131, except #76; #132 arrived after this pass) are still open drafts, unchanged. `vibe/main` only reads their branches.
+- The original PRs (#9, #13 to #133, except #76, and #132, which its own thread merges next; #134 and #135 (wiki) arrived after this pass) are still open drafts, unchanged. `vibe/main` only reads their branches.
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
-## Status of every open PR (twenty-eighth pass, 2026-12-22, vibe/main at `3c18efa` + docs)
+## Status of every open PR (twenty-ninth pass, 2026-12-22, vibe/main at `3952b94` + docs)
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
+| #133 | Mail: every inbox in one window | `735a633` | Yes (twenty-ninth pass; fixes below). Reads and searches only. Never tried with a real mailbox. |
 | #131 | Network: one-click "Why is it slow?" window | `ec80de4` | Yes (twenty-eighth pass). Sends nothing until the button is pressed. |
 | #130 | Dictation: offline push-to-talk | `2b909e0` | Yes (twenty-eighth pass). Prototype: started from the command line with local model files; not in the pack or Setup. |
 | #129 | Preview: find and copy text in PDFs | `0b4f121` | Yes (twenty-eighth pass; one test conflict with #127, both kept) |
@@ -267,6 +268,17 @@ Checked locally only, as described in [TEST-REPORT.md](TEST-REPORT.md): tests wi
 | 62 | PR #54 | `claude/project-thread-ln9gz0` | `b9e0b72` | `4465edc` | Workspaces round 2 (43 tests) |
 | 63 | PR #57 | `claude/project-thread-2ya4zf-hosts` | `0045ab6` | `73addc7` | Terminal WezTerm/Alacritty hosts and command palette (7 CTest suites) |
 | 64 | PR #58 | `claude/project-thread-i4q6vq-local-checks` | `6a20379` | `d150ab0` | `scripts/local-checks.sh`, `deny.toml`, `tests/cross-crate-smoke` (28th crate in CRATES), `docs/TEST-REPORT.md` |
+
+Twenty-ninth pass (2026-12-22, no CI): #133 (`735a633`). No conflicts. #132 (Browser setup) is merged by its own thread. Direct fixes in `apps/mail`:
+
+- After a pause in which more than 50 letters came, the ones between the new page and the old ones were never shown. The older pages are now asked again when the two do not meet.
+- An old letter moved back into the inbox made "Show older mail" repeat the same page. Pages now follow the order of arrival, not the date.
+- Letters with a photo between the words (iPhone) lost the words after it, and the photo could not be saved. Small pictures that the text itself shows, such as logos, no longer count as files.
+- The warning for links that name another website missed links that are partly bold, and full addresses inside a sentence.
+- A quote mark in a link is now sent to Windows as `%22`, so that it cannot end the quotes around the address.
+- "Saved in Downloads" stays readable when the mouse moves over the letter. `Tom & Jerry &amp; co` reads correctly. Letters of the same second show newest first.
+
+Tried in Wine with a fake mail server and the encryption taken out of a throwaway copy, so the encrypted connection itself was not tried in this pass.
 
 Twenty-eighth pass (2026-12-22, no CI): #128 (`3f97cc8`), #131 (`ec80de4`), #130 (`2b909e0`) and #129 (`70e73a7`), in that order. The only conflict was in `apps/preview/src/ui/mod.rs`, where #127 and #129 added tests at the same place; both are kept. Direct fixes:
 
