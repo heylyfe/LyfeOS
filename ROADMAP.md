@@ -1,6 +1,17 @@
 # Roadmap
 LyfeOS is a modular Windows desktop ecosystem, not only Explorer, Search, Monitor, Storage and JARVIS. Every app must be independently useful before deeper shell integration, and together they must feel like one cohesive experience. Phases are planning priorities, not proof that a feature is implemented. This file is the authority for phase assignments.
 
+## Owner decisions
+- Goals, in order (2026-12-20): 1) replace every built-in Windows app, better and lighter, with per-user apps on top of unmodified Windows; 2) later, the whole OS image.
+- One app for each tool, not several squeezed into one window (2026-12-21).
+- Installing and uninstalling must be smooth: one installer where the user picks apps, a removal that cleans up what LyfeOS made, and never deletes the user's own files (2026-12-20).
+- Not planned (2026-12-22): Camera and Voice Recorder. The screen recorder is not needed for now.
+- Remote desktop (2026-12-22): use Parsec, don't build one.
+- Browser (2026-12-22): Brave as published, plus our Browser setup tool. No fork and no browser of our own.
+- Mail (2026-12-22): our own light hub for Gmail, Yahoo, iCloud and Outlook/Hotmail, with an All inboxes view.
+- Weather (2026-12-22): our own light app. Not started.
+- Assistants (2026-12-21): JARVIS is the general assistant, Echo is the screen assistant. JARVIS can hand screen tasks to Echo.
+
 Upstreams are unverified candidates; audit before adoption. Each app requires a spec, differentiators, non-goals, dependencies, milestones, tests and measured performance budgets.
 | Phase | App | Scope and candidate |
 |---|---|---|
@@ -19,7 +30,18 @@ Upstreams are unverified candidates; audit before adoption. Each app requires a 
 | P2 | Screenshot | Fast local capture, instant clipboard, optional annotation |
 | P2 | Media | Local playlist/images/slideshow and Media Foundation playback; video resume, no bundled codecs |
 | P2 | Workspaces | FancyZones; multi-monitor layouts |
+| P2 | Control Centre | One small window for volume, microphone, Wi-Fi, Bluetooth, screenshot and theme |
+| P2 | Helper | One optional tray icon that holds the hotkeys of the other apps |
+| P2 | Notepad | Text editor with a built-in notes vault |
+| P2 | Calculator, Clock, Notes, Calendar | Four separate apps |
+| P2 | Sketch | Painting app, replaces Paint |
+| P2 | Mail | Every inbox in one window |
+| P2 | Weather | Light forecast app; needs a spec |
+| P2 | Browser setup | Installs Brave and switches its extras off, with undo |
 | P3 | AI | Unsloth/Strata preferred, llama.cpp fallback, AMD benchmarks |
+| P3 | JARVIS, Dictation | General voice assistant; offline hold-to-talk typing |
+| P3 | Echo | Screen assistant, in Rust, off by default |
+| P3 | Vault MCP | Lets AI apps read the notes vault |
 | P3 | Sandbox | T3 Code separate input/session, iGPU preference verified, resource caps |
 | P3 | Network | Supported diagnostics APIs |
 | P3 | Terminal | Windows Terminal; profiles/project sessions |
@@ -29,7 +51,7 @@ Upstreams are unverified candidates; audit before adoption. Each app requires a 
 | P4 | Resource engine | Adaptive contention management, no gaming overlays |
 | P5 | Setup | Modular install/uninstall and optional shell integration |
 
-Later backlog: text editor, calculator, clock, notifications, peripherals, battery. Only build genuine improvements.
+Later backlog: peripherals, battery. Notifications exist as a shared library. Only build genuine improvements.
 
 ## Phase gates
 | Phase | Name | Gate |
@@ -56,7 +78,7 @@ Shared design system: design tokens, colours, typography, icons, buttons, menus,
 Visual direction: Japanese-inspired, artistic and whimsical without being childish or cluttered, roughly 80% functional, 15% artistic, 5% whimsical. Cats rare and optional. Base colours: Cobalt #1845F5, Sky #A6C9F5, Paper #F5F5F2, Lilac #C4B5ED, Ink #17171B; expanded palette below. Solid surfaces and original icons; no glass, blur, Frutiger Aero, live shaders or perpetual animation.
 
 ## ASCII and startup workstream
-P0: prototype shared ASCII artwork library (original character compositions, dithering, experimental typography, theme-aware artwork, cached static compositions, optional short animations) and standalone terminal-inspired startup visual concepts: Bloom (pink blooming rose on black), Dream (cobalt celestial artwork), Cat (detailed feline artwork). Show genuine system status only, precompute frames, cap decorative animation at 24 FPS, support immediate skipping, respect reduced motion, stop rendering when dismissed, never delay sign-in. Measure CPU/GPU/RAM and accessibility. P5: evaluate supported Windows startup/sign-in integration; preserve native authentication, no credential collection, no artificial delays, no security weakening. Integration contingent on compatibility and rollback tests; fallback to optional post-login presentation.
+P0: prototype shared ASCII artwork library (original character compositions, dithering, experimental typography, theme-aware artwork, cached static compositions, optional short animations) and standalone terminal-inspired startup visual concepts: Bloom (pink blooming rose on black), Dream (cobalt celestial artwork), Cat (detailed feline artwork). Make new art with [Grainrad](https://grainrad.com/) (owner preference, 2026-12-22), from original or licensed images only. Commit the static result; it is a tool, not a dependency. No terms of use were found on its page, so check them before shipping its output. Show genuine system status only, precompute frames, cap decorative animation at 24 FPS, support immediate skipping, respect reduced motion, stop rendering when dismissed, never delay sign-in. Measure CPU/GPU/RAM and accessibility. P5: evaluate supported Windows startup/sign-in integration; preserve native authentication, no credential collection, no artificial delays, no security weakening. Integration contingent on compatibility and rollback tests; fallback to optional post-login presentation.
 
 ## Explorer — mandatory date grouping
 Preserve familiar Windows Explorer relative-date groups: Today, Yesterday, Earlier this week, Last week, Earlier this month, Last month, Older. Downloads defaults to date grouping. Support collapsible groups, optional file counts and aggregate sizes, persistent per-folder preferences, grouping by modified/created date, type, size or name, independent sorting and no grouping. Respect locale, local calendar boundaries and time zone; test midnight/week/month rollover, daylight saving, empty groups and large folders. Grouping must not trigger recursive disk scans or block browsing. Treat as P1 acceptance requirement regardless of upstream choice.
@@ -66,7 +88,7 @@ Scope below comes from the roadmap; anything marked "needs a spec" must be speci
 
 ### Settings (P1)
 First-class app for unified preferences and reversible supported settings, not a set of config files or a page inside another app. Centralised LyfeOS preferences, consistent app settings, theme and appearance, light/dark, supported system configuration, validation before applying, persistence, clear explanation of what each setting changes, safe handling of unsupported settings, and showing the actual result of a change.
-Control Centre (quick controls and system states, from FlowOS research) is distinct from Settings (detailed persistent configuration). Whether they are one app or two, and who owns which UI, needs a spec.
+Control Centre (quick controls and system states, from FlowOS research) is distinct from Settings (detailed persistent configuration). They are two apps: `apps/control-centre` and `apps/settings`.
 Safety: reversible wherever possible; never silently modify Windows security settings; do not weaken Defender, Secure Boot, TPM, Windows Update or anti-cheat compatibility; no aggressive debloating or unsupported registry tweaks; ask before privileged or destructive changes.
 
 ### Launcher (P2)
@@ -170,8 +192,8 @@ Signed suite updates with staged rollout and tested rollback; do not interfere w
 - JARVIS: active by owner decision (2026-12-20), overriding the earlier gate that deferred it until Explorer, Monitor and Search were finished. Work is in draft PRs: #13 Core (safe text-to-tool prototype), #14 Voice (modular offline voice subsystem), #15 CI (Windows Rust build and test) and #16 integration of Core and Voice end to end; all four are combined on the `vibe/main` branch. Draft PRs are prototypes, not proof of a finished feature; physical testing on the owner's PC is still required. See docs/JARVIS-HANDOFF-v3.md, `apps/jarvis` and `docs/jarvis/`. No changes to installed Unsloth or its llama.cpp; any experimental backend must be isolated and separately approved. GPL code stays out of the main binary and runs only in separate worker processes.
 - All agent work and delegated testing must be headless or genuinely isolated; never steal focus, show windows on owner's desktop, inject mouse/keyboard input or change display settings. Defer physical verification or request permission. No arbitrary worker time limits. Complete independent scope, await builds/workers, test/package/push feature branches without merging; document real blockers. Existing incremental storage caps D:2GB/C:250MB per task except Argus D:15GB/C:5GB; verify free space and stop before exceeding. No elevation, installed app/OS changes or destructive actions without approval.
 
-## Code on the vibe/main branch (2026-12-20)
-`vibe/main` is main plus every draft PR and feature branch combined, so the whole ecosystem builds and tests together. It is a staging branch, not a release, and main is unchanged. Contents, merge order and CI results: [docs/VIBE-MAIN.md](docs/VIBE-MAIN.md). Phases stay priorities: code existing for a later phase is not approval to ship it ahead of P0/P1, and nothing here is verified on the owner's PC yet.
+## Code on the vibe/main branch (2026-12-22)
+`vibe/main` is main plus every open PR except #76 (superseded by #78), and most feature branches (not `feature/monitor-argus-launcher`), so the whole ecosystem builds and tests together. It is a staging branch, not a release, and main is unchanged. Contents, merge order and CI results: [docs/VIBE-MAIN.md](docs/VIBE-MAIN.md). Phases stay priorities: code existing for a later phase is not approval to ship it ahead of P0/P1, and nothing here is verified on the owner's PC yet.
 
 | App or crate | Path | Phase | State on vibe/main |
 |---|---|---|---|
@@ -179,24 +201,35 @@ Signed suite updates with staged rollout and tested rollback; do not interfere w
 | UI framework evaluation | `docs/design/UI-FRAMEWORK-EVALUATION.md` | P0 | Evaluation only; no stack chosen yet |
 | Explorer, Search, Storage | `apps/explorer`, `apps/search`, `apps/storage` | P1 (Explorer), P2 (Search, Storage) | Working Windows prototypes with tests |
 | Launcher | `apps/launcher`, `docs/launcher` | P2 | Optional hotkey overlay with headless core, local recents, app grid, today events/alarms through `TodayProvider`, quick actions (calculator, Clock timer and Notes note, `shot`, ask JARVIS with Yes/No confirmation), and thin Win32 UI; Linux tests pass, MSVC compile-check only, nothing run on Windows |
-| Settings | `apps/settings`, `docs/settings/SPEC.md` | P1 | Typed, reversible settings core with safety policy, theme and Clipboard providers, per-user config file, reset to default; no registry or Windows security backend yet |
-| Archive | `apps/archive` | P2 | Safe extraction and integrity library |
-| Preview | `apps/preview` | P2 | Bounded, non-executing preview library |
+| Settings | `apps/settings`, `docs/settings/SPEC.md` | P1 | Typed, reversible settings core with safety policy, theme and Clipboard providers, per-user config file, reset to default; no registry or Windows security backend yet; window in `apps/settings/app` |
+| Archive | `apps/archive` | P2 | Safe extraction, zip creation and integrity checks, with a window |
+| Preview | `apps/preview` | P2 | Bounded, non-executing previews with an optional window; find and copy text in PDFs. Known risk: its Windows sandbox may refuse files on a normal account, see `docs/preview/WINDOWS_SANDBOX.md` |
 | Audio | `apps/audio`, `docs/audio/DESIGN.md` | P2 | Mixer core: per-app volume/mute, output devices, favourite-output cycling, per-app presets, meeting mode, fake backend for tests. Supported APIs only by default (default-output changes hand off to Windows Settings); the undocumented `IPolicyConfig` switch is opt-in. Windows backend checked in CI only |
 | Workspaces | `apps/workspaces`, `docs/workspaces/DESIGN.md` | P2 | Multi-monitor layout core (grid and custom zones), named TOML workspaces, apply on explicit action only with verified per-window results, undo, capture of the current layout, off-screen window rescue, projects, opt-in switch on monitor change; fake backend for tests; Windows backend checked in CI only, no hooks or injection |
 | Syntax highlighting | `crates/syntax-highlight`, `docs/design/syntax-colours.md` | P0 | Dependency-free highlighter (Rust, JSON, TOML, shell, PowerShell, Markdown) and token colour scopes shared by Terminal and code/log views |
 | Notifications | `apps/notifications`, `docs/notifications/DESIGN.md` | Later backlog | Shared library for LyfeOS apps' notices: settings, de-duplication, rate limits, quiet hours, gaming/full-screen suppression, capped history and a Windows toast backend (uses Windows notifications, not a second notification service) |
 | Daily apps | `apps/daily-core`, `apps/calculator`, `apps/clock`, `apps/notes`, `apps/calendar`, `docs/daily/DESIGN.md` | P2 | Four independent per-user apps over one headless core: Standard/Scientific calculator and offline unit conversions, persistent clock tools and world clocks, plain-Markdown sticky notes, and plain-file calendar agendas with recurrence, time zones, ICS import/export, and Notifications reminders; Launcher quick actions remain available. Linux tests and MSVC compile-checks only; nothing run on Windows |
-| Clipboard | `apps/clipboard` | P2 | Local history with sensitive-data exclusions, popup, pins, shared theming |
-| Packages | `docs/packages/`, `apps/packages` | P2 | Spec, research, WinGet source adapter, refresh cache, update checks with dry-run plans, read-only performance benchmark (`apps/packages-bench`) |
+| Clipboard | `apps/clipboard` | P2 | Local history with sensitive-data exclusions, popup, pins, shared theming; saving everything that is copied is opt-in |
+| Packages | `docs/packages/`, `apps/packages` | P2 | Spec, research, WinGet source adapter, refresh cache, update checks with dry-run plans, read-only performance benchmark (`apps/packages-bench`); window that saves and restores a list of this PC's apps |
 | Resource Engine | `docs/resource-engine/DESIGN.md`, `apps/resource-engine`, `apps/resource-engine-bench`, `apps/resource-engine-jarvis` | P4 | Design, deterministic policy core (replay tests) and a bench that records Windows signals and replays them (directives never executed), and an adapter that gates JARVIS model residency |
 | Automation | `apps/automation`, `docs/automation/DESIGN.md` | P3 | Core plus isolated worker processes and safe built-in actions; shareable dry-run recipe libraries with optional Ed25519 signatures; six idea cores on fakes; optional network-quality trigger (PR #49, fake-tested); approved, finite plans only, no autonomous execution |
 | Sandbox | `apps/sandbox`, `docs/sandbox/` | P3 | Architecture, threat model, prior art, owner test list, and a core crate (policy model, launcher trait, audit log, Job Object backend) |
 | Terminal | `apps/terminal`, `docs/terminal/DESIGN.md` | P3 | C++17 core and offline config validator for profiles and project sessions that plans Windows Terminal/conhost launches without passing user arguments through a shell; startup and agent helper cores; WezTerm/Alacritty hosts and a command palette; alternatives research in `docs/terminal/ALTERNATIVES.md`; Linux tests, MSVC build in CI |
-| Network | `apps/network`, `docs/network/DESIGN.md` | P3 | Read-only diagnostics core (adapters, connectivity, DNS probe, counters), latency/timeout graphs, per-app usage reconciliation; gaming ping monitor (good/unstable/bad on fakes, no live game result) with an optional Resource Engine adapter |
-| Recovery | `apps/recovery`, `docs/recovery/` | P4 | Verified repair and rollback core for Settings changes and Updater releases; read-only scan and plan, confirmed execution |
+| Network | `apps/network`, `docs/network/DESIGN.md` | P3 | Read-only diagnostics core (adapters, connectivity, DNS probe, counters), latency/timeout graphs, per-app usage reconciliation; gaming ping monitor (good/unstable/bad on fakes, no live game result) with an optional Resource Engine adapter; "Why is it slow?" window |
+| Recovery | `apps/recovery`, `docs/recovery/` | P4 | Verified repair and rollback core for Settings changes and Updater releases; read-only scan and plan, confirmed execution; window for snapshots of LyfeOS app data |
 | Setup | `apps/setup`, `docs/setup/` | P5 | Per-user modular install/uninstall core: signed catalogue, dependency closure, hash-confirmed dry-run plans, journalled install with full rollback and crash recovery, opt-in reversible HKCU shell integration, reuses the Updater for signatures and layout; fake host for tests; Windows backend compile-checked only |
 | Updates | `apps/updater`, `docs/updates/DESIGN.md` | P4 | Signed (Ed25519) app-only updater core with verified rollback, Windows swap backend and signing runbooks; no keys or releases in Git |
 | JARVIS Core, Voice, bridge, pill, host | `apps/jarvis`, `services/voice*`, `apps/jarvis-voice-bridge`, `apps/jarvis-pill`, `apps/jarvis-host` | P3 (active by owner decision) | Prototypes, including prompt-cache reuse and constrained intent decoding for faster turns (PR #46); opt-in per-user host with no autostart, confirmed Notepad/Snipping Tool voice commands and a conflict-checked push-to-talk hotkey; GPL eSpeak stays in a separate worker process; Windows, global-hotkey, app-launch and real-mic verification remain pending |
+| Control Centre | `apps/control-centre` | P2 | Volume, per-app volume and quick buttons in one window; nothing stays running after closing |
+| Helper | `apps/helper` | P2 | Tray icon and hotkeys for the other apps; starts with Windows only if ticked in Setup |
+| Notepad | `apps/notepad`, `docs/notepad/DESIGN.md` | P2 | Text editor with a Markdown notes vault (wikilinks, graph, inbox); local only |
+| Screenshot | `apps/screenshot`, `docs/screenshot/DESIGN.md` | P2 | Capture, history, offline text recognition, opt-in annotation, pinning, colour picker |
+| Media | `apps/media`, `docs/media/DESIGN.md` | P2 | Image viewer with quick edit, audio and video playback, music library, subtitles |
+| Sketch | `apps/sketch` | P2 | Painting app, phase A: layers, brushes, OpenRaster files |
+| Mail | `apps/mail` | P2 | Reads and searches Gmail, Yahoo, iCloud and other IMAP inboxes together. Missing: Outlook/Hotmail sign-in, writing and replying. Never tried with a real mailbox |
+| Browser setup | `apps/browser-setup` | P2 | Installs Brave through WinGet and sets official Brave policies, with full undo. Saving needs one administrator approval because the policies are machine-wide |
+| Echo | `apps/desktop-agent`, `docs/desktop-agent/PLAN.md` | P3 | Screen assistant ported from Echo (MIT) to Rust; acting on the screen is off by default and needs consent for each session |
+| Vault MCP | `apps/vault-mcp` | P3 | Local MCP server over the notes vault; read-only by default |
+| Shared settings crates | `crates/clipboard-config`, `crates/screenshot-config` | P2 | Settings types shared by the apps and Settings |
 | Dictation | `apps/dictation` | P3 (active by owner decision) | Offline hold-to-talk prototype reusing Voice capture and the separate GPL TinyASR worker; explicit English/French routing, no translation or media retention, UIA password/focus guards, and Unicode-only insertion; Linux fake/process tests and MSVC compile checks only, with Windows, real-mic, accessibility, gaming and owner-RAM verification pending |
 

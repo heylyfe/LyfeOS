@@ -3,7 +3,7 @@
 Status: seeded from `main` at d763fa2, re-checked against `vibe/main` at b9d5e7a.
 
 - [verified] `main` has no application code. At d763fa2 it tracks 11 files, all documentation or agent rules (`git ls-tree -r d763fa2`).
-- [verified] `vibe/main` has the application code: 41 directories under `apps/` and 4 under `crates/` at b9d5e7a. Its ROADMAP.md table "Code on the vibe/main branch" gives the state of each app. They are prototypes: docs/VIBE-MAIN.md says physical testing on the owner's PC is still needed.
+- [verified] `vibe/main` has the application code: 43 directories under `apps/` and 4 under `crates/` at f7aecd2. Its ROADMAP.md table "Code on the vibe/main branch" gives the state of each app. They are prototypes: docs/VIBE-MAIN.md says physical testing on the owner's PC is still needed.
 - [owner] `vibe/main` was created at the owner's request (chat, 2026-12-20) to combine the draft PRs. Agents may not merge or push to `main`.
 - [owner] The owner has had apps from P1 to P5 built since 2026-12-20, so work is no longer limited to P0. ROADMAP.md on `vibe/main` keeps the limit that later-phase code is "not approval to ship it ahead of P0/P1".
 - [owner] AGENTS.md on `vibe/main` now says phases are priorities, not limits. `main` still has the old "Start P0 only" line. See [decision 0007](../decisions/0007-owner-answers-2026-12-22.md).

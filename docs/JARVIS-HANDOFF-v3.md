@@ -1,6 +1,8 @@
 # LyfeOS — JARVIS research and continuation brief
 Date: 2026-12-19 | Status: research only; implementation deferred.
 
+> Superseded 2026-12-20: the owner made JARVIS active. The code is in `apps/jarvis*`; see [jarvis/ARCHITECTURE.md](jarvis/ARCHITECTURE.md). The research below is kept as written.
+
 ## Start here in a new chat
 Use this document as project context. JARVIS is a planned local-first Windows assistant for LyfeOS, not a new operating system. Finish Explorer, Monitor and Search before starting implementation. Do not launch agents merely because this brief is uploaded. Review current repository status first. All candidates below require source, licence and performance validation before adoption.
 

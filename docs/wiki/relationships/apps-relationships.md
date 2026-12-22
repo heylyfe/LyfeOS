@@ -11,4 +11,5 @@ Status: seeded from ROADMAP.md and docs/JARVIS-HANDOFF-v3.md at d763fa2, re-chec
 - [verified] Monitor and Argus: ROADMAP.md keeps Argus branding and layout for Monitor until its functionality is mature. Argus is the upstream candidate; Monitor is the app name.
 - [verified] JARVIS is planned to connect to Explorer, Search and Monitor through typed APIs. docs/JARVIS-HANDOFF-v3.md says to build those APIs first and to use Monitor telemetry rather than separate polling. On `vibe/main` those connections sit behind adapters (docs/ARCHITECTURE.md).
 - [verified] JARVIS is active. The deferral in docs/JARVIS-HANDOFF-v3.md and in ROADMAP.md on `main` was overridden; see [decision 0005](../decisions/0005-jarvis-deferred.md).
+- [owner] JARVIS is the general assistant and Echo (`apps/desktop-agent`) is the screen assistant. JARVIS can hand screen tasks to Echo.
 - [assumption] JARVIS is a separate assistant, not part of the Explorer, Search or Monitor apps. The handoff calls it "a planned local-first Windows assistant for LyfeOS."

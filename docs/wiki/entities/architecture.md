@@ -1,8 +1,8 @@
 # Architecture (proposed)
 
-Status: proposal on `main`. Partly in use on `vibe/main` (checked at b9d5e7a).
+Status: proposal on `main`. docs/ARCHITECTURE.md on `vibe/main` lists the layout in use.
 
-- [verified] docs/ARCHITECTURE.md proposes `apps/`, `shared/ui/`, `shared/core/`, `services/`, `tests/`, `benchmarks/`, `docs/` and `tools/`.
+- [verified] docs/ARCHITECTURE.md on `main` proposes `apps/`, `shared/ui/`, `shared/core/`, `services/`, `tests/`, `benchmarks/`, `docs/` and `tools/`.
 - [verified] It proposes independently installable apps, versioned interfaces and on-demand services.
 - [verified] It asks for native C#/WinUI/WPF and Rust prototypes to be compared before a stack is chosen.
 - [verified] `main` tracks no source, build or test files. `vibe/main` uses `apps/`, `services/`, `tests/`, `benchmarks/` and `docs/`, and puts shared code in `crates/` rather than the proposed `shared/`.

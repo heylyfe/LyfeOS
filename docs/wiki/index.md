@@ -22,6 +22,7 @@ Seeded at commit `d763fa2` on `main`. Re-checked against `vibe/main` at `b9d5e7a
 - [Decision 0005: JARVIS deferral, superseded](decisions/0005-jarvis-deferred.md): JARVIS is active.
 - [Decision 0006: Monitor keeps Argus branding](decisions/0006-monitor-keeps-argus-branding.md).
 - [Decision 0007: owner answers, 2026-12-22](decisions/0007-owner-answers-2026-12-22.md): phases, base colours, Search phase, upstream names, feed name.
+- [Decision 0008: app replacements](decisions/0008-app-replacements.md): what is built, integrated or skipped.
 - [Architecture (proposed)](entities/architecture.md), [ASCII and startup](entities/ascii-and-startup.md), [storage and caps](entities/storage-and-caps.md).
 - [Upstream candidates](research/upstream-candidates.md): research status of candidate projects. Research is not approval.
 - [Repo documents map](relationships/repo-docs-map.md): how the owner documents relate to each other.
