@@ -18,17 +18,19 @@ use design_tokens::ui::{colorref, fonts, Metrics};
 use dib::Dib;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use system_media::{SystemMedia, SystemMediaCommand, SystemMediaInfo};
-use windows::core::{PCWSTR, PWSTR};
+use windows::core::{BOOL, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
     COLORREF, ERROR_SUCCESS, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
-    InvalidateRect, SetBkColor, SetBkMode, SetStretchBltMode, SetTextColor, StretchDIBits,
-    UpdateWindow, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
-    DIB_RGB_COLORS, DT_CENTER, DT_VCENTER, DT_WORDBREAK, FF_DONTCARE, FW_NORMAL, HALFTONE, HBRUSH,
-    HDC, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
+    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, ExcludeClipRect,
+    FillRect, IntersectClipRect, InvalidateRect, SetBkColor, SetBkMode, SetStretchBltMode,
+    SetTextColor, StretchDIBits, UpdateWindow, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
+    DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_CENTER, DT_VCENTER, DT_WORDBREAK,
+    FF_DONTCARE, FW_NORMAL, HALFTONE, HBRUSH, HDC, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
+    SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
@@ -43,8 +45,9 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, RegisterHotKey, ReleaseCapture, SetCapture, UnregisterHotKey, MOD_NOREPEAT,
-    VK_CONTROL, VK_DOWN, VK_F2, VK_F5, VK_LEFT, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_RIGHT,
-    VK_SHIFT, VK_SPACE, VK_UP,
+    VK_ADD, VK_CONTROL, VK_DOWN, VK_F2, VK_F5, VK_LEFT, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE,
+    VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_RIGHT, VK_SHIFT, VK_SPACE,
+    VK_SUBTRACT, VK_UP,
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -53,6 +56,7 @@ pub(crate) const WM_MEDIA_EVENT: u32 = WM_APP + 1;
 pub(crate) const WM_SMTC_EVENT: u32 = WM_APP + 2;
 const TIMER_ID: usize = 1;
 const TIMER_MS: u32 = 250;
+const FRAME_TIMER_ID: usize = 2;
 const POSITION_FLUSH_TICKS: u8 = 20;
 const HOTKEY_PLAY: i32 = 1;
 const HOTKEY_NEXT: i32 = 2;
@@ -106,6 +110,9 @@ const ID_LIBRARY_QUEUE_NEXT: usize = 1047;
 const ID_LIBRARY_LIST: usize = 1048;
 const ID_LIBRARY_SEARCH: usize = 1049;
 const ID_SUBTITLE_WINDOW: usize = 1050;
+const ID_FRAME_BACK: usize = 1051;
+const ID_FRAME_NEXT: usize = 1052;
+const ID_SECTION: usize = 1053;
 const SS_CENTER_STYLE: WINDOW_STYLE = WINDOW_STYLE(0x0001);
 
 pub fn run(initial_path: Option<PathBuf>) -> Result<()> {
@@ -180,7 +187,8 @@ pub fn run(initial_path: Option<PathBuf>) -> Result<()> {
         let (positions, position_warning) = PositionStore::load_default();
         let (settings, settings_warning) = MediaSettings::load_default();
         let subtitle_size = settings.subtitles().size_px;
-        let session = MediaSession::with_state(backend, positions, settings);
+        let mut session = MediaSession::with_state(backend, positions, settings);
+        session.set_autoplay_animations(animations_enabled());
         let status_window = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             PCWSTR(video_class.as_ptr()),
@@ -274,6 +282,7 @@ pub fn run(initial_path: Option<PathBuf>) -> Result<()> {
                 .chain(settings_warning)
                 .collect(),
             timer_active: false,
+            frame_timer: None,
             global_keys_registered: false,
             system_media: None,
             system_media_info: None,
@@ -336,6 +345,7 @@ struct Host {
     status: Option<String>,
     notices: Vec<String>,
     timer_active: bool,
+    frame_timer: Option<Duration>,
     global_keys_registered: bool,
     system_media: Option<SystemMedia>,
     system_media_info: Option<SystemMediaInfo>,
@@ -664,6 +674,12 @@ impl Host {
                 let result = self.session.toggle_playback();
                 self.finish_with_save(result, false);
             }
+            ID_FRAME_BACK => self.step_frame(false),
+            ID_FRAME_NEXT => self.step_frame(true),
+            ID_SECTION => {
+                let result = self.session.toggle_section();
+                self.finish(result, false);
+            }
             ID_SEEK_BACK => self.seek(-10.0),
             ID_SEEK_FORWARD => self.seek(10.0),
             ID_MUTE => {
@@ -828,6 +844,33 @@ impl Host {
         self.resize();
     }
 
+    fn step_frame(&mut self, forward: bool) {
+        let result = self.session.step_frame(forward);
+        self.finish(result, false);
+        self.show_frame();
+    }
+
+    fn frame_tick(&mut self) {
+        match self.session.frame_tick() {
+            Ok(true) => self.show_frame(),
+            Ok(false) => {}
+            Err(error) => self.finish(Err(error), false),
+        }
+        self.update_timer();
+    }
+
+    /// Redraws only the picture: the next GIF frame has the size of the one before.
+    fn show_frame(&mut self) {
+        let Some(image) = self.session.image() else {
+            return;
+        };
+        match Dib::from_image(&image.rotated(self.session.view().rotation()), self.theme) {
+            Ok(dib) => self.dib = Some(dib),
+            Err(error) => self.status = Some(error.to_string()),
+        }
+        self.invalidate();
+    }
+
     fn seek(&mut self, seconds: f64) {
         let result = self.session.seek_by(seconds);
         self.finish_with_save(result, false);
@@ -849,14 +892,17 @@ impl Host {
         match key {
             key if key == VK_LEFT.0 as usize && shift => self.seek(-10.0),
             key if key == VK_RIGHT.0 as usize && shift => self.seek(10.0),
+            key if key == VK_LEFT.0 as usize && control => self.command(ID_FRAME_BACK),
+            key if key == VK_RIGHT.0 as usize && control => self.command(ID_FRAME_NEXT),
             key if key == VK_LEFT.0 as usize => self.command(ID_PREVIOUS),
             key if key == VK_RIGHT.0 as usize => self.command(ID_NEXT),
             key if key == VK_SPACE.0 as usize => self.command(ID_PLAY),
             key if key == VK_F5.0 as usize => self.command(ID_SLIDESHOW),
             key if key == VK_F2.0 as usize => self.command(ID_MINI),
-            key if key == b',' as usize => self.command(ID_RATE_DOWN),
-            key if key == b'.' as usize => self.command(ID_RATE_UP),
+            key if key == VK_OEM_COMMA.0 as usize => self.command(ID_RATE_DOWN),
+            key if key == VK_OEM_PERIOD.0 as usize => self.command(ID_RATE_UP),
             key if control && key == b'L' as usize => self.command(ID_LIBRARY_SHOW),
+            key if key == b'L' as usize => self.command(ID_SECTION),
             key if key == VK_UP.0 as usize => self.command(ID_VOLUME_UP),
             key if key == VK_DOWN.0 as usize => self.command(ID_VOLUME_DOWN),
             key if control && key == b'O' as usize => self.command(ID_OPEN),
@@ -867,8 +913,12 @@ impl Host {
             key if key == b'T' as usize => self.command(ID_REPEAT),
             key if key == b'R' as usize && shift => self.command(ID_ROTATE_LEFT),
             key if key == b'R' as usize => self.command(ID_ROTATE_RIGHT),
-            key if key == b'+' as usize || key == b'=' as usize => self.command(ID_ZOOM_IN),
-            key if key == b'-' as usize => self.command(ID_ZOOM_OUT),
+            key if key == VK_OEM_PLUS.0 as usize || key == VK_ADD.0 as usize => {
+                self.command(ID_ZOOM_IN)
+            }
+            key if key == VK_OEM_MINUS.0 as usize || key == VK_SUBTRACT.0 as usize => {
+                self.command(ID_ZOOM_OUT)
+            }
             key if key == b'0' as usize => self.command(ID_FIT),
             key if key == b'1' as usize => self.command(ID_ACTUAL),
             _ => {}
@@ -1076,6 +1126,7 @@ impl Host {
 
     fn refresh_theme(&mut self) {
         self.theme = system_theme();
+        self.session.set_autoplay_animations(animations_enabled());
         self.session.backend_mut().set_theme(self.theme);
         self.status_brush =
             Brush(unsafe { CreateSolidBrush(COLORREF(colorref(self.theme.surface))) });
@@ -1163,6 +1214,7 @@ impl Host {
     }
 
     fn update_timer(&mut self) {
+        self.update_frame_timer();
         let playback_active = self.session.playback().is_some_and(|playback| {
             matches!(
                 playback.status,
@@ -1185,6 +1237,23 @@ impl Host {
         } else if !active && self.timer_active {
             let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_ID) };
             self.timer_active = false;
+        }
+    }
+
+    fn update_frame_timer(&mut self) {
+        let due = self
+            .session
+            .frame_due()
+            .filter(|_| !unsafe { IsIconic(self.hwnd) }.as_bool());
+        if due == self.frame_timer {
+            return;
+        }
+        self.frame_timer = due.filter(|due| {
+            let every = due.as_millis().clamp(10, u128::from(u32::MAX)) as u32;
+            unsafe { SetTimer(Some(self.hwnd), FRAME_TIMER_ID, every, None) != 0 }
+        });
+        if self.frame_timer.is_none() {
+            let _ = unsafe { KillTimer(Some(self.hwnd), FRAME_TIMER_ID) };
         }
     }
 
@@ -1222,6 +1291,9 @@ impl Host {
                     if playback.muted { " (muted)" } else { "" },
                     playback.rate
                 ));
+            }
+            if let Some(section) = self.session.section_text() {
+                status.push_str(&format!("  |  {section}"));
             }
             if let Some(library) = self.session.library() {
                 status.push_str(&format!(
@@ -1299,55 +1371,6 @@ impl Host {
             right: width,
             bottom: height,
         };
-        fill(hdc, &client, self.theme.background);
-        let is_video = self
-            .session
-            .current_item()
-            .is_some_and(|item| item.kind() == MediaKind::Video);
-        if self.library_mode {
-            self.paint_library(hdc, width, surface_height);
-        } else if !is_video {
-            if let Some(dib) = &self.dib {
-                let layout = self.session.view().layout();
-                draw_dib(
-                    hdc,
-                    dib,
-                    coordinate(layout.x),
-                    coordinate(layout.y),
-                    dimension(layout.width),
-                    dimension(layout.height),
-                );
-            } else {
-                let x = (width - self.icon.width) / 2;
-                let y = (surface_height - self.icon.height) / 2 - scaled(48, dpi_scale(self.hwnd));
-                draw_dib(
-                    hdc,
-                    &self.icon,
-                    x,
-                    y.max(0),
-                    self.icon.width,
-                    self.icon.height,
-                );
-                let mut rectangle = RECT {
-                    left: scaled(24, dpi_scale(self.hwnd)),
-                    top: (surface_height / 2).max(0),
-                    right: (width - scaled(24, dpi_scale(self.hwnd))).max(0),
-                    bottom: surface_height,
-                };
-                let text = if self.session.current_item().is_some() {
-                    "Audio playback uses Windows Media Foundation. Space plays or pauses; Shift+Left/Right seeks."
-                } else {
-                    "Open a local image, audio file, or video. You can also drop a file here.\n\nImages: wheel zooms, drag pans, R rotates, Ctrl+C copies, I shows EXIF."
-                };
-                draw_text(
-                    hdc,
-                    &mut rectangle,
-                    text,
-                    self.theme.text,
-                    DT_CENTER | DT_VCENTER | DT_WORDBREAK,
-                );
-            }
-        }
         let status = RECT {
             left: 0,
             top: surface_height,
@@ -1362,6 +1385,58 @@ impl Host {
             bottom: (surface_height + 2).min(height),
         };
         fill(hdc, &accent, self.theme.accent);
+        unsafe { IntersectClipRect(hdc, 0, 0, width, surface_height) };
+        let is_video = self
+            .session
+            .current_item()
+            .is_some_and(|item| item.kind() == MediaKind::Video);
+        // The picture goes first and is cut out of the background, so a playing GIF never flickers.
+        if let Some(dib) = self
+            .dib
+            .as_ref()
+            .filter(|_| !self.library_mode && !is_video)
+        {
+            let layout = self.session.view().layout();
+            let (x, y) = (coordinate(layout.x), coordinate(layout.y));
+            let (width, height) = (dimension(layout.width), dimension(layout.height));
+            draw_dib(hdc, dib, x, y, width, height);
+            unsafe {
+                ExcludeClipRect(hdc, x, y, x.saturating_add(width), y.saturating_add(height))
+            };
+        }
+        fill(hdc, &client, self.theme.background);
+        if self.library_mode {
+            self.paint_library(hdc, width, surface_height);
+        } else if !is_video && self.dib.is_none() {
+            let x = (width - self.icon.width) / 2;
+            let y = (surface_height - self.icon.height) / 2 - scaled(48, dpi_scale(self.hwnd));
+            draw_dib(
+                hdc,
+                &self.icon,
+                x,
+                y.max(0),
+                self.icon.width,
+                self.icon.height,
+            );
+            let mut rectangle = RECT {
+                left: scaled(24, dpi_scale(self.hwnd)),
+                top: (surface_height / 2).max(0),
+                right: (width - scaled(24, dpi_scale(self.hwnd))).max(0),
+                bottom: surface_height,
+            };
+            let text = if self.session.current_item().is_some() {
+                "Audio playback uses Windows Media Foundation. Space plays or pauses; Shift+Left/Right seeks."
+            } else {
+                "Open a local image, audio file, or video. You can also drop a file here.\n\nImages: wheel zooms, drag pans, R rotates, Ctrl+C copies, I shows EXIF."
+            };
+            draw_text(
+                hdc,
+                &mut rectangle,
+                text,
+                self.theme.text,
+                DT_CENTER | DT_VCENTER | DT_WORDBREAK,
+            );
+        }
     }
 }
 
@@ -1504,7 +1579,11 @@ unsafe fn dispatch(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> 
             LRESULT(0)
         }
         WM_TIMER => {
-            host.timer_tick();
+            if wparam.0 == FRAME_TIMER_ID {
+                host.frame_tick();
+            } else {
+                host.timer_tick();
+            }
             LRESULT(0)
         }
         WM_MEDIA_EVENT => {
@@ -1578,6 +1657,9 @@ fn create_menu(hwnd: HWND) -> Result<HMENU> {
                 (ID_PREVIOUS, "&Previous\tLeft"),
                 (ID_NEXT, "&Next\tRight"),
                 (ID_PLAY, "&Play / pause\tSpace"),
+                (ID_FRAME_BACK, "Previous frame\tCtrl+Left"),
+                (ID_FRAME_NEXT, "Next frame\tCtrl+Right"),
+                (ID_SECTION, "&Loop a section: start, end, off\tL"),
                 (ID_SEEK_BACK, "Back 10 seconds\tShift+Left"),
                 (ID_SEEK_FORWARD, "Forward 10 seconds\tShift+Right"),
                 (ID_VOLUME_DOWN, "Volume down\tDown"),
@@ -1745,6 +1827,20 @@ fn system_theme() -> Theme {
     } else {
         Theme::light()
     }
+}
+
+/// The "Show animations in Windows" setting. A GIF then waits for Space.
+fn animations_enabled() -> bool {
+    let mut enabled = BOOL(1);
+    let _ = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&mut enabled as *mut BOOL).cast::<c_void>()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    enabled.as_bool()
 }
 
 fn apps_use_dark_theme() -> bool {

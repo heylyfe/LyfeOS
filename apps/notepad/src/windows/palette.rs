@@ -110,8 +110,10 @@ unsafe fn create_control(
 }
 
 pub(super) unsafe fn show(hwnd: HWND, state: &mut UiState, mode: PaletteMode) {
-    if matches!(mode, PaletteMode::VaultNotes | PaletteMode::VaultSearch)
-        && (*state.app).vault.is_none()
+    if matches!(
+        mode,
+        PaletteMode::VaultNotes | PaletteMode::VaultSearch | PaletteMode::Tasks
+    ) && (*state.app).vault.is_none()
     {
         if let Err(error) = (*state.app).open_default_vault() {
             error_box(hwnd, &format!("Open vault failed: {error}"));
@@ -141,14 +143,20 @@ pub(super) unsafe fn hide(hwnd: HWND, state: &mut UiState) {
     refresh(hwnd);
 }
 
-pub(super) unsafe fn layout(state: &UiState, width: i32) -> i32 {
+/// `height` is the room above the status bar. Tasks takes all of it.
+pub(super) unsafe fn layout(state: &UiState, width: i32, height: i32) -> i32 {
     if !state.palette.visible {
         return 0;
     }
     super::MoveWindow(state.palette.label, 0, 0, width, 24, 1);
     super::MoveWindow(state.palette.query, 0, 24, width, 28, 1);
-    super::MoveWindow(state.palette.list, 0, 52, width, 180, 1);
-    PALETTE_HEIGHT
+    let panel = if state.palette.core.mode() == PaletteMode::Tasks {
+        height.max(PALETTE_HEIGHT)
+    } else {
+        PALETTE_HEIGHT
+    };
+    super::MoveWindow(state.palette.list, 0, 52, width, panel - 52, 1);
+    panel
 }
 
 unsafe fn refresh_items(state: &mut UiState) {
@@ -277,6 +285,7 @@ unsafe fn execute(hwnd: HWND, state: &mut UiState) {
         Ok(PaletteOutcome::Close) => hide(hwnd, state),
         Ok(PaletteOutcome::ModeChanged) => {
             refresh_items(state);
+            layout_main(hwnd, state);
             super::SetFocus(state.palette.query);
         }
         Ok(PaletteOutcome::OpenSettings) => {

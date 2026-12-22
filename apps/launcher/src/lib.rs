@@ -3,6 +3,9 @@ pub mod catalog;
 pub mod config;
 #[cfg(feature = "daily-adapter")]
 pub mod daily;
+pub mod desktop;
+#[cfg(all(windows, feature = "search-adapter"))]
+pub mod desktop_win32;
 pub mod fuzzy;
 pub mod icon;
 pub mod model;
@@ -17,6 +20,7 @@ pub mod win32;
 
 pub use actions::{ActionBackend, Activation, CoreActions, JarvisPending, JarvisTurn, NoopActions};
 pub use config::{Config, Hotkey};
+pub use desktop::{Desktop, OpenWindow, SoundApp, WindowAction};
 pub use model::{Item, ItemKind, LaunchTarget, RankedItem};
 pub use recent::RecentStore;
 pub use search::SearchProvider;
@@ -36,6 +40,7 @@ pub struct Launcher<P> {
     actions: Box<dyn ActionBackend>,
     pending_jarvis: Option<String>,
     today: Option<Box<dyn TodayProvider>>,
+    desktop: Option<Box<dyn Desktop>>,
 }
 
 impl<P: SearchProvider> Launcher<P> {
@@ -48,6 +53,7 @@ impl<P: SearchProvider> Launcher<P> {
             actions: Box::new(NoopActions),
             pending_jarvis: None,
             today: None,
+            desktop: None,
         }
     }
 
@@ -58,6 +64,11 @@ impl<P: SearchProvider> Launcher<P> {
 
     pub fn with_today_provider<D: TodayProvider + 'static>(mut self, provider: D) -> Self {
         self.today = Some(Box::new(provider));
+        self
+    }
+
+    pub fn with_desktop(mut self, desktop: Box<dyn Desktop>) -> Self {
+        self.desktop = Some(desktop);
         self
     }
 
@@ -102,6 +113,14 @@ impl<P: SearchProvider> Launcher<P> {
         {
             return vec![item];
         }
+        let event = actions::event_item(query);
+        let desktop = self.desktop.as_deref_mut();
+        let (doing, open) = desktop.map_or_else(Default::default, |desktop| {
+            (
+                desktop::action_items(query, desktop),
+                desktop::window_items(query, desktop),
+            )
+        });
         let recent_ids: HashSet<String> = self
             .recents
             .items()
@@ -122,6 +141,7 @@ impl<P: SearchProvider> Launcher<P> {
             fuzzy::score_item(&item, query)
                 .map(|score| RankedItem::new(item, score.saturating_add(20)))
         }));
+        ranked.extend(open);
         for item in &mut ranked {
             if recent_ids.contains(&item.item.id) {
                 item.score = item.score.saturating_add(30);
@@ -130,13 +150,31 @@ impl<P: SearchProvider> Launcher<P> {
         ranked.sort_by(compare_ranked);
         ranked.dedup_by(|next, previous| next.item.id == previous.item.id);
         ranked.truncate(self.config.result_limit);
-        ranked.into_iter().map(|ranked| ranked.item).collect()
+        let mut items: Vec<Item> = ranked.into_iter().map(|ranked| ranked.item).collect();
+        if let Some((item, certain)) = event {
+            // Enter opens the first row, so only a day and a time together go there.
+            items.truncate(self.config.result_limit.saturating_sub(1));
+            items.insert(if certain { 0 } else { items.len() }, item);
+        }
+        items.splice(0..0, doing);
+        items.truncate(self.config.result_limit);
+        items
     }
 
     pub fn activate(&mut self, item: &Item, now: ClockNow) -> Result<Activation, String> {
         match &item.target {
             LaunchTarget::OpenPath(path) => Ok(Activation::OpenPath(path.clone())),
             LaunchTarget::Inline => Ok(Activation::None),
+            LaunchTarget::Window { id, action } => {
+                self.desktop()?.act(*id, *action)?;
+                Ok(Activation::Done {
+                    restore: *action != WindowAction::Switch,
+                })
+            }
+            LaunchTarget::Mute { app, muted } => {
+                self.desktop()?.mute(app, *muted)?;
+                Ok(Activation::Done { restore: true })
+            }
             LaunchTarget::Timer { label, duration_ms } => {
                 let clock = catalog::installed_apps(&self.install_root)
                     .into_iter()
@@ -166,6 +204,15 @@ impl<P: SearchProvider> Launcher<P> {
                     ItemKind::Note,
                 )]))
             }
+            LaunchTarget::Event { text } => {
+                let response = self.actions.create_event(text, now)?;
+                Ok(Activation::Results(vec![Item::inline(
+                    "action:event:result",
+                    response,
+                    "Calendar · event saved",
+                    ItemKind::CalendarEvent,
+                )]))
+            }
             LaunchTarget::AskJarvis(prompt) => {
                 let turn = self.actions.ask_jarvis(prompt)?;
                 self.pending_jarvis = turn.pending.as_ref().map(|pending| pending.id.clone());
@@ -177,6 +224,12 @@ impl<P: SearchProvider> Launcher<P> {
                 Ok(Activation::Results(actions::jarvis_items(turn)))
             }
         }
+    }
+
+    fn desktop(&mut self) -> Result<&mut (dyn Desktop + 'static), String> {
+        self.desktop
+            .as_deref_mut()
+            .ok_or_else(|| "Window actions are not connected".to_string())
     }
 
     fn today_items(&mut self) -> Vec<Item> {

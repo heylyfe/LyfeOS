@@ -31,6 +31,8 @@ pub fn icon(kind: ItemKind, size: u32) -> IconBitmap {
         ItemKind::Screenshot => color("mint"),
         ItemKind::CalendarEvent => color("sky"),
         ItemKind::Alarm => color("butter"),
+        ItemKind::Window => color("lilac"),
+        ItemKind::Sound => color("rose"),
     };
     let mut bitmap = IconBitmap {
         size,
@@ -119,6 +121,19 @@ pub fn icon(kind: ItemKind, size: u32) -> IconBitmap {
             bitmap.rect(10, 1, 2, 4, paper);
             bitmap.rect(5, 8, 2, 2, cobalt);
             bitmap.rect(9, 8, 2, 2, cobalt);
+        }
+        ItemKind::Window => {
+            bitmap.rect(2, 3, 12, 10, paper);
+            bitmap.outline(2, 3, 12, 10, ink);
+            bitmap.rect(3, 4, 10, 2, cobalt);
+        }
+        ItemKind::Sound => {
+            bitmap.rect(2, 6, 3, 4, paper);
+            for step in 0..4 {
+                bitmap.rect(5 + step, 5 - step, 1, 6 + step * 2, paper);
+            }
+            bitmap.rect(11, 6, 1, 4, paper);
+            bitmap.rect(13, 4, 1, 8, paper);
         }
         ItemKind::Alarm => {
             bitmap.circle(8, 9, 6, paper);

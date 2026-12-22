@@ -1,6 +1,7 @@
 #![allow(unsafe_code)]
 
 use crate::config::Hotkey;
+use crate::desktop_win32::WindowsDesktop;
 use crate::icon::icon;
 use crate::system::SystemActions;
 use crate::{Activation, Config, Item, ItemKind, Launcher, RecentStore, SearchServiceAdapter};
@@ -24,7 +25,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging as ui;
 const HOTKEY_ID: i32 = 1;
 const WM_SHOW: u32 = ui::WM_APP + 1;
 const CLASS_NAME: &str = "LyfeOS.Launcher.Window";
-const KINDS: [ItemKind; 12] = [
+const KINDS: [ItemKind; 14] = [
     ItemKind::WindowsApp,
     ItemKind::LyfeOsApp,
     ItemKind::File,
@@ -37,6 +38,8 @@ const KINDS: [ItemKind; 12] = [
     ItemKind::Screenshot,
     ItemKind::CalendarEvent,
     ItemKind::Alarm,
+    ItemKind::Window,
+    ItemKind::Sound,
 ];
 
 fn wide(text: &str) -> Vec<u16> {
@@ -191,7 +194,8 @@ fn run_inner(args: impl Iterator<Item = String>) -> Result<std::process::ExitCod
     let search = SearchServiceAdapter::new(&config);
     let actions = SystemActions::new(config.clone());
     let mut launcher = Launcher::new(search, install_root.clone(), recents, config)
-        .with_actions(Box::new(actions));
+        .with_actions(Box::new(actions))
+        .with_desktop(Box::new(WindowsDesktop::default()));
     #[cfg(feature = "daily-adapter")]
     {
         launcher = launcher.with_today_provider(
@@ -399,7 +403,7 @@ impl App {
             ui::SendMessageW(self.title, ui::WM_SETFONT, self.title_font as usize, 1);
             ui::SendMessageW(self.edit, ui::WM_SETFONT, self.font as usize, 1);
             ui::SendMessageW(self.footer, ui::WM_SETFONT, self.font as usize, 1);
-            let cue = wide("Search apps, files, Workspaces and JARVIS");
+            let cue = wide("Search apps, open windows, files, or type “mute Discord”");
             ui::SendMessageW(
                 self.edit,
                 controls::EM_SETCUEBANNER,
@@ -677,6 +681,10 @@ impl App {
                 if let Err(error) = result {
                     self.show_error(error);
                 }
+            }
+            Ok(Activation::Done { restore }) => {
+                self.activating = false;
+                self.hide(restore);
             }
             Ok(Activation::None) => {
                 self.activating = false;

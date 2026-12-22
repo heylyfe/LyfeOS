@@ -98,11 +98,24 @@ impl CommandRunner for SystemCommandRunner {
         match control {
             Some(control) => run_controlled(program, args, control),
             None => {
-                let output = Command::new(program).args(args).output()?;
+                let output = command(program, args).output()?;
                 Ok(command_output(output.status, output.stdout, output.stderr))
             }
         }
     }
+}
+
+fn command(program: &str, args: &[String]) -> Command {
+    let mut command = Command::new(program);
+    command.args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // The output is captured, so an app with a window needs no console.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
 }
 
 fn run_controlled(
@@ -113,8 +126,7 @@ fn run_controlled(
     if control.is_cancelled() {
         return Err(cancelled());
     }
-    let mut child = Command::new(program)
-        .args(args)
+    let mut child = command(program, args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

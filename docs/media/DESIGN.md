@@ -6,7 +6,7 @@ Status: music library, non-destructive quick edit/Sketch handoff, SRT/VTT subtit
 
 Media combines image viewing/quick edit and media playback in one local app. It opens common images with zoom, pan, playlist previous/next, quarter-turn rotation, DIB clipboard copy, EXIF details, crop/resize, and save-as PNG. Audio and video use Windows Media Foundation rather than bundled codecs. A session playlist supports a FIFO queue, queue-next, shuffle, and repeat; videos remember their last position; images have a simple slideshow. An opt-in music library reads local tags and cover art. Videos can use same-name or manually selected SRT/VTT subtitles.
 
-Non-goals: cloud sync, telemetry, accounts, updates, Python, network media, recursive library indexing, overwriting source images or existing save destinations, format conversion beyond PNG save-as, animated GIF playback, persistent playlist editing, default-app registration, autostart, admin operations, DRM bypass, low-level keyboard hooks, codecs, or a bundled media framework. Media does not set itself as the default app. It has no service or worker process.
+Non-goals: cloud sync, telemetry, accounts, updates, Python, network media, recursive library indexing, overwriting source images or existing save destinations, format conversion beyond PNG save-as, persistent playlist editing, default-app registration, autostart, admin operations, DRM bypass, low-level keyboard hooks, codecs, or a bundled media framework. Media does not set itself as the default app. It has no service or worker process.
 
 ## Framework and visual defaults
 
@@ -97,7 +97,7 @@ Existing playlist behavior is retained. Playlist order and a `VecDeque` FIFO que
 
 The video resume store remains a bounded version-1 JSON file of at most 256 entries and 1 MiB. A saved position is sought only after a finite duration arrives, while paused. Ended/zero positions are removed. Audio never uses video resume entries.
 
-Slideshow still advances one image every five seconds through Image items only, stops at repeat-off boundaries and while minimized, and uses the existing 250 ms timer only for active playback/slideshow. GIF remains first-frame only.
+Slideshow still advances one image every five seconds through Image items only, stops at repeat-off boundaries and while minimized, and uses the existing 250 ms timer only for active playback/slideshow. An animated GIF is decoded one frame at a time (`src/animation.rs`), so memory does not grow with its length; going back decodes again from the start. Loops check the position every 30 ms, so a section can overrun its end by about that much. Stepping uses Media Engine `FrameStep`, or moves 1/30 s when a decoder refuses.
 
 ## Media Foundation pipeline
 

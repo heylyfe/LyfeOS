@@ -27,9 +27,9 @@ function Write-Utf8($path, $text) {
     [IO.File]::WriteAllText($path, $text, (New-Object Text.UTF8Encoding $false))
 }
 
-# id, crate folder, built exe. Preview is not here: its window can only be fed
-# by another app, and none does yet.
+# id, crate folder, built exe.
 $apps = @(
+    @("archive", "apps/archive", "archive"),
     @("calculator", "apps/calculator", "calculator"),
     @("calendar", "apps/calendar", "calendar"),
     @("clipboard", "apps/clipboard", "clipboard"),
@@ -41,8 +41,12 @@ $apps = @(
     @("media", "apps/media", "media"),
     @("notepad", "apps/notepad", "notepad"),
     @("notes", "apps/notes", "notes"),
+    @("preview", "apps/preview", "preview"),
+    @("recovery", "apps/recovery", "recovery"),
     @("screenshot", "apps/screenshot", "screenshot"),
     @("search", "apps/search", "lyfe-search"),
+    @("settings", "apps/settings/app", "settings"),
+    @("packages", "apps/packages/app", "packages"),
     @("sketch", "apps/sketch", "sketch"),
     @("storage", "apps/storage", "storage-prototype")
 )
@@ -67,10 +71,13 @@ $components = @('{"id":"setup","name":"Setup","exe":"bin/setup.exe"}')
 foreach ($app in $apps) {
     $id, $crate, $exe = $app
     Write-Host "Building $id"
-    Invoke-Cargo build --locked --release --manifest-path (Join-Path $repo "$crate/Cargo.toml")
+    # Preview's window is optional in its crate, and it reads files in a second, sandboxed program.
+    $features = if ($id -eq "preview") { @("--features", "ui") } else { @() }
+    Invoke-Cargo build --locked --release --manifest-path (Join-Path $repo "$crate/Cargo.toml") @features
     $dir = Join-Path $payloads "$id/$id"
     New-Item -ItemType Directory -Force $dir | Out-Null
     Copy-Item (Join-Path $release "$exe.exe") (Join-Path $dir "$id.exe")
+    if ($id -eq "preview") { Copy-Item (Join-Path $release "preview-worker.exe") $dir }
     $components += Get-Content -Raw (Join-Path $repo "$crate/setup-component.json")
 }
 

@@ -21,6 +21,8 @@ Click a day, or Tab to it and press Enter/Space, to show only that day's details
 calendar today
 calendar week 2026-01-12
 calendar month 2026-01
+dentist Tuesday 3pm
+Mum's birthday 3 May every year
 event add 2026-01-15T10:00 2026-01-15T11:00 UTC Planning
 event repeat <uid> WEEKLY 2
 event reminder <uid> 15
@@ -29,7 +31,11 @@ calendar import <path.ics>
 tick
 ```
 
-Each event remains one plain UTF-8 `.ics` file in `%APPDATA%\LyfeOS\Daily\calendar\events`; receipts remain in `calendar-reminders.json`. Local times require an IANA zone, floating/all-day/custom-zone events are rejected, ambiguous fall-back times choose the earlier instant, and nonexistent spring-forward times are errors.
+Each event remains one plain UTF-8 `.ics` file in `%APPDATA%\LyfeOS\Daily\calendar\events`; receipts remain in `calendar-reminders.json`. Local times require an IANA zone, floating and custom-zone events are rejected, ambiguous fall-back times choose the earlier instant, and nonexistent spring-forward times are errors.
+
+Anything that is not a command is an event to add. It understands English and French day and month names, `tomorrow`, `3 May`, `14/07` (day first), `2026-07-14`, `3pm`, `15:00`, `14h30`, `3-5pm`, `for 2 hours` and `every day|week|month|year|Monday`. A time without an end lasts one hour; a day without a time is an all-day event. The reply shows the date it understood.
+
+All-day events are dates without a time zone, so a birthday stays on its date when you travel. Import skips what Calendar does not show (attendees, links, colours) and keeps one reminder per event. It still refuses a file with exceptions to a repeat or a repeat rule it cannot follow, instead of showing wrong days. A calendar holds up to 1,024 events.
 
 Reminders due in the next 30 days (at most 64) are handed to Windows, so they show with Calendar closed; repeating events further out are topped up each time Calendar runs. While it is open, Calendar checks once per minute and shows them itself. Windows drops a reminder if the PC is off at that time. Failed deliveries remain pending, and a crash between toast acceptance and receipt saving can duplicate a reminder.
 

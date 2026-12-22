@@ -950,3 +950,72 @@ fn reset_to_default_keeps_privilege_and_protection_rules() {
     ));
     assert_untouched(protected.backend());
 }
+
+#[test]
+fn one_change_can_be_undone_but_never_over_a_newer_one() {
+    let mut registry = Registry::new();
+    for key in ["app.first", "app.second"] {
+        registry
+            .register(
+                SettingSchema::new(
+                    key,
+                    SettingValue::Integer(0),
+                    SettingRule::Integer {
+                        min: None,
+                        max: None,
+                    },
+                )
+                .unwrap(),
+            )
+            .unwrap();
+    }
+    let mut store = SettingsStore::open(
+        registry,
+        FakeBackend::new(BackendKind::AppPreferences),
+        MemoryPersistence::new(),
+    )
+    .unwrap();
+    let mut set = |key: &str, value: i64| {
+        store
+            .set(key, value.into(), Consent::NotGranted)
+            .unwrap()
+            .change_id
+            .unwrap()
+    };
+    let (first, second, newer) = (
+        set("app.first", 1),
+        set("app.second", 1),
+        set("app.second", 2),
+    );
+    assert!(matches!(
+        store.undo(second, Consent::NotGranted),
+        Err(SettingsError::NewerChange(_))
+    ));
+    store.undo(first, Consent::NotGranted).unwrap();
+    assert_eq!(store.get("app.first").unwrap(), SettingValue::Integer(0));
+    assert_eq!(store.get("app.second").unwrap(), SettingValue::Integer(2));
+    store.undo(newer, Consent::NotGranted).unwrap();
+    store.undo(second, Consent::NotGranted).unwrap();
+    assert!(store.undo(second, Consent::NotGranted).is_err());
+    assert_eq!(store.open_changes().count(), 0);
+}
+
+#[test]
+fn a_change_made_by_another_app_is_noticed_once_and_can_be_undone() {
+    let mut registry = Registry::new();
+    registry
+        .register(
+            SettingSchema::new("app.sound", SettingValue::Bool(true), SettingRule::Boolean)
+                .unwrap(),
+        )
+        .unwrap();
+    let backend = FakeBackend::new(BackendKind::AppPreferences)
+        .with_value("app.sound", SettingValue::Bool(false));
+    let mut store = SettingsStore::open(registry, backend, MemoryPersistence::new()).unwrap();
+    assert_eq!(store.record_outside_changes().unwrap(), 1);
+    assert_eq!(store.record_outside_changes().unwrap(), 0);
+    let id = store.open_changes().next().unwrap().id;
+    store.undo(id, Consent::NotGranted).unwrap();
+    assert_eq!(store.get("app.sound").unwrap(), SettingValue::Bool(true));
+    assert_eq!(store.record_outside_changes().unwrap(), 0);
+}

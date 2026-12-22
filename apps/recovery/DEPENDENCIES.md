@@ -2,7 +2,7 @@
 
 Generated 2026-12-20 from `cargo metadata --locked --format-version 1` (all targets, normal and dev dependencies). `Cargo.lock` is the exact package SBOM. Licence fields and direct manifests were reviewed, not every line of transitive source.
 
-Direct dependencies: `serde`, `serde_json`, `sha2` (always); `settings` and `updater-core` (in-repo path crates, features `settings` and `updater`, both on by default); `ed25519-dalek` and `semver` (feature `updater`). Dev only: `tempfile`, `rand_core`, `hex`.
+Direct dependencies: `serde`, `serde_json`, `sha2` (always); `settings` and `updater-core` (in-repo path crates, features `settings` and `updater`, both on by default); `ed25519-dalek` and `semver` (feature `updater`). On Windows, for the window: `design-tokens` (in-repo) and `windows-sys` 0.61.2 (MIT OR Apache-2.0). Dev only: `tempfile`, `rand_core`, `hex`.
 
 No GPL, LGPL-only or AGPL code. `r-efi` is offered under MIT OR Apache-2.0 OR LGPL-2.1-or-later and is used under MIT/Apache-2.0; it is only pulled in for UEFI targets through `getrandom` (a dev dependency). `updater-core` is the in-repo Updater crate and declares no licence field yet. Upstream licences and notices must be kept when redistributing these packages.
 

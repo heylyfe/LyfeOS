@@ -26,9 +26,12 @@ fn evaluate_cli(args: &[String]) -> Result<(), String> {
         print_help();
         return Ok(());
     }
+    let mut degrees = true;
     let (mode, base, expression) = match args.first().map(String::as_str) {
         Some("sci" | "scientific" | "--scientific") => {
-            (SessionMode::Scientific, Base::Hex, args[1..].join(" "))
+            degrees = args.get(1).map(String::as_str) != Some("--radians");
+            let start = if degrees { 1 } else { 2 };
+            (SessionMode::Scientific, Base::Hex, args[start..].join(" "))
         }
         Some("prog" | "programmer" | "--programmer") => {
             let mut base = Base::Hex;
@@ -48,6 +51,7 @@ fn evaluate_cli(args: &[String]) -> Result<(), String> {
     }
     let mut session = CalculatorSession::default();
     session.set_mode(mode);
+    session.set_degrees(degrees);
     session.set_base(base);
     session
         .push(&expression)
@@ -57,14 +61,14 @@ fn evaluate_cli(args: &[String]) -> Result<(), String> {
 }
 
 fn print_help() {
-    println!("calculator [calc|sci] <expression>");
+    println!("calculator [calc|sci [--radians]] <expression>");
     println!("calculator prog [--base hex|dec|oct|bin] <expression>");
     println!("calculator convert <category> <value> <from> <to>");
     println!("Standard: digits, decimal, + - * / % and parentheses.");
-    println!("Scientific: sqrt(), sin(), cos(), tan(), ln(), exp(), pi, e and ^; radians.");
+    println!("Scientific: sqrt(), sin(), cos(), tan(), ln(), exp(), pi, e and ^; degrees unless --radians.");
     println!("Programmer: unsigned u64, 0x/0b/0o literals, & | ^ ~ << >> and checked arithmetic.");
     println!("Conversions: length, mass, temperature, time, data, speed and volume.");
-    println!("Percent is postfix division by 100. Offline only; no telemetry or currency rates.");
+    println!("200 + 10% is 220; 10% alone is 0.1. Offline only; no telemetry or currency rates.");
 }
 
 #[cfg(windows)]

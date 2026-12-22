@@ -56,7 +56,7 @@ fn raw_entry<R: Read>(entry: &tar::Entry<'_, R>) -> Result<RawEntry, ArchiveErro
     })
 }
 
-fn plan<R: Read>(
+fn plan_reader<R: Read>(
     reader: R,
     format: &'static str,
     options: &ExtractionOptions,
@@ -100,12 +100,25 @@ fn extract_with_reader<R: Read>(
     Ok(())
 }
 
+pub(crate) fn plan(
+    path: &Path,
+    gzip: bool,
+    options: &ExtractionOptions,
+) -> Result<Vec<PlannedEntry>, ArchiveError> {
+    let file = File::open(path)?;
+    if gzip {
+        plan_reader(GzDecoder::new(file), FORMAT_TAR_GZ, options)
+    } else {
+        plan_reader(file, FORMAT_TAR, options)
+    }
+}
+
 pub(crate) fn extract_tar(
     path: &Path,
     options: &ExtractionOptions,
     extractor: &mut Extractor<'_>,
 ) -> Result<(), ArchiveError> {
-    let plan = plan(File::open(path)?, FORMAT_TAR, options)?;
+    let plan = plan(path, false, options)?;
     extract_with_reader(File::open(path)?, FORMAT_TAR, &plan, extractor)
 }
 
@@ -114,7 +127,7 @@ pub(crate) fn extract_tar_gz(
     options: &ExtractionOptions,
     extractor: &mut Extractor<'_>,
 ) -> Result<(), ArchiveError> {
-    let plan = plan(GzDecoder::new(File::open(path)?), FORMAT_TAR_GZ, options)?;
+    let plan = plan(path, true, options)?;
     extract_with_reader(
         GzDecoder::new(File::open(path)?),
         FORMAT_TAR_GZ,

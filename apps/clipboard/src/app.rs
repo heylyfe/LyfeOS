@@ -11,12 +11,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use zeroize::Zeroizing;
 
 use crate::content::ClipboardContent;
-use crate::history::{History, HistoryConfig};
+use crate::history::{CaptureOutcome, History, HistoryConfig};
 use crate::pins::{PinDraft, PinError, PinStore, GENERAL_CATEGORY_ID};
 use crate::platform::{
-    platform_clipboard, platform_listener, system_reduced_motion, system_work_area,
-    ClipboardBackend, ClipboardError, ClipboardListener,
+    platform_clipboard, platform_listener, press_paste, system_reduced_motion, system_work_area,
+    wake_popup, ClipboardBackend, ClipboardError, ClipboardListener,
 };
+use crate::queue::PasteQueue;
 use crate::storage::{PinStorage, Storage, StorageError};
 use crate::theme::{DisplayMetrics, PopupThemePreference, ThemeKind, ThemeMapping};
 
@@ -96,17 +97,37 @@ pub fn run_popup(stores: PopupStores, show: bool) -> Result<(), Box<dyn Error>> 
             let hotkey_pressed = Arc::new(AtomicBool::new(show));
             let flag = Arc::clone(&hotkey_pressed);
             let context = creation.egui_ctx.clone();
+            let next_pressed = Arc::new(AtomicBool::new(false));
+            let next_flag = Arc::clone(&next_pressed);
+            let next_id = next_hotkey().id();
             GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
-                if event.state == HotKeyState::Pressed {
+                if event.id == next_id {
+                    // On release, so the key itself cannot mix with the Ctrl+V.
+                    if event.state == HotKeyState::Released {
+                        next_flag.store(true, Ordering::Release);
+                        context.request_repaint();
+                    }
+                } else if event.state == HotKeyState::Pressed {
                     flag.store(true, Ordering::Release);
                     context.request_repaint();
                 }
+                wake_popup();
             }));
-            Ok(Box::new(PopupApp::new(stores, manager, hotkey_pressed)))
+            Ok(Box::new(PopupApp::new(
+                stores,
+                manager,
+                hotkey_pressed,
+                next_pressed,
+            )))
         }),
     )
     .map_err(|error| std::io::Error::other(error.to_string()))?;
     Ok(())
+}
+
+/// Pastes the next queued item. Only taken while something is queued.
+fn next_hotkey() -> HotKey {
+    HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyB)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -133,6 +154,8 @@ struct EditState {
 enum UiAction {
     PastePin(u64),
     PasteHistory(u64),
+    Queue(Selection),
+    StopQueue,
     NewPin(u64),
     PinCurrent,
     EditPin(u64),
@@ -167,6 +190,11 @@ struct PopupApp {
     /// `None` when opened for one use.
     hotkey_manager: Option<GlobalHotKeyManager>,
     hotkey_pressed: Arc<AtomicBool>,
+    next_pressed: Arc<AtomicBool>,
+    queue: PasteQueue,
+    /// Holds the hotkey for the next item.
+    next_hotkey: Option<GlobalHotKeyManager>,
+    plain: bool,
     listener: Option<Box<dyn ClipboardListener>>,
     backend: Box<dyn ClipboardBackend>,
     visible: bool,
@@ -192,11 +220,16 @@ impl PopupApp {
         stores: PopupStores,
         hotkey_manager: Option<GlobalHotKeyManager>,
         hotkey_pressed: Arc<AtomicBool>,
+        next_pressed: Arc<AtomicBool>,
     ) -> Self {
         Self {
             stores,
             hotkey_manager,
             hotkey_pressed,
+            next_pressed,
+            queue: PasteQueue::default(),
+            next_hotkey: None,
+            plain: false,
             listener: None,
             backend: platform_clipboard(),
             visible: false,
@@ -267,16 +300,72 @@ impl PopupApp {
                 }
             }
             self.status = Some("Hidden: clipboard listening is stopped".to_string());
-            if self.hotkey_manager.is_none() {
-                self.exiting = true;
-                context.send_viewport_cmd(ViewportCommand::Close);
+            self.queue.collecting = false;
+            self.exit_if_finished(context);
+        }
+    }
+
+    /// Opened for one use, Clipboard stays until the queue is pasted.
+    fn exit_if_finished(&mut self, context: &Context) {
+        if self.hotkey_manager.is_none() && !self.visible && self.queue.is_empty() {
+            self.exiting = true;
+            context.send_viewport_cmd(ViewportCommand::Close);
+            // Closing takes one more update, and the window is hidden by then.
+            wake_popup();
+        }
+    }
+
+    /// Takes or gives back the hotkey, to match the queue.
+    fn sync_next_hotkey(&mut self) {
+        if self.queue.is_empty() {
+            self.next_hotkey = None;
+        } else if self.next_hotkey.is_none() {
+            let manager = GlobalHotKeyManager::new().and_then(|manager| {
+                manager.register(next_hotkey())?;
+                Ok(manager)
+            });
+            match manager {
+                Ok(manager) => self.next_hotkey = Some(manager),
+                Err(_) => {
+                    self.queue.clear();
+                    self.status = Some(
+                        "Ctrl+Alt+B is used by another app or Clipboard window, so pasting in order is off"
+                            .to_string(),
+                    );
+                }
             }
         }
+    }
+
+    fn paste_next(&mut self, context: &Context) {
+        let Some(next) = self.queue.next().cloned() else {
+            return;
+        };
+        if self.visible && context.input(|input| input.focused) {
+            self.status = Some("Click where the text should go, then press Ctrl+Alt+B".into());
+            return;
+        }
+        let next = if self.plain { next.plain() } else { next };
+        if let Err(error) = self.backend.write(&next) {
+            self.status = Some(error.to_string());
+            return;
+        }
+        self.queue.done();
+        self.status = Some(if !press_paste() {
+            "Press Ctrl+V: Windows did not let Clipboard do it".to_string()
+        } else if self.queue.is_empty() {
+            "Pasted the last item".to_string()
+        } else {
+            format!("Pasted, {} left", self.queue.len())
+        });
+        self.sync_next_hotkey();
+        self.exit_if_finished(context);
     }
 
     fn capture_current(&mut self) {
         match self.backend.read() {
             Ok(Some(snapshot)) => {
+                let copied = snapshot.content.clone();
                 let result = self.stores.history.capture_content(
                     snapshot.content,
                     snapshot.source_app.as_deref(),
@@ -284,6 +373,10 @@ impl PopupApp {
                 );
                 match result {
                     Ok(outcome) => {
+                        // What history refuses, such as a password, is not queued either.
+                        if !matches!(outcome, CaptureOutcome::Excluded(_)) {
+                            self.queue.collect(&copied);
+                        }
                         if let Err(error) = self.stores.save_history() {
                             self.status = Some(error.to_string());
                         } else {
@@ -320,10 +413,25 @@ impl PopupApp {
     }
 
     fn paste(&mut self, content: ClipboardContent) {
+        self.paste_as(content, self.plain);
+    }
+
+    fn paste_as(&mut self, content: ClipboardContent, plain: bool) {
+        let content = if plain { content.plain() } else { content };
         let kind = content.kind();
         match self.backend.write(&content) {
-            Ok(()) => self.status = Some(format!("Pasted {kind}")),
+            Ok(()) => self.status = Some(format!("Copied {kind}. Press Ctrl+V where it should go")),
             Err(error) => self.status = Some(error.to_string()),
+        }
+    }
+
+    fn content(&self, selection: Selection) -> Option<ClipboardContent> {
+        match selection {
+            Selection::Pin(id) => self.stores.pins.pin(id).map(|pin| pin.content.clone()),
+            Selection::History(id) => {
+                let entry = self.stores.history.entry(id);
+                entry.map(|entry| entry.content.clone())
+            }
         }
     }
 
@@ -362,7 +470,7 @@ impl PopupApp {
         if !self.visible || self.editing.is_some() {
             return;
         }
-        let (escape, enter, up, down, number, unmodified) = context.input(|input| {
+        let (escape, enter, up, down, number, shift, unmodified) = context.input(|input| {
             let mut escape = false;
             let mut enter = false;
             let mut up = false;
@@ -394,7 +502,15 @@ impl PopupApp {
                     }
                 }
             }
-            (escape, enter, up, down, number, input.modifiers.is_none())
+            (
+                escape,
+                enter,
+                up,
+                down,
+                number,
+                input.modifiers.shift,
+                input.modifiers.is_none(),
+            )
         });
         if escape {
             self.set_visible(context, false);
@@ -406,7 +522,11 @@ impl PopupApp {
         if down {
             self.move_selection(1);
         }
-        if enter {
+        if enter && shift {
+            if let Some(content) = self.selected.and_then(|selected| self.content(selected)) {
+                self.paste_as(content, true);
+            }
+        } else if enter {
             self.paste_selection();
         }
         if unmodified && !self.search_focused {
@@ -595,6 +715,16 @@ impl PopupApp {
         match action {
             UiAction::PastePin(id) => self.paste_pin(id),
             UiAction::PasteHistory(id) => self.paste_history(id),
+            UiAction::Queue(selection) => {
+                if let Some(content) = self.content(selection) {
+                    self.queue.add(content);
+                    self.sync_next_hotkey();
+                }
+            }
+            UiAction::StopQueue => {
+                self.queue.clear();
+                self.sync_next_hotkey();
+            }
             UiAction::NewPin(id) => self.open_new_pin(id),
             UiAction::PinCurrent => self.open_current_pin(),
             UiAction::EditPin(id) => self.open_edit_pin(id),
@@ -764,6 +894,9 @@ impl App for PopupApp {
             context.send_viewport_cmd(ViewportCommand::CancelClose);
             self.set_visible(context, false);
         }
+        if self.next_pressed.swap(false, Ordering::AcqRel) {
+            self.paste_next(context);
+        }
         self.handle_keys(context);
         if self.visible {
             if self
@@ -773,6 +906,7 @@ impl App for PopupApp {
                 .unwrap_or(false)
             {
                 self.capture_current();
+                self.sync_next_hotkey();
             }
             context.request_repaint_after(Duration::from_millis(100));
         } else {
@@ -832,7 +966,22 @@ impl App for PopupApp {
             if search.changed() {
                 self.selected = None;
             }
-            ui.label("Tab to results, then press 1–9 to paste a visible pin. Enter pastes the selection.");
+            ui.label("Tab to results, then press 1–9 to paste a visible pin. Enter pastes the selection, Shift+Enter as plain text.");
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut self.plain, "Paste as plain text");
+                ui.checkbox(&mut self.queue.collecting, "Collect what I copy")
+                    .on_hover_text("Keep this window open and copy several things. Then paste them in order.");
+                if let Some(next) = self.queue.next() {
+                    ui.label(format!(
+                        "{} to paste in order. Ctrl+Alt+B pastes the next: {}",
+                        self.queue.len(),
+                        next.summary(40)
+                    ));
+                    if ui.button("Stop").clicked() {
+                        actions.push(UiAction::StopQueue);
+                    }
+                }
+            });
             if let Some(status) = &self.status {
                 ui.label(status);
             }
@@ -903,6 +1052,9 @@ impl App for PopupApp {
                         if ui.button("Paste").clicked() {
                             actions.push(UiAction::PastePin(row.id));
                         }
+                        if ui.button("Queue").clicked() {
+                            actions.push(UiAction::Queue(selection));
+                        }
                         if ui.button("Edit").clicked() {
                             actions.push(UiAction::EditPin(row.id));
                         }
@@ -934,6 +1086,9 @@ impl App for PopupApp {
                         }
                         if ui.button("Paste").clicked() {
                             actions.push(UiAction::PasteHistory(row.id));
+                        }
+                        if ui.button("Queue").clicked() {
+                            actions.push(UiAction::Queue(selection));
                         }
                         if ui.button("Pin").clicked() {
                             actions.push(UiAction::NewPin(row.id));

@@ -25,8 +25,29 @@ fn main() -> ExitCode {
     }
 }
 
+/// Anything that is not a command is an event to add: `dentist Tuesday 3pm`.
+fn interpret(line: &str) -> Result<Command, String> {
+    let line = line.trim();
+    let mut words = line.split_whitespace();
+    let first = words.next().unwrap_or_default().to_ascii_lowercase();
+    let second = words.next().unwrap_or_default();
+    let is_command = match first.as_str() {
+        "" => true,
+        "help" | "tick" => second.is_empty(),
+        "event" => ["", "add", "new", "repeat", "reminder"].contains(&second),
+        "calendar" => ["", "today", "week", "month", "import", "export"].contains(&second),
+        _ => false,
+    };
+    if is_command {
+        return parse_command(line).map_err(|error| error.to_string());
+    }
+    Ok(Command::EventNew {
+        text: line.to_owned(),
+    })
+}
+
 fn run_command(line: &str) -> Result<(), String> {
-    let command = parse_command(line).map_err(|error| error.to_string())?;
+    let command = interpret(line)?;
     let mut app = system_app().map_err(|error| error.to_string())?;
     let response = execute(&mut app, command, daily_core::time::system_now())?;
     for line in response.lines {
@@ -64,6 +85,7 @@ fn execute(
             | Command::CalendarImport(_)
             | Command::CalendarExport(_)
             | Command::EventAdd { .. }
+            | Command::EventNew { .. }
             | Command::EventRepeat { .. }
             | Command::EventReminder { .. }
     );
@@ -77,6 +99,7 @@ fn execute(
 fn help_lines() -> Vec<String> {
     [
         "calendar today | calendar week <YYYY-MM-DD> | calendar month <YYYY-MM>",
+        "dentist Tuesday 3pm | Mum's birthday 3 May every year (no time means all day)",
         "event add <start> <end> <IANA-zone> <summary>",
         "event repeat <uid> <DAILY|WEEKLY|MONTHLY|YEARLY> <interval>",
         "event reminder <uid> <minutes; 0 disables>",
@@ -105,4 +128,29 @@ fn launch() -> Result<(), String> {
     print_help();
     println!("The Calendar window is Windows-only; commands and fake-backed tests work on this platform.");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_event_may_start_with_the_name_of_a_command() {
+        for line in [
+            "event planning Friday",
+            "Help Sam move Friday",
+            "dentist 3pm",
+        ] {
+            assert!(
+                matches!(interpret(line), Ok(Command::EventNew { text }) if text == line),
+                "{line}"
+            );
+        }
+        assert!(matches!(
+            interpret("calendar today"),
+            Ok(Command::CalendarToday)
+        ));
+        assert!(matches!(interpret("help"), Ok(Command::Help)));
+        assert!(interpret("event add nonsense").is_err());
+    }
 }

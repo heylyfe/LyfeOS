@@ -1,6 +1,18 @@
 # Packages
 
-Rust core slices for the Packages app, following the draft specification in `heylyfe/LyfeOS` PR #21 and the performance evidence in [the research document](../../docs/packages/RESEARCH.md). The crate is standalone under `apps/packages` and uses only the Rust standard library. Its licence is MIT OR Apache-2.0; licence texts are included beside this README.
+Rust core slices for the Packages app, following the draft specification in `heylyfe/LyfeOS` PR #21 and the performance evidence in [the research document](../../docs/packages/RESEARCH.md). The core crate is standalone under `apps/packages` and uses only the Rust standard library. Its licence is MIT OR Apache-2.0; licence texts are included beside this README.
+
+## The window: a my PC file
+
+`apps/packages/app` builds `packages.exe`. It needs WinGet (App Installer) and does three things:
+
+1. **Save this PC** writes one `.json` file with the apps WinGet can reinstall, plus the names of the apps it found but cannot match. Those need reinstalling by hand.
+2. **Open a saved file** (or drop it on the window) shows, for each app in it, whether it is missing, needs reinstalling by hand, or is already on this PC.
+3. **Install missing** asks once, then runs `winget import` in WinGet's own window for the missing apps only. Questions about licence terms stay there; nothing is accepted ahead. Afterwards the list is read again, so it shows what really got installed.
+
+The file is a normal WinGet export (`winget import` reads it too) with one extra key, `LyfeOS.ReinstallByHand`. Versions are not saved, so a fresh PC gets the newest ones. Only names, versions, channel and scope are handed to WinGet: installer arguments in a file are ignored. If the Store's terms were never accepted in WinGet, Store apps are listed as by hand.
+
+The app crate uses `serde_json` (MIT OR Apache-2.0); the core below stays on the standard library. Tried in Wine with a stand-in for WinGet, never with the real one and never on Windows.
 
 ## Safety boundary
 
@@ -53,6 +65,7 @@ Run from the repository root:
 
 ```sh
 CARGO_TARGET_DIR=/tmp/lyfeos-packages-target cargo test --manifest-path apps/packages/Cargo.toml
+CARGO_TARGET_DIR=/tmp/lyfeos-packages-target cargo test --manifest-path apps/packages/app/Cargo.toml
 CARGO_TARGET_DIR=/tmp/lyfeos-packages-target cargo clippy --manifest-path apps/packages/Cargo.toml --all-targets -- -D warnings
 CARGO_TARGET_DIR=/tmp/lyfeos-packages-target cargo check --manifest-path apps/packages/Cargo.toml --target x86_64-pc-windows-msvc --all-targets
 cargo fmt --manifest-path apps/packages/Cargo.toml -- --check

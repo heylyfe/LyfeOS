@@ -1,0 +1,31 @@
+[package]
+name = "settings-app"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+publish = false
+description = "One search box over LyfeOS settings and Windows settings pages, with undo"
+
+[workspace]
+
+[lib]
+name = "settings_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "settings"
+path = "src/main.rs"
+
+[dependencies]
+notifications-core = { path = "../../notifications" }
+settings = { path = ".." }
+
+[target.'cfg(windows)'.dependencies]
+design-tokens = { path = "../../../crates/design-tokens", features = ["win32"] }
+
+[dev-dependencies]
+tempfile = "3.23"
+
+[lints.rust]
+unsafe_code = "forbid"

@@ -46,7 +46,7 @@ Create a local folder containing owner-approved PNG, JPEG, WebP, GIF, and BMP fi
 4. Zoom or pan so only part of the image is visible, then choose **Image > Crop to visible view**. Expected: the visible rectangle is cropped in memory and the original hash is unchanged. Try the command with the whole image visible; expected: an instruction to zoom/pan rather than a false crop.
 5. Try 50%, 200%, and 1920 px wide resize presets. Repeat at least one preset after a quarter-turn. Expected: proportional displayed dimensions and pixels, bounded errors for impossible sizes, and no source write.
 6. Choose **Save as new PNG** and first select the original path, then an existing different file. Expected: both are rejected and their hashes are unchanged. Select a new filename. Expected: a valid PNG with the edited orientation/dimensions; the original is unchanged.
-7. Open a GIF with multiple frames. Expected: first frame only. Press I on JPEG/PNG/WebP items with and without EXIF. Expected: bounded readable fields, orientation applied to pixels, original orientation still shown, and a clear no-metadata message.
+7. Open a GIF with multiple frames. Expected: it plays without flicker, Space pauses, Ctrl+Left/Right steps, and L, L repeats a section. On a video, Ctrl+Right shows the next frame; Ctrl+Left may move 1/30 s instead, depending on the codec. Press I on JPEG/PNG/WebP items with and without EXIF. Expected: bounded readable fields, orientation applied to pixels, original orientation still shown, and a clear no-metadata message.
 8. Rotate an image with transparency and press Ctrl+C. Paste into Paint and another owner-approved bitmap target. Expected: correct rotated dimensions, orientation, and acceptable colors.
 9. Choose **Save a new PNG and open in Sketch** with Sketch installed through the owner-approved Setup launcher. Expected: a new PNG is created and the fixed `%LOCALAPPDATA%\Programs\LyfeOS\sketch\launch.exe` receives that path; the edited image opens in Sketch.
 10. Repeat with the Sketch launcher absent or renamed only in a disposable test installation. Expected: a clear missing-launcher error and no fallback to Photos, Paint, a browser, or another default app. Do not rename an arbitrary executable to make the test pass.
@@ -90,7 +90,7 @@ Actual file preference, cue times, delay direction, size, persistence, malformed
 2. Choose **Playlist > Add to playlist** and select an item from a second folder. Expected: current item unchanged and count increases. Add two queue items. Expected: FIFO count increases without changing current media.
 3. Press Right. Expected: queued items play in FIFO order and count decreases only after successful load. Queue an invalid item. Expected: current item and queue remain unchanged after the error.
 4. Press S and T. Expected: shuffle preserves current media and restores order when disabled; repeat cycles all → one → off with the documented boundary behavior. Clear the queue.
-5. Press F5 on a mixed folder. Expected: one image every five seconds, audio/video skipped, no perpetual GIF animation. Minimize and restore; expected: no burst of cached advances. Start on audio; expected: a clear `slideshow needs a current image` error.
+5. Press F5 on a mixed folder. Expected: one image every five seconds, audio/video skipped, GIFs play while shown. Minimize and restore; expected: no burst of cached advances. Start on audio; expected: a clear `slideshow needs a current image` error.
 6. Enable slideshow with repeat off and reach the last image. Expected: slideshow stops at the boundary rather than repeating errors.
 
 Actual order, queue counts, failures, repeat/shuffle, and slideshow behavior: ______.
@@ -136,7 +136,7 @@ Actual paths, errors, and observed activity: ______.
 4. Select library rows with keyboard focus. Expected: one rose shiori per selected row, accent text and hairline in addition to color, and a visible 2 px focus ring at 96 DPI. The ribbon never covers label/detail text; it moves the label or is omitted when space is insufficient.
 5. Switch Windows Settings > Personalization > Colors between Light and Dark app modes. Expected: Media follows the per-user preference, remains readable, and defaults to light if unavailable.
 6. Enable Windows high contrast. Expected: high contrast takes precedence, with readable status/search/rows/subtitles and visible focus. Change the setting while Media runs and confirm refresh.
-7. Enable/disable Windows animation settings. Expected: no Media animation either way; GIF remains first-frame only and slideshow changes only at its explicit interval.
+7. Enable/disable Windows animation settings. Expected: with animations off a GIF opens paused; slideshow changes only at its explicit interval.
 8. Check text and focus at 200% text scaling if supported. Record clipping and unreadable custom-drawn instructions.
 
 Actual Narrator version, navigation, announcements, shiori/focus, contrast, and gaps: ______.

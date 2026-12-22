@@ -19,7 +19,7 @@ Expected: one Calculator window and its original generated icon, no admin/networ
 2. Select `C`, then `0`, `.`, `1`, `+`, `0`, `.`, `2`, `=`. Expected: `0.3`.
 3. Test `(`, `)`, `+/-`, Back, and `%`. Expected: parentheses group correctly, sign toggles, Back removes one character, `50%` gives `0.5`, and `200+10%` gives `200.1`.
 4. Evaluate `7`, choose M+, clear, evaluate `2`, choose M-, then MR. Expected: memory is `5` and MR inserts `5`. Restart Calculator; expected: memory and history are empty because they are session-only.
-5. Type `sqrt(9)` with the keyboard and press F2 to select Scientific mode, then Enter. Expected: `3`. Test the sin/cos/tan/sqrt/^/pi/e/ln/exp/abs keys and direct keyboard function entry.
+5. Type `sqrt(9)` with the keyboard and press F2 to select Scientific mode, then Enter. Expected: `3`. Type `200+10%`: `220`. `sin(30)` is `0.5` with **Deg** showing; press it for **Rad**. Test the sin/cos/tan/sqrt/^/pi/e/ln/exp/abs keys and direct keyboard function entry.
 6. Use only the keyboard: digits, operators, decimal, parentheses, Enter/`=`, Backspace, Esc/Delete, and F2. Expected: every input reaches the same expression as the buttons.
 7. Type `convert length 12 in ft` and press Enter. Expected: `1` and a conversion history row. Confirm `convert currency 1 USD EUR` shows an error and performs no network request.
 8. Tab to History and move with arrow keys. Expected: selection recalls that expression without losing keyboard navigation. Tab through every key; expected: a visible 2 px focus ring and no keyboard trap.

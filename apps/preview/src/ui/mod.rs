@@ -1,3 +1,4 @@
+mod find;
 mod tokens;
 mod view;
 
@@ -11,6 +12,7 @@ use eframe::egui;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
+use find::Find;
 use tokens::{apply_theme, ThemeColors, TokenSet};
 pub use tokens::{ResolvedTheme, ThemeChoice, CANONICAL_TOKENS, TOKEN_SHA256, TOKEN_SOURCE_COMMIT};
 use view::{UiPreview, ViewAction};
@@ -35,10 +37,15 @@ pub struct PreviewApp {
     current_file: Option<FileIdentity>,
     preview: Option<UiPreview>,
     page: usize,
+    /// Matches stay empty while the find bar is closed.
+    find: Find,
+    finding: bool,
     loading: Option<LoadState>,
     pending: Option<PendingRequest>,
     status: Option<String>,
     close_sent: bool,
+    /// The file did not come from Explorer, so it has no neighbours to ask for.
+    alone: bool,
 }
 
 struct LoadState {
@@ -95,10 +102,13 @@ impl PreviewApp {
             current_file: None,
             preview: None,
             page: 0,
+            find: Find::default(),
+            finding: false,
             loading: None,
             pending: None,
             status: None,
             close_sent: false,
+            alone: false,
         })
     }
 
@@ -129,9 +139,29 @@ impl PreviewApp {
         while let Ok(outcome) = self.render_receiver.try_recv() {
             self.apply_render_outcome(ctx, outcome);
         }
+        let dropped = ctx.input(|input| {
+            let files = &input.raw.dropped_files;
+            files.first().and_then(|file| file.path.clone())
+        });
+        if let Some(path) = dropped {
+            self.open_path(ctx, &path);
+        }
         if ctx.input(|input| input.viewport().close_requested()) && !self.close_sent {
             let generation = self.active_generation();
             self.close(ctx, generation, true);
+        }
+    }
+
+    /// Shows a file without Explorer: from the command line or dropped here.
+    pub fn open_path(&mut self, ctx: &egui::Context, path: &Path) {
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        match FileIdentity::capture(path) {
+            Ok(file) => {
+                let generation = self.fresh_generation();
+                self.start_file_load(ctx, file, generation);
+                self.alone = true;
+            }
+            Err(error) => self.status = Some(status_for_error(&error)),
         }
     }
 
@@ -190,6 +220,7 @@ impl PreviewApp {
             return;
         }
         self.last_explorer_request_id = request_id;
+        self.alone = false;
         match envelope.request {
             ExplorerRequest::Open { file, .. } => {
                 if self.pending_matches(generation, PendingKind::Open)
@@ -349,6 +380,7 @@ impl PreviewApp {
                     self.page = outcome.page;
                     self.preview = Some(preview);
                     self.status = None;
+                    self.search();
                 }
                 Err(error) => {
                     self.preview = None;
@@ -364,6 +396,18 @@ impl PreviewApp {
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
         if self.close_sent || !ctx.input(|input| input.viewport().visible().unwrap_or(true)) {
+            return;
+        }
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+            self.finding = true;
+            self.find.focus = true;
+            self.search();
+        }
+        // Everything typed in the find field belongs to it.
+        if self.finding && ctx.memory(|memory| memory.has_focus(Find::field())) {
+            if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                self.close_find(ctx);
+            }
             return;
         }
         let mut actions = Vec::new();
@@ -402,6 +446,7 @@ impl PreviewApp {
         });
         for action in actions {
             match action {
+                KeyAction::Close if self.finding && self.has_text() => self.close_find(ctx),
                 KeyAction::Close => {
                     let generation = self.active_generation();
                     self.close(ctx, generation, true);
@@ -442,7 +487,7 @@ impl PreviewApp {
     }
 
     fn request_file_navigation(&mut self, direction: NavigationDirection) {
-        if self.pending.is_some() || self.current_file.is_none() {
+        if self.pending.is_some() || self.current_file.is_none() || self.alone {
             return;
         }
         self.cancel_load();
@@ -486,6 +531,69 @@ impl PreviewApp {
         }
     }
 
+    fn search(&mut self) {
+        if !self.finding {
+            return;
+        }
+        let texts = self.preview.as_ref().map(UiPreview::texts);
+        self.find
+            .search(texts.unwrap_or_default().into_iter(), self.page);
+        self.page = self.find.page().unwrap_or(self.page);
+    }
+
+    /// Without text there is no find bar to close or fill in.
+    fn has_text(&self) -> bool {
+        let texts = self.preview.as_ref().map(UiPreview::texts);
+        !texts.unwrap_or_default().is_empty()
+    }
+
+    fn close_find(&mut self, ctx: &egui::Context) {
+        self.finding = false;
+        self.find.matches.clear();
+        ctx.memory_mut(|memory| memory.surrender_focus(Find::field()));
+    }
+
+    fn draw_find(&mut self, ui: &mut egui::Ui) {
+        let mut step = None;
+        ui.horizontal(|ui| {
+            let label = ui.label("Find");
+            let field = egui::TextEdit::singleline(&mut self.find.query)
+                .id(Find::field())
+                .desired_width(200.0);
+            let field = ui.add(field).labelled_by(label.id);
+            if std::mem::take(&mut self.find.focus) {
+                field.request_focus();
+            }
+            if field.changed() {
+                self.search();
+            }
+            if field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                step = Some(ui.input(|input| input.modifiers.shift));
+                field.request_focus();
+            }
+            let any = !self.find.matches.is_empty();
+            let mut button = |label| ui.add_enabled(any, egui::Button::new(label)).clicked();
+            if button("Previous match") {
+                step = Some(true);
+            }
+            if button("Next match") {
+                step = Some(false);
+            }
+            ui.label(self.find.summary());
+        });
+        if let Some(page) = step.and_then(|back| self.find.step(back)) {
+            self.page = page;
+        }
+    }
+
+    /// The text of the page or sheet that is showing.
+    fn page_text(&self) -> String {
+        let texts = self.preview.as_ref().map(UiPreview::texts);
+        let texts = texts.unwrap_or_default().into_iter();
+        let here = texts.filter(|(page, ..)| *page == self.page);
+        here.map(|(.., text)| text).collect()
+    }
+
     fn adjust_zoom(&mut self, amount: f32) {
         if let Some(preview) = &mut self.preview {
             preview.adjust_zoom(amount);
@@ -500,6 +608,7 @@ impl PreviewApp {
 
     fn handle_view_action(&mut self, ctx: &egui::Context, action: ViewAction) {
         match action {
+            ViewAction::Page(page) => self.page = page,
             ViewAction::PagePrevious => self.request_page(-1, ctx),
             ViewAction::PageNext => self.request_page(1, ctx),
             ViewAction::ZoomIn => self.adjust_zoom(0.25),
@@ -524,9 +633,11 @@ impl PreviewApp {
         let loading = self.loading.is_some();
         let pending = self.pending.is_some();
         let can_open = self.current_file.is_none() && !pending && !loading;
-        let can_navigate = self.current_file.is_some() && !pending;
+        let can_navigate = self.current_file.is_some() && !pending && !self.alone;
         let can_handoff = self.current_file.is_some() && !pending && !loading;
         let mut view_actions = Vec::new();
+        let has_text = self.has_text();
+        let mut copy = false;
 
         egui::CentralPanel::default()
             .frame(
@@ -579,16 +690,29 @@ impl PreviewApp {
                         file_navigation = Some(NavigationDirection::Next);
                     }
                 });
-                ui.add_enabled_ui(can_handoff, |ui| {
-                    ui.menu_button("Open in…", |ui| {
-                        for target in OpenTarget::ALL {
-                            if ui.button(target.label()).clicked() {
-                                open_target = Some(target);
-                                ui.close();
+                ui.horizontal(|ui| {
+                    ui.add_enabled_ui(can_handoff, |ui| {
+                        ui.menu_button("Open in…", |ui| {
+                            for target in OpenTarget::ALL {
+                                if ui.button(target.label()).clicked() {
+                                    open_target = Some(target);
+                                    ui.close();
+                                }
                             }
-                        }
+                        });
                     });
+                    if has_text {
+                        copy = ui.button("Copy all text").clicked();
+                        if ui.button("Find").clicked() {
+                            self.finding = true;
+                            self.find.focus = true;
+                            self.search();
+                        }
+                    }
                 });
+                if self.finding && has_text {
+                    self.draw_find(ui);
+                }
                 ui.separator();
                 if let Some(status) = status {
                     ui.add(egui::Label::new(status).selectable(true).wrap());
@@ -599,15 +723,18 @@ impl PreviewApp {
                     ui.label("Waiting for Explorer…");
                 }
                 if let Some(preview) = &mut self.preview {
-                    view_actions = preview.draw(ui, self.page, self.colors);
+                    view_actions = preview.draw(ui, self.page, &mut self.find, self.colors);
                 } else if !loading && self.status.is_none() {
-                    ui.label("Space opens the file selected in Explorer.");
+                    ui.label("Drop a file here to preview it. Space opens the file selected in Explorer.");
                     ui.label("Esc closes Preview. Arrow keys ask Explorer for adjacent files.");
                 }
                 ui.separator();
-                ui.small("Space open/close · Esc close · Arrows files · PgUp/PgDn pages · +/− zoom · 0 reset");
+                ui.small("Space open/close · Esc close · Arrows files · PgUp/PgDn pages · Ctrl+F find · Ctrl+C copy selection · +/− zoom · 0 reset");
             });
 
+        if copy {
+            ctx.copy_text(self.page_text());
+        }
         if let Some(target) = open_target {
             self.open_in(target);
         }
@@ -1170,5 +1297,58 @@ mod tests {
         app.poll(&ctx);
         assert_eq!(app.status(), Some("worker wall-clock deadline exceeded"));
         assert!(app.preview_format().is_none());
+    }
+
+    #[test]
+    fn escape_closes_at_once_when_there_is_nothing_to_find_in() {
+        let (mut app, _incoming, outgoing) = app();
+        let ctx = egui::Context::default();
+        app.finding = true;
+        key(&ctx, Key::Escape, &mut app);
+        assert!(outgoing.try_recv().is_ok());
+    }
+
+    #[test]
+    fn find_and_copy_work_across_sheets() {
+        let (mut app, _incoming, outgoing) = app();
+        let ctx = egui::Context::default();
+        let sheet = |label: &str, text: &str| crate::DocumentPage {
+            label: label.to_string(),
+            blocks: vec![crate::DocumentBlock::Text(text.to_string())],
+        };
+        let document = crate::DocumentPreview {
+            format: crate::DocumentFormat::Xlsx,
+            pages: vec![sheet("One", "rent\t10\n"), sheet("Two", "food\t20\n")],
+            truncated: false,
+            warnings: Vec::new(),
+        };
+        apply_result(&mut app, &ctx, Ok(Preview::Document(document)));
+        assert_eq!(app.page_text(), "rent\t10\n");
+
+        app.finding = true;
+        app.find.query = "FOOD".to_string();
+        app.search();
+        assert_eq!((app.page, app.page_text().as_str()), (1, "food\t20\n"));
+        app.find.focus = true;
+        let draw = |app: &mut PreviewApp, events| {
+            let input = RawInput {
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                app.handle_keys(ui.ctx());
+                app.draw(ui);
+            })
+        };
+        let _ = draw(&mut app, Vec::new());
+        assert!(!app.find.scroll, "the match was not scrolled to");
+        // Keys that are shortcuts elsewhere are letters in the find field.
+        let _ = draw(&mut app, vec![Event::Text(" 0".to_string())]);
+        assert_eq!(app.find.summary(), "Not found");
+        let escape = |app: &mut PreviewApp| key(&ctx, Key::Escape, app);
+        escape(&mut app);
+        assert!(!app.finding && outgoing.try_recv().is_err());
+        escape(&mut app);
+        assert!(outgoing.try_recv().is_ok());
     }
 }

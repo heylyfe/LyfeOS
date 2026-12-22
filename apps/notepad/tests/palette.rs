@@ -170,3 +170,55 @@ fn vault_commands_search_open_notes_daily_note_and_graph() {
     );
     assert_eq!(palette.mode(), PaletteMode::VaultSearch);
 }
+
+#[test]
+fn tasks_page_gathers_unticked_boxes_and_opens_the_note_at_the_line() {
+    let fs = Arc::new(FakeFs::new());
+    fs.put_file_direct(
+        Path::new("/vault/Home.md"),
+        b"# Home\r\n\r\n- [ ] Buy rice\r\n- [x] Done\r\n  * [ ] Call Mum\r\n```\r\n- [ ] example\r\n```\r\n> 1. [ ] Quoted\r\n- [ ] \r\n",
+    );
+    fs.put_file_direct(Path::new("/vault/Work/Plan.md"), b"- [ ] Send plan");
+    fs.put_file_direct(Path::new("/vault/.trash/Old.md"), b"- [ ] Deleted");
+    let mut config = Config::for_data_dir(PathBuf::from("/data"));
+    config.default_vault = PathBuf::from("/vault");
+    let mut app = App::new(fs.clone(), config);
+    app.open_default_vault().unwrap();
+    fs.put_file_direct(Path::new("/vault/Broken.md"), b"- [ ] \xff");
+    let mut palette = CommandPalette::new();
+    let item = command(&mut palette, &mut app, CommandId::Tasks);
+    assert_eq!(
+        palette.execute(&mut app, &item).unwrap(),
+        PaletteOutcome::ModeChanged
+    );
+    let rows = |palette: &mut CommandPalette, app: &mut App| -> Vec<String> {
+        let items = palette.items(app).unwrap();
+        items
+            .iter()
+            .map(|item| format!("{} | {}", item.title, item.subtitle))
+            .collect()
+    };
+    assert_eq!(
+        rows(&mut palette, &mut app),
+        [
+            "Buy rice | Home.md, line 3",
+            "Call Mum | Home.md, line 5",
+            "Quoted | Home.md, line 9",
+            "Send plan | Work/Plan.md, line 1",
+        ]
+    );
+    palette.set_query("mum");
+    let items = palette.items(&mut app).unwrap();
+    assert_eq!(items.len(), 1);
+    palette.execute(&mut app, &items[0]).unwrap();
+    let tab = app.active_tab().unwrap();
+    assert_eq!(tab.path.as_deref(), Some(Path::new("/vault/Home.md")));
+    assert_eq!(tab.scroll_line, 4);
+
+    // Not saved yet, but already on the page.
+    let id = app.active_tab_id().unwrap();
+    app.goto_line(id, 1).unwrap();
+    app.insert_text(id, "- [ ] New\n").unwrap();
+    palette.set_mode(PaletteMode::Tasks);
+    assert_eq!(rows(&mut palette, &mut app)[0], "New | Home.md, line 1");
+}

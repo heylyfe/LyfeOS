@@ -1,6 +1,7 @@
 # archive
 
-Safe archive extraction and integrity checking for LyfeOS. Standalone Rust
+Safe archive extraction, zip creation and integrity checking for LyfeOS, with
+a window on Windows. Standalone Rust
 crate (`publish = false`), no Python runtime, no new CLI dependencies, and no
 copyleft dependencies — see [DEPENDENCIES.md](DEPENDENCIES.md) for the full
 licence audit.
@@ -12,7 +13,16 @@ Windows validation.
 
 Supported formats: **zip** (stored and deflate entries), **tar**, **tar.gz**,
 **7z** (LZMA/LZMA2 and copy codecs). Format is detected from magic bytes, not
-the file extension.
+the file extension. Password-protected zip (AES and the old cipher) and 7z
+open with their password. New archives are always plain zip.
+
+## Window
+
+`archive.exe` on its own, or with one archive, opens the window. Drop an
+archive on it (or **Open archive**) to see what is inside, type the password if
+it asks for one, then **Extract to**. Drop files and folders (or **Add files**,
+**Add folder**), then **Save zip**. Work runs in the background; **Stop**
+cancels it. Ran under Wine only.
 
 ## Daily-use CLI
 
@@ -27,6 +37,10 @@ Or run the built binary directly:
 ```powershell
 .\target\release\archive.exe extract "backup.zip" "D:\LyfeOS\restored"
 ```
+
+`archive create "new.zip" "D:\photos" notes.txt` makes a zip. It never replaces
+an existing file, skips links and leaves the originals alone. A locked archive
+asks for its password, which shows while you type it.
 
 The CLI prints distinct **Hashing archive**, **Planning archive**, **Plan
 ready**, **Extracting**, and **Completed** states. Entry progress includes the
@@ -112,9 +126,12 @@ existing file.
 - Symlink policy: **skip and report** (never create links); `SymlinkPolicy::Error`
   aborts instead. There is no "allow" policy.
 - Zip compression methods: **stored + deflate only**; bzip2/lzma/zstd/xz/ppmd
-  and encrypted entries are rejected with clear errors.
-- 7z: **unencrypted LZMA/LZMA2/copy only**; encrypted headers, BCJ2, and
-  other codecs are rejected.
+  are rejected with clear errors.
+- 7z: **LZMA/LZMA2/copy only**; BCJ2 and other codecs are rejected.
+- Passwords are used for reading only, never stored, and hidden from debug
+  output. The formats cannot always tell a wrong password from damage, so one
+  error covers both. Nothing encrypted is written: making locked zips was not
+  asked for.
 - Special files (devices, fifos, sockets, tar sparse entries) are **skipped
   and reported**, never created.
 - Archived permissions and timestamps are **not preserved** (files `0644`,

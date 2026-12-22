@@ -1,0 +1,23 @@
+{
+  "id": "archive",
+  "name": "Archive",
+  "depends": [],
+  "exe": "archive/archive.exe",
+  "features": [
+    {
+      "id": "open-with",
+      "label": "Offer Archive in Open with",
+      "kind": {
+        "open_with": {
+          "extensions": [
+            ".zip",
+            ".7z",
+            ".tar",
+            ".gz",
+            ".tgz"
+          ]
+        }
+      }
+    }
+  ]
+}

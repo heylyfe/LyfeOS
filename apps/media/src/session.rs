@@ -1,20 +1,33 @@
+use crate::animation::Animation;
 use crate::library::set_library_current;
 use crate::{
-    decode_path, sketch_launcher_path, AppLauncher, CropRect, DecodedImage, ImageOps, ImageView,
-    LibraryBrowse, LibraryRow, MediaBackend, MediaError, MediaItem, MediaKind, MediaLibrary,
-    MediaSettings, MusicLibrary, PlaybackSnapshot, PlaybackStatus, PositionStore, Repeat, Result,
-    SubtitleBackend, SubtitleSettings, SubtitleTrack, TagReader, MAX_SUBTITLE_DELAY_MS,
-    MAX_SUBTITLE_SIZE, MIN_SUBTITLE_SIZE,
+    decode_path, sketch_launcher_path, AppLauncher, CropRect, DecodedImage, ImageKind, ImageOps,
+    ImageView, LibraryBrowse, LibraryRow, MediaBackend, MediaError, MediaItem, MediaKind,
+    MediaLibrary, MediaSettings, MusicLibrary, PlaybackSnapshot, PlaybackStatus, PositionStore,
+    Repeat, Result, SubtitleBackend, SubtitleSettings, SubtitleTrack, TagReader,
+    MAX_SUBTITLE_DELAY_MS, MAX_SUBTITLE_SIZE, MIN_SUBTITLE_SIZE,
 };
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub const SLIDESHOW_INTERVAL: Duration = Duration::from_secs(5);
 
-#[derive(Debug, Clone)]
+/// How often a looping section checks whether it reached its end.
+const SECTION_CHECK: Duration = Duration::from_millis(30);
+
+#[derive(Debug)]
 enum LoadedMedia {
-    Image(DecodedImage),
+    Image(DecodedImage, Option<Animation>),
     Playback(PlaybackSnapshot),
+}
+
+/// The part to repeat: seconds of audio or video, or frames of a GIF.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+enum Section {
+    #[default]
+    Off,
+    From(f64),
+    Loop(f64, f64),
 }
 
 #[derive(Debug)]
@@ -31,6 +44,8 @@ pub struct MediaSession<B> {
     resume_position: Option<Duration>,
     slideshow_enabled: bool,
     slideshow_elapsed: Duration,
+    section: Section,
+    autoplay_animations: bool,
 }
 
 impl<B: MediaBackend> MediaSession<B> {
@@ -56,6 +71,8 @@ impl<B: MediaBackend> MediaSession<B> {
             resume_position: None,
             slideshow_enabled: false,
             slideshow_elapsed: Duration::ZERO,
+            section: Section::Off,
+            autoplay_animations: true,
         }
     }
 
@@ -370,7 +387,151 @@ impl<B: MediaBackend> MediaSession<B> {
         Ok(saved)
     }
 
+    /// Whether an animated GIF starts moving when it opens.
+    pub fn set_autoplay_animations(&mut self, autoplay: bool) {
+        self.autoplay_animations = autoplay;
+    }
+
+    /// How soon `frame_tick` is due, or `None` when nothing needs it.
+    pub fn frame_due(&self) -> Option<Duration> {
+        match &self.loaded {
+            Some(LoadedMedia::Image(_, Some(animation))) if animation.playing => {
+                Some(animation.delay())
+            }
+            Some(LoadedMedia::Playback(snapshot))
+                // Ended too: the section may reach the end of the file.
+                if matches!(
+                    snapshot.status,
+                    PlaybackStatus::Playing | PlaybackStatus::Ended
+                ) && matches!(self.section, Section::Loop(..)) =>
+            {
+                Some(SECTION_CHECK)
+            }
+            _ => None,
+        }
+    }
+
+    /// Moves a playing GIF on and keeps a looping section inside its ends.
+    /// Returns whether the picture changed.
+    pub fn frame_tick(&mut self) -> Result<bool> {
+        let section = self.section;
+        match &mut self.loaded {
+            Some(LoadedMedia::Image(image, Some(animation))) if animation.playing => {
+                let pixels = match section {
+                    Section::Loop(start, end) if animation.index() >= end as usize => {
+                        animation.seek(start as usize)
+                    }
+                    _ => animation.advance(),
+                };
+                match pixels.and_then(|pixels| image.with_pixels(pixels)) {
+                    Ok(next) => *image = next,
+                    Err(error) => {
+                        animation.playing = false;
+                        return Err(error);
+                    }
+                }
+                Ok(true)
+            }
+            Some(LoadedMedia::Playback(_)) => {
+                if let Section::Loop(start, end) = section {
+                    let snapshot = self.backend.snapshot();
+                    let ended = snapshot.status == PlaybackStatus::Ended;
+                    if ended || snapshot.position.as_secs_f64() >= end {
+                        self.backend.seek(start)?;
+                        if ended {
+                            self.backend.play()?;
+                        }
+                    }
+                }
+                Ok(false)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// Pauses, then shows the frame after or before this one.
+    pub fn step_frame(&mut self, forward: bool) -> Result<()> {
+        match &mut self.loaded {
+            Some(LoadedMedia::Image(image, Some(animation))) => {
+                animation.playing = false;
+                let pixels = if forward {
+                    animation.advance()?
+                } else {
+                    animation.back()?
+                };
+                *image = image.with_pixels(pixels)?;
+                self.status = format!("Frame {}", animation.index() + 1);
+                Ok(())
+            }
+            Some(LoadedMedia::Playback(snapshot))
+                if self
+                    .library
+                    .as_ref()
+                    .is_some_and(|library| library.current().kind() == MediaKind::Video) =>
+            {
+                if snapshot.status == PlaybackStatus::Playing {
+                    self.backend.pause()?;
+                }
+                self.resume_position = None;
+                self.backend.step_frame(forward)?;
+                self.refresh_playback()
+            }
+            _ => Err(MediaError::new(
+                "only videos and animated GIFs have frames to step through",
+            )),
+        }
+    }
+
+    /// First call marks the start, the second the end, the third stops repeating.
+    pub fn toggle_section(&mut self) -> Result<()> {
+        let now = match &self.loaded {
+            Some(LoadedMedia::Image(_, Some(animation))) => animation.index() as f64,
+            Some(LoadedMedia::Playback(_)) => self.backend.snapshot().position.as_secs_f64(),
+            _ => {
+                return Err(MediaError::new(
+                    "only audio, video and animated GIFs can repeat a section",
+                ))
+            }
+        };
+        self.section = match self.section {
+            Section::Off => Section::From(now),
+            // A GIF may have started over since: take the two marks in order.
+            Section::From(start) if now != start => Section::Loop(start.min(now), start.max(now)),
+            Section::From(_) => {
+                return Err(MediaError::new(
+                    "the section needs an end that differs from its start",
+                ))
+            }
+            Section::Loop(..) => Section::Off,
+        };
+        Ok(())
+    }
+
+    /// What repeats, for the status line.
+    pub fn section_text(&self) -> Option<String> {
+        let point = |at: f64| match &self.loaded {
+            Some(LoadedMedia::Image(..)) => format!("frame {}", at as usize + 1),
+            _ => format!("{}:{:04.1}", at as u64 / 60, at % 60.0),
+        };
+        match self.section {
+            Section::Off => None,
+            Section::From(start) => Some(format!("Loop from {}, press L at the end", point(start))),
+            Section::Loop(start, end) => {
+                Some(format!("Looping {} to {}", point(start), point(end)))
+            }
+        }
+    }
+
     pub fn toggle_playback(&mut self) -> Result<()> {
+        if let Some(LoadedMedia::Image(_, Some(animation))) = &mut self.loaded {
+            animation.playing = !animation.playing;
+            self.status = if animation.playing {
+                "Playing".to_string()
+            } else {
+                format!("Paused at frame {}", animation.index() + 1)
+            };
+            return Ok(());
+        }
         let status = self.require_playback()?.status;
         if status == PlaybackStatus::Playing {
             self.backend.pause()?;
@@ -584,7 +745,7 @@ impl<B: MediaBackend> MediaSession<B> {
 
     pub fn image(&self) -> Option<&DecodedImage> {
         match &self.loaded {
-            Some(LoadedMedia::Image(image)) => Some(image),
+            Some(LoadedMedia::Image(image, _)) => Some(image),
             _ => None,
         }
     }
@@ -621,8 +782,14 @@ impl<B: MediaBackend> MediaSession<B> {
         match item.kind() {
             MediaKind::Image => {
                 let image = decode_path(item.path())?;
+                let animation = if image.kind() == ImageKind::Gif {
+                    Animation::open(item.path(), self.autoplay_animations)?
+                } else {
+                    None
+                };
                 self.backend.close();
                 self.resume_position = None;
+                self.section = Section::Off;
                 let mut view = ImageView::default();
                 view.reset(
                     image.width(),
@@ -630,7 +797,7 @@ impl<B: MediaBackend> MediaSession<B> {
                     viewport_width,
                     viewport_height,
                 );
-                Ok((LoadedMedia::Image(image), view))
+                Ok((LoadedMedia::Image(image, animation), view))
             }
             MediaKind::Audio | MediaKind::Video => {
                 let resume = if item.kind() == MediaKind::Video {
@@ -646,6 +813,7 @@ impl<B: MediaBackend> MediaSession<B> {
                 )?;
                 let snapshot = self.backend.snapshot();
                 self.resume_position = resume;
+                self.section = Section::Off;
                 Ok((LoadedMedia::Playback(snapshot), ImageView::default()))
             }
         }
@@ -684,7 +852,7 @@ impl<B: MediaBackend> MediaSession<B> {
 
     fn replace_current_image(&mut self, image: DecodedImage) {
         self.view.reset_image(image.width(), image.height());
-        self.loaded = Some(LoadedMedia::Image(image));
+        self.loaded = Some(LoadedMedia::Image(image, None));
     }
 
     fn require_image(&self) -> Result<&DecodedImage> {

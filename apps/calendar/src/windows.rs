@@ -2,7 +2,7 @@
 
 use chrono::{Datelike, NaiveDate};
 use chrono_tz::Tz;
-use daily_core::app::{parse_command, Command, Daily};
+use daily_core::app::{Command, Daily};
 use daily_core::calendar::{datetime_from_ms, Calendar};
 use daily_core::calendar_grid::{CalendarGrid, CalendarGridCell, CalendarGridKind};
 use daily_core::clock::ClockNow;
@@ -140,10 +140,10 @@ impl State {
     }
 
     fn run_line(&mut self, hwnd: foundation::HWND, line: &str) {
-        let command = match parse_command(line) {
+        let command = match crate::interpret(line) {
             Ok(command) => command,
             Err(error) => {
-                self.notice = error.to_string();
+                self.notice = error;
                 self.refresh_output(hwnd);
                 return;
             }
@@ -188,9 +188,9 @@ impl State {
         self.refresh_output(hwnd);
     }
 
-    fn edit_template(&mut self, hwnd: foundation::HWND, text: &str) {
+    fn edit_template(&mut self, hwnd: foundation::HWND, text: &str, notice: &str) {
         win32::set_text(self.command, text);
-        self.notice = "Edit the command, then press Run.".into();
+        self.notice = notice.into();
         win32::focus(self.command);
         self.refresh_output(hwnd);
     }
@@ -274,15 +274,8 @@ impl State {
                     .unwrap_or(timezone);
                 for occurrence in &cell.events {
                     lines.push(format!(
-                        "{} — {} | {} | {}",
-                        occurrence
-                            .start
-                            .with_timezone(&timezone)
-                            .format("%Y-%m-%d %H:%M %Z"),
-                        occurrence
-                            .end
-                            .with_timezone(&timezone)
-                            .format("%Y-%m-%d %H:%M %Z"),
+                        "{} | {} | {}",
+                        occurrence.when(timezone),
                         occurrence.event.summary,
                         occurrence.event.uid
                     ));
@@ -751,7 +744,8 @@ unsafe extern "system" fn window_proc(
                 return 0;
             }
             match id {
-                IDC_RUN => {
+                // Enter in the text box arrives as IDOK.
+                IDC_RUN | ui::IDOK => {
                     let line = win32::window_text(state.command);
                     state.run_line(hwnd, &line);
                 }
@@ -766,10 +760,19 @@ unsafe extern "system" fn window_proc(
                 },
                 IDC_ADD => state.edit_template(
                     hwnd,
-                    "event add YYYY-MM-DDTHH:MM YYYY-MM-DDTHH:MM UTC Summary",
+                    "",
+                    "Type the event, then press Enter. For example: dentist Tuesday 3pm, or Mum's birthday 3 May every year. Without a time it lasts all day.",
                 ),
-                IDC_IMPORT => state.edit_template(hwnd, "calendar import C:\\path\\events.ics"),
-                IDC_EXPORT => state.edit_template(hwnd, "calendar export C:\\path\\events.ics"),
+                IDC_IMPORT => state.edit_template(
+                    hwnd,
+                    "calendar import C:\\path\\events.ics",
+                    "Edit the path, then press Enter.",
+                ),
+                IDC_EXPORT => state.edit_template(
+                    hwnd,
+                    "calendar export C:\\path\\events.ics",
+                    "Edit the path, then press Enter.",
+                ),
                 _ => {}
             }
             0

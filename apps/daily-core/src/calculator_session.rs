@@ -32,13 +32,6 @@ impl SessionMode {
             Self::Programmer => Self::Standard,
         }
     }
-
-    fn evaluator_mode(self) -> Mode {
-        match self {
-            Self::Standard | Self::Programmer => Mode::Standard,
-            Self::Scientific => Mode::Scientific,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,6 +45,7 @@ pub struct CalculatorSession {
     expression: String,
     mode: SessionMode,
     base: Base,
+    degrees: bool,
     memory: Decimal,
     history: Vec<HistoryEntry>,
     last_result: Option<String>,
@@ -63,6 +57,7 @@ impl Default for CalculatorSession {
             expression: String::new(),
             mode: SessionMode::Standard,
             base: Base::Hex,
+            degrees: true,
             memory: Decimal::ZERO,
             history: Vec::new(),
             last_result: None,
@@ -81,6 +76,14 @@ impl CalculatorSession {
 
     pub fn base(&self) -> Base {
         self.base
+    }
+
+    pub fn degrees(&self) -> bool {
+        self.degrees
+    }
+
+    pub fn set_degrees(&mut self, degrees: bool) {
+        self.degrees = degrees;
     }
 
     pub fn memory(&self) -> Decimal {
@@ -156,11 +159,19 @@ impl CalculatorSession {
         }
     }
 
+    fn evaluator_mode(&self) -> Mode {
+        match self.mode {
+            SessionMode::Standard | SessionMode::Programmer => Mode::Standard,
+            SessionMode::Scientific if self.degrees => Mode::ScientificDegrees,
+            SessionMode::Scientific => Mode::Scientific,
+        }
+    }
+
     pub fn evaluate(&mut self) -> Result<String, CalculatorError> {
         let expression = self.expression.trim().to_owned();
         let result = match self.mode {
             SessionMode::Programmer => programmer::evaluate_text(&expression, self.base)?,
-            _ => evaluate_expression(&expression, self.mode.evaluator_mode())?,
+            _ => evaluate_expression(&expression, self.evaluator_mode())?,
         };
         self.history.push(HistoryEntry {
             expression,
@@ -178,7 +189,7 @@ impl CalculatorSession {
         let value = if self.mode == SessionMode::Programmer {
             Decimal::from(programmer::evaluate(&self.expression)?)
         } else {
-            evaluate(&self.expression, self.mode.evaluator_mode())?
+            evaluate(&self.expression, self.evaluator_mode())?
         };
         self.memory = if subtract {
             self.memory

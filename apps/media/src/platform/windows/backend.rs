@@ -264,6 +264,15 @@ impl MediaBackend for WindowsMediaBackend {
         Ok(())
     }
 
+    fn step_frame(&mut self, forward: bool) -> Result<(), BackendError> {
+        if unsafe { self.engine()?.FrameStep(forward) }.is_ok() {
+            return Ok(());
+        }
+        // Many decoders cannot step, above all backwards: move by one frame of 30 fps video.
+        let step = if forward { 1.0 } else { -1.0 } / 30.0;
+        self.seek((self.snapshot().position.as_secs_f64() + step).max(0.0))
+    }
+
     fn set_volume(&mut self, volume: f64) -> Result<(), BackendError> {
         if !volume.is_finite() {
             return Err(BackendError::new("volume must be finite"));

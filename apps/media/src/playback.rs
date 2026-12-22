@@ -99,6 +99,11 @@ pub trait MediaBackend {
         Err(BackendError::new("playback is unavailable"))
     }
 
+    /// Shows the next or previous video frame of a paused video.
+    fn step_frame(&mut self, _forward: bool) -> Result<(), BackendError> {
+        Err(BackendError::new("frame stepping is unavailable"))
+    }
+
     fn set_volume(&mut self, _volume: f64) -> Result<(), BackendError> {
         Err(BackendError::new("playback is unavailable"))
     }

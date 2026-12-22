@@ -1,7 +1,8 @@
 #![allow(unsafe_code)]
 
 use crate::actions::{
-    daily_create_note, daily_start_timer, jarvis_ask, jarvis_confirm, ActionBackend, JarvisTurn,
+    daily_create_event, daily_create_note, daily_start_timer, jarvis_ask, jarvis_confirm,
+    ActionBackend, JarvisTurn,
 };
 use crate::Config;
 use daily_core::app::{Config as DailyConfig, Daily};
@@ -60,6 +61,10 @@ impl ActionBackend for SystemActions {
 
     fn create_note(&mut self, title: &str, text: &str, now: ClockNow) -> Result<String, String> {
         daily_create_note(self.daily()?, title, text, now)
+    }
+
+    fn create_event(&mut self, text: &str, now: ClockNow) -> Result<String, String> {
+        daily_create_event(self.daily()?, text, now)
     }
 
     fn ask_jarvis(&mut self, prompt: &str) -> Result<JarvisTurn, String> {

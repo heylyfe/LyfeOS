@@ -1,3 +1,4 @@
+mod animation;
 mod edit;
 mod error;
 mod icon;

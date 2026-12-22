@@ -124,6 +124,12 @@ Record the Windows build, PC hardware, Launcher commit, and the step number plus
 2. Press Enter on an answer.
    - Expected: nothing else opens and the answer remains available. Clear the query and confirm no Calculator quick action appears in recents.
 
+### C1b. Windows and sound
+
+1. Open Notepad and a browser, type part of a tab title, press Enter. Expected: that window comes to the front, also when it was minimized.
+2. Type `mute ` and the name of an app that is playing. Expected: only that app goes silent and Launcher closes. `unmute` brings it back.
+3. Type unsaved text in Notepad, then `close notepad` in Launcher. Expected: Notepad asks before closing.
+
 ### C2. Notes quick action
 
 1. Enter `note LyfeOS Launcher owner test 7d8702` and press Enter.

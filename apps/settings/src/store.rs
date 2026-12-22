@@ -28,6 +28,8 @@ pub enum SettingsError {
         value: SettingValue,
         error: ValidationError,
     },
+    /// Undoing this would replace a newer change of the same setting.
+    NewerChange(String),
     InvalidState(String),
 }
 
@@ -65,6 +67,9 @@ impl fmt::Display for SettingsError {
                 formatter,
                 "backend returned invalid value for {key}: {value}: {error}"
             ),
+            Self::NewerChange(key) => {
+                write!(formatter, "undo the newer change of {key} first")
+            }
             Self::InvalidState(message) => write!(formatter, "invalid persisted state: {message}"),
         }
     }
@@ -165,6 +170,38 @@ impl<B: SettingsBackend, P: Persistence> SettingsStore<B, P> {
     }
 
     pub fn undo_last(&mut self, consent: Consent) -> Result<Option<ApplyReport>, SettingsError> {
+        let Some(id) = self.open_changes().next().map(|change| change.id) else {
+            return Ok(None);
+        };
+        self.undo(id, consent).map(Some)
+    }
+
+    /// Undo one change. Refused while a newer change of the same setting
+    /// stands, so an old value never replaces a newer one unnoticed.
+    pub fn undo(&mut self, id: u64, consent: Consent) -> Result<ApplyReport, SettingsError> {
+        let change = self
+            .open_changes()
+            .find(|change| change.id == id)
+            .ok_or_else(|| SettingsError::InvalidState(format!("change {id} is already undone")))?
+            .clone();
+        if self
+            .open_changes()
+            .any(|newer| newer.key == change.key && newer.id > id)
+        {
+            return Err(SettingsError::NewerChange(change.key));
+        }
+        self.apply_change(
+            &change.key,
+            change.previous_value,
+            consent,
+            ChangeKind::Undo,
+            Some(id),
+            false,
+        )
+    }
+
+    /// Set changes that are not undone, newest first.
+    pub fn open_changes(&self) -> impl Iterator<Item = &ChangeRecord> {
         let undone: BTreeSet<u64> = self
             .state
             .changes
@@ -176,25 +213,51 @@ impl<B: SettingsBackend, P: Persistence> SettingsStore<B, P> {
             })
             .filter_map(|change| change.undoes)
             .collect();
-        let candidate = self
-            .state
+        self.state
             .changes
             .iter()
             .rev()
-            .find(|change| change.kind == ChangeKind::Set && !undone.contains(&change.id))
-            .cloned();
-        let Some(candidate) = candidate else {
-            return Ok(None);
-        };
-        self.apply_change(
-            &candidate.key,
-            candidate.previous_value,
-            consent,
-            ChangeKind::Undo,
-            Some(candidate.id),
-            false,
-        )
-        .map(Some)
+            .filter(move |change| change.kind == ChangeKind::Set && !undone.contains(&change.id))
+    }
+
+    /// Apps such as Control Centre save values without this history. Records
+    /// each value that differs from the last one known here as a change, so it
+    /// can be seen and undone too. Returns how many there were.
+    pub fn record_outside_changes(&mut self) -> Result<usize, SettingsError> {
+        let schemas: Vec<SettingSchema> = self.registry.schemas().cloned().collect();
+        let mut found = 0;
+        for schema in schemas {
+            // A value that cannot be read is repaired with `reset_to_default`.
+            let Ok(value) = self.get(schema.key()) else {
+                continue;
+            };
+            let known = self.state.values.get(schema.key());
+            let known = known.unwrap_or(schema.default_value()).clone();
+            if value == known {
+                continue;
+            }
+            let id = self.state.next_change_id;
+            self.state.next_change_id = id.checked_add(1).ok_or_else(|| {
+                SettingsError::InvalidState("change ID space is exhausted".to_owned())
+            })?;
+            self.state.changes.push(ChangeRecord {
+                id,
+                key: schema.key().to_owned(),
+                kind: ChangeKind::Set,
+                previous_value: known,
+                requested_value: value.clone(),
+                actual_value: value.clone(),
+                actual_matches_request: true,
+                actual_valid: true,
+                undoes: None,
+            });
+            self.state.values.insert(schema.key().to_owned(), value);
+            found += 1;
+        }
+        if found > 0 {
+            self.persistence.save(&self.state)?;
+        }
+        Ok(found)
     }
 
     pub fn history(&self) -> &[ChangeRecord] {

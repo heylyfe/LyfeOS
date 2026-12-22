@@ -5,6 +5,7 @@ mod history;
 mod notepad;
 mod pins;
 mod platform;
+mod queue;
 mod search;
 mod sensitivity;
 mod storage;
@@ -32,6 +33,7 @@ pub use platform::{
 };
 #[cfg(windows)]
 pub use platform::{WindowsClipboard, WindowsClipboardListener};
+pub use queue::PasteQueue;
 pub use search::{matches_query, MAX_QUERY_CHARS};
 pub use storage::{
     default_history_path, default_pins_path, export_pin_bundle, import_pin_bundle, LoadedHistory,

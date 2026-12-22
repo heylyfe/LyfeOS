@@ -1,3 +1,4 @@
+use crate::desktop::WindowAction;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -16,6 +17,8 @@ pub enum ItemKind {
     Screenshot,
     CalendarEvent,
     Alarm,
+    Window,
+    Sound,
 }
 
 impl ItemKind {
@@ -33,6 +36,8 @@ impl ItemKind {
             Self::Screenshot => "Screenshot",
             Self::CalendarEvent => "Event",
             Self::Alarm => "Alarm",
+            Self::Window => "Open window",
+            Self::Sound => "Sound",
         }
     }
 }
@@ -44,6 +49,9 @@ pub enum LaunchTarget {
     Inline,
     Timer { label: String, duration_ms: u64 },
     Note { title: String, text: String },
+    Event { text: String },
+    Window { id: isize, action: WindowAction },
+    Mute { app: String, muted: bool },
     AskJarvis(String),
     JarvisConfirm { id: String, approve: bool },
 }

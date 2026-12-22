@@ -69,6 +69,7 @@ pub struct FakeBackend {
     pub plays: usize,
     pub pauses: usize,
     pub seeks: Vec<f64>,
+    pub steps: Vec<bool>,
     pub volumes: Vec<f64>,
     pub rates: Vec<f64>,
     pub muted: Vec<bool>,
@@ -122,6 +123,11 @@ impl MediaBackend for FakeBackend {
     fn seek(&mut self, seconds: f64) -> Result<(), BackendError> {
         self.seeks.push(seconds);
         self.snapshot.position = Duration::from_secs_f64(seconds);
+        Ok(())
+    }
+
+    fn step_frame(&mut self, forward: bool) -> Result<(), BackendError> {
+        self.steps.push(forward);
         Ok(())
     }
 

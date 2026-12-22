@@ -1,0 +1,7 @@
+{
+  "id": "packages",
+  "name": "Packages",
+  "depends": [],
+  "exe": "packages/packages.exe",
+  "features": []
+}

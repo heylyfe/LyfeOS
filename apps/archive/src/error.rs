@@ -17,8 +17,15 @@ pub enum ArchiveError {
         format: &'static str,
         method: String,
     },
-    /// The archive or entry is encrypted; encrypted archives are not supported.
+    /// The archive is encrypted and no password was given.
     Encrypted { format: &'static str },
+    /// The password does not open the archive (or the encrypted data is damaged:
+    /// the formats cannot always tell the two apart).
+    WrongPassword { format: &'static str },
+    /// Nothing was given to put in a new archive, or an item has no name.
+    NothingToAdd,
+    /// Two items would get the same name inside the new archive.
+    DuplicateName(String),
     /// A valid but unsupported archive feature (e.g. multi-disk zip).
     UnsupportedFeature {
         format: &'static str,
@@ -88,7 +95,15 @@ impl fmt::Display for ArchiveError {
                 "unsupported compression method '{method}' in {format} archive"
             ),
             ArchiveError::Encrypted { format } => {
-                write!(f, "encrypted {format} archives are not supported")
+                write!(f, "this {format} archive needs a password")
+            }
+            ArchiveError::WrongPassword { format } => write!(
+                f,
+                "that password does not open this {format} archive (or the archive is damaged)"
+            ),
+            ArchiveError::NothingToAdd => write!(f, "there is nothing to put in the archive"),
+            ArchiveError::DuplicateName(name) => {
+                write!(f, "two items would both be called '{name}' in the archive")
             }
             ArchiveError::UnsupportedFeature { format, detail } => {
                 write!(f, "unsupported {format} feature: {detail}")
@@ -134,7 +149,7 @@ impl fmt::Display for ArchiveError {
                 "output file '{}' already exists; explicit overwrite confirmation is required",
                 p.display()
             ),
-            ArchiveError::Cancelled => write!(f, "extraction cancelled by user"),
+            ArchiveError::Cancelled => write!(f, "cancelled by user"),
             ArchiveError::UnsafeOverwrite(p) => write!(
                 f,
                 "refusing to overwrite '{}': it is a symlink or not a regular file",

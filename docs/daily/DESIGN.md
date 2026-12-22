@@ -27,7 +27,7 @@ Existing data is deliberately **not migrated**:
 
 ## 2. Calculator
 
-`calculator_session.rs` owns expression input, Standard/Scientific/Programmer modes, session memory, sign toggle, backspace/clear, evaluation, recall, last-result copying, and a 32-entry session history. The evaluator retains exact `rust_decimal` Standard arithmetic and approximate Scientific functions in radians. Percent is postfix division by 100, not contextual percent-of-left-operand. Programmer mode is checked unsigned `u64` with hex/binary/octal literals, bitwise operators, shifts, and Hex/Dec/Oct/Bin result formatting.
+`calculator_session.rs` owns expression input, Standard/Scientific/Programmer modes, session memory, sign toggle, backspace/clear, evaluation, recall, last-result copying, and a 32-entry session history. The evaluator retains exact `rust_decimal` Standard arithmetic and approximate Scientific functions in degrees or radians (session choice, degrees first). After `+` or `-` a plain percentage is a share of the left side (`200 + 10%` is `220`); elsewhere it divides by 100. Programmer mode is checked unsigned `u64` with hex/binary/octal literals, bitwise operators, shifts, and Hex/Dec/Oct/Bin result formatting.
 
 The evaluator also retains offline length, mass, temperature, time, data, speed, and volume conversions; currency conversion remains unavailable. Typed `convert <category> <value> <from> <to>` commands use the same session and history as keypad expressions.
 

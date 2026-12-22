@@ -1,7 +1,9 @@
 use crate::clock::ClockNow;
 use crate::schedule::{self, HandedOff, SCHEDULE_HORIZON_MS};
 use crate::storage::{atomic_create, atomic_write};
-use chrono::{DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveDateTime, TimeZone, Utc};
+use chrono::{
+    DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc,
+};
 use chrono_tz::Tz;
 use notifications_core::{
     DeliveryBackend, Notification, NotificationError, Notifier, Outcome, Scheduled, Severity,
@@ -16,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const MAX_EVENT_FILE_BYTES: usize = 1024 * 1024;
-pub const MAX_EVENTS: usize = 256;
+pub const MAX_EVENTS: usize = 1024;
 pub const MAX_OCCURRENCES: usize = 4096;
 pub const MAX_RANGE_DAYS: i64 = 450;
 pub const MAX_EVENT_DAYS: i64 = 31;
@@ -30,6 +32,8 @@ static NEXT_UID: AtomicU64 = AtomicU64::new(0);
 pub enum EventTime {
     Local(NaiveDateTime, Tz),
     Utc(DateTime<Utc>),
+    /// A date with no time zone: a birthday is on the same date everywhere.
+    AllDay(NaiveDate),
 }
 
 impl EventTime {
@@ -37,27 +41,35 @@ impl EventTime {
         match self {
             Self::Local(naive, _) => *naive,
             Self::Utc(value) => value.naive_utc(),
+            Self::AllDay(date) => date.and_time(NaiveTime::MIN),
         }
     }
 
     pub fn zone(&self) -> Option<Tz> {
         match self {
             Self::Local(_, zone) => Some(*zone),
-            Self::Utc(_) => None,
+            Self::Utc(_) | Self::AllDay(_) => None,
         }
     }
 
-    pub fn resolve(&self, naive: NaiveDateTime) -> Result<DateTime<Utc>, CalendarError> {
+    /// `viewer` decides when an all-day event starts and is ignored otherwise.
+    pub fn resolve(
+        &self,
+        naive: NaiveDateTime,
+        viewer: Tz,
+    ) -> Result<DateTime<Utc>, CalendarError> {
         match self {
             Self::Local(_, zone) => resolve_local(naive, *zone),
             Self::Utc(_) => Ok(Utc.from_utc_datetime(&naive)),
+            Self::AllDay(_) => day_start(naive.date(), viewer),
         }
     }
 
-    fn naive_in_range(&self, value: DateTime<Utc>) -> NaiveDateTime {
+    fn naive_in_range(&self, value: DateTime<Utc>, viewer: Tz) -> NaiveDateTime {
         match self {
             Self::Local(_, zone) => value.with_timezone(zone).naive_local(),
             Self::Utc(_) => value.naive_utc(),
+            Self::AllDay(_) => value.with_timezone(&viewer).naive_local(),
         }
     }
 }
@@ -188,10 +200,11 @@ impl Event {
                 ))
             }
             (EventTime::Local(_, _), EventTime::Local(_, _))
-            | (EventTime::Utc(_), EventTime::Utc(_)) => {}
+            | (EventTime::Utc(_), EventTime::Utc(_))
+            | (EventTime::AllDay(_), EventTime::AllDay(_)) => {}
             _ => {
                 return Err(CalendarError::Invalid(
-                    "event start and end must both be local or both be UTC".into(),
+                    "event start and end must both be local, both be UTC or both be all-day".into(),
                 ))
             }
         }
@@ -201,8 +214,8 @@ impl Event {
                 "event duration must be positive and at most {MAX_EVENT_DAYS} days"
             )));
         }
-        self.start.resolve(self.start.naive())?;
-        self.end.resolve(self.end.naive())?;
+        self.start.resolve(self.start.naive(), Tz::UTC)?;
+        self.end.resolve(self.end.naive(), Tz::UTC)?;
         if self
             .reminder_minutes
             .is_some_and(|minutes| minutes == 0 || minutes > MAX_REMINDER_MINUTES)
@@ -288,6 +301,29 @@ pub struct Occurrence {
     pub event: Event,
     pub start: DateTime<Utc>,
     pub end: DateTime<Utc>,
+}
+
+impl Occurrence {
+    pub fn all_day(&self) -> bool {
+        matches!(self.event.start, EventTime::AllDay(_))
+    }
+
+    pub fn when(&self, timezone: Tz) -> String {
+        let start = self.start.with_timezone(&timezone);
+        let end = self.end.with_timezone(&timezone);
+        if !self.all_day() {
+            return format!(
+                "{} — {}",
+                start.format("%Y-%m-%d %H:%M %Z"),
+                end.format("%Y-%m-%d %H:%M %Z")
+            );
+        }
+        let first = start.date_naive();
+        match end.date_naive().pred_opt() {
+            Some(last) if last > first => format!("All day, {first} — {last}"),
+            _ => "All day".into(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -532,6 +568,7 @@ impl Calendar {
         &self,
         start: DateTime<Utc>,
         end: DateTime<Utc>,
+        viewer: Tz,
     ) -> Result<Vec<Occurrence>, CalendarError> {
         if end <= start || end - start > Duration::days(MAX_RANGE_DAYS) {
             return Err(CalendarError::Invalid(format!(
@@ -540,7 +577,7 @@ impl Calendar {
         }
         let mut occurrences = Vec::new();
         for event in &self.events {
-            expand_event(event, start, end, &mut occurrences)?;
+            expand_event(event, start, end, viewer, &mut occurrences)?;
             if occurrences.len() > MAX_OCCURRENCES {
                 return Err(CalendarError::Invalid(format!(
                     "occurrence query exceeded {MAX_OCCURRENCES} results; narrow the range"
@@ -612,7 +649,7 @@ impl Calendar {
         }
         let (range_start, _) = day_bounds(dates[0], timezone)?;
         let (_, range_end) = day_bounds(dates[dates.len() - 1], timezone)?;
-        let occurrences = self.occurrences_between(range_start, range_end)?;
+        let occurrences = self.occurrences_between(range_start, range_end, timezone)?;
         let mut days = Vec::new();
         for date in dates {
             let (day_start, day_end) = day_bounds(date, timezone)?;
@@ -632,8 +669,11 @@ impl Calendar {
         timezone: Tz,
     ) -> Result<Vec<PendingReminder>, CalendarError> {
         let current = datetime_from_ms(now.unix_ms)?;
-        let occurrences =
-            self.occurrences_between(current - Duration::days(38), current + Duration::days(366))?;
+        let occurrences = self.occurrences_between(
+            current - Duration::days(38),
+            current + Duration::days(366),
+            timezone,
+        )?;
         let mut pending = Vec::new();
         for occurrence in occurrences {
             let Some(minutes) = occurrence.event.reminder_minutes else {
@@ -660,7 +700,11 @@ impl Calendar {
                 occurrence
                     .start
                     .with_timezone(&timezone)
-                    .format("%Y-%m-%d %H:%M %Z")
+                    .format(if occurrence.all_day() {
+                        "%Y-%m-%d, all day"
+                    } else {
+                        "%Y-%m-%d %H:%M %Z"
+                    })
             ))
             .dedup_key(format!("daily-event-reminder-{key}"));
             pending.push(PendingReminder {
@@ -795,12 +839,13 @@ fn expand_event(
     event: &Event,
     range_start: DateTime<Utc>,
     range_end: DateTime<Utc>,
+    viewer: Tz,
     output: &mut Vec<Occurrence>,
 ) -> Result<(), CalendarError> {
     let start = event.start.naive();
     let duration = event.end.naive() - start;
-    let naive_range_start = event.start.naive_in_range(range_start);
-    let naive_range_end = event.start.naive_in_range(range_end);
+    let naive_range_start = event.start.naive_in_range(range_start, viewer);
+    let naive_range_end = event.start.naive_in_range(range_end, viewer);
     match &event.recurrence {
         Recurrence::Once => {
             push_occurrence(
@@ -811,6 +856,7 @@ fn expand_event(
                 range_end,
                 naive_range_start,
                 naive_range_end,
+                viewer,
                 output,
             )?;
         }
@@ -847,6 +893,7 @@ fn expand_event(
                             range_end,
                             naive_range_start,
                             naive_range_end,
+                            viewer,
                             output,
                         )?;
                     }
@@ -886,6 +933,7 @@ fn expand_event(
                             range_end,
                             naive_range_start,
                             naive_range_end,
+                            viewer,
                             output,
                         )?;
                     }
@@ -956,6 +1004,7 @@ fn push_occurrence(
     range_end: DateTime<Utc>,
     naive_range_start: NaiveDateTime,
     naive_range_end: NaiveDateTime,
+    viewer: Tz,
     output: &mut Vec<Occurrence>,
 ) -> Result<(), CalendarError> {
     let candidate_end = candidate
@@ -964,8 +1013,8 @@ fn push_occurrence(
     if candidate >= naive_range_end || candidate_end <= naive_range_start {
         return Ok(());
     }
-    let start = event.start.resolve(candidate)?;
-    let end = event.end.resolve(candidate_end)?;
+    let start = event.start.resolve(candidate, viewer)?;
+    let end = event.end.resolve(candidate_end, viewer)?;
     if start >= range_end || end <= range_start {
         return Ok(());
     }
@@ -977,22 +1026,21 @@ fn push_occurrence(
     Ok(())
 }
 
+/// Midnight, or the first hour that exists where clocks skip midnight.
+fn day_start(date: NaiveDate, timezone: Tz) -> Result<DateTime<Utc>, CalendarError> {
+    let midnight = date.and_time(NaiveTime::MIN);
+    resolve_local(midnight, timezone)
+        .or_else(|_| resolve_local(midnight + Duration::hours(1), timezone))
+}
+
 pub fn day_bounds(
     date: NaiveDate,
     timezone: Tz,
 ) -> Result<(DateTime<Utc>, DateTime<Utc>), CalendarError> {
-    let start = resolve_local(
-        date.and_hms_opt(0, 0, 0).expect("midnight is valid"),
-        timezone,
-    )?;
     let next = date
         .succ_opt()
         .ok_or_else(|| CalendarError::Invalid("day is outside the date range".into()))?;
-    let end = resolve_local(
-        next.and_hms_opt(0, 0, 0).expect("midnight is valid"),
-        timezone,
-    )?;
-    Ok((start, end))
+    Ok((day_start(date, timezone)?, day_start(next, timezone)?))
 }
 
 pub fn datetime_from_ms(unix_ms: u64) -> Result<DateTime<Utc>, CalendarError> {

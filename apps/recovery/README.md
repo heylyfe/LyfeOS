@@ -1,4 +1,17 @@
-# Recovery core (P4)
+# Recovery (P4)
+
+`recovery.exe` is a small window with one main button, **Take snapshot**: a copy of the notes, events, clipboard and settings of every LyfeOS app, for before a big change. **Restore** goes back to the selected one, after saving a snapshot of how things are now. **Not run on Windows yet, only under Wine.**
+
+- Included: `%APPDATA%\LyfeOS`, `%LOCALAPPDATA%\LyfeOS`, `%LOCALAPPDATA%\Clipboard` and `Documents\LyfeOS Notes`. Left out: Storage's scan and Notepad's vault index, which rebuild themselves, and a notes vault you moved elsewhere.
+- Snapshots are plain folders in `%LOCALAPPDATA%\LyfeOS Snapshots`, not in Documents, so clipboard history does not sync to a cloud. Before a Windows reinstall, copy that folder to another drive (**Open folder**).
+- Every copied file is read back and compared. An unfinished snapshot is never listed.
+- A restore copies everything first, then swaps the folders, all or none. Close the other LyfeOS apps before it, because an open app can write its own state back.
+- Nothing is deleted for you: remove old snapshots in that folder.
+
+The rest of this page is about the repair and rollback library, which has no window yet.
+
+
+## Library
 
 Rust library for verified repair and rollback in LyfeOS. Design: [docs/recovery/DESIGN.md](../../docs/recovery/DESIGN.md).
 
@@ -7,7 +20,7 @@ Rust library for verified repair and rollback in LyfeOS. Design: [docs/recovery/
 - `Recovery::execute` needs a `Confirmation` for that exact plan (plus privilege consent where a step needs it), re-checks every precondition, then acts step by step and judges each step only by a fresh read of the real state.
 - `Recovery::verify_interrupted` re-reads steps that a crash left unfinished.
 
-It integrates with `apps/settings` and `apps/updater` through the adapters in `src/adapters/` (cargo features `settings` and `updater`, on by default), using only their public APIs. It never deletes anything and has no Windows-only code.
+It integrates with `apps/settings` and `apps/updater` through the adapters in `src/adapters/` (cargo features `settings` and `updater`, on by default), using only their public APIs. It never deletes anything; only the window is Windows-only.
 
 ## Verification
 
