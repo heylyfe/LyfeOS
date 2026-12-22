@@ -1,0 +1,7 @@
+{
+  "id": "review",
+  "name": "Review",
+  "depends": [],
+  "exe": "review/review.exe",
+  "features": []
+}

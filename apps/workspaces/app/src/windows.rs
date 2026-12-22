@@ -1,6 +1,6 @@
 #![allow(unsafe_code)]
 
-use crate::opener::{open_path, WindowsOpener};
+use crate::opener::{open_path, review_app, review_folder, WindowsOpener};
 use crate::view::Pictures;
 use crate::Start;
 use design_tokens::ui::win32::canvas::{
@@ -54,6 +54,10 @@ const PATIENCE: Duration = Duration::from_secs(20);
 
 /// A click on a card: its place in the list, and 1 for its dots.
 const WM_CARD: u32 = ui::WM_APP + 1;
+/// How far a card's own corner button reaches from its right edge.
+const CORNER: i32 = 56;
+/// The button beside it that opens Review.
+const REVIEW: (i32, i32) = (68, 24);
 /// The worker has news.
 const WM_NEWS: u32 = ui::WM_APP + 2;
 /// Open the setup that `--open` named.
@@ -91,6 +95,7 @@ const IDC_GO: i32 = 151;
 const IDC_SETTLE: i32 = 152;
 const IDC_UNSETTLE: i32 = 153;
 const IDC_AGENTS: i32 = 154;
+const IDC_REVIEW: i32 = 155;
 /// The agents, in the order of `Agent::ALL`, and then the cards.
 const IDC_AGENT: i32 = 160;
 const IDC_CARDS: i32 = 162;
@@ -208,6 +213,7 @@ struct Chats {
     list: HWND,
     go: HWND,
     settle: HWND,
+    review: HWND,
     undo: HWND,
     agents: HWND,
 }
@@ -396,6 +402,10 @@ fn tell_helper() {
     }
 }
 
+fn can_review(one: &Listed) -> bool {
+    !one.chat.folder.is_empty() && review_app().is_some()
+}
+
 fn parked_text((one, needs): &(Parked, bool)) -> String {
     let ago = since(now().saturating_sub(one.at));
     let state = if *needs {
@@ -521,6 +531,7 @@ impl State {
                 list: list_box(hwnd, IDC_CHATS, true),
                 go: button(IDC_GO, "Go to chat"),
                 settle: button(IDC_SETTLE, "Settle"),
+                review: button(IDC_REVIEW, "Review changes"),
                 undo: button(IDC_UNSETTLE, "Undo"),
                 agents: button(IDC_AGENTS, "Agents"),
             },
@@ -554,7 +565,7 @@ impl State {
     }
 
     /// Every control, with the number of the view it belongs to.
-    fn controls(&self) -> [(u8, HWND); 40] {
+    fn controls(&self) -> [(u8, HWND); 41] {
         let (wall, editor, steps) = (&self.wall, &self.editor, &self.steps);
         let (chats, agents) = (&self.chats, &self.agents);
         [
@@ -593,6 +604,7 @@ impl State {
             (4, chats.list),
             (4, chats.go),
             (4, chats.settle),
+            (4, chats.review),
             (4, chats.undo),
             (4, chats.agents),
             (5, agents.agents[0]),
@@ -700,6 +712,7 @@ impl State {
             let seen = seen && !(control == self.chats.list && self.shown.is_empty());
             let seen = seen && !(control == self.parked.list && self.away.is_empty());
             let seen = seen && !(control == self.chats.undo && self.moved.is_none());
+            let seen = seen && !(control == self.chats.review && review_app().is_none());
             let how = if seen { ui::SW_SHOWNA } else { ui::SW_HIDE };
             unsafe { ui::ShowWindow(control, how) };
         }
@@ -734,6 +747,7 @@ impl State {
         set(self.parked.back, chosen(self.parked.list).is_some());
         let chat = self.chosen_chat();
         set(self.chats.go, chat.is_some());
+        set(self.chats.review, chat.is_some_and(can_review));
         set(
             self.chats.settle,
             chat.is_some_and(|chat| chat.can_settle() || chat.section == Section::Settled),
@@ -1031,6 +1045,17 @@ impl State {
             Ok(()) if one.open => self.say(""),
             Ok(()) => self.say(format!("Opening it again in {}.", one.chat.project())),
             Err(error) => self.say(error),
+        }
+    }
+
+    /// What changed in the chat's folder, in the Review app.
+    fn review(&mut self) {
+        let Some(one) = self.chosen_chat() else {
+            return;
+        };
+        match review_folder(std::path::Path::new(&one.chat.folder)) {
+            Ok(()) => self.say(""),
+            Err(error) => self.say(format!("Review did not open: {error}.")),
         }
     }
 
@@ -1542,6 +1567,7 @@ impl State {
             IDC_VIEW => self.view_one(),
             IDC_GO => self.go_to_chat(),
             IDC_SETTLE => self.settle(),
+            IDC_REVIEW => self.review(),
             IDC_UNSETTLE => self.undo_move(),
             IDC_AGENTS => self.show_agents(),
             IDC_AGENT..IDC_CARDS => self.flip_agent((id - IDC_AGENT) as usize),
@@ -1728,7 +1754,10 @@ impl State {
                 let chats = &self.chats;
                 self.arrange_tabs();
                 self.arrange_wall(chats.list);
-                row(&[(chats.go, 112), (chats.settle, 104)], false);
+                row(
+                    &[(chats.go, 112), (chats.settle, 104), (chats.review, 144)],
+                    false,
+                );
                 row(&[(chats.agents, 84), (chats.undo, 84)], true);
             }
             View::Agents => {
@@ -2213,6 +2242,18 @@ impl State {
             canvas.stroke(at(-1.5, 3.5), at(5.0, -3.5), 1.75 * one, ink);
             below.right -= px(32);
         }
+        if can_review(one) {
+            let (width, height) = (px(REVIEW.0), px(REVIEW.1));
+            let button = RECT {
+                left: below.right - width,
+                top: inner.bottom - px(8) - height / 2,
+                right: below.right,
+                bottom: inner.bottom - px(8) - height / 2 + height,
+            };
+            canvas.boxed(button, height / 2, px(1), palette("paper"), ink);
+            canvas.text("Review", button, small, palette("ink"), CENTER);
+            below.right = button.left - px(8);
+        }
         canvas.text(chat.project(), below, small, ink, LEFT);
     }
 
@@ -2442,8 +2483,13 @@ unsafe extern "system" fn wall_proc(
         // Only the card the button went down on, not one it was dragged to.
         if at >> 16 == 0 && known && within && chosen(hwnd) == Some(index) {
             let px = |value| Metrics::scale(value, GetDpiForWindow(hwnd).max(96));
-            let dots = x > card.right - px(64) && y > card.bottom - px(72);
-            ui::PostMessageW(ui::GetParent(hwnd), WM_CARD, index, isize::from(dots));
+            let low = y > card.bottom - px(72);
+            let zone = match card.right - x {
+                right if low && right < px(CORNER) => 1,
+                right if low && right < px(CORNER + REVIEW.0) => 2,
+                _ => 0,
+            };
+            ui::PostMessageW(ui::GetParent(hwnd), WM_CARD, index, zone);
         }
     }
     result
@@ -2522,10 +2568,11 @@ unsafe extern "system" fn window_proc(
         ui::WM_COMMAND => state.command((wparam & 0xffff) as i32, (wparam >> 16) as u32),
         WM_CARD if matches!(state.view, View::Chats(_)) => {
             let settles = state.chosen_chat().is_some_and(Listed::can_settle);
-            if lparam == 1 && settles {
-                state.settle();
-            } else {
-                state.go_to_chat();
+            let reviews = state.chosen_chat().is_some_and(can_review);
+            match lparam {
+                1 if settles => state.settle(),
+                1 | 2 if reviews => state.review(),
+                _ => state.go_to_chat(),
             }
         }
         WM_CARD if matches!(state.view, View::Parked) => state.unpark(),

@@ -223,6 +223,7 @@ Signed suite updates with staged rollout and tested rollback; do not interfere w
 | Control Centre | `apps/control-centre` | P2 | Volume, per-app volume and quick buttons in one window; nothing stays running after closing |
 | Helper | `apps/helper` | P2 | Tray icon and hotkeys for the other apps; starts with Windows only if ticked in Setup |
 | Notepad | `apps/notepad`, `docs/notepad/DESIGN.md` | P2 | Text editor with a Markdown notes vault (wikilinks, graph, inbox) and a board for a TODO.md; local only |
+| Review | `apps/review`, `docs/review/DESIGN.md` | P2 | Shows what an agent changed in a Git folder: not committed or the whole branch, tick files off, comment on a line, copy the comments; reads only and never runs a program named by the folder; opens from a chat in Workspaces; tests and tried in Wine with a stand-in for Git, never run on Windows |
 | Screenshot | `apps/screenshot`, `docs/screenshot/DESIGN.md` | P2 | Capture, history, offline text recognition, opt-in annotation, pinning, colour picker |
 | Media | `apps/media`, `docs/media/DESIGN.md` | P2 | Image viewer with quick edit, audio and video playback, music library, subtitles |
 | Sketch | `apps/sketch` | P2 | Painting app, phase A: layers, brushes, OpenRaster files |

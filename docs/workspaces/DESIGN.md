@@ -196,3 +196,6 @@ Comparison with FancyZones, Snap Layouts, komorebi, GlazeWM, AquaSnap and virtua
 
 ## Dependencies
 `serde` 1.0.230 and `toml` 0.9.12 (both MIT OR Apache-2.0); on Windows `windows` 0.101.0 (MIT OR Apache-2.0). Full resolved list: docs/THIRD_PARTY.md, "apps/workspaces".
+
+## Review changes
+A chat's card has a **Review** button, and the bottom row has the same for the keyboard. It starts the [Review](../review/DESIGN.md) app with the chat's folder. Both are left out when Review is not installed. Workspaces itself never starts Git.

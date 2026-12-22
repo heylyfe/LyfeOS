@@ -90,6 +90,23 @@ pub fn open_path(path: &Path) -> Result<(), String> {
     }
 }
 
+/// The Review app, when Setup installed it.
+pub fn review_app() -> Option<PathBuf> {
+    let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+    let app = local.join(r"Programs\LyfeOS\review\launch.exe");
+    app.is_file().then_some(app)
+}
+
+/// Shows what changed in a folder.
+pub fn review_folder(folder: &Path) -> Result<(), String> {
+    let app = review_app().ok_or("it is no longer installed")?;
+    // Checked, so a folder's name is never read as an option.
+    if !folder.is_absolute() || !folder.is_dir() {
+        return Err("the chat's folder was not found".into());
+    }
+    start(Command::new(app).arg(folder))
+}
+
 fn start(command: &mut Command) -> Result<(), String> {
     let quiet = command
         .stdin(Stdio::null())

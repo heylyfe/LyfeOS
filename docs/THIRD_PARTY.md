@@ -230,6 +230,9 @@ Clean-room optional Win32 launcher; no upstream launcher code, icons, or assets 
 
 Our own window, recorder and macro file; nothing forked, and no code, icons or file format taken from another macro tool. No library that the repository did not have already: `serde`, `serde_json`, `windows` and `windows-sys` (all MIT OR Apache-2.0), used as unmodified libraries. The full list is in [apps/automation/app/SBOM.md](../apps/automation/app/SBOM.md).
 
+## apps/review (first-party crate, 2026-12-22)
+First-party; no upstream code copied. Idea reference: Tern, https://github.com/stencil-hq/tern commit `5469cf783ef37901c43b1e089309afcd369fa484`, MIT (nothing copied, no notice owed). It starts the user's own Git for Windows (GPL-2.0, https://gitforwindows.org) as a separate program and does not ship it. Direct dependencies: `serde` 1.0.230, `serde_json` 1.0.157, `windows-sys` 0.61.2 and, for tests, `tempfile` 3.27.0, all MIT OR Apache-2.0. Full list: [apps/review/SBOM.md](../apps/review/SBOM.md).
+
 ## apps/mail
 
 Our own window and mail code; nothing forked, and no code, icons or assets taken from another mail client. Integrated as unmodified libraries because they do the parts that are easy to get wrong:

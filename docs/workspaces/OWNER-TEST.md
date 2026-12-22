@@ -52,3 +52,4 @@ Run on the Ryzen PC with all monitors connected. Nothing here needs admin. Run c
 41. Press **Keep in view** for a window with a video, move and size the small one, click it, then close the real window: the small one closes too. Start a game: it hides.
 42. Press `Ctrl+Alt+Enter` twice, then once more: the terminal comes, goes and comes back with the same tab. In a game nothing happens. Note if a second tab appears.
 43. Give a setup the hotkey `Ctrl+Alt+1` and press it without opening Helper's menu first: the setup opens. Give another one a key that is taken: Helper's menu says so.
+44. Install Review too. Press **Review** on a chat's card: Review opens with that chat's folder. Without Review the button is not there.

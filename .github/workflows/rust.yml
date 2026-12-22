@@ -122,6 +122,7 @@ jobs:
               {"name": "Clipboard", "path": "apps/clipboard"},
               {"name": "Media", "path": "apps/media"},
               {"name": "Notepad", "path": "apps/notepad"},
+              {"name": "Review", "path": "apps/review"},
               {"name": "Vault MCP", "path": "apps/vault-mcp"},
               {"name": "Daily core", "path": "apps/daily-core"},
               {"name": "Calculator", "compile_only": true, "path": "apps/calculator"},
