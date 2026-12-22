@@ -1,0 +1,25 @@
+.agents {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  max-height: 60vh;
+  overflow: auto;
+  scrollbar-width: thin;
+  color: var(--t1);
+  font-size: 12px;
+  header, .top, .page, .acts { display: flex; align-items: center; gap: 6px; }
+  h2 { flex: 1; font-size: 13px; font-weight: 600; }
+  h3 { font-size: 12px; font-weight: 600; color: var(--t2); }
+  .btn { padding: 4px 8px; border-radius: var(--r-ctl); background: var(--fill-2); color: var(--t1); font-size: 12px; }
+  .btn:hover { background: var(--fill-3); }
+  .btn:active { background: var(--fill-4); }
+  .none, .folder { color: var(--t3); }
+  .agent { display: flex; flex-direction: column; gap: 6px; padding: 10px; border-radius: var(--r-card); background: var(--bg-4); }
+  .top .btn { flex: 1; min-width: 0; padding: 0; background: none; text-align: left; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .state { color: var(--t3); white-space: nowrap; }
+  [data-state="working"] .state { color: var(--live-ink); }
+  [data-state="waiting_input"] .state { color: var(--warn-ink); font-weight: 600; }
+  .says { color: var(--t2); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+  .ptitle { flex: 1; min-width: 0; color: var(--t2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}

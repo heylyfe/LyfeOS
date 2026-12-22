@@ -1,0 +1,11 @@
+schema = 1
+id = "lyfeos-agents"
+name = "Agent panel"
+version = "0.1.0"
+description = "Shows every agent, what it is doing and the web pages it has open, with Message and Stop."
+icon = "sparkle"
+window = "window.luau"
+
+[ui.main]
+entry = "ui.luau"
+styles = ["panel.css"]
