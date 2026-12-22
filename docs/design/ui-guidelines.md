@@ -106,6 +106,9 @@ affectui.com; no third-party code or art copied.
 
 ### Tool window
 
+`win32::smooth` draws round boxes and line icons with soft edges (Control Centre,
+Mail). Use it for new icons and cards.
+
 `win32::panel` is a whole small window: up to a few labelled fields, one list, a
 row of buttons (the first is primary) and a status line. Use it when an app
 needs nothing more; Archive was the first. It handles theme, DPI, keyboard,

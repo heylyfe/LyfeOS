@@ -19,6 +19,8 @@ pub enum IconKind {
     Packages,
     /// A globe.
     Browser,
+    /// An envelope.
+    Mail,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

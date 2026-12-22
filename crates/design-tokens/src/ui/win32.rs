@@ -3,6 +3,8 @@
 
 #[path = "win32_panel.rs"]
 pub mod panel;
+#[path = "win32_smooth.rs"]
+pub mod smooth;
 
 pub use super::IconKind;
 use super::{
@@ -1068,7 +1070,7 @@ pub fn checkbox(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn control(
+pub fn control(
     parent: foundation::HWND,
     id: i32,
     class: &str,
@@ -1311,6 +1313,21 @@ fn create_icon_for_theme(kind: IconKind, theme: UiTheme) -> ui::HICON {
                 image.rect(7, y, 16, y + 2, theme.accent_text);
                 image.rect(18, y - 1, 26, y + 3, theme.accent_text);
                 image.rect(22, y, 25, y + 2, theme.accent_fill);
+            }
+        }
+        IconKind::Mail => {
+            image.rect(3, 3, 29, 29, theme.accent_fill);
+            image.rect(6, 9, 26, 24, theme.accent_text);
+            for step in 0..10 {
+                for x in [6 + step, 25 - step] {
+                    image.rect(
+                        x,
+                        9 + step * 3 / 4,
+                        x + 1,
+                        11 + step * 3 / 4,
+                        theme.accent_fill,
+                    );
+                }
             }
         }
         IconKind::Packages => {
