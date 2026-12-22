@@ -1,4 +1,4 @@
-use design_tokens::ui::win32::panel::{self, Event, Field, Panel, Spec, View};
+use design_tokens::ui::win32::panel::{self, End, Event, Field, Item, Mark, Panel, Spec, View};
 use design_tokens::ui::win32::IconKind;
 use settings::{
     ApplyReport, PerUserConfigBackend, SettingRule, SettingSchema, SettingValue, SettingsError,
@@ -12,8 +12,8 @@ static SPEC: Spec = Spec {
     class: "LyfeOS.Settings.Window",
     title: "Settings",
     icon: IconKind::Settings,
-    size: (680, 560),
-    intro: "Finds LyfeOS settings and the pages of Windows Settings.",
+    size: (640, 720),
+    intro: "Every LyfeOS setting, and the pages of Windows Settings.",
     fields: &[
         Field {
             label: "Search",
@@ -62,7 +62,10 @@ pub fn run() -> Result<(), String> {
 impl Panel for Window {
     fn event(&mut self, view: &View, event: Event) {
         match event {
-            Event::Start => self.refresh(view, None),
+            Event::Start => {
+                view.set_form(VALUE, MAIN);
+                self.refresh(view, None);
+            }
             Event::Typed(SEARCH) => {
                 self.changes = false;
                 self.refresh(view, None);
@@ -110,15 +113,17 @@ impl Window {
             }
         };
         let noticed = store.record_outside_changes();
-        let mut texts: Vec<(String, String)> = Vec::new();
+        let mut items: Vec<Item> = Vec::new();
         self.rows.clear();
         if self.changes {
             for change in store.open_changes() {
                 let from = short(&change.key, &change.previous_value);
                 let to = short(&change.key, &change.actual_value);
-                texts.push((
-                    describe(&change.key).name,
-                    format!("{} → {}", or_empty(&from), or_empty(&to)),
+                let from = format!("Was {}", or_empty(&from));
+                items.push(item(
+                    &describe(&change.key).name,
+                    &from,
+                    End::Text(or_empty(&to).into()),
                 ));
                 self.rows.push(Row::Change(change.id));
             }
@@ -127,20 +132,38 @@ impl Window {
                 match found {
                     Found::Setting(schema) => {
                         let value = match store.get(schema.key()) {
-                            Ok(value) => short(schema.key(), &value),
-                            Err(_) => "unreadable, use default".to_owned(),
+                            Ok(SettingValue::Bool(on)) => End::Switch(on),
+                            Ok(value) => End::Text(short(schema.key(), &value)),
+                            Err(_) => End::Text("unreadable, use default".into()),
                         };
-                        texts.push((describe(schema.key()).name, value));
+                        items.push(item(&describe(schema.key()).name, "", value));
                         self.rows.push(Row::Setting(schema.clone()));
                     }
                     Found::Page(page) => {
-                        texts.push((page.name.to_owned(), "Windows Settings".to_owned()));
+                        items.push(Item {
+                            title: page.name.into(),
+                            detail: "Windows Settings".into(),
+                            badge: Some(("lilac", Mark::Text("W".into()))),
+                            end: End::Text("Open".into()),
+                        });
                         self.rows.push(Row::Page(page));
                     }
                 }
             }
         }
-        view.set_rows(texts.iter().map(|(a, b)| (a.as_str(), b.as_str())));
+        let (title, hint) = if self.changes {
+            (
+                "Nothing has changed",
+                "Every setting is as LyfeOS came with it.",
+            )
+        } else {
+            (
+                "Nothing found",
+                "Try another word, such as sound or clipboard.",
+            )
+        };
+        view.set_empty(title, hint, false);
+        view.set_items(items);
         if !self.rows.is_empty() {
             view.select(select.unwrap_or(0).min(self.rows.len() - 1));
         }
@@ -157,42 +180,37 @@ impl Window {
         self.selected(view);
         if let Err(error) = noticed {
             view.say(&format!("The list of changes was not saved: {error}"));
-        } else if self.rows.is_empty() {
-            view.say(if self.changes {
-                "Nothing has changed."
-            } else {
-                "Nothing found."
-            });
         }
     }
 
     fn selected(&mut self, view: &View) {
         let row = self.chosen(view);
         view.set_field(VALUE, "");
+        // A switch needs no box to type in, and a page has nothing to type.
+        let typed = matches!(&row, Some(Row::Setting(schema))
+            if !matches!(schema.rule(), SettingRule::Boolean));
+        view.show_field(VALUE, typed);
+        let page = matches!(row, Some(Row::Page(_)));
+        view.show_button(MAIN, typed || page);
+        view.set_button(MAIN, if page { "Open page" } else { "Save" });
         view.enable(DEFAULT, matches!(row, Some(Row::Setting(_))));
         view.enable(MAIN, matches!(row, Some(Row::Setting(_) | Row::Page(_))));
         view.say("");
-        match row {
-            Some(Row::Page(_)) => view.set_button(MAIN, "Open page"),
-            Some(Row::Setting(schema)) => {
-                view.set_button(MAIN, "Save");
-                let value = open_store(&self.config)
-                    .and_then(|mut store| store.get(schema.key()).map_err(|e| e.to_string()));
-                match value {
-                    Ok(value) => view.set_field(VALUE, &show(schema.key(), &value)),
-                    Err(error) => return view.say(&error),
-                }
-                match schema.rule() {
-                    SettingRule::Boolean => view.say("Double-click to switch it on or off."),
-                    SettingRule::Choice { options } => view.say(&format!(
-                        "One of: {}. Double-click for the next.",
-                        options.join(", ")
-                    )),
-                    SettingRule::StringList { .. } => view.say("Put ; between items."),
-                    _ => {}
-                }
+        if let Some(Row::Setting(schema)) = row {
+            let value = open_store(&self.config)
+                .and_then(|mut store| store.get(schema.key()).map_err(|e| e.to_string()));
+            match value {
+                Ok(value) => view.set_field(VALUE, &show(schema.key(), &value)),
+                Err(error) => return view.say(&error),
             }
-            _ => view.set_button(MAIN, "Save"),
+            match schema.rule() {
+                SettingRule::Choice { options } => view.say(&format!(
+                    "One of: {}. Double-click for the next.",
+                    options.join(", ")
+                )),
+                SettingRule::StringList { .. } => view.say("Put ; between items."),
+                _ => {}
+            }
         }
     }
 
@@ -261,6 +279,26 @@ impl Window {
             }
             Ok(report) => report.to_string(),
         });
+    }
+}
+
+/// A row for a setting. `Clipboard: shortcut` is Shortcut, in Clipboard.
+fn item(name: &str, detail: &str, end: End) -> Item {
+    let (section, title) = name.split_once(": ").unwrap_or(("LyfeOS", name));
+    let mut letters = title.chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    let color = match section {
+        "LyfeOS" => "sky",
+        "Clipboard" => "mint",
+        "Notifications" => "butter",
+        "Screenshot" => "sakura",
+        _ => "peach",
+    };
+    Item {
+        title: first.chain(letters).collect(),
+        detail: if detail.is_empty() { section } else { detail }.into(),
+        badge: Some((color, Mark::Text(section.chars().take(1).collect()))),
+        end,
     }
 }
 

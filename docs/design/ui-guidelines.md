@@ -114,10 +114,10 @@ row of buttons (the first is primary) and a status line. Use it when an app
 needs nothing more; Archive was the first. It handles theme, DPI, keyboard,
 dropped files, file dialogs and messages from worker threads.
 
-### App window (trial: Clock and Calculator)
+### App window
 
 Marie found the plain look (rows of equal buttons over a text box) ugly on
-2026-12-22. New pattern, to roll out only after they approve it:
+2026-12-22 and liked this pattern in Clock and Calculator, so apps follow it:
 
 - One big thing per screen: the dial, the number, the list.
 - Each task gets its own tab. No typed-command box in a window.
@@ -127,6 +127,15 @@ Marie found the plain look (rows of equal buttons over a text box) ugly on
 
 `win32::canvas` draws it: a flicker-free `Canvas` and `button_face` with hover,
 pressed, disabled and keyboard-focus states. Buttons stay real Windows buttons.
+
+`win32::panel` is the ready-made window for a list with a few buttons. A row is an
+`Item`: a round badge, a title, a line of detail, and text, a chip or a switch at the
+end. `set_form` puts a box and its button on a card under the list, and `set_empty`
+says what to do when the list is empty.
+
+`win32::page_text` is a long text box without a frame, for words that are part of
+the page. A list row taller than 255 pixels must get its height in `WM_MEASUREITEM`;
+`LB_SETITEMHEIGHT` refuses it.
 
 ## Motion
 

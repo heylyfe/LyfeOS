@@ -3,7 +3,9 @@ use archive::{
     ExtractionLimits, ExtractionOptions, ExtractionPhase, ExtractionProgress, ListedEntry,
     OverwriteBehavior, OverwriteDecision, Password,
 };
-use design_tokens::ui::win32::panel::{self, Event, Field, Panel, Spec, View, Waker};
+use design_tokens::ui::win32::panel::{
+    self, End, Event, Field, Item, Mark, Panel, Spec, View, Waker,
+};
 use design_tokens::ui::win32::IconKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,8 +17,8 @@ static SPEC: Spec = Spec {
     class: "LyfeOS.Archive.Window",
     title: "Archive",
     icon: IconKind::Archive,
-    size: (620, 480),
-    intro: "Drop an archive here to open it, or drop files and folders to make a zip.",
+    size: (620, 640),
+    intro: "Opens zip, 7z, tar and gz. Makes zip.",
     fields: &[Field {
         label: "Password",
         secret: true,
@@ -28,6 +30,7 @@ static SPEC: Spec = Spec {
         "Add files",
         "Add folder",
         "Save zip",
+        "Unlock",
     ],
     single: false,
 };
@@ -36,6 +39,7 @@ const EXTRACT: usize = 1;
 const ADD_FILES: usize = 2;
 const ADD_FOLDER: usize = 3;
 const SAVE: usize = 4;
+const UNLOCK: usize = 5;
 const ARCHIVES: &[(&str, &str)] = &[
     ("Archives", "*.zip;*.7z;*.tar;*.gz;*.tgz"),
     ("All files", "*.*"),
@@ -60,6 +64,8 @@ struct Window {
     archive: Option<PathBuf>,
     sources: Vec<PathBuf>,
     work: Option<Work>,
+    /// Waiting for the password.
+    locked: bool,
     close_after: bool,
 }
 
@@ -82,6 +88,9 @@ impl Panel for Window {
     fn event(&mut self, view: &View, event: Event) {
         match event {
             Event::Start => {
+                view.set_form(0, UNLOCK);
+                let hint = "An archive opens. Anything else goes in a new zip.";
+                view.set_empty("Drop files here", hint, true);
                 if let Some(file) = self.start.take() {
                     self.open(view, file);
                 }
@@ -105,7 +114,7 @@ impl Panel for Window {
                 self.add(view, folder.into_iter().collect());
             }
             Event::Button(SAVE) => self.save(view),
-            Event::Submit(_) => {
+            Event::Submit(_) | Event::Button(UNLOCK) => {
                 if let Some(archive) = self.archive.clone() {
                     self.open(view, archive);
                 }
@@ -137,6 +146,25 @@ impl Window {
         view.enable(ADD_FILES, idle);
         view.enable(ADD_FOLDER, idle);
         view.enable(SAVE, idle && !self.sources.is_empty());
+        view.enable(UNLOCK, idle);
+        // Only what makes sense now: an archive to unpack, or a zip to make.
+        view.show_button(EXTRACT, self.archive.is_some() && !self.locked);
+        view.show_field(0, self.locked);
+        view.show_button(UNLOCK, self.locked);
+        view.show_button(ADD_FILES, self.archive.is_none());
+        view.show_button(ADD_FOLDER, self.archive.is_none());
+        view.show_button(SAVE, !self.sources.is_empty());
+        view.set_primary(if !idle {
+            OPEN
+        } else if self.locked {
+            UNLOCK
+        } else if self.archive.is_some() {
+            EXTRACT
+        } else if self.sources.is_empty() {
+            OPEN
+        } else {
+            SAVE
+        });
     }
 
     fn options(&self, view: &View) -> ExtractionOptions {
@@ -159,7 +187,9 @@ impl Window {
         let file = std::path::absolute(&file).unwrap_or(file);
         if self.archive.as_ref() != Some(&file) && self.archive.is_some() {
             view.set_field(0, "");
+            self.locked = false;
         }
+        view.headline(&file_name(&file));
         self.sources.clear();
         view.set_rows([]);
         view.say("Reading");
@@ -171,8 +201,11 @@ impl Window {
         });
     }
 
-    fn ask_password(&self, view: &View, error: &ArchiveError) {
+    fn ask_password(&mut self, view: &View, error: &ArchiveError) {
         if is_locked(error) {
+            self.locked = true;
+            view.show_field(0, true);
+            view.set_empty("Locked", "It opens with the right password.", false);
             view.focus_field(0);
             view.say(match error {
                 ArchiveError::Encrypted { .. } => {
@@ -188,28 +221,22 @@ impl Window {
             return;
         }
         self.archive = None;
+        self.locked = false;
         for path in paths {
             if !self.sources.contains(&path) {
                 self.sources.push(path);
             }
         }
-        let rows: Vec<_> = self
-            .sources
-            .iter()
-            .map(|path| {
-                let what = match path.metadata() {
-                    Ok(metadata) if metadata.is_dir() => "Folder".to_owned(),
-                    Ok(metadata) => size(metadata.len()),
-                    Err(_) => "Missing".to_owned(),
-                };
-                (path.display().to_string(), what)
-            })
-            .collect();
-        view.set_rows(
-            rows.iter()
-                .map(|(name, what)| (name.as_str(), what.as_str())),
-        );
-        view.say("Choose Save zip when everything is here. The originals stay where they are.");
+        view.headline("New zip");
+        view.set_items(self.sources.iter().map(|path| {
+            let what = match path.metadata() {
+                Ok(metadata) if metadata.is_dir() => "Folder".to_owned(),
+                Ok(metadata) => size(metadata.len()),
+                Err(_) => "Missing".to_owned(),
+            };
+            item(&file_name(path), path.parent(), what)
+        }));
+        view.say("Save the zip when everything is here. The originals stay where they are.");
         self.buttons(view);
     }
 
@@ -302,16 +329,16 @@ impl Window {
                     match result {
                         Ok(Outcome::Said(text)) => view.say(&text),
                         Ok(Outcome::Listed(entries)) => {
-                            let sizes: Vec<_> = entries.iter().map(entry_size).collect();
-                            let rows = entries.iter().zip(&sizes);
-                            let rows = rows.map(|(entry, size)| (&*entry.name, size.as_str()));
-                            view.set_rows(rows);
-                            let name = self.archive.as_deref().map(file_name);
-                            view.say(&format!(
-                                "{}: {} items",
-                                name.unwrap_or_default(),
-                                entries.len()
-                            ));
+                            view.set_empty("Empty", "There is nothing in this archive.", false);
+                            view.set_items(entries.iter().map(|entry| {
+                                let path = Path::new(entry.name.trim_end_matches('/'));
+                                item(&file_name(path), path.parent(), entry_size(entry))
+                            }));
+                            self.locked = false;
+                            view.say(&match entries.len() {
+                                1 => "1 item".into(),
+                                count => format!("{count} items"),
+                            });
                         }
                         Err(ArchiveError::Cancelled) => {
                             view.say("Stopped. Files that were already finished are kept.");
@@ -403,5 +430,29 @@ fn size(bytes: u64) -> String {
         1024..1_048_576 => format!("{:.0} KB", bytes as f64 / 1024.0),
         1_048_576..1_073_741_824 => format!("{:.1} MB", bytes as f64 / 1_048_576.0),
         _ => format!("{:.2} GB", bytes as f64 / 1_073_741_824.0),
+    }
+}
+
+/// A row with a badge in the colour of the kind of file.
+fn item(name: &str, folder: Option<&Path>, what: String) -> Item {
+    let ending = Path::new(name).extension().unwrap_or_default();
+    let ending = ending.to_string_lossy().to_lowercase();
+    let color = match ending.as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico" | "psd" => "sakura",
+        "mp3" | "flac" | "wav" | "ogg" | "m4a" | "mp4" | "mkv" | "mov" | "webm" => "lilac",
+        "txt" | "md" | "pdf" | "doc" | "docx" | "odt" | "rtf" | "csv" | "xlsx" => "sky",
+        "zip" | "7z" | "tar" | "gz" | "tgz" | "rar" => "peach",
+        _ => "mint",
+    };
+    let badge = match (what.as_str(), ending.as_str()) {
+        ("Folder", _) => ("butter", Mark::Folder),
+        (_, "") => (color, Mark::Text("FILE".into())),
+        _ => (color, Mark::Text(ending.to_uppercase())),
+    };
+    Item {
+        title: name.into(),
+        detail: folder.map_or(String::new(), |folder| folder.display().to_string()),
+        badge: Some(badge),
+        end: End::Text(what),
     }
 }

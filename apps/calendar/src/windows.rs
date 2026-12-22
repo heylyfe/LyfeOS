@@ -1,404 +1,959 @@
 #![allow(unsafe_code)]
 
-use chrono::{Datelike, NaiveDate};
+use chrono::{Datelike, Duration, NaiveDate, Weekday};
 use chrono_tz::Tz;
 use daily_core::app::{Command, Daily};
-use daily_core::calendar::{datetime_from_ms, Calendar};
-use daily_core::calendar_grid::{CalendarGrid, CalendarGridCell, CalendarGridKind};
+use daily_core::calendar::{datetime_from_ms, Occurrence};
+use daily_core::calendar_grid::{CalendarGrid, CalendarGridCell};
 use daily_core::clock::ClockNow;
 use daily_core::runtime::{system_app, SystemBackend};
-use design_tokens::ui::win32::{self, AppClass, Brushes, IconKind};
-use design_tokens::ui::{colorref, shiori_layout, Metrics, Rect as UiRect};
-use design_tokens::TokenSet;
-use std::ptr::null;
-use windows_sys::Win32::Foundation as foundation;
+use design_tokens::ui::win32::canvas::{
+    self, button_face, palette, Canvas, Look, CENTER, LEFT, RIGHT,
+};
+use design_tokens::ui::win32::{self, panel, AppClass, Brushes, IconKind};
+use design_tokens::ui::{Metrics, UiTheme};
+use design_tokens::Rgb;
+use std::ptr::{null, null_mut};
+use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi as gdi;
 use windows_sys::Win32::UI::Controls as controls;
 use windows_sys::Win32::UI::HiDpi as hidpi;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse as input;
 use windows_sys::Win32::UI::WindowsAndMessaging as ui;
 
-const IDC_COMMAND: i32 = 100;
-const IDC_RUN: i32 = 101;
-const IDC_OUTPUT: i32 = 102;
-const IDC_DISPLAY: i32 = 103;
-const IDC_TODAY: i32 = 200;
-const IDC_WEEK: i32 = 201;
-const IDC_MONTH: i32 = 202;
-const IDC_ADD: i32 = 203;
-const IDC_IMPORT: i32 = 204;
-const IDC_EXPORT: i32 = 205;
-const IDC_DAY_BASE: i32 = 1000;
-const IDC_WEEKDAY_BASE: i32 = 1100;
-const DAY_BUTTON_COUNT: usize = 42;
+const IDC_TAB: i32 = 100;
+const IDC_BACK: i32 = 110;
+const IDC_TODAY: i32 = 111;
+const IDC_NEXT: i32 = 112;
+const IDC_EVENTS: i32 = 120;
+const IDC_REMIND: i32 = 121;
+const IDC_NEW: i32 = 130;
+const IDC_ADD: i32 = 131;
+const IDC_IMPORT: i32 = 132;
+const IDC_EXPORT: i32 = 133;
+const IDC_DAY: i32 = 1000;
+const DAYS: usize = 42;
 const TIMER_ID: usize = 1;
 const GWLP_USERDATA: i32 = -21;
+const EDGE: i32 = 20;
+/// How wide the tear-off page is.
+const PAGE: i32 = 264;
+const REMIND_MINUTES: u32 = 10;
 const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const HINT: &str = "Write it your way: dentist Tuesday 3pm, or Mum's birthday 3 May every year.";
+const ICS: &[(&str, &str)] = &[("Calendar file", "*.ics")];
+
+struct Fonts {
+    day: gdi::HFONT,
+    title: gdi::HFONT,
+    large: gdi::HFONT,
+    strong: gdi::HFONT,
+    body: gdi::HFONT,
+    small: gdi::HFONT,
+}
+
+impl Fonts {
+    fn new(dpi: u32) -> Self {
+        let metrics = Metrics::standard();
+        Self {
+            day: win32::create_font(dpi, 112, true),
+            title: win32::create_font(dpi, 26, true),
+            large: win32::create_font(dpi, 18, true),
+            strong: win32::create_font(dpi, metrics.font_body, true),
+            body: win32::create_font(dpi, metrics.font_body, false),
+            small: win32::create_font(dpi, metrics.font_small, false),
+        }
+    }
+}
+
+impl Drop for Fonts {
+    fn drop(&mut self) {
+        let all = [
+            self.day,
+            self.title,
+            self.large,
+            self.strong,
+            self.body,
+            self.small,
+        ];
+        for font in all {
+            unsafe {
+                gdi::DeleteObject(font);
+            }
+        }
+    }
+}
 
 struct State {
     app: Option<Daily<SystemBackend>>,
-    command: foundation::HWND,
-    run: foundation::HWND,
-    output: foundation::HWND,
-    display: foundation::HWND,
-    active_button: i32,
-    view: Command,
-    buttons: [foundation::HWND; 6],
-    day_buttons: Vec<foundation::HWND>,
-    weekday_labels: [foundation::HWND; 7],
-    grid: Option<CalendarGrid>,
-    selected_date: NaiveDate,
+    zone: Tz,
+    /// A week at a time instead of a month.
+    week: bool,
     today: NaiveDate,
-    brushes: Brushes,
-    font: gdi::HFONT,
-    display_font: gdi::HFONT,
+    /// The day on the tear-off page; the grid shows its month or week.
+    day: NaiveDate,
+    grid: Option<CalendarGrid>,
     notice: String,
-    last_output: String,
+    failed: bool,
+    dpi: u32,
+    fonts: Fonts,
+    brushes: Brushes,
+    tabs: [HWND; 2],
+    back: HWND,
+    today_button: HWND,
+    next: HWND,
+    days: Vec<HWND>,
+    events: HWND,
+    remind: HWND,
+    new: HWND,
+    add: HWND,
+    import: HWND,
+    export: HWND,
 }
 
 impl State {
-    fn create(hwnd: foundation::HWND) -> Result<Box<Self>, String> {
+    fn create(hwnd: HWND) -> Result<Box<Self>, String> {
         let dpi = unsafe { hidpi::GetDpiForWindow(hwnd) }.max(96);
-        let metrics = Metrics::standard();
-        let font = win32::create_font(dpi, metrics.font_body, false);
-        let display_font = win32::create_font(dpi, 24, true);
-        if font.is_null() || display_font.is_null() {
-            unsafe {
-                gdi::DeleteObject(font);
-                gdi::DeleteObject(display_font);
-            }
-            return Err("could not create Calendar fonts".into());
-        }
-        let today = current_context()?.2;
+        let (_, zone, today) = here_and_now()?;
         let (app, notice) = match system_app() {
             Ok(app) => (Some(app), String::new()),
-            Err(error) => (None, error.to_string()),
+            Err(error) => (None, format!("Calendar could not start. {error}")),
         };
-        let day_buttons = (0..DAY_BUTTON_COUNT)
-            .map(|index| win32::button(hwnd, IDC_DAY_BASE + index as i32, "", 0, 0, 1, 1))
-            .collect::<Vec<_>>();
-        let weekday_labels = std::array::from_fn(|index| {
-            win32::static_control(
-                hwnd,
-                IDC_WEEKDAY_BASE + index as i32,
-                WEEKDAYS[index],
-                0,
-                0,
-                1,
-                1,
-            )
-        });
+        let button = |id: i32, text: &str| {
+            let button = win32::button(hwnd, id, text, 0, 0, 1, 1);
+            canvas::watch_mouse(button);
+            button
+        };
+        // The arrow keys move between the days; Tab goes past all of them.
+        let group = |button: HWND| {
+            style(button, ui::WS_GROUP, true);
+            button
+        };
+        let failed = app.is_none();
         let state = Box::new(Self {
             app,
-            command: win32::edit(hwnd, IDC_COMMAND, "", 0, 0, 1, 1, false, false),
-            run: win32::button(hwnd, IDC_RUN, "Run", 0, 0, 1, 1),
-            output: win32::edit(hwnd, IDC_OUTPUT, "", 0, 0, 1, 1, true, true),
-            display: win32::static_control(hwnd, IDC_DISPLAY, "Calendar", 0, 0, 1, 1),
-            active_button: IDC_TODAY,
-            view: Command::CalendarToday,
-            buttons: [
-                win32::button(hwnd, IDC_TODAY, "Today", 0, 0, 1, 1),
-                win32::button(hwnd, IDC_WEEK, "Week", 0, 0, 1, 1),
-                win32::button(hwnd, IDC_MONTH, "Month", 0, 0, 1, 1),
-                win32::button(hwnd, IDC_ADD, "Add event", 0, 0, 1, 1),
-                win32::button(hwnd, IDC_IMPORT, "Import ICS", 0, 0, 1, 1),
-                win32::button(hwnd, IDC_EXPORT, "Export ICS", 0, 0, 1, 1),
-            ],
-            day_buttons,
-            weekday_labels,
-            grid: None,
-            selected_date: today,
+            zone,
+            week: false,
             today,
-            brushes: Brushes::new(),
-            font,
-            display_font,
+            day: today,
+            grid: None,
             notice,
-            last_output: String::new(),
+            failed,
+            dpi,
+            fonts: Fonts::new(dpi),
+            brushes: Brushes::new(),
+            back: button(IDC_BACK, "Back"),
+            today_button: button(IDC_TODAY, "Today"),
+            next: button(IDC_NEXT, "Next"),
+            tabs: [button(IDC_TAB, "Month"), button(IDC_TAB + 1, "Week")],
+            days: (0..DAYS as i32)
+                .map(|index| {
+                    let day = button(IDC_DAY + index, "");
+                    if index == 0 {
+                        group(day)
+                    } else {
+                        day
+                    }
+                })
+                .collect(),
+            events: win32::control(
+                hwnd,
+                IDC_EVENTS,
+                "ListBox",
+                "",
+                ui::WS_CHILD
+                    | ui::WS_TABSTOP
+                    | ui::WS_GROUP
+                    | ui::WS_VSCROLL
+                    | (ui::LBS_OWNERDRAWFIXED
+                        | ui::LBS_HASSTRINGS
+                        | ui::LBS_NOTIFY
+                        | ui::LBS_NOINTEGRALHEIGHT) as u32,
+                0,
+                0,
+                1,
+                1,
+            ),
+            remind: button(IDC_REMIND, ""),
+            new: win32::edit(hwnd, IDC_NEW, "", 0, 0, 1, 1, false, false),
+            add: button(IDC_ADD, "Add"),
+            import: button(IDC_IMPORT, "Import"),
+            export: button(IDC_EXPORT, "Export"),
         });
-        if state.command.is_null()
-            || state.run.is_null()
-            || state.output.is_null()
-            || state.display.is_null()
-            || state.buttons.iter().any(|button| button.is_null())
-            || state.day_buttons.iter().any(|button| button.is_null())
-            || state.weekday_labels.iter().any(|label| label.is_null())
-        {
+        if state.children().any(|child| child.is_null()) {
             return Err("could not create Calendar controls".into());
         }
-        for control in std::iter::once(state.command)
-            .chain(std::iter::once(state.run))
-            .chain(std::iter::once(state.output))
-            .chain(state.buttons)
-            .chain(state.day_buttons.iter().copied())
-            .chain(state.weekday_labels)
-        {
-            win32::set_font(control, state.font);
-        }
-        win32::set_font(state.display, state.display_font);
-        let mut state = state;
-        state.refresh_output(hwnd);
+        win32::field_on_card(state.new);
+        state.set_fonts();
         Ok(state)
     }
 
-    fn run_line(&mut self, hwnd: foundation::HWND, line: &str) {
-        let command = match crate::interpret(line) {
-            Ok(command) => command,
-            Err(error) => {
-                self.notice = error;
-                self.refresh_output(hwnd);
-                return;
-            }
-        };
-        let active = match &command {
-            Command::CalendarToday => Some(IDC_TODAY),
-            Command::CalendarWeek(_) => Some(IDC_WEEK),
-            Command::CalendarMonth(_, _) => Some(IDC_MONTH),
-            _ => None,
-        };
-        if let Some(id) = active {
-            match current_context() {
-                Ok((_, _, today)) => {
-                    self.today = today;
-                    self.selected_date = selected_date(&command, today);
-                }
-                Err(error) => {
-                    self.notice = error;
-                    self.refresh_output(hwnd);
-                    return;
-                }
-            }
-            self.view = command.clone();
-            self.active_button = id;
+    fn children(&self) -> impl Iterator<Item = HWND> + '_ {
+        let single = [
+            self.back,
+            self.today_button,
+            self.next,
+            self.events,
+            self.remind,
+            self.new,
+            self.add,
+            self.import,
+            self.export,
+        ];
+        self.tabs.iter().chain(&self.days).copied().chain(single)
+    }
+
+    fn set_fonts(&self) {
+        for child in self.children() {
+            win32::set_font(child, self.fonts.body);
         }
+        unsafe {
+            let height = self.px(52) as isize;
+            ui::SendMessageW(self.events, ui::LB_SETITEMHEIGHT, 0, height);
+        }
+    }
+
+    fn px(&self, value: i32) -> i32 {
+        Metrics::scale(value, self.dpi)
+    }
+
+    fn say(&mut self, hwnd: HWND, result: Result<String, String>) {
+        self.failed = result.is_err();
+        self.notice = result.unwrap_or_else(|error| error);
+        redraw(hwnd);
+    }
+
+    /// Runs a command, and says what happened.
+    fn act(&mut self, hwnd: HWND, command: Command) -> bool {
         let now = daily_core::time::system_now();
         let result = match self.app.as_mut() {
             Some(app) => crate::execute(app, command, now),
-            None => Err(self.notice.clone()),
+            None => Err("Calendar could not start, so nothing was saved.".into()),
         };
-        match result {
-            Ok(response) => {
-                if active.is_some() {
-                    self.notice.clear();
-                } else {
-                    self.notice = response.lines.join("\n");
-                }
-                win32::set_text(self.command, "");
-            }
-            Err(error) => self.notice = error,
+        let done = result.is_ok();
+        self.say(hwnd, result.map(|response| response.lines.join(" ")));
+        self.show(hwnd);
+        done
+    }
+
+    /// What was typed: a new event, or a command for those who know them.
+    fn add_typed(&mut self, hwnd: HWND) {
+        let text = win32::window_text(self.new);
+        if text.trim().is_empty() {
+            win32::focus(self.new);
+            return self.say(hwnd, Err("Write what it is and when first.".into()));
         }
-        self.refresh_output(hwnd);
-    }
-
-    fn edit_template(&mut self, hwnd: foundation::HWND, text: &str, notice: &str) {
-        win32::set_text(self.command, text);
-        self.notice = notice.into();
-        win32::focus(self.command);
-        self.refresh_output(hwnd);
-    }
-
-    fn select_day(&mut self, hwnd: foundation::HWND, index: usize) {
-        let Some(date) = self
-            .grid
-            .as_ref()
-            .and_then(|grid| grid.cells.get(index))
-            .map(|cell| cell.date)
-        else {
+        let command = match crate::interpret(&text) {
+            Ok(command) => command,
+            Err(error) => return self.say(hwnd, Err(error)),
+        };
+        let known = |state: &Self| -> Vec<String> {
+            let events = state.app.iter().flat_map(|app| app.calendar().events());
+            events.map(|event| event.uid.clone()).collect()
+        };
+        let before = known(self);
+        if !self.act(hwnd, command) {
             return;
-        };
-        self.selected_date = date;
-        self.notice.clear();
-        self.refresh_output(hwnd);
+        }
+        win32::set_text(self.new, "");
+        // Turn to the page of the event that was just added.
+        let events = self.app.iter().flat_map(|app| app.calendar().events());
+        let added = events
+            .filter(|event| !before.contains(&event.uid))
+            .map(|event| event.start.naive().date())
+            .next_back();
+        if let Some(day) = added {
+            self.turn_to(hwnd, day);
+        }
     }
 
-    fn refresh_output(&mut self, hwnd: foundation::HWND) {
-        let (now, timezone, today) = match current_context() {
-            Ok(context) => context,
-            Err(error) => {
-                self.notice = error;
-                win32::set_text(self.output, &self.notice);
-                return;
+    fn turn_to(&mut self, hwnd: HWND, day: NaiveDate) {
+        self.day = day;
+        self.show(hwnd);
+    }
+
+    /// One month or week on, or back.
+    fn step(&mut self, hwnd: HWND, by: i32) {
+        let day = if self.week {
+            self.day
+                .checked_add_signed(Duration::days(7 * i64::from(by)))
+        } else {
+            let months = chrono::Months::new(1);
+            if by > 0 {
+                self.day.checked_add_months(months)
+            } else {
+                self.day.checked_sub_months(months)
             }
         };
-        if self.today != today {
-            self.today = today;
-            if matches!(self.view, Command::CalendarToday) {
-                self.selected_date = today;
-            }
+        if let Some(day) = day {
+            self.notice.clear();
+            self.turn_to(hwnd, day);
         }
-        let mut lines = Vec::new();
-        if !self.notice.is_empty() {
-            lines.push(self.notice.clone());
-            lines.push(String::new());
+    }
+
+    /// Hands out due reminders, and follows midnight.
+    fn tick(&mut self, hwnd: HWND) {
+        let (now, zone, today) = match here_and_now() {
+            Ok(now) => now,
+            Err(error) => return self.say(hwnd, Err(error)),
+        };
+        if self.day == self.today {
+            self.day = today;
         }
-        let mut next_grid = None;
-        if let Some(app) = self.app.as_mut() {
-            match app.tick_calendar(now, timezone) {
-                Ok(reminders) if !reminders.is_empty() => {
-                    self.notice = reminders.join("\n");
-                    lines.push(self.notice.clone());
-                }
-                Ok(_) => {}
-                Err(error) => lines.push(error.to_string()),
-            }
-            match crate::execute(app, self.view.clone(), now) {
-                Ok(_) => {
-                    let result = build_grid(app.calendar(), &self.view, timezone, today)
-                        .map_err(|error| error.to_string());
-                    match result {
-                        Ok(grid) => next_grid = Some(grid),
-                        Err(error) => lines.push(error),
-                    }
-                }
-                Err(error) => lines.push(error),
-            }
+        (self.zone, self.today) = (zone, today);
+        match self.app.as_mut().map(|app| app.tick_calendar(now, zone)) {
+            Some(Ok(lines)) if !lines.is_empty() => self.say(hwnd, Ok(lines.join(" "))),
+            Some(Err(error)) => self.say(hwnd, Err(error.to_string())),
+            _ => {}
         }
-        if let Some(grid) = next_grid {
-            self.grid = Some(grid);
-            self.ensure_selection();
-            self.update_day_buttons();
-            self.update_display();
-            layout(hwnd, self);
-        }
-        if let Some(cell) = self
-            .grid
-            .as_ref()
-            .and_then(|grid| grid.cell(self.selected_date))
-        {
-            lines.push(format!("{}:", cell.date));
-            if cell.events.is_empty() {
-                lines.push("No events".into());
+        self.show(hwnd);
+    }
+
+    /// Reads the events of the page and grid again and shows them.
+    fn show(&mut self, hwnd: HWND) {
+        let now = daily_core::time::system_now();
+        let grid = self.app.as_mut().map(|app| {
+            // Picks up what Launcher or another program added.
+            crate::execute(app, Command::CalendarToday, now)?;
+            let calendar = app.calendar();
+            let grid = if self.week {
+                CalendarGrid::week(calendar, self.day, self.zone, self.today)
             } else {
-                let timezone = self
-                    .grid
-                    .as_ref()
-                    .map(|grid| grid.timezone)
-                    .unwrap_or(timezone);
-                for occurrence in &cell.events {
-                    lines.push(format!(
-                        "{} | {} | {}",
-                        occurrence.when(timezone),
-                        occurrence.event.summary,
-                        occurrence.event.uid
-                    ));
+                let (year, month) = (self.day.year(), self.day.month());
+                CalendarGrid::month(calendar, year, month, self.zone, self.today)
+            };
+            grid.map_err(|error| error.to_string())
+        });
+        match grid {
+            Some(Ok(mut grid)) => {
+                // Weeks that are all next month would only make the days smaller.
+                while grid.cells.len() > 7 && !grid.cells[grid.cells.len() - 7].in_month {
+                    grid.cells.truncate(grid.cells.len() - 7);
                 }
+                self.grid = Some(grid);
+            }
+            Some(Err(error)) => {
+                self.failed = true;
+                self.notice = error;
+            }
+            None => {}
+        }
+        for (index, button) in self.days.iter().enumerate() {
+            let cell = self.cells().get(index);
+            if let Some(cell) = cell {
+                let count = match cell.events.len() {
+                    0 => "no events".into(),
+                    1 => "1 event".into(),
+                    count => format!("{count} events"),
+                };
+                let day = cell.date.format("%A %-d %B %Y");
+                win32::set_text(*button, &format!("{day}, {count}"));
+                style(*button, ui::WS_TABSTOP, cell.date == self.day);
+            }
+            unsafe {
+                ui::ShowWindow(
+                    *button,
+                    if cell.is_some() {
+                        ui::SW_SHOWNA
+                    } else {
+                        ui::SW_HIDE
+                    },
+                );
             }
         }
-        let output = lines.join("\n");
-        if output != self.last_output {
-            win32::set_text(self.output, &output);
-            self.last_output = output;
-        }
+        self.fill_events();
+        self.arrange(hwnd);
         win32::invalidate_tree(hwnd);
     }
 
-    fn ensure_selection(&mut self) {
-        let Some(grid) = self.grid.as_ref() else {
-            return;
-        };
-        if grid.cell(self.selected_date).is_some() {
-            return;
-        }
-        self.selected_date = if grid.cell(self.today).is_some() {
-            self.today
-        } else {
-            grid.anchor
-        };
+    fn cells(&self) -> &[CalendarGridCell] {
+        self.grid.as_ref().map_or(&[], |grid| &grid.cells)
     }
 
-    fn update_day_buttons(&self) {
-        let Some(grid) = self.grid.as_ref() else {
-            return;
-        };
-        for (index, button) in self.day_buttons.iter().enumerate() {
-            if let Some(cell) = grid.cells.get(index) {
-                let count = cell.events.len();
-                win32::set_text(
-                    *button,
-                    &format!(
-                        "{} — {} event{}",
-                        cell.date,
-                        count,
-                        if count == 1 { "" } else { "s" }
-                    ),
-                );
-                unsafe {
-                    ui::ShowWindow(*button, ui::SW_SHOW);
-                }
-            } else {
-                unsafe {
-                    ui::ShowWindow(*button, ui::SW_HIDE);
-                }
-            }
-        }
+    /// The events on the page.
+    fn page(&self) -> &[Occurrence] {
+        let cell = self.cells().iter().find(|cell| cell.date == self.day);
+        cell.map_or(&[], |cell| &cell.events)
     }
 
-    fn update_display(&self) {
-        let Some(grid) = self.grid.as_ref() else {
-            return;
-        };
-        let label = match grid.kind {
-            CalendarGridKind::Month => format!("Calendar · {}", grid.anchor.format("%B %Y")),
-            CalendarGridKind::Week => {
-                let end = grid
-                    .cells
-                    .last()
-                    .map(|cell| cell.date)
-                    .unwrap_or(grid.anchor);
-                format!("Calendar · {} — {}", grid.anchor, end)
-            }
-        };
-        win32::set_text(self.display, &label);
-    }
-}
-
-impl Drop for State {
-    fn drop(&mut self) {
+    fn fill_events(&self) {
         unsafe {
-            gdi::DeleteObject(self.font);
-            gdi::DeleteObject(self.display_font);
+            let ask = |what, wparam, lparam| ui::SendMessageW(self.events, what, wparam, lparam);
+            let chosen = ask(ui::LB_GETCURSEL, 0, 0);
+            ask(ui::WM_SETREDRAW, 0, 0);
+            ask(ui::LB_RESETCONTENT, 0, 0);
+            for event in self.page() {
+                let text = format!("{}, {}", event.event.summary, self.when(event));
+                let text = win32::wide(&text);
+                ask(ui::LB_ADDSTRING, 0, text.as_ptr() as isize);
+            }
+            ask(ui::LB_SETCURSEL, chosen.max(0) as usize, 0);
+            ask(ui::WM_SETREDRAW, 1, 0);
         }
+        self.name_reminder();
+    }
+
+    fn name_reminder(&self) {
+        let text = match self.chosen().map(|event| event.event.reminder_minutes) {
+            Some(Some(_)) => "Turn reminder off",
+            _ => "Remind me 10 min before",
+        };
+        win32::set_text(self.remind, text);
+        redraw(self.remind);
+    }
+
+    fn chosen(&self) -> Option<&Occurrence> {
+        let row = unsafe { ui::SendMessageW(self.events, ui::LB_GETCURSEL, 0, 0) };
+        self.page().get(usize::try_from(row).ok()?)
+    }
+
+    fn toggle_reminder(&mut self, hwnd: HWND) {
+        let Some(event) = self.chosen().map(|chosen| chosen.event.clone()) else {
+            return;
+        };
+        let minutes = match event.reminder_minutes {
+            Some(_) => 0,
+            None => REMIND_MINUTES,
+        };
+        let uid = event.uid.clone();
+        if self.act(hwnd, Command::EventReminder { uid, minutes }) {
+            let name = event.summary;
+            let done = match minutes {
+                0 => format!("No reminder for {name}."),
+                _ => format!("Windows reminds you {minutes} minutes before {name}."),
+            };
+            self.say(hwnd, Ok(done));
+        }
+    }
+
+    fn when(&self, event: &Occurrence) -> String {
+        let (start, end) = (
+            event.start.with_timezone(&self.zone),
+            event.end.with_timezone(&self.zone),
+        );
+        let time = if event.all_day() {
+            let last = end.date_naive().pred_opt().unwrap_or(end.date_naive());
+            if last > start.date_naive() {
+                format!("{} to {}", start.format("%-d %b"), last.format("%-d %b"))
+            } else {
+                "All day".into()
+            }
+        } else if start.date_naive() == end.date_naive() {
+            format!("{} to {}", start.format("%H:%M"), end.format("%H:%M"))
+        } else {
+            format!(
+                "{} to {}",
+                start.format("%-d %b %H:%M"),
+                end.format("%-d %b %H:%M")
+            )
+        };
+        match event.event.reminder_minutes {
+            Some(minutes) => format!("{time}, remind {minutes} min"),
+            None => time,
+        }
+    }
+
+    fn files(&mut self, hwnd: HWND, import: bool) {
+        let asked = if import {
+            panel::ask_open(hwnd, "Import a calendar file", ICS)
+        } else {
+            panel::ask_save(hwnd, "Export your calendar", ICS, "Calendar.ics")
+        };
+        match asked {
+            Ok(Some(path)) => {
+                self.act(
+                    hwnd,
+                    if import {
+                        Command::CalendarImport(path)
+                    } else {
+                        Command::CalendarExport(path)
+                    },
+                );
+            }
+            Ok(None) => {}
+            Err(error) => self.say(hwnd, Err(error.into())),
+        }
+    }
+
+    fn command(&mut self, hwnd: HWND, id: i32, code: u32) {
+        if id == IDC_EVENTS && code == ui::LBN_SELCHANGE {
+            return self.name_reminder();
+        }
+        if id == ui::IDOK {
+            // Enter: presses the button it is on, or adds what was typed.
+            let focus = unsafe { input::GetFocus() };
+            let button = unsafe { ui::GetDlgCtrlID(focus) };
+            match button {
+                IDC_NEW => self.add_typed(hwnd),
+                ui::IDOK | IDC_EVENTS => {}
+                _ => self.command(hwnd, button, ui::BN_CLICKED),
+            }
+            return;
+        }
+        if code != ui::BN_CLICKED {
+            return;
+        }
+        match id {
+            IDC_TAB | 101 => {
+                self.week = id != IDC_TAB;
+                self.show(hwnd);
+            }
+            IDC_BACK => self.step(hwnd, -1),
+            IDC_NEXT => self.step(hwnd, 1),
+            IDC_TODAY => {
+                self.notice.clear();
+                self.turn_to(hwnd, self.today);
+            }
+            IDC_REMIND => self.toggle_reminder(hwnd),
+            IDC_ADD => self.add_typed(hwnd),
+            IDC_IMPORT => self.files(hwnd, true),
+            IDC_EXPORT => self.files(hwnd, false),
+            _ => {
+                let index = usize::try_from(id - IDC_DAY).ok();
+                let cell = index.and_then(|index| self.cells().get(index));
+                if let Some(day) = cell.map(|cell| cell.date) {
+                    self.notice.clear();
+                    self.turn_to(hwnd, day);
+                    // A day of another month turned the grid: follow it.
+                    let at = self.cells().iter().position(|cell| cell.date == day);
+                    if let Some(at) = at {
+                        win32::focus(self.days[at]);
+                    }
+                }
+            }
+        }
+    }
+
+    fn client(&self, hwnd: HWND) -> RECT {
+        let mut client = RECT::default();
+        unsafe {
+            ui::GetClientRect(hwnd, &mut client);
+        }
+        client
+    }
+
+    /// The tear-off page at the left.
+    fn page_card(&self, hwnd: HWND) -> RECT {
+        let edge = self.px(EDGE);
+        RECT {
+            left: edge,
+            top: edge,
+            right: edge + self.px(PAGE),
+            bottom: self.client(hwnd).bottom - edge,
+        }
+    }
+
+    /// The card that new events are written on.
+    fn form(&self, hwnd: HWND) -> RECT {
+        let client = self.client(hwnd);
+        let edge = self.px(EDGE);
+        RECT {
+            left: self.page_card(hwnd).right + edge,
+            top: client.bottom - edge - self.px(104),
+            right: client.right - edge,
+            bottom: client.bottom - edge,
+        }
+    }
+
+    /// The days, below the names of the weekdays.
+    fn grid_area(&self, hwnd: HWND) -> RECT {
+        let form = self.form(hwnd);
+        RECT {
+            top: self.px(EDGE + 76),
+            bottom: form.top - self.px(14),
+            ..form
+        }
+    }
+
+    fn arrange(&self, hwnd: HWND) {
+        let px = |value| self.px(value);
+        let place = |child: HWND, left: i32, top: i32, width: i32, height: i32| unsafe {
+            ui::MoveWindow(child, left, top, width.max(1), height.max(1), 1);
+        };
+        let page = self.page_card(hwnd);
+        let (left, width) = (page.left + px(12), page.right - page.left - px(24));
+        let top = page.top + px(264);
+        let has_events = !self.page().is_empty();
+        let remind = page.bottom - px(52);
+        place(self.events, left, top, width, remind - px(8) - top);
+        place(self.remind, left, remind, width, px(40));
+        for child in [self.events, self.remind] {
+            unsafe {
+                let how = if has_events {
+                    ui::SW_SHOWNA
+                } else {
+                    ui::SW_HIDE
+                };
+                ui::ShowWindow(child, how);
+            }
+        }
+
+        let form = self.form(hwnd);
+        let top = px(EDGE);
+        let mut right = form.right;
+        for (child, width, gap) in [
+            (self.next, 36, 0),
+            (self.today_button, 72, 0),
+            (self.back, 36, 0),
+            (self.tabs[1], 72, 16),
+            (self.tabs[0], 72, 0),
+        ] {
+            right -= px(width + gap);
+            place(child, right, top, px(width), px(36));
+        }
+
+        let grid = self.grid_area(hwnd);
+        let rows = self.cells().len().div_ceil(7).max(1) as i32;
+        let gap = px(6);
+        let (wide, tall) = (grid.right - grid.left + gap, grid.bottom - grid.top + gap);
+        for (index, day) in (0..).zip(&self.days) {
+            let (row, column) = (index / 7, index % 7);
+            let (left, top) = (wide * column / 7, tall * row / rows);
+            let (right, bottom) = (wide * (column + 1) / 7, tall * (row + 1) / rows);
+            place(
+                *day,
+                grid.left + left,
+                grid.top + top,
+                right - left - gap,
+                bottom - top - gap,
+            );
+        }
+
+        let (left, right) = (form.left + px(12), form.right - px(12));
+        let top = form.top + px(12);
+        place(self.new, left, top, right - left - px(92), px(40));
+        place(self.add, right - px(84), top, px(84), px(40));
+        let top = form.bottom - px(42);
+        place(self.export, right - px(72), top, px(72), px(32));
+        place(self.import, right - px(144), top, px(72), px(32));
+    }
+
+    fn paint(&self, hwnd: HWND, canvas: &mut Canvas) {
+        let (theme, px) = (canvas.theme, |value| self.px(value));
+        canvas.fill(canvas.all, theme.background);
+        self.paint_page(self.page_card(hwnd), canvas);
+
+        let form = self.form(hwnd);
+        let title = RECT {
+            left: form.left,
+            top: px(EDGE),
+            right: form.right - px(312),
+            bottom: px(EDGE + 36),
+        };
+        let shown = if self.week {
+            let monday = self.day.week(Weekday::Mon);
+            let (first, last) = (monday.first_day(), monday.last_day());
+            let first = if first.month() == last.month() {
+                first.format("%-d")
+            } else {
+                first.format("%-d %b")
+            };
+            format!("{first} to {}", last.format("%-d %b"))
+        } else {
+            self.day.format("%B %Y").to_string()
+        };
+        canvas.text(&shown, title, self.fonts.title, theme.text, LEFT);
+
+        let grid = self.grid_area(hwnd);
+        let wide = grid.right - grid.left + px(6);
+        for (index, name) in (0..).zip(WEEKDAYS) {
+            let place = RECT {
+                left: grid.left + wide * index / 7 + px(8),
+                top: grid.top - px(24),
+                right: grid.left + wide * (index + 1) / 7,
+                bottom: grid.top - px(4),
+            };
+            canvas.text(name, place, self.fonts.small, theme.text_muted, LEFT);
+        }
+
+        canvas.boxed(form, px(20), px(1), theme.surface, theme.border);
+        let words = RECT {
+            left: form.left + px(16),
+            top: form.bottom - px(42),
+            right: form.right - px(164),
+            bottom: form.bottom - px(10),
+        };
+        let (text, color) = if self.notice.is_empty() {
+            (HINT, theme.text_muted)
+        } else if self.failed {
+            (self.notice.as_str(), theme.danger)
+        } else {
+            (self.notice.as_str(), theme.text)
+        };
+        canvas.text(text, words, self.fonts.small, color, LEFT);
+    }
+
+    /// A page of a tear-off calendar: the day as big as it goes, Sundays in
+    /// red and Saturdays in blue as in Japan.
+    fn paint_page(&self, page: RECT, canvas: &mut Canvas) {
+        let (theme, px) = (canvas.theme, |value| self.px(value));
+        canvas.boxed(page, px(20), px(1), theme.surface_raised, theme.border);
+        let middle = (page.left + page.right) / 2;
+        // The two holes it hangs from.
+        for side in [-1, 1] {
+            let at = ((middle + side * px(56)) as f32, (page.top + px(20)) as f32);
+            canvas.dot(at, px(6) as f32, theme.border);
+            canvas.dot(at, px(5) as f32, theme.background);
+        }
+        let line = |top: i32, height: i32| RECT {
+            left: page.left + px(20),
+            top: page.top + px(top),
+            right: page.right - px(20),
+            bottom: page.top + px(top + height),
+        };
+        let month = self.day.format("%B").to_string();
+        let year = self.day.format("%Y").to_string();
+        canvas.text(&month, line(40, 28), self.fonts.large, theme.text, LEFT);
+        canvas.text(
+            &year,
+            line(40, 28),
+            self.fonts.large,
+            theme.text_muted,
+            RIGHT,
+        );
+        let color = day_color(self.day, &theme);
+        let day = self.day.day().to_string();
+        canvas.text(&day, line(68, 136), self.fonts.day, color, CENTER);
+        let name = if self.day == self.today {
+            self.day.format("Today, %A").to_string()
+        } else {
+            self.day.format("%A").to_string()
+        };
+        canvas.text(&name, line(204, 28), self.fonts.large, theme.text, CENTER);
+        // Where it tears.
+        let y = (page.top + px(248)) as f32;
+        let mut x = page.left + px(20);
+        while x < page.right - px(20) {
+            let to = (x + px(6)).min(page.right - px(20));
+            let thick = px(1) as f32 * 1.5;
+            canvas.stroke((x as f32, y), (to as f32, y), thick, theme.border);
+            x += px(12);
+        }
+        if self.page().is_empty() {
+            let place = line(264, 40);
+            let nothing = "Nothing planned";
+            canvas.text(nothing, place, self.fonts.body, theme.text_muted, CENTER);
+        }
+    }
+
+    fn paint_event(&self, item: &controls::DRAWITEMSTRUCT) {
+        let Some(event) = self.page().get(item.itemID as usize) else {
+            return;
+        };
+        let rect = item.rcItem;
+        let theme = self.brushes.theme();
+        let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+        let Some(mut canvas) = Canvas::new(width, height, theme, self.dpi) else {
+            return;
+        };
+        let px = |value| self.px(value);
+        canvas.fill(canvas.all, theme.surface_raised);
+        let mut face = canvas.all;
+        face.bottom -= px(4);
+        let is = |state| item.itemState & state != 0;
+        if is(controls::ODS_FOCUS) && !is(controls::ODS_NOFOCUSRECT) {
+            canvas.boxed(face, px(12), px(2), theme.surface, theme.focus_ring);
+        } else if is(controls::ODS_SELECTED) && self.page().len() > 1 {
+            canvas.round(face, px(12), theme.surface);
+        }
+        let bar = RECT {
+            left: px(8),
+            top: px(8),
+            right: px(14),
+            bottom: face.bottom - px(8),
+        };
+        canvas.pastel(bar, 3, event_color(event));
+        let line = |top: i32| RECT {
+            left: px(24),
+            top: px(top),
+            right: width - px(8),
+            bottom: px(top + 20),
+        };
+        let name = &event.event.summary;
+        canvas.text(name, line(5), self.fonts.strong, theme.text, LEFT);
+        let when = self.when(event);
+        canvas.text(&when, line(24), self.fonts.small, theme.text_muted, LEFT);
+        canvas.present(item.hDC, rect.left, rect.top);
+    }
+
+    fn paint_day(&self, item: &controls::DRAWITEMSTRUCT, cell: &CalendarGridCell) {
+        let theme = self.brushes.theme();
+        let px = |value| self.px(value);
+        let look = if cell.in_month {
+            Look::Soft
+        } else {
+            Look::Quiet
+        };
+        let face = button_face(item, look, 12, theme.background, theme, self.dpi);
+        let Some((mut canvas, _)) = face else {
+            return;
+        };
+        let all = canvas.all;
+        let focused = item.itemState & controls::ODS_FOCUS != 0
+            && item.itemState & controls::ODS_NOFOCUSRECT == 0;
+        if cell.date == self.day && !focused {
+            canvas.boxed(all, px(12), px(2), theme.surface_raised, theme.accent);
+        }
+        let number = RECT {
+            left: px(6),
+            top: px(6),
+            right: px(30),
+            bottom: px(30),
+        };
+        let color = if cell.is_today {
+            canvas.round(number, px(12), theme.accent_fill);
+            theme.accent_text
+        } else if cell.in_month {
+            theme.text
+        } else {
+            theme.text_muted
+        };
+        let text = cell.date.day().to_string();
+        canvas.text(&text, number, self.fonts.strong, color, CENTER);
+
+        // A week has room for the time above the name.
+        let tall = if self.week { 38 } else { 17 };
+        let room = (all.bottom - px(33) - px(4)) / px(tall + 2);
+        let room = usize::try_from(room).unwrap_or(0);
+        let count = cell.events.len();
+        // The last line says how many more there are.
+        let shown = if count > room {
+            room.saturating_sub(1)
+        } else {
+            count
+        };
+        let line = |index: usize| {
+            let top = px(33) + index as i32 * px(tall + 2);
+            RECT {
+                left: px(5),
+                top,
+                right: all.right - px(5),
+                bottom: top + px(tall),
+            }
+        };
+        for (index, event) in cell.events.iter().take(shown).enumerate() {
+            let place = line(index);
+            let ink = canvas.pastel(place, 6, event_color(event));
+            let mut words = RECT {
+                left: place.left + px(5),
+                right: place.right - px(2),
+                ..place
+            };
+            if self.week {
+                let middle = (place.top + place.bottom) / 2;
+                let time = if event.all_day() {
+                    "All day".to_owned()
+                } else {
+                    let start = event.start.with_timezone(&self.zone);
+                    start.format("%H:%M").to_string()
+                };
+                let first = RECT {
+                    bottom: middle,
+                    ..words
+                };
+                canvas.text(&time, first, self.fonts.small, ink, LEFT);
+                words.top = middle;
+            }
+            let name = &event.event.summary;
+            canvas.text(name, words, self.fonts.small, ink, LEFT);
+        }
+        if count > shown && room > 0 {
+            let more = format!("{} more", count - shown);
+            let place = line(shown);
+            canvas.text(&more, place, self.fonts.small, theme.text_muted, CENTER);
+        }
+        canvas.present(item.hDC, item.rcItem.left, item.rcItem.top);
+    }
+
+    fn paint_button(&self, item: &controls::DRAWITEMSTRUCT) {
+        let id = item.CtlID as i32;
+        if let Some(cell) = usize::try_from(id - IDC_DAY)
+            .ok()
+            .and_then(|index| self.cells().get(index))
+        {
+            return self.paint_day(item, cell);
+        }
+        let theme = self.brushes.theme();
+        let (look, behind) = match id {
+            IDC_ADD => (Look::Primary, theme.surface),
+            IDC_IMPORT | IDC_EXPORT => (Look::Quiet, theme.surface),
+            IDC_REMIND => (Look::Soft, theme.surface_raised),
+            IDC_TAB | 101 if (id != IDC_TAB) == self.week => (Look::Primary, theme.background),
+            _ => (Look::Quiet, theme.background),
+        };
+        let face = button_face(item, look, 20, behind, theme, self.dpi);
+        let Some((mut canvas, color)) = face else {
+            return;
+        };
+        if id == IDC_BACK || id == IDC_NEXT {
+            let side = canvas.px(if id == IDC_BACK { 3 } else { -3 }) as f32;
+            let (x, y) = (
+                canvas.all.right as f32 / 2.0,
+                canvas.all.bottom as f32 / 2.0,
+            );
+            let (arm, thick) = (canvas.px(5) as f32, canvas.px(2) as f32);
+            canvas.stroke((x + side, y - arm), (x - side, y), thick, color);
+            canvas.stroke((x - side, y), (x + side, y + arm), thick, color);
+        } else {
+            let text = win32::window_text(item.hwndItem);
+            canvas.text(&text, canvas.all, self.fonts.body, color, CENTER);
+        }
+        canvas.present(item.hDC, item.rcItem.left, item.rcItem.top);
+    }
+
+    fn refresh_theme(&mut self, hwnd: HWND) {
+        self.brushes.refresh();
+        let theme = self.brushes.theme();
+        canvas::blend_title_bar(hwnd, &theme);
+        canvas::theme_scroll_bars(self.events, &theme);
+        win32::invalidate_tree(hwnd);
     }
 }
 
-fn current_context() -> Result<(ClockNow, Tz, NaiveDate), String> {
+/// The same event always has the same pastel.
+fn event_color(event: &Occurrence) -> &'static str {
+    let colors = ["sakura", "sky", "mint", "butter", "lilac", "peach"];
+    let sum = event.event.uid.bytes().map(usize::from).sum::<usize>();
+    colors[sum % colors.len()]
+}
+
+fn day_color(day: NaiveDate, theme: &UiTheme) -> Rgb {
+    let color = match day.weekday() {
+        Weekday::Sun => palette("rose"),
+        Weekday::Sat => theme.accent,
+        _ => theme.text,
+    };
+    // Big figures need 3 to 1.
+    if theme.name == "high-contrast" || color.contrast_ratio(&theme.surface_raised) < 3.0 {
+        theme.text
+    } else {
+        color
+    }
+}
+
+fn style(hwnd: HWND, flag: u32, on: bool) {
+    unsafe {
+        let old = ui::GetWindowLongPtrW(hwnd, ui::GWL_STYLE);
+        let flag = flag as isize;
+        let new = if on { old | flag } else { old & !flag };
+        ui::SetWindowLongPtrW(hwnd, ui::GWL_STYLE, new);
+    }
+}
+
+fn redraw(hwnd: HWND) {
+    unsafe {
+        gdi::InvalidateRect(hwnd, null(), 0);
+    }
+}
+
+fn here_and_now() -> Result<(ClockNow, Tz, NaiveDate), String> {
     let now = daily_core::time::system_now();
-    let timezone = daily_core::time::system_zone()
-        .unwrap_or_else(|_| "UTC".parse().expect("UTC is a valid IANA zone"));
+    let zone = daily_core::time::system_zone().unwrap_or(Tz::UTC);
     let today = datetime_from_ms(now.unix_ms)
         .map_err(|error| error.to_string())?
-        .with_timezone(&timezone)
+        .with_timezone(&zone)
         .date_naive();
-    Ok((now, timezone, today))
-}
-
-fn selected_date(command: &Command, today: NaiveDate) -> NaiveDate {
-    match command {
-        Command::CalendarToday => today,
-        Command::CalendarWeek(date) => *date,
-        Command::CalendarMonth(year, month) => {
-            if today.year() == *year && today.month() == *month {
-                today
-            } else {
-                NaiveDate::from_ymd_opt(*year, *month, 1).unwrap_or(today)
-            }
-        }
-        _ => today,
-    }
-}
-
-fn build_grid(
-    calendar: &Calendar,
-    view: &Command,
-    timezone: Tz,
-    today: NaiveDate,
-) -> Result<CalendarGrid, daily_core::calendar::CalendarError> {
-    match view {
-        Command::CalendarToday => CalendarGrid::week(calendar, today, timezone, today),
-        Command::CalendarWeek(date) => CalendarGrid::week(calendar, *date, timezone, today),
-        Command::CalendarMonth(year, month) => {
-            CalendarGrid::month(calendar, *year, *month, timezone, today)
-        }
-        _ => CalendarGrid::week(calendar, today, timezone, today),
-    }
+    Ok((now, zone, today))
 }
 
 pub fn run() -> Result<(), String> {
@@ -407,274 +962,37 @@ pub fn run() -> Result<(), String> {
         IconKind::Calendar,
         Some(window_proc),
     )?;
-    let hwnd = class.create("Calendar", 780, 860, null())?;
+    let hwnd = class.create("Calendar", 1000, 760, null())?;
+    if let Some(state) = unsafe { state_of(hwnd) } {
+        state.refresh_theme(hwnd);
+        state.show(hwnd);
+        win32::focus(state.new);
+    }
     unsafe {
-        // The first tick fills the window at once; later ones follow the minute.
+        // The first tick hands out what is due; later ones follow the minute.
         ui::SetTimer(hwnd, TIMER_ID, 1, None);
     }
     win32::message_loop()
 }
 
-fn dated_command(month: bool) -> Result<String, String> {
-    let (_, _, date) = current_context()?;
-    if month {
-        Ok(format!("calendar month {}", date.format("%Y-%m")))
-    } else {
-        Ok(format!("calendar week {date}"))
-    }
-}
-
-fn layout(hwnd: foundation::HWND, state: &State) {
-    let mut client = foundation::RECT::default();
-    unsafe {
-        if ui::GetClientRect(hwnd, &mut client) == 0 {
-            return;
-        }
-    }
-    let dpi = unsafe { hidpi::GetDpiForWindow(hwnd) }.max(96);
-    let scale = |value| Metrics::scale(value, dpi);
-    let padding = scale(Metrics::standard().window_padding);
-    let gap = scale(Metrics::standard().gap);
-    let width = (client.right - client.left).max(scale(640));
-    let content = width - 2 * padding;
-    let display_height = scale(56);
-    let command_height = scale(40);
-    let button_height = scale(40);
-    let column = (content - 6 * gap) / 7;
-    unsafe {
-        ui::MoveWindow(state.display, padding, padding, content, display_height, 1);
-        let command_y = padding + display_height + gap;
-        let run_width = scale(96);
-        ui::MoveWindow(
-            state.command,
-            padding,
-            command_y,
-            content - run_width - gap,
-            command_height,
-            1,
-        );
-        ui::MoveWindow(
-            state.run,
-            padding + content - run_width,
-            command_y,
-            run_width,
-            command_height,
-            1,
-        );
-    }
-    let quick_y = padding + display_height + gap + command_height + gap;
-    let quick_width = (content - 2 * gap) / 3;
-    for (index, button) in state.buttons.iter().enumerate() {
-        let row = index / 3;
-        let column_index = index % 3;
-        unsafe {
-            ui::MoveWindow(
-                *button,
-                padding + column_index as i32 * (quick_width + gap),
-                quick_y + row as i32 * (button_height + gap),
-                quick_width,
-                button_height,
-                1,
-            );
-        }
-    }
-    let weekday_y = quick_y + 2 * (button_height + gap);
-    let weekday_height = scale(24);
-    for (index, label) in state.weekday_labels.iter().enumerate() {
-        unsafe {
-            ui::MoveWindow(
-                *label,
-                padding + index as i32 * (column + gap),
-                weekday_y,
-                column,
-                weekday_height,
-                1,
-            );
-        }
-    }
-    let grid_y = weekday_y + weekday_height + gap;
-    let output_height = scale(132);
-    let output_y = client.bottom - padding - output_height;
-    unsafe {
-        ui::MoveWindow(state.output, padding, output_y, content, output_height, 1);
-    }
-    let rows = match state.grid.as_ref().map(|grid| grid.kind) {
-        Some(CalendarGridKind::Week) => 1,
-        _ => 6,
-    };
-    let available = output_y - grid_y - gap;
-    let cell_height = ((available - (rows - 1) * gap) / rows).clamp(scale(48), scale(96));
-    for (index, button) in state.day_buttons.iter().enumerate() {
-        let row = index / 7;
-        let column_index = index % 7;
-        unsafe {
-            ui::MoveWindow(
-                *button,
-                padding + column_index as i32 * (column + gap),
-                grid_y + row as i32 * (cell_height + gap),
-                column,
-                cell_height,
-                1,
-            );
-        }
-    }
-}
-
-fn draw_day(item: &controls::DRAWITEMSTRUCT, state: &State, cell: &CalendarGridCell, dpi: u32) {
-    let theme = state.brushes.theme();
-    let metrics = Metrics::standard();
-    let dpi = dpi.max(96);
-    let scale = |value| Metrics::scale(value, dpi);
-    let rectangle = item.rcItem;
-    let selected = cell.date == state.selected_date;
-    let pressed = item.itemState & controls::ODS_SELECTED != 0;
-    let focused = item.itemState & controls::ODS_FOCUS != 0;
-    let (face, text, edge) = if cell.is_today {
-        (theme.accent_fill, theme.accent_text, theme.accent_fill)
-    } else {
-        (
-            if pressed || !cell.in_month {
-                theme.surface
-            } else {
-                theme.surface_raised
-            },
-            if !cell.in_month {
-                theme.text_muted
-            } else if selected {
-                theme.accent
-            } else {
-                theme.text
-            },
-            if selected { theme.accent } else { theme.border },
-        )
-    };
-    win32::fill_rect(item.hDC, &rectangle, theme.background);
-    let radius = scale(metrics.radius);
-    if focused {
-        let ring = theme.focus_ring;
-        let behind = theme.background;
-        win32::smooth::ringed(
-            item.hDC, rectangle, radius, true, face, edge, behind, ring, dpi,
-        );
-    } else {
-        let width = scale(if selected { 2 } else { 1 });
-        win32::smooth::round_box(
-            item.hDC,
-            rectangle,
-            radius,
-            width,
-            face,
-            edge,
-            theme.background,
-        );
-    }
-
-    let label = win32::wide(&cell.date.day().to_string());
-    let length = label.len() as i32 - 1;
-    let mut measure = foundation::RECT::default();
-    unsafe {
-        gdi::DrawTextW(
-            item.hDC,
-            label.as_ptr(),
-            length,
-            &mut measure,
-            gdi::DT_SINGLELINE | gdi::DT_CALCRECT,
-        );
-    }
-    let mut content = rectangle;
-    content.bottom -= scale(if cell.events.is_empty() { 4 } else { 14 });
-    let mut text_rect = content;
-    let mut format = gdi::DT_CENTER | gdi::DT_VCENTER | gdi::DT_SINGLELINE | gdi::DT_END_ELLIPSIS;
-    if selected {
-        let layout = shiori_layout(
-            UiRect {
-                left: content.left,
-                top: content.top,
-                right: content.right,
-                bottom: content.bottom,
-            },
-            measure.right - measure.left,
-            measure.bottom - measure.top,
-            dpi,
-        );
-        if let Some(ribbon) = layout.ribbon {
-            let rose = TokenSet::embedded()
-                .palette_color("rose")
-                .unwrap_or(theme.accent);
-            win32::fill_rect(
-                item.hDC,
-                &foundation::RECT {
-                    left: ribbon.left,
-                    top: ribbon.top,
-                    right: ribbon.right,
-                    bottom: ribbon.bottom,
-                },
-                rose,
-            );
-            format = gdi::DT_LEFT | gdi::DT_VCENTER | gdi::DT_SINGLELINE | gdi::DT_END_ELLIPSIS;
-        }
-        text_rect = foundation::RECT {
-            left: layout.text.left,
-            top: layout.text.top,
-            right: layout.text.right,
-            bottom: layout.text.bottom,
-        };
-    }
-    unsafe {
-        gdi::SetBkMode(item.hDC, gdi::TRANSPARENT as i32);
-        gdi::SetTextColor(item.hDC, colorref(text));
-        gdi::DrawTextW(item.hDC, label.as_ptr(), length, &mut text_rect, format);
-    }
-
-    let dots = cell.events.len().min(3);
-    if dots > 0 {
-        let diameter = scale(4).max(4);
-        let dot_gap = scale(4).max(4);
-        let total = dots as i32 * diameter + (dots as i32 - 1) * dot_gap;
-        let mut x = rectangle.left + (rectangle.right - rectangle.left - total) / 2;
-        let y = rectangle.bottom - scale(9);
-        let color = if cell.is_today {
-            theme.accent_text
-        } else if cell.in_month {
-            theme.accent
-        } else {
-            theme.text_muted
-        };
-        for _ in 0..dots {
-            unsafe {
-                let brush = gdi::CreateSolidBrush(colorref(color));
-                let pen = gdi::CreatePen(gdi::PS_SOLID, 1, colorref(color));
-                let old_brush = gdi::SelectObject(item.hDC, brush);
-                let old_pen = gdi::SelectObject(item.hDC, pen);
-                gdi::Ellipse(item.hDC, x, y, x + diameter, y + diameter);
-                gdi::SelectObject(item.hDC, old_pen);
-                gdi::SelectObject(item.hDC, old_brush);
-                gdi::DeleteObject(pen);
-                gdi::DeleteObject(brush);
-            }
-            x += diameter + dot_gap;
-        }
-    }
-}
-
 /// Fires just after each minute starts, so reminders are on time.
-unsafe fn start_minute_timer(hwnd: foundation::HWND) {
+unsafe fn start_minute_timer(hwnd: HWND) {
     let into_minute = (daily_core::time::system_now().unix_ms % 60_000) as u32;
     ui::SetTimer(hwnd, TIMER_ID, 60_050 - into_minute, None);
 }
 
-unsafe fn state_of<'a>(hwnd: foundation::HWND) -> Option<&'a mut State> {
+unsafe fn state_of<'a>(hwnd: HWND) -> Option<&'a mut State> {
     (ui::GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State).as_mut()
 }
 
 unsafe extern "system" fn window_proc(
-    hwnd: foundation::HWND,
+    hwnd: HWND,
     message: u32,
     wparam: usize,
     lparam: isize,
 ) -> isize {
-    match message {
-        ui::WM_NCCREATE => match State::create(hwnd) {
+    if message == ui::WM_NCCREATE {
+        return match State::create(hwnd) {
             Ok(state) => {
                 ui::SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
                 1
@@ -683,123 +1001,74 @@ unsafe extern "system" fn window_proc(
                 win32::show_error(hwnd, &error);
                 0
             }
-        },
+        };
+    }
+    let Some(state) = state_of(hwnd) else {
+        return ui::DefWindowProcW(hwnd, message, wparam, lparam);
+    };
+    match message {
         ui::WM_SIZE => {
-            if let Some(state) = state_of(hwnd) {
-                layout(hwnd, state);
-            }
-            0
+            state.arrange(hwnd);
+            win32::invalidate_tree(hwnd);
+        }
+        ui::WM_DPICHANGED => {
+            state.dpi = (wparam & 0xffff) as u32;
+            state.fonts = Fonts::new(state.dpi);
+            state.set_fonts();
+            let to = &*(lparam as *const RECT);
+            let (width, height) = (to.right - to.left, to.bottom - to.top);
+            let how = ui::SWP_NOZORDER | ui::SWP_NOACTIVATE;
+            ui::SetWindowPos(hwnd, null_mut(), to.left, to.top, width, height, how);
+            state.show(hwnd);
         }
         ui::WM_GETMINMAXINFO => {
             let info = &mut *(lparam as *mut ui::MINMAXINFO);
-            let dpi = hidpi::GetDpiForWindow(hwnd).max(96);
-            info.ptMinTrackSize.x = Metrics::scale(680, dpi);
-            info.ptMinTrackSize.y = Metrics::scale(800, dpi);
-            0
+            info.ptMinTrackSize.x = state.px(920);
+            info.ptMinTrackSize.y = state.px(660);
         }
         ui::WM_TIMER => {
             start_minute_timer(hwnd);
-            if let Some(state) = state_of(hwnd) {
-                state.refresh_output(hwnd);
-            }
-            0
+            state.tick(hwnd);
         }
         ui::WM_COMMAND => {
-            let Some(state) = state_of(hwnd) else {
-                return 0;
-            };
-            let id = (wparam & 0xffff) as i32;
-            if (IDC_DAY_BASE..IDC_DAY_BASE + DAY_BUTTON_COUNT as i32).contains(&id) {
-                state.select_day(hwnd, (id - IDC_DAY_BASE) as usize);
-                return 0;
-            }
-            match id {
-                // Enter in the text box arrives as IDOK.
-                IDC_RUN | ui::IDOK => {
-                    let line = win32::window_text(state.command);
-                    state.run_line(hwnd, &line);
-                }
-                IDC_TODAY => state.run_line(hwnd, "calendar today"),
-                IDC_WEEK => match dated_command(false) {
-                    Ok(command) => state.run_line(hwnd, &command),
-                    Err(error) => state.notice = error,
-                },
-                IDC_MONTH => match dated_command(true) {
-                    Ok(command) => state.run_line(hwnd, &command),
-                    Err(error) => state.notice = error,
-                },
-                IDC_ADD => state.edit_template(
-                    hwnd,
-                    "",
-                    "Type the event, then press Enter. For example: dentist Tuesday 3pm, or Mum's birthday 3 May every year. Without a time it lasts all day.",
-                ),
-                IDC_IMPORT => state.edit_template(
-                    hwnd,
-                    "calendar import C:\\path\\events.ics",
-                    "Edit the path, then press Enter.",
-                ),
-                IDC_EXPORT => state.edit_template(
-                    hwnd,
-                    "calendar export C:\\path\\events.ics",
-                    "Edit the path, then press Enter.",
-                ),
-                _ => {}
-            }
-            0
+            state.command(hwnd, (wparam & 0xffff) as i32, (wparam >> 16) as u32);
         }
         ui::WM_DRAWITEM => {
-            let Some(state) = state_of(hwnd) else {
-                return 0;
-            };
             let item = &*(lparam as *const controls::DRAWITEMSTRUCT);
-            let id = item.CtlID as i32;
-            if (IDC_DAY_BASE..IDC_DAY_BASE + DAY_BUTTON_COUNT as i32).contains(&id) {
-                let index = (id - IDC_DAY_BASE) as usize;
-                if let Some(cell) = state.grid.as_ref().and_then(|grid| grid.cells.get(index)) {
-                    draw_day(item, state, cell, hidpi::GetDpiForWindow(hwnd));
-                }
+            if item.CtlID as i32 == IDC_EVENTS {
+                state.paint_event(item);
             } else {
-                win32::draw_button(
-                    item,
-                    &state.brushes,
-                    hidpi::GetDpiForWindow(hwnd),
-                    id == IDC_RUN || id == state.active_button,
-                    false,
-                );
+                state.paint_button(item);
             }
-            1
+            return 1;
         }
-        ui::WM_CTLCOLOREDIT | ui::WM_CTLCOLORSTATIC => {
-            let Some(state) = state_of(hwnd) else {
-                return 0;
-            };
-            win32::static_colors(&state.brushes, wparam as gdi::HDC, true, false) as isize
-        }
-        ui::WM_ERASEBKGND => {
-            let Some(state) = state_of(hwnd) else {
-                return 0;
-            };
-            win32::erase_background(hwnd, wparam as gdi::HDC, &state.brushes) as isize
-        }
-        ui::WM_SETTINGCHANGE | ui::WM_THEMECHANGED => {
-            if let Some(state) = state_of(hwnd) {
-                state.brushes.refresh();
-                win32::invalidate_tree(hwnd);
+        ui::WM_PAINT => {
+            let mut paint = std::mem::zeroed();
+            let hdc = gdi::BeginPaint(hwnd, &mut paint);
+            let client = state.client(hwnd);
+            let theme = state.brushes.theme();
+            let canvas = Canvas::new(client.right, client.bottom, theme, state.dpi);
+            if let Some(mut canvas) = canvas {
+                state.paint(hwnd, &mut canvas);
+                canvas.present(hdc, 0, 0);
             }
-            0
+            gdi::EndPaint(hwnd, &paint);
         }
+        ui::WM_ERASEBKGND => return 1,
+        ui::WM_CTLCOLOREDIT | ui::WM_CTLCOLORLISTBOX => {
+            return win32::static_colors(&state.brushes, wparam as gdi::HDC, true, false) as isize;
+        }
+        ui::WM_SETTINGCHANGE | ui::WM_THEMECHANGED => state.refresh_theme(hwnd),
         ui::WM_DESTROY => {
             ui::KillTimer(hwnd, TIMER_ID);
             ui::PostQuitMessage(0);
-            0
         }
         ui::WM_NCDESTROY => {
             let pointer = ui::SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) as *mut State;
-            if !pointer.is_null() {
-                drop(Box::from_raw(pointer));
-            }
-            ui::DefWindowProcW(hwnd, message, wparam, lparam)
+            drop(Box::from_raw(pointer));
+            return ui::DefWindowProcW(hwnd, message, wparam, lparam);
         }
-        _ => ui::DefWindowProcW(hwnd, message, wparam, lparam),
+        _ => return ui::DefWindowProcW(hwnd, message, wparam, lparam),
     }
+    0
 }

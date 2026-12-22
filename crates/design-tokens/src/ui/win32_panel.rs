@@ -1,6 +1,7 @@
 //! One small tool window for apps that only need fields, a list, a row of
 //! buttons and a status line (Archive, Recovery, Settings, Packages).
 
+use super::canvas::{self, button_face, Canvas, Look, CENTER, LEFT, RIGHT};
 use super::*;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -12,7 +13,12 @@ const IDC_LIST: i32 = 100;
 const IDC_FIELD: i32 = 200;
 const IDC_BUTTON: i32 = 300;
 const WM_WAKE: u32 = ui::WM_APP + 1;
-const LABEL_WIDTH: i32 = 96;
+const EDGE: i32 = 20;
+const LABEL_WIDTH: i32 = 88;
+const FIELD: i32 = 40;
+const ROW: i32 = 60;
+/// Where a row's switch can be pressed, from the right.
+const SWITCH_ZONE: i32 = 72;
 
 pub struct Field {
     pub label: &'static str,
@@ -26,7 +32,7 @@ pub struct Spec {
     pub icon: IconKind,
     /// Also the smallest size, in 96-DPI pixels.
     pub size: (i32, i32),
-    /// One muted line under the title bar.
+    /// Shown at the top while there is nothing else to say.
     pub intro: &'static str,
     pub fields: &'static [Field],
     /// Read out as the list's name.
@@ -35,6 +41,59 @@ pub struct Spec {
     pub buttons: &'static [&'static str],
     /// Starting the app again shows the open window instead of a second one.
     pub single: bool,
+}
+
+/// What is drawn on a row's round badge.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Mark {
+    /// Up to four letters.
+    Text(String),
+    Folder,
+    Check,
+    Plus,
+}
+
+/// What stands at the right of a row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum End {
+    Text(String),
+    /// Words on a pastel pill.
+    Chip(String, &'static str),
+    /// Pressing it, or Space, sends [`Event::Open`].
+    Switch(bool),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    pub title: String,
+    /// A muted line below the title; may be empty.
+    pub detail: String,
+    /// A pastel from the palette, and what is on it.
+    pub badge: Option<(&'static str, Mark)>,
+    pub end: End,
+}
+
+impl Item {
+    /// What a screen reader says.
+    fn spoken(&self) -> String {
+        let end = match &self.end {
+            End::Text(text) | End::Chip(text, _) => text,
+            End::Switch(true) => "On",
+            End::Switch(false) => "Off",
+        };
+        let parts = [&self.title, end, &self.detail];
+        let parts: Vec<_> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+        parts.join(", ")
+    }
+}
+
+/// What an empty list shows instead.
+#[derive(Clone, Debug, Default)]
+struct Empty {
+    title: String,
+    hint: String,
+    /// A dashed frame that says files can be dropped here.
+    drop: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,12 +137,17 @@ impl Waker {
 
 pub struct View {
     hwnd: foundation::HWND,
-    intro: foundation::HWND,
+    intro: &'static str,
+    headline: foundation::HWND,
+    status: foundation::HWND,
     fields: Vec<(foundation::HWND, foundation::HWND)>,
     list_label: foundation::HWND,
     list: foundation::HWND,
     buttons: Vec<foundation::HWND>,
-    status: foundation::HWND,
+    items: RefCell<Vec<Item>>,
+    empty: RefCell<Empty>,
+    primary: Cell<usize>,
+    form: Cell<Option<(usize, usize)>>,
 }
 
 impl View {
@@ -114,8 +178,75 @@ impl View {
         }
     }
 
+    /// What is going on, or the window's introduction when it is empty.
     pub fn say(&self, text: &str) {
-        set_text(self.status, text);
+        set_text(self.status, if text.is_empty() { self.intro } else { text });
+        self.arrange();
+    }
+
+    /// The big line at the top. An empty one takes no room.
+    pub fn headline(&self, text: &str) {
+        set_text(self.headline, text);
+        self.arrange();
+    }
+
+    pub fn set_label(&self, field: usize, text: &str) {
+        set_text(self.fields[field].0, text);
+    }
+
+    pub fn show_field(&self, index: usize, visible: bool) {
+        let (label, edit) = self.fields[index];
+        self.show(label, visible);
+        self.show(edit, visible);
+        self.arrange();
+    }
+
+    pub fn show_button(&self, index: usize, visible: bool) {
+        self.show(self.buttons[index], visible);
+        self.arrange();
+    }
+
+    fn show(&self, child: foundation::HWND, visible: bool) {
+        unsafe {
+            // A hidden control must not keep the keyboard.
+            if !visible && input::GetFocus() == child {
+                focus(self.list);
+            }
+            ui::ShowWindow(child, if visible { ui::SW_SHOWNA } else { ui::SW_HIDE });
+        }
+    }
+
+    /// The one button that stands out.
+    pub fn set_primary(&self, button: usize) {
+        if self.primary.replace(button) != button {
+            invalidate_tree(self.hwnd);
+        }
+    }
+
+    /// Puts a field and its button on a card under the list. While the field
+    /// is hidden there is no card, and the button is one of the others.
+    pub fn set_form(&self, field: usize, button: usize) {
+        field_on_card(self.fields[field].1);
+        self.form.set(Some((field, button)));
+        self.arrange();
+    }
+
+    /// Words for when the list is empty.
+    pub fn set_empty(&self, title: &str, hint: &str, drop: bool) {
+        self.empty.replace(Empty {
+            title: title.into(),
+            hint: hint.into(),
+            drop,
+        });
+        unsafe {
+            gdi::InvalidateRect(self.hwnd, null(), 0);
+        }
+    }
+
+    fn arrange(&self) {
+        unsafe {
+            ui::SendMessageW(self.hwnd, ui::WM_SIZE, 0, 0);
+        }
     }
 
     pub fn enable(&self, button: usize, enabled: bool) {
@@ -134,16 +265,32 @@ impl View {
 
     /// Replaces the list. Each row has a label and a value on the right.
     pub fn set_rows<'a>(&self, rows: impl IntoIterator<Item = (&'a str, &'a str)>) {
+        self.set_items(rows.into_iter().map(|(label, value)| Item {
+            title: label.into(),
+            detail: String::new(),
+            badge: None,
+            end: End::Text(value.into()),
+        }));
+    }
+
+    /// Replaces the list, and stays at the same place in it.
+    pub fn set_items(&self, items: impl IntoIterator<Item = Item>) {
+        let items: Vec<Item> = items.into_iter().collect();
+        let texts: Vec<_> = items.iter().map(|item| wide(&item.spoken())).collect();
+        self.items.replace(items);
         unsafe {
-            ui::SendMessageW(self.list, ui::WM_SETREDRAW, 0, 0);
-            ui::SendMessageW(self.list, ui::LB_RESETCONTENT, 0, 0);
-            for (label, value) in rows {
-                let text = wide(&format!("{}\t{value}", label.replace('\t', " ")));
-                ui::SendMessageW(self.list, ui::LB_ADDSTRING, 0, text.as_ptr() as isize);
+            let ask = |what, wparam, lparam| ui::SendMessageW(self.list, what, wparam, lparam);
+            let top = ask(ui::LB_GETTOPINDEX, 0, 0).max(0) as usize;
+            ask(ui::WM_SETREDRAW, 0, 0);
+            ask(ui::LB_RESETCONTENT, 0, 0);
+            for text in &texts {
+                ask(ui::LB_ADDSTRING, 0, text.as_ptr() as isize);
             }
-            ui::SendMessageW(self.list, ui::WM_SETREDRAW, 1, 0);
+            ask(ui::LB_SETTOPINDEX, top, 0);
+            ask(ui::WM_SETREDRAW, 1, 0);
             gdi::InvalidateRect(self.list, null(), 1);
         }
+        self.arrange();
     }
 
     pub fn selected(&self) -> Option<usize> {
@@ -208,59 +355,10 @@ impl View {
         flags: u32,
         save: bool,
     ) -> Vec<PathBuf> {
-        let title = wide(title);
-        let mut patterns: Vec<u16> = Vec::new();
-        for (name, pattern) in filter {
-            patterns.extend(wide(name));
-            patterns.extend(wide(pattern));
-        }
-        patterns.push(0);
-        let extension = filter
-            .first()
-            .and_then(|(_, pattern)| pattern.strip_prefix("*."))
-            .unwrap_or_default();
-        let extension = wide(extension);
-        let mut file = wide(name);
-        file.resize(65_536, 0);
-        let mut dialog = dialogs::OPENFILENAMEW {
-            lStructSize: size_of::<dialogs::OPENFILENAMEW>() as u32,
-            hwndOwner: self.hwnd,
-            lpstrFilter: patterns.as_ptr(),
-            lpstrFile: file.as_mut_ptr(),
-            nMaxFile: file.len() as u32,
-            lpstrTitle: title.as_ptr(),
-            lpstrDefExt: extension.as_ptr(),
-            Flags: flags
-                | dialogs::OFN_EXPLORER
-                | dialogs::OFN_PATHMUSTEXIST
-                | dialogs::OFN_NOCHANGEDIR
-                | dialogs::OFN_HIDEREADONLY,
-            ..Default::default()
-        };
-        let accepted = unsafe {
-            if save {
-                dialogs::GetSaveFileNameW(&mut dialog)
-            } else {
-                dialogs::GetOpenFileNameW(&mut dialog)
-            }
-        };
-        if accepted == 0 {
-            if unsafe { dialogs::CommDlgExtendedError() } != 0 {
-                self.say("Windows could not use that choice. Pick fewer files at once.");
-            }
-            return Vec::new();
-        }
-        // One path, or a folder followed by the names chosen in it.
-        let mut parts = file.split(|unit| *unit == 0).map(path_from_wide);
-        let first = parts.next().unwrap_or_default();
-        let names: Vec<PathBuf> = parts
-            .take_while(|part| !part.as_os_str().is_empty())
-            .collect();
-        if names.is_empty() {
-            vec![first]
-        } else {
-            names.iter().map(|name| first.join(name)).collect()
-        }
+        file_dialog(self.hwnd, title, filter, name, flags, save).unwrap_or_else(|error| {
+            self.say(error);
+            Vec::new()
+        })
     }
 
     pub fn choose_folder(&self, title: &str) -> Option<PathBuf> {
@@ -288,6 +386,91 @@ impl View {
     }
 }
 
+/// Asks for one file to open.
+pub fn ask_open(
+    owner: foundation::HWND,
+    title: &str,
+    filter: &[(&str, &str)],
+) -> Result<Option<PathBuf>, &'static str> {
+    let flags = dialogs::OFN_FILEMUSTEXIST;
+    file_dialog(owner, title, filter, "", flags, false).map(|mut files| files.pop())
+}
+
+/// Asks where to save. Windows asks before an existing file is chosen.
+pub fn ask_save(
+    owner: foundation::HWND,
+    title: &str,
+    filter: &[(&str, &str)],
+    name: &str,
+) -> Result<Option<PathBuf>, &'static str> {
+    let flags = dialogs::OFN_OVERWRITEPROMPT;
+    file_dialog(owner, title, filter, name, flags, true).map(|mut files| files.pop())
+}
+
+fn file_dialog(
+    owner: foundation::HWND,
+    title: &str,
+    filter: &[(&str, &str)],
+    name: &str,
+    flags: u32,
+    save: bool,
+) -> Result<Vec<PathBuf>, &'static str> {
+    let title = wide(title);
+    let mut patterns: Vec<u16> = Vec::new();
+    for (name, pattern) in filter {
+        patterns.extend(wide(name));
+        patterns.extend(wide(pattern));
+    }
+    patterns.push(0);
+    let extension = filter
+        .first()
+        .and_then(|(_, pattern)| pattern.strip_prefix("*."))
+        .unwrap_or_default();
+    let extension = wide(extension);
+    let mut file = wide(name);
+    file.resize(65_536, 0);
+    let mut dialog = dialogs::OPENFILENAMEW {
+        lStructSize: size_of::<dialogs::OPENFILENAMEW>() as u32,
+        hwndOwner: owner,
+        lpstrFilter: patterns.as_ptr(),
+        lpstrFile: file.as_mut_ptr(),
+        nMaxFile: file.len() as u32,
+        lpstrTitle: title.as_ptr(),
+        lpstrDefExt: extension.as_ptr(),
+        Flags: flags
+            | dialogs::OFN_EXPLORER
+            | dialogs::OFN_PATHMUSTEXIST
+            | dialogs::OFN_NOCHANGEDIR
+            | dialogs::OFN_HIDEREADONLY,
+        ..Default::default()
+    };
+    let accepted = unsafe {
+        if save {
+            dialogs::GetSaveFileNameW(&mut dialog)
+        } else {
+            dialogs::GetOpenFileNameW(&mut dialog)
+        }
+    };
+    if accepted == 0 {
+        return if unsafe { dialogs::CommDlgExtendedError() } != 0 {
+            Err("Windows could not use that choice. Pick fewer files at once.")
+        } else {
+            Ok(Vec::new())
+        };
+    }
+    // One path, or a folder followed by the names chosen in it.
+    let mut parts = file.split(|unit| *unit == 0).map(path_from_wide);
+    let first = parts.next().unwrap_or_default();
+    let names: Vec<PathBuf> = parts
+        .take_while(|part| !part.as_os_str().is_empty())
+        .collect();
+    Ok(if names.is_empty() {
+        vec![first]
+    } else {
+        names.iter().map(|name| first.join(name)).collect()
+    })
+}
+
 fn path_from_wide(value: &[u16]) -> PathBuf {
     use std::os::windows::ffi::OsStringExt;
     std::ffi::OsString::from_wide(value).into()
@@ -301,7 +484,38 @@ struct State {
     missed_wake: Cell<bool>,
     size: (i32, i32),
     brushes: RefCell<Brushes>,
-    font: Cell<gdi::HFONT>,
+    fonts: RefCell<Fonts>,
+}
+
+struct Fonts {
+    title: gdi::HFONT,
+    strong: gdi::HFONT,
+    body: gdi::HFONT,
+    small: gdi::HFONT,
+    tiny: gdi::HFONT,
+}
+
+impl Fonts {
+    fn new(dpi: u32) -> Self {
+        let metrics = Metrics::standard();
+        Self {
+            title: create_font(dpi, 26, true),
+            strong: create_font(dpi, metrics.font_body, true),
+            body: create_font(dpi, metrics.font_body, false),
+            small: create_font(dpi, metrics.font_small, false),
+            tiny: create_font(dpi, 10, true),
+        }
+    }
+}
+
+impl Drop for Fonts {
+    fn drop(&mut self) {
+        for font in [self.title, self.strong, self.body, self.small, self.tiny] {
+            unsafe {
+                gdi::DeleteObject(font);
+            }
+        }
+    }
 }
 
 struct Create {
@@ -340,6 +554,7 @@ pub fn run(spec: &'static Spec, panel: Box<dyn Panel>) -> Result<(), String> {
     unsafe {
         shell::DragAcceptFiles(hwnd, 1);
         if let Some(state) = state_of(hwnd) {
+            state.refresh_theme();
             state.send(Event::Start);
         }
         // The first thing to type in or press.
@@ -357,7 +572,13 @@ impl State {
         let label = |text: &str| static_control(hwnd, 0, text, 0, 0, 1, 1);
         let view = View {
             hwnd,
-            intro: label(spec.intro),
+            intro: spec.intro,
+            headline: label(""),
+            status: label(spec.intro),
+            items: RefCell::default(),
+            empty: RefCell::default(),
+            primary: Cell::new(0),
+            form: Cell::new(None),
             fields: (IDC_FIELD..)
                 .zip(spec.fields)
                 .map(|(id, field)| {
@@ -381,7 +602,6 @@ impl State {
                 ui::WS_CHILD
                     | ui::WS_VISIBLE
                     | ui::WS_TABSTOP
-                    | ui::WS_BORDER
                     | ui::WS_VSCROLL
                     | (ui::LBS_NOTIFY
                         | ui::LBS_NOINTEGRALHEIGHT
@@ -394,9 +614,12 @@ impl State {
             ),
             buttons: (IDC_BUTTON..)
                 .zip(spec.buttons)
-                .map(|(id, text)| button(hwnd, id, text, 0, 0, 1, 1))
+                .map(|(id, text)| {
+                    let button = button(hwnd, id, text, 0, 0, 1, 1);
+                    canvas::watch_mouse(button);
+                    button
+                })
                 .collect(),
-            status: label(""),
         };
         let state = Self {
             view,
@@ -404,8 +627,13 @@ impl State {
             missed_wake: Cell::new(false),
             size: spec.size,
             brushes: RefCell::new(Brushes::new()),
-            font: Cell::new(null_mut()),
+            fonts: RefCell::new(Fonts::new(96)),
         };
+        unsafe {
+            shell::SetWindowSubclass(state.view.list, Some(list_proc), 0, 0);
+            // Read out, never seen: the headline says what the list is.
+            ui::ShowWindow(state.view.list_label, ui::SW_HIDE);
+        }
         state.set_font();
         state
     }
@@ -428,64 +656,333 @@ impl State {
         unsafe { hidpi::GetDpiForWindow(self.view.hwnd) }.max(96)
     }
 
+    fn px(&self, value: i32) -> i32 {
+        Metrics::scale(value, self.dpi())
+    }
+
     fn set_font(&self) {
-        let dpi = self.dpi();
-        let metrics = Metrics::standard();
-        let old = self
-            .font
-            .replace(create_font(dpi, metrics.font_body, false));
+        let fonts = Fonts::new(self.dpi());
         unsafe extern "system" fn child(hwnd: foundation::HWND, font: isize) -> i32 {
             set_font(hwnd, font as gdi::HFONT);
             1
         }
         unsafe {
-            ui::EnumChildWindows(self.view.hwnd, Some(child), self.font.get() as isize);
-            gdi::DeleteObject(old);
-            let row = Metrics::scale(metrics.control_height, dpi);
+            ui::EnumChildWindows(self.view.hwnd, Some(child), fonts.body as isize);
+            set_font(self.view.headline, fonts.title);
+            let row = self.px(ROW);
             ui::SendMessageW(self.view.list, ui::LB_SETITEMHEIGHT, 0, row as isize);
         }
+        // The controls have the new ones, so the old ones can go.
+        self.fonts.replace(fonts);
     }
 
-    fn layout(&self) {
+    fn refresh_theme(&self) {
+        self.brushes.borrow_mut().refresh();
+        let theme = self.brushes.borrow().theme();
+        canvas::blend_title_bar(self.view.hwnd, &theme);
+        canvas::theme_scroll_bars(self.view.list, &theme);
+        invalidate_tree(self.view.hwnd);
+    }
+
+    /// Lines of `text` take this much room.
+    fn text_size(&self, text: &str, font: gdi::HFONT, width: i32) -> (i32, i32) {
+        let text = wide(text);
+        let mut rect = foundation::RECT {
+            right: width,
+            ..Default::default()
+        };
+        unsafe {
+            let hdc = gdi::GetDC(self.view.hwnd);
+            let old = gdi::SelectObject(hdc, font);
+            let how = gdi::DT_CALCRECT | gdi::DT_WORDBREAK | gdi::DT_NOPREFIX;
+            gdi::DrawTextW(hdc, text.as_ptr(), -1, &mut rect, how);
+            gdi::SelectObject(hdc, old);
+            gdi::ReleaseDC(self.view.hwnd, hdc);
+        }
+        (rect.right, rect.bottom)
+    }
+
+    fn client(&self) -> foundation::RECT {
         let mut client = foundation::RECT::default();
         unsafe {
             ui::GetClientRect(self.view.hwnd, &mut client);
         }
-        let dpi = self.dpi();
-        let scale = |value| Metrics::scale(value, dpi);
-        let metrics = Metrics::standard();
-        let (padding, gap) = (scale(metrics.window_padding), scale(metrics.gap));
-        let (line, text) = (scale(metrics.control_height), scale(24));
-        let width = client.right - 2 * padding;
+        client
+    }
+
+    /// The form's field and button, while they show.
+    fn open_form(&self) -> Option<(usize, usize)> {
+        let (field, button) = self.view.form.get()?;
+        shown(self.view.fields[field].1).then_some((field, button))
+    }
+
+    /// The buttons in the bottom row.
+    fn button_row(&self) -> Vec<foundation::HWND> {
+        let form = self.open_form().map(|(_, button)| button);
+        let buttons = self.view.buttons.iter().enumerate();
+        buttons
+            .filter(|(index, button)| Some(*index) != form && shown(**button))
+            .map(|(_, button)| *button)
+            .collect()
+    }
+
+    fn form_card(&self) -> foundation::RECT {
+        let client = self.client();
+        let edge = self.px(EDGE);
+        let row = if self.button_row().is_empty() {
+            0
+        } else {
+            self.px(FIELD + 16)
+        };
+        let bottom = client.bottom - edge - row;
+        foundation::RECT {
+            left: edge,
+            top: bottom - self.px(FIELD + 24),
+            right: client.right - edge,
+            bottom,
+        }
+    }
+
+    /// Where the list is, or the words that stand in for it.
+    fn list_area(&self) -> foundation::RECT {
+        let client = self.client();
+        let edge = self.px(EDGE);
+        let view = &self.view;
+        let width = client.right - 2 * edge;
+        let mut top = self.px(12);
+        if !window_text(view.headline).is_empty() {
+            top += self.px(36);
+        }
+        let (_, status) =
+            self.text_size(&window_text(view.status), self.fonts.borrow().body, width);
+        top += status + self.px(16);
+        let form = self.view.form.get().map(|(field, _)| field);
+        for (index, (_, edit)) in view.fields.iter().enumerate() {
+            if Some(index) != form && shown(*edit) {
+                top += self.px(FIELD + 12);
+            }
+        }
+        let card = self.form_card();
+        let bottom = if self.open_form().is_some() {
+            card.top
+        } else {
+            card.bottom
+        };
+        foundation::RECT {
+            left: edge,
+            top,
+            right: client.right - edge,
+            bottom: bottom - self.px(12),
+        }
+    }
+
+    fn layout(&self) {
+        let (client, edge) = (self.client(), self.px(EDGE));
+        let scale = |value| self.px(value);
+        let width = client.right - 2 * edge;
         let place = |hwnd, x: i32, y: i32, width: i32, height: i32| unsafe {
-            ui::MoveWindow(hwnd, padding + x, y, width.max(1), height.max(1), 1);
+            ui::MoveWindow(hwnd, x, y, width.max(1), height.max(1), 1);
         };
         let view = &self.view;
-        let mut y = padding / 2;
-        place(view.intro, 0, y, width, text);
-        y += text + gap;
-        for (label, edit) in &view.fields {
-            place(*label, 0, y, scale(LABEL_WIDTH), line);
-            place(
-                *edit,
-                scale(LABEL_WIDTH),
-                y,
-                width - scale(LABEL_WIDTH),
-                line,
-            );
-            y += line + gap;
+        let body = self.fonts.borrow().body;
+        let mut y = scale(12);
+        if !window_text(view.headline).is_empty() {
+            place(view.headline, edge, y, width, scale(36));
+            y += scale(36);
+        } else {
+            place(view.headline, edge, y, 1, 1);
         }
-        place(view.list_label, 0, y, width, text);
-        y += text;
-        let status = client.bottom - padding / 2 - text;
-        let buttons = status - gap - line;
-        place(view.list, 0, y, width, buttons - 2 * gap - y);
-        let count = view.buttons.len().max(1) as i32;
-        let each = (width - (count - 1) * gap) / count;
-        for (index, button) in (0..).zip(&view.buttons) {
-            place(*button, index * (each + gap), buttons, each, line);
+        let (_, status) = self.text_size(&window_text(view.status), body, width);
+        place(view.status, edge, y, width, status);
+        y += status + scale(16);
+        let line = scale(FIELD);
+        // Centres a label on its box.
+        let (_, text) = self.text_size("A", body, width);
+        let down = (line - text) / 2;
+        let form = view.form.get();
+        for (index, (label, edit)) in view.fields.iter().enumerate() {
+            if form.map(|(field, _)| field) == Some(index) || !shown(*edit) {
+                continue;
+            }
+            let label_width = scale(LABEL_WIDTH);
+            place(*label, edge, y + down, label_width, text);
+            place(*edit, edge + label_width, y, width - label_width, line);
+            y += line + scale(12);
         }
-        place(view.status, 0, status, width, text);
+        let list = self.list_area();
+        let empty = view.items.borrow().is_empty();
+        place(
+            view.list,
+            list.left,
+            list.top,
+            list.right - list.left,
+            list.bottom - list.top,
+        );
+        unsafe {
+            let how = if empty { ui::SW_HIDE } else { ui::SW_SHOWNA };
+            if empty && input::GetFocus() == view.list {
+                input::SetFocus(ui::GetNextDlgTabItem(view.hwnd, view.list, 0));
+            }
+            ui::ShowWindow(view.list, how);
+        }
+        let button_width = |button| {
+            let (words, _) = self.text_size(&window_text(button), body, width);
+            words + scale(36)
+        };
+        if let Some((field, button)) = self.open_form() {
+            let card = self.form_card();
+            let (label, edit) = view.fields[field];
+            let (left, right) = (card.left + scale(16), card.right - scale(12));
+            let top = card.top + scale(12);
+            let (words, _) = self.text_size(&window_text(label), body, width);
+            let words = words.min((right - left) / 2);
+            let side = button_width(view.buttons[button]);
+            place(label, left, top + down, words, text);
+            let left = left + words + scale(12);
+            place(edit, left, top, right - side - scale(8) - left, line);
+            place(view.buttons[button], right - side, top, side, line);
+        }
+        let row = self.button_row();
+        let gap = scale(8);
+        let mut widths: Vec<i32> = row.iter().map(|button| button_width(*button)).collect();
+        let count = widths.len().max(1) as i32;
+        let spare = width - (count - 1) * gap;
+        if widths.iter().sum::<i32>() > spare {
+            widths.fill(spare / count);
+        }
+        let mut x = edge;
+        for (button, width) in row.iter().zip(widths) {
+            place(*button, x, client.bottom - edge - line, width, line);
+            x += width + gap;
+        }
+        invalidate_tree(view.hwnd);
+    }
+
+    fn paint(&self, canvas: &mut Canvas) {
+        let theme = canvas.theme;
+        canvas.fill(canvas.all, theme.background);
+        if self.open_form().is_some() {
+            let (radius, line) = (canvas.px(20), canvas.px(1));
+            canvas.boxed(self.form_card(), radius, line, theme.surface, theme.border);
+        }
+        if !self.view.items.borrow().is_empty() {
+            return;
+        }
+        let empty = self.view.empty.borrow();
+        let fonts = self.fonts.borrow();
+        let area = self.list_area();
+        if empty.drop {
+            canvas.dashed(area, 20, theme.text_muted);
+        }
+        let words = (empty.title.as_str(), empty.hint.as_str());
+        canvas.empty_state(area, words, fonts.title, fonts.body);
+    }
+
+    fn draw_button(&self, item: &controls::DRAWITEMSTRUCT) {
+        let theme = self.brushes.borrow().theme();
+        let index = (item.CtlID as i32 - IDC_BUTTON) as usize;
+        let form = self.open_form().map(|(_, button)| button);
+        let look = if index == self.view.primary.get() || Some(index) == form {
+            Look::Primary
+        } else {
+            Look::Soft
+        };
+        let behind = if Some(index) == form {
+            theme.surface
+        } else {
+            theme.background
+        };
+        let face = button_face(item, look, 20, behind, theme, self.dpi());
+        let Some((mut canvas, color)) = face else {
+            return;
+        };
+        let text = window_text(item.hwndItem);
+        canvas.text(&text, canvas.all, self.fonts.borrow().body, color, CENTER);
+        canvas.present(item.hDC, item.rcItem.left, item.rcItem.top);
+    }
+
+    fn draw_row(&self, item: &controls::DRAWITEMSTRUCT) {
+        let items = self.view.items.borrow();
+        let Some(row) = items.get(item.itemID as usize) else {
+            return;
+        };
+        let (rect, theme) = (item.rcItem, self.brushes.borrow().theme());
+        let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+        let Some(mut canvas) = Canvas::new(width, height, theme, self.dpi()) else {
+            return;
+        };
+        let px = |value| self.px(value);
+        let fonts = self.fonts.borrow();
+        canvas.fill(canvas.all, theme.background);
+        let mut face = canvas.all;
+        face.bottom -= px(4);
+        let is = |state| item.itemState & state != 0;
+        if is(controls::ODS_FOCUS) && !is(controls::ODS_NOFOCUSRECT) {
+            canvas.boxed(face, px(16), px(2), theme.surface_raised, theme.focus_ring);
+        } else if is(controls::ODS_SELECTED) {
+            canvas.boxed(face, px(16), px(1), theme.surface_raised, theme.border);
+        }
+        let middle = face.bottom / 2;
+        let mut left = px(16);
+        if let Some((color, mark)) = &row.badge {
+            canvas.badge((left + px(18), middle), color, mark, fonts.tiny);
+            left += px(50);
+        }
+        let mut right = width - px(16);
+        match &row.end {
+            End::Text(text) => {
+                let words = canvas.text_width(text, fonts.body).min(width / 2);
+                let place = foundation::RECT {
+                    left: right - words,
+                    right,
+                    ..face
+                };
+                canvas.text(text, place, fonts.body, theme.text_muted, RIGHT);
+                right -= words;
+            }
+            End::Chip(text, color) => {
+                let words = canvas.text_width(text, fonts.small) + px(20);
+                let place = foundation::RECT {
+                    left: right - words,
+                    top: middle - px(12),
+                    right,
+                    bottom: middle + px(12),
+                };
+                let ink = canvas.pastel(place, 12, color);
+                canvas.text(text, place, fonts.small, ink, CENTER);
+                right -= words;
+            }
+            End::Switch(on) => {
+                canvas.switch((right - px(20), middle), *on);
+                right -= px(40);
+            }
+        }
+        let words = |top, bottom| foundation::RECT {
+            left,
+            top,
+            right: right - px(12),
+            bottom,
+        };
+        let line = if row.detail.is_empty() {
+            words(0, face.bottom)
+        } else {
+            let place = words(middle, middle + px(18));
+            canvas.text(&row.detail, place, fonts.small, theme.text_muted, LEFT);
+            words(middle - px(20), middle)
+        };
+        canvas.text(&row.title, line, fonts.strong, theme.text, LEFT);
+        canvas.present(item.hDC, rect.left, rect.top);
+    }
+
+    /// Whether this row has a switch, and `x` is on it.
+    fn on_switch(&self, row: usize, x: Option<i32>) -> bool {
+        let items = self.view.items.borrow();
+        let mut client = foundation::RECT::default();
+        unsafe {
+            ui::GetClientRect(self.view.list, &mut client);
+        }
+        matches!(items.get(row), Some(item) if matches!(item.end, End::Switch(_)))
+            && x.is_none_or(|x| x > client.right - self.px(SWITCH_ZONE))
     }
 
     fn command(&self, id: i32, notification: u32) {
@@ -530,48 +1027,10 @@ impl State {
     }
 
     fn draw(&self, item: &controls::DRAWITEMSTRUCT) {
-        let brushes = self.brushes.borrow();
-        if item.CtlID as i32 != IDC_LIST {
-            let primary = item.CtlID as i32 == IDC_BUTTON;
-            draw_button(item, &brushes, self.dpi(), primary, false);
-            return;
-        }
-        let theme = brushes.theme();
-        fill_rect(item.hDC, &item.rcItem, theme.background);
-        if item.itemID == u32::MAX {
-            return;
-        }
-        let text = unsafe {
-            let row = item.itemID as usize;
-            let length = ui::SendMessageW(self.view.list, ui::LB_GETTEXTLEN, row, 0).max(0);
-            let mut buffer = vec![0u16; length as usize + 1];
-            let copied = ui::SendMessageW(
-                self.view.list,
-                ui::LB_GETTEXT,
-                row,
-                buffer.as_mut_ptr() as isize,
-            );
-            String::from_utf16_lossy(&buffer[..copied.max(0) as usize])
-        };
-        let (label, value) = text.split_once('\t').unwrap_or((&text, ""));
-        let rect = UiRect {
-            left: item.rcItem.left,
-            top: item.rcItem.top,
-            right: item.rcItem.right,
-            bottom: item.rcItem.bottom,
-        };
-        let selected = item.itemState & controls::ODS_SELECTED != 0;
-        let dpi = self.dpi();
-        draw_table_row(item.hDC, rect, 0, label, value, selected, false, theme, dpi);
-        if item.itemState & controls::ODS_FOCUS != 0 {
-            let width = Metrics::scale(Metrics::standard().focus_width, dpi) + 1;
-            let inner = UiRect {
-                left: rect.left + width,
-                top: rect.top + width,
-                right: rect.right - width,
-                bottom: rect.bottom - width,
-            };
-            draw_focus_ring(item.hDC, inner, theme, dpi, 0);
+        if item.CtlID as i32 == IDC_LIST {
+            self.draw_row(item);
+        } else {
+            self.draw_button(item);
         }
     }
 
@@ -590,12 +1049,53 @@ impl State {
     }
 }
 
-impl Drop for State {
-    fn drop(&mut self) {
-        unsafe {
-            gdi::DeleteObject(self.font.get());
+fn shown(hwnd: foundation::HWND) -> bool {
+    // Not IsWindowVisible: the window itself may still be hidden.
+    unsafe { ui::GetWindowLongPtrW(hwnd, ui::GWL_STYLE) as u32 & ui::WS_VISIBLE != 0 }
+}
+
+/// Makes a row's switch answer to one press, and to Space.
+unsafe extern "system" fn list_proc(
+    hwnd: foundation::HWND,
+    message: u32,
+    wparam: usize,
+    lparam: isize,
+    _: usize,
+    _: usize,
+) -> isize {
+    let Some(state) = state_of(ui::GetParent(hwnd)) else {
+        return shell::DefSubclassProc(hwnd, message, wparam, lparam);
+    };
+    let row_at = || {
+        let at = ui::SendMessageW(hwnd, ui::LB_ITEMFROMPOINT, 0, lparam);
+        let x = i32::from((lparam & 0xffff) as i16);
+        // The high part says that the click was below the last row.
+        (at >> 16 == 0 && state.on_switch(at as usize, Some(x))).then_some(at as usize)
+    };
+    match message {
+        ui::WM_LBUTTONUP => {
+            let row = row_at();
+            let result = shell::DefSubclassProc(hwnd, message, wparam, lparam);
+            if let Some(row) = row.filter(|row| state.view.selected() == Some(*row)) {
+                state.send(Event::Open(row));
+            }
+            return result;
         }
+        // Two quick presses are two presses.
+        ui::WM_LBUTTONDBLCLK if row_at().is_some() => {
+            return shell::DefSubclassProc(hwnd, ui::WM_LBUTTONDOWN, wparam, lparam);
+        }
+        ui::WM_KEYDOWN if wparam == usize::from(input::VK_SPACE) => {
+            if let Some(row) = state.view.selected() {
+                if state.on_switch(row, None) {
+                    state.send(Event::Open(row));
+                    return 0;
+                }
+            }
+        }
+        _ => {}
     }
+    shell::DefSubclassProc(hwnd, message, wparam, lparam)
 }
 
 unsafe extern "system" fn window_proc(
@@ -649,17 +1149,33 @@ unsafe extern "system" fn window_proc(
             return static_colors(&state.brushes.borrow(), wparam as gdi::HDC, true, false) as isize
         }
         ui::WM_CTLCOLORSTATIC | ui::WM_CTLCOLORLISTBOX => {
-            let muted = lparam as foundation::HWND == state.view.intro;
-            return static_colors(&state.brushes.borrow(), wparam as gdi::HDC, false, muted)
-                as isize;
+            let (hdc, child) = (wparam as gdi::HDC, lparam as foundation::HWND);
+            let brushes = state.brushes.borrow();
+            let muted = child == state.view.status;
+            let brush = static_colors(&brushes, hdc, false, muted);
+            let form = state.view.form.get().map(|(field, _)| field);
+            if form.is_some_and(|field| state.view.fields[field].0 == child) {
+                let card = colorref(brushes.theme().surface);
+                gdi::SetBkColor(hdc, card);
+                gdi::SetDCBrushColor(hdc, card);
+                return gdi::GetStockObject(gdi::DC_BRUSH) as isize;
+            }
+            return brush as isize;
         }
-        ui::WM_ERASEBKGND => {
-            return erase_background(hwnd, wparam as gdi::HDC, &state.brushes.borrow()) as isize
+        ui::WM_PAINT => {
+            let mut paint = zeroed();
+            let hdc = gdi::BeginPaint(hwnd, &mut paint);
+            let client = state.client();
+            let theme = state.brushes.borrow().theme();
+            let canvas = Canvas::new(client.right, client.bottom, theme, state.dpi());
+            if let Some(mut canvas) = canvas {
+                state.paint(&mut canvas);
+                canvas.present(hdc, 0, 0);
+            }
+            gdi::EndPaint(hwnd, &paint);
         }
-        ui::WM_SETTINGCHANGE | ui::WM_THEMECHANGED => {
-            state.brushes.borrow_mut().refresh();
-            invalidate_tree(hwnd);
-        }
+        ui::WM_ERASEBKGND => return 1,
+        ui::WM_SETTINGCHANGE | ui::WM_THEMECHANGED => state.refresh_theme(),
         ui::WM_CLOSE => {
             // An open dialog keeps the window alive.
             let close = match state.panel.try_borrow_mut() {

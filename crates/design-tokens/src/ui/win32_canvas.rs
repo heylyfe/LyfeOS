@@ -2,6 +2,7 @@
 //! figures that do not jump about, and no flicker, because the finished
 //! picture is copied to the screen in one go.
 
+use super::panel::Mark;
 use super::smooth::mix;
 use super::wide;
 use crate::ui::{colorref, Metrics, UiTheme};
@@ -153,6 +154,18 @@ impl Canvas {
         }
     }
 
+    /// Text on as many lines as fit.
+    pub fn lines(&mut self, text: &str, mut rect: RECT, font: gdi::HFONT, color: Rgb) {
+        let text = wide(text);
+        // DT_EDITCONTROL leaves out a last line that would be cut in half.
+        let how = gdi::DT_WORDBREAK | gdi::DT_NOPREFIX | gdi::DT_EDITCONTROL | gdi::DT_END_ELLIPSIS;
+        unsafe {
+            gdi::SelectObject(self.hdc, font);
+            gdi::SetTextColor(self.hdc, colorref(color));
+            gdi::DrawTextW(self.hdc, text.as_ptr(), -1, &mut rect, how);
+        }
+    }
+
     pub fn text_width(&self, text: &str, font: gdi::HFONT) -> i32 {
         let text = wide(text);
         unsafe {
@@ -193,6 +206,202 @@ impl Canvas {
         }
     }
 
+    /// Fills a pastel pill or card and returns the colour for words on it. High
+    /// contrast gets a line instead.
+    pub fn pastel(&mut self, rect: RECT, radius: i32, name: &str) -> Rgb {
+        let (radius, line) = (self.px(radius), self.px(1));
+        if self.theme.name == "high-contrast" {
+            self.boxed(rect, radius, line, self.theme.background, self.theme.border);
+            return self.theme.text;
+        }
+        self.round(rect, radius, palette(name));
+        palette("ink")
+    }
+
+    /// A round badge, 36 px across.
+    pub fn badge(&mut self, center: (i32, i32), color: &str, mark: &Mark, font: gdi::HFONT) {
+        let half = self.px(18);
+        let rect = RECT {
+            left: center.0 - half,
+            top: center.1 - half,
+            right: center.0 + half,
+            bottom: center.1 + half,
+        };
+        let ink = self.pastel(rect, 18, color);
+        let one = self.px(1) as f32;
+        let (x, y) = (center.0 as f32, center.1 as f32);
+        let mut lines = |points: &[(f32, f32)]| {
+            for pair in points.windows(2) {
+                let at = |point: (f32, f32)| (x + point.0 * one, y + point.1 * one);
+                self.stroke(at(pair[0]), at(pair[1]), 2.0 * one, ink);
+            }
+        };
+        match mark {
+            Mark::Text(text) => {
+                let text: String = text.chars().take(4).collect();
+                self.text(&text, rect, font, ink, CENTER);
+            }
+            Mark::Check => lines(&[(-6.0, 0.0), (-2.0, 4.0), (6.0, -4.0)]),
+            Mark::Plus => {
+                lines(&[(-6.0, 0.0), (6.0, 0.0)]);
+                lines(&[(0.0, -6.0), (0.0, 6.0)]);
+            }
+            Mark::Folder => lines(&[
+                (-8.0, 6.0),
+                (-8.0, -6.0),
+                (-3.0, -6.0),
+                (-1.0, -3.0),
+                (8.0, -3.0),
+                (8.0, 6.0),
+                (-8.0, 6.0),
+            ]),
+        }
+    }
+
+    /// A switch, 40 by 22 px.
+    pub fn switch(&mut self, center: (i32, i32), on: bool) {
+        let theme = self.theme;
+        let rect = RECT {
+            left: center.0 - self.px(20),
+            top: center.1 - self.px(11),
+            right: center.0 + self.px(20),
+            bottom: center.1 + self.px(11),
+        };
+        let (fill, edge, knob) = if on {
+            (theme.accent_fill, theme.accent_fill, theme.accent_text)
+        } else {
+            (theme.surface_raised, theme.text_muted, theme.text_muted)
+        };
+        self.boxed(rect, self.px(11), self.px(1), fill, edge);
+        let side = self.px(if on { 9 } else { -9 });
+        let at = ((center.0 + side) as f32, center.1 as f32);
+        self.dot(at, self.px(7) as f32, knob);
+    }
+
+    /// A dashed frame with round corners.
+    pub fn dashed(&mut self, rect: RECT, radius: i32, color: Rgb) {
+        let (radius, thick) = (self.px(radius) as f32, self.px(1) as f32 * 1.5);
+        let (left, top) = (rect.left as f32 + thick, rect.top as f32 + thick);
+        let (right, bottom) = (rect.right as f32 - thick, rect.bottom as f32 - thick);
+        let (dash, gap) = (self.px(8) as f32, self.px(7) as f32);
+        let quarter = radius * std::f32::consts::FRAC_PI_2;
+        let (wide, tall) = (right - left - 2.0 * radius, bottom - top - 2.0 * radius);
+        if wide <= 0.0 || tall <= 0.0 {
+            return;
+        }
+        let whole = 2.0 * (wide + tall + 2.0 * quarter);
+        // The point this far along the frame, clockwise from the top left.
+        let point = |far: f32| {
+            let mut far = far % whole;
+            let sides = [
+                ((left + radius, top), (1.0, 0.0), wide),
+                ((right, top + radius), (0.0, 1.0), tall),
+                ((right - radius, bottom), (-1.0, 0.0), wide),
+                ((left, bottom - radius), (0.0, -1.0), tall),
+            ];
+            for (start, along, length) in sides {
+                if far < length {
+                    return (start.0 + along.0 * far, start.1 + along.1 * far);
+                }
+                far -= length;
+                if far < quarter {
+                    // Turning right around the corner's middle.
+                    let end = (start.0 + along.0 * length, start.1 + along.1 * length);
+                    let inward = (-along.1, along.0);
+                    let turn = far / radius;
+                    let (ahead, aside) = (turn.sin() * radius, (1.0 - turn.cos()) * radius);
+                    return (
+                        end.0 + along.0 * ahead + inward.0 * aside,
+                        end.1 + along.1 * ahead + inward.1 * aside,
+                    );
+                }
+                far -= quarter;
+            }
+            (left + radius, top)
+        };
+        let count = (whole / (dash + gap)).round().max(1.0);
+        for index in 0..count as i32 {
+            let from = index as f32 * whole / count;
+            self.stroke(point(from), point(from + dash), thick, color);
+        }
+    }
+
+    /// Three sheets of paper with a title and a hint below, for a page that
+    /// has nothing yet.
+    pub fn empty_state(
+        &mut self,
+        area: RECT,
+        (title, hint): (&str, &str),
+        title_font: gdi::HFONT,
+        hint_font: gdi::HFONT,
+    ) {
+        let theme = self.theme;
+        let middle = (area.left + area.right) / 2;
+        let pictured = area.bottom - area.top > self.px(190);
+        let mut y = (area.top + area.bottom) / 2 - self.px(if pictured { 84 } else { 32 });
+        if pictured {
+            let center = (middle as f32, (y + self.px(40)) as f32);
+            for (color, turn, aside) in [
+                ("lilac", -0.3, -26.0),
+                ("mint", 0.26, 26.0),
+                ("butter", -0.04, 0.0),
+            ] {
+                let at = (center.0 + aside * self.px(1) as f32, center.1);
+                self.sheet(at, (52, 64), turn, color);
+            }
+            y += self.px(98);
+        }
+        let line = |top: i32, height: i32| RECT {
+            top,
+            bottom: top + height,
+            left: area.left + 8,
+            right: area.right - 8,
+        };
+        let (tall, low) = (self.px(36), self.px(24));
+        self.text(title, line(y, tall), title_font, theme.text, CENTER);
+        self.text(
+            hint,
+            line(y + tall, low),
+            hint_font,
+            theme.text_muted,
+            CENTER,
+        );
+    }
+
+    /// A small sheet of coloured paper, turned by `turn` (in radians).
+    pub fn sheet(&mut self, center: (f32, f32), size: (i32, i32), turn: f32, color: &str) {
+        let (half_w, half_h) = (self.px(size.0) as f32 / 2.0, self.px(size.1) as f32 / 2.0);
+        let reach = half_w.hypot(half_h) as i32 + 2;
+        let bounds = RECT {
+            left: center.0 as i32 - reach,
+            top: center.1 as i32 - reach,
+            right: center.0 as i32 + reach,
+            bottom: center.1 as i32 + reach,
+        };
+        let radius = self.px(8) as f32;
+        let (sin, cos) = turn.sin_cos();
+        let distance = |grow: f32| {
+            move |x: f32, y: f32| {
+                let (x, y) = (x - center.0, y - center.1);
+                let (x, y) = (x * cos + y * sin, y * cos - x * sin);
+                let dx = x.abs() - half_w + radius;
+                let dy = y.abs() - half_h + radius;
+                dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - radius - grow
+            }
+        };
+        let plain = self.theme.name == "high-contrast";
+        let (background, border) = (self.theme.background, self.theme.border);
+        // A thin line of the page around it keeps the sheets apart.
+        let line = self.px(2) as f32;
+        self.shape(
+            bounds,
+            if plain { border } else { background },
+            distance(line),
+        );
+        let fill = if plain { background } else { palette(color) };
+        self.shape(bounds, fill, distance(0.0));
+    }
+
     pub fn present(&self, hdc: gdi::HDC, left: i32, top: i32) {
         let (width, height) = (self.all.right, self.all.bottom);
         unsafe {
@@ -209,6 +418,13 @@ impl Drop for Canvas {
             gdi::DeleteDC(self.hdc);
         }
     }
+}
+
+/// A colour from the palette by name.
+pub fn palette(name: &str) -> Rgb {
+    crate::TokenSet::embedded()
+        .palette_color(name)
+        .unwrap_or(UiTheme::dark().accent)
 }
 
 /// How a button stands out from what is around it.
@@ -335,6 +551,18 @@ unsafe extern "system" fn hot_proc(
         _ => {}
     }
     shell::DefSubclassProc(hwnd, message, wparam, lparam)
+}
+
+/// Makes Windows draw a control's scroll bar dark on a dark window.
+pub fn theme_scroll_bars(hwnd: HWND, theme: &UiTheme) {
+    let bars = wide(if theme.name == "dark" {
+        "DarkMode_Explorer"
+    } else {
+        "Explorer"
+    });
+    unsafe {
+        controls::SetWindowTheme(hwnd, bars.as_ptr(), null());
+    }
 }
 
 /// Gives the title bar the window's own colour. Windows 10 only turns it dark.

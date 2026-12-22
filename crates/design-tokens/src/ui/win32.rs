@@ -997,6 +997,22 @@ pub fn edit(
     edit
 }
 
+/// A long text box without a frame, for words that are part of the page.
+/// Windows draws the frame itself, so it can't be taken away afterwards.
+pub fn page_text(
+    parent: foundation::HWND,
+    id: i32,
+    text: &str,
+    readonly: bool,
+) -> foundation::HWND {
+    let mut style = ui::ES_MULTILINE | ui::ES_AUTOVSCROLL | ui::ES_WANTRETURN;
+    if readonly {
+        style |= ui::ES_READONLY;
+    }
+    let style = ui::WS_CHILD | ui::WS_VISIBLE | ui::WS_TABSTOP | ui::WS_VSCROLL | style as u32;
+    control(parent, id, "Edit", text, style, 0, 0, 1, 1)
+}
+
 /// Tells a one-line box that it sits on a card, whose colour shows at its corners.
 pub fn field_on_card(edit: foundation::HWND) {
     unsafe {
