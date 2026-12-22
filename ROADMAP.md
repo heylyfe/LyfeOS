@@ -5,10 +5,10 @@ Upstreams are unverified candidates; audit before adoption. Each app requires a 
 | Phase | App | Scope and candidate |
 |---|---|---|
 | P0 | Shared UI | Native stack prototypes, tokens, components, accessibility, light/dark |
-| P1 | Explorer | Arke; tabs, dual panes, safe file operations, previews |
+| P1 | Explorer | Our own Win32 code, with a storage engine adapted from RustyFiles' design (MIT); tabs, dual panes, safe file operations, previews |
 | P1 | Monitor | Argus; process trees, history, accurate low-overhead metrics |
 | P1 | Settings | Unified preferences, reversible supported settings |
-| P2 | Search | Flow Launcher/Everything; files/apps/actions |
+| P2 | Search | Our own code, optionally querying an already-running Everything; files/apps/actions |
 | P2 | Launcher | Optional search-first hotkey overlay; apps, files, today items, quick actions, Workspaces and JARVIS entry points |
 | P2 | Preview | QuickLook; safe format previews |
 | P2 | Packages | UniGetUI/WinGet; trusted install/update |
@@ -126,7 +126,7 @@ Research inputs, not approved requirements: five performance profiles, Control C
 
 ## Desktop workflows — design review #8 (PR #9, 2026-12-17)
 
-The supplied FlowOS demo is a visual reference. Use our original solid surfaces, icons and artwork. Keep Windows Start, taskbar, Snap and notifications available. Only P0 design work is in scope now.
+The supplied FlowOS demo is a visual reference. Use our original solid surfaces, icons and artwork. Keep Windows Start, taskbar, Snap and notifications available. Later phases may be prototyped too (owner decision 2026-12-22).
 
 ### P0 • Prototype the transitions first
 
@@ -160,7 +160,7 @@ Normal: balanced, normal background work. Gaming: opt-in game detection, support
 Quick controls: Wi-Fi, Bluetooth, audio device and per-app volume, brightness where supported, theme, quiet mode, profile picker, screenshot and native virtual desktop shortcuts. Show unavailable states and native settings fallback. Packages: curated essentials, batch selection, search, installed inventory, updates, version pinning where supported, publisher/source/runtime/size, explicit install confirmation, logs and cancellation. Audit WinGet, Store and Scoop adapters; WSL optional and separately labelled. Never silently install runtimes or substitute packages. Export/import a reproducible package manifest without secrets. Optional dock/top bar or familiar taskbar layout; preserve native shell and shortcuts. Add local opt-in recent files, screenshot/clipboard integration and startup controls to existing app scopes.
 
 ### P4/P5 reliability and onboarding
-Signed suite updates with staged rollout and tested rollback; do not interfere with Windows security updates. Driver diagnostics and official vendor links, no automatic unsigned drivers. First-run wizard with module selection, storage estimate, permissions, repair/uninstall and optional settings import. Offline core apps; opt-in redacted diagnostics. Evaluate Rust native UI alongside existing P0 candidates; measure cold/warm startup, private working set, idle CPU and hidden rendering. Vendor compatibility tests often only establish launch, not full workflows; test actual tasks. FlowOS is Linux-based, so its memory and FPS claims are not comparable to a Windows enhancement suite. No cross-platform compatibility promises, OS image work or later-phase implementation until gates approved.
+Signed suite updates with staged rollout and tested rollback; do not interfere with Windows security updates. Driver diagnostics and official vendor links, no automatic unsigned drivers. First-run wizard with module selection, storage estimate, permissions, repair/uninstall and optional settings import. Offline core apps; opt-in redacted diagnostics. Evaluate Rust native UI alongside existing P0 candidates; measure cold/warm startup, private working set, idle CPU and hidden rendering. Vendor compatibility tests often only establish launch, not full workflows; test actual tasks. FlowOS is Linux-based, so its memory and FPS claims are not comparable to a Windows enhancement suite. No cross-platform compatibility promises, OS image work until gates approved.
 
 ## Current V1 acceptance and integration priorities (2026-12-19)
 - Shared UI: approved expanded pastel palette (Sakura, Lavender, Sky, Mint, Peach, Butter, Periwinkle, Paper, Cobalt, Ink, Slate, Rose); accessible contrast, static surfaces, no continuous rendering. Explorer Home with real pinned folders, drives and opt-in recent files; modern tabs, breadcrumbs and native icons.
@@ -177,7 +177,7 @@ Signed suite updates with staged rollout and tested rollback; do not interfere w
 |---|---|---|---|
 | Design tokens | `crates/design-tokens` | P0 | JSON + Rust tokens, WCAG-checked themes |
 | UI framework evaluation | `docs/design/UI-FRAMEWORK-EVALUATION.md` | P0 | Evaluation only; no stack chosen yet |
-| Explorer, Search, Storage | `apps/explorer`, `apps/search`, `apps/storage` | P1 | Working Windows prototypes with tests |
+| Explorer, Search, Storage | `apps/explorer`, `apps/search`, `apps/storage` | P1 (Explorer), P2 (Search, Storage) | Working Windows prototypes with tests |
 | Launcher | `apps/launcher`, `docs/launcher` | P2 | Optional hotkey overlay with headless core, local recents, app grid, today events/alarms through `TodayProvider`, quick actions (calculator, Clock timer and Notes note, `shot`, ask JARVIS with Yes/No confirmation), and thin Win32 UI; Linux tests pass, MSVC compile-check only, nothing run on Windows |
 | Settings | `apps/settings`, `docs/settings/SPEC.md` | P1 | Typed, reversible settings core with safety policy, theme and Clipboard providers, per-user config file, reset to default; no registry or Windows security backend yet |
 | Archive | `apps/archive` | P2 | Safe extraction and integrity library |
