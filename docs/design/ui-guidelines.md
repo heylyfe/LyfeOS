@@ -20,6 +20,8 @@ approved Explorer design in [DESIGN.md](../DESIGN.md).
   and an accent hairline. It **never covers text or content**: place it with
   `design_tokens::ui::shiori_layout`, which moves the label clear of it or
   leaves the ribbon out when there is no room (tested in `tests/ui.rs`).
+  On a picture tile (Control Centre) it is 8 × 16 px with a notched end and hangs
+  at the right, beside the tile's name.
 
 ## Defaults (chosen 2026-12-21)
 
