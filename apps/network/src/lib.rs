@@ -1,4 +1,5 @@
 mod advice;
+mod check;
 #[cfg(any(windows, test))]
 mod cost;
 mod fake;
@@ -12,6 +13,7 @@ mod usage;
 mod windows;
 
 pub use advice::Advice;
+pub use check::*;
 pub use fake::FakeDiagnostics;
 pub use gaming::*;
 pub use latency::*;

@@ -120,6 +120,33 @@ impl<B: notifications_core::DeliveryBackend> Feedback<B> {
         Ok(Some(receipt))
     }
 
+    pub fn color_copied(
+        &mut self,
+        hex: &str,
+        now: notifications_core::Now,
+    ) -> Result<Option<Receipt>, NotificationError> {
+        if !self.enabled {
+            return Ok(None);
+        }
+        self.sequence += 1;
+        let notification = Notification::new(
+            Source::new(Source::SCREENSHOT)?,
+            Severity::Info,
+            "Colour copied",
+        )
+        .body(clip_text(&format!("{hex} · ready to paste")))
+        .dedup_key(format!("colour-copied-{}", self.sequence));
+        let receipt = self.notifier.notify_with_options(
+            notification,
+            now,
+            NotifyOptions {
+                thumbnail: None,
+                silent: !self.sound,
+            },
+        )?;
+        Ok(Some(receipt))
+    }
+
     pub fn vault_link_copied(
         &mut self,
         markdown: &str,

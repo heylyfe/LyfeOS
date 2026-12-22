@@ -2,7 +2,9 @@ use super::capture::cursor_position;
 use super::icon::handle as icon_handle;
 use super::wide;
 use crate::theme::ScreenshotColors;
-use crate::{DesktopFrame, Point, Rect};
+use crate::{hex_color, DesktopFrame, Point, Rect};
+use design_tokens::ui::{colorref, Metrics};
+use design_tokens::Rgb;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicPtr, Ordering};
@@ -31,6 +33,7 @@ pub enum CaptureDestination {
     Image,
     Ocr,
     Vault,
+    Color,
 }
 
 static ACTIVE: AtomicPtr<OverlayGroup> = AtomicPtr::new(null_mut());
@@ -93,7 +96,7 @@ impl OverlayGroup {
                     visible: false,
                 });
             }
-            self.update(desktop, None, Point::default());
+            self.update(desktop, None, Point::default(), None);
             Ok(())
         })();
         if result.is_err() {
@@ -102,7 +105,13 @@ impl OverlayGroup {
         result
     }
 
-    pub fn update(&mut self, desktop: &DesktopFrame, selection: Option<Rect>, cursor: Point) {
+    pub fn update(
+        &mut self,
+        desktop: &DesktopFrame,
+        selection: Option<Rect>,
+        cursor: Point,
+        color: Option<Rgb>,
+    ) {
         for window in &mut self.windows {
             let Some(monitor) = desktop.monitors.get(window.monitor_index) else {
                 continue;
@@ -115,6 +124,7 @@ impl OverlayGroup {
                     selection,
                     cursor,
                     self.destination,
+                    color,
                 )
             } {
                 eprintln!("Screenshot overlay: {error}");
@@ -252,6 +262,7 @@ unsafe fn paint_window(
     selection: Option<Rect>,
     cursor: Point,
     destination: CaptureDestination,
+    color: Option<Rgb>,
 ) -> std::io::Result<()> {
     let local = Rect::new(
         monitor.left - desktop.bounds.left,
@@ -298,11 +309,12 @@ unsafe fn paint_window(
         std::ptr::copy_nonoverlapping(frame.pixels().as_ptr(), bits.cast::<u8>(), frame.byte_len());
     }
     let previous = unsafe { SelectObject(memory, bitmap) };
-    let colors = ScreenshotColors::from_tokens();
+    let colors = ScreenshotColors::system();
     let (cobalt, sky, paper, _, ink) = colors.win32_rgb();
     let cobalt_brush = unsafe { CreateSolidBrush(cobalt) };
     let sky_brush = unsafe { CreateSolidBrush(sky) };
     let paper_brush = unsafe { CreateSolidBrush(paper) };
+    let color_brush = color.map(|value| unsafe { CreateSolidBrush(colorref(value)) });
     unsafe {
         SetTextColor(memory, ink);
         SetBkMode(memory, TRANSPARENT as i32);
@@ -361,6 +373,7 @@ unsafe fn paint_window(
             CaptureDestination::Image => "Esc cancel · F monitor · A window · 1-9 monitor",
             CaptureDestination::Ocr => "OCR text · release to copy · Esc cancel",
             CaptureDestination::Vault => "Notepad · release to save link · Esc cancel",
+            CaptureDestination::Color => "Colour picker · click to copy · Esc cancel",
         };
         let text = wide(&format!(
             "{} × {}\n{instructions}",
@@ -370,6 +383,54 @@ unsafe fn paint_window(
         let mut draw_rect = raw_rect(readout);
         unsafe {
             FillRect(memory, &draw_rect, paper_brush);
+            DrawTextW(
+                memory,
+                text.as_ptr(),
+                -1,
+                &mut draw_rect,
+                DT_NOPREFIX | DT_WORDBREAK,
+            );
+        }
+    }
+    if destination == CaptureDestination::Color && monitor.contains(cursor) {
+        let dpi = unsafe { GetDpiForWindow(window.hwnd) }.max(96);
+        let readout_width = Metrics::scale(280, dpi);
+        let readout_height = Metrics::scale(64, dpi);
+        let offset = Metrics::scale(16, dpi);
+        let x = (cursor.x - monitor.left + offset).clamp(0, (width - readout_width).max(0));
+        let y = (cursor.y - monitor.top - readout_height - offset)
+            .clamp(0, (height - readout_height).max(0));
+        let readout = Rect::new(x, y, x + readout_width, y + readout_height);
+        let swatch_size = Metrics::scale(40, dpi);
+        let swatch = Rect::new(
+            readout.left + Metrics::scale(8, dpi),
+            readout.top + Metrics::scale(12, dpi),
+            readout.left + Metrics::scale(8, dpi) + swatch_size,
+            readout.top + Metrics::scale(12, dpi) + swatch_size,
+        );
+        let text = color.map_or_else(
+            || "Move over the screen\nClick to copy · Esc cancel".to_owned(),
+            |value| format!("{}\nClick to copy · Esc cancel", hex_color(value)),
+        );
+        let text_left = if color.is_some() {
+            swatch.right + Metrics::scale(8, dpi)
+        } else {
+            readout.left + Metrics::scale(8, dpi)
+        };
+        let mut draw_rect = raw_rect(Rect::new(
+            text_left,
+            readout.top + Metrics::scale(8, dpi),
+            readout.right - Metrics::scale(8, dpi),
+            readout.bottom,
+        ));
+        let raw_readout = raw_rect(readout);
+        let raw_swatch = raw_rect(swatch);
+        let text = wide(&text);
+        unsafe {
+            FillRect(memory, &raw_readout, paper_brush);
+            if let Some(brush) = color_brush {
+                FillRect(memory, &raw_swatch, brush);
+            }
             DrawTextW(
                 memory,
                 text.as_ptr(),
@@ -416,6 +477,9 @@ unsafe fn paint_window(
         DeleteObject(cobalt_brush);
         DeleteObject(sky_brush);
         DeleteObject(paper_brush);
+        if let Some(brush) = color_brush {
+            DeleteObject(brush);
+        }
         DeleteObject(bitmap);
         DeleteDC(memory);
         ReleaseDC(null_mut(), screen);

@@ -97,6 +97,15 @@ fn text_toast_reports_characters_and_history_warnings() {
 }
 
 #[test]
+fn colour_toast_contains_the_exact_hex_value() {
+    let mut feedback = feedback(&ScreenshotConfig::default());
+    feedback.color_copied("#00ABFF", NOW).unwrap();
+    let backend = feedback.notifier().backend();
+    assert_eq!(backend.shown[0].1.title, "Colour copied");
+    assert!(backend.shown[0].1.body.contains("#00ABFF"));
+}
+
+#[test]
 fn vault_toast_contains_the_markdown_link_and_history_warning() {
     let mut feedback = feedback(&ScreenshotConfig::default());
     feedback
@@ -208,6 +217,8 @@ fn config_command_values_are_validated_and_read_back() {
         SettingValue::from("Ctrl+Alt+PrintScreen")
     );
     assert!(parse_setting_value(SCREENSHOT_HOTKEY, "Alt+F4").is_err());
+    assert!(parse_setting_value(SCREENSHOT_HOTKEY, "Ctrl+Alt+P").is_err());
+    assert!(parse_setting_value(SCREENSHOT_HOTKEY, "Ctrl+Alt+K").is_err());
     assert!(parse_setting_value(SCREENSHOT_AUTO_SAVE, "yes").is_err());
     assert!(parse_setting_value(SCREENSHOT_NOTEPAD_VAULT, "relative/vault").is_err());
     assert!(parse_setting_value("screenshot.unknown", "true").is_err());

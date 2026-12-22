@@ -8,6 +8,10 @@ publish = false
 path = "src/lib.rs"
 
 [[bin]]
+name = "network"
+path = "src/main.rs"
+
+[[bin]]
 name = "network-history"
 path = "src/bin/network-history.rs"
 
@@ -27,6 +31,15 @@ path = "examples/gaming-ping.rs"
 test = false
 
 [target.'cfg(windows)'.dependencies]
+design-tokens = { path = "../../crates/design-tokens", features = ["win32"] }
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
 windows = { version = "0.58.0", features = [
     "Foundation_Collections",
     "Networking_Connectivity",

@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use syntax_highlight::Language;
 
-const PROTOCOL_VERSION: u32 = 3;
+const PROTOCOL_VERSION: u32 = 4;
 const MAX_HEADER_BYTES: usize = 4096;
 
 #[derive(Debug, Serialize, Deserialize)]

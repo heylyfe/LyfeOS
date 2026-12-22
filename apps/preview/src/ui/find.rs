@@ -178,7 +178,7 @@ mod tests {
         assert_eq!(found("Été, été", "ÉTÉ"), [0..5, 7..12]);
         assert_eq!(found("aaaa", "aa"), [0..2, 2..4]);
         // One capital letter that becomes two characters in lowercase.
-        assert_eq!(found("xİy", "i\u{307}y"), [1..4]);
+        assert_eq!(found("xİy", "i\u{307}y"), vec![1..4]);
         assert!(found("abc", "").is_empty());
         assert!(found("ab", "abc").is_empty());
     }

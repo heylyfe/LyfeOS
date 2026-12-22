@@ -110,7 +110,7 @@ Expected: no protection bypass, no anti-cheat interference, near-zero idle CPU a
 ## 11. Settings, startup, and rollback
 
 1. Change hotkey, default mode, save folder, auto-save, sound, notification, annotate, and notepad_vault settings through the existing Settings UI/CLI. Restart and verify each value persists per user.
-2. Try dangerous/conflicting hotkeys and Ctrl+Alt+R/Ctrl+Alt+T/Ctrl+Alt+N as the configurable capture hotkey; confirm validation rejects them.
+2. Try dangerous/conflicting hotkeys and Ctrl+Alt+R/T/N/P/K as the configurable capture hotkey; confirm validation rejects them.
 3. Enable autostart only through Setup's opt-in feature. Sign out/in and confirm one host starts under HKCU without admin.
 4. Disable startup and uninstall through Setup. Remove local Settings, auto-save files, and explicitly exported vault attachments separately if desired. Confirm capture/hotkeys stop and no history files remain.
 
