@@ -7,9 +7,7 @@ use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-const NOT_PROTECTED: &str = "It runs as you, with limits on processor and memory. It can still use your files and the internet.";
-const STRICT_WARNING: &str =
-    " Strict only makes the limits tighter; its other protections are not available yet.";
+const STRICT_WARNING: &str = " Strict only makes the processor and memory limits tighter.";
 /// Why a session was cleaned up when its program was already gone.
 const ENDED: &str = "ended";
 
@@ -19,6 +17,7 @@ pub struct RunningSession {
     pub program: String,
     pub folder: String,
     pub kind: ProfileKind,
+    pub protected: bool,
     pub pids: Vec<u32>,
     pub cpu_percent: u8,
     pub memory_mib: u32,
@@ -88,6 +87,7 @@ impl<L: SandboxLauncher, C: Clock> AppController<L, C> {
         folder: &str,
         program: &str,
         kind: ProfileKind,
+        protect: bool,
     ) -> Result<String, String> {
         let folder = folder.trim();
         let program = program.trim();
@@ -107,6 +107,7 @@ impl<L: SandboxLauncher, C: Clock> AppController<L, C> {
         profile.inference = false;
         profile.gpu = GpuChoice::None;
         profile.tools.clear();
+        profile.contain_files = protect;
         if strict {
             profile.kind = ProfileKind::Strict;
             profile.caps = Caps::STRICT;
@@ -165,6 +166,7 @@ impl<L: SandboxLauncher, C: Clock> AppController<L, C> {
                     folder: profile.fs.first().map(|grant| grant.path.clone())?,
                     id,
                     kind: profile.kind,
+                    protected: profile.contain_files,
                     pids,
                     cpu_percent: (plan.job.cpu_rate / 100) as u8,
                     memory_mib: (plan.job.job_memory_bytes / (1024 * 1024)) as u32,
@@ -254,16 +256,11 @@ pub struct Protection {
     pub on: bool,
 }
 
-pub const PROTECTIONS: [Protection; 4] = [
+pub const PROTECTIONS: [Protection; 3] = [
     Protection {
         title: "Clipboard",
         detail: "It cannot read or change what you copied",
         on: true,
-    },
-    Protection {
-        title: "Your files",
-        detail: "It can open, change and delete them, not only in its folder",
-        on: false,
     },
     Protection {
         title: "Internet",
@@ -277,13 +274,17 @@ pub const PROTECTIONS: [Protection; 4] = [
     },
 ];
 
-pub fn start_question(kind: ProfileKind, program: &str) -> String {
+pub fn start_question(kind: ProfileKind, program: &str, protected: Option<&str>) -> String {
+    let files = match protected {
+        Some(folder) => format!("It can open and change files in {folder}, but not your other files. It can still go online and see your screen."),
+        None => "It can open, change and delete all your files, and go online.".into(),
+    };
     let strict = match kind {
         ProfileKind::Standard => "",
         ProfileKind::Strict => STRICT_WARNING,
     };
     format!(
-        "Start {}?\n\n{NOT_PROTECTED}{strict}\n\nOnly start programs you trust.",
+        "Start {}?\n\n{files}{strict}\n\nOnly start programs you trust.",
         file_name(program)
     )
 }

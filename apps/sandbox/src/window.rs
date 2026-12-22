@@ -1,6 +1,6 @@
 use crate::app::{file_name, limits, start_question, AppController, PROTECTIONS};
 use crate::policy::ProfileKind;
-use crate::windows::JobLauncher;
+use crate::windows::{check, unprotected_drives, JobLauncher};
 use crate::SystemClock;
 use design_tokens::ui::win32::panel::{self, End, Event, Item, Mark, Panel, Spec, View};
 use design_tokens::ui::win32::IconKind;
@@ -9,12 +9,14 @@ use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+use windows_sys::Win32::UI::Shell::IsUserAnAdmin;
 
 const START: usize = 0;
 const PROGRAM: usize = 1;
 const FOLDER: usize = 2;
 const LOG: usize = 3;
 const STOP: usize = 4;
+const ADMIN: usize = 5;
 
 static SPEC: Spec = Spec {
     class: "LyfeOS.Sandbox.Window",
@@ -24,13 +26,7 @@ static SPEC: Spec = Spec {
     intro: "Runs a program with limits. It is not a full sandbox yet.",
     fields: &[],
     list: "Programs and protection",
-    buttons: &[
-        "Start",
-        "Choose program",
-        "Choose folder",
-        "Log",
-        "Stop all",
-    ],
+    buttons: &["Start", "Program", "Folder", "Log", "Stop all", "Admin off"],
     single: true,
 };
 
@@ -39,6 +35,10 @@ struct Window {
     kind: ProfileKind,
     program: String,
     folder: String,
+    /// Keep programs out of every file but those in the folder.
+    protect: bool,
+    /// Whether the protection passed its test on this PC, once it was tested.
+    tested: Option<bool>,
     show_log: bool,
     /// Looks for programs that ended, for as long as it is kept.
     ticker: Option<Sender<()>>,
@@ -55,6 +55,8 @@ pub fn run() -> Result<(), String> {
         kind: ProfileKind::Standard,
         program: String::new(),
         folder: String::new(),
+        protect: true,
+        tested: None,
         show_log: false,
         ticker: None,
     };
@@ -87,11 +89,26 @@ impl Panel for Window {
                 self.refresh(view);
             }
             Event::Button(STOP) => self.stop(view),
+            Event::Button(ADMIN) => {
+                let admin = &mut self.controller.launcher_mut().admin;
+                *admin = !*admin;
+                view.say(if *admin {
+                    "Admin on. Windows asks you first when a folder needs it. Programs in Sandbox never get admin rights."
+                } else {
+                    "Admin off. Sandbox works without it, except in folders that only an administrator can change."
+                });
+                self.refresh(view);
+            }
             Event::Open(row) if !self.show_log => {
                 match row.checked_sub(self.controller.running().len()) {
                     Some(0) => self.choose_program(view),
                     Some(1) => self.choose_folder(view),
                     Some(2) => {
+                        self.protect = !self.protect;
+                        self.refresh(view);
+                        view.select(row);
+                    }
+                    Some(3) => {
                         self.kind = match self.kind {
                             ProfileKind::Standard => ProfileKind::Strict,
                             ProfileKind::Strict => ProfileKind::Standard,
@@ -150,6 +167,8 @@ impl Window {
         }
         view.set_button(LOG, if self.show_log { "Back" } else { "Log" });
         view.show_button(STOP, !running.is_empty());
+        let admin = self.controller.launcher_mut().admin;
+        view.set_lamp(ADMIN, admin, if admin { "Admin on" } else { "Admin off" });
         let ready = !self.program.is_empty() && !self.folder.is_empty();
         view.enable(START, ready);
         view.set_primary(match (self.program.is_empty(), self.folder.is_empty()) {
@@ -186,7 +205,15 @@ impl Window {
             };
             items.push(item(
                 one.program,
-                format!("{kind}, in {}", one.folder),
+                format!(
+                    "{kind}, files {}, in {}",
+                    if one.protected {
+                        "protected"
+                    } else {
+                        "not protected"
+                    },
+                    one.folder
+                ),
                 Some(("mint", Mark::Text("RUN".into()))),
                 End::Chip(words.into(), color),
             ));
@@ -197,6 +224,29 @@ impl Window {
             "Choose one, or drop it here",
         ));
         items.push(choice(&self.folder, "Folder", "Where the program starts"));
+        items.push(item(
+            "Protect my files",
+            match (self.protect, self.tested) {
+                (false, _) => "Off: it can open, change and delete all your files".into(),
+                (true, None) => "Start tests this first, and stops if it does not work".into(),
+                (true, Some(false)) => "It does not work on this PC. Nothing will start".into(),
+                (true, Some(true)) => {
+                    let drives = unprotected_drives();
+                    if drives.is_empty() {
+                        "Tested on this PC: it can only use its folder".into()
+                    } else {
+                        format!("Tested, but not possible for drive {}", drives.join(", "))
+                    }
+                }
+            },
+            // Green only once it is proven here.
+            Some(match (self.protect, self.tested) {
+                (true, Some(true)) => ("mint", Mark::Check),
+                (true, None) => ("sky", Mark::Text("?".into())),
+                _ => ("sakura", Mark::Text("!".into())),
+            }),
+            End::Switch(self.protect),
+        ));
         let strict = self.kind == ProfileKind::Strict;
         items.push(item(
             "Strict",
@@ -248,12 +298,31 @@ impl Window {
     }
 
     fn start(&mut self, view: &View) {
-        if !view.confirm(&start_question(self.kind, &self.program)) {
+        if unsafe { IsUserAnAdmin() } != 0 {
+            view.say("Sandbox was opened as administrator, and programs in it would be too. Close it and open it the normal way.");
             return;
+        }
+        let folder = self.protect.then_some(self.folder.as_str());
+        if !view.confirm(&start_question(self.kind, &self.program, folder)) {
+            return;
+        }
+        if self.protect && self.tested != Some(true) {
+            view.say("Testing the file protection on this PC");
+            let tested = std::env::current_exe()
+                .map_err(|error| error.to_string())
+                .and_then(|own| check::run(&own, true));
+            self.tested = Some(tested.is_ok());
+            if let Err(error) = tested {
+                self.refresh(view);
+                view.say(&format!(
+                    "Nothing was started: the file protection failed its test on this PC ({error})."
+                ));
+                return;
+            }
         }
         let started = self
             .controller
-            .start(&self.folder, &self.program, self.kind);
+            .start(&self.folder, &self.program, self.kind, self.protect);
         self.refresh(view);
         match started {
             Ok(_) => {

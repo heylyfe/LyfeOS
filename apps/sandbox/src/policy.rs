@@ -96,6 +96,10 @@ pub struct Profile {
     pub inference: bool,
     pub clipboard: bool,
     pub fs: Vec<FsGrant>,
+    /// Keep the program out of every file that `fs` does not name, with an
+    /// AppContainer. Needs no separate account.
+    #[serde(default)]
+    pub contain_files: bool,
     /// Agent tools (by catalogue id) this profile may start.
     pub tools: Vec<String>,
 }
@@ -115,6 +119,7 @@ impl Profile {
                 path: worktree.to_string(),
                 access: FsAccess::Write,
             }],
+            contain_files: false,
             tools: vec![
                 "ripgrep".into(),
                 "fd".into(),
@@ -146,6 +151,7 @@ impl Profile {
                     access: FsAccess::Write,
                 },
             ],
+            contain_files: false,
             tools: vec![
                 "ripgrep".into(),
                 "fd".into(),

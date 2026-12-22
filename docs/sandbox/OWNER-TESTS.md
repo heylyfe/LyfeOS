@@ -127,6 +127,23 @@ should be no `ping.exe` left.
 
 Undo: `git worktree remove D:\LyfeOS\worktrees\sandbox-core`.
 
+### A6b. File protection of the Sandbox window
+
+In a **normal, not administrator** PowerShell, in `apps\sandbox` of a checkout that has the file
+protection:
+
+```powershell
+cargo test --locked --test windows_files 2>&1 | Tee-Object -FilePath "$r\A6b-files.txt"
+```
+
+Expect `1 passed`. It makes one private file in `%LOCALAPPDATA%\LyfeOS\Sandbox`, checks that a
+contained program cannot read, change or delete it, that an uncontained one can, and removes it.
+Then open Sandbox, choose a program and a folder, and press Start: "Protect my files" must get a
+green tick. For Admin mode, make the folder `C:\sandbox-admin-test` from an
+**administrator** PowerShell and choose it. Start must refuse with Admin off. With Admin on,
+Windows asks once and the program starts. After Stop all, `icacls C:\sandbox-admin-test` must
+show no `S-1-15-2-` line. Undo: delete that folder.
+
 ### A7. Obscura check (optional; only if you want the headless browser)
 
 Download `obscura-x86_64-windows.zip` (the plain one, **not** `-stealth`) from

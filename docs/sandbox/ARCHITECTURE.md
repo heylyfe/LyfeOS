@@ -2,8 +2,8 @@
 
 Status: **design plus a core crate and a limited same-user window; nothing tested on the owner's PC.** The Rust core
 (`apps/sandbox`) implements the policy model, planning, audit log, agent-tool rules and the
-emergency-stop flow, tested on Linux with fakes; its Windows backend so far applies only the
-Job Object part, for the current user, without administrator rights. The native window exposes
+emergency-stop flow, tested on Linux with fakes; its Windows backend so far applies the
+Job Object part and an AppContainer for files (not yet run on Windows), for the current user. The native window exposes
 program and folder selection, Standard/Strict budgets, what is running, a local log and stop-all;
 [its README](../../apps/sandbox/README.md) states its exact protection boundary and verification gaps. Written 2026-12-20 from
 `ROADMAP.md` (P3 Sandbox row), `AGENTS.md`, `docs/ARCHITECTURE.md` and section 10 of the

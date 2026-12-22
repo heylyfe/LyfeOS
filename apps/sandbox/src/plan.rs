@@ -123,6 +123,8 @@ pub struct LaunchPlan {
     pub station: StationPlan,
     pub firewall: Vec<FirewallRule>,
     pub acl: Vec<AclGrant>,
+    /// Start programs in an AppContainer that can open only `acl`.
+    pub contain_files: bool,
     pub gpu: GpuChoice,
     pub egress_proxy_port: Option<u16>,
     pub inference_port: Option<u16>,
@@ -216,6 +218,7 @@ pub fn plan(profile: &Profile, session: &str, ports: BrokerPorts) -> LaunchPlan 
         station,
         firewall,
         acl,
+        contain_files: profile.contain_files,
         gpu: profile.gpu,
         egress_proxy_port: match profile.network {
             NetworkPolicy::Allowlist(_) => Some(ports.egress_proxy),

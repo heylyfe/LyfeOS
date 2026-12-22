@@ -25,7 +25,7 @@ fn controller_with(launcher: FakeLauncher) -> (AppController<FakeLauncher, FakeC
 fn standard_start_lists_the_process_and_audit_events() {
     let (mut app, root) = controller();
     let id = app
-        .start("/work/project", "/bin/agent", ProfileKind::Standard)
+        .start("/work/project", "/bin/agent", ProfileKind::Standard, false)
         .unwrap();
     let running = app.running();
     assert_eq!(running.len(), 1);
@@ -46,27 +46,30 @@ fn standard_start_lists_the_process_and_audit_events() {
 #[test]
 fn strict_uses_tighter_caps_but_says_its_protections_are_missing() {
     let (mut app, root) = controller();
-    app.start("/work/untrusted", "/bin/agent", ProfileKind::Strict)
+    app.start("/work/untrusted", "/bin/agent", ProfileKind::Strict, false)
         .unwrap();
     let running = app.running();
     assert_eq!(running[0].kind, ProfileKind::Strict);
     assert_eq!(running[0].cpu_percent, 25);
     assert_eq!(running[0].memory_mib, 2048);
     assert!(limits(ProfileKind::Strict).starts_with("25%"));
-    let question = start_question(ProfileKind::Strict, "/bin/agent");
-    assert!(question.contains("protections are not available yet"));
-    assert!(question.contains("your files and the internet"));
+    let question = start_question(ProfileKind::Strict, "/bin/agent", None);
+    assert!(question.contains("only makes the processor and memory limits tighter"));
+    assert!(question.contains("delete all your files"));
+    let question = start_question(ProfileKind::Standard, "/bin/agent", Some("/work"));
+    assert!(question.contains("files in /work, but not your other files"));
     let missing = PROTECTIONS.iter().filter(|one| !one.on).count();
-    assert_eq!(missing, 3);
+    assert_eq!(missing, 2);
     std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn stop_everything_stops_multiple_sessions_and_logs_the_stop() {
     let (mut app, root) = controller();
-    app.start("/work/a", "/bin/a", ProfileKind::Standard)
+    app.start("/work/a", "/bin/a", ProfileKind::Standard, false)
         .unwrap();
-    app.start("/work/b", "/bin/b", ProfileKind::Strict).unwrap();
+    app.start("/work/b", "/bin/b", ProfileKind::Strict, false)
+        .unwrap();
     assert_eq!(app.running().len(), 2);
     assert!(app.stop_all("test button").is_empty());
     assert!(!app.has_sessions());
@@ -84,10 +87,14 @@ fn stop_everything_stops_multiple_sessions_and_logs_the_stop() {
 #[test]
 fn missing_or_relative_inputs_never_reach_the_launcher() {
     let (mut app, root) = controller();
-    assert!(app.start("", "/bin/agent", ProfileKind::Standard).is_err());
-    assert!(app.start("/work", "agent", ProfileKind::Standard).is_err());
     assert!(app
-        .start("/work", "/bin/agent", ProfileKind::Standard)
+        .start("", "/bin/agent", ProfileKind::Standard, false)
+        .is_err());
+    assert!(app
+        .start("/work", "agent", ProfileKind::Standard, false)
+        .is_err());
+    assert!(app
+        .start("/work", "/bin/agent", ProfileKind::Standard, false)
         .is_ok());
     assert_eq!(app.running().len(), 1);
     assert!(app.stop_all("test cleanup").is_empty());
@@ -99,7 +106,7 @@ fn stop_does_not_wait_for_a_soft_stop_this_backend_cannot_send() {
     let mut launcher = FakeLauncher::new();
     launcher.next_ignores_soft_stop = true;
     let (mut app, root) = controller_with(launcher);
-    app.start("/work", "/bin/stubborn", ProfileKind::Standard)
+    app.start("/work", "/bin/stubborn", ProfileKind::Standard, false)
         .unwrap();
     assert!(app.stop_all("test button").is_empty());
     assert!(std::fs::read_to_string(root.join("audit.jsonl"))
@@ -115,6 +122,7 @@ fn windows_paths_are_accepted_by_the_cross_platform_controller() {
         r"D:\LyfeOS\work\demo",
         r"C:\Tools\agent.exe",
         ProfileKind::Standard,
+        false,
     )
     .unwrap();
     assert_eq!(app.running().len(), 1);
@@ -144,7 +152,7 @@ fn a_damaged_log_is_kept_and_a_new_one_started() {
         AppController::new(FakeLauncher::new(), FakeClock::at(1000), audit.clone()).unwrap();
     let aside = app.damaged_log.clone().unwrap();
     assert_eq!(std::fs::read_to_string(aside).unwrap(), "not a record\n");
-    app.start("/work", "/bin/agent", ProfileKind::Standard)
+    app.start("/work", "/bin/agent", ProfileKind::Standard, false)
         .unwrap();
     assert_eq!(app.log().unwrap().len(), 1);
     std::fs::remove_dir_all(root).unwrap();
@@ -153,8 +161,11 @@ fn a_damaged_log_is_kept_and_a_new_one_started() {
 #[test]
 fn a_program_that_ended_leaves_the_list() {
     let (mut app, root) = controller();
-    let id = app.start("/work", "/bin/a", ProfileKind::Standard).unwrap();
-    app.start("/work", "/bin/b", ProfileKind::Standard).unwrap();
+    let id = app
+        .start("/work", "/bin/a", ProfileKind::Standard, false)
+        .unwrap();
+    app.start("/work", "/bin/b", ProfileKind::Standard, false)
+        .unwrap();
     assert!(app.clear_ended().is_empty());
     app.launcher_mut()
         .sessions
@@ -172,7 +183,7 @@ fn a_program_that_ended_leaves_the_list() {
 fn a_whole_drive_is_refused_in_plain_words() {
     let (mut app, root) = controller();
     let error = app
-        .start(r"D:\", r"C:\Tools\agent.exe", ProfileKind::Standard)
+        .start(r"D:\", r"C:\Tools\agent.exe", ProfileKind::Standard, false)
         .unwrap_err();
     assert!(error.contains("not a whole drive"), "{error}");
     std::fs::remove_dir_all(root).unwrap();
@@ -181,4 +192,18 @@ fn a_whole_drive_is_refused_in_plain_words() {
 #[test]
 fn a_folder_with_a_trailing_slash_still_has_a_name() {
     assert_eq!(sandbox_core::app::file_name(r"C:\work\demo\"), "demo");
+}
+
+#[test]
+fn file_protection_reaches_the_launcher() {
+    let (mut app, root) = controller();
+    let id = app
+        .start("/work", "/bin/a", ProfileKind::Standard, true)
+        .unwrap();
+    assert!(app.running()[0].protected);
+    let plan = app.launcher_mut().sessions[&id].plan.clone().unwrap();
+    assert!(plan.contain_files);
+    assert_eq!(plan.acl.len(), 1);
+    assert_eq!(plan.acl[0].path, "/work");
+    std::fs::remove_dir_all(root).unwrap();
 }

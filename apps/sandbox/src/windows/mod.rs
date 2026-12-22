@@ -13,13 +13,28 @@
 //! of the `LaunchPlan` are ignored here, and `JobLauncher::ignored_plan_parts`
 //! lists them so nobody mistakes this backend for the full sandbox.
 //!
+//! With `LaunchPlan::contain_files` programs also start in an AppContainer
+//! that can open only the plan's folders (`container.rs`). That uses the
+//! plan's ACL grants; nothing else does.
+//!
 //! No administrator rights are needed and nothing system-wide is changed.
+//! `JobLauncher::admin` allows asking for them where a folder needs it.
 
+mod admin;
+pub mod check;
+mod container;
+
+pub use admin::{run as run_admin, ARGUMENT as ADMIN_ARGUMENT};
+pub use container::unprotected_drives;
+
+use self::admin::AdminHelp;
+use self::container::{is_contained, is_denied, places, Container, Held, StartList};
 use crate::launcher::{LaunchError, LaunchRequest, SandboxLauncher, TeardownReport};
 use crate::plan::{JobPlan, LaunchPlan};
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
+use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE};
@@ -37,7 +52,7 @@ use windows_sys::Win32::System::JobObjects::{
 use windows_sys::Win32::System::Threading::{
     CreateProcessW, ResumeThread, TerminateProcess, BELOW_NORMAL_PRIORITY_CLASS,
     CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
-    PROCESS_INFORMATION, STARTUPINFOW,
+    EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION, STARTUPINFOEXW, STARTUPINFOW,
 };
 
 struct Job(HANDLE);
@@ -51,10 +66,24 @@ impl Drop for Job {
     }
 }
 
+/// What one session has to put back at the end.
+struct Session {
+    job: Job,
+    container: Option<Container>,
+    /// The plan's folders, and whether the program may change them.
+    folders: Vec<(PathBuf, bool)>,
+    /// Where the container was let in.
+    given: Vec<PathBuf>,
+    help: Vec<AdminHelp>,
+}
+
 /// Job Object launcher for the current user. See the module docs for limits.
 #[derive(Default)]
 pub struct JobLauncher {
-    jobs: BTreeMap<String, Job>,
+    jobs: BTreeMap<String, Session>,
+    /// Ask for administrator rights, with the Windows question, when a folder
+    /// needs them.
+    pub admin: bool,
 }
 
 impl JobLauncher {
@@ -70,7 +99,7 @@ impl JobLauncher {
             "restricted token (token.disable_max_privilege)",
             "non-interactive window station (station)",
             "firewall rules (firewall)",
-            "ACL grants (acl)",
+            "ACL grants (acl), without contain_files",
             "network rate cap (job.net_bytes_per_sec)",
             "GPU preference (gpu)",
             "sweep of processes outside the job",
@@ -150,7 +179,7 @@ impl JobLauncher {
     fn job(&self, session: &str, op: &'static str) -> Result<HANDLE, LaunchError> {
         self.jobs
             .get(session)
-            .map(|j| j.0)
+            .map(|session| session.job.0)
             .ok_or_else(|| LaunchError::new(op, format!("no session {session}")))
     }
 }
@@ -264,6 +293,57 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+impl JobLauncher {
+    /// Lets a session's container into its folders and to its program.
+    /// `None` when the session has no container.
+    fn let_in(&mut self, session: &str, program: &str) -> Result<Option<StartList>, LaunchError> {
+        let admin = self.admin;
+        let Some(session) = self.jobs.get_mut(session) else {
+            return Err(LaunchError::new("spawn", "no session"));
+        };
+        let Some(container) = &session.container else {
+            return Ok(None);
+        };
+        let program = Held::open(program.as_ref())?;
+        let mut paths = session.folders.clone();
+        let own = program.path.to_string_lossy();
+        let own = places().program_access(&own).map(PathBuf::from);
+        // A program in one of the folders can already be read, and a second
+        // entry would take the right to change that folder away.
+        paths.extend(
+            own.filter(|own| {
+                !session
+                    .folders
+                    .iter()
+                    .any(|(folder, _)| own.starts_with(folder))
+            })
+            .map(|own| (own, false)),
+        );
+        let mut denied = Vec::new();
+        for (path, write) in paths {
+            match container.allow(&path, write) {
+                Ok(()) => session.given.push(path),
+                Err(error) if is_denied(&error) => denied.push((path, write)),
+                Err(error) => return Err(error),
+            }
+        }
+        if let Some((path, _)) = denied.first() {
+            if !admin {
+                let path = path.to_string_lossy();
+                return Err(LaunchError::new(
+                    "spawn",
+                    format!(
+                        "only an administrator can change who may open {}. Turn Admin on, then try again",
+                        path.strip_prefix(r"\\?\").unwrap_or(&path)
+                    ),
+                ));
+            }
+            session.help.push(AdminHelp::ask(&container.name, &denied)?);
+        }
+        StartList::new(container).map(Some)
+    }
+}
+
 impl SandboxLauncher for JobLauncher {
     fn prepare(&mut self, plan: &LaunchPlan) -> Result<(), LaunchError> {
         if self.jobs.contains_key(&plan.session) {
@@ -275,7 +355,28 @@ impl SandboxLauncher for JobLauncher {
         }
         let job = Job(handle);
         apply_limits(job.0, &plan.job)?;
-        self.jobs.insert(plan.session.clone(), job);
+        let (mut container, mut folders) = (None, Vec::new());
+        if plan.contain_files {
+            for grant in &plan.acl {
+                let held = Held::open(grant.path.as_ref())?;
+                if let Some(why) = places().too_wide(&held.path.to_string_lossy()) {
+                    return Err(LaunchError::new("prepare", why));
+                }
+                folders.push((held.path, grant.write));
+            }
+            let Some((first, _)) = folders.first() else {
+                return Err(LaunchError::new("prepare", "no folder to work in"));
+            };
+            container = Some(Container::for_folder(&first.to_string_lossy())?);
+        }
+        let session = Session {
+            job,
+            container,
+            folders,
+            given: Vec::new(),
+            help: Vec::new(),
+        };
+        self.jobs.insert(plan.session.clone(), session);
         Ok(())
     }
 
@@ -292,9 +393,16 @@ impl SandboxLauncher for JobLauncher {
         let mut command = wide(&line);
         let app = wide(&request.program);
         let dir = request.working_dir.as_deref().map(wide);
+        let mut contained = self.let_in(session, &request.program)?;
         unsafe {
-            let mut si: STARTUPINFOW = zeroed();
-            si.cb = size_of::<STARTUPINFOW>() as u32;
+            let mut si: STARTUPINFOEXW = zeroed();
+            si.StartupInfo.cb = size_of::<STARTUPINFOW>() as u32;
+            let mut extended = 0;
+            if let Some(list) = &mut contained {
+                si.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+                si.lpAttributeList = list.pointer();
+                extended = EXTENDED_STARTUPINFO_PRESENT;
+            }
             let mut pi: PROCESS_INFORMATION = zeroed();
             let ok = CreateProcessW(
                 app.as_ptr(),
@@ -302,17 +410,27 @@ impl SandboxLauncher for JobLauncher {
                 null(),
                 null(),
                 0,
-                CREATE_SUSPENDED
+                extended
+                    | CREATE_SUSPENDED
                     | CREATE_NO_WINDOW
                     | CREATE_NEW_PROCESS_GROUP
                     | CREATE_UNICODE_ENVIRONMENT,
                 null(),
                 dir.as_ref().map(|d| d.as_ptr()).unwrap_or(null()),
-                &si,
+                &si.StartupInfo,
                 &mut pi,
             );
             if ok == 0 {
                 return Err(last_error("CreateProcessW"));
+            }
+            if contained.is_some() && !is_contained(pi.hProcess) {
+                TerminateProcess(pi.hProcess, 1);
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+                return Err(LaunchError::new(
+                    "spawn",
+                    "Windows did not put the program in its container",
+                ));
             }
             if AssignProcessToJobObject(job, pi.hProcess) == 0 {
                 let err = last_error("AssignProcessToJobObject");
@@ -388,10 +506,37 @@ impl SandboxLauncher for JobLauncher {
     }
 
     fn teardown(&mut self, session: &str) -> Result<TeardownReport, LaunchError> {
-        // Dropping the handle closes the job; kill-on-close ends any leftovers.
-        self.jobs
-            .remove(session)
-            .map(|_| TeardownReport::default())
-            .ok_or_else(|| LaunchError::new("teardown", format!("no session {session}")))
+        let Some(ended) = self.jobs.remove(session) else {
+            let words = format!("no session {session}");
+            return Err(LaunchError::new("teardown", words));
+        };
+        // Kill-on-close ends any leftovers.
+        drop(ended.job);
+        let mut report = TeardownReport::default();
+        let Some(container) = ended.container else {
+            return Ok(report);
+        };
+        let same = |other: &&mut Session| {
+            let other = other.container.as_ref();
+            other.is_some_and(|other| other.name == container.name)
+        };
+        if let Some(other) = self.jobs.values_mut().find(same) {
+            // Another program still works in that folder; it cleans up later.
+            other.given.extend(ended.given);
+            other.help.extend(ended.help);
+            return Ok(report);
+        }
+        let mut first_error = None;
+        for path in ended.given {
+            match container.forbid(&path) {
+                Ok(()) => report.acl_grants_removed += 1,
+                // Deleted meanwhile: nothing is left to put back.
+                Err(_) if !path.exists() => {}
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+        first_error.map_or(Ok(report), Err)
     }
 }

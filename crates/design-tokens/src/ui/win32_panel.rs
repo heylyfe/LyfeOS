@@ -152,6 +152,7 @@ pub struct View {
     empty: RefCell<Empty>,
     primary: Cell<usize>,
     form: Cell<Option<(usize, usize)>>,
+    lamp: Cell<Option<(usize, bool)>>,
 }
 
 impl View {
@@ -225,6 +226,14 @@ impl View {
         if self.primary.replace(button) != button {
             invalidate_tree(self.hwnd);
         }
+    }
+
+    /// Puts a button at the bottom right with a green (on) or red (off) dot.
+    /// Its words must say the same, for people who do not see the colours.
+    pub fn set_lamp(&self, button: usize, on: bool, words: &str) {
+        self.lamp.set(Some((button, on)));
+        set_text(self.buttons[button], words);
+        self.arrange();
     }
 
     /// Puts a field and its button on a card under the list. While the field
@@ -594,6 +603,7 @@ impl State {
             empty: RefCell::default(),
             primary: Cell::new(0),
             form: Cell::new(None),
+            lamp: Cell::new(None),
             fields: (IDC_FIELD..)
                 .zip(spec.fields)
                 .map(|(id, field)| {
@@ -840,9 +850,11 @@ impl State {
             }
             ui::ShowWindow(view.list, how);
         }
+        let lamp = view.lamp.get().map(|(index, _)| view.buttons[index]);
         let button_width = |button| {
             let (words, _) = self.text_size(&window_text(button), body, width);
-            words + scale(36)
+            let dot = if Some(button) == lamp { 16 } else { 0 };
+            words + scale(36 + dot)
         };
         if let Some((field, button)) = self.open_form() {
             let card = self.form_card();
@@ -867,6 +879,9 @@ impl State {
         }
         let mut x = edge;
         for (button, width) in row.iter().zip(widths) {
+            if Some(*button) == lamp {
+                x = client.right - edge - width;
+            }
             place(*button, x, client.bottom - edge - line, width, line);
             x += width + gap;
         }
@@ -897,7 +912,10 @@ impl State {
         let theme = self.brushes.borrow().theme();
         let index = (item.CtlID as i32 - IDC_BUTTON) as usize;
         let form = self.open_form().map(|(_, button)| button);
-        let look = if index == self.view.primary.get() || Some(index) == form {
+        let lamp = self.view.lamp.get().filter(|(lamp, _)| *lamp == index);
+        let look = if lamp.is_some() {
+            Look::Quiet
+        } else if index == self.view.primary.get() || Some(index) == form {
             Look::Primary
         } else {
             Look::Soft
@@ -912,7 +930,15 @@ impl State {
             return;
         };
         let text = window_text(item.hwndItem);
-        canvas.text(&text, canvas.all, self.fonts.borrow().body, color, CENTER);
+        let mut words = canvas.all;
+        if let Some((_, on)) = lamp {
+            let role = if on { "success" } else { "error" };
+            let dot = crate::TokenSet::embedded().syntax_color(theme.name, role);
+            let at = (canvas.px(20) as f32, canvas.all.bottom as f32 / 2.0);
+            canvas.dot(at, canvas.px(5) as f32, dot.unwrap_or(color));
+            words.left += canvas.px(16);
+        }
+        canvas.text(&text, words, self.fonts.borrow().body, color, CENTER);
         canvas.present(item.hDC, item.rcItem.left, item.rcItem.top);
     }
 

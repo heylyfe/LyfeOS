@@ -12,6 +12,7 @@
 pub mod app;
 pub mod audit;
 pub mod fake;
+pub mod files;
 pub mod launcher;
 pub mod netallow;
 pub mod plan;

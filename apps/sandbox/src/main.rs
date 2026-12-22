@@ -9,8 +9,23 @@ fn main() -> ExitCode {
         .any(|arg| matches!(arg.as_str(), "--help" | "-h"))
     {
         println!("sandbox: open the LyfeOS Sandbox window on Windows");
-        println!("Programs run as the current user. Only Job Object limits and stop are available; this is not full isolation.");
+        println!("Programs run as you, with limits, and kept out of your files unless you turn that off. This is not a full sandbox.");
         return ExitCode::SUCCESS;
+    }
+    #[cfg(windows)]
+    if let Some((first, rest)) = arguments.split_first() {
+        use sandbox_core::windows::{check, run_admin, ADMIN_ARGUMENT};
+        let hidden = match first.as_str() {
+            check::ARGUMENT => Some(check::attempt(rest)),
+            ADMIN_ARGUMENT => Some(run_admin(rest)),
+            _ => None,
+        };
+        if let Some(result) = hidden {
+            return match result {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(_) => ExitCode::FAILURE,
+            };
+        }
     }
     if !arguments.is_empty() {
         eprintln!("sandbox: unknown arguments; use --help");
