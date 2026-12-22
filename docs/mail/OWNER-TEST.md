@@ -12,6 +12,7 @@
 8. Open Windows **Credential Manager**, Windows Credentials. Expect one `LyfeOS Mail: ...` entry per account.
 9. Use only Tab, arrows, Enter and Esc. Expect a visible focus ring everywhere. Try dark mode and 150% scaling.
 10. In Task Manager, note Mail's memory after ten minutes.
-11. Choose an account and press **Remove account**. Expect its Credential Manager entry to be gone and your mail untouched on the phone.
+11. Choose an account, press **Change icon** and pick a photo from your phone. Expect it upright on the stamp. Press it again and choose **Use the letter**.
+12. Choose an account and press **Remove account**. Expect its Credential Manager entry to be gone and your mail untouched on the phone.
 
 To undo everything: remove each account in Mail, then delete the app passwords on the Google, Yahoo or Apple page.

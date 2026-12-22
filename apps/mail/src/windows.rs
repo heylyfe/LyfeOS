@@ -1,6 +1,7 @@
 #![allow(unsafe_code)]
 
-use crate::draw::{Fonts, Icon, Painter, Row, LEFT};
+use crate::draw::{Fonts, Icon, Mark, Painter, Row, LEFT};
+use crate::picture::{self, Picture};
 use crate::reader::{self, Reader};
 use design_tokens::ui::win32::{self, AppClass, Brushes, IconKind};
 use design_tokens::ui::{colorref, Metrics};
@@ -20,6 +21,7 @@ use windows_sys::Win32::Graphics::Gdi as gdi;
 use windows_sys::Win32::System::Com;
 use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
 use windows_sys::Win32::UI::Controls as controls;
+use windows_sys::Win32::UI::Controls::Dialogs as dialogs;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState, VK_SHIFT, VK_TAB};
 use windows_sys::Win32::UI::Shell::{
@@ -69,6 +71,7 @@ const IDC_PAGE: i32 = 115;
 const IDC_SECOND_PAGE: i32 = 116;
 const IDC_GO: i32 = 117;
 const IDC_CANCEL: i32 = 118;
+const IDC_ICON: i32 = 119;
 const IDC_TAB: i32 = 120;
 
 /// What the big card shows.
@@ -99,6 +102,7 @@ struct Inbox {
     more: bool,
     /// The newest try to look for mail failed.
     trouble: Option<Problem>,
+    picture: Option<Picture>,
 }
 
 /// How a provider wants its password made.
@@ -209,6 +213,7 @@ struct State {
     cancel: HWND,
     status: HWND,
     sign_in: HWND,
+    icon: HWND,
     remove: HWND,
 
     card: RECT,
@@ -232,6 +237,7 @@ pub fn run() -> Result<(), String> {
         }
         return Ok(());
     }
+    picture::start();
     unsafe {
         // For opening web pages.
         Com::CoInitializeEx(null(), Com::COINIT_APARTMENTTHREADED as u32);
@@ -322,6 +328,7 @@ impl State {
         let cancel = button(IDC_CANCEL, "Cancel");
         let status = line("");
         let sign_in = button(IDC_SIGN_IN, "Sign in again");
+        let icon = button(IDC_ICON, "Change icon");
         let remove = button(IDC_REMOVE, "Remove account");
         unsafe {
             ui::SendMessageW(password, EM_SETPASSWORDCHAR, 0x25CF, 0);
@@ -382,6 +389,7 @@ impl State {
             cancel,
             status,
             sign_in,
+            icon,
             remove,
             card: RECT::default(),
             search_field: RECT::default(),
@@ -477,6 +485,9 @@ impl State {
         self.next_number += 1;
         let (tell, window) = (self.tell.clone(), self.hwnd as isize);
         let who = account.clone();
+        let picture = account
+            .icon_path(&self.folder_of_icons())
+            .and_then(|path| Picture::load(&path));
         let asks = worker::start(
             move || {
                 let password = secrets::load(&who.email).map_err(Problem::Refused)?;
@@ -493,6 +504,7 @@ impl State {
             loaded: false,
             more: false,
             trouble: None,
+            picture,
         });
     }
 
@@ -539,6 +551,7 @@ impl State {
         if let Err(error) = secrets::forget(&email) {
             return self.say(&error);
         }
+        self.set_icon(number, None);
         self.inboxes.retain(|inbox| inbox.number != number);
         let saved = self.save_config();
         self.folder = 0;
@@ -550,6 +563,73 @@ impl State {
             View::List
         });
         self.say(&saved.err().unwrap_or(format!("{email} is removed")));
+    }
+
+    fn folder_of_icons(&self) -> PathBuf {
+        self.config_file.with_file_name("icons")
+    }
+
+    /// The user's own picture for the chosen account, or the letter again.
+    fn change_icon(&mut self) {
+        let chosen = self.folder.checked_sub(1);
+        let Some(inbox) = chosen.and_then(|at| self.inboxes.get(at)) else {
+            return;
+        };
+        let number = inbox.number;
+        if inbox.account.icon.is_some() {
+            match icon_menu(self.hwnd, self.icon) {
+                1 => {}
+                2 => {
+                    self.set_icon(number, None);
+                    return self.icon_changed(number);
+                }
+                _ => return,
+            }
+        }
+        let Some(from) = pick_picture(self.hwnd) else {
+            return;
+        };
+        let folder = self.folder_of_icons();
+        let name = format!("icon-{}.png", chrono::Utc::now().timestamp_millis());
+        let saved = std::fs::create_dir_all(&folder)
+            .map_err(|error| format!("Could not save the picture: {error}"))
+            .and_then(|()| Picture::load(&from).ok_or("This file is not a picture".into()))
+            .and_then(|picture| picture.save_square(&folder.join(&name)));
+        if let Err(error) = saved {
+            return self.say(&error);
+        }
+        self.set_icon(number, Some(name));
+        self.icon_changed(number);
+    }
+
+    /// Changes the picture and deletes the copy of the old one.
+    fn set_icon(&mut self, number: u64, icon: Option<String>) {
+        let folder = self.folder_of_icons();
+        let Some(inbox) = self.inboxes.iter_mut().find(|inbox| inbox.number == number) else {
+            return;
+        };
+        inbox.picture = None; // Windows keeps the file locked until here.
+        if let Some(old) = inbox.account.icon_path(&folder) {
+            let _ = std::fs::remove_file(old);
+        }
+        inbox.account.icon = icon;
+        let path = inbox.account.icon_path(&folder);
+        inbox.picture = path.and_then(|path| Picture::load(&path));
+    }
+
+    fn icon_changed(&self, number: u64) {
+        redraw(self.folders);
+        redraw(self.list);
+        let inbox = self.inboxes.iter().find(|inbox| inbox.number == number);
+        let picture = inbox.is_some_and(|inbox| inbox.picture.is_some());
+        self.say(&self.save_config().err().unwrap_or_else(|| {
+            let text = if picture {
+                "Your picture is on the stamp"
+            } else {
+                "The letter is back on the stamp"
+            };
+            text.into()
+        }));
     }
 
     // Views
@@ -1148,6 +1228,7 @@ impl State {
                     email,
                     provider,
                     server,
+                    icon: None,
                 });
                 return;
             }
@@ -1276,6 +1357,7 @@ impl State {
             }
             IDC_REFRESH => self.look_again(),
             IDC_REMOVE => self.remove_account(),
+            IDC_ICON => self.change_icon(),
             IDC_SIGN_IN => self.sign_in_again(),
             IDC_BACK => self.back(),
             IDC_UNREAD => {
@@ -1582,6 +1664,7 @@ impl State {
         let mut right = self.card.right;
         for (hwnd, width, visible) in [
             (self.remove, 124, listing && self.folder > 0),
+            (self.icon, 104, listing && self.folder > 0),
             (self.sign_in, 104, refused),
         ] {
             show(hwnd, visible);
@@ -1623,7 +1706,12 @@ impl State {
         }
         for (index, rect) in self.numbers.iter().enumerate() {
             let number = char::from(b'1' + index as u8);
-            paint.stamp(hdc, *rect, index, number, theme.surface);
+            let mark = Mark {
+                index,
+                letter: number,
+                picture: None,
+            };
+            paint.stamp(hdc, *rect, mark, theme.surface);
         }
     }
 
@@ -1638,7 +1726,7 @@ impl State {
                 paint.account(item, "All inboxes", unread, None, false);
             } else if let Some(inbox) = self.inboxes.get(at - 1) {
                 let email = &inbox.account.email;
-                let stamp = Some((at - 1, initial(email)));
+                let stamp = Some(inbox.mark(at - 1));
                 paint.account(item, email, inbox.unread(), stamp, inbox.refused());
             }
         } else if hwnd == self.list {
@@ -1650,7 +1738,8 @@ impl State {
                     date: &short_date(mail.when, &chrono::Local::now()),
                     unread: mail.unread,
                     stamp: (self.folder == 0 && self.inboxes.len() > 1)
-                        .then(|| (*index, initial(&mail.account))),
+                        .then(|| self.inboxes.get(*index).map(|inbox| inbox.mark(*index)))
+                        .flatten(),
                 };
                 paint.letter(item, &row);
             } else if let Some(text) = &self.last_row {
@@ -1663,7 +1752,7 @@ impl State {
             paint.tab(item, Icon::of(tab), name, self.unread_in(tab), active);
         } else if hwnd == self.refresh {
             paint.round_button(item, Icon::Refresh, theme.background);
-        } else if [self.remove, self.sign_in].contains(&hwnd) {
+        } else if [self.remove, self.icon, self.sign_in].contains(&hwnd) {
             paint.link(item, &win32::window_text(hwnd), theme.background);
         } else if hwnd == self.add {
             paint.button(item, "Add account", false, theme.background);
@@ -1729,6 +1818,14 @@ impl Drop for State {
 }
 
 impl Inbox {
+    fn mark(&self, index: usize) -> Mark<'_> {
+        Mark {
+            index,
+            letter: initial(&self.account.email),
+            picture: self.picture.as_ref(),
+        }
+    }
+
     fn unread(&self) -> usize {
         self.mails.iter().filter(|mail| mail.unread).count()
     }
@@ -1763,6 +1860,47 @@ fn clip(text: &str, most: usize) -> String {
         short.push('…');
     }
     short
+}
+
+/// 1 to choose a picture, 2 for the letter, 0 for neither.
+fn icon_menu(window: HWND, button: HWND) -> i32 {
+    let mut place = RECT::default();
+    unsafe {
+        ui::GetWindowRect(button, &mut place);
+        let menu = ui::CreatePopupMenu();
+        for (id, text) in [(1, "Choose another picture…"), (2, "Use the letter")] {
+            ui::AppendMenuW(menu, ui::MF_STRING, id, win32::wide(text).as_ptr());
+        }
+        let flags = ui::TPM_RETURNCMD | ui::TPM_BOTTOMALIGN | ui::TPM_NONOTIFY;
+        let (x, y) = (place.left, place.top);
+        let chosen = ui::TrackPopupMenu(menu, flags, x, y, 0, window, null());
+        ui::DestroyMenu(menu);
+        chosen
+    }
+}
+
+fn pick_picture(window: HWND) -> Option<PathBuf> {
+    let filter = win32::wide("Pictures\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.ico\0");
+    let title = win32::wide("Choose a picture for this account");
+    let mut path = [0_u16; 1024];
+    let mut dialog = dialogs::OPENFILENAMEW {
+        lStructSize: size_of::<dialogs::OPENFILENAMEW>() as u32,
+        hwndOwner: window,
+        lpstrFilter: filter.as_ptr(),
+        lpstrFile: path.as_mut_ptr(),
+        nMaxFile: path.len() as u32,
+        lpstrTitle: title.as_ptr(),
+        Flags: dialogs::OFN_FILEMUSTEXIST
+            | dialogs::OFN_HIDEREADONLY
+            | dialogs::OFN_NOCHANGEDIR
+            | dialogs::OFN_EXPLORER,
+        ..unsafe { std::mem::zeroed() }
+    };
+    if unsafe { dialogs::GetOpenFileNameW(&mut dialog) } == 0 {
+        return None;
+    }
+    let length = path.iter().position(|unit| *unit == 0)?;
+    Some(String::from_utf16_lossy(&path[..length]).into())
 }
 
 fn downloads() -> Option<PathBuf> {

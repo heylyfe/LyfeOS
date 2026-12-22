@@ -1,6 +1,7 @@
 //! Mail's own painting: icons, the small postage stamp that marks each
 //! account, tabs, and the rows of both lists.
 
+use crate::picture::Picture;
 use design_tokens::ui::win32::fill_rect;
 use design_tokens::ui::win32::smooth::{
     arc, centered, dot, draw_shape, inset, line, path, round_box, PEN,
@@ -137,6 +138,16 @@ pub const LEFT: u32 = gdi::DT_LEFT;
 pub const RIGHT: u32 = gdi::DT_RIGHT;
 pub const CENTER: u32 = gdi::DT_CENTER;
 
+/// What is on an account's stamp.
+#[derive(Clone, Copy)]
+pub struct Mark<'a> {
+    /// The account's place, which picks the colour.
+    pub index: usize,
+    pub letter: char,
+    /// The user's own picture takes the place of the letter.
+    pub picture: Option<&'a Picture>,
+}
+
 /// What a row of the letter list shows.
 pub struct Row<'a> {
     pub from: &'a str,
@@ -145,7 +156,7 @@ pub struct Row<'a> {
     pub date: &'a str,
     pub unread: bool,
     /// The account's place and letter, when several are mixed.
-    pub stamp: Option<(usize, char)>,
+    pub stamp: Option<Mark<'a>>,
 }
 
 impl Painter<'_> {
@@ -228,16 +239,21 @@ impl Painter<'_> {
     }
 
     /// The account's mark: its own colour and first letter, never colour alone.
-    pub fn stamp(&self, hdc: gdi::HDC, rect: RECT, index: usize, letter: char, behind: Rgb) {
+    pub fn stamp(&self, hdc: gdi::HDC, rect: RECT, mark: Mark, behind: Rgb) {
         let tokens = TokenSet::embedded();
         let names = ["sky", "sakura", "mint", "butter", "lilac", "peach"];
         let (fill, ink) = if self.theme.name == "high-contrast" {
             (self.theme.text, self.theme.background)
         } else {
             let color = |name| tokens.palette_color(name).unwrap_or(self.theme.accent);
-            (color(names[index % names.len()]), color("ink"))
+            (color(names[mark.index % names.len()]), color("ink"))
         };
         draw_shape(hdc, rect, fill, behind, stamp_shape);
+        if let Some(picture) = mark.picture {
+            // Inside the perforated edge, which keeps the account's colour.
+            let edge = ((rect.right - rect.left) * 3 / 28).max(2);
+            return picture.draw(hdc, inset(rect, edge));
+        }
         let small = rect.right - rect.left < self.px(26);
         let font = if small {
             self.fonts.small
@@ -246,7 +262,7 @@ impl Painter<'_> {
         };
         self.text(
             hdc,
-            &letter.to_uppercase().to_string(),
+            &mark.letter.to_uppercase().to_string(),
             rect,
             font,
             ink,
@@ -519,7 +535,7 @@ impl Painter<'_> {
         item: &controls::DRAWITEMSTRUCT,
         name: &str,
         unread: usize,
-        stamp: Option<(usize, char)>,
+        stamp: Option<Mark>,
         trouble: bool,
     ) {
         let theme = &self.theme;
@@ -531,9 +547,7 @@ impl Painter<'_> {
             ..rect
         };
         match stamp {
-            Some((index, letter)) => {
-                self.stamp(hdc, centered(mark, self.px(28)), index, letter, back)
-            }
+            Some(stamp) => self.stamp(hdc, centered(mark, self.px(28)), stamp, back),
             None => self.icon(
                 hdc,
                 centered(mark, self.px(22)),
@@ -612,13 +626,13 @@ impl Painter<'_> {
             round_box(hdc, mark, self.px(4), 0, theme.accent, theme.accent, back);
         }
         let mut left = rect.left + self.px(24);
-        if let Some((index, letter)) = row.stamp {
+        if let Some(stamp) = row.stamp {
             let mark = RECT {
                 left,
                 right: left + self.px(22),
                 ..rect
             };
-            self.stamp(hdc, centered(mark, self.px(22)), index, letter, back);
+            self.stamp(hdc, centered(mark, self.px(22)), stamp, back);
             left = mark.right + self.px(12);
         }
         let end = rect.right - self.px(16);

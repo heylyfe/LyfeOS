@@ -336,6 +336,7 @@ mod tests {
             email: email.into(),
             provider,
             server: provider.server(email),
+            icon: None,
         }
     }
 

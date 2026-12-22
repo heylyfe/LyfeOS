@@ -3,6 +3,8 @@
 #[cfg(windows)]
 mod draw;
 #[cfg(windows)]
+mod picture;
+#[cfg(windows)]
 mod reader;
 #[cfg(windows)]
 mod windows;

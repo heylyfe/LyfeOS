@@ -73,6 +73,19 @@ pub struct Account {
     pub email: String,
     pub provider: Provider,
     pub server: String,
+    /// The file name of the user's own picture, next to the accounts file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+}
+
+impl Account {
+    /// Where the picture is. A name that leads out of the folder is ignored.
+    pub fn icon_path(&self, folder: &Path) -> Option<PathBuf> {
+        let name = self.icon.as_deref()?;
+        let plain = |c: char| c.is_ascii_alphanumeric() || c == '-';
+        let safe = name.strip_suffix(".png")?.chars().all(plain);
+        safe.then(|| folder.join(name))
+    }
 }
 
 /// What is saved on disk. Never a password or a token.
@@ -280,10 +293,19 @@ mod tests {
                 email: "a@me.com".into(),
                 provider: Provider::ICloud,
                 server: "imap.mail.me.com".into(),
+                icon: Some("icon-1.png".into()),
             }],
         };
         config.save(&path).unwrap();
         assert_eq!(Config::load(&path), Ok(config));
+        let old = r#"{"accounts":[{"email":"a@me.com","provider":"icloud","server":"s"}]}"#;
+        std::fs::write(&path, old).unwrap();
+        let mut account = Config::load(&path).unwrap().accounts.remove(0);
+        assert_eq!(account.icon_path(&folder), None);
+        account.icon = Some("icon-1.png".into());
+        assert_eq!(account.icon_path(&folder), Some(folder.join("icon-1.png")));
+        account.icon = Some("../x.png".into());
+        assert_eq!(account.icon_path(&folder), None);
         std::fs::write(&path, "{").unwrap();
         assert!(Config::load(&path).is_err());
         std::fs::remove_dir_all(folder).unwrap();
