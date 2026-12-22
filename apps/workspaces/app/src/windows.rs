@@ -1,1013 +1,1503 @@
 #![allow(unsafe_code)]
 
-use design_tokens::ui::win32::smooth::{inset, mix, round_box};
+use crate::opener::{open_path, WindowsOpener};
+use design_tokens::ui::win32::canvas::{
+    self, button_face, palette, Canvas, Look, CENTER, LEFT, RIGHT,
+};
+use design_tokens::ui::win32::panel::Mark;
+use design_tokens::ui::win32::smooth::{centered, inset, mix};
 use design_tokens::ui::win32::{self, AppClass, Brushes, IconKind};
 use design_tokens::ui::Metrics;
-use design_tokens::{Rgb, TokenSet};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::c_void;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::ptr::{null, null_mut};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, RECT};
-use windows_sys::Win32::Graphics::Dwm as dwm;
 use windows_sys::Win32::Graphics::Gdi as gdi;
+use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows_sys::Win32::UI::Controls as controls;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse as keys;
-use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging as ui;
 use workspaces_app::{
-    apply_setup, blank_workspace, capture_current, free_name, undo_setup, SavedSetup, SetupStore,
+    capture_current, free_name, how_long_ago, left_alone, opening_text, sort_extras, undo_setup,
+    SavedSetup, SetupStore,
 };
-use workspaces_core::{DenyList, Desktop, History, WindowsDesktop, Workspace};
+use workspaces_core::{
+    default_folder, layout_map, open_items, open_setup, DenyList, History, OpenItem, OpenStep,
+    Opening, StepState, StoredApp, WindowsDesktop, Workspace,
+};
 
 const CLASS: &str = "LyfeOS.Workspaces.Window";
-const WIDTH: i32 = 960;
-const HEIGHT: i32 = 820;
-const SMALLEST: (i32, i32) = (820, 780);
-const WM_PICK: u32 = ui::WM_APP + 1;
-const CARD_SUBCLASS: usize = 1;
-const EM_SETLIMITTEXT: u32 = 0xC5;
+const SIZE: (i32, i32) = (980, 700);
+const SMALLEST: (i32, i32) = (760, 620);
+const EDGE: i32 = 20;
+/// A setup on the wall, with the room around it.
+const CARD: (i32, i32) = (296, 212);
+const ROW: i32 = 60;
+const PASTELS: [&str; 5] = ["lilac", "mint", "butter", "sky", "sakura"];
+/// How long to wait for the window of an app that was started.
+const PATIENCE: Duration = Duration::from_secs(20);
 
-const IDC_NEW: i32 = 100;
+/// A click on a card: its place in the list, and 1 for its dots.
+const WM_CARD: u32 = ui::WM_APP + 1;
+/// The worker has news.
+const WM_NEWS: u32 = ui::WM_APP + 2;
+/// Open the setup that `--open` named.
+const WM_OPEN_NAMED: u32 = ui::WM_APP + 3;
+/// Marks a name sent from a second start of this app.
+const OPEN_NAME: usize = 0x4C57_534F;
+
+const IDC_WALL: i32 = 100;
 const IDC_CAPTURE: i32 = 101;
-const IDC_UNDO: i32 = 102;
-const IDC_CARDS: i32 = 103;
-const IDC_NAME: i32 = 104;
-const IDC_RENAME: i32 = 105;
-const IDC_EDITOR: i32 = 106;
-const IDC_SAVE: i32 = 107;
-const IDC_DELETE: i32 = 108;
-const IDC_RESULTS: i32 = 109;
-const IDC_TITLE: i32 = 110;
-const IDC_INTRO: i32 = 111;
-const IDC_CARDS_LABEL: i32 = 112;
-const IDC_NAME_LABEL: i32 = 113;
-const IDC_EDITOR_LABEL: i32 = 114;
-const IDC_RESULTS_LABEL: i32 = 115;
+const IDC_EDIT: i32 = 102;
+const IDC_UNDO: i32 = 103;
+const IDC_NAME: i32 = 110;
+const IDC_APPS: i32 = 111;
+const IDC_WITH: i32 = 112;
+const IDC_TAKE_OUT: i32 = 113;
+const IDC_LEFT_OFF: i32 = 114;
+const IDC_NOTE: i32 = 115;
+const IDC_EXTRAS: i32 = 116;
+const IDC_START: i32 = 117;
+const IDC_TIDY: i32 = 118;
+const IDC_DONE: i32 = 119;
+const IDC_CANCEL: i32 = 120;
+const IDC_AGAIN: i32 = 121;
+const IDC_DELETE: i32 = 122;
+const IDC_STEPS: i32 = 130;
+const IDC_BACK: i32 = 131;
+const IDC_RETRY: i32 = 132;
+
+struct Fonts {
+    title: gdi::HFONT,
+    strong: gdi::HFONT,
+    body: gdi::HFONT,
+    small: gdi::HFONT,
+}
+
+impl Fonts {
+    fn new(dpi: u32) -> Self {
+        let metrics = Metrics::standard();
+        Self {
+            title: win32::create_font(dpi, 22, true),
+            strong: win32::create_font(dpi, 15, true),
+            body: win32::create_font(dpi, metrics.font_body, false),
+            small: win32::create_font(dpi, metrics.font_small, false),
+        }
+    }
+}
+
+impl Drop for Fonts {
+    fn drop(&mut self) {
+        for font in [self.title, self.strong, self.body, self.small] {
+            unsafe {
+                gdi::DeleteObject(font);
+            }
+        }
+    }
+}
+
+/// What the window shows.
+enum View {
+    Wall,
+    Edit(Box<SavedSetup>),
+    Steps(Box<Run>),
+}
+
+/// A setup that is opening, or was just opened.
+struct Run {
+    saved: SavedSetup,
+    steps: Vec<OpenStep>,
+    /// The step that is tried again alone.
+    only: Option<usize>,
+    busy: bool,
+}
+
+enum News {
+    Steps(Vec<OpenStep>),
+    Done(Result<Opening, String>),
+}
+
+struct Wall {
+    list: HWND,
+    capture: HWND,
+    edit: HWND,
+    undo: HWND,
+}
+
+struct Editor {
+    name: HWND,
+    apps: HWND,
+    with: HWND,
+    take_out: HWND,
+    left_off: HWND,
+    note: HWND,
+    extras: HWND,
+    start: HWND,
+    tidy: HWND,
+    done: HWND,
+    cancel: HWND,
+    again: HWND,
+    delete: HWND,
+}
+
+struct Steps {
+    list: HWND,
+    back: HWND,
+    retry: HWND,
+}
 
 struct State {
     hwnd: HWND,
     store: SetupStore,
     setups: Vec<SavedSetup>,
-    selected: Option<usize>,
+    view: View,
+    notice: String,
+    /// Boxes are being filled, so their changes are not the user's.
+    filling: bool,
     desktop: WindowsDesktop,
     deny: DenyList,
     history: History,
-    filling: bool,
-    new: HWND,
-    capture: HWND,
-    undo: HWND,
-    cards: HWND,
-    name: HWND,
-    rename: HWND,
-    editor: HWND,
-    save: HWND,
-    delete: HWND,
-    results: HWND,
-    title: HWND,
-    intro: HWND,
-    cards_label: HWND,
-    name_label: HWND,
-    editor_label: HWND,
-    results_label: HWND,
-    name_panel: RECT,
-    editor_panel: RECT,
-    results_panel: RECT,
+    asked: Option<String>,
+    news: (Sender<News>, Receiver<News>),
+    icons: RefCell<HashMap<String, ui::HICON>>,
+    wall: Wall,
+    editor: Editor,
+    steps: Steps,
+    fonts: Fonts,
     brushes: Brushes,
-    font: gdi::HFONT,
-    bold_font: gdi::HFONT,
-    small_font: gdi::HFONT,
-    title_font: gdi::HFONT,
+    dpi: u32,
 }
 
-pub fn run() -> Result<(), String> {
-    let class_name = win32::wide(CLASS);
-    let existing = unsafe { ui::FindWindowW(class_name.as_ptr(), null()) };
+/// Opens the window, or the one that is open already, and then the setup.
+pub fn run(open: Option<String>) -> Result<(), String> {
+    let existing = unsafe { ui::FindWindowW(win32::wide(CLASS).as_ptr(), null()) };
     if !existing.is_null() {
-        unsafe {
-            ui::ShowWindow(existing, ui::SW_RESTORE);
-            ui::SetForegroundWindow(existing);
-        }
-        return Ok(());
+        return hand_over(existing, open);
     }
-    let store = SetupStore::new(SetupStore::default_path()?);
     let class = AppClass::register(CLASS, IconKind::Workspaces, Some(window_proc))?;
-    class.create(
-        "Workspaces",
-        WIDTH,
-        HEIGHT,
-        &store as *const SetupStore as *const c_void,
-    )?;
+    let hwnd = class.create("Workspaces", SIZE.0, SIZE.1, null::<c_void>())?;
+    if let Some(state) = unsafe { state_of(hwnd) } {
+        state.asked = open;
+        win32::focus(state.wall.list);
+        if state.asked.is_some() {
+            unsafe { ui::PostMessageW(hwnd, WM_OPEN_NAMED, 0, 0) };
+        }
+    }
     win32::message_loop()
 }
 
+fn hand_over(existing: HWND, open: Option<String>) -> Result<(), String> {
+    unsafe {
+        if ui::IsIconic(existing) != 0 {
+            ui::ShowWindow(existing, ui::SW_RESTORE);
+        }
+        ui::SetForegroundWindow(existing);
+        let Some(name) = open else {
+            return Ok(());
+        };
+        let name: Vec<u16> = name.encode_utf16().collect();
+        let data = COPYDATASTRUCT {
+            dwData: OPEN_NAME,
+            cbData: (name.len() * 2) as u32,
+            lpData: name.as_ptr() as *mut _,
+        };
+        let (message, data) = (ui::WM_COPYDATA, &raw const data as isize);
+        let (flags, mut answer) = (ui::SMTO_ABORTIFHUNG, 0);
+        let sent = ui::SendMessageTimeoutW(existing, message, 0, data, flags, 3000, &mut answer);
+        (sent != 0 && answer == 1)
+            .then_some(())
+            .ok_or("Workspaces is open but busy".into())
+    }
+}
+
+fn notes_folder() -> Result<PathBuf, String> {
+    let home = std::env::var_os("USERPROFILE").ok_or("USERPROFILE is not set")?;
+    // Notepad's own folder.
+    Ok(PathBuf::from(home).join("Documents").join("LyfeOS Notes"))
+}
+
+fn send(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> isize {
+    unsafe { ui::SendMessageW(hwnd, message, wparam, lparam) }
+}
+
+fn chosen(list: HWND) -> Option<usize> {
+    usize::try_from(send(list, ui::LB_GETCURSEL, 0, 0)).ok()
+}
+
+/// Puts names in a list for screen readers. The rows are painted by us.
+fn fill(list: HWND, names: impl Iterator<Item = String>, choose: Option<usize>) {
+    let top = send(list, ui::LB_GETTOPINDEX, 0, 0).max(0) as usize;
+    send(list, ui::WM_SETREDRAW, 0, 0);
+    send(list, ui::LB_RESETCONTENT, 0, 0);
+    for name in names {
+        send(
+            list,
+            ui::LB_ADDSTRING,
+            0,
+            win32::wide(&name).as_ptr() as isize,
+        );
+    }
+    if let Some(index) = choose {
+        send(list, ui::LB_SETCURSEL, index, 0);
+    }
+    send(list, ui::LB_SETTOPINDEX, top, 0);
+    send(list, ui::WM_SETREDRAW, 1, 0);
+    win32::invalidate_tree(list);
+}
+
+fn list_box(hwnd: HWND, id: i32, wall: bool) -> HWND {
+    let mut style =
+        ui::LBS_OWNERDRAWFIXED | ui::LBS_HASSTRINGS | ui::LBS_NOTIFY | ui::LBS_NOINTEGRALHEIGHT;
+    if wall {
+        style |= ui::LBS_MULTICOLUMN;
+    }
+    let scroll = if wall { ui::WS_HSCROLL } else { ui::WS_VSCROLL };
+    let style = ui::WS_CHILD | ui::WS_TABSTOP | scroll | style as u32;
+    let list = win32::control(hwnd, id, "ListBox", "", style, 0, 0, 1, 1);
+    if wall {
+        unsafe { SetWindowSubclass(list, Some(wall_proc), 0, 0) };
+    }
+    list
+}
+
+/// Names for the apps of a setup, such as "Brave, Code and 2 more".
+fn app_names(workspace: &Workspace) -> String {
+    let mut names: Vec<String> = Vec::new();
+    for rule in &workspace.rules {
+        let name = stored(rule).label();
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    match &names[..] {
+        [] => "No apps".into(),
+        [one] => one.clone(),
+        [first, second] => format!("{first} and {second}"),
+        [first, second, third] => format!("{first}, {second} and {third}"),
+        [first, second, rest @ ..] => format!("{first}, {second} and {} more", rest.len()),
+    }
+}
+
+fn stored(rule: &workspaces_core::Rule) -> StoredApp {
+    StoredApp {
+        exe: rule.exe.clone(),
+        app_id: rule.app_id.clone(),
+    }
+}
+
 impl State {
-    fn create(hwnd: HWND, store: &SetupStore) -> Result<Box<Self>, String> {
-        let label = |id, text: &str| win32::static_control(hwnd, id, text, 0, 0, 1, 1);
-        let button = |id, text: &str| win32::button(hwnd, id, text, 0, 0, 1, 1);
-        let intro = label(
-            IDC_INTRO,
-            "Click a card or press Enter to open it. Arrow keys only move the selection.",
-        );
-        let new = button(IDC_NEW, "New setup");
-        let capture = button(IDC_CAPTURE, "Save current windows");
-        let undo = button(IDC_UNDO, "Undo");
-        let cards_label = label(IDC_CARDS_LABEL, "My setups");
-        let cards = win32::control(
-            hwnd,
-            IDC_CARDS,
-            "ListBox",
-            "My setups",
-            ui::WS_CHILD
-                | ui::WS_VISIBLE
-                | ui::WS_TABSTOP
-                | ui::WS_VSCROLL
-                | (ui::LBS_NOTIFY
-                    | ui::LBS_NOINTEGRALHEIGHT
-                    | ui::LBS_OWNERDRAWFIXED
-                    | ui::LBS_HASSTRINGS) as u32,
-            0,
-            0,
-            1,
-            1,
-        );
-        if cards.is_null()
-            || unsafe { SetWindowSubclass(cards, Some(card_proc), CARD_SUBCLASS, 0) } == 0
-        {
-            return Err("Could not make the setup cards clickable".to_owned());
-        }
-        let name_label = label(IDC_NAME_LABEL, "Name");
-        let name = win32::control(
-            hwnd,
-            IDC_NAME,
-            "Edit",
-            "",
-            ui::WS_CHILD | ui::WS_VISIBLE | ui::WS_TABSTOP | ui::ES_AUTOHSCROLL as u32,
-            0,
-            0,
-            1,
-            1,
-        );
-        let rename = button(IDC_RENAME, "Rename");
-        let editor_label = label(IDC_EDITOR_LABEL, "Setup TOML");
-        let editor = win32::control(
-            hwnd,
-            IDC_EDITOR,
-            "Edit",
-            "",
-            ui::WS_CHILD
-                | ui::WS_VISIBLE
-                | ui::WS_TABSTOP
-                | ui::WS_VSCROLL
-                | (ui::ES_MULTILINE | ui::ES_AUTOVSCROLL | ui::ES_WANTRETURN) as u32,
-            0,
-            0,
-            1,
-            1,
-        );
-        let save = button(IDC_SAVE, "Save edits");
-        let delete = button(IDC_DELETE, "Delete");
-        let results_label = label(IDC_RESULTS_LABEL, "Results");
-        let results = win32::control(
-            hwnd,
-            IDC_RESULTS,
-            "Edit",
-            "",
-            ui::WS_CHILD
-                | ui::WS_VISIBLE
-                | ui::WS_VSCROLL
-                | (ui::ES_MULTILINE | ui::ES_AUTOVSCROLL | ui::ES_READONLY) as u32,
-            0,
-            0,
-            1,
-            1,
-        );
-        let title = win32::static_control(hwnd, IDC_TITLE, "Workspaces", 0, 0, 1, 1);
-        for (control, limit) in [(name, 80), (editor, 1024 * 1024)] {
-            unsafe {
-                ui::SendMessageW(control, EM_SETLIMITTEXT, limit, 0);
-            }
-        }
+    fn create(hwnd: HWND) -> Result<Box<Self>, String> {
         let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
-        let metrics = Metrics::standard();
-        let mut state = Box::new(Self {
+        let button = |id, text: &str| {
+            let button = win32::button(hwnd, id, text, 0, 0, 1, 1);
+            canvas::watch_mouse(button);
+            button
+        };
+        let line = |id| win32::edit(hwnd, id, "", 0, 0, 1, 1, false, false);
+        // Made in the order that Tab goes through them.
+        let state = Box::new(Self {
             hwnd,
-            store: store.clone(),
+            store: SetupStore::new(default_folder()?, notes_folder()?),
             setups: Vec::new(),
-            selected: None,
-            desktop: WindowsDesktop::new(),
-            deny: DenyList::default(),
-            history: History::default(),
+            view: View::Wall,
+            notice: String::new(),
             filling: false,
-            new,
-            capture,
-            undo,
-            cards,
-            name,
-            rename,
-            editor,
-            save,
-            delete,
-            results,
-            title,
-            intro,
-            cards_label,
-            name_label,
-            editor_label,
-            results_label,
-            name_panel: RECT::default(),
-            editor_panel: RECT::default(),
-            results_panel: RECT::default(),
+            desktop: WindowsDesktop::new(),
+            deny: left_alone(),
+            history: History::default(),
+            asked: None,
+            news: channel(),
+            icons: RefCell::default(),
+            wall: Wall {
+                list: list_box(hwnd, IDC_WALL, true),
+                capture: button(IDC_CAPTURE, "Save open windows"),
+                edit: button(IDC_EDIT, "Edit"),
+                undo: button(IDC_UNDO, "Undo"),
+            },
+            editor: Editor {
+                name: line(IDC_NAME),
+                apps: list_box(hwnd, IDC_APPS, false),
+                with: line(IDC_WITH),
+                take_out: button(IDC_TAKE_OUT, "Take out"),
+                left_off: line(IDC_LEFT_OFF),
+                note: button(IDC_NOTE, "Open note"),
+                extras: win32::page_text(hwnd, IDC_EXTRAS, "", false),
+                start: button(IDC_START, "Start its apps when they are closed"),
+                tidy: button(IDC_TIDY, "Minimise all other windows"),
+                done: button(IDC_DONE, "Done"),
+                cancel: button(IDC_CANCEL, "Cancel"),
+                again: button(IDC_AGAIN, "Use my open windows"),
+                delete: button(IDC_DELETE, "Delete"),
+            },
+            steps: Steps {
+                list: list_box(hwnd, IDC_STEPS, false),
+                back: button(IDC_BACK, "Done"),
+                retry: button(IDC_RETRY, "Try again"),
+            },
+            fonts: Fonts::new(dpi),
             brushes: Brushes::new(),
-            font: win32::create_font(dpi, metrics.font_body, false),
-            bold_font: win32::create_font(dpi, metrics.font_body, true),
-            small_font: win32::create_font(dpi, metrics.font_small, false),
-            title_font: win32::create_font(dpi, metrics.font_title, true),
+            dpi,
         });
+        if state
+            .controls()
+            .iter()
+            .any(|(_, control)| control.is_null())
+        {
+            return Err("Windows could not make the window".into());
+        }
         state.set_fonts();
-        state.refresh_theme();
         Ok(state)
     }
 
-    fn start(&mut self) {
-        match self.reload(None) {
-            Ok(problems) if problems.is_empty() => {
-                if self.setups.is_empty() {
-                    self.say("No setups yet. Choose New setup, or arrange your windows and choose Save current windows after creating one.");
-                } else {
-                    self.say("Click a card or select it and press Enter to apply. Nothing moves until you ask.");
-                }
-            }
-            Ok(problems) => self.say(&problems),
-            Err(error) => self.say(&error),
-        }
-        self.update_buttons();
+    /// Every control, with the number of the view it belongs to.
+    fn controls(&self) -> [(u8, HWND); 20] {
+        let (wall, editor, steps) = (&self.wall, &self.editor, &self.steps);
+        [
+            (0, wall.list),
+            (0, wall.capture),
+            (0, wall.edit),
+            // Also after opening.
+            (3, wall.undo),
+            (1, editor.name),
+            (1, editor.apps),
+            (1, editor.with),
+            (1, editor.take_out),
+            (1, editor.left_off),
+            (1, editor.note),
+            (1, editor.extras),
+            (1, editor.start),
+            (1, editor.tidy),
+            (1, editor.done),
+            (1, editor.cancel),
+            (1, editor.again),
+            (1, editor.delete),
+            (2, steps.list),
+            (2, steps.back),
+            (2, steps.retry),
+        ]
     }
 
-    fn dpi(&self) -> u32 {
-        unsafe { GetDpiForWindow(self.hwnd) }.max(96)
+    fn px(&self, value: i32) -> i32 {
+        Metrics::scale(value, self.dpi)
     }
 
-    fn set_fonts(&mut self) {
-        let dpi = self.dpi();
-        let metrics = Metrics::standard();
-        let old = [self.font, self.bold_font, self.small_font, self.title_font];
-        self.font = win32::create_font(dpi, metrics.font_body, false);
-        self.bold_font = win32::create_font(dpi, metrics.font_body, true);
-        self.small_font = win32::create_font(dpi, metrics.font_small, false);
-        self.title_font = win32::create_font(dpi, metrics.font_title, true);
-        unsafe extern "system" fn child(hwnd: HWND, font: isize) -> i32 {
-            win32::set_font(hwnd, font as gdi::HFONT);
-            1
+    fn set_fonts(&self) {
+        for (_, control) in self.controls() {
+            win32::set_font(control, self.fonts.body);
         }
-        unsafe {
-            ui::EnumChildWindows(self.hwnd, Some(child), self.font as isize);
-            for font in old {
-                gdi::DeleteObject(font);
-            }
-            ui::SendMessageW(
-                self.cards,
-                ui::LB_SETITEMHEIGHT,
-                0,
-                Metrics::scale(124, dpi) as isize,
-            );
-        }
-        win32::set_font(self.title, self.title_font);
-        win32::set_font(self.cards_label, self.bold_font);
+        send(
+            self.editor.apps,
+            ui::LB_SETITEMHEIGHT,
+            0,
+            self.px(48) as isize,
+        );
+        send(
+            self.steps.list,
+            ui::LB_SETITEMHEIGHT,
+            0,
+            self.px(ROW) as isize,
+        );
     }
 
     fn refresh_theme(&mut self) {
         self.brushes.refresh();
-        let dark = i32::from(self.brushes.theme().name == "dark");
-        let round = dwm::DWMWCP_ROUND;
-        let style = if dark != 0 {
-            "DarkMode_Explorer"
-        } else {
-            "Explorer"
-        };
-        let style = win32::wide(style);
-        unsafe {
-            let set = |what: i32, value: *const i32| {
-                dwm::DwmSetWindowAttribute(self.hwnd, what as u32, value.cast(), 4);
-            };
-            set(dwm::DWMWA_USE_IMMERSIVE_DARK_MODE, &dark);
-            set(dwm::DWMWA_WINDOW_CORNER_PREFERENCE, &round);
-            controls::SetWindowTheme(self.cards, style.as_ptr(), null());
+        let theme = self.brushes.theme();
+        canvas::blend_title_bar(self.hwnd, &theme);
+        let lists = [self.wall.list, self.editor.apps, self.steps.list];
+        for list in lists.into_iter().chain([self.editor.extras]) {
+            canvas::theme_scroll_bars(list, &theme);
         }
         win32::invalidate_tree(self.hwnd);
     }
 
-    fn chosen(&self) -> Option<&SavedSetup> {
-        self.selected.and_then(|index| self.setups.get(index))
+    fn say(&mut self, notice: impl Into<String>) {
+        self.notice = notice.into();
+        unsafe { gdi::InvalidateRect(self.hwnd, null(), 0) };
     }
 
-    fn say(&self, text: &str) {
-        if win32::window_text(self.results) != text {
-            win32::set_text(self.results, text);
-        }
+    fn confirm(&self, question: &str) -> bool {
+        let (question, title) = (win32::wide(question), win32::wide("Workspaces"));
+        let how = ui::MB_YESNO | ui::MB_ICONWARNING | ui::MB_DEFBUTTON2;
+        let answer = unsafe { ui::MessageBoxW(self.hwnd, question.as_ptr(), title.as_ptr(), how) };
+        answer == ui::IDYES
     }
 
-    fn reload(&mut self, select: Option<&Path>) -> Result<String, String> {
-        let loaded = self.store.load()?;
-        self.setups = loaded.setups;
-        self.selected = select
-            .and_then(|path| self.setups.iter().position(|saved| saved.path == path))
-            .or((!self.setups.is_empty()).then_some(0));
-        self.fill_cards();
-        self.show_selected();
-        self.update_buttons();
-        Ok(loaded.problems.join("\n"))
-    }
-
-    fn fill_cards(&mut self) {
-        self.filling = true;
-        win32::set_text(
-            self.cards_label,
-            &format!("My setups  ·  {}", self.setups.len()),
-        );
-        unsafe {
-            ui::SendMessageW(self.cards, ui::WM_SETREDRAW, 0, 0);
-            ui::SendMessageW(self.cards, ui::LB_RESETCONTENT, 0, 0);
-            for saved in &self.setups {
-                let text = win32::wide(&format!(
-                    "{}, {}",
-                    saved.workspace.name,
-                    summary(&saved.workspace)
-                ));
-                ui::SendMessageW(self.cards, ui::LB_ADDSTRING, 0, text.as_ptr() as isize);
+    /// Reads the setups again, and keeps `path` chosen.
+    fn reload(&mut self, path: Option<PathBuf>) {
+        let path = path.or_else(|| {
+            let index = chosen(self.wall.list)?;
+            Some(self.setups.get(index)?.path.clone())
+        });
+        match self.store.load() {
+            Ok(loaded) => {
+                self.setups = loaded.setups;
+                if !loaded.problems.is_empty() {
+                    self.notice = loaded.problems.join(" ");
+                }
             }
-            ui::SendMessageW(
-                self.cards,
-                ui::LB_SETCURSEL,
-                self.selected.unwrap_or(usize::MAX),
-                0,
-            );
-            ui::SendMessageW(self.cards, ui::WM_SETREDRAW, 1, 0);
-            gdi::InvalidateRect(self.cards, null(), 1);
+            Err(error) => {
+                self.setups.clear();
+                self.notice = error;
+            }
         }
-        self.filling = false;
+        let index = self
+            .setups
+            .iter()
+            .position(|saved| Some(&saved.path) == path.as_ref());
+        let names = self.setups.iter().map(|saved| saved.workspace.name.clone());
+        fill(self.wall.list, names, index);
+        self.enable();
     }
 
-    fn show_selected(&mut self) {
-        let chosen = self.chosen().cloned();
-        if let Some(saved) = chosen {
-            win32::set_text(self.name, &saved.workspace.name);
-            win32::set_text(self.editor, &saved.workspace.to_toml());
-        } else {
-            win32::set_text(self.name, "");
-            win32::set_text(self.editor, "");
-        }
-        self.update_buttons();
-        unsafe {
-            gdi::InvalidateRect(self.cards, null(), 0);
-        }
-    }
-
-    fn update_buttons(&self) {
-        let chosen = self.chosen().is_some();
-        enable(self.new, true);
-        enable(self.capture, chosen);
-        enable(self.undo, !self.history.is_empty());
-        enable(self.rename, chosen);
-        enable(self.save, chosen);
-        enable(self.delete, chosen);
-    }
-
-    fn changed(&mut self, select: Option<PathBuf>, success: String) {
-        match self.reload(select.as_deref()) {
-            Ok(problems) if problems.is_empty() => self.say(&success),
-            Ok(problems) => self.say(&format!("{success}\n{problems}")),
-            Err(error) => self.say(&format!(
-                "{success}\nCould not refresh the setup list: {error}"
-            )),
-        }
-    }
-
-    fn selected_from_list(&mut self) {
-        if self.filling {
-            return;
-        }
-        self.selected = selected(self.cards);
-        self.show_selected();
-        if let Some(saved) = self.chosen() {
-            self.say(&format!(
-                "Selected {}. Click the card again or press Enter to apply it.",
-                saved.workspace.name
-            ));
-        }
-    }
-
-    fn pick(&mut self, index: usize) {
-        if index >= self.setups.len() {
-            return;
-        }
-        self.selected = Some(index);
-        select(self.cards, Some(index));
-        self.show_selected();
-        self.apply();
-    }
-
-    fn apply(&mut self) {
-        let Some(saved) = self.chosen().cloned() else {
-            return;
+    fn show(&mut self, view: View) {
+        self.view = view;
+        let number = match self.view {
+            View::Wall => 0,
+            View::Edit(_) => 1,
+            View::Steps(_) => 2,
         };
-        let message = apply_setup(
-            &mut self.desktop,
-            &mut self.history,
-            &saved.workspace,
-            &self.deny,
-        )
-        .unwrap_or_else(|error| error);
-        self.say(&message);
-        self.update_buttons();
+        for (of, control) in self.controls() {
+            let seen = of == number || (of == 3 && number != 1);
+            // An empty wall shows a picture in place of the list.
+            let seen = seen && !(control == self.wall.list && self.setups.is_empty());
+            let how = if seen { ui::SW_SHOWNA } else { ui::SW_HIDE };
+            unsafe { ui::ShowWindow(control, how) };
+        }
+        self.enable();
+        self.arrange();
+        win32::focus(match self.view {
+            View::Wall if self.setups.is_empty() => self.wall.capture,
+            View::Wall => self.wall.list,
+            View::Edit(_) => self.editor.name,
+            View::Steps(_) => self.steps.list,
+        });
+    }
+
+    fn enable(&self) {
+        let set = |button: HWND, on: bool| unsafe {
+            if !on && keys::GetFocus() == button {
+                win32::focus(self.hwnd);
+            }
+            keys::EnableWindow(button, i32::from(on));
+        };
+        let busy = matches!(&self.view, View::Steps(run) if run.busy);
+        set(self.wall.edit, chosen(self.wall.list).is_some());
+        set(self.wall.undo, !self.history.is_empty() && !busy);
+        set(self.steps.back, !busy);
+        set(self.steps.retry, self.failed_step().is_some());
+        // Nothing to change until an app is chosen.
+        let app = matches!(self.view, View::Edit(_)) && self.editing_app().is_some();
+        for control in [self.editor.with, self.editor.take_out] {
+            let how = if app { ui::SW_SHOWNA } else { ui::SW_HIDE };
+            unsafe { ui::ShowWindow(control, how) };
+        }
+        set(
+            self.editor.with,
+            self.editing_app().is_some_and(|app| app.app_id.is_none()),
+        );
+    }
+
+    // The wall.
+
+    fn capture(&mut self) {
+        let name = free_name(self.setups.iter().map(|saved| saved.workspace.name.clone()));
+        let made = capture_current(&self.desktop, &name, &self.deny)
+            .and_then(|workspace| self.store.create(&workspace));
+        match made {
+            Ok(saved) => {
+                self.reload(Some(saved.path.clone()));
+                self.edit(saved);
+                self.say("Saved. Now give it a name.");
+            }
+            Err(error) => self.say(error),
+        }
     }
 
     fn undo(&mut self) {
-        let message = undo_setup(&mut self.desktop, &mut self.history, &self.deny);
-        self.say(&message);
-        self.update_buttons();
+        let text = undo_setup(&mut self.desktop, &mut self.history, &self.deny);
+        self.enable();
+        self.say(text);
     }
 
-    fn new_setup(&mut self) {
-        let name = free_name(self.setups.iter().map(|saved| saved.workspace.name.clone()));
-        let result = self
-            .desktop
-            .monitors()
-            .map_err(|error| error.to_string())
-            .and_then(|monitors| blank_workspace(&name, &monitors))
-            .and_then(|workspace| self.store.create(&workspace));
-        match result {
-            Ok(saved) => {
-                let message = format!(
-                    "Created {}. Edit its TOML or choose Save current windows.",
-                    saved.workspace.name
-                );
-                self.changed(Some(saved.path), message);
-                win32::focus(self.name);
-            }
-            Err(error) => self.say(&format!("Could not create the setup: {error}")),
-        }
-    }
+    // Opening.
 
-    fn capture(&mut self) {
-        let Some(saved) = self.chosen().cloned() else {
+    fn open_named(&mut self) {
+        let Some(name) = self.asked.take() else {
             return;
         };
-        let question = format!(
-            "Replace {}'s monitors and app rules with the windows as they are now?\n\nIts name, hotkey and automatic-apply choice are kept.",
-            saved.workspace.name
-        );
-        if !self.ask(&question) {
+        if matches!(&self.view, View::Steps(run) if run.busy) {
             return;
         }
-        let result = capture_current(&self.desktop, &saved.workspace, &self.deny)
-            .and_then(|workspace| self.store.save(&saved.path, &workspace));
-        match result {
-            Ok(saved) => {
-                let message = format!(
-                    "Saved the current windows to {}: {} app rule(s).",
-                    saved.workspace.name,
-                    saved.workspace.rules.len()
-                );
-                self.changed(Some(saved.path), message);
+        if let View::Edit(_) = self.view {
+            return self.say("Finish editing first, then open a setup.");
+        }
+        self.reload(None);
+        let wanted = name.trim().to_lowercase();
+        let found = self
+            .setups
+            .iter()
+            .position(|saved| saved.workspace.name.to_lowercase() == wanted);
+        match found {
+            Some(index) => self.open(index),
+            None => {
+                self.show(View::Wall);
+                self.say(format!("There is no setup called \"{name}\"."));
             }
-            Err(error) => self.say(&error),
         }
     }
 
-    fn rename(&mut self) {
-        let Some(saved) = self.chosen().cloned() else {
+    fn open(&mut self, index: usize) {
+        let Some(saved) = self.setups.get(index).cloned() else {
             return;
         };
-        let name = win32::window_text(self.name);
-        match self.store.rename(&saved, &name) {
-            Ok(renamed) => {
-                let message = format!("Renamed the setup to {}.", renamed.workspace.name);
-                self.changed(Some(renamed.path), message);
+        let items = open_items(&saved.project, &saved.workspace);
+        self.notice = match &saved.left_off {
+            Some(note) => format!("You left off at: {}", note.line),
+            None => "Opening.".into(),
+        };
+        let waiting = |item| OpenStep {
+            item,
+            state: StepState::Waiting,
+        };
+        self.show(View::Steps(Box::new(Run {
+            steps: items.iter().cloned().map(waiting).collect(),
+            saved: saved.clone(),
+            only: None,
+            busy: true,
+        })));
+        self.fill_steps(None);
+        self.enable();
+        self.work(saved, items, true);
+    }
+
+    fn retry(&mut self) {
+        let Some(index) = self.failed_step() else {
+            return;
+        };
+        let View::Steps(run) = &mut self.view else {
+            return;
+        };
+        run.only = Some(index);
+        run.busy = true;
+        run.steps[index].state = StepState::Waiting;
+        let (saved, item) = (run.saved.clone(), run.steps[index].item.clone());
+        self.fill_steps(Some(index));
+        self.enable();
+        win32::focus(self.steps.list);
+        self.work(saved, vec![item], false);
+    }
+
+    /// Opens in another thread, so that this window stays alive.
+    fn work(&self, saved: SavedSetup, items: Vec<OpenItem>, arrange: bool) {
+        let (news, deny) = (self.news.0.clone(), self.deny.clone());
+        let hwnd = self.hwnd as isize;
+        std::thread::spawn(move || {
+            let tell = |what: News| unsafe {
+                let _ = news.send(what);
+                ui::PostMessageW(hwnd as HWND, WM_NEWS, 0, 0);
+            };
+            let end = Instant::now() + PATIENCE;
+            let opening = open_setup(
+                &saved.project,
+                &saved.workspace,
+                items,
+                arrange,
+                &mut WindowsDesktop::new(),
+                &deny,
+                &mut WindowsOpener,
+                &mut || {
+                    std::thread::sleep(Duration::from_millis(250));
+                    Instant::now() < end
+                },
+                &mut |steps| tell(News::Steps(steps.to_vec())),
+            );
+            tell(News::Done(opening));
+        });
+    }
+
+    fn hear(&mut self) {
+        while let Ok(news) = self.news.1.try_recv() {
+            let View::Steps(run) = &mut self.view else {
+                continue;
+            };
+            let mut put = |steps: Vec<OpenStep>| match run.only {
+                Some(index) => {
+                    if let Some(step) = steps.into_iter().next() {
+                        run.steps[index] = step;
+                    }
+                }
+                None => run.steps = steps,
+            };
+            match news {
+                News::Steps(steps) => {
+                    put(steps);
+                    win32::invalidate_tree(self.steps.list);
+                }
+                News::Done(result) => {
+                    let text = match result {
+                        Ok(mut opening) => {
+                            if opening.paused.is_none() {
+                                put(std::mem::take(&mut opening.steps));
+                            }
+                            opening.steps = run.steps.clone();
+                            self.history.push(std::mem::take(&mut opening.undo));
+                            opening_text(&run.saved.workspace.name, &opening)
+                        }
+                        Err(error) => format!("It stopped: {error}."),
+                    };
+                    run.busy = false;
+                    let failed = |step: &OpenStep| matches!(step.state, StepState::Failed(_));
+                    let first = run.steps.iter().position(failed);
+                    self.fill_steps(first);
+                    self.enable();
+                    self.say(text);
+                }
             }
+        }
+    }
+
+    fn fill_steps(&self, choose: Option<usize>) {
+        if let View::Steps(run) = &self.view {
+            let names = run.steps.iter().map(|step| {
+                let (label, state) = (step.label(), state_text(&step.state));
+                format!("{label}: {state}")
+            });
+            fill(self.steps.list, names, choose);
+        }
+    }
+
+    /// The chosen step, when it failed and nothing is running.
+    fn failed_step(&self) -> Option<usize> {
+        let View::Steps(run) = &self.view else {
+            return None;
+        };
+        let index = chosen(self.steps.list)?;
+        let failed = matches!(run.steps.get(index)?.state, StepState::Failed(_));
+        (failed && !run.busy).then_some(index)
+    }
+
+    // Editing.
+
+    fn edit(&mut self, saved: SavedSetup) {
+        self.filling = true;
+        let editor = &self.editor;
+        win32::set_text(editor.name, &saved.workspace.name);
+        let line = saved.left_off.as_ref().map_or("", |note| &note.line);
+        win32::set_text(editor.left_off, line);
+        let extras = saved.project.pages.iter().chain(&saved.project.folders);
+        let extras: Vec<&str> = extras.map(String::as_str).collect();
+        win32::set_text(editor.extras, &extras.join("\r\n"));
+        win32::set_text(editor.with, "");
+        self.notice.clear();
+        self.show(View::Edit(Box::new(saved)));
+        self.fill_apps(None);
+        send(self.editor.name, controls::EM_SETSEL, 0, -1);
+        self.filling = false;
+    }
+
+    fn edit_chosen(&mut self) {
+        let saved = chosen(self.wall.list).and_then(|index| self.setups.get(index));
+        if let Some(saved) = saved.cloned() {
+            self.edit(saved);
+        }
+    }
+
+    fn fill_apps(&self, choose: Option<usize>) {
+        if let View::Edit(saved) = &self.view {
+            let rules = saved.workspace.rules.iter();
+            let names = rules.map(|rule| stored(rule).label());
+            fill(self.editor.apps, names, choose);
+        }
+        self.enable();
+        win32::invalidate_tree(self.hwnd);
+    }
+
+    fn editing_app(&self) -> Option<StoredApp> {
+        let View::Edit(saved) = &self.view else {
+            return None;
+        };
+        let rule = saved.workspace.rules.get(chosen(self.editor.apps)?)?;
+        Some(stored(rule))
+    }
+
+    fn choose_app(&mut self) {
+        let app = self.editing_app();
+        let View::Edit(saved) = &self.view else {
+            return;
+        };
+        let with = app.and_then(|app| saved.project.open_with.get(app.file_name()));
+        self.filling = true;
+        win32::set_text(self.editor.with, with.map_or("", String::as_str));
+        self.filling = false;
+        self.enable();
+        unsafe { gdi::InvalidateRect(self.hwnd, null(), 0) };
+    }
+
+    fn change_with(&mut self) {
+        let Some(app) = self.editing_app() else {
+            return;
+        };
+        let text = win32::window_text(self.editor.with);
+        let text = text.trim().trim_matches('"').trim().to_owned();
+        if let View::Edit(saved) = &mut self.view {
+            let name = app.file_name().to_owned();
+            if text.is_empty() {
+                saved.project.open_with.remove(&name);
+            } else {
+                saved.project.open_with.insert(name, text);
+            }
+        }
+        win32::invalidate_tree(self.editor.apps);
+    }
+
+    fn take_out(&mut self) {
+        let Some(index) = chosen(self.editor.apps) else {
+            return;
+        };
+        if let View::Edit(saved) = &mut self.view {
+            if index < saved.workspace.rules.len() {
+                saved.workspace.rules.remove(index);
+            }
+            let left = saved.workspace.rules.len();
+            let next = (left > 0).then(|| index.min(left - 1));
+            self.fill_apps(next);
+            self.choose_app();
+            win32::focus(self.editor.apps);
+        }
+    }
+
+    fn use_open_windows(&mut self) {
+        let View::Edit(saved) = &mut self.view else {
+            return;
+        };
+        match capture_current(&self.desktop, &saved.workspace.name, &self.deny) {
+            Ok(now) => {
+                saved.workspace.monitors = now.monitors;
+                saved.workspace.rules = now.rules;
+                self.fill_apps(None);
+                self.choose_app();
+                self.say("These are your open windows. Press Done to keep them.");
+            }
+            Err(error) => self.say(error),
+        }
+    }
+
+    /// Saves what is on the page. Whether it worked.
+    fn save_edits(&mut self) -> bool {
+        let result = self.try_save();
+        match result {
+            Ok(()) => true,
             Err(error) => {
-                self.say(&error);
-                win32::focus(self.name);
+                self.say(error);
+                false
             }
         }
     }
 
-    fn save_edits(&mut self) {
-        let Some(saved) = self.chosen().cloned() else {
+    fn try_save(&mut self) -> Result<(), String> {
+        let View::Edit(saved) = &mut self.view else {
+            return Ok(());
+        };
+        let (pages, folders) = sort_extras(&win32::window_text(self.editor.extras))?;
+        saved.workspace.name = win32::window_text(self.editor.name);
+        saved.project.pages = pages;
+        saved.project.folders = folders;
+        self.store.save(saved)?;
+        let line = win32::window_text(self.editor.left_off);
+        let old = saved.left_off.as_ref().map_or("", |note| &note.line);
+        if line.trim() != old {
+            self.store.leave_off(saved, &line)?;
+            self.store.save(saved)?;
+        }
+        Ok(())
+    }
+
+    fn done(&mut self) {
+        if !self.save_edits() {
+            return;
+        }
+        if let View::Edit(saved) = &self.view {
+            let (path, name) = (saved.path.clone(), saved.workspace.name.clone());
+            self.notice = format!("Saved {name}.");
+            self.reload(Some(path));
+            self.show(View::Wall);
+        }
+    }
+
+    fn open_note(&mut self) {
+        let View::Edit(saved) = &mut self.view else {
             return;
         };
-        let text = win32::window_text(self.editor);
-        let result = Workspace::from_toml(&text)
-            .map_err(|error| format!("Could not save edits: {error}. Nothing changed."))
-            .and_then(|workspace| self.store.save(&saved.path, &workspace));
-        match result {
-            Ok(saved) => {
-                let message = format!("Saved edits to {}.", saved.workspace.name);
-                self.changed(Some(saved.path), message);
-            }
-            Err(error) => self.say(&error),
+        let line = win32::window_text(self.editor.left_off);
+        let opened = self.store.leave_off(saved, &line).and_then(|path| {
+            // So the setup knows its new note, whatever is pressed next.
+            self.store.save(saved)?;
+            open_path(&path)
+        });
+        match opened {
+            Ok(()) => self.say("Your note is open. Its first line shows on the card."),
+            Err(error) => self.say(format!("The note did not open: {error}.")),
         }
     }
 
     fn delete(&mut self) {
-        let Some(saved) = self.chosen().cloned() else {
+        let View::Edit(saved) = &self.view else {
             return;
         };
-        let question = format!(
-            "Delete {}?\n\nThis removes its setup file. Your app windows are not changed.",
-            saved.workspace.name
-        );
-        if !self.ask(&question) {
+        let name = saved.workspace.name.clone();
+        let saved = saved.clone();
+        if !self.confirm(&format!("Delete {name}? Its note and your windows stay.")) {
             return;
         }
         match self.store.delete(&saved) {
-            Ok(()) => self.changed(
-                None,
-                format!(
-                    "Deleted {}. Its app windows were not changed.",
-                    saved.workspace.name
-                ),
-            ),
-            Err(error) => self.say(&error),
-        }
-    }
-
-    fn ask(&self, question: &str) -> bool {
-        let question = win32::wide(question);
-        let title = win32::wide("Workspaces");
-        unsafe {
-            ui::MessageBoxW(
-                self.hwnd,
-                question.as_ptr(),
-                title.as_ptr(),
-                ui::MB_YESNO | ui::MB_DEFBUTTON2 | ui::MB_ICONQUESTION,
-            ) == ui::IDYES
-        }
-    }
-
-    fn command(&mut self, id: i32, notification: u32) {
-        match (id, notification) {
-            (IDC_CARDS, ui::LBN_SELCHANGE) => self.selected_from_list(),
-            (1, _) => {
-                let focus = unsafe { keys::GetFocus() };
-                if focus == self.cards {
-                    self.apply();
-                } else if focus == self.name {
-                    self.rename();
-                }
+            Ok(()) => {
+                self.notice = format!("Deleted {name}.");
+                self.reload(None);
+                self.show(View::Wall);
             }
-            (IDC_NEW, ui::BN_CLICKED) => self.new_setup(),
-            (IDC_CAPTURE, ui::BN_CLICKED) => self.capture(),
-            (IDC_UNDO, ui::BN_CLICKED) => self.undo(),
-            (IDC_RENAME, ui::BN_CLICKED) => self.rename(),
-            (IDC_SAVE, ui::BN_CLICKED) => self.save_edits(),
-            (IDC_DELETE, ui::BN_CLICKED) => self.delete(),
+            Err(error) => self.say(error),
+        }
+    }
+
+    fn flip(&mut self, id: i32) {
+        if let View::Edit(saved) = &mut self.view {
+            let project = &mut saved.project;
+            if id == IDC_START {
+                project.start_apps = !project.start_apps;
+            } else {
+                project.tidy = !project.tidy;
+            }
+            win32::invalidate_tree(self.hwnd);
+        }
+    }
+
+    fn command(&mut self, mut id: i32, notice: u32) {
+        if self.filling {
+            return;
+        }
+        if id == ui::IDOK {
+            // Enter: presses the button it is on, or does what the page is for.
+            let focus = unsafe { ui::GetDlgCtrlID(keys::GetFocus()) };
+            id = match (&self.view, focus) {
+                (_, IDC_WALL) => match chosen(self.wall.list) {
+                    Some(index) => return self.open(index),
+                    None => return,
+                },
+                (_, IDC_STEPS) => IDC_RETRY,
+                (_, IDC_NAME | IDC_WITH | IDC_LEFT_OFF | IDC_APPS) => IDC_DONE,
+                (_, other) => other,
+            };
+        }
+        match id {
+            ui::IDCANCEL if matches!(self.view, View::Edit(_)) => self.command(IDC_CANCEL, 0),
+            ui::IDCANCEL if matches!(self.view, View::Steps(_)) => self.command(IDC_BACK, 0),
+            IDC_WALL if notice == ui::LBN_SELCHANGE => self.enable(),
+            IDC_CAPTURE => self.capture(),
+            IDC_EDIT => self.edit_chosen(),
+            IDC_UNDO => self.undo(),
+            IDC_APPS if notice == ui::LBN_SELCHANGE => self.choose_app(),
+            IDC_WITH if notice == ui::EN_CHANGE => self.change_with(),
+            IDC_EXTRAS if notice == ui::EN_CHANGE => self.fit_scroll_bar(),
+            IDC_TAKE_OUT => self.take_out(),
+            IDC_NOTE => self.open_note(),
+            IDC_START | IDC_TIDY => self.flip(id),
+            IDC_DONE => self.done(),
+            IDC_AGAIN => self.use_open_windows(),
+            IDC_DELETE => self.delete(),
+            IDC_CANCEL => {
+                self.notice.clear();
+                self.reload(None);
+                self.show(View::Wall);
+            }
+            IDC_STEPS if notice == ui::LBN_SELCHANGE => self.enable(),
+            IDC_STEPS if notice == ui::LBN_DBLCLK => self.retry(),
+            IDC_RETRY => self.retry(),
+            IDC_BACK if !matches!(&self.view, View::Steps(run) if run.busy) => {
+                self.notice.clear();
+                self.reload(None);
+                self.show(View::Wall);
+            }
             _ => {}
         }
     }
 
-    fn layout(&mut self) {
+    // Where everything goes.
+
+    fn client(&self) -> RECT {
         let mut client = RECT::default();
-        unsafe {
-            ui::GetClientRect(self.hwnd, &mut client);
-        }
-        if client.right == 0 {
-            return;
-        }
-        let dpi = self.dpi();
-        let px = |value| Metrics::scale(value, dpi);
-        let (edge, gap) = (px(16), px(8));
-        let width = client.right - 2 * edge;
-        place(self.title, edge + px(48), px(10), width - px(48), px(34));
-        place(self.intro, edge + px(48), px(44), width - px(48), px(24));
-        let mut y = px(76);
-        place(self.new, edge, y, px(120), px(36));
-        place(self.capture, edge + px(128), y, px(180), px(36));
-        place(self.undo, edge + px(316), y, px(100), px(36));
-        y += px(52);
-        let cards_height = (client.bottom / 3).clamp(px(176), px(248));
-        place(self.cards_label, edge, y, width, px(24));
-        place(self.cards, edge, y + px(24), width, cards_height);
-        y += px(24) + cards_height + px(16);
+        unsafe { ui::GetClientRect(self.hwnd, &mut client) };
+        client
+    }
 
-        let rename_x = client.right - edge - px(96);
-        self.name_panel = RECT {
-            left: edge - px(8),
-            top: y - px(8),
-            right: rename_x - px(8),
-            bottom: y + px(40),
-        };
-        place(self.name_label, edge + px(8), y, px(48), px(32));
-        let name_x = edge + px(64);
-        place(
-            self.name,
-            name_x,
-            y,
-            self.name_panel.right - px(12) - name_x,
-            px(32),
-        );
-        place(self.rename, rename_x, y, px(96), px(32));
+    /// The part between the title and the buttons.
+    fn page(&self) -> RECT {
+        let client = self.client();
+        RECT {
+            left: self.px(EDGE),
+            top: self.px(EDGE + 72),
+            right: client.right - self.px(EDGE),
+            bottom: client.bottom - self.px(EDGE + 40 + 20),
+        }
+    }
 
-        y += px(48);
-        let editor_y = y + px(24);
-        let results_height = px(72);
-        let results_y = client.bottom - edge - results_height;
-        self.results_panel = RECT {
-            left: edge - px(8),
-            top: results_y - px(32),
-            right: client.right - edge + px(8),
-            bottom: client.bottom - edge + px(8),
+    /// The two halves of the edit page: the windows, and all else.
+    fn halves(&self) -> (RECT, RECT) {
+        let page = self.page();
+        let middle = (page.left + page.right) / 2;
+        let gap = self.px(14);
+        (
+            RECT {
+                right: middle - gap,
+                ..page
+            },
+            RECT {
+                left: middle + gap,
+                ..page
+            },
+        )
+    }
+
+    fn map_height(&self) -> i32 {
+        let (left, _) = self.halves();
+        ((left.bottom - left.top) * 2 / 5).min(self.px(220))
+    }
+
+    fn arrange(&self) {
+        let px = |value| self.px(value);
+        let place = |child, left: i32, top: i32, width: i32, height: i32| unsafe {
+            ui::MoveWindow(child, left, top, width.max(1), height.max(1), 0);
         };
-        let actions_y = self.results_panel.top - gap - px(36);
-        self.editor_panel = RECT {
-            left: edge - px(8),
-            top: y - px(8),
-            right: client.right - edge + px(8),
-            bottom: actions_y - px(8),
+        let client = self.client();
+        let (edge, right) = (px(EDGE), client.right - px(EDGE));
+        let bottom = client.bottom - px(EDGE) - px(40);
+        // From one side of the bottom row, in order.
+        let row = |buttons: &[(HWND, i32)], from_right: bool| {
+            let mut x = if from_right { right } else { edge };
+            for (button, width) in buttons {
+                let width = px(*width);
+                let left = if from_right { x - width } else { x };
+                place(*button, left, bottom, width, px(40));
+                x += if from_right { -1 } else { 1 } * (width + px(8));
+            }
         };
-        place(self.editor_label, edge + px(8), y, width - px(16), px(24));
-        place(
-            self.editor,
-            edge + px(8),
-            editor_y,
-            width - px(16),
-            (self.editor_panel.bottom - px(8) - editor_y).max(px(48)),
-        );
-        place(self.save, edge, actions_y, px(120), px(36));
-        place(self.delete, edge + px(128), actions_y, px(96), px(36));
-        place(
-            self.results_label,
-            edge + px(8),
-            results_y - px(24),
-            width - px(16),
-            px(24),
-        );
-        place(
-            self.results,
-            edge + px(8),
-            results_y,
-            width - px(16),
-            results_height,
-        );
+        row(&[(self.wall.undo, 84)], true);
+        match self.view {
+            View::Wall => {
+                let page = self.page();
+                let left = page.left - px(6);
+                let width = page.right + px(6) - left;
+                place(
+                    self.wall.list,
+                    left,
+                    page.top,
+                    width,
+                    page.bottom - page.top,
+                );
+                // Whole cards only, sharing what is left over.
+                let columns = (width / px(CARD.0)).max(1);
+                let column = (width / columns) as usize;
+                send(self.wall.list, ui::LB_SETCOLUMNWIDTH, column, 0);
+                row(&[(self.wall.capture, 168), (self.wall.edit, 84)], false);
+            }
+            View::Edit(_) => {
+                let editor = &self.editor;
+                place(editor.name, edge, edge, right - edge, px(40));
+                let (half, other) = self.halves();
+                let width = half.right - half.left;
+                let field = half.bottom - px(40);
+                let top = half.top + self.map_height() + px(12);
+                place(editor.apps, half.left, top, width, field - px(28) - top);
+                place(editor.with, half.left, field, width - px(104), px(40));
+                place(editor.take_out, half.right - px(96), field, px(96), px(40));
+                let width = other.right - other.left;
+                let mut top = other.top + px(24);
+                place(editor.left_off, other.left, top, width - px(116), px(40));
+                place(editor.note, other.right - px(108), top, px(108), px(40));
+                top += px(40 + 16 + 24);
+                let switches = other.bottom - px(88);
+                let (inner, height) = (px(12), switches - px(12) - top);
+                place(
+                    editor.extras,
+                    other.left + inner,
+                    top + px(8),
+                    width - inner - px(4),
+                    height - px(16),
+                );
+                self.fit_scroll_bar();
+                place(editor.start, other.left, switches, width, px(44));
+                place(editor.tidy, other.left, switches + px(44), width, px(44));
+                row(&[(editor.done, 96), (editor.cancel, 84)], false);
+                row(&[(editor.delete, 84), (editor.again, 176)], true);
+            }
+            View::Steps(_) => {
+                let page = self.page();
+                let (width, height) = (page.right - page.left, page.bottom - page.top);
+                place(self.steps.list, page.left, page.top, width, height);
+                row(&[(self.steps.back, 96), (self.steps.retry, 104)], false);
+            }
+        }
         win32::invalidate_tree(self.hwnd);
     }
 
-    fn draw_item(&self, item: &controls::DRAWITEMSTRUCT) {
-        let dpi = self.dpi();
-        if item.CtlType == controls::ODT_BUTTON {
-            let primary = matches!(item.CtlID as i32, IDC_NEW | IDC_SAVE)
-                && item.itemState & controls::ODS_DISABLED == 0;
-            win32::draw_button(item, &self.brushes, dpi, primary, false);
-            return;
+    /// A scroll bar only when there are more lines than fit.
+    fn fit_scroll_bar(&self) {
+        let extras = self.editor.extras;
+        let lines = send(extras, controls::EM_GETLINECOUNT, 0, 0) as i32;
+        let mut room = RECT::default();
+        unsafe {
+            ui::GetClientRect(extras, &mut room);
+            let long = lines * self.px(20) > room.bottom;
+            controls::ShowScrollBar(extras, ui::SB_VERT, i32::from(long));
         }
-        if item.hwndItem != self.cards {
-            return;
-        }
-        let theme = self.brushes.theme();
-        win32::fill_rect(item.hDC, &item.rcItem, theme.background);
-        if item.itemID == u32::MAX {
-            let rectangle = design_tokens::ui::Rect {
-                left: item.rcItem.left,
-                top: item.rcItem.top,
-                right: item.rcItem.right,
-                bottom: item.rcItem.bottom,
-            };
-            win32::draw_empty_state_with_theme(
-                item.hDC,
-                rectangle,
-                IconKind::Workspaces,
-                "No setups yet",
-                "Choose New setup to create your first window layout.",
-                theme,
-                dpi,
-            );
-            return;
-        }
-        let index = item.itemID as usize;
-        let Some(saved) = self.setups.get(index) else {
-            return;
-        };
-        self.draw_card(item, saved, index);
     }
 
-    fn draw_card(&self, item: &controls::DRAWITEMSTRUCT, saved: &SavedSetup, index: usize) {
-        let theme = self.brushes.theme();
-        let dpi = self.dpi();
-        let px = |value| Metrics::scale(value, dpi);
-        let selected = self.selected == Some(index);
-        let focused = item.itemState & controls::ODS_FOCUS != 0;
-        let card = RECT {
-            left: item.rcItem.left + px(4),
-            top: item.rcItem.top + px(4),
-            right: item.rcItem.right - px(4),
-            bottom: item.rcItem.bottom - px(4),
+    // Painting.
+
+    fn paint(&self, canvas: &mut Canvas) {
+        let theme = canvas.theme;
+        let px = |value| self.px(value);
+        canvas.fill(canvas.all, theme.background);
+        let line = |top: i32, height: i32| RECT {
+            left: px(EDGE),
+            top: px(top),
+            right: canvas.all.right - px(EDGE),
+            bottom: px(top + height),
         };
-        let edge = if focused {
-            theme.focus_ring
-        } else if selected {
-            theme.accent
-        } else {
-            theme.border
-        };
-        round_box(
-            item.hDC,
-            card,
-            px(16),
-            px(if focused || selected { 2 } else { 1 }),
-            theme.surface,
-            edge,
-            theme.background,
-        );
-        if selected {
-            win32::fill_rect(
-                item.hDC,
-                &RECT {
-                    left: card.left,
-                    top: card.top + px(16),
-                    right: card.left + px(4),
-                    bottom: card.top + px(44),
-                },
-                theme.accent,
-            );
+        let (title, below) = (line(EDGE, 40), line(EDGE + 42, 22));
+        match &self.view {
+            View::Wall => canvas.text("Setups", title, self.fonts.title, theme.text, LEFT),
+            View::Steps(run) => {
+                let name = &run.saved.workspace.name;
+                canvas.text(name, title, self.fonts.title, theme.text, LEFT);
+            }
+            View::Edit(saved) => self.paint_edit(canvas, saved),
         }
-        let preview = RECT {
-            left: card.left + px(16),
-            top: card.top + (card.bottom - card.top - px(56)) / 2,
-            right: card.left + px(96),
-            bottom: card.top + (card.bottom - card.top + px(56)) / 2,
+        let notice = match (&self.view, self.notice.as_str()) {
+            (View::Wall, "") if !self.setups.is_empty() => {
+                "Click a setup to open it. The dots on a card are for changing it."
+            }
+            (_, notice) => notice,
         };
-        self.draw_layout_preview(item.hDC, preview, &saved.workspace, index);
-        let left = preview.right + px(16);
-        let right = card.right - px(96);
-        draw_text(
-            item.hDC,
-            RECT {
-                left,
-                top: card.top + px(10),
-                right,
-                bottom: card.top + px(40),
-            },
-            &saved.workspace.name,
-            self.title_font,
-            theme.text,
-            gdi::DT_LEFT,
+        canvas.text(notice, below, self.fonts.body, theme.text_muted, LEFT);
+        if matches!(self.view, View::Wall) && self.setups.is_empty() {
+            let words = (
+                "No setups yet",
+                "Put your windows where you like them, then press Save open windows.",
+            );
+            canvas.empty_state(self.page(), words, self.fonts.title, self.fonts.body);
+        }
+    }
+
+    fn paint_edit(&self, canvas: &mut Canvas, saved: &SavedSetup) {
+        let theme = canvas.theme;
+        let px = |value| self.px(value);
+        let (half, other) = self.halves();
+        let map = RECT {
+            bottom: half.top + self.map_height(),
+            ..half
+        };
+        let color = self.color_of(saved);
+        canvas.pastel(map, 20, color);
+        self.paint_map(
+            canvas,
+            inset(map, px(14)),
+            &saved.workspace,
+            color,
+            chosen(self.editor.apps),
         );
-        draw_text(
-            item.hDC,
-            RECT {
-                left,
-                top: card.top + px(42),
-                right,
-                bottom: card.top + px(62),
-            },
-            &summary(&saved.workspace),
-            self.small_font,
-            theme.text_muted,
-            gdi::DT_LEFT,
+        let label = |canvas: &mut Canvas, text: &str, half: RECT, top: i32| {
+            let rect = RECT {
+                top,
+                bottom: top + px(20),
+                ..half
+            };
+            canvas.text(text, rect, self.fonts.small, theme.text_muted, LEFT);
+        };
+        let with = match self.editing_app() {
+            None => "Choose an app to change it".into(),
+            Some(app) if app.app_id.is_some() => format!("{} opens on its own", app.label()),
+            Some(app) => format!("{} opens with this file, folder or web page", app.label()),
+        };
+        label(canvas, &with, half, half.bottom - px(62));
+        label(canvas, "Where I left off", other, other.top);
+        let extras = other.top + px(24 + 40 + 16);
+        let also = "Also open: web pages, folders and files, one on each line";
+        label(canvas, also, other, extras);
+        let paper = RECT {
+            top: extras + px(24),
+            bottom: other.bottom - px(88 + 12),
+            ..other
+        };
+        let (radius, line) = (px(Metrics::standard().radius), px(1));
+        canvas.boxed(paper, radius, line, theme.surface_raised, theme.border);
+    }
+
+    fn color_of(&self, saved: &SavedSetup) -> &'static str {
+        let index = self
+            .setups
+            .iter()
+            .position(|other| other.path == saved.path);
+        PASTELS[index.unwrap_or(0) % PASTELS.len()]
+    }
+
+    /// The screens with their windows, and each app's icon in its place.
+    fn paint_map(
+        &self,
+        canvas: &mut Canvas,
+        room: RECT,
+        workspace: &Workspace,
+        color: &str,
+        strong: Option<usize>,
+    ) {
+        let map = layout_map(workspace);
+        let (width, height) = (map.bounds.width().max(1), map.bounds.height().max(1));
+        let (wide, tall) = (room.right - room.left, room.bottom - room.top);
+        let ratio = f64::min(
+            f64::from(wide) / f64::from(width),
+            f64::from(tall) / f64::from(height),
         );
-        let hint = saved
-            .workspace
-            .hotkey
-            .clone()
-            .unwrap_or_else(|| "Click to apply".to_owned());
-        draw_text(
-            item.hDC,
-            RECT {
-                left,
-                top: card.top + px(66),
-                right,
-                bottom: card.top + px(86),
-            },
-            &hint,
-            self.small_font,
-            if saved.workspace.hotkey.is_some() {
-                theme.accent
+        let size = |value: i32| (f64::from(value) * ratio).round() as i32;
+        let left = room.left + (wide - size(width)) / 2;
+        let top = room.top + (tall - size(height)) / 2;
+        let place = |rect: &workspaces_core::Rect| RECT {
+            left: left + size(rect.left - map.bounds.left),
+            top: top + size(rect.top - map.bounds.top),
+            right: left + size(rect.right - map.bounds.left),
+            bottom: top + size(rect.bottom - map.bounds.top),
+        };
+        let theme = canvas.theme;
+        let plain = theme.name == "high-contrast";
+        let (paper, ink) = (palette(color), palette("ink"));
+        let white = palette("paper");
+        let (screen, edge, words) = if plain {
+            (theme.background, theme.border, theme.text)
+        } else {
+            (mix(paper, ink, 0.12), mix(paper, ink, 0.34), ink)
+        };
+        let one = canvas.px(1);
+        for area in &map.screens {
+            // A thin gap, so that two screens stay apart.
+            canvas.round(inset(place(area), one), 7 * one, screen);
+        }
+        for (window, rule) in map.windows.iter().zip(&map.rules) {
+            let rect = inset(place(window), 3 * one);
+            if rect.right - rect.left < 4 * one || rect.bottom - rect.top < 4 * one {
+                continue;
+            }
+            let (fill, line, edge) = match (plain, strong == Some(*rule)) {
+                (true, false) => (theme.background, one, edge),
+                (true, true) => (theme.background, 3 * one, theme.focus_ring),
+                (false, false) => (white, one, edge),
+                (false, true) => (white, 2 * one, ink),
+            };
+            canvas.boxed(rect, 5 * one, line, fill, edge);
+            let room = (rect.right - rect.left).min(rect.bottom - rect.top) - 8 * one;
+            let icon = room.min(28 * one);
+            if icon >= 12 * one {
+                let app = stored(&workspace.rules[*rule]);
+                self.paint_app(canvas, centered(rect, icon), &app, words);
+            }
+        }
+    }
+
+    /// An app's own icon, or its first letter.
+    fn paint_app(
+        &self,
+        canvas: &mut Canvas,
+        rect: RECT,
+        app: &StoredApp,
+        words: design_tokens::Rgb,
+    ) {
+        let icon = self.icon(app);
+        if icon.is_null() {
+            let letter: String = app.label().chars().take(1).collect();
+            canvas.text(&letter, rect, self.fonts.strong, words, CENTER);
+        } else {
+            canvas.icon(icon, rect);
+        }
+    }
+
+    fn icon(&self, app: &StoredApp) -> ui::HICON {
+        if app.app_id.is_some() {
+            return null_mut();
+        }
+        let load = || {
+            // Large enough for the biggest place it is drawn in.
+            let size = self.px(32);
+            let mut path = [0_u16; 260];
+            let exe = win32::wide(&app.exe);
+            if exe.len() > path.len() {
+                return null_mut();
+            }
+            path[..exe.len()].copy_from_slice(&exe);
+            let (mut icon, mut id) = (null_mut(), 0);
+            let path = path.as_ptr();
+            let found =
+                unsafe { ui::PrivateExtractIconsW(path, 0, size, size, &mut icon, &mut id, 1, 0) };
+            if found == 1 {
+                icon
+            } else {
+                null_mut()
+            }
+        };
+        *self
+            .icons
+            .borrow_mut()
+            .entry(app.exe.to_lowercase())
+            .or_insert_with(load)
+    }
+
+    fn forget_icons(&self) {
+        for (_, icon) in self.icons.borrow_mut().drain() {
+            unsafe { ui::DestroyIcon(icon) };
+        }
+    }
+
+    fn paint_card(&self, item: &controls::DRAWITEMSTRUCT, canvas: &mut Canvas) {
+        let Some(saved) = self.setups.get(item.itemID as usize) else {
+            return;
+        };
+        let theme = canvas.theme;
+        let px = |value| self.px(value);
+        let face = inset(canvas.all, px(6));
+        let is = |state| item.itemState & state != 0;
+        if is(controls::ODS_SELECTED) {
+            let ring = if is(controls::ODS_FOCUS) {
+                theme.focus_ring
             } else {
                 theme.text_muted
-            },
-            gdi::DT_LEFT,
-        );
-        draw_text(
-            item.hDC,
-            RECT {
-                left: card.right - px(88),
-                top: card.top + px(42),
-                right: card.right - px(16),
-                bottom: card.top + px(66),
-            },
-            "Open →",
-            self.bold_font,
-            theme.accent,
-            gdi::DT_RIGHT,
-        );
+            };
+            canvas.boxed(inset(face, -px(4)), px(24), px(2), theme.background, ring);
+        }
+        let color = self.color_of(saved);
+        let ink = canvas.pastel(face, 20, color);
+        let inner = inset(face, px(16));
+        let map = RECT {
+            bottom: inner.bottom - px(54),
+            ..inner
+        };
+        self.paint_map(canvas, map, &saved.workspace, color, None);
+        let name = RECT {
+            top: map.bottom + px(10),
+            bottom: map.bottom + px(34),
+            right: inner.right - px(32),
+            ..inner
+        };
+        canvas.text(&saved.workspace.name, name, self.fonts.strong, ink, LEFT);
+        for dot in 0..3 {
+            let x = inner.right - px(4 + 7 * dot);
+            let y = (name.top + name.bottom) / 2;
+            canvas.dot((x as f32, y as f32), px(2) as f32, ink);
+        }
+        let below = RECT {
+            top: name.bottom,
+            bottom: inner.bottom + px(4),
+            ..inner
+        };
+        let Some(note) = &saved.left_off else {
+            let apps = app_names(&saved.workspace);
+            return canvas.text(&apps, below, self.fonts.small, ink, LEFT);
+        };
+        let ago = note
+            .written
+            .map(|then| how_long_ago(then.elapsed().unwrap_or_default()))
+            .unwrap_or_default();
+        canvas.text(&ago, below, self.fonts.small, ink, RIGHT);
+        let line = RECT {
+            right: below.right - canvas.text_width(&ago, self.fonts.small) - px(10),
+            ..below
+        };
+        canvas.text(&note.line, line, self.fonts.small, ink, LEFT);
     }
 
-    fn draw_layout_preview(
-        &self,
-        hdc: gdi::HDC,
-        rectangle: RECT,
-        workspace: &Workspace,
-        index: usize,
-    ) {
-        let theme = self.brushes.theme();
-        let dpi = self.dpi();
-        let px = |value| Metrics::scale(value, dpi);
-        let name = ["sky", "lavender", "mint", "sakura"][index % 4];
-        let pastel = TokenSet::embedded()
-            .palette_color(name)
-            .unwrap_or(theme.surface_raised);
-        let pastel = if theme.name == "light" {
-            pastel
-        } else {
-            mix(pastel, theme.surface, 0.65)
+    /// The background of a row in a plain list, and the room for its words.
+    fn row(&self, item: &controls::DRAWITEMSTRUCT, canvas: &mut Canvas) -> RECT {
+        let theme = canvas.theme;
+        let is = |state| item.itemState & state != 0;
+        let face = inset(canvas.all, self.px(2));
+        if is(controls::ODS_SELECTED) {
+            let edge = if is(controls::ODS_FOCUS) && !is(controls::ODS_NOFOCUSRECT) {
+                theme.focus_ring
+            } else {
+                theme.border
+            };
+            let radius = self.px(12);
+            canvas.boxed(face, radius, self.px(1), theme.surface_raised, edge);
+        }
+        RECT {
+            left: face.left + self.px(10),
+            right: face.right - self.px(12),
+            ..face
+        }
+    }
+
+    /// Two lines: what it is, and more about it.
+    fn words(&self, canvas: &mut Canvas, rect: RECT, title: &str, more: &str) {
+        let theme = canvas.theme;
+        let middle = (rect.top + rect.bottom) / 2;
+        if more.is_empty() {
+            return canvas.text(title, rect, self.fonts.body, theme.text, LEFT);
+        }
+        let above = RECT {
+            top: middle - self.px(20),
+            bottom: middle + self.px(1),
+            ..rect
         };
-        round_box(
-            hdc,
-            rectangle,
-            px(8),
-            px(1),
-            pastel,
-            theme.border,
-            theme.surface,
-        );
-        let inner = inset(rectangle, px(6));
-        let Some(slot) = workspace.monitors.first() else {
+        let below = RECT {
+            top: middle,
+            bottom: middle + self.px(19),
+            ..rect
+        };
+        canvas.text(title, above, self.fonts.body, theme.text, LEFT);
+        canvas.text(more, below, self.fonts.small, theme.text_muted, LEFT);
+    }
+
+    fn paint_app_row(&self, item: &controls::DRAWITEMSTRUCT, canvas: &mut Canvas) {
+        let View::Edit(saved) = &self.view else {
             return;
         };
-        let width = inner.right - inner.left;
-        let height = inner.bottom - inner.top;
-        for (zone_index, zone) in slot.layout.zones().iter().take(6).enumerate() {
-            let zone_rect = RECT {
-                left: inner.left + (zone.left * f64::from(width)).round() as i32,
-                top: inner.top + (zone.top * f64::from(height)).round() as i32,
-                right: inner.left + (zone.right * f64::from(width)).round() as i32,
-                bottom: inner.top + (zone.bottom * f64::from(height)).round() as i32,
+        let Some(rule) = saved.workspace.rules.get(item.itemID as usize) else {
+            return;
+        };
+        let app = stored(rule);
+        let mut rect = self.row(item, canvas);
+        let mut icon = centered(rect, self.px(26));
+        icon.right = rect.left + (icon.right - icon.left);
+        icon.left = rect.left;
+        self.paint_app(canvas, icon, &app, canvas.theme.text);
+        rect.left += self.px(38);
+        let with = saved.project.open_with.get(app.file_name());
+        let more = match with {
+            Some(with) => format!("Opens {with}"),
+            None => rule.last_title.clone().unwrap_or_default(),
+        };
+        self.words(canvas, rect, &app.label(), &more);
+    }
+
+    fn paint_step(&self, item: &controls::DRAWITEMSTRUCT, canvas: &mut Canvas) {
+        let View::Steps(run) = &self.view else {
+            return;
+        };
+        let Some(step) = run.steps.get(item.itemID as usize) else {
+            return;
+        };
+        let mut rect = self.row(item, canvas);
+        let center = (rect.left + self.px(18), (rect.top + rect.bottom) / 2);
+        let (color, mark) = match &step.state {
+            StepState::Opened => ("mint", Mark::Check),
+            StepState::AlreadyOpen => ("sky", Mark::Check),
+            StepState::Waiting => ("butter", Mark::Text("...".into())),
+            StepState::Failed(_) => ("sakura", Mark::Text("!".into())),
+        };
+        canvas.badge(center, color, &mark, self.fonts.strong);
+        rect.left += self.px(48);
+        self.words(canvas, rect, &step.label(), &state_text(&step.state));
+    }
+
+    fn paint_button(&self, item: &controls::DRAWITEMSTRUCT) {
+        let theme = self.brushes.theme();
+        let id = item.CtlID as i32;
+        let look = match id {
+            IDC_CAPTURE | IDC_DONE | IDC_BACK => Look::Primary,
+            IDC_UNDO | IDC_CANCEL | IDC_DELETE | IDC_START | IDC_TIDY => Look::Quiet,
+            _ => Look::Soft,
+        };
+        let radius = if matches!(id, IDC_START | IDC_TIDY) {
+            12
+        } else {
+            20
+        };
+        let face = button_face(item, look, radius, theme.background, theme, self.dpi);
+        let Some((mut canvas, color)) = face else {
+            return;
+        };
+        let text = win32::window_text(item.hwndItem);
+        let all = canvas.all;
+        if let (View::Edit(saved), IDC_START | IDC_TIDY) = (&self.view, id) {
+            let on = if id == IDC_START {
+                saved.project.start_apps
+            } else {
+                saved.project.tidy
             };
-            let first = zone_index == 0;
-            round_box(
-                hdc,
-                zone_rect,
-                px(2),
-                px(1),
-                if first { theme.accent } else { theme.surface },
-                if first { theme.accent } else { theme.border },
-                pastel,
-            );
-        }
-    }
-
-    fn colors(&self, hdc: gdi::HDC, hwnd: HWND, message: u32) -> isize {
-        let theme = self.brushes.theme();
-        let paneled = [
-            self.name,
-            self.editor,
-            self.results,
-            self.name_label,
-            self.editor_label,
-            self.results_label,
-        ]
-        .contains(&hwnd);
-        let text = if message == ui::WM_CTLCOLOREDIT
-            || [self.cards, self.cards_label, self.title, self.results].contains(&hwnd)
-        {
-            theme.text
+            let words = RECT {
+                left: self.px(8),
+                ..all
+            };
+            canvas.text(&text, words, self.fonts.body, color, LEFT);
+            canvas.switch((all.right - self.px(28), all.bottom / 2), on);
         } else {
-            theme.text_muted
-        };
-        let behind = if paneled {
-            theme.surface
-        } else {
-            theme.background
-        };
-        unsafe {
-            gdi::SetTextColor(hdc, design_tokens::ui::colorref(text));
-            gdi::SetBkColor(hdc, design_tokens::ui::colorref(behind));
-            gdi::SetDCBrushColor(hdc, design_tokens::ui::colorref(behind));
-            gdi::GetStockObject(gdi::DC_BRUSH) as isize
+            canvas.text(&text, all, self.fonts.body, color, CENTER);
         }
+        canvas.present(item.hDC, item.rcItem.left, item.rcItem.top);
     }
 
-    fn paint_background(&self, hdc: gdi::HDC) {
-        let mut client = RECT::default();
-        unsafe {
-            ui::GetClientRect(self.hwnd, &mut client);
+    fn draw_item(&self, item: &controls::DRAWITEMSTRUCT) {
+        if item.CtlType == controls::ODT_BUTTON {
+            return self.paint_button(item);
         }
+        // An empty list asks to paint its focus, as row -1.
+        if item.itemID == u32::MAX {
+            return;
+        }
+        let rect = item.rcItem;
         let theme = self.brushes.theme();
-        let dpi = self.dpi();
-        let px = |value| Metrics::scale(value, dpi);
-        win32::fill_rect(hdc, &client, theme.background);
-        win32::fill_rect(
-            hdc,
-            &RECT {
-                left: 0,
-                top: px(72),
-                right: client.right,
-                bottom: px(73),
-            },
-            theme.border,
-        );
-        win32::fill_rect(
-            hdc,
-            &RECT {
-                left: px(16),
-                top: px(72),
-                right: px(72),
-                bottom: px(74),
-            },
-            theme.accent,
-        );
-        for panel in [self.name_panel, self.editor_panel, self.results_panel] {
-            round_box(
-                hdc,
-                panel,
-                px(12),
-                px(1),
-                theme.surface,
-                theme.border,
-                theme.background,
-            );
+        let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+        let Some(mut canvas) = Canvas::new(width, height, theme, self.dpi) else {
+            return;
+        };
+        canvas.fill(canvas.all, theme.background);
+        match item.CtlID as i32 {
+            IDC_WALL => self.paint_card(item, &mut canvas),
+            IDC_APPS => self.paint_app_row(item, &mut canvas),
+            _ => self.paint_step(item, &mut canvas),
         }
+        canvas.present(item.hDC, rect.left, rect.top);
     }
 
-    fn paint_logo(&self) {
-        unsafe {
-            let mut paint = gdi::PAINTSTRUCT::default();
-            let hdc = gdi::BeginPaint(self.hwnd, &mut paint);
-            let size = Metrics::scale(40, self.dpi());
-            let icon = win32::app_icon(IconKind::Workspaces, size);
-            if !icon.is_null() {
-                ui::DrawIconEx(
-                    hdc,
-                    Metrics::scale(16, self.dpi()),
-                    Metrics::scale(10, self.dpi()),
-                    icon,
-                    size,
-                    size,
-                    0,
-                    null_mut(),
-                    ui::DI_NORMAL,
-                );
-                ui::DestroyIcon(icon);
-            }
-            gdi::EndPaint(self.hwnd, &paint);
+    /// Text sent from a second start of this app. Whether it was taken.
+    unsafe fn asked_to_open(&mut self, lparam: isize) -> bool {
+        let data = &*(lparam as *const COPYDATASTRUCT);
+        let length = data.cbData as usize;
+        if data.dwData != OPEN_NAME || length > 1024 || data.lpData.is_null() {
+            return false;
         }
+        let bytes = std::slice::from_raw_parts(data.lpData as *const u8, length);
+        let text: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|two| u16::from_le_bytes([two[0], two[1]]))
+            .collect();
+        self.asked = Some(String::from_utf16_lossy(&text));
+        ui::PostMessageW(self.hwnd, WM_OPEN_NAMED, 0, 0) != 0
     }
 }
 
 impl Drop for State {
     fn drop(&mut self) {
-        unsafe {
-            for font in [self.font, self.bold_font, self.small_font, self.title_font] {
-                gdi::DeleteObject(font);
-            }
+        self.forget_icons();
+    }
+}
+
+fn state_text(state: &StepState) -> String {
+    match state {
+        StepState::Waiting => "Waiting for it".into(),
+        StepState::AlreadyOpen => "Already open".into(),
+        StepState::Opened => "Opened".into(),
+        StepState::Failed(why) => {
+            let mut letters = why.chars();
+            let first = letters.next().into_iter().flat_map(char::to_uppercase);
+            first.chain(letters).collect()
         }
     }
 }
 
-fn draw_text(
-    hdc: gdi::HDC,
-    mut rectangle: RECT,
-    value: &str,
-    font: gdi::HFONT,
-    color: Rgb,
-    align: u32,
-) {
-    let text: Vec<u16> = value.encode_utf16().collect();
-    if text.is_empty() {
-        return;
-    }
-    unsafe {
-        let old = gdi::SelectObject(hdc, font);
-        gdi::SetBkMode(hdc, gdi::TRANSPARENT as i32);
-        gdi::SetTextColor(hdc, design_tokens::ui::colorref(color));
-        gdi::DrawTextW(
-            hdc,
-            text.as_ptr(),
-            text.len() as i32,
-            &mut rectangle,
-            align | gdi::DT_VCENTER | gdi::DT_SINGLELINE | gdi::DT_END_ELLIPSIS | gdi::DT_NOPREFIX,
-        );
-        gdi::SelectObject(hdc, old);
-    }
-}
-
-fn summary(workspace: &Workspace) -> String {
-    let zones: usize = workspace
-        .monitors
-        .iter()
-        .map(|monitor| monitor.layout.zone_count())
-        .sum();
-    let count =
-        |value: usize, word: &str| format!("{value} {word}{}", if value == 1 { "" } else { "s" });
-    format!(
-        "{} · {} · {}",
-        count(workspace.monitors.len(), "monitor"),
-        count(zones, "zone"),
-        count(workspace.rules.len(), "app")
-    )
-}
-
-unsafe extern "system" fn card_proc(
+/// The wall opens a card on a click, and changes it on a click on its dots.
+unsafe extern "system" fn wall_proc(
     hwnd: HWND,
     message: u32,
     wparam: usize,
@@ -1017,45 +1507,25 @@ unsafe extern "system" fn card_proc(
 ) -> isize {
     let result = DefSubclassProc(hwnd, message, wparam, lparam);
     if message == ui::WM_LBUTTONUP {
-        let at = ui::SendMessageW(hwnd, ui::LB_ITEMFROMPOINT, 0, lparam);
-        let chosen = ui::SendMessageW(hwnd, ui::LB_GETCURSEL, 0, 0);
-        if at >> 16 == 0 && at == chosen && chosen >= 0 {
-            ui::PostMessageW(ui::GetParent(hwnd), WM_PICK, chosen as usize, 0);
+        let at = send(hwnd, ui::LB_ITEMFROMPOINT, 0, lparam);
+        let index = (at & 0xffff) as usize;
+        let mut card = RECT::default();
+        let known = send(hwnd, ui::LB_GETITEMRECT, index, &raw mut card as isize) >= 0;
+        let x = i32::from((lparam & 0xffff) as i16);
+        let y = i32::from(((lparam >> 16) & 0xffff) as i16);
+        let within = (card.left..card.right).contains(&x) && (card.top..card.bottom).contains(&y);
+        // Only the card the button went down on, not one it was dragged to.
+        if at >> 16 == 0 && known && within && chosen(hwnd) == Some(index) {
+            let px = |value| Metrics::scale(value, GetDpiForWindow(hwnd).max(96));
+            let dots = x > card.right - px(64) && y > card.bottom - px(72);
+            ui::PostMessageW(ui::GetParent(hwnd), WM_CARD, index, isize::from(dots));
         }
     }
     result
 }
 
-fn place(hwnd: HWND, x: i32, y: i32, width: i32, height: i32) {
-    unsafe {
-        ui::MoveWindow(hwnd, x, y, width.max(1), height.max(1), 1);
-    }
-}
-
-fn enable(hwnd: HWND, enabled: bool) {
-    unsafe {
-        if !enabled && keys::GetFocus() == hwnd {
-            let next = ui::GetNextDlgTabItem(ui::GetParent(hwnd), hwnd, 0);
-            win32::focus(next);
-        }
-        if (keys::IsWindowEnabled(hwnd) != 0) != enabled {
-            keys::EnableWindow(hwnd, i32::from(enabled));
-        }
-    }
-}
-
-fn selected(list: HWND) -> Option<usize> {
-    usize::try_from(unsafe { ui::SendMessageW(list, ui::LB_GETCURSEL, 0, 0) }).ok()
-}
-
-fn select(list: HWND, at: Option<usize>) {
-    unsafe {
-        ui::SendMessageW(list, ui::LB_SETCURSEL, at.unwrap_or(usize::MAX), 0);
-    }
-}
-
-unsafe fn state<'a>(window: HWND) -> Option<&'a mut State> {
-    (ui::GetWindowLongPtrW(window, ui::GWLP_USERDATA) as *mut State).as_mut()
+unsafe fn state_of<'a>(hwnd: HWND) -> Option<&'a mut State> {
+    (ui::GetWindowLongPtrW(hwnd, ui::GWLP_USERDATA) as *mut State).as_mut()
 }
 
 unsafe extern "system" fn window_proc(
@@ -1064,71 +1534,123 @@ unsafe extern "system" fn window_proc(
     wparam: usize,
     lparam: isize,
 ) -> isize {
-    if message == ui::WM_CREATE {
-        let create = &*(lparam as *const ui::CREATESTRUCTW);
-        let store = &*(create.lpCreateParams as *const SetupStore);
-        return match State::create(hwnd, store) {
-            Ok(mut new) => {
-                new.start();
-                ui::SetWindowLongPtrW(hwnd, ui::GWLP_USERDATA, Box::into_raw(new) as isize);
-                0
+    if message == ui::WM_NCCREATE {
+        return match State::create(hwnd) {
+            Ok(state) => {
+                ui::SetWindowLongPtrW(hwnd, ui::GWLP_USERDATA, Box::into_raw(state) as isize);
+                1
             }
             Err(error) => {
                 win32::show_error(hwnd, &error);
-                -1
+                0
             }
         };
     }
-    let Some(state) = state(hwnd) else {
+    // Asked while the lists are made, before there is a state.
+    if message == ui::WM_MEASUREITEM {
+        let item = &mut *(lparam as *mut controls::MEASUREITEMSTRUCT);
+        let height = if item.CtlID as i32 == IDC_WALL {
+            CARD.1
+        } else {
+            ROW
+        };
+        item.itemHeight = Metrics::scale(height, GetDpiForWindow(hwnd).max(96)) as u32;
+        return 1;
+    }
+    let Some(state) = state_of(hwnd) else {
         return ui::DefWindowProcW(hwnd, message, wparam, lparam);
     };
     match message {
-        ui::WM_SIZE => state.layout(),
+        ui::WM_CREATE => {
+            state.refresh_theme();
+            state.reload(None);
+            state.show(View::Wall);
+        }
+        ui::WM_SIZE => state.arrange(),
         ui::WM_GETMINMAXINFO => {
             let info = &mut *(lparam as *mut ui::MINMAXINFO);
-            let dpi = GetDpiForWindow(hwnd).max(96);
-            info.ptMinTrackSize.x = Metrics::scale(SMALLEST.0, dpi);
-            info.ptMinTrackSize.y = Metrics::scale(SMALLEST.1, dpi);
+            info.ptMinTrackSize.x = state.px(SMALLEST.0);
+            info.ptMinTrackSize.y = state.px(SMALLEST.1);
         }
-        ui::WM_DPICHANGED => {
-            let suggested = &*(lparam as *const RECT);
-            state.set_fonts();
-            ui::SetWindowPos(
-                hwnd,
-                null_mut(),
-                suggested.left,
-                suggested.top,
-                suggested.right - suggested.left,
-                suggested.bottom - suggested.top,
-                ui::SWP_NOZORDER | ui::SWP_NOACTIVATE,
-            );
-            state.layout();
+        ui::WM_COMMAND => state.command((wparam & 0xffff) as i32, (wparam >> 16) as u32),
+        WM_CARD if lparam == 1 => state.edit_chosen(),
+        WM_CARD => state.open(wparam),
+        WM_NEWS => state.hear(),
+        WM_OPEN_NAMED => state.open_named(),
+        ui::WM_COPYDATA => return isize::from(state.asked_to_open(lparam)),
+        // Control Centre or Notepad may have changed them.
+        ui::WM_ACTIVATE => {
+            if wparam & 0xffff != 0 && matches!(state.view, View::Wall) {
+                let before = state.setups.is_empty();
+                state.reload(None);
+                if before != state.setups.is_empty() {
+                    state.show(View::Wall);
+                }
+            }
+            return ui::DefWindowProcW(hwnd, message, wparam, lparam);
         }
-        ui::WM_SETFOCUS => win32::focus(state.cards),
-        WM_PICK => state.pick(wparam),
-        ui::WM_COMMAND => state.command((wparam & 0xFFFF) as i32, (wparam >> 16) as u32),
         ui::WM_DRAWITEM => {
             state.draw_item(&*(lparam as *const controls::DRAWITEMSTRUCT));
             return 1;
         }
-        ui::WM_CTLCOLOREDIT | ui::WM_CTLCOLORSTATIC | ui::WM_CTLCOLORLISTBOX => {
-            return state.colors(wparam as gdi::HDC, lparam as HWND, message);
+        ui::WM_CTLCOLOREDIT => {
+            return win32::static_colors(&state.brushes, wparam as gdi::HDC, true, false) as isize;
         }
-        ui::WM_ERASEBKGND => {
-            state.paint_background(wparam as gdi::HDC);
-            return 1;
+        // A box that is switched off.
+        ui::WM_CTLCOLORSTATIC => {
+            return win32::static_colors(&state.brushes, wparam as gdi::HDC, true, true) as isize;
         }
-        ui::WM_PAINT => state.paint_logo(),
+        ui::WM_CTLCOLORLISTBOX => return state.brushes.background() as isize,
+        ui::WM_PAINT => {
+            let mut paint = std::mem::zeroed();
+            let hdc = gdi::BeginPaint(hwnd, &mut paint);
+            let (client, theme) = (state.client(), state.brushes.theme());
+            if let Some(mut canvas) = Canvas::new(client.right, client.bottom, theme, state.dpi) {
+                state.paint(&mut canvas);
+                canvas.present(hdc, 0, 0);
+            }
+            gdi::EndPaint(hwnd, &paint);
+        }
+        ui::WM_ERASEBKGND => return 1,
+        ui::WM_DPICHANGED => {
+            state.dpi = (wparam & 0xffff) as u32;
+            state.fonts = Fonts::new(state.dpi);
+            state.forget_icons();
+            // Only a new list asks how high its cards are.
+            let wall = list_box(hwnd, IDC_WALL, true);
+            if !wall.is_null() {
+                ui::DestroyWindow(std::mem::replace(&mut state.wall.list, wall));
+                let how = ui::SWP_NOMOVE | ui::SWP_NOSIZE | ui::SWP_NOACTIVATE;
+                ui::SetWindowPos(wall, ui::HWND_TOP, 0, 0, 0, 0, how);
+            }
+            state.set_fonts();
+            state.refresh_theme();
+            let names = state
+                .setups
+                .iter()
+                .map(|saved| saved.workspace.name.clone());
+            fill(wall, names, None);
+            let seen = matches!(state.view, View::Wall) && !state.setups.is_empty();
+            ui::ShowWindow(wall, if seen { ui::SW_SHOWNA } else { ui::SW_HIDE });
+            let to = &*(lparam as *const RECT);
+            let (width, height) = (to.right - to.left, to.bottom - to.top);
+            let how = ui::SWP_NOZORDER | ui::SWP_NOACTIVATE;
+            ui::SetWindowPos(hwnd, null_mut(), to.left, to.top, width, height, how);
+        }
         ui::WM_SETTINGCHANGE | ui::WM_THEMECHANGED => state.refresh_theme(),
         ui::WM_CLOSE => {
-            ui::DestroyWindow(hwnd);
+            // Nothing that was typed is lost without a question.
+            let keep = matches!(state.view, View::Edit(_))
+                && !state.save_edits()
+                && !state.confirm(&format!("{}\n\nClose and lose the changes?", state.notice));
+            if !keep {
+                ui::DestroyWindow(hwnd);
+            }
         }
-        ui::WM_DESTROY => ui::PostQuitMessage(0),
         ui::WM_NCDESTROY => {
-            RemoveWindowSubclass(state.cards, Some(card_proc), CARD_SUBCLASS);
-            ui::SetWindowLongPtrW(hwnd, ui::GWLP_USERDATA, 0);
-            drop(Box::from_raw(state as *mut State));
-            return ui::DefWindowProcW(hwnd, message, wparam, lparam);
+            let pointer = ui::SetWindowLongPtrW(hwnd, ui::GWLP_USERDATA, 0) as *mut State;
+            drop(Box::from_raw(pointer));
+            ui::PostQuitMessage(0);
         }
         _ => return ui::DefWindowProcW(hwnd, message, wparam, lparam),
     }

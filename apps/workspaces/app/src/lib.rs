@@ -1,20 +1,32 @@
+//! What the Workspaces window keeps and says, without the window.
+
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
 use workspaces_core::{
-    apply, capture as capture_workspace, ApplyReport, DenyList, Desktop, History, Layout, Monitor,
-    Outcome, Rect, SkipReason, WindowResult, Workspace,
+    capture_places, safe_name, setup_path, DenyList, Desktop, History, Opening, Outcome, Project,
+    StepState, Workspace,
 };
 
-const MAX_SETUP_BYTES: u64 = 1024 * 1024;
+const MAX_BYTES: u64 = 1024 * 1024;
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// A setup, what opens with it, and the first line of its note.
 #[derive(Clone, Debug)]
 pub struct SavedSetup {
     pub path: PathBuf,
     pub workspace: Workspace,
+    pub project: Project,
+    pub left_off: Option<LeftOff>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeftOff {
+    pub line: String,
+    pub written: Option<SystemTime>,
 }
 
 #[derive(Debug, Default)]
@@ -23,21 +35,16 @@ pub struct Loaded {
     pub problems: Vec<String>,
 }
 
+/// The folder with layouts, which Control Centre uses too, and the notes.
 #[derive(Clone, Debug)]
 pub struct SetupStore {
     root: PathBuf,
+    notes: PathBuf,
 }
 
 impl SetupStore {
-    pub fn new(root: PathBuf) -> Self {
-        Self { root }
-    }
-
-    pub fn default_path() -> Result<PathBuf, String> {
-        std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .map(|root| root.join("LyfeOS").join("Workspaces"))
-            .ok_or_else(|| "LOCALAPPDATA is not set".to_owned())
+    pub fn new(root: PathBuf, notes: PathBuf) -> Self {
+        Self { root, notes }
     }
 
     pub fn load(&self) -> Result<Loaded, String> {
@@ -47,97 +54,112 @@ impl SetupStore {
             Err(error) => return Err(format!("Could not read {}: {error}", self.root.display())),
         };
         let mut loaded = Loaded::default();
-        let mut sorted = Vec::new();
+        let mut found = Vec::new();
         for entry in entries {
-            let entry = match entry {
-                Ok(entry) => entry,
+            let path = match entry {
+                Ok(entry) => entry.path(),
                 Err(error) => {
-                    loaded
-                        .problems
-                        .push(format!("Could not read a setup: {error}"));
+                    let problem = format!("Could not read a setup: {error}");
+                    loaded.problems.push(problem);
                     continue;
                 }
             };
-            let path = entry.path();
             if path.extension().is_none_or(|extension| extension != "toml") {
                 continue;
             }
-            match read_setup(&path) {
-                Ok(workspace) => sorted.push(SavedSetup { path, workspace }),
-                Err(error) => loaded.problems.push(format!(
-                    "{} was skipped: {error}",
-                    entry.file_name().to_string_lossy()
-                )),
+            match read(&path)
+                .and_then(|text| Workspace::from_toml(&text).map_err(|error| error.to_string()))
+            {
+                Ok(workspace) => found.push((path, workspace)),
+                Err(error) => loaded
+                    .problems
+                    .push(format!("{} was skipped: {error}", file_name(&path))),
             }
         }
-        sorted.sort_by_key(|saved| saved.workspace.name.to_lowercase());
-        for saved in sorted {
-            let mut all: Vec<Workspace> = loaded
-                .setups
-                .iter()
-                .map(|saved| saved.workspace.clone())
-                .collect();
-            all.push(saved.workspace.clone());
-            if let Err(error) = Workspace::validate_set(&all) {
-                loaded.problems.push(format!(
-                    "{} was skipped: {error}",
-                    saved.path.file_name().unwrap_or_default().to_string_lossy()
-                ));
-            } else {
-                loaded.setups.push(saved);
+        found.sort_by_key(|(path, workspace)| (workspace.name.to_lowercase(), path.clone()));
+        for (path, workspace) in found {
+            if let Err(error) = check(&loaded.setups, None, &workspace) {
+                loaded
+                    .problems
+                    .push(format!("{} was skipped: {error}", file_name(&path)));
+                continue;
             }
+            let project = match self.project(&path, &workspace.name) {
+                Ok(project) => project,
+                Err(error) => {
+                    // The windows still work, so only say what is lost.
+                    loaded.problems.push(format!(
+                        "What opens with {} could not be read: {error}",
+                        workspace.name
+                    ));
+                    Project::for_setup(&workspace.name)
+                }
+            };
+            let left_off = self.left_off(&project);
+            loaded.setups.push(SavedSetup {
+                path,
+                workspace,
+                project,
+                left_off,
+            });
         }
         Ok(loaded)
     }
 
+    /// Writes a new setup, or fails when the name is taken.
     pub fn create(&self, workspace: &Workspace) -> Result<SavedSetup, String> {
-        let loaded = self.load()?;
-        validate_with(&loaded.setups, None, workspace)?;
-        let path = available_path(&self.root, &workspace.name);
+        check(&self.load()?.setups, None, workspace)
+            .map_err(|error| format!("Nothing changed: {error}"))?;
+        let path = setup_path(&self.root, &workspace.name);
         atomic_create(&path, workspace.to_toml().as_bytes())
             .map_err(|error| format!("Could not create {}: {error}", workspace.name))?;
         Ok(SavedSetup {
             path,
             workspace: workspace.clone(),
+            project: Project::for_setup(&workspace.name),
+            left_off: None,
         })
     }
 
-    pub fn save(&self, path: &Path, workspace: &Workspace) -> Result<SavedSetup, String> {
-        self.check_path(path)?;
-        if !path.is_file() {
-            return Err(format!(
-                "{} no longer exists. Reload the setups before saving.",
-                path.display()
-            ));
+    /// Writes the windows and what opens with them. The file stays the same
+    /// one when the name changes.
+    pub fn save(&self, saved: &mut SavedSetup) -> Result<(), String> {
+        let name = saved.workspace.name.trim().to_owned();
+        self.check_path(&saved.path)?;
+        if !saved.path.is_file() {
+            return Err(format!("{name} was deleted outside this window."));
         }
-        let loaded = self.load()?;
-        validate_with(&loaded.setups, Some(path), workspace)?;
-        atomic_write(path, workspace.to_toml().as_bytes())
-            .map_err(|error| format!("Could not save {}: {error}", workspace.name))?;
-        Ok(SavedSetup {
-            path: path.to_owned(),
-            workspace: workspace.clone(),
-        })
+        saved.workspace.name = name.clone();
+        check(&self.load()?.setups, Some(&saved.path), &saved.workspace)
+            .map_err(|error| format!("Nothing changed: {error}"))?;
+        saved.project.name = name.clone();
+        saved.project.workspace = name.clone();
+        let failed = |error: io::Error| format!("Could not save {name}: {error}");
+        atomic_write(&saved.path, saved.workspace.to_toml().as_bytes()).map_err(failed)?;
+        let extras = self.project_path(&saved.path);
+        if saved.project == Project::for_setup(&name) {
+            // Nothing to keep, so no second file.
+            return match fs::remove_file(&extras) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => Err(failed(error)),
+                _ => Ok(()),
+            };
+        }
+        atomic_write(&extras, saved.project.to_toml().as_bytes()).map_err(failed)
     }
 
-    pub fn rename(&self, saved: &SavedSetup, name: &str) -> Result<SavedSetup, String> {
-        let mut workspace = saved.workspace.clone();
-        workspace.name = name.trim().to_owned();
-        self.save(&saved.path, &workspace)
-    }
-
+    /// Deletes the setup. Its note stays.
     pub fn delete(&self, saved: &SavedSetup) -> Result<(), String> {
         self.check_path(&saved.path)?;
         fs::remove_file(&saved.path)
-            .map_err(|error| format!("Could not delete {}: {error}", saved.workspace.name))
+            .map_err(|error| format!("Could not delete {}: {error}", saved.workspace.name))?;
+        let _ = fs::remove_file(self.project_path(&saved.path));
+        Ok(())
     }
 
     fn check_path(&self, path: &Path) -> Result<(), String> {
-        let valid = path.parent() == Some(self.root.as_path())
-            && path
-                .extension()
-                .is_some_and(|extension| extension == "toml");
-        valid.then_some(()).ok_or_else(|| {
+        let inside = path.parent() == Some(self.root.as_path());
+        let toml = path.extension().is_some_and(|ending| ending == "toml");
+        (inside && toml).then_some(()).ok_or_else(|| {
             format!(
                 "Refusing to change {} outside {}",
                 path.display(),
@@ -145,18 +167,87 @@ impl SetupStore {
             )
         })
     }
+
+    fn project_path(&self, setup: &Path) -> PathBuf {
+        let name = setup.file_name().unwrap_or_default();
+        self.root.join("Projects").join(name)
+    }
+
+    fn project(&self, setup: &Path, name: &str) -> Result<Project, String> {
+        let path = self.project_path(setup);
+        if !path.exists() {
+            return Ok(Project::for_setup(name));
+        }
+        let mut project = Project::from_toml(&read(&path)?)?;
+        // Control Centre can rename a setup without knowing of this file.
+        project.name = name.into();
+        project.workspace = name.into();
+        Ok(project)
+    }
+
+    /// Where a project's note is. `None` for a path that leaves the notes.
+    pub fn note_path(&self, project: &Project) -> Option<PathBuf> {
+        let note = Path::new(project.note.as_deref()?);
+        let plain = note
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)));
+        let markdown = note.extension().is_some_and(|ending| ending == "md");
+        (plain && markdown).then(|| self.notes.join(note))
+    }
+
+    fn left_off(&self, project: &Project) -> Option<LeftOff> {
+        let path = self.note_path(project)?;
+        let line = first_line(&read(&path).ok()?).to_owned();
+        let written = fs::metadata(&path).and_then(|data| data.modified()).ok();
+        (!line.is_empty()).then_some(LeftOff { line, written })
+    }
+
+    /// Makes `line` the first line of the project's note, and starts the note
+    /// if there is none. The rest of the note stays as it is.
+    pub fn leave_off(&self, saved: &mut SavedSetup, line: &str) -> Result<PathBuf, String> {
+        if self.note_path(&saved.project).is_none() {
+            let name = safe_name(&saved.workspace.name);
+            let free = (1..)
+                .map(|number| match number {
+                    1 => format!("Projects/{name}.md"),
+                    _ => format!("Projects/{name} {number}.md"),
+                })
+                .find(|note| !self.notes.join(note).exists());
+            saved.project.note = free;
+        }
+        let path = self
+            .note_path(&saved.project)
+            .ok_or("The note has no usable name.")?;
+        let failed = |error: String| format!("Could not write {}: {error}", path.display());
+        let old = if path.exists() {
+            read(&path).map_err(failed)?
+        } else {
+            String::new()
+        };
+        if first_line(&old) != line.trim() || !path.exists() {
+            let text = with_first_line(&old, line);
+            atomic_write(&path, text.as_bytes()).map_err(|error| failed(error.to_string()))?;
+        }
+        saved.left_off = self.left_off(&saved.project);
+        Ok(path)
+    }
 }
 
-fn read_setup(path: &Path) -> Result<Workspace, String> {
+fn file_name(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
+
+fn read(path: &Path) -> Result<String, String> {
     let size = fs::metadata(path).map_err(|error| error.to_string())?.len();
-    if size > MAX_SETUP_BYTES {
+    if size > MAX_BYTES {
         return Err("the file is larger than 1 MiB".to_owned());
     }
-    let text = fs::read_to_string(path).map_err(|error| error.to_string())?;
-    Workspace::from_toml(&text).map_err(|error| error.to_string())
+    fs::read_to_string(path).map_err(|error| error.to_string())
 }
 
-fn validate_with(
+/// Whether `candidate` can stand beside the other setups.
+fn check(
     setups: &[SavedSetup],
     replacing: Option<&Path>,
     candidate: &Workspace,
@@ -167,48 +258,67 @@ fn validate_with(
         .map(|saved| saved.workspace.clone())
         .collect();
     all.push(candidate.clone());
-    Workspace::validate_set(&all).map_err(|error| format!("Nothing changed: {error}"))
+    Workspace::validate_set(&all).map_err(|error| error.to_string())
 }
 
-fn available_path(root: &Path, name: &str) -> PathBuf {
-    let slug = slug(name);
-    (1..)
-        .map(|number| {
-            let suffix = if number > 1 {
-                format!("-{number}")
-            } else {
-                String::new()
-            };
-            root.join(format!("{slug}{suffix}.toml"))
-        })
-        .find(|path| !path.exists())
-        .unwrap_or_else(|| root.join("setup.toml"))
+/// The first line with words, without the marks of a heading.
+fn first_line(note: &str) -> &str {
+    note.trim_start_matches('\u{feff}')
+        .lines()
+        .map(|line| line.trim_start_matches('#').trim())
+        .find(|line| !line.is_empty())
+        .unwrap_or("")
 }
 
-fn slug(name: &str) -> String {
-    let mut slug = String::new();
-    let mut dash = false;
-    for character in name.trim().chars() {
-        if character.is_ascii_alphanumeric() || matches!(character, '-' | '_') {
-            if dash && !slug.is_empty() {
-                slug.push('-');
-            }
-            dash = false;
-            slug.extend(character.to_lowercase());
+fn with_first_line(note: &str, line: &str) -> String {
+    let line = line.replace(['\r', '\n'], " ");
+    let old = first_line(note);
+    if old.is_empty() {
+        return format!("{}\r\n", line.trim());
+    }
+    let start = note.find(old).unwrap_or(0);
+    format!(
+        "{}{}{}",
+        &note[..start],
+        line.trim(),
+        &note[start + old.len()..]
+    )
+}
+
+/// "today", "3 days ago".
+pub fn how_long_ago(since: Duration) -> String {
+    match since.as_secs() / 86_400 {
+        0 => "today".into(),
+        1 => "yesterday".into(),
+        days @ 2..=59 => format!("{days} days ago"),
+        days => format!("{} months ago", days / 30),
+    }
+}
+
+/// Sorts what was typed, one thing on each line, into web pages and paths.
+/// Explorer's "Copy as path" puts quotes around a path.
+pub fn sort_extras(text: &str) -> Result<(Vec<String>, Vec<String>), String> {
+    let (mut pages, mut paths) = (Vec::new(), Vec::new());
+    for line in text.lines() {
+        let line = line.trim().trim_matches('"').trim();
+        if line.is_empty() {
+            continue;
+        }
+        let drive = line.as_bytes().get(1) == Some(&b':');
+        if drive || line.starts_with(r"\\") {
+            paths.push(line.to_owned());
+        } else if workspaces_core::web_page(line) {
+            pages.push(line.to_owned());
+        } else if !line.contains(' ') && !line.contains("://") && line.contains('.') {
+            // example.com, as people type it.
+            pages.push(format!("https://{line}"));
         } else {
-            dash = true;
+            return Err(format!(
+                "\"{line}\" is not a web page, or a whole path such as D:\\Projects."
+            ));
         }
     }
-    let slug = slug
-        .trim_matches(['-', '_'])
-        .chars()
-        .take(48)
-        .collect::<String>();
-    if slug.is_empty() {
-        "setup".to_owned()
-    } else {
-        slug
-    }
+    Ok((pages, paths))
 }
 
 pub fn free_name(taken: impl Iterator<Item = String>) -> String {
@@ -219,191 +329,79 @@ pub fn free_name(taken: impl Iterator<Item = String>) -> String {
         .unwrap_or_else(|| "New setup".to_owned())
 }
 
-pub fn blank_workspace(name: &str, monitors: &[Monitor]) -> Result<Workspace, String> {
-    let workspace = Workspace {
-        name: name.to_owned(),
-        hotkey: None,
-        auto_apply: false,
-        monitors: monitors
-            .iter()
-            .enumerate()
-            .map(|(index, monitor)| workspaces_core::MonitorSlot {
-                id: format!("m{}", index + 1),
-                device_path: monitor.device_path.clone(),
-                last_work_area: Some(monitor.work_area),
-                layout: Layout::Grid {
-                    columns: 2,
-                    rows: 1,
-                    gap: 8,
-                },
-            })
-            .collect(),
-        rules: Vec::new(),
-    };
-    workspace
-        .validate()
-        .map_err(|error| format!("Could not create a setup: {error}"))?;
-    Ok(workspace)
+/// What is never moved: games and their launchers, and this app's own window.
+pub fn left_alone() -> DenyList {
+    let mut deny = DenyList::default();
+    if let Ok(own) = std::env::current_exe() {
+        let own = own.to_string_lossy().replace('/', "\\");
+        deny.path_parts.push(own.to_lowercase());
+    }
+    deny
 }
 
+/// The windows that are open now.
 pub fn capture_current(
     desktop: &dyn Desktop,
-    previous: &Workspace,
+    name: &str,
     deny: &DenyList,
 ) -> Result<Workspace, String> {
-    let layout = |monitor: &Monitor| {
-        previous
-            .monitors
-            .iter()
-            .find(|slot| slot.device_path.eq_ignore_ascii_case(&monitor.device_path))
-            .map(|slot| slot.layout.clone())
-            .unwrap_or(Layout::Grid {
-                columns: 2,
-                rows: 1,
-                gap: 8,
-            })
-    };
-    let mut captured = capture_workspace(desktop, &previous.name, &layout, deny)
-        .map_err(|error| format!("Could not save the current windows: {error}"))?;
-    if let Ok(current) = std::env::current_exe() {
-        let current = current.to_string_lossy().replace('/', "\\").to_lowercase();
-        captured
-            .rules
-            .retain(|rule| rule.exe.replace('/', "\\").to_lowercase() != current);
-    }
-    captured.hotkey = previous.hotkey.clone();
-    captured.auto_apply = previous.auto_apply;
-    captured
-        .validate()
-        .map_err(|error| format!("Could not save the current windows: {error}"))?;
-    Ok(captured)
+    capture_places(desktop, name, deny)
+        .map_err(|error| format!("Could not save your windows: {error}."))
 }
 
-pub fn apply_setup(
-    desktop: &mut dyn Desktop,
-    history: &mut History,
-    workspace: &Workspace,
-    deny: &DenyList,
-) -> Result<String, String> {
-    let report = apply(workspace, desktop, deny)
-        .map_err(|error| format!("Could not apply {}: {error}", workspace.name))?;
-    let message = report_text(&format!("Applied {}", workspace.name), &report);
-    history.push(report.undo);
-    Ok(message)
+/// One line about how opening went.
+pub fn opening_text(name: &str, opening: &Opening) -> String {
+    if let Some(reason) = &opening.paused {
+        return format!("{name} stopped: {reason}.");
+    }
+    let failed = opening
+        .steps
+        .iter()
+        .filter(|step| matches!(step.state, StepState::Failed(_)))
+        .count();
+    let mut text = match failed {
+        0 => format!("{name} is open."),
+        1 => format!("{name} is open, except for one thing."),
+        _ => format!("{name} is open, except for {failed} things."),
+    };
+    if opening.remapped > 0 {
+        text.push_str(" A screen is not connected, so its windows are on another one.");
+    }
+    match opening.minimised {
+        0 => {}
+        1 => text.push_str(" One other window was minimised."),
+        many => text.push_str(&format!(" {many} other windows were minimised.")),
+    }
+    text
 }
 
 pub fn undo_setup(desktop: &mut dyn Desktop, history: &mut History, deny: &DenyList) -> String {
-    match history.undo(desktop, deny) {
-        Err(paused) => format!("Could not undo: {}. Nothing moved.", paused.label()),
-        Ok(None) => "There is nothing to undo.".to_owned(),
-        Ok(Some(results)) => results_text("Undo", &results),
-    }
-}
-
-fn report_text(prefix: &str, report: &ApplyReport) -> String {
-    if let Some(paused) = &report.paused {
-        return format!("{}: {}. Nothing moved.", prefix, paused.label());
-    }
-    let mut lines = vec![results_text(prefix, &report.windows)];
-    for remap in &report.remaps {
-        lines.push(format!(
-            "Monitor {} was unavailable; {} used its place.",
-            remap.slot, remap.used
-        ));
-    }
-    if report.topology_changed {
-        lines.push(
-            "Monitors changed while applying. Review the results and apply again if needed."
-                .to_owned(),
-        );
-    }
-    if !report.undo.is_empty() {
-        lines.push("Undo is available.".to_owned());
-    }
-    lines.join("\n")
-}
-
-fn results_text(prefix: &str, results: &[WindowResult]) -> String {
-    if results.is_empty() {
-        return format!("{prefix}: no running windows matched. Nothing moved.");
-    }
-    let placed = results
-        .iter()
-        .filter(|result| matches!(result.outcome, Outcome::Placed { .. }))
-        .count();
-    let skipped = results
-        .iter()
-        .filter(|result| matches!(result.outcome, Outcome::Skipped(_)))
-        .count();
-    let failed = results.len() - placed - skipped;
-    let mut lines = vec![format!(
-        "{prefix}: {placed} placed, {skipped} skipped, {failed} failed."
-    )];
-    lines.extend(
-        results
-            .iter()
-            .filter(|result| !matches!(result.outcome, Outcome::Placed { .. }))
-            .map(outcome_text),
-    );
-    lines.join("\n")
-}
-
-fn outcome_text(result: &WindowResult) -> String {
-    let name = if !result.title.is_empty() {
-        result.title.clone()
-    } else if !result.exe.is_empty() {
-        result
-            .exe
-            .rsplit(['\\', '/'])
-            .next()
-            .unwrap_or(&result.exe)
-            .to_owned()
-    } else {
-        format!("Window {}", result.id.0)
+    let results = match history.undo(desktop, deny) {
+        Err(paused) => return format!("Nothing moved: {}.", paused.label()),
+        Ok(None) => return "There is nothing to undo.".to_owned(),
+        Ok(Some(results)) => results,
     };
-    match &result.outcome {
-        Outcome::Placed { .. } => format!("{name}: placed."),
-        Outcome::Elsewhere { wanted, actual } => format!(
-            "{name}: failed to reach its zone. Wanted {}; Windows left it at {}.",
-            rect_text(*wanted),
-            rect_text(*actual)
-        ),
-        Outcome::Skipped(reason) => format!("{name}: skipped ({}).", skip_text(reason)),
-        Outcome::Refused => format!("{name}: Windows refused the move (access denied)."),
-        Outcome::WindowClosed => format!("{name}: the window closed before it could be moved."),
-        Outcome::Failed(error) => format!("{name}: {error}"),
+    let back = |outcome: &Outcome| matches!(outcome, Outcome::Placed { .. });
+    let stuck: Vec<&str> = results
+        .iter()
+        .filter(|result| !back(&result.outcome) && result.outcome != Outcome::WindowClosed)
+        .map(|result| match result.title.as_str() {
+            "" => result.exe.rsplit(['\\', '/']).next().unwrap_or("a window"),
+            title => title,
+        })
+        .collect();
+    if stuck.is_empty() {
+        "Your windows are back where they were.".into()
+    } else {
+        format!("These windows did not move back: {}.", stuck.join(", "))
     }
-}
-
-fn skip_text(reason: &SkipReason) -> &'static str {
-    match reason {
-        SkipReason::DenyList => "on the game and anti-cheat safety list",
-        SkipReason::Fullscreen => "fullscreen",
-        SkipReason::Elevated => "elevated apps cannot be moved by a normal-user app",
-        SkipReason::NotResponding => "the app is not responding",
-    }
-}
-
-fn rect_text(rect: Rect) -> String {
-    format!(
-        "({}, {}) to ({}, {})",
-        rect.left, rect.top, rect.right, rect.bottom
-    )
-}
-
-fn temp_path(target: &Path) -> PathBuf {
-    let count = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let name = target
-        .file_name()
-        .map(|value| value.to_string_lossy())
-        .unwrap_or_else(|| "setup.toml".into());
-    target.with_file_name(format!(".{name}.{}.{count}.tmp", std::process::id()))
 }
 
 fn write_temp(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)?;
-    let temporary = temp_path(path);
+    fs::create_dir_all(path.parent().unwrap_or_else(|| Path::new(".")))?;
+    let count = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let name = format!(".{}.{}.{count}.tmp", file_name(path), std::process::id());
+    let temporary = path.with_file_name(name);
     let result = (|| {
         let mut file = OpenOptions::new()
             .write(true)
@@ -421,7 +419,8 @@ fn write_temp(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let temporary = write_temp(path, bytes)?;
-    let result = replace_file(&temporary, path);
+    // Replaces the old file on Windows as well.
+    let result = fs::rename(&temporary, path);
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }
@@ -433,45 +432,4 @@ fn atomic_create(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let result = fs::hard_link(&temporary, path);
     let _ = fs::remove_file(&temporary);
     result
-}
-
-#[cfg(not(windows))]
-fn replace_file(temporary: &Path, path: &Path) -> io::Result<()> {
-    fs::rename(temporary, path)
-}
-
-#[cfg(windows)]
-fn replace_file(temporary: &Path, path: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-
-    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
-    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn MoveFileExW(existing: *const u16, replacement: *const u16, flags: u32) -> i32;
-        fn GetLastError() -> u32;
-    }
-    let wide = |path: &Path| {
-        path.as_os_str()
-            .encode_wide()
-            .chain(Some(0))
-            .collect::<Vec<_>>()
-    };
-    let from = wide(temporary);
-    let to = wide(path);
-    let ok = unsafe {
-        MoveFileExW(
-            from.as_ptr(),
-            to.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    };
-    if ok != 0 {
-        Ok(())
-    } else {
-        Err(io::Error::other(format!(
-            "MoveFileExW failed with error {}",
-            unsafe { GetLastError() }
-        )))
-    }
 }

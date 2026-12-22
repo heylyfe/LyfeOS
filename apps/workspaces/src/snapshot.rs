@@ -166,7 +166,7 @@ pub fn capture(
         };
         ws.rules.push(Rule {
             exe: w.exe,
-            class: (!w.class.is_empty()).then_some(w.class),
+            class: lasting_class(&w.class).then_some(w.class),
             title: None,
             last_title: Some(w.title),
             app_id: w.app_id,
@@ -185,4 +185,11 @@ pub fn capture(
         }
     }
     Ok(ws)
+}
+
+/// Whether a window class says the same after the app starts again. WPF and
+/// Windows Forms put a new code in it every time.
+fn lasting_class(class: &str) -> bool {
+    let new_each_time = ["HwndWrapper[", "WindowsForms"];
+    !class.is_empty() && !new_each_time.iter().any(|start| class.starts_with(start))
 }

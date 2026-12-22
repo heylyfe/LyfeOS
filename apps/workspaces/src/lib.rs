@@ -49,7 +49,7 @@ pub use project::{
 };
 pub use rescue::{is_offscreen, rescue_offscreen, rescue_target, RescueReport};
 pub use safety::DenyList;
-pub use saved::{capture_places, default_folder, layout_map, setup_path, LayoutMap};
+pub use saved::{capture_places, default_folder, layout_map, safe_name, setup_path, LayoutMap};
 pub use smart::{smart_zone, snap_focused, Direction, WindowKind};
 pub use snapshot::{capture, History, SavedWindow, Snapshot};
 pub use topology::{resolve, Remap, Resolved};

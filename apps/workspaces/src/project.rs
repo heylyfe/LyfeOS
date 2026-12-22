@@ -155,6 +155,14 @@ impl Project {
             })
     }
 
+    pub fn from_toml(text: &str) -> Result<Self, String> {
+        toml::from_str(text).map_err(|error| error.to_string())
+    }
+
+    pub fn to_toml(&self) -> String {
+        toml::to_string_pretty(self).expect("a project is always valid TOML")
+    }
+
     /// Dry run for Automation and the switch button's tooltip: the layout
     /// plan plus every other step, in plain words. Moves nothing and calls
     /// no adapter.

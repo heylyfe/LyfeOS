@@ -37,6 +37,20 @@ pub fn setup_path(folder: &Path, name: &str) -> PathBuf {
     if let Some(path) = holding {
         return path;
     }
+    let safe = safe_name(name);
+    // The ending keeps reserved names such as CON and NUL usable.
+    let mut path = folder.join(format!("{safe} layout.toml"));
+    for number in 2.. {
+        if !path.exists() {
+            break;
+        }
+        path = folder.join(format!("{safe} layout {number}.toml"));
+    }
+    path
+}
+
+/// A setup's name without what Windows refuses in a file name.
+pub fn safe_name(name: &str) -> String {
     let safe: String = name
         .trim()
         .chars()
@@ -46,15 +60,7 @@ pub fn setup_path(folder: &Path, name: &str) -> PathBuf {
             _ => '_',
         })
         .collect();
-    // The ending keeps reserved names such as CON and NUL usable.
-    let mut path = folder.join(format!("{} layout.toml", safe.trim()));
-    for number in 2.. {
-        if !path.exists() {
-            break;
-        }
-        path = folder.join(format!("{} layout {number}.toml", safe.trim()));
-    }
-    path
+    safe.trim().into()
 }
 
 /// [`capture`] with a zone exactly where each window is now.
@@ -114,10 +120,12 @@ pub struct LayoutMap {
     pub screens: Vec<Rect>,
     /// Largest first, so small windows stay visible on top.
     pub windows: Vec<Rect>,
+    /// The saved app of each of `windows`, as its place in the layout's rules.
+    pub rules: Vec<usize>,
 }
 
 pub fn layout_map(layout: &Workspace) -> LayoutMap {
-    let (mut screens, mut windows) = (Vec::<Rect>::new(), Vec::<Rect>::new());
+    let (mut screens, mut windows) = (Vec::<Rect>::new(), Vec::<(Rect, usize)>::new());
     for monitor in &layout.monitors {
         // A hand-written layout may not say where its screen is.
         let area = monitor.last_work_area.unwrap_or_else(|| {
@@ -129,18 +137,20 @@ pub fn layout_map(layout: &Workspace) -> LayoutMap {
         let down = |part: f64| area.top + (part * f64::from(area.height())).round() as i32;
         for (index, zone) in monitor.layout.zones().iter().enumerate() {
             let used = |rule: &crate::Rule| rule.monitor == monitor.id && rule.zone == index;
-            if layout.rules.iter().any(used) {
-                windows.push(Rect::new(
+            if let Some(rule) = layout.rules.iter().position(used) {
+                let place = Rect::new(
                     across(zone.left),
                     down(zone.top),
                     across(zone.right),
                     down(zone.bottom),
-                ));
+                );
+                windows.push((place, rule));
             }
         }
     }
     let size = |rect: &Rect| i64::from(rect.width()) * i64::from(rect.height());
-    windows.sort_by_key(|window| std::cmp::Reverse(size(window)));
+    windows.sort_by_key(|(window, _)| std::cmp::Reverse(size(window)));
+    let (windows, rules) = windows.into_iter().unzip();
     let bounds = screens
         .iter()
         .copied()
@@ -157,5 +167,6 @@ pub fn layout_map(layout: &Workspace) -> LayoutMap {
         bounds,
         screens,
         windows,
+        rules,
     }
 }

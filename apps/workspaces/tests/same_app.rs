@@ -94,3 +94,21 @@ fn an_extra_window_stays_but_one_saved_place_takes_them_all() {
     apply(&saved, &mut one, &deny).unwrap();
     assert_eq!(frames(&one, &[1, 9]), [place(1), place(1)]);
 }
+
+#[test]
+fn a_class_that_changes_with_every_start_is_not_saved() {
+    let mut desktop = HeadlessDesktop::default();
+    desktop
+        .monitors
+        .push(Monitor::virtual_screen("one", 0, 1920, 1080, 96));
+    let classes = ["HwndWrapper[App.exe;;b1c2]", "Chrome_WidgetWin_1", ""];
+    for (id, class) in (1..).zip(classes) {
+        let exe = format!(r"C:\Apps\{id}.exe");
+        desktop.add(FakeWindow::new(id, &exe, Rect::new(0, 0, 900, 900)));
+        let window = desktop.windows.get_mut(&WindowId(id)).unwrap();
+        window.window.class = class.into();
+    }
+    let saved = capture_places(&desktop, "Coding", &DenyList::default()).unwrap();
+    let kept: Vec<_> = saved.rules.iter().map(|r| r.class.as_deref()).collect();
+    assert_eq!(kept, [None, Some("Chrome_WidgetWin_1"), None]);
+}
