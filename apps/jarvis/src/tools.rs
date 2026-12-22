@@ -17,6 +17,7 @@ use crate::{
         VaultSearchHit,
     },
     error::{CoreError, Result},
+    macros::{MacroPort, PlayMacroTool, UnavailableMacros},
     memory_tools::{MorningBriefTool, VaultForgetTool, VaultRememberTool, VaultTopicTool},
     security::{display_path, resolve_existing_path, resolve_new_path},
     tool::{
@@ -33,6 +34,7 @@ pub struct ToolAdapters {
     pub vault: Arc<dyn VaultPort>,
     pub daily: Arc<dyn DailyPort>,
     pub echo: Arc<dyn EchoPort>,
+    pub macros: Arc<dyn MacroPort>,
 }
 
 impl Default for ToolAdapters {
@@ -44,6 +46,7 @@ impl Default for ToolAdapters {
             vault: Arc::new(UnavailableVault),
             daily: Arc::new(UnavailableDaily),
             echo: Arc::new(UnavailableEcho),
+            macros: Arc::new(UnavailableMacros),
         }
     }
 }
@@ -61,6 +64,7 @@ impl ToolAdapters {
             vault: Arc::new(UnavailableVault),
             daily: Arc::new(UnavailableDaily),
             echo: Arc::new(UnavailableEcho),
+            macros: Arc::new(UnavailableMacros),
         }
     }
 
@@ -76,6 +80,11 @@ impl ToolAdapters {
 
     pub fn with_echo(mut self, echo: Arc<dyn EchoPort>) -> Self {
         self.echo = echo;
+        self
+    }
+
+    pub fn with_macros(mut self, macros: Arc<dyn MacroPort>) -> Self {
+        self.macros = macros;
         self
     }
 }
@@ -113,6 +122,9 @@ pub fn register_default_tools(registry: &mut ToolRegistry, adapters: &ToolAdapte
     }))?;
     registry.register(Box::new(StartEchoTool {
         port: Arc::clone(&adapters.echo),
+    }))?;
+    registry.register(Box::new(PlayMacroTool {
+        port: Arc::clone(&adapters.macros),
     }))?;
     Ok(())
 }

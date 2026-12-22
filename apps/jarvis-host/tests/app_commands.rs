@@ -60,6 +60,18 @@ fn final_transcription(adapter: &HostCoreAdapter, segment_id: u64, text: &str) -
 }
 
 #[test]
+fn a_macro_that_cannot_play_is_answered_aloud() {
+    let fixture = fixture();
+    let adapter = adapter(&fixture, &RecordingLauncher::default());
+    let CoreDirective::Speak(request) = final_transcription(&adapter, 1, "Play macro coffee.")
+    else {
+        panic!("expected a spoken reason");
+    };
+    assert!(request.text.contains("macros"), "{}", request.text);
+    assert_eq!(adapter.pending_confirmation_id().unwrap(), None);
+}
+
+#[test]
 fn spoken_app_command_launches_only_after_confirmation() {
     let fixture = fixture();
     let launcher = RecordingLauncher::default();

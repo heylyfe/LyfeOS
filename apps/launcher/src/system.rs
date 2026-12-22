@@ -8,6 +8,7 @@ use crate::Config;
 use daily_core::app::{Config as DailyConfig, Daily};
 use daily_core::clock::ClockNow;
 use jarvis_core::adapters::NativeLauncher;
+use jarvis_core::macros::LocalMacros;
 use jarvis_core::tools::ToolAdapters;
 use jarvis_core::{JarvisCore, PermissionPolicy};
 use notifications_core::settings::default_config;
@@ -105,10 +106,13 @@ fn build_jarvis(config: &Config) -> Result<JarvisCore, String> {
     }
     policy.set_write_enabled(config.jarvis_enable_write);
     policy.set_launch_enabled(config.jarvis_enable_launch);
-    let adapters = ToolAdapters {
+    let mut adapters = ToolAdapters {
         launcher: Arc::new(NativeLauncher),
         ..ToolAdapters::default()
     };
+    if let Some(macros) = LocalMacros::for_user() {
+        adapters.macros = Arc::new(macros);
+    }
     JarvisCore::builder()
         .with_policy(policy)
         .with_adapters(adapters)
