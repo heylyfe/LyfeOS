@@ -1,4 +1,4 @@
-use crate::{Change, Extra, EXTRAS, IMPORT_STEPS, POLICY_KEY};
+use crate::{Change, Extra, EXTRAS, POLICY_KEY, STEPS};
 use design_tokens::ui::win32::panel::{self, Event, Panel, Spec, View};
 use design_tokens::ui::win32::{wide, IconKind};
 use std::os::windows::process::CommandExt;
@@ -24,23 +24,23 @@ static SPEC: Spec = Spec {
     class: "LyfeOS.BrowserSetup.Window",
     title: "Browser setup",
     icon: IconKind::Browser,
-    size: (680, 440),
-    intro: "Brave without the crypto, the VPN and the other extras.",
+    size: (680, 500),
+    intro: "Brave without the crypto and the VPN, and a bit lighter.",
     fields: &[],
     list: "Brave",
     buttons: &[
-        "Switch extras off",
+        "Clean up Brave",
         "Change selected",
         "Put all back",
-        IMPORT,
+        FINISH_LABEL,
     ],
     single: true,
 };
 const MAIN: usize = 0;
 const CHANGE: usize = 1;
 const PUT_BACK: usize = 2;
-const STEPS: usize = 3;
-const IMPORT: &str = "Import my stuff";
+const FINISH: usize = 3;
+const FINISH_LABEL: &str = "Finish in Brave";
 const DOWNLOAD_PAGE: &str = "https://brave.com/download/";
 const WINGET: &[&str] = &[
     "install",
@@ -95,16 +95,16 @@ fn policy(name: &str) -> Option<u32> {
 pub fn apply(change: &Change) -> Result<(), String> {
     let key = wide(POLICY_KEY);
     let mut result = Ok(());
-    for (name, off) in change.extras().flat_map(|extra| extra.off) {
+    for (name, value) in change.extras().flat_map(|extra| extra.policies) {
         let name = wide(name);
         let code = unsafe {
-            if change.off {
+            if change.set {
                 RegSetKeyValueW(
                     HKEY_LOCAL_MACHINE,
                     key.as_ptr(),
                     name.as_ptr(),
                     REG_DWORD,
-                    (&raw const *off).cast(),
+                    (&raw const *value).cast(),
                     size_of::<u32>() as u32,
                 )
             } else {
@@ -112,7 +112,7 @@ pub fn apply(change: &Change) -> Result<(), String> {
             }
         };
         // Already gone is what putting back asks for.
-        if code != ERROR_SUCCESS && (change.off || code != ERROR_FILE_NOT_FOUND) {
+        if code != ERROR_SUCCESS && (change.set || code != ERROR_FILE_NOT_FOUND) {
             result = Err(format!("Windows error {code}"));
         }
     }
@@ -184,10 +184,10 @@ impl Panel for Window {
             Event::Button(PUT_BACK) => self.change(view, Change::new(false, EXTRAS)),
             Event::Button(CHANGE) => match view.selected() {
                 Some(row) => self.change_row(view, row),
-                None => view.say("Pick an extra in the list first."),
+                None => view.say("Pick a line in the list first."),
             },
             Event::Open(row) => self.change_row(view, row),
-            Event::Button(STEPS) => self.import(view),
+            Event::Button(FINISH) => self.finish(view),
             Event::Wake => self.installed(view),
             _ => {}
         }
@@ -197,9 +197,15 @@ impl Panel for Window {
 impl Window {
     fn show(&self, view: &View) {
         if self.steps {
-            view.set_rows(IMPORT_STEPS.iter().map(|step| (*step, "")));
+            view.set_rows(STEPS.iter().map(|step| (*step, "")));
         } else {
-            let state = |extra: &Extra| if extra.is_off(policy) { "Off" } else { "On" };
+            let state = |extra: &Extra| {
+                if extra.is_set(policy) {
+                    extra.states.0
+                } else {
+                    extra.states.1
+                }
+            };
             view.set_rows(EXTRAS.iter().map(|extra| (extra.name, state(extra))));
         }
         let idle = self.installing.is_none();
@@ -212,45 +218,64 @@ impl Window {
                 "Install Brave"
             },
         );
-        view.set_button(STEPS, if self.steps { "Show extras" } else { IMPORT });
+        view.set_button(
+            FINISH,
+            if self.steps {
+                "Show extras"
+            } else {
+                FINISH_LABEL
+            },
+        );
         view.enable(MAIN, idle && !(there && self.steps));
         view.enable(CHANGE, !self.steps);
         view.enable(PUT_BACK, !self.steps);
-        view.enable(STEPS, there);
+        view.enable(FINISH, there);
     }
 
     fn change_row(&mut self, view: &View, row: usize) {
         if let Some(extra) = EXTRAS.get(row).filter(|_| !self.steps) {
-            self.change(view, Change::new(!extra.is_off(policy), [extra]));
+            self.change(view, Change::new(!extra.is_set(policy), [extra]));
             view.select(row);
         }
     }
 
     fn change(&mut self, view: &View, change: Change) {
         if change.extras().all(|extra| {
-            if change.off {
-                extra.is_off(policy)
+            if change.set {
+                extra.is_set(policy)
             } else {
-                extra.off.iter().all(|(name, _)| policy(name).is_none())
+                extra
+                    .policies
+                    .iter()
+                    .all(|(name, _)| policy(name).is_none())
             }
         }) {
-            view.say(if change.off {
-                "These extras are already off."
+            view.say(if change.set {
+                "This is already done."
             } else {
                 "Nothing to put back."
             });
             return;
         }
-        let names: Vec<_> = change.extras().map(|extra| extra.name).collect();
-        let (title, note) = if change.off {
+        let names: Vec<_> = change
+            .extras()
+            .map(|extra| {
+                if change.set {
+                    format!("{}: {}", extra.name, extra.states.0)
+                } else {
+                    extra.name.to_string()
+                }
+            })
+            .collect();
+        let (title, note) = if change.set {
             (
-                "Switch off in Brave?",
+                "Change this in Brave?",
                 "Brave's menu will then say \"Managed by your organization\". That is only this setting. You can put everything back here at any time.",
             )
         } else {
             (
                 "Go back to Brave's own settings?",
-                "This removes what this window switched off.",
+                "This removes what this window changed.",
             )
         };
         let question = format!(
@@ -263,7 +288,7 @@ impl Window {
         let result = apply_as_administrator(&change);
         self.show(view);
         view.say(&match result {
-            Ok(true) if change.off => "Off. Close Brave and open it again to see it.".into(),
+            Ok(true) if change.set => "Done. Close Brave and open it again to see it.".into(),
             Ok(true) => "Put back. Close Brave and open it again to see it.".into(),
             Ok(false) => "Nothing changed.".into(),
             Err(error) => format!("Could not change every setting: {error}."),
@@ -304,7 +329,7 @@ impl Window {
         self.show(view);
         // Whether Brave is there now says more than the exit code.
         if brave().is_some() {
-            view.say("Brave is installed. Next: switch the extras off.");
+            view.say("Brave is installed. Next: press Clean up Brave.");
         } else if started {
             view.say("Brave is not installed. Press Install Brave to try again.");
         } else {
@@ -313,7 +338,7 @@ impl Window {
         }
     }
 
-    fn import(&mut self, view: &View) {
+    fn finish(&mut self, view: &View) {
         self.steps = !self.steps;
         self.show(view);
         if !self.steps {
@@ -322,9 +347,9 @@ impl Window {
         }
         let opened = brave().is_some_and(|path| Command::new(path).spawn().is_ok());
         view.say(if opened {
-            "Brave is opening. Follow the four steps above."
+            "Brave is opening. Follow the steps above."
         } else {
-            "Open Brave, then follow the four steps above."
+            "Open Brave, then follow the steps above."
         });
     }
 }
