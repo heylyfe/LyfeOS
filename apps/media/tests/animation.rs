@@ -162,3 +162,25 @@ fn a_video_section_jumps_back_and_frames_step_while_paused() {
         PlaybackStatus::Paused
     );
 }
+
+#[test]
+fn a_section_that_reaches_the_end_of_the_file_still_repeats() {
+    let folder = TestFolder::new();
+    let mut session = MediaSession::new(FakeBackend::default());
+    session
+        .open(&folder.write("song.mp3", b"x"), 100.0, 100.0)
+        .expect("open");
+    session.backend_mut().snapshot.position = Duration::from_secs(60);
+    session.toggle_section().expect("start");
+    session.backend_mut().snapshot.position = Duration::from_secs(120);
+    session.toggle_section().expect("end");
+    session.backend_mut().snapshot.status = PlaybackStatus::Ended;
+    session
+        .refresh_playback()
+        .expect("the slower timer came first");
+    assert!(session.frame_due().is_some());
+    session.frame_tick().expect("tick");
+    let playing = &session.backend().snapshot;
+    assert_eq!(playing.status, PlaybackStatus::Playing);
+    assert_eq!(playing.position, Duration::from_secs(60));
+}

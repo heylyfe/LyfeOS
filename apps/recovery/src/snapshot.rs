@@ -163,11 +163,18 @@ pub fn restore(
             fs::rename(new(place), &place.path)
         })
     });
+    let mut swapped = swapped;
     if swapped.is_err() {
+        // One that cannot go back must not keep the others from going back.
         for place in moved {
             let _ = remove(&place.path);
-            if old(place).exists() {
-                fs::rename(old(place), &place.path)?;
+            let back = old(place);
+            if back.exists() && fs::rename(&back, &place.path).is_err() {
+                swapped = Err(io::Error::other(format!(
+                    "{} could not go back, it is now {}",
+                    place.path.display(),
+                    back.display()
+                )));
             }
         }
     }
