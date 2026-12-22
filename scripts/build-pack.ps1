@@ -39,6 +39,7 @@ $apps = @(
     @("helper", "apps/helper", "helper"),
     @("launcher", "apps/launcher", "launcher"),
     @("media", "apps/media", "media"),
+    @("network", "apps/network", "network"),
     @("notepad", "apps/notepad", "notepad"),
     @("notes", "apps/notes", "notes"),
     @("screenshot", "apps/screenshot", "screenshot"),
