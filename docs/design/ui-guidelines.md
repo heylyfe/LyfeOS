@@ -74,7 +74,7 @@ action. Do not import illustrations or icon libraries.
 ### ASCII picture
 
 `design_tokens::ui::art` has one set of four, each showing what its app does: a letter in an
-envelope (Mail), a framed Mount Fuji (Preview), a record player (Media) and a cat in an empty box
+envelope (Mail), a framed Mount Fuji (Preview), a record player (Media) and a beckoning cat
 (Launcher, nothing found). Windows apps draw one with `win32::draw_art` and move it with
 `win32::ArtPlayer`.
 
@@ -82,9 +82,9 @@ envelope (Mail), a framed Mount Fuji (Preview), a record player (Media) and a ca
 - It gets its own area next to the words, never under them. `Art::layout` leaves it out when that
   area is too small (so Clipboard has none).
 - Muted text colour with one rose part; plain text colour in high contrast.
-- The movement plays once, for two seconds at most, when the window comes to the front or becomes
-  empty. Then the picture is still and its timer is gone. With Windows' animation effects off it
-  never moves.
+- The movement loops, 8 steps a second at most, with a pause at rest (the record just turns). It
+  runs only while the window is in front: after that it ends its turn, then the picture is still and
+  its timer is gone. With Windows' animation effects off it never moves.
 
 How they are made: `crates/design-tokens/art/README.md`.
 

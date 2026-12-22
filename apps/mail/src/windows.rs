@@ -777,6 +777,7 @@ impl State {
             redraw(*hwnd);
         }
         if shown == self.shown && last_row == self.last_row {
+            self.play_art();
             return;
         }
         let names: Vec<String> = shown
@@ -797,6 +798,7 @@ impl State {
                 shown.iter().position(same)
             });
         (self.shown, self.last_row) = (shown, last_row);
+        self.play_art();
         fill(self.list, &names);
         if let Some(at) = chosen {
             unsafe {

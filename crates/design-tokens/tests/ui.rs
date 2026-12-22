@@ -505,7 +505,7 @@ fn ascii_art_fits_its_space_or_stays_out() {
     for art in [ENVELOPE, PICTURE, RECORD, CAT] {
         let rest = art.layers(None);
         assert_eq!(art.layers(Some(art.steps() - 1)), rest);
-        assert_eq!(art.layers(Some(art.steps())), rest);
+        assert_eq!(art.layers(Some(art.steps())), art.layers(Some(0)));
         for step in 0..art.steps() {
             let (ink, rose) = art.layers(Some(step));
             assert!(ink.is_ascii() && rose.is_ascii());

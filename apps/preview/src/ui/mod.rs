@@ -52,20 +52,20 @@ pub struct PreviewApp {
     art_start: Option<f64>,
 }
 
-/// The movement plays once when the window gets the focus, then rests.
+/// The loop goes on while the window has the focus, then ends its turn and rests.
 fn art_step(ui: &egui::Ui, art: &Art, start: &mut Option<f64>) -> Option<usize> {
-    let (now, focused) = ui.input(|input| {
-        let focus = |event: &egui::Event| matches!(event, egui::Event::WindowFocused(true));
-        (input.time, input.events.iter().any(focus))
-    });
-    if (start.is_none() || focused) && !motion::reduced_motion() {
+    let (now, focused) = ui.input(|input| (input.time, input.focused));
+    let play = focused && !motion::reduced_motion();
+    if start.is_none() && play {
         *start = Some(now);
     }
     let step = ((now - (*start)?) * 1000.0 / f64::from(STEP_MS)) as usize;
-    if step < art.steps() {
-        let wait = std::time::Duration::from_millis(STEP_MS.into());
-        ui.ctx().request_repaint_after(wait);
+    if step >= art.steps() && !play {
+        *start = None;
+        return None;
     }
+    let wait = std::time::Duration::from_millis(STEP_MS.into());
+    ui.ctx().request_repaint_after(wait);
     Some(step)
 }
 

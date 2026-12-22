@@ -11,7 +11,8 @@ use crate::{Rgb, TokenSet};
 pub struct Art {
     ink: &'static str,
     rose: &'static str,
-    /// The frames in playing order. The last one is the picture at rest.
+    /// One turn of the loop. The last frame is the picture at rest, and the
+    /// first follows on from it.
     order: &'static [usize],
 }
 
@@ -28,14 +29,32 @@ macro_rules! art {
     };
 }
 
-/// Mail: a stamped letter slides out of its envelope.
-pub const ENVELOPE: Art = art!("envelope", [0, 0, 1, 2, 3, 4]);
-/// Preview: the sun comes up in a framed picture of Mount Fuji.
-pub const PICTURE: Art = art!("picture", [0, 0, 1, 1, 2, 2, 3, 3, 4]);
+/// Mail: a stamped letter slides into its envelope and out again.
+pub const ENVELOPE: Art = art!(
+    "envelope",
+    [
+        8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 7, 6, 5, 4, 3, 2, 1, 0, 0, 0, 0, 1, 2, 3, 4, 5,
+        6, 7, 8
+    ]
+);
+/// Preview: the sun sets behind a framed Mount Fuji and comes up again.
+pub const PICTURE: Art = art!(
+    "picture",
+    [
+        9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 8, 8, 7, 7, 6, 6, 5, 5, 4, 4, 3, 3, 2, 2, 1, 1, 0,
+        0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9
+    ]
+);
 /// Media: a record turns.
-pub const RECORD: Art = art!("record", [0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5, 0]);
-/// Launcher, nothing found: a cat looks out of the empty box and blinks.
-pub const CAT: Art = art!("cat", [0, 0, 0, 1, 2, 2, 2, 2, 2, 3, 2, 2, 2, 3, 2]);
+pub const RECORD: Art = art!("record", [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0]);
+/// Launcher, nothing found: a beckoning cat waves twice, then blinks.
+pub const CAT: Art = art!(
+    "cat",
+    [
+        0, 0, 0, 1, 2, 3, 4, 4, 3, 2, 1, 0, 0, 1, 2, 3, 4, 4, 3, 2, 1, 0, 0, 0, 0, 0, 0, 5, 0, 0,
+        0, 0
+    ]
+);
 
 /// Row heights at 96 DPI: smaller is mush, larger is a poster.
 const LINE: std::ops::RangeInclusive<i32> = 8..=12;
@@ -55,14 +74,15 @@ impl Art {
         (columns as i32, self.layers(None).0.lines().count() as i32)
     }
 
-    /// Ink and rose at a step of the movement; at rest for `None` and past the end.
+    /// Ink and rose at a step of the loop; at rest for `None`.
     pub fn layers(&self, step: Option<usize>) -> (&'static str, &'static str) {
         let last = self.order[self.order.len() - 1];
-        let frame = step.and_then(|step| self.order.get(step)).copied();
+        let frame = step.map(|step| self.order[step % self.order.len()]);
         let part = |layer: &'static str| layer.split("~\n").nth(frame.unwrap_or(last));
         (part(self.ink).unwrap_or(""), part(self.rose).unwrap_or(""))
     }
 
+    /// The steps in one turn of the loop.
     pub fn steps(&self) -> usize {
         self.order.len()
     }

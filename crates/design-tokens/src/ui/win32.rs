@@ -614,7 +614,7 @@ impl ArtPlayer {
         self.step
     }
 
-    /// Starts the movement, unless it is already playing.
+    /// Starts the loop, unless it is already playing.
     pub fn play(&mut self, hwnd: foundation::HWND) {
         if self.step.is_none() && !super::motion::reduced_motion() {
             let timer = unsafe { ui::SetTimer(hwnd, Self::TIMER, STEP_MS, None) };
@@ -622,7 +622,9 @@ impl ArtPlayer {
         }
     }
 
-    /// One `WM_TIMER`. Without an `area` the picture is gone, so it stops.
+    /// One `WM_TIMER`. The loop goes on while `hwnd` is the window in front;
+    /// after that it ends its turn and rests. Without an `area` the picture is
+    /// gone, so it stops at once.
     pub fn tick(
         &mut self,
         hwnd: foundation::HWND,
@@ -632,13 +634,17 @@ impl ArtPlayer {
         behind: Rgb,
         dpi: u32,
     ) {
-        let next = self.step.map_or(0, |step| step + 1);
-        self.step = (area.is_some() && next < art.steps()).then_some(next);
+        let before = art.layers(self.step);
+        let next = self.step.map_or(0, |step| (step + 1) % art.steps());
+        let again = next > 0
+            || unsafe { ui::GetForegroundWindow() } == hwnd && !super::motion::reduced_motion();
+        self.step = (area.is_some() && again).then_some(next);
         unsafe {
             if self.step.is_none() {
                 ui::KillTimer(hwnd, Self::TIMER);
             }
-            if let Some(area) = area {
+            let changed = art.layers(self.step) != before;
+            if let Some(area) = area.filter(|_| changed) {
                 let hdc = gdi::GetDC(hwnd);
                 draw_art(hdc, area, art, self.step, theme, behind, dpi);
                 gdi::ReleaseDC(hwnd, hdc);
