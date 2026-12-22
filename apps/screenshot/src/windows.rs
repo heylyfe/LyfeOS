@@ -859,7 +859,7 @@ fn create_host_window() -> std::io::Result<HWND> {
             lpfnWndProc: Some(host_wndproc),
             hInstance: instance,
             hIcon: icon::handle(),
-            hIconSm: icon::handle(),
+            hIconSm: icon::small_handle(),
             lpszClassName: class.as_ptr(),
             ..zeroed()
         };

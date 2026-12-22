@@ -6,7 +6,6 @@ mod config;
 mod feedback;
 mod geometry;
 mod history;
-mod icon;
 mod image;
 mod ocr;
 mod pin;
@@ -50,7 +49,6 @@ pub use history::{
     CaptureHistory, HistoryEntry, HistoryError, CAPTURE_HISTORY_LIMIT,
     CAPTURE_HISTORY_MEMORY_BUDGET, CAPTURE_THUMBNAIL_SIZE,
 };
-pub use icon::{icon_frame, ICON_SIZE};
 pub use image::{
     build_dib, decode_dib, decode_png, encode_png_rgba, ClipboardPayload, Frame, ImageError,
     MAX_FRAME_BYTES, MAX_PAYLOAD_BYTES,
