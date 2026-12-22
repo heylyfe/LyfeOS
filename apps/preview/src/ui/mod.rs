@@ -446,7 +446,7 @@ impl PreviewApp {
         });
         for action in actions {
             match action {
-                KeyAction::Close if self.finding => self.close_find(ctx),
+                KeyAction::Close if self.finding && self.has_text() => self.close_find(ctx),
                 KeyAction::Close => {
                     let generation = self.active_generation();
                     self.close(ctx, generation, true);
@@ -547,6 +547,12 @@ impl PreviewApp {
         }
     }
 
+    /// Without text there is no find bar to close or fill in.
+    fn has_text(&self) -> bool {
+        let texts = self.preview.as_ref().map(UiPreview::texts);
+        !texts.unwrap_or_default().is_empty()
+    }
+
     fn close_find(&mut self, ctx: &egui::Context) {
         self.finding = false;
         self.find.matches.clear();
@@ -636,10 +642,7 @@ impl PreviewApp {
         let can_navigate = self.current_file.is_some() && !pending && !self.alone;
         let can_handoff = self.current_file.is_some() && !pending && !loading;
         let mut view_actions = Vec::new();
-        let has_text = self.preview.as_ref().is_some_and(|preview| {
-            let texts = preview.texts();
-            !texts.is_empty()
-        });
+        let has_text = self.has_text();
         let mut copy = false;
         let mut research = false;
         let mut find_page = None;
@@ -1431,6 +1434,15 @@ mod tests {
         assert!(shown.contains("This PDF has no selectable text. It may be a scanned document."));
         assert!(!shown.contains("Copy all text"));
         assert!(app.page_text().is_empty());
+    }
+
+    #[test]
+    fn escape_closes_at_once_when_there_is_nothing_to_find_in() {
+        let (mut app, _incoming, outgoing) = app();
+        let ctx = egui::Context::default();
+        app.finding = true;
+        key(&ctx, Key::Escape, &mut app);
+        assert!(outgoing.try_recv().is_ok());
     }
 
     #[test]

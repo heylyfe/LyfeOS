@@ -4,12 +4,13 @@ use std::rc::Rc;
 
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL, E_NOINTERFACE, S_OK};
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
     DEVICE_STATE, DEVICE_STATE_ACTIVE, DEVICE_STATE_DISABLED, DEVICE_STATE_NOTPRESENT,
     DEVICE_STATE_UNPLUGGED, DEVICE_STATEMASK_ALL, EDataFlow, ERole, IAudioSessionControl,
     IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator,
     IMMNotificationClient, IMMNotificationClient_Impl, ISimpleAudioVolume, MMDeviceEnumerator,
-    eConsole, eRender,
+    eCapture, eCommunications, eConsole, eRender,
 };
 use windows::Win32::System::Com::StructuredStorage::{
     PROPVARIANT, PropVariantClear, PropVariantToStringAlloc,
@@ -188,6 +189,89 @@ impl WindowsAudioBackend {
         }
 
         Err(AudioError::SessionNotFound(application_id.clone()))
+    }
+}
+
+/// Which device a main level belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MainDevice {
+    Output,
+    Microphone,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MainLevel {
+    pub volume: Volume,
+    pub muted: bool,
+}
+
+/// The level Windows shows in its own volume control.
+impl WindowsAudioBackend {
+    /// `None` when no such device is connected. The microphone counts as muted
+    /// only when every default one is, so it never looks muted while one is live.
+    pub fn main_level(&self, device: MainDevice) -> AudioResult<Option<MainLevel>> {
+        let mut level: Option<MainLevel> = None;
+        for endpoint in self.main_endpoints(device)? {
+            let volume = unsafe { endpoint.GetMasterVolumeLevelScalar() }
+                .map_err(|error| map_error("reading the main volume", error))?;
+            let muted = unsafe { endpoint.GetMute() }
+                .map_err(|error| map_error("reading the main mute", error))?
+                .as_bool();
+            let volume = Volume::new(volume.clamp(0.0, 1.0))
+                .map_err(|error| AudioError::Backend(error.to_string()))?;
+            level = Some(match level {
+                Some(first) => MainLevel {
+                    muted: first.muted && muted,
+                    ..first
+                },
+                None => MainLevel { volume, muted },
+            });
+        }
+        Ok(level)
+    }
+
+    pub fn set_main_volume(&self, device: MainDevice, volume: Volume) -> AudioResult<()> {
+        for endpoint in self.main_endpoints(device)? {
+            unsafe { endpoint.SetMasterVolumeLevelScalar(volume.get(), ptr::null()) }
+                .map_err(|error| map_error("setting the main volume", error))?;
+        }
+        Ok(())
+    }
+
+    pub fn set_main_mute(&self, device: MainDevice, muted: bool) -> AudioResult<()> {
+        for endpoint in self.main_endpoints(device)? {
+            unsafe { endpoint.SetMute(muted, ptr::null()) }
+                .map_err(|error| map_error("setting the main mute", error))?;
+        }
+        Ok(())
+    }
+
+    /// The default output, or the default microphones: calls can use another
+    /// one than the rest of Windows.
+    fn main_endpoints(&self, device: MainDevice) -> AudioResult<Vec<IAudioEndpointVolume>> {
+        let (flow, roles): (_, &[ERole]) = match device {
+            MainDevice::Output => (eRender, &[eConsole]),
+            MainDevice::Microphone => (eCapture, &[eConsole, eCommunications]),
+        };
+        let mut endpoints = Vec::new();
+        for role in roles {
+            let device = match unsafe { self.inner.enumerator.GetDefaultAudioEndpoint(flow, *role) }
+            {
+                Ok(device) => device,
+                Err(error)
+                    if error.code() == HRESULT_NOT_FOUND
+                        || error.code() == HRESULT_DEVICE_NOT_CONNECTED =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(map_error("reading a default audio device", error)),
+            };
+            endpoints.push(
+                unsafe { device.Activate(CLSCTX_ALL, None) }
+                    .map_err(|error| map_error("activating IAudioEndpointVolume", error))?,
+            );
+        }
+        Ok(endpoints)
     }
 }
 

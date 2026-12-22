@@ -28,12 +28,17 @@ fn main() -> ExitCode {
 /// Anything that is not a command is an event to add: `dentist Tuesday 3pm`.
 fn interpret(line: &str) -> Result<Command, String> {
     let line = line.trim();
-    let first = line.split_whitespace().next().unwrap_or_default();
-    if line.is_empty()
-        || ["calendar", "event", "help", "tick"]
-            .iter()
-            .any(|name| first.eq_ignore_ascii_case(name))
-    {
+    let mut words = line.split_whitespace();
+    let first = words.next().unwrap_or_default().to_ascii_lowercase();
+    let second = words.next().unwrap_or_default();
+    let is_command = match first.as_str() {
+        "" => true,
+        "help" | "tick" => second.is_empty(),
+        "event" => ["", "add", "new", "repeat", "reminder"].contains(&second),
+        "calendar" => ["", "today", "week", "month", "import", "export"].contains(&second),
+        _ => false,
+    };
+    if is_command {
         return parse_command(line).map_err(|error| error.to_string());
     }
     Ok(Command::EventNew {
@@ -123,4 +128,29 @@ fn launch() -> Result<(), String> {
     print_help();
     println!("The Calendar window is Windows-only; commands and fake-backed tests work on this platform.");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_event_may_start_with_the_name_of_a_command() {
+        for line in [
+            "event planning Friday",
+            "Help Sam move Friday",
+            "dentist 3pm",
+        ] {
+            assert!(
+                matches!(interpret(line), Ok(Command::EventNew { text }) if text == line),
+                "{line}"
+            );
+        }
+        assert!(matches!(
+            interpret("calendar today"),
+            Ok(Command::CalendarToday)
+        ));
+        assert!(matches!(interpret("help"), Ok(Command::Help)));
+        assert!(interpret("event add nonsense").is_err());
+    }
 }

@@ -277,10 +277,12 @@ impl Vault {
         self.index = VaultIndex::new();
         let files = self.scan_markdown_files()?;
         for rel in &files {
-            self.reindex_note(rel)?;
+            // One unreadable note must not keep the vault closed. It is tried
+            // again with the next check for outside changes.
+            let _ = self.reindex_note(rel);
         }
         self.save_cache()?;
-        Ok(files.len())
+        Ok(self.index.notes.len())
     }
 
     /// Re-parse one note from disk into the index.

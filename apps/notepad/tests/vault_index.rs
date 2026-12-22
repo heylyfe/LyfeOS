@@ -365,3 +365,16 @@ fn hidden_files_are_not_indexed() {
     assert_eq!(vault.notes().len(), 1);
     assert!(vault.note("Visible.md").is_some());
 }
+
+#[test]
+fn a_note_that_is_not_text_does_not_keep_the_vault_closed() {
+    let fs = Arc::new(FakeFs::new());
+    fs.put_file_direct(Path::new("/v/Good.md"), b"# Good\n");
+    fs.put_file_direct(Path::new("/v/Old.md"), b"caf\xe9");
+    let mut vault = test_vault(&fs, "/v", "/cache");
+    assert_eq!(vault.notes().len(), 1);
+    assert_eq!(vault.poll_external_changes().unwrap(), []);
+    fs.put_file_direct(Path::new("/v/Old.md"), "café".as_bytes());
+    assert_eq!(vault.poll_external_changes().unwrap().len(), 1);
+    assert_eq!(vault.notes().len(), 2);
+}

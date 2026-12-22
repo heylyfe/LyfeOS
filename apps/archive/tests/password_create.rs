@@ -188,3 +188,17 @@ fn cli_asks_for_the_password_and_creates_zips() {
     assert!(status.success());
     assert_eq!(list_archive(&made, &with_password(None)).unwrap().len(), 3);
 }
+
+#[test]
+fn errors_name_the_file_that_is_in_the_way() {
+    let dir = tempfile::tempdir().unwrap();
+    let note = dir.path().join("note.txt");
+    fs::write(&note, "hi").unwrap();
+    let zip = dir.path().join("x.zip");
+    fs::write(dir.path().join("x.zip.part"), "left by a crash").unwrap();
+    let error = create_zip(&zip, &[note], false, &mut Quiet).unwrap_err();
+    assert!(error.to_string().contains("x.zip.part"), "{error}");
+    let gone = dir.path().join("gone.txt");
+    let error = create_zip(&zip, &[gone], false, &mut Quiet).unwrap_err();
+    assert!(error.to_string().contains("gone.txt"), "{error}");
+}

@@ -23,4 +23,4 @@ pub use preset::{ApplicationPreset, PresetApplyEntry, PresetApplyReport};
 pub use switching::{OutputFavorites, SwitchDirection};
 
 #[cfg(windows)]
-pub use windows::WindowsAudioBackend;
+pub use windows::{MainDevice, MainLevel, WindowsAudioBackend};

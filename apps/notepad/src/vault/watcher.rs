@@ -33,8 +33,10 @@ impl Vault {
             let meta = self.fs.meta(&abs)?;
             match self.index.notes.get(rel) {
                 None => {
-                    self.reindex_note(rel)?;
-                    changes.push(ExternalChange::Added(rel.clone()));
+                    // A note that is not text stays out of the index.
+                    if self.reindex_note(rel).is_ok() {
+                        changes.push(ExternalChange::Added(rel.clone()));
+                    }
                 }
                 Some(known)
                     if known.len_bytes != meta.len_bytes

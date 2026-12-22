@@ -399,8 +399,11 @@ impl<B: MediaBackend> MediaSession<B> {
                 Some(animation.delay())
             }
             Some(LoadedMedia::Playback(snapshot))
-                if snapshot.status == PlaybackStatus::Playing
-                    && matches!(self.section, Section::Loop(..)) =>
+                // Ended too: the section may reach the end of the file.
+                if matches!(
+                    snapshot.status,
+                    PlaybackStatus::Playing | PlaybackStatus::Ended
+                ) && matches!(self.section, Section::Loop(..)) =>
             {
                 Some(SECTION_CHECK)
             }

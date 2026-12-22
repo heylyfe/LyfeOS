@@ -1,7 +1,7 @@
 //! Zip creation: deflate, folders kept, links skipped.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -36,7 +36,9 @@ pub fn create_zip(
     let mut items = Vec::new();
     for source in sources {
         // `.` and `..` have no name of their own.
-        let source = source.canonicalize()?;
+        let source = source
+            .canonicalize()
+            .map_err(|error| named(source, error))?;
         let name = source.file_name().ok_or(ArchiveError::NothingToAdd)?;
         let name = entry_name(name)?;
         collect(&source, name, &mut items)?;
@@ -60,7 +62,12 @@ pub fn create_zip(
     let file = OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&temporary)?;
+        .open(&temporary)
+        .map_err(|error| match error.kind() {
+            // Left by a crash, or another save is running: say which file it is.
+            io::ErrorKind::AlreadyExists => ArchiveError::AlreadyExists(temporary.clone()),
+            _ => error.into(),
+        })?;
     let written = write_zip(file, &items, control).and_then(|files| {
         fs::rename(&temporary, output)?;
         Ok(files)
@@ -71,6 +78,11 @@ pub fn create_zip(
     written
 }
 
+/// Windows does not say which file is locked or missing.
+fn named(path: &Path, error: io::Error) -> ArchiveError {
+    io::Error::new(error.kind(), format!("{}: {error}", path.display())).into()
+}
+
 fn entry_name(name: &std::ffi::OsStr) -> Result<String, ArchiveError> {
     name.to_str().map(str::to_owned).ok_or_else(|| {
         ArchiveError::invalid_path(&name.to_string_lossy(), "the name is not valid Unicode")
@@ -78,7 +90,7 @@ fn entry_name(name: &std::ffi::OsStr) -> Result<String, ArchiveError> {
 }
 
 fn collect(path: &Path, name: String, items: &mut Vec<Item>) -> Result<(), ArchiveError> {
-    let metadata = fs::symlink_metadata(path)?;
+    let metadata = fs::symlink_metadata(path).map_err(|error| named(path, error))?;
     let is_dir = metadata.is_dir();
     if !is_dir && !metadata.is_file() {
         return Ok(());
@@ -90,7 +102,9 @@ fn collect(path: &Path, name: String, items: &mut Vec<Item>) -> Result<(), Archi
         is_dir,
     });
     if is_dir {
-        let mut children = fs::read_dir(path)?.collect::<Result<Vec<_>, _>>()?;
+        let mut children = fs::read_dir(path)
+            .and_then(|children| children.collect::<Result<Vec<_>, _>>())
+            .map_err(|error| named(path, error))?;
         children.sort_by_key(|child| child.file_name());
         for child in children {
             let child_name = format!("{name}/{}", entry_name(&child.file_name())?);
@@ -130,7 +144,7 @@ fn write_zip(
                 .map_err(map_error)?;
             continue;
         }
-        let mut source = File::open(&item.path)?;
+        let mut source = File::open(&item.path).map_err(|error| named(&item.path, error))?;
         if let Some(modified) = source.metadata()?.modified().ok().and_then(dos_time) {
             options = options.last_modified_time(modified);
         }
@@ -147,7 +161,9 @@ fn write_zip(
                 current_entry_size: item.size,
                 ..progress
             })?;
-            let read = source.read(&mut buffer)?;
+            let read = source
+                .read(&mut buffer)
+                .map_err(|error| named(&item.path, error))?;
             if read == 0 {
                 break;
             }
