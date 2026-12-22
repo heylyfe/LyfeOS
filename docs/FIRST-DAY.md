@@ -45,6 +45,7 @@ It replaces reading the separate `OWNER-TEST.md` files on day one. Use those lat
    | Calendar | Add an event today | It shows in Launcher too |
    | Clipboard | Copy text, then Ctrl+Alt+V | The text is in the list |
    | Clipboard | Tick Collect what I copy, copy three things, click in Notepad, press Ctrl+Alt+B three times | They appear in the order you copied them |
+   | Packages | Open it, press Save this PC, then Open a saved file and pick that file | Every WinGet app says On this PC |
    | Control Centre | Play a sound, move that app's slider | Only that app gets quieter |
    | Screenshot | Leave it running, press Print Screen, drag, then paste | The cropped picture |
 
