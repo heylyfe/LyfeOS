@@ -6,10 +6,10 @@ pub mod panel;
 
 pub use super::IconKind;
 use super::{
-    card_layout, chip_colors, colorref, empty_state_layout, fonts, kbd_colors, meter_fill_color,
-    meter_label, meter_layout_dpi, palette_row_layout_dpi, placeholder_layout_dpi, shiori_layout,
-    tab_layout_dpi, table_row_layout_dpi, ChipTone, EmptyStateLayout, Metrics, Rect as UiRect,
-    UiTheme,
+    card_layout, chip_colors, colorref, control_lines, empty_state_layout, fonts, kbd_colors,
+    meter_fill_color, meter_label, meter_layout_dpi, palette_row_layout_dpi,
+    placeholder_layout_dpi, shiori_layout, tab_layout_dpi, table_row_layout_dpi, ChipTone,
+    EmptyStateLayout, Metrics, Rect as UiRect, UiTheme,
 };
 use crate::{Rgb, TokenSet};
 use std::ffi::c_void;
@@ -173,12 +173,12 @@ pub fn window_text(hwnd: foundation::HWND) -> String {
         let mut buffer = vec![0u16; length as usize + 1];
         let copied = ui::GetWindowTextW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32);
         buffer.truncate(copied.max(0) as usize);
-        String::from_utf16_lossy(&buffer)
+        String::from_utf16_lossy(&buffer).replace("\r\n", "\n")
     }
 }
 
 pub fn set_text(hwnd: foundation::HWND, value: &str) {
-    let value = wide(value);
+    let value = wide(&control_lines(value));
     unsafe {
         ui::SetWindowTextW(hwnd, value.as_ptr());
     }
@@ -1002,9 +1002,11 @@ pub fn edit(
     multiline: bool,
     readonly: bool,
 ) -> foundation::HWND {
-    let mut style =
-        ui::WS_CHILD | ui::WS_VISIBLE | ui::WS_TABSTOP | ui::WS_BORDER | ui::ES_AUTOHSCROLL as u32;
-    if multiline {
+    let mut style = ui::WS_CHILD | ui::WS_VISIBLE | ui::WS_TABSTOP | ui::WS_BORDER;
+    // Without ES_AUTOHSCROLL a multi-line box wraps long lines instead of cutting them off.
+    if !multiline {
+        style |= ui::ES_AUTOHSCROLL as u32;
+    } else {
         style |= ui::ES_MULTILINE as u32
             | ui::ES_AUTOVSCROLL as u32
             | ui::ES_WANTRETURN as u32
@@ -1078,7 +1080,7 @@ fn control(
     height: i32,
 ) -> foundation::HWND {
     let class = wide(class);
-    let text = wide(text);
+    let text = wide(&control_lines(text));
     unsafe {
         ui::CreateWindowExW(
             0,
@@ -1160,6 +1162,8 @@ impl AppClass {
             return Err("could not create the app window".into());
         }
         unsafe {
+            // Apps answer WM_NCCREATE themselves, so Windows never stored the title.
+            ui::SetWindowTextW(hwnd, title.as_ptr());
             ui::ShowWindow(hwnd, ui::SW_SHOW);
             gdi::UpdateWindow(hwnd);
             input_focus(hwnd);

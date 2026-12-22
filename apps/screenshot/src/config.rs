@@ -15,6 +15,22 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
+pub const PIN_HOTKEY: &str = "Ctrl+Alt+P";
+pub const COLOR_PICKER_HOTKEY: &str = "Ctrl+Alt+K";
+pub const LYFEOS_GLOBAL_HOTKEYS: &[&str] = &[
+    "Alt+Space",
+    "Ctrl+Space",
+    "Ctrl+Alt+Space",
+    "Ctrl+Alt+A",
+    "Ctrl+Alt+C",
+    "Ctrl+Alt+J",
+    "Ctrl+Alt+M",
+    "Ctrl+Alt+V",
+    "Ctrl+Alt+R",
+    "Ctrl+Alt+T",
+    "Ctrl+Alt+N",
+];
+
 #[derive(Clone, Debug)]
 pub struct LoadedSettings {
     pub screenshot: ScreenshotConfig,
@@ -32,15 +48,37 @@ impl fmt::Display for ConfigLoadError {
 
 impl Error for ConfigLoadError {}
 
+pub fn validate_hotkeys(capture: &Hotkey) -> Result<(), ConfigLoadError> {
+    let capture = capture.to_string();
+    for (fixed, purpose) in [
+        (PIN_HOTKEY, "pin the newest capture"),
+        (COLOR_PICKER_HOTKEY, "pick a screen colour"),
+    ] {
+        if LYFEOS_GLOBAL_HOTKEYS.contains(&fixed) {
+            return Err(ConfigLoadError(format!(
+                "{fixed} conflicts with another LyfeOS app"
+            )));
+        }
+        if capture == fixed {
+            return Err(ConfigLoadError(format!(
+                "{fixed} is reserved to {purpose}; choose another capture hotkey"
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub fn default_settings_path() -> Result<PathBuf, ConfigLoadError> {
     PerUserConfigBackend::default_path().map_err(|error| ConfigLoadError(error.message))
 }
 
 pub fn parse_setting_value(key: &str, value: &str) -> Result<SettingValue, ConfigLoadError> {
     match key {
-        SCREENSHOT_HOTKEY => Hotkey::from_str(value)
-            .map(|hotkey| SettingValue::from(hotkey.to_string()))
-            .map_err(|error| ConfigLoadError(error.message)),
+        SCREENSHOT_HOTKEY => {
+            let hotkey = Hotkey::from_str(value).map_err(|error| ConfigLoadError(error.message))?;
+            validate_hotkeys(&hotkey)?;
+            Ok(SettingValue::from(hotkey.to_string()))
+        }
         SCREENSHOT_DEFAULT_MODE => CaptureMode::from_str(value)
             .map(|mode| SettingValue::from(mode.as_str()))
             .map_err(|error| ConfigLoadError(error.message)),
@@ -99,9 +137,11 @@ pub fn load_settings_from(path: impl Into<PathBuf>) -> Result<LoadedSettings, Co
             .map_err(|error| ConfigLoadError(error.to_string()))?;
         values.insert(key, value);
     }
+    let screenshot =
+        screenshot_config_from_values(&values).map_err(|error| ConfigLoadError(error.message))?;
+    validate_hotkeys(&screenshot.hotkey)?;
     Ok(LoadedSettings {
-        screenshot: screenshot_config_from_values(&values)
-            .map_err(|error| ConfigLoadError(error.message))?,
+        screenshot,
         notifications: notification_config_from_values(&values)
             .map_err(|error| ConfigLoadError(error.message))?,
     })

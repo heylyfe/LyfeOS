@@ -82,9 +82,13 @@ fn annotation_tools_render_and_redaction_uses_tokens() {
         .unwrap();
     let rendered = document.render().unwrap();
     assert_ne!(rendered.pixels(), vec![255; 40 * 40 * 4]);
-    let colors = ScreenshotColors::from_tokens();
+    let colors = ScreenshotColors::default();
     assert_eq!(rendered.pixel(35, 35), Some(colors.ink.channels()));
-    assert_eq!(colors.cobalt.channels(), [245, 69, 24, 255]);
+    assert_eq!(
+        colors.cobalt.channels(),
+        screenshot::theme::Bgra::from_rgb(design_tokens::ui::UiTheme::dark().accent_fill)
+            .channels()
+    );
     assert!(document.undo());
     assert_eq!(document.operations().len(), 4);
 }
@@ -137,6 +141,37 @@ fn blur_computes_neighbour_average() {
     let centre = rendered.pixel(2, 2).unwrap();
     assert!(centre[0] > 0 && centre[0] < 100);
     assert_eq!(centre[3], 255);
+}
+
+#[test]
+fn step_markers_render_sequence_numbers_and_follow_undo() {
+    let frame = Frame::packed_bgra(100, 80, vec![255; 100 * 80 * 4]).unwrap();
+    let at = Point::new(20, 20);
+    let mut first = AnnotationDocument::new(frame.clone());
+    first.add(Annotation::Step(at)).unwrap();
+    let first_render = first.render().unwrap();
+
+    let mut second = AnnotationDocument::new(frame.clone());
+    second.add(Annotation::Step(Point::new(70, 60))).unwrap();
+    second.add(Annotation::Step(at)).unwrap();
+    assert_eq!(second.step_count(), 2);
+    let second_render = second.render().unwrap();
+    let crop = |frame: &Frame| {
+        (0..40)
+            .flat_map(|y| (0..40).map(move |x| (x, y)))
+            .map(|(x, y)| frame.pixel(x, y).unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_ne!(crop(&first_render), crop(&second_render));
+
+    second.undo();
+    assert_eq!(second.step_count(), 1);
+    second.add(Annotation::Step(at)).unwrap();
+    assert_eq!(second.render().unwrap().pixels(), second_render.pixels());
+    assert_eq!(
+        second.add(Annotation::Step(Point::new(-1, 0))),
+        Err(AnnotationError::OutsideImage)
+    );
 }
 
 #[test]

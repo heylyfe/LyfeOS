@@ -409,7 +409,8 @@ pub fn run() -> Result<(), String> {
     )?;
     let hwnd = class.create("Calendar", 780, 860, null())?;
     unsafe {
-        start_minute_timer(hwnd);
+        // The first tick fills the window at once; later ones follow the minute.
+        ui::SetTimer(hwnd, TIMER_ID, 1, None);
     }
     win32::message_loop()
 }
