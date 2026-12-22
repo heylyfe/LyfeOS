@@ -1,0 +1,165 @@
+//! One quiet thread for each account. It keeps its connection open and looks
+//! for new mail every five minutes; the window never waits for it.
+
+use crate::letter::{self, Letter};
+use crate::{Mail, Mailbox, Outcome, Problem};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::time::Duration;
+
+const EVERY: Duration = Duration::from_secs(5 * 60);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ask {
+    Newest,
+    /// The page before this letter.
+    Older(String),
+    Search(String),
+    Open(String),
+    SetRead(String, bool),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum News {
+    Newest(Vec<Mail>),
+    Older(Vec<Mail>),
+    /// The words that were searched, then what was found.
+    Found(String, Vec<Mail>),
+    Letter(String, Letter),
+    Read(String, bool),
+    Trouble(Ask, Problem),
+}
+
+fn answer(mailbox: &mut dyn Mailbox, ask: &Ask) -> Outcome<News> {
+    Ok(match ask.clone() {
+        Ask::Newest => News::Newest(mailbox.newest()?),
+        Ask::Older(id) => News::Older(mailbox.older(&id)?),
+        Ask::Search(words) => {
+            let found = mailbox.search(&words)?;
+            News::Found(words, found)
+        }
+        Ask::Open(id) => {
+            let letter = letter::open(&mailbox.raw(&id)?);
+            News::Letter(id, letter)
+        }
+        Ask::SetRead(id, read) => {
+            mailbox.set_read(&id, read)?;
+            News::Read(id, read)
+        }
+    })
+}
+
+/// Drop the sender to stop the thread.
+pub fn start(
+    connect: impl Fn() -> Outcome<Box<dyn Mailbox>> + Send + 'static,
+    tell: impl Fn(News) + Send + 'static,
+) -> Sender<Ask> {
+    let (sender, asks) = channel();
+    std::thread::spawn(move || {
+        let mut mailbox: Option<Box<dyn Mailbox>> = None;
+        let mut refused = false;
+        loop {
+            let ask = match asks.recv_timeout(EVERY) {
+                Ok(ask) => ask,
+                // Trying a refused password again and again locks accounts.
+                Err(RecvTimeoutError::Timeout) if refused => continue,
+                Err(RecvTimeoutError::Timeout) => Ask::Newest,
+                Err(RecvTimeoutError::Disconnected) => return,
+            };
+            let mut attempt = || {
+                if mailbox.is_none() {
+                    mailbox = Some(connect()?);
+                }
+                let mailbox_now = mailbox.as_mut().expect("just connected").as_mut();
+                // A letter that breaks a parser must not end this thread.
+                let work = AssertUnwindSafe(|| answer(mailbox_now, &ask));
+                let result = catch_unwind(work)
+                    .unwrap_or_else(|_| Err(Problem::Failed("This mail could not be read".into())));
+                if result.is_err() {
+                    mailbox = None;
+                }
+                result
+            };
+            // Servers hang up on quiet connections, so one failure is normal.
+            let result = match attempt() {
+                Err(Problem::Failed(_)) => attempt(),
+                other => other,
+            };
+            refused = matches!(result, Err(Problem::Refused(_)));
+            tell(result.unwrap_or_else(|problem| News::Trouble(ask, problem)));
+        }
+    });
+    sender
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    struct Fake {
+        works: bool,
+    }
+
+    impl Mailbox for Fake {
+        fn newest(&mut self) -> Outcome<Vec<Mail>> {
+            if self.works {
+                Ok(Vec::new())
+            } else {
+                Err(Problem::Failed("lost".into()))
+            }
+        }
+        fn older(&mut self, _: &str) -> Outcome<Vec<Mail>> {
+            Err(Problem::Failed("gone".into()))
+        }
+        fn search(&mut self, _: &str) -> Outcome<Vec<Mail>> {
+            Ok(Vec::new())
+        }
+        fn raw(&mut self, _: &str) -> Outcome<Vec<u8>> {
+            Ok(b"Subject: x\r\n\r\nhi".to_vec())
+        }
+        fn set_read(&mut self, _: &str, _: bool) -> Outcome<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_lost_connection_is_tried_once_more() {
+        let connections = Arc::new(AtomicUsize::new(0));
+        let count = connections.clone();
+        let (send, news) = channel();
+        let asks = start(
+            move || {
+                let works = count.fetch_add(1, Ordering::SeqCst) == 1;
+                Ok(Box::new(Fake { works }) as Box<dyn Mailbox>)
+            },
+            move |one| send.send(one).unwrap(),
+        );
+        asks.send(Ask::Newest).unwrap();
+        assert_eq!(news.recv().unwrap(), News::Newest(Vec::new()));
+        assert_eq!(connections.load(Ordering::SeqCst), 2);
+        asks.send(Ask::Older("1".into())).unwrap();
+        assert!(matches!(
+            news.recv().unwrap(),
+            News::Trouble(Ask::Older(_), _)
+        ));
+    }
+
+    #[test]
+    fn a_refused_password_is_not_tried_twice() {
+        let tries = Arc::new(AtomicUsize::new(0));
+        let count = tries.clone();
+        let (send, news) = channel();
+        let asks = start(
+            move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                Err(Problem::Refused("no".into()))
+            },
+            move |one| send.send(one).unwrap(),
+        );
+        asks.send(Ask::Newest).unwrap();
+        assert!(matches!(news.recv().unwrap(), News::Trouble(..)));
+        assert_eq!(tries.load(Ordering::SeqCst), 1);
+    }
+}

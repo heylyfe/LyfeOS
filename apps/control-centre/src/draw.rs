@@ -1,9 +1,10 @@
-//! Control Centre's own painting. GDI has no smooth curves, so round corners
-//! are blended here; everything else is plain rectangles.
+//! Control Centre's own painting, on the shared smooth shapes.
 
 use crate::icons::{distance, Icon};
 use control_centre_core::{layout_map, THEMES};
 use design_tokens::ui::win32::fill_rect;
+pub use design_tokens::ui::win32::smooth::inset;
+use design_tokens::ui::win32::smooth::{centered, draw_shape, mix, round_box};
 use design_tokens::ui::{colorref, Metrics, UiTheme};
 use design_tokens::{Rgb, TokenSet};
 use std::ptr::null_mut;
@@ -32,100 +33,10 @@ pub struct Painter {
     pub dpi: u32,
 }
 
-fn mix(from: Rgb, to: Rgb, amount: f32) -> Rgb {
-    let part = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * amount).round() as u8;
-    Rgb {
-        r: part(from.r, to.r),
-        g: part(from.g, to.g),
-        b: part(from.b, to.b),
-    }
-}
-
-pub fn inset(rect: RECT, by: i32) -> RECT {
-    RECT {
-        left: rect.left + by,
-        top: rect.top + by,
-        right: rect.right - by,
-        bottom: rect.bottom - by,
-    }
-}
-
-/// A box with smooth corners, on top of one solid colour (`behind`). What is
-/// outside the corners stays as it is.
-fn round_box(
-    hdc: gdi::HDC,
-    rect: RECT,
-    radius: i32,
-    edge_width: i32,
-    fill: Rgb,
-    edge: Rgb,
-    behind: Rgb,
-) {
-    let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
-    if width <= 0 || height <= 0 {
-        return;
-    }
-    let radius = radius.min(width / 2).min(height / 2);
-    // Two crossed bars, which leave the corners alone.
-    for (by, color) in [(0, edge), (edge_width, fill)] {
-        let part = inset(rect, by);
-        let (left, right) = (rect.left + radius, rect.right - radius);
-        let (top, bottom) = (rect.top + radius, rect.bottom - radius);
-        fill_rect(
-            hdc,
-            &RECT {
-                left,
-                right,
-                ..part
-            },
-            color,
-        );
-        fill_rect(
-            hdc,
-            &RECT {
-                top,
-                bottom,
-                ..part
-            },
-            color,
-        );
-    }
-    let r = radius as f32;
-    for y in 0..radius {
-        for x in 0..radius {
-            let distance = (r - x as f32 - 0.5).hypot(r - y as f32 - 0.5);
-            let outer = (r - distance + 0.5).clamp(0.0, 1.0);
-            if outer == 0.0 {
-                continue;
-            }
-            let inner = (r - edge_width as f32 - distance + 0.5).clamp(0.0, 1.0);
-            let color = colorref(mix(mix(behind, edge, outer), fill, inner));
-            for px in [rect.left + x, rect.right - 1 - x] {
-                for py in [rect.top + y, rect.bottom - 1 - y] {
-                    unsafe {
-                        gdi::SetPixelV(hdc, px, py, color);
-                    }
-                }
-            }
-        }
-    }
-}
-
 fn draw_icon(hdc: gdi::HDC, rect: RECT, icon: Icon, crossed: bool, color: Rgb, behind: Rgb) {
-    let size = rect.right - rect.left;
-    let unit = 24.0 / size as f32;
-    for y in 0..size {
-        for x in 0..size {
-            let at = |value: i32| (value as f32 + 0.5) * unit;
-            let cover = 0.5 - distance(icon, crossed, at(x), at(y)) / unit;
-            if cover > 0.0 {
-                let color = colorref(mix(behind, color, cover.min(1.0)));
-                unsafe {
-                    gdi::SetPixelV(hdc, rect.left + x, rect.top + y, color);
-                }
-            }
-        }
-    }
+    draw_shape(hdc, rect, color, behind, |x, y| {
+        distance(icon, crossed, x, y)
+    });
 }
 
 /// A filled circle over whatever is already there.
@@ -145,17 +56,6 @@ fn disc(hdc: gdi::HDC, rect: RECT, color: Rgb) {
                 }
             }
         }
-    }
-}
-
-fn centered(rect: RECT, size: i32) -> RECT {
-    let left = (rect.left + rect.right - size) / 2;
-    let top = (rect.top + rect.bottom - size) / 2;
-    RECT {
-        left,
-        top,
-        right: left + size,
-        bottom: top + size,
     }
 }
 

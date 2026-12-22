@@ -38,6 +38,7 @@ $apps = @(
     @("explorer", "apps/explorer", "lyfe-explorer"),
     @("helper", "apps/helper", "helper"),
     @("launcher", "apps/launcher", "launcher"),
+    @("mail", "apps/mail", "mail"),
     @("media", "apps/media", "media"),
     @("network", "apps/network", "network"),
     @("notepad", "apps/notepad", "notepad"),

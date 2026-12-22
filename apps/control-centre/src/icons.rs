@@ -1,6 +1,8 @@
 //! Original line icons on a 24 by 24 grid. Each is the distance from a point
 //! to its lines (negative inside), which gives smooth edges at any size.
 
+use design_tokens::ui::win32::smooth::{arc, dot, line, path, PEN};
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
     Microphone,
@@ -10,43 +12,6 @@ pub enum Icon {
     Screenshot,
     Speaker,
     Arrow,
-}
-
-type Point = (f32, f32);
-
-const PEN: f32 = 0.9;
-
-fn dot(at: Point, center: Point, radius: f32) -> f32 {
-    (at.0 - center.0).hypot(at.1 - center.1) - radius
-}
-
-fn line(at: Point, from: Point, to: Point, radius: f32) -> f32 {
-    let (x, y) = (to.0 - from.0, to.1 - from.1);
-    let along = ((at.0 - from.0) * x + (at.1 - from.1) * y) / (x * x + y * y);
-    let along = along.clamp(0.0, 1.0);
-    dot(at, (from.0 + x * along, from.1 + y * along), radius)
-}
-
-/// Lines from point to point.
-fn path(at: Point, points: &[Point]) -> f32 {
-    points
-        .windows(2)
-        .map(|pair| line(at, pair[0], pair[1], PEN))
-        .fold(f32::MAX, f32::min)
-}
-
-/// Part of a circle, `half` radians to each side of the direction `toward`.
-fn arc(at: Point, center: Point, radius: f32, toward: Point, half: f32) -> f32 {
-    let (x, y) = (at.0 - center.0, at.1 - center.1);
-    let angle = toward.1.atan2(toward.0);
-    let mut off = y.atan2(x) - angle;
-    off -= (off / std::f32::consts::TAU).round() * std::f32::consts::TAU;
-    let nearest = angle + off.clamp(-half, half);
-    let end = (
-        center.0 + radius * nearest.cos(),
-        center.1 + radius * nearest.sin(),
-    );
-    dot(at, end, PEN)
 }
 
 pub fn distance(icon: Icon, crossed: bool, x: f32, y: f32) -> f32 {

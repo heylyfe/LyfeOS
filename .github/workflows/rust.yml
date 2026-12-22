@@ -131,6 +131,7 @@ jobs:
               {"name": "Sketch", "path": "apps/sketch"},
               {"name": "Helper", "path": "apps/helper"},
               {"name": "Control Centre", "path": "apps/control-centre"},
+              {"name": "Mail", "path": "apps/mail"},
               {"name": "Preview", "path": "apps/preview"},
               {"name": "Packages", "path": "apps/packages"},
               {"name": "Packages bench", "path": "apps/packages-bench"},
