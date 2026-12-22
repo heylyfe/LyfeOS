@@ -15,4 +15,16 @@
 11. Choose an account, press **Change icon** and pick a photo from your phone. Expect it upright on the stamp. Press it again and choose **Use the letter**.
 12. Choose an account and press **Remove account**. Expect its Credential Manager entry to be gone and your mail untouched on the phone.
 
-To undo everything: remove each account in Mail, then delete the app passwords on the Google, Yahoo or Apple page.
+Writing and sending, to an address of your own:
+
+13. Press **Write**, choose the account next to **From**, write to yourself, attach a photo and press **Send**. Expect "Sent to ..." below, the letter on your phone with the photo, and **one** copy in that account's Sent folder. Do this once for each kind of account.
+14. Open a letter with several people and press **Reply all**. Expect everyone but you, and the reply in the same conversation on the phone.
+15. Turn Wi-Fi off and press **Send**. Expect a red line, and the letter still there. Turn Wi-Fi on and press **Send** again. Expect one letter.
+16. Start a letter and close Mail. Expect a question first.
+
+Outlook and Hotmail, after [the one-time setup](HOTMAIL-SETUP.md):
+
+17. Press **Add account** and type a Hotmail address. Press **Sign in with Microsoft**. Expect Microsoft's own page in your browser, then your mail in the list. Then do steps 3, 6 and 13 with it, and send one file larger than 3 MB.
+18. Close Mail, open it again. Expect Hotmail to load without a new sign-in.
+
+To undo everything: remove each account in Mail, then delete the app passwords on the Google, Yahoo or Apple page. For Hotmail, remove LyfeOS Mail at https://account.live.com/consent/Manage.
