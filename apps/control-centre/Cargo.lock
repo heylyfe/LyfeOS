@@ -39,6 +39,7 @@ dependencies = [
  "settings",
  "setup-launcher",
  "tempfile",
+ "windows 0.101.0",
  "windows-sys",
  "workspaces-core",
 ]

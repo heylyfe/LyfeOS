@@ -9,7 +9,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use workspaces_core::{
-    capture, DenyList, Desktop, Layout, Monitor, WindowState, Workspace, ZoneFrac,
+    capture, DenyList, Desktop, Layout, Monitor, Rect, WindowState, Workspace, ZoneFrac,
 };
 
 pub const THEMES: [(&str, &str); 4] = [
@@ -92,6 +92,59 @@ pub fn layouts(folder: &Path) -> (Vec<Workspace>, Vec<String>) {
     }
     layouts.sort_by_key(|layout: &Workspace| layout.name.to_lowercase());
     (layouts, problems)
+}
+
+/// A layout in desktop pixels, for drawing a small map of it.
+pub struct LayoutMap {
+    pub bounds: Rect,
+    pub screens: Vec<Rect>,
+    /// Largest first, so small windows stay visible on top.
+    pub windows: Vec<Rect>,
+}
+
+pub fn layout_map(layout: &Workspace) -> LayoutMap {
+    let (mut screens, mut windows) = (Vec::<Rect>::new(), Vec::<Rect>::new());
+    for monitor in &layout.monitors {
+        // A hand-written layout may not say where its screen is.
+        let area = monitor.last_work_area.unwrap_or_else(|| {
+            let left = screens.iter().map(|screen| screen.right).max().unwrap_or(0);
+            Rect::new(left, 0, left + 1920, 1080)
+        });
+        screens.push(area);
+        let across = |part: f64| area.left + (part * f64::from(area.width())).round() as i32;
+        let down = |part: f64| area.top + (part * f64::from(area.height())).round() as i32;
+        for (index, zone) in monitor.layout.zones().iter().enumerate() {
+            let used =
+                |rule: &workspaces_core::Rule| rule.monitor == monitor.id && rule.zone == index;
+            if layout.rules.iter().any(used) {
+                windows.push(Rect::new(
+                    across(zone.left),
+                    down(zone.top),
+                    across(zone.right),
+                    down(zone.bottom),
+                ));
+            }
+        }
+    }
+    let size = |rect: &Rect| i64::from(rect.width()) * i64::from(rect.height());
+    windows.sort_by_key(|window| std::cmp::Reverse(size(window)));
+    let bounds = screens
+        .iter()
+        .copied()
+        .reduce(|a, b| {
+            Rect::new(
+                a.left.min(b.left),
+                a.top.min(b.top),
+                a.right.max(b.right),
+                a.bottom.max(b.bottom),
+            )
+        })
+        .unwrap_or(Rect::new(0, 0, 1920, 1080));
+    LayoutMap {
+        bounds,
+        screens,
+        windows,
+    }
 }
 
 /// The file for a layout name, safe on Windows whatever the user typed.
@@ -228,6 +281,11 @@ mod tests {
         let (found, problems) = layouts(folder.path());
         assert_eq!(found, [layout]);
         assert_eq!(problems.len(), 1);
+        // The map shows the big window first, then the small one, in place.
+        let map = layout_map(&found[0]);
+        assert_eq!(map.screens, [map.bounds]);
+        assert_eq!(map.windows.len(), 2);
+        assert_eq!(map.windows[1], place);
         // Applying it puts a moved window back where it was.
         let moved = desktop.windows.get_mut(&WindowId(2)).unwrap();
         moved.window.frame = Rect::new(0, 0, 400, 300);
