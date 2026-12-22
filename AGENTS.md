@@ -11,3 +11,7 @@ ASCII art is encouraged selectively: detailed original character compositions, r
 ## Headless desktop policy
 
 Headless operation (standing owner requirement, applies to all agents and delegated workers): work headlessly or in a genuinely isolated noninteractive desktop/session. Never open visible windows on the owner's desktop, steal focus, move or click the physical mouse, inject keyboard input into the active desktop, change display settings, or interrupt the owner's applications. Verify through CLI runs, unit tests, offscreen rendering (e.g. the render-to-BMP path) and isolated test harnesses. If GUI verification cannot be done without interfering with the owner's session, defer it and report it as not verified, or ask explicit permission first. GUI automation scripts under apps/explorer/scripts/ that post messages to real windows (stress-gui.ps1, drag-drop-test.ps1, async-copy-test.ps1, context-menu-test.ps1, repro-hang.ps1) must only be run with explicit owner permission, on an isolated session, never on the owner's active desktop.
+
+## Project wiki
+
+Project wiki: at the start of a task, read docs/wiki/index.md and only the pages it links that the task needs. Before proposing an architecture or stack change, check docs/wiki/decisions/. The wiki never overrides these owner documents or the source code. Update it only for significant discoveries, decisions, verified facts or unresolved questions, following docs/wiki/SCHEMA.md. Do not append routine progress notes. Subagents must be told to read docs/wiki/index.md explicitly.
