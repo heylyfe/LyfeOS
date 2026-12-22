@@ -25,7 +25,7 @@ impl ImageKind {
             Self::Png => "PNG",
             Self::Jpeg => "JPEG",
             Self::WebP => "WebP",
-            Self::Gif => "GIF (first frame)",
+            Self::Gif => "GIF",
             Self::Bmp => "BMP",
         }
     }
@@ -176,6 +176,11 @@ impl DecodedImage {
 }
 
 pub fn decode_path(path: &Path) -> Result<DecodedImage> {
+    decode_bytes(&read_bounded(path)?)
+        .map_err(|error| MediaError::new(format!("{}: {error}", path.display())))
+}
+
+pub(crate) fn read_bounded(path: &Path) -> Result<Vec<u8>> {
     let metadata = std::fs::metadata(path)
         .map_err(|error| MediaError::new(format!("cannot inspect {}: {error}", path.display())))?;
     if metadata.len() > MAX_ENCODED_BYTES as u64 {
@@ -184,9 +189,8 @@ pub fn decode_path(path: &Path) -> Result<DecodedImage> {
             path.display()
         )));
     }
-    let bytes = std::fs::read(path)
-        .map_err(|error| MediaError::new(format!("cannot read {}: {error}", path.display())))?;
-    decode_bytes(&bytes).map_err(|error| MediaError::new(format!("{}: {error}", path.display())))
+    std::fs::read(path)
+        .map_err(|error| MediaError::new(format!("cannot read {}: {error}", path.display())))
 }
 
 pub fn decode_bytes(bytes: &[u8]) -> Result<DecodedImage> {

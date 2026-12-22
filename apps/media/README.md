@@ -18,7 +18,7 @@ Media never installs itself, registers file associations, changes default apps, 
 
 ## Defaults and controls
 
-- Images open fitted without upscaling. GIF shows its first frame only. Playback opens paused at the saved volume and speed; defaults are 100% and 1x. Minimizing a playing item pauses it.
+- Images open fitted without upscaling. Animated GIFs play at their own pace, or wait for Space when Windows animations are turned off. Editing one keeps the frame on screen. Playback opens paused at the saved volume and speed; defaults are 100% and 1x. Minimizing a playing item pauses it.
 - Opening a file/folder creates a playlist from all supported items in that folder, sorted case-insensitively. Previous/Next crosses media kinds and wraps with the default **repeat all**. Shuffle starts off. Opening another folder replaces the playlist and resets these session settings.
 - **Playlist > Add to playlist** appends without changing the current item. **Add to queue** appends to a FIFO queue that takes precedence on Next. Queue consumption occurs only after a successful load. Repeat cycles **all → one → off**.
 - Videos resume their saved position after Media Foundation reports a duration. Position is saved on navigation, pause/seek, close, and approximately every five seconds while playing. Ended or zero-position entries are removed. Audio does not use video resume entries.
@@ -40,6 +40,8 @@ Media never installs itself, registers file associations, changes default apps, 
 | Play / pause | Space or Windows system media play/pause |
 | Next / previous item | Right / Left or Windows system media next/previous |
 | Seek backward / forward 10 seconds | Shift+Left / Shift+Right |
+| Previous / next frame (video, GIF; pauses first) | Ctrl+Left / Ctrl+Right |
+| Loop a section: mark start, mark end, stop | L |
 | Volume down / up by 10 percentage points | Down / Up |
 | Speed down / up by 0.25x (0.5x–2x) | `,` / `.` or Navigate menu |
 | Mute | M |
@@ -86,7 +88,7 @@ Mini player is off by default and session-only. F2 switches the existing window 
 
 ## Formats and limits
 
-Images: PNG, JPEG, WebP, GIF (first frame), and BMP. AVIF is deliberately not enabled; the candidate decoders did not pass this prototype's provenance, completeness, and licence review. See [SBOM.md](SBOM.md).
+Images: PNG, JPEG, WebP, GIF (animated), and BMP. AVIF is deliberately not enabled; the candidate decoders did not pass this prototype's provenance, completeness, and licence review. See [SBOM.md](SBOM.md).
 
 Audio filename extensions: MP3, WAV, M4A, AAC, WMA, FLAC, OGG, and Opus. Video filename extensions: MP4, M4V, MOV, WMV, AVI, MKV, WebM, MPEG, and MPG. An extension only selects the Media Foundation path; actual playback depends entirely on codecs already installed on Windows. Tag readability varies by container and is fail-soft. Unsupported codecs produce an error rather than a download or bundled fallback.
 
