@@ -84,6 +84,9 @@ impl UiPreview {
                 preview,
             )?),
             Preview::Pdf(preview) => {
+                if preview.text.len() != preview.total_pages as usize {
+                    return Err("worker returned invalid PDF text pages".to_string());
+                }
                 let page = preview.page;
                 Self::Pdf(PdfView {
                     texture: load_thumbnail(
@@ -140,10 +143,18 @@ impl UiPreview {
     }
 
     /// Text that can be searched and copied: page, block on it, and the text.
-    /// Images and PDF pages are pictures and have none.
+    /// Images have none.
     pub fn texts(&self) -> Vec<(usize, usize, &str)> {
         match self {
             Self::Text(view) => vec![(0, 0, &view.text)],
+            Self::Pdf(view) => view
+                .preview
+                .text
+                .iter()
+                .enumerate()
+                .filter(|(_, text)| !text.trim().is_empty())
+                .map(|(page, text)| (page, 0, text.as_str()))
+                .collect(),
             Self::Document(view) => {
                 let pages = view.pages.iter().enumerate();
                 pages
@@ -189,6 +200,29 @@ impl UiPreview {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.add(egui::Image::new(&view.texture).fit_to_original_size(view.zoom));
+                        if view.preview.text_truncated {
+                            ui.label("PDF text is truncated at the configured safety limit.");
+                        }
+                        let text = view.preview.text.get(page).map(String::as_str).unwrap_or("");
+                        if text.trim().is_empty() {
+                            if !view.preview.text_truncated
+                                && view
+                                    .preview
+                                    .text
+                                    .iter()
+                                    .all(|text| text.trim().is_empty())
+                            {
+                                ui.label(
+                                    "This PDF has no selectable text. It may be a scanned document.",
+                                );
+                            } else {
+                                ui.label("This page has no selectable text.");
+                            }
+                        } else {
+                            ui.label("Page text — select it and press Ctrl+C:");
+                            let job = plain_job(ui, text, false, colors);
+                            find.show(ui, job, (page, 0), colors);
+                        }
                     });
                 actions
             }

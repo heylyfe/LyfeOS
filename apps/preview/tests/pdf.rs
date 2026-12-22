@@ -25,7 +25,9 @@ fn pdf_with_extras(
         contents.len()
     )
     .into_bytes();
-    objects[2] = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec();
+    objects[2] =
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+            .to_vec();
     for (index, content) in contents.iter().enumerate() {
         let page_object = 3 + index * 2;
         let content_object = page_object + 1;
@@ -101,6 +103,31 @@ fn renders_first_and_adjacent_pages_with_bounded_rgba() {
     }
     assert_ne!(first.thumbnail.rgba, second.thumbnail.rgba);
     assert_ne!(second.thumbnail.rgba, third.thumbnail.rgba);
+}
+
+#[test]
+fn extracts_accented_text_and_leaves_scanned_pages_empty() {
+    let bytes = pdf(&[
+        "BT /F1 18 Tf 20 100 Td (Caf\\351 \\340 fran\\347ais) Tj ET",
+        "BT /F1 18 Tf 20 100 Td (Second page) Tj ET",
+        "0 0 1 rg 0 0 200 200 re f",
+    ]);
+    let preview = render_page(&bytes, 0, &PreviewOptions::default());
+    assert_eq!(preview.text, ["Café à français\n", "Second page\n", ""]);
+    assert!(!preview.text_truncated);
+}
+
+#[test]
+fn pdf_text_cap_preserves_utf8_boundaries() {
+    let bytes = pdf(&["BT /F1 18 Tf 20 100 Td (Caf\\351) Tj ET"]);
+    let options = PreviewOptions {
+        max_text_bytes: 4,
+        ..PreviewOptions::default()
+    };
+    let preview = render_page(&bytes, 0, &options);
+    assert_eq!(preview.text, ["Caf"]);
+    assert!(preview.text_truncated);
+    assert!(preview.text.iter().map(String::len).sum::<usize>() <= 4);
 }
 
 #[test]
@@ -194,8 +221,11 @@ mod worker_tests {
     }
 
     #[test]
-    fn worker_protocol_v3_renders_requested_pages() {
-        let bytes = pdf(&["0 1 0 rg 0 0 200 200 re f", "1 0 0 rg 0 0 200 200 re f"]);
+    fn worker_protocol_v4_renders_requested_pages_and_text() {
+        let bytes = pdf(&[
+            "BT /F1 18 Tf 20 100 Td (First page) Tj ET",
+            "BT /F1 18 Tf 20 100 Td (Caf\\351) Tj ET",
+        ]);
         let preview = worker()
             .render_page(PreviewKind::Pdf, &bytes, 1, &PreviewOptions::default())
             .unwrap();
@@ -203,6 +233,7 @@ mod worker_tests {
             panic!("wrong preview kind");
         };
         assert_eq!((preview.page, preview.total_pages), (1, 2));
+        assert_eq!(preview.text, ["First page\n", "Café\n"]);
     }
 
     #[test]

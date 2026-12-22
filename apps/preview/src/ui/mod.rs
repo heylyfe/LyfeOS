@@ -380,11 +380,11 @@ impl PreviewApp {
                     self.page = outcome.page;
                     self.preview = Some(preview);
                     self.status = None;
-                    self.search();
+                    self.search(ctx);
                 }
                 Err(error) => {
                     self.preview = None;
-                    self.status = Some(concise(&format!("Invalid worker image: {error}")));
+                    self.status = Some(concise(&format!("Invalid worker output: {error}")));
                 }
             },
             Err(error) => {
@@ -401,7 +401,7 @@ impl PreviewApp {
         if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
             self.finding = true;
             self.find.focus = true;
-            self.search();
+            self.search(ctx);
         }
         // Everything typed in the find field belongs to it.
         if self.finding && ctx.memory(|memory| memory.has_focus(Find::field())) {
@@ -516,14 +516,18 @@ impl PreviewApp {
             return;
         }
         let target = (self.page as isize + delta).clamp(0, total as isize - 1) as usize;
-        if target == self.page {
+        self.go_to_page(target, ctx);
+    }
+
+    fn go_to_page(&mut self, target: usize, ctx: &egui::Context) {
+        if target == self.page || self.loading.is_some() || self.pending.is_some() {
             return;
         }
-        if matches!(preview, UiPreview::Document(_)) {
+        if matches!(self.preview, Some(UiPreview::Document(_))) {
             self.page = target;
             return;
         }
-        if matches!(preview, UiPreview::Pdf(_)) {
+        if matches!(self.preview, Some(UiPreview::Pdf(_))) {
             if let Some(file) = self.current_file.clone() {
                 let generation = self.fresh_generation();
                 self.start_load(ctx, file, generation, target);
@@ -531,14 +535,16 @@ impl PreviewApp {
         }
     }
 
-    fn search(&mut self) {
+    fn search(&mut self, ctx: &egui::Context) {
         if !self.finding {
             return;
         }
         let texts = self.preview.as_ref().map(UiPreview::texts);
         self.find
             .search(texts.unwrap_or_default().into_iter(), self.page);
-        self.page = self.find.page().unwrap_or(self.page);
+        if let Some(page) = self.find.page() {
+            self.go_to_page(page, ctx);
+        }
     }
 
     fn close_find(&mut self, ctx: &egui::Context) {
@@ -547,7 +553,8 @@ impl PreviewApp {
         ctx.memory_mut(|memory| memory.surrender_focus(Find::field()));
     }
 
-    fn draw_find(&mut self, ui: &mut egui::Ui) {
+    fn draw_find(&mut self, ui: &mut egui::Ui) -> (bool, Option<usize>) {
+        let mut research = false;
         let mut step = None;
         ui.horizontal(|ui| {
             let label = ui.label("Find");
@@ -559,7 +566,7 @@ impl PreviewApp {
                 field.request_focus();
             }
             if field.changed() {
-                self.search();
+                research = true;
             }
             if field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
                 step = Some(ui.input(|input| input.modifiers.shift));
@@ -575,9 +582,8 @@ impl PreviewApp {
             }
             ui.label(self.find.summary());
         });
-        if let Some(page) = step.and_then(|back| self.find.step(back)) {
-            self.page = page;
-        }
+        let page = step.and_then(|back| self.find.step(back));
+        (research, page)
     }
 
     /// The text of the page or sheet that is showing.
@@ -602,7 +608,7 @@ impl PreviewApp {
 
     fn handle_view_action(&mut self, ctx: &egui::Context, action: ViewAction) {
         match action {
-            ViewAction::Page(page) => self.page = page,
+            ViewAction::Page(page) => self.go_to_page(page, ctx),
             ViewAction::PagePrevious => self.request_page(-1, ctx),
             ViewAction::PageNext => self.request_page(1, ctx),
             ViewAction::ZoomIn => self.adjust_zoom(0.25),
@@ -635,6 +641,8 @@ impl PreviewApp {
             !texts.is_empty()
         });
         let mut copy = false;
+        let mut research = false;
+        let mut find_page = None;
 
         egui::CentralPanel::default()
             .frame(
@@ -703,12 +711,14 @@ impl PreviewApp {
                         if ui.button("Find").clicked() {
                             self.finding = true;
                             self.find.focus = true;
-                            self.search();
+                            research = true;
                         }
                     }
                 });
                 if self.finding && has_text {
-                    self.draw_find(ui);
+                    let (changed, page) = self.draw_find(ui);
+                    research |= changed;
+                    find_page = page;
                 }
                 ui.separator();
                 if let Some(status) = status {
@@ -729,6 +739,11 @@ impl PreviewApp {
                 ui.small("Space open/close · Esc close · Arrows files · PgUp/PgDn pages · Ctrl+F find · Ctrl+C copy selection · +/− zoom · 0 reset");
             });
 
+        if research {
+            self.search(&ctx);
+        } else if let Some(page) = find_page {
+            self.go_to_page(page, &ctx);
+        }
         if copy {
             ctx.copy_text(self.page_text());
         }
@@ -1022,6 +1037,32 @@ mod tests {
         app.poll(ctx);
     }
 
+    fn pdf_result(text: &[&str]) -> Preview {
+        Preview::Pdf(crate::PdfPreview {
+            page: 0,
+            total_pages: text.len() as u32,
+            thumbnail: crate::Thumbnail {
+                width: 1,
+                height: 1,
+                rgba: vec![255, 255, 255, 255],
+            },
+            text: text.iter().map(|text| text.to_string()).collect(),
+            text_truncated: false,
+        })
+    }
+
+    fn rendered_text(output: &egui::FullOutput) -> String {
+        output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(shape) => Some(shape.galley.text()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     fn key(ctx: &egui::Context, key: Key, app: &mut PreviewApp) {
         key_event(ctx, key, false, true, app);
     }
@@ -1297,6 +1338,102 @@ mod tests {
     }
 
     #[test]
+    fn pdf_text_find_copy_and_page_navigation_work() {
+        let (mut app, _incoming, _outgoing) = app();
+        let ctx = egui::Context::default();
+        apply_result(
+            &mut app,
+            &ctx,
+            Ok(pdf_result(&["Café à ç\n", "Second café\n"])),
+        );
+        let output = ctx.run_ui(RawInput::default(), |ui| app.draw(ui));
+        let shown = rendered_text(&output);
+        assert!(shown.contains("Café à ç"));
+        assert!(shown.contains("Page text"));
+        assert_eq!(app.page_text(), "Café à ç\n");
+
+        let position = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(shape) if shape.galley.text().contains("Café à ç") => {
+                    Some(shape.pos)
+                }
+                _ => None,
+            })
+            .unwrap();
+        let pointer = |pressed| Event::PointerButton {
+            pos: position + egui::vec2(1.0, 1.0),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        for pressed in [true, false] {
+            let _ = ctx.run_ui(
+                RawInput {
+                    events: vec![pointer(pressed)],
+                    ..Default::default()
+                },
+                |ui| app.draw(ui),
+            );
+        }
+        let output = ctx.run_ui(
+            RawInput {
+                events: vec![
+                    Event::Key {
+                        key: Key::A,
+                        physical_key: Some(Key::A),
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Modifiers::COMMAND,
+                    },
+                    Event::Copy,
+                ],
+                ..Default::default()
+            },
+            |ui| app.draw(ui),
+        );
+        assert!(output.platform_output.commands.iter().any(|command| {
+            matches!(command, egui::OutputCommand::CopyText(text) if text == "Café à ç\n")
+        }));
+
+        app.finding = true;
+        app.find.query = "CAFÉ".to_string();
+        app.search(&ctx);
+        assert_eq!((app.page, app.find.summary().as_str()), (0, "1 of 2"));
+        let next = app.find.step(false);
+        assert_eq!(next, Some(1));
+        app.go_to_page(next.unwrap(), &ctx);
+        assert_eq!(app.page, 1);
+        assert_eq!(app.loading.as_ref().map(|loading| loading.page), Some(1));
+    }
+
+    #[test]
+    fn invalid_pdf_text_page_counts_are_rejected() {
+        let (mut app, _incoming, _outgoing) = app();
+        let ctx = egui::Context::default();
+        let Preview::Pdf(mut preview) = pdf_result(&["one"]) else {
+            panic!("wrong preview kind");
+        };
+        preview.total_pages = 2;
+        apply_result(&mut app, &ctx, Ok(Preview::Pdf(preview)));
+        assert!(app.status().unwrap().contains("invalid PDF text pages"));
+        assert!(app.preview.is_none());
+    }
+
+    #[test]
+    fn scanned_pdf_says_it_has_no_selectable_text() {
+        let (mut app, _incoming, _outgoing) = app();
+        let ctx = egui::Context::default();
+        apply_result(&mut app, &ctx, Ok(pdf_result(&["", ""])));
+        let output = ctx.run_ui(RawInput::default(), |ui| app.draw(ui));
+        let shown = rendered_text(&output);
+        assert!(shown.contains("This PDF has no selectable text. It may be a scanned document."));
+        assert!(!shown.contains("Copy all text"));
+        assert!(app.page_text().is_empty());
+    }
+
+    #[test]
     fn find_and_copy_work_across_sheets() {
         let (mut app, _incoming, outgoing) = app();
         let ctx = egui::Context::default();
@@ -1315,7 +1452,7 @@ mod tests {
 
         app.finding = true;
         app.find.query = "FOOD".to_string();
-        app.search();
+        app.search(&ctx);
         assert_eq!((app.page, app.page_text().as_str()), (1, "food\t20\n"));
         app.find.focus = true;
         let draw = |app: &mut PreviewApp, events| {
