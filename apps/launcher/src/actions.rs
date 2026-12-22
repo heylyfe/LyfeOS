@@ -32,6 +32,7 @@ pub struct JarvisTurn {
 pub trait ActionBackend {
     fn start_timer(&mut self, label: &str, duration_ms: u64, now: ClockNow) -> Result<(), String>;
     fn create_note(&mut self, title: &str, text: &str, now: ClockNow) -> Result<String, String>;
+    fn create_event(&mut self, text: &str, now: ClockNow) -> Result<String, String>;
     fn ask_jarvis(&mut self, prompt: &str) -> Result<JarvisTurn, String>;
     fn confirm_jarvis(&mut self, id: &str, approve: bool) -> Result<JarvisTurn, String>;
 }
@@ -50,6 +51,10 @@ impl ActionBackend for NoopActions {
 
     fn create_note(&mut self, _title: &str, _text: &str, _now: ClockNow) -> Result<String, String> {
         Err("note actions are not connected".to_string())
+    }
+
+    fn create_event(&mut self, _text: &str, _now: ClockNow) -> Result<String, String> {
+        Err("calendar actions are not connected".to_string())
     }
 
     fn ask_jarvis(&mut self, _prompt: &str) -> Result<JarvisTurn, String> {
@@ -79,6 +84,10 @@ impl<B: DeliveryBackend> ActionBackend for CoreActions<B> {
 
     fn create_note(&mut self, title: &str, text: &str, now: ClockNow) -> Result<String, String> {
         daily_create_note(&mut self.daily, title, text, now)
+    }
+
+    fn create_event(&mut self, text: &str, now: ClockNow) -> Result<String, String> {
+        daily_create_event(&mut self.daily, text, now)
     }
 
     fn ask_jarvis(&mut self, prompt: &str) -> Result<JarvisTurn, String> {
@@ -123,6 +132,20 @@ pub fn daily_create_note<B: DeliveryBackend>(
             text,
             now,
         )
+        .map_err(|error| error.to_string())?;
+    Ok(response.lines.join("\n"))
+}
+
+pub fn daily_create_event<B: DeliveryBackend>(
+    daily: &mut Daily<B>,
+    text: &str,
+    now: ClockNow,
+) -> Result<String, String> {
+    let command = Command::EventNew {
+        text: text.to_string(),
+    };
+    let response = daily
+        .execute(command, "", now)
         .map_err(|error| error.to_string())?;
     Ok(response.lines.join("\n"))
 }
@@ -221,6 +244,23 @@ pub fn quick_item(query: &str, install_root: &Path, pending_jarvis: Option<&str>
         }
     }
     calculator_item(query)
+}
+
+/// The event a sentence would add, and whether it is hardly a search.
+pub fn event_item(query: &str) -> Option<(Item, bool)> {
+    let explicit = command_rest(query.trim(), "event");
+    let text = explicit.unwrap_or(query.trim());
+    let event = daily_core::quick::parse_now(text)?;
+    let item = Item::inline(
+        "action:event:create",
+        format!("Add “{}”", one_line(&event.summary, 120)),
+        format!("Calendar · {} · Enter to add", event.when()),
+        ItemKind::CalendarEvent,
+    )
+    .with_target(LaunchTarget::Event {
+        text: text.to_string(),
+    });
+    Some((item, event.certain || explicit.is_some()))
 }
 
 fn screenshot_item(install_root: &Path) -> Item {

@@ -129,6 +129,10 @@ pub enum Command {
         timezone: Tz,
         summary: String,
     },
+    /// A typed sentence such as `dentist Tuesday 3pm`.
+    EventNew {
+        text: String,
+    },
     EventRepeat {
         uid: String,
         frequency: Frequency,
@@ -300,6 +304,7 @@ impl<B: DeliveryBackend> Daily<B> {
         let calendar = matches!(
             command,
             Command::EventAdd { .. }
+                | Command::EventNew { .. }
                 | Command::EventRepeat { .. }
                 | Command::EventReminder { .. }
                 | Command::CalendarImport(_)
@@ -471,6 +476,22 @@ impl<B: DeliveryBackend> Daily<B> {
                 self.calendar
                     .add_event(event, datetime_from_ms(now.unix_ms)?)?;
                 Ok(Response::one(format!("created event {uid}")))
+            }
+            Command::EventNew { text } => {
+                // Launcher adds events too, and all of them are rescheduled below.
+                self.calendar.reload()?;
+                let current = datetime_from_ms(now.unix_ms)?;
+                let quick = crate::quick::parse(
+                    &text,
+                    current.with_timezone(&timezone).naive_local(),
+                    timezone,
+                )
+                .ok_or_else(|| {
+                    DailyError("add a day or a time, such as: dentist Tuesday 3pm".into())
+                })?;
+                let line = format!("Added “{}” · {}", quick.summary, quick.when());
+                self.calendar.add_event(quick.into_event(), current)?;
+                Ok(Response::one(line))
             }
             Command::EventRepeat {
                 uid,
@@ -754,15 +775,8 @@ fn format_day(day: &DayView, timezone: Tz) -> Vec<String> {
     }
     for occurrence in &day.events {
         lines.push(format!(
-            "  {} — {} | {} | {}",
-            occurrence
-                .start
-                .with_timezone(&timezone)
-                .format("%Y-%m-%d %H:%M %Z"),
-            occurrence
-                .end
-                .with_timezone(&timezone)
-                .format("%Y-%m-%d %H:%M %Z"),
+            "  {} | {} | {}",
+            occurrence.when(timezone),
             occurrence.event.summary,
             occurrence.event.uid
         ));
@@ -1006,6 +1020,9 @@ fn parse_event(rest: &str) -> Option<Command> {
                 summary: summary.to_owned(),
             })
         }
+        "new" if !tail.is_empty() => Some(Command::EventNew {
+            text: tail.to_owned(),
+        }),
         "repeat" => {
             let (uid, tail) = word(tail);
             let (frequency, tail) = word(tail);
@@ -1133,7 +1150,7 @@ pub fn help_lines() -> Vec<String> {
         "world list | world add|remove <IANA-zone>",
         "calendar today | calendar week <YYYY-MM-DD> | calendar month <YYYY-MM>",
         "event add <start> <end> <IANA-zone> <summary> | event repeat <uid> <DAILY|WEEKLY|MONTHLY|YEARLY> <interval>",
-        "event reminder <uid> <minutes; 0 disables> | calendar import|export <path.ics>",
+        "event new dentist Tuesday 3pm (no time means all day) | event reminder <uid> <minutes; 0 disables> | calendar import|export <path.ics>",
         "note list | note new <title> | note capture | note open|save|delete|inbox <file.md>",
         "Durations: 500ms, 30s, 5m, 2h, 1d, 1h30m; a bare number is seconds.",
         "Apps: Calculator accepts typed convert commands; CLI note save reads stdin. No currency conversion.",

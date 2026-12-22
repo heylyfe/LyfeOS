@@ -32,13 +32,18 @@ pub fn today(config: &Config, now: ClockNow, timezone: Tz) -> Result<Vec<TodayEn
                 occurrence.event.uid,
                 occurrence.start.timestamp_millis()
             ),
-            title: occurrence.event.summary,
+            title: occurrence.event.summary.clone(),
             subtitle: format!(
                 "Event · {} · {}",
-                occurrence
-                    .start
-                    .with_timezone(&timezone)
-                    .format("%Y-%m-%d %H:%M %Z"),
+                if occurrence.all_day() {
+                    occurrence.when(timezone)
+                } else {
+                    occurrence
+                        .start
+                        .with_timezone(&timezone)
+                        .format("%Y-%m-%d %H:%M %Z")
+                        .to_string()
+                },
                 timezone
             ),
             kind: TodayEntryKind::Event,

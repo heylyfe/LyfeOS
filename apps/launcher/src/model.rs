@@ -44,6 +44,7 @@ pub enum LaunchTarget {
     Inline,
     Timer { label: String, duration_ms: u64 },
     Note { title: String, text: String },
+    Event { text: String },
     AskJarvis(String),
     JarvisConfirm { id: String, approve: bool },
 }

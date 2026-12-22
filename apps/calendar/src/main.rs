@@ -25,8 +25,24 @@ fn main() -> ExitCode {
     }
 }
 
+/// Anything that is not a command is an event to add: `dentist Tuesday 3pm`.
+fn interpret(line: &str) -> Result<Command, String> {
+    let line = line.trim();
+    let first = line.split_whitespace().next().unwrap_or_default();
+    if line.is_empty()
+        || ["calendar", "event", "help", "tick"]
+            .iter()
+            .any(|name| first.eq_ignore_ascii_case(name))
+    {
+        return parse_command(line).map_err(|error| error.to_string());
+    }
+    Ok(Command::EventNew {
+        text: line.to_owned(),
+    })
+}
+
 fn run_command(line: &str) -> Result<(), String> {
-    let command = parse_command(line).map_err(|error| error.to_string())?;
+    let command = interpret(line)?;
     let mut app = system_app().map_err(|error| error.to_string())?;
     let response = execute(&mut app, command, daily_core::time::system_now())?;
     for line in response.lines {
@@ -64,6 +80,7 @@ fn execute(
             | Command::CalendarImport(_)
             | Command::CalendarExport(_)
             | Command::EventAdd { .. }
+            | Command::EventNew { .. }
             | Command::EventRepeat { .. }
             | Command::EventReminder { .. }
     );
@@ -77,6 +94,7 @@ fn execute(
 fn help_lines() -> Vec<String> {
     [
         "calendar today | calendar week <YYYY-MM-DD> | calendar month <YYYY-MM>",
+        "dentist Tuesday 3pm | Mum's birthday 3 May every year (no time means all day)",
         "event add <start> <end> <IANA-zone> <summary>",
         "event repeat <uid> <DAILY|WEEKLY|MONTHLY|YEARLY> <interval>",
         "event reminder <uid> <minutes; 0 disables>",

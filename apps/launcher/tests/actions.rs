@@ -57,6 +57,11 @@ impl ActionBackend for FakeActions {
         Err("unexpected fake note".to_string())
     }
 
+    fn create_event(&mut self, text: &str, _now: ClockNow) -> Result<String, String> {
+        self.0.borrow_mut().calls.push(format!("event:{text}"));
+        Ok("Added".to_string())
+    }
+
     fn ask_jarvis(&mut self, prompt: &str) -> Result<JarvisTurn, String> {
         self.0.borrow_mut().calls.push(format!("ask:{prompt}"));
         Err("unexpected fake JARVIS call".to_string())
@@ -376,4 +381,37 @@ fn jarvis_denial_and_default_launch_policy_do_not_execute() {
     assert!(config.jarvis_allow_roots.is_empty());
     assert!(!config.jarvis_enable_write);
     assert!(!config.jarvis_enable_launch);
+}
+
+#[test]
+fn a_typed_event_is_offered_then_saved_to_the_calendar() {
+    let dir = TempDir::new().unwrap();
+    let hit = Item::new(
+        "file",
+        "dentist.pdf",
+        "",
+        ItemKind::File,
+        dir.path().join("dentist.pdf"),
+    );
+    let search = || StubSearch {
+        hits: vec![RankedItem::new(hit.clone(), 10)],
+    };
+    let daily_root = dir.path().join("daily");
+    let actions = CoreActions::new(daily(&daily_root), JarvisCore::builder().build().unwrap());
+    let mut launcher = launcher(search(), dir.path(), dir.path(), actions);
+
+    // A day alone could be a file search, so Enter must still open the file.
+    let items = launcher.query("dentist tomorrow");
+    assert_eq!(items[0].id, "file");
+    assert_eq!(items[1].title, "Add “dentist”");
+    assert_eq!(launcher.query("dentist").len(), 1);
+
+    let item = launcher.query("dentist tomorrow 3pm").remove(0);
+    assert!(item.subtitle.contains("15:00 to 16:00"));
+    let Activation::Results(results) = launcher.activate(&item, now()).unwrap() else {
+        panic!("expected a result row");
+    };
+    assert!(results[0].title.starts_with("Added “dentist” · "));
+    let events = fs::read_dir(daily_root.join("data/calendar/events")).unwrap();
+    assert_eq!(events.count(), 1);
 }

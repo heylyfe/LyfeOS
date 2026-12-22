@@ -1,8 +1,8 @@
 use crate::calendar::{
     CalendarError, Event, EventTime, Frequency, Recurrence, RecurrenceRule, MAX_EVENTS,
-    MAX_EVENT_FILE_BYTES,
+    MAX_EVENT_FILE_BYTES, MAX_REMINDER_MINUTES,
 };
-use chrono::{DateTime, NaiveDateTime, Utc, Weekday};
+use chrono::{DateTime, Datelike, Days, NaiveDate, NaiveDateTime, Utc, Weekday};
 use chrono_tz::Tz;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -43,17 +43,15 @@ pub fn import_events(text: &str) -> Result<Vec<Event>, CalendarError> {
                     in_alarm = false;
                 }
                 "VALARM" => {
-                    let current = builder
-                        .as_mut()
-                        .ok_or_else(|| format_error("VALARM outside VEVENT"))?;
-                    if in_alarm || current.alarm_count != 0 {
-                        return Err(format_error("multiple or nested VALARM components"));
+                    if builder.is_none() {
+                        return Err(format_error("VALARM outside VEVENT"));
+                    }
+                    if in_alarm {
+                        return Err(format_error("nested VALARM components"));
                     }
                     in_alarm = true;
-                    current.alarm_count += 1;
                 }
-                "VTIMEZONE" => ignored_component = Some("VTIMEZONE".into()),
-                other => return Err(format_error(format!("unsupported component {other}"))),
+                other => ignored_component = Some(other.to_owned()),
             },
             "END" => match value.to_ascii_uppercase().as_str() {
                 "VALARM" => {
@@ -85,21 +83,12 @@ pub fn import_events(text: &str) -> Result<Vec<Event>, CalendarError> {
             },
             _ => {
                 let Some(current) = builder.as_mut() else {
-                    if matches!(name.as_str(), "VERSION" | "PRODID" | "CALSCALE" | "METHOD") {
-                        continue;
-                    }
-                    return Err(format_error(format!("property {name} outside VEVENT")));
+                    continue;
                 };
                 if in_alarm {
-                    match name.as_str() {
-                        "ACTION" if !value.eq_ignore_ascii_case("DISPLAY") => {
-                            return Err(format_error("only DISPLAY VALARM actions are supported"))
-                        }
-                        "ACTION" | "DESCRIPTION" => {}
-                        "TRIGGER" => current.trigger = Some(value.to_owned()),
-                        _ => {
-                            return Err(format_error(format!("unsupported VALARM property {name}")))
-                        }
+                    // Calendar keeps one reminder: the first it can represent.
+                    if name == "TRIGGER" && current.reminder_minutes.is_none() {
+                        current.reminder_minutes = parse_trigger(&value);
                     }
                 } else {
                     match name.as_str() {
@@ -110,9 +99,11 @@ pub fn import_events(text: &str) -> Result<Vec<Event>, CalendarError> {
                         "DTSTART" => current.start = Some(parse_event_time(&line, &value)?),
                         "DTEND" => current.end = Some(parse_event_time(&line, &value)?),
                         "RRULE" => current.rrule = Some(value.to_owned()),
-                        "DTSTAMP" | "CREATED" | "LAST-MODIFIED" | "SEQUENCE" | "STATUS"
-                        | "TRANSP" | "CATEGORIES" | "COLOR" => {}
-                        _ => return Err(format_error(format!("unsupported property {name}"))),
+                        // These change which days an event is on, so they can't be skipped.
+                        "DURATION" | "EXDATE" | "EXRULE" | "RDATE" | "RECURRENCE-ID" => {
+                            return Err(format_error(format!("unsupported property {name}")))
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -158,6 +149,9 @@ pub fn export_events(events: &[Event], now: DateTime<Utc>) -> Result<String, Cal
                 &format_local(*naive),
             ),
             EventTime::Utc(value) => push_property(&mut output, "DTSTART", &format_utc(*value)),
+            EventTime::AllDay(date) => {
+                push_property(&mut output, "DTSTART;VALUE=DATE", &format_date(*date))
+            }
         }
         match &event.end {
             EventTime::Local(naive, zone) => push_property(
@@ -166,6 +160,9 @@ pub fn export_events(events: &[Event], now: DateTime<Utc>) -> Result<String, Cal
                 &format_local(*naive),
             ),
             EventTime::Utc(value) => push_property(&mut output, "DTEND", &format_utc(*value)),
+            EventTime::AllDay(date) => {
+                push_property(&mut output, "DTEND;VALUE=DATE", &format_date(*date))
+            }
         }
         push_property(&mut output, "SUMMARY", &escape(&event.summary));
         if let Some(description) = &event.description {
@@ -207,8 +204,7 @@ struct Builder {
     start: Option<EventTime>,
     end: Option<EventTime>,
     rrule: Option<String>,
-    trigger: Option<String>,
-    alarm_count: usize,
+    reminder_minutes: Option<u32>,
 }
 
 impl Builder {
@@ -216,14 +212,19 @@ impl Builder {
         let start = self
             .start
             .ok_or_else(|| format_error("VEVENT has no DTSTART"))?;
-        let end = self
-            .end
-            .ok_or_else(|| format_error("VEVENT has no DTEND"))?;
+        let end = match (self.end, &start) {
+            (Some(end), _) if end != start => end,
+            (_, EventTime::AllDay(date)) => EventTime::AllDay(
+                date.checked_add_days(Days::new(1))
+                    .ok_or_else(|| format_error("DTSTART is outside the date range"))?,
+            ),
+            (Some(end), _) => end,
+            (None, _) => return Err(format_error("VEVENT has no DTEND")),
+        };
         let recurrence = match self.rrule {
             Some(rule) => parse_rrule(&rule, &start)?,
             None => Recurrence::Once,
         };
-        let reminder_minutes = self.trigger.as_deref().map(parse_trigger).transpose()?;
         let event = Event {
             uid: self.uid.ok_or_else(|| format_error("VEVENT has no UID"))?,
             summary: self
@@ -234,7 +235,7 @@ impl Builder {
             start,
             end,
             recurrence,
-            reminder_minutes,
+            reminder_minutes: self.reminder_minutes,
         };
         event.validate()?;
         Ok(event)
@@ -255,7 +256,7 @@ fn unfold(text: &str) -> Result<Vec<String>, CalendarError> {
             if previous.len() > MAX_EVENT_FILE_BYTES {
                 return Err(format_error("unfolded ICS line is too long"));
             }
-        } else {
+        } else if !line.trim().is_empty() {
             lines.push(line.trim_end_matches('\r').to_owned());
         }
     }
@@ -278,6 +279,9 @@ fn property(line: &str) -> Result<(String, String), CalendarError> {
 }
 
 fn parse_event_time(line: &str, value: &str) -> Result<EventTime, CalendarError> {
+    if let Some(date) = parse_date(value) {
+        return Ok(EventTime::AllDay(date));
+    }
     if value.ends_with('Z') {
         let naive = NaiveDateTime::parse_from_str(value, "%Y%m%dT%H%M%SZ")
             .map_err(|_| format_error(format!("invalid UTC date-time: {value}")))?;
@@ -293,7 +297,7 @@ fn parse_event_time(line: &str, value: &str) -> Result<EventTime, CalendarError>
         .get("VALUE")
         .is_some_and(|value| value != "DATE-TIME")
     {
-        return Err(format_error("all-day VALUE=DATE events are not supported"));
+        return Err(format_error(format!("invalid all-day date: {value}")));
     }
     let zone = parameters
         .get("TZID")
@@ -301,6 +305,12 @@ fn parse_event_time(line: &str, value: &str) -> Result<EventTime, CalendarError>
         .parse::<Tz>()
         .map_err(|_| format_error("unknown IANA TZID"))?;
     Ok(EventTime::Local(naive, zone))
+}
+
+fn parse_date(value: &str) -> Option<NaiveDate> {
+    (value.len() == 8)
+        .then(|| NaiveDate::parse_from_str(value, "%Y%m%d").ok())
+        .flatten()
 }
 
 fn parameters(left: &str) -> Result<BTreeMap<String, String>, CalendarError> {
@@ -320,6 +330,8 @@ fn parameters(left: &str) -> Result<BTreeMap<String, String>, CalendarError> {
 fn parse_rrule(value: &str, start: &EventTime) -> Result<Recurrence, CalendarError> {
     let mut frequency = None;
     let mut rule = RecurrenceRule::default();
+    let mut week_start = String::from("MO");
+    let (mut by_month, mut by_day) = (false, false);
     for part in value.split(';') {
         let (name, value) = part
             .split_once('=')
@@ -347,10 +359,24 @@ fn parse_rrule(value: &str, start: &EventTime) -> Result<Recurrence, CalendarErr
                     rule.weekdays.insert(parse_weekday(day)?);
                 }
             }
-            _ => return Err(format_error(format!("unsupported RRULE part {name}"))),
+            // Other calendars repeat the start's own month and day here.
+            "BYMONTH" if value.parse() == Ok(start.naive().month()) => by_month = true,
+            "BYMONTHDAY" if value.parse() == Ok(start.naive().day()) => by_day = true,
+            "WKST" => week_start = value.to_ascii_uppercase(),
+            _ => {
+                return Err(format_error(format!(
+                    "unsupported RRULE part {name}={value}"
+                )))
+            }
         }
     }
     let frequency = frequency.ok_or_else(|| format_error("RRULE has no FREQ"))?;
+    if (by_month && frequency != Frequency::Yearly)
+        || (by_day && !matches!(frequency, Frequency::Monthly | Frequency::Yearly))
+        || (week_start != "MO" && rule.interval != 1)
+    {
+        return Err(format_error("unsupported RRULE combination"));
+    }
     Ok(Recurrence::Repeating { frequency, rule })
 }
 
@@ -361,8 +387,11 @@ fn parse_until(value: &str, start: &EventTime) -> Result<NaiveDateTime, Calendar
         let utc: DateTime<Utc> = DateTime::from_naive_utc_and_offset(naive, Utc);
         return Ok(match start {
             EventTime::Local(_, zone) => utc.with_timezone(zone).naive_local(),
-            EventTime::Utc(_) => naive,
+            EventTime::Utc(_) | EventTime::AllDay(_) => naive,
         });
+    }
+    if let Some(date) = parse_date(value) {
+        return Ok(date.and_hms_opt(23, 59, 59).expect("valid time"));
     }
     NaiveDateTime::parse_from_str(value, "%Y%m%dT%H%M%S")
         .map_err(|_| format_error("invalid RRULE UNTIL"))
@@ -381,45 +410,35 @@ fn parse_weekday(value: &str) -> Result<u32, CalendarError> {
     }
 }
 
-fn parse_trigger(value: &str) -> Result<u32, CalendarError> {
-    let value = value
-        .strip_prefix('-')
-        .ok_or_else(|| format_error("only negative VALARM TRIGGER values are supported"))?;
-    let value = value
-        .strip_prefix('P')
-        .ok_or_else(|| format_error("invalid VALARM TRIGGER"))?;
-    let (days, time) = value.split_once('T').unwrap_or(("", value));
+/// Whole minutes before the start; `None` for an alarm Calendar can't keep.
+fn parse_trigger(value: &str) -> Option<u32> {
     let mut seconds = 0u64;
-    if !days.is_empty() {
-        let days = days
-            .strip_suffix('D')
-            .ok_or_else(|| format_error("invalid VALARM day duration"))?
-            .parse::<u64>()
-            .map_err(|_| format_error("invalid VALARM day duration"))?;
-        seconds += days.saturating_mul(86_400);
-    }
-    if !time.is_empty() {
-        let digits = time
-            .find(|character: char| !character.is_ascii_digit())
-            .unwrap_or(time.len());
-        let (number, unit) = time.split_at(digits);
-        let number = number
-            .parse::<u64>()
-            .map_err(|_| format_error("invalid VALARM time duration"))?;
-        seconds += match unit {
-            "H" => number.saturating_mul(3600),
-            "M" => number.saturating_mul(60),
-            "S" => number,
-            _ => return Err(format_error("invalid VALARM time unit")),
+    let mut number = String::new();
+    for character in value.strip_prefix("-P")?.chars() {
+        if character.is_ascii_digit() {
+            number.push(character);
+            continue;
+        }
+        if character == 'T' && number.is_empty() {
+            continue;
+        }
+        let unit = match character {
+            'W' => 604_800,
+            'D' => 86_400,
+            'H' => 3_600,
+            'M' => 60,
+            'S' => 1,
+            _ => return None,
         };
+        seconds = seconds.checked_add(number.parse::<u64>().ok()?.checked_mul(unit)?)?;
+        number.clear();
     }
-    if seconds == 0 || seconds % 60 != 0 {
-        return Err(format_error(
-            "VALARM TRIGGER must be a positive whole number of minutes",
-        ));
+    if !number.is_empty() || seconds % 60 != 0 {
+        return None;
     }
-    let minutes = seconds / 60;
-    u32::try_from(minutes).map_err(|_| format_error("VALARM TRIGGER is too large"))
+    u32::try_from(seconds / 60)
+        .ok()
+        .filter(|minutes| (1..=MAX_REMINDER_MINUTES).contains(minutes))
 }
 
 fn export_rrule(frequency: Frequency, rule: &RecurrenceRule, start: &EventTime) -> String {
@@ -436,6 +455,7 @@ fn export_rrule(frequency: Frequency, rule: &RecurrenceRule, start: &EventTime) 
             match start {
                 EventTime::Local(_, _) => format_local(until),
                 EventTime::Utc(_) => format!("{}Z", format_local(until)),
+                EventTime::AllDay(_) => format_date(until.date()),
             }
         ));
     }
@@ -458,6 +478,10 @@ fn export_rrule(frequency: Frequency, rule: &RecurrenceRule, start: &EventTime) 
         parts.push(format!("BYDAY={value}"));
     }
     parts.join(";")
+}
+
+fn format_date(value: NaiveDate) -> String {
+    value.format("%Y%m%d").to_string()
 }
 
 fn format_local(value: NaiveDateTime) -> String {

@@ -158,7 +158,11 @@ fn daily_recurrence_uses_local_time_across_spring_forward() {
     };
     add(&mut calendar, event);
     let occurrences = calendar
-        .occurrences_between(utc("2026-03-07T00:00:00Z"), utc("2026-03-11T00:00:00Z"))
+        .occurrences_between(
+            utc("2026-03-07T00:00:00Z"),
+            utc("2026-03-11T00:00:00Z"),
+            chrono_tz::UTC,
+        )
         .unwrap();
     let starts = occurrences
         .iter()
@@ -202,7 +206,11 @@ fn nonexistent_dst_times_are_errors_and_ambiguous_times_choose_the_earlier_insta
     };
     add(&mut calendar, recurring);
     assert!(calendar
-        .occurrences_between(utc("2026-03-07T00:00:00Z"), utc("2026-03-10T00:00:00Z"))
+        .occurrences_between(
+            utc("2026-03-07T00:00:00Z"),
+            utc("2026-03-10T00:00:00Z"),
+            chrono_tz::UTC
+        )
         .is_err());
 
     let mut ambiguous_calendar = open_calendar(dir.path().join("ambiguous"));
@@ -216,7 +224,11 @@ fn nonexistent_dst_times_are_errors_and_ambiguous_times_choose_the_earlier_insta
         ),
     );
     let occurrences = ambiguous_calendar
-        .occurrences_between(utc("2026-11-01T00:00:00Z"), utc("2026-11-02T00:00:00Z"))
+        .occurrences_between(
+            utc("2026-11-01T00:00:00Z"),
+            utc("2026-11-02T00:00:00Z"),
+            chrono_tz::UTC,
+        )
         .unwrap();
     assert_eq!(occurrences[0].start, utc("2026-11-01T05:30:00Z"));
 }
@@ -237,7 +249,11 @@ fn weekly_biweekly_byday_and_count_are_respected() {
     };
     add(&mut calendar, event);
     let occurrences = calendar
-        .occurrences_between(utc("2026-01-01T00:00:00Z"), utc("2026-02-01T00:00:00Z"))
+        .occurrences_between(
+            utc("2026-01-01T00:00:00Z"),
+            utc("2026-02-01T00:00:00Z"),
+            chrono_tz::UTC,
+        )
         .unwrap();
     let dates = occurrences
         .iter()
@@ -263,7 +279,11 @@ fn monthly_clamps_short_months_and_yearly_skips_non_leap_february_29() {
     };
     add(&mut monthly, event);
     let occurrences = monthly
-        .occurrences_between(utc("2026-01-01T00:00:00Z"), utc("2026-04-01T00:00:00Z"))
+        .occurrences_between(
+            utc("2026-01-01T00:00:00Z"),
+            utc("2026-04-01T00:00:00Z"),
+            chrono_tz::UTC,
+        )
         .unwrap();
     let dates = occurrences
         .iter()
@@ -287,7 +307,7 @@ fn monthly_clamps_short_months_and_yearly_skips_non_leap_february_29() {
         let end = utc(&format!("{}-01-01T00:00:00Z", year + 1));
         dates.extend(
             yearly
-                .occurrences_between(start, end)
+                .occurrences_between(start, end, chrono_tz::UTC)
                 .unwrap()
                 .iter()
                 .map(|occurrence| occurrence.start.format("%Y-%m-%d").to_string()),
@@ -451,7 +471,6 @@ fn import_capacity_is_checked_before_any_file_is_written() {
 #[test]
 fn unsupported_ics_input_fails_instead_of_being_silently_dropped() {
     for text in [
-        "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:all-day\r\nSUMMARY:Day\r\nDTSTART;VALUE=DATE:20260101\r\nDTEND;VALUE=DATE:20260102\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
         "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:floating\r\nSUMMARY:Float\r\nDTSTART:20260101T090000\r\nDTEND:20260101T100000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
         "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:rule\r\nSUMMARY:Rule\r\nDTSTART:20260101T090000Z\r\nDTEND:20260101T100000Z\r\nRRULE:FREQ=DAILY;BYMONTH=2\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
     ] {
@@ -479,4 +498,59 @@ fn unsupported_ics_input_fails_instead_of_being_silently_dropped() {
         },
     };
     assert!(event.validate().is_err());
+}
+
+#[test]
+fn birthday_and_holiday_files_import_as_all_day_events() {
+    let dir = TestDir::new("all-day");
+    let mut calendar =
+        Calendar::open(dir.path().join("events"), dir.path().join("reminders.json")).unwrap();
+    // The shapes Google and Outlook write: extra properties, no DTEND, BYMONTH, two alarms.
+    let text = "BEGIN:VCALENDAR\r\nX-WR-CALNAME:Birthdays\r\nBEGIN:VTIMEZONE\r\nTZID:X\r\nBEGIN:STANDARD\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:mum@google.com\r\nCLASS:PUBLIC\r\nSUMMARY:Mum\r\nDTSTART;VALUE=DATE:19600503\r\nRRULE:FREQ=YEARLY;BYMONTH=5;BYMONTHDAY=3\r\nBEGIN:VALARM\r\nACTION:EMAIL\r\nTRIGGER:-P0DT9H30M0S\r\nEND:VALARM\r\nBEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:PT9H\r\nEND:VALARM\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:trip\r\nSUMMARY:Trip\r\nDTSTART;VALUE=DATE:20260502\r\nDTEND;VALUE=DATE:20260504\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n\r\n";
+    let now = utc("2026-01-01T00:00:00Z");
+    assert_eq!(calendar.import_ics(text, now).unwrap().imported, 2);
+    calendar.reload().unwrap();
+    assert_eq!(calendar.events()[0].reminder_minutes, Some(570));
+
+    // The same date on both sides of the world, and never the day after.
+    for zone in [
+        chrono_tz::Pacific::Auckland,
+        chrono_tz::America::Los_Angeles,
+    ] {
+        let day = |date| calendar.day(NaiveDate::from_ymd_opt(2026, 5, date).unwrap(), zone);
+        assert_eq!(day(1).unwrap().events.len(), 0);
+        assert_eq!(day(2).unwrap().events.len(), 1);
+        let third = day(3).unwrap().events;
+        assert_eq!(third.len(), 2);
+        assert_eq!(third[0].when(zone), "All day, 2026-05-02 — 2026-05-03");
+        assert_eq!(third[1].when(zone), "All day");
+        assert_eq!(day(4).unwrap().events.len(), 0);
+    }
+    let exported = calendar.export_ics(now).unwrap();
+    assert!(exported.contains("DTSTART;VALUE=DATE:19600503"));
+    assert_eq!(
+        daily_core::ics::import_events(&exported).unwrap(),
+        calendar.events()
+    );
+}
+
+#[test]
+fn all_day_events_work_where_clocks_skip_midnight() {
+    let dir = TestDir::new("all-day-gap");
+    let mut calendar =
+        Calendar::open(dir.path().join("events"), dir.path().join("reminders.json")).unwrap();
+    let date = |day| NaiveDate::from_ymd_opt(2026, 3, day).unwrap();
+    let event = Event::new(
+        "beirut",
+        "Clocks change",
+        EventTime::AllDay(date(29)),
+        EventTime::AllDay(date(30)),
+    );
+    calendar
+        .add_event(event, utc("2026-01-01T00:00:00Z"))
+        .unwrap();
+    let zone = chrono_tz::Asia::Beirut;
+    assert_eq!(calendar.day(date(28), zone).unwrap().events.len(), 0);
+    assert_eq!(calendar.day(date(29), zone).unwrap().events.len(), 1);
+    assert_eq!(calendar.day(date(30), zone).unwrap().events.len(), 0);
 }

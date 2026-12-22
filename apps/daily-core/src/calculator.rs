@@ -428,8 +428,8 @@ impl Parser<'_> {
             "round" => Ok(first.round()),
             "trunc" => Ok(first.trunc()),
             "sqrt" => self.real(first, f64::sqrt),
-            "sin" => self.from_angle(first, f64::sin),
-            "cos" => self.from_angle(first, f64::cos),
+            "sin" => self.angle_in(first, f64::sin),
+            "cos" => self.angle_in(first, f64::cos),
             "tan" => {
                 let right_angle = Decimal::from(90);
                 if self.mode == Mode::ScientificDegrees
@@ -437,11 +437,11 @@ impl Parser<'_> {
                 {
                     return Err(error("tan has no value at 90 degrees"));
                 }
-                self.from_angle(first, f64::tan)
+                self.angle_in(first, f64::tan)
             }
-            "asin" => self.to_angle(first, f64::asin),
-            "acos" => self.to_angle(first, f64::acos),
-            "atan" => self.to_angle(first, f64::atan),
+            "asin" => self.angle_out(first, f64::asin),
+            "acos" => self.angle_out(first, f64::acos),
+            "atan" => self.angle_out(first, f64::atan),
             "sinh" => self.real(first, f64::sinh),
             "cosh" => self.real(first, f64::cosh),
             "tanh" => self.real(first, f64::tanh),
@@ -461,7 +461,7 @@ impl Parser<'_> {
         from_f64(output)
     }
 
-    fn from_angle(
+    fn angle_in(
         &self,
         angle: Decimal,
         function: fn(f64) -> f64,
@@ -480,7 +480,7 @@ impl Parser<'_> {
         })
     }
 
-    fn to_angle(
+    fn angle_out(
         &self,
         value: Decimal,
         function: fn(f64) -> f64,

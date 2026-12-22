@@ -8,7 +8,7 @@ Optional, per-user, search-first launcher for Windows 11. It sits on top of the 
 - If another program such as Helper already has that hotkey, Launcher opens its window instead of waiting hidden.
 - Empty query: today's events and alarms, recent items, then a start-menu-style app grid.
 - Typed query: ranked today items, fuzzy apps, Setup-installed LyfeOS apps, files, Workspaces, and JARVIS entry points.
-- Quick actions: inline Calculator answers (`2+2`, `calc ...`, `sci ...`), `timer 10m [label]`, `note <text>`, exact `shot` to open Screenshot without capturing, and `ask JARVIS: <prompt>` with Core Yes/No confirmation. Quick actions take precedence over normal and today results.
+- Quick actions: inline Calculator answers (`2+2`, `calc ...`, `sci ...`), `timer 10m [label]`, `note <text>`, `dentist Tuesday 3pm` to add a calendar event (listed first when it names both a day and a time, last otherwise; `event <text>` always first), exact `shot` to open Screenshot without capturing, and `ask JARVIS: <prompt>` with Core Yes/No confirmation. Quick actions take precedence over normal and today results.
 - Timers require Setup Clock and a closed Clock window before the write, then open Clock. Clock must remain running for timers to fire. Notes use the existing shared sticky-note storage and return an inline filename without requiring Setup Notes.
 - Today events open Setup Calendar; today alarms open Setup Clock. Missing apps are omitted independently. Launcher delivers no reminders.
 - JARVIS write/launch permissions and allowed roots default to off/empty. No model provider, voice/live mode, persistent memory, or Full Access is enabled.

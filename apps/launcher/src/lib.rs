@@ -102,6 +102,7 @@ impl<P: SearchProvider> Launcher<P> {
         {
             return vec![item];
         }
+        let event = actions::event_item(query);
         let recent_ids: HashSet<String> = self
             .recents
             .items()
@@ -130,7 +131,13 @@ impl<P: SearchProvider> Launcher<P> {
         ranked.sort_by(compare_ranked);
         ranked.dedup_by(|next, previous| next.item.id == previous.item.id);
         ranked.truncate(self.config.result_limit);
-        ranked.into_iter().map(|ranked| ranked.item).collect()
+        let mut items: Vec<Item> = ranked.into_iter().map(|ranked| ranked.item).collect();
+        if let Some((item, certain)) = event {
+            // Enter opens the first row, so only a day and a time together go there.
+            items.truncate(self.config.result_limit.saturating_sub(1));
+            items.insert(if certain { 0 } else { items.len() }, item);
+        }
+        items
     }
 
     pub fn activate(&mut self, item: &Item, now: ClockNow) -> Result<Activation, String> {
@@ -164,6 +171,15 @@ impl<P: SearchProvider> Launcher<P> {
                     },
                     "Notes · sticky note created",
                     ItemKind::Note,
+                )]))
+            }
+            LaunchTarget::Event { text } => {
+                let response = self.actions.create_event(text, now)?;
+                Ok(Activation::Results(vec![Item::inline(
+                    "action:event:result",
+                    response,
+                    "Calendar · event saved",
+                    ItemKind::CalendarEvent,
                 )]))
             }
             LaunchTarget::AskJarvis(prompt) => {
