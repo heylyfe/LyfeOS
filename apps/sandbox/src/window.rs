@@ -1,6 +1,4 @@
-use crate::app::{
-    start_question, AppController, PROTECTION_SUMMARY, STRICT_WARNING, UNAVAILABLE_PROTECTIONS,
-};
+use crate::app::{start_question, AppController, PROTECTION_SUMMARY};
 use crate::policy::ProfileKind;
 use crate::windows::JobLauncher;
 use crate::SystemClock;
@@ -14,12 +12,15 @@ const PROGRAM: usize = 2;
 const MODE: usize = 3;
 const REFRESH: usize = 4;
 const STOP: usize = 5;
+const READY_STATUS: &str = "Same user · files and network unchanged · Strict adds budgets only";
+const STANDARD_STATUS: &str = "Standard · 50% CPU · 4 GiB · no file/network/input isolation";
+const STRICT_STATUS: &str = "Strict · 25% CPU · 2 GiB · tighter budgets only, no extra isolation";
 
 static SPEC: Spec = Spec {
     class: "LyfeOS.Sandbox.Window",
     title: "Sandbox",
     icon: IconKind::LyfeOs,
-    size: (900, 650),
+    size: (900, 600),
     intro: PROTECTION_SUMMARY,
     fields: &[
         Field {
@@ -31,7 +32,7 @@ static SPEC: Spec = Spec {
             secret: false,
         },
     ],
-    list: "Protection, running sessions and session log (newest first)",
+    list: "Protection, sessions & activity",
     buttons: &[
         "Start",
         "Pick folder",
@@ -71,11 +72,15 @@ impl Window {
     }
 
     fn refresh(&mut self, view: &View) {
+        let select_session = self.controller.has_sessions();
         let rows = self.controller.rows();
         view.set_rows(
             rows.iter()
                 .map(|(label, value)| (label.as_str(), value.as_str())),
         );
+        if select_session {
+            view.select(4);
+        }
         self.buttons(view);
     }
 
@@ -111,9 +116,7 @@ impl Window {
         {
             Ok(id) => {
                 self.refresh(view);
-                view.say(&format!(
-                    "Started {id}. Only the protections marked AVAILABLE are active."
-                ));
+                view.say(&format!("{id} running · Job limits only"));
             }
             Err(error) => {
                 self.refresh(view);
@@ -126,7 +129,7 @@ impl Window {
         let errors = self.controller.stop_all("Stop everything button");
         self.refresh(view);
         if errors.is_empty() {
-            view.say("Stop requested for every session. Processes outside a job cannot be identified or swept by this backend.");
+            view.say("Stop requested · outside-job processes are not swept");
         } else {
             view.say(&format!("Stop reported errors: {}", errors.join(" | ")));
         }
@@ -138,7 +141,7 @@ impl Panel for Window {
         match event {
             Event::Start => {
                 self.refresh(view);
-                view.say(UNAVAILABLE_PROTECTIONS);
+                view.say(READY_STATUS);
             }
             Event::Typed(_) => {
                 self.sync_fields(view);
@@ -172,17 +175,15 @@ impl Panel for Window {
                 };
                 self.buttons(view);
                 view.say(match self.kind {
-                    ProfileKind::Standard => UNAVAILABLE_PROTECTIONS,
-                    ProfileKind::Strict => STRICT_WARNING,
+                    ProfileKind::Standard => STANDARD_STATUS,
+                    ProfileKind::Strict => STRICT_STATUS,
                 });
             }
             Event::Button(START) | Event::Submit(_) => self.start(view),
             Event::Button(REFRESH) => {
                 self.refresh(view);
                 let count = self.controller.running().len();
-                view.say(&format!(
-                    "{count} session(s) listed. Refresh reads the current job process IDs."
-                ));
+                view.say(&format!("{count} session(s) · PIDs refreshed"));
             }
             Event::Button(STOP) => self.stop(view),
             Event::Files(files) => {

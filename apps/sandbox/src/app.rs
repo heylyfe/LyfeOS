@@ -5,8 +5,7 @@ use crate::policy::{Caps, GpuChoice, Profile, ProfileKind};
 use crate::session::SessionManager;
 use std::path::{Path, PathBuf};
 
-pub const PROTECTION_SUMMARY: &str =
-    "NOT ISOLATED: same user and window station; only Job Object limits and stop are active.";
+pub const PROTECTION_SUMMARY: &str = "Same user · Job Object limits only · Not isolated";
 pub const UNAVAILABLE_PROTECTIONS: &str = "Not available yet: separate accounts, file/network/input isolation, GPU limits, and sweeping processes outside the job. No firewall or Windows security settings are changed.";
 pub const STRICT_WARNING: &str = "Strict protections are NOT available yet. The program runs as your user with tighter Job Object limits only: no throwaway account, Low integrity, read-only source, scratch copy, network block, GPU limit, or input isolation. The selected folder remains writable.";
 
@@ -164,16 +163,23 @@ impl<L: SandboxLauncher, C: Clock> AppController<L, C> {
 
     pub fn rows(&self) -> Vec<(String, String)> {
         let mut rows = vec![
+            ("Protection".into(), "Job limits on · isolation off".into()),
             (
-                "AVAILABLE".into(),
-                "Job Object CPU/RAM/process/UI limits and stop for processes inside the job".into(),
+                "Included".into(),
+                "CPU · RAM · process · UI limits · stop in job".into(),
             ),
-            ("NOT AVAILABLE".into(), UNAVAILABLE_PROTECTIONS.into()),
-            ("STRICT".into(), STRICT_WARNING.into()),
+            (
+                "Not included".into(),
+                "Account · file · network · input · GPU isolation".into(),
+            ),
+            (
+                "Strict".into(),
+                "Tighter budgets only · no extra isolation".into(),
+            ),
         ];
         let running = self.running();
         if running.is_empty() {
-            rows.push(("RUNNING".into(), "No sessions".into()));
+            rows.push(("Sessions".into(), "No sessions yet".into()));
         } else {
             for session in running {
                 let kind = match session.kind {
@@ -181,9 +187,9 @@ impl<L: SandboxLauncher, C: Clock> AppController<L, C> {
                     ProfileKind::Strict => "Strict",
                 };
                 let state = if let Some(error) = session.error {
-                    format!("status error: {error}")
+                    format!("Status error: {error}")
                 } else if session.pids.is_empty() {
-                    "no processes running; Stop everything cleans up the session".into()
+                    "No processes · stop to clean up".into()
                 } else {
                     let pids = session
                         .pids
@@ -194,27 +200,28 @@ impl<L: SandboxLauncher, C: Clock> AppController<L, C> {
                     format!("PID {pids}")
                 };
                 rows.push((
-                    format!("RUNNING {}", session.id),
+                    format!("Session · {}", session.id),
                     format!(
-                        "{kind} · {state} · CPU {}% · RAM {} MiB",
-                        session.cpu_percent, session.memory_mib
+                        "{kind} · {state} · {}% CPU · {}",
+                        session.cpu_percent,
+                        memory_label(session.memory_mib)
                     ),
                 ));
             }
         }
         match self.log() {
             Ok(log) if log.is_empty() => {
-                rows.push(("LOG".into(), "No session activity yet".into()))
+                rows.push(("Activity".into(), "No session activity yet".into()))
             }
             Ok(log) => {
                 for line in log.into_iter().rev() {
                     rows.push((
-                        format!("LOG {}", line.session),
-                        format!("#{} {}", line.sequence, line.text),
+                        format!("Activity · #{}", line.sequence),
+                        format!("{} · {}", line.session, line.text),
                     ));
                 }
             }
-            Err(error) => rows.push(("LOG ERROR".into(), error)),
+            Err(error) => rows.push(("Activity error".into(), error)),
         }
         rows
     }
@@ -260,14 +267,14 @@ fn event_session(event: &AuditEvent) -> String {
 
 fn event_text(event: &AuditEvent) -> String {
     match event {
-        AuditEvent::SessionStarted {
-            profile, kind, ..
-        } => format!("started {kind} profile {profile}"),
+        AuditEvent::SessionStarted { kind, .. } => {
+            format!("{} session started", title_case(kind))
+        }
         AuditEvent::ProcessStarted { pid, image, .. } => {
-            format!("started PID {pid}: {image}")
+            format!("{} started · PID {pid}", file_name(image))
         }
         AuditEvent::ProcessExited { pid, exit_code, .. } => {
-            format!("PID {pid} exited with {exit_code:?}")
+            format!("PID {pid} exited · code {exit_code:?}")
         }
         AuditEvent::EmergencyStop {
             trigger,
@@ -276,9 +283,29 @@ fn event_text(event: &AuditEvent) -> String {
             swept,
             ..
         } => format!(
-            "stop ({trigger}) took {millis_to_clear} ms; {survivors_after_hard_stop} remained in the job; {swept} outside processes swept"
+            "Stop · {trigger} · {millis_to_clear} ms · {survivors_after_hard_stop} in job · {swept} swept"
         ),
-        AuditEvent::SessionEnded { .. } => "session closed".into(),
+        AuditEvent::SessionEnded { .. } => "Session closed".into(),
         _ => format!("{event:?}"),
+    }
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit(['\\', '/']).next().unwrap_or(path)
+}
+
+fn title_case(value: &str) -> String {
+    let mut characters = value.chars();
+    match characters.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + characters.as_str(),
+        None => String::new(),
+    }
+}
+
+fn memory_label(memory_mib: u32) -> String {
+    if memory_mib % 1024 == 0 {
+        format!("{} GiB", memory_mib / 1024)
+    } else {
+        format!("{memory_mib} MiB")
     }
 }

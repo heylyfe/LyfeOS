@@ -37,13 +37,18 @@ fn standard_start_lists_the_process_and_audit_events() {
     let log = app.log().unwrap();
     assert!(log
         .iter()
-        .any(|line| line.text.contains("started standard")));
-    assert!(log.iter().any(|line| line.text.contains("started PID")));
-    let rows = app.rows();
-    assert!(rows.iter().any(|(label, _)| label == "AVAILABLE"));
-    assert!(rows
+        .any(|line| line.text == "Standard session started"));
+    assert!(log
         .iter()
-        .any(|(label, value)| label == "NOT AVAILABLE" && value.contains("file/network/input")));
+        .any(|line| line.text.contains("agent started · PID")));
+    let rows = app.rows();
+    assert!(rows.iter().any(|(label, _)| label == "Included"));
+    assert!(rows.iter().any(|(label, value)| {
+        label == "Not included" && value.contains("file · network · input")
+    }));
+    assert!(rows.iter().any(|(label, value)| {
+        label.starts_with("Session ·") && value.contains("50% CPU · 4 GiB")
+    }));
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -81,13 +86,13 @@ fn stop_everything_stops_multiple_sessions_and_logs_the_stop() {
     let log = app.log().unwrap();
     assert_eq!(
         log.iter()
-            .filter(|line| line.text.contains("stop (test button)"))
+            .filter(|line| line.text.contains("Stop · test button"))
             .count(),
         2
     );
     assert_eq!(
         log.iter()
-            .filter(|line| line.text == "session closed")
+            .filter(|line| line.text == "Session closed")
             .count(),
         2
     );
@@ -119,7 +124,7 @@ fn stop_does_not_wait_for_a_soft_stop_this_backend_cannot_send() {
         .log()
         .unwrap()
         .iter()
-        .any(|line| line.text.contains("stop (test button) took 0 ms")));
+        .any(|line| line.text.contains("Stop · test button · 0 ms")));
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -133,6 +138,11 @@ fn windows_paths_are_accepted_by_the_cross_platform_controller() {
     )
     .unwrap();
     assert_eq!(app.running().len(), 1);
+    assert!(app
+        .log()
+        .unwrap()
+        .iter()
+        .any(|line| line.text.contains("agent.exe started · PID")));
     assert!(app.stop_all("test cleanup").is_empty());
     std::fs::remove_dir_all(root).unwrap();
 }
