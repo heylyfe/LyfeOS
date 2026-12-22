@@ -11,7 +11,7 @@
 6. Press **Undo**. Expect both where you had moved them.
 7. Close one app and click `Test` again. Expect the open one to move and no app to start.
 8. Press **Sound settings**, **Network settings** and **Windows settings**. Expect the matching Windows page.
-9. Press **Mic** and check in Windows' sound settings that every default microphone is muted. Press it again. Press **Bluetooth** twice (not if your mouse or keyboard uses it). Press **Do not disturb** and **Night light**. Expect their Windows pages. Press **Screenshot**. Expect Control Centre to close and not be in the picture.
+9. Press **Mic** and check in Windows' sound settings that every default microphone is muted. Press it again. Press **Bluetooth** twice (not if your mouse or keyboard uses it). Press **Do not disturb**. Expect its Windows page. Press **Screenshot**. Expect Control Centre to close and not be in the picture.
 10. Use only Tab, arrows, Space and Esc. Expect a visible focus ring everywhere, and Esc closes the window.
 11. If you have two screens or 150% scaling, repeat step 5 there.
 

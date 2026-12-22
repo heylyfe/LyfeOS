@@ -5,7 +5,6 @@
 pub enum Icon {
     Microphone,
     DoNotDisturb,
-    NightLight,
     WiFi,
     Bluetooth,
     Screenshot,
@@ -62,7 +61,6 @@ pub fn distance(icon: Icon, crossed: bool, x: f32, y: f32) -> f32 {
         Icon::DoNotDisturb => {
             (dot(at, (12.0, 12.0), 8.5).abs() - PEN).min(path(at, &[(8.2, 12.0), (15.8, 12.0)]))
         }
-        Icon::NightLight => dot(at, (11.5, 12.5), 8.5).max(-dot(at, (15.8, 8.6), 7.2)),
         Icon::WiFi => [5.0, 9.5, 14.0]
             .into_iter()
             .map(|radius| arc(at, (12.0, 18.5), radius, up, FRAC_PI_4))

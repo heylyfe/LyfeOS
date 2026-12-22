@@ -73,16 +73,14 @@ const IDC_SETTINGS: i32 = 602;
 enum Quick {
     Microphone,
     DoNotDisturb,
-    NightLight,
     WiFi,
     Bluetooth,
     Screenshot,
 }
 
-const QUICK: [Quick; 6] = [
+const QUICK: [Quick; 5] = [
     Quick::Microphone,
     Quick::DoNotDisturb,
-    Quick::NightLight,
     Quick::WiFi,
     Quick::Bluetooth,
     Quick::Screenshot,
@@ -513,9 +511,8 @@ impl State {
                 },
                 None => settings(Icon::Microphone, "No mic found"),
             },
-            // Windows gives apps no supported switch for these two.
+            // Windows gives apps no supported switch for this one.
             Quick::DoNotDisturb => settings(Icon::DoNotDisturb, "Do not disturb"),
-            Quick::NightLight => settings(Icon::NightLight, "Night light"),
             Quick::WiFi => {
                 let labels = ["Wi-Fi on", "Wi-Fi off", "Wi-Fi"];
                 radio(Icon::WiFi, self.wifi, labels)
@@ -549,9 +546,6 @@ impl State {
             },
             Quick::DoNotDisturb => {
                 self.open("ms-settings:notifications");
-            }
-            Quick::NightLight => {
-                self.open("ms-settings:nightlight");
             }
             Quick::WiFi => radio(Kind::WiFi, self.wifi, WIFI_PAGE),
             Quick::Bluetooth => radio(Kind::Bluetooth, self.bluetooth, BLUETOOTH_PAGE),
@@ -917,7 +911,7 @@ impl State {
         let start = outer_left + big + gap;
         place(self.main_slider, start, y, outer_right - start, big);
         y += big + padding;
-        let round = scale(ROUND + 4 + 2 * 16);
+        let round = scale(ROUND + 4 + 16);
         // Without the gaps, so the longest names fit.
         let count = self.quick.len() as i32;
         for (index, button) in (0..).zip(&self.quick) {

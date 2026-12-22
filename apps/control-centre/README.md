@@ -12,7 +12,7 @@ One small window for the settings you change often. It keeps nothing running aft
   | Mic | Mutes and unmutes the default microphones, also the one for calls | `IAudioEndpointVolume` |
   | Wi-Fi, Bluetooth | On and off. Opens the Windows page if there is no radio or Windows says no | `Windows.Devices.Radios` |
   | Screenshot | Closes this window, then starts LyfeOS Screenshot if it is installed, or else the Windows one | `capture`, or `ms-screenclip:` |
-  | Do not disturb, Night light | Open their Windows page (small arrow): Windows has no supported way for an app to switch them | `ms-settings:` |
+  | Do not disturb | Opens its Windows page (small arrow): Windows has no supported way for an app to switch it | `ms-settings:` |
 
   A blue button is on. Its name says so too.
 - **Connection** (near the bottom): what Windows says about your adapters and internet access. The dot is filled when you are online, hollow when not. It sends no network traffic.
