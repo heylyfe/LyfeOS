@@ -9,6 +9,14 @@ pub enum IconKind {
     Calendar,
     /// Two sliders: Helper and Control Centre.
     Controls,
+    /// A box with a zip down the middle.
+    Archive,
+    /// A stamped page with a second one behind it.
+    Recovery,
+    /// Three lines, each with a switch.
+    Settings,
+    /// Four parcels.
+    Packages,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

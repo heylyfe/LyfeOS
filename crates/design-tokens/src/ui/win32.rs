@@ -1,6 +1,9 @@
 #![allow(unsafe_code)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
+#[path = "win32_panel.rs"]
+pub mod panel;
+
 pub use super::IconKind;
 use super::{
     card_layout, chip_colors, colorref, empty_state_layout, fonts, kbd_colors, meter_fill_color,
@@ -1281,6 +1284,36 @@ fn create_icon_for_theme(kind: IconKind, theme: UiTheme) -> ui::HICON {
                 image.rect(7, y - 1, 25, y + 1, theme.accent_text);
                 image.circle(knob, y, 4, theme.accent_text);
                 image.circle(knob, y, 2, theme.accent_fill);
+            }
+        }
+        IconKind::Archive => {
+            image.rect(3, 3, 29, 29, theme.accent_fill);
+            image.rect(6, 8, 26, 26, theme.accent_text);
+            for (index, y) in (6..20).step_by(2).enumerate() {
+                let x = if index % 2 == 0 { 14 } else { 16 };
+                image.rect(x, y, x + 2, y + 2, theme.accent);
+            }
+            image.rect(14, 20, 18, 24, theme.accent);
+        }
+        IconKind::Recovery => {
+            image.rect(3, 3, 29, 29, theme.accent_fill);
+            image.rect(12, 5, 26, 21, theme.accent);
+            image.rect(7, 9, 21, 27, theme.accent_text);
+            image.circle(14, 18, 4, theme.accent_fill);
+        }
+        IconKind::Settings => {
+            image.rect(3, 3, 29, 29, theme.accent_fill);
+            for y in [8, 15, 22] {
+                image.rect(7, y, 16, y + 2, theme.accent_text);
+                image.rect(18, y - 1, 26, y + 3, theme.accent_text);
+                image.rect(22, y, 25, y + 2, theme.accent_fill);
+            }
+        }
+        IconKind::Packages => {
+            image.rect(3, 3, 29, 29, theme.accent_fill);
+            for (x, y) in [(6, 6), (17, 6), (6, 17), (17, 17)] {
+                image.rect(x, y, x + 9, y + 9, theme.accent_text);
+                image.rect(x + 4, y, x + 5, y + 9, theme.accent);
             }
         }
     }

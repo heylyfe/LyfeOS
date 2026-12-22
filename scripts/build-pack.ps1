@@ -30,6 +30,7 @@ function Write-Utf8($path, $text) {
 # id, crate folder, built exe. Preview is not here: its window can only be fed
 # by another app, and none does yet.
 $apps = @(
+    @("archive", "apps/archive", "archive"),
     @("calculator", "apps/calculator", "calculator"),
     @("calendar", "apps/calendar", "calendar"),
     @("clipboard", "apps/clipboard", "clipboard"),

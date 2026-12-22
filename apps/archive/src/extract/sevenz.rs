@@ -1,5 +1,5 @@
 //! 7z backend (LZMA/LZMA2 and copy codecs, via the pure-Rust sevenz-rust2
-//! crate, the maintained fork of sevenz-rust). Encrypted archives, BCJ2 and
+//! crate, the maintained fork of sevenz-rust). BCJ2 and
 //! other unsupported codecs are rejected with clear errors.
 
 use std::collections::HashMap;
@@ -27,7 +27,8 @@ fn map_sevenz_error(e: sevenz_rust2::Error, entry: &str) -> ArchiveError {
             format: FORMAT,
             method,
         },
-        E::PasswordRequired | E::MaybeBadPassword(_) => ArchiveError::Encrypted { format: FORMAT },
+        E::PasswordRequired => ArchiveError::Encrypted { format: FORMAT },
+        E::MaybeBadPassword(_) => ArchiveError::WrongPassword { format: FORMAT },
         E::Io(io, msg) => match io.kind() {
             std::io::ErrorKind::InvalidData | std::io::ErrorKind::UnexpectedEof => {
                 ArchiveError::corrupt(FORMAT, format!("{msg}: {io}"))
@@ -98,30 +99,61 @@ fn raw_entry(entry: &ArchiveEntry) -> RawEntry {
     }
 }
 
+fn open(path: &Path, options: &ExtractionOptions) -> Result<ArchiveReader<File>, ArchiveError> {
+    let password = options.password.as_ref();
+    let reader = ArchiveReader::new(
+        File::open(path)?,
+        password.map_or_else(Password::empty, |password| Password::new(&password.0)),
+    );
+    reader.map_err(|e| match map_sevenz_error(e, "") {
+        // Encrypted file names: without a password nothing can be listed.
+        ArchiveError::WrongPassword { format } if password.is_none() => {
+            ArchiveError::Encrypted { format }
+        }
+        error => error,
+    })
+}
+
+fn has_encrypted_files(reader: &ArchiveReader<File>) -> bool {
+    let archive = reader.archive();
+    (0..archive.files.len()).any(|index| archive.is_file_encrypted(index))
+}
+
+pub(crate) fn plan(
+    path: &Path,
+    options: &ExtractionOptions,
+) -> Result<Vec<PlannedEntry>, ArchiveError> {
+    let reader = open(path, options)?;
+    if options.password.is_none() && has_encrypted_files(&reader) {
+        return Err(ArchiveError::Encrypted { format: FORMAT });
+    }
+    plan_entries(reader.archive().files.iter().map(raw_entry), options)
+}
+
 pub(crate) fn extract(
     path: &Path,
     options: &ExtractionOptions,
     extractor: &mut Extractor<'_>,
 ) -> Result<(), ArchiveError> {
     // Pass 1: validate every entry name before writing anything.
-    let plan = {
-        let file = File::open(path)?;
-        let reader =
-            ArchiveReader::new(file, Password::empty()).map_err(|e| map_sevenz_error(e, ""))?;
-        let raw: Vec<RawEntry> = reader.archive().files.iter().map(raw_entry).collect();
-        plan_entries(raw, options)?
-    };
+    let plan = plan(path, options)?;
     extractor.start(&plan)?;
 
     // Pass 2: decode and stream. Entries are matched to the validated plan by
     // name; solid blocks are decoded sequentially by the library.
-    let plan_by_name: HashMap<&str, &PlannedEntry> = plan
-        .iter()
-        .map(|p| (p.name.as_str(), p))
-        .collect();
-    let file = File::open(path)?;
-    let mut reader =
-        ArchiveReader::new(file, Password::empty()).map_err(|e| map_sevenz_error(e, ""))?;
+    let plan_by_name: HashMap<&str, &PlannedEntry> =
+        plan.iter().map(|p| (p.name.as_str(), p)).collect();
+    let mut reader = open(path, options)?;
+    let encrypted = has_encrypted_files(&reader);
+    // 7z has no password check of its own: a wrong one only shows as bad data.
+    let blame_password = |error| match error {
+        ArchiveError::ChecksumMismatch { .. } | ArchiveError::CorruptArchive { .. }
+            if encrypted =>
+        {
+            ArchiveError::WrongPassword { format: FORMAT }
+        }
+        error => error,
+    };
 
     let mut failure: Option<ArchiveError> = None;
     let mut current_entry = String::new();
@@ -146,10 +178,10 @@ pub(crate) fn extract(
         }
     });
     if let Err(e) = decode_result {
-        return Err(map_sevenz_error(e, &current_entry));
+        return Err(blame_password(map_sevenz_error(e, &current_entry)));
     }
     if let Some(e) = failure {
-        return Err(e);
+        return Err(blame_password(e));
     }
     Ok(())
 }

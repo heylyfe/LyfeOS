@@ -1,6 +1,7 @@
 //! Safe archive extraction and integrity checking.
 //!
-//! Supports zip (stored/deflate), tar, tar.gz, and 7z. The security model:
+//! Reads zip (stored/deflate), tar, tar.gz, and 7z, including
+//! password-protected zip and 7z, and creates zip. The security model:
 //!
 //! * **Path traversal**: every entry name is validated before anything is
 //!   written. Absolute paths, `..` components, drive/UNC syntax, `:` (NTFS
@@ -26,6 +27,7 @@
 //!   entries are never buffered in memory.
 
 mod control;
+mod create;
 mod dest;
 mod error;
 mod extract;
@@ -39,12 +41,13 @@ use std::path::Path;
 
 use control::NoopControl;
 pub use control::{ExtractionControl, ExtractionPhase, ExtractionProgress, OverwriteDecision};
+pub use create::create_zip;
 pub use error::ArchiveError;
 use integrity::sha256_file_with_progress;
 pub use integrity::{sha256_file, verify_archive_digest};
 pub use options::{
     EntryReport, ExtractionLimits, ExtractionOptions, ExtractionReport, OverwriteBehavior,
-    SkipReason, SkippedEntry, SymlinkPolicy,
+    Password, SkipReason, SkippedEntry, SymlinkPolicy,
 };
 
 use dest::Destination;
@@ -97,6 +100,35 @@ pub fn detect_format(path: &Path) -> Result<ArchiveFormat, ArchiveError> {
         return Ok(ArchiveFormat::Tar);
     }
     Err(ArchiveError::UnknownFormat(path.to_path_buf()))
+}
+
+/// One line of an archive's contents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedEntry {
+    pub name: String,
+    pub size: u64,
+}
+
+/// Lists an archive without writing anything, after the same checks as
+/// extraction: a listed archive has no unsafe names. An encrypted archive
+/// fails with [`ArchiveError::Encrypted`] until a password is given.
+pub fn list_archive(
+    path: &Path,
+    options: &ExtractionOptions,
+) -> Result<Vec<ListedEntry>, ArchiveError> {
+    let plan = match detect_format(path)? {
+        ArchiveFormat::Zip => extract::zip::plan(path, options)?,
+        ArchiveFormat::Tar => extract::tar::plan(path, false, options)?,
+        ArchiveFormat::TarGz => extract::tar::plan(path, true, options)?,
+        ArchiveFormat::SevenZ => extract::sevenz::plan(path, options)?,
+    };
+    Ok(plan
+        .into_iter()
+        .map(|entry| ListedEntry {
+            name: entry.name,
+            size: entry.declared_size,
+        })
+        .collect())
 }
 
 /// Extracts an archive into `dest_dir` according to `options`.

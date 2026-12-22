@@ -60,12 +60,24 @@ impl Default for ExtractionLimits {
     }
 }
 
+/// A password that never shows up in debug output.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Password(pub String);
+
+impl std::fmt::Debug for Password {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Password(***)")
+    }
+}
+
 /// Options for [`extract_archive`](crate::extract_archive).
 #[derive(Debug, Clone, Default)]
 pub struct ExtractionOptions {
     pub limits: ExtractionLimits,
     pub overwrite: OverwriteBehavior,
     pub symlinks: SymlinkPolicy,
+    /// Used only for the entries that are encrypted (zip and 7z).
+    pub password: Option<Password>,
 }
 
 /// Why an entry was not extracted.

@@ -1,6 +1,6 @@
 # Dependency licence audit — apps/archive
 
-Audited 2026-12-20 (regenerated after the zip 9 and sevenz-rust2 upgrade) against the resolved dependency trees for
+Audited 2026-12-22 (regenerated after adding the AES features and the window) against the resolved dependency trees for
 `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-msvc` (normal and dev
 edges), using `cargo tree -e normal,dev --target <triple>` and licence fields
 from `cargo metadata`. Regenerate with:
@@ -41,14 +41,16 @@ Notes on specific licences:
 | sha2 | 0.10.9 | MIT OR Apache-2.0 | direct | linux/win |
 | tar | 0.4.47 | MIT OR Apache-2.0 | direct | linux/win |
 | zip | 9.10.0 | MIT | direct | linux/win |
+| design-tokens | 0.1.0 | in-tree (`crates/design-tokens`) | direct | win |
 
 Feature choices that keep the tree minimal and pure-Rust:
 
 - `zip`: `default-features = false`, only `deflate-flate2` (stored + deflate
-  entries). No bzip2/lzma/zstd/xz/ppmd/aes codecs, no C libraries.
+  entries) and `aes-crypto` (password-protected zips, WinZip AES). No
+  bzip2/lzma/zstd/xz/ppmd codecs, no C libraries.
 - `flate2`: default `rust_backend` (miniz_oxide, pure Rust).
 - `sevenz-rust2` (the maintained fork of `sevenz-rust`): `default-features =
-  false` (decode only; no bzip2/brotli/ppmd/aes optional codecs). The `compress` feature is enabled **only** as a
+  false` plus `aes256` (decode only; no bzip2/brotli/ppmd codecs). The `compress` feature is enabled **only** as a
   dev-dependency to build 7z test fixtures; it does not affect normal builds.
 
 ## Dev-only dependencies (tests, not shipped)
@@ -66,28 +68,49 @@ Feature choices that keep the tree minimal and pure-Rust:
 | Crate | Version | License (SPDX) | Platforms |
 |---|---|---|---|
 | adler2 | 2.0.1 | 0BSD OR MIT OR Apache-2.0 | linux/win |
+| aes | 0.9.4 | MIT OR Apache-2.0 | linux/win |
 | bitflags | 2.13.2 | MIT OR Apache-2.0 | linux |
 | block-buffer | 0.10.4 | MIT OR Apache-2.0 | linux/win |
+| block-buffer | 0.12.3 | MIT OR Apache-2.0 | linux/win |
+| block-padding | 0.4.2 | MIT OR Apache-2.0 | linux/win |
+| cbc | 0.2.1 | MIT OR Apache-2.0 | linux/win |
 | cfg-if | 1.0.5 | MIT OR Apache-2.0 | linux/win |
+| cipher | 0.5.3 | MIT OR Apache-2.0 | linux/win |
+| cmov | 0.5.4 | Apache-2.0 OR MIT | linux/win |
+| const-oid | 0.10.3 | Apache-2.0 OR MIT | linux/win |
 | constant_time_eq | 0.6.2 | CC0-1.0 OR MIT-0 OR Apache-2.0 | linux/win |
+| cpubits | 0.1.1 | MIT OR Apache-2.0 | linux/win |
 | cpufeatures | 0.2.17 | MIT OR Apache-2.0 | linux/win |
+| cpufeatures | 0.3.2 | MIT OR Apache-2.0 | linux/win |
 | crc32fast | 1.5.6 | MIT OR Apache-2.0 | linux/win |
 | crypto-common | 0.1.7 | MIT OR Apache-2.0 | linux/win |
+| crypto-common | 0.2.2 | MIT OR Apache-2.0 | linux/win |
+| ctutils | 0.4.9 | Apache-2.0 OR MIT | linux/win |
 | digest | 0.10.7 | MIT OR Apache-2.0 | linux/win |
+| digest | 0.11.3 | MIT OR Apache-2.0 | linux/win |
 | equivalent | 1.0.3 | Apache-2.0 OR MIT | linux/win |
 | filetime | 0.2.30 | MIT/Apache-2.0 | linux/win |
 | generic-array | 0.14.7 | MIT | linux/win |
 | getrandom | 0.4.4 | MIT OR Apache-2.0 | linux/win |
 | hashbrown | 0.17.2 | MIT OR Apache-2.0 | linux/win |
+| hmac | 0.13.0 | MIT OR Apache-2.0 | linux/win |
+| hybrid-array | 0.4.16 | MIT OR Apache-2.0 | linux/win |
 | indexmap | 2.15.0 | Apache-2.0 OR MIT | linux/win |
+| inout | 0.2.6 | MIT OR Apache-2.0 | linux/win |
+| itoa | 1.0.19 | MIT OR Apache-2.0 | win |
 | libc | 0.2.192 | MIT OR Apache-2.0 | linux |
 | linux-raw-sys | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | linux |
 | lzma-rust2 | 0.26.1 | Apache-2.0 | linux/win |
 | memchr | 2.8.4 | Unlicense OR MIT | linux/win |
 | miniz_oxide | 0.9.1 | MIT OR Zlib OR Apache-2.0 | linux/win |
+| pbkdf2 | 0.13.0 | MIT OR Apache-2.0 | linux/win |
 | proc-macro2 | 1.0.107 | MIT OR Apache-2.0 | linux/win |
 | quote | 1.0.47 | MIT OR Apache-2.0 | linux/win |
 | rustix | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | linux |
+| serde_core | 1.0.230 | MIT OR Apache-2.0 | win |
+| serde_json | 1.0.157 | MIT OR Apache-2.0 | win |
+| sha1 | 0.11.0 | MIT OR Apache-2.0 | linux/win |
+| sha2 | 0.11.3 | MIT OR Apache-2.0 | linux/win |
 | simd-adler32 | 0.3.10 | MIT | linux/win |
 | syn | 2.0.119 | MIT OR Apache-2.0 | linux/win |
 | typed-path | 0.13.0 | MIT OR Apache-2.0 | linux/win |
@@ -98,6 +121,7 @@ Feature choices that keep the tree minimal and pure-Rust:
 | xattr | 1.7.0 | MIT OR Apache-2.0 | linux |
 | zeroize | 1.9.2 | Apache-2.0 OR MIT | linux/win |
 | zeroize_derive | 1.5.0 | Apache-2.0 OR MIT | linux/win |
+| zmij | 1.0.23 | MIT | win |
 
 ## Redistribution
 

@@ -1,6 +1,9 @@
+#[cfg(windows)]
+mod windows;
+
 use archive::{
-    extract_archive_with_control, ArchiveError, ExtractionControl, ExtractionOptions,
-    ExtractionPhase, ExtractionProgress, OverwriteBehavior, OverwriteDecision,
+    create_zip, extract_archive_with_control, ArchiveError, ExtractionControl, ExtractionOptions,
+    ExtractionPhase, ExtractionProgress, OverwriteBehavior, OverwriteDecision, Password,
 };
 use std::collections::VecDeque;
 use std::env;
@@ -11,6 +14,9 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
 const USAGE: &str = "usage: archive extract <archive> <destination>\n\
+       archive create <new zip> <file or folder>...\n\
+On Windows, archive on its own or with one archive opens the window.\n\
+A password-protected archive asks for its password (it shows as you type).\n\
 During extraction, type cancel and press Enter to stop.\n\
 For an existing file, type yes to replace, no to keep it, or cancel to stop.";
 
@@ -26,25 +32,49 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut arguments = env::args_os().skip(1);
-    let command = arguments.next().ok_or_else(|| invalid_input(USAGE))?;
-    if command != "extract" {
-        return Err(invalid_input(USAGE).into());
+    let command = arguments.next();
+    let rest: Vec<PathBuf> = arguments.map(PathBuf::from).collect();
+    match (
+        command.as_ref().and_then(|command| command.to_str()),
+        &rest[..],
+    ) {
+        (Some("extract"), [archive, destination]) => extract(archive, destination),
+        (Some("create"), [output, sources @ ..]) if !sources.is_empty() => create(output, sources),
+        #[cfg(windows)]
+        (_, []) => Ok(windows::run(command.map(PathBuf::from))?),
+        _ => Err(invalid_input(USAGE).into()),
     }
-    let archive = PathBuf::from(arguments.next().ok_or_else(|| invalid_input(USAGE))?);
-    let destination = PathBuf::from(arguments.next().ok_or_else(|| invalid_input(USAGE))?);
-    if arguments.next().is_some() {
-        return Err(invalid_input(USAGE).into());
-    }
+}
 
-    let options = ExtractionOptions {
+fn create(output: &Path, sources: &[PathBuf]) -> Result<(), Box<dyn std::error::Error>> {
+    let mut control = ConsoleControl::new(spawn_input());
+    let result = create_zip(output, sources, false, &mut control);
+    control.finish_live();
+    println!("Put {} files in {}.", result?, output.display());
+    Ok(())
+}
+
+fn extract(archive: &Path, destination: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let mut options = ExtractionOptions {
         overwrite: OverwriteBehavior::Replace,
         ..Default::default()
     };
-    let receiver = spawn_input();
-    let mut control = ConsoleControl::new(receiver);
-    let result = extract_archive_with_control(&archive, &destination, &options, &mut control);
-    control.finish_live();
-    let report = result?;
+    let mut control = ConsoleControl::new(spawn_input());
+    let report = loop {
+        let result = extract_archive_with_control(archive, destination, &options, &mut control);
+        control.finish_live();
+        match result {
+            Err(error @ (ArchiveError::Encrypted { .. } | ArchiveError::WrongPassword { .. })) => {
+                eprint!("{error}\nPassword (press Enter on its own to stop): ");
+                io::stderr().flush()?;
+                match control.next_line() {
+                    Some(line) if !line.is_empty() => options.password = Some(Password(line)),
+                    _ => return Err(error.into()),
+                }
+            }
+            result => break result?,
+        }
+    };
     println!(
         "Extracted {} files; skipped {} entries; processed {} bytes.",
         report.entries.len(),
@@ -85,6 +115,12 @@ impl ConsoleControl {
             pending: VecDeque::new(),
             last_phase: None,
         }
+    }
+
+    fn next_line(&mut self) -> Option<String> {
+        self.pending
+            .pop_front()
+            .or_else(|| self.receiver.recv().ok())
     }
 
     fn poll_input(&mut self) -> Result<(), ArchiveError> {
@@ -137,15 +173,12 @@ impl ExtractionControl for ConsoleControl {
         loop {
             eprint!("Replace it? Type yes to replace, no to keep it, or cancel: ");
             io::stderr().flush()?;
-            let line = match self.pending.pop_front() {
-                Some(line) => line,
-                None => self.receiver.recv().map_err(|_| {
-                    ArchiveError::Io(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "overwrite confirmation input closed",
-                    ))
-                })?,
-            };
+            let line = self.next_line().ok_or_else(|| {
+                ArchiveError::Io(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "overwrite confirmation input closed",
+                ))
+            })?;
             if is_cancel(&line) {
                 return Err(ArchiveError::Cancelled);
             }

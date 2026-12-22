@@ -1,4 +1,4 @@
-//! Zip backend (stored and deflate entries).
+//! Zip backend (stored and deflate entries, plain or encrypted).
 
 use std::fs::File;
 use std::io::Read;
@@ -7,7 +7,7 @@ use std::path::Path;
 use zip::result::ZipError;
 use zip::{CompressionMethod, ZipArchive};
 
-use super::{map_zip_read_error, plan_entries, Extractor, RawEntry};
+use super::{map_zip_read_error, plan_entries, Extractor, PlannedEntry, RawEntry};
 use crate::error::ArchiveError;
 use crate::options::ExtractionOptions;
 
@@ -29,7 +29,7 @@ fn map_zip_error(e: ZipError) -> ArchiveError {
             }
         }
         ZipError::FileNotFound => ArchiveError::corrupt(FORMAT, "entry not found"),
-        ZipError::InvalidPassword => ArchiveError::Encrypted { format: FORMAT },
+        ZipError::InvalidPassword => ArchiveError::WrongPassword { format: FORMAT },
         #[allow(unreachable_patterns)]
         other => ArchiveError::UnsupportedFeature {
             format: FORMAT,
@@ -38,8 +38,11 @@ fn map_zip_error(e: ZipError) -> ArchiveError {
     }
 }
 
-fn raw_entry<R: Read>(entry: &zip::read::ZipFile<'_, R>) -> Result<RawEntry, ArchiveError> {
-    if entry.encrypted() {
+fn raw_entry<R: Read>(
+    entry: &zip::read::ZipFile<'_, R>,
+    options: &ExtractionOptions,
+) -> Result<RawEntry, ArchiveError> {
+    if entry.encrypted() && options.password.is_none() {
         return Err(ArchiveError::Encrypted { format: FORMAT });
     }
     match entry.compression() {
@@ -71,29 +74,40 @@ fn raw_entry<R: Read>(entry: &zip::read::ZipFile<'_, R>) -> Result<RawEntry, Arc
     })
 }
 
+pub(crate) fn plan(
+    path: &Path,
+    options: &ExtractionOptions,
+) -> Result<Vec<PlannedEntry>, ArchiveError> {
+    let mut archive = ZipArchive::new(File::open(path)?).map_err(map_zip_error)?;
+    let mut raw = Vec::with_capacity(archive.len());
+    for i in 0..archive.len() {
+        let entry = archive.by_index_raw(i).map_err(map_zip_error)?;
+        raw.push(raw_entry(&entry, options)?);
+    }
+    plan_entries(raw, options)
+}
+
 pub(crate) fn extract(
     path: &Path,
     options: &ExtractionOptions,
     extractor: &mut Extractor<'_>,
 ) -> Result<(), ArchiveError> {
     // Pass 1: validate every entry before writing anything.
-    let plan = {
-        let file = File::open(path)?;
-        let mut archive = ZipArchive::new(file).map_err(map_zip_error)?;
-        let mut raw = Vec::with_capacity(archive.len());
-        for i in 0..archive.len() {
-            let entry = archive.by_index(i).map_err(map_zip_error)?;
-            raw.push(raw_entry(&entry)?);
-        }
-        plan_entries(raw, options)?
-    };
+    let plan = plan(path, options)?;
     extractor.start(&plan)?;
 
     // Pass 2: stream entries to disk.
     let file = File::open(path)?;
     let mut archive = ZipArchive::new(file).map_err(map_zip_error)?;
     for (i, planned) in plan.iter().enumerate() {
-        let mut entry = archive.by_index(i).map_err(map_zip_error)?;
+        let encrypted = archive.by_index_raw(i).map_err(map_zip_error)?.encrypted();
+        // The zip crate refuses a password for an entry that has none.
+        let password = options.password.as_ref().filter(|_| encrypted);
+        let mut entry = match password {
+            Some(password) => archive.by_index_decrypt(i, password.0.as_bytes()),
+            None => archive.by_index(i),
+        }
+        .map_err(map_zip_error)?;
         // Re-validate the name against the plan so a file swapped between
         // passes cannot smuggle in an unvalidated entry.
         if entry.name().map_err(map_zip_error)?.as_ref() != planned.name.as_str() {
@@ -102,7 +116,17 @@ pub(crate) fn extract(
                 "archive changed between validation and extraction",
             ));
         }
-        extractor.apply(planned, &mut entry, &map_zip_read_error)?;
+        let result = extractor.apply(planned, &mut entry, &map_zip_read_error);
+        // The old zip cipher lets 1 wrong password in 256 through its first
+        // check; the garbage then fails to inflate or misses its checksum.
+        result.map_err(|error| match error {
+            ArchiveError::ChecksumMismatch { .. } | ArchiveError::CorruptArchive { .. }
+                if encrypted =>
+            {
+                ArchiveError::WrongPassword { format: FORMAT }
+            }
+            error => error,
+        })?;
     }
     Ok(())
 }

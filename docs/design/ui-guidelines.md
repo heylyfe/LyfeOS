@@ -102,6 +102,13 @@ animation. Replace the bars with the real text as soon as it is ready.
 Ideas inspired by transitions.dev, uiarc.dev, kobra.systems, bencho.dev, boardui.com,
 affectui.com; no third-party code or art copied.
 
+### Tool window
+
+`win32::panel` is a whole small window: up to a few labelled fields, one list, a
+row of buttons (the first is primary) and a status line. Use it when an app
+needs nothing more; Archive was the first. It handles theme, DPI, keyboard,
+dropped files, file dialogs and messages from worker threads.
+
 ## Motion
 
 `design_tokens::ui::motion` is the only source for shared timing behaviour:
@@ -143,5 +150,6 @@ x86_64-pc-windows-gnu` passed on Linux.
 | Clipboard | egui with an old PR #18 JSON snapshot | Reads `design_tokens::EMBEDDED_JSON` through the shared path crate; duplicate snapshot removed |
 | Preview | egui, own copy of the tokens JSON | Unchanged |
 | Terminal | C++, scheme synced to tokens by test | Unchanged |
-| Archive, Setup, Workspaces, Sandbox, Recovery, Network, Audio | No window yet (CLI or library) | Follow this page when a UI is added |
+| Archive | CLI only | Shared tool window (`win32::panel`) |
+| Setup, Workspaces, Sandbox, Recovery, Network, Audio | No window yet (CLI or library) | Follow this page when a UI is added |
 | Explorer, Search, Storage | Owner-built | Not touched |
