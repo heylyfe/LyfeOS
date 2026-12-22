@@ -49,6 +49,7 @@ It replaces reading the separate `OWNER-TEST.md` files on day one. Use those lat
    | Browser setup | Install Brave, then press Clean up Brave, and open `brave://policy` in Brave | One Windows question; the two switches under "Keeps Brave light" are on, the other seven are off, and Brave lists the settings with status OK |
    | Control Centre | Play a sound, move that app's slider | Only that app gets quieter |
    | Mail | Add one Gmail address with the steps on screen | Your newest mail shows, in tabs |
+   | Weather | Type your city, Enter. Close it and open it again | The forecast, and the second time without typing |
    | Screenshot | Leave it running, press Print Screen, drag, then paste | The cropped picture |
 
 5. Check the apps do not break each other. Leave Notes, Calculator, Clipboard, Search, Launcher and Screenshot open together. Expect: no "hotkey is unavailable" message. Close them, open Helper, and press Ctrl+Alt+A and Print Screen. Expect: Control Centre, then a screenshot.

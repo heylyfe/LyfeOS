@@ -1330,6 +1330,17 @@ fn create_icon_for_theme(kind: IconKind, theme: UiTheme) -> ui::HICON {
                 }
             }
         }
+        IconKind::Weather => {
+            image.rect(3, 3, 29, 29, theme.accent_fill);
+            image.circle(16, 13, 6, theme.accent_text);
+            image.rect(3, 18, 29, 29, theme.accent_fill);
+            for (y, shift) in [(18, 0), (23, 3)] {
+                for x in 6..26 {
+                    let up = i32::from((x + shift) % 6 < 3);
+                    image.rect(x, y - up, x + 1, y - up + 2, theme.accent_text);
+                }
+            }
+        }
         IconKind::Packages => {
             image.rect(3, 3, 29, 29, theme.accent_fill);
             for (x, y) in [(6, 6), (17, 6), (6, 17), (17, 17)] {
