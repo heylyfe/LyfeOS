@@ -1314,7 +1314,7 @@ fn update_screen_lists_what_a_newer_pack_offers() {
             &envelope_v(&key, "explorer", "2.0.0", &files),
         )
         .unwrap();
-    let rows = setup.updates(&cat, &pack).unwrap();
+    let rows = setup.updates(&cat, Some(&pack)).unwrap();
     let names: Vec<_> = rows.iter().map(|r| r.id.as_str()).collect();
     assert_eq!(names, ["explorer", "setup", "storage"]);
     assert!(rows[0].has_update());
@@ -1334,9 +1334,13 @@ fn update_screen_lists_what_a_newer_pack_offers() {
             &envelope_v(&SigningKey::from_bytes(&other), "explorer", "2.0.0", &files),
         )
         .unwrap();
-    assert!(setup.updates(&cat, &pack).is_err());
+    assert!(setup.updates(&cat, Some(&pack)).is_err());
     // Features are not apps, and apps not installed cannot be updated.
     assert!(setup.update_app("search", &pack).is_err());
+    assert!(setup.go_back("search").is_err());
+    // Without a pack the installed apps are still listed.
+    let rows = setup.updates(&cat, None).unwrap();
+    assert!(rows.len() == 3 && rows.iter().all(|r| r.available.is_none()));
 }
 
 #[test]
@@ -1372,5 +1376,14 @@ fn update_from_a_pack_goes_through_the_real_updater() {
     let exe = setup_launcher::resolve(&app).unwrap();
     assert_eq!(std::fs::read(exe).unwrap(), b"explorer 2");
     // Same pack again: nothing newer, nothing changes.
+    assert_eq!(real.update(&app, "explorer", &pack).unwrap(), "2.0.0");
+    // The first version is still there to go back to, and it is the last one.
+    assert_eq!(real.previous(&app, "explorer").unwrap(), "1.0.0");
+    assert_eq!(real.go_back(&app, "explorer").unwrap(), "1.0.0");
+    let exe = setup_launcher::resolve(&app).unwrap();
+    assert_eq!(std::fs::read(exe).unwrap(), b"explorer");
+    assert_eq!(real.previous(&app, "explorer"), None);
+    assert!(real.go_back(&app, "explorer").is_err());
+    // And the update can be had again.
     assert_eq!(real.update(&app, "explorer", &pack).unwrap(), "2.0.0");
 }

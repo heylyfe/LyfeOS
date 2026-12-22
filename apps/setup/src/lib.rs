@@ -26,5 +26,5 @@ pub use host::{FakeHost, Host, RegValue};
 pub use plan::{human_size, Action, Op, Paths, Plan, Source, Unit};
 pub use releases::{ReleaseFileInfo, ReleaseInfo, Releases, UpdaterReleases};
 #[cfg(windows)]
-pub use system::SystemHost;
+pub use system::{lock, SystemHost};
 pub use update::UpdateRow;

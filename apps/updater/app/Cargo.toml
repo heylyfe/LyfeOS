@@ -1,0 +1,30 @@
+[package]
+name = "updates-app"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+publish = false
+description = "Updates installed LyfeOS apps from a signed pack, and goes back a version"
+
+[workspace]
+
+[lib]
+name = "updates_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "updates"
+path = "src/main.rs"
+
+[dependencies]
+setup = { path = "../../setup" }
+
+[target.'cfg(windows)'.dependencies]
+design-tokens = { path = "../../../crates/design-tokens", features = ["win32"] }
+
+[dev-dependencies]
+tempfile = "3.23"
+
+[lints.rust]
+unsafe_code = "forbid"

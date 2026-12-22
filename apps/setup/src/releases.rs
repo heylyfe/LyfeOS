@@ -41,6 +41,16 @@ pub trait Releases {
         let _ = (app_root, application, from);
         Err("updating is not supported here".to_owned())
     }
+    /// The older version still kept beside the active one, if any.
+    fn previous(&self, app_root: &Path, application: &str) -> Option<String> {
+        let _ = (app_root, application);
+        None
+    }
+    /// Switches back to [`Releases::previous`] and returns that version.
+    fn go_back(&self, app_root: &Path, application: &str) -> Result<String, String> {
+        let _ = (app_root, application);
+        Err("going back is not supported here".to_owned())
+    }
 }
 
 /// Adapter over `apps/updater`'s public API.
@@ -52,6 +62,19 @@ impl UpdaterReleases {
     /// `key` is the pinned release-signing key shipped inside Setup.
     pub fn new(key: VerifyingKey) -> Self {
         Self { key }
+    }
+
+    /// The release key this program was built with (docs/setup/PACK.md).
+    pub fn built_in() -> Result<Self, String> {
+        let key = option_env!("LYFEOS_RELEASE_KEY")
+            .ok_or("this program was built without the release key (see docs/setup/PACK.md)")?;
+        let key: [u8; 32] = hex::decode(key)
+            .ok()
+            .and_then(|k| k.try_into().ok())
+            .ok_or("LYFEOS_RELEASE_KEY must be 64 hex digits")?;
+        VerifyingKey::from_bytes(&key)
+            .map(Self::new)
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -114,6 +137,23 @@ impl Releases for UpdaterReleases {
             }
             _ => Err(report.message),
         }
+    }
+
+    fn previous(&self, app_root: &Path, application: &str) -> Option<String> {
+        let updater = Updater::new(Layout::new(app_root), self.key, application);
+        Some(updater.previous().ok()??.1.to_string())
+    }
+
+    fn go_back(&self, app_root: &Path, application: &str) -> Result<String, String> {
+        let updater = Updater::new(Layout::new(app_root), self.key, application);
+        let (id, _) = updater
+            .previous()
+            .map_err(|e| e.to_string())?
+            .ok_or("there is no older version to go back to")?;
+        updater
+            .rollback_to(&id, &mut NoopReporter)
+            .map(|state| state.version.to_string())
+            .map_err(|e| e.to_string())
     }
 }
 

@@ -1,9 +1,11 @@
 //! One small tool window for apps that only need fields, a list, a row of
 //! buttons and a status line (Archive, Recovery, Settings, Packages).
 
+use super::smooth::{inset, round_box};
 use super::*;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
+use windows_sys::Win32::Graphics::Dwm as dwm;
 use windows_sys::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::UI::Controls::Dialogs as dialogs;
 use windows_sys::Win32::UI::Shell as shell;
@@ -13,6 +15,10 @@ const IDC_FIELD: i32 = 200;
 const IDC_BUTTON: i32 = 300;
 const WM_WAKE: u32 = ui::WM_APP + 1;
 const LABEL_WIDTH: i32 = 96;
+/// The card look, as in Control Centre: softer than the shared 12 and 8 px.
+const CARD_RADIUS: i32 = 20;
+const SOFT_RADIUS: i32 = 12;
+const CARD_ROW: i32 = 52;
 
 pub struct Field {
     pub label: &'static str,
@@ -84,6 +90,19 @@ pub struct View {
     list: foundation::HWND,
     buttons: Vec<foundation::HWND>,
     status: foundation::HWND,
+    /// Only in the card look.
+    headline: foundation::HWND,
+    icons: RefCell<Vec<Option<AppIcon>>>,
+}
+
+struct AppIcon(ui::HICON);
+
+impl Drop for AppIcon {
+    fn drop(&mut self) {
+        unsafe {
+            ui::DestroyIcon(self.0);
+        }
+    }
 }
 
 impl View {
@@ -116,6 +135,33 @@ impl View {
 
     pub fn say(&self, text: &str) {
         set_text(self.status, text);
+    }
+
+    /// The big line at the top of a [`run_cards`] window.
+    pub fn headline(&self, text: &str) {
+        set_text(self.headline, text);
+    }
+
+    /// The muted line under the title bar or headline.
+    pub fn intro(&self, text: &str) {
+        set_text(self.intro, text);
+    }
+
+    /// Like [`View::set_rows`] for a [`run_cards`] window: label, a muted
+    /// note under it, value, and the app's icon. A row without an icon shows
+    /// its first letter.
+    pub fn set_cards<'a>(
+        &self,
+        rows: impl IntoIterator<Item = (&'a str, &'a str, &'a str, Option<IconKind>)>,
+    ) {
+        let mut icons = Vec::new();
+        let mut texts = Vec::new();
+        for (label, note, value, icon) in rows {
+            icons.push(icon.map(|kind| AppIcon(create_icon(kind))));
+            texts.push((label, format!("{value}\t{note}")));
+        }
+        self.icons.replace(icons);
+        self.set_rows(texts.iter().map(|(label, rest)| (*label, rest.as_str())));
     }
 
     pub fn enable(&self, button: usize, enabled: bool) {
@@ -293,6 +339,15 @@ fn path_from_wide(value: &[u16]) -> PathBuf {
     std::ffi::OsString::from_wide(value).into()
 }
 
+fn ui_rect(rect: foundation::RECT) -> UiRect {
+    UiRect {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+    }
+}
+
 struct State {
     view: View,
     panel: RefCell<Box<dyn Panel>>,
@@ -302,15 +357,29 @@ struct State {
     size: (i32, i32),
     brushes: RefCell<Brushes>,
     font: Cell<gdi::HFONT>,
+    /// Drawn as cards with soft corners, see [`run_cards`].
+    cards: bool,
+    title_font: Cell<gdi::HFONT>,
 }
 
 struct Create {
     spec: &'static Spec,
     panel: Option<Box<dyn Panel>>,
+    cards: bool,
 }
 
 /// Opens the window and runs it until it is closed.
 pub fn run(spec: &'static Spec, panel: Box<dyn Panel>) -> Result<(), String> {
+    run_look(spec, panel, false)
+}
+
+/// The same window in the softer Control Centre look: a headline, the list in
+/// a round card with two-line rows, and buttons as wide as their words.
+pub fn run_cards(spec: &'static Spec, panel: Box<dyn Panel>) -> Result<(), String> {
+    run_look(spec, panel, true)
+}
+
+fn run_look(spec: &'static Spec, panel: Box<dyn Panel>, cards: bool) -> Result<(), String> {
     if spec.single {
         let class = wide(spec.class);
         let existing = unsafe { ui::FindWindowW(class.as_ptr(), null()) };
@@ -330,6 +399,7 @@ pub fn run(spec: &'static Spec, panel: Box<dyn Panel>) -> Result<(), String> {
     let mut create = Create {
         spec,
         panel: Some(panel),
+        cards,
     };
     let hwnd = class.create(
         spec.title,
@@ -353,10 +423,12 @@ unsafe fn state_of<'a>(hwnd: foundation::HWND) -> Option<&'a State> {
 }
 
 impl State {
-    fn new(hwnd: foundation::HWND, spec: &Spec, panel: Box<dyn Panel>) -> Self {
+    fn new(hwnd: foundation::HWND, spec: &Spec, panel: Box<dyn Panel>, cards: bool) -> Self {
         let label = |text: &str| static_control(hwnd, 0, text, 0, 0, 1, 1);
         let view = View {
             hwnd,
+            headline: if cards { label(" ") } else { null_mut() },
+            icons: RefCell::default(),
             intro: label(spec.intro),
             fields: (IDC_FIELD..)
                 .zip(spec.fields)
@@ -381,7 +453,7 @@ impl State {
                 ui::WS_CHILD
                     | ui::WS_VISIBLE
                     | ui::WS_TABSTOP
-                    | ui::WS_BORDER
+                    | if cards { 0 } else { ui::WS_BORDER }
                     | ui::WS_VSCROLL
                     | (ui::LBS_NOTIFY
                         | ui::LBS_NOINTEGRALHEIGHT
@@ -405,8 +477,11 @@ impl State {
             size: spec.size,
             brushes: RefCell::new(Brushes::new()),
             font: Cell::new(null_mut()),
+            cards,
+            title_font: Cell::new(null_mut()),
         };
         state.set_font();
+        state.set_frame();
         state
     }
 
@@ -428,6 +503,30 @@ impl State {
         unsafe { hidpi::GetDpiForWindow(self.view.hwnd) }.max(96)
     }
 
+    /// Windows draws the title bar and scroll bar itself; in the card look
+    /// they are dark on a dark window.
+    fn set_frame(&self) {
+        if !self.cards {
+            return;
+        }
+        let dark = self.brushes.borrow().theme().name == "dark";
+        let style = wide(if dark {
+            "DarkMode_Explorer"
+        } else {
+            "Explorer"
+        });
+        let value = i32::from(dark);
+        unsafe {
+            dwm::DwmSetWindowAttribute(
+                self.view.hwnd,
+                dwm::DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+                &value as *const i32 as *const c_void,
+                size_of::<i32>() as u32,
+            );
+            controls::SetWindowTheme(self.view.list, style.as_ptr(), null());
+        }
+    }
+
     fn set_font(&self) {
         let dpi = self.dpi();
         let metrics = Metrics::standard();
@@ -441,7 +540,17 @@ impl State {
         unsafe {
             ui::EnumChildWindows(self.view.hwnd, Some(child), self.font.get() as isize);
             gdi::DeleteObject(old);
-            let row = Metrics::scale(metrics.control_height, dpi);
+            if self.cards {
+                let title = create_font(dpi, metrics.font_title, true);
+                set_font(self.view.headline, title);
+                gdi::DeleteObject(self.title_font.replace(title));
+            }
+            let row = if self.cards {
+                CARD_ROW
+            } else {
+                metrics.control_height
+            };
+            let row = Metrics::scale(row, dpi);
             ui::SendMessageW(self.view.list, ui::LB_SETITEMHEIGHT, 0, row as isize);
         }
     }
@@ -462,6 +571,10 @@ impl State {
         };
         let view = &self.view;
         let mut y = padding / 2;
+        if self.cards {
+            place(view.headline, 0, y, width, line);
+            y += line;
+        }
         place(view.intro, 0, y, width, text);
         y += text + gap;
         for (label, edit) in &view.fields {
@@ -475,10 +588,28 @@ impl State {
             );
             y += line + gap;
         }
-        place(view.list_label, 0, y, width, text);
-        y += text;
         let status = client.bottom - padding / 2 - text;
         let buttons = status - gap - line;
+        if self.cards {
+            let card = self.card();
+            let (side, top) = (scale(8), card.top + scale(8));
+            let inner = width - 2 * side;
+            place(view.list_label, scale(20), top, inner - scale(20), text);
+            let list = top + text + scale(4);
+            place(view.list, side, list, inner, card.bottom - scale(12) - list);
+            let mut x = 0;
+            let widths = self.button_widths(width, gap);
+            for (button, width) in view.buttons.iter().zip(widths) {
+                place(*button, x, buttons, width, line);
+                x += width + gap;
+            }
+            place(view.status, 0, status, width, text);
+            // Rows change width with the scroll bar, so draw all of them again.
+            invalidate_tree(view.hwnd);
+            return;
+        }
+        place(view.list_label, 0, y, width, text);
+        y += text;
         place(view.list, 0, y, width, buttons - 2 * gap - y);
         let count = view.buttons.len().max(1) as i32;
         let each = (width - (count - 1) * gap) / count;
@@ -486,6 +617,197 @@ impl State {
             place(*button, index * (each + gap), buttons, each, line);
         }
         place(view.status, 0, status, width, text);
+    }
+
+    /// Where the list's card goes.
+    fn card(&self) -> foundation::RECT {
+        let mut client = foundation::RECT::default();
+        unsafe {
+            ui::GetClientRect(self.view.hwnd, &mut client);
+        }
+        let metrics = Metrics::standard();
+        let scale = |value| Metrics::scale(value, self.dpi());
+        let (padding, gap) = (scale(metrics.window_padding), scale(metrics.gap));
+        let (line, text) = (scale(metrics.control_height), scale(24));
+        let fields = self.view.fields.len() as i32 * (line + gap);
+        foundation::RECT {
+            left: padding,
+            top: padding / 2 + line + text + gap + fields,
+            right: client.right - padding,
+            bottom: client.bottom - padding / 2 - text - line - 3 * gap,
+        }
+    }
+
+    /// As wide as their words, or all the same when that does not fit.
+    fn button_widths(&self, room: i32, gap: i32) -> Vec<i32> {
+        let dpi = self.dpi();
+        let size = Metrics::standard().font_body;
+        let widths: Vec<i32> = unsafe {
+            let hdc = gdi::GetDC(self.view.hwnd);
+            let widths = self.view.buttons.iter().map(|button| {
+                let (text, _) = measure_text(hdc, &window_text(*button), size, true, dpi);
+                text + Metrics::scale(36, dpi)
+            });
+            let widths = widths.collect();
+            gdi::ReleaseDC(self.view.hwnd, hdc);
+            widths
+        };
+        let count = widths.len().max(1) as i32;
+        let spare = room - (count - 1) * gap;
+        if widths.iter().sum::<i32>() > spare {
+            return vec![spare / count; widths.len()];
+        }
+        widths
+    }
+
+    fn draw_soft_button(&self, item: &controls::DRAWITEMSTRUCT) {
+        let theme = self.brushes.borrow().theme();
+        let dpi = self.dpi();
+        let scale = |value| Metrics::scale(value, dpi);
+        let is = |state| item.itemState & state != 0;
+        let disabled = is(controls::ODS_DISABLED);
+        let primary = item.CtlID as i32 == IDC_BUTTON && !disabled;
+        let (fill, text) = if primary {
+            (theme.accent_fill, theme.accent_text)
+        } else if disabled {
+            (theme.background, theme.text_muted)
+        } else if is(controls::ODS_SELECTED) {
+            (theme.surface, theme.text)
+        } else {
+            (theme.surface_raised, theme.text)
+        };
+        fill_rect(item.hDC, &item.rcItem, theme.background);
+        let mut face = item.rcItem;
+        let mut behind = theme.background;
+        let mut radius = scale(SOFT_RADIUS);
+        if is(controls::ODS_FOCUS) {
+            // A ring with a gap, so it shows on the filled button too.
+            let (ring, width) = (theme.focus_ring, scale(2));
+            round_box(item.hDC, face, radius, width, behind, ring, behind);
+            face = inset(face, scale(3));
+            radius -= scale(3);
+            behind = theme.background;
+        }
+        let edge = if primary { fill } else { theme.border };
+        round_box(item.hDC, face, radius, scale(1), fill, edge, behind);
+        draw_text(
+            item.hDC,
+            ui_rect(item.rcItem),
+            &window_text(item.hwndItem),
+            Metrics::standard().font_body,
+            text,
+            primary,
+            false,
+            TextAlign::Center,
+            dpi,
+        );
+    }
+
+    /// Name with the app's icon to its right, a note below, a value at the end.
+    fn draw_card_row(&self, item: &controls::DRAWITEMSTRUCT, text: &str) {
+        let theme = self.brushes.borrow().theme();
+        let dpi = self.dpi();
+        let scale = |value| Metrics::scale(value, dpi);
+        let metrics = Metrics::standard();
+        let (hdc, rect) = (item.hDC, item.rcItem);
+        let mut parts = text.split('\t');
+        let mut next = || parts.next().unwrap_or_default();
+        let (label, value, note) = (next(), next(), next());
+        let selected = item.itemState & controls::ODS_SELECTED != 0;
+        let focused = item.itemState & controls::ODS_FOCUS != 0;
+        fill_rect(hdc, &rect, theme.surface);
+        let mut behind = theme.surface;
+        if selected || focused {
+            let (edge, width) = if focused {
+                (theme.focus_ring, 2)
+            } else {
+                (theme.border, 1)
+            };
+            let radius = scale(SOFT_RADIUS);
+            let fill = theme.surface_raised;
+            round_box(hdc, rect, radius, scale(width), fill, edge, behind);
+            behind = fill;
+        }
+        // The words start right of the ribbon, so it never covers them.
+        let left = rect.left + scale(28);
+        let right = rect.right - scale(16);
+        if selected {
+            let ribbon = rect.left + scale(12);
+            let ribbon = UiRect {
+                left: ribbon,
+                top: rect.top,
+                right: ribbon + scale(4),
+                bottom: rect.top + scale(12),
+            };
+            draw_shiori(hdc, ribbon, theme);
+        }
+        let color = if selected { theme.accent } else { theme.text };
+        let body = metrics.font_body;
+        let (value_width, _) = measure_text(hdc, value, body, false, dpi);
+        let line = |top: i32, height: i32, left: i32, right: i32| UiRect {
+            left,
+            top: rect.top + scale(top),
+            right: right.max(left),
+            bottom: rect.top + scale(top + height),
+        };
+        let icon = scale(20);
+        let end = right - value_width - scale(16);
+        let (label_width, _) = measure_text(hdc, label, body, true, dpi);
+        let label_end = (left + label_width).min(end - icon - scale(8));
+        let (words, muted) = (theme.text, theme.text_muted);
+        let write = |at, text: &str, size, color, bold, align| {
+            draw_text(hdc, at, text, size, color, bold, false, align, dpi);
+        };
+        let start = TextAlign::Left;
+        write(
+            line(6, 22, left, label_end),
+            label,
+            body,
+            color,
+            true,
+            start,
+        );
+        let small = metrics.font_small;
+        write(line(28, 18, left, end), note, small, muted, false, start);
+        write(
+            line(0, CARD_ROW, end, right),
+            value,
+            body,
+            words,
+            false,
+            TextAlign::Right,
+        );
+        let icon_rect = foundation::RECT {
+            left: label_end + scale(8),
+            top: rect.top + scale(7),
+            right: label_end + scale(8) + icon,
+            bottom: rect.top + scale(7) + icon,
+        };
+        match self.view.icons.borrow().get(item.itemID as usize) {
+            Some(Some(app)) => unsafe {
+                let (x, y) = (icon_rect.left, icon_rect.top);
+                // Without the plain edge that a title bar icon has.
+                let art = inset(icon_rect, scale(2));
+                let saved = gdi::SaveDC(hdc);
+                gdi::IntersectClipRect(hdc, art.left, art.top, art.right, art.bottom);
+                ui::DrawIconEx(hdc, x, y, app.0, icon, icon, 0, null_mut(), ui::DI_NORMAL);
+                gdi::RestoreDC(hdc, saved);
+            },
+            Some(None) => {
+                let (radius, fill) = (scale(6), theme.surface_raised);
+                round_box(hdc, icon_rect, radius, scale(1), fill, theme.border, behind);
+                let letter: String = label.chars().take(1).collect();
+                write(
+                    ui_rect(icon_rect),
+                    &letter,
+                    small,
+                    muted,
+                    true,
+                    TextAlign::Center,
+                );
+            }
+            None => {}
+        }
     }
 
     fn command(&self, id: i32, notification: u32) {
@@ -530,6 +852,9 @@ impl State {
     }
 
     fn draw(&self, item: &controls::DRAWITEMSTRUCT) {
+        if self.cards && item.CtlID as i32 != IDC_LIST {
+            return self.draw_soft_button(item);
+        }
         let brushes = self.brushes.borrow();
         if item.CtlID as i32 != IDC_LIST {
             let primary =
@@ -538,7 +863,9 @@ impl State {
             return;
         }
         let theme = brushes.theme();
-        fill_rect(item.hDC, &item.rcItem, theme.background);
+        if !self.cards {
+            fill_rect(item.hDC, &item.rcItem, theme.background);
+        }
         if item.itemID == u32::MAX {
             return;
         }
@@ -554,6 +881,9 @@ impl State {
             );
             String::from_utf16_lossy(&buffer[..copied.max(0) as usize])
         };
+        if self.cards {
+            return self.draw_card_row(item, &text);
+        }
         let (label, value) = text.split_once('\t').unwrap_or((&text, ""));
         let rect = UiRect {
             left: item.rcItem.left,
@@ -595,6 +925,7 @@ impl Drop for State {
     fn drop(&mut self) {
         unsafe {
             gdi::DeleteObject(self.font.get());
+            gdi::DeleteObject(self.title_font.get());
         }
     }
 }
@@ -611,7 +942,7 @@ unsafe extern "system" fn window_proc(
         let Some(panel) = create.panel.take() else {
             return -1;
         };
-        let state = Box::new(State::new(hwnd, create.spec, panel));
+        let state = Box::new(State::new(hwnd, create.spec, panel, create.cards));
         ui::SetWindowLongPtrW(hwnd, ui::GWLP_USERDATA, Box::into_raw(state) as isize);
         return 0;
     }
@@ -649,16 +980,47 @@ unsafe extern "system" fn window_proc(
         ui::WM_CTLCOLOREDIT => {
             return static_colors(&state.brushes.borrow(), wparam as gdi::HDC, true, false) as isize
         }
+        ui::WM_CTLCOLORSTATIC | ui::WM_CTLCOLORLISTBOX
+            if state.cards
+                && [state.view.list, state.view.list_label]
+                    .contains(&(lparam as foundation::HWND)) =>
+        {
+            let theme = state.brushes.borrow().theme();
+            let (hdc, back) = (wparam as gdi::HDC, colorref(theme.surface));
+            gdi::SetTextColor(hdc, colorref(theme.text_muted));
+            gdi::SetBkColor(hdc, back);
+            gdi::SetDCBrushColor(hdc, back);
+            return gdi::GetStockObject(gdi::DC_BRUSH) as isize;
+        }
         ui::WM_CTLCOLORSTATIC | ui::WM_CTLCOLORLISTBOX => {
             let muted = lparam as foundation::HWND == state.view.intro;
             return static_colors(&state.brushes.borrow(), wparam as gdi::HDC, false, muted)
                 as isize;
         }
         ui::WM_ERASEBKGND => {
-            return erase_background(hwnd, wparam as gdi::HDC, &state.brushes.borrow()) as isize
+            let erased = erase_background(hwnd, wparam as gdi::HDC, &state.brushes.borrow());
+            if state.cards {
+                let (theme, dpi) = (state.brushes.borrow().theme(), state.dpi());
+                let (radius, line) = (Metrics::scale(CARD_RADIUS, dpi), Metrics::scale(1, dpi));
+                let (fill, edge) = (theme.surface, theme.border);
+                let behind = theme.background;
+                round_box(
+                    wparam as gdi::HDC,
+                    state.card(),
+                    radius,
+                    line,
+                    fill,
+                    edge,
+                    behind,
+                );
+            }
+            return erased as isize;
         }
         ui::WM_SETTINGCHANGE | ui::WM_THEMECHANGED => {
             state.brushes.borrow_mut().refresh();
+            if message == ui::WM_SETTINGCHANGE {
+                state.set_frame();
+            }
             invalidate_tree(hwnd);
         }
         ui::WM_CLOSE => {

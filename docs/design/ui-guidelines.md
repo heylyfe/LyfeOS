@@ -114,6 +114,10 @@ row of buttons (the first is primary) and a status line. Use it when an app
 needs nothing more; Archive was the first. It handles theme, DPI, keyboard,
 dropped files, file dialogs and messages from worker threads.
 
+`panel::run_cards` is the same window in the softer Control Centre look: a
+headline, two-line rows in a round card with each app's icon right of its name,
+and buttons as wide as their words. Updates was the first.
+
 ## Motion
 
 `design_tokens::ui::motion` is the only source for shared timing behaviour:

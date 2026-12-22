@@ -21,6 +21,8 @@ pub enum IconKind {
     Browser,
     /// An envelope.
     Mail,
+    /// An arrow up out of a tray.
+    Updates,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
