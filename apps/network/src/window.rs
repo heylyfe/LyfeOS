@@ -167,7 +167,7 @@ impl Drop for State {
 pub fn run() -> Result<(), String> {
     let class = AppClass::register(
         "LyfeOS.Network.Window",
-        IconKind::Controls,
+        IconKind::Network,
         Some(window_proc),
     )?;
     class.create("Network - why is it slow?", 680, 520, null())?;

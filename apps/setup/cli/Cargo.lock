@@ -525,6 +525,7 @@ dependencies = [
 name = "setup"
 version = "0.1.0"
 dependencies = [
+ "design-tokens",
  "ed25519-dalek",
  "hex",
  "serde",

@@ -289,6 +289,10 @@ impl Host for SystemHost {
                 link.SetPath(&HSTRING::from(target.as_os_str()))?;
                 if let Some(dir) = target.parent() {
                     link.SetWorkingDirectory(&HSTRING::from(dir.as_os_str()))?;
+                    let logo = dir.join(crate::LOGO_FILE);
+                    if logo.is_file() {
+                        link.SetIconLocation(&HSTRING::from(logo.as_os_str()), 0)?;
+                    }
                 }
                 link.cast::<IPersistFile>()?
                     .Save(&HSTRING::from(path.as_os_str()), true)

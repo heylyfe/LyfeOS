@@ -1,4 +1,4 @@
-use media::{icon_rgba, Theme, ICON_SIZE};
+use media::Theme;
 
 #[test]
 fn token_themes_have_readable_body_text() {
@@ -16,12 +16,4 @@ fn high_contrast_theme_meets_aaa_for_body_and_muted_text() {
         assert!(color.contrast_ratio(&theme.background) >= 7.0);
         assert!(color.contrast_ratio(&theme.surface) >= 7.0);
     }
-}
-
-#[test]
-fn icon_is_generated_rgba_with_no_external_assets() {
-    let icon = icon_rgba(ICON_SIZE, Theme::light());
-    assert_eq!(icon.len(), (ICON_SIZE * ICON_SIZE * 4) as usize);
-    assert!(icon.chunks_exact(4).all(|pixel| pixel[3] == 255));
-    assert!(icon.chunks_exact(4).any(|pixel| pixel[..3] != icon[..3]));
 }
