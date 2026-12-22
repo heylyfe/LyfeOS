@@ -339,6 +339,8 @@ pub struct PdfPreview {
     pub page: u32,
     pub total_pages: u32,
     pub thumbnail: Thumbnail,
+    pub text: Vec<String>,
+    pub text_truncated: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
