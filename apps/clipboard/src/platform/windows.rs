@@ -42,6 +42,31 @@ extern "system" {
         output: *mut c_void,
         update_profile: u32,
     ) -> i32;
+    fn FindWindowExW(
+        parent: *mut c_void,
+        after: *mut c_void,
+        class: *const u16,
+        title: *const u16,
+    ) -> *mut c_void;
+    fn PostMessageW(window: *mut c_void, message: u32, wparam: usize, lparam: isize) -> i32;
+    fn SendInput(count: u32, inputs: *const KeyInput, size: i32) -> u32;
+}
+
+/// `INPUT` holding a `KEYBDINPUT`; the union is as large as `MOUSEINPUT`.
+#[repr(C)]
+struct KeyInput {
+    kind: u32,
+    key: KeyEvent,
+    rest_of_union: [u32; 2],
+}
+
+#[repr(C)]
+struct KeyEvent {
+    virtual_key: u16,
+    scan_code: u16,
+    flags: u32,
+    time: u32,
+    extra: usize,
 }
 
 #[link(name = "kernel32")]
@@ -97,6 +122,66 @@ struct BitmapInfoHeader {
 
 #[derive(Debug, Default)]
 pub struct WindowsClipboard;
+
+/// Runs the popup's update while it is hidden. Windows never asks a hidden
+/// window to paint, and egui does all its work when it paints.
+pub fn wake_popup() {
+    const WM_PAINT: u32 = 0x000F;
+    let title: Vec<u16> = "Clipboard\0".encode_utf16().collect();
+    let mut window = std::ptr::null_mut();
+    loop {
+        // SAFETY: plain window queries, with a title that ends in a zero.
+        unsafe {
+            window = FindWindowExW(
+                std::ptr::null_mut(),
+                window,
+                std::ptr::null(),
+                title.as_ptr(),
+            );
+            if window.is_null() {
+                return;
+            }
+            let mut process = 0;
+            GetWindowThreadProcessId(window, &mut process);
+            if process == std::process::id() {
+                PostMessageW(window, WM_PAINT, 0, 0);
+            }
+        }
+    }
+}
+
+/// Presses Ctrl+V in the window that has the focus. Windows ignores it for
+/// apps that run as administrator; the item is on the clipboard either way.
+pub fn press_paste() -> bool {
+    const KEY_UP: u32 = 2;
+    const SHIFT: u16 = 0x10;
+    const CONTROL: u16 = 0x11;
+    const ALT: u16 = 0x12;
+    const V: u16 = 0x56;
+    // The hotkey's own keys may still be down. Ctrl goes down first, so letting
+    // go of Alt does not open a menu.
+    let keys = [
+        (CONTROL, 0),
+        (ALT, KEY_UP),
+        (SHIFT, KEY_UP),
+        (V, 0),
+        (V, KEY_UP),
+        (CONTROL, KEY_UP),
+    ];
+    let inputs = keys.map(|(virtual_key, flags)| KeyInput {
+        kind: 1,
+        key: KeyEvent {
+            virtual_key,
+            scan_code: 0,
+            flags,
+            time: 0,
+            extra: 0,
+        },
+        rest_of_union: [0; 2],
+    });
+    let size = std::mem::size_of::<KeyInput>() as i32;
+    unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), size) == inputs.len() as u32 }
+}
 
 pub fn system_work_area() -> Option<(f32, f32)> {
     let mut rectangle = WinRect::default();

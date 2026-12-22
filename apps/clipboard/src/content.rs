@@ -91,6 +91,18 @@ impl ClipboardContent {
         Self::Files(FileListContent { paths })
     }
 
+    /// The text without fonts, colours or links; files become their paths. An
+    /// image has no text and stays as it is.
+    pub fn plain(&self) -> Self {
+        match self {
+            Self::RichText(rich) if !rich.plain_text.trim().is_empty() => {
+                Self::Text(rich.plain_text.clone())
+            }
+            Self::Files(files) => Self::Text(files.paths.join("\r\n")),
+            _ => self.clone(),
+        }
+    }
+
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Text(_) => "text",
