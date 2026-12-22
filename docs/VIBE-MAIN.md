@@ -3,7 +3,7 @@
 `vibe/main` is `main` plus all the draft PRs and feature branches from the vibe work, combined with normal merge commits so that everything builds and tests together. Created 2026-12-20 at Marie's request.
 
 - `main` is untouched. Nothing was pushed to, merged into or changed on `main`.
-- The original PRs (#9, #13 to #135, except #76, and #132, which its own thread merges next) are still open drafts, unchanged. `vibe/main` only reads their branches.
+- The original PRs (#9, #13 to #135, except #76) are still open, unchanged. `vibe/main` only reads their branches.
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
@@ -14,6 +14,7 @@
 | #135 | Correct the wiki against vibe/main | `bc65f99` | Yes (merged by the wiki thread; text only) |
 | #134 | Development wiki | `3f022d8` | Yes (merged by the wiki thread; text only) |
 | #133 | Mail: every inbox in one window | `735a633` | Yes (twenty-ninth pass; fixes below). Reads and searches only. Never tried with a real mailbox. |
+| #132 | Browser setup: a cleaner, lighter Brave with full undo | `claude/project-thread-qdfnkx` | Yes (merged by its own thread after #133). Tried in Wine with stand-ins for WinGet and Brave only. |
 | #131 | Network: one-click "Why is it slow?" window | `ec80de4` | Yes (twenty-eighth pass). Sends nothing until the button is pressed. |
 | #130 | Dictation: offline push-to-talk | `2b909e0` | Yes (twenty-eighth pass). Prototype: started from the command line with local model files; not in the pack or Setup. |
 | #129 | Preview: find and copy text in PDFs | `0b4f121` | Yes (twenty-eighth pass; one test conflict with #127, both kept) |
@@ -270,6 +271,8 @@ Checked locally only, as described in [TEST-REPORT.md](TEST-REPORT.md): tests wi
 | 62 | PR #54 | `claude/project-thread-ln9gz0` | `b9e0b72` | `4465edc` | Workspaces round 2 (43 tests) |
 | 63 | PR #57 | `claude/project-thread-2ya4zf-hosts` | `0045ab6` | `73addc7` | Terminal WezTerm/Alacritty hosts and command palette (7 CTest suites) |
 | 64 | PR #58 | `claude/project-thread-i4q6vq-local-checks` | `6a20379` | `d150ab0` | `scripts/local-checks.sh`, `deny.toml`, `tests/cross-crate-smoke` (28th crate in CRATES), `docs/TEST-REPORT.md` |
+
+After the twenty-ninth pass (2026-12-22, no CI): #132 (Browser setup) went in from its own thread, on top of #133. One conflict, two new icons in `crates/design-tokens/src/ui/components.rs`; both kept. Local checks on `apps/browser-setup`: 4 tests, fmt, clippy, deny, audit and a linked `x86_64-pc-windows-gnu` build.
 
 Twenty-ninth pass (2026-12-22, no CI): #133 (`735a633`). No conflicts. #132 (Browser setup) is merged by its own thread. Direct fixes in `apps/mail`:
 

@@ -158,6 +158,7 @@ jobs:
               {"name": "Setup launcher", "path": "apps/setup/launcher"},
               {"name": "Settings window", "path": "apps/settings/app"},
               {"name": "Packages window", "path": "apps/packages/app"},
+              {"name": "Browser setup", "path": "apps/browser-setup"},
               {"name": "Setup command", "path": "apps/setup/cli"},
               {"name": "Setup pack builder", "path": "apps/setup/pack"}
             ]

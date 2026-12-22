@@ -1337,6 +1337,13 @@ fn create_icon_for_theme(kind: IconKind, theme: UiTheme) -> ui::HICON {
                 image.rect(x + 4, y, x + 5, y + 9, theme.accent);
             }
         }
+        IconKind::Browser => {
+            image.rect(3, 3, 29, 29, theme.accent_fill);
+            image.circle(16, 16, 10, theme.accent_text);
+            image.rect(15, 6, 17, 27, theme.accent);
+            image.rect(6, 15, 27, 17, theme.accent);
+            image.circle(16, 16, 3, theme.accent);
+        }
     }
     let mask = [0u8; 32 * 4];
     unsafe {

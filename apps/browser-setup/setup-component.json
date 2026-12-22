@@ -1,0 +1,7 @@
+{
+  "id": "browser-setup",
+  "name": "Browser setup",
+  "depends": [],
+  "exe": "browser-setup/browser-setup.exe",
+  "features": []
+}

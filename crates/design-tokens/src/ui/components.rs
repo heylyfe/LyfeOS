@@ -17,6 +17,8 @@ pub enum IconKind {
     Settings,
     /// Four parcels.
     Packages,
+    /// A globe.
+    Browser,
     /// An envelope.
     Mail,
 }
