@@ -7,6 +7,8 @@ pub enum IconKind {
     Clock,
     Notes,
     Calendar,
+    /// An arrow up out of a tray.
+    Updates,
     /// Two sliders: Helper and Control Centre.
     Controls,
     /// A box with a zip down the middle.
@@ -21,8 +23,6 @@ pub enum IconKind {
     Browser,
     /// An envelope.
     Mail,
-    /// An arrow up out of a tray.
-    Updates,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

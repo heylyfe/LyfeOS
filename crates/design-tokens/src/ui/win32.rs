@@ -1284,6 +1284,14 @@ fn create_icon_for_theme(kind: IconKind, theme: UiTheme) -> ui::HICON {
                 }
             }
         }
+        IconKind::Updates => {
+            image.rect(3, 3, 29, 29, theme.accent_fill);
+            for step in 0..7 {
+                image.rect(15 - step, 6 + step, 17 + step, 7 + step, theme.accent_text);
+            }
+            image.rect(14, 12, 18, 20, theme.accent_text);
+            image.rect(7, 23, 25, 26, theme.accent_text);
+        }
         IconKind::Controls => {
             image.rect(3, 3, 29, 29, theme.accent_fill);
             for (y, knob) in [(11, 20), (21, 12)] {
@@ -1329,14 +1337,6 @@ fn create_icon_for_theme(kind: IconKind, theme: UiTheme) -> ui::HICON {
                     );
                 }
             }
-        }
-        IconKind::Updates => {
-            image.rect(3, 3, 29, 29, theme.accent_fill);
-            for step in 0..7 {
-                image.rect(15 - step, 6 + step, 17 + step, 7 + step, theme.accent_text);
-            }
-            image.rect(14, 12, 18, 20, theme.accent_text);
-            image.rect(7, 23, 25, 26, theme.accent_text);
         }
         IconKind::Packages => {
             image.rect(3, 3, 29, 29, theme.accent_fill);
