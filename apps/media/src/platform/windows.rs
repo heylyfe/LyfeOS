@@ -14,7 +14,11 @@ use crate::{
     MediaKind, MediaSession, MediaSettings, PlaybackStatus, PositionStore, ProcessAppLauncher,
     PureRustImageOps, Result, Theme,
 };
-use design_tokens::ui::{art, colorref, fonts, win32::draw_art, Metrics};
+use design_tokens::ui::{
+    art, colorref, fonts,
+    win32::{draw_art, ArtPlayer},
+    Metrics,
+};
 use dib::Dib;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -252,6 +256,7 @@ pub fn run(initial_path: Option<PathBuf>) -> Result<()> {
         let icon = Dib::from_rgba(64, 64, &icon_rgba(64, theme), theme)?;
         let host = Box::new(Host {
             hwnd,
+            art: ArtPlayer::default(),
             video,
             status_window,
             status_brush,
@@ -318,6 +323,7 @@ pub fn run(initial_path: Option<PathBuf>) -> Result<()> {
 
 struct Host {
     hwnd: HWND,
+    art: ArtPlayer,
     video: HWND,
     status_window: HWND,
     status_brush: Brush,
@@ -1356,6 +1362,28 @@ impl Host {
         let _ = unsafe { InvalidateRect(Some(self.hwnd), None, true) };
     }
 
+    /// The record's place while nothing is open. The words start halfway
+    /// down, so it gets the upper half.
+    fn art_area(&self, surface_height: i32) -> Option<(design_tokens::ui::Rect, u32)> {
+        let empty = self.session.current_item().is_none() && self.dib.is_none();
+        let scale = dpi_scale(self.hwnd);
+        let area = design_tokens::ui::Rect {
+            left: 0,
+            top: scaled(16, scale),
+            right: client_size(self.hwnd).0,
+            bottom: surface_height / 2 - scaled(16, scale),
+        };
+        (empty && !self.library_mode).then_some((area, (scale * 96.0).round() as u32))
+    }
+
+    fn art_tick(&mut self) {
+        let surface_height = (client_size(self.hwnd).1 - self.status_height()).max(1);
+        let (area, dpi) = self.art_area(surface_height).unzip();
+        let (theme, dpi) = (self.theme, dpi.unwrap_or(96));
+        let (art, behind) = (&art::RECORD, theme.background);
+        self.art.tick(self.hwnd.0, area, art, theme, behind, dpi);
+    }
+
     fn paint(&self) {
         let context = PaintContext::new(self.hwnd);
         let hdc = context.hdc;
@@ -1408,20 +1436,12 @@ impl Host {
         if self.library_mode {
             self.paint_library(hdc, width, surface_height);
         } else if !is_video && self.dib.is_none() {
-            let scale = dpi_scale(self.hwnd);
-            // The words start halfway down, so the bell gets the upper half.
-            let above = design_tokens::ui::Rect {
-                left: 0,
-                top: scaled(16, scale),
-                right: width,
-                bottom: surface_height / 2 - scaled(16, scale),
-            };
-            let dpi = (scale * 96.0).round() as u32;
-            let nothing_open = self.session.current_item().is_none();
-            let bell = nothing_open
-                .then(|| draw_art(hdc.0, above, &art::BELL, self.theme, dpi))
-                .flatten();
-            if bell.is_none() {
+            let record = self.art_area(surface_height).and_then(|(area, dpi)| {
+                let (theme, step) = (self.theme, self.art.step());
+                let behind = theme.background;
+                draw_art(hdc.0, area, &art::RECORD, step, theme, behind, dpi)
+            });
+            if record.is_none() {
                 let x = (width - self.icon.width) / 2;
                 let y = (surface_height - self.icon.height) / 2 - scaled(48, dpi_scale(self.hwnd));
                 draw_dib(
@@ -1595,9 +1615,15 @@ unsafe fn dispatch(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> 
             host.size(wparam.0 as u32);
             LRESULT(0)
         }
+        WM_ACTIVATE if wparam.0 & 0xFFFF != WA_INACTIVE as usize => {
+            host.art.play(hwnd.0);
+            DefWindowProcW(hwnd, message, wparam, lparam)
+        }
         WM_TIMER => {
             if wparam.0 == FRAME_TIMER_ID {
                 host.frame_tick();
+            } else if wparam.0 == ArtPlayer::TIMER {
+                host.art_tick();
             } else {
                 host.timer_tick();
             }

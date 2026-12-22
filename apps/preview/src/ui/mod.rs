@@ -8,8 +8,8 @@ use crate::{
     parse_explorer_message, render_path_page_cancellable, FileIdentity, NavigationDirection,
     Preview, PreviewError, PreviewOptions, ProcessRenderer, RenderCancellation,
 };
-use design_tokens::ui::art::{art_colors, Art, FAN};
-use design_tokens::ui::UiTheme;
+use design_tokens::ui::art::{art_colors, Art, PICTURE, STEP_MS};
+use design_tokens::ui::{motion, UiTheme};
 use eframe::egui;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -48,10 +48,29 @@ pub struct PreviewApp {
     close_sent: bool,
     /// The file did not come from Explorer, so it has no neighbours to ask for.
     alone: bool,
+    /// When the picture in the empty window started to move.
+    art_start: Option<f64>,
+}
+
+/// The movement plays once when the window gets the focus, then rests.
+fn art_step(ui: &egui::Ui, art: &Art, start: &mut Option<f64>) -> Option<usize> {
+    let (now, focused) = ui.input(|input| {
+        let focus = |event: &egui::Event| matches!(event, egui::Event::WindowFocused(true));
+        (input.time, input.events.iter().any(focus))
+    });
+    if (start.is_none() || focused) && !motion::reduced_motion() {
+        *start = Some(now);
+    }
+    let step = ((now - (*start)?) * 1000.0 / f64::from(STEP_MS)) as usize;
+    if step < art.steps() {
+        let wait = std::time::Duration::from_millis(STEP_MS.into());
+        ui.ctx().request_repaint_after(wait);
+    }
+    Some(step)
 }
 
 /// Draws the picture in the free space above `bottom`, if it fits there.
-fn draw_art(ui: &mut egui::Ui, art: &Art, theme: &str, bottom: f32) {
+fn draw_art(ui: &mut egui::Ui, art: &Art, step: Option<usize>, theme: &str, bottom: f32) {
     let free = ui.available_rect_before_wrap();
     let area = design_tokens::ui::Rect {
         left: free.left() as i32,
@@ -66,8 +85,9 @@ fn draw_art(ui: &mut egui::Ui, art: &Art, theme: &str, bottom: f32) {
     let width =
         ui.fonts_mut(|fonts| fonts.glyph_width(&egui::FontId::monospace(100.0), '@')) / 100.0;
     let font = egui::FontId::monospace(at.cell as f32 / width);
+    let (ink_layer, rose_layer) = art.layers(step);
     let (ink, rose) = art_colors(UiTheme::named(theme));
-    for (layer, color) in [(art.ink, ink), (art.rose, rose)] {
+    for (layer, color) in [(ink_layer, ink), (rose_layer, rose)] {
         let color = egui::Color32::from_rgb(color.r, color.g, color.b);
         for (row, text) in layer.lines().enumerate() {
             let top = at.rect.top + row as i32 * at.line;
@@ -140,6 +160,7 @@ impl PreviewApp {
             status: None,
             close_sent: false,
             alone: false,
+            art_start: None,
         })
     }
 
@@ -770,7 +791,8 @@ impl PreviewApp {
                     ui.label("Esc closes Preview. Arrow keys ask Explorer for adjacent files.");
                     // The line of shortcuts below keeps its place.
                     let bottom = ui.max_rect().bottom() - 48.0;
-                    draw_art(ui, &FAN, self.resolved_theme.name(), bottom);
+                    let step = art_step(ui, &PICTURE, &mut self.art_start);
+                    draw_art(ui, &PICTURE, step, self.resolved_theme.name(), bottom);
                 }
                 ui.separator();
                 ui.small("Space open/close · Esc close · Arrows files · PgUp/PgDn pages · Ctrl+F find · Ctrl+C copy selection · +/− zoom · 0 reset");

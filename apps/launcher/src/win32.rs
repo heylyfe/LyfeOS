@@ -292,6 +292,7 @@ fn run_inner(args: impl Iterator<Item = String>) -> Result<std::process::ExitCod
             footer: null_mut(),
             nothing: null_mut(),
             cat: Rect::default(),
+            art: shared::ArtPlayer::default(),
             items: Vec::new(),
             mode: None,
             previous: null_mut(),
@@ -356,9 +357,10 @@ struct App {
     list: foundation::HWND,
     title: foundation::HWND,
     footer: foundation::HWND,
-    /// Shown with a sleeping cat in place of an empty list.
+    /// Shown with a cat in an empty box in place of an empty list.
     nothing: foundation::HWND,
     cat: Rect,
+    art: shared::ArtPlayer,
     items: Vec<Item>,
     mode: Option<ViewMode>,
     previous: foundation::HWND,
@@ -626,7 +628,10 @@ impl App {
                 (ui::SW_SHOWNA, ui::SW_HIDE)
             };
             ui::ShowWindow(self.list, list);
-            ui::ShowWindow(self.nothing, nothing);
+            let already = ui::ShowWindow(self.nothing, nothing) != 0;
+            if self.items.is_empty() && !already {
+                self.art.play(self.hwnd);
+            }
         }
     }
 
@@ -874,6 +879,11 @@ impl App {
                 input::SetFocus(self.edit);
             }
         }
+    }
+
+    /// In high contrast this window uses the user's own colours: no cat.
+    fn art_area(&self, theme: UiTheme) -> Option<Rect> {
+        (self.items.is_empty() && theme.name != "high-contrast").then_some(self.cat)
     }
 
     fn focus_list(&mut self) {
@@ -1210,6 +1220,13 @@ unsafe extern "system" fn wndproc(
     }
     let app = &mut *(pointer as *mut App);
     match message {
+        ui::WM_TIMER if wparam == shared::ArtPlayer::TIMER => {
+            let theme = shared::system_theme();
+            let area = app.art_area(theme).filter(|_| app.visible);
+            let behind = theme.background;
+            app.art.tick(hwnd, area, &art::CAT, theme, behind, app.dpi);
+            0
+        }
         ui::WM_HOTKEY => {
             app.toggle();
             0
@@ -1294,9 +1311,9 @@ unsafe extern "system" fn wndproc(
             ui::GetClientRect(hwnd, &mut client);
             gdi::FillRect(dc, &client, app.brush);
             let theme = shared::system_theme();
-            // In high contrast this window uses the user's own colours: no cat.
-            if app.items.is_empty() && theme.name != "high-contrast" {
-                shared::draw_art(dc, app.cat, &art::CAT, theme, app.dpi);
+            if let Some(area) = app.art_area(theme) {
+                let (step, behind) = (app.art.step(), theme.background);
+                shared::draw_art(dc, area, &art::CAT, step, theme, behind, app.dpi);
             }
             gdi::EndPaint(hwnd, &paint);
             0

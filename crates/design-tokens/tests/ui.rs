@@ -501,15 +501,20 @@ fn saved_theme_follows_windows_unless_a_theme_was_chosen() {
 
 #[test]
 fn ascii_art_fits_its_space_or_stays_out() {
-    use design_tokens::ui::art::{art_colors, BELL, CAT, CRANE, FAN};
-    for art in [CRANE, FAN, BELL, CAT] {
-        assert!(art.ink.is_ascii() && art.rose.is_ascii());
-        assert_eq!(art.ink.lines().count(), art.rose.lines().count());
-        for (ink, rose) in art.ink.lines().zip(art.rose.lines()) {
-            assert!(!ink
-                .bytes()
-                .zip(rose.bytes())
-                .any(|(a, b)| a != b' ' && b != b' '));
+    use design_tokens::ui::art::{art_colors, CAT, ENVELOPE, PICTURE, RECORD};
+    for art in [ENVELOPE, PICTURE, RECORD, CAT] {
+        let rest = art.layers(None);
+        assert_eq!(art.layers(Some(art.steps() - 1)), rest);
+        assert_eq!(art.layers(Some(art.steps())), rest);
+        for step in 0..art.steps() {
+            let (ink, rose) = art.layers(Some(step));
+            assert!(ink.is_ascii() && rose.is_ascii());
+            assert_eq!(ink.lines().count() as i32, art.size().1);
+            assert_eq!(rose.lines().count() as i32, art.size().1);
+            for (ink, rose) in ink.lines().zip(rose.lines()) {
+                let both = |(a, b)| a != b' ' && b != b' ';
+                assert!(!ink.bytes().zip(rose.bytes()).any(both));
+            }
         }
         for dpi in [96, 120, 144, 192] {
             for (right, bottom) in [(5000, 5000), (400, 300), (900, 260), (60, 400), (400, 20)] {

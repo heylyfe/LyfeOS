@@ -6,7 +6,7 @@ pub mod panel;
 #[path = "win32_smooth.rs"]
 pub mod smooth;
 
-use super::art::{art_colors, Art};
+use super::art::{art_colors, Art, STEP_MS};
 pub use super::IconKind;
 use super::{
     card_layout, chip_colors, colorref, control_lines, empty_state_layout, fonts, kbd_colors,
@@ -525,18 +525,23 @@ pub fn draw_empty_state_with_theme(
 }
 
 /// Draws the picture centred in `area` and says where, or `None` without room.
+/// Built off screen, so a moving picture does not flicker.
 pub fn draw_art(
     hdc: gdi::HDC,
     area: UiRect,
     art: &Art,
+    step: Option<usize>,
     theme: UiTheme,
+    behind: Rgb,
     dpi: u32,
 ) -> Option<UiRect> {
     let at = art.layout(area, dpi)?;
+    let (wide_px, high_px) = (at.rect.right - at.rect.left, at.rect.bottom - at.rect.top);
     let (ink, rose) = art_colors(theme);
+    let (ink_layer, rose_layer) = art.layers(step);
     let face = wide(fonts::MONO);
-    // Every letter is placed by `step`, so the grid holds in any font.
-    let step = vec![at.cell; art.size().0 as usize];
+    // Every letter is placed by `cells`, so the grid holds in any font.
+    let cells = vec![at.cell; art.size().0 as usize];
     unsafe {
         let font = gdi::CreateFontW(
             -at.line,
@@ -554,29 +559,92 @@ pub fn draw_art(
             0,
             face.as_ptr(),
         );
-        let saved = gdi::SaveDC(hdc);
-        gdi::SelectObject(hdc, font as _);
-        gdi::SetBkMode(hdc, gdi::TRANSPARENT as i32);
-        for (layer, color) in [(art.ink, ink), (art.rose, rose)] {
-            gdi::SetTextColor(hdc, colorref(color));
+        let canvas = gdi::CreateCompatibleDC(hdc);
+        let bitmap = gdi::CreateCompatibleBitmap(hdc, wide_px, high_px);
+        let old_bitmap = gdi::SelectObject(canvas, bitmap as _);
+        let old_font = gdi::SelectObject(canvas, font as _);
+        let all = foundation::RECT {
+            left: 0,
+            top: 0,
+            right: wide_px,
+            bottom: high_px,
+        };
+        fill_rect(canvas, &all, behind);
+        gdi::SetBkMode(canvas, gdi::TRANSPARENT as i32);
+        for (layer, color) in [(ink_layer, ink), (rose_layer, rose)] {
+            gdi::SetTextColor(canvas, colorref(color));
             for (row, text) in layer.lines().enumerate() {
                 let text: Vec<u16> = text.encode_utf16().collect();
                 gdi::ExtTextOutW(
-                    hdc,
-                    at.rect.left,
-                    at.rect.top + row as i32 * at.line,
+                    canvas,
+                    0,
+                    row as i32 * at.line,
                     0,
                     null(),
                     text.as_ptr(),
                     text.len() as u32,
-                    step.as_ptr(),
+                    cells.as_ptr(),
                 );
             }
         }
-        gdi::RestoreDC(hdc, saved);
+        let (left, top) = (at.rect.left, at.rect.top);
+        gdi::BitBlt(hdc, left, top, wide_px, high_px, canvas, 0, 0, gdi::SRCCOPY);
+        gdi::SelectObject(canvas, old_font);
+        gdi::SelectObject(canvas, old_bitmap);
+        gdi::DeleteDC(canvas);
+        gdi::DeleteObject(bitmap as _);
         gdi::DeleteObject(font as _);
     }
     Some(at.rect)
+}
+
+/// Plays a picture once and then leaves it still. Windows' "Animation
+/// effects" setting turns the movement off.
+#[derive(Default)]
+pub struct ArtPlayer {
+    step: Option<usize>,
+}
+
+impl ArtPlayer {
+    /// The `wparam` of this player's `WM_TIMER`.
+    pub const TIMER: usize = 0x417274;
+
+    /// For `draw_art`; `None` at rest.
+    pub fn step(&self) -> Option<usize> {
+        self.step
+    }
+
+    /// Starts the movement, unless it is already playing.
+    pub fn play(&mut self, hwnd: foundation::HWND) {
+        if self.step.is_none() && !super::motion::reduced_motion() {
+            let timer = unsafe { ui::SetTimer(hwnd, Self::TIMER, STEP_MS, None) };
+            self.step = (timer != 0).then_some(0);
+        }
+    }
+
+    /// One `WM_TIMER`. Without an `area` the picture is gone, so it stops.
+    pub fn tick(
+        &mut self,
+        hwnd: foundation::HWND,
+        area: Option<UiRect>,
+        art: &Art,
+        theme: UiTheme,
+        behind: Rgb,
+        dpi: u32,
+    ) {
+        let next = self.step.map_or(0, |step| step + 1);
+        self.step = (area.is_some() && next < art.steps()).then_some(next);
+        unsafe {
+            if self.step.is_none() {
+                ui::KillTimer(hwnd, Self::TIMER);
+            }
+            if let Some(area) = area {
+                let hdc = gdi::GetDC(hwnd);
+                draw_art(hdc, area, art, self.step, theme, behind, dpi);
+                gdi::ReleaseDC(hwnd, hdc);
+            }
+        }
+    }
 }
 
 pub fn draw_kbd(hdc: gdi::HDC, rect: UiRect, label: &str) {
