@@ -1,7 +1,6 @@
 mod animation;
 mod edit;
 mod error;
-mod icon;
 mod image;
 mod library;
 mod music;
@@ -20,7 +19,6 @@ pub use edit::{
     ProcessAppLauncher, PureRustImageOps,
 };
 pub use error::{MediaError, Result};
-pub use icon::{icon_rgba, ICON_SIZE};
 pub use image::{decode_bytes, decode_path, DecodedImage, ExifField, ExifMetadata, ImageKind};
 pub use library::{MediaItem, MediaKind, MediaLibrary, Repeat};
 pub use music::{

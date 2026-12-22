@@ -64,6 +64,7 @@ Per user, no admin rights:
     current.json                       {"format":"app-current-v1","release":"<release id>"}
     launch.exe                         stable launcher (copied from the signed setup release)
     launch.json                        {"exe":"bin/<app>.exe"}
+    logo.ico                           the app logo, for its Start menu shortcut
     releases\<release id>\release.json
     releases\<release id>\payload\...
     staging\, .current-*.tmp           the Updater's temp files
@@ -97,7 +98,7 @@ It does not re-verify payload hashes on every start (that would read the whole a
 One append-only JSON-lines journal per unit. Records: `begin` (version, plan hash, main exe), one `intent` per change (written and flushed before the change; registry intents carry the previous value and the keys the write creates), `commit` (only after verification), `removing`.
 
 - Things that already existed with the right content are skipped and never journalled, so undo cannot remove what Setup did not create.
-- Undo replays intents in reverse: delete created files and shortcuts, restore previous registry values or delete new ones, delete created keys if empty, remove created folders if empty (also a `%LOCALAPPDATA%\Programs` folder Setup had to create). In a component's root it deletes only what Setup and the Updater own: `releases` (also newer releases the Updater added), `staging`, `current.json`, its temp pointers, `launch.exe`, `launch.json`. `data` and any file people put there stay, and so does the folder if anything is left, unless the user ticked "remove the folder and everything in it" (`Plan::remove_data`). `Setup::kept_files(&plan)` lists what stays, so the UI can show it before asking.
+- Undo replays intents in reverse: delete created files and shortcuts, restore previous registry values or delete new ones, delete created keys if empty, remove created folders if empty (also a `%LOCALAPPDATA%\Programs` folder Setup had to create). In a component's root it deletes only what Setup and the Updater own: `releases` (also newer releases the Updater added), `staging`, `current.json`, its temp pointers, `launch.exe`, `launch.json`, `logo.ico`. `data` and any file people put there stay, and so does the folder if anything is left, unless the user ticked "remove the folder and everything in it" (`Plan::remove_data`). `Setup::kept_files(&plan)` lists what stays, so the UI can show it before asking.
 - Install never adopts Setup's or the Updater's own names left in an app folder (`releases`, `current.json`...): planning refuses and points to the checker. Files people put there do not block an install.
 - After undo, every intent is re-checked. The journal is deleted only when all of it verified; otherwise it stays and the removal can be repeated.
 - A failed install rolls back that unit and every unit the same plan installed before it.

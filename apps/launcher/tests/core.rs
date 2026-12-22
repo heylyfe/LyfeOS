@@ -1,3 +1,4 @@
+use design_tokens::ui::IconKind;
 use launcher_core::catalog::installed_apps;
 use launcher_core::config::{Config, Hotkey, MOD_ALT, MOD_CONTROL, VK_SPACE};
 use launcher_core::fuzzy::score_item;
@@ -319,6 +320,16 @@ fn home_puts_existing_recents_first_and_query_combines_provider_and_setup_apps()
         .home()
         .iter()
         .all(|item| item.id != alpha.id || item.kind == ItemKind::WindowsApp));
+}
+
+#[test]
+fn items_show_the_logo_of_their_app() {
+    let mut mail = item("lyfeos:mail", "Mail", Path::new("launch.exe"));
+    assert_eq!(mail.logo(), IconKind::App);
+    mail.kind = ItemKind::LyfeOsApp;
+    assert_eq!(mail.logo(), IconKind::Mail);
+    mail.id = "lyfeos:not-drawn-yet".into();
+    assert_eq!(mail.logo(), IconKind::LyfeOs);
 }
 
 #[test]

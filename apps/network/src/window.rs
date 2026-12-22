@@ -419,7 +419,7 @@ fn paint_stop(canvas: &mut Canvas, stop: i32, center: (f32, f32), ink: design_to
 pub fn run() -> Result<(), String> {
     let class = AppClass::register(
         "LyfeOS.Network.Window",
-        IconKind::Controls,
+        IconKind::Network,
         Some(window_proc),
     )?;
     let hwnd = class.create("Network", 680, 600, null())?;

@@ -13,6 +13,8 @@ use crate::{
     LoadedSettings, PaintContext, Point, RecoveryStore, Rect, Resampling, Selection, Symmetry,
     View,
 };
+use design_tokens::ui::win32::window_icons;
+use design_tokens::ui::IconKind;
 use std::error::Error;
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
@@ -483,6 +485,7 @@ pub fn run_windows(file: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
     unsafe {
         let instance = GetModuleHandleW(null());
         let class_name = dialogs::wide("SketchWindowClass");
+        let (icon, small_icon) = window_icons(IconKind::Sketch);
         let class = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             style: 0,
@@ -490,12 +493,12 @@ pub fn run_windows(file: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
             cbClsExtra: 0,
             cbWndExtra: 0,
             hInstance: instance,
-            hIcon: null_mut(),
+            hIcon: icon,
             hCursor: null_mut(),
             hbrBackground: null_mut(),
             lpszMenuName: null(),
             lpszClassName: class_name.as_ptr(),
-            hIconSm: null_mut(),
+            hIconSm: small_icon,
         };
         if RegisterClassExW(&class) == 0 {
             return Err(std::io::Error::last_os_error().into());

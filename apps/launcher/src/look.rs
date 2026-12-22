@@ -4,7 +4,8 @@
 
 use crate::{Item, ItemKind, LaunchTarget, WindowAction};
 use design_tokens::ui::win32::canvas::{Canvas, CENTER, LEFT, RIGHT};
-use design_tokens::ui::win32::{create_font, smooth, wide};
+use design_tokens::ui::win32::{app_icon, create_font, smooth, wide};
+use design_tokens::ui::IconKind;
 use std::collections::HashMap;
 use std::mem::{size_of, zeroed};
 use std::path::{Path, PathBuf};
@@ -55,6 +56,7 @@ impl Drop for Fonts {
 /// asks for them and posts `message` when one is there.
 pub struct Icons {
     known: HashMap<PathBuf, ui::HICON>,
+    logos: Vec<(IconKind, i32, ui::HICON)>,
     ask: Sender<(PathBuf, ItemKind)>,
 }
 
@@ -76,6 +78,7 @@ impl Icons {
         });
         Self {
             known: HashMap::new(),
+            logos: Vec::new(),
             ask,
         }
     }
@@ -97,11 +100,22 @@ impl Icons {
         let _ = self.ask.send((path.to_owned(), kind));
         null_mut()
     }
+
+    fn logo(&mut self, logo: IconKind, size: i32) -> ui::HICON {
+        let same = |drawn: &&(IconKind, i32, ui::HICON)| (drawn.0, drawn.1) == (logo, size);
+        if let Some(drawn) = self.logos.iter().find(same) {
+            return drawn.2;
+        }
+        let icon = app_icon(logo, size);
+        self.logos.push((logo, size, icon));
+        icon
+    }
 }
 
 impl Drop for Icons {
     fn drop(&mut self) {
-        for icon in self.known.values() {
+        let logos = self.logos.iter().map(|(_, _, icon)| icon);
+        for icon in self.known.values().chain(logos) {
             unsafe {
                 ui::DestroyIcon(*icon);
             }
@@ -114,10 +128,6 @@ unsafe fn shell_icon(path: &Path, kind: ItemKind) -> ui::HICON {
     // Every file of a type looks the same, so the file itself is not opened.
     let (attributes, by_type) = match kind {
         ItemKind::File => (files::FILE_ATTRIBUTE_NORMAL, shell::SHGFI_USEFILEATTRIBUTES),
-        ItemKind::Folder => (
-            files::FILE_ATTRIBUTE_DIRECTORY,
-            shell::SHGFI_USEFILEATTRIBUTES,
-        ),
         _ => (0, 0),
     };
     let path = wide(&path.to_string_lossy());
@@ -182,135 +192,22 @@ fn time(item: &Item) -> Option<&str> {
         .find(|word| word.len() == 5 && word.as_bytes()[2] == b':')
 }
 
-fn color(kind: ItemKind) -> &'static str {
-    match kind {
-        ItemKind::CalendarEvent | ItemKind::Jarvis | ItemKind::Sound => "sakura",
-        ItemKind::Alarm | ItemKind::Timer | ItemKind::Folder => "butter",
-        ItemKind::Note | ItemKind::Calculator | ItemKind::Workspace => "mint",
-        ItemKind::File | ItemKind::Screenshot => "sky",
-        ItemKind::WindowsApp | ItemKind::LyfeOsApp | ItemKind::Window => "lilac",
-    }
-}
-
 fn paint_icon(canvas: &mut Canvas, item: &Item, icons: &mut Icons, fonts: &Fonts, place: RECT) {
-    if is_today(item) {
-        let ink = canvas.pastel(place, 12, color(item.kind));
-        return match time(item) {
-            Some(time) => canvas.text(time, place, fonts.strong, ink, CENTER),
-            None => paint_mark(canvas, item.kind, place, ink),
-        };
+    if let (true, Some(time)) = (is_today(item), time(item)) {
+        let ink = canvas.pastel(place, 12, "sakura");
+        return canvas.text(time, place, fonts.strong, ink, CENTER);
     }
-    let icon = item.target.path().map(|path| icons.get(path, item.kind));
-    match icon {
-        Some(icon) if !icon.is_null() => canvas.icon(icon, place),
-        _ => {
-            let ink = canvas.pastel(place, 12, color(item.kind));
-            paint_mark(canvas, item.kind, place, ink);
-        }
-    }
-}
-
-/// Plain lines for what has no icon of its own.
-fn paint_mark(canvas: &mut Canvas, kind: ItemKind, place: RECT, ink: design_tokens::Rgb) {
-    // Drawn on a 32 px square around 0.
-    let one = (place.right - place.left) as f32 / 32.0;
-    let center = (
-        (place.left + place.right) as f32 / 2.0,
-        (place.top + place.bottom) as f32 / 2.0,
-    );
-    let mut line = |points: &[(f32, f32)]| {
-        for pair in points.windows(2) {
-            let at = |point: (f32, f32)| (center.0 + point.0 * one, center.1 + point.1 * one);
-            canvas.stroke(at(pair[0]), at(pair[1]), 1.8 * one, ink);
-        }
+    // Windows knows the icons of its own apps and of files.
+    let theirs = match item.kind {
+        ItemKind::WindowsApp | ItemKind::File => item.target.path(),
+        _ => None,
     };
-    let frame = |left: f32, top: f32, right: f32, bottom: f32| {
-        [
-            (left, top),
-            (right, top),
-            (right, bottom),
-            (left, bottom),
-            (left, top),
-        ]
-    };
-    match kind {
-        ItemKind::Alarm | ItemKind::Timer => {
-            let ring: Vec<_> = (0..=24)
-                .map(|step| (step as f32 / 24.0 * std::f32::consts::TAU).sin_cos())
-                .map(|(sin, cos)| (cos * 8.0, sin * 8.0))
-                .collect();
-            line(&ring);
-            line(&[(0.0, -4.5), (0.0, 0.0), (3.5, 2.0)]);
-        }
-        ItemKind::Calculator => {
-            line(&[(-6.0, -3.0), (6.0, -3.0)]);
-            line(&[(-6.0, 3.0), (6.0, 3.0)]);
-        }
-        ItemKind::Note | ItemKind::File => {
-            line(&frame(-6.0, -8.0, 6.0, 8.0));
-            line(&[(-2.5, -3.0), (2.5, -3.0)]);
-            line(&[(-2.5, 1.0), (2.5, 1.0)]);
-        }
-        ItemKind::Folder => line(&[
-            (-8.0, 6.0),
-            (-8.0, -6.0),
-            (-3.0, -6.0),
-            (-1.0, -3.0),
-            (8.0, -3.0),
-            (8.0, 6.0),
-            (-8.0, 6.0),
-        ]),
-        ItemKind::Screenshot => {
-            for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-                line(&[(x * 8.0, y * 3.0), (x * 8.0, y * 7.0), (x * 4.0, y * 7.0)]);
-            }
-        }
-        ItemKind::CalendarEvent => {
-            line(&frame(-7.0, -6.0, 7.0, 7.0));
-            line(&[(-7.0, -2.0), (7.0, -2.0)]);
-            line(&[(-3.5, -8.5), (-3.5, -6.0)]);
-            line(&[(3.5, -8.5), (3.5, -6.0)]);
-        }
-        ItemKind::Window => {
-            line(&frame(-8.0, -7.0, 8.0, 7.0));
-            line(&[(-8.0, -3.0), (8.0, -3.0)]);
-        }
-        ItemKind::Sound => {
-            line(&[
-                (-8.0, -3.0),
-                (-4.5, -3.0),
-                (0.0, -7.0),
-                (0.0, 7.0),
-                (-4.5, 3.0),
-                (-8.0, 3.0),
-                (-8.0, -3.0),
-            ]);
-            line(&[(4.0, -3.5), (5.5, 0.0), (4.0, 3.5)]);
-        }
-        ItemKind::Jarvis => {
-            line(&[
-                (-8.0, -7.0),
-                (8.0, -7.0),
-                (8.0, 4.0),
-                (0.0, 4.0),
-                (-4.0, 8.0),
-                (-4.0, 4.0),
-                (-8.0, 4.0),
-                (-8.0, -7.0),
-            ]);
-            line(&[(-3.5, -1.5), (3.5, -1.5)]);
-        }
-        ItemKind::Workspace => {
-            line(&frame(-8.0, -7.0, -1.0, 7.0));
-            line(&frame(3.0, -7.0, 8.0, -1.5));
-            line(&frame(3.0, 2.5, 8.0, 7.0));
-        }
-        ItemKind::WindowsApp | ItemKind::LyfeOsApp => {
-            for (x, y) in [(-7.0, -7.0), (1.5, -7.0), (-7.0, 1.5), (1.5, 1.5)] {
-                line(&frame(x, y, x + 5.5, y + 5.5));
-            }
-        }
+    let icon = theirs.map_or(null_mut(), |path| icons.get(path, item.kind));
+    if !icon.is_null() {
+        return canvas.icon(icon, place);
     }
+    let logo = icons.logo(item.logo(), place.right - place.left);
+    canvas.icon(logo, place);
 }
 
 /// The card behind the chosen tile or row.
@@ -410,7 +307,7 @@ pub fn paint_row(
 pub fn paint_answer(canvas: &mut Canvas, item: &Item, fonts: &Fonts) {
     let theme = canvas.theme;
     canvas.fill(canvas.all, theme.background);
-    let ink = canvas.pastel(canvas.all, 20, color(item.kind));
+    let ink = canvas.pastel(canvas.all, 20, "mint");
     let upper = RECT {
         top: canvas.px(20),
         bottom: canvas.px(44),

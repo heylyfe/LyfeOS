@@ -1,28 +1,179 @@
 use super::{shiori_layout, Metrics, Rect, UiTheme};
 use crate::{Rgb, TokenSet};
 
+/// The app logos, drawn from `art/logos`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IconKind {
     Calculator,
     Clock,
+    /// A stitched notebook.
     Notes,
     Calendar,
-    /// Two sliders: Helper and Control Centre.
+    /// Two sliders: Control Centre.
     Controls,
-    /// A box with a zip down the middle.
+    /// A paper lantern.
+    Helper,
+    /// A folding fan, shaped like a signal.
+    Network,
+    /// A knotted cloth bundle.
     Archive,
-    /// A stamped page with a second one behind it.
+    /// A lifebuoy.
     Recovery,
-    /// Three lines, each with a switch.
     Settings,
-    /// Four parcels.
+    /// A taped parcel.
     Packages,
-    /// A globe.
+    /// A globe with a bookmark.
     Browser,
-    /// An envelope.
+    /// A sealed envelope.
     Mail,
-    /// A tape with two reels.
+    /// The sun behind a cloud.
+    Weather,
+    /// A pinwheel.
     Automation,
+    /// An arrow up off its base.
+    Updates,
+    /// A folder.
+    Explorer,
+    Search,
+    /// A chest of drawers.
+    Storage,
+    Notepad,
+    /// A paint palette.
+    Sketch,
+    Clipboard,
+    /// A camera.
+    Screenshot,
+    Media,
+    /// Two pages, the front one with a picture.
+    Preview,
+    /// A torii gate.
+    Launcher,
+    /// A puzzle piece.
+    Setup,
+    /// A speech bubble with a voice in it.
+    Jarvis,
+    /// A screen with three panes.
+    Workspaces,
+    /// Any file in a list.
+    File,
+    /// Any app that is not ours.
+    App,
+    /// Any open window.
+    Window,
+    /// Our own plum blossom, for a part with no logo yet.
+    LyfeOs,
+}
+
+impl IconKind {
+    pub const ALL: [Self; 33] = [
+        Self::Calculator,
+        Self::Clock,
+        Self::Notes,
+        Self::Calendar,
+        Self::Controls,
+        Self::Helper,
+        Self::Network,
+        Self::Archive,
+        Self::Recovery,
+        Self::Settings,
+        Self::Packages,
+        Self::Browser,
+        Self::Mail,
+        Self::Weather,
+        Self::Automation,
+        Self::Updates,
+        Self::Explorer,
+        Self::Search,
+        Self::Storage,
+        Self::Notepad,
+        Self::Sketch,
+        Self::Clipboard,
+        Self::Screenshot,
+        Self::Media,
+        Self::Preview,
+        Self::Launcher,
+        Self::Setup,
+        Self::Jarvis,
+        Self::Workspaces,
+        Self::File,
+        Self::App,
+        Self::Window,
+        Self::LyfeOs,
+    ];
+
+    /// The logo of the app with this Setup id, or the plum blossom.
+    pub fn for_app(id: &str) -> Self {
+        match id {
+            "calculator" => Self::Calculator,
+            "clock" => Self::Clock,
+            "notes" => Self::Notes,
+            "calendar" => Self::Calendar,
+            "control-centre" => Self::Controls,
+            "helper" => Self::Helper,
+            "network" => Self::Network,
+            "archive" => Self::Archive,
+            "recovery" => Self::Recovery,
+            "settings" => Self::Settings,
+            "packages" => Self::Packages,
+            "browser-setup" => Self::Browser,
+            "mail" => Self::Mail,
+            "weather" => Self::Weather,
+            "automation" => Self::Automation,
+            "updates" => Self::Updates,
+            "explorer" => Self::Explorer,
+            "search" => Self::Search,
+            "storage" => Self::Storage,
+            "notepad" => Self::Notepad,
+            "sketch" => Self::Sketch,
+            "clipboard" => Self::Clipboard,
+            "screenshot" => Self::Screenshot,
+            "media" => Self::Media,
+            "preview" => Self::Preview,
+            "launcher" => Self::Launcher,
+            "setup" => Self::Setup,
+            "jarvis" | "jarvis-host" => Self::Jarvis,
+            "workspaces" => Self::Workspaces,
+            _ => Self::LyfeOs,
+        }
+    }
+
+    pub(super) fn svg(self) -> &'static str {
+        match self {
+            Self::Calculator => include_str!("../../art/logos/calculator.svg"),
+            Self::Clock => include_str!("../../art/logos/clock.svg"),
+            Self::Notes => include_str!("../../art/logos/notes.svg"),
+            Self::Calendar => include_str!("../../art/logos/calendar.svg"),
+            Self::Controls => include_str!("../../art/logos/control-centre.svg"),
+            Self::Helper => include_str!("../../art/logos/helper.svg"),
+            Self::Network => include_str!("../../art/logos/network.svg"),
+            Self::Archive => include_str!("../../art/logos/archive.svg"),
+            Self::Recovery => include_str!("../../art/logos/recovery.svg"),
+            Self::Settings => include_str!("../../art/logos/settings.svg"),
+            Self::Packages => include_str!("../../art/logos/packages.svg"),
+            Self::Browser => include_str!("../../art/logos/browser-setup.svg"),
+            Self::Mail => include_str!("../../art/logos/mail.svg"),
+            Self::Weather => include_str!("../../art/logos/weather.svg"),
+            Self::Automation => include_str!("../../art/logos/automation.svg"),
+            Self::Updates => include_str!("../../art/logos/updates.svg"),
+            Self::Explorer => include_str!("../../art/logos/explorer.svg"),
+            Self::Search => include_str!("../../art/logos/search.svg"),
+            Self::Storage => include_str!("../../art/logos/storage.svg"),
+            Self::Notepad => include_str!("../../art/logos/notepad.svg"),
+            Self::Sketch => include_str!("../../art/logos/sketch.svg"),
+            Self::Clipboard => include_str!("../../art/logos/clipboard.svg"),
+            Self::Screenshot => include_str!("../../art/logos/screenshot.svg"),
+            Self::Media => include_str!("../../art/logos/media.svg"),
+            Self::Preview => include_str!("../../art/logos/preview.svg"),
+            Self::Launcher => include_str!("../../art/logos/launcher.svg"),
+            Self::Setup => include_str!("../../art/logos/setup.svg"),
+            Self::Jarvis => include_str!("../../art/logos/jarvis.svg"),
+            Self::Workspaces => include_str!("../../art/logos/workspaces.svg"),
+            Self::File => include_str!("../../art/logos/file.svg"),
+            Self::App => include_str!("../../art/logos/apps.svg"),
+            Self::Window => include_str!("../../art/logos/window.svg"),
+            Self::LyfeOs => include_str!("../../art/logos/lyfeos.svg"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

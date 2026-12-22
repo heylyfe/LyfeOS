@@ -6,8 +6,8 @@ use crate::look::{self, Chosen, Fonts, Icons};
 use crate::system::SystemActions;
 use crate::{Activation, Config, Item, ItemKind, Launcher, RecentStore, SearchServiceAdapter};
 use design_tokens::ui::win32::canvas::{self, Canvas};
-use design_tokens::ui::win32::Brushes;
-use design_tokens::ui::{colorref, Metrics};
+use design_tokens::ui::win32::{window_icons, Brushes};
+use design_tokens::ui::{colorref, IconKind, Metrics};
 use std::mem::{size_of, zeroed};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
@@ -171,7 +171,10 @@ fn run_inner(args: impl Iterator<Item = String>) -> Result<std::process::ExitCod
         }
         let instance = loader::GetModuleHandleW(null());
         let class = wide(CLASS_NAME);
+        let (icon, small_icon) = window_icons(IconKind::Launcher);
         let window_class = ui::WNDCLASSEXW {
+            hIcon: icon,
+            hIconSm: small_icon,
             cbSize: size_of::<ui::WNDCLASSEXW>() as u32,
             style: ui::CS_HREDRAW | ui::CS_VREDRAW,
             lpfnWndProc: Some(wndproc),

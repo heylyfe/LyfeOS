@@ -59,7 +59,7 @@ The Win32 front-end replaces the full text agenda with real owner-draw day butto
 
 ## 6. Shared native look
 
-`design_tokens::ui::UiTheme` supplies all color roles and `Metrics` supplies DPI-scaled values. The opt-in Win32 helper reads high contrast and the per-user `AppsUseLightTheme` value read-only, defaulting to dark when unknown. It provides themed brushes, Yu Gothic UI fonts, owner-draw drawing with the upstream rose shiori/non-overlap layout for active views, and original geometric Calculator/Clock/Notes/Calendar icons generated in memory.
+`design_tokens::ui::UiTheme` supplies all color roles and `Metrics` supplies DPI-scaled values. The opt-in Win32 helper reads high contrast and the per-user `AppsUseLightTheme` value read-only, defaulting to dark when unknown. It provides themed brushes, Yu Gothic UI fonts, owner-draw drawing with the upstream rose shiori/non-overlap layout for active views, and the original app logos from `crates/design-tokens/art/logos`.
 
 All surfaces are solid. There is no glass, blur, transparency effect, gradient, shader, decorative animation, third-party icon asset, or binary in Git. Theme changes invalidate and repaint existing windows. Physical Narrator, focus, high-contrast, and 100%/200% DPI checks remain owner steps.
 

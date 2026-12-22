@@ -282,6 +282,9 @@ fn install_is_planned_confirmed_and_verified() {
     assert_eq!(lnk, app.join("launch.exe").to_string_lossy().as_bytes());
     let config = host.read(&app.join("launch.json")).unwrap();
     assert_eq!(config, br#"{"exe":"bin/explorer.exe"}"#);
+    // The shortcut takes its picture from here.
+    let logo = host.read(&app.join("logo.ico")).unwrap();
+    assert_eq!(logo, design_tokens::ui::IconKind::Explorer.ico());
     assert_eq!(
         host.reg_get(UNINSTALL, "DisplayName").unwrap(),
         Some(RegValue::Sz("LyfeOS".into()))

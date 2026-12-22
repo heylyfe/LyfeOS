@@ -1,5 +1,5 @@
 use super::capture::cursor_position;
-use super::icon::handle as icon_handle;
+use super::icon::{handle as icon_handle, small_handle as small_icon_handle};
 use super::wide;
 use crate::theme::ScreenshotColors;
 use crate::{Annotation, AnnotationDocument, AnnotationError, Point, Rect, MAX_PEN_POINTS};
@@ -453,7 +453,7 @@ fn create_editor_window(x: i32, y: i32, width: i32, height: i32) -> std::io::Res
             lpfnWndProc: Some(editor_wndproc),
             hInstance: instance,
             hIcon: icon_handle(),
-            hIconSm: icon_handle(),
+            hIconSm: small_icon_handle(),
             lpszClassName: class.as_ptr(),
             ..zeroed()
         };
@@ -653,7 +653,7 @@ fn create_input_window(owner: HWND, x: i32, y: i32, edit: &mut HWND) -> std::io:
             lpfnWndProc: Some(input_wndproc),
             hInstance: instance,
             hIcon: icon_handle(),
-            hIconSm: icon_handle(),
+            hIconSm: small_icon_handle(),
             lpszClassName: class.as_ptr(),
             ..zeroed()
         };
