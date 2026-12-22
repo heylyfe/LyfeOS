@@ -1330,6 +1330,15 @@ fn create_icon_for_theme(kind: IconKind, theme: UiTheme) -> ui::HICON {
                 }
             }
         }
+        IconKind::Automation => {
+            image.rect(3, 3, 29, 29, theme.accent_fill);
+            image.rect(6, 9, 26, 24, theme.accent_text);
+            for x in [11, 21] {
+                image.circle(x, 15, 3, theme.accent);
+                image.circle(x, 15, 1, theme.accent_text);
+            }
+            image.rect(10, 20, 22, 24, theme.accent_fill);
+        }
         IconKind::Packages => {
             image.rect(3, 3, 29, 29, theme.accent_fill);
             for (x, y) in [(6, 6), (17, 6), (6, 17), (17, 17)] {

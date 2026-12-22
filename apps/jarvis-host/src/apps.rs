@@ -42,6 +42,12 @@ pub const VOICE_APP_DEFINITIONS: &[VoiceAppDefinition] = &[
         root: VoiceAppRoot::LocalAppData,
     },
     VoiceAppDefinition {
+        name: "Automation",
+        phrases: &["open automation", "launch automation"],
+        relative_path: "Programs/LyfeOS/automation/launch.exe",
+        root: VoiceAppRoot::LocalAppData,
+    },
+    VoiceAppDefinition {
         name: "Launcher",
         phrases: &["open launcher", "launch launcher"],
         relative_path: "Programs/LyfeOS/launcher/launch.exe",
