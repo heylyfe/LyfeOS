@@ -19,6 +19,18 @@ pub use components::*;
 #[path = "ui/win32.rs"]
 pub mod win32;
 
+/// Windows edit boxes only break lines at CR LF; a lone LF runs the lines together.
+#[cfg(any(windows, test))]
+fn control_lines(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
+#[cfg(test)]
+#[test]
+fn control_lines_never_doubles_a_break() {
+    assert_eq!(control_lines("a\nb\r\nc\n"), "a\r\nb\r\nc\r\n");
+}
+
 /// Theme names in the order apps should offer them.
 pub const THEME_NAMES: [&str; 3] = ["light", "dark", "high-contrast"];
 
