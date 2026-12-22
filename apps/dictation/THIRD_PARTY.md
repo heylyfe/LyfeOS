@@ -17,17 +17,19 @@ Transitive packages and their exact versions are in `Cargo.lock`. A binary-speci
 
 ## Separate speech worker and local assets
 
-Dictation starts the existing worker by explicit path. It does not link, download, or modify it.
+Dictation starts `services/voice-transcribe` by explicit path. It does not link or download it. This replaced the GPL TinyASR worker, which JARVIS still uses.
 
-| Component | Exact version / revision | Upstream URL | Declared licence | Boundary and obligations |
+| Component | Exact version / revision | Upstream URL | Declared licence | Reason and obligations |
 |---|---|---|---|---|
-| `voice-tinyasr-worker` / `tinyasr-worker` | 0.1.0 | [worker source](https://github.com/heylyfe/LyfeOS/tree/aa63dd8e5e19d9f6f21550a8b1f7ca4efd2b0d25/services/voice-tinyasr) | GPL-3.0-or-later | Separate OS process, one per utterance. Process separation does not remove copyleft/source/notice obligations. |
-| `tinyasr` crate | 0.1.0; archive revision `fd0f28d69037f8910ae432377334c790bdc21016` (archive marks dirty) | [dkaraush/tinyasr](https://github.com/dkaraush/tinyasr/tree/fd0f28d69037f8910ae432377334c790bdc21016) | GPL-3.0-or-later | Worker-only offline ASR. Existing GPL and upstream README notices are in [`services/voice/notices`](../../services/voice/notices/). |
-| English `en-ru-uk.tzf` | TinyASR models revision `27a9038d667b49350b529dfcadb45c210f98be75`; SHA-256 `78ab8bfdf294829dcc804ec9403283bb9ce4e69483ea59812c49ea5934b7ee69` | [pinned models](https://github.com/dkaraush/tinyasr/tree/27a9038d667b49350b529dfcadb45c210f98be75/models) | GPL-3.0-or-later per upstream | Owner-supplied local file; not committed or downloaded by this branch. Model/dataset attribution and copyleft review remain distribution gates. |
-| French `fr-de.tzf` | Same revision; SHA-256 `18d414e8063fc51930fde88790432d1072043f8a23962c494371471d3cdbb4dc` | [pinned models](https://github.com/dkaraush/tinyasr/tree/27a9038d667b49350b529dfcadb45c210f98be75/models) | GPL-3.0-or-later per upstream | Same obligations. Explicit `fr` routing never invokes translation. |
-| `silero_vad.onnx` | Same TinyASR asset revision; SHA-256 `f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31` | [TinyASR models](https://github.com/dkaraush/tinyasr/tree/27a9038d667b49350b529dfcadb45c210f98be75/models) and [Silero VAD](https://github.com/snakers4/silero-vad) | MIT per upstream inventory | Worker-only VAD. Preserve Silero copyright/permission and model/dataset notices before distribution. |
+| `voice-transcribe-worker` / `transcribe-worker` | 0.1.0, first-party | `services/voice-transcribe` | UNLICENSED; no redistribution grant | New code against the `lyfe-voice` contract. One process per utterance. |
+| `transcribe-cpp`, `-sys`, `-types` | 0.6.0; `fcdf11ce393741db1bf7a84c9d3b6d74c6684866`; crate checksums in `Cargo.lock` | [handy-computer/transcribe.cpp](https://github.com/handy-computer/transcribe.cpp/tree/fcdf11ce393741db1bf7a84c9d3b6d74c6684866) | MIT | Runs Cohere Transcribe 2 offline from Rust, with no Python. Keep the MIT notice. |
+| ggml | 1.1.0, vendored in `transcribe-cpp-sys` 0.6.0 | [ggml-org/ggml](https://github.com/ggml-org/ggml) | MIT | CPU and optional Vulkan maths. Keep the MIT notice. |
+| miniz | 3.1.1, vendored in `transcribe-cpp-sys` 0.6.0 | [richgel999/miniz](https://github.com/richgel999/miniz) | MIT | Built into transcribe.cpp. Keep the MIT notice. |
+| `cohere-transcribe-2.0-nano-Q8_0.gguf` (default) | `e964315c3683c5c767418452ccce0819f455ac11`; SHA-256 `2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89` | [model page](https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/tree/e964315c3683c5c767418452ccce0819f455ac11) | Apache-2.0 | English and French speech model, quantised from `CohereLabs/cohere-transcribe-2.0-nano`. Local file, not in Git. Ship the Apache-2.0 text and attribution if redistributed. |
+| `cohere-transcribe-2.0-Q8_0.gguf` (optional) | `c5ee570b152bafdede71a08da15a10526d889209`; SHA-256 `5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca` | [model page](https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/tree/c5ee570b152bafdede71a08da15a10526d889209) | Apache-2.0 | More accurate, about 2.5 GB of memory. Same obligations. |
+| `silero-vad-v6.2-F32.gguf` | `a9b2d61c20ae4ddf3644edb34969e8185a485448`; SHA-256 `0d871a800c420fdd5d1b17a3aea4296d1c39608f0ff4a9295eb76457eb1c88e6` | [model page](https://huggingface.co/handy-computer/silero-vad-v6.2-gguf/tree/a9b2d61c20ae4ddf3644edb34969e8185a485448) and [Silero VAD](https://github.com/snakers4/silero-vad) | MIT | Finds speech before the speech model runs. Keep the Silero notice. |
 
-The worker loads only the selected language model plus VAD, uses two CPU threads, and uses finished-recording decode. No CUDA, Vulkan, AMD offload, Python, cloud service, eSpeak/TTS, LLM, or Unsloth component is used or changed. Model files are read from owner-supplied paths; runtime network access is not implemented.
+Cargo packages of the worker: [SBOM](../../benchmarks/voice/sbom-transcribe-worker.json) and [dependency tree](../../benchmarks/voice/dependency-tree-transcribe-worker.txt). Notices: [`services/voice-transcribe/notices`](../../services/voice-transcribe/notices/). No CUDA, Python, cloud service, eSpeak/TTS, LLM, or Unsloth component is used or changed.
 
 ## GPL dependency check
 
@@ -36,7 +38,7 @@ cd apps/dictation
 cargo tree --locked --edges normal,build --features native-audio | grep -Ei 'tinyasr|espeak|python'
 ```
 
-The command produced no matches during this branch's verification. The test worker is GPL-free and enabled only by the `test-worker` feature. Distributing the app together with the GPL worker/models still requires the copyleft and missing-notice review recorded in [`docs/JARVIS-VOICE-DEPENDENCIES.md`](../../docs/JARVIS-VOICE-DEPENDENCIES.md).
+The command produced no matches during this branch's verification. The test worker is GPL-free and enabled only by the `test-worker` feature. The speech worker contains no GPL code either.
 
 ## Notices
 

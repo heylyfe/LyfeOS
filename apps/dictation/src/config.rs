@@ -3,7 +3,7 @@ use settings::{
     schema_for_key, PerUserConfigBackend, PushToTalkHotkey, SettingValue, SettingsBackend,
     CLIPBOARD_HOTKEY, JARVIS_HOST_PUSH_TO_TALK_HOTKEY, SCREENSHOT_HOTKEY,
 };
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 pub const DEFAULT_HOTKEY: &str = "Ctrl+Alt+D";
 pub const RESERVED_HOTKEYS: &[(&str, &str)] = &[
@@ -28,18 +28,6 @@ pub fn parse_language(value: &str) -> Result<Language, String> {
         "en" => Ok(Language::English),
         "fr" => Ok(Language::French),
         _ => Err("language must be en or fr".to_string()),
-    }
-}
-
-pub fn select_model<'a>(
-    language: Language,
-    english: &'a Path,
-    french: &'a Path,
-) -> Result<&'a Path, String> {
-    match language {
-        Language::English => Ok(english),
-        Language::French => Ok(french),
-        Language::Unknown => Err("dictation language must be en or fr".into()),
     }
 }
 
@@ -221,16 +209,5 @@ mod tests {
         assert_eq!(parse_language("fr").unwrap(), Language::French);
         assert!(parse_language("auto").is_err());
         assert!(parse_language("EN").is_err());
-        let english = Path::new("en.tzf");
-        let french = Path::new("fr.tzf");
-        assert_eq!(
-            select_model(Language::English, english, french).unwrap(),
-            english
-        );
-        assert_eq!(
-            select_model(Language::French, english, french).unwrap(),
-            french
-        );
-        assert!(select_model(Language::Unknown, english, french).is_err());
     }
 }

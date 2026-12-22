@@ -108,6 +108,7 @@ jobs:
               {"name": "Voice", "path": "services/voice"},
               {"name": "Voice eSpeak worker", "path": "services/voice-espeak"},
               {"name": "Voice TinyASR worker", "path": "services/voice-tinyasr"},
+              {"name": "Voice transcribe worker", "path": "services/voice-transcribe"},
               {"name": "JARVIS Voice bridge", "path": "apps/jarvis-voice-bridge"},
               {"name": "JARVIS wake pill", "path": "apps/jarvis-pill"},
               {"name": "JARVIS host", "features": "native-audio", "path": "apps/jarvis-host"},
