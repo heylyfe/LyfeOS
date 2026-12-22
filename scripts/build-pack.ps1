@@ -52,7 +52,8 @@ $apps = @(
     @("settings", "apps/settings/app", "settings"),
     @("packages", "apps/packages/app", "packages"),
     @("sketch", "apps/sketch", "sketch"),
-    @("storage", "apps/storage", "storage-prototype")
+    @("storage", "apps/storage", "storage-prototype"),
+    @("workspaces", "apps/workspaces/app", "workspaces")
 )
 
 New-Item -ItemType Directory -Force $Out, (Split-Path -Parent $Key) | Out-Null

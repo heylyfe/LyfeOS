@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="820" viewBox="0 0 960 820" role="img" aria-labelledby="title desc">
+  <title id="title">Workspaces window offscreen preview</title>
+  <desc id="desc">A preview drawn from LyfeOS shared design tokens and the Workspaces logo. Coding and Study setup cards appear above setup editing controls and a result reporting one failed window and available undo. This is not a Windows runtime capture.</desc>
+  <rect width="960" height="820" fill="#E8E8E3"/>
+  <rect width="960" height="781" fill="#F5F5F2"/>
+  <g font-family="Yu Gothic UI, Segoe UI, sans-serif">
+    <svg x="16" y="12" width="32" height="32" viewBox="0 0 128 128" aria-label="Workspaces logo">
+      <rect x="6" y="22" width="116" height="94" rx="16" fill="#1B1546"/>
+      <rect x="6" y="16" width="116" height="92" rx="16" fill="#5A6190"/>
+      <rect x="17" y="27" width="50" height="70" rx="7" fill="#A6C9F5"/>
+      <rect x="74" y="27" width="37" height="32" rx="7" fill="#F2A3BF"/>
+      <rect x="74" y="66" width="37" height="31" rx="7" fill="#8FDDBD"/>
+    </svg>
+    <text x="56" y="35" font-size="20" font-weight="600" fill="#17171B">Workspaces</text>
+    <text x="56" y="61" font-size="12" fill="#565D6D">Click a card or press Enter to open it. Arrow keys only move the selection.</text>
+
+    <rect x="16" y="76" width="120" height="36" rx="8" fill="#1845F5"/>
+    <text x="76" y="99" text-anchor="middle" font-size="14" fill="#F5F5F2">New setup</text>
+    <rect x="144" y="76" width="180" height="36" rx="8" fill="#FFFFFF" stroke="#D8D8D2"/>
+    <text x="234" y="99" text-anchor="middle" font-size="14" fill="#17171B">Save current windows</text>
+    <rect x="332" y="76" width="100" height="36" rx="8" fill="#FFFFFF" stroke="#D8D8D2"/>
+    <text x="382" y="99" text-anchor="middle" font-size="14" fill="#17171B">Undo</text>
+
+    <text x="16" y="145" font-size="14" fill="#565D6D">My setups</text>
+    <rect x="16" y="152" width="928" height="248" fill="#F5F5F2" stroke="#D8D8D2"/>
+
+    <rect x="20" y="156" width="920" height="116" rx="12" fill="#FFFFFF" stroke="#1845F5"/>
+    <rect x="24" y="160" width="4" height="12" fill="#1845F5"/>
+    <text x="36" y="178" font-size="12" fill="#565D6D">MY SETUP</text>
+    <text x="36" y="207" font-size="20" font-weight="600" fill="#17171B">Coding</text>
+    <text x="36" y="236" font-size="12" fill="#565D6D">1 monitor(s), 2 zones, 2 app rule(s)</text>
+    <rect x="18" y="154" width="924" height="120" fill="none" stroke="#1845F5" stroke-width="1" stroke-dasharray="3 3"/>
+
+    <rect x="20" y="280" width="920" height="116" rx="12" fill="#FFFFFF" stroke="#D8D8D2"/>
+    <text x="36" y="302" font-size="12" fill="#565D6D">MY SETUP</text>
+    <text x="36" y="331" font-size="20" font-weight="600" fill="#17171B">Study</text>
+    <text x="36" y="360" font-size="12" fill="#565D6D">1 monitor(s), 2 zones, 1 app rule(s)</text>
+
+    <text x="16" y="438" font-size="14" fill="#565D6D">Name</text>
+    <rect x="72" y="416" width="768" height="32" fill="#FFFFFF" stroke="#D8D8D2"/>
+    <text x="80" y="437" font-size="14" fill="#17171B">Coding</text>
+    <rect x="848" y="416" width="96" height="32" rx="8" fill="#FFFFFF" stroke="#D8D8D2"/>
+    <text x="896" y="437" text-anchor="middle" font-size="14" fill="#17171B">Rename</text>
+
+    <text x="16" y="481" font-size="14" fill="#565D6D">Setup TOML</text>
+    <rect x="16" y="488" width="928" height="129" fill="#FFFFFF" stroke="#D8D8D2"/>
+    <g font-family="Consolas, monospace" font-size="12" fill="#17171B">
+      <text x="26" y="507">name = "Coding"</text>
+      <text x="26" y="524">hotkey = "Ctrl+Alt+1"</text>
+      <text x="26" y="541">[[monitors]]</text>
+      <text x="26" y="558">id = "m1"</text>
+      <text x="26" y="575">layout = { kind = "grid", columns = 2, rows = 1, gap = 8 }</text>
+      <text x="26" y="592">[[rules]]</text>
+      <text x="26" y="609">exe = "Code.exe"    monitor = "m1"    zone = 0</text>
+    </g>
+
+    <rect x="16" y="625" width="120" height="36" rx="8" fill="#1845F5"/>
+    <text x="76" y="648" text-anchor="middle" font-size="14" fill="#F5F5F2">Save edits</text>
+    <rect x="144" y="625" width="96" height="36" rx="8" fill="#FFFFFF" stroke="#D8D8D2"/>
+    <text x="192" y="648" text-anchor="middle" font-size="14" fill="#17171B">Delete</text>
+
+    <text x="16" y="686" font-size="14" fill="#565D6D">Results</text>
+    <rect x="16" y="693" width="928" height="72" fill="#FFFFFF" stroke="#D8D8D2"/>
+    <text x="26" y="712" font-size="12" fill="#17171B">Applied Coding: 1 placed, 0 skipped, 1 failed.</text>
+    <text x="26" y="730" font-size="12" fill="#C0283F">Code.exe: Windows refused the move (access denied).</text>
+    <text x="26" y="748" font-size="12" fill="#565D6D">Undo is available.</text>
+  </g>
+  <text x="16" y="805" font-family="Yu Gothic UI, Segoe UI, sans-serif" font-size="12" fill="#565D6D">Offscreen SVG preview from shared tokens and logo; not a Windows runtime capture.</text>
+</svg>
