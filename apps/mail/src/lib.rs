@@ -1,10 +1,12 @@
-//! PAUSED, not a working app: only sorting and safe letter reading exist so far.
-//! Meant to become everything in Mail except its window: accounts, sign-in, reading a mailbox,
-//! sorting it into tabs and turning a letter into safe text.
+//! Everything in Mail except its window: accounts, reading a mailbox, sorting
+//! it into tabs and turning a letter into safe text.
 
 pub mod html;
+pub mod imap;
 pub mod letter;
+pub mod secrets;
 pub mod sort;
+pub mod worker;
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -58,27 +60,17 @@ impl Provider {
             Self::Gmail => "imap.gmail.com".into(),
             Self::Yahoo => "imap.mail.yahoo.com".into(),
             Self::ICloud => "imap.mail.me.com".into(),
-            // Read through Microsoft Graph, which needs no IMAP switch.
+            // Not yet: Microsoft only takes its own sign-in page.
             Self::Outlook => String::new(),
             Self::Other => format!("imap.{}", email.rsplit('@').next().unwrap_or_default()),
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SignIn {
-    /// A password made for this app on the provider's own page.
-    Password,
-    /// The provider's page in the person's browser.
-    Browser,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Account {
     pub email: String,
     pub provider: Provider,
-    pub sign_in: SignIn,
     pub server: String,
 }
 
@@ -87,9 +79,6 @@ pub struct Account {
 pub struct Config {
     #[serde(default)]
     pub accounts: Vec<Account>,
-    /// The public ID of the owner's Microsoft app registration.
-    #[serde(default)]
-    pub microsoft_app: String,
 }
 
 pub fn config_path(roaming: &Path) -> PathBuf {
@@ -167,8 +156,8 @@ pub const PAGE: usize = 50;
 /// One signed-in mailbox. All lists are newest first.
 pub trait Mailbox: Send {
     fn newest(&mut self) -> Outcome<Vec<Mail>>;
-    /// The page before the letter `id`, which arrived at `when`.
-    fn older(&mut self, id: &str, when: i64) -> Outcome<Vec<Mail>>;
+    /// The page before the letter `id`.
+    fn older(&mut self, id: &str) -> Outcome<Vec<Mail>>;
     fn search(&mut self, words: &str) -> Outcome<Vec<Mail>>;
     /// The whole letter as it was sent.
     fn raw(&mut self, id: &str) -> Outcome<Vec<u8>>;
@@ -288,10 +277,8 @@ mod tests {
             accounts: vec![Account {
                 email: "a@me.com".into(),
                 provider: Provider::ICloud,
-                sign_in: SignIn::Password,
                 server: "imap.mail.me.com".into(),
             }],
-            microsoft_app: String::new(),
         };
         config.save(&path).unwrap();
         assert_eq!(Config::load(&path), Ok(config));

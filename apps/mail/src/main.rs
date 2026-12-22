@@ -1,4 +1,22 @@
-fn main() {
-    eprintln!("Mail is not finished: see README.md");
-    std::process::exit(1);
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+#[cfg(windows)]
+mod draw;
+#[cfg(windows)]
+mod reader;
+#[cfg(windows)]
+mod windows;
+
+fn main() -> std::process::ExitCode {
+    #[cfg(windows)]
+    let result = windows::run();
+    #[cfg(not(windows))]
+    let result: Result<(), String> = Err("Mail needs Windows".into());
+    match result {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("mail: {error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
 }

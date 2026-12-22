@@ -17,6 +17,8 @@ pub enum IconKind {
     Settings,
     /// Four parcels.
     Packages,
+    /// An envelope.
+    Mail,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
