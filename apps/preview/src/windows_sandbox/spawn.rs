@@ -1,4 +1,4 @@
-use super::network::NetworkBlock;
+use super::container::{require_firewall_service, Container, WorkerDesktop};
 use super::{canonical_worker, create_restricted_token, exit_status, last_error, Job, OwnedHandle};
 use crate::PreviewError;
 use std::ffi::{c_void, OsStr, OsString};
@@ -12,6 +12,7 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{
     SetHandleInformation, GENERIC_READ, GENERIC_WRITE, HANDLE, HANDLE_FLAG_INHERIT,
 };
+use windows_sys::Win32::Security::SECURITY_CAPABILITIES;
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
@@ -19,9 +20,10 @@ use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
     CreateProcessAsUserW, DeleteProcThreadAttributeList, InitializeProcThreadAttributeList,
     ResumeThread, UpdateProcThreadAttribute, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
-    EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
-    PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-    PROC_THREAD_ATTRIBUTE_JOB_LIST, STARTUPINFOEXW,
+    DETACHED_PROCESS, EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST,
+    PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTUPINFOEXW,
 };
 
 const STARTF_USESHOWWINDOW: u32 = 0x0000_0001;
@@ -37,7 +39,7 @@ pub(crate) struct WindowsSpawn {
 pub(crate) struct WindowsChild {
     process: OwnedHandle,
     job: Job,
-    _network: NetworkBlock,
+    _desktop: WorkerDesktop,
     exit_code: Option<u32>,
 }
 
@@ -86,7 +88,12 @@ pub(crate) fn spawn(
     cpu_seconds: u64,
 ) -> Result<WindowsSpawn, PreviewError> {
     let worker_path = canonical_worker(worker_path)?;
-    let network = NetworkBlock::new(&worker_path)?;
+    require_firewall_service()?;
+    let container = Container::open()?;
+    // Failure is not fatal here: a protected install folder may already let every AppContainer
+    // read the file, and if it does not, the worker cannot start.
+    let _ = container.allow_worker(&worker_path);
+    let mut desktop = container.desktop()?;
     let job = Job::create(memory_bytes, cpu_seconds)?;
     let token = create_restricted_token()?;
     let (stdin_read, stdin_write) = create_pipe()?;
@@ -102,7 +109,13 @@ pub(crate) fn spawn(
     let handles = [stdin_read.raw(), stdout_write.raw(), nul.raw()];
     let job_handles = [job.raw()];
     let child_policy = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
-    let mut attributes = AttributeList::new(3)?;
+    let capabilities = container.capabilities();
+    let mut attributes = AttributeList::new(4)?;
+    attributes.update(
+        PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES as usize,
+        (&capabilities as *const SECURITY_CAPABILITIES).cast(),
+        size_of::<SECURITY_CAPABILITIES>(),
+    )?;
     attributes.update(
         PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
         handles.as_ptr().cast(),
@@ -121,7 +134,7 @@ pub(crate) fn spawn(
 
     let mut startup: STARTUPINFOEXW = unsafe { zeroed() };
     startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
-    startup.StartupInfo.lpDesktop = windows_sys::w!("").cast_mut();
+    startup.StartupInfo.lpDesktop = desktop.name();
     startup.StartupInfo.dwFlags = STARTF_USESHOWWINDOW | STARTF_USE_STD_HANDLES;
     startup.StartupInfo.wShowWindow = 0;
     startup.StartupInfo.hStdInput = stdin_read.raw();
@@ -130,11 +143,9 @@ pub(crate) fn spawn(
     startup.lpAttributeList = attributes.as_mut_ptr();
     let application = wide_null(worker_path.as_os_str());
     let mut command_line = command_line(&worker_path, arguments);
-    let current_directory = worker_path
-        .parent()
-        .map(|path| wide_null(path.as_os_str()))
-        .unwrap_or_else(|| wide_null(OsStr::new("C:\\Windows")));
-    let environment = environment_block();
+    // The container cannot open the install folder, so start in one that it can.
+    let current_directory = wide_null(&system_root());
+    let environment = environment_block()?;
     let mut information: PROCESS_INFORMATION = unsafe { zeroed() };
     let created = unsafe {
         CreateProcessAsUserW(
@@ -144,7 +155,11 @@ pub(crate) fn spawn(
             null(),
             null(),
             1,
-            CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+            // Detached: a console would need a helper process, which the job forbids.
+            CREATE_SUSPENDED
+                | CREATE_UNICODE_ENVIRONMENT
+                | DETACHED_PROCESS
+                | EXTENDED_STARTUPINFO_PRESENT,
             environment.as_ptr().cast(),
             current_directory.as_ptr(),
             &startup.StartupInfo,
@@ -159,7 +174,7 @@ pub(crate) fn spawn(
     let child = WindowsChild {
         process,
         job,
-        _network: network,
+        _desktop: desktop,
         exit_code: None,
     };
     child.job.verify_assignment(child.process.raw())?;
@@ -324,15 +339,27 @@ fn push_argument(line: &mut Vec<u16>, argument: &OsStr) {
     line.push(b'"' as u16);
 }
 
-fn environment_block() -> Vec<u16> {
-    let mut system_root = OsString::from("SYSTEMROOT=");
-    system_root
-        .push(std::env::var_os("SYSTEMROOT").unwrap_or_else(|| OsString::from("C:\\Windows")));
-    system_root
+fn system_root() -> OsString {
+    std::env::var_os("SYSTEMROOT").unwrap_or_else(|| OsString::from("C:\\Windows"))
+}
+
+/// CreateProcess refuses an AppContainer whose environment has no LOCALAPPDATA; Windows points
+/// it at the container's own folder.
+fn environment_block() -> Result<Vec<u16>, PreviewError> {
+    let mut local_app_data = OsString::from("LOCALAPPDATA=");
+    local_app_data.push(
+        std::env::var_os("LOCALAPPDATA").ok_or_else(|| {
+            PreviewError::SandboxUnavailable("LOCALAPPDATA is not set".to_string())
+        })?,
+    );
+    let mut root = OsString::from("SYSTEMROOT=");
+    root.push(system_root());
+    Ok(local_app_data
         .encode_wide()
         .chain(Some(0))
-        .chain(Some(0))
-        .collect()
+        .chain(root.encode_wide())
+        .chain([0, 0])
+        .collect())
 }
 
 fn wide_null(value: &OsStr) -> Vec<u16> {

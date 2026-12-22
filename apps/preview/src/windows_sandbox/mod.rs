@@ -11,7 +11,8 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::{
-    TokenElevation, TokenElevationType, TokenElevationTypeFull, TOKEN_ELEVATION, TOKEN_QUERY,
+    TokenCapabilities, TokenElevation, TokenElevationType, TokenElevationTypeFull,
+    TokenIsAppContainer, TOKEN_ELEVATION, TOKEN_GROUPS, TOKEN_QUERY,
 };
 use windows_sys::Win32::System::JobObjects::{
     CreateJobObjectW, IsProcessInJob, JobObjectBasicUIRestrictions,
@@ -31,9 +32,10 @@ use windows_sys::Win32::System::Threading::{
     ProcessExtensionPointDisablePolicy, SetProcessMitigationPolicy, WaitForSingleObject,
 };
 
-mod network;
+mod container;
 mod spawn;
 
+pub(crate) use container::remove_profile;
 pub(crate) use spawn::{spawn, WindowsChild};
 
 pub(super) struct OwnedHandle(HANDLE);
@@ -279,6 +281,20 @@ fn verify_token() -> Result<(), PreviewError> {
     if elevation_type == TokenElevationTypeFull as u32 {
         return Err(PreviewError::SandboxUnavailable(
             "worker token has full elevation type".to_string(),
+        ));
+    }
+    let mut app_container = 0_u32;
+    get_token_information(token.raw(), TokenIsAppContainer, &mut app_container)?;
+    if app_container == 0 {
+        return Err(PreviewError::SandboxUnavailable(
+            "worker is not inside an AppContainer".to_string(),
+        ));
+    }
+    let mut capabilities: TOKEN_GROUPS = unsafe { zeroed() };
+    get_token_information(token.raw(), TokenCapabilities, &mut capabilities)?;
+    if capabilities.GroupCount != 0 {
+        return Err(PreviewError::SandboxUnavailable(
+            "worker AppContainer has capabilities".to_string(),
         ));
     }
     Ok(())
