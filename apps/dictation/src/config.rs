@@ -8,10 +8,13 @@ use std::path::{Path, PathBuf};
 pub const DEFAULT_HOTKEY: &str = "Ctrl+Alt+D";
 pub const RESERVED_HOTKEYS: &[(&str, &str)] = &[
     ("Ctrl+Alt+A", "Control Centre"),
+    ("Ctrl+Alt+B", "Clipboard paste next"),
     ("Ctrl+Alt+C", "Calculator copy"),
     ("Ctrl+Alt+J", "JARVIS push-to-talk"),
+    ("Ctrl+Alt+K", "Screenshot colour picker"),
     ("Ctrl+Alt+M", "Notes quick capture"),
     ("Ctrl+Alt+N", "Screenshot Notepad export"),
+    ("Ctrl+Alt+P", "Screenshot pin"),
     ("Ctrl+Alt+R", "Screenshot history"),
     ("Ctrl+Alt+T", "Screenshot OCR"),
     ("Ctrl+Alt+V", "Clipboard"),
