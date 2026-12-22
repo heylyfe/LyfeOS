@@ -13,6 +13,13 @@ Do it once, then let the PC repeat it. A macro recorder in one light window, lik
 - To JARVIS: `play macro NAME`. It asks first, every time.
 - `automation.exe --play NAME` plays one macro and closes again, for a shortcut.
 
+### Accuracy
+
+- Every click is recorded with its exact pixel, time and window. The box counts them while you record.
+- When a window has moved, its clicks, scrolling and drags move with it. When it is not open yet, the macro waits up to 5 seconds. When it is covered, Automation asks Windows to bring it to the front. If the click still cannot reach it, the macro stops and says so instead of clicking something else.
+- Clicks and double clicks keep their own speed at 0.5x to 4x, and two single clicks never become a double click.
+- Measured in Wine with a test window: left, right, middle, double click, wheel and a drag, eight clicks in all. Seven rounds at 1x, 0.5x and 4x, in four places on the screen: every click on the same pixel of the window. At 1x the timing was at most 19 ms off. Not measured on Windows.
+
 ## Routines
 
 A list of steps: open, copy or move a file. **Run** first shows every step in full. Nothing happens before **Yes**. Nothing is overwritten. All steps are checked before the first one runs, so a step cannot use a file that an earlier step makes. Each step runs in `automation-worker.exe`. What ran is in `%APPDATA%\LyfeOS\Automation\history.txt`.
@@ -28,7 +35,8 @@ A list of steps: open, copy or move a file. **Run** first shows every step in fu
 ## Limits
 
 - **Macros are plain files.** `%APPDATA%\LyfeOS\Automation\macros` holds what you typed. Do not record secrets. Two kinds of password cannot be recognised: one typed in a terminal, and one in a web field set to "show password".
-- A macro clicks at places on the screen. If a window has moved, it clicks beside it.
+- A click keeps its distance from the top left corner of its window. If the window has another size, or its contents moved inside it, the click can miss.
+- Which app a click belongs to is saved, but not the title of its window.
 - Windows in a game library folder that is not a known one are not recognised as games, unless they are full screen.
 - At most 30 minutes or 100,000 events.
 

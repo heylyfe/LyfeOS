@@ -13,6 +13,10 @@ pub const MAX_NAME: usize = 60;
 pub const MAX_REPEAT: u32 = 999;
 /// In percent of the recorded speed.
 pub const SPEEDS: [u32; 4] = [50, 100, 200, 400];
+/// Two clicks within this time are a double click. Windows' own default.
+const DOUBLE_CLICK_MS: u32 = 500;
+/// Two clicks further apart than this are never a double click.
+const DOUBLE_CLICK_PX: u32 = 4;
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -71,6 +75,16 @@ impl Step {
         }
     }
 
+    /// The same step, this far to the right and down.
+    pub fn moved(mut self, by: (i32, i32)) -> Self {
+        if let Self::Move { x, y } | Self::Button { x, y, .. } | Self::Wheel { x, y, .. } =
+            &mut self
+        {
+            (*x, *y) = (x.saturating_add(by.0), y.saturating_add(by.1));
+        }
+        self
+    }
+
     fn let_go(self) -> Option<Self> {
         match self {
             Self::Button { button, x, y, .. } => Some(Self::Button {
@@ -99,11 +113,48 @@ enum Held {
 }
 
 /// One step, `at` milliseconds after the start.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Event {
     pub at: u32,
     pub step: Step,
+    /// What was clicked or scrolled, to find it again where it is now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<Window>,
+}
+
+/// A window and where it was. Not its title, which can hold private words.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Window {
+    /// The program's file name, such as `notepad.exe`.
+    pub app: String,
+    /// See [`window_kind`].
+    pub kind: String,
+    pub left: i32,
+    pub top: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl Window {
+    pub fn same_kind(&self, other: &Self) -> bool {
+        self.app.eq_ignore_ascii_case(&other.app) && self.kind == other.kind
+    }
+
+    pub fn same_size(&self, other: &Self) -> bool {
+        (self.width, self.height) == (other.width, other.height)
+    }
+}
+
+/// A window class without the part that some toolkits make new at every start:
+/// `HwndWrapper[App;;1b2c...]`, `ATL:00007FF6...`, `WindowsForms10.Window.8.app.0.1a2b_r6`.
+pub fn window_kind(class: &str) -> &str {
+    let end = [";", ":", ".app."]
+        .iter()
+        .filter_map(|mark| class.find(mark))
+        .min();
+    &class[..end.unwrap_or(class.len())]
 }
 
 /// All screens together, in pixels.
@@ -149,9 +200,50 @@ impl Macro {
         self.events.last().map_or(0, |event| event.at)
     }
 
-    /// When a step is due, at the chosen speed.
-    pub fn due_ms(&self, at: u32) -> u64 {
-        u64::from(at) * 100 / u64::from(self.speed.max(1))
+    /// When every step is due, at the chosen speed. Clicks and double clicks keep
+    /// their own speed, and two single clicks never become a double click.
+    pub fn schedule(&self) -> Vec<u64> {
+        let count = self.events.len();
+        let mut own_speed = vec![false; count];
+        // The step before which a click must stay a separate one, and that one.
+        let mut apart = vec![None; count];
+        let mut last: Option<(usize, Button, (i32, i32))> = None;
+        for (index, event) in self.events.iter().enumerate() {
+            let Step::Button { button, down, x, y } = event.step else {
+                continue;
+            };
+            if let Some((before, _, place)) = last.filter(|(_, other, _)| *other == button) {
+                let near = place.0.abs_diff(x) <= DOUBLE_CLICK_PX
+                    && place.1.abs_diff(y) <= DOUBLE_CLICK_PX;
+                let quick = event.at - self.events[before].at <= DOUBLE_CLICK_MS;
+                if quick && (near || !down) {
+                    own_speed[before + 1..=index].fill(true);
+                } else if down && near {
+                    apart[index] = Some(before);
+                }
+            }
+            if down {
+                last = Some((index, button, (x, y)));
+            }
+        }
+        let speed = u64::from(self.speed.max(1));
+        let mut due = Vec::with_capacity(count);
+        let (mut now, mut before) = (0, 0);
+        for (index, event) in self.events.iter().enumerate() {
+            let gap = u64::from(event.at - before) * 100;
+            now += if own_speed[index] {
+                gap
+            } else {
+                gap * 100 / speed
+            };
+            if let Some(other) = apart[index] {
+                let other: u64 = due[other];
+                now = now.max((other + u64::from(DOUBLE_CLICK_MS) + 50) * 100);
+            }
+            before = event.at;
+            due.push(now / 100);
+        }
+        due
     }
 
     pub fn clicks(&self) -> usize {
@@ -423,7 +515,7 @@ mod tests {
             extended: false,
             down,
         };
-        Event { at, step }
+        Event { at, step, on: None }
     }
 
     fn click(at: u32, down: bool) -> Event {
@@ -433,7 +525,7 @@ mod tests {
             x: 5,
             y: 6,
         };
-        Event { at, step }
+        Event { at, step, on: None }
     }
 
     fn sample(name: &str) -> Macro {
@@ -466,6 +558,7 @@ mod tests {
             Event {
                 at: 1,
                 step: Step::Move { x: 1, y: 1 },
+                on: None,
             },
             key(2, 65, true),
         ];
@@ -510,6 +603,49 @@ mod tests {
     }
 
     #[test]
+    fn clicks_stay_the_same_clicks_at_every_speed() {
+        let events = vec![
+            click(1000, true),
+            click(1080, false),
+            click(1300, true), // A double click.
+            click(1390, false),
+            click(2300, true), // A single one, a second later.
+            click(2380, false),
+            key(4380, 65, true),
+            key(4420, 65, false),
+        ];
+        let mut one = Macro::from_recording("a".into(), Screen::default(), events).unwrap();
+        for speed in SPEEDS {
+            one.speed = speed;
+            let due = one.schedule();
+            assert!(due.windows(2).all(|two| two[0] <= two[1]));
+            assert_eq!(due[0], 100_000 / u64::from(speed));
+            assert_eq!([due[1] - due[0], due[3] - due[2]], [80, 90], "{speed}");
+            assert_eq!(due[2] - due[0], 300, "{speed}");
+            assert!(due[4] - due[2] > 500, "{speed}");
+        }
+        one.speed = 100;
+        let recorded: Vec<u64> = one.events.iter().map(|event| event.at.into()).collect();
+        assert_eq!(one.schedule(), recorded);
+    }
+
+    #[test]
+    fn window_kinds_are_the_same_after_a_restart() {
+        for (class, kind) in [
+            ("Notepad", "Notepad"),
+            ("#32768", "#32768"),
+            ("HwndWrapper[Paint;;1b2c-3d]", "HwndWrapper[Paint"),
+            ("ATL:00007FF6A1B2", "ATL"),
+            (
+                "WindowsForms10.Window.8.app.0.1a2b_r6_ad1",
+                "WindowsForms10.Window.8",
+            ),
+        ] {
+            assert_eq!(window_kind(class), kind);
+        }
+    }
+
+    #[test]
     fn places_survive_the_way_to_windows_and_back() {
         for (start, size) in [(0, 1920), (-2560, 6400), (0, 3), (0, 3440)] {
             for place in start..start + size {
@@ -542,7 +678,7 @@ mod tests {
         let names: Vec<&str> = saved.iter().map(|saved| saved.item.name()).collect();
         assert_eq!(names, ["Export", "Éveil"]);
         assert_eq!(problems.len(), 1);
-        assert_eq!(find(&saved, " éveil. ").unwrap().item.due_ms(1500), 750);
+        assert_eq!(find(&saved, " éveil. ").unwrap().path, path);
         assert!(find(&saved, "nothing").is_none());
         assert_eq!(
             free_name("Macro", ["macro 1", "Export"].into_iter()),

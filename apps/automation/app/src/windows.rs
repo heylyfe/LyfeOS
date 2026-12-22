@@ -835,12 +835,13 @@ impl State {
         let how = text.split_once('\n').map_or("", |(_, how)| how).to_owned();
         let going = match self.doing {
             Doing::Recording => {
-                format!(
-                    "Recording {}",
-                    clock(job.began.elapsed().as_millis() as u32)
-                )
+                let time = clock(job.began.elapsed().as_millis() as u32);
+                match job.count.load(Ordering::Relaxed) {
+                    1 => format!("Recording {time}, 1 click"),
+                    clicks => format!("Recording {time}, {clicks} clicks"),
+                }
             }
-            _ => match (job.round.load(Ordering::Relaxed), &self.playing) {
+            _ => match (job.count.load(Ordering::Relaxed), &self.playing) {
                 (0, _) => return,
                 (_, (name, 1)) => format!("Playing {name}"),
                 (round, (name, all)) => format!("{round} of {all}: {name}"),

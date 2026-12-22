@@ -5,7 +5,8 @@
 #![allow(unsafe_code)]
 
 use automation_macros::{
-    absolute, Button, Event, Holding, KeyGate, Macro, Screen, Step, MAX_EVENTS, MAX_LENGTH_MS,
+    absolute, window_kind, Button, Event, Holding, KeyGate, Macro, Screen, Step, Window,
+    MAX_EVENTS, MAX_LENGTH_MS,
 };
 use std::cell::RefCell;
 use std::mem::size_of;
@@ -19,7 +20,8 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
 use windows::Win32::UI::Accessibility::{CUIAutomation8, IUIAutomation2};
-use windows_sys::Win32::Foundation::{CloseHandle, HWND, POINT};
+use windows_sys::Win32::Foundation::{CloseHandle, HWND, POINT, RECT};
+use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows_sys::Win32::Security::{
     GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
 };
@@ -44,6 +46,8 @@ const SLICE: Duration = Duration::from_millis(15);
 const SETTLE: Duration = Duration::from_millis(600);
 const BETWEEN_ROUNDS: Duration = Duration::from_millis(100);
 const FULL_SCREEN_EVERY: Duration = Duration::from_millis(200);
+/// How long a click waits for its window, which can open slower than before.
+const WINDOW_WAIT: Duration = Duration::from_secs(5);
 /// How Windows marks a character that has no key of its own.
 const VK_PACKET: u16 = 0xE7;
 
@@ -64,8 +68,8 @@ pub struct Recording {
 /// A recording or a playing macro. Dropping it stops it.
 pub struct Job {
     stop: Arc<AtomicBool>,
-    /// The round that is playing, from 1.
-    pub round: Arc<AtomicU32>,
+    /// The clicks recorded so far, or the round that is playing, from 1.
+    pub count: Arc<AtomicU32>,
     pub began: Instant,
 }
 
@@ -77,7 +81,7 @@ impl Job {
     fn new() -> Self {
         Self {
             stop: Arc::default(),
-            round: Arc::default(),
+            count: Arc::default(),
             began: Instant::now(),
         }
     }
@@ -246,6 +250,9 @@ struct Listener {
     began: Instant,
     tell: Sender<Event>,
     last_move: u32,
+    /// Came too soon after another move. Kept if the mouse then rested there.
+    skipped: Option<Event>,
+    clicks: Arc<AtomicU32>,
 }
 
 thread_local! {
@@ -313,6 +320,110 @@ fn is_own(hwnd: HWND) -> bool {
     }
 }
 
+// Finding a window again
+
+fn root_at(x: i32, y: i32) -> HWND {
+    unsafe { ui::GetAncestor(ui::WindowFromPoint(POINT { x, y }), ui::GA_ROOT) }
+}
+
+/// `None` for a window that Windows keeps to itself.
+fn look_at(hwnd: HWND) -> Option<Window> {
+    unsafe {
+        let mut process = 0;
+        ui::GetWindowThreadProcessId(hwnd, &mut process);
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process);
+        if handle.is_null() {
+            return None;
+        }
+        let mut path = [0u16; 1024];
+        let mut length = path.len() as u32;
+        let named = QueryFullProcessImageNameW(handle, 0, path.as_mut_ptr(), &mut length) != 0;
+        CloseHandle(handle);
+        let mut rect = RECT::default();
+        if !named || ui::GetWindowRect(hwnd, &mut rect) == 0 {
+            return None;
+        }
+        let path = String::from_utf16_lossy(&path[..length as usize]);
+        let mut class = [0u16; 256];
+        let length = ui::GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
+        let class = String::from_utf16_lossy(&class[..length.max(0) as usize]);
+        Some(Window {
+            app: path.rsplit('\\').next().unwrap_or_default().to_owned(),
+            kind: window_kind(&class).to_owned(),
+            left: rect.left,
+            top: rect.top,
+            width: rect.right - rect.left,
+            height: rect.bottom - rect.top,
+        })
+    }
+}
+
+/// The open window that is most like this one: the same size if there is one,
+/// and else the one in front.
+fn find_again(wanted: &Window) -> Option<(HWND, Window)> {
+    unsafe extern "system" fn add(hwnd: HWND, all: isize) -> i32 {
+        let mut hidden = 0u32;
+        // Fails on systems without it, and then nothing is hidden this way.
+        DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED as u32, (&raw mut hidden).cast(), 4);
+        if ui::IsWindowVisible(hwnd) != 0 && ui::IsIconic(hwnd) == 0 && hidden == 0 {
+            (*(all as *mut Vec<HWND>)).push(hwnd);
+        }
+        1
+    }
+    let mut all: Vec<HWND> = Vec::new();
+    unsafe {
+        ui::EnumWindows(Some(add), &raw mut all as isize);
+    }
+    let same = all
+        .into_iter()
+        .filter_map(|hwnd| Some((hwnd, look_at(hwnd)?)));
+    let mut same: Vec<_> = same.filter(|(_, it)| it.same_kind(wanted)).collect();
+    let best = same.iter().position(|(_, it)| it.same_size(wanted));
+    (!same.is_empty()).then(|| same.swap_remove(best.unwrap_or(0)))
+}
+
+/// How far a window has moved since the recording, once a click there reaches it.
+/// `Ok(None)` when the user stopped it.
+fn aim(
+    wanted: &Window,
+    (x, y): (i32, i32),
+    stop: &AtomicBool,
+) -> Result<Option<(i32, i32)>, String> {
+    let give_up = Instant::now() + WINDOW_WAIT;
+    let mut raised = false;
+    loop {
+        let there = look_at(root_at(x, y));
+        if there.as_ref() == Some(wanted) {
+            return Ok(Some((0, 0)));
+        }
+        let found = find_again(wanted);
+        if let Some((hwnd, now)) = &found {
+            let (right, down) = (now.left - wanted.left, now.top - wanted.top);
+            let hit = root_at(x + right, y + down);
+            // Its own menus and lists may lie over it.
+            if hit == *hwnd || look_at(hit).is_some_and(|it| it.app == now.app) {
+                return Ok(Some((right, down)));
+            }
+            if !raised {
+                raised = true;
+                unsafe {
+                    ui::SetForegroundWindow(*hwnd);
+                }
+            }
+        }
+        if Instant::now() >= give_up {
+            let app = &wanted.app;
+            return Err(match found {
+                Some(_) => format!("Stopped: another window covers {app}, or it is smaller now."),
+                None => format!("Stopped: the window of {app} is not open."),
+            });
+        }
+        if !wait_until(Instant::now() + LOOK_EVERY, stop) {
+            return Ok(None);
+        }
+    }
+}
+
 /// Must return fast: the whole system's input waits for it.
 fn heard(step: Step) {
     LISTENER.with_borrow_mut(|listener| {
@@ -324,9 +435,15 @@ fn heard(step: Step) {
             .min(u128::from(u32::MAX)) as u32;
         if matches!(step, Step::Move { .. }) {
             if at - listener.last_move < MOVE_EVERY_MS {
+                listener.skipped = Some(Event { at, step, on: None });
                 return;
             }
             listener.last_move = at;
+        }
+        if let Some(rested) = listener.skipped.take() {
+            if at - rested.at >= MOVE_EVERY_MS {
+                let _ = listener.tell.send(rested);
+            }
         }
         // What is done to this program's own windows, such as the Stop button.
         let own = match (step, step.place()) {
@@ -335,7 +452,15 @@ fn heard(step: Step) {
             (_, None) => is_own(unsafe { ui::GetForegroundWindow() }),
         };
         if !own {
-            let _ = listener.tell.send(Event { at, step });
+            let click = matches!(step, Step::Button { down: true, .. });
+            let on = step
+                .place()
+                .filter(|_| click || matches!(step, Step::Wheel { .. }))
+                .and_then(|(x, y)| look_at(root_at(x, y)));
+            let _ = listener.tell.send(Event { at, step, on });
+            if click {
+                listener.clicks.fetch_add(1, Ordering::Relaxed);
+            }
         }
     });
 }
@@ -411,9 +536,9 @@ unsafe extern "system" fn escape_hook(code: i32, message: usize, data: isize) ->
 
 pub fn record(tell: impl FnOnce(News) + Send + 'static) -> Job {
     let job = Job::new();
-    let (stop, began) = (job.stop.clone(), job.began);
+    let (stop, clicks, began) = (job.stop.clone(), job.count.clone(), job.began);
     thread::spawn(move || {
-        let recording = record_until(&stop, began).unwrap_or_else(|error| Recording {
+        let recording = record_until(&stop, clicks, began).unwrap_or_else(|error| Recording {
             trouble: Some(error),
             ..Default::default()
         });
@@ -422,7 +547,11 @@ pub fn record(tell: impl FnOnce(News) + Send + 'static) -> Job {
     job
 }
 
-fn record_until(stop: &AtomicBool, began: Instant) -> Result<Recording, String> {
+fn record_until(
+    stop: &AtomicBool,
+    clicks: Arc<AtomicU32>,
+    began: Instant,
+) -> Result<Recording, String> {
     let mut guard = Guard::default();
     if let Some(reason) = guard.front() {
         return Err(format!("Not recorded: {reason}."));
@@ -433,6 +562,8 @@ fn record_until(stop: &AtomicBool, began: Instant) -> Result<Recording, String> 
         began,
         tell,
         last_move: 0,
+        skipped: None,
+        clicks,
     };
     let hooks: &'static [(i32, ui::HOOKPROC)] = &[
         (ui::WH_MOUSE_LL, Some(mouse_hook)),
@@ -486,7 +617,7 @@ fn sort_out(raw: &Receiver<Event>, gate: &mut KeyGate, recording: &mut Recording
 
 pub fn play(what: Macro, tell: impl FnOnce(News) + Send + 'static) -> Job {
     let job = Job::new();
-    let (stop, round) = (job.stop.clone(), job.round.clone());
+    let (stop, round) = (job.stop.clone(), job.count.clone());
     thread::spawn(move || {
         let mut holding = Holding::default();
         let played = play_until(&what, &stop, &round, &mut holding);
@@ -512,17 +643,26 @@ fn play_until(
     if !wait_until(Instant::now() + SETTLE, stop) || !hotkeys_released(stop) {
         return Ok(false);
     }
+    let schedule = what.schedule();
     for number in 1..=what.repeat {
         round.store(number, Ordering::Relaxed);
-        let start = Instant::now();
-        for event in &what.events {
-            if !wait_until(start + Duration::from_millis(what.due_ms(event.at)), stop) {
+        let mut start = Instant::now();
+        // How far the clicked window has moved. A drag stays with its window.
+        let mut moved = (0, 0);
+        for (event, due) in what.events.iter().zip(&schedule) {
+            if !wait_until(start + Duration::from_millis(*due), stop) {
                 return Ok(false);
             }
-            let under = event
-                .step
-                .place()
-                .filter(|_| !matches!(event.step, Step::Move { .. }));
+            if let (Some(window), Some(place)) = (&event.on, event.step.place()) {
+                let looking = Instant::now();
+                match aim(window, place, stop)? {
+                    Some(now) => moved = now,
+                    None => return Ok(false),
+                }
+                start += looking.elapsed();
+            }
+            let step = event.step.moved(moved);
+            let under = step.place().filter(|_| !matches!(step, Step::Move { .. }));
             let under = under.map(|(x, y)| unsafe { ui::WindowFromPoint(POINT { x, y }) });
             let blocked = guard
                 .front()
@@ -530,10 +670,10 @@ fn play_until(
             if let Some(reason) = blocked {
                 return Err(format!("Stopped: {reason}."));
             }
-            if !send(event.step, what.screen) {
+            if !send(step, what.screen) {
                 return Err("Stopped: Windows did not accept the mouse or keyboard.".into());
             }
-            holding.sent(event.step);
+            holding.sent(step);
         }
         if number < what.repeat && !wait_until(Instant::now() + BETWEEN_ROUNDS, stop) {
             return Ok(false);

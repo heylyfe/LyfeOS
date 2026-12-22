@@ -45,6 +45,7 @@ fn save_macro(folder: &Path, name: &str) {
             x: 5,
             y: 5,
         },
+        on: None,
     };
     let screen = Screen {
         left: 0,
