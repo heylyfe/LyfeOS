@@ -12,7 +12,7 @@ Launcher is an optional search-first window on top of Windows 11. It opens:
 - local recent items from earlier successful path activations;
 - today's Calendar events and Clock alarms through `TodayProvider`.
 
-It provides fuzzy matching, an empty-query app grid with today items and recent items first, and a ranked result list for typed queries. Quick actions add inline Calculator answers, Clock timers and Notes sticky notes, a Screenshot host shortcut, and deterministic JARVIS Core turns with explicit pending-action confirmation.
+It provides fuzzy matching, a row of app logos for an empty query, with recent items first and the next event of today in the search bar, and a ranked result list for typed queries. Quick actions add inline Calculator answers, Clock timers and Notes sticky notes, a Screenshot host shortcut, and deterministic JARVIS Core turns with explicit pending-action confirmation.
 
 ### Non-goals
 
@@ -64,6 +64,8 @@ apps/launcher/src/
   search.rs    SearchProvider trait and Windows SearchServiceAdapter
   system.rs    lazy Windows daily-core/JARVIS adapters and Clock/legacy-Daily timer guard
   icon.rs      which app logo each item shows
+  look.rs      where the logos, the big result, the small ones and the answer go, and how they are drawn
+  backdrop.rs  the two floating shapes: smooth corners, edge and shadow
   win32.rs     hotkey, window, controls, focus, DPI, image lists, ShellExecuteW
   main.rs      thin executable entry point
 ```
@@ -87,7 +89,9 @@ The adapter converts only Search `App`, `File`, and `Folder` hits with `Action::
 
 `ActionBackend` is the equivalent boundary for timer, note, and JARVIS operations. `CoreActions<B>` joins a real `daily_core::Daily<B>` and `JarvisCore`; tests use Notifications' `FakeBackend` and JARVIS mock tool adapters. Windows `SystemActions` constructs the shared core and JARVIS lazily and independently, so a toast/AUMID or JARVIS initialization failure does not break ordinary search. Initialization errors are cached until Launcher restarts.
 
-The overlay uses a standard Win32 edit control and list-view control. The list view switches between icon mode for the empty-query grid and report mode for typed/action results. This keeps arrows, selection, keyboard activation, and platform accessibility in the native control instead of implementing a custom inaccessible canvas.
+The overlay uses a standard Win32 edit control and list-view control. The list view holds every item, its text and the selection, so screen readers get them from a native control. `look.rs` paints the whole panel over it and decides where each item is, and `win32.rs` handles the arrow keys and the mouse, because a list view cannot show one big result above a row of small ones. A screen reader therefore gets the right names and selection, but the item positions that the list view reports are not the painted ones.
+
+The main window is cut to two rounded shapes, which on Windows gives jagged corners. `backdrop.rs` puts a second window behind it with the smooth corners, the edge and the shadow. That one takes no clicks and no focus, and is only drawn again when the size or theme changes.
 
 ## Setup app discovery and path activation
 
@@ -171,11 +175,11 @@ Limits are clamped to recent 0–32, results 1–50, grid 1–200, and scan budg
 | Input | Behavior |
 |---|---|
 | Configured hotkey | Opens on the monitor containing the previous foreground window; presses again to hide. Focus is taken only for this explicit invocation. |
-| Typing | Requeries synchronously and switches from grid to report mode. |
+| Typing | Requeries synchronously. The rest of the best match's name shows after the typed letters, as a hint only. |
 | Down from search | Moves focus to the first result. |
-| Arrows in results | Native list-view navigation, including grid navigation. |
+| Arrows | Left and Right move along the row, Down goes to the small results or the next ones, Up goes back, and from the logos to the event in the search bar. With text typed, Left and Right in the search line move the text cursor. |
 | Tab | Switches between search and results. |
-| Enter / double-click | Activates the selected path or quick action. Inline calculator answers do nothing further; note/JARVIS responses replace the result list. |
+| Enter / click | Activates the selected path or quick action. Inline calculator answers do nothing further; note/JARVIS responses replace the result list. |
 | Esc | Hides the window and attempts to restore the previous foreground window. The hidden hotkey process and any Core pending timeout remain alive. |
 | Focus loss | Hides without calling `SetForegroundWindow`, avoiding a focus-fighting loop. |
 | Ctrl+Q / Alt+F4 | Hides, destroys the window, unregisters the hotkey, and exits. |
@@ -187,7 +191,7 @@ During path activation, blur dismissal is suppressed until `ShellExecuteW` retur
 ## Visual design and accessibility
 
 - Solid Paper surface, Ink text, Cobalt accents, and Slate secondary text from the shared design tokens.
-- No layered window, DWM blur, acrylic, transparency effect, live shader, or continuous animation.
+- No DWM blur, acrylic, live shader, or continuous animation. The surfaces are solid; only the shadow behind them is see-through.
 - Every LyfeOS app shows its own logo, drawn in memory at 16 and 32 pixels from the SVG text files in `crates/design-tokens/art/logos`. Files, folders, open windows and other apps have a logo each. A LyfeOS part without one shows the plum blossom. There are no third-party assets.
 - Per-monitor DPI v2, monitor work-area placement, DPI-scaled controls and fonts, and suggested-rectangle handling on `WM_DPICHANGED`.
 - Standard edit/list-view controls provide keyboard focus, selection, and platform accessibility. High contrast switches text and surfaces to system colors. Icons remain decorative and every item also has a text label.

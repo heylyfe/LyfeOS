@@ -1,22 +1,22 @@
 #![allow(unsafe_code)]
 
+use crate::backdrop::Backdrop;
 use crate::config::Hotkey;
 use crate::desktop_win32::WindowsDesktop;
+use crate::look::{self, Fonts, Icons, Places, View};
 use crate::system::SystemActions;
 use crate::{Activation, Config, Item, ItemKind, Launcher, RecentStore, SearchServiceAdapter};
-use design_tokens::ui::win32::{app_icon, window_icons};
-use design_tokens::ui::IconKind;
-use design_tokens::ui::{fonts, Metrics, UiTheme};
-use design_tokens::Rgb;
-use std::ffi::c_void;
+use design_tokens::ui::win32::canvas::Canvas;
+use design_tokens::ui::win32::{draw_art, window_icons, ArtPlayer, Brushes};
+use design_tokens::ui::{art, colorref, IconKind, Metrics, Rect};
 use std::mem::{size_of, zeroed};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation as foundation;
 use windows_sys::Win32::Graphics::Gdi as gdi;
 use windows_sys::Win32::System::LibraryLoader as loader;
+use windows_sys::Win32::System::SystemInformation as system;
 use windows_sys::Win32::System::Threading as threading;
-use windows_sys::Win32::UI::Accessibility as accessibility;
 use windows_sys::Win32::UI::Controls as controls;
 use windows_sys::Win32::UI::HiDpi as hidpi;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse as input;
@@ -25,72 +25,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging as ui;
 
 const HOTKEY_ID: i32 = 1;
 const WM_SHOW: u32 = ui::WM_APP + 1;
+const WM_ICON: u32 = ui::WM_APP + 2;
 const CLASS_NAME: &str = "LyfeOS.Launcher.Window";
+const CUE: &str = "What do you need?";
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
-}
-
-fn colorref(color: Rgb) -> u32 {
-    color.r as u32 | ((color.g as u32) << 8) | ((color.b as u32) << 16)
-}
-
-#[derive(Clone, Copy)]
-struct Colors {
-    surface: u32,
-    text: u32,
-    muted: u32,
-    accent: u32,
-}
-
-impl Colors {
-    fn current() -> Self {
-        unsafe {
-            let mut contrast: accessibility::HIGHCONTRASTW = zeroed();
-            contrast.cbSize = size_of::<accessibility::HIGHCONTRASTW>() as u32;
-            let changed = ui::SystemParametersInfoW(
-                ui::SPI_GETHIGHCONTRAST,
-                contrast.cbSize,
-                &mut contrast as *mut _ as *mut c_void,
-                0,
-            );
-            if changed != 0 && contrast.dwFlags & accessibility::HCF_HIGHCONTRASTON != 0 {
-                return Self {
-                    surface: gdi::GetSysColor(gdi::COLOR_WINDOW),
-                    text: gdi::GetSysColor(gdi::COLOR_WINDOWTEXT),
-                    muted: gdi::GetSysColor(gdi::COLOR_GRAYTEXT),
-                    accent: gdi::GetSysColor(gdi::COLOR_WINDOWTEXT),
-                };
-            }
-            // Follow the Windows app mode like Media does; dark is the
-            // LyfeOS default when the setting cannot be read.
-            let theme = if apps_use_light_theme() {
-                UiTheme::light()
-            } else {
-                UiTheme::dark()
-            };
-            Self {
-                surface: colorref(theme.background),
-                text: colorref(theme.text),
-                muted: colorref(theme.text_muted),
-                accent: colorref(theme.accent),
-            }
-        }
-    }
-
-    fn high_contrast() -> bool {
-        unsafe {
-            let mut contrast: accessibility::HIGHCONTRASTW = zeroed();
-            contrast.cbSize = size_of::<accessibility::HIGHCONTRASTW>() as u32;
-            ui::SystemParametersInfoW(
-                ui::SPI_GETHIGHCONTRAST,
-                contrast.cbSize,
-                &mut contrast as *mut _ as *mut c_void,
-                0,
-            ) != 0
-                && contrast.dwFlags & accessibility::HCF_HIGHCONTRASTON != 0
-        }
-    }
 }
 
 #[derive(Default)]
@@ -245,16 +185,18 @@ fn run_inner(args: impl Iterator<Item = String>) -> Result<std::process::ExitCod
             ));
         }
         let title = wide("Launcher");
+        // A window stays above its owner, so the shapes are always behind.
+        let backdrop = Backdrop::new();
         let hwnd = ui::CreateWindowExW(
             ui::WS_EX_TOOLWINDOW | ui::WS_EX_TOPMOST,
             class.as_ptr(),
             title.as_ptr(),
-            ui::WS_POPUP | ui::WS_BORDER | ui::WS_CLIPCHILDREN,
+            ui::WS_POPUP | ui::WS_CLIPCHILDREN,
             0,
             0,
-            720,
-            480,
-            null_mut(),
+            look::WIDTH,
+            look::BAR,
+            backdrop.hwnd,
             null_mut(),
             instance,
             null(),
@@ -266,9 +208,6 @@ fn run_inner(args: impl Iterator<Item = String>) -> Result<std::process::ExitCod
             ));
         }
 
-        let colors = Colors::current();
-        let brush = gdi::CreateSolidBrush(colors.surface);
-        let (font, title_font) = create_fonts(96);
         let mut app = Box::new(App {
             hwnd,
             instance,
@@ -276,22 +215,22 @@ fn run_inner(args: impl Iterator<Item = String>) -> Result<std::process::ExitCod
             hotkey,
             edit: null_mut(),
             list: null_mut(),
-            title: null_mut(),
-            footer: null_mut(),
             items: Vec::new(),
-            mode: None,
+            view: View::Home,
+            chosen: 0,
+            next: None,
+            mouse: foundation::POINT::default(),
             previous: null_mut(),
             visible: false,
             activating: false,
             hiding: false,
             suppress_change: false,
             hotkey_registered: false,
-            large_icons: 0,
-            small_icons: 0,
-            brush,
-            font,
-            title_font,
-            colors,
+            backdrop,
+            art: ArtPlayer::default(),
+            brushes: Brushes::new(),
+            fonts: Fonts::new(96),
+            icons: Icons::new(hwnd, WM_ICON),
             dpi: 96,
         });
         ui::SetWindowLongPtrW(hwnd, ui::GWLP_USERDATA, &mut *app as *mut App as isize);
@@ -327,12 +266,6 @@ fn run_inner(args: impl Iterator<Item = String>) -> Result<std::process::ExitCod
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ViewMode {
-    Grid,
-    Results,
-}
-
 struct App {
     hwnd: foundation::HWND,
     instance: foundation::HINSTANCE,
@@ -340,66 +273,51 @@ struct App {
     hotkey: Hotkey,
     edit: foundation::HWND,
     list: foundation::HWND,
-    title: foundation::HWND,
-    footer: foundation::HWND,
     items: Vec<Item>,
-    mode: Option<ViewMode>,
+    view: View,
+    /// The number of the chosen item.
+    chosen: usize,
+    /// The next event today, which sits in the search bar. It is the last item.
+    next: Option<usize>,
+    /// Where the mouse was. A window that opens under it chooses nothing.
+    mouse: foundation::POINT,
     previous: foundation::HWND,
     visible: bool,
     activating: bool,
     hiding: bool,
     suppress_change: bool,
     hotkey_registered: bool,
-    large_icons: isize,
-    small_icons: isize,
-    brush: gdi::HBRUSH,
-    font: gdi::HFONT,
-    title_font: gdi::HFONT,
-    colors: Colors,
+    backdrop: Backdrop,
+    art: ArtPlayer,
+    brushes: Brushes,
+    fonts: Fonts,
+    icons: Icons,
     dpi: u32,
 }
 
 impl App {
     fn initialize(&mut self) -> Result<(), String> {
         unsafe {
-            self.large_icons = create_image_list(32)?;
-            self.small_icons = create_image_list(16)?;
-            self.title = self.create_child("STATIC", "Launcher", ui::WS_CHILD | ui::WS_VISIBLE, 0);
             self.edit = self.create_child(
                 "EDIT",
                 "",
                 ui::WS_CHILD
                     | ui::WS_VISIBLE
                     | ui::WS_TABSTOP
-                    | ui::WS_BORDER
                     | ui::ES_AUTOHSCROLL as u32
                     | ui::ES_NOHIDESEL as u32,
-                ui::WS_EX_CLIENTEDGE,
-            );
-            self.footer = self.create_child(
-                "STATIC",
-                "Enter open   Esc hide   Tab switch   Ctrl+Q quit",
-                ui::WS_CHILD | ui::WS_VISIBLE,
                 0,
             );
-            if self.title.is_null() || self.edit.is_null() || self.footer.is_null() {
+            if self.edit.is_null() {
                 return Err(format!(
                     "could not create launcher controls: {}",
                     std::io::Error::last_os_error()
                 ));
             }
-            ui::SendMessageW(self.title, ui::WM_SETFONT, self.title_font as usize, 1);
-            ui::SendMessageW(self.edit, ui::WM_SETFONT, self.font as usize, 1);
-            ui::SendMessageW(self.footer, ui::WM_SETFONT, self.font as usize, 1);
-            let cue = wide("Search apps, open windows, files, or type “mute Discord”");
-            ui::SendMessageW(
-                self.edit,
-                controls::EM_SETCUEBANNER,
-                1,
-                cue.as_ptr() as isize,
-            );
+            ui::SendMessageW(self.edit, ui::WM_SETFONT, self.fonts.search as usize, 1);
+            shell::SetWindowSubclass(self.edit, Some(search_proc), 0, 0);
+            self.create_list()?;
             self.update_colors();
-            self.layout();
             let registered = input::RegisterHotKey(
                 self.hwnd,
                 HOTKEY_ID,
@@ -437,39 +355,20 @@ impl App {
         )
     }
 
-    fn create_list(&mut self, mode: ViewMode) -> Result<(), String> {
+    /// The list holds the items for the keyboard and for screen readers. What
+    /// it looks like is drawn here, in `paint_list`.
+    fn create_list(&mut self) -> Result<(), String> {
         unsafe {
-            if !self.list.is_null() {
-                ui::DestroyWindow(self.list);
-                self.list = null_mut();
-            }
-            self.mode = None;
-            let view_style = match mode {
-                ViewMode::Grid => controls::LVS_ICON | controls::LVS_AUTOARRANGE,
-                ViewMode::Results => controls::LVS_REPORT | controls::LVS_NOSORTHEADER,
-            };
-            let class = wide("SysListView32");
-            let title = wide("Results");
-            self.list = ui::CreateWindowExW(
-                ui::WS_EX_CLIENTEDGE,
-                class.as_ptr(),
-                title.as_ptr(),
+            self.list = self.create_child(
+                "SysListView32",
+                "Results",
                 ui::WS_CHILD
-                    | ui::WS_VISIBLE
                     | ui::WS_TABSTOP
-                    | ui::WS_BORDER
-                    | view_style
+                    | controls::LVS_ICON
                     | controls::LVS_SINGLESEL
                     | controls::LVS_SHOWSELALWAYS
-                    | controls::LVS_SHAREIMAGELISTS,
+                    | controls::LVS_NOSCROLL,
                 0,
-                0,
-                1,
-                1,
-                self.hwnd,
-                null_mut(),
-                self.instance,
-                null(),
             );
             if self.list.is_null() {
                 return Err(format!(
@@ -477,88 +376,64 @@ impl App {
                     std::io::Error::last_os_error()
                 ));
             }
-            self.mode = Some(mode);
-            let empty = wide("");
-            if Colors::high_contrast() {
-                controls::SetWindowTheme(self.list, null(), null());
-            } else {
-                controls::SetWindowTheme(self.list, empty.as_ptr(), empty.as_ptr());
-            }
-            ui::SendMessageW(self.list, ui::WM_SETFONT, self.font as usize, 1);
-            ui::SendMessageW(
-                self.list,
-                controls::LVM_SETIMAGELIST,
-                controls::LVSIL_NORMAL as usize,
-                self.large_icons,
-            );
-            ui::SendMessageW(
-                self.list,
-                controls::LVM_SETIMAGELIST,
-                controls::LVSIL_SMALL as usize,
-                self.small_icons,
-            );
-            ui::SendMessageW(
-                self.list,
-                controls::LVM_SETEXTENDEDLISTVIEWSTYLE,
-                0,
-                (controls::LVS_EX_FULLROWSELECT | controls::LVS_EX_DOUBLEBUFFER) as isize,
-            );
-            if mode == ViewMode::Results {
-                self.insert_column(0, "Name", 240);
-                self.insert_column(1, "Type and location", 420);
-            }
-            self.apply_list_colors();
-            self.layout();
+            shell::SetWindowSubclass(self.list, Some(list_proc), 0, 0);
             Ok(())
         }
     }
 
-    unsafe fn insert_column(&self, index: i32, text: &str, width: i32) {
-        let text = wide(text);
-        let scale = self.scale();
-        let mut column = controls::LVCOLUMNW {
-            mask: controls::LVCF_TEXT | controls::LVCF_WIDTH,
-            cx: (width as f32 * scale) as i32,
-            pszText: text.as_ptr() as *mut u16,
-            ..zeroed()
-        };
-        ui::SendMessageW(
-            self.list,
-            controls::LVM_INSERTCOLUMNW,
-            index as usize,
-            &mut column as *mut _ as isize,
-        );
-    }
-
-    fn refresh_query(&mut self) -> Result<(), String> {
+    fn refresh_query(&mut self) {
         let query = unsafe { window_text(self.edit) };
-        let mode = if query.trim().is_empty() {
-            ViewMode::Grid
-        } else {
-            ViewMode::Results
-        };
-        self.items = self.launcher.query(&query);
-        if self.mode != Some(mode) {
-            self.create_list(mode)?;
+        let mut items = self.launcher.query(&query);
+        self.next = None;
+        let home = query.trim().is_empty();
+        if home {
+            let mut today;
+            (today, items) = items.into_iter().partition(look::is_today);
+            let now = unsafe {
+                let mut now: foundation::SYSTEMTIME = zeroed();
+                system::GetLocalTime(&mut now);
+                format!("{:02}:{:02}", now.wHour, now.wMinute)
+            };
+            // An event without a time is on all day.
+            today.retain(|item| look::time(item).is_none_or(|time| time >= now.as_str()));
+            if let Some(next) = today.into_iter().min_by_key(|item| {
+                let time = look::time(item).unwrap_or("99");
+                time.to_string()
+            }) {
+                self.next = Some(items.len());
+                items.push(next);
+            }
         }
-        self.populate_list();
-        Ok(())
+        let sum = |item: &Item| item.kind == ItemKind::Calculator && item.target.path().is_none();
+        self.view = match items.as_slice() {
+            _ if home => View::Home,
+            [] => View::Empty,
+            [item] if sum(item) => View::Answer,
+            _ => View::Results,
+        };
+        self.set_items(items);
     }
 
-    fn populate_list(&mut self) {
+    /// The items in the panel, which is all but the one in the search bar.
+    fn panel_items(&self) -> &[Item] {
+        &self.items[..self.next.unwrap_or(self.items.len())]
+    }
+
+    fn set_items(&mut self, items: Vec<Item>) {
+        self.items = items;
+        self.chosen = 0;
+        if self.panel_items().is_empty() {
+            self.view = View::Empty;
+        }
         unsafe {
-            if self.list.is_null() {
-                return;
-            }
             ui::SendMessageW(self.list, controls::LVM_DELETEALLITEMS, 0, 0);
             for (index, item) in self.items.iter().enumerate() {
-                let title = wide(&item.title);
+                let words = [item.title.as_str(), item.kind.label(), &item.subtitle];
+                let title = wide(&words.join(", "));
                 let mut entry = controls::LVITEMW {
-                    mask: controls::LVIF_TEXT | controls::LVIF_IMAGE | controls::LVIF_PARAM,
+                    mask: controls::LVIF_TEXT,
                     iItem: index as i32,
                     pszText: title.as_ptr() as *mut u16,
-                    iImage: logo_index(item.logo()),
-                    lParam: index as isize + 1,
                     ..zeroed()
                 };
                 ui::SendMessageW(
@@ -567,59 +442,98 @@ impl App {
                     0,
                     &mut entry as *mut _ as isize,
                 );
-                if self.mode == Some(ViewMode::Results) {
-                    let subtitle = wide(&format!("{} · {}", item.kind.label(), item.subtitle));
-                    let mut subitem = controls::LVITEMW {
-                        mask: controls::LVIF_TEXT,
-                        iItem: index as i32,
-                        iSubItem: 1,
-                        pszText: subtitle.as_ptr() as *mut u16,
-                        ..zeroed()
-                    };
-                    ui::SendMessageW(
-                        self.list,
-                        controls::LVM_SETITEMTEXTW,
-                        index,
-                        &mut subitem as *mut _ as isize,
-                    );
-                }
             }
-            if !self.items.is_empty() {
-                let mut selected = controls::LVITEMW {
-                    state: controls::LVIS_SELECTED | controls::LVIS_FOCUSED,
-                    stateMask: controls::LVIS_SELECTED | controls::LVIS_FOCUSED,
-                    ..zeroed()
-                };
-                ui::SendMessageW(
-                    self.list,
-                    controls::LVM_SETITEMSTATE,
-                    0,
-                    &mut selected as *mut _ as isize,
-                );
-                ui::SendMessageW(self.list, controls::LVM_ENSUREVISIBLE, 0, 0);
-            }
+        }
+        self.choose(0);
+        self.fit();
+        if self.view == View::Empty {
+            self.art.play(self.hwnd);
         }
     }
 
-    fn selected_index(&self) -> i32 {
+    fn choose(&mut self, index: usize) {
+        if index >= self.items.len() {
+            return;
+        }
+        self.chosen = index;
+        let both = controls::LVIS_SELECTED | controls::LVIS_FOCUSED;
+        let mut state = controls::LVITEMW {
+            state: both,
+            stateMask: both,
+            ..unsafe { zeroed() }
+        };
         unsafe {
-            if self.list.is_null() {
-                return -1;
-            }
             ui::SendMessageW(
                 self.list,
-                controls::LVM_GETNEXTITEM,
-                usize::MAX,
-                controls::LVNI_SELECTED as isize,
-            ) as i32
+                controls::LVM_SETITEMSTATE,
+                index,
+                &mut state as *mut _ as isize,
+            );
         }
+        self.redraw();
+    }
+
+    fn redraw(&self) {
+        unsafe {
+            gdi::InvalidateRect(self.hwnd, null(), 0);
+            gdi::InvalidateRect(self.list, null(), 0);
+            // The search line shows how the best match goes on.
+            gdi::InvalidateRect(self.edit, null(), 1);
+        }
+    }
+
+    fn places(&self) -> Places {
+        let width = self.px(look::WIDTH);
+        // The event in the search bar leaves the first logos where they are.
+        let chosen = if Some(self.chosen) == self.next {
+            0
+        } else {
+            self.chosen
+        };
+        Places::new(self.view, self.panel_items(), chosen, width, self.dpi)
+    }
+
+    /// Moves the choice with an arrow key. `false` leaves the key to the
+    /// search line.
+    fn arrow(&mut self, key: u16) -> bool {
+        let searching = unsafe { input::GetFocus() } == self.edit;
+        let typed = unsafe { ui::GetWindowTextLengthW(self.edit) } > 0;
+        let sideways = key == input::VK_LEFT || key == input::VK_RIGHT;
+        if (searching && typed && sideways) || self.items.is_empty() {
+            return false;
+        }
+        let last = self.panel_items().len().saturating_sub(1);
+        let on_next = Some(self.chosen) == self.next;
+        let places = self.places();
+        let turn = |page: &Option<(usize, foundation::RECT)>| page.map(|(index, _)| index);
+        let to = match key {
+            input::VK_RIGHT if !on_next => Some((self.chosen + 1).min(last)),
+            input::VK_LEFT if !on_next => Some(self.chosen.saturating_sub(1)),
+            input::VK_DOWN if on_next => Some(0),
+            input::VK_DOWN if self.view == View::Results && self.chosen == 0 => Some(last.min(1)),
+            input::VK_DOWN => turn(&places.next),
+            input::VK_UP if on_next => None,
+            input::VK_UP => turn(&places.back).or(match self.view {
+                View::Home => self.next,
+                _ => Some(0),
+            }),
+            _ => None,
+        };
+        unsafe {
+            if key == input::VK_UP && self.chosen == 0 && self.next.is_none() {
+                input::SetFocus(self.edit);
+            } else if searching && typed {
+                input::SetFocus(self.list);
+            }
+        }
+        if let Some(to) = to {
+            self.choose(to);
+        }
+        true
     }
 
     fn activate_selected(&mut self) {
-        let index = self.selected_index();
-        if index >= 0 {
-            self.activate_index(index as usize);
-        }
+        self.activate_index(self.chosen);
     }
 
     fn activate_index(&mut self, index: usize) {
@@ -648,13 +562,13 @@ impl App {
                 }
                 Err(error) => {
                     self.activating = false;
-                    self.items = vec![Item::inline(
+                    self.view = View::Results;
+                    self.set_items(vec![Item::inline(
                         "action:timer:created",
                         "Timer created — open Clock manually",
                         "Do not enter the same timer again; it was already saved",
                         ItemKind::Timer,
-                    )];
-                    self.populate_list();
+                    )]);
                     self.show_message(
                         "Timer created, but Clock did not open",
                         &format!(
@@ -664,11 +578,8 @@ impl App {
                 }
             },
             Ok(Activation::Results(items)) => {
-                let result = self.show_action_results(items);
+                self.show_action_results(items);
                 self.activating = false;
-                if let Err(error) = result {
-                    self.show_error(error);
-                }
             }
             Ok(Activation::Done { restore }) => {
                 self.activating = false;
@@ -708,22 +619,19 @@ impl App {
         }
     }
 
-    fn show_action_results(&mut self, items: Vec<Item>) -> Result<(), String> {
+    fn show_action_results(&mut self, items: Vec<Item>) {
         unsafe {
             self.suppress_change = true;
             let empty = wide("");
             ui::SetWindowTextW(self.edit, empty.as_ptr());
             self.suppress_change = false;
         }
-        self.items = items;
-        if self.mode != Some(ViewMode::Results) {
-            self.create_list(ViewMode::Results)?;
-        }
-        self.populate_list();
+        self.next = None;
+        self.view = View::Results;
+        self.set_items(items);
         unsafe {
             input::SetFocus(self.edit);
         }
-        Ok(())
     }
 
     fn show_error(&mut self, error: String) {
@@ -784,37 +692,16 @@ impl App {
             let empty = wide("");
             ui::SetWindowTextW(self.edit, empty.as_ptr());
             self.suppress_change = false;
-            if let Err(error) = self.refresh_query() {
-                let message = wide(&error);
-                let title = wide("Launcher");
-                ui::MessageBoxW(
-                    self.hwnd,
-                    message.as_ptr(),
-                    title.as_ptr(),
-                    ui::MB_OK | ui::MB_ICONERROR,
-                );
-                return;
-            }
-            let scale = self.scale();
-            let work_width = work.right - work.left;
-            let work_height = work.bottom - work.top;
-            let width = (720.0 * scale) as i32;
-            let height = (480.0 * scale) as i32;
-            let width = width.min(work_width - (32.0 * scale) as i32).max(320);
-            let height = height.min(work_height - (32.0 * scale) as i32).max(240);
-            let x = work.left + (work_width - width) / 2;
-            let y = work.top + (work_height - height) / 3;
-            self.layout();
+            // The bar stays in one place, whatever is below it.
+            let x = (work.left + work.right - self.px(look::WIDTH)) / 2;
+            let y = work.top + (work.bottom - work.top) / 4;
+            let moved = ui::SWP_NOSIZE | ui::SWP_NOACTIVATE;
+            ui::SetWindowPos(self.hwnd, ui::HWND_TOPMOST, x, y, 0, 0, moved);
+            ui::GetCursorPos(&mut self.mouse);
+            self.refresh_query();
             self.visible = true;
-            ui::SetWindowPos(
-                self.hwnd,
-                ui::HWND_TOPMOST,
-                x,
-                y,
-                width,
-                height,
-                ui::SWP_SHOWWINDOW,
-            );
+            ui::ShowWindow(self.backdrop.hwnd, ui::SW_SHOWNOACTIVATE);
+            ui::ShowWindow(self.hwnd, ui::SW_SHOW);
             ui::SetForegroundWindow(self.hwnd);
             input::SetFocus(self.edit);
             ui::SendMessageW(self.edit, controls::EM_SETSEL, 0, -1);
@@ -828,7 +715,16 @@ impl App {
             }
             self.visible = false;
             self.hiding = true;
-            ui::ShowWindow(self.hwnd, ui::SW_HIDE);
+            // Plain hiding looks for another window to focus, and can pick the
+            // backdrop. The previous window gets the focus below.
+            let how = ui::SWP_HIDEWINDOW
+                | ui::SWP_NOACTIVATE
+                | ui::SWP_NOMOVE
+                | ui::SWP_NOSIZE
+                | ui::SWP_NOZORDER;
+            for window in [self.backdrop.hwnd, self.hwnd] {
+                ui::SetWindowPos(window, null_mut(), 0, 0, 0, 0, how);
+            }
             self.hiding = false;
             if restore && !self.previous.is_null() && ui::IsWindow(self.previous) != 0 {
                 ui::SetForegroundWindow(self.previous);
@@ -839,17 +735,28 @@ impl App {
 
     fn toggle_focus(&mut self) {
         unsafe {
-            if input::GetFocus() == self.edit && !self.list.is_null() {
-                input::SetFocus(self.list);
+            if input::GetFocus() == self.edit {
+                self.focus_list();
             } else {
                 input::SetFocus(self.edit);
             }
         }
     }
 
+    /// Room for the cat above "Nothing found".
+    fn art_area(&self) -> Option<Rect> {
+        let top = self.px(look::BAR + look::GAP);
+        (self.view == View::Empty).then(|| Rect {
+            left: 0,
+            top: top + self.px(20),
+            right: self.px(look::WIDTH),
+            bottom: top + self.places().height - self.px(look::NOTHING),
+        })
+    }
+
     fn focus_list(&mut self) {
         unsafe {
-            if !self.list.is_null() {
+            if !self.list.is_null() && !self.items.is_empty() {
                 input::SetFocus(self.list);
             }
         }
@@ -862,115 +769,126 @@ impl App {
         }
     }
 
-    fn scale(&self) -> f32 {
-        self.dpi as f32 / 96.0
+    fn px(&self, value: i32) -> i32 {
+        Metrics::scale(value, self.dpi)
     }
 
-    fn layout(&self) {
+    /// Gives the window the size of what it shows.
+    fn fit(&mut self) {
+        let (width, bar) = (self.px(look::WIDTH), self.px(look::BAR));
+        let top = bar + self.px(look::GAP);
+        let tall = self.places().height;
+        let shape = |top: i32, bottom: i32| foundation::RECT {
+            left: 0,
+            top,
+            right: width,
+            bottom,
+        };
+        let shapes = [
+            (shape(0, bar), self.px(look::BAR_RADIUS)),
+            (shape(top, top + tall), self.px(look::PANEL_RADIUS)),
+        ];
         unsafe {
-            let mut client: foundation::RECT = zeroed();
-            ui::GetClientRect(self.hwnd, &mut client);
-            let scale = self.scale();
-            let margin = (20.0 * scale) as i32;
-            let width = (client.right - client.left - 2 * margin).max(1);
-            let title_height = (34.0 * scale) as i32;
-            let search_height = (36.0 * scale) as i32;
-            let footer_height = (24.0 * scale) as i32;
-            let gap = (8.0 * scale) as i32;
-            let search_y = margin + title_height + gap;
-            let list_y = search_y + search_height + gap;
-            let list_height = (client.bottom - list_y - margin - footer_height).max(1);
-            ui::MoveWindow(self.title, margin, margin, width, title_height, 1);
-            ui::MoveWindow(self.edit, margin, search_y, width, search_height, 1);
-            if !self.list.is_null() {
-                ui::MoveWindow(self.list, margin, list_y, width, list_height, 1);
-            }
-            ui::MoveWindow(
-                self.footer,
-                margin,
-                client.bottom - margin - footer_height,
-                width,
-                footer_height,
-                1,
-            );
+            let how = ui::SWP_NOMOVE | ui::SWP_NOZORDER | ui::SWP_NOACTIVATE;
+            ui::SetWindowPos(self.hwnd, null_mut(), 0, 0, width, top + tall, how);
+            let theme = self.brushes.theme();
+            self.backdrop.fit(self.hwnd, &shapes, &theme, self.dpi);
+            let (left, line) = (self.px(60), self.px(28));
+            let end = match self.next.and_then(|next| self.items.get(next)) {
+                Some(item) => self.chip(item).left - self.px(12),
+                None => width - self.px(28),
+            };
+            ui::MoveWindow(self.edit, left, (bar - line) / 2, end - left, line, 1);
+            ui::MoveWindow(self.list, 0, top, width, tall, 1);
+            // Without items the window says so itself.
+            let how = if self.view == View::Empty {
+                ui::SW_HIDE
+            } else {
+                ui::SW_SHOWNA
+            };
+            ui::ShowWindow(self.list, how);
         }
+        self.redraw();
+    }
+
+    /// Where the next event is in the search bar.
+    fn chip(&self, item: &Item) -> foundation::RECT {
+        let (width, theme) = (self.px(look::WIDTH), self.brushes.theme());
+        Canvas::new(width, 1, theme, self.dpi)
+            .map(|canvas| look::chip(&canvas, item, &self.fonts))
+            .unwrap_or_default()
     }
 
     fn set_dpi(&mut self, dpi: u32) {
         if dpi == self.dpi {
             return;
         }
-        unsafe {
-            let had_list_focus = !self.list.is_null() && input::GetFocus() == self.list;
-            self.dpi = dpi;
-            self.recreate_fonts();
-            if let Some(mode) = self.mode {
-                let _ = self.create_list(mode);
-                self.populate_list();
-            }
-            self.layout();
-            if had_list_focus {
-                self.focus_list();
-            }
-        }
+        self.dpi = dpi;
+        self.recreate_fonts();
+        self.fit();
     }
 
     fn recreate_fonts(&mut self) {
+        let old = std::mem::replace(&mut self.fonts, Fonts::new(self.dpi));
+        let font = self.fonts.search as usize;
         unsafe {
-            let (font, title_font) = create_fonts(self.dpi);
-            let old_font = self.font;
-            let old_title = self.title_font;
-            self.font = font;
-            self.title_font = title_font;
-            for child in [self.title, self.edit, self.footer, self.list] {
-                if !child.is_null() {
-                    let selected = if child == self.title {
-                        title_font
-                    } else {
-                        font
-                    };
-                    ui::SendMessageW(child, ui::WM_SETFONT, selected as usize, 1);
-                }
-            }
-            gdi::DeleteObject(old_font);
-            gdi::DeleteObject(old_title);
+            ui::SendMessageW(self.edit, ui::WM_SETFONT, font, 1);
         }
+        drop(old);
     }
 
     fn update_colors(&mut self) {
+        self.brushes.refresh();
+        self.fit();
+    }
+
+    fn paint(&self, dc: gdi::HDC) {
+        let mut client = foundation::RECT::default();
         unsafe {
-            self.colors = Colors::current();
-            let old = self.brush;
-            self.brush = gdi::CreateSolidBrush(self.colors.surface);
-            gdi::DeleteObject(old);
-            self.apply_list_colors();
-            let empty = wide("");
-            if Colors::high_contrast() {
-                controls::SetWindowTheme(self.edit, null(), null());
-            } else {
-                controls::SetWindowTheme(self.edit, empty.as_ptr(), empty.as_ptr());
-            }
-            for child in [self.hwnd, self.title, self.edit, self.footer, self.list] {
-                if !child.is_null() {
-                    gdi::InvalidateRect(child, null(), 1);
-                }
-            }
+            ui::GetClientRect(self.hwnd, &mut client);
+        }
+        let theme = self.brushes.theme();
+        let Some(mut canvas) = Canvas::new(client.right, client.bottom, theme, self.dpi) else {
+            return;
+        };
+        let next = self
+            .next
+            .map(|next| (&self.items[next], self.chosen == next));
+        let typed = unsafe { ui::GetWindowTextLengthW(self.edit) } > 0;
+        let empty = (self.view == View::Empty).then_some(typed);
+        look::paint_window(&mut canvas, &self.fonts, next, empty);
+        canvas.present(dc, 0, 0);
+        if let Some(area) = self.art_area() {
+            let (step, behind) = (self.art.step(), theme.background);
+            draw_art(dc, area, &art::CAT, step, theme, behind, self.dpi);
         }
     }
 
-    fn apply_list_colors(&self) {
-        unsafe {
-            if self.list.is_null() {
-                return;
-            }
-            for (message, color) in [
-                (controls::LVM_SETBKCOLOR, self.colors.surface),
-                (controls::LVM_SETTEXTBKCOLOR, self.colors.surface),
-                (controls::LVM_SETTEXTCOLOR, self.colors.text),
-            ] {
-                ui::SendMessageW(self.list, message, 0, color as isize);
+    unsafe fn paint_list(&mut self, dc: gdi::HDC) {
+        let places = self.places();
+        let (width, theme) = (self.px(look::WIDTH), self.brushes.theme());
+        let Some(mut canvas) = Canvas::new(width, places.height, theme, self.dpi) else {
+            return;
+        };
+        let count = self.next.unwrap_or(self.items.len());
+        let shown = (self.view, &self.items[..count]);
+        let focused = input::GetFocus() == self.list;
+        let chosen = (self.chosen, focused);
+        let (icons, fonts) = (&mut self.icons, &self.fonts);
+        look::paint_panel(&mut canvas, shown, &places, icons, fonts, chosen);
+        canvas.present(dc, 0, 0);
+    }
+
+    /// The rest of the best match's name, after what was typed.
+    fn ghost(&self, typed: &str) -> Option<String> {
+        let item = self.items.first().filter(|_| self.view == View::Results)?;
+        let mut rest = item.title.chars();
+        for letter in typed.chars() {
+            if !rest.next()?.to_lowercase().eq(letter.to_lowercase()) {
+                return None;
             }
         }
+        Some(rest.collect())
     }
 }
 
@@ -983,15 +901,6 @@ impl Drop for App {
             if !self.hwnd.is_null() {
                 ui::DestroyWindow(self.hwnd);
             }
-            if self.large_icons != 0 {
-                controls::ImageList_Destroy(self.large_icons);
-            }
-            if self.small_icons != 0 {
-                controls::ImageList_Destroy(self.small_icons);
-            }
-            gdi::DeleteObject(self.brush);
-            gdi::DeleteObject(self.font);
-            gdi::DeleteObject(self.title_font);
         }
     }
 }
@@ -1004,105 +913,128 @@ unsafe fn window_text(hwnd: foundation::HWND) -> String {
     String::from_utf16_lossy(&buffer)
 }
 
-/// Reads `AppsUseLightTheme` (per-user, read-only). Missing means dark.
-fn apps_use_light_theme() -> bool {
-    use windows_sys::Win32::System::Registry as registry;
-    let key = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
-    let name = wide("AppsUseLightTheme");
-    let mut value = 0_u32;
-    let mut size = size_of::<u32>() as u32;
-    let status = unsafe {
-        registry::RegGetValueW(
-            registry::HKEY_CURRENT_USER,
-            key.as_ptr(),
-            name.as_ptr(),
-            registry::RRF_RT_REG_DWORD,
-            null_mut(),
-            &mut value as *mut u32 as *mut c_void,
-            &mut size,
-        )
+fn point(lparam: isize) -> (i32, i32) {
+    (lparam as i16 as i32, (lparam >> 16) as i16 as i32)
+}
+
+/// Writes the hint into the empty search line, and how the best match goes on
+/// after what was typed.
+unsafe extern "system" fn search_proc(
+    hwnd: foundation::HWND,
+    message: u32,
+    wparam: usize,
+    lparam: isize,
+    _id: usize,
+    _data: usize,
+) -> isize {
+    let result = shell::DefSubclassProc(hwnd, message, wparam, lparam);
+    let parent = ui::GetWindowLongPtrW(ui::GetParent(hwnd), ui::GWLP_USERDATA);
+    let Some(app) = (parent as *const App).as_ref() else {
+        return result;
     };
-    status == foundation::ERROR_SUCCESS && value != 0
-}
-
-fn create_fonts(dpi: u32) -> (gdi::HFONT, gdi::HFONT) {
-    unsafe {
-        let metrics = Metrics::standard();
-        let face = wide(fonts::UI);
-        let normal = gdi::CreateFontW(
-            -Metrics::scale(metrics.font_body + 2, dpi),
-            0,
-            0,
-            0,
-            gdi::FW_NORMAL as i32,
-            0,
-            0,
-            0,
-            gdi::DEFAULT_CHARSET as u32,
-            gdi::OUT_DEFAULT_PRECIS as u32,
-            gdi::CLIP_DEFAULT_PRECIS as u32,
-            gdi::CLEARTYPE_QUALITY as u32,
-            (gdi::DEFAULT_PITCH | gdi::FF_DONTCARE) as u32,
-            face.as_ptr(),
-        );
-        let title = gdi::CreateFontW(
-            -Metrics::scale(metrics.font_title, dpi),
-            0,
-            0,
-            0,
-            gdi::FW_SEMIBOLD as i32,
-            0,
-            0,
-            0,
-            gdi::DEFAULT_CHARSET as u32,
-            gdi::OUT_DEFAULT_PRECIS as u32,
-            gdi::CLIP_DEFAULT_PRECIS as u32,
-            gdi::CLEARTYPE_QUALITY as u32,
-            (gdi::DEFAULT_PITCH | gdi::FF_DONTCARE) as u32,
-            face.as_ptr(),
-        );
-        (normal, title)
+    if message != ui::WM_PAINT {
+        return result;
     }
+    let typed = window_text(hwnd);
+    // The little space leaves the text cursor visible.
+    let (words, space) = if typed.is_empty() {
+        (CUE.to_string(), app.px(5))
+    } else {
+        (app.ghost(&typed).unwrap_or_default(), app.px(1))
+    };
+    let dc = gdi::GetDC(hwnd);
+    let old = gdi::SelectObject(dc, app.fonts.search);
+    let mut place = foundation::RECT::default();
+    ui::GetClientRect(hwnd, &mut place);
+    let (typed, mut size) = (wide(&typed), foundation::SIZE::default());
+    gdi::GetTextExtentPoint32W(dc, typed.as_ptr(), typed.len() as i32 - 1, &mut size);
+    place.left += size.cx + space;
+    if place.left < place.right {
+        gdi::SetBkMode(dc, gdi::TRANSPARENT as i32);
+        gdi::SetTextColor(dc, colorref(app.brushes.theme().text_muted));
+        let how = gdi::DT_SINGLELINE | gdi::DT_NOPREFIX | gdi::DT_END_ELLIPSIS;
+        gdi::DrawTextW(dc, wide(&words).as_ptr(), -1, &mut place, how);
+    }
+    gdi::SelectObject(dc, old);
+    gdi::ReleaseDC(hwnd, dc);
+    result
 }
 
-fn create_image_list(size: i32) -> Result<isize, String> {
-    unsafe {
-        let list = controls::ImageList_Create(
-            size,
-            size,
-            controls::ILC_COLOR32,
-            IconKind::ALL.len() as i32,
-            1,
-        );
-        if list == 0 {
-            return Err(format!(
-                "could not create the icon image list: {}",
-                std::io::Error::last_os_error()
-            ));
+/// The panel is drawn here, so the mouse is looked after here as well.
+unsafe extern "system" fn list_proc(
+    hwnd: foundation::HWND,
+    message: u32,
+    wparam: usize,
+    lparam: isize,
+    _id: usize,
+    _data: usize,
+) -> isize {
+    let parent = ui::GetWindowLongPtrW(ui::GetParent(hwnd), ui::GWLP_USERDATA);
+    let Some(app) = (parent as *mut App).as_mut() else {
+        return shell::DefSubclassProc(hwnd, message, wparam, lparam);
+    };
+    match message {
+        ui::WM_ERASEBKGND => 1,
+        ui::WM_PAINT => {
+            let mut paint: gdi::PAINTSTRUCT = zeroed();
+            let dc = gdi::BeginPaint(hwnd, &mut paint);
+            app.paint_list(dc);
+            gdi::EndPaint(hwnd, &paint);
+            0
         }
-        for logo in IconKind::ALL {
-            let icon = app_icon(logo, size);
-            let added = controls::ImageList_ReplaceIcon(list, -1, icon);
-            ui::DestroyIcon(icon);
-            if added < 0 {
-                controls::ImageList_Destroy(list);
-                return Err("could not add an app logo to the image list".to_string());
+        ui::WM_MOUSEMOVE => {
+            let mut now = foundation::POINT::default();
+            ui::GetCursorPos(&mut now);
+            if (now.x, now.y) != (app.mouse.x, app.mouse.y) {
+                app.mouse = now;
+                let (x, y) = point(lparam);
+                let under = app.places().at(x, y);
+                if let Some(index) = under.filter(|index| *index != app.chosen) {
+                    app.choose(index);
+                }
             }
+            0
         }
-        Ok(list)
+        // The keyboard stays in the search line.
+        ui::WM_LBUTTONDOWN | ui::WM_LBUTTONDBLCLK | ui::WM_RBUTTONDOWN => 0,
+        ui::WM_LBUTTONUP => {
+            let (places, (x, y)) = (app.places(), point(lparam));
+            if let Some(index) = places.turn(x, y) {
+                app.choose(index);
+            } else if let Some(index) = places.at(x, y) {
+                app.activate_index(index);
+            }
+            0
+        }
+        ui::WM_SETFOCUS | ui::WM_KILLFOCUS => {
+            let result = shell::DefSubclassProc(hwnd, message, wparam, lparam);
+            gdi::InvalidateRect(hwnd, null(), 0);
+            result
+        }
+        _ => shell::DefSubclassProc(hwnd, message, wparam, lparam),
     }
-}
-
-/// Where the logo sits in the image lists.
-fn logo_index(logo: IconKind) -> i32 {
-    IconKind::ALL
-        .iter()
-        .position(|candidate| *candidate == logo)
-        .unwrap_or(0) as i32
 }
 
 fn pretranslate(app: &mut App, message: &ui::MSG) -> bool {
     unsafe {
+        // Typing goes on in the search line, wherever the keyboard is.
+        if message.message == ui::WM_CHAR && app.visible && message.hwnd == app.list {
+            let key = message.wParam as u16;
+            if key >= 32 || key == input::VK_BACK {
+                input::SetFocus(app.edit);
+                ui::SendMessageW(app.edit, controls::EM_SETSEL, usize::MAX, -1);
+                ui::SendMessageW(app.edit, ui::WM_CHAR, message.wParam, message.lParam);
+                return true;
+            }
+        }
+        if message.message == ui::WM_MOUSEWHEEL && app.visible {
+            let places = app.places();
+            let back = (message.wParam >> 16) as i16 > 0;
+            if let Some((index, _)) = if back { places.back } else { places.next } {
+                app.choose(index);
+            }
+            return true;
+        }
         if message.message != ui::WM_KEYDOWN || !app.visible {
             return false;
         }
@@ -1119,13 +1051,8 @@ fn pretranslate(app: &mut App, message: &ui::MSG) -> bool {
                 app.toggle_focus();
                 true
             }
-            input::VK_DOWN if input::GetFocus() == app.edit => {
-                app.focus_list();
-                true
-            }
-            input::VK_UP if input::GetFocus() == app.list && app.selected_index() <= 0 => {
-                input::SetFocus(app.edit);
-                true
+            key @ (input::VK_LEFT | input::VK_RIGHT | input::VK_UP | input::VK_DOWN) => {
+                app.arrow(key)
             }
             value if value == b'Q' as u16 && input::GetKeyState(input::VK_CONTROL as i32) < 0 => {
                 app.quit();
@@ -1148,6 +1075,13 @@ unsafe extern "system" fn wndproc(
     }
     let app = &mut *(pointer as *mut App);
     match message {
+        ui::WM_TIMER if wparam == ArtPlayer::TIMER => {
+            let theme = app.brushes.theme();
+            let area = app.art_area().filter(|_| app.visible);
+            let behind = theme.background;
+            app.art.tick(hwnd, area, &art::CAT, theme, behind, app.dpi);
+            0
+        }
         ui::WM_HOTKEY => {
             app.toggle();
             0
@@ -1161,36 +1095,40 @@ unsafe extern "system" fn wndproc(
                 && (wparam >> 16) as u32 == ui::EN_CHANGE
                 && !app.suppress_change =>
         {
-            if let Err(error) = app.refresh_query() {
-                let text = wide(&error);
-                let title = wide("Launcher");
-                app.activating = true;
-                ui::MessageBoxW(
-                    app.hwnd,
-                    text.as_ptr(),
-                    title.as_ptr(),
-                    ui::MB_OK | ui::MB_ICONERROR,
-                );
-                app.activating = false;
-            }
+            app.refresh_query();
             0
         }
         ui::WM_NOTIFY => {
             let header = &*(lparam as *const controls::NMHDR);
-            if header.hwndFrom == app.list && header.code == controls::LVN_ITEMACTIVATE {
-                let activated = &*(lparam as *const controls::NMITEMACTIVATE);
-                if activated.iItem >= 0 {
-                    app.activate_index(activated.iItem as usize);
+            if header.hwndFrom == app.list && header.code == controls::LVN_ITEMCHANGED {
+                // A screen reader can choose an item too.
+                let change = &*(lparam as *const controls::NMLISTVIEW);
+                let index = change.iItem as usize;
+                let on = change.uNewState & controls::LVIS_SELECTED != 0;
+                if on && index != app.chosen && index < app.items.len() {
+                    app.chosen = index;
+                    app.redraw();
                 }
             }
+            0
+        }
+        WM_ICON => {
+            app.icons.receive(lparam);
+            gdi::InvalidateRect(app.list, null(), 0);
             0
         }
         ui::WM_ACTIVATEAPP if wparam == 0 && app.visible && !app.activating && !app.hiding => {
             app.hide(false);
             0
         }
-        ui::WM_SIZE => {
-            app.layout();
+        ui::WM_LBUTTONUP => {
+            let (x, y) = point(lparam);
+            if let Some(next) = app.next {
+                let chip = app.chip(&app.items[next]);
+                if (chip.left..chip.right).contains(&x) && (chip.top..chip.bottom).contains(&y) {
+                    app.activate_index(next);
+                }
+            }
             0
         }
         ui::WM_DPICHANGED => {
@@ -1201,10 +1139,11 @@ unsafe extern "system" fn wndproc(
                 null_mut(),
                 suggested.left,
                 suggested.top,
-                suggested.right - suggested.left,
-                suggested.bottom - suggested.top,
-                ui::SWP_NOZORDER | ui::SWP_NOACTIVATE,
+                0,
+                0,
+                ui::SWP_NOZORDER | ui::SWP_NOACTIVATE | ui::SWP_NOSIZE,
             );
+            app.fit();
             0
         }
         ui::WM_SETTINGCHANGE => {
@@ -1213,24 +1152,15 @@ unsafe extern "system" fn wndproc(
         }
         ui::WM_CTLCOLOREDIT | ui::WM_CTLCOLORSTATIC | ui::WM_CTLCOLORLISTBOX => {
             let dc = wparam as gdi::HDC;
-            let child = lparam as foundation::HWND;
-            let color = if child == app.title {
-                app.colors.accent
-            } else if child == app.footer {
-                app.colors.muted
-            } else {
-                app.colors.text
-            };
-            gdi::SetTextColor(dc, color);
-            gdi::SetBkColor(dc, app.colors.surface);
-            app.brush as isize
+            let theme = app.brushes.theme();
+            gdi::SetTextColor(dc, colorref(theme.text));
+            gdi::SetBkColor(dc, colorref(theme.background));
+            app.brushes.background() as isize
         }
         ui::WM_PAINT => {
             let mut paint: gdi::PAINTSTRUCT = zeroed();
             let dc = gdi::BeginPaint(hwnd, &mut paint);
-            let mut client: foundation::RECT = zeroed();
-            ui::GetClientRect(hwnd, &mut client);
-            gdi::FillRect(dc, &client, app.brush);
+            app.paint(dc);
             gdi::EndPaint(hwnd, &paint);
             0
         }

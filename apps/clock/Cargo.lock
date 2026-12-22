@@ -111,6 +111,8 @@ dependencies = [
 name = "clock"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "chrono-tz",
  "daily-core",
  "design-tokens",
  "windows-sys",

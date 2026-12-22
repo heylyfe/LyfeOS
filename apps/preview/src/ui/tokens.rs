@@ -3,6 +3,8 @@ use eframe::egui::{self, Color32, FontFamily, FontId, Stroke, TextStyle};
 use serde_json::Value;
 use syntax_highlight::Scope;
 
+use super::parts::{CARD_RADIUS, CONTROL_RADIUS};
+
 pub const CANONICAL_TOKENS: &str = include_str!("../../design-tokens.json");
 pub const TOKEN_SOURCE_COMMIT: &str = "af1105cef96996c75ed9f2e6cdee05fbd063550f";
 pub const TOKEN_SHA256: &str = "5c510a57f051a670a9eacaa64087fbf5397f18e25d6b8bf4898ce0a20afd2a36";
@@ -36,7 +38,7 @@ pub enum ResolvedTheme {
 }
 
 impl ResolvedTheme {
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Light => "light",
             Self::Dark => "dark",
@@ -244,7 +246,7 @@ pub fn apply_theme(
     let mono = tokens.pixels("typography.fontSize.sm")?;
     let gap = tokens.pixels("spacing.scale.2")?;
     let margin = tokens.pixels("spacing.scale.4")?;
-    let radius = tokens.pixels("radii.sm")? as u8;
+    let radius = CONTROL_RADIUS;
     let _line_height = tokens.line_height()?;
 
     let mut style = egui::Style {
@@ -252,10 +254,12 @@ pub fn apply_theme(
         ..Default::default()
     };
     style.spacing.item_spacing = egui::vec2(gap, gap);
-    style.spacing.button_padding = egui::vec2(gap, gap / 2.0);
+    style.spacing.button_padding = egui::vec2(margin, gap);
     style.spacing.window_margin = egui::Margin::same(margin as i8);
-    style.spacing.menu_margin = egui::Margin::same(margin as i8);
-    style.spacing.interact_size = egui::vec2(44.0, 32.0);
+    style.spacing.menu_margin = egui::Margin::same(gap as i8);
+    // A fade at the edges would wash out pictures.
+    style.spacing.scroll.fade.strength = 0.0;
+    style.spacing.interact_size = egui::vec2(44.0, 36.0);
     style
         .text_styles
         .insert(TextStyle::Body, FontId::new(body, FontFamily::Proportional));
@@ -289,8 +293,11 @@ pub fn apply_theme(
     visuals.hyperlink_color = colors.accent;
     visuals.warn_fg_color = colors.accent;
     visuals.error_fg_color = colors.accent;
-    visuals.window_corner_radius = egui::CornerRadius::same(radius);
+    visuals.window_corner_radius = egui::CornerRadius::same(CARD_RADIUS);
+    visuals.menu_corner_radius = egui::CornerRadius::same(CONTROL_RADIUS + gap as u8);
+    visuals.window_stroke = Stroke::new(1.0, colors.border);
     visuals.window_shadow = egui::Shadow::NONE;
+    visuals.popup_shadow = egui::Shadow::NONE;
     visuals.selection.bg_fill = colors.accent;
     visuals.selection.stroke = Stroke::new(1.0, colors.accent_text);
     visuals.widgets.noninteractive = WidgetVisuals {
@@ -307,21 +314,20 @@ pub fn apply_theme(
         bg_stroke: Stroke::new(1.0, colors.border),
         fg_stroke: Stroke::new(1.0, colors.text),
         corner_radius: egui::CornerRadius::same(radius),
-        expansion: 1.0,
+        expansion: 0.0,
     };
     visuals.widgets.inactive = button;
     visuals.widgets.open = button;
+    let hover = colors.surface.lerp_to_gamma(colors.text, 0.08);
     visuals.widgets.hovered = WidgetVisuals {
-        bg_fill: colors.accent_strong,
-        fg_stroke: Stroke::new(1.0, colors.accent_text),
-        bg_stroke: Stroke::new(2.0, colors.focus_ring),
+        bg_fill: hover,
+        weak_bg_fill: hover,
         ..button
     };
+    // Also what the keyboard is on.
     visuals.widgets.active = WidgetVisuals {
-        bg_fill: colors.accent_strong,
-        fg_stroke: Stroke::new(1.0, colors.accent_text),
         bg_stroke: Stroke::new(2.0, colors.focus_ring),
-        ..button
+        ..visuals.widgets.hovered
     };
     ctx.set_global_style(style);
     Ok(resolved)

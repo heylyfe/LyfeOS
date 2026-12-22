@@ -1,5 +1,5 @@
 use crate::{headline, is_pack, newest_pack, note, sort, versions};
-use design_tokens::ui::win32::panel::{self, Event, Panel, Spec, View};
+use design_tokens::ui::win32::panel::{self, End, Event, Item, Mark, Panel, Spec, View};
 use design_tokens::ui::win32::IconKind;
 use setup::{lock, Paths, Setup, SetupError, SystemHost, UpdateRow, UpdaterReleases};
 use std::path::PathBuf;
@@ -11,8 +11,8 @@ static SPEC: Spec = Spec {
     class: "LyfeOS.Updates.Window",
     title: "Updates",
     icon: IconKind::Updates,
-    size: (640, 560),
-    intro: "",
+    size: (640, 680),
+    intro: "This updates LyfeOS apps. Windows Update is separate.",
     fields: &[],
     list: "Your LyfeOS apps",
     buttons: &["Update all", "Update this app", "Go back", "Choose a pack"],
@@ -68,7 +68,7 @@ pub fn run() -> Result<(), String> {
         work: None,
         stop: Arc::default(),
     };
-    panel::run_cards(&SPEC, Box::new(window))
+    panel::run(&SPEC, Box::new(window))
 }
 
 /// Does the job, then reads every app again, so the list shows what is true.
@@ -229,17 +229,12 @@ impl Window {
     fn show(&mut self, view: &View, outcome: Outcome) {
         let chosen = self.selected(view).map(|row| row.id.clone());
         self.rows = outcome.rows;
-        match outcome.problem {
-            None => {
-                view.headline(&headline(&self.rows, self.pack.is_some()));
-                view.say(&outcome.said);
-            }
-            Some((what, why)) => {
-                view.headline(what);
-                view.say(&why);
-            }
-        }
-        view.intro(&match &self.pack {
+        let (top, said) = match outcome.problem {
+            None => (headline(&self.rows, self.pack.is_some()), outcome.said),
+            Some((what, why)) => (what.to_owned(), why),
+        };
+        view.headline(&top);
+        let from = match &self.pack {
             Some(pack) => format!(
                 "From {}. Windows Update is separate.",
                 pack.file_name()
@@ -247,21 +242,21 @@ impl Window {
                     .to_string_lossy()
             ),
             None => "Updates come in a LyfeOS pack folder. Choose one, or drop it here.".into(),
-        });
-        let texts = self.rows.iter().map(|row| {
+        };
+        view.say(if said.is_empty() { &from } else { &said });
+        view.set_empty(
+            "No apps yet",
+            "Install some with setup.exe from a LyfeOS pack.",
+            false,
+        );
+        view.set_items(self.rows.iter().map(|row| {
             let failed = outcome.failed.iter().find(|(id, _)| *id == row.id);
-            let note = failed.map_or_else(|| note(row), |(_, why)| format!("Not updated. {why}"));
-            (note, versions(row))
-        });
-        let texts: Vec<_> = texts.collect();
-        let cards = self.rows.iter().zip(&texts);
-        view.set_cards(cards.map(|(row, (note, versions))| {
-            (
-                row.name.as_str(),
-                note.as_str(),
-                versions.as_str(),
-                IconKind::for_app(&row.id),
-            )
+            Item {
+                title: row.name.clone(),
+                detail: failed.map_or_else(|| note(row), |(_, why)| format!("Not updated. {why}")),
+                badge: Some(("paper", Mark::Logo(IconKind::for_app(&row.id)))),
+                end: End::Text(versions(row)),
+            }
         }));
         let place = |id| self.rows.iter().position(|row| row.id == id);
         if !self.rows.is_empty() {

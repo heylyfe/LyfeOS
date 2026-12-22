@@ -140,9 +140,9 @@ Adjust the source paths if Cargo places them in the workspace target directory. 
    reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.png\UserChoice"
    ```
 
-2. Open the disposable `note.md` in Preview and choose **Open in… → Notepad**. Expected: the Notepad handoff starts for that exact path; Preview reports only that the handoff started. No default-app dialog or association change appears.
-3. Open `pixel.png` and choose **Open in… → Media**. Expected: Media receives that exact image. Playback, codecs, and window behavior are Media acceptance items, not Preview test evidence.
-4. Choose **Open in… → Sketch** without installing Sketch. Expected: a clear missing-`sketch\launch.exe` error and no fallback to Photos, Paint, a browser, or another default app.
+2. Open the disposable `note.md` in Preview and choose **Open in → Notepad**. Expected: the Notepad handoff starts for that exact path; Preview says “Opening in Notepad”, which only means that the handoff started. No default-app dialog or association change appears.
+3. Open `pixel.png` and choose **Open in → Media**. Expected: Media receives that exact image. Playback, codecs, and window behavior are Media acceptance items, not Preview test evidence.
+4. Choose **Open in → Sketch** without installing Sketch. Expected: a clear missing-`sketch\launch.exe` error and no fallback to Photos, Paint, a browser, or another default app.
 5. If you separately have an owner-approved Sketch app that accepts a file argument, its installation and testing are a separate prerequisite. Do not rename an arbitrary executable to make the test pass. Otherwise mark Sketch handoff **blocked: app not present on `vibe/main`**.
 6. Change a fixture after Preview loads it but before clicking Open in. Expected: the identity check rejects the stale handoff and nothing opens.
 7. Compare default-app settings and fixture hashes afterward. Expected: no default change and no Preview-initiated file modification. Remember that Notepad/Media/Sketch themselves run outside the worker sandbox and may modify files.

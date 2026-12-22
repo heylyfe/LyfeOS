@@ -59,6 +59,7 @@ fn unknown_theme_is_dark() {
 fn metrics_come_from_tokens_and_sit_on_the_4px_grid() {
     let m = Metrics::standard();
     assert_eq!((m.window_padding, m.gap, m.control_height), (16, 8, 32));
+    assert_eq!((m.radius, m.radius_large), (12, 20));
     for v in [
         m.window_padding,
         m.gap,
@@ -497,4 +498,54 @@ fn saved_theme_follows_windows_unless_a_theme_was_chosen() {
     assert_eq!(saved_theme(&file("system")), None);
     assert_eq!(saved_theme("{}"), None);
     assert_eq!(saved_theme("not json"), None);
+}
+
+#[test]
+fn ascii_art_fits_its_space_or_stays_out() {
+    use design_tokens::ui::art::{art_colors, CAT, ENVELOPE, PICTURE, RECORD};
+    for art in [ENVELOPE, PICTURE, RECORD, CAT] {
+        let rest = art.layers(None);
+        assert_eq!(art.layers(Some(art.steps() - 1)), rest);
+        assert_eq!(art.layers(Some(art.steps())), art.layers(Some(0)));
+        for step in 0..art.steps() {
+            let (ink, rose) = art.layers(Some(step));
+            assert!(ink.is_ascii() && rose.is_ascii());
+            assert_eq!(ink.lines().count() as i32, art.size().1);
+            assert_eq!(rose.lines().count() as i32, art.size().1);
+            for (ink, rose) in ink.lines().zip(rose.lines()) {
+                let both = |(a, b)| a != b' ' && b != b' ';
+                assert!(!ink.bytes().zip(rose.bytes()).any(both));
+            }
+        }
+        for dpi in [96, 120, 144, 192] {
+            for (right, bottom) in [(5000, 5000), (400, 300), (900, 260), (60, 400), (400, 20)] {
+                let area = Rect {
+                    left: 7,
+                    top: 9,
+                    right,
+                    bottom,
+                };
+                if let Some(at) = art.layout(area, dpi) {
+                    assert!(at.rect.left >= area.left && at.rect.right <= area.right);
+                    assert!(at.rect.top >= area.top && at.rect.bottom <= area.bottom);
+                }
+            }
+            let tiny = Rect {
+                left: 0,
+                top: 0,
+                right: 60,
+                bottom: 400,
+            };
+            assert_eq!(art.layout(tiny, dpi), None);
+        }
+    }
+    for name in design_tokens::ui::THEME_NAMES {
+        let theme = UiTheme::named(name);
+        let (ink, rose) = art_colors(theme);
+        for behind in [theme.background, theme.surface] {
+            assert!(ink.contrast_ratio(&behind) >= 3.0, "{name}");
+            // The brand rose is 2.98 on paper. Fine for decoration, not for words.
+            assert!(rose.contrast_ratio(&behind) >= 2.9, "{name}");
+        }
+    }
 }

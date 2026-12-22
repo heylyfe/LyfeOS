@@ -289,3 +289,18 @@ fn file_preview_rejects_symlinks() {
         Err(PreviewError::InvalidData(_))
     ));
 }
+
+#[test]
+fn markdown_lists_keep_their_marks() {
+    let source = "- one\n- two\n    1. a\n    2. b\n\n3. loose\n\n4. list\n";
+    let options = PreviewOptions::default();
+    let preview = preview_bytes(PreviewKind::Markdown, source.as_bytes(), &options).unwrap();
+    let Preview::Markdown(markdown) = preview else {
+        panic!("wrong preview kind");
+    };
+    let lines: Vec<_> = markdown.text.lines().collect();
+    assert_eq!(
+        lines,
+        ["• one", "• two", "    1. a", "    2. b", "3. loose", "4. list"]
+    );
+}
