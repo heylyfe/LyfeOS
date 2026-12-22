@@ -5,6 +5,7 @@ pub mod calendar;
 pub mod calendar_grid;
 pub mod clock;
 pub mod ics;
+pub mod note_windows;
 pub mod notes;
 pub mod programmer;
 pub mod quick;

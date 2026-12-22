@@ -1,6 +1,7 @@
 use crate::storage::{atomic_create, atomic_write};
 use design_tokens::ui::UiTheme;
 use design_tokens::{Rgb, TokenSet};
+use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::fs;
 use std::io;
@@ -8,7 +9,7 @@ use std::path::{Component, Path, PathBuf};
 
 pub const MAX_NOTE_BYTES: usize = 1024 * 1024;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NoteColor {
     #[default]
     Theme,
