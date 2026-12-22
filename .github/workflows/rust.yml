@@ -140,6 +140,8 @@ jobs:
               {"name": "Resource Engine JARVIS adapter", "path": "apps/resource-engine-jarvis"},
               {"name": "Settings", "path": "apps/settings"},
               {"name": "Automation", "features": "test-workers,network-trigger", "path": "apps/automation"},
+              {"name": "Automation macros", "path": "apps/automation/macros"},
+              {"name": "Automation window", "path": "apps/automation/app"},
               {"name": "Updater", "path": "apps/updater"},
               {"name": "Updater swap backend", "path": "apps/updater/swap"},
               {"name": "Clipboard config", "path": "crates/clipboard-config"},

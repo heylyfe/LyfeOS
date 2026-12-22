@@ -179,5 +179,6 @@ x86_64-pc-windows-gnu` passed on Linux.
 | Preview | egui, own copy of the tokens JSON | Unchanged |
 | Terminal | C++, scheme synced to tokens by test | Unchanged |
 | Archive | CLI only | Shared tool window (`win32::panel`) |
+| Automation | No window | Cards, line icons, own list rows and a small always-on-top stop box, in light, dark and high contrast; opened in Wine (2026-12-22) |
 | Setup, Workspaces, Sandbox, Recovery, Network, Audio | No window yet (CLI or library) | Follow this page when a UI is added |
 | Explorer, Search, Storage | Owner-built | Not touched |

@@ -68,7 +68,7 @@ Manual `:remember`, `:forget`, `:normal`, `:gaming`, `:pressure` and `:standby` 
 
 Core currently registers no production settings- or network-changing tool. Those action classes are enforced for any registered tool and tested with local scripted doubles; this is not a claim of operational Settings or network integration.
 
-`:actions`, or the natural-language command `what did you just do`, lists up to the last 20 action outcomes in plain language, newest first. Entries carry an app label such as `[Notepad]`, `[Daily]`, `[Search]`, `[Monitor]`, `[Explorer]`, `[Settings]`, `[Network]`, `[Echo]` or `[JARVIS]`; unknown custom tools are marked `[Unspecified]` rather than guessed. The view uses the bounded local audit history and excludes raw queries, tool arguments, memory text, ordinary turns and pending-request noise. It is a recent-activity view, not a rollback log or a complete security audit.
+`:actions`, or the natural-language command `what did you just do`, lists up to the last 20 action outcomes in plain language, newest first. Entries carry an app label such as `[Notepad]`, `[Daily]`, `[Search]`, `[Monitor]`, `[Explorer]`, `[Settings]`, `[Network]`, `[Echo]`, `[Automation]` or `[JARVIS]`; unknown custom tools are marked `[Unspecified]` rather than guessed. The view uses the bounded local audit history and excludes raw queries, tool arguments, memory text, ordinary turns and pending-request noise. It is a recent-activity view, not a rollback log or a complete security audit.
 
 ## Local vault search, memory and morning brief
 
@@ -89,6 +89,10 @@ The scanner and memory reads mirror Vault MCP's guards: hidden entries and symli
 The CLI reads version-2 `vault_mcp.exclude` from the per-user LyfeOS `Settings/config.json` without migrating or writing it. `--vault-settings /absolute/config.json` selects a different existing file; unsupported versions or malformed exclude values fail closed. The scanner uses local `std::fs`, not Notepad's cache-writing `Vault::open`, and creates no index/cache or network connection. Full Access settings/action journals should be outside the vault when proving read-only operations byte-for-byte.
 
 Persistent action-journal summaries for these tools omit raw facts, topics, excerpts and calendar details, while the requested answer remains visible in the turn. See the **UNRUN** [vault-memory owner-PC steps](../../docs/jarvis/VAULT-MEMORY-OWNER-TEST.md) and the earlier [read-only owner steps](../../docs/jarvis/VAULT-OWNER-TEST.md); nothing ran on Windows.
+
+## Automation macros
+
+`play macro <name>` (also `run`, `start`, `joue la macro`) plays a macro that the user recorded in Automation. JARVIS reads the names in `%APPDATA%\LyfeOS\Automation\macros`, says how many clicks and keys the macro has, and asks every time, in Full Access too. After a yes it starts `%LOCALAPPDATA%\Programs\LyfeOS\automation\launch.exe --play NAME`; Automation shows the stop button and does the playing. JARVIS sends no input itself, cannot record or change a macro, and reports the outcome as unverified. Linux-tested with a recording port; never run on Windows.
 
 ## Echo screen handoff
 

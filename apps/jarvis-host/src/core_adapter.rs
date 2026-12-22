@@ -4,6 +4,7 @@ use crate::desktop_agent::{
 };
 use crate::notes::{parse_note_command, NoteVault};
 use jarvis_core::adapters::LauncherPort;
+use jarvis_core::macros::LocalMacros;
 use jarvis_core::tools::ToolAdapters;
 use jarvis_core::voice::TranscriptionResult;
 use jarvis_core::{
@@ -56,10 +57,13 @@ impl HostCoreAdapter {
         for app in apps.iter() {
             policy.allow_root(app.path().to_path_buf());
         }
-        let adapters = ToolAdapters {
+        let mut adapters = ToolAdapters {
             launcher,
             ..ToolAdapters::default()
         };
+        if let Some(macros) = LocalMacros::for_user() {
+            adapters.macros = Arc::new(macros);
+        }
         let core = JarvisCore::builder()
             .with_policy(policy)
             .with_adapters(adapters)
@@ -341,9 +345,19 @@ impl CoreAdapter for HostCoreAdapter {
                     };
                     result.map_err(map_core_error)?
                 }
-                None => core
-                    .handle_transcription(&result, &self.cancel)
-                    .map_err(map_core_error)?,
+                None => match core.handle_transcription(&result, &self.cancel) {
+                    // Such as a macro name that was misheard: say it, keep listening.
+                    Err(CoreError::ToolFailed(reason) | CoreError::ToolUnavailable(reason)) => {
+                        return Ok(speech_response_directive(
+                            reason,
+                            language,
+                            fallback_language,
+                            transcription.segment_id,
+                            &self.next_request_id,
+                        ));
+                    }
+                    turn => turn.map_err(map_core_error)?,
+                },
             }
         };
         cancel.check()?;

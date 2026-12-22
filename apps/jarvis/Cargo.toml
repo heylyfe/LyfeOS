@@ -22,6 +22,7 @@ name = "jarvis-inference-bench"
 path = "src/bin/jarvis-inference-bench.rs"
 
 [dependencies]
+automation-macros = { path = "../automation/macros" }
 daily-core = { path = "../daily-core" }
 regex = "1.11"
 serde = { version = "1.0", features = ["derive"] }

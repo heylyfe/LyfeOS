@@ -11,6 +11,7 @@ Undeclared license metadata is not a grant of redistribution rights. Paths are r
 | Package | Version | Declared license | Scope | Path |
 |---|---:|---|---|---|
 | `clipboard-config` | 0.1.0 | MIT | normal graph Linux/Windows | `crates/clipboard-config` |
+| `automation-macros` | 0.1.0 | MIT OR Apache-2.0 | normal graph Linux/Windows | `apps/automation/macros` |
 | `daily-core` | 0.1.0 | Undeclared | normal graph Linux/Windows | `apps/daily-core` |
 | `design-tokens` | 0.1.0 | Undeclared | normal graph Linux/Windows | `crates/design-tokens` |
 | `jarvis-core` | 0.1.0 | Undeclared | normal graph Linux/Windows | `apps/jarvis` |
