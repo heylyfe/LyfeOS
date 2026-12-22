@@ -218,6 +218,15 @@ impl Canvas {
         palette("ink")
     }
 
+    /// An app's or file's own icon, as large as `rect`.
+    pub fn icon(&mut self, icon: ui::HICON, rect: RECT) {
+        let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+        unsafe {
+            let (left, top, how) = (rect.left, rect.top, ui::DI_NORMAL);
+            ui::DrawIconEx(self.hdc, left, top, icon, width, height, 0, null_mut(), how);
+        }
+    }
+
     /// A round badge, 36 px across.
     pub fn badge(&mut self, center: (i32, i32), color: &str, mark: &Mark, font: gdi::HFONT) {
         let half = self.px(18);

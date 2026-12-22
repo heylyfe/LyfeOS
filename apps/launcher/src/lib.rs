@@ -7,7 +7,8 @@ pub mod desktop;
 #[cfg(all(windows, feature = "search-adapter"))]
 pub mod desktop_win32;
 pub mod fuzzy;
-pub mod icon;
+#[cfg(all(windows, feature = "search-adapter"))]
+mod look;
 pub mod model;
 pub mod recent;
 pub mod search;
