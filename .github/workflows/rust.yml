@@ -154,6 +154,7 @@ jobs:
               {"name": "Setup", "path": "apps/setup"},
               {"name": "Launcher", "compile_only": true, "path": "apps/launcher"},
               {"name": "Setup launcher", "path": "apps/setup/launcher"},
+              {"name": "Settings window", "path": "apps/settings/app"},
               {"name": "Setup command", "path": "apps/setup/cli"},
               {"name": "Setup pack builder", "path": "apps/setup/pack"}
             ]

@@ -131,7 +131,7 @@ Records are immutable; undo appends a new record instead of rewriting history. `
 
 `reset_to_default` applies the schema default through the same sequence as a set, with one difference: it does not require the current stored value to pass validation, so a corrupted value can be repaired. Protected, unsupported, registry and mismatched settings are still refused before any backend access, and privileged settings still need consent. The reset is recorded as a `Set` record whose previous value may be invalid. Undo of such a record is refused by validation, so an invalid value is never restored; undo of a reset from a valid value works normally. Resetting a value that is already the default is a no-op with no write and no history.
 
-Undo is deliberately LIFO so reverting an older value cannot overwrite a newer unrelated change unnoticed. Redo, history deletion, and silent log compaction are not supported. If a schema has been removed or changed so the old value is no longer valid, undo fails closed.
+`undo` reverts one chosen change. It is refused while a newer change of the same setting stands, so reverting an older value cannot overwrite a newer one unnoticed. `record_outside_changes` adds values that another app saved without this history, such as Control Centre's theme, so they can be undone too. Redo, history deletion, and silent log compaction are not supported. If a schema has been removed or changed so the old value is no longer valid, undo fails closed.
 
 `ChangeRecord` implements `Display`; its description includes the operation, key, previous value, actual value, and requested value. `ApplyReport` separately exposes the actual result and persistence state for immediate presentation.
 
