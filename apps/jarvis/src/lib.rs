@@ -12,6 +12,7 @@ pub mod full_access;
 pub mod input;
 pub mod llama_server;
 pub mod memory;
+pub mod macros;
 mod memory_tools;
 pub mod model;
 pub mod resource;

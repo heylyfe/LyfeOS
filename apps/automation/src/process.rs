@@ -60,6 +60,12 @@ impl WorkerLauncher for ProcessWorkerLauncher {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
+        // The worker is a console program; without this a window would flash up.
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        }
         let mut child = command.spawn().map_err(|error| {
             ActionError::new(format!(
                 "Could not start worker {}: {error}",

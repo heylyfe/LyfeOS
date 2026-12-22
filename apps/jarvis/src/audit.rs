@@ -137,6 +137,9 @@ impl AuditLog {
                             (Some("screen_task"), AuditOutcome::Unverified) => Some(format!(
                                 "[{app}] handed to Echo; screen outcome unverified."
                             )),
+                            (Some("play_macro"), AuditOutcome::Unverified) => Some(format!(
+                                "[{app}] handed a macro to Automation; what it did is unverified."
+                            )),
                             (Some("vault_remember"), AuditOutcome::Success) => {
                                 Some(format!("[{app}] remembered in vault Inbox."))
                             }
@@ -204,6 +207,7 @@ pub(crate) fn app_for_tool(tool: &str) -> &'static str {
         "settings_change" => "Settings",
         "network_change" => "Network",
         "screen_task" | "start_echo" => "Echo",
+        "play_macro" => "Automation",
         _ => "Unspecified",
     }
 }

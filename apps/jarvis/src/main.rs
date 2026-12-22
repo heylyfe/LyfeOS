@@ -6,6 +6,7 @@ use std::{
     sync::Arc,
 };
 
+use jarvis_core::macros::LocalMacros;
 use jarvis_core::tools::ToolAdapters;
 use jarvis_core::{
     adapters::{
@@ -158,6 +159,9 @@ fn run() -> std::result::Result<(), Box<dyn Error>> {
     }
     if let Some(echo) = EchoControl::from_environment(options.echo_executable.clone())? {
         adapters = adapters.with_echo(Arc::new(echo));
+    }
+    if let Some(macros) = LocalMacros::for_user().filter(|_| !options.demo) {
+        adapters = adapters.with_macros(Arc::new(macros));
     }
     let mut builder = JarvisCore::builder()
         .with_policy(policy)
