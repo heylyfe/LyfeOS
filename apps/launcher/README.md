@@ -16,7 +16,7 @@ Optional, per-user, search-first launcher for Windows 11. It sits on top of the 
 - JARVIS write/launch permissions and allowed roots default to off/empty. No model provider, voice/live mode, persistent memory, or Full Access is enabled.
 - Enter opens the selection, Esc hides and restores the previous window, Tab switches between search and results, and Ctrl+Q or Alt+F4 exits and unregisters the hotkey.
 - Recent items are bounded, local, and record only successful ordinary path activations. Quick-action prompts, note text, timer labels, and JARVIS turns are never added to recents. `launcher.exe --clear-recents` clears them.
-- No autostart, service, Launcher registry write, cloud fallback, telemetry, Python, background index, shell replacement, or binary assets. Icons are generated from original geometric designs.
+- No autostart, service, Launcher registry write, cloud fallback, telemetry, Python, background index, shell replacement, or binary assets. LyfeOS apps show their own logos; other apps and files show the icon that Windows has for them. The window is one large search line, today's events and apps as tiles, results as rows, and the keys at the bottom.
 
 The headless core is generic over `SearchProvider`, `ActionBackend`, and the optional `TodayProvider` trait. Shared calculator/clock/note/calendar logic comes from `daily-core`; the default `daily-adapter` feature gates only today results, not the quick actions. Setup's public `setup_launcher::resolve` validates active releases while activation keeps each stable per-app `launch.exe` path. Explorer, Search, and Storage are not edited.
 

@@ -64,6 +64,7 @@ apps/launcher/src/
   search.rs    SearchProvider trait and Windows SearchServiceAdapter
   system.rs    lazy Windows daily-core/JARVIS adapters and Clock/legacy-Daily timer guard
   icon.rs      which app logo each item shows
+  look.rs      how tiles, rows, the answer and the empty window are drawn
   win32.rs     hotkey, window, controls, focus, DPI, image lists, ShellExecuteW
   main.rs      thin executable entry point
 ```
@@ -87,7 +88,7 @@ The adapter converts only Search `App`, `File`, and `Folder` hits with `Action::
 
 `ActionBackend` is the equivalent boundary for timer, note, and JARVIS operations. `CoreActions<B>` joins a real `daily_core::Daily<B>` and `JarvisCore`; tests use Notifications' `FakeBackend` and JARVIS mock tool adapters. Windows `SystemActions` constructs the shared core and JARVIS lazily and independently, so a toast/AUMID or JARVIS initialization failure does not break ordinary search. Initialization errors are cached until Launcher restarts.
 
-The overlay uses a standard Win32 edit control and list-view control. The list view switches between icon mode for the empty-query grid and report mode for typed/action results. This keeps arrows, selection, keyboard activation, and platform accessibility in the native control instead of implementing a custom inaccessible canvas.
+The overlay uses a standard Win32 edit control and list-view control. The list view switches between icon mode for the empty-query grid and report mode for typed/action results. This keeps arrows, selection, keyboard activation, and platform accessibility in the native control instead of implementing a custom inaccessible canvas. `look.rs` only paints the native items (custom draw). A calculator answer is one tall row.
 
 ## Setup app discovery and path activation
 

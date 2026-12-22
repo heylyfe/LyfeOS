@@ -29,7 +29,8 @@ const CLASS_NAME: &str = "LyfeOS.Launcher.Window";
 const SEARCH: i32 = 64;
 const HINTS: i32 = 44;
 const EDGE: i32 = 12;
-const TILE: (i32, i32) = (114, 104);
+const TILE: i32 = 104;
+const COLUMNS: i32 = 6;
 const ROW: i32 = 48;
 const ANSWER: i32 = 140;
 const CUE: &str = "Search apps, windows and files, or type “mute Discord”";
@@ -441,11 +442,7 @@ impl App {
                 0,
                 (controls::LVS_EX_FULLROWSELECT | controls::LVS_EX_DOUBLEBUFFER) as isize,
             );
-            if mode == ViewMode::Grid {
-                let (width, height) = (self.px(TILE.0), self.px(TILE.1));
-                let spacing = (height << 16 | width) as isize;
-                ui::SendMessageW(self.list, controls::LVM_SETICONSPACING, 0, spacing);
-            } else {
+            if mode != ViewMode::Grid {
                 // Readers get the second column too.
                 self.insert_column(0, "Name");
                 self.insert_column(1, "Type and location");
@@ -837,6 +834,17 @@ impl App {
         Metrics::scale(value, self.dpi)
     }
 
+    /// Six tiles share what the scroll bar leaves.
+    fn tile(&self) -> (i32, i32) {
+        let mut client = foundation::RECT::default();
+        unsafe {
+            ui::GetClientRect(self.hwnd, &mut client);
+            let bar = hidpi::GetSystemMetricsForDpi(ui::SM_CXVSCROLL, self.dpi);
+            let width = (client.right - 2 * self.px(EDGE) - bar) / COLUMNS;
+            (width, self.px(TILE))
+        }
+    }
+
     /// The lines below the search and above the key hints.
     fn lines(&self) -> (i32, i32) {
         let mut client = foundation::RECT::default();
@@ -859,8 +867,18 @@ impl App {
                 let edge = self.px(EDGE);
                 let width = (client.right - 2 * edge).max(1);
                 let (top, bottom) = (top + self.px(9), bottom - self.px(8));
+                if self.mode == Some(ViewMode::Grid) {
+                    let (wide, tall) = self.tile();
+                    let spacing = (tall << 16 | wide) as isize;
+                    ui::SendMessageW(self.list, controls::LVM_SETICONSPACING, 0, spacing);
+                }
                 ui::MoveWindow(self.list, edge, top, width, (bottom - top).max(1), 1);
-                let row = width - hidpi::GetSystemMetricsForDpi(ui::SM_CXVSCROLL, self.dpi);
+                let bar = if self.mode == Some(ViewMode::Answer) {
+                    0
+                } else {
+                    hidpi::GetSystemMetricsForDpi(ui::SM_CXVSCROLL, self.dpi)
+                };
+                let row = width - bar;
                 for (column, width) in [(0, row - 1), (1, 1)] {
                     let how = controls::LVM_SETCOLUMNWIDTH;
                     ui::SendMessageW(self.list, how, column, width as isize);
@@ -968,10 +986,10 @@ impl App {
             return controls::CDRF_SKIPDEFAULT;
         }
         if grid {
-            let middle = (place.left + place.right) / 2;
-            place.left = middle - self.px(TILE.0) / 2;
-            place.right = place.left + self.px(TILE.0);
-            place.bottom = place.top + self.px(TILE.1);
+            let ((wide, tall), middle) = (self.tile(), (place.left + place.right) / 2);
+            place.left = middle - wide / 2;
+            place.right = place.left + wide;
+            place.bottom = place.top + tall;
         }
         let (width, height) = (place.right - place.left, place.bottom - place.top);
         let theme = self.brushes.theme();

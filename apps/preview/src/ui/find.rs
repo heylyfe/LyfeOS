@@ -78,10 +78,28 @@ impl Find {
         &mut self,
         ui: &mut egui::Ui,
         job: LayoutJob,
-        (page, block): (usize, usize),
+        place: (usize, usize),
         colors: ThemeColors,
     ) {
-        let (job, current) = self.mark(job, page, block, colors);
+        self.show_part(ui, job, place, 0, colors);
+    }
+
+    /// Where in this block the view still has to scroll to.
+    pub fn target(&self, (page, block): (usize, usize)) -> Option<usize> {
+        let one = self.matches.get(self.current).filter(|_| self.scroll)?;
+        (one.page == page && one.block == block).then_some(one.range.start)
+    }
+
+    /// Shows a piece of a block's text that starts at byte `offset`.
+    pub fn show_part(
+        &mut self,
+        ui: &mut egui::Ui,
+        job: LayoutJob,
+        place: (usize, usize),
+        offset: usize,
+        colors: ThemeColors,
+    ) {
+        let (job, current) = self.mark(job, place, offset, colors);
         let galley = ui.painter().layout_job(job);
         let cursor = current.filter(|_| self.scroll).map(|start| {
             let character = galley.text()[..start].chars().count();
@@ -99,8 +117,8 @@ impl Find {
     fn mark(
         &self,
         mut job: LayoutJob,
-        page: usize,
-        block: usize,
+        (page, block): (usize, usize),
+        offset: usize,
         colors: ThemeColors,
     ) -> (LayoutJob, Option<usize>) {
         let mut current = None;
@@ -108,21 +126,22 @@ impl Find {
             .matches
             .iter()
             .enumerate()
-            .filter(|(_, one)| one.page == page && one.block == block)
+            .filter(|(_, one)| one.page == page && one.block == block && one.range.start >= offset)
+            .map(|(index, one)| (index, one.range.start - offset..one.range.end - offset))
             .peekable();
         for section in std::mem::take(&mut job.sections) {
             let (mut at, end) = (section.byte_range.start.0, section.byte_range.end.0);
             while at < end {
-                while matches.next_if(|(_, one)| one.range.end <= at).is_some() {}
+                while matches.next_if(|(_, one)| one.end <= at).is_some() {}
                 let mut part = section.clone();
                 let mut until = end;
                 if let Some((index, one)) = matches.peek() {
-                    if one.range.start > at {
-                        until = end.min(one.range.start);
+                    if one.start > at {
+                        until = end.min(one.start);
                     } else {
-                        until = end.min(one.range.end);
+                        until = end.min(one.end);
                         (part.format.background, part.format.color) = if *index == self.current {
-                            current = Some(one.range.start);
+                            current = Some(one.start);
                             (colors.accent, colors.accent_text)
                         } else {
                             (colors.border, colors.text)
