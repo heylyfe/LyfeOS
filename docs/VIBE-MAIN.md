@@ -3,7 +3,7 @@
 `vibe/main` is `main` plus all the draft PRs and feature branches from the vibe work, combined with normal merge commits so that everything builds and tests together. Created 2026-12-20 at Marie's request.
 
 - `main` is untouched. Nothing was pushed to, merged into or changed on `main`.
-- The original PRs (#9, #13 to #131, except #76) are still open drafts, unchanged. `vibe/main` only reads their branches.
+- The original PRs (#9, #13 to #131, except #76; #132 arrived after this pass) are still open drafts, unchanged. `vibe/main` only reads their branches.
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
@@ -13,7 +13,7 @@
 |---|---|---|---|
 | #131 | Network: one-click "Why is it slow?" window | `ec80de4` | Yes (twenty-eighth pass). Sends nothing until the button is pressed. |
 | #130 | Dictation: offline push-to-talk | `2b909e0` | Yes (twenty-eighth pass). Prototype: started from the command line with local model files; not in the pack or Setup. |
-| #129 | Preview: find and copy text in PDFs | `70e73a7` | Yes (twenty-eighth pass; one test conflict with #127, both kept) |
+| #129 | Preview: find and copy text in PDFs | `0b4f121` | Yes (twenty-eighth pass; one test conflict with #127, both kept) |
 | #128 | Screenshot: pin, step markers, colour picker | `3f97cc8` | Yes (twenty-eighth pass; Helper regression fixed on vibe/main) |
 | #127 | 13 app ideas and bug hunt fixes | `25ae889` | Yes (merged by its own thread) |
 | #126 | Control Centre: new layout | `ff67525` | Yes (merged by its own thread) |
@@ -278,7 +278,7 @@ Twenty-eighth pass (2026-12-22, no CI): #128 (`3f97cc8`), #131 (`ec80de4`), #130
 - **Dictation:** the new Clipboard and Screenshot hotkeys are reserved. The README no longer says that unknown fields are refused: UI Automation reports "not a password" by default.
 - Nine `Cargo.lock` files left stale by #127 were refreshed without version changes; `build-pack.ps1` uses `--locked` and would have stopped.
 
-Local checks: 42 changed or dependent crates, only the known failures. Preview 77 default and 102 UI tests, Screenshot 65, Network 70, Dictation 15. The 21 packed apps, Setup, its launcher and Dictation link for `x86_64-pc-windows-gnu`. Tried in Wine: the colour picker, pin, step markers, Screenshot with Helper open, and the Network, Notes, Clock, Calculator and Calendar windows. Nothing ran on Windows. **Known problem, not fixed:** Preview is expected to refuse every file on a normal Windows account, see `docs/preview/WINDOWS_SANDBOX.md`. Only #76 stays out.
+Local checks: 42 changed or dependent crates, only the known failures. Preview 77 default and 102 UI tests, Screenshot 65, Network 70, Dictation 15. The 21 packed apps, Setup, its launcher and Dictation link for `x86_64-pc-windows-gnu`. Tried in Wine: the colour picker, pin, step markers, Screenshot with Helper open, and the Network, Notes, Clock, Calculator and Calendar windows. Nothing ran on Windows. **Known problem, not fixed:** Preview is expected to refuse every file on a normal Windows account, see `docs/preview/WINDOWS_SANDBOX.md`. #129's later head `0b4f121` only merges `vibe/main` and changed no files here. #76 stays out, and #132 (Browser setup) arrived after the checks and has not been reviewed.
 
 Twenty-seventh pass (2026-12-21, no CI): #125 (`38ece24`) merged without conflicts; it contains #124. New crates `apps/helper` and `apps/control-centre` (52 in rust.yml). Checked in the code: `helper.record_clipboard` defaults to off, falls back to off when settings cannot be read, is read again before every recorded copy, and is only turned on after a Yes/No question that defaults to No; Helper never reads the clipboard itself. Notepad asks before replacing a file another program changed and keeps unsaved text on close. Two direct fixes: Clipboard now also honours a zero in `CanIncludeInClipboardHistory` (documented by Microsoft next to `ExcludeClipboardContentFromMonitorProcessing`, the only marker it honoured before), because recording can now run in the background; and rustfmt in Network. Local checks: 34 changed or dependent crates, only the known failures. Notepad 181 tests, daily-core 74, Clipboard 58, Helper 3, Control Centre 3, Settings 39, Setup 39. The 15 packed apps, Setup and its launcher link for `x86_64-pc-windows-gnu`. Nothing ran on Windows. Only #76 stays out.
 
