@@ -2,7 +2,7 @@
 
 Start here. Read this page first, then open only the linked pages your task needs. Conventions are in [SCHEMA.md](SCHEMA.md).
 
-Seeded at commit `d763fa2` on `main`. Tags: `[verified]` checked against repo files, `[owner]` stated by the owner, `[assumption]` unchecked, `[open]` unresolved.
+Seeded at commit `d763fa2` on `main`. Corrected through commit `61c5973` on `feat/llm-wiki`. Tags: `[verified]` checked against repo files, `[owner]` stated by the owner, `[assumption]` unchecked, `[open]` unresolved.
 
 ## Pages
 
