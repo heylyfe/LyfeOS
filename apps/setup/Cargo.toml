@@ -9,6 +9,7 @@ description = "Modular per-user install, uninstall and reversible shell integrat
 readme = "README.md"
 
 [dependencies]
+design-tokens = { path = "../../crates/design-tokens" }
 ed25519-dalek = "2.2"
 hex = "0.4"
 serde = { version = "1.0", features = ["derive"] }

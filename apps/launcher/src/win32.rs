@@ -2,15 +2,15 @@
 
 use crate::config::Hotkey;
 use crate::desktop_win32::WindowsDesktop;
-use crate::icon::icon;
 use crate::system::SystemActions;
 use crate::{Activation, Config, Item, ItemKind, Launcher, RecentStore, SearchServiceAdapter};
-use design_tokens::ui::{art, fonts, win32 as shared, Metrics, Rect, UiTheme};
+use design_tokens::ui::win32::{app_icon, window_icons};
+use design_tokens::ui::{art, fonts, win32 as shared, IconKind, Metrics, Rect, UiTheme};
 use design_tokens::Rgb;
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::path::PathBuf;
-use std::ptr::{copy_nonoverlapping, null, null_mut};
+use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation as foundation;
 use windows_sys::Win32::Graphics::Gdi as gdi;
 use windows_sys::Win32::System::LibraryLoader as loader;
@@ -25,22 +25,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging as ui;
 const HOTKEY_ID: i32 = 1;
 const WM_SHOW: u32 = ui::WM_APP + 1;
 const CLASS_NAME: &str = "LyfeOS.Launcher.Window";
-const KINDS: [ItemKind; 14] = [
-    ItemKind::WindowsApp,
-    ItemKind::LyfeOsApp,
-    ItemKind::File,
-    ItemKind::Folder,
-    ItemKind::Workspace,
-    ItemKind::Jarvis,
-    ItemKind::Calculator,
-    ItemKind::Timer,
-    ItemKind::Note,
-    ItemKind::Screenshot,
-    ItemKind::CalendarEvent,
-    ItemKind::Alarm,
-    ItemKind::Window,
-    ItemKind::Sound,
-];
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
@@ -241,7 +225,10 @@ fn run_inner(args: impl Iterator<Item = String>) -> Result<std::process::ExitCod
         }
         let instance = loader::GetModuleHandleW(null());
         let class = wide(CLASS_NAME);
+        let (icon, small_icon) = window_icons(IconKind::Launcher);
         let window_class = ui::WNDCLASSEXW {
+            hIcon: icon,
+            hIconSm: small_icon,
             cbSize: size_of::<ui::WNDCLASSEXW>() as u32,
             style: ui::CS_HREDRAW | ui::CS_VREDRAW,
             lpfnWndProc: Some(wndproc),
@@ -581,7 +568,7 @@ impl App {
                     mask: controls::LVIF_TEXT | controls::LVIF_IMAGE | controls::LVIF_PARAM,
                     iItem: index as i32,
                     pszText: title.as_ptr() as *mut u16,
-                    iImage: kind_index(item.kind),
+                    iImage: logo_index(item.logo()),
                     lParam: index as isize + 1,
                     ..zeroed()
                 };
@@ -1120,56 +1107,37 @@ fn create_fonts(dpi: u32) -> (gdi::HFONT, gdi::HFONT) {
 
 fn create_image_list(size: i32) -> Result<isize, String> {
     unsafe {
-        let list =
-            controls::ImageList_Create(size, size, controls::ILC_COLOR32, KINDS.len() as i32, 1);
+        let list = controls::ImageList_Create(
+            size,
+            size,
+            controls::ILC_COLOR32,
+            IconKind::ALL.len() as i32,
+            1,
+        );
         if list == 0 {
             return Err(format!(
                 "could not create the icon image list: {}",
                 std::io::Error::last_os_error()
             ));
         }
-        for kind in KINDS {
-            let bitmap = icon(kind, size as u32);
-            let dc = gdi::GetDC(null_mut());
-            let mut info: gdi::BITMAPINFO = zeroed();
-            info.bmiHeader = gdi::BITMAPINFOHEADER {
-                biSize: size_of::<gdi::BITMAPINFOHEADER>() as u32,
-                biWidth: size,
-                biHeight: -size,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: gdi::BI_RGB,
-                biSizeImage: bitmap.pixels.len() as u32,
-                ..zeroed()
-            };
-            let mut bits: *mut c_void = null_mut();
-            let handle =
-                gdi::CreateDIBSection(dc, &info, gdi::DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-            if handle.is_null() || bits.is_null() {
-                gdi::ReleaseDC(null_mut(), dc);
-                controls::ImageList_Destroy(list);
-                return Err(format!(
-                    "could not create an original icon: {}",
-                    std::io::Error::last_os_error()
-                ));
-            }
-            copy_nonoverlapping(bitmap.pixels.as_ptr(), bits as *mut u8, bitmap.pixels.len());
-            let added = controls::ImageList_Add(list, handle, null_mut());
-            gdi::DeleteObject(handle);
-            gdi::ReleaseDC(null_mut(), dc);
+        for logo in IconKind::ALL {
+            let icon = app_icon(logo, size);
+            let added = controls::ImageList_ReplaceIcon(list, -1, icon);
+            ui::DestroyIcon(icon);
             if added < 0 {
                 controls::ImageList_Destroy(list);
-                return Err("could not add an original icon to the image list".to_string());
+                return Err("could not add an app logo to the image list".to_string());
             }
         }
         Ok(list)
     }
 }
 
-fn kind_index(kind: ItemKind) -> i32 {
-    KINDS
+/// Where the logo sits in the image lists.
+fn logo_index(logo: IconKind) -> i32 {
+    IconKind::ALL
         .iter()
-        .position(|candidate| *candidate == kind)
+        .position(|candidate| *candidate == logo)
         .unwrap_or(0) as i32
 }
 

@@ -11,6 +11,7 @@
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
+| #144 | New app logos: one small object per app | `claude/project-thread-j82c5k` | Yes (merged by its own thread, no CI). Tried in Wine only. #137 and #142 add the same `IconKind` names: keep one and drop their drawing code in `win32.rs`. |
 | #135 | Correct the wiki against vibe/main | `bc65f99` | Yes (merged by the wiki thread; text only) |
 | #134 | Development wiki | `3f022d8` | Yes (merged by the wiki thread; text only) |
 | #133 | Mail: every inbox in one window | `735a633` | Yes (twenty-ninth pass; fixes below). Reads and searches only. Never tried with a real mailbox. |

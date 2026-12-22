@@ -6,6 +6,7 @@ use crate::plan::{
     check_action, feature_actions, uninstall_entry, Action, Op, Paths, Plan, Source, Unit,
 };
 use crate::releases::{ReleaseFileInfo, ReleaseInfo, Releases};
+use design_tokens::ui::IconKind;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -13,6 +14,8 @@ use updater_core::MAX_MANIFEST_BYTES;
 
 /// The launcher binary inside the signed `setup` release (apps/setup/launcher).
 pub const LAUNCHER: &str = "bin/launch.exe";
+/// The app logo beside the launcher, used by its Start menu shortcut.
+pub const LOGO_FILE: &str = "logo.ico";
 
 /// One journalled unit on this machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -353,6 +356,13 @@ impl<H: Host, R: Releases> Setup<H, R> {
                     size: config.len() as u64,
                     sha256: sha_hex(config.as_bytes()),
                     source: Source::Text(config),
+                });
+                let logo = IconKind::for_app(&c.id).ico();
+                actions.push(Action::WriteFile {
+                    path: app.join(LOGO_FILE),
+                    source: Source::Logo(c.id.clone()),
+                    size: logo.len() as u64,
+                    sha256: sha_hex(&logo),
                 });
                 Some(app.join("launch.exe"))
             }
@@ -965,6 +975,7 @@ impl<H: Host, R: Releases> Setup<H, R> {
                 let bytes = match source {
                     Source::Bundle(src) => self.host.read(src).map_err(|e| io_err(src, e))?,
                     Source::Text(text) => text.as_bytes().to_vec(),
+                    Source::Logo(id) => IconKind::for_app(id).ico(),
                 };
                 if bytes.len() as u64 != *size || sha_hex(&bytes) != *sha256 {
                     return Err(SetupError::StalePlan(format!(
@@ -1215,7 +1226,7 @@ impl<H: Host, R: Releases> Setup<H, R> {
 pub(crate) fn owned_name(name: &str) -> bool {
     matches!(
         name,
-        "releases" | "staging" | "current.json" | "launch.exe" | "launch.json"
+        "releases" | "staging" | "current.json" | "launch.exe" | "launch.json" | LOGO_FILE
     ) || (name.starts_with(".current-") && name.ends_with(".tmp"))
 }
 

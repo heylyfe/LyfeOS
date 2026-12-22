@@ -482,7 +482,7 @@ pub fn draw_empty_state_with_theme(
 ) -> EmptyStateLayout {
     let metrics = Metrics::standard();
     let layout = empty_state_layout(rect, dpi);
-    let icon_handle = create_icon_for_theme(icon, theme);
+    let icon_handle = app_icon(icon, layout.icon.right - layout.icon.left);
     if !icon_handle.is_null() {
         unsafe {
             ui::DrawIconEx(
@@ -1234,17 +1234,20 @@ pub fn control(
 pub struct AppClass {
     name: Vec<u16>,
     icon: ui::HICON,
+    small_icon: ui::HICON,
 }
 
 impl AppClass {
     pub fn register(name: &str, icon: IconKind, wndproc: ui::WNDPROC) -> Result<Self, String> {
         let name = wide(name);
-        let icon = create_icon(icon);
-        if icon.is_null() {
-            return Err("could not create the original app icon".into());
-        }
         unsafe {
             hidpi::SetProcessDpiAwarenessContext(hidpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let (icon, small_icon) = window_icons(icon);
+            if icon.is_null() || small_icon.is_null() {
+                ui::DestroyIcon(icon);
+                ui::DestroyIcon(small_icon);
+                return Err("could not create the original app icon".into());
+            }
             let class = ui::WNDCLASSEXW {
                 cbSize: size_of::<ui::WNDCLASSEXW>() as u32,
                 style: ui::CS_DBLCLKS,
@@ -1254,15 +1257,20 @@ impl AppClass {
                 hCursor: ui::LoadCursorW(null_mut(), ui::IDC_ARROW),
                 hbrBackground: null_mut(),
                 lpszClassName: name.as_ptr(),
-                hIconSm: icon,
+                hIconSm: small_icon,
                 ..zeroed()
             };
             if ui::RegisterClassExW(&class) == 0 {
                 ui::DestroyIcon(icon);
+                ui::DestroyIcon(small_icon);
                 return Err("could not register the app window class".into());
             }
+            Ok(Self {
+                name,
+                icon,
+                small_icon,
+            })
         }
-        Ok(Self { name, icon })
     }
 
     pub fn create(
@@ -1309,6 +1317,7 @@ impl Drop for AppClass {
         unsafe {
             ui::UnregisterClassW(self.name.as_ptr(), instance());
             ui::DestroyIcon(self.icon);
+            ui::DestroyIcon(self.small_icon);
         }
     }
 }
@@ -1373,163 +1382,31 @@ fn instance() -> foundation::HINSTANCE {
     unsafe { loader::GetModuleHandleW(null()) }
 }
 
-fn create_icon(kind: IconKind) -> ui::HICON {
-    create_icon_for_theme(kind, UiTheme::dark())
-}
-
-fn create_icon_for_theme(kind: IconKind, theme: UiTheme) -> ui::HICON {
-    let mut image = IconImage::new(theme.surface_raised);
-    match kind {
-        IconKind::Calculator => {
-            image.rect(4, 4, 28, 28, theme.accent_fill);
-            image.rect(7, 7, 25, 13, theme.accent_text);
-            for y in [17, 22] {
-                for x in [7, 13, 19, 25] {
-                    image.rect(x - 1, y - 1, x + 2, y + 2, theme.accent_text);
-                }
-            }
-        }
-        IconKind::Clock => {
-            image.rect(3, 3, 29, 29, theme.accent_fill);
-            image.circle(16, 16, 11, theme.accent_text);
-            image.rect(15, 8, 18, 17, theme.accent_fill);
-            image.rect(15, 15, 23, 18, theme.accent_fill);
-        }
-        IconKind::Notes => {
-            image.rect(3, 3, 29, 29, theme.accent);
-            image.rect(7, 5, 25, 27, theme.accent_text);
-            for y in [10, 15, 20] {
-                image.rect(10, y, 22, y + 2, theme.accent);
-            }
-        }
-        IconKind::Calendar => {
-            image.rect(3, 3, 29, 29, theme.accent_fill);
-            image.rect(6, 7, 26, 27, theme.accent_text);
-            image.rect(6, 7, 26, 12, theme.accent);
-            image.rect(10, 4, 12, 10, theme.accent_text);
-            image.rect(20, 4, 22, 10, theme.accent_text);
-            for y in [16, 21] {
-                for x in [10, 16, 22] {
-                    image.rect(x - 1, y - 1, x + 2, y + 2, theme.accent);
-                }
-            }
-        }
-        IconKind::Controls => {
-            image.rect(3, 3, 29, 29, theme.accent_fill);
-            for (y, knob) in [(11, 20), (21, 12)] {
-                image.rect(7, y - 1, 25, y + 1, theme.accent_text);
-                image.circle(knob, y, 4, theme.accent_text);
-                image.circle(knob, y, 2, theme.accent_fill);
-            }
-        }
-        IconKind::Archive => {
-            image.rect(3, 3, 29, 29, theme.accent_fill);
-            image.rect(6, 8, 26, 26, theme.accent_text);
-            for (index, y) in (6..20).step_by(2).enumerate() {
-                let x = if index % 2 == 0 { 14 } else { 16 };
-                image.rect(x, y, x + 2, y + 2, theme.accent);
-            }
-            image.rect(14, 20, 18, 24, theme.accent);
-        }
-        IconKind::Recovery => {
-            image.rect(3, 3, 29, 29, theme.accent_fill);
-            image.rect(12, 5, 26, 21, theme.accent);
-            image.rect(7, 9, 21, 27, theme.accent_text);
-            image.circle(14, 18, 4, theme.accent_fill);
-        }
-        IconKind::Settings => {
-            image.rect(3, 3, 29, 29, theme.accent_fill);
-            for y in [8, 15, 22] {
-                image.rect(7, y, 16, y + 2, theme.accent_text);
-                image.rect(18, y - 1, 26, y + 3, theme.accent_text);
-                image.rect(22, y, 25, y + 2, theme.accent_fill);
-            }
-        }
-        IconKind::Mail => {
-            image.rect(3, 3, 29, 29, theme.accent_fill);
-            image.rect(6, 9, 26, 24, theme.accent_text);
-            for step in 0..10 {
-                for x in [6 + step, 25 - step] {
-                    image.rect(
-                        x,
-                        9 + step * 3 / 4,
-                        x + 1,
-                        11 + step * 3 / 4,
-                        theme.accent_fill,
-                    );
-                }
-            }
-        }
-        IconKind::Packages => {
-            image.rect(3, 3, 29, 29, theme.accent_fill);
-            for (x, y) in [(6, 6), (17, 6), (6, 17), (17, 17)] {
-                image.rect(x, y, x + 9, y + 9, theme.accent_text);
-                image.rect(x + 4, y, x + 5, y + 9, theme.accent);
-            }
-        }
-        IconKind::Browser => {
-            image.rect(3, 3, 29, 29, theme.accent_fill);
-            image.circle(16, 16, 10, theme.accent_text);
-            image.rect(15, 6, 17, 27, theme.accent);
-            image.rect(6, 15, 27, 17, theme.accent);
-            image.circle(16, 16, 3, theme.accent);
-        }
-    }
-    let mask = [0u8; 32 * 4];
+/// The logo of an app as a Windows icon of `size` pixels. The caller owns it.
+pub fn app_icon(kind: IconKind, size: i32) -> ui::HICON {
+    let size = size.clamp(16, 256);
+    let pixels = kind.bgra(size as u32);
+    // One bit per pixel, rows padded to 16 bits. The colours carry the alpha.
+    let mask = vec![0_u8; ((size + 15) / 16 * 2 * size) as usize];
     unsafe {
         ui::CreateIcon(
             instance(),
-            32,
-            32,
+            size,
+            size,
             1,
             32,
             mask.as_ptr(),
-            image.pixels.as_ptr(),
+            pixels.as_ptr(),
         )
     }
 }
 
-struct IconImage {
-    pixels: Vec<u8>,
-}
-
-impl IconImage {
-    fn new(color: Rgb) -> Self {
-        let mut image = Self {
-            pixels: vec![0; 32 * 32 * 4],
-        };
-        image.rect(0, 0, 32, 32, color);
-        image
-    }
-
-    fn set(&mut self, x: i32, y: i32, color: Rgb) {
-        if !(0..32).contains(&x) || !(0..32).contains(&y) {
-            return;
-        }
-        let index = (y as usize * 32 + x as usize) * 4;
-        self.pixels[index] = color.b;
-        self.pixels[index + 1] = color.g;
-        self.pixels[index + 2] = color.r;
-        self.pixels[index + 3] = 255;
-    }
-
-    fn rect(&mut self, left: i32, top: i32, right: i32, bottom: i32, color: Rgb) {
-        for y in top..bottom {
-            for x in left..right {
-                self.set(x, y, color);
-            }
-        }
-    }
-
-    fn circle(&mut self, center_x: i32, center_y: i32, radius: i32, color: Rgb) {
-        for y in center_y - radius..=center_y + radius {
-            for x in center_x - radius..=center_x + radius {
-                if (x - center_x) * (x - center_x) + (y - center_y) * (y - center_y)
-                    <= radius * radius
-                {
-                    self.set(x, y, color);
-                }
-            }
-        }
-    }
+/// The logo at the two sizes a window class needs: `(hIcon, hIconSm)`.
+pub fn window_icons(kind: IconKind) -> (ui::HICON, ui::HICON) {
+    let size =
+        |index| unsafe { hidpi::GetSystemMetricsForDpi(index, hidpi::GetDpiForSystem().max(96)) };
+    (
+        app_icon(kind, size(ui::SM_CXICON)),
+        app_icon(kind, size(ui::SM_CXSMICON)),
+    )
 }

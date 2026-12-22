@@ -78,7 +78,7 @@ pub fn run() -> Result<(), String> {
     let launcher_file = folder("APPDATA")?.join("LyfeOS\\Launcher\\config.json");
     let install_root = folder("LOCALAPPDATA")?.join("Programs\\LyfeOS");
 
-    let _class = AppClass::register(CLASS, IconKind::Controls, Some(window_proc))?;
+    let _class = AppClass::register(CLASS, IconKind::Helper, Some(window_proc))?;
     // Hidden, but a real top-level window: only those hear that Explorer
     // restarted and lost the tray icons.
     let hwnd = unsafe {
@@ -102,7 +102,7 @@ pub fn run() -> Result<(), String> {
     }
     let mut state = Box::new(State {
         hwnd,
-        icon: unsafe { ui::GetClassLongPtrW(hwnd, ui::GCLP_HICON) } as ui::HICON,
+        icon: unsafe { ui::GetClassLongPtrW(hwnd, ui::GCLP_HICONSM) } as ui::HICON,
         taskbar_created: unsafe {
             ui::RegisterWindowMessageW(win32::wide("TaskbarCreated").as_ptr())
         },

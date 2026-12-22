@@ -12,6 +12,7 @@ use crate::tokens::TokenSet;
 
 pub mod art;
 mod components;
+mod logo;
 pub mod motion;
 
 pub use components::*;

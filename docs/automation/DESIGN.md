@@ -1,6 +1,15 @@
 # Automation core design
 
-Status: headless core prototype with isolated workers, three built-in file actions, shareable dry-run-only recipe libraries with optional Ed25519 identity signatures, identity-checked undo receipts, and six logical idea planners with fake adapters. JARVIS can propose and read back dry runs only. No desktop automation, general shell, network access, elevation, autonomous execution, or real idea adapter is included.
+Status: a window (see below) over a core prototype with isolated workers, three built-in file actions, shareable dry-run-only recipe libraries with optional Ed25519 identity signatures, identity-checked undo receipts, and six logical idea planners with fake adapters. JARVIS can propose and read back dry runs only. No desktop automation, general shell, network access, elevation, autonomous execution, or real idea adapter is included.
+
+## Window, macros and routines
+
+`apps/automation/app` is the window; `apps/automation/macros` holds what a macro is, without any Windows code, so JARVIS can read names too. Safety rules and limits are in [the app's README](../../apps/automation/app/README.md).
+
+- **Macros** replay the user's own mouse and keyboard. They are outside this core: they have no typed actions, no permissions and no undo. Only the user can record one. They play after a press, a hotkey, or a yes to JARVIS.
+- **Routines** are `Plan`s of the built-in open, copy and move actions. The window shows the whole dry run, and its Yes is the approval. Each step runs in `automation-worker`. The audit log is `%APPDATA%\LyfeOS\Automation\history.txt`.
+
+The rest of this document is about the core only.
 
 ## Goal and non-goals
 

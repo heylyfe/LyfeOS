@@ -1,7 +1,7 @@
+use design_tokens::ui::IconKind;
 use launcher_core::catalog::installed_apps;
 use launcher_core::config::{Config, Hotkey, MOD_ALT, MOD_CONTROL, VK_SPACE};
 use launcher_core::fuzzy::score_item;
-use launcher_core::icon::icon;
 use launcher_core::{
     Item, ItemKind, LaunchTarget, Launcher, RankedItem, RecentStore, SearchProvider, TodayProvider,
 };
@@ -323,31 +323,13 @@ fn home_puts_existing_recents_first_and_query_combines_provider_and_setup_apps()
 }
 
 #[test]
-fn original_icons_are_sized_and_distinct() {
-    let kinds = [
-        ItemKind::WindowsApp,
-        ItemKind::LyfeOsApp,
-        ItemKind::File,
-        ItemKind::Folder,
-        ItemKind::Workspace,
-        ItemKind::Jarvis,
-        ItemKind::Calculator,
-        ItemKind::Timer,
-        ItemKind::Note,
-        ItemKind::Screenshot,
-        ItemKind::CalendarEvent,
-        ItemKind::Alarm,
-    ];
-    let icons: Vec<_> = kinds.into_iter().map(|kind| icon(kind, 32)).collect();
-    for bitmap in &icons {
-        assert_eq!(bitmap.size, 32);
-        assert_eq!(bitmap.pixels.len(), 32 * 32 * 4);
-        assert!(bitmap.pixels.chunks_exact(4).all(|pixel| pixel[3] == 255));
-    }
-    for (index, bitmap) in icons.iter().enumerate() {
-        assert!(!icons[..index].contains(bitmap));
-    }
-    assert_eq!(icon(ItemKind::File, 16).pixels.len(), 16 * 16 * 4);
+fn items_show_the_logo_of_their_app() {
+    let mut mail = item("lyfeos:mail", "Mail", Path::new("launch.exe"));
+    assert_eq!(mail.logo(), IconKind::App);
+    mail.kind = ItemKind::LyfeOsApp;
+    assert_eq!(mail.logo(), IconKind::Mail);
+    mail.id = "lyfeos:not-drawn-yet".into();
+    assert_eq!(mail.logo(), IconKind::LyfeOs);
 }
 
 #[test]

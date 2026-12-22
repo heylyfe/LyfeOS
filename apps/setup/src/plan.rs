@@ -78,6 +78,8 @@ pub enum Action {
 pub enum Source {
     Bundle(PathBuf),
     Text(String),
+    /// The `.ico` file of this component, drawn by `design-tokens`.
+    Logo(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -287,7 +289,14 @@ pub(crate) fn uninstall_entry(paths: &Paths, version: &str, setup_exe: &Path) ->
             "InstallLocation",
             paths.root.display().to_string(),
         ),
-        sz(UNINSTALL_KEY, "DisplayIcon", exe.to_string()),
+        sz(
+            UNINSTALL_KEY,
+            "DisplayIcon",
+            setup_exe
+                .with_file_name(crate::LOGO_FILE)
+                .display()
+                .to_string(),
+        ),
         sz(
             UNINSTALL_KEY,
             "UninstallString",

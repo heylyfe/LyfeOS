@@ -1,4 +1,4 @@
-use super::icon::handle as icon_handle;
+use super::icon::{handle as icon_handle, small_handle as small_icon_handle};
 use super::wide;
 use crate::{fit_frame, initial_pin_bounds, Frame, Point, Rect};
 use design_tokens::ui::win32::{fill_rect, system_theme};
@@ -177,7 +177,7 @@ fn create_pin_window(bounds: Rect, dpi: u32) -> std::io::Result<HWND> {
             lpfnWndProc: Some(pin_wndproc),
             hInstance: instance,
             hIcon: icon_handle(),
-            hIconSm: icon_handle(),
+            hIconSm: small_icon_handle(),
             lpszClassName: class.as_ptr(),
             ..zeroed()
         };

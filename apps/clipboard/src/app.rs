@@ -66,6 +66,11 @@ pub fn run_popup(stores: PopupStores, show: bool) -> Result<(), Box<dyn Error>> 
     let show = manager.is_none();
     let options = NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
+            .with_icon(eframe::egui::IconData {
+                rgba: design_tokens::ui::IconKind::Clipboard.rgba(64),
+                width: 64,
+                height: 64,
+            })
             .with_inner_size([700.0, 460.0])
             .with_min_inner_size([480.0, 320.0])
             .with_visible(show)
