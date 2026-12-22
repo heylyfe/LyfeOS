@@ -1,17 +1,23 @@
 use crate::audit::{AuditEvent, AuditRecord, FileSink};
 use crate::launcher::{Clock, LaunchRequest, SandboxLauncher};
 use crate::plan::BrokerPorts;
-use crate::policy::{Caps, GpuChoice, Profile, ProfileKind};
-use crate::session::SessionManager;
+use crate::policy::{Caps, GpuChoice, PolicyViolation, Profile, ProfileKind};
+use crate::session::{SessionError, SessionManager};
+use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-pub const PROTECTION_SUMMARY: &str = "Same user · Job Object limits only · Not isolated";
-pub const UNAVAILABLE_PROTECTIONS: &str = "Not available yet: separate accounts, file/network/input isolation, GPU limits, and sweeping processes outside the job. No firewall or Windows security settings are changed.";
-pub const STRICT_WARNING: &str = "Strict protections are NOT available yet. The program runs as your user with tighter Job Object limits only: no throwaway account, Low integrity, read-only source, scratch copy, network block, GPU limit, or input isolation. The selected folder remains writable.";
+const NOT_PROTECTED: &str = "It runs as you, with limits on processor and memory. It can still use your files and the internet.";
+const STRICT_WARNING: &str =
+    " Strict only makes the limits tighter; its other protections are not available yet.";
+/// Why a session was cleaned up when its program was already gone.
+const ENDED: &str = "ended";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunningSession {
     pub id: String,
+    pub program: String,
+    pub folder: String,
     pub kind: ProfileKind,
     pub pids: Vec<u32>,
     pub cpu_percent: u8,
@@ -21,15 +27,19 @@ pub struct RunningSession {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LogLine {
-    pub sequence: u64,
-    pub session: String,
+    pub time_ms: u64,
     pub text: String,
+    pub detail: String,
 }
 
 pub struct AppController<L: SandboxLauncher, C: Clock> {
     manager: SessionManager<L, FileSink, C>,
     audit_path: PathBuf,
     next_session: u64,
+    /// The file name of each session's program.
+    programs: BTreeMap<String, String>,
+    /// Where a damaged log was put aside when this one was started.
+    pub damaged_log: Option<PathBuf>,
 }
 
 impl<L: SandboxLauncher, C: Clock> AppController<L, C> {
@@ -41,7 +51,18 @@ impl<L: SandboxLauncher, C: Clock> AppController<L, C> {
             std::fs::create_dir_all(parent)
                 .map_err(|error| format!("Could not create {}: {error}", parent.display()))?;
         }
+        let mut damaged_log = None;
         let audit = FileSink::open(&audit_path)
+            .or_else(|error| {
+                if error.kind() != ErrorKind::InvalidData {
+                    return Err(error);
+                }
+                // A damaged log is kept, and never written to again.
+                let aside = audit_path.with_extension(format!("damaged-{}.jsonl", clock.now_ms()));
+                std::fs::rename(&audit_path, &aside)?;
+                damaged_log = Some(aside);
+                FileSink::open(&audit_path)
+            })
             .map_err(|error| format!("Could not open {}: {error}", audit_path.display()))?;
         let mut manager = SessionManager::new(
             launcher,
@@ -57,6 +78,8 @@ impl<L: SandboxLauncher, C: Clock> AppController<L, C> {
             manager,
             audit_path,
             next_session: 1,
+            programs: BTreeMap::new(),
+            damaged_log,
         })
     }
 
@@ -69,7 +92,7 @@ impl<L: SandboxLauncher, C: Clock> AppController<L, C> {
         let folder = folder.trim();
         let program = program.trim();
         if folder.is_empty() || program.is_empty() {
-            return Err("Choose both a folder and a program.".into());
+            return Err("Choose a program and a folder first.".into());
         }
         if folder.contains('\0') || program.contains('\0') {
             return Err("Folder and program paths must not contain NUL.".into());
@@ -90,7 +113,7 @@ impl<L: SandboxLauncher, C: Clock> AppController<L, C> {
         }
         self.manager
             .start(&id, profile)
-            .map_err(|error| format!("Could not prepare {id}: {error}"))?;
+            .map_err(|error| format!("Could not set the limits: {}", reason(&error)))?;
         let request = LaunchRequest {
             program: program.to_string(),
             args: Vec::new(),
@@ -98,21 +121,28 @@ impl<L: SandboxLauncher, C: Clock> AppController<L, C> {
         };
         if let Err(error) = self.manager.spawn(&id, &request) {
             return Err(match self.manager.emergency_stop(&id, "start failed") {
-                Ok(_) => format!("Could not start {program}: {error}. The prepared session was stopped."),
+                Ok(_) => format!("Could not start {}: {}", file_name(program), reason(&error)),
                 Err(cleanup) => format!(
-                    "Could not start {program}: {error}. Cleanup also reported: {cleanup}. Check Task Manager; closing Sandbox releases its job handles."
+                    "Could not start {}: {}. Clearing up failed too: {}. Close Sandbox to end what is left.",
+                    file_name(program), reason(&error), reason(&cleanup)
                 ),
             });
         }
+        self.programs.insert(id.clone(), file_name(program).into());
         Ok(id)
     }
 
     pub fn stop_all(&mut self, trigger: &str) -> Vec<String> {
+        self.programs.clear();
         self.manager
             .stop_all(trigger)
             .into_iter()
-            .filter_map(|result| result.err().map(|error| error.to_string()))
+            .filter_map(|result| result.err().map(|error| reason(&error)))
             .collect()
+    }
+
+    pub fn launcher_mut(&mut self) -> &mut L {
+        self.manager.launcher_mut()
     }
 
     pub fn has_sessions(&self) -> bool {
@@ -131,6 +161,8 @@ impl<L: SandboxLauncher, C: Clock> AppController<L, C> {
                     Err(error) => (Vec::new(), Some(error.to_string())),
                 };
                 Some(RunningSession {
+                    program: self.programs.get(&id).cloned().unwrap_or_default(),
+                    folder: profile.fs.first().map(|grant| grant.path.clone())?,
                     id,
                     kind: profile.kind,
                     pids,
@@ -142,97 +174,131 @@ impl<L: SandboxLauncher, C: Clock> AppController<L, C> {
             .collect()
     }
 
-    pub fn log(&self) -> Result<Vec<LogLine>, String> {
-        let text = std::fs::read_to_string(&self.audit_path)
-            .map_err(|error| format!("Could not read {}: {error}", self.audit_path.display()))?;
-        let lines: Vec<_> = text.lines().collect();
-        let first = lines.len().saturating_sub(100);
-        lines[first..]
-            .iter()
-            .map(|line| {
-                let record: AuditRecord = serde_json::from_str(line)
-                    .map_err(|error| format!("Could not read the session log: {error}"))?;
-                Ok(LogLine {
-                    sequence: record.seq,
-                    session: event_session(&record.event),
-                    text: event_text(&record.event),
-                })
-            })
-            .collect()
+    /// Programs that ended by themselves; their sessions are cleaned up.
+    pub fn clear_ended(&mut self) -> Vec<String> {
+        let ended: Vec<_> = self
+            .running()
+            .into_iter()
+            .filter(|session| session.pids.is_empty() && session.error.is_none())
+            .collect();
+        for session in &ended {
+            // Nothing is left to stop, so an error here has no one to help.
+            let _ = self.manager.emergency_stop(&session.id, ENDED);
+            self.programs.remove(&session.id);
+        }
+        ended.into_iter().map(|session| session.program).collect()
     }
 
-    pub fn rows(&self) -> Vec<(String, String)> {
-        let mut rows = vec![
-            ("Protection".into(), "Job limits on · isolation off".into()),
-            (
-                "Included".into(),
-                "CPU · RAM · process · UI limits · stop in job".into(),
-            ),
-            (
-                "Not included".into(),
-                "Account · file · network · input · GPU isolation".into(),
-            ),
-            (
-                "Strict".into(),
-                "Tighter budgets only · no extra isolation".into(),
-            ),
-        ];
-        let running = self.running();
-        if running.is_empty() {
-            rows.push(("Sessions".into(), "No sessions yet".into()));
-        } else {
-            for session in running {
-                let kind = match session.kind {
-                    ProfileKind::Standard => "Standard",
-                    ProfileKind::Strict => "Strict",
-                };
-                let state = if let Some(error) = session.error {
-                    format!("Status error: {error}")
-                } else if session.pids.is_empty() {
-                    "No processes · stop to clean up".into()
-                } else {
-                    let pids = session
-                        .pids
-                        .iter()
-                        .map(u32::to_string)
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    format!("PID {pids}")
-                };
-                rows.push((
-                    format!("Session · {}", session.id),
-                    format!(
-                        "{kind} · {state} · {}% CPU · {}",
-                        session.cpu_percent,
-                        memory_label(session.memory_mib)
-                    ),
-                ));
+    /// The last 100 things that happened, newest first.
+    pub fn log(&self) -> Result<Vec<LogLine>, String> {
+        let text = match std::fs::read_to_string(&self.audit_path) {
+            Ok(text) => text,
+            // The file is made when the first program starts.
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => {
+                return Err(format!(
+                    "Could not read {}: {error}",
+                    self.audit_path.display()
+                ))
             }
-        }
-        match self.log() {
-            Ok(log) if log.is_empty() => {
-                rows.push(("Activity".into(), "No session activity yet".into()))
-            }
-            Ok(log) => {
-                for line in log.into_iter().rev() {
-                    rows.push((
-                        format!("Activity · #{}", line.sequence),
-                        format!("{} · {}", line.session, line.text),
-                    ));
+        };
+        // Session names start again each time the window opens.
+        let mut names: BTreeMap<String, String> = BTreeMap::new();
+        let mut kinds: BTreeMap<String, String> = BTreeMap::new();
+        let mut lines = Vec::new();
+        for line in text.lines() {
+            let record: AuditRecord = serde_json::from_str(line)
+                .map_err(|error| format!("Could not read the log: {error}"))?;
+            let (text, detail) = match record.event {
+                AuditEvent::SessionStarted { session, kind, .. } => {
+                    names.remove(&session);
+                    kinds.insert(session, title_case(&kind));
+                    continue;
                 }
-            }
-            Err(error) => rows.push(("Activity error".into(), error)),
+                AuditEvent::SessionEnded { .. } => continue,
+                AuditEvent::ProcessStarted { session, image, .. } => {
+                    let name = file_name(&image).to_string();
+                    let text = format!("{name} started");
+                    names.insert(session.clone(), name);
+                    (text, kinds.get(&session).cloned().unwrap_or_default())
+                }
+                AuditEvent::EmergencyStop {
+                    session, trigger, ..
+                } => match (names.get(&session), trigger.as_str()) {
+                    (None, _) => ("A program could not start".into(), String::new()),
+                    (Some(name), ENDED) => (format!("{name} ended"), "By itself".into()),
+                    (Some(name), _) => (format!("{name} stopped"), trigger),
+                },
+                AuditEvent::RecoveredAfterTruncation { .. } => (
+                    "The end of the log was lost".into(),
+                    "The PC or the app stopped while writing".into(),
+                ),
+                other => (format!("{other:?}"), String::new()),
+            };
+            lines.push(LogLine {
+                time_ms: record.time_ms,
+                text,
+                detail,
+            });
         }
-        rows
+        lines.reverse();
+        lines.truncate(100);
+        Ok(lines)
     }
 }
 
-pub fn start_question(kind: ProfileKind) -> String {
-    let warning = match kind {
-        ProfileKind::Standard => UNAVAILABLE_PROTECTIONS,
+/// What a program in here is kept from, and what it is not.
+pub struct Protection {
+    pub title: &'static str,
+    pub detail: &'static str,
+    pub on: bool,
+}
+
+pub const PROTECTIONS: [Protection; 4] = [
+    Protection {
+        title: "Clipboard",
+        detail: "It cannot read or change what you copied",
+        on: true,
+    },
+    Protection {
+        title: "Your files",
+        detail: "It can open, change and delete them, not only in its folder",
+        on: false,
+    },
+    Protection {
+        title: "Internet",
+        detail: "It can go online",
+        on: false,
+    },
+    Protection {
+        title: "Screen, keyboard and mouse",
+        detail: "It shares your desktop with your other apps",
+        on: false,
+    },
+];
+
+pub fn start_question(kind: ProfileKind, program: &str) -> String {
+    let strict = match kind {
+        ProfileKind::Standard => "",
         ProfileKind::Strict => STRICT_WARNING,
     };
-    format!("{PROTECTION_SUMMARY}\n\n{warning}\n\nStart this program anyway?")
+    format!(
+        "Start {}?\n\n{NOT_PROTECTED}{strict}\n\nOnly start programs you trust.",
+        file_name(program)
+    )
+}
+
+/// The limits in words.
+pub fn limits(kind: ProfileKind) -> String {
+    let caps = match kind {
+        ProfileKind::Standard => Caps::STANDARD,
+        ProfileKind::Strict => Caps::STRICT,
+    };
+    format!(
+        "{}% processor, {} GB memory",
+        caps.cpu_percent,
+        caps.memory_mib / 1024
+    )
 }
 
 fn is_absolute(path: &str) -> bool {
@@ -245,53 +311,26 @@ fn is_absolute(path: &str) -> bool {
         || path.starts_with("\\\\")
 }
 
-fn event_session(event: &AuditEvent) -> String {
-    match event {
-        AuditEvent::SessionStarted { session, .. }
-        | AuditEvent::SessionEnded { session }
-        | AuditEvent::GrantRequested { session, .. }
-        | AuditEvent::GrantDecided { session, .. }
-        | AuditEvent::ProcessStarted { session, .. }
-        | AuditEvent::ProcessExited { session, .. }
-        | AuditEvent::CapsChanged { session, .. }
-        | AuditEvent::CapHit { session, .. }
-        | AuditEvent::GpuViolation { session, .. }
-        | AuditEvent::ToolStarted { session, .. }
-        | AuditEvent::ToolRefused { session, .. }
-        | AuditEvent::EgressRefused { session, .. }
-        | AuditEvent::EmergencyStop { session, .. }
-        | AuditEvent::PersistenceFound { session, .. } => session.clone(),
-        AuditEvent::RecoveredAfterTruncation { .. } => "log".into(),
-    }
+pub fn file_name(path: &str) -> &str {
+    path.trim_end_matches(['\\', '/'])
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(path)
 }
 
-fn event_text(event: &AuditEvent) -> String {
-    match event {
-        AuditEvent::SessionStarted { kind, .. } => {
-            format!("{} session started", title_case(kind))
+/// `SessionError` prints itself for programmers.
+fn reason(error: &SessionError) -> String {
+    match error {
+        SessionError::Launch(error) => error.message.clone(),
+        SessionError::InvalidProfile(rules)
+            if rules
+                .iter()
+                .any(|rule| matches!(rule, PolicyViolation::WholeDrive(_))) =>
+        {
+            "choose a folder, not a whole drive".into()
         }
-        AuditEvent::ProcessStarted { pid, image, .. } => {
-            format!("{} started · PID {pid}", file_name(image))
-        }
-        AuditEvent::ProcessExited { pid, exit_code, .. } => {
-            format!("PID {pid} exited · code {exit_code:?}")
-        }
-        AuditEvent::EmergencyStop {
-            trigger,
-            millis_to_clear,
-            survivors_after_hard_stop,
-            swept,
-            ..
-        } => format!(
-            "Stop · {trigger} · {millis_to_clear} ms · {survivors_after_hard_stop} in job · {swept} swept"
-        ),
-        AuditEvent::SessionEnded { .. } => "Session closed".into(),
-        _ => format!("{event:?}"),
+        other => other.to_string(),
     }
-}
-
-fn file_name(path: &str) -> &str {
-    path.rsplit(['\\', '/']).next().unwrap_or(path)
 }
 
 fn title_case(value: &str) -> String {
@@ -299,13 +338,5 @@ fn title_case(value: &str) -> String {
     match characters.next() {
         Some(first) => first.to_uppercase().collect::<String>() + characters.as_str(),
         None => String::new(),
-    }
-}
-
-fn memory_label(memory_mib: u32) -> String {
-    if memory_mib % 1024 == 0 {
-        format!("{} GiB", memory_mib / 1024)
-    } else {
-        format!("{memory_mib} MiB")
     }
 }

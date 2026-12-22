@@ -1,4 +1,4 @@
-use sandbox_core::app::{start_question, AppController, STRICT_WARNING, UNAVAILABLE_PROTECTIONS};
+use sandbox_core::app::{limits, start_question, AppController, PROTECTIONS};
 use sandbox_core::fake::{FakeClock, FakeLauncher};
 use sandbox_core::policy::ProfileKind;
 use std::path::PathBuf;
@@ -34,21 +34,12 @@ fn standard_start_lists_the_process_and_audit_events() {
     assert_eq!(running[0].pids.len(), 1);
     assert_eq!(running[0].cpu_percent, 50);
     assert_eq!(running[0].memory_mib, 4096);
+    assert_eq!(running[0].program, "agent");
+    assert_eq!(running[0].folder, "/work/project");
     let log = app.log().unwrap();
-    assert!(log
-        .iter()
-        .any(|line| line.text == "Standard session started"));
-    assert!(log
-        .iter()
-        .any(|line| line.text.contains("agent started · PID")));
-    let rows = app.rows();
-    assert!(rows.iter().any(|(label, _)| label == "Included"));
-    assert!(rows.iter().any(|(label, value)| {
-        label == "Not included" && value.contains("file · network · input")
-    }));
-    assert!(rows.iter().any(|(label, value)| {
-        label.starts_with("Session ·") && value.contains("50% CPU · 4 GiB")
-    }));
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].text, "agent started");
+    assert_eq!(log[0].detail, "Standard");
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -61,15 +52,12 @@ fn strict_uses_tighter_caps_but_says_its_protections_are_missing() {
     assert_eq!(running[0].kind, ProfileKind::Strict);
     assert_eq!(running[0].cpu_percent, 25);
     assert_eq!(running[0].memory_mib, 2048);
-    assert!(STRICT_WARNING.contains("NOT available"));
-    assert!(STRICT_WARNING.contains("no throwaway account"));
-    assert!(STRICT_WARNING.contains("selected folder remains writable"));
-    let question = start_question(ProfileKind::Strict);
-    assert!(question.contains("Start this program anyway?"));
-    assert!(question.contains("Low integrity"));
-    assert!(
-        UNAVAILABLE_PROTECTIONS.contains("No firewall or Windows security settings are changed")
-    );
+    assert!(limits(ProfileKind::Strict).starts_with("25%"));
+    let question = start_question(ProfileKind::Strict, "/bin/agent");
+    assert!(question.contains("protections are not available yet"));
+    assert!(question.contains("your files and the internet"));
+    let missing = PROTECTIONS.iter().filter(|one| !one.on).count();
+    assert_eq!(missing, 3);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -86,13 +74,7 @@ fn stop_everything_stops_multiple_sessions_and_logs_the_stop() {
     let log = app.log().unwrap();
     assert_eq!(
         log.iter()
-            .filter(|line| line.text.contains("Stop · test button"))
-            .count(),
-        2
-    );
-    assert_eq!(
-        log.iter()
-            .filter(|line| line.text == "Session closed")
+            .filter(|line| line.text.ends_with("stopped") && line.detail == "test button")
             .count(),
         2
     );
@@ -120,11 +102,9 @@ fn stop_does_not_wait_for_a_soft_stop_this_backend_cannot_send() {
     app.start("/work", "/bin/stubborn", ProfileKind::Standard)
         .unwrap();
     assert!(app.stop_all("test button").is_empty());
-    assert!(app
-        .log()
+    assert!(std::fs::read_to_string(root.join("audit.jsonl"))
         .unwrap()
-        .iter()
-        .any(|line| line.text.contains("Stop · test button · 0 ms")));
+        .contains(r#""millis_to_clear":0"#));
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -142,7 +122,63 @@ fn windows_paths_are_accepted_by_the_cross_platform_controller() {
         .log()
         .unwrap()
         .iter()
-        .any(|line| line.text.contains("agent.exe started · PID")));
+        .any(|line| line.text == "agent.exe started"));
     assert!(app.stop_all("test cleanup").is_empty());
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn the_log_is_empty_before_the_first_program() {
+    let (app, root) = controller();
+    assert_eq!(app.log(), Ok(Vec::new()));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_damaged_log_is_kept_and_a_new_one_started() {
+    let (app, root) = controller();
+    drop(app);
+    let audit = root.join("audit.jsonl");
+    std::fs::write(&audit, "not a record\n").unwrap();
+    let mut app =
+        AppController::new(FakeLauncher::new(), FakeClock::at(1000), audit.clone()).unwrap();
+    let aside = app.damaged_log.clone().unwrap();
+    assert_eq!(std::fs::read_to_string(aside).unwrap(), "not a record\n");
+    app.start("/work", "/bin/agent", ProfileKind::Standard)
+        .unwrap();
+    assert_eq!(app.log().unwrap().len(), 1);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_program_that_ended_leaves_the_list() {
+    let (mut app, root) = controller();
+    let id = app.start("/work", "/bin/a", ProfileKind::Standard).unwrap();
+    app.start("/work", "/bin/b", ProfileKind::Standard).unwrap();
+    assert!(app.clear_ended().is_empty());
+    app.launcher_mut()
+        .sessions
+        .get_mut(&id)
+        .unwrap()
+        .processes
+        .clear();
+    assert_eq!(app.clear_ended(), ["a"]);
+    assert_eq!(app.running().len(), 1);
+    assert_eq!(app.log().unwrap()[0].text, "a ended");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_whole_drive_is_refused_in_plain_words() {
+    let (mut app, root) = controller();
+    let error = app
+        .start(r"D:\", r"C:\Tools\agent.exe", ProfileKind::Standard)
+        .unwrap_err();
+    assert!(error.contains("not a whole drive"), "{error}");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_folder_with_a_trailing_slash_still_has_a_name() {
+    assert_eq!(sandbox_core::app::file_name(r"C:\work\demo\"), "demo");
 }

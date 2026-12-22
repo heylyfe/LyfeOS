@@ -13,6 +13,8 @@ const IDC_LIST: i32 = 100;
 const IDC_FIELD: i32 = 200;
 const IDC_BUTTON: i32 = 300;
 const WM_WAKE: u32 = ui::WM_APP + 1;
+/// Shows "&" as it is.
+const SS_NOPREFIX: u32 = 0x80;
 const EDGE: i32 = 20;
 const LABEL_WIDTH: i32 = 88;
 const FIELD: i32 = 40;
@@ -576,7 +578,18 @@ impl State {
             hwnd,
             intro: spec.intro,
             headline: label(""),
-            status: label(spec.intro),
+            // Not `label`: that one draws a single line and cuts the rest off.
+            status: control(
+                hwnd,
+                0,
+                "Static",
+                spec.intro,
+                ui::WS_CHILD | ui::WS_VISIBLE | SS_NOPREFIX,
+                0,
+                0,
+                1,
+                1,
+            ),
             items: RefCell::default(),
             empty: RefCell::default(),
             primary: Cell::new(0),
