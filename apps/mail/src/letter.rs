@@ -2,7 +2,7 @@
 
 use crate::html::{self, Rich};
 use crate::{sort, Mail};
-use mail_parser::{Address, Message, MessageParser, MimeHeaders, PartType};
+use mail_parser::{Address, Message, MessageParser, MessagePart, MimeHeaders, PartType};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -58,22 +58,46 @@ fn subject(message: &Message) -> String {
 }
 
 fn body(message: &Message) -> Rich {
-    let part = message
-        .html_bodies()
-        .chain(message.text_bodies())
-        .find(|part| matches!(part.body, PartType::Html(_) | PartType::Text(_)));
-    let cut = |text: &str| {
-        let mut end = text.len().min(LONGEST);
+    let mut body = Rich::default();
+    let mut room = LONGEST;
+    let mut cut = |text: &str| {
+        let mut end = text.len().min(room);
         while !text.is_char_boundary(end) {
             end -= 1;
         }
+        room -= end;
         text[..end].to_owned()
     };
-    match part.map(|part| &part.body) {
-        Some(PartType::Html(text)) => html::read(&cut(text)),
-        Some(PartType::Text(text)) => html::plain(&cut(text)),
-        _ => Rich::default(),
+    // Several parts when there is a photo between the words. For a letter that
+    // comes in two versions, these are only the parts of the richer one. When
+    // only the start of it is here, that one may not have come yet.
+    let mut parts: Vec<_> = message.html_bodies().collect();
+    if parts.is_empty() {
+        parts = message.text_bodies().collect();
     }
+    for part in parts {
+        match &part.body {
+            PartType::Html(text) => body.join(html::read(&cut(text))),
+            PartType::Text(text) => body.join(html::plain(&cut(text))),
+            _ => {}
+        }
+    }
+    body
+}
+
+/// A small picture that the letter's text shows, like the logo of a shop. A
+/// large one is a photo that somebody sent, which is worth saving.
+fn decoration(message: &Message, part: &MessagePart) -> bool {
+    let Some(id) = part.content_id().filter(|id| !id.is_empty()) else {
+        return false;
+    };
+    if part.len() > 50 * 1024 {
+        return false;
+    }
+    let shown = format!("cid:{id}");
+    message
+        .html_bodies()
+        .any(|body| matches!(&body.body, PartType::Html(text) if text.contains(&shown)))
 }
 
 /// `head` is the start of a letter: its headers and the first part of its text.
@@ -154,12 +178,10 @@ pub fn open(raw: &[u8]) -> Letter {
     let (name, address) = (html::one_line(name), html::one_line(address));
     let attachments = message
         .attachments()
-        // Pictures that belong inside the text are not worth saving.
         .filter(|part| {
-            !matches!(part.body, PartType::InlineBinary(_))
-                || part
-                    .content_disposition()
-                    .is_some_and(|value| value.is_attachment())
+            part.content_disposition()
+                .is_some_and(|value| value.is_attachment())
+                || !decoration(&message, part)
         })
         .filter_map(|part| {
             let bytes = match &part.body {
@@ -251,6 +273,43 @@ Content-Transfer-Encoding: base64\r\n\r\naGVsbG8=\r\n--x--\r\n";
         assert_eq!(letter.attachments.len(), 1);
         assert_eq!(letter.attachments[0].name, "me_nu.pdf");
         assert_eq!(letter.attachments[0].bytes, b"hello");
+    }
+
+    /// iPhones send words, a photo and more words as three parts.
+    #[test]
+    fn words_after_a_photo_and_the_photo_are_not_lost() {
+        let phone = "From: a@me.com\r\nMIME-Version: 1.0\r\n\
+Content-Type: multipart/mixed; boundary=x\r\n\r\n--x\r\n\
+Content-Type: text/plain\r\n\r\nBefore https://a.fr\r\n--x\r\n\
+Content-Type: image/jpeg; name=IMG_1.jpg\r\nContent-Disposition: inline; filename=IMG_1.jpg\r\n\
+Content-Transfer-Encoding: base64\r\n\r\naGVsbG8=\r\n--x\r\n\
+Content-Type: text/plain\r\n\r\nAfter https://b.fr\r\n--x--\r\n";
+        let letter = open(phone.as_bytes());
+        assert_eq!(
+            letter.body.text(),
+            "Before https://a.fr\n\nAfter https://b.fr"
+        );
+        assert_eq!(letter.body.links, ["https://a.fr", "https://b.fr"]);
+        let last = letter.body.spans.last().unwrap();
+        assert_eq!(
+            (last.text.as_str(), last.style.link),
+            ("https://b.fr", Some(1))
+        );
+        let names: Vec<_> = letter.attachments.iter().map(|a| &a.name).collect();
+        assert_eq!(names, ["IMG_1.jpg"]);
+    }
+
+    /// A company's logo inside the text is not a file to save.
+    #[test]
+    fn a_picture_shown_by_the_text_is_not_a_file() {
+        let shop = "From: a@me.com\r\nMIME-Version: 1.0\r\n\
+Content-Type: multipart/related; boundary=x\r\n\r\n--x\r\n\
+Content-Type: text/html\r\n\r\n<p>Hi<img src=\"cid:logo@x\">\r\n--x\r\n\
+Content-Type: image/png\r\nContent-ID: <logo@x>\r\nContent-Disposition: inline\r\n\
+Content-Transfer-Encoding: base64\r\n\r\naGVsbG8=\r\n--x--\r\n";
+        let letter = open(shop.as_bytes());
+        assert_eq!(letter.attachments, []);
+        assert_eq!(letter.body.pictures, 1);
     }
 
     #[test]

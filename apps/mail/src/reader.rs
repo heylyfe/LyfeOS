@@ -2,7 +2,7 @@
 //! characters and styles, never the letter's own code.
 
 use design_tokens::ui::{colorref, fonts, UiTheme};
-use mail_core::html::{Rich, Span, Style};
+use mail_core::html::{self, Rich, Span, Style};
 use std::mem::{size_of, zeroed};
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::UI::WindowsAndMessaging as ui;
@@ -66,7 +66,8 @@ const _: () = assert!(size_of::<ParaFormat>() == 188);
 
 #[derive(Default)]
 pub struct Reader {
-    /// Where each link starts and ends, its words and its address.
+    /// Where each part of a link starts and ends, all the link's words and its
+    /// address.
     links: Vec<(i32, i32, String, String)>,
 }
 
@@ -115,8 +116,9 @@ impl Reader {
                 runs.push((start, end, span.style));
             }
             if let Some(address) = span.style.link.and_then(|at| body.links.get(at)) {
-                self.links
-                    .push((start, end, span.text.clone(), address.clone()));
+                let words = span.style.link.map(|at| body.link_words(at));
+                let words = html::one_line(&words.unwrap_or_default());
+                self.links.push((start, end, words, address.clone()));
             }
             if text.len() > LONGEST {
                 text.extend("\n\nThe rest of this long letter is not shown.".encode_utf16());
