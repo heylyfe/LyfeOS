@@ -14,11 +14,8 @@ use crate::{
     MediaSession, MediaSettings, PlaybackStatus, PositionStore, ProcessAppLauncher,
     PureRustImageOps, Result, Theme,
 };
-use design_tokens::ui::{
-    art, colorref, fonts,
-    win32::{draw_art, window_icons, ArtPlayer},
-    IconKind, Metrics,
-};
+use design_tokens::ui::win32::{draw_art, window_icons, ArtPlayer};
+use design_tokens::ui::{art, colorref, fonts, IconKind, Metrics};
 use dib::Dib;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
