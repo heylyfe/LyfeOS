@@ -4,7 +4,7 @@ use crate::icons::{distance, Icon};
 use control_centre_core::{layout_map, THEMES};
 use design_tokens::ui::win32::fill_rect;
 pub use design_tokens::ui::win32::smooth::inset;
-use design_tokens::ui::win32::smooth::{centered, draw_shape, mix, round_box};
+use design_tokens::ui::win32::smooth::{self, centered, draw_shape, mix, round_box};
 use design_tokens::ui::{colorref, Metrics, UiTheme};
 use design_tokens::{Rgb, TokenSet};
 use std::ptr::null_mut;
@@ -13,10 +13,6 @@ use windows_sys::Win32::Graphics::Gdi as gdi;
 use windows_sys::Win32::UI::Controls as controls;
 use windows_sys::Win32::UI::WindowsAndMessaging as ui;
 use workspaces_core::Workspace;
-
-/// Softer than the shared 12 and 8 px, as the owner asked for this window.
-const CARD_RADIUS: i32 = 20;
-const RADIUS: i32 = 12;
 
 pub struct RoundButton {
     pub icon: Icon,
@@ -110,22 +106,14 @@ impl Painter {
     }
 
     pub fn card(&self, hdc: gdi::HDC, rect: RECT) {
-        let theme = &self.theme;
-        let radius = self.px(CARD_RADIUS);
-        let (fill, edge) = (theme.surface, theme.border);
-        round_box(hdc, rect, radius, self.px(1), fill, edge, theme.background);
+        smooth::card(hdc, rect, &self.theme, self.dpi);
     }
 
     /// The box around the name field.
     pub fn field(&self, hdc: gdi::HDC, rect: RECT, focused: bool) {
         let theme = &self.theme;
-        let (edge, width) = if focused {
-            (theme.focus_ring, 2)
-        } else {
-            (theme.border, 1)
-        };
-        let (radius, fill) = (self.px(RADIUS), theme.surface_raised);
-        round_box(hdc, rect, radius, self.px(width), fill, edge, theme.surface);
+        let radius = self.px(Metrics::standard().radius);
+        smooth::field(hdc, rect, radius, focused, theme.surface, theme, self.dpi);
     }
 
     /// Filled when online, hollow when not, so it does not rely on colour.
@@ -155,40 +143,25 @@ impl Painter {
         } else {
             theme.surface_raised
         };
-        let (edge, width) = if focused {
-            (theme.focus_ring, 2)
-        } else if active {
-            (theme.accent, 1)
+        let edge = if active {
+            theme.accent
         } else if primary {
-            (fill, 1)
+            fill
         } else {
-            (theme.border, 1)
+            theme.border
         };
-        let (hdc, radius) = (item.hDC, self.px(RADIUS));
-        fill_rect(hdc, &item.rcItem, theme.surface);
-        round_box(
-            hdc,
+        fill_rect(item.hDC, &item.rcItem, theme.surface);
+        smooth::ringed(
+            item.hDC,
             item.rcItem,
-            radius,
-            self.px(width),
+            self.px(Metrics::standard().radius),
+            focused,
             fill,
             edge,
             theme.surface,
+            theme.focus_ring,
+            self.dpi,
         );
-        if focused && primary {
-            // The ring needs a gap to show on the filled button.
-            let rect = inset(item.rcItem, self.px(2));
-            let gap = theme.surface;
-            round_box(
-                hdc,
-                rect,
-                radius - self.px(2),
-                self.px(1),
-                fill,
-                gap,
-                theme.focus_ring,
-            );
-        }
         fill
     }
 

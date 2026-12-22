@@ -1,11 +1,16 @@
 #![allow(unsafe_code)]
 
+use daily_core::calculator::short_answer;
 use daily_core::calculator_session::{CalculatorSession, SessionMode};
+use design_tokens::ui::win32::canvas::{self, button_face, Canvas, Look, CENTER, LEFT, RIGHT};
+use design_tokens::ui::win32::smooth::inset;
 use design_tokens::ui::win32::{self, AppClass, Brushes, IconKind};
-use design_tokens::ui::Metrics;
+use design_tokens::ui::{colorref, Metrics};
+use design_tokens::Rgb;
 use std::mem::size_of;
-use std::ptr::{copy_nonoverlapping, null};
+use std::ptr::{copy_nonoverlapping, null, null_mut};
 use windows_sys::Win32::Foundation as foundation;
+use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi as gdi;
 use windows_sys::Win32::System::DataExchange as data_exchange;
 use windows_sys::Win32::System::Memory as memory;
@@ -14,20 +19,25 @@ use windows_sys::Win32::UI::HiDpi as hidpi;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse as input;
 use windows_sys::Win32::UI::WindowsAndMessaging as ui;
 
+const MODES: [SessionMode; 3] = [
+    SessionMode::Standard,
+    SessionMode::Scientific,
+    SessionMode::Programmer,
+];
 const IDC_MODE: i32 = 100;
-const IDC_DISPLAY: i32 = 101;
-const IDC_MEMORY: i32 = 102;
 const IDC_HISTORY: i32 = 103;
-const IDC_HISTORY_LABEL: i32 = 104;
 const IDC_MINI: i32 = 105;
 const IDC_COPY: i32 = 106;
 const IDC_BASE: i32 = 107;
-const IDC_KEY_BASE: i32 = 1000;
+const IDC_KEY: i32 = 1000;
 const COPY_HOTKEY_ID: i32 = 1;
 const CF_UNICODETEXT: u32 = 13;
 const GWLP_USERDATA: i32 = -21;
+const EDGE: i32 = 16;
+/// The keypad's width beside the tape.
+const PAD: i32 = 324;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
     Key(&'static str),
     Clear,
@@ -39,399 +49,798 @@ enum Action {
     MemoryRecall,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Group {
-    Standard,
-    Scientific,
-    Programmer,
+/// What is on the key, its name for a screen reader, and what it does.
+type Key = (&'static str, &'static str, Action);
+
+const fn key(text: &'static str, name: &'static str, value: &'static str) -> Key {
+    (text, name, Action::Key(value))
 }
 
-#[derive(Clone, Copy)]
-struct ButtonDef {
-    text: &'static str,
-    action: Action,
-    group: Group,
-}
-
-const fn key(text: &'static str, value: &'static str) -> ButtonDef {
-    ButtonDef {
-        text,
-        action: Action::Key(value),
-        group: Group::Standard,
-    }
-}
-
-const fn action(text: &'static str, action: Action) -> ButtonDef {
-    ButtonDef {
-        text,
-        action,
-        group: Group::Standard,
-    }
-}
-
-const fn scientific(text: &'static str, value: &'static str) -> ButtonDef {
-    ButtonDef {
-        text,
-        action: Action::Key(value),
-        group: Group::Scientific,
-    }
-}
-
-const fn programmer(text: &'static str, value: &'static str) -> ButtonDef {
-    ButtonDef {
-        text,
-        action: Action::Key(value),
-        group: Group::Programmer,
-    }
-}
-
-const STANDARD: [ButtonDef; 25] = [
-    action("C", Action::Clear),
-    action("Back", Action::Backspace),
-    key("(", "("),
-    key(")", ")"),
-    key("%", "%"),
-    key("7", "7"),
-    key("8", "8"),
-    key("9", "9"),
-    key("/", "/"),
-    action("M+", Action::MemoryAdd),
-    key("4", "4"),
-    key("5", "5"),
-    key("6", "6"),
-    key("x", "*"),
-    action("M-", Action::MemorySubtract),
-    key("1", "1"),
-    key("2", "2"),
-    key("3", "3"),
-    key("-", "-"),
-    action("MR", Action::MemoryRecall),
-    key("0", "0"),
-    key(".", "."),
-    action("+/-", Action::Sign),
-    key("+", "+"),
-    action("=", Action::Equals),
+/// Four to a row, with the signs at the right.
+const PAD_KEYS: [Key; 20] = [
+    ("C", "Clear", Action::Clear),
+    key("(", "Open bracket", "("),
+    key(")", "Close bracket", ")"),
+    key("\u{f7}", "Divide", "/"),
+    key("7", "7", "7"),
+    key("8", "8", "8"),
+    key("9", "9", "9"),
+    key("\u{d7}", "Times", "*"),
+    key("4", "4", "4"),
+    key("5", "5", "5"),
+    key("6", "6", "6"),
+    key("\u{2212}", "Minus", "-"),
+    key("1", "1", "1"),
+    key("2", "2", "2"),
+    key("3", "3", "3"),
+    key("+", "Plus", "+"),
+    ("\u{b1}", "Change sign", Action::Sign),
+    key("0", "0", "0"),
+    key(".", "Point", "."),
+    ("=", "Equals", Action::Equals),
 ];
 
-const SCIENTIFIC: [ButtonDef; 10] = [
-    scientific("sin", "sin("),
-    scientific("cos", "cos("),
-    scientific("tan", "tan("),
-    scientific("sqrt", "sqrt("),
-    scientific("^", "^"),
-    scientific("pi", "pi"),
-    scientific("e", "e"),
-    scientific("ln", "ln("),
-    scientific("exp", "exp("),
-    scientific("abs", "abs("),
+const SMALL_KEYS: [Key; 5] = [
+    ("MR", "Memory recall", Action::MemoryRecall),
+    ("M\u{2212}", "Memory minus", Action::MemorySubtract),
+    ("M+", "Memory plus", Action::MemoryAdd),
+    key("%", "Percent", "%"),
+    ("", "Backspace", Action::Backspace),
 ];
 
-const PROGRAMMER: [ButtonDef; 12] = [
-    programmer("A", "A"),
-    programmer("B", "B"),
-    programmer("C", "C"),
-    programmer("D", "D"),
-    programmer("E", "E"),
-    programmer("F", "F"),
-    programmer("AND", "&"),
-    programmer("OR", "|"),
-    programmer("XOR", "^"),
-    programmer("NOT", "~"),
-    programmer("<<", "<<"),
-    programmer(">>", ">>"),
+/// The first row shares its place with the degrees switch.
+const SCIENTIFIC: [Key; 10] = [
+    key("sin", "Sine", "sin("),
+    key("cos", "Cosine", "cos("),
+    key("tan", "Tangent", "tan("),
+    key("\u{221a}", "Square root", "sqrt("),
+    key("x^y", "To the power of", "^"),
+    key("\u{3c0}", "Pi", "pi"),
+    key("e", "e", "e"),
+    key("ln", "Natural logarithm", "ln("),
+    key("exp", "Exponential", "exp("),
+    key("|x|", "Absolute value", "abs("),
+];
+
+/// The first row shares its place with the number base switch.
+const PROGRAMMER: [Key; 12] = [
+    key("A", "A", "A"),
+    key("B", "B", "B"),
+    key("C", "Digit C", "C"),
+    key("D", "D", "D"),
+    key("E", "E", "E"),
+    key("F", "F", "F"),
+    key("AND", "And", "&"),
+    key("OR", "Or", "|"),
+    key("XOR", "Exclusive or", "^"),
+    key("NOT", "Not", "~"),
+    key("<<", "Shift left", "<<"),
+    key(">>", "Shift right", ">>"),
 ];
 
 struct Button {
-    hwnd: foundation::HWND,
-    definition: ButtonDef,
+    hwnd: HWND,
+    text: &'static str,
+    action: Action,
+    /// The mode it belongs to, or `None` when it is always there.
+    mode: Option<SessionMode>,
+}
+
+struct Fonts {
+    /// For the number, from the largest down.
+    display: [gdi::HFONT; 3],
+    digit: gdi::HFONT,
+    strong: gdi::HFONT,
+    body: gdi::HFONT,
+    small: gdi::HFONT,
+}
+
+impl Fonts {
+    fn new(dpi: u32) -> Self {
+        let metrics = Metrics::standard();
+        Self {
+            display: [48, 34, 24].map(|size| win32::create_font(dpi, size, true)),
+            digit: win32::create_font(dpi, 22, false),
+            strong: win32::create_font(dpi, 16, true),
+            body: win32::create_font(dpi, metrics.font_body, false),
+            small: win32::create_font(dpi, metrics.font_small, false),
+        }
+    }
+}
+
+impl Drop for Fonts {
+    fn drop(&mut self) {
+        let rest = [self.digit, self.strong, self.body, self.small];
+        for font in self.display.into_iter().chain(rest) {
+            unsafe {
+                gdi::DeleteObject(font);
+            }
+        }
+    }
 }
 
 struct State {
     session: CalculatorSession,
-    display: foundation::HWND,
-    memory: foundation::HWND,
-    mode: foundation::HWND,
-    mini_button: foundation::HWND,
-    copy_button: foundation::HWND,
-    base_button: foundation::HWND,
-    history: foundation::HWND,
-    history_label: foundation::HWND,
+    modes: [HWND; 3],
+    mini_button: HWND,
+    copy_button: HWND,
+    base_button: HWND,
+    history: HWND,
     buttons: Vec<Button>,
     brushes: Brushes,
-    body_font: gdi::HFONT,
-    display_font: gdi::HFONT,
-    updating: bool,
+    dpi: u32,
+    fonts: Fonts,
     mini: bool,
     mode_before_mini: SessionMode,
-    error: Option<String>,
+    /// What went wrong, or that the answer was copied.
+    notice: Option<(String, bool)>,
+}
+
+/// An expression as people write it.
+fn pretty(expression: &str) -> String {
+    if expression.starts_with("convert") {
+        return expression.into();
+    }
+    expression
+        .replace('*', "\u{d7}")
+        .replace('/', "\u{f7}")
+        .replace('-', "\u{2212}")
+        .replace("sqrt", "\u{221a}")
+        .replace("pi", "\u{3c0}")
 }
 
 impl State {
-    fn create(hwnd: foundation::HWND) -> Option<Box<Self>> {
+    fn create(hwnd: HWND) -> Option<Box<Self>> {
         let dpi = unsafe { hidpi::GetDpiForWindow(hwnd) }.max(96);
-        let metrics = Metrics::standard();
-        let body_font = win32::create_font(dpi, metrics.font_body, false);
-        let display_font = win32::create_font(dpi, 28, true);
-        if body_font.is_null() || display_font.is_null() {
-            unsafe {
-                gdi::DeleteObject(body_font);
-                gdi::DeleteObject(display_font);
-            }
-            return None;
-        }
-        let mut state = Box::new(Self {
+        let button = |id: i32, text: &str| {
+            let button = win32::button(hwnd, id, text, 0, 0, 1, 1);
+            canvas::watch_mouse(button);
+            button
+        };
+        let groups = [
+            (&SMALL_KEYS[..], None),
+            (&PAD_KEYS[..], None),
+            (&SCIENTIFIC[..], Some(SessionMode::Scientific)),
+            (&PROGRAMMER[..], Some(SessionMode::Programmer)),
+        ];
+        let modes = std::array::from_fn(|i| button(IDC_MODE + i as i32, MODES[i].as_str()));
+        let state = Box::new(Self {
             session: CalculatorSession::default(),
-            display: win32::static_control(hwnd, IDC_DISPLAY, "0", 0, 0, 1, 1),
-            memory: win32::static_control(hwnd, IDC_MEMORY, "", 0, 0, 1, 1),
-            mode: win32::button(hwnd, IDC_MODE, "Standard", 0, 0, 1, 1),
-            mini_button: win32::button(hwnd, IDC_MINI, "Mini", 0, 0, 1, 1),
-            copy_button: win32::button(hwnd, IDC_COPY, "Copy", 0, 0, 1, 1),
-            base_button: win32::button(hwnd, IDC_BASE, "Hex", 0, 0, 1, 1),
-            history: win32::listbox(hwnd, IDC_HISTORY, 0, 0, 1, 1),
-            history_label: win32::static_control(hwnd, IDC_HISTORY_LABEL, "History", 0, 0, 1, 1),
-            buttons: Vec::new(),
+            modes,
+            base_button: button(IDC_BASE, "Hex"),
+            buttons: groups
+                .into_iter()
+                .flat_map(|(keys, mode)| keys.iter().map(move |key| (*key, mode)))
+                .enumerate()
+                .map(|(index, ((text, name, action), mode))| Button {
+                    hwnd: button(IDC_KEY + index as i32, name),
+                    text,
+                    action,
+                    mode,
+                })
+                .collect(),
+            copy_button: button(IDC_COPY, "Copy"),
+            mini_button: button(IDC_MINI, "Mini"),
+            history: win32::control(
+                hwnd,
+                IDC_HISTORY,
+                "ListBox",
+                "",
+                ui::WS_CHILD
+                    | ui::WS_TABSTOP
+                    | ui::WS_VSCROLL
+                    | (ui::LBS_OWNERDRAWFIXED
+                        | ui::LBS_HASSTRINGS
+                        | ui::LBS_NOTIFY
+                        | ui::LBS_NOINTEGRALHEIGHT) as u32,
+                0,
+                0,
+                1,
+                1,
+            ),
             brushes: Brushes::new(),
-            body_font,
-            display_font,
-            updating: false,
+            dpi,
+            fonts: Fonts::new(dpi),
             mini: false,
             mode_before_mini: SessionMode::Standard,
-            error: None,
+            notice: None,
         });
-        if state.display.is_null()
-            || state.memory.is_null()
-            || state.mode.is_null()
-            || state.mini_button.is_null()
-            || state.copy_button.is_null()
-            || state.base_button.is_null()
-            || state.history.is_null()
-            || state.history_label.is_null()
-        {
-            return None;
-        }
-        for (index, definition) in STANDARD
-            .iter()
-            .chain(SCIENTIFIC.iter())
-            .chain(PROGRAMMER.iter())
-            .copied()
-            .enumerate()
-        {
-            let button = win32::button(
-                hwnd,
-                IDC_KEY_BASE + index as i32,
-                definition.text,
-                0,
-                0,
-                1,
-                1,
-            );
-            if button.is_null() {
-                return None;
-            }
-            state.buttons.push(Button {
-                hwnd: button,
-                definition,
-            });
-        }
-        for control in [
-            state.display,
-            state.memory,
-            state.mode,
+        let single = [
             state.mini_button,
             state.copy_button,
             state.base_button,
             state.history,
-            state.history_label,
-        ] {
-            win32::set_font(control, state.body_font);
+        ];
+        let mut all = state
+            .buttons
+            .iter()
+            .map(|button| button.hwnd)
+            .chain(state.modes)
+            .chain(single);
+        if all.any(|child| child.is_null()) {
+            return None;
         }
-        win32::set_font(state.display, state.display_font);
-        for button in &state.buttons {
-            win32::set_font(button.hwnd, state.body_font);
-        }
-        state.refresh(hwnd);
         Some(state)
     }
 
-    fn refresh(&mut self, hwnd: foundation::HWND) {
-        self.updating = true;
-        let expression = if self.session.expression().is_empty() {
-            "0"
-        } else {
-            self.session.expression()
-        };
-        win32::set_text(self.display, expression);
+    fn px(&self, value: i32) -> i32 {
+        Metrics::scale(value, self.dpi)
+    }
+
+    fn refresh(&mut self, hwnd: HWND) {
         let mode = self.session.mode();
-        win32::set_text(self.mode, mode.as_str());
         let base = match mode {
             SessionMode::Scientific if self.session.degrees() => "Deg",
             SessionMode::Scientific => "Rad",
             _ => self.session.base().as_str(),
         };
         win32::set_text(self.base_button, base);
-        win32::set_text(self.mini_button, if self.mini { "Full" } else { "Mini" });
-        let mut status = format!("M = {} · {}", self.session.memory(), mode.as_str());
-        if let Some(error) = &self.error {
-            status.push_str(" · ");
-            status.push_str(error);
+        win32::set_text(
+            self.mini_button,
+            if self.mini { "Full size" } else { "Mini" },
+        );
+        let show = |child: HWND, visible: bool| unsafe {
+            ui::ShowWindow(child, if visible { ui::SW_SHOWNA } else { ui::SW_HIDE });
+        };
+        for button in &self.buttons {
+            show(button.hwnd, button.mode.is_none_or(|own| own == mode));
         }
-        win32::set_text(self.memory, &status);
-        unsafe {
-            ui::SendMessageW(self.history, ui::LB_RESETCONTENT, 0, 0);
-            for entry in self.session.history() {
-                let text = win32::wide(&format!("{} = {}", entry.expression, entry.result));
-                ui::SendMessageW(self.history, ui::LB_ADDSTRING, 0, text.as_ptr() as isize);
-            }
-            let group = match mode {
-                SessionMode::Standard => Group::Standard,
-                SessionMode::Scientific => Group::Scientific,
-                SessionMode::Programmer => Group::Programmer,
-            };
-            for button in &self.buttons {
-                ui::ShowWindow(
-                    button.hwnd,
-                    if matches!(button.definition.group, Group::Standard)
-                        || button.definition.group == group
-                    {
-                        ui::SW_SHOW
-                    } else {
-                        ui::SW_HIDE
-                    },
-                );
-            }
-            for (control, visible) in [
-                (self.history, !self.mini),
-                (self.history_label, !self.mini),
-                (self.base_button, mode != SessionMode::Standard),
-            ] {
-                ui::ShowWindow(control, if visible { ui::SW_SHOW } else { ui::SW_HIDE });
-            }
+        for button in self.modes {
+            show(button, !self.mini);
         }
-        self.updating = false;
-        layout(hwnd, self);
+        show(self.base_button, mode != SessionMode::Standard);
+        show(self.copy_button, !self.mini);
+        show(
+            self.history,
+            !self.mini && !self.session.history().is_empty(),
+        );
+        self.arrange(hwnd);
+        win32::invalidate_tree(hwnd);
     }
 
-    fn push_text(&mut self, hwnd: foundation::HWND, value: &str) {
-        self.error = None;
-        if let Err(error) = self.session.push(value) {
-            self.error = Some(error.to_string());
+    /// Puts the history on the tape, the newest first.
+    fn print_tape(&self) {
+        unsafe {
+            let tell = |what, wparam, lparam| {
+                ui::SendMessageW(self.history, what, wparam, lparam);
+            };
+            tell(ui::LB_RESETCONTENT, 0, 0);
+            tell(ui::LB_SETITEMHEIGHT, 0, self.px(60) as isize);
+            for entry in self.session.history().iter().rev() {
+                let text = win32::wide(&format!("{} = {}", entry.expression, entry.result));
+                tell(ui::LB_ADDSTRING, 0, text.as_ptr() as isize);
+            }
         }
-        self.refresh(hwnd);
+    }
+
+    fn push_text(&mut self, hwnd: HWND, value: &str) {
+        let result = self.session.push(value);
+        self.done(hwnd, result.map_err(|error| error.to_string()));
+    }
+
+    fn done(&mut self, hwnd: HWND, result: Result<(), String>) {
+        self.notice = result.err().map(|error| (error, true));
+        redraw(hwnd);
         win32::focus(hwnd);
     }
 
-    fn run_action(&mut self, hwnd: foundation::HWND, action: Action) {
-        if let Action::Key(value) = action {
-            self.push_text(hwnd, value);
-            return;
-        }
-        self.error = None;
+    fn run_action(&mut self, hwnd: HWND, action: Action) {
+        let session = &mut self.session;
         let result = match action {
-            Action::Key(_) => unreachable!(),
+            Action::Key(value) => return self.push_text(hwnd, value),
             Action::Clear => {
-                self.session.clear();
+                session.clear();
                 Ok(())
             }
             Action::Backspace => {
-                self.session.backspace();
+                session.backspace();
                 Ok(())
             }
             Action::Sign => {
-                self.session.toggle_sign();
+                session.toggle_sign();
                 Ok(())
             }
-            Action::Equals => self
-                .session
-                .evaluate()
-                .map(|_| ())
-                .map_err(|error| error.to_string()),
-            Action::MemoryAdd => self
-                .session
-                .memory_add(false)
-                .map(|_| ())
-                .map_err(|error| error.to_string()),
-            Action::MemorySubtract => self
-                .session
-                .memory_add(true)
-                .map(|_| ())
-                .map_err(|error| error.to_string()),
-            Action::MemoryRecall => self
-                .session
-                .memory_recall()
-                .map_err(|error| error.to_string()),
+            // Nothing typed, or already worked out.
+            Action::Equals if session.expression().is_empty() || session.answered() => Ok(()),
+            Action::Equals => session.evaluate().map(|_| ()),
+            Action::MemoryAdd => session.memory_add(false).map(|_| ()),
+            Action::MemorySubtract => session.memory_add(true).map(|_| ()),
+            Action::MemoryRecall => session.memory_recall(),
         };
-        if let Err(error) = result {
-            self.error = Some(error);
+        let result = result.map_err(|error| error.to_string());
+        if action == Action::Equals && result.is_ok() {
+            let first = self.session.history().len() == 1;
+            self.print_tape();
+            if first {
+                self.refresh(hwnd);
+            }
         }
-        self.refresh(hwnd);
-        win32::focus(hwnd);
+        self.done(hwnd, result);
     }
 
-    fn toggle_mode(&mut self, hwnd: foundation::HWND) {
+    fn set_mode(&mut self, hwnd: HWND, mode: SessionMode) {
         if self.mini {
             return;
         }
-        self.session.toggle_mode();
-        self.error = None;
-        resize_window(hwnd, self);
+        self.session.set_mode(mode);
         self.refresh(hwnd);
-        win32::invalidate_tree(hwnd);
-        win32::focus(hwnd);
+        self.done(hwnd, Ok(()));
     }
 
-    fn cycle_base(&mut self, hwnd: foundation::HWND) {
+    fn cycle_base(&mut self, hwnd: HWND) {
         if self.session.mode() == SessionMode::Scientific {
             self.session.set_degrees(!self.session.degrees());
         } else {
             self.session.cycle_base();
         }
-        self.error = None;
         self.refresh(hwnd);
-        win32::focus(hwnd);
+        self.done(hwnd, Ok(()));
     }
 
-    fn toggle_mini(&mut self, hwnd: foundation::HWND) {
+    fn toggle_mini(&mut self, hwnd: HWND) {
+        self.mini = !self.mini;
         if self.mini {
-            self.mini = false;
-            self.session.set_mode(self.mode_before_mini);
-        } else {
             self.mode_before_mini = self.session.mode();
-            self.mini = true;
             self.session.set_mode(SessionMode::Standard);
+        } else {
+            self.session.set_mode(self.mode_before_mini);
         }
-        self.error = None;
-        resize_window(hwnd, self);
+        let (width, height) = self.size();
+        let order = if self.mini {
+            ui::HWND_TOPMOST
+        } else {
+            ui::HWND_NOTOPMOST
+        };
+        unsafe {
+            ui::SetWindowPos(hwnd, order, 0, 0, width, height, ui::SWP_NOMOVE);
+        }
         self.refresh(hwnd);
-        win32::focus(hwnd);
+        self.done(hwnd, Ok(()));
     }
 
-    fn copy_result(&mut self, hwnd: foundation::HWND) {
-        let result = self.session.last_result().map(str::to_owned);
-        match result {
+    /// The window's size, and the smallest it can be.
+    fn size(&self) -> (i32, i32) {
+        let (width, height) = if self.mini { (300, 500) } else { (632, 640) };
+        (self.px(width), self.px(height))
+    }
+
+    fn copy_result(&mut self, hwnd: HWND) {
+        let answer = self.session.last_result().map(str::to_owned);
+        self.notice = Some(match answer.or_else(|| self.session.preview()) {
+            None => ("There is no answer to copy yet.".into(), true),
             Some(value) => match copy_text(hwnd, &value) {
-                Ok(()) => {
-                    self.error = None;
-                    win32::set_text(self.memory, &format!("Copied {value}"));
-                }
-                Err(error) => {
-                    self.error = Some(error);
-                    self.refresh(hwnd);
-                }
+                Ok(()) => (format!("Copied {value}"), false),
+                Err(error) => (error, true),
             },
-            None => {
-                self.error = Some("No result to copy yet".into());
-                self.refresh(hwnd);
+        });
+        redraw(hwnd);
+    }
+
+    /// The keypad's column and, when it is there, the tape.
+    fn halves(&self, hwnd: HWND) -> (RECT, Option<RECT>) {
+        let mut client = RECT::default();
+        unsafe {
+            ui::GetClientRect(hwnd, &mut client);
+        }
+        let all = inset(client, self.px(EDGE));
+        if self.mini {
+            return (all, None);
+        }
+        // The keys take most of any extra room.
+        let extra = (all.right - all.left - self.px(PAD + EDGE + 244)).max(0);
+        let pad = RECT {
+            right: all.left + self.px(PAD) + extra * 3 / 5,
+            ..all
+        };
+        let tape = RECT {
+            left: pad.right + self.px(EDGE),
+            ..all
+        };
+        (pad, Some(tape))
+    }
+
+    fn display(&self, hwnd: HWND) -> RECT {
+        let (pad, _) = self.halves(hwnd);
+        let top = pad.top + self.px(if self.mini { 28 } else { 44 });
+        RECT {
+            top,
+            bottom: top + self.px(104),
+            ..pad
+        }
+    }
+
+    fn arrange(&self, hwnd: HWND) {
+        let (pad, tape) = self.halves(hwnd);
+        let gap = self.px(8);
+        // Shares a row between its keys.
+        let row = |children: &[HWND], top: i32, height: i32, gap: i32| {
+            let (count, whole) = (children.len() as i32, pad.right - pad.left + gap);
+            for (index, child) in children.iter().enumerate() {
+                let edge = |index: i32| pad.left + whole * index / count;
+                let (left, right) = (edge(index as i32), edge(index as i32 + 1) - gap);
+                unsafe {
+                    ui::MoveWindow(*child, left, top, right - left, height, 1);
+                }
+            }
+        };
+        row(&self.modes, pad.top, self.px(36), 0);
+        let mode = self.session.mode();
+        let mut keys: Vec<HWND> = self.buttons[..SMALL_KEYS.len() + PAD_KEYS.len()]
+            .iter()
+            .map(|button| button.hwnd)
+            .collect();
+        let numbers = keys.split_off(SMALL_KEYS.len());
+        let mut top = self.display(hwnd).bottom + gap;
+        row(&keys, top, self.px(32), gap);
+        top += self.px(32) + gap;
+        if mode != SessionMode::Standard {
+            let own: Vec<HWND> = std::iter::once(self.base_button)
+                .chain(
+                    self.buttons
+                        .iter()
+                        .filter(|button| button.mode == Some(mode))
+                        .map(|button| button.hwnd),
+                )
+                .collect();
+            // The letters A to F stay together after the base switch.
+            let first = if mode == SessionMode::Programmer {
+                7
+            } else {
+                6
+            };
+            for keys in [&own[..first], &own[first..]] {
+                row(keys, top, self.px(36), self.px(4));
+                top += self.px(36) + self.px(4);
+            }
+            top += self.px(4);
+        }
+        let rows = PAD_KEYS.len() as i32 / 4;
+        let whole = pad.bottom - top + gap;
+        for (index, keys) in numbers.chunks(4).enumerate() {
+            let edge = |index: i32| top + whole * index / rows;
+            let (upper, lower) = (edge(index as i32), edge(index as i32 + 1) - gap);
+            row(keys, upper, lower - upper, gap);
+        }
+        let place = |child: HWND, rect: RECT| unsafe {
+            let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+            ui::MoveWindow(child, rect.left, rect.top, width, height, 1);
+        };
+        let Some(tape) = tape else {
+            let right = pad.right;
+            place(
+                self.mini_button,
+                RECT {
+                    left: right - self.px(84),
+                    bottom: pad.top + self.px(28),
+                    ..pad
+                },
+            );
+            return;
+        };
+        let head = RECT {
+            top: tape.top + self.px(10),
+            bottom: tape.top + self.px(38),
+            ..tape
+        };
+        let (mini, copy) = (tape.right - self.px(64), tape.right - self.px(122));
+        place(
+            self.mini_button,
+            RECT {
+                left: mini,
+                right: mini + self.px(54),
+                ..head
+            },
+        );
+        place(
+            self.copy_button,
+            RECT {
+                left: copy,
+                right: copy + self.px(54),
+                ..head
+            },
+        );
+        place(
+            self.history,
+            RECT {
+                left: tape.left + self.px(1),
+                top: tape.top + self.px(48),
+                right: tape.right - self.px(1),
+                bottom: tape.bottom - self.px(20),
+            },
+        );
+    }
+
+    fn paint(&self, hwnd: HWND, canvas: &mut Canvas) {
+        let theme = canvas.theme;
+        canvas.fill(canvas.all, theme.background);
+        let display = self.display(hwnd);
+        let expression = self.session.expression();
+        let shown = if expression.is_empty() {
+            "0".into()
+        } else if self.session.answered() {
+            pretty(&short_answer(expression))
+        } else {
+            pretty(expression)
+        };
+        self.paint_number(canvas, display, shown);
+        let below = RECT {
+            left: display.left + self.px(4),
+            top: display.bottom - self.px(32),
+            right: display.right - self.px(4),
+            bottom: display.bottom - self.px(4),
+        };
+        // Under the number: a problem, where an answer came from, or the
+        // answer so far.
+        let last = self.session.history().last();
+        let (words, font, color) = match (&self.notice, last) {
+            (Some((notice, bad)), _) => {
+                let color = if *bad { theme.danger } else { theme.accent };
+                (notice.clone(), self.fonts.body, color)
+            }
+            (None, Some(last)) if self.session.answered() => {
+                let from = format!("{} =", pretty(&last.expression));
+                (from, self.fonts.body, theme.text_muted)
+            }
+            _ => {
+                let answer = self.session.preview().filter(|answer| answer != expression);
+                let words = answer.map_or(String::new(), |answer| {
+                    format!("= {}", pretty(&short_answer(&answer)))
+                });
+                (words, self.fonts.strong, theme.accent)
+            }
+        };
+        canvas.text(&words, below, font, color, RIGHT);
+        if !self.session.memory().is_zero() {
+            let top = RECT {
+                top: display.top,
+                bottom: display.top + self.px(20),
+                ..below
+            };
+            let memory = format!("M {}", self.session.memory());
+            canvas.text(&memory, top, self.fonts.small, theme.text_muted, LEFT);
+        }
+        if let (_, Some(tape)) = self.halves(hwnd) {
+            self.paint_tape(canvas, tape);
+        }
+    }
+
+    /// As large as fits; a very long one shows its end.
+    fn paint_number(&self, canvas: &mut Canvas, display: RECT, mut shown: String) {
+        let place = RECT {
+            left: display.left + self.px(4),
+            top: display.top + self.px(12),
+            right: display.right - self.px(4),
+            bottom: display.top + self.px(72),
+        };
+        let room = place.right - place.left;
+        let fits = |canvas: &Canvas, text: &str, font| canvas.text_width(text, font) <= room;
+        let [.., smallest] = self.fonts.display;
+        let font = self
+            .fonts
+            .display
+            .into_iter()
+            .find(|font| fits(canvas, &shown, *font))
+            .unwrap_or(smallest);
+        while !fits(canvas, &shown, font) {
+            let end: String = shown
+                .trim_start_matches('\u{2026}')
+                .chars()
+                .skip(1)
+                .collect();
+            shown = format!("\u{2026}{end}");
+        }
+        let color = canvas.theme.text;
+        canvas.text(&shown, place, font, color, RIGHT);
+    }
+
+    /// Paper from a till, torn off at the bottom.
+    fn paint_tape(&self, canvas: &mut Canvas, tape: RECT) {
+        let theme = canvas.theme;
+        let (radius, line) = (self.px(12) as f32, self.px(1) as f32);
+        let (left, right) = (tape.left as f32, tape.right as f32);
+        let (top, bottom) = (tape.top as f32, tape.bottom as f32);
+        // A whole number of teeth across.
+        let teeth = ((right - left) / self.px(14) as f32).round();
+        let tooth = (right - left) / teeth;
+        for (by, color) in [(0.0, theme.border), (line, theme.surface)] {
+            canvas.shape(tape, color, |x, y| {
+                let across = (x - left) / tooth;
+                let height = (across.fract() - 0.5).abs() * tooth;
+                // The torn edge slopes, so measure straight across it.
+                let torn = (y - (bottom - height)) * std::f32::consts::FRAC_1_SQRT_2;
+                let sides = (left - x).max(x - right).max(top - y);
+                let (dx, dy) = (
+                    (left + radius - x).max(x - right + radius),
+                    top + radius - y,
+                );
+                let corner = if dx > 0.0 && dy > 0.0 {
+                    dx.hypot(dy) - radius
+                } else {
+                    sides
+                };
+                torn.max(sides).max(corner) + by
+            });
+        }
+        let head = RECT {
+            left: tape.left + self.px(16),
+            top: tape.top + self.px(10),
+            right: tape.right - self.px(130),
+            bottom: tape.top + self.px(38),
+        };
+        canvas.text("History", head, self.fonts.strong, theme.text, LEFT);
+        if self.session.history().is_empty() {
+            let hint = RECT {
+                left: tape.left + self.px(16),
+                top: tape.top + self.px(48),
+                right: tape.right - self.px(16),
+                bottom: tape.top + self.px(76),
+            };
+            let muted = theme.text_muted;
+            canvas.text("Answers are kept here.", hint, self.fonts.body, muted, LEFT);
+        }
+    }
+
+    fn paint_entry(&self, item: &controls::DRAWITEMSTRUCT) {
+        let entries = self.session.history();
+        let index = entries.len().checked_sub(item.itemID as usize + 1);
+        let Some(entry) = index.and_then(|index| entries.get(index)) else {
+            return;
+        };
+        let theme = self.brushes.theme();
+        let rect = item.rcItem;
+        let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+        let Some(mut canvas) = Canvas::new(width, height, theme, self.dpi) else {
+            return;
+        };
+        let chosen = item.itemState & controls::ODS_SELECTED != 0
+            && unsafe { input::GetFocus() } == self.history;
+        canvas.fill(canvas.all, theme.surface);
+        if chosen {
+            let face = inset(canvas.all, self.px(4));
+            let (radius, ring) = (self.px(12), self.px(2));
+            canvas.boxed(face, radius, ring, theme.surface, theme.focus_ring);
+        }
+        let words = RECT {
+            left: self.px(16),
+            top: self.px(8),
+            right: width - self.px(16),
+            bottom: self.px(28),
+        };
+        let muted = theme.text_muted;
+        let sum = pretty(&entry.expression);
+        canvas.text(&sum, words, self.fonts.body, muted, RIGHT);
+        let words = RECT {
+            top: self.px(27),
+            bottom: self.px(51),
+            ..words
+        };
+        let answer = pretty(&short_answer(&entry.result));
+        canvas.text(&answer, words, self.fonts.strong, theme.text, RIGHT);
+        canvas.present(item.hDC, rect.left, rect.top);
+    }
+
+    fn paint_button(&self, item: &controls::DRAWITEMSTRUCT) {
+        let theme = self.brushes.theme();
+        let id = item.CtlID as i32;
+        let mut text = win32::window_text(item.hwndItem);
+        let (mut look, mut font) = (Look::Quiet, self.fonts.body);
+        let (mut radius, mut behind) = (12, theme.background);
+        let mut action = None;
+        if let Some(mode) = usize::try_from(id - IDC_MODE)
+            .ok()
+            .and_then(|i| MODES.get(i))
+        {
+            if *mode == self.session.mode() {
+                look = Look::Primary;
+            }
+            radius = 18;
+        } else if id == IDC_COPY || (id == IDC_MINI && !self.mini) {
+            behind = theme.surface;
+        } else if id == IDC_BASE {
+            look = Look::Pastel("lilac");
+        } else if let Ok(index) = usize::try_from(id - IDC_KEY) {
+            let Some(button) = self.buttons.get(index) else {
+                return;
+            };
+            text = button.text.into();
+            action = Some(button.action);
+            if button.mode.is_some() {
+                look = Look::Soft;
+            } else if index >= SMALL_KEYS.len() {
+                radius = 18;
+                font = self.fonts.digit;
+                look = match button.action {
+                    Action::Equals => Look::Primary,
+                    Action::Clear => Look::Pastel("sakura"),
+                    Action::Key("/" | "*" | "-" | "+") => Look::Pastel("sky"),
+                    _ => Look::Soft,
+                };
             }
         }
+        let face = button_face(item, look, radius, behind, theme, self.dpi);
+        let Some((mut canvas, color)) = face else {
+            return;
+        };
+        if !action.is_some_and(|action| draw_sign(&mut canvas, action, color)) {
+            canvas.text(&text, canvas.all, font, color, CENTER);
+        }
+        canvas.present(item.hDC, item.rcItem.left, item.rcItem.top);
+    }
+
+    fn refresh_theme(&mut self, hwnd: HWND) {
+        self.brushes.refresh();
+        let theme = self.brushes.theme();
+        canvas::blend_title_bar(hwnd, &theme);
+        let bars = if theme.name == "dark" {
+            "DarkMode_Explorer"
+        } else {
+            "Explorer"
+        };
+        let bars = win32::wide(bars);
+        unsafe {
+            controls::SetWindowTheme(self.history, bars.as_ptr(), null());
+        }
+        win32::invalidate_tree(hwnd);
     }
 }
 
-impl Drop for State {
-    fn drop(&mut self) {
-        unsafe {
-            gdi::DeleteObject(self.body_font);
-            gdi::DeleteObject(self.display_font);
+/// Signs are drawn, so they are all as heavy and sit in the middle.
+fn draw_sign(canvas: &mut Canvas, action: Action, color: Rgb) -> bool {
+    let middle = (
+        canvas.all.right as f32 / 2.0,
+        canvas.all.bottom as f32 / 2.0,
+    );
+    let unit = canvas.px(16) as f32 / 16.0;
+    let mut line = |from: (f32, f32), to: (f32, f32)| {
+        let at = |point: (f32, f32)| (middle.0 + point.0 * unit, middle.1 + point.1 * unit);
+        canvas.stroke(at(from), at(to), 2.2 * unit, color);
+    };
+    match action {
+        Action::Key("+") => {
+            line((-7.0, 0.0), (7.0, 0.0));
+            line((0.0, -7.0), (0.0, 7.0));
         }
+        Action::Key("-") => line((-7.0, 0.0), (7.0, 0.0)),
+        Action::Key("*") => {
+            line((-5.0, -5.0), (5.0, 5.0));
+            line((-5.0, 5.0), (5.0, -5.0));
+        }
+        Action::Key("/") => {
+            line((-7.0, 0.0), (7.0, 0.0));
+            line((0.0, -5.5), (0.0, -5.3));
+            line((0.0, 5.3), (0.0, 5.5));
+        }
+        Action::Equals => {
+            line((-7.0, -3.0), (7.0, -3.0));
+            line((-7.0, 3.0), (7.0, 3.0));
+        }
+        Action::Backspace => {
+            let shape = [
+                (-10.0, 0.0),
+                (-4.5, -6.5),
+                (9.0, -6.5),
+                (9.0, 6.5),
+                (-4.5, 6.5),
+                (-10.0, 0.0),
+            ];
+            let mut thin = |from: (f32, f32), to: (f32, f32)| {
+                let at = |p: (f32, f32)| (middle.0 + p.0 * unit, middle.1 + p.1 * unit);
+                canvas.stroke(at(from), at(to), 1.6 * unit, color);
+            };
+            for pair in shape.windows(2) {
+                thin(pair[0], pair[1]);
+            }
+            thin((-0.5, -2.7), (4.9, 2.7));
+            thin((-0.5, 2.7), (4.9, -2.7));
+        }
+        _ => return false,
+    }
+    true
+}
+
+fn redraw(hwnd: HWND) {
+    unsafe {
+        gdi::InvalidateRect(hwnd, null(), 0);
     }
 }
 
@@ -441,8 +850,12 @@ pub fn run() -> Result<(), String> {
         IconKind::Calculator,
         Some(window_proc),
     )?;
-    let hwnd = class.create("Calculator", 420, 820, null())?;
+    let hwnd = class.create("Calculator", 632, 640, null())?;
     unsafe {
+        if let Some(state) = state_of(hwnd) {
+            state.refresh_theme(hwnd);
+            state.refresh(hwnd);
+        }
         if input::RegisterHotKey(
             hwnd,
             COPY_HOTKEY_ID,
@@ -459,110 +872,7 @@ pub fn run() -> Result<(), String> {
     win32::message_loop()
 }
 
-fn resize_window(hwnd: foundation::HWND, state: &State) {
-    let dpi = unsafe { hidpi::GetDpiForWindow(hwnd) }.max(96);
-    let (width, height) = if state.mini {
-        (320, 560)
-    } else if state.session.mode() == SessionMode::Programmer {
-        (420, 1000)
-    } else {
-        (420, 820)
-    };
-    unsafe {
-        ui::SetWindowPos(
-            hwnd,
-            if state.mini {
-                ui::HWND_TOPMOST
-            } else {
-                ui::HWND_NOTOPMOST
-            },
-            0,
-            0,
-            Metrics::scale(width, dpi),
-            Metrics::scale(height, dpi),
-            ui::SWP_NOMOVE | ui::SWP_SHOWWINDOW,
-        );
-    }
-}
-
-fn layout(hwnd: foundation::HWND, state: &State) {
-    let mut client = foundation::RECT::default();
-    unsafe {
-        if ui::GetClientRect(hwnd, &mut client) == 0 {
-            return;
-        }
-    }
-    let dpi = unsafe { hidpi::GetDpiForWindow(hwnd) }.max(96);
-    let scale = |value| Metrics::scale(value, dpi);
-    let padding = scale(Metrics::standard().window_padding);
-    let gap = scale(Metrics::standard().gap);
-    let width = (client.right - client.left).max(scale(320));
-    let content = width - 2 * padding;
-    let column = (content - 4 * gap) / 5;
-    let key_height = scale(52).max(scale(48));
-    let display_height = scale(56);
-    let mode_height = scale(48);
-    let mode_y = padding + display_height + gap;
-    let mode_width = scale(if state.mini { 88 } else { 118 });
-    let base_width = scale(72);
-    let mini_width = scale(64);
-    let copy_width = scale(88);
-    unsafe {
-        ui::MoveWindow(state.display, padding, padding, content, display_height, 1);
-        let mut x = padding;
-        ui::MoveWindow(state.mode, x, mode_y, mode_width, mode_height, 1);
-        x += mode_width + gap;
-        if state.session.mode() != SessionMode::Standard {
-            ui::MoveWindow(state.base_button, x, mode_y, base_width, mode_height, 1);
-            x += base_width + gap;
-        }
-        ui::MoveWindow(state.mini_button, x, mode_y, mini_width, mode_height, 1);
-        x += mini_width + gap;
-        ui::MoveWindow(state.copy_button, x, mode_y, copy_width, mode_height, 1);
-        let memory_y = mode_y + mode_height + gap / 2;
-        ui::MoveWindow(state.memory, padding, memory_y, content, scale(24), 1);
-    }
-    let grid_y = mode_y + mode_height + gap / 2 + scale(24) + gap;
-    for (index, button) in state.buttons.iter().enumerate() {
-        let (row, column_index) = match button.definition.group {
-            Group::Standard => (index / 5, index % 5),
-            Group::Scientific => {
-                let index = index - STANDARD.len();
-                (5 + index / 5, index % 5)
-            }
-            Group::Programmer => {
-                let index = index - STANDARD.len() - SCIENTIFIC.len();
-                (5 + index / 5, index % 5)
-            }
-        };
-        let x = padding + column_index as i32 * (column + gap);
-        let y = grid_y + row as i32 * (key_height + gap);
-        unsafe {
-            ui::MoveWindow(button.hwnd, x, y, column, key_height, 1);
-        }
-    }
-    let rows = match state.session.mode() {
-        SessionMode::Standard => 5,
-        SessionMode::Scientific => 7,
-        SessionMode::Programmer => 8,
-    };
-    let history_label_y = grid_y + rows * (key_height + gap);
-    unsafe {
-        ui::MoveWindow(
-            state.history_label,
-            padding,
-            history_label_y,
-            content,
-            scale(24),
-            1,
-        );
-        let list_y = history_label_y + scale(24) + gap / 2;
-        let list_height = (client.bottom - list_y - padding).max(scale(96));
-        ui::MoveWindow(state.history, padding, list_y, content, list_height, 1);
-    }
-}
-
-fn copy_text(hwnd: foundation::HWND, value: &str) -> Result<(), String> {
+fn copy_text(hwnd: HWND, value: &str) -> Result<(), String> {
     let wide = win32::wide(value);
     unsafe {
         let handle = memory::GlobalAlloc(memory::GMEM_MOVEABLE, wide.len() * size_of::<u16>());
@@ -597,47 +907,46 @@ fn copy_text(hwnd: foundation::HWND, value: &str) -> Result<(), String> {
     }
 }
 
-unsafe fn state_of<'a>(hwnd: foundation::HWND) -> Option<&'a mut State> {
-    let pointer = ui::GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State;
-    pointer.as_mut()
+unsafe fn state_of<'a>(hwnd: HWND) -> Option<&'a mut State> {
+    (ui::GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State).as_mut()
 }
 
 unsafe extern "system" fn window_proc(
-    hwnd: foundation::HWND,
+    hwnd: HWND,
     message: u32,
     wparam: usize,
     lparam: isize,
 ) -> isize {
+    if message == ui::WM_NCCREATE {
+        let Some(state) = State::create(hwnd) else {
+            return 0;
+        };
+        ui::SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
+        return 1;
+    }
+    let Some(state) = state_of(hwnd) else {
+        return ui::DefWindowProcW(hwnd, message, wparam, lparam);
+    };
     match message {
-        ui::WM_NCCREATE => {
-            let Some(state) = State::create(hwnd) else {
-                return 0;
-            };
-            ui::SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
-            1
-        }
         ui::WM_SIZE => {
-            if let Some(state) = state_of(hwnd) {
-                layout(hwnd, state);
-            }
-            0
+            state.arrange(hwnd);
+            redraw(hwnd);
+        }
+        ui::WM_DPICHANGED => {
+            state.dpi = (wparam & 0xffff) as u32;
+            state.fonts = Fonts::new(state.dpi);
+            let to = &*(lparam as *const RECT);
+            let (width, height) = (to.right - to.left, to.bottom - to.top);
+            let how = ui::SWP_NOZORDER | ui::SWP_NOACTIVATE;
+            ui::SetWindowPos(hwnd, null_mut(), to.left, to.top, width, height, how);
+            state.print_tape();
+            state.refresh(hwnd);
         }
         ui::WM_GETMINMAXINFO => {
             let info = &mut *(lparam as *mut ui::MINMAXINFO);
-            let dpi = hidpi::GetDpiForWindow(hwnd).max(96);
-            let (width, height) = match state_of(hwnd) {
-                Some(state) if state.mini => (320, 560),
-                Some(state) if state.session.mode() == SessionMode::Programmer => (420, 1000),
-                _ => (420, 820),
-            };
-            info.ptMinTrackSize.x = Metrics::scale(width, dpi);
-            info.ptMinTrackSize.y = Metrics::scale(height, dpi);
-            0
+            (info.ptMinTrackSize.x, info.ptMinTrackSize.y) = state.size();
         }
         ui::WM_COMMAND => {
-            let Some(state) = state_of(hwnd) else {
-                return 0;
-            };
             let id = (wparam & 0xffff) as i32;
             let notification = (wparam >> 16) as u32;
             // IsDialogMessageW turns Enter and Esc into these.
@@ -645,137 +954,96 @@ unsafe extern "system" fn window_proc(
                 state.run_action(hwnd, Action::Equals);
             } else if id == ui::IDCANCEL {
                 state.run_action(hwnd, Action::Clear);
-            } else if id == IDC_MODE {
-                state.toggle_mode(hwnd);
             } else if id == IDC_MINI {
                 state.toggle_mini(hwnd);
             } else if id == IDC_COPY {
                 state.copy_result(hwnd);
             } else if id == IDC_BASE {
                 state.cycle_base(hwnd);
-            } else if id == IDC_HISTORY && notification == ui::LBN_SELCHANGE {
-                if !state.updating {
-                    let index = ui::SendMessageW(state.history, ui::LB_GETCURSEL, 0, 0);
-                    if index >= 0 {
-                        state.error = None;
-                        if let Err(error) = state.session.recall(index as usize) {
-                            state.error = Some(error.to_string());
-                        }
-                        win32::set_text(state.display, state.session.expression());
-                    }
+            } else if id == IDC_HISTORY {
+                let chosen = ui::SendMessageW(state.history, ui::LB_GETCURSEL, 0, 0);
+                let newest = state.session.history().len() as isize - 1;
+                if notification == ui::LBN_SELCHANGE && (0..=newest).contains(&chosen) {
+                    let result = state.session.recall((newest - chosen) as usize);
+                    let error = result.err().map(|error| (error.to_string(), true));
+                    state.notice = error;
+                    redraw(hwnd);
                 }
-            } else if let Some(action) = state
-                .buttons
-                .iter()
-                .enumerate()
-                .find(|(index, _)| IDC_KEY_BASE + *index as i32 == id)
-                .map(|(_, button)| button.definition.action)
+            } else if let Some(mode) = usize::try_from(id - IDC_MODE)
+                .ok()
+                .and_then(|index| MODES.get(index))
             {
+                state.set_mode(hwnd, *mode);
+            } else if let Some(button) = usize::try_from(id - IDC_KEY)
+                .ok()
+                .and_then(|index| state.buttons.get(index))
+            {
+                let action = button.action;
                 state.run_action(hwnd, action);
             }
-            0
         }
-        ui::WM_HOTKEY if wparam == COPY_HOTKEY_ID as usize => {
-            if let Some(state) = state_of(hwnd) {
-                state.copy_result(hwnd);
+        ui::WM_HOTKEY if wparam == COPY_HOTKEY_ID as usize => state.copy_result(hwnd),
+        ui::WM_CHAR => match char::from_u32(wparam as u32) {
+            Some('\r' | '=') => state.run_action(hwnd, Action::Equals),
+            Some('\u{08}') => state.run_action(hwnd, Action::Backspace),
+            Some('\u{1b}') => state.run_action(hwnd, Action::Clear),
+            Some(character) if character.is_ascii() && !character.is_control() => {
+                state.push_text(hwnd, character.encode_utf8(&mut [0; 4]));
             }
-            0
+            _ => {}
+        },
+        ui::WM_KEYDOWN if wparam == usize::from(input::VK_DELETE) => {
+            state.run_action(hwnd, Action::Clear);
         }
-        ui::WM_CHAR => {
-            let Some(state) = state_of(hwnd) else {
-                return 0;
-            };
-            let character = char::from_u32(wparam as u32);
-            match character {
-                Some('\r' | '=') => state.run_action(hwnd, Action::Equals),
-                Some('\u{08}') => state.run_action(hwnd, Action::Backspace),
-                Some('\u{1b}') => state.run_action(hwnd, Action::Clear),
-                Some(character) if character.is_ascii() && !character.is_control() => {
-                    let mut text = [0u8; 4];
-                    let value = character.encode_utf8(&mut text);
-                    state.push_text(hwnd, value);
-                }
-                _ => {}
-            }
-            0
+        ui::WM_KEYDOWN if wparam == usize::from(input::VK_F2) => {
+            let now = MODES.iter().position(|mode| *mode == state.session.mode());
+            state.set_mode(hwnd, MODES[(now.unwrap_or(0) + 1) % MODES.len()]);
         }
-        ui::WM_KEYDOWN => {
-            if wparam == input::VK_DELETE as usize {
-                if let Some(state) = state_of(hwnd) {
-                    state.run_action(hwnd, Action::Clear);
-                }
-                0
-            } else if wparam == input::VK_F2 as usize {
-                if let Some(state) = state_of(hwnd) {
-                    state.toggle_mode(hwnd);
-                }
-                0
-            } else if wparam == 0x43 && input::GetKeyState(input::VK_CONTROL as i32) < 0 {
-                if let Some(state) = state_of(hwnd) {
-                    state.copy_result(hwnd);
-                }
-                0
-            } else {
-                ui::DefWindowProcW(hwnd, message, wparam, lparam)
-            }
+        ui::WM_KEYDOWN
+            if wparam == 0x43 && input::GetKeyState(i32::from(input::VK_CONTROL)) < 0 =>
+        {
+            state.copy_result(hwnd);
         }
         ui::WM_DRAWITEM => {
-            let Some(state) = state_of(hwnd) else {
-                return 0;
-            };
             let item = &*(lparam as *const controls::DRAWITEMSTRUCT);
-            let primary = state.buttons.iter().enumerate().any(|(index, button)| {
-                IDC_KEY_BASE + index as i32 == item.CtlID as i32
-                    && matches!(button.definition.action, Action::Equals)
-            });
-            win32::draw_button(
-                item,
-                &state.brushes,
-                hidpi::GetDpiForWindow(hwnd),
-                primary,
-                item.CtlID as i32 == IDC_MODE,
-            );
-            1
-        }
-        ui::WM_CTLCOLORSTATIC => {
-            let Some(state) = state_of(hwnd) else {
-                return 0;
-            };
-            let raised = lparam as foundation::HWND == state.display
-                || lparam as foundation::HWND == state.memory;
-            win32::static_colors(&state.brushes, wparam as gdi::HDC, raised, false) as isize
-        }
-        ui::WM_CTLCOLORLISTBOX => {
-            let Some(state) = state_of(hwnd) else {
-                return 0;
-            };
-            win32::static_colors(&state.brushes, wparam as gdi::HDC, true, false) as isize
-        }
-        ui::WM_ERASEBKGND => {
-            let Some(state) = state_of(hwnd) else {
-                return 0;
-            };
-            win32::erase_background(hwnd, wparam as gdi::HDC, &state.brushes) as isize
-        }
-        ui::WM_SETTINGCHANGE | ui::WM_THEMECHANGED => {
-            if let Some(state) = state_of(hwnd) {
-                state.brushes.refresh();
-                win32::invalidate_tree(hwnd);
+            if item.CtlID as i32 == IDC_HISTORY {
+                state.paint_entry(item);
+            } else {
+                state.paint_button(item);
             }
-            0
+            return 1;
         }
+        ui::WM_PAINT => {
+            let mut paint = std::mem::zeroed();
+            let hdc = gdi::BeginPaint(hwnd, &mut paint);
+            let mut client = RECT::default();
+            ui::GetClientRect(hwnd, &mut client);
+            let theme = state.brushes.theme();
+            let canvas = Canvas::new(client.right, client.bottom, theme, state.dpi);
+            if let Some(mut canvas) = canvas {
+                state.paint(hwnd, &mut canvas);
+                canvas.present(hdc, 0, 0);
+            }
+            gdi::EndPaint(hwnd, &paint);
+        }
+        ui::WM_ERASEBKGND => return 1,
+        ui::WM_CTLCOLORLISTBOX => {
+            let hdc = wparam as gdi::HDC;
+            let surface = colorref(state.brushes.theme().surface);
+            gdi::SetDCBrushColor(hdc, surface);
+            return gdi::GetStockObject(gdi::DC_BRUSH) as isize;
+        }
+        ui::WM_SETTINGCHANGE | ui::WM_THEMECHANGED => state.refresh_theme(hwnd),
         ui::WM_DESTROY => {
             input::UnregisterHotKey(hwnd, COPY_HOTKEY_ID);
             ui::PostQuitMessage(0);
-            0
         }
         ui::WM_NCDESTROY => {
             let pointer = ui::SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) as *mut State;
-            if !pointer.is_null() {
-                drop(Box::from_raw(pointer));
-            }
-            ui::DefWindowProcW(hwnd, message, wparam, lparam)
+            drop(Box::from_raw(pointer));
+            return ui::DefWindowProcW(hwnd, message, wparam, lparam);
         }
-        _ => ui::DefWindowProcW(hwnd, message, wparam, lparam),
+        _ => return ui::DefWindowProcW(hwnd, message, wparam, lparam),
     }
+    0
 }

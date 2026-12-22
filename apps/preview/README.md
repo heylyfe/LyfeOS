@@ -12,7 +12,7 @@ This increment provides format detection, a page-aware renderer trait, local par
 |---|---|---|
 | Text and code | UTF-8 text plus shared syntax spans for known extensions | Controls except tab/CR/LF are replaced; output is truncated on character boundaries. Highlighting runs in the worker; code is never compiled or executed. |
 | CSV | Plain-text rows | No formula evaluation or spreadsheet automation. |
-| Markdown | Highlighted display text and shared syntax spans | Raw HTML and link/image targets are omitted; heading/fence markers remain inert text and fenced code uses the shared highlighter. |
+| Markdown | Highlighted display text and shared syntax spans | Raw HTML and link/image targets are omitted; heading/fence markers remain inert text, list items get a bullet or number, and fenced code uses the shared highlighter. |
 | JSON | Root kind and pretty text | Bounded input/output; recursion limit remains enabled. |
 | PNG/JPEG/GIF/WebP | Dimensions and straight-alpha RGBA8 thumbnail | Dimension, pixel, and allocation caps; downscale only; GIF first frame. |
 | SVG | Dimensions and straight-alpha RGBA8 thumbnail | DTD disabled, node/dimension caps, all image hrefs disabled, scripts ignored, trusted in-memory system fonts only. |
@@ -52,11 +52,11 @@ cargo build --locked --features ui --bin preview
 cargo run --locked --features ui --bin preview
 ```
 
-The UI uses eframe/egui 0.35 with the Glow backend and AccessKit, not WGPU or a WebView. It starts at 640 × 480 logical pixels. Space emits an open request while idle and closes while active; Esc closes; Left/Up and Right/Down ask Explorer for adjacent files; PageUp/PageDown change PDF/document pages; `+`/`-` zoom images and PDF pages; `0` resets zoom. `Ctrl+F` finds text on every page or sheet, ignoring case: Enter goes to the next match, Shift+Enter to the previous one, Esc closes it. Select text and press `Ctrl+C` to copy it, or use **Copy all text** for the page or sheet that is showing (cells are separated by tabs, so they paste into a spreadsheet as cells). PDF page text appears below the page image as selectable text, including accented characters; `Ctrl+F` highlights matches and next/previous navigation loads another page when needed. A PDF with no extractable text says plainly that it may be scanned. Give a file as an argument or drop one on the window to preview it without Explorer. Visible buttons provide the same open, file-navigation, page, zoom, theme, and close actions.
+The UI uses eframe/egui 0.35 with the Glow backend and AccessKit, not WGPU or a WebView. It starts at 960 × 720 logical pixels: one line at the top with the file's name, **Open in**, Find and a menu, and the file in the rest of the window. Pictures and PDF pages are rendered up to 2,048 pixels, pictures fit the window, page and zoom buttons float at the bottom, CSV and XLSX show as tables, Markdown headings are large, and code has line numbers. Windows' Segoe UI is read from the Fonts folder when it is there. Space emits an open request while idle and closes while active; Esc closes; Left/Up and Right/Down ask Explorer for adjacent files; PageUp/PageDown change PDF/document pages; `+`/`-` zoom images and PDF pages; `0` resets zoom. `Ctrl+F` finds text on every page or sheet, ignoring case: Enter goes to the next match, Shift+Enter to the previous one, Esc closes it. Select text and press `Ctrl+C` to copy it, or use **Copy all text** in the ••• menu for the page or sheet that is showing (cells are separated by tabs, so they paste into a spreadsheet as cells). PDF page text appears below the page image as selectable text, including accented characters; `Ctrl+F` highlights matches and next/previous navigation loads another page when needed. A PDF with no extractable text says plainly that it may be scanned. Give a file as an argument or drop one on the window to preview it without Explorer. Visible buttons provide the same open, file-navigation, page, and zoom actions; the theme is in the ••• menu and the title bar closes the window.
 
 ## Explicit Open in handoff
 
-The **Open in…** menu offers **Notepad**, **Media**, and **Sketch**. A click rechecks the file identity and directly starts the fixed per-user Setup launcher with the file as one argument:
+The **Open in** menu offers **Notepad**, **Media**, and **Sketch**. A click rechecks the file identity and directly starts the fixed per-user Setup launcher with the file as one argument:
 
 - `%LOCALAPPDATA%\Programs\LyfeOS\notepad\launch.exe`
 - `%LOCALAPPDATA%\Programs\LyfeOS\media\launch.exe`
@@ -92,7 +92,7 @@ On Windows the parent now uses a suspended restricted-token spawn, a kill-on-clo
 | `max_image_dimension` | 16,384 per axis |
 | `max_image_pixels` | 16,777,216 |
 | `max_image_alloc_bytes` | 64 MiB |
-| `max_thumbnail_dimension` | 256 per axis |
+| `max_thumbnail_dimension` | 256 per axis; the window asks for 2,048, or 640 inside Office files |
 | `max_svg_nodes` | 100,000 |
 | `max_archive_entries` | 10,000 |
 | `max_archive_entry_name_bytes` | 4,096 |

@@ -4,7 +4,7 @@
 use crate::EXTRAS;
 use design_tokens::ui::win32::fill_rect;
 use design_tokens::ui::win32::smooth::{
-    arc, centered, dot, draw_shape, inset, line, mix, path, round_box, Point, PEN,
+    self, arc, centered, dot, draw_shape, inset, line, mix, path, round_box, Point, PEN,
 };
 use design_tokens::ui::{colorref, Metrics, UiTheme};
 use design_tokens::{Rgb, TokenSet};
@@ -13,8 +13,6 @@ use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi as gdi;
 use windows_sys::Win32::UI::Controls as controls;
 
-const CARD_RADIUS: i32 = 20;
-const RADIUS: i32 = 12;
 const CENTER: u32 = gdi::DT_CENTER;
 const LEFT: u32 = gdi::DT_LEFT;
 
@@ -268,16 +266,7 @@ impl Painter {
     }
 
     pub fn card(&self, hdc: gdi::HDC, rect: RECT) {
-        let theme = &self.theme;
-        round_box(
-            hdc,
-            rect,
-            self.px(CARD_RADIUS),
-            self.px(1),
-            theme.surface,
-            theme.border,
-            theme.background,
-        );
+        smooth::card(hdc, rect, &self.theme, self.dpi);
     }
 
     /// The number of a step.
@@ -294,7 +283,7 @@ impl Painter {
         fill_rect(item.hDC, &item.rcItem, behind);
         if item.itemState & controls::ODS_FOCUS != 0 {
             let ring = self.theme.focus_ring;
-            let (radius, width) = (self.px(RADIUS), self.px(2));
+            let (radius, width) = (self.px(Metrics::standard().radius), self.px(2));
             round_box(item.hDC, item.rcItem, radius, width, behind, ring, behind);
         }
     }
@@ -320,7 +309,7 @@ impl Painter {
         }
         // Room for the focus ring, so that nothing moves when it shows.
         let face = inset(item.rcItem, self.px(4));
-        let radius = self.px(RADIUS - 4);
+        let radius = self.px(Metrics::standard().radius - 4);
         let behind = theme.background;
         round_box(item.hDC, face, radius, self.px(1), fill, edge, behind);
         self.text(item.hDC, label, face, font, color, CENTER);
@@ -394,7 +383,7 @@ impl Painter {
         round_box(
             hdc,
             rect,
-            self.px(CARD_RADIUS),
+            self.px(Metrics::standard().radius_large),
             self.px(1),
             frame,
             theme.border,
@@ -523,7 +512,7 @@ impl Painter {
             (page.bottom - page.top) as f32,
         );
         let unit = height / 200.0;
-        let radius = self.px(RADIUS) as f32;
+        let radius = self.px(Metrics::standard().radius) as f32;
         let paper = palette("paper");
         let sky = mix(palette("sky"), paper, 0.25);
         let sun = mix(palette("rose"), palette("sakura"), 0.35);

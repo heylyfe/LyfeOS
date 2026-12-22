@@ -18,11 +18,32 @@ pub(crate) fn preview(
     options.insert(Options::ENABLE_TASKLISTS);
 
     let mut rendered = String::new();
+    // The next number of each open list, or none for bullets.
+    let mut lists: Vec<Option<u64>> = Vec::new();
+    let mut item_starts = false;
     for (index, event) in Parser::new_ext(source, options).enumerate() {
         if index % 128 == 0 {
             deadline.check()?;
         }
+        let after_marker = std::mem::take(&mut item_starts);
         match event {
+            Event::Start(Tag::List(first)) => lists.push(first),
+            Event::End(TagEnd::List(_)) => {
+                lists.pop();
+            }
+            Event::Start(Tag::Item) => {
+                push_newline(&mut rendered);
+                rendered.push_str(&"    ".repeat(lists.len().saturating_sub(1)));
+                match lists.last_mut() {
+                    Some(Some(number)) => {
+                        rendered.push_str(&format!("{number}. "));
+                        *number = number.saturating_add(1);
+                    }
+                    _ => rendered.push_str("• "),
+                }
+                item_starts = true;
+            }
+            Event::Start(Tag::Paragraph) if after_marker => {}
             Event::Start(Tag::Heading { level, .. }) => {
                 push_newline(&mut rendered);
                 rendered.push_str(&"#".repeat(level as usize));
@@ -64,7 +85,6 @@ fn is_block_start(tag: &Tag<'_>) -> bool {
         tag,
         Tag::Paragraph
             | Tag::BlockQuote(_)
-            | Tag::Item
             | Tag::FootnoteDefinition(_)
             | Tag::Table(_)
             | Tag::TableHead

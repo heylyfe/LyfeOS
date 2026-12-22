@@ -1,4 +1,4 @@
-use design_tokens::ui::win32::panel::{self, Event, Panel, Spec, View};
+use design_tokens::ui::win32::panel::{self, End, Event, Item, Mark, Panel, Spec, View};
 use design_tokens::ui::win32::IconKind;
 use recovery::snapshot::{self, Place, Snapshot};
 use std::io;
@@ -11,8 +11,8 @@ static SPEC: Spec = Spec {
     class: "LyfeOS.Recovery.Window",
     title: "Recovery",
     icon: IconKind::Recovery,
-    size: (560, 420),
-    intro: "A snapshot keeps a copy of your LyfeOS notes, events, clipboard and settings.",
+    size: (560, 600),
+    intro: "A snapshot is a copy of your LyfeOS notes, events, clipboard and settings.",
     fields: &[],
     list: "Snapshots",
     buttons: &["Take snapshot", "Restore", "Open folder"],
@@ -56,7 +56,11 @@ pub fn run() -> Result<(), String> {
 impl Panel for Window {
     fn event(&mut self, view: &View, event: Event) {
         match event {
-            Event::Start => self.refresh(view),
+            Event::Start => {
+                let hint = "Take one before you try something new.";
+                view.set_empty("No snapshots yet", hint, false);
+                self.refresh(view);
+            }
             Event::Wake => self.read_messages(view),
             Event::Button(FOLDER) => self.open_folder(view),
             _ if self.work.is_some() => {}
@@ -81,6 +85,8 @@ impl Window {
     fn buttons(&self, view: &View) {
         let idle = self.work.is_none();
         view.enable(TAKE, idle);
+        view.show_button(RESTORE, !self.snapshots.is_empty());
+        view.show_button(FOLDER, !self.snapshots.is_empty());
         view.enable(RESTORE, idle && view.selected().is_some());
         view.enable(FOLDER, !self.snapshots.is_empty());
     }
@@ -90,13 +96,28 @@ impl Window {
             Ok(snapshots) => self.snapshots = snapshots,
             Err(error) => view.say(&format!("Could not read the snapshots: {error}")),
         }
-        let about: Vec<_> = self
-            .snapshots
-            .iter()
-            .map(|one| format!("{} files, {}", one.files, size(one.bytes)))
-            .collect();
-        let rows = self.snapshots.iter().zip(&about);
-        view.set_rows(rows.map(|(one, about)| (one.name.as_str(), about.as_str())));
+        view.headline(&match self.snapshots.len() {
+            0 => String::new(),
+            1 => "1 snapshot".into(),
+            count => format!("{count} snapshots"),
+        });
+        view.set_items(self.snapshots.iter().map(|one| {
+            let (day, title, before_restore) = spoken(&one.name);
+            let files = format!("{} files", one.files);
+            Item {
+                title,
+                detail: if before_restore {
+                    format!("{files}, saved before a restore")
+                } else {
+                    files
+                },
+                badge: Some((
+                    if before_restore { "butter" } else { "sky" },
+                    Mark::Text(day),
+                )),
+                end: End::Text(size(one.bytes)),
+            }
+        }));
         self.buttons(view);
     }
 
@@ -113,8 +134,9 @@ impl Window {
             return;
         };
         let name = chosen.name.clone();
+        let (_, when, _) = spoken(&name);
         let question = format!(
-            "Go back to {name}?\n\nYour notes, events, clipboard and settings return to how they were then. What you have now is saved as a new snapshot first.\n\nClose the other LyfeOS apps before you continue, also Helper beside the clock."
+            "Go back to {when}?\n\nYour notes, events, clipboard and settings return to how they were then. What you have now is saved as a new snapshot first.\n\nClose the other LyfeOS apps before you continue, also Helper beside the clock."
         );
         if !view.confirm(&question) {
             return;
@@ -124,7 +146,10 @@ impl Window {
             let before = format!("{} before restore", now());
             snapshot::take(&places, &root, &before, progress)?;
             snapshot::restore(&places, &root, &name, progress)?;
-            Ok(format!("Back to {name}. To undo it, restore {before}."))
+            Ok(format!(
+                "Back to {}. To undo it, restore the newest snapshot.",
+                spoken(&name).1
+            ))
         });
     }
 
@@ -183,6 +208,35 @@ impl Window {
             }
         }
     }
+}
+
+/// The day, the date and time in words, and whether it was made by a restore.
+/// A folder that someone renamed keeps its name.
+fn spoken(name: &str) -> (String, String, bool) {
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    let before = name.ends_with(" before restore");
+    let number = |from: usize, to: usize| name.get(from..to)?.parse::<usize>().ok();
+    let words = (|| {
+        let (year, month, day) = (number(0, 4)?, number(5, 7)?, number(8, 10)?);
+        let (hour, minute) = (number(11, 13)?, number(14, 16)?);
+        let month = MONTHS.get(month.checked_sub(1)?)?;
+        let words = format!("{day} {month} {year}, {hour:02}:{minute:02}");
+        Some((day.to_string(), words, before))
+    })();
+    words.unwrap_or_else(|| ("?".into(), name.into(), before))
 }
 
 /// Sorts by time, and has no characters that file names refuse.

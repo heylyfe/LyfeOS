@@ -1,4 +1,6 @@
 mod find;
+mod parts;
+mod table;
 mod tokens;
 mod view;
 
@@ -6,7 +8,7 @@ use crate::explorer::{ExplorerEnvelope, ExplorerRequest, PreviewEnvelope, Previe
 use crate::open::{default_install_root, open_file, AppLauncher, OpenTarget, ProcessLauncher};
 use crate::{
     parse_explorer_message, render_path_page_cancellable, FileIdentity, NavigationDirection,
-    Preview, PreviewError, PreviewOptions, ProcessRenderer, RenderCancellation,
+    Preview, PreviewError, PreviewKind, PreviewOptions, ProcessRenderer, RenderCancellation,
 };
 use design_tokens::ui::art::{art_colors, Art, PICTURE, STEP_MS};
 use design_tokens::ui::{motion, UiTheme};
@@ -15,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 use find::Find;
+use parts::{file_size, file_tile, icon_button, note, one_line, strong, Icon};
 use tokens::{apply_theme, ThemeColors, TokenSet};
 pub use tokens::{ResolvedTheme, ThemeChoice, CANONICAL_TOKENS, TOKEN_SHA256, TOKEN_SOURCE_COMMIT};
 use view::{UiPreview, ViewAction};
@@ -48,6 +51,7 @@ pub struct PreviewApp {
     close_sent: bool,
     /// The file did not come from Explorer, so it has no neighbours to ask for.
     alone: bool,
+    fonts_loaded: bool,
     /// When the picture in the empty window started to move.
     art_start: Option<f64>,
 }
@@ -69,18 +73,21 @@ fn art_step(ui: &egui::Ui, art: &Art, start: &mut Option<f64>) -> Option<usize> 
     Some(step)
 }
 
-/// Draws the picture in the free space above `bottom`, if it fits there.
-fn draw_art(ui: &mut egui::Ui, art: &Art, step: Option<usize>, theme: &str, bottom: f32) {
-    let free = ui.available_rect_before_wrap();
+/// Draws the picture in the middle of `free` if it fits, and says where it ends.
+fn draw_art(
+    ui: &egui::Ui,
+    art: &Art,
+    step: Option<usize>,
+    theme: &str,
+    free: egui::Rect,
+) -> Option<f32> {
     let area = design_tokens::ui::Rect {
         left: free.left() as i32,
         top: free.top() as i32,
         right: free.right() as i32,
-        bottom: bottom as i32,
+        bottom: free.bottom() as i32,
     };
-    let Some(at) = art.layout(area, 96) else {
-        return;
-    };
+    let at = art.layout(area, 96)?;
     // Sized so one letter is exactly one cell wide.
     let width =
         ui.fonts_mut(|fonts| fonts.glyph_width(&egui::FontId::monospace(100.0), '@')) / 100.0;
@@ -96,7 +103,7 @@ fn draw_art(ui: &mut egui::Ui, art: &Art, step: Option<usize>, theme: &str, bott
             ui.painter().text(place, align, text, font.clone(), color);
         }
     }
-    ui.allocate_space(egui::vec2(1.0, at.rect.bottom as f32 - free.top()));
+    Some(at.rect.bottom as f32)
 }
 
 struct LoadState {
@@ -160,6 +167,7 @@ impl PreviewApp {
             status: None,
             close_sent: false,
             alone: false,
+            fonts_loaded: false,
             art_start: None,
         })
     }
@@ -174,6 +182,9 @@ impl PreviewApp {
     }
 
     pub fn poll(&mut self, ctx: &egui::Context) {
+        if !std::mem::replace(&mut self.fonts_loaded, true) {
+            parts::load_fonts(ctx);
+        }
         match apply_theme(ctx, &self.tokens, self.theme_choice) {
             Ok(theme) => {
                 self.resolved_theme = theme;
@@ -251,10 +262,7 @@ impl PreviewApp {
         };
         match open_file(target, &file, &install_root, self.open_launcher.as_mut()) {
             Ok(_) => {
-                self.status = Some(format!(
-                    "{} handoff started. Preview did not change default apps.",
-                    target.label()
-                ));
+                self.status = Some(format!("Opening in {}", target.label()));
             }
             Err(error) => {
                 self.status = Some(concise(&format!(
@@ -384,9 +392,11 @@ impl PreviewApp {
         self.cancel_load();
         self.next_generation = self.next_generation.max(generation);
         self.generation = generation;
-        self.current_file = Some(file.clone());
+        // Another page of the same file: the old one stays until it is ready.
+        if self.current_file.replace(file.clone()).as_ref() != Some(&file) {
+            self.preview = None;
+        }
         self.page = page;
-        self.preview = None;
         self.status = None;
         let cancellation = RenderCancellation::default();
         self.loading = Some(LoadState {
@@ -396,7 +406,13 @@ impl PreviewApp {
             cancellation: cancellation.clone(),
         });
         let renderer = self.renderer.clone();
-        let options = self.options.clone();
+        let mut options = self.options.clone();
+        // Pictures and pages fill the window. A document can hold sixteen
+        // pictures, which have to fit in one answer together.
+        options.max_thumbnail_dimension = match PreviewKind::from_path(&file.path) {
+            Ok(PreviewKind::Docx | PreviewKind::Pptx | PreviewKind::Xlsx) => 640,
+            _ => 2048,
+        };
         let sender = self.render_sender.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
@@ -614,11 +630,14 @@ impl PreviewApp {
     fn draw_find(&mut self, ui: &mut egui::Ui) -> (bool, Option<usize>) {
         let mut research = false;
         let mut step = None;
+        let mut close = false;
         ui.horizontal(|ui| {
+            ui.add_space(16.0);
             let label = ui.label("Find");
             let field = egui::TextEdit::singleline(&mut self.find.query)
                 .id(Find::field())
-                .desired_width(200.0);
+                .margin(egui::Margin::symmetric(12, 8))
+                .desired_width(240.0);
             let field = ui.add(field).labelled_by(label.id);
             if std::mem::take(&mut self.find.focus) {
                 field.request_focus();
@@ -631,15 +650,23 @@ impl PreviewApp {
                 field.request_focus();
             }
             let any = !self.find.matches.is_empty();
-            let mut button = |label| ui.add_enabled(any, egui::Button::new(label)).clicked();
-            if button("Previous match") {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            if icon_button(ui, Icon::Up, "Previous match", any).clicked() {
                 step = Some(true);
             }
-            if button("Next match") {
+            if icon_button(ui, Icon::Down, "Next match", any).clicked() {
                 step = Some(false);
             }
-            ui.label(self.find.summary());
+            ui.add_space(8.0);
+            note(ui, &self.find.summary(), self.colors);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(12.0);
+                close = icon_button(ui, Icon::Close, "Close Find", true).clicked();
+            });
         });
+        if close {
+            self.close_find(&ui.ctx().clone());
+        }
         let page = step.and_then(|back| self.find.step(back));
         (research, page)
     }
@@ -677,152 +704,202 @@ impl PreviewApp {
 
     fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        let mut close_clicked = false;
-        let mut open_clicked = false;
-        let mut open_target = None;
-        let mut file_navigation = None;
-        let mut theme_choice = self.theme_choice;
-        let file_summary = self
-            .current_file
-            .as_ref()
-            .map(|file| format!("{} — {} bytes", file.path.display(), file.size));
-        let format = self.preview_format();
-        let status = self.status.clone();
-        let loading = self.loading.is_some();
-        let pending = self.pending.is_some();
-        let can_open = self.current_file.is_none() && !pending && !loading;
-        let can_navigate = self.current_file.is_some() && !pending && !self.alone;
-        let can_handoff = self.current_file.is_some() && !pending && !loading;
-        let mut view_actions = Vec::new();
         let has_text = self.has_text();
-        let mut copy = false;
-        let mut research = false;
-        let mut find_page = None;
-
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(self.colors.background)
-                    .inner_margin(egui::Margin::same(16)),
-            )
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.heading("Preview");
-                    ui.separator();
-                    if let Some(summary) = &file_summary {
-                        ui.add(egui::Label::new(summary).selectable(true));
-                    } else {
-                        ui.label("No file open");
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Close").clicked() {
-                            close_clicked = true;
-                        }
-                        egui::ComboBox::new("preview-theme", "Theme")
-                            .selected_text(theme_choice.label())
-                            .show_ui(ui, |ui| {
-                                for choice in ThemeChoice::ALL {
-                                    ui.selectable_value(&mut theme_choice, choice, choice.label());
-                                }
-                            });
-                    });
-                });
-                if let Some(format) = format {
-                    ui.label(format);
+        let mut asked = Asked::default();
+        let mut view_actions = Vec::new();
+        let frame = egui::Frame::new().fill(self.colors.background);
+        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+            if self.current_file.is_some() {
+                self.draw_header(ui, has_text, &mut asked);
+            }
+            if self.finding && has_text {
+                let (changed, page) = self.draw_find(ui);
+                asked.search |= changed;
+                asked.match_page = page;
+            }
+            if self.preview.is_some() {
+                if let Some(status) = &self.status {
+                    parts::column(ui, 760.0, |ui| note(ui, status, self.colors));
                 }
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(can_open, egui::Button::new("Open selected"))
-                        .clicked()
-                    {
-                        open_clicked = true;
-                    }
-                    if ui
-                        .add_enabled(can_navigate, egui::Button::new("Previous file"))
-                        .clicked()
-                    {
-                        file_navigation = Some(NavigationDirection::Previous);
-                    }
-                    if ui
-                        .add_enabled(can_navigate, egui::Button::new("Next file"))
-                        .clicked()
-                    {
-                        file_navigation = Some(NavigationDirection::Next);
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.add_enabled_ui(can_handoff, |ui| {
-                        ui.menu_button("Open in…", |ui| {
-                            for target in OpenTarget::ALL {
-                                if ui.button(target.label()).clicked() {
-                                    open_target = Some(target);
-                                    ui.close();
-                                }
-                            }
+            }
+            if let Some(preview) = &mut self.preview {
+                view_actions = preview.draw(ui, self.page, &mut self.find, self.colors);
+            } else {
+                self.draw_message(ui, &mut asked);
+            }
+        });
+        if let Some(preview) = self.preview.as_ref().filter(|preview| preview.has_bar()) {
+            egui::Area::new(egui::Id::new("preview-bar"))
+                .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -20.0))
+                .show(&ctx, |ui| {
+                    let round = parts::card(self.colors, 24);
+                    round.inner_margin(6).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            view_actions.extend(preview.draw_bar(ui, self.page));
                         });
                     });
-                    if has_text {
-                        copy = ui.button("Copy all text").clicked();
-                        if ui.button("Find").clicked() {
-                            self.finding = true;
-                            self.find.focus = true;
-                            research = true;
-                        }
-                    }
                 });
-                if self.finding && has_text {
-                    let (changed, page) = self.draw_find(ui);
-                    research |= changed;
-                    find_page = page;
-                }
-                ui.separator();
-                if let Some(status) = status {
-                    ui.add(egui::Label::new(status).selectable(true).wrap());
-                }
-                if loading {
-                    ui.label("Loading in a sandboxed worker…");
-                } else if pending && self.status.is_none() {
-                    ui.label("Waiting for Explorer…");
-                }
-                if let Some(preview) = &mut self.preview {
-                    view_actions = preview.draw(ui, self.page, &mut self.find, self.colors);
-                } else if !loading && self.status.is_none() {
-                    ui.label("Drop a file here to preview it. Space opens the file selected in Explorer.");
-                    ui.label("Esc closes Preview. Arrow keys ask Explorer for adjacent files.");
-                    // The line of shortcuts below keeps its place.
-                    let bottom = ui.max_rect().bottom() - 48.0;
-                    let step = art_step(ui, &PICTURE, &mut self.art_start);
-                    draw_art(ui, &PICTURE, step, self.resolved_theme.name(), bottom);
-                }
-                ui.separator();
-                ui.small("Space open/close · Esc close · Arrows files · PgUp/PgDn pages · Ctrl+F find · Ctrl+C copy selection · +/− zoom · 0 reset");
-            });
+        }
 
-        if research {
+        if asked.find {
+            self.finding = true;
+            self.find.focus = true;
+        }
+        if asked.search || asked.find {
             self.search(&ctx);
-        } else if let Some(page) = find_page {
+        } else if let Some(page) = asked.match_page {
             self.go_to_page(page, &ctx);
         }
-        if copy {
+        if asked.copy {
             ctx.copy_text(self.page_text());
         }
-        if let Some(target) = open_target {
+        if let Some(target) = asked.open_in {
             self.open_in(target);
         }
-        self.theme_choice = theme_choice;
-        if open_clicked {
+        if let Some(theme) = asked.theme {
+            self.theme_choice = theme;
+        }
+        if asked.open_selected {
             self.space(&ctx);
         }
-        if let Some(direction) = file_navigation {
+        if let Some(direction) = asked.file {
             self.request_file_navigation(direction);
         }
         for action in view_actions {
             self.handle_view_action(&ctx, action);
         }
-        if close_clicked {
-            let generation = self.active_generation();
-            self.close(&ctx, generation, true);
+    }
+
+    /// The name of the file, what it is, and the few things to do with it.
+    fn draw_header(&self, ui: &mut egui::Ui, has_text: bool, asked: &mut Asked) {
+        let Some(file) = &self.current_file else {
+            return;
+        };
+        let idle = self.pending.is_none();
+        let size = egui::vec2(ui.available_width(), 64.0);
+        let layout = egui::Layout::right_to_left(egui::Align::Center);
+        ui.allocate_ui_with_layout(size, layout, |ui| {
+            ui.set_height(size.y);
+            ui.add_space(12.0);
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let more = icon_button(ui, Icon::More, "More", true);
+            egui::Popup::menu(&more).show(|ui| {
+                ui.set_min_width(180.0);
+                if has_text && ui.button("Copy all text").clicked() {
+                    asked.copy = true;
+                }
+                self.theme_menu(ui, asked);
+            });
+            if has_text && icon_button(ui, Icon::Find, "Find", true).clicked() {
+                asked.find = true;
+            }
+            ui.add_enabled_ui(idle && self.loading.is_none(), |ui| {
+                ui.menu_button("Open in", |ui| {
+                    for target in OpenTarget::ALL {
+                        if ui.button(target.label()).clicked() {
+                            asked.open_in = Some(target);
+                            ui.close();
+                        }
+                    }
+                });
+            });
+            ui.add_space(8.0);
+            let left = egui::Layout::left_to_right(egui::Align::Center);
+            ui.with_layout(left, |ui| {
+                ui.add_space(12.0);
+                if !self.alone {
+                    let back = icon_button(ui, Icon::Back, "Previous file", idle);
+                    let next = icon_button(ui, Icon::Forward, "Next file", idle);
+                    if back.clicked() {
+                        asked.file = Some(NavigationDirection::Previous);
+                    }
+                    if next.clicked() {
+                        asked.file = Some(NavigationDirection::Next);
+                    }
+                }
+                ui.add_space(8.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.add_space(12.0);
+                    let name = file.path.file_name().unwrap_or(file.path.as_os_str());
+                    let bold = strong(ui, 16.0);
+                    one_line(ui, &name.to_string_lossy(), bold, self.colors.text)
+                        .on_hover_text(file.path.display().to_string());
+                    let size = file_size(file.size);
+                    let details = match &self.preview {
+                        Some(preview) => format!("{}, {size}", preview.details()),
+                        None => size,
+                    };
+                    let small = egui::FontId::proportional(13.0);
+                    one_line(ui, &details, small, self.colors.text_muted);
+                });
+            });
+        });
+    }
+
+    fn theme_menu(&self, ui: &mut egui::Ui, asked: &mut Asked) {
+        ui.menu_button("Theme", |ui| {
+            for choice in ThemeChoice::ALL {
+                let chosen = self.theme_choice == choice;
+                if ui.radio(chosen, choice.label()).clicked() {
+                    asked.theme = Some(choice);
+                    ui.close();
+                }
+            }
+        });
+    }
+
+    /// What the window says while there is no file to look at.
+    fn draw_message(&mut self, ui: &mut egui::Ui, asked: &mut Asked) {
+        let free = ui.available_rect_before_wrap();
+        let name = self.current_file.as_ref().and_then(|file| {
+            let name = file.path.file_name()?;
+            Some(name.to_string_lossy().into_owned())
+        });
+        let (title, detail) = match &self.status {
+            Some(status) => match status.split_once('\n') {
+                Some((title, detail)) => (title.to_string(), detail.to_string()),
+                None if name.is_some() => ("No preview".to_string(), status.clone()),
+                None => (status.clone(), String::new()),
+            },
+            None if self.loading.is_some() => ("Opening…".to_string(), String::new()),
+            None if self.pending.is_some() => ("Waiting for Explorer…".to_string(), String::new()),
+            None => {
+                let hint = "or press Space to see the file selected in Explorer.";
+                ("Drop a file here".to_string(), hint.to_string())
+            }
+        };
+        let empty = name.is_none();
+        let mut top = free.center().y - 90.0;
+        if empty {
+            let mut above = free.shrink(24.0);
+            above.max.y -= 150.0;
+            let step = art_step(ui, &PICTURE, &mut self.art_start);
+            if let Some(end) = draw_art(ui, &PICTURE, step, self.resolved_theme.name(), above) {
+                top = end + 24.0;
+            }
         }
+        ui.vertical_centered(|ui| {
+            ui.add_space((top - free.top()).max(16.0));
+            if let Some(name) = name.filter(|_| self.status.is_some()) {
+                let tile = egui::Vec2::splat(64.0);
+                let (rect, _) = ui.allocate_exact_size(tile, egui::Sense::hover());
+                let plain = self.resolved_theme == ResolvedTheme::HighContrast;
+                file_tile(ui, rect, &name, false, plain);
+                ui.add_space(8.0);
+            }
+            let title = egui::RichText::new(title).font(strong(ui, 22.0));
+            ui.add(egui::Label::new(title).selectable(true));
+            if !detail.is_empty() {
+                ui.set_max_width(520.0_f32.min(free.width() - 32.0));
+                note(ui, &detail, self.colors);
+            }
+            if empty && self.pending.is_none() {
+                ui.add_space(8.0);
+                asked.open_selected = ui.button("Open selected file").clicked();
+            }
+        });
     }
 
     fn fresh_generation(&mut self) -> u64 {
@@ -896,6 +973,19 @@ impl Drop for PreviewApp {
     fn drop(&mut self) {
         self.cancel_load();
     }
+}
+
+/// What was clicked while the window was drawn.
+#[derive(Default)]
+struct Asked {
+    copy: bool,
+    find: bool,
+    search: bool,
+    match_page: Option<usize>,
+    open_in: Option<OpenTarget>,
+    open_selected: bool,
+    file: Option<NavigationDirection>,
+    theme: Option<ThemeChoice>,
 }
 
 #[derive(Clone, Copy)]
@@ -1285,10 +1375,7 @@ mod tests {
 
         app.open_in(OpenTarget::Notepad);
 
-        assert_eq!(
-            app.status(),
-            Some("Notepad handoff started. Preview did not change default apps.")
-        );
+        assert_eq!(app.status(), Some("Opening in Notepad"));
         let calls = calls.lock().unwrap();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].0, install.join("notepad").join("launch.exe"));

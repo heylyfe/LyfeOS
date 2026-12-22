@@ -1,5 +1,5 @@
 use crate::{import_args, read_this_pc, PcFile, State};
-use design_tokens::ui::win32::panel::{self, Event, Panel, Spec, View};
+use design_tokens::ui::win32::panel::{self, End, Event, Item, Mark, Panel, Spec, View};
 use design_tokens::ui::win32::IconKind;
 use packages::{CancellationToken, SystemCommandRunner};
 use std::os::windows::process::CommandExt;
@@ -11,7 +11,7 @@ static SPEC: Spec = Spec {
     class: "LyfeOS.Packages.Window",
     title: "Packages",
     icon: IconKind::Packages,
-    size: (600, 480),
+    size: (600, 680),
     intro: "Save the list of your apps, then get them back on a fresh Windows.",
     fields: &[],
     list: "Apps",
@@ -55,7 +55,11 @@ fn temp(name: &str) -> PathBuf {
 impl Panel for Window {
     fn event(&mut self, view: &View, event: Event) {
         match event {
-            Event::Start => self.start(view, None),
+            Event::Start => {
+                let hint = "WinGet is making the list. This can take a minute.";
+                view.set_empty("Looking at your apps", hint, false);
+                self.start(view, None);
+            }
             Event::Wake => self.finished(view),
             Event::Button(SAVE) => self.save(view),
             Event::Button(OPEN) => {
@@ -125,6 +129,7 @@ impl Window {
         self.work = None;
         match result {
             Err(error) => {
+                view.set_empty("No list yet", "Fix that, then open Packages again.", false);
                 self.show(view);
                 view.say(&error);
             }
@@ -155,17 +160,23 @@ impl Window {
         view.enable(SAVE, idle && self.this_pc.is_some());
         view.enable(OPEN, idle);
         view.enable(INSTALL, idle && self.missing() > 0);
+        view.show_button(INSTALL, self.opened.is_some());
+        view.set_primary(if self.opened.is_some() { INSTALL } else { SAVE });
         let Some(this_pc) = &self.this_pc else {
             return;
         };
         if let Some(opened) = &self.opened {
             let rows = opened.compare(this_pc);
-            view.set_rows(rows.iter().map(|(name, state)| (*name, state.label())));
+            view.set_items(rows.iter().map(|(name, state)| item(name, *state)));
+            let count = |state| rows.iter().filter(|row| row.1 == state).count();
+            view.headline(&match count(State::Missing) {
+                0 => "Nothing left to install".into(),
+                1 => "1 app to get back".into(),
+                missing => format!("{missing} apps to get back"),
+            });
             if idle {
-                let count = |state| rows.iter().filter(|row| row.1 == state).count();
                 view.say(&format!(
-                    "{} to install, {} by hand, {} already on this PC",
-                    count(State::Missing),
+                    "{} to reinstall by hand, {} already on this PC",
                     count(State::ByHand),
                     count(State::OnThisPc)
                 ));
@@ -173,12 +184,13 @@ impl Window {
             return;
         }
         let (ids, by_hand) = (this_pc.ids(), this_pc.by_hand());
-        let again = ids.iter().map(|id| (*id, "WinGet can reinstall it"));
-        let hand = by_hand.iter().map(|name| (*name, State::ByHand.label()));
-        view.set_rows(again.chain(hand));
+        let again = ids.iter().map(|id| item(id, State::OnThisPc));
+        let hand = by_hand.iter().map(|name| item(name, State::ByHand));
+        view.set_items(again.chain(hand));
+        view.headline(&format!("{} apps on this PC", ids.len() + by_hand.len()));
         if idle {
             view.say(&format!(
-                "WinGet can reinstall {}, {} by hand",
+                "WinGet can put {} back on a fresh Windows. {} you reinstall by hand.",
                 ids.len(),
                 by_hand.len()
             ));
@@ -232,5 +244,25 @@ impl Window {
             Ok(()) => self.start(view, Some(file)),
             Err(error) => view.say(&format!("Could not start: {error}")),
         }
+    }
+}
+
+/// `Mozilla.Firefox` is Firefox, by Mozilla. Names that are not such an id,
+/// like `Paint 3.5` or a Store code, stay whole.
+fn item(name: &str, state: State) -> Item {
+    let id = name.split_once('.').filter(|(maker, app)| {
+        !name.contains(' ') && !maker.is_empty() && app.starts_with(char::is_alphabetic)
+    });
+    let (detail, title) = id.unwrap_or(("", name));
+    let (color, mark) = match state {
+        State::OnThisPc => ("mint", Mark::Check),
+        State::Missing => ("sky", Mark::Plus),
+        State::ByHand => ("butter", Mark::Text("!".into())),
+    };
+    Item {
+        title: title.replace('.', " "),
+        detail: detail.into(),
+        badge: Some((color, mark)),
+        end: End::Text(state.label().into()),
     }
 }

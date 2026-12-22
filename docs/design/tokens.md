@@ -89,8 +89,8 @@ Use the scale rather than arbitrary values; dense functional UI stays on the sma
 
 ## Radii
 
-`none` 0, `sm` 4px, `md` 8px, `lg` 12px, `full` 9999px. Default surfaces use `sm` or `md`;
-sharp corners are preferred for a crisp, print-inspired feel. `full` is reserved for pills and
+`none` 0, `sm` 4px, `md` 8px, `lg` 12px, `xl` 20px, `full` 9999px. Controls use `lg`, cards and
+panels use `xl`, keycaps use `sm`. The owner chose the softer corners on 2026-12-22. `full` is reserved for pills and
 avatar-style masks.
 
 ## Motion
