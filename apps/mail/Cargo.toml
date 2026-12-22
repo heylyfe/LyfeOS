@@ -1,0 +1,24 @@
+[package]
+name = "mail"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+description = "Every inbox in one light window: Gmail, Yahoo, Outlook, iCloud and any IMAP mailbox"
+publish = false
+
+[workspace]
+
+[lib]
+name = "mail_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mail"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { version = "=0.4.46", default-features = false, features = ["clock"] }
+mail-parser = { version = "0.11", default-features = false, features = ["full_encoding"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
