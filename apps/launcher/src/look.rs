@@ -175,7 +175,7 @@ unsafe fn shell_icon(path: &Path, kind: ItemKind) -> ui::HICON {
 /// What Enter does with this item.
 pub fn action(item: &Item) -> &'static str {
     match &item.target {
-        LaunchTarget::OpenPath(_) => "Open",
+        LaunchTarget::OpenPath(_) | LaunchTarget::OpenSetup(_) => "Open",
         LaunchTarget::Inline => "",
         LaunchTarget::Timer { .. } => "Start timer",
         LaunchTarget::Note { .. } => "Save note",

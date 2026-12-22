@@ -1,20 +1,25 @@
 # Workspaces window
 
-A normal-user Win32 window over `workspaces-core`. It uses `design_tokens::ui` for themes, metrics, cards, buttons and the Workspaces logo.
+Saves how your windows are arranged and brings them back with one click, including apps that are closed, folders, files and web pages. Built on `workspaces-core`; what it does and where files are kept is in [DESIGN.md](../../../docs/workspaces/DESIGN.md#window).
 
-Setups are individual TOML files in `%LOCALAPPDATA%\LyfeOS\Workspaces`. Click a card or select it and press Enter to apply it. Arrow keys only change the selection. The editor supports create, rename, TOML edits, delete and replacing the selected setup with the current window arrangement, excluding the Workspaces window itself. Apply and undo results list every skipped or failed window. [Offscreen preview, not a Windows runtime capture](../../../docs/workspaces/window-preview.svg).
+```sh
+workspaces.exe                  # the window
+workspaces.exe --open "Coding"  # open a setup by name
+```
 
-The window does not register hotkeys, auto-apply on monitor changes, elevate, inject code, install hooks or keep a background process running.
+- `src/lib.rs`: files, notes and wording, tested on Linux.
+- `src/opener.rs`: starts programs, files and web pages on Windows.
+- `src/windows.rs`: the window.
+
+No administrator rights, hooks, injection, hotkeys or background process. Included in `scripts/build-pack.ps1` as the `workspaces` component.
 
 ## Checks
 
 ```sh
-cargo test --manifest-path apps/workspaces/app/Cargo.toml
-cargo check --manifest-path apps/workspaces/app/Cargo.toml --target x86_64-pc-windows-msvc --all-targets
+cargo test
+cargo clippy --target x86_64-pc-windows-gnu
 ```
 
-The app is included in `scripts/build-pack.ps1` as the `workspaces` Setup component. Installation and removal use the existing per-user Setup flow; no administrator rights are needed.
+## Not tested yet
 
-## Verification limits
-
-Linux tests exercise the file store and the real apply/capture/undo engine through `FakeDesktop`. The Windows target is compile-checked. The window, real monitor/window movement, Narrator, keyboard interaction, high contrast, 100/200% DPI, Setup installation and physical multi-monitor/game behavior have not been run on Windows.
+The window was tried in Wine: saving, editing, opening closed apps, failures, minimising the rest and `--open`. It has never run on Windows. Store apps, several screens, scaling, Narrator, games and Brave are open: see [OWNER-TEST.md](../../../docs/workspaces/OWNER-TEST.md), steps 21 to 30.

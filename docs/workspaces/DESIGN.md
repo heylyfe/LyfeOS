@@ -12,15 +12,43 @@ FancyZones-inspired multi-monitor window layouts. Code: `apps/workspaces` (`work
 
 ## Window
 
-`workspaces-app` stores one TOML file per setup in `%LOCALAPPDATA%\LyfeOS\Workspaces`. Setup cards apply on one click or Enter; arrow keys only select. The same window creates, renames, edits and deletes setups, captures the current windows into the selected setup (excluding the Workspaces window itself), and undoes an apply through the core `History`. A scrollable results view reports every placed, skipped or failed window. Files are validated as a set and replaced atomically. The window uses `design_tokens::ui` and `IconKind::Workspaces`, needs no administrator rights, and adds no hotkeys, auto-apply, hooks or background work. Setup installs it as the `workspaces` component through `scripts/build-pack.ps1`.
+`workspaces-app` (Setup id `workspaces`) shows every setup as a card with a small map of its windows. It has three pages:
 
-[OFFSCREEN preview, not a Windows runtime capture](window-preview.svg).
+- **Setups:** click a card, or press Enter on it, to open it. The dots on a card, or Edit, change it. "Save open windows" makes a new setup without the Workspaces window itself.
+- **Edit:** name, the saved apps (take one out, or give it a file, folder or web page to open), "Where I left off", web pages, folders and files that open too, two switches (start closed apps, minimise all other windows), "Use my open windows" and Delete.
+- **Opening:** one line for each thing with its result: already open, opened, or why not. "Try again" repeats only the chosen one. Undo puts back every window that was moved or minimised.
+
+Files, shared with Control Centre through `saved.rs`:
+
+| File | Holds |
+|---|---|
+| `%APPDATA%\LyfeOS\Workspaces\*.toml` | The layout: screens, zones, apps |
+| `%APPDATA%\LyfeOS\Workspaces\Projects\*.toml` | What else opens (`Project`), under the same file name. Not written when there is nothing to keep |
+| `%USERPROFILE%\Documents\LyfeOS Notes\Projects\*.md` | The project's note in Notepad's folder. Its first line is "Where I left off" on the card. Made only when you write that line or press Open note; it stays when a setup is deleted |
+
+### Opening a setup (`open.rs`)
+
+1. Stop if a game is running.
+2. Minimise the other windows, only if the setup says so. Nothing is ever closed.
+3. Put the windows that are open already in their places.
+4. Start what is missing, then folders, files and web pages. One failure does not stop the rest.
+5. For 20 seconds at most, look four times a second for new windows, and place each one when it appears. It goes on for two seconds after the last one, because some apps show a splash screen first. Then it stops watching. There is no hook and nothing in the background.
+
+Safety: only whole local paths to `.exe` files start, straight from the process call and never through a shell; Store apps start by their id. Nothing is started as administrator. File types that can run code are refused (`AssocIsDangerous`). Web pages must be `http` or `https` and open in one new Brave window. Games, launchers and anti-cheat are never started, moved or minimised.
+
+### Two windows of one app
+
+`capture` saves one place for each window. Titles tell them apart when they still match; otherwise windows and places are paired in order, so two browser windows can swap. Extra windows stay where they are. If an app has one saved place, all its windows go there. Window classes that change with every start (WPF and Windows Forms) are not saved.
+
+### Open by name
+
+`workspaces.exe --open "name"` opens a setup, in the window that is open already if there is one. Launcher finds setups by name. JARVIS understands "open setup coding" and "open my coding setup", and asks first every time, in Full Access too.
 
 ## Non-goals (v1)
 - Drag-to-snap, Shift-drag overlays, low-level mouse or keyboard hooks, DLL injection, WinEvent hooks into other processes.
 - Automatic placement when a window opens (needs an always-on window hook; candidate for an opt-in later, see RESEARCH.md).
-- Launching apps that are not running (Terminal or Setup adapters, through `Project`).
-- Visual drag-and-drop layout editing (the window edits the existing TOML contract as text).
+- Visual drag-and-drop layout editing: arrange the real windows and press "Use my open windows".
+- Reading or saving browser tabs, and closing other apps.
 - **Future decision, not built:** separate desktops (Windows virtual desktops) and isolated graphical sessions. These are different ideas from layouts (ROADMAP.md) and need their own design; the Sandbox design covers isolation.
 
 ## Data model

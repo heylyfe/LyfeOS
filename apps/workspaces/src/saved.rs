@@ -49,6 +49,22 @@ pub fn setup_path(folder: &Path, name: &str) -> PathBuf {
     path
 }
 
+/// The names of the setups in `folder`, sorted. Unreadable files are left out.
+pub fn setup_names(folder: &Path) -> Vec<String> {
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    let mut names: Vec<String> = entries
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "toml")
+        })
+        .filter_map(|path| Workspace::from_toml(&fs::read_to_string(path).ok()?).ok())
+        .map(|setup| setup.name)
+        .collect();
+    names.sort_by_key(|name| name.to_lowercase());
+    names
+}
+
 /// A setup's name without what Windows refuses in a file name.
 pub fn safe_name(name: &str) -> String {
     let safe: String = name

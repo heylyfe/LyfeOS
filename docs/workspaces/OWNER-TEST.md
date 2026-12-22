@@ -30,7 +30,12 @@ Run on the Ryzen PC with all monitors connected. Nothing here needs admin. Run c
 
 ## Window and Setup
 21. Build the pack with `scripts/build-pack.ps1`, install only Workspaces through Setup, and confirm that no administrator prompt or background process is needed. Remove it later and confirm that your TOML files and unrelated apps are left alone.
-22. Choose **New setup**, name it **Coding**, arrange two apps, then choose **Save current windows**. Create **Study** too. Both names appear as cards; the Workspaces window itself is not captured.
-23. Click **Coding** once: its rules apply and the Results area lists each outcome. Choose **Undo** and check the previous frames and minimised/maximised states return. Arrow through the cards without applying, then press Enter on **Study** to apply it.
-24. Rename and edit a setup, save invalid TOML to see a clear unchanged-file error, and delete a setup after its confirmation. Try an elevated or fullscreen app to check its skipped/failed message.
-25. Repeat the card, editor and Undo checks with Narrator, keyboard only, high contrast, reduced motion, and 100% and 200% DPI. Record anything clipped or unannounced in the PR.
+22. Arrange three apps, two of them windows of the same app. Press **Save open windows** and name it **Coding**. The card's map matches your screens, and Workspaces itself is not on it.
+23. Move the windows, then click **Coding**. Each window goes back, also the two of one app. **Undo** puts them where they were.
+24. Restart the PC and click **Coding**. The apps start and land in place. Note any app that says "no window appeared" or lands in the wrong place, and any app with a splash screen. Click it again: nothing opens twice.
+25. In **Edit**, write a line under "Where I left off", press **Open note** (Notepad opens it), add a web page and a folder, and turn on "Minimise all other windows". Press **Done** and open the setup. The pages open in one new Brave window. Undo brings the minimised windows back.
+26. Add a folder that does not exist and a `.bat` file. Both say why they did not open; the rest opens. **Try again** repeats only that one.
+27. Save a setup with a Store app such as Windows Calculator, close it, and open the setup.
+28. Type the setup's name in Launcher and press Enter. Say "open my coding setup" to JARVIS: it asks first. Say no once, then yes.
+29. Start a game and open a setup from Launcher: nothing starts or moves.
+30. Repeat with Narrator, keyboard only (Tab, arrows, Enter, Esc), high contrast, and 100% and 200% scaling. Note anything cut off or not read out.
