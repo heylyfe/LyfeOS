@@ -15,6 +15,7 @@ pub enum Annotation {
     Outline(Rect),
     Pen(Vec<Point>),
     Text { at: Point, text: String },
+    Step(Point),
     Blur(Rect),
     Redact(Rect),
 }
@@ -31,7 +32,7 @@ impl AnnotationDocument {
         Self {
             frame,
             operations: Vec::new(),
-            colors: ScreenshotColors::from_tokens(),
+            colors: ScreenshotColors::default(),
         }
     }
 
@@ -41,6 +42,18 @@ impl AnnotationDocument {
 
     pub fn frame(&self) -> &Frame {
         &self.frame
+    }
+
+    pub fn step_count(&self) -> usize {
+        self.operations
+            .iter()
+            .filter(|operation| matches!(operation, Annotation::Step(_)))
+            .count()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn set_colors(&mut self, colors: ScreenshotColors) {
+        self.colors = colors;
     }
 
     pub fn add(&mut self, annotation: Annotation) -> Result<(), AnnotationError> {
@@ -58,6 +71,7 @@ impl AnnotationDocument {
 
     pub fn render(&self) -> Result<Frame, ImageError> {
         let mut pixels = self.frame.pixels().to_vec();
+        let mut step = 0;
         for operation in &self.operations {
             match operation {
                 Annotation::Arrow { start, end } => {
@@ -104,6 +118,18 @@ impl AnnotationDocument {
                     text,
                     self.colors,
                 ),
+                Annotation::Step(at) => {
+                    step += 1;
+                    draw_step_marker(
+                        &mut pixels,
+                        self.frame.stride(),
+                        self.frame.width(),
+                        self.frame.height(),
+                        *at,
+                        step,
+                        self.colors,
+                    );
+                }
                 Annotation::Blur(rect) => blur_rect(
                     &mut pixels,
                     self.frame.stride(),
@@ -170,6 +196,13 @@ impl AnnotationDocument {
             }
             Annotation::Blur(rect) => Ok(Annotation::Blur(area(rect)?)),
             Annotation::Redact(rect) => Ok(Annotation::Redact(area(rect)?)),
+            Annotation::Step(at) => {
+                if point_valid(at) {
+                    Ok(Annotation::Step(at))
+                } else {
+                    Err(AnnotationError::OutsideImage)
+                }
+            }
             Annotation::Text { at, text } => {
                 if !point_valid(at) {
                     return Err(AnnotationError::OutsideImage);
@@ -306,6 +339,55 @@ fn draw_line(
         if twice <= dx {
             error += dx;
             y += sy;
+        }
+    }
+}
+
+fn draw_step_marker(
+    pixels: &mut [u8],
+    stride: usize,
+    width: u32,
+    height: u32,
+    at: Point,
+    number: usize,
+    colors: ScreenshotColors,
+) {
+    let radius = if number < 10 { 12 } else { 16 };
+    for y in -radius..=radius {
+        for x in -radius..=radius {
+            let distance = x * x + y * y;
+            if distance <= radius * radius {
+                let color = if distance >= (radius - 2) * (radius - 2) {
+                    colors.ink
+                } else {
+                    colors.cobalt
+                };
+                set_pixel(pixels, stride, width, height, at.x + x, at.y + y, color);
+            }
+        }
+    }
+    let label = number.to_string();
+    let scale = 2;
+    let label_width = label.chars().count() as i32 * 8 * scale;
+    for (column, character) in label.chars().enumerate() {
+        let Some(rows) = BASIC_FONTS.get(character) else {
+            continue;
+        };
+        for (row, bits) in rows.iter().enumerate() {
+            for column_bit in 0..8 {
+                if bits & (1 << column_bit) == 0 {
+                    continue;
+                }
+                for scale_y in 0..scale {
+                    for scale_x in 0..scale {
+                        let x = at.x - label_width / 2
+                            + (column * 8 + column_bit) as i32 * scale
+                            + scale_x;
+                        let y = at.y - 4 * scale + row as i32 * scale + scale_y;
+                        set_pixel(pixels, stride, width, height, x, y, colors.on_accent);
+                    }
+                }
+            }
         }
     }
 }

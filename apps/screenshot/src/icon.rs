@@ -4,7 +4,7 @@ use crate::Frame;
 pub const ICON_SIZE: u32 = 32;
 
 pub fn icon_frame() -> Frame {
-    let colors = ScreenshotColors::from_tokens();
+    let colors = ScreenshotColors::default();
     let mut pixels = vec![0; ICON_SIZE as usize * ICON_SIZE as usize * 4];
     for y in 0..ICON_SIZE as i32 {
         for x in 0..ICON_SIZE as i32 {

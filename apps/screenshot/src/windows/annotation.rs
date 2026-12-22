@@ -3,6 +3,7 @@ use super::icon::handle as icon_handle;
 use super::wide;
 use crate::theme::ScreenshotColors;
 use crate::{Annotation, AnnotationDocument, AnnotationError, Point, Rect, MAX_PEN_POINTS};
+use design_tokens::ui::Metrics;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicPtr, Ordering};
@@ -26,11 +27,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetWindowTextLengthW, GetWindowTextW, PostMessageW, PostQuitMessage, RegisterClassExW,
     SetForegroundWindow, ShowWindow, TranslateMessage, ES_AUTOHSCROLL, SW_SHOW, WM_APP, WM_COMMAND,
     WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WNDCLASSEXW,
-    WS_CHILD, WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    WS_CHILD, WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
 };
 
 pub const WM_ANNOTATION_COMMIT: u32 = WM_APP + 0x52;
 pub const WM_ANNOTATION_CANCEL: u32 = WM_APP + 0x53;
+pub const WM_ANNOTATION_PIN: u32 = WM_APP + 0x54;
+
+const ID_STEP_TOOL: usize = 100;
+const ID_PIN_CAPTURE: usize = 101;
 
 static ACTIVE_EDITOR: AtomicPtr<AnnotationEditor> = AtomicPtr::new(null_mut());
 static ACTIVE_INPUT: AtomicPtr<TextInput> = AtomicPtr::new(null_mut());
@@ -41,6 +46,7 @@ enum Tool {
     Outline,
     Pen,
     Text,
+    Step,
     Blur,
     Redact,
 }
@@ -52,6 +58,7 @@ impl Tool {
             Self::Outline => "Box",
             Self::Pen => "Pen",
             Self::Text => "Text",
+            Self::Step => "Step",
             Self::Blur => "Blur out",
             Self::Redact => "Redact",
         }
@@ -80,7 +87,8 @@ pub struct AnnotationEditor {
 }
 
 impl AnnotationEditor {
-    pub fn show(host: HWND, document: AnnotationDocument) -> std::io::Result<Box<Self>> {
+    pub fn show(host: HWND, mut document: AnnotationDocument) -> std::io::Result<Box<Self>> {
+        document.set_colors(ScreenshotColors::system());
         let cursor = cursor_position().unwrap_or_default();
         let monitor = unsafe {
             MonitorFromPoint(
@@ -103,7 +111,7 @@ impl AnnotationEditor {
             GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y);
         }
         let dpi = dpi_x.max(96);
-        let toolbar_height = (54 * dpi / 96) as i32;
+        let toolbar_height = Metrics::scale(84, dpi);
         let work = info.rcWork;
         let available_width = (work.right - work.left) * 9 / 10;
         let available_height = (work.bottom - work.top) * 3 / 4 - toolbar_height;
@@ -141,6 +149,7 @@ impl AnnotationEditor {
         let x = work.left + (work.right - work.left - width) / 2;
         let y = work.top + (work.bottom - work.top - height) / 2;
         editor.hwnd = create_editor_window(x, y, width, height)?;
+        create_editor_buttons(editor.hwnd, display_width, dpi)?;
         ACTIVE_EDITOR.store(&mut *editor, Ordering::SeqCst);
         unsafe {
             ShowWindow(editor.hwnd, SW_SHOW);
@@ -155,6 +164,25 @@ impl AnnotationEditor {
 
     fn handle_message(&mut self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         match message {
+            WM_COMMAND => match wparam & 0xffff {
+                ID_STEP_TOOL => {
+                    self.set_tool(Tool::Step);
+                    unsafe {
+                        SetFocus(self.hwnd);
+                    }
+                    Some(0)
+                }
+                ID_PIN_CAPTURE => {
+                    self.status = "Pin requested".to_owned();
+                    self.repaint();
+                    self.notify_host(WM_ANNOTATION_PIN);
+                    unsafe {
+                        SetFocus(self.hwnd);
+                    }
+                    Some(0)
+                }
+                _ => None,
+            },
             WM_KEYDOWN => {
                 match wparam as u32 {
                     key if key == VK_ESCAPE as u32 => self.notify_host(WM_ANNOTATION_CANCEL),
@@ -163,6 +191,7 @@ impl AnnotationEditor {
                     key if key == u32::from(b'B') => self.set_tool(Tool::Outline),
                     key if key == u32::from(b'P') => self.set_tool(Tool::Pen),
                     key if key == u32::from(b'T') => self.set_tool(Tool::Text),
+                    key if key == u32::from(b'N') => self.set_tool(Tool::Step),
                     key if key == u32::from(b'L') => self.set_tool(Tool::Blur),
                     key if key == u32::from(b'R') => self.set_tool(Tool::Redact),
                     key if key == u32::from(b'Z')
@@ -183,6 +212,8 @@ impl AnnotationEditor {
                     if let Some(text) = prompt_text(self.hwnd) {
                         self.add(Annotation::Text { at: point, text });
                     }
+                } else if self.tool == Tool::Step {
+                    self.add(Annotation::Step(point));
                 } else {
                     self.drag = Some(Drag {
                         start: point,
@@ -249,6 +280,9 @@ impl AnnotationEditor {
 
     fn add(&mut self, annotation: Annotation) {
         match self.document.add(annotation) {
+            Ok(()) if self.tool == Tool::Step => {
+                self.status = format!("Step {} added", self.document.step_count());
+            }
             Ok(()) => self.status = format!("{} added", self.tool.label()),
             Err(error) => self.status = error.to_string(),
         }
@@ -309,7 +343,7 @@ impl AnnotationEditor {
         if dc.is_null() {
             return;
         }
-        let colors = ScreenshotColors::from_tokens();
+        let colors = ScreenshotColors::system();
         let (_, _, paper, _, ink) = colors.win32_rgb();
         let brush = unsafe { CreateSolidBrush(paper) };
         let mut client = RECT::default();
@@ -320,7 +354,7 @@ impl AnnotationEditor {
             SetBkMode(dc, TRANSPARENT as i32);
         }
         let instructions = wide(&format!(
-            "{} · B box · A arrow · P pen · T text · L blur out · R redact · Ctrl+Z undo · Enter copy · Esc cancel\n{}",
+            "{} · B box · A arrow · P pen · T text · N step · L blur · R redact · Ctrl+Z undo\n{} · Enter copy · Esc cancel · Pin button pins this edit",
             self.tool.label(),
             self.status
         ));
@@ -328,7 +362,7 @@ impl AnnotationEditor {
             left: 8,
             top: 4,
             right: self.display_width - 8,
-            bottom: self.toolbar_height,
+            bottom: self.toolbar_height / 2,
         };
         unsafe {
             DrawTextW(
@@ -445,6 +479,49 @@ fn create_editor_window(x: i32, y: i32, width: i32, height: i32) -> std::io::Res
             Ok(hwnd)
         }
     }
+}
+
+fn create_editor_buttons(hwnd: HWND, display_width: i32, dpi: u32) -> std::io::Result<()> {
+    let metrics = Metrics::standard();
+    let height = Metrics::scale(metrics.control_height, dpi);
+    let y = Metrics::scale(46, dpi);
+    let instance = unsafe { GetModuleHandleW(null()) };
+    let create = |id: usize, x: i32, width: i32, text: &str| -> std::io::Result<()> {
+        let label = wide(text);
+        let button = unsafe {
+            CreateWindowExW(
+                0,
+                wide("BUTTON").as_ptr(),
+                label.as_ptr(),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                x,
+                y,
+                width,
+                height,
+                hwnd,
+                id as *mut _,
+                instance,
+                null(),
+            )
+        };
+        if button.is_null() {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    };
+    create(
+        ID_STEP_TOOL,
+        Metrics::scale(8, dpi),
+        Metrics::scale(100, dpi),
+        "Step (N)",
+    )?;
+    create(
+        ID_PIN_CAPTURE,
+        display_width - Metrics::scale(88, dpi),
+        Metrics::scale(80, dpi),
+        "Pin",
+    )
 }
 
 struct TextInput {
