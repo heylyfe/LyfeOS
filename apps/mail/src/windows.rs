@@ -4,7 +4,7 @@ use crate::draw::{Fonts, Icon, Mark, Painter, Row, LEFT};
 use crate::picture::{self, Picture};
 use crate::reader::{self, Reader};
 use design_tokens::ui::win32::{self, AppClass, Brushes, IconKind};
-use design_tokens::ui::{colorref, Metrics};
+use design_tokens::ui::{art, colorref, Metrics};
 use design_tokens::Rgb;
 use mail_core::html::{misleading, Span, Style};
 use mail_core::letter::{self, Attachment, Letter};
@@ -219,6 +219,7 @@ struct State {
     remove: HWND,
 
     card: RECT,
+    art: win32::ArtPlayer,
     search_field: RECT,
     /// The boxes drawn around the visible fields of the card.
     fields: Vec<(HWND, RECT)>,
@@ -395,6 +396,7 @@ impl State {
             icon,
             remove,
             card: RECT::default(),
+            art: win32::ArtPlayer::default(),
             search_field: RECT::default(),
             fields: Vec::new(),
             numbers: Vec::new(),
@@ -754,7 +756,13 @@ impl State {
             }
             .to_owned()
         };
-        change_text(self.empty, &empty);
+        if win32::window_text(self.empty) != empty {
+            win32::set_text(self.empty, &empty);
+            // The picture under the words comes and goes with them.
+            unsafe {
+                gdi::InvalidateRect(self.hwnd, &self.card, 1);
+            }
+        }
         let no_rows = shown.is_empty() && last_row.is_none();
         if self.view == View::List {
             show(self.list, !no_rows);
@@ -769,6 +777,7 @@ impl State {
             redraw(*hwnd);
         }
         if shown == self.shown && last_row == self.last_row {
+            self.play_art();
             return;
         }
         let names: Vec<String> = shown
@@ -789,6 +798,7 @@ impl State {
                 shown.iter().position(same)
             });
         (self.shown, self.last_row) = (shown, last_row);
+        self.play_art();
         fill(self.list, &names);
         if let Some(at) = chosen {
             unsafe {
@@ -1684,11 +1694,43 @@ impl State {
         show(self.status, true);
     }
 
+    /// Where the envelope goes: under the tabs and the words that say why the
+    /// list is empty. `None` when there is mail or a problem.
+    fn art_area(&self) -> Option<design_tokens::ui::Rect> {
+        let empty = self.shown.is_empty() && self.last_row.is_none();
+        let trouble = self.scope().any(|(_, inbox)| inbox.trouble.is_some());
+        let paint = self.painter();
+        (self.view == View::List && empty && !trouble).then(|| design_tokens::ui::Rect {
+            left: self.card.left,
+            top: self.card.top + paint.px(152),
+            right: self.card.right,
+            bottom: self.card.bottom - paint.px(16),
+        })
+    }
+
+    fn play_art(&mut self) {
+        if self.art_area().is_some() {
+            self.art.play(self.hwnd);
+        }
+    }
+
     fn draw_background(&self, hdc: gdi::HDC) {
         let paint = self.painter();
         let theme = &paint.theme;
         let focus = unsafe { GetFocus() };
         paint.card(hdc, self.card);
+        if let Some(area) = self.art_area() {
+            let step = self.art.step();
+            win32::draw_art(
+                hdc,
+                area,
+                &art::ENVELOPE,
+                step,
+                *theme,
+                theme.surface,
+                paint.dpi,
+            );
+        }
         let search = self.search_field;
         if search.right > 0 {
             paint.field(hdc, search, focus == self.search, 20, theme.background);
@@ -2174,8 +2216,17 @@ unsafe extern "system" fn window_proc(
         ui::WM_ACTIVATE => {
             if wparam & 0xFFFF == ui::WA_INACTIVE as usize {
                 state.focus = GetFocus();
+            } else {
+                state.play_art();
             }
             ui::DefWindowProcW(hwnd, message, wparam, lparam)
+        }
+        ui::WM_TIMER if wparam == win32::ArtPlayer::TIMER => {
+            let (area, paint) = (state.art_area(), state.painter());
+            let (theme, dpi) = (paint.theme, paint.dpi);
+            let art = &art::ENVELOPE;
+            state.art.tick(hwnd, area, art, theme, theme.surface, dpi);
+            0
         }
         ui::WM_SETFOCUS => {
             let last = state.focus;

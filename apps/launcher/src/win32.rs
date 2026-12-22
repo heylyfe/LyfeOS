@@ -6,8 +6,8 @@ use crate::look::{self, Chosen, Fonts, Icons};
 use crate::system::SystemActions;
 use crate::{Activation, Config, Item, ItemKind, Launcher, RecentStore, SearchServiceAdapter};
 use design_tokens::ui::win32::canvas::{self, Canvas};
-use design_tokens::ui::win32::{window_icons, Brushes};
-use design_tokens::ui::{colorref, IconKind, Metrics};
+use design_tokens::ui::win32::{draw_art, window_icons, ArtPlayer, Brushes};
+use design_tokens::ui::{art, colorref, IconKind, Metrics, Rect};
 use std::mem::{size_of, zeroed};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
@@ -239,6 +239,7 @@ fn run_inner(args: impl Iterator<Item = String>) -> Result<std::process::ExitCod
             suppress_change: false,
             hotkey_registered: false,
             rows: 0,
+            art: ArtPlayer::default(),
             brushes: Brushes::new(),
             fonts: Fonts::new(96),
             icons: Icons::new(hwnd, WM_ICON),
@@ -302,6 +303,7 @@ struct App {
     hotkey_registered: bool,
     /// Empty pictures, which are what sets the size of tiles and rows.
     rows: isize,
+    art: ArtPlayer,
     brushes: Brushes,
     fonts: Fonts,
     icons: Icons,
@@ -544,6 +546,9 @@ impl App {
                 ui::SW_SHOWNA
             };
             ui::ShowWindow(self.list, how);
+            if self.items.is_empty() {
+                self.art.play(self.hwnd);
+            }
             gdi::InvalidateRect(self.hwnd, null(), 0);
         }
     }
@@ -794,6 +799,21 @@ impl App {
         }
     }
 
+    /// Room for the cat above "Nothing found".
+    fn art_area(&self) -> Option<Rect> {
+        let mut client = foundation::RECT::default();
+        unsafe {
+            ui::GetClientRect(self.hwnd, &mut client);
+        }
+        let (top, bottom) = self.lines();
+        self.items.is_empty().then_some(Rect {
+            left: 0,
+            top: top + self.px(16),
+            right: client.right,
+            bottom: bottom - self.px(look::NOTHING),
+        })
+    }
+
     fn focus_list(&mut self) {
         unsafe {
             if !self.list.is_null() && !self.items.is_empty() {
@@ -917,6 +937,10 @@ impl App {
         let typed = unsafe { ui::GetWindowTextLengthW(self.edit) } > 0;
         look::paint_window(&mut canvas, &self.fonts, self.lines(), item, typed);
         canvas.present(dc, 0, 0);
+        if let Some(area) = self.art_area() {
+            let (step, behind) = (self.art.step(), theme.background);
+            draw_art(dc, area, &art::CAT, step, theme, behind, self.dpi);
+        }
     }
 
     /// Draws a whole tile or row in place of the list.
@@ -1083,6 +1107,13 @@ unsafe extern "system" fn wndproc(
     }
     let app = &mut *(pointer as *mut App);
     match message {
+        ui::WM_TIMER if wparam == ArtPlayer::TIMER => {
+            let theme = app.brushes.theme();
+            let area = app.art_area().filter(|_| app.visible);
+            let behind = theme.background;
+            app.art.tick(hwnd, area, &art::CAT, theme, behind, app.dpi);
+            0
+        }
         ui::WM_HOTKEY => {
             app.toggle();
             0

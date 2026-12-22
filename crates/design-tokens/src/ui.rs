@@ -10,6 +10,7 @@
 use crate::color::Rgb;
 use crate::tokens::TokenSet;
 
+pub mod art;
 mod components;
 mod logo;
 pub mod motion;
@@ -195,7 +196,7 @@ impl Metrics {
 }
 
 /// A rectangle in device pixels (`right` and `bottom` exclusive).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Rect {
     pub left: i32,
     pub top: i32,

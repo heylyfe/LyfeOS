@@ -22,6 +22,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging as ui;
 
 const IID_IMAGE_LIST: GUID = GUID::from_u128(0x46eb5926_582e_4017_9fdf_e8998daa0950);
 
+/// The height of the words below the cat when nothing is found.
+pub const NOTHING: i32 = 100;
+
 pub struct Fonts {
     pub search: gdi::HFONT,
     pub answer: gdi::HFONT,
@@ -397,16 +400,18 @@ pub fn paint_window(
     };
     canvas.text(&hint, left, fonts.body, theme.text_muted, LEFT);
     if item.is_none() {
-        let page = RECT {
-            top: top + one,
-            bottom,
-            ..all
-        };
         let words = if typed {
             ("Nothing found", "Check the spelling, or try fewer letters.")
         } else {
             ("Nothing here yet", "Your apps show up here.")
         };
-        canvas.empty_state(page, words, fonts.search, fonts.body);
+        let line = |top: i32, height: i32| RECT {
+            top: bottom - canvas.px(top),
+            bottom: bottom - canvas.px(top - height),
+            ..all
+        };
+        let (title, hint) = (line(NOTHING, 36), line(NOTHING - 36, 24));
+        canvas.text(words.0, title, fonts.search, theme.text, CENTER);
+        canvas.text(words.1, hint, fonts.body, theme.text_muted, CENTER);
     }
 }
