@@ -23,6 +23,9 @@ use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse as keys;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging as ui;
+use workspaces_app::chats::{now, Agent, ChatState, ChatStore, Listed, Section};
+use workspaces_app::connect::{linked, set, settings_file, shown_line, Link};
+use workspaces_app::programs;
 use workspaces_app::{
     capture_current, free_name, how_long_ago, left_alone, opening_text, sort_extras, undo_setup,
     SavedSetup, SetupStore,
@@ -39,6 +42,8 @@ const EDGE: i32 = 20;
 /// A setup on the wall, with the room around it.
 const CARD: (i32, i32) = (296, 212);
 const ROW: i32 = 60;
+/// A chat, with the room around it.
+const CHAT: i32 = 160;
 const PASTELS: [&str; 5] = ["lilac", "mint", "butter", "sky", "sakura"];
 /// How long to wait for the window of an app that was started.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -72,6 +77,30 @@ const IDC_DELETE: i32 = 122;
 const IDC_STEPS: i32 = 130;
 const IDC_BACK: i32 = 131;
 const IDC_RETRY: i32 = 132;
+/// The tabs, in the order of `TABS`.
+const IDC_TAB: i32 = 140;
+const IDC_LAST_TAB: i32 = 143;
+const IDC_CHATS: i32 = 150;
+const IDC_GO: i32 = 151;
+const IDC_SETTLE: i32 = 152;
+const IDC_UNSETTLE: i32 = 153;
+const IDC_AGENTS: i32 = 154;
+/// The agents, in the order of `Agent::ALL`, and then the cards.
+const IDC_AGENT: i32 = 160;
+const IDC_CARDS: i32 = 162;
+const IDC_LINES: i32 = 163;
+const IDC_AGENTS_DONE: i32 = 164;
+
+/// Looks for news of the chats.
+const TIMER_CHATS: usize = 1;
+/// The end of the time to undo.
+const TIMER_UNDO: usize = 2;
+const TABS: [(&str, Option<Section>); 4] = [
+    ("Setups", None),
+    ("Chats", Some(Section::Chats)),
+    ("Working", Some(Section::Working)),
+    ("Settled", Some(Section::Settled)),
+];
 
 struct Fonts {
     title: gdi::HFONT,
@@ -107,6 +136,8 @@ enum View {
     Wall,
     Edit(Box<SavedSetup>),
     Steps(Box<Run>),
+    Chats(Section),
+    Agents,
 }
 
 /// A setup that is opening, or was just opened.
@@ -152,6 +183,21 @@ struct Steps {
     retry: HWND,
 }
 
+struct Chats {
+    list: HWND,
+    go: HWND,
+    settle: HWND,
+    undo: HWND,
+    agents: HWND,
+}
+
+struct Agents {
+    agents: [HWND; 2],
+    cards: HWND,
+    lines: HWND,
+    done: HWND,
+}
+
 struct State {
     hwnd: HWND,
     store: SetupStore,
@@ -169,6 +215,16 @@ struct State {
     wall: Wall,
     editor: Editor,
     steps: Steps,
+    tabs: [HWND; 4],
+    chats: Chats,
+    agents: Agents,
+    chat_store: ChatStore,
+    /// Every chat, and the places in it of the ones that show.
+    listed: Vec<Listed>,
+    shown: Vec<usize>,
+    /// The chat that was just moved, and where it was.
+    moved: Option<(Listed, bool)>,
+    links: [Link; 2],
     fonts: Fonts,
     brushes: Brushes,
     dpi: u32,
@@ -251,6 +307,13 @@ fn fill(list: HWND, names: impl Iterator<Item = String>, choose: Option<usize>) 
     win32::invalidate_tree(list);
 }
 
+fn item_text(list: HWND, index: usize) -> String {
+    let length = send(list, ui::LB_GETTEXTLEN, index, 0).max(0) as usize;
+    let mut text = vec![0_u16; length + 1];
+    let length = send(list, ui::LB_GETTEXT, index, text.as_mut_ptr() as isize).max(0) as usize;
+    String::from_utf16_lossy(&text[..length.min(text.len())])
+}
+
 fn list_box(hwnd: HWND, id: i32, wall: bool) -> HWND {
     let mut style =
         ui::LBS_OWNERDRAWFIXED | ui::LBS_HASSTRINGS | ui::LBS_NOTIFY | ui::LBS_NOINTEGRALHEIGHT;
@@ -300,6 +363,7 @@ impl State {
             button
         };
         let line = |id| win32::edit(hwnd, id, "", 0, 0, 1, 1, false, false);
+        let mut tab = IDC_TAB - 1;
         // Made in the order that Tab goes through them.
         let state = Box::new(Self {
             hwnd,
@@ -314,6 +378,10 @@ impl State {
             asked: None,
             news: channel(),
             icons: RefCell::default(),
+            tabs: TABS.map(|(name, _)| {
+                tab += 1;
+                button(tab, name)
+            }),
             wall: Wall {
                 list: list_box(hwnd, IDC_WALL, true),
                 capture: button(IDC_CAPTURE, "Save open windows"),
@@ -340,6 +408,27 @@ impl State {
                 back: button(IDC_BACK, "Done"),
                 retry: button(IDC_RETRY, "Try again"),
             },
+            chats: Chats {
+                list: list_box(hwnd, IDC_CHATS, true),
+                go: button(IDC_GO, "Go to chat"),
+                settle: button(IDC_SETTLE, "Settle"),
+                undo: button(IDC_UNSETTLE, "Undo"),
+                agents: button(IDC_AGENTS, "Agents"),
+            },
+            agents: Agents {
+                agents: [
+                    button(IDC_AGENT, Agent::ALL[0].name()),
+                    button(IDC_AGENT + 1, Agent::ALL[1].name()),
+                ],
+                cards: button(IDC_CARDS, "Show a card when a chat needs me"),
+                lines: win32::page_text(hwnd, IDC_LINES, "", true),
+                done: button(IDC_AGENTS_DONE, "Done"),
+            },
+            chat_store: ChatStore::for_user()?,
+            listed: Vec::new(),
+            shown: Vec::new(),
+            moved: None,
+            links: [Link::Off; 2],
             fonts: Fonts::new(dpi),
             brushes: Brushes::new(),
             dpi,
@@ -356,8 +445,9 @@ impl State {
     }
 
     /// Every control, with the number of the view it belongs to.
-    fn controls(&self) -> [(u8, HWND); 20] {
+    fn controls(&self) -> [(u8, HWND); 34] {
         let (wall, editor, steps) = (&self.wall, &self.editor, &self.steps);
+        let (chats, agents) = (&self.chats, &self.agents);
         [
             (0, wall.list),
             (0, wall.capture),
@@ -380,6 +470,21 @@ impl State {
             (2, steps.list),
             (2, steps.back),
             (2, steps.retry),
+            // Above the setups and the chats.
+            (6, self.tabs[0]),
+            (6, self.tabs[1]),
+            (6, self.tabs[2]),
+            (6, self.tabs[3]),
+            (4, chats.list),
+            (4, chats.go),
+            (4, chats.settle),
+            (4, chats.undo),
+            (4, chats.agents),
+            (5, agents.agents[0]),
+            (5, agents.agents[1]),
+            (5, agents.cards),
+            (5, agents.lines),
+            (5, agents.done),
         ]
     }
 
@@ -410,7 +515,8 @@ impl State {
         let theme = self.brushes.theme();
         canvas::blend_title_bar(self.hwnd, &theme);
         let lists = [self.wall.list, self.editor.apps, self.steps.list];
-        for list in lists.into_iter().chain([self.editor.extras]) {
+        let more = [self.editor.extras, self.chats.list, self.agents.lines];
+        for list in lists.into_iter().chain(more) {
             canvas::theme_scroll_bars(list, &theme);
         }
         win32::invalidate_tree(self.hwnd);
@@ -461,11 +567,17 @@ impl State {
             View::Wall => 0,
             View::Edit(_) => 1,
             View::Steps(_) => 2,
+            View::Chats(_) => 4,
+            View::Agents => 5,
         };
         for (of, control) in self.controls() {
-            let seen = of == number || (of == 3 && number != 1);
+            let seen = of == number
+                || (of == 3 && matches!(number, 0 | 2))
+                || (of == 6 && matches!(number, 0 | 4));
             // An empty wall shows a picture in place of the list.
             let seen = seen && !(control == self.wall.list && self.setups.is_empty());
+            let seen = seen && !(control == self.chats.list && self.shown.is_empty());
+            let seen = seen && !(control == self.chats.undo && self.moved.is_none());
             let how = if seen { ui::SW_SHOWNA } else { ui::SW_HIDE };
             unsafe { ui::ShowWindow(control, how) };
         }
@@ -476,6 +588,9 @@ impl State {
             View::Wall => self.wall.list,
             View::Edit(_) => self.editor.name,
             View::Steps(_) => self.steps.list,
+            View::Chats(_) if self.shown.is_empty() => self.chats.agents,
+            View::Chats(_) => self.chats.list,
+            View::Agents => self.agents.agents[0],
         });
     }
 
@@ -491,6 +606,12 @@ impl State {
         set(self.wall.undo, !self.history.is_empty() && !busy);
         set(self.steps.back, !busy);
         set(self.steps.retry, self.failed_step().is_some());
+        let chat = self.chosen_chat();
+        set(self.chats.go, chat.is_some());
+        set(
+            self.chats.settle,
+            chat.is_some_and(|chat| chat.can_settle() || chat.section == Section::Settled),
+        );
         // Nothing to change until an app is chosen.
         let app = matches!(self.view, View::Edit(_)) && self.editing_app().is_some();
         for control in [self.editor.with, self.editor.take_out] {
@@ -680,6 +801,218 @@ impl State {
         let index = chosen(self.steps.list)?;
         let failed = matches!(run.steps.get(index)?.state, StepState::Failed(_));
         (failed && !run.busy).then_some(index)
+    }
+
+    // Chats.
+
+    fn chosen_chat(&self) -> Option<&Listed> {
+        let place = self.shown.get(chosen(self.chats.list)?)?;
+        self.listed.get(*place)
+    }
+
+    /// Reads the chats again. The list stays as it is when nothing changed.
+    fn look_at_chats(&mut self) {
+        let listed = self.chat_store.load(now(), programs::runs);
+        let count = |section| listed.iter().filter(|one| one.section == section).count();
+        let waiting = listed.iter().filter(|one| one.needs_you()).count();
+        for (tab, (name, section)) in self.tabs.iter().zip(TABS) {
+            let text = match (section, waiting) {
+                (Some(Section::Chats), 1..) => format!("{name}, {waiting} waiting"),
+                (Some(Section::Working), _) if count(Section::Working) > 0 => {
+                    format!("{name} {}", count(Section::Working))
+                }
+                _ => name.to_owned(),
+            };
+            if win32::window_text(*tab) != text {
+                win32::set_text(*tab, &text);
+                unsafe { gdi::InvalidateRect(*tab, null(), 0) };
+                self.arrange_tabs();
+            }
+        }
+        let same = listed == self.listed;
+        let key = self.chosen_chat().map(|one| one.chat.key());
+        self.listed = listed;
+        let View::Chats(section) = self.view else {
+            return;
+        };
+        let shown: Vec<usize> = (0..self.listed.len())
+            .filter(|index| self.listed[*index].section == section)
+            .collect();
+        let was_empty = self.shown.is_empty();
+        let changed = !same || shown != self.shown;
+        self.shown = shown;
+        let label = |index: &usize| {
+            let one = &self.listed[*index];
+            format!("{}, {}", one.chat.label(), one.status(now()))
+        };
+        let names: Vec<String> = self.shown.iter().map(label).collect();
+        // The words change with time too, such as "3 min ago".
+        let known = send(self.chats.list, ui::LB_GETCOUNT, 0, 0) == names.len() as isize
+            && names
+                .iter()
+                .enumerate()
+                .all(|(index, name)| *name == item_text(self.chats.list, index));
+        if changed || !known {
+            let place = |index: &usize| Some(self.listed[*index].chat.key()) == key;
+            let choose = self.shown.iter().position(place);
+            fill(self.chats.list, names.into_iter(), choose);
+            self.enable();
+        }
+        if was_empty != self.shown.is_empty() {
+            let how = if was_empty {
+                ui::SW_SHOWNA
+            } else {
+                ui::SW_HIDE
+            };
+            unsafe { ui::ShowWindow(self.chats.list, how) };
+            win32::invalidate_tree(self.hwnd);
+        }
+    }
+
+    fn open_tab(&mut self, index: usize) {
+        self.notice.clear();
+        self.forget_move();
+        match TABS[index].1 {
+            None => {
+                self.reload(None);
+                self.show(View::Wall);
+            }
+            Some(section) => self.show_chats(section),
+        }
+        // The arrow keys and Enter go on from the tab that was pressed.
+        win32::focus(self.tabs[index]);
+    }
+
+    fn show_chats(&mut self, section: Section) {
+        self.view = View::Chats(section);
+        send(self.chats.list, ui::LB_SETCURSEL, usize::MAX, 0);
+        let settled = section == Section::Settled;
+        let text = if settled { "Bring back" } else { "Settle" };
+        win32::set_text(self.chats.settle, text);
+        self.look_at_chats();
+        self.show(View::Chats(section));
+    }
+
+    fn go_to_chat(&mut self) {
+        let Some(one) = self.chosen_chat().cloned() else {
+            return;
+        };
+        match programs::go_to(&one.chat, one.open) {
+            Ok(()) if one.open => self.say(""),
+            Ok(()) => self.say(format!("Opening it again in {}.", one.chat.project())),
+            Err(error) => self.say(error),
+        }
+    }
+
+    fn settle(&mut self) {
+        let Some(one) = self.chosen_chat().cloned() else {
+            return;
+        };
+        let settled = one.section != Section::Settled;
+        if settled && !one.can_settle() {
+            return self.say("This one is still busy or waits for you.");
+        }
+        self.move_chat(one, settled);
+    }
+
+    fn move_chat(&mut self, one: Listed, settled: bool) {
+        match self.chat_store.settle(&one.chat, settled, now()) {
+            Ok(()) => {
+                let label = one.chat.label();
+                self.notice = if settled {
+                    format!("Settled \"{label}\". It comes back when something happens in it.")
+                } else {
+                    format!("\"{label}\" is back in Chats.")
+                };
+                self.moved = Some((one, settled));
+                self.look_at_chats();
+                unsafe {
+                    ui::ShowWindow(self.chats.undo, ui::SW_SHOWNA);
+                    ui::SetTimer(self.hwnd, TIMER_UNDO, 5000, None);
+                }
+                self.enable();
+                win32::invalidate_tree(self.hwnd);
+            }
+            Err(error) => self.say(error),
+        }
+    }
+
+    fn undo_move(&mut self) {
+        if let Some((one, settled)) = self.moved.take() {
+            let done = self.chat_store.settle(&one.chat, !settled, now());
+            self.forget_move();
+            self.look_at_chats();
+            self.say(done.map_or_else(|error| error, |()| "It is back where it was.".into()));
+        }
+    }
+
+    fn forget_move(&mut self) {
+        self.moved = None;
+        unsafe {
+            ui::KillTimer(self.hwnd, TIMER_UNDO);
+            if keys::GetFocus() == self.chats.undo {
+                win32::focus(self.chats.list);
+            }
+            ui::ShowWindow(self.chats.undo, ui::SW_HIDE);
+        }
+    }
+
+    // Agents.
+
+    fn show_agents(&mut self) {
+        self.read_links();
+        let hook = programs::hook_path(&self.chat_store);
+        let mut text = String::new();
+        for agent in Agent::ALL {
+            let file = settings_file(agent).unwrap_or_default();
+            let line = shown_line(agent, &hook);
+            text += &format!("{}: {}\r\n{line}\r\n\r\n", agent.name(), file.display());
+        }
+        win32::set_text(self.agents.lines, text.trim_end());
+        self.notice.clear();
+        self.show(View::Agents);
+    }
+
+    fn read_links(&mut self) {
+        self.links = Agent::ALL.map(|agent| {
+            let file = settings_file(agent);
+            file.map_or(Link::Off, |file| linked(&file))
+        });
+    }
+
+    fn flip_agent(&mut self, index: usize) {
+        let agent = Agent::ALL[index];
+        let on = self.links[index] == Link::Off;
+        let done = settings_file(agent).and_then(|file| {
+            let hook = on.then(|| programs::place_hook(&self.chat_store));
+            set(&file, agent, hook.transpose()?.as_deref())
+        });
+        self.read_links();
+        let name = agent.name();
+        let text = match (done, agent, self.links[index]) {
+            (Err(error), ..) => format!("Nothing changed for {name}: {error}."),
+            (_, _, Link::Off) => format!("{name} is off, and its line is gone from the file."),
+            (_, _, Link::Blocked) => {
+                format!("The line is there, but {name} has disableAllHooks in its settings.")
+            }
+            (_, Agent::Codex, _) => {
+                "One more step: type /hooks in Codex and trust the new line.".into()
+            }
+            (_, Agent::Claude, _) => {
+                "On. A chat shows up here after your next message in it.".into()
+            }
+        };
+        self.say(text);
+        win32::invalidate_tree(self.hwnd);
+    }
+
+    fn flip_cards(&mut self) {
+        let on = !self.chat_store.cards();
+        match self.chat_store.set_cards(on) {
+            Ok(()) => self.say(""),
+            Err(error) => self.say(error),
+        }
+        win32::invalidate_tree(self.hwnd);
     }
 
     // Editing.
@@ -890,6 +1223,7 @@ impl State {
                     None => return,
                 },
                 (_, IDC_STEPS) => IDC_RETRY,
+                (_, IDC_CHATS) => IDC_GO,
                 (_, IDC_NAME | IDC_WITH | IDC_LEFT_OFF | IDC_APPS) => IDC_DONE,
                 (_, other) => other,
             };
@@ -897,7 +1231,20 @@ impl State {
         match id {
             ui::IDCANCEL if matches!(self.view, View::Edit(_)) => self.command(IDC_CANCEL, 0),
             ui::IDCANCEL if matches!(self.view, View::Steps(_)) => self.command(IDC_BACK, 0),
+            ui::IDCANCEL if matches!(self.view, View::Agents) => self.show_chats(Section::Chats),
             IDC_WALL if notice == ui::LBN_SELCHANGE => self.enable(),
+            IDC_TAB..=IDC_LAST_TAB => self.open_tab((id - IDC_TAB) as usize),
+            IDC_CHATS if notice == ui::LBN_SELCHANGE => self.enable(),
+            IDC_GO => self.go_to_chat(),
+            IDC_SETTLE => self.settle(),
+            IDC_UNSETTLE => self.undo_move(),
+            IDC_AGENTS => self.show_agents(),
+            IDC_AGENT..IDC_CARDS => self.flip_agent((id - IDC_AGENT) as usize),
+            IDC_CARDS => self.flip_cards(),
+            IDC_AGENTS_DONE => {
+                self.notice.clear();
+                self.show_chats(Section::Chats);
+            }
             IDC_CAPTURE => self.capture(),
             IDC_EDIT => self.edit_chosen(),
             IDC_UNDO => self.undo(),
@@ -968,6 +1315,40 @@ impl State {
         ((left.bottom - left.top) * 2 / 5).min(self.px(220))
     }
 
+    /// Pills as wide as their words.
+    fn arrange_tabs(&self) {
+        let mut left = self.px(EDGE);
+        for tab in self.tabs {
+            let text = win32::window_text(tab);
+            let width = self.words_width(&text) + self.px(32);
+            unsafe { ui::MoveWindow(tab, left, self.px(EDGE + 2), width, self.px(36), 1) };
+            left += width + self.px(6);
+        }
+    }
+
+    fn words_width(&self, text: &str) -> i32 {
+        let text = win32::wide(text);
+        let mut size = Default::default();
+        unsafe {
+            let hdc = gdi::GetDC(self.hwnd);
+            gdi::SelectObject(hdc, self.fonts.body);
+            gdi::GetTextExtentPoint32W(hdc, text.as_ptr(), text.len() as i32 - 1, &mut size);
+            gdi::ReleaseDC(self.hwnd, hdc);
+        }
+        size.cx
+    }
+
+    /// Whole cards only, sharing what is left over.
+    fn arrange_wall(&self, list: HWND) {
+        let page = self.page();
+        let around = self.px(6);
+        let width = page.right - page.left + 2 * around;
+        let height = page.bottom - page.top;
+        unsafe { ui::MoveWindow(list, page.left - around, page.top, width, height, 0) };
+        let columns = (width / self.px(CARD.0)).max(1);
+        send(list, ui::LB_SETCOLUMNWIDTH, (width / columns) as usize, 0);
+    }
+
     fn arrange(&self) {
         let px = |value| self.px(value);
         let place = |child, left: i32, top: i32, width: i32, height: i32| unsafe {
@@ -989,20 +1370,8 @@ impl State {
         row(&[(self.wall.undo, 84)], true);
         match self.view {
             View::Wall => {
-                let page = self.page();
-                let left = page.left - px(6);
-                let width = page.right + px(6) - left;
-                place(
-                    self.wall.list,
-                    left,
-                    page.top,
-                    width,
-                    page.bottom - page.top,
-                );
-                // Whole cards only, sharing what is left over.
-                let columns = (width / px(CARD.0)).max(1);
-                let column = (width / columns) as usize;
-                send(self.wall.list, ui::LB_SETCOLUMNWIDTH, column, 0);
+                self.arrange_tabs();
+                self.arrange_wall(self.wall.list);
                 row(&[(self.wall.capture, 168), (self.wall.edit, 84)], false);
             }
             View::Edit(_) => {
@@ -1041,13 +1410,52 @@ impl State {
                 place(self.steps.list, page.left, page.top, width, height);
                 row(&[(self.steps.back, 96), (self.steps.retry, 104)], false);
             }
+            View::Chats(_) => {
+                let chats = &self.chats;
+                self.arrange_tabs();
+                self.arrange_wall(chats.list);
+                row(&[(chats.go, 112), (chats.settle, 104)], false);
+                row(&[(chats.agents, 84), (chats.undo, 84)], true);
+            }
+            View::Agents => {
+                let (half, other) = self.halves();
+                let width = half.right - half.left;
+                let switches = [self.agents.agents[0], self.agents.agents[1]];
+                for (index, switch) in switches.into_iter().chain([self.agents.cards]).enumerate() {
+                    // The cards are about both, so they stand apart.
+                    let apart = if index == 2 { px(16) } else { 0 };
+                    let top = half.top + index as i32 * px(56) + apart;
+                    place(switch, half.left, top, width, px(48));
+                }
+                let paper = inset(self.lines_paper(other), px(12));
+                let (width, height) = (paper.right - paper.left, paper.bottom - paper.top);
+                place(
+                    self.agents.lines,
+                    paper.left,
+                    paper.top,
+                    width + px(8),
+                    height,
+                );
+                self.fit_scroll_bar();
+                row(&[(self.agents.done, 96)], false);
+            }
         }
         win32::invalidate_tree(self.hwnd);
     }
 
+    fn lines_paper(&self, half: RECT) -> RECT {
+        RECT {
+            top: half.top + self.px(24),
+            ..half
+        }
+    }
+
     /// A scroll bar only when there are more lines than fit.
     fn fit_scroll_bar(&self) {
-        let extras = self.editor.extras;
+        let extras = match self.view {
+            View::Agents => self.agents.lines,
+            _ => self.editor.extras,
+        };
         let lines = send(extras, controls::EM_GETLINECOUNT, 0, 0) as i32;
         let mut room = RECT::default();
         unsafe {
@@ -1071,7 +1479,12 @@ impl State {
         };
         let (title, below) = (line(EDGE, 40), line(EDGE + 42, 22));
         match &self.view {
-            View::Wall => canvas.text("Setups", title, self.fonts.title, theme.text, LEFT),
+            // The tabs are the title.
+            View::Wall | View::Chats(_) => {}
+            View::Agents => {
+                canvas.text("Agents", title, self.fonts.title, theme.text, LEFT);
+                self.paint_agents(canvas);
+            }
             View::Steps(run) => {
                 let name = &run.saved.workspace.name;
                 canvas.text(name, title, self.fonts.title, theme.text, LEFT);
@@ -1082,6 +1495,12 @@ impl State {
             (View::Wall, "") if !self.setups.is_empty() => {
                 "Click a setup to open it. The dots on a card are for changing it."
             }
+            (View::Chats(section), "") if !self.shown.is_empty() => match section {
+                Section::Chats => "Your turn. Click a chat to go to it, or its tick to settle it.",
+                Section::Working => "These are running now. They move to Chats when they are done.",
+                Section::Settled => "Out of the way. Click one to go back to it.",
+            },
+            (View::Agents, "") => "Turn on the agents whose chats you want to see here.",
             (_, notice) => notice,
         };
         canvas.text(notice, below, self.fonts.body, theme.text_muted, LEFT);
@@ -1092,6 +1511,54 @@ impl State {
             );
             canvas.empty_state(self.page(), words, self.fonts.title, self.fonts.body);
         }
+        if let (View::Chats(section), true) = (&self.view, self.shown.is_empty()) {
+            let words = match section {
+                Section::Chats if self.listed.is_empty() => (
+                    "No chats yet",
+                    "Press Agents and turn on Claude Code or Codex. Then their chats show up here.",
+                ),
+                Section::Chats => ("Nothing waits for you", "Finished chats show up here."),
+                Section::Working => (
+                    "Nothing is running",
+                    "A chat is here while its agent works.",
+                ),
+                Section::Settled => (
+                    "Nothing is settled",
+                    "Settle a finished chat to put it here. After 7 quiet days it goes by itself.",
+                ),
+            };
+            canvas.empty_state(self.page(), words, self.fonts.title, self.fonts.body);
+        }
+    }
+
+    fn paint_agents(&self, canvas: &mut Canvas) {
+        let theme = canvas.theme;
+        let (half, other) = self.halves();
+        let label = RECT {
+            bottom: other.top + self.px(20),
+            ..other
+        };
+        let what = "What a switch adds, and to which file";
+        canvas.text(what, label, self.fonts.small, theme.text_muted, LEFT);
+        let paper = self.lines_paper(other);
+        let radius = self.px(Metrics::standard().radius);
+        canvas.boxed(
+            paper,
+            radius,
+            self.px(1),
+            theme.surface_raised,
+            theme.border,
+        );
+        let words = RECT {
+            top: half.top + self.px(3 * 56 + 28),
+            left: half.left + self.px(8),
+            ..half
+        };
+        let promise = "This window only watches. It never answers or approves for you.\r\n\r\n\
+            Kept on this PC, for 30 days: the first line you typed, what it asks and its folder. \
+            Commands and answers are not kept.\r\n\r\n\
+            Turn an agent off here before you uninstall Workspaces.";
+        canvas.lines(promise, words, self.fonts.small, theme.text_muted);
     }
 
     fn paint_edit(&self, canvas: &mut Canvas, saved: &SavedSetup) {
@@ -1259,10 +1726,8 @@ impl State {
         }
     }
 
-    fn paint_card(&self, item: &controls::DRAWITEMSTRUCT, canvas: &mut Canvas) {
-        let Some(saved) = self.setups.get(item.itemID as usize) else {
-            return;
-        };
+    /// The room for a card, with a ring around the chosen one.
+    fn card_face(&self, item: &controls::DRAWITEMSTRUCT, canvas: &mut Canvas) -> RECT {
         let theme = canvas.theme;
         let px = |value| self.px(value);
         let face = inset(canvas.all, px(6));
@@ -1275,6 +1740,15 @@ impl State {
             };
             canvas.boxed(inset(face, -px(4)), px(24), px(2), theme.background, ring);
         }
+        face
+    }
+
+    fn paint_card(&self, item: &controls::DRAWITEMSTRUCT, canvas: &mut Canvas) {
+        let Some(saved) = self.setups.get(item.itemID as usize) else {
+            return;
+        };
+        let px = |value| self.px(value);
+        let face = self.card_face(item, canvas);
         let color = self.color_of(saved);
         let ink = canvas.pastel(face, 20, color);
         let inner = inset(face, px(16));
@@ -1314,6 +1788,60 @@ impl State {
             ..below
         };
         canvas.text(&note.line, line, self.fonts.small, ink, LEFT);
+    }
+
+    fn paint_chat(&self, item: &controls::DRAWITEMSTRUCT, canvas: &mut Canvas) {
+        let place = self.shown.get(item.itemID as usize);
+        let Some(one) = place.and_then(|place| self.listed.get(*place)) else {
+            return;
+        };
+        let px = |value| self.px(value);
+        let face = self.card_face(item, canvas);
+        let color = match (one.section, one.chat.state) {
+            (Section::Settled, _) => "lavender",
+            (_, ChatState::NeedsYou) if one.open => "sakura",
+            (_, ChatState::Working) if one.open => "sky",
+            (_, ChatState::Finished) => "mint",
+            _ => "peach",
+        };
+        let ink = canvas.pastel(face, 20, color);
+        let inner = inset(face, px(16));
+        let line = |top: i32, height: i32| RECT {
+            top: inner.top + px(top),
+            bottom: inner.top + px(top + height),
+            ..inner
+        };
+        let (small, chat) = (self.fonts.small, &one.chat);
+        canvas.text(&one.status(now()), line(-4, 20), small, ink, LEFT);
+        canvas.text(chat.agent.name(), line(-4, 20), small, ink, RIGHT);
+        let strong = self.fonts.strong;
+        if chat.about.is_empty() || one.section == Section::Settled {
+            canvas.lines(chat.label(), line(26, 46), strong, ink);
+        } else {
+            canvas.text(chat.label(), line(24, 22), strong, ink, LEFT);
+            canvas.text(&chat.about, line(47, 22), self.fonts.body, ink, LEFT);
+        }
+        let mut below = RECT {
+            top: inner.bottom - px(18),
+            bottom: inner.bottom + px(4),
+            ..inner
+        };
+        if one.can_settle() {
+            let (x, y) = (inner.right - px(10), inner.bottom - px(8));
+            let one = px(1) as f32;
+            let at = |dx: f32, dy: f32| (x as f32 + dx * one, y as f32 + dy * one);
+            let around = RECT {
+                left: x - px(12),
+                top: y - px(12),
+                right: x + px(12),
+                bottom: y + px(12),
+            };
+            canvas.boxed(around, px(12), px(1), palette("paper"), ink);
+            canvas.stroke(at(-5.0, 0.0), at(-1.5, 3.5), 1.75 * one, ink);
+            canvas.stroke(at(-1.5, 3.5), at(5.0, -3.5), 1.75 * one, ink);
+            below.right -= px(32);
+        }
+        canvas.text(chat.project(), below, small, ink, LEFT);
     }
 
     /// The background of a row in a plain list, and the room for its words.
@@ -1404,14 +1932,17 @@ impl State {
         let theme = self.brushes.theme();
         let id = item.CtlID as i32;
         let look = match id {
-            IDC_CAPTURE | IDC_DONE | IDC_BACK => Look::Primary,
+            IDC_CAPTURE | IDC_DONE | IDC_BACK | IDC_GO | IDC_AGENTS_DONE => Look::Primary,
             IDC_UNDO | IDC_CANCEL | IDC_DELETE | IDC_START | IDC_TIDY => Look::Quiet,
+            IDC_AGENTS | IDC_UNSETTLE | IDC_AGENT..=IDC_CARDS => Look::Quiet,
+            IDC_TAB..=IDC_LAST_TAB if self.on_tab((id - IDC_TAB) as usize) => Look::Primary,
+            IDC_TAB..=IDC_LAST_TAB => Look::Quiet,
             _ => Look::Soft,
         };
-        let radius = if matches!(id, IDC_START | IDC_TIDY) {
-            12
-        } else {
-            20
+        let radius = match id {
+            IDC_START | IDC_TIDY | IDC_AGENT..=IDC_CARDS => 12,
+            IDC_TAB..=IDC_LAST_TAB => 18,
+            _ => 20,
         };
         let face = button_face(item, look, radius, theme.background, theme, self.dpi);
         let Some((mut canvas, color)) = face else {
@@ -1419,12 +1950,14 @@ impl State {
         };
         let text = win32::window_text(item.hwndItem);
         let all = canvas.all;
-        if let (View::Edit(saved), IDC_START | IDC_TIDY) = (&self.view, id) {
-            let on = if id == IDC_START {
-                saved.project.start_apps
-            } else {
-                saved.project.tidy
-            };
+        let switch = match (&self.view, id) {
+            (View::Edit(saved), IDC_START) => Some(saved.project.start_apps),
+            (View::Edit(saved), IDC_TIDY) => Some(saved.project.tidy),
+            (_, IDC_AGENT..IDC_CARDS) => Some(self.links[(id - IDC_AGENT) as usize] != Link::Off),
+            (_, IDC_CARDS) => Some(self.chat_store.cards()),
+            _ => None,
+        };
+        if let Some(on) = switch {
             let words = RECT {
                 left: self.px(8),
                 ..all
@@ -1435,6 +1968,14 @@ impl State {
             canvas.text(&text, all, self.fonts.body, color, CENTER);
         }
         canvas.present(item.hDC, item.rcItem.left, item.rcItem.top);
+    }
+
+    fn on_tab(&self, index: usize) -> bool {
+        match (&self.view, TABS[index].1) {
+            (View::Wall, None) => true,
+            (View::Chats(section), Some(tab)) => *section == tab,
+            _ => false,
+        }
     }
 
     fn draw_item(&self, item: &controls::DRAWITEMSTRUCT) {
@@ -1454,6 +1995,7 @@ impl State {
         canvas.fill(canvas.all, theme.background);
         match item.CtlID as i32 {
             IDC_WALL => self.paint_card(item, &mut canvas),
+            IDC_CHATS => self.paint_chat(item, &mut canvas),
             IDC_APPS => self.paint_app_row(item, &mut canvas),
             _ => self.paint_step(item, &mut canvas),
         }
@@ -1549,10 +2091,10 @@ unsafe extern "system" fn window_proc(
     // Asked while the lists are made, before there is a state.
     if message == ui::WM_MEASUREITEM {
         let item = &mut *(lparam as *mut controls::MEASUREITEMSTRUCT);
-        let height = if item.CtlID as i32 == IDC_WALL {
-            CARD.1
-        } else {
-            ROW
+        let height = match item.CtlID as i32 {
+            IDC_WALL => CARD.1,
+            IDC_CHATS => CHAT,
+            _ => ROW,
         };
         item.itemHeight = Metrics::scale(height, GetDpiForWindow(hwnd).max(96)) as u32;
         return 1;
@@ -1565,6 +2107,21 @@ unsafe extern "system" fn window_proc(
             state.refresh_theme();
             state.reload(None);
             state.show(View::Wall);
+            state.look_at_chats();
+            ui::SetTimer(hwnd, TIMER_CHATS, 1000, None);
+            // After an update, agents get the new hook too.
+            state.read_links();
+            if state.links.iter().any(|link| *link != Link::Off) {
+                if let Err(error) = programs::place_hook(&state.chat_store) {
+                    state.say(format!("Chats may miss news: {error}."));
+                }
+            }
+        }
+        ui::WM_TIMER if wparam == TIMER_UNDO => state.forget_move(),
+        ui::WM_TIMER => {
+            if ui::IsIconic(hwnd) == 0 && matches!(state.view, View::Wall | View::Chats(_)) {
+                state.look_at_chats();
+            }
         }
         ui::WM_SIZE => state.arrange(),
         ui::WM_GETMINMAXINFO => {
@@ -1573,6 +2130,14 @@ unsafe extern "system" fn window_proc(
             info.ptMinTrackSize.y = state.px(SMALLEST.1);
         }
         ui::WM_COMMAND => state.command((wparam & 0xffff) as i32, (wparam >> 16) as u32),
+        WM_CARD if matches!(state.view, View::Chats(_)) => {
+            let settles = state.chosen_chat().is_some_and(Listed::can_settle);
+            if lparam == 1 && settles {
+                state.settle();
+            } else {
+                state.go_to_chat();
+            }
+        }
         WM_CARD if lparam == 1 => state.edit_chosen(),
         WM_CARD => state.open(wparam),
         WM_NEWS => state.hear(),
@@ -1617,11 +2182,17 @@ unsafe extern "system" fn window_proc(
             state.fonts = Fonts::new(state.dpi);
             state.forget_icons();
             // Only a new list asks how high its cards are.
-            let wall = list_box(hwnd, IDC_WALL, true);
-            if !wall.is_null() {
-                ui::DestroyWindow(std::mem::replace(&mut state.wall.list, wall));
-                let how = ui::SWP_NOMOVE | ui::SWP_NOSIZE | ui::SWP_NOACTIVATE;
-                ui::SetWindowPos(wall, ui::HWND_TOP, 0, 0, 0, 0, how);
+            for (id, old) in [
+                (IDC_WALL, &raw mut state.wall.list),
+                (IDC_CHATS, &raw mut state.chats.list),
+            ] {
+                let new = list_box(hwnd, id, true);
+                if !new.is_null() {
+                    ui::DestroyWindow(std::mem::replace(&mut *old, new));
+                    let how = ui::SWP_NOMOVE | ui::SWP_NOSIZE | ui::SWP_NOACTIVATE;
+                    // After the tabs, as before.
+                    ui::SetWindowPos(new, state.tabs[3], 0, 0, 0, 0, how);
+                }
             }
             state.set_fonts();
             state.refresh_theme();
@@ -1629,9 +2200,15 @@ unsafe extern "system" fn window_proc(
                 .setups
                 .iter()
                 .map(|saved| saved.workspace.name.clone());
-            fill(wall, names, None);
-            let seen = matches!(state.view, View::Wall) && !state.setups.is_empty();
-            ui::ShowWindow(wall, if seen { ui::SW_SHOWNA } else { ui::SW_HIDE });
+            fill(state.wall.list, names, None);
+            let visible = |list, seen: bool| {
+                ui::ShowWindow(list, if seen { ui::SW_SHOWNA } else { ui::SW_HIDE });
+            };
+            let wall = matches!(state.view, View::Wall) && !state.setups.is_empty();
+            visible(state.wall.list, wall);
+            let chats = matches!(state.view, View::Chats(_)) && !state.shown.is_empty();
+            visible(state.chats.list, chats);
+            state.look_at_chats();
             let to = &*(lparam as *const RECT);
             let (width, height) = (to.right - to.left, to.bottom - to.top);
             let how = ui::SWP_NOZORDER | ui::SWP_NOACTIVATE;

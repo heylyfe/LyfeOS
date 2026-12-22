@@ -17,17 +17,36 @@ path = "src/lib.rs"
 name = "workspaces"
 path = "src/main.rs"
 
+# What the agents run at each event. A console program, so that they wait for it.
+[[bin]]
+name = "workspaces-hook"
+path = "src/hook.rs"
+
+# The cards in the corner. It ends when no chat needs you.
+[[bin]]
+name = "workspaces-cards"
+path = "src/cards.rs"
+
 [dependencies]
 workspaces-core = { path = ".." }
+serde = { version = "1", features = ["derive"] }
+# The order of someone's settings file stays as it was.
+serde_json = { version = "1", features = ["preserve_order"] }
 
 [target.'cfg(windows)'.dependencies]
 design-tokens = { path = "../../../crates/design-tokens", features = ["win32"] }
 windows-sys = { version = "=0.61.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Security",
     "Win32_Storage_FileSystem",
+    "Win32_Graphics_Dwm",
     "Win32_System_Com",
+    "Win32_System_Console",
     "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
     "Win32_UI_Controls",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",

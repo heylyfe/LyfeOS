@@ -1,5 +1,10 @@
 //! What the Workspaces window keeps and says, without the window.
 
+pub mod chats;
+pub mod connect;
+#[cfg(windows)]
+pub mod programs;
+
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};

@@ -12,7 +12,7 @@ FancyZones-inspired multi-monitor window layouts. Code: `apps/workspaces` (`work
 
 ## Window
 
-`workspaces-app` (Setup id `workspaces`) shows every setup as a card with a small map of its windows. It has three pages:
+`workspaces-app` (Setup id `workspaces`) shows every setup as a card with a small map of its windows, and chats with coding agents in the tabs beside it (see [Chats](#chats-with-coding-agents)). For setups it has three pages:
 
 - **Setups:** click a card, or press Enter on it, to open it. The dots on a card, or Edit, change it. "Save open windows" makes a new setup without the Workspaces window itself.
 - **Edit:** name, the saved apps (take one out, or give it a file, folder or web page to open), "Where I left off", web pages, folders and files that open too, two switches (start closed apps, minimise all other windows), "Use my open windows" and Delete.
@@ -43,6 +43,26 @@ Safety: only whole local paths to `.exe` files start, straight from the process 
 ### Open by name
 
 `workspaces.exe --open "name"` opens a setup, in the window that is open already if there is one. Launcher finds setups by name. JARVIS understands "open setup coding" and "open my coding setup", and asks first every time, in Full Access too.
+
+### Chats with coding agents
+
+The tabs Chats, Working and Settled follow chats in Claude Code and Codex, wherever they run on this PC. The idea of settling a chat comes from [T3 Code](https://github.com/pingdotgg/t3code) (MIT; idea only, no code copied).
+
+| Tab | Holds |
+|---|---|
+| Chats | Your turn: chats that need you first, then finished and failed ones |
+| Working | Chats whose agent runs now. They go to Chats when they finish, fail or need you |
+| Settled | Out of the way: settled by hand (with 5 seconds to undo) or after 7 quiet days. A new message brings one back. A chat that works or waits for you never settles |
+
+Clicking a chat brings its window forward, or opens it again in a terminal (`claude --resume`, `codex resume`) when it was closed. Windows Terminal cannot be told which tab to show, so with several tabs only the window comes forward.
+
+**How it knows.** The agents' own hooks, never the text in a terminal. The Agents page shows the exact line before a switch adds it to `%USERPROFILE%\.claude\settings.json` or `%USERPROFILE%\.codex\hooks.json`; switching off takes out only that line. A settings file that cannot be read is left alone. Codex runs a new hook only after you trust it with `/hooks`. The line starts `workspaces-hook.exe`, a copy in `%LOCALAPPDATA%\LyfeOS\Chats\bin`, because an update moves the app itself. Turn the agents off before you uninstall.
+
+**What is kept.** One small file for each chat in `%LOCALAPPDATA%\LyfeOS\Chats`: the first line typed, what the agent asks, folder, state, and its process and window. Never commands or answers. Forgotten after 30 days, when Claude Code deletes the chat itself. Reports are untrusted: read up to 8 MB, ids checked, text cut to one plain line of 160 characters.
+
+**"Needs you" cards.** When a chat asks for something, `workspaces-cards.exe` shows a card above the taskbar with agent, question, project and waiting time, at most three. Clicking jumps to the chat; the cross hides the card until it asks something else. It never answers, approves or takes the focus, shows nothing over a fullscreen app, and hides while that chat's window is in front. It ends by itself when no chat needs you, so nothing stays in the background.
+
+**Known limits.** After you approve a long step, the chat says "Needs you" until that step ends, because the agents report no earlier event. Agents inside WSL are not followed.
 
 ## Non-goals (v1)
 - Drag-to-snap, Shift-drag overlays, low-level mouse or keyboard hooks, DLL injection, WinEvent hooks into other processes.

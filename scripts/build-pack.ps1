@@ -84,6 +84,8 @@ foreach ($app in $apps) {
     New-Item -ItemType Directory -Force $dir | Out-Null
     Copy-Item (Join-Path $release "$exe.exe") (Join-Path $dir "$id.exe")
     if ($id -eq "preview") { Copy-Item (Join-Path $release "preview-worker.exe") $dir }
+    # Agents start the first at each event; the second shows the cards.
+    if ($id -eq "workspaces") { Copy-Item (Join-Path $release "workspaces-hook.exe"), (Join-Path $release "workspaces-cards.exe") $dir }
     if ($id -eq "automation") {
         # Routines run each step in a second program.
         Invoke-Cargo build --locked --release --manifest-path (Join-Path $repo "apps/automation/Cargo.toml") --bin automation-worker

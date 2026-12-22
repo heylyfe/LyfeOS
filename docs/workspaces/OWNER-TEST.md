@@ -39,3 +39,10 @@ Run on the Ryzen PC with all monitors connected. Nothing here needs admin. Run c
 28. Type the setup's name in Launcher and press Enter. Say "open my coding setup" to JARVIS: it asks first. Say no once, then yes.
 29. Start a game and open a setup from Launcher: nothing starts or moves.
 30. Repeat with Narrator, keyboard only (Tab, arrows, Enter, Esc), high contrast, and 100% and 200% scaling. Note anything cut off or not read out.
+31. Open **Agents** and turn on Claude Code. Its other settings are still there. Send it a message: the chat shows under **Working**, and under **Chats** when it is done.
+32. Ask it for something that needs your approval and go to another window. A card comes in the corner without taking the focus. Click it: the right window comes forward. Try this in Windows Terminal, in a plain console and in VS Code.
+33. Settle a chat, undo it, settle it again, then send it a message: it comes back. Close its terminal, then click it in the window: it opens again in its folder.
+34. Turn on Codex, trust the line with `/hooks`, and repeat steps 31 to 33. The card must stay until you answer.
+35. Start a fullscreen game or video while a chat waits: no card. Close it: the card comes.
+36. End an agent in Task Manager while it works: the chat says "Closed". Note if an agent feels slower with its switch on.
+37. Turn both off: their files are as they were before. With Narrator on, note if a new card is read out.
