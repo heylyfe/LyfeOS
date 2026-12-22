@@ -1,5 +1,7 @@
 # Which ideas to add to Workspaces
 
+**Status:** Marie said on 2026-12-22 that these should be added. The ideas taken from Tern itself, and one order for everything, are in [TERN_FEATURES.md](TERN_FEATURES.md).
+
 Research only, 2026-12-22. Nothing here is built. This narrows [TERN_INTEGRATION_ROADMAP.md](TERN_INTEGRATION_ROADMAP.md) to a set worth building.
 
 ## Recommendation
@@ -74,7 +76,7 @@ Ideas 5, 6 and 7 are optional extras on top of the first four. If only one thing
 
 - One optional line on the project card, with the date. You can edit it on the card at any time.
 - No pop-up when you leave. A forced question would soon be ignored.
-- It is stored with the project on your PC. If a longer history is wanted later, use a note in Notepad and do not build a second notes store.
+- **Changed:** it is the first line of the project's note in Notepad (pick 3 in [TERN_FEATURES.md](TERN_FEATURES.md)), so there is no second place for notes. Editing it on the card edits that line.
 - **Done when** it survives a restart and an empty line takes no space.
 
 ### 5. Web pages
@@ -102,12 +104,10 @@ Ideas 5, 6 and 7 are optional extras on top of the first four. If only one thing
 
 | Idea | You would notice | Why wait |
 |---|---|---|
-| "Needs you" mark for agents | A project card says an agent is waiting | Needs a terminal that passes agent status on. Test Intelligent Terminal first |
 | Git line | Branch and number of changed files | Nice for code projects only. Easy to add later |
 | Sound per project | Music down, chat up | Audio must save named presets first |
 | Focus timer with a goal | A named work session | Clock already owns timers. Could be a button that starts one |
 | Open at a set time | Work project at 9:00 | Automation can do it with idea 7. Test 7 first |
-| Task board | Cards made from a notes file | Only if you want it. Belongs in Notepad |
 | A separate code copy per agent | Two agents cannot overwrite each other | Useful with several agents at once. Belongs to the agent phase |
 | Project file kept inside a code folder | Share a setup with the code | A downloaded folder could start programs. Would need your approval of the exact contents |
 
@@ -128,7 +128,7 @@ Ideas 5, 6 and 7 are optional extras on top of the first four. If only one thing
 2. **Finish PR 145.** Nothing here affects it.
 3. **Projects, one pull request:** ideas 2, 3 and 4, with the Terminal and folder connections from the roadmap.
 4. **Small extras:** ideas 5, 6 and 7.
-5. **Use it for two weeks.** Then choose from "can wait".
+5. **Continue with the Tern picks** in [TERN_FEATURES.md](TERN_FEATURES.md).
 
 **Tests for the whole set:** the headless desktop already in `workspaces-core`, with stand-in programs that start late, never show a window, open two windows or fail; old project files; undo; a game starting halfway. Then an owner test on the PC after a restart, with two screens. Idle CPU must stay at zero.
 

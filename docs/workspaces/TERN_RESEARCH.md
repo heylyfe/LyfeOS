@@ -4,6 +4,7 @@ Checked 2026-12-22. Read this one first; the comparison and the roadmap build on
 
 - [TERN_ARCHITECTURE_COMPARISON.md](TERN_ARCHITECTURE_COMPARISON.md): how Tern maps onto LyfeOS, and options A to D.
 - [TERN_INTEGRATION_ROADMAP.md](TERN_INTEGRATION_ROADMAP.md): what to build, in which order, and how to test it.
+- [TERN_FEATURES.md](TERN_FEATURES.md): which Tern features to copy, what they look like, and one order of work.
 - [IDEAS.md](IDEAS.md): the seven ideas worth adding to Workspaces, ranked.
 
 ## Recommendation

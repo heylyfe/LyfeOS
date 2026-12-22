@@ -4,6 +4,8 @@ Checked 2026-12-22. This is a proposal. It does not change `ROADMAP.md`, and not
 
 **Which ideas to build, and why: [IDEAS.md](IDEAS.md).** It adds three things to Phases 1 and 2 that this page first missed: opening closed apps, keeping two windows of one app apart, and a "where I left off" line.
 
+**Features to copy from Tern, and the current order of work: [TERN_FEATURES.md](TERN_FEATURES.md).** Where that order differs from this page, follow that one. It moves "needs you" notices earlier, because Claude Code and Codex can report it without a special terminal.
+
 ## Start here
 
 1. Finish PR 146, with the layout folder and the two-windows bug fixed.
