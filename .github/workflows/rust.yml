@@ -108,6 +108,7 @@ jobs:
               {"name": "Voice", "path": "services/voice"},
               {"name": "Voice eSpeak worker", "path": "services/voice-espeak"},
               {"name": "Voice TinyASR worker", "path": "services/voice-tinyasr"},
+              {"name": "Voice transcribe worker", "path": "services/voice-transcribe"},
               {"name": "JARVIS Voice bridge", "path": "apps/jarvis-voice-bridge"},
               {"name": "JARVIS wake pill", "path": "apps/jarvis-pill"},
               {"name": "JARVIS host", "features": "native-audio", "path": "apps/jarvis-host"},
@@ -160,6 +161,7 @@ jobs:
               {"name": "Setup launcher", "path": "apps/setup/launcher"},
               {"name": "Settings window", "path": "apps/settings/app"},
               {"name": "Packages window", "path": "apps/packages/app"},
+              {"name": "Updates window", "path": "apps/updater/app"},
               {"name": "Browser setup", "path": "apps/browser-setup"},
               {"name": "Setup command", "path": "apps/setup/cli"},
               {"name": "Setup pack builder", "path": "apps/setup/pack"}

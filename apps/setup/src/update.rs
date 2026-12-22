@@ -14,6 +14,8 @@ pub struct UpdateRow {
     pub installed: Option<String>,
     /// The version in the pack, if the pack has this app.
     pub available: Option<String>,
+    /// The older version kept on this PC, if there is one to go back to.
+    pub previous: Option<String>,
 }
 
 impl UpdateRow {
@@ -48,30 +50,35 @@ fn newer(a: &str, b: &str) -> bool {
 }
 
 impl<H: Host, R: Releases> Setup<H, R> {
-    /// Lists installed apps against `media` (a pack). Writes nothing.
+    /// Lists installed apps against `media` (a pack), if there is
+    /// one. Writes nothing.
     pub fn updates(
         &self,
         catalogue: &Catalogue,
-        media: &Path,
+        media: Option<&Path>,
     ) -> Result<Vec<UpdateRow>, SetupError> {
         let mut rows = Vec::new();
         for (id, journal) in self.committed()? {
             if id.contains('.') {
                 continue; // a feature, not an app
             }
-            let installed = self.releases.inspect(&self.paths.app_root(&id), &id).ok();
-            let available = if catalogue.get(&id).is_some()
-                && self.host.exists(&media.join(&id).join("release.json"))
-            {
-                Some(self.release(media, &id)?.1.version)
-            } else {
-                None
+            let root = self.paths.app_root(&id);
+            let installed = self.releases.inspect(&root, &id).ok();
+            let offered = media.filter(|media| {
+                catalogue.get(&id).is_some()
+                    && self.host.exists(&media.join(&id).join("release.json"))
+            });
+            let available = match offered {
+                Some(media) => Some(self.release(media, &id)?.1.version),
+                None => None,
             };
+            let previous = self.releases.previous(&root, &id);
             rows.push(UpdateRow {
                 id,
                 name: journal.display,
                 installed,
                 available,
+                previous,
             });
         }
         Ok(rows)
@@ -79,15 +86,26 @@ impl<H: Host, R: Releases> Setup<H, R> {
 
     /// Updates one installed app from `media` through the Updater.
     pub fn update_app(&self, id: &str, media: &Path) -> Result<String, SetupError> {
+        self.switch_app(id, |root| self.releases.update(root, id, &media.join(id)))
+    }
+
+    /// Goes back to the version an app had before its last update.
+    pub fn go_back(&self, id: &str) -> Result<String, SetupError> {
+        self.switch_app(id, |root| self.releases.go_back(root, id))
+    }
+
+    fn switch_app(
+        &self,
+        id: &str,
+        switch: impl FnOnce(&Path) -> Result<String, String>,
+    ) -> Result<String, SetupError> {
         if !self.committed()?.contains_key(id) || id.contains('.') {
             return Err(SetupError::NotInstalled(id.to_owned()));
         }
-        self.releases
-            .update(&self.paths.app_root(id), id, &media.join(id))
-            .map_err(|message| SetupError::Release {
-                component: id.to_owned(),
-                message,
-            })
+        switch(&self.paths.app_root(id)).map_err(|message| SetupError::Release {
+            component: id.to_owned(),
+            message,
+        })
     }
 }
 

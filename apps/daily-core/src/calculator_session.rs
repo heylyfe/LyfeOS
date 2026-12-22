@@ -49,6 +49,8 @@ pub struct CalculatorSession {
     memory: Decimal,
     history: Vec<HistoryEntry>,
     last_result: Option<String>,
+    /// The expression is an answer: a new number replaces it, a sign goes on from it.
+    answered: bool,
 }
 
 impl Default for CalculatorSession {
@@ -61,6 +63,7 @@ impl Default for CalculatorSession {
             memory: Decimal::ZERO,
             history: Vec::new(),
             last_result: None,
+            answered: false,
         }
     }
 }
@@ -125,15 +128,31 @@ impl CalculatorSession {
         self.set_base(self.base.next());
     }
 
+    pub fn answered(&self) -> bool {
+        self.answered
+    }
+
+    /// The answer so far, or `None` while the expression is unfinished.
+    pub fn preview(&self) -> Option<String> {
+        self.clone().evaluate().ok()
+    }
+
     pub fn clear(&mut self) {
+        self.answered = false;
         self.expression.clear();
     }
 
     pub fn backspace(&mut self) {
+        self.answered = false;
         self.expression.pop();
     }
 
     pub fn push(&mut self, text: &str) -> Result<(), CalculatorError> {
+        let starts = |letter: char| letter.is_ascii_alphanumeric() || ".(~".contains(letter);
+        if self.answered && text.starts_with(starts) {
+            self.expression.clear();
+        }
+        self.answered = false;
         if text.is_empty()
             || !text.is_ascii()
             || text.chars().any(char::is_control)
@@ -182,6 +201,7 @@ impl CalculatorSession {
         }
         self.expression = result.clone();
         self.last_result = Some(result.clone());
+        self.answered = true;
         Ok(result)
     }
 
@@ -221,6 +241,7 @@ impl CalculatorSession {
             .get(index)
             .ok_or_else(|| CalculatorError("unknown history entry".into()))?;
         self.expression = entry.expression.clone();
+        self.answered = false;
         Ok(())
     }
 }

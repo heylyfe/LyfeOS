@@ -22,6 +22,7 @@ struct Fixture {
     sketch: PathBuf,
     media: PathBuf,
     launcher: PathBuf,
+    updates: PathBuf,
     decoy: PathBuf,
 }
 
@@ -33,8 +34,17 @@ fn fixture() -> Fixture {
     let sketch = directory.path().join("Programs/LyfeOS/sketch/launch.exe");
     let media = directory.path().join("Programs/LyfeOS/media/launch.exe");
     let launcher = directory.path().join("Programs/LyfeOS/launcher/launch.exe");
+    let updates = directory.path().join("Programs/LyfeOS/updates/launch.exe");
     let decoy = system32.join("decoy.exe");
-    for path in [&notepad, &snipping_tool, &sketch, &media, &launcher, &decoy] {
+    for path in [
+        &notepad,
+        &snipping_tool,
+        &sketch,
+        &media,
+        &launcher,
+        &updates,
+        &decoy,
+    ] {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, b"fake executable").unwrap();
     }
@@ -45,6 +55,7 @@ fn fixture() -> Fixture {
         sketch: fs::canonicalize(sketch).unwrap(),
         media: fs::canonicalize(media).unwrap(),
         launcher: fs::canonicalize(launcher).unwrap(),
+        updates: fs::canonicalize(updates).unwrap(),
         decoy: fs::canonicalize(decoy).unwrap(),
         table,
         _directory: directory,
@@ -119,7 +130,7 @@ fn fake_pipeline_screenshot_command_uses_typed_core_confirmation() {
 }
 
 #[test]
-fn sketch_media_and_launcher_phrases_launch_only_after_confirmation() {
+fn installed_app_phrases_launch_only_after_confirmation() {
     let fixture = fixture();
     let launcher = RecordingLauncher::default();
     let calls = launcher.calls();
@@ -132,6 +143,8 @@ fn sketch_media_and_launcher_phrases_launch_only_after_confirmation() {
         ("play music", &fixture.media),
         ("open launcher", &fixture.launcher),
         ("launch launcher", &fixture.launcher),
+        ("open updates", &fixture.updates),
+        ("check for updates", &fixture.updates),
     ];
 
     for (index, (phrase, expected)) in cases.into_iter().enumerate() {
@@ -187,6 +200,7 @@ fn missing_apps_are_skipped() {
     assert!(table.resolve("open sketch").is_none());
     assert!(table.resolve("play music").is_none());
     assert!(table.resolve("open launcher").is_none());
+    assert!(table.resolve("check for updates").is_none());
 }
 
 #[test]

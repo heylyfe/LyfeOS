@@ -94,3 +94,33 @@ fn scientific_uses_degrees_until_told_otherwise() {
     session.push("cos(pi)").unwrap();
     assert_eq!(session.evaluate().unwrap(), "-1");
 }
+
+#[test]
+fn a_number_after_an_answer_starts_over_and_a_sign_goes_on() {
+    let mut session = CalculatorSession::default();
+    session.push("2+3").unwrap();
+    assert_eq!(session.preview().as_deref(), Some("5"));
+    assert_eq!(session.expression(), "2+3");
+    session.evaluate().unwrap();
+    session.push("*").unwrap();
+    session.push("4").unwrap();
+    assert_eq!(session.expression(), "5*4");
+    assert_eq!(session.evaluate().unwrap(), "20");
+    session.push("7").unwrap();
+    assert_eq!(session.expression(), "7");
+    session.push("+").unwrap();
+    assert_eq!(session.preview(), None);
+}
+
+#[test]
+fn long_answers_are_shown_short() {
+    use daily_core::calculator::short_answer;
+    assert_eq!(
+        short_answer("171.42857142857142857142857143"),
+        "171.4285714286"
+    );
+    assert_eq!(short_answer("1.0000000000000034665178958722"), "1");
+    assert_eq!(short_answer("0.0000000000001"), "0.0000000000001");
+    assert_eq!(short_answer("15330"), "15330");
+    assert_eq!(short_answer("0xFF0"), "0xFF0");
+}

@@ -13,4 +13,4 @@ sha256sum --check SHA256SUMS
 | `cpal` 0.18.2 | Apache-2.0 text |
 | `settings` 0.1.0 | MIT text |
 
-This is not a complete transitive notice set. TinyASR worker/model notices remain in [`services/voice/notices`](../../../services/voice/notices/), and the distribution blockers are recorded in [`../THIRD_PARTY.md`](../THIRD_PARTY.md). No missing licence or copyright text was invented.
+This is not a complete transitive notice set. Speech worker notices are in [`services/voice-transcribe/notices`](../../../services/voice-transcribe/notices/), and the distribution blockers are recorded in [`../THIRD_PARTY.md`](../THIRD_PARTY.md). No missing licence or copyright text was invented.

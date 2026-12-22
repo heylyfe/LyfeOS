@@ -1,6 +1,8 @@
 #![allow(unsafe_code)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
+#[path = "win32_canvas.rs"]
+pub mod canvas;
 #[path = "win32_panel.rs"]
 pub mod panel;
 #[path = "win32_smooth.rs"]
@@ -26,6 +28,7 @@ use windows_sys::Win32::UI::Accessibility as accessibility;
 use windows_sys::Win32::UI::Controls as controls;
 use windows_sys::Win32::UI::HiDpi as hidpi;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse as input;
+use windows_sys::Win32::UI::Shell as shell;
 use windows_sys::Win32::UI::WindowsAndMessaging as ui;
 
 pub fn wide(value: &str) -> Vec<u16> {
@@ -372,14 +375,7 @@ pub fn draw_card_with_theme(
     dpi: u32,
 ) {
     let metrics = Metrics::standard();
-    rounded_rect(
-        hdc,
-        rect,
-        Some(theme.surface),
-        theme.border,
-        Metrics::scale(1, dpi).max(1),
-        Metrics::scale(metrics.radius, dpi),
-    );
+    smooth::card(hdc, raw_rect(rect), &theme, dpi);
     let layout = card_layout(rect, dpi);
     draw_text(
         hdc,
@@ -961,6 +957,7 @@ pub fn draw_button(
     let pressed = item.itemState & controls::ODS_SELECTED != 0;
     let disabled = item.itemState & controls::ODS_DISABLED != 0;
     let focused = item.itemState & controls::ODS_FOCUS != 0;
+    let primary = primary && !disabled;
     fill_rect(item.hDC, &rectangle, theme.background);
     let (face, text, edge) = if primary {
         (theme.accent_fill, theme.accent_text, theme.accent_fill)
@@ -981,26 +978,18 @@ pub fn draw_button(
             if active { theme.accent } else { theme.border },
         )
     };
-    let radius = scale(metrics.radius);
+    smooth::ringed(
+        item.hDC,
+        rectangle,
+        scale(metrics.radius),
+        focused,
+        face,
+        edge,
+        theme.background,
+        theme.focus_ring,
+        dpi,
+    );
     unsafe {
-        let brush = gdi::CreateSolidBrush(colorref(face));
-        let pen = gdi::CreatePen(gdi::PS_SOLID, scale(1).max(1), colorref(edge));
-        let old_brush = gdi::SelectObject(item.hDC, brush);
-        let old_pen = gdi::SelectObject(item.hDC, pen);
-        gdi::RoundRect(
-            item.hDC,
-            rectangle.left,
-            rectangle.top,
-            rectangle.right,
-            rectangle.bottom,
-            radius,
-            radius,
-        );
-        gdi::SelectObject(item.hDC, old_pen);
-        gdi::SelectObject(item.hDC, old_brush);
-        gdi::DeleteObject(pen);
-        gdi::DeleteObject(brush);
-
         let mut label = [0u16; 256];
         let length = ui::GetWindowTextW(item.hwndItem, label.as_mut_ptr(), label.len() as i32);
         let mut measure = foundation::RECT::default();
@@ -1055,26 +1044,6 @@ pub fn draw_button(
         gdi::SetBkMode(item.hDC, gdi::TRANSPARENT as i32);
         gdi::SetTextColor(item.hDC, colorref(text));
         gdi::DrawTextW(item.hDC, label.as_ptr(), length, &mut text_rect, format);
-
-        if focused {
-            let width = scale(metrics.focus_width.max(2)).max(2);
-            let pen = gdi::CreatePen(gdi::PS_SOLID, width, colorref(theme.focus_ring));
-            let old_pen = gdi::SelectObject(item.hDC, pen);
-            let old_brush = gdi::SelectObject(item.hDC, gdi::GetStockObject(gdi::NULL_BRUSH));
-            let inset = width / 2;
-            gdi::RoundRect(
-                item.hDC,
-                rectangle.left + inset,
-                rectangle.top + inset,
-                rectangle.right - inset + 1,
-                rectangle.bottom - inset + 1,
-                radius,
-                radius,
-            );
-            gdi::SelectObject(item.hDC, old_brush);
-            gdi::SelectObject(item.hDC, old_pen);
-            gdi::DeleteObject(pen);
-        }
     }
 }
 
@@ -1134,12 +1103,14 @@ pub fn edit(
     multiline: bool,
     readonly: bool,
 ) -> foundation::HWND {
-    let mut style = ui::WS_CHILD | ui::WS_VISIBLE | ui::WS_TABSTOP | ui::WS_BORDER;
+    let mut style = ui::WS_CHILD | ui::WS_VISIBLE | ui::WS_TABSTOP;
     // Without ES_AUTOHSCROLL a multi-line box wraps long lines instead of cutting them off.
     if !multiline {
         style |= ui::ES_AUTOHSCROLL as u32;
     } else {
-        style |= ui::ES_MULTILINE as u32
+        // shortcut: square, since Windows places the scroll bar itself; round it with an own scroll bar.
+        style |= ui::WS_BORDER
+            | ui::ES_MULTILINE as u32
             | ui::ES_AUTOVSCROLL as u32
             | ui::ES_WANTRETURN as u32
             | ui::WS_VSCROLL;
@@ -1147,7 +1118,119 @@ pub fn edit(
     if readonly {
         style |= ui::ES_READONLY as u32;
     }
-    control(parent, id, "Edit", text, style, x, y, width, height)
+    let edit = control(parent, id, "Edit", text, style, x, y, width, height);
+    if !multiline && !edit.is_null() {
+        unsafe {
+            shell::SetWindowSubclass(edit, Some(field_proc), 0, 0);
+        }
+    }
+    edit
+}
+
+/// A long text box without a frame, for words that are part of the page.
+/// Windows draws the frame itself, so it can't be taken away afterwards.
+pub fn page_text(
+    parent: foundation::HWND,
+    id: i32,
+    text: &str,
+    readonly: bool,
+) -> foundation::HWND {
+    let mut style = ui::ES_MULTILINE | ui::ES_AUTOVSCROLL | ui::ES_WANTRETURN;
+    if readonly {
+        style |= ui::ES_READONLY;
+    }
+    let style = ui::WS_CHILD | ui::WS_VISIBLE | ui::WS_TABSTOP | ui::WS_VSCROLL | style as u32;
+    control(parent, id, "Edit", text, style, 0, 0, 1, 1)
+}
+
+/// Tells a one-line box that it sits on a card, whose colour shows at its corners.
+pub fn field_on_card(edit: foundation::HWND) {
+    unsafe {
+        shell::SetWindowSubclass(edit, Some(field_proc), 0, 1);
+    }
+}
+
+/// Gives a one-line box round corners: its frame holds the padding and is painted here.
+unsafe extern "system" fn field_proc(
+    hwnd: foundation::HWND,
+    message: u32,
+    wparam: usize,
+    lparam: isize,
+    _: usize,
+    on_card: usize,
+) -> isize {
+    let dpi = hidpi::GetDpiForWindow(hwnd).max(96);
+    let scale = |value| Metrics::scale(value, dpi);
+    match message {
+        ui::WM_NCCALCSIZE => {
+            // The first rectangle, whichever structure `lparam` points to.
+            let rect = &mut *(lparam as *mut foundation::RECT);
+            let font = ui::SendMessageW(hwnd, ui::WM_GETFONT, 0, 0) as gdi::HFONT;
+            let mut metrics: gdi::TEXTMETRICW = zeroed();
+            let hdc = gdi::GetDC(null_mut());
+            let old = gdi::SelectObject(hdc, font);
+            gdi::GetTextMetricsW(hdc, &mut metrics);
+            gdi::SelectObject(hdc, old);
+            gdi::ReleaseDC(null_mut(), hdc);
+            let side = scale(10).min((rect.right - rect.left) / 2);
+            let above = ((rect.bottom - rect.top - metrics.tmHeight) / 2).max(0);
+            rect.left += side;
+            rect.right -= side;
+            rect.top += above;
+            rect.bottom -= above;
+            return 0;
+        }
+        ui::WM_NCPAINT => {
+            let (mut window, mut client) = (zeroed(), zeroed());
+            ui::GetWindowRect(hwnd, &mut window);
+            ui::GetClientRect(hwnd, &mut client);
+            gdi::MapWindowPoints(hwnd, null_mut(), &mut client as *mut _ as _, 2);
+            let (x, y) = (window.left, window.top);
+            let all = foundation::RECT {
+                left: 0,
+                top: 0,
+                right: window.right - x,
+                bottom: window.bottom - y,
+            };
+            let theme = system_theme();
+            let focused = input::GetFocus() == hwnd;
+            let radius = scale(Metrics::standard().radius);
+            let hdc = gdi::GetWindowDC(hwnd);
+            gdi::ExcludeClipRect(
+                hdc,
+                client.left - x,
+                client.top - y,
+                client.right - x,
+                client.bottom - y,
+            );
+            let behind = if on_card == 1 {
+                theme.surface
+            } else {
+                theme.background
+            };
+            fill_rect(hdc, &all, behind);
+            smooth::field(hdc, all, radius, focused, behind, &theme, dpi);
+            gdi::ReleaseDC(hwnd, hdc);
+            return 0;
+        }
+        // A click on the padding counts as a click on the text.
+        ui::WM_NCHITTEST => return ui::HTCLIENT as isize,
+        _ => {}
+    }
+    let result = shell::DefSubclassProc(hwnd, message, wparam, lparam);
+    match message {
+        ui::WM_SETFOCUS | ui::WM_KILLFOCUS => {
+            let how = gdi::RDW_FRAME | gdi::RDW_INVALIDATE;
+            gdi::RedrawWindow(hwnd, null(), null_mut(), how);
+        }
+        ui::WM_SETFONT => {
+            let how = ui::SWP_FRAMECHANGED | ui::SWP_NOMOVE | ui::SWP_NOSIZE;
+            let how = how | ui::SWP_NOZORDER | ui::SWP_NOACTIVATE;
+            ui::SetWindowPos(hwnd, null_mut(), 0, 0, 0, 0, how);
+        }
+        _ => {}
+    }
+    result
 }
 
 pub fn listbox(
@@ -1353,15 +1436,9 @@ pub fn message_loop() -> Result<(), String> {
 }
 
 pub fn invalidate_tree(hwnd: foundation::HWND) {
-    unsafe extern "system" fn child(hwnd: foundation::HWND, _: isize) -> i32 {
-        unsafe {
-            gdi::InvalidateRect(hwnd, null(), 1);
-        }
-        1
-    }
+    let how = gdi::RDW_INVALIDATE | gdi::RDW_ERASE | gdi::RDW_FRAME | gdi::RDW_ALLCHILDREN;
     unsafe {
-        gdi::InvalidateRect(hwnd, null(), 1);
-        ui::EnumChildWindows(hwnd, Some(child), 0);
+        gdi::RedrawWindow(hwnd, null(), null_mut(), how);
     }
 }
 

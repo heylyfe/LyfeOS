@@ -16,7 +16,7 @@ PR #18 and PR #23 are independent drafts based on `main`. A path dependency woul
 - The 4 px spacing grid, 4 px radius, 12/14/16/20 px type sizes, and solid surfaces come from the same file.
 - Light/dark follow the OS when System is selected. High contrast is also available manually. Text/body, muted text, links/accent, button text, and focus roles are tested at the PR #18 AA/AAA thresholds.
 - Animation time is zero, there is no decorative content or perpetual repaint loop, and egui memory/window persistence is disabled.
-- The initial viewport is 640 × 480 logical pixels with a 320 × 240 minimum. Native DPI and work-area behavior still require physical Windows verification.
+- The initial viewport is 960 × 720 logical pixels with a 420 × 320 minimum. Native DPI and work-area behavior still require physical Windows verification.
 
 ## Remaining UI gates
 

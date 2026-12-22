@@ -1,0 +1,7 @@
+{
+  "id": "updates",
+  "name": "Updates",
+  "depends": [],
+  "exe": "updates/updates.exe",
+  "features": []
+}
