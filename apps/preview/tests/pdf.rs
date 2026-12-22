@@ -118,6 +118,31 @@ fn extracts_accented_text_and_leaves_scanned_pages_empty() {
 }
 
 #[test]
+fn split_words_are_joined_and_missing_spaces_restored() {
+    let bytes = pdf(&[concat!(
+        "BT /F1 18 Tf 20 100 Td (The of) Tj (fice ) Tj [(two) -300 (w) 40 (ords)] TJ ",
+        "0 -20 Td (below) Tj ET"
+    )]);
+    let preview = render_page(&bytes, 0, &PreviewOptions::default());
+    assert_eq!(preview.text, ["The office two words\nbelow\n"]);
+}
+
+#[test]
+fn the_page_on_screen_gets_its_text_first() {
+    let bytes = pdf(&[
+        "BT /F1 18 Tf 20 100 Td (First) Tj ET",
+        "BT /F1 18 Tf 20 100 Td (Second) Tj ET",
+    ]);
+    let options = PreviewOptions {
+        max_text_bytes: 6,
+        ..PreviewOptions::default()
+    };
+    let preview = render_page(&bytes, 1, &options);
+    assert_eq!(preview.text, ["", "Second"]);
+    assert!(preview.text_truncated);
+}
+
+#[test]
 fn pdf_text_cap_preserves_utf8_boundaries() {
     let bytes = pdf(&["BT /F1 18 Tf 20 100 Td (Caf\\351) Tj ET"]);
     let options = PreviewOptions {

@@ -1,8 +1,9 @@
 use crate::budget::Deadline;
 use crate::{PdfPreview, PreviewError, PreviewOptions, Thumbnail};
-use hayro::hayro_interpret::font::GlyphRun;
+use hayro::hayro_interpret::font::{Glyph, GlyphRun};
 use hayro::hayro_interpret::hayro_cmap::BfString;
-use hayro::hayro_interpret::kurbo::{Affine, BezPath, Rect};
+use hayro::hayro_interpret::hayro_cmap::WritingMode;
+use hayro::hayro_interpret::kurbo::{Affine, BezPath, Point, Rect, Vec2};
 use hayro::hayro_interpret::{
     interpret_page, BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image,
     ImageDrawProps, InterpreterCache, InterpreterSettings, RenderContent, SoftMask,
@@ -86,7 +87,7 @@ pub(crate) fn preview(
         return Err(PreviewError::LimitExceeded("PDF page allocation cap"));
     }
 
-    let (text, text_truncated) = extract_text(&document, options, deadline)?;
+    let (text, text_truncated) = extract_text(&document, page as usize, options, deadline);
     let settings = InterpreterSettings {
         render_content: RenderContent::PAGE,
         ..InterpreterSettings::default()
@@ -146,22 +147,67 @@ pub(crate) fn preview(
     })
 }
 
+/// Gaps in ems: wider than this reads as a space between two words.
+const WORD_GAP: f64 = 0.17;
+/// Moving further than this off the line, or back along it, starts a new line.
+const LINE_GAP: f64 = 0.5;
+
+/// Where a glyph sits on the page: its start, its end and one em along the line.
+#[derive(Clone, Copy)]
+struct Placed {
+    start: Point,
+    end: Point,
+    em: Vec2,
+}
+
+impl Placed {
+    fn new(transform: Affine, advance: f64) -> Self {
+        let start = transform * Point::ZERO;
+        Self {
+            start,
+            end: transform * Point::new(advance, 0.0),
+            em: transform * Point::new(1000.0, 0.0) - start,
+        }
+    }
+
+    /// What belongs between this glyph and the next one. PDF programs split words into several
+    /// draw calls and often leave spaces out, so only the positions tell.
+    fn separator(&self, next: &Self) -> &'static str {
+        let size = self.em.hypot().max(next.em.hypot());
+        let length = self.em.hypot();
+        if size == 0.0 || length == 0.0 {
+            return "\n";
+        }
+        let gap = next.start - self.end;
+        let along = gap.dot(self.em) / length / size;
+        let off_line = gap.cross(self.em).abs() / length / size;
+        if off_line > LINE_GAP || along < -LINE_GAP {
+            "\n"
+        } else if along > WORD_GAP {
+            " "
+        } else {
+            ""
+        }
+    }
+}
+
 struct TextExtractor<'a> {
     text: String,
     remaining: &'a mut usize,
     truncated: &'a mut bool,
     deadline: &'a Deadline,
-    error: Option<PreviewError>,
     last_fill: Option<usize>,
+    last: Option<Placed>,
 }
 
 impl TextExtractor<'_> {
     fn push_text(&mut self, value: &str) {
-        if value.is_empty() || *self.truncated || self.error.is_some() {
+        if value.is_empty() || *self.truncated {
             return;
         }
-        if let Err(error) = self.deadline.check() {
-            self.error = Some(error);
+        // Text is an extra: running out of time shortens it, the page still shows.
+        if self.deadline.check().is_err() {
+            *self.truncated = true;
             return;
         }
         if value.len() > *self.remaining {
@@ -176,6 +222,13 @@ impl TextExtractor<'_> {
         }
         self.text.push_str(value);
         *self.remaining -= value.len();
+    }
+
+    fn separate(&mut self, separator: &str, next: &str) {
+        let spaced = self.text.ends_with(char::is_whitespace) || next.starts_with(' ');
+        if separator == "\n" || !spaced {
+            self.push_text(separator);
+        }
     }
 }
 
@@ -197,7 +250,7 @@ impl<'doc> Device<'doc> for TextExtractor<'_> {
     fn draw_glyph_run(
         &mut self,
         glyph_run: &GlyphRun<'_, 'doc>,
-        _: DrawProps<'doc>,
+        props: DrawProps<'doc>,
         draw_mode: &DrawMode,
     ) {
         let pointer = glyph_run.glyphs().as_ptr() as usize;
@@ -211,18 +264,34 @@ impl<'doc> Device<'doc> for TextExtractor<'_> {
         if duplicate_stroke {
             return;
         }
+        let horizontal = matches!(glyph_run.writing_mode(), WritingMode::Horizontal);
+        if !horizontal && !self.text.is_empty() {
+            self.push_text("\n");
+        }
         for glyph in glyph_run.glyphs() {
             let value = match glyph.as_unicode() {
                 Some(BfString::Char(character)) => character.to_string(),
                 Some(BfString::String(string)) => string,
                 None => '\u{fffd}'.to_string(),
             };
+            if horizontal {
+                let advance = match &**glyph {
+                    Glyph::Outline(glyph) => glyph.advance_width(),
+                    Glyph::Type3(glyph) => glyph.advance_width(),
+                };
+                let placed = Placed::new(
+                    props.transform * glyph.transform(),
+                    f64::from(advance.unwrap_or(500.0)),
+                );
+                if let Some(last) = self.last.replace(placed) {
+                    self.separate(last.separator(&placed), &value);
+                }
+            }
             self.push_text(&value);
-            if *self.truncated || self.error.is_some() {
+            if *self.truncated {
                 return;
             }
         }
-        self.push_text("\n");
     }
 
     fn pop_clip(&mut self) {}
@@ -232,32 +301,37 @@ impl<'doc> Device<'doc> for TextExtractor<'_> {
     fn draw_image(&mut self, _: Image<'doc, '_>, _: ImageDrawProps<'doc>) {}
 }
 
+/// The text of every page, starting with the one on screen in case time or space runs out.
 fn extract_text(
     document: &Pdf,
+    current: usize,
     options: &PreviewOptions,
     deadline: &Deadline,
-) -> Result<(Vec<String>, bool), PreviewError> {
+) -> (Vec<String>, bool) {
     let cache = InterpreterCache::new();
     let settings = InterpreterSettings {
         render_content: RenderContent::PAGE,
         ..InterpreterSettings::default()
     };
+    // Drawing the page needs the rest of the time.
+    let deadline = Deadline::new(deadline.remaining() / 2);
     let mut remaining = options.max_text_bytes;
     let mut truncated = false;
-    let mut texts = Vec::with_capacity(document.pages().len());
-    for page in document.pages().iter() {
-        deadline.check()?;
-        if truncated {
-            texts.push(String::new());
-            continue;
+    let pages = document.pages();
+    let mut texts = vec![String::new(); pages.len()];
+    let others = (0..pages.len()).filter(|index| *index != current);
+    for index in std::iter::once(current).chain(others) {
+        if truncated || deadline.check().is_err() {
+            truncated = true;
+            break;
         }
         let mut extractor = TextExtractor {
             text: String::new(),
             remaining: &mut remaining,
             truncated: &mut truncated,
-            deadline,
-            error: None,
+            deadline: &deadline,
             last_fill: None,
+            last: None,
         };
         let mut context = Context::new(
             Affine::IDENTITY,
@@ -266,13 +340,13 @@ fn extract_text(
             document.xref(),
             settings.clone(),
         );
-        interpret_page(page, &mut context, &mut extractor);
-        if let Some(error) = extractor.error.take() {
-            return Err(error);
+        interpret_page(&pages[index], &mut context, &mut extractor);
+        if !extractor.text.is_empty() {
+            extractor.push_text("\n");
         }
-        texts.push(extractor.text);
+        texts[index] = extractor.text;
     }
-    Ok((texts, truncated))
+    (texts, truncated)
 }
 
 fn unpremultiply(component: u8, alpha: u8) -> u8 {
