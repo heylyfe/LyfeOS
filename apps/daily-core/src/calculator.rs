@@ -88,6 +88,17 @@ pub fn evaluate_text(expression: &str, mode: Mode) -> Result<String, CalculatorE
     evaluate(expression, mode).map(format_decimal)
 }
 
+/// An answer short enough to read: ten decimals at most. Anything that is not
+/// a plain number stays as it is.
+pub fn short_answer(answer: &str) -> String {
+    match answer.parse::<Decimal>() {
+        Ok(value) if answer.contains('.') && value.round_dp(10) != Decimal::ZERO => {
+            format_decimal(value.round_dp(10))
+        }
+        _ => answer.to_owned(),
+    }
+}
+
 pub fn format_decimal(value: Decimal) -> String {
     if value.is_zero() {
         "0".to_owned()

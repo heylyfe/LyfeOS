@@ -1,6 +1,8 @@
 #![allow(unsafe_code)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
+#[path = "win32_canvas.rs"]
+pub mod canvas;
 #[path = "win32_panel.rs"]
 pub mod panel;
 #[path = "win32_smooth.rs"]
@@ -995,6 +997,13 @@ pub fn edit(
     edit
 }
 
+/// Tells a one-line box that it sits on a card, whose colour shows at its corners.
+pub fn field_on_card(edit: foundation::HWND) {
+    unsafe {
+        shell::SetWindowSubclass(edit, Some(field_proc), 0, 1);
+    }
+}
+
 /// Gives a one-line box round corners: its frame holds the padding and is painted here.
 unsafe extern "system" fn field_proc(
     hwnd: foundation::HWND,
@@ -1002,7 +1011,7 @@ unsafe extern "system" fn field_proc(
     wparam: usize,
     lparam: isize,
     _: usize,
-    _: usize,
+    on_card: usize,
 ) -> isize {
     let dpi = hidpi::GetDpiForWindow(hwnd).max(96);
     let scale = |value| Metrics::scale(value, dpi);
@@ -1048,8 +1057,13 @@ unsafe extern "system" fn field_proc(
                 client.right - x,
                 client.bottom - y,
             );
-            fill_rect(hdc, &all, theme.background);
-            smooth::field(hdc, all, radius, focused, theme.background, &theme, dpi);
+            let behind = if on_card == 1 {
+                theme.surface
+            } else {
+                theme.background
+            };
+            fill_rect(hdc, &all, behind);
+            smooth::field(hdc, all, radius, focused, behind, &theme, dpi);
             gdi::ReleaseDC(hwnd, hdc);
             return 0;
         }

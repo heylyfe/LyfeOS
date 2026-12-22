@@ -114,6 +114,20 @@ row of buttons (the first is primary) and a status line. Use it when an app
 needs nothing more; Archive was the first. It handles theme, DPI, keyboard,
 dropped files, file dialogs and messages from worker threads.
 
+### App window (trial: Clock and Calculator)
+
+Marie found the plain look (rows of equal buttons over a text box) ugly on
+2026-12-22. New pattern, to roll out only after they approve it:
+
+- One big thing per screen: the dial, the number, the list.
+- Each task gets its own tab. No typed-command box in a window.
+- Colour sorts things: pastels mark kinds, cobalt marks the one main action,
+  rose marks "now". In high contrast the pastels go away.
+- Main numbers are 40 px or more; helper text sits right under them.
+
+`win32::canvas` draws it: a flicker-free `Canvas` and `button_face` with hover,
+pressed, disabled and keyboard-focus states. Buttons stay real Windows buttons.
+
 ## Motion
 
 `design_tokens::ui::motion` is the only source for shared timing behaviour:
