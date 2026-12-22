@@ -1,7 +1,12 @@
 #![allow(unsafe_code)]
 
-use crate::draw::{inset, text_width, Painter};
-use audio_core::{ApplicationVolume, AudioBackend, AudioResult, Volume, WindowsAudioBackend};
+use crate::draw::{inset, text_width, Painter, RoundButton};
+use crate::icons::Icon;
+use crate::radios::{self, Kind, Request, Switch};
+use audio_core::{
+    ApplicationVolume, AudioBackend, AudioResult, MainDevice, MainLevel, Volume,
+    WindowsAudioBackend,
+};
 use control_centre_core::{
     capture_layout, connection_text, layout_path, layouts, save_layout, set_theme, theme, THEMES,
 };
@@ -11,7 +16,9 @@ use settings::PerUserConfigBackend;
 use std::cell::Cell;
 use std::mem::size_of;
 use std::path::PathBuf;
+use std::process::Command;
 use std::ptr::{null, null_mut};
+use std::sync::mpsc::Sender;
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, RECT};
 use windows_sys::Win32::Graphics::Dwm as dwm;
 use windows_sys::Win32::Graphics::Gdi as gdi;
@@ -19,7 +26,7 @@ use windows_sys::Win32::System::Threading as threading;
 use windows_sys::Win32::UI::Controls as controls;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetCapture, GetFocus};
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, ShellExecuteW};
 use windows_sys::Win32::UI::WindowsAndMessaging as ui;
 use workspaces_core::{apply, DenyList, History, Outcome, WindowsDesktop, Workspace};
 
@@ -27,9 +34,14 @@ const CLASS: &str = "LyfeOS.ControlCentre.Window";
 // shortcut: six apps making sound at once, add scrolling when that is too few.
 const MIXER_ROWS: usize = 6;
 const WIDTH: i32 = 500;
+const WIDE: i32 = 968;
 /// Saved layouts shown at a time; "Show more" turns the page.
 const TILES: usize = 3;
 const ICON: i32 = 20;
+/// The circle of a round button.
+const ROUND: i32 = 48;
+const WIFI_PAGE: &str = "ms-settings:network-wifi";
+const BLUETOOTH_PAGE: &str = "ms-settings:bluetooth";
 const IDLE: &str = "Esc closes this window";
 const TIMER: usize = 1;
 
@@ -43,6 +55,9 @@ const SS_ENDELLIPSIS: u32 = 0x4000;
 const IDC_STATIC: i32 = 100;
 const IDC_MUTE: i32 = 200;
 const IDC_SLIDER: i32 = 300;
+const IDC_MAIN_MUTE: i32 = 700;
+const IDC_MAIN: i32 = 701;
+const IDC_QUICK: i32 = 710;
 const IDC_THEME: i32 = 400;
 const IDC_LAYOUT: i32 = 500;
 const IDC_MORE: i32 = 510;
@@ -52,6 +67,26 @@ const IDC_SAVE: i32 = 513;
 const IDC_SOUND: i32 = 600;
 const IDC_NETWORK: i32 = 601;
 const IDC_SETTINGS: i32 = 602;
+
+/// The round buttons, in order.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Quick {
+    Microphone,
+    DoNotDisturb,
+    NightLight,
+    WiFi,
+    Bluetooth,
+    Screenshot,
+}
+
+const QUICK: [Quick; 6] = [
+    Quick::Microphone,
+    Quick::DoNotDisturb,
+    Quick::NightLight,
+    Quick::WiFi,
+    Quick::Bluetooth,
+    Quick::Screenshot,
+];
 
 struct MixerRow {
     name: HWND,
@@ -70,7 +105,16 @@ struct State {
     rows: Vec<MixerRow>,
     /// One for each application; null when it has none.
     icons: Vec<ui::HICON>,
-    title: HWND,
+    screenshot_app: Option<PathBuf>,
+    main: Option<MainLevel>,
+    main_mute: HWND,
+    main_slider: HWND,
+    quick: Vec<HWND>,
+    /// Whether the microphone is live; `None` without one.
+    microphone: Option<bool>,
+    wifi: Switch,
+    bluetooth: Switch,
+    radios: Sender<Request>,
     settings: HWND,
     connection: HWND,
     online: bool,
@@ -93,6 +137,8 @@ struct State {
     name: HWND,
     save: HWND,
     status: HWND,
+    /// Two columns, for screens too short for one.
+    wide: Cell<bool>,
     /// Where `layout` put the parts that the window itself paints.
     dot: Cell<RECT>,
     cards: Cell<[RECT; 3]>,
@@ -105,7 +151,7 @@ struct State {
     brushes: Brushes,
     font: gdi::HFONT,
     heading_font: gdi::HFONT,
-    title_font: gdi::HFONT,
+    small_font: gdi::HFONT,
 }
 
 pub fn run() -> Result<(), String> {
@@ -140,27 +186,26 @@ impl State {
                 .map(PathBuf::from)
                 .ok_or_else(|| format!("{name} is not set"))
         };
-        let settings_app =
-            setup_launcher::resolve(&folder("LOCALAPPDATA")?.join("Programs\\LyfeOS\\settings"))
-                .ok()
-                .filter(|exe| exe.is_file());
+        let programs = folder("LOCALAPPDATA")?.join("Programs\\LyfeOS");
+        let installed = |app: &str| {
+            let exe = setup_launcher::resolve(&programs.join(app)).ok()?;
+            exe.is_file().then_some(exe)
+        };
+        let (settings_app, screenshot_app) = (installed("settings"), installed("screenshot"));
         let label = |text: &str| {
             let hwnd = win32::static_control(hwnd, IDC_STATIC, text, 0, 0, 1, 1);
             add_style(hwnd, SS_NOPREFIX | SS_ENDELLIPSIS);
             hwnd
         };
         let button = |id: i32, text: &str| win32::button(hwnd, id, text, 0, 0, 1, 1);
-        let title = label("Control Centre");
-        let settings = button(
-            IDC_SETTINGS,
-            if settings_app.is_some() {
-                "All settings"
-            } else {
-                "Windows settings"
-            },
-        );
-        let connection = label("");
-        let network = button(IDC_NETWORK, "Network settings");
+        let main_mute = button(IDC_MAIN_MUTE, "");
+        let main_label = label("Volume");
+        show(main_label, false);
+        let main_slider = slider(hwnd, IDC_MAIN);
+        show(main_slider, true);
+        let quick = (0..QUICK.len() as i32)
+            .map(|index| button(IDC_QUICK + index, ""))
+            .collect();
         let volume_title = label("Sound");
         let device = label("");
         let mixer = button(IDC_SOUND, "Sound settings");
@@ -196,6 +241,16 @@ impl State {
         let style = ui::WS_VISIBLE | ui::ES_AUTOHSCROLL as u32;
         let name = child(hwnd, IDC_NAME, "Edit", style);
         let save = button(IDC_SAVE, "Save");
+        let settings = button(
+            IDC_SETTINGS,
+            if settings_app.is_some() {
+                "All settings"
+            } else {
+                "Windows settings"
+            },
+        );
+        let connection = label("");
+        let network = button(IDC_NETWORK, "Network settings");
         let status = label(IDLE);
         let mut deny = DenyList::default();
         // This window is not part of the arrangement.
@@ -210,7 +265,15 @@ impl State {
             applications: Vec::new(),
             rows,
             icons: Vec::new(),
-            title,
+            screenshot_app,
+            main: None,
+            main_mute,
+            main_slider,
+            quick,
+            microphone: None,
+            wifi: Switch::Unknown,
+            bluetooth: Switch::Unknown,
+            radios: radios::start(hwnd),
             settings,
             connection,
             online: false,
@@ -232,6 +295,7 @@ impl State {
             name,
             save,
             status,
+            wide: Cell::default(),
             dot: Cell::default(),
             cards: Cell::default(),
             icon_places: Cell::default(),
@@ -243,11 +307,12 @@ impl State {
             brushes: Brushes::new(),
             font: null_mut(),
             heading_font: null_mut(),
-            title_font: null_mut(),
+            small_font: null_mut(),
         });
         state.set_fonts();
         state.refresh_theme();
         state.refresh_volume();
+        state.refresh_main();
         state.refresh_connection();
         state.refresh_layouts();
         Ok(state)
@@ -256,17 +321,19 @@ impl State {
     fn set_fonts(&mut self) {
         let dpi = unsafe { GetDpiForWindow(self.hwnd) };
         let metrics = Metrics::standard();
-        let old = [self.font, self.heading_font, self.title_font];
+        let old = [self.font, self.heading_font, self.small_font];
         self.font = win32::create_font(dpi, metrics.font_body, false);
         self.heading_font = win32::create_font(dpi, metrics.font_body, true);
-        self.title_font = win32::create_font(dpi, metrics.font_title, true);
+        self.small_font = win32::create_font(dpi, metrics.font_small, false);
         unsafe {
             ui::EnumChildWindows(self.hwnd, Some(set_child_font), self.font as isize);
         }
         for heading in [self.volume_title, self.theme_title, self.layouts_title] {
             win32::set_font(heading, self.heading_font);
         }
-        win32::set_font(self.title, self.title_font);
+        for button in &self.quick {
+            win32::set_font(*button, self.small_font);
+        }
         for font in old {
             unsafe {
                 gdi::DeleteObject(font);
@@ -374,6 +441,170 @@ impl State {
             .iter()
             .map(|app| app_icon(app.id.process_id(), size))
             .collect();
+    }
+
+    /// The main volume, the microphone, and a question about the radios.
+    fn refresh_main(&mut self) {
+        let level = |device| {
+            let audio = self.audio.as_ref().ok()?;
+            audio.main_level(device).ok()?
+        };
+        let (main, microphone) = (level(MainDevice::Output), level(MainDevice::Microphone));
+        self.microphone = microphone.map(|level| !level.muted);
+        let dragging = unsafe { GetCapture() } == self.main_slider;
+        if main != self.main && !dragging {
+            self.main = main;
+            let percent = main.map_or(0.0, |level| level.volume.get() * 100.0);
+            unsafe {
+                EnableWindow(self.main_slider, i32::from(main.is_some()));
+                EnableWindow(self.main_mute, i32::from(main.is_some()));
+                let percent = percent.round() as isize;
+                ui::SendMessageW(self.main_slider, controls::TBM_SETPOS, 1, percent);
+                gdi::InvalidateRect(self.main_slider, null(), 0);
+                gdi::InvalidateRect(self.main_mute, null(), 0);
+            }
+        }
+        let muted = self.main.is_some_and(|level| level.muted);
+        let name = if muted {
+            "Unmute all sound"
+        } else {
+            "Mute all sound"
+        };
+        change_text(self.main_mute, name);
+        self.refresh_quick();
+        // Fails only if the thread is gone; then the buttons open Settings.
+        let _ = self.radios.send(None);
+    }
+
+    fn refresh_quick(&self) {
+        for (button, quick) in self.quick.iter().zip(QUICK) {
+            let face = self.quick_face(quick);
+            if change_text(*button, face.label) {
+                unsafe {
+                    gdi::InvalidateRect(*button, null(), 0);
+                }
+            }
+        }
+    }
+
+    fn quick_face(&self, quick: Quick) -> RoundButton {
+        let face = |icon, label, lit| RoundButton {
+            icon,
+            label,
+            lit,
+            crossed: false,
+            opens_settings: false,
+        };
+        let settings = |icon, label| RoundButton {
+            opens_settings: true,
+            ..face(icon, label, false)
+        };
+        let radio = |icon, state, labels: [&'static str; 3]| match state {
+            Switch::On => face(icon, labels[0], true),
+            Switch::Off => face(icon, labels[1], false),
+            Switch::Unknown => settings(icon, labels[2]),
+        };
+        match quick {
+            Quick::Microphone => match self.microphone {
+                Some(true) => face(Icon::Microphone, "Mic on", true),
+                Some(false) => RoundButton {
+                    crossed: true,
+                    ..face(Icon::Microphone, "Mic muted", false)
+                },
+                None => settings(Icon::Microphone, "No mic found"),
+            },
+            // Windows gives apps no supported switch for these two.
+            Quick::DoNotDisturb => settings(Icon::DoNotDisturb, "Do not disturb"),
+            Quick::NightLight => settings(Icon::NightLight, "Night light"),
+            Quick::WiFi => {
+                let labels = ["Wi-Fi on", "Wi-Fi off", "Wi-Fi"];
+                radio(Icon::WiFi, self.wifi, labels)
+            }
+            Quick::Bluetooth => {
+                let labels = ["Bluetooth on", "Bluetooth off", "Bluetooth"];
+                radio(Icon::Bluetooth, self.bluetooth, labels)
+            }
+            Quick::Screenshot => face(Icon::Screenshot, "Screenshot", false),
+        }
+    }
+
+    fn press_quick(&mut self, quick: Quick) {
+        let radio = |kind, state, page| {
+            let change = Some((kind, state == Switch::Off));
+            if state == Switch::Unknown || self.radios.send(change).is_err() {
+                self.open(page);
+            }
+        };
+        match quick {
+            Quick::Microphone => match (self.microphone, &self.audio) {
+                (Some(live), Ok(audio)) => {
+                    if audio.set_main_mute(MainDevice::Microphone, live).is_err() {
+                        self.say("Windows did not change the microphone");
+                    }
+                    self.refresh_main();
+                }
+                _ => {
+                    self.open("ms-settings:sound");
+                }
+            },
+            Quick::DoNotDisturb => {
+                self.open("ms-settings:notifications");
+            }
+            Quick::NightLight => {
+                self.open("ms-settings:nightlight");
+            }
+            Quick::WiFi => radio(Kind::WiFi, self.wifi, WIFI_PAGE),
+            Quick::Bluetooth => radio(Kind::Bluetooth, self.bluetooth, BLUETOOTH_PAGE),
+            Quick::Screenshot => self.take_screenshot(),
+        }
+    }
+
+    /// With LyfeOS Screenshot, or else Windows' own.
+    fn take_screenshot(&self) {
+        unsafe {
+            // Out of the picture first.
+            ui::ShowWindow(self.hwnd, ui::SW_HIDE);
+            dwm::DwmFlush();
+        }
+        let app = self.screenshot_app.as_ref();
+        let started = app.is_some_and(|exe| Command::new(exe).arg("capture").spawn().is_ok());
+        if started || self.open("ms-screenclip:") {
+            unsafe {
+                ui::DestroyWindow(self.hwnd);
+            }
+        } else {
+            show(self.hwnd, true);
+        }
+    }
+
+    fn set_main_volume(&mut self) {
+        let position = unsafe {
+            gdi::InvalidateRect(self.main_slider, null(), 0);
+            ui::SendMessageW(self.main_slider, TBM_GETPOS, 0, 0)
+        };
+        let (Some(level), Ok(audio)) = (&mut self.main, &self.audio) else {
+            return;
+        };
+        let Ok(volume) = Volume::new(position as f32 / 100.0) else {
+            return;
+        };
+        match audio.set_main_volume(MainDevice::Output, volume) {
+            Ok(()) => level.volume = volume,
+            Err(_) => self.say("Windows did not change the volume"),
+        }
+    }
+
+    fn mute_main(&mut self) {
+        let (Some(level), Ok(audio)) = (self.main, &self.audio) else {
+            return;
+        };
+        if audio
+            .set_main_mute(MainDevice::Output, !level.muted)
+            .is_err()
+        {
+            self.say("Windows did not change the volume");
+        }
+        self.refresh_main();
     }
 
     fn set_volume(&mut self, slider: HWND) {
@@ -584,7 +815,7 @@ impl State {
         answer == ui::IDYES
     }
 
-    fn open(&self, target: &str) {
+    fn open(&self, target: &str) -> bool {
         let target = win32::wide(target);
         let result = unsafe {
             ShellExecuteW(
@@ -596,9 +827,11 @@ impl State {
                 ui::SW_SHOWNORMAL,
             )
         };
-        if result as isize <= 32 {
+        let opened = result as isize > 32;
+        if !opened {
             self.say("Windows could not open that.");
         }
+        opened
     }
 
     fn command(&mut self, id: i32, notification: u32) {
@@ -621,12 +854,23 @@ impl State {
                 gdi::InvalidateRect(self.hwnd, &self.field.get(), 1);
             },
             IDC_SAVE => self.save_layout(),
-            IDC_SOUND => self.open("ms-settings:apps-volume"),
-            IDC_NETWORK => self.open("ms-settings:network-status"),
-            IDC_SETTINGS => match &self.settings_app {
-                Some(exe) => self.open(&exe.to_string_lossy()),
-                None => self.open("ms-settings:"),
-            },
+            IDC_SOUND => {
+                self.open("ms-settings:apps-volume");
+            }
+            IDC_NETWORK => {
+                self.open("ms-settings:network-status");
+            }
+            IDC_SETTINGS => {
+                let app = self.settings_app.as_ref();
+                let app = app.map(|exe| exe.to_string_lossy());
+                self.open(app.as_deref().unwrap_or("ms-settings:"));
+            }
+            IDC_MAIN_MUTE => self.mute_main(),
+            IDC_QUICK.. => {
+                if let Some(quick) = QUICK.get((id - IDC_QUICK) as usize) {
+                    self.press_quick(*quick);
+                }
+            }
             _ => {}
         }
     }
@@ -642,10 +886,13 @@ impl State {
         unsafe {
             ui::GetClientRect(self.hwnd, &mut client);
         }
+        let columns = 1 + i32::from(self.wide.get());
         let place = |hwnd: HWND, x: i32, y: i32, width: i32, height: i32| unsafe {
             ui::MoveWindow(hwnd, x, y, width, height, 1);
         };
-        let (left, right) = (padding, client.right - padding);
+        // Each column is as wide as the window would be with only one.
+        let column = (client.right - padding * (columns + 1)) / columns;
+        let (outer_left, outer_right) = (padding, padding + column);
         // Words that act, ending at `right`. Returns where they start.
         let link = |hwnd: HWND, right: i32, y: i32, height: i32| {
             let width = text_width(hwnd, self.font) + 2 * gap;
@@ -663,55 +910,47 @@ impl State {
         };
         let small = scale(24);
 
-        let mut y = scale(12);
-        let end = link(self.settings, right, y + scale(4), small);
-        place(self.title, left, y, end - left, line);
-        y += line;
-        let dot = scale(10);
-        self.dot.set(RECT {
-            left,
-            top: y + (small - dot) / 2,
-            right: left + dot,
-            bottom: y + (small - dot) / 2 + dot,
-        });
-        let end = link(self.network, right, y, small);
-        let start = left + dot + gap;
-        place(self.connection, start, y, end - start, small);
-        y += small + scale(12);
+        let inside = scale(12);
+        let mut y = padding;
+        let big = scale(44);
+        place(self.main_mute, outer_left, y, big, big);
+        let start = outer_left + big + gap;
+        place(self.main_slider, start, y, outer_right - start, big);
+        y += big + padding;
+        let round = scale(ROUND + 4 + 2 * 16);
+        // Without the gaps, so the longest names fit.
+        let count = self.quick.len() as i32;
+        for (index, button) in (0..).zip(&self.quick) {
+            let x = |index: i32| outer_left + index * column / count;
+            place(*button, x(index), y, x(index + 1) - x(index), round);
+        }
+        y += round + inside;
 
-        // Everything below sits in cards, one step further in.
-        let (outer_left, outer_right) = (left, right);
-        let (left, right) = (left + padding, right - padding);
-        let heading = |title: HWND, note: HWND, width: i32, y: i32, end: i32| {
+        // The rest sits in cards, one step further in.
+        let (mut left, mut right) = (outer_left + padding, outer_right - padding);
+        let heading = |title: HWND, note: HWND, left: i32, y: i32, end: i32| {
+            let width = text_width(title, self.heading_font) + scale(2);
             place(title, left, y, width, small);
             let start = left + width + gap;
             place(note, start, y, end - start, small);
         };
-        let width = |title: HWND| text_width(title, self.heading_font) + scale(2);
-        let inside = scale(12);
-        let mut top = y;
-        let mut card = |y: &mut i32| {
+        let top = Cell::new(y);
+        let card = |y: &mut i32, left: i32| {
             let bottom = *y + padding;
             let rect = RECT {
-                left: outer_left,
-                top,
-                right: outer_right,
+                left: left - padding,
+                top: top.get(),
+                right: left - padding + column,
                 bottom,
             };
-            top = bottom + inside;
-            *y = top + inside;
+            top.set(bottom + inside);
+            *y = bottom + 2 * inside;
             rect
         };
 
         y += inside;
         let end = link(self.mixer, right, y, small);
-        heading(
-            self.volume_title,
-            self.device,
-            width(self.volume_title),
-            y,
-            end,
-        );
+        heading(self.volume_title, self.device, left, y, end);
         y += small + gap / 2;
         let (name, percent, mute) = (scale(104), scale(44), scale(76));
         let icon = scale(ICON);
@@ -738,21 +977,28 @@ impl State {
             place(self.volume_note, left, y, right - left, small);
             y += small;
         }
-        let sound = card(&mut y);
+        let sound = card(&mut y, left);
+        let mut end_of_first = 0;
+        if self.wide.get() {
+            end_of_first = y;
+            left += column + padding;
+            right += column + padding;
+            top.set(padding);
+            y = padding + inside;
+        }
 
         place(self.theme_title, left, y, right - left, small);
         y += small + gap;
         let tile = scale(84);
         row(&self.themes, left, right, y, tile);
         y += tile;
-        let theme = card(&mut y);
+        let theme = card(&mut y, left);
 
         let mut end = link(self.undo, right, y, small);
         if self.layouts.len() > TILES {
             end = link(self.more, end, y, small);
         }
-        let title = width(self.layouts_title);
-        heading(self.layouts_title, self.layouts_note, title, y, end);
+        heading(self.layouts_title, self.layouts_note, left, y, end);
         y += small + gap;
         if !self.layouts.is_empty() {
             let tile = scale(104);
@@ -780,10 +1026,24 @@ impl State {
             height,
         );
         y += line;
-        self.cards.set([sound, theme, card(&mut y)]);
+        self.cards.set([sound, theme, card(&mut y, left)]);
 
-        y -= inside + gap / 2;
-        place(self.status, outer_left, y, outer_right - outer_left, small);
+        // The bottom line runs under both columns.
+        y = y.max(end_of_first) - inside;
+        let right = client.right - padding;
+        let dot = scale(10);
+        self.dot.set(RECT {
+            left: outer_left,
+            top: y + (small - dot) / 2,
+            right: outer_left + dot,
+            bottom: y + (small - dot) / 2 + dot,
+        });
+        let end = link(self.network, right, y, small);
+        let start = outer_left + dot + gap;
+        place(self.connection, start, y, end - start, small);
+        y += small;
+        let end = link(self.settings, right, y, small);
+        place(self.status, outer_left, y, end - outer_left, small);
         unsafe {
             gdi::InvalidateRect(self.hwnd, null(), 1);
         }
@@ -804,6 +1064,17 @@ impl State {
             paint.link(item, paint.theme.background);
         } else if [self.mixer, self.more, self.undo].contains(&hwnd) {
             paint.link(item, paint.theme.surface);
+        } else if let Some(index) = self.quick.iter().position(|button| *button == hwnd) {
+            paint.round_button(item, &self.quick_face(QUICK[index]));
+        } else if hwnd == self.main_mute {
+            let face = RoundButton {
+                icon: Icon::Speaker,
+                label: "",
+                lit: false,
+                crossed: self.main.is_none_or(|level| level.muted),
+                opens_settings: false,
+            };
+            paint.round_button(item, &face);
         } else {
             paint.button(item, hwnd == self.save);
         }
@@ -823,37 +1094,45 @@ impl State {
     }
 
     fn fit_window(&self) {
-        let height = self.layout();
-        let mut frame = RECT::default();
-        let mut client = RECT::default();
+        let (mut frame, mut client) = (RECT::default(), RECT::default());
+        let mut screen = gdi::MONITORINFO {
+            cbSize: size_of::<gdi::MONITORINFO>() as u32,
+            ..Default::default()
+        };
         unsafe {
             ui::GetWindowRect(self.hwnd, &mut frame);
             ui::GetClientRect(self.hwnd, &mut client);
-            let border = (frame.bottom - frame.top) - (client.bottom - client.top);
-            let height = height + border;
-            // Move up rather than run off the bottom of the screen.
-            // shortcut: no scrolling, add it if six apps at 150% scaling matter.
-            let mut screen = gdi::MONITORINFO {
-                cbSize: size_of::<gdi::MONITORINFO>() as u32,
-                ..Default::default()
-            };
             let monitor = gdi::MonitorFromWindow(self.hwnd, gdi::MONITOR_DEFAULTTONEAREST);
-            let mut top = frame.top;
-            if ui::IsIconic(self.hwnd) == 0 && gdi::GetMonitorInfoW(monitor, &mut screen) != 0 {
-                top = top
-                    .min(screen.rcWork.bottom - height)
-                    .max(screen.rcWork.top);
-            }
-            ui::SetWindowPos(
-                self.hwnd,
-                null_mut(),
-                frame.left,
-                top,
-                frame.right - frame.left,
-                height,
-                ui::SWP_NOZORDER | ui::SWP_NOACTIVATE,
-            );
+            gdi::GetMonitorInfoW(monitor, &mut screen);
         }
+        let border = (frame.bottom - frame.top) - (client.bottom - client.top);
+        let was_wide = self.wide.replace(false);
+        let mut height = self.layout() + border;
+        let work = screen.rcWork;
+        // A short or strongly scaled screen gets two columns.
+        if height > work.bottom - work.top {
+            self.wide.set(true);
+            height = self.layout() + border;
+        }
+        let mut width = frame.right - frame.left;
+        if self.wide.get() != was_wide {
+            width = self.least_width();
+        }
+        let (mut left, mut top) = (frame.left, frame.top);
+        if unsafe { ui::IsIconic(self.hwnd) } == 0 {
+            // Move in rather than run off the screen.
+            left = left.min(work.right - width).max(work.left);
+            top = top.min(work.bottom - height).max(work.top);
+        }
+        unsafe {
+            let flags = ui::SWP_NOZORDER | ui::SWP_NOACTIVATE;
+            ui::SetWindowPos(self.hwnd, null_mut(), left, top, width, height, flags);
+        }
+    }
+
+    fn least_width(&self) -> i32 {
+        let width = if self.wide.get() { WIDE } else { WIDTH };
+        Metrics::scale(width, self.painter().dpi)
     }
 }
 
@@ -863,7 +1142,7 @@ impl Drop for State {
         unsafe {
             gdi::DeleteObject(self.font);
             gdi::DeleteObject(self.heading_font);
-            gdi::DeleteObject(self.title_font);
+            gdi::DeleteObject(self.small_font);
         }
     }
 }
@@ -882,10 +1161,12 @@ fn show(hwnd: HWND, visible: bool) {
 }
 
 /// Only when it is new, so nothing flickers and Narrator stays quiet.
-fn change_text(hwnd: HWND, text: &str) {
-    if win32::window_text(hwnd) != text {
+fn change_text(hwnd: HWND, text: &str) -> bool {
+    let new = win32::window_text(hwnd) != text;
+    if new {
         win32::set_text(hwnd, text);
     }
+    new
 }
 
 fn slider(parent: HWND, id: i32) -> HWND {
@@ -893,8 +1174,45 @@ fn slider(parent: HWND, id: i32) -> HWND {
     unsafe {
         ui::SendMessageW(hwnd, controls::TBM_SETRANGEMAX, 1, 100);
         ui::SendMessageW(hwnd, controls::TBM_SETPAGESIZE, 0, 10);
+        SetWindowSubclass(hwnd, Some(slider_proc), 0, 0);
     }
     hwnd
+}
+
+/// Windows moves a clicked slider by one page. Here it goes where you click,
+/// and the same press can drag on from there.
+unsafe extern "system" fn slider_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: usize,
+    lparam: isize,
+    _: usize,
+    _: usize,
+) -> isize {
+    if message == ui::WM_LBUTTONDOWN {
+        let (mut track, mut knob) = (RECT::default(), RECT::default());
+        ui::SendMessageW(
+            hwnd,
+            controls::TBM_GETCHANNELRECT,
+            0,
+            &raw mut track as isize,
+        );
+        ui::SendMessageW(hwnd, controls::TBM_GETTHUMBRECT, 0, &raw mut knob as isize);
+        let knob = knob.right - knob.left;
+        let room = (track.right - track.left - knob).max(1);
+        let x = i32::from(lparam as i16) - track.left - knob / 2;
+        let position = (x * 100 + room / 2) / room;
+        let position = position.clamp(0, 100) as isize;
+        ui::SendMessageW(hwnd, controls::TBM_SETPOS, 1, position);
+        let parent = ui::GetParent(hwnd);
+        ui::SendMessageW(
+            parent,
+            ui::WM_HSCROLL,
+            controls::TB_THUMBTRACK as usize,
+            hwnd as isize,
+        );
+    }
+    DefSubclassProc(hwnd, message, wparam, lparam)
 }
 
 fn child(parent: HWND, id: i32, class: &str, style: u32) -> HWND {
@@ -1015,8 +1333,7 @@ unsafe extern "system" fn window_proc(
         }
         ui::WM_GETMINMAXINFO => {
             let info = &mut *(lparam as *mut ui::MINMAXINFO);
-            let dpi = GetDpiForWindow(hwnd).max(96);
-            info.ptMinTrackSize.x = Metrics::scale(WIDTH, dpi);
+            info.ptMinTrackSize.x = state.least_width();
             0
         }
         ui::WM_DPICHANGED => {
@@ -1038,12 +1355,29 @@ unsafe extern "system" fn window_proc(
         ui::WM_TIMER => {
             if ui::IsIconic(hwnd) == 0 {
                 state.refresh_volume();
+                state.refresh_main();
                 state.refresh_connection();
             }
             0
         }
+        radios::WM_RADIOS => {
+            state.wifi = Switch::from_number(wparam);
+            state.bluetooth = Switch::from_number(lparam as usize);
+            state.refresh_quick();
+            0
+        }
+        radios::WM_RADIO_REFUSED => {
+            let wifi = wparam == Kind::WiFi as usize;
+            state.open(if wifi { WIFI_PAGE } else { BLUETOOTH_PAGE });
+            0
+        }
         ui::WM_HSCROLL => {
-            state.set_volume(lparam as HWND);
+            let slider = lparam as HWND;
+            if slider == state.main_slider {
+                state.set_main_volume();
+            } else {
+                state.set_volume(slider);
+            }
             0
         }
         ui::WM_COMMAND => {
@@ -1057,22 +1391,26 @@ unsafe extern "system" fn window_proc(
         }
         ui::WM_NOTIFY => {
             let header = &*(lparam as *const controls::NMHDR);
-            let row = state
-                .rows
-                .iter()
-                .position(|row| row.slider == header.hwndFrom);
-            let Some(index) = row.filter(|_| header.code == controls::NM_CUSTOMDRAW) else {
+            if header.code != controls::NM_CUSTOMDRAW {
                 return 0;
-            };
+            }
             let draw = &*(lparam as *const controls::NMCUSTOMDRAW);
             if draw.dwDrawStage != controls::CDDS_PREPAINT {
                 return controls::CDRF_DODEFAULT as isize;
             }
-            let muted = state.applications.get(index).is_some_and(|app| app.muted);
-            let slider = header.hwndFrom;
-            state
-                .painter()
-                .slider(draw.hdc, slider, muted, GetFocus() == slider);
+            let (slider, paint) = (header.hwndFrom, state.painter());
+            let focused = GetFocus() == slider;
+            if slider == state.main_slider {
+                let level = state.main.map(|level| {
+                    let position = ui::SendMessageW(slider, TBM_GETPOS, 0, 0);
+                    (position as i32, level.muted)
+                });
+                paint.main_slider(draw.hdc, slider, level, focused, state.font);
+            } else {
+                let row = state.rows.iter().position(|row| row.slider == slider);
+                let app = row.and_then(|row| state.applications.get(row));
+                paint.slider(draw.hdc, slider, app.is_some_and(|app| app.muted), focused);
+            }
             controls::CDRF_SKIPDEFAULT as isize
         }
         // The box is a little larger than the field inside it.
@@ -1097,7 +1435,7 @@ unsafe extern "system" fn window_proc(
                 state.status,
             ];
             win32::static_colors(&state.brushes, hdc, false, muted.contains(&hwnd));
-            let on_window = [state.title, state.connection, state.status].contains(&hwnd);
+            let on_window = [state.connection, state.status].contains(&hwnd);
             let theme = state.brushes.theme();
             let behind = colorref(if on_window {
                 theme.background

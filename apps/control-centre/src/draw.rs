@@ -1,6 +1,7 @@
 //! Control Centre's own painting. GDI has no smooth curves, so round corners
 //! are blended here; everything else is plain rectangles.
 
+use crate::icons::{distance, Icon};
 use control_centre_core::{layout_map, THEMES};
 use design_tokens::ui::win32::fill_rect;
 use design_tokens::ui::{colorref, Metrics, UiTheme};
@@ -15,6 +16,16 @@ use workspaces_core::Workspace;
 /// Softer than the shared 12 and 8 px, as the owner asked for this window.
 const CARD_RADIUS: i32 = 20;
 const RADIUS: i32 = 12;
+
+pub struct RoundButton {
+    pub icon: Icon,
+    pub label: &'static str,
+    /// The thing it switches is on.
+    pub lit: bool,
+    pub crossed: bool,
+    /// Marked with a small arrow: it opens a Windows page, it does not switch.
+    pub opens_settings: bool,
+}
 
 pub struct Painter {
     pub theme: UiTheme,
@@ -39,7 +50,8 @@ pub fn inset(rect: RECT, by: i32) -> RECT {
     }
 }
 
-/// A box with smooth corners, on top of one solid colour (`behind`).
+/// A box with smooth corners, on top of one solid colour (`behind`). What is
+/// outside the corners stays as it is.
 fn round_box(
     hdc: gdi::HDC,
     rect: RECT,
@@ -54,13 +66,38 @@ fn round_box(
         return;
     }
     let radius = radius.min(width / 2).min(height / 2);
-    fill_rect(hdc, &rect, edge);
-    fill_rect(hdc, &inset(rect, edge_width), fill);
+    // Two crossed bars, which leave the corners alone.
+    for (by, color) in [(0, edge), (edge_width, fill)] {
+        let part = inset(rect, by);
+        let (left, right) = (rect.left + radius, rect.right - radius);
+        let (top, bottom) = (rect.top + radius, rect.bottom - radius);
+        fill_rect(
+            hdc,
+            &RECT {
+                left,
+                right,
+                ..part
+            },
+            color,
+        );
+        fill_rect(
+            hdc,
+            &RECT {
+                top,
+                bottom,
+                ..part
+            },
+            color,
+        );
+    }
     let r = radius as f32;
     for y in 0..radius {
         for x in 0..radius {
             let distance = (r - x as f32 - 0.5).hypot(r - y as f32 - 0.5);
             let outer = (r - distance + 0.5).clamp(0.0, 1.0);
+            if outer == 0.0 {
+                continue;
+            }
             let inner = (r - edge_width as f32 - distance + 0.5).clamp(0.0, 1.0);
             let color = colorref(mix(mix(behind, edge, outer), fill, inner));
             for px in [rect.left + x, rect.right - 1 - x] {
@@ -71,6 +108,54 @@ fn round_box(
                 }
             }
         }
+    }
+}
+
+fn draw_icon(hdc: gdi::HDC, rect: RECT, icon: Icon, crossed: bool, color: Rgb, behind: Rgb) {
+    let size = rect.right - rect.left;
+    let unit = 24.0 / size as f32;
+    for y in 0..size {
+        for x in 0..size {
+            let at = |value: i32| (value as f32 + 0.5) * unit;
+            let cover = 0.5 - distance(icon, crossed, at(x), at(y)) / unit;
+            if cover > 0.0 {
+                let color = colorref(mix(behind, color, cover.min(1.0)));
+                unsafe {
+                    gdi::SetPixelV(hdc, rect.left + x, rect.top + y, color);
+                }
+            }
+        }
+    }
+}
+
+/// A filled circle over whatever is already there.
+fn disc(hdc: gdi::HDC, rect: RECT, color: Rgb) {
+    let size = rect.right - rect.left;
+    let radius = size as f32 / 2.0;
+    for y in 0..size {
+        for x in 0..size {
+            let from_center = (x as f32 + 0.5 - radius).hypot(y as f32 + 0.5 - radius);
+            let cover = (radius - from_center + 0.5).clamp(0.0, 1.0);
+            if cover > 0.0 {
+                let (px, py) = (rect.left + x, rect.top + y);
+                unsafe {
+                    let [r, g, b, _] = gdi::GetPixel(hdc, px, py).to_le_bytes();
+                    let color = mix(Rgb { r, g, b }, color, cover);
+                    gdi::SetPixelV(hdc, px, py, colorref(color));
+                }
+            }
+        }
+    }
+}
+
+fn centered(rect: RECT, size: i32) -> RECT {
+    let left = (rect.left + rect.right - size) / 2;
+    let top = (rect.top + rect.bottom - size) / 2;
+    RECT {
+        left,
+        top,
+        right: left + size,
+        bottom: top + size,
     }
 }
 
@@ -180,6 +265,7 @@ impl Painter {
             (theme.border, 1)
         };
         let (hdc, radius) = (item.hDC, self.px(RADIUS));
+        fill_rect(hdc, &item.rcItem, theme.surface);
         round_box(
             hdc,
             item.rcItem,
@@ -214,6 +300,80 @@ impl Painter {
             self.theme.text
         };
         draw_label(item, item.rcItem, color, gdi::DT_CENTER);
+    }
+
+    /// A circle with an icon, and its name below when it has one.
+    pub fn round_button(&self, item: &controls::DRAWITEMSTRUCT, button: &RoundButton) {
+        let (hdc, theme, all) = (item.hDC, &self.theme, item.rcItem);
+        fill_rect(hdc, &all, theme.background);
+        let named = !button.label.is_empty();
+        let size = if named {
+            self.px(48)
+        } else {
+            all.bottom - all.top
+        };
+        let circle = RECT {
+            bottom: all.top + size,
+            ..all
+        };
+        let circle = centered(circle, size);
+        let pressed = item.itemState & controls::ODS_SELECTED != 0;
+        let focused = item.itemState & controls::ODS_FOCUS != 0;
+        let (fill, color) = if button.lit {
+            (theme.accent_fill, theme.accent_text)
+        } else if pressed {
+            (theme.surface, theme.text)
+        } else {
+            (theme.surface_raised, theme.text)
+        };
+        let edge = if button.lit { fill } else { theme.border };
+        let behind = if focused {
+            // A ring with a gap, so it shows on a lit button too.
+            let (ring, gap) = (theme.focus_ring, theme.background);
+            round_box(hdc, circle, size / 2, self.px(2), gap, ring, gap);
+            gap
+        } else {
+            theme.background
+        };
+        let face = inset(circle, if focused { self.px(4) } else { 0 });
+        round_box(hdc, face, size / 2, self.px(1), fill, edge, behind);
+        let place = centered(circle, self.px(22));
+        draw_icon(hdc, place, button.icon, button.crossed, color, fill);
+        if button.opens_settings {
+            self.arrow_badge(hdc, circle);
+        }
+        if named {
+            let label = RECT {
+                top: circle.bottom + self.px(4),
+                ..all
+            };
+            let (text, length) = window_text(item.hwndItem);
+            let mut label = label;
+            unsafe {
+                gdi::SetBkMode(hdc, gdi::TRANSPARENT as i32);
+                gdi::SetTextColor(hdc, colorref(theme.text));
+                let align = gdi::DT_CENTER | gdi::DT_WORDBREAK | gdi::DT_NOPREFIX;
+                gdi::DrawTextW(hdc, text.as_ptr(), length, &mut label, align);
+            }
+        }
+    }
+
+    /// "Opens elsewhere", at the lower right of a round button.
+    fn arrow_badge(&self, hdc: gdi::HDC, circle: RECT) {
+        let theme = &self.theme;
+        let size = self.px(22);
+        let badge = RECT {
+            left: circle.right - size + self.px(4),
+            top: circle.bottom - size + self.px(4),
+            right: circle.right + self.px(4),
+            bottom: circle.bottom + self.px(4),
+        };
+        let fill = theme.surface;
+        // A gap in the window's colour sets it apart from the circle.
+        disc(hdc, badge, theme.background);
+        disc(hdc, inset(badge, self.px(2)), fill);
+        let place = centered(badge, self.px(13));
+        draw_icon(hdc, place, Icon::Arrow, false, theme.accent, fill);
     }
 
     /// Words only: the quiet actions beside a heading.
@@ -426,6 +586,69 @@ impl Painter {
             let align = align | gdi::DT_SINGLELINE | gdi::DT_NOPREFIX;
             gdi::DrawTextW(hdc, letter.as_ptr(), length, &mut rect, align);
             gdi::SelectObject(hdc, old);
+        }
+    }
+
+    /// The big one: a bar that fills up, with the level written in it.
+    /// `level` is the percentage and whether it is muted, if there is sound.
+    pub fn main_slider(
+        &self,
+        hdc: gdi::HDC,
+        slider: HWND,
+        level: Option<(i32, bool)>,
+        focused: bool,
+        font: gdi::HFONT,
+    ) {
+        let theme = &self.theme;
+        let mut all = RECT::default();
+        unsafe {
+            ui::GetClientRect(slider, &mut all);
+        }
+        fill_rect(hdc, &all, theme.background);
+        let bar = inset(all, self.px(if focused { 4 } else { 2 }));
+        let radius = (bar.bottom - bar.top) / 2;
+        if focused {
+            let (ring, gap) = (theme.focus_ring, theme.background);
+            round_box(hdc, all, radius + self.px(4), self.px(2), gap, ring, gap);
+        }
+        let (percent, muted) = level.unwrap_or((0, true));
+        let text = match level {
+            None => "No sound output".to_owned(),
+            Some((percent, true)) => format!("{percent}%, muted"),
+            Some((percent, false)) => format!("{percent}%"),
+        };
+        let text: Vec<u16> = text.encode_utf16().collect();
+        let split = bar.left + (bar.right - bar.left) * percent / 100;
+        let done = if muted {
+            (theme.text_muted, theme.background)
+        } else {
+            (theme.accent_fill, theme.accent_text)
+        };
+        let rest = (theme.surface_raised, theme.text);
+        for (from, to, (fill, color)) in [(all.left, split, done), (split, all.right, rest)] {
+            if from >= to {
+                continue;
+            }
+            let edge = if fill == theme.surface_raised {
+                theme.border
+            } else {
+                fill
+            };
+            let mut words = RECT {
+                right: bar.right - self.px(16),
+                ..bar
+            };
+            unsafe {
+                let saved = gdi::SaveDC(hdc);
+                gdi::IntersectClipRect(hdc, from, all.top, to, all.bottom);
+                round_box(hdc, bar, radius, self.px(1), fill, edge, theme.background);
+                gdi::SelectObject(hdc, font);
+                gdi::SetBkMode(hdc, gdi::TRANSPARENT as i32);
+                gdi::SetTextColor(hdc, colorref(color));
+                let align = gdi::DT_RIGHT | gdi::DT_VCENTER | gdi::DT_SINGLELINE;
+                gdi::DrawTextW(hdc, text.as_ptr(), text.len() as i32, &mut words, align);
+                gdi::RestoreDC(hdc, saved);
+            }
         }
     }
 
