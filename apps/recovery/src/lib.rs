@@ -15,6 +15,8 @@ mod report;
 mod scan;
 mod sources;
 
+pub mod snapshot;
+
 pub mod adapters;
 
 pub use engine::Recovery;

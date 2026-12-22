@@ -11,6 +11,10 @@ readme = "README.md"
 [lib]
 path = "src/lib.rs"
 
+[[bin]]
+name = "recovery"
+path = "src/main.rs"
+
 [features]
 default = ["settings", "updater"]
 settings = ["dep:settings"]
@@ -24,6 +28,10 @@ settings = { path = "../settings", optional = true }
 updater-core = { path = "../updater", optional = true }
 ed25519-dalek = { version = "2.2", optional = true }
 semver = { version = "1.0", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+design-tokens = { path = "../../crates/design-tokens", features = ["win32"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_SystemInformation"] }
 
 [dev-dependencies]
 ed25519-dalek = "2.2"

@@ -1,0 +1,18 @@
+#[cfg(windows)]
+mod windows;
+
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    #[cfg(windows)]
+    let result = windows::run();
+    #[cfg(not(windows))]
+    let result = Err::<(), _>("the Recovery window needs Windows");
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("recovery: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}

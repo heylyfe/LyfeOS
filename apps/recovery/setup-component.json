@@ -1,0 +1,7 @@
+{
+  "id": "recovery",
+  "name": "Recovery",
+  "depends": [],
+  "exe": "recovery/recovery.exe",
+  "features": []
+}

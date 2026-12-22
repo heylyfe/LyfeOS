@@ -429,6 +429,7 @@ dependencies = [
 name = "recovery"
 version = "0.1.0"
 dependencies = [
+ "design-tokens",
  "ed25519-dalek",
  "hex",
  "rand_core",
@@ -439,6 +440,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "updater-core",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
