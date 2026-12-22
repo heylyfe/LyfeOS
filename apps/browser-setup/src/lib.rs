@@ -3,6 +3,8 @@
 //! Chromium's policies too. Nothing in Brave's own files is changed.
 
 #[cfg(windows)]
+mod draw;
+#[cfg(windows)]
 pub mod windows;
 
 /// Where Brave reads its policies, under HKEY_LOCAL_MACHINE.
@@ -10,9 +12,10 @@ pub const POLICY_KEY: &str = r"SOFTWARE\Policies\BraveSoftware\Brave";
 
 pub struct Extra {
     pub id: &'static str,
+    /// The words next to its switch.
     pub name: &'static str,
-    /// What the list says while the policies are set, and while they are not.
-    pub states: (&'static str, &'static str),
+    /// Where its switch stands while the policies are set.
+    pub on_when_set: bool,
     /// Policy names and their values. Without them, Brave goes back to its
     /// own default.
     pub policies: &'static [(&'static str, u32)],
@@ -21,44 +24,44 @@ pub struct Extra {
 pub const EXTRAS: &[Extra] = &[
     Extra {
         id: "rewards",
-        name: "Brave Rewards (crypto for watching ads)",
-        states: ("Off", "On"),
+        name: "Rewards, crypto for watching ads",
+        on_when_set: false,
         policies: &[("BraveRewardsDisabled", 1)],
     },
     Extra {
         id: "wallet",
         name: "Crypto wallet",
-        states: ("Off", "On"),
+        on_when_set: false,
         policies: &[("BraveWalletDisabled", 1)],
     },
     Extra {
         id: "vpn",
         name: "Paid VPN and its button",
-        states: ("Off", "On"),
+        on_when_set: false,
         policies: &[("BraveVPNDisabled", 1)],
     },
     Extra {
         id: "leo",
         name: "Leo AI chat",
-        states: ("Off", "On"),
+        on_when_set: false,
         policies: &[("BraveAIChatEnabled", 0)],
     },
     Extra {
         id: "news",
         name: "News on the new tab page",
-        states: ("Off", "On"),
+        on_when_set: false,
         policies: &[("BraveNewsDisabled", 1)],
     },
     Extra {
         id: "talk",
         name: "Talk video calls",
-        states: ("Off", "On"),
+        on_when_set: false,
         policies: &[("BraveTalkDisabled", 1)],
     },
     Extra {
         id: "reports",
         name: "Usage reports sent to Brave",
-        states: ("Off", "On"),
+        on_when_set: false,
         policies: &[
             ("BraveP3AEnabled", 0),
             ("BraveStatsPingEnabled", 0),
@@ -67,27 +70,45 @@ pub const EXTRAS: &[Extra] = &[
     },
     Extra {
         id: "memory-saver",
-        name: "Memory Saver (unloads tabs you are not using)",
-        states: ("On", "Not set"),
+        name: "Unload tabs you are not using",
+        on_when_set: true,
         policies: &[("HighEfficiencyModeEnabled", 1)],
     },
     Extra {
         id: "background",
-        name: "Running after you close it",
-        states: ("Off", "Not set"),
+        name: "Stop Brave when you close it",
+        on_when_set: true,
         policies: &[("BackgroundModeEnabled", 0)],
     },
 ];
 
 /// What Brave has no policy for, so the person does it there: strict
 /// blocking, the new tab page, and bringing things over from the old browser.
-pub const STEPS: &[&str] = &[
-    "1. Strict blocking: brave://settings/shields > Trackers & ads blocking > Aggressive",
-    "2. Clean new tab: Customize on a new tab > turn off Show new tab page ads",
-    "3. Bookmarks: Brave's menu > Bookmarks > Import Bookmarks and Settings",
-    "4. Passwords, in Chrome: chrome://password-manager/settings > Download file",
-    "5. Passwords, in Brave: brave://password-manager/settings > import that file",
-    "6. Delete the file. Anyone who opens it can read your passwords.",
+pub const STEPS: &[(&str, &str)] = &[
+    (
+        "Block more ads",
+        "Open brave://settings/shields and set Trackers & ads blocking to Aggressive",
+    ),
+    (
+        "Clear the new tab page",
+        "Choose Customize on a new tab and turn off Show new tab page ads",
+    ),
+    (
+        "Bring your bookmarks",
+        "In Brave's menu, choose Bookmarks, then Import Bookmarks and Settings",
+    ),
+    (
+        "Save your passwords from Chrome",
+        "Open chrome://password-manager/settings and choose Download file",
+    ),
+    (
+        "Give them to Brave",
+        "Open brave://password-manager/settings and import that file",
+    ),
+    (
+        "Delete the file",
+        "Anyone who opens it can read your passwords",
+    ),
 ];
 
 impl Extra {
@@ -99,50 +120,49 @@ impl Extra {
     }
 }
 
-/// Policies to set, or to give back to Brave.
+/// Extras whose policies to set (`true`) or give back to Brave (`false`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Change {
-    pub set: bool,
-    ids: Vec<&'static str>,
-}
+pub struct Change(Vec<(usize, bool)>);
 
 impl Change {
-    pub fn new(set: bool, extras: impl IntoIterator<Item = &'static Extra>) -> Self {
-        Self {
-            set,
-            ids: extras.into_iter().map(|extra| extra.id).collect(),
-        }
+    /// Places in [`EXTRAS`].
+    pub fn new(extras: impl IntoIterator<Item = (usize, bool)>) -> Self {
+        Self(extras.into_iter().collect())
     }
 
-    pub fn extras(&self) -> impl Iterator<Item = &'static Extra> + '_ {
-        EXTRAS.iter().filter(|extra| self.ids.contains(&extra.id))
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 
+    pub fn extras(&self) -> impl Iterator<Item = (&'static Extra, bool)> + '_ {
+        self.0.iter().map(|(index, set)| (&EXTRAS[*index], *set))
+    }
+
+    /// Such as `+vpn -leo`.
     pub fn args(&self) -> String {
-        let word = if self.set { "set" } else { "back" };
-        format!("{word} {}", self.ids.join(" "))
+        let words: Vec<_> = self
+            .extras()
+            .map(|(extra, set)| format!("{}{}", if set { '+' } else { '-' }, extra.id))
+            .collect();
+        words.join(" ")
     }
 
     /// Runs as administrator, so it takes known names only.
     pub fn parse(args: &[String]) -> Result<Self, String> {
-        let (word, ids) = args.split_first().ok_or("nothing to change")?;
-        let set = match word.as_str() {
-            "set" => true,
-            "back" => false,
-            _ => return Err(format!("unknown command {word}")),
-        };
-        if ids.is_empty() {
+        if args.is_empty() {
             return Err("nothing to change".into());
         }
-        let extras = ids
-            .iter()
-            .map(|id| {
-                EXTRAS
-                    .iter()
-                    .find(|extra| extra.id == id)
-                    .ok_or_else(|| format!("unknown extra {id}"))
+        args.iter()
+            .map(|word| {
+                let (set, id) = match (word.strip_prefix('+'), word.strip_prefix('-')) {
+                    (Some(id), _) => (true, id),
+                    (_, Some(id)) => (false, id),
+                    _ => return Err(format!("unknown command {word}")),
+                };
+                let index = EXTRAS.iter().position(|extra| extra.id == id);
+                Ok((index.ok_or_else(|| format!("unknown extra {id}"))?, set))
             })
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self::new(set, extras))
+            .collect::<Result<_, _>>()
+            .map(Self)
     }
 }

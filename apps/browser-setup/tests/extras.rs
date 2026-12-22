@@ -6,22 +6,17 @@ fn words(text: &str) -> Vec<String> {
 
 #[test]
 fn a_change_survives_the_trip_to_the_administrator_copy() {
-    for set in [true, false] {
-        let change = Change::new(set, EXTRAS);
-        assert_eq!(Change::parse(&words(&change.args())), Ok(change.clone()));
-        assert_eq!(change.extras().count(), EXTRAS.len());
-    }
+    let change = Change::new((0..EXTRAS.len()).map(|index| (index, index % 2 == 0)));
+    assert_eq!(Change::parse(&words(&change.args())), Ok(change.clone()));
+    assert_eq!(change.extras().count(), EXTRAS.len());
+    let mixed = Change::parse(&words("+vpn -leo")).unwrap();
+    let mixed: Vec<_> = mixed.extras().map(|(extra, set)| (extra.id, set)).collect();
+    assert_eq!(mixed, [("vpn", true), ("leo", false)]);
 }
 
 #[test]
 fn the_administrator_copy_takes_known_names_only() {
-    for args in [
-        "",
-        "off",
-        "delete vpn",
-        "off vpn HomepageLocation",
-        "off VPN",
-    ] {
+    for args in ["", "vpn", "+", "+vpn HomepageLocation", "+vpn -Tor", "+VPN"] {
         assert!(Change::parse(&words(args)).is_err(), "{args}");
     }
 }
