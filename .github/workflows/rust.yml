@@ -111,6 +111,7 @@ jobs:
               {"name": "JARVIS Voice bridge", "path": "apps/jarvis-voice-bridge"},
               {"name": "JARVIS wake pill", "path": "apps/jarvis-pill"},
               {"name": "JARVIS host", "features": "native-audio", "path": "apps/jarvis-host"},
+              {"name": "Dictation", "features": "native-audio,test-worker", "path": "apps/dictation"},
               {"name": "Storage", "path": "apps/storage"},
               {"name": "Search", "path": "apps/search"},
               {"name": "Explorer", "path": "apps/explorer"},

@@ -5,6 +5,8 @@ bin/
 !services/voice/src/bin/*.rs
 !apps/jarvis-voice-bridge/src/bin/
 !apps/jarvis-voice-bridge/src/bin/*.rs
+!apps/dictation/src/bin/
+!apps/dictation/src/bin/*.rs
 !apps/screenshot/src/bin/
 !apps/screenshot/src/bin/*.rs
 obj/
