@@ -1,0 +1,12 @@
+# LyfeOS
+
+Status: seeded from repo at d763fa2.
+
+- [verified] A Windows 11 enhancement suite. README.md describes it as "Windows 11 enhancement suite; standalone apps first."
+- [verified] Apps are built standalone before any OS integration. AGENTS.md: "Build standalone Windows 11 apps before OS integration."
+- [verified] Functional names only, no codenames or "Lyfe" prefixes. AGENTS.md and README.md say so. ROADMAP.md is an exception: it keeps the Argus branding for Monitor until its functionality is mature.
+- [verified] Improve audited upstream projects; never merely rebrand them. AGENTS.md.
+- [verified] No OS modifications yet. README.md and docs/ARCHITECTURE.md. See [decision 0002](../decisions/0002-no-os-changes-yet.md).
+- [verified] Design direction is proposed, not final: docs/DESIGN.md lists a cobalt/sky/paper/lilac/ink palette as "Proposed".
+- [verified] Agent work follows AGENTS.md: claim a scoped issue, use a feature branch, no force pushes, no unrelated edits, and report real commands and results.
+- [open] Which application stack will be used. ARCHITECTURE.md asks to compare native C#/WinUI/WPF and Rust prototypes first.
