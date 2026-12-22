@@ -74,7 +74,7 @@ fields that still need owner clarification.
   are deduplicated in MRU order and written atomically to
   `%APPDATA%\LyfeOS\Notepad\recent.json`. Filtering preserves the original
   MRU index; a corrupt history reports a warning without blocking file opens.
-- **Ctrl+Shift+P opens the command palette.** Fifteen executable editor and
+- **Ctrl+Shift+P opens the command palette.** Sixteen executable editor and
   vault commands cover new/save/undo/redo, wrap, zoom, recent files, settings,
   vault open/rebuild/daily note/graph, quick switch and full-text search.
   **Ctrl+O** opens vault quick switch directly. Type to fuzzy-filter, use
@@ -103,6 +103,10 @@ rebuilds from the files; it is never the source of truth.
   inverted index, AND semantics, ranked, snippets), outgoing/backlink graph
   data model, templates folder, attachments folder (explicit copy-in, never
   overwrites).
+- **Tasks page:** Ctrl+Shift+T lists every unticked checkbox in the vault with
+  its note and line. Type to filter; Enter or a double-click opens the note at
+  that line. Checkboxes inside code blocks are left out, and an open note counts
+  as it is on screen, saved or not. Tick the box in the note itself.
 - **Graph window:** Ctrl+G opens the default vault if needed and shows a
   deterministic circular graph using the existing graph model. Click a node
   to open that note; Escape closes the graph. Layout and hit-testing are

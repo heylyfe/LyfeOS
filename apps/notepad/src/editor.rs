@@ -1293,6 +1293,43 @@ impl App {
         self.open_file(&path)
     }
 
+    /// Every unticked checkbox in the vault, by note and then by line. An open
+    /// note counts as it is on screen, saved or not.
+    pub fn vault_tasks(&mut self) -> Result<Vec<VaultTask>, EditorError> {
+        let vault = self
+            .vault
+            .as_ref()
+            .ok_or_else(|| EditorError::Message("no vault is open".to_string()))?;
+        let mut tasks = Vec::new();
+        let mut unreadable = 0;
+        for rel_path in vault.scan_markdown_files()? {
+            let path = vault.root().join(&rel_path);
+            let tab = self
+                .tabs
+                .iter_mut()
+                .find(|tab| tab.path.as_deref() == Some(path.as_path()));
+            let text = match tab {
+                Some(tab) => tab.buffer.text().ok(),
+                None => vault.read_note(&rel_path).ok(),
+            };
+            let Some(text) = text else {
+                unreadable += 1;
+                continue;
+            };
+            for (line, text) in crate::vault::markdown::open_tasks(&text) {
+                tasks.push(VaultTask {
+                    rel_path: rel_path.clone(),
+                    line,
+                    text,
+                });
+            }
+        }
+        if unreadable > 0 {
+            self.notify(format!("{unreadable} notes could not be read for tasks"));
+        }
+        Ok(tasks)
+    }
+
     pub fn paste_image(
         &mut self,
         image: &crate::clipboard::ClipboardImage,
@@ -1360,6 +1397,15 @@ fn sample_line_endings(buffer: &mut Buffer) -> Result<LineEndingCounts, BufferEr
     let sample = len.min(64 * 1024);
     let text = buffer.slice(0, sample)?;
     Ok(LineEndingCounts::count(&text))
+}
+
+/// An unticked checkbox and where it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VaultTask {
+    pub rel_path: String,
+    /// Counted from 1.
+    pub line: usize,
+    pub text: String,
 }
 
 /// Greedy word wrap by char count (monospace assumption). Breaks at the

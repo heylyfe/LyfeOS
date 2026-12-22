@@ -355,6 +355,8 @@ Set-Content $recentB "beta"
 4. Press **Ctrl+O**. Expected: Vault quick switch opens directly and includes
    disposable `Inbox/` notes from Test 10. Type a title, use Up/Down and Enter;
    the note opens. Escape closes the palette.
+   Then press **Ctrl+Shift+T**. Expected: every unticked `- [ ]` in the vault is
+   listed with its note and line; Enter opens the note at that line.
 5. Press **Ctrl+Shift+P**, run **Search vault full text…**, type a unique word
    from a disposable note, and press **Enter**. Expected: the matching note
    opens. Run **Show vault graph** (or Ctrl+G) and confirm Test 8 still works.

@@ -273,6 +273,29 @@ fn parse_task(content: &str) -> (Option<bool>, &str) {
     }
 }
 
+/// Every unticked checkbox with its line number, counted from 1. Checkboxes in
+/// code blocks are examples, not tasks.
+pub fn open_tasks(text: &str) -> Vec<(usize, String)> {
+    let mut tasks = Vec::new();
+    let mut in_code = false;
+    for (index, line) in text.lines().enumerate() {
+        // Tasks may sit in a quote or callout.
+        let line = line.trim_start_matches(|c: char| c == '>' || c.is_whitespace());
+        if line.starts_with("```") || line.starts_with("~~~") {
+            in_code = !in_code;
+        } else if !in_code {
+            if let Some((_, content)) = parse_list_marker(line) {
+                if let (Some(false), task) = parse_task(content) {
+                    if !task.trim().is_empty() {
+                        tasks.push((index + 1, task.trim().to_string()));
+                    }
+                }
+            }
+        }
+    }
+    tasks
+}
+
 /// Parse inline markup: `` `code` ``, `**bold**`, `*italic*`, `_italic_`,
 /// `[[wikilinks]]` and `#tags`.
 pub fn parse_inline(text: &str) -> Vec<Span> {

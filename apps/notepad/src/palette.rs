@@ -1,4 +1,4 @@
-use crate::editor::{App, EditorError, TabId};
+use crate::editor::{App, EditorError, TabId, VaultTask};
 use crate::vault::search::fuzzy_score;
 use crate::vault::Date;
 
@@ -34,6 +34,7 @@ pub enum CommandId {
     Graph,
     QuickSwitch,
     FullTextSearch,
+    Tasks,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -135,6 +136,12 @@ pub const COMMAND_DEFINITIONS: &[CommandDefinition] = &[
         category: CommandCategory::Vault,
         keywords: "vault search full text find",
     },
+    CommandDefinition {
+        id: CommandId::Tasks,
+        title: "Tasks",
+        category: CommandCategory::Vault,
+        keywords: "vault tasks todo checkbox unticked ctrl shift t",
+    },
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,6 +150,8 @@ pub enum PaletteMode {
     Recent,
     VaultNotes,
     VaultSearch,
+    /// Every unticked checkbox in the vault.
+    Tasks,
 }
 
 impl PaletteMode {
@@ -152,6 +161,7 @@ impl PaletteMode {
             Self::Recent => "Open recent",
             Self::VaultNotes => "Vault quick switch",
             Self::VaultSearch => "Vault full-text search",
+            Self::Tasks => "Tasks",
         }
     }
 }
@@ -161,6 +171,7 @@ pub enum PaletteItemId {
     Command(CommandId),
     Recent(usize),
     VaultNote(String),
+    Task { rel_path: String, line: usize },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -182,6 +193,8 @@ pub struct CommandPalette {
     mode: PaletteMode,
     query: String,
     selected: usize,
+    /// Read once when the page opens, not on every key in the filter.
+    tasks: Option<Vec<VaultTask>>,
 }
 
 impl Default for CommandPalette {
@@ -196,6 +209,7 @@ impl CommandPalette {
             mode: PaletteMode::Commands,
             query: String::new(),
             selected: 0,
+            tasks: None,
         }
     }
 
@@ -215,6 +229,7 @@ impl CommandPalette {
         self.mode = mode;
         self.query.clear();
         self.selected = 0;
+        self.tasks = None;
     }
 
     pub fn set_query(&mut self, query: &str) {
@@ -284,6 +299,27 @@ impl CommandPalette {
                     })
                     .collect())
             }
+            PaletteMode::Tasks => {
+                if self.tasks.is_none() {
+                    self.tasks = Some(app.vault_tasks()?);
+                }
+                let query = self.query.to_lowercase();
+                let tasks = self.tasks.iter().flatten();
+                Ok(tasks
+                    .filter(|task| {
+                        let searched = format!("{} {}", task.text, task.rel_path);
+                        searched.to_lowercase().contains(&query)
+                    })
+                    .map(|task| PaletteItem {
+                        id: PaletteItemId::Task {
+                            rel_path: task.rel_path.clone(),
+                            line: task.line,
+                        },
+                        title: task.text.clone(),
+                        subtitle: format!("{}, line {}", task.rel_path, task.line),
+                    })
+                    .collect())
+            }
         }
     }
 
@@ -302,6 +338,12 @@ impl CommandPalette {
             PaletteItemId::VaultNote(rel_path) => {
                 app.open_vault_note(rel_path)?;
                 app.notify(format!("opened {rel_path}"));
+                Ok(PaletteOutcome::Close)
+            }
+            PaletteItemId::Task { rel_path, line } => {
+                let tab = app.open_vault_note(rel_path)?;
+                app.goto_line(tab, *line)?;
+                app.notify(format!("opened {rel_path}, line {line}"));
                 Ok(PaletteOutcome::Close)
             }
         }
@@ -391,6 +433,11 @@ impl CommandPalette {
             CommandId::FullTextSearch => {
                 ensure_vault(app)?;
                 self.set_mode(PaletteMode::VaultSearch);
+                Ok(PaletteOutcome::ModeChanged)
+            }
+            CommandId::Tasks => {
+                ensure_vault(app)?;
+                self.set_mode(PaletteMode::Tasks);
                 Ok(PaletteOutcome::ModeChanged)
             }
         }

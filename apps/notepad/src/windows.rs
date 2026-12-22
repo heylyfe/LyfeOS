@@ -102,6 +102,7 @@ const VK_DOWN: i32 = 0x28;
 const VK_G: i32 = 0x47;
 const VK_O: i32 = 0x4F;
 const VK_P: i32 = 0x50;
+const VK_T: i32 = 0x54;
 const VK_R: i32 = 0x52;
 const VK_S: i32 = 0x53;
 const VK_V: i32 = 0x56;
@@ -452,6 +453,7 @@ unsafe fn run_window(app: &mut App) -> Result<(), FrontendError> {
                 || msg.wParam == VK_G as usize
                 || msg.wParam == VK_O as usize
                 || msg.wParam == VK_P as usize
+                || msg.wParam == VK_T as usize
                 || msg.wParam == VK_R as usize
                 || msg.wParam == VK_OEM_COMMA as usize
                 || (in_text
@@ -598,7 +600,7 @@ unsafe fn layout(hwnd: HWND, state: &UiState) {
     GetClientRect(hwnd, &mut rect);
     let width = rect.right - rect.left;
     let height = rect.bottom - rect.top;
-    let palette_height = palette::layout(state, width);
+    let palette_height = palette::layout(state, width, height - STATUS_HEIGHT);
     MoveWindow(
         state.edit,
         0,
@@ -917,6 +919,11 @@ unsafe extern "system" fn window_proc(
             } else if ctrl && shift && wparam == VK_P as usize {
                 if let Some(state) = state_of(hwnd) {
                     palette::show(hwnd, state, crate::palette::PaletteMode::Commands);
+                }
+                0
+            } else if ctrl && shift && wparam == VK_T as usize {
+                if let Some(state) = state_of(hwnd) {
+                    palette::show(hwnd, state, crate::palette::PaletteMode::Tasks);
                 }
                 0
             } else if ctrl && wparam == VK_R as usize {
