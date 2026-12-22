@@ -18,7 +18,7 @@ Do it once, then let the PC repeat it. A macro recorder in one light window, lik
 - Every click is recorded with its exact pixel, time and window. The box counts them while you record.
 - When a window has moved, its clicks, scrolling and drags move with it. When it is not open yet, the macro waits up to 5 seconds. When it is covered, Automation asks Windows to bring it to the front. If the click still cannot reach it, the macro stops and says so instead of clicking something else.
 - Clicks and double clicks keep their own speed at 0.5x to 4x, and two single clicks never become a double click.
-- Measured in Wine with a test window: left, right, middle, double click, wheel and a drag, eight clicks in all. Seven rounds at 1x, 0.5x and 4x, in four places on the screen: every click on the same pixel of the window. At 1x the timing was at most 19 ms off. Not measured on Windows.
+- Measured in Wine with a test window: left, right, middle, double click, wheel and a drag, eight clicks in all. Nine rounds at 1x, 0.5x and 4x, in four places on the screen: every click on the same pixel of the window. At 1x the timing was at most 19 ms off. Not measured on Windows.
 
 ## Routines
 
