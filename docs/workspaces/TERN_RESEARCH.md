@@ -4,6 +4,7 @@ Checked 2026-12-22. Read this one first; the comparison and the roadmap build on
 
 - [TERN_ARCHITECTURE_COMPARISON.md](TERN_ARCHITECTURE_COMPARISON.md): how Tern maps onto LyfeOS, and options A to D.
 - [TERN_INTEGRATION_ROADMAP.md](TERN_INTEGRATION_ROADMAP.md): what to build, in which order, and how to test it.
+- [IDEAS.md](IDEAS.md): the seven ideas worth adding to Workspaces, ranked.
 
 ## Recommendation
 
@@ -12,7 +13,7 @@ Checked 2026-12-22. Read this one first; the comparison and the roadmap build on
 1. LyfeOS already has the piece Tern would add: a `Project` that opens a layout, a terminal, folders, sound and an agent task together. It was written and tested, but **no app uses it and most of its connections do not exist**. Finishing it is far cheaper than adopting Tern.
 2. The apps stay separate. Workspaces opens them and says what happened. It does not become a terminal, an editor or an agent host.
 3. For agents in a terminal, **try Microsoft's Intelligent Terminal before building anything**. It is MIT, based on Windows Terminal, and already covers most of what is attractive in Tern's agent side. It has security limits, listed below.
-4. Mistral's two open windows do not need Tern. **Workspaces (PR 146) needs one fix first**: it saves layouts in a different folder from Control Centre. **Sandbox (PR 145) needs nothing from this research.**
+4. Mistral's two open windows do not need Tern. **Workspaces (PR 146) needs two fixes first**: it saves layouts in a different folder from Control Centre, and two windows of one app are put in the same place. **Sandbox (PR 145) needs nothing from this research.**
 
 ## How to read this
 

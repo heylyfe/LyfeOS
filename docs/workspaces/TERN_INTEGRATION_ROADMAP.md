@@ -2,9 +2,11 @@
 
 Checked 2026-12-22. This is a proposal. It does not change `ROADMAP.md`, and nothing here is built. Reasons are in [TERN_RESEARCH.md](TERN_RESEARCH.md) and [TERN_ARCHITECTURE_COMPARISON.md](TERN_ARCHITECTURE_COMPARISON.md).
 
+**Which ideas to build, and why: [IDEAS.md](IDEAS.md).** It adds three things to Phases 1 and 2 that this page first missed: opening closed apps, keeping two windows of one app apart, and a "where I left off" line.
+
 ## Start here
 
-1. Finish PR 146, with the layout folder fixed.
+1. Finish PR 146, with the layout folder and the two-windows bug fixed.
 2. Finish PR 145. It has no link to Tern.
 3. Do Phase 1, then Phase 2. **Stop there and use it for a while.** Phases 3 to 5 each need a reason of their own.
 
@@ -53,7 +55,8 @@ Value, effort, performance cost and risk are my judgement. "Effort" is relative:
 2. Put project files in a `Projects` folder inside it, using the existing `Project` type.
 3. Write in `docs/workspaces/DESIGN.md` that Workspaces owns projects.
 4. Add Terminal to the Setup pack.
-5. Add the two missing connections: Terminal through `terminal_launcher.exe`, folders through Explorer.
+5. Fix saving and applying two windows of one app (idea 1).
+6. Add the two missing connections: Terminal through `terminal_launcher.exe`, folders through Explorer.
 
 **Components changed:** Workspaces, Control Centre (shared path only), Terminal packaging, `scripts/build-pack.ps1`.
 
@@ -63,6 +66,7 @@ Value, effort, performance cost and risk are my judgement. "Effort" is relative:
 - a project file with an unknown field, a missing layout or a broken line gives a clear message and is not overwritten;
 - the Terminal connection starts exactly the saved session, or says why it did not;
 - names with spaces, quotes, `&`, `;` and accents reach the other program unchanged;
+- two windows of one app return to separate places;
 - Setup installs, repairs and removes Terminal without touching the user's Terminal config.
 
 **Tests:** temporary-folder tests for the shared path and copy; argument tests with a stand-in program; existing Workspaces, Control Centre, Terminal and Setup tests; a Windows cross-build that links; then Setup on the PC.
@@ -75,13 +79,16 @@ Value, effort, performance cost and risk are my judgement. "Effort" is relative:
 2. Show what will open before it opens, using the existing `preview`.
 3. After opening, show each step: done, failed with the reason, not connected, or not used.
 4. Let the user retry one failed step.
-5. Open a project from Launcher by name.
+5. Start apps that are closed, and place them once their window appears (idea 2).
+6. Show and edit the "where I left off" line (idea 4).
+7. Then the small extras: web pages, minimising other windows, and opening by name from Launcher, a shortcut or a hotkey (ideas 5, 6 and 7).
 
-**Components changed:** Workspaces window, Launcher.
+**Components changed:** `workspaces-core`, Workspaces window, Launcher, Helper.
 
 **Done when**
 
 - one failed step does not stop or undo the others;
+- after a restart, one click starts the project's closed apps and places them, never as administrator;
 - opening twice does not double the windows without asking first;
 - nothing opens while a game is running, and the window says so;
 - closing Workspaces leaves every opened app running;
@@ -171,13 +178,16 @@ Each item is separate and needs its own yes.
 ```
 Continue PR 146 (branch vibe/workspaces-window-0a5c9f, base vibe/main). Draft only, never push to main, [skip ci] in the head commit.
 
-Fix one thing: the Workspaces window stores setups in %LOCALAPPDATA%\LyfeOS\Workspaces, but Control Centre (apps/control-centre/src/windows.rs:260, already on vibe/main) uses %APPDATA%\LyfeOS\Workspaces. Layouts saved in one never show in the other.
+Fix two things.
+
+A. The Workspaces window stores setups in %LOCALAPPDATA%\LyfeOS\Workspaces, but Control Centre (apps/control-centre/src/windows.rs:260, already on vibe/main) uses %APPDATA%\LyfeOS\Workspaces. Layouts saved in one never show in the other.
 
 1. Merge current vibe/main into the branch.
 2. Change SetupStore::default_path in apps/workspaces/app/src/lib.rs to %APPDATA%\LyfeOS\Workspaces. Both apps already use the same Workspace TOML and list every .toml file, but they name files differently: Control Centre writes "<name> layout.toml". Make sure one name cannot end up in two files. Prefer sharing one path and file name function over copying it.
 3. Update apps/workspaces/app/README.md, docs/workspaces/DESIGN.md and docs/workspaces/OWNER-TEST.md.
 4. Add a test: a layout written the way Control Centre writes it is listed and loaded by the window's store.
-5. Run the crate's tests and clippy, and a Windows cross-build that links.
+5. Fix B: saving forgets a second window of the same app. capture() in apps/workspaces/src/snapshot.rs keeps only the first window per exe and class, so on apply every window of that app goes to one zone. Save one rule per window. On apply, match by title first, then pair the remaining windows of that app in order. If an app has several rules, leave extra windows where they are. If it has exactly one rule, keep today's behaviour: every window goes there. Old files must still load. Browser titles change, so do not claim exact matching. First write a failing test with HeadlessDesktop: two windows of one exe side by side, capture, move both, apply, each returns to its own zone. Also test three windows, one extra window, and undo.
+6. Run the tests and clippy for workspaces, workspaces/app and control-centre, and a Windows cross-build that links.
 
-Do not add projects, agents, a terminal or anything from Tern. That is a later PR, see docs/workspaces/TERN_INTEGRATION_ROADMAP.md. Do not claim it works on Windows. Report what you ran and what you could not run.
+Do not add projects, opening closed apps, agents, a terminal or anything from Tern. That is a later PR, see docs/workspaces/IDEAS.md. Do not claim it works on Windows. Report what you ran and what you could not run.
 ```

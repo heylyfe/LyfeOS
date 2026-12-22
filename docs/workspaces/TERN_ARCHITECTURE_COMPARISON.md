@@ -39,11 +39,12 @@ A "development workspace" is then simply a **project with a terminal and a code 
 | Agent runner in Terminal | Off by default, asks every time, 60 second limit | `apps/terminal` |
 | Sandbox | Limits through a Job Object. Real isolation designed, not built | `apps/sandbox`, `docs/sandbox/ARCHITECTURE.md` |
 
-### Three problems to fix whatever happens with Tern
+### Problems to fix whatever happens with Tern
 
 1. **Layouts are saved in two places.** Control Centre uses `%APPDATA%\LyfeOS\Workspaces` (`apps/control-centre/src/windows.rs:260`). PR 146 uses `%LOCALAPPDATA%\LyfeOS\Workspaces` (`apps/workspaces/app/src/lib.rs:37`). A layout saved in one will not show in the other. Both read the same file format, so the fix is small. They also name files differently (`<name> layout.toml` in Control Centre), so the same name could end up in two files.
 2. **"Project" means three things.** Workspaces has `Project`, Terminal has `projects` in its config, and Automation has `ProjectRequest` (`apps/automation/src/ideas/project.rs`), whose connections are also only in tests.
 3. **Workspaces cannot start Terminal on an installed system**, because Setup does not install it.
+4. **Closed apps stay closed, and two windows of one app land in one place.** Details and fixes are in [IDEAS.md](IDEAS.md).
 
 **Recommendation.** Workspaces owns "project". Terminal keeps the details of its own sessions, and a Workspaces project only names one. Automation asks Workspaces to open a project by name. The layout folder becomes `%APPDATA%\LyfeOS\Workspaces`, because Control Centre already ships that path on `vibe/main` and its owner test uses it.
 
@@ -135,7 +136,7 @@ Tern's `tern sandbox` does not change this. It sets the same kind of limits Lyfe
 
 | PR | Needs Tern? | Before merging | After merging |
 |---|---|---|---|
-| **146, Workspaces** | No | Use the same layout folder as Control Centre | Add a Projects section in a separate PR (Phase 2) |
+| **146, Workspaces** | No | Use the same layout folder as Control Centre, and fix two windows of one app | Add a Projects section in a separate PR (Phase 2) |
 | **145, Sandbox** | No | Nothing from this research | Later, a project may pick a Sandbox session. Keep the current honest wording: limits, not isolation |
 
 Both change `ROADMAP.md` and `scripts/build-pack.ps1`, so the second one merged will need a small conflict fix. Neither has been tried on Windows.
