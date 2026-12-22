@@ -72,6 +72,7 @@ local function draw(ui, model)
 				page(panel, item)
 			end
 		end
+		button(panel, "updates", "Check for updates", "updates")
 	end)
 end
 

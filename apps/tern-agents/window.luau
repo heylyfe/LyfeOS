@@ -109,9 +109,87 @@ local function message(cx: WindowCx, pane: number)
 	end)
 end
 
+-- `MAJOR.MINOR.PATCH` alone: the answer comes from the network and goes into a prompt.
+local function version(text: any): { number }?
+	if type(text) ~= "string" then
+		return nil
+	end
+	local a, b, c = string.match(text, "^(%d+)%.(%d+)%.(%d+)$")
+	return if a then { tonumber(a) :: number, tonumber(b) :: number, tonumber(c) :: number } else nil
+end
+
+local function newer(a: { number }, b: { number }): boolean
+	for i = 1, 3 do
+		if a[i] ~= b[i] then
+			return a[i] > b[i]
+		end
+	end
+	return false
+end
+
+-- Tern updates are tested by an agent first; the person installs them.
+local function ping(cx: WindowCx, now: string, latest: string)
+	cx.agents:start({
+		cwd = "~",
+		prompt = string.format(
+			"Tern %s is out and I run %s. Check that it doesn't break my agent panel, and don't install it. "
+				.. "Download the official build %s from https://build.stencil.so into a new temporary folder and check its SHA-256 "
+				.. "against that release's signed manifest (Tern's own install script shows how). With that copy of tern, run "
+				.. "`tern plugin test` on the folder %q%s. Never use a different download, and change nothing in that folder. "
+				.. "Then tell me in plain words: safe to update, or what broke.",
+			latest,
+			now,
+			latest,
+			tern.plugin.dir,
+			if tern.runtime.os == "windows" then " with only its tests/load.txt, because the other test needs a Unix shell" else ""
+		),
+	})
+	cx:toast("info", "Tern " .. latest .. " is out", "An agent is testing it with your panel.")
+end
+
+local checking = false
+local function check_updates(cx: WindowCx)
+	if checking then
+		return
+	end
+	local function failed(cx: WindowCx, why: string)
+		checking = false
+		cx:toast("error", "Couldn't check for updates", why)
+	end
+	-- Raises when `tern` is not on PATH, where Tern's installers put it.
+	local started = pcall(tern.process.run, { "tern", "--version" }, { timeout_ms = 10000 }, function(result, cx)
+		local now = string.match(result.stdout, "^tern (%S+)")
+		local url = "https://build.stencil.so/api/products/tern/latest/" .. tern.runtime.os .. "-x86_64?channel=stable"
+		tern.fetch(url, { timeout_ms = 15000 }, function(answer, cx)
+			local ok, body = pcall(tern.json.decode, answer.body)
+			local latest = if ok and type(body) == "table" and type(body.build) == "table" then body.build.version else nil
+			local mine, theirs = version(now), version(latest)
+			if mine == nil or theirs == nil then
+				failed(cx :: WindowCx, "Check your internet connection and try again.")
+				return
+			end
+			checking = false
+			if newer(theirs, mine) then
+				ping(cx :: WindowCx, now :: string, latest)
+			else
+				(cx :: WindowCx):toast("success", "Tern is up to date", "You have " .. (now :: string) .. ".")
+			end
+		end)
+	end)
+	if not started then
+		failed(cx, "Tern's own command wasn't found. Install Tern with its installer.")
+		return
+	end
+	checking = true
+	cx:toast("info", "Checking for updates")
+end
+
 local function act(ev: { ev: string, value: string }, cx: WindowCx)
 	if ev.ev == "new" then
 		cx:action("new_agent_block")
+		return
+	elseif ev.ev == "updates" then
+		check_updates(cx)
 		return
 	elseif ev.ev == "stop_all" then
 		for _, agent in cx.agents:list() do

@@ -1,0 +1,9 @@
+# Runs on every system: the panel loads, draws and takes a click.
+size 1200 760
+ready
+plugins run plugin.lyfeos-agents.show
+expect-node ".agents .none"
+click ".agents header .btn"
+wait 500
+expect-node ".agents article"
+shot load

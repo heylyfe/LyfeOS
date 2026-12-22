@@ -11,6 +11,7 @@ Tern knows it), and the web pages agents have open.
 | Message | Sends it a message without leaving what you are doing |
 | Stop, Stop all | Stops the current turn (Ctrl+C for agents other than omp) |
 | Watch, Hide | Shows a page an agent is using, or puts it away while the agent carries on |
+| Check for updates | Asks Tern's build service for the newest version. If there is one, starts your default agent to test it with this panel. It never installs anything |
 
 Agents use Tern's own browser (`tern browser`), in the background and without
 your mouse or keyboard. On Windows that is WebView2, which Windows 11 already
@@ -53,27 +54,32 @@ Undo: `tern plugin remove lyfeos-agents`.
 - A desktop app that an agent starts still opens on your screen.
 - Agents outside Tern are not listed.
 
-## The fork, and updates
+## Updates, and the fork
 
-Decided by Marie on 2026-12-22: fork Tern, take its updates, and keep an update
-if nothing breaks. The panel is a plugin, so it changes none of Tern's files:
-it runs in normal Tern today and an update cannot conflict with it.
+Decided by Marie on 2026-12-22: take Tern's updates and keep them if nothing
+breaks. No fork for now; fork `stencil-hq/tern` on GitHub once this is finished.
+The panel is a plugin and changes none of Tern's files, so it moves into a fork
+as it is.
 
-For each update: sync the fork with `stencil-hq/tern`, then run
+1. In Tern, turn off Settings > General > **Update automatically**. Otherwise
+   Tern installs updates before they are tested.
+2. Press **Check for updates** in the panel. The agent uses your plan or credits.
+3. If the agent says it is safe, use Tern's own **Check for updates** command to
+   install it. If something breaks later, Tern can go back one version.
 
-```sh
-tern plugin test apps/tern-agents
-```
-
-with the new Tern. If it passes, keep the update. It uses stand-in agents, needs
-a graphics driver (Mesa's software one will do) and a Unix shell.
+The test is `tern plugin test apps/tern-agents`, run with the new Tern. It needs
+a graphics driver (Mesa's software one will do). `tests/panel.txt` uses stand-in
+agents and a Unix shell; on Windows only `tests/load.txt` is used, which checks
+that the panel loads and takes a click.
 
 ## Checked
 
 2026-12-22, official Tern 1.0.2 (2d7f515) on Linux, signature and SHA-256
 verified: the test above, plus a real window where a stand-in agent opened a
 hidden page, read it, filled in a form and pressed its button, with Watch, Hide
-and Stop. No real Claude Code or Codex session, and nothing on Windows.
+and Stop.
+The update button was tried for: up to date, a newer version (pretend answer, the
+stand-in agent got the request), a bad answer, and no `tern` command. No real Claude Code or Codex session, and nothing on Windows.
 
 ## Upstream
 
