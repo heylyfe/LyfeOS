@@ -2,7 +2,13 @@
 
 Start here. Read this page first, then open only the linked pages your task needs. Conventions are in [SCHEMA.md](SCHEMA.md).
 
-Seeded at commit `d763fa2` on `main`. Corrected through commit `61c5973` on `feat/llm-wiki`. Tags: `[verified]` checked against repo files, `[owner]` stated by the owner, `[assumption]` unchecked, `[open]` unresolved.
+## Which branch to check
+
+- [verified] `main` (`d763fa2`) holds owner documents only. The application code, and newer versions of AGENTS.md, ROADMAP.md, README.md, docs/ARCHITECTURE.md, docs/DESIGN.md and docs/THIRD_PARTY.md, are on `vibe/main` (checked at `b9d5e7a`, 2026-12-22).
+- Check code and owner documents on `vibe/main` before relying on a claim here. `git show origin/vibe/main:<path>` works without switching branch. [docs/VIBE-MAIN.md](https://github.com/heylyfe/LyfeOS/blob/vibe/main/docs/VIBE-MAIN.md) lists what is merged there.
+- Lines that say "at d763fa2" describe `main`.
+
+Seeded at commit `d763fa2` on `main`. Re-checked against `vibe/main` at `b9d5e7a`. Tags: `[verified]` checked against repo files, `[owner]` stated by the owner, `[assumption]` unchecked, `[open]` unresolved.
 
 ## Pages
 
@@ -13,7 +19,7 @@ Seeded at commit `d763fa2` on `main`. Corrected through commit `61c5973` on `fea
 - [Decision 0002: no OS changes yet](decisions/0002-no-os-changes-yet.md).
 - [Decision 0003: Rust first, decided by benchmarks](decisions/0003-rust-by-benchmark.md).
 - [Decision 0004: Explorer and Storage as one UI](decisions/0004-explorer-and-storage-one-ui.md).
-- [Decision 0005: JARVIS deferred](decisions/0005-jarvis-deferred.md).
+- [Decision 0005: JARVIS deferral, superseded](decisions/0005-jarvis-deferred.md): JARVIS is active.
 - [Decision 0006: Monitor keeps Argus branding](decisions/0006-monitor-keeps-argus-branding.md).
 - [Architecture (proposed)](entities/architecture.md), [ASCII and startup](entities/ascii-and-startup.md), [storage and caps](entities/storage-and-caps.md).
 - [Upstream candidates](research/upstream-candidates.md): research status of candidate projects. Research is not approval.
@@ -32,5 +38,6 @@ Seeded at commit `d763fa2` on `main`. Corrected through commit `61c5973` on `fea
 
 ## Open questions
 
-- [open] The application stack is not chosen. ARCHITECTURE.md asks for native C#/WinUI/WPF/Rust prototypes first.
+- [open] The shared UI framework is not chosen. See [architecture](entities/architecture.md).
+- [open] AGENTS.md still says "Start P0 only" on both branches, although the owner has since had later-phase apps built. See [LyfeOS](entities/lyfeos.md).
 - [open] Whether subagents load AGENTS.md automatically. Not verified; subagent prompts should name `docs/wiki/index.md` explicitly.
