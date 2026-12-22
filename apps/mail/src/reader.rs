@@ -18,13 +18,15 @@ const EM_POSFROMCHAR: u32 = 0xD6;
 const EM_CHARFROMPOS: u32 = 0xD7;
 const SCF_SELECTION: usize = 1;
 const SCF_DEFAULT: usize = 0;
-const CFM_ALL: u32 = 0xF800_0000 | 0x0040_0007; // size, colour, face, charset, weight, bold, italic, underline
+const CFM_ALL: u32 = 0xF800_0000 | 0x0007; // size, colour, face, charset, bold, italic, underline
+const PFM_SPACEAFTER: u32 = 0x80;
 const PFM_LINESPACING: u32 = 0x100;
 /// More than this is cut, so that no letter can freeze the window.
 const LONGEST: usize = 400_000;
 const MOST_SPANS: usize = 10_000;
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct CharFormat {
     size: u32,
     mask: u32,
@@ -52,7 +54,8 @@ struct ParaFormat {
     mask: u32,
     before: [u32; 5],
     tabs: [i32; 32],
-    space: [i32; 2],
+    space_before: i32,
+    space_after: i32,
     line_spacing: i32,
     style: i16,
     line_rule: u8,
@@ -86,7 +89,6 @@ fn format(theme: &UiTheme, style: Style) -> CharFormat {
         color: colorref(color),
         charset: 1,
         face,
-        weight: if style.bold { 600 } else { 400 },
         ..unsafe { zeroed() }
     }
 }
@@ -123,6 +125,11 @@ impl Reader {
         }
         text.push(0);
         let plain = format(theme, Style::default());
+        // Too small to see.
+        let guard = CharFormat {
+            height: 20,
+            ..plain
+        };
         let mut lines: ParaFormat = unsafe { zeroed() };
         lines.size = size_of::<ParaFormat>() as u32;
         lines.mask = PFM_LINESPACING;
@@ -144,8 +151,19 @@ impl Reader {
                 &raw const plain as isize,
             );
             ui::SendMessageW(hwnd, EM_SETPARAFORMAT, 0, &raw const lines as isize);
+            self.select(hwnd, 0, 1);
+            ui::SendMessageW(
+                hwnd,
+                EM_SETCHARFORMAT,
+                SCF_SELECTION,
+                &raw const guard as isize,
+            );
+            (lines.mask, lines.space_after) = (PFM_SPACEAFTER, 120); // 8 px
             for (start, end, style) in runs {
                 self.select(hwnd, start, end);
+                if style.heading {
+                    ui::SendMessageW(hwnd, EM_SETPARAFORMAT, 0, &raw const lines as isize);
+                }
                 let format = format(theme, style);
                 ui::SendMessageW(
                     hwnd,

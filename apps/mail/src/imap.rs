@@ -59,6 +59,8 @@ pub fn connect(
     let stream = stream.ok_or(last).map_err(unreachable)?;
     stream.set_read_timeout(Some(WAIT)).map_err(unreachable)?;
     stream.set_write_timeout(Some(WAIT)).map_err(unreachable)?;
+    // Commands are short: send them at once.
+    stream.set_nodelay(true).map_err(unreachable)?;
     let secure = native_tls::TlsConnector::new()
         .map_err(|error| Problem::Failed(error.to_string()))?
         .connect(server, stream)

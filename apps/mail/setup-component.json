@@ -1,0 +1,7 @@
+{
+  "id": "mail",
+  "name": "Mail",
+  "depends": [],
+  "exe": "mail/mail.exe",
+  "features": []
+}

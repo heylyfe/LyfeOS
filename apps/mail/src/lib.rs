@@ -26,6 +26,7 @@ impl Provider {
     pub fn of(email: &str) -> Option<Self> {
         let (name, domain) = email.rsplit_once('@')?;
         if name.is_empty()
+            || name.contains('@')
             || !domain.contains('.')
             || domain.starts_with('.')
             || domain.ends_with('.')
@@ -229,6 +230,7 @@ mod tests {
             ("a@me.fr", Some(Provider::Other)),
             ("a@notgmail.com", Some(Provider::Other)),
             ("a@gmail", None),
+            ("a@b.fr@gmail.com", None),
             ("gmail.com", None),
             ("a b@gmail.com", None),
             ("a@evil.com/x.gmail.com", None),

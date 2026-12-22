@@ -45,7 +45,8 @@ const WM_PICK: u32 = ui::WM_APP + 2;
 const SS_NOPREFIX: u32 = 0x80;
 const SS_CENTERIMAGE: u32 = 0x200;
 const SS_ENDELLIPSIS: u32 = 0x4000;
-const EM_SETMARGINS: u32 = 0xD3;
+const EM_SETSEL: u32 = 0xB1;
+const EM_SETRECT: u32 = 0xB3;
 const EM_SETPASSWORDCHAR: u32 = 0xCC;
 const EM_SETLIMITTEXT: u32 = 0xC5;
 
@@ -173,6 +174,8 @@ struct State {
     letter: Option<(u64, Mail)>,
     files: Vec<Attachment>,
     reader: Reader,
+    /// Where the keyboard was when another window came in front.
+    focus: HWND,
     /// The account being added and the number of the try.
     adding: Option<Account>,
     attempt: u64,
@@ -322,7 +325,9 @@ impl State {
         let remove = button(IDC_REMOVE, "Remove account");
         unsafe {
             ui::SendMessageW(password, EM_SETPASSWORDCHAR, 0x25CF, 0);
-            SetWindowSubclass(search, Some(search_proc), 0, 0);
+            for field in [search, email, password, server] {
+                SetWindowSubclass(field, Some(field_proc), 0, 0);
+            }
             SetWindowSubclass(list, Some(list_proc), 0, 0);
             SetWindowSubclass(letter_box, Some(reader_proc), 0, 0);
         }
@@ -345,6 +350,7 @@ impl State {
             letter: None,
             files: Vec::new(),
             reader: Reader::default(),
+            focus: null_mut(),
             adding: None,
             attempt: 0,
             connecting: false,
@@ -569,14 +575,18 @@ impl State {
         self.fill_list();
         self.fill_steps();
         self.layout();
-        let focus = match view {
+        select_all(self.email);
+        win32::focus(self.first_focus());
+    }
+
+    fn first_focus(&self) -> HWND {
+        match self.view {
             View::List if self.shown.is_empty() => self.folders,
             View::List => self.list,
             View::Letter => self.letter_box,
             View::Email => self.email,
             View::Password => self.password,
-        };
-        win32::focus(focus);
+        }
     }
 
     fn fill_folders(&self) {
@@ -1214,6 +1224,7 @@ impl State {
             change_text(self.problem, &error);
             change_text(self.go, "Connect");
             redraw(self.go);
+            select_all(self.password); // The next paste replaces the wrong one.
             return win32::focus(self.password);
         }
         let old = self
@@ -1372,7 +1383,7 @@ impl State {
 
         let left = edge + px(RAIL) + edge;
         let right = client.right - edge;
-        let card = RECT {
+        let mut card = RECT {
             left: if has_mail { left } else { edge },
             top: if has_mail { edge + bar + px(12) } else { edge },
             right,
@@ -1459,12 +1470,25 @@ impl State {
         let margin = px(22);
         let spare = (width - margin - px(LINE)).max(margin);
         unsafe {
-            let margins = (margin & 0xFFFF) | (spare << 16);
-            ui::SendMessageW(self.letter_box, EM_SETMARGINS, 3, margins as isize);
+            let words = RECT {
+                left: margin,
+                top: 0,
+                right: width - spare,
+                bottom: card.bottom - top - px(14),
+            };
+            ui::SendMessageW(self.letter_box, EM_SETRECT, 0, &raw const words as isize);
         }
         show(self.letter_box, reading);
 
-        // Adding an account
+        // Adding an account, on a card that is only as large as it needs to be.
+        if adding {
+            let width = px(624).min(card.right - card.left);
+            if !has_mail {
+                card.left += (card.right - card.left - width) / 2;
+                card.top += px(40);
+            }
+            card.right = card.left + width;
+        }
         let email_page = self.view == View::Email;
         let password_page = self.view == View::Password;
         let provider = self.adding.as_ref().map(|account| account.provider);
@@ -1527,6 +1551,9 @@ impl State {
         place(self.cancel, x + px(124) + gap, y, px(92), button);
         y += button + px(12);
         place(self.problem, x, y, width, px(44));
+        if adding {
+            card.bottom = card.bottom.min(y + px(44) + px(12));
+        }
         for part in [self.title, self.intro, self.go, self.problem] {
             show(part, adding);
         }
@@ -1542,9 +1569,7 @@ impl State {
         self.fields = fields;
         self.numbers = numbers;
         self.layout_links();
-        unsafe {
-            gdi::InvalidateRect(self.hwnd, null(), 1);
-        }
+        win32::invalidate_tree(self.hwnd);
     }
 
     /// The bottom line: what is going on, and quiet links for an account.
@@ -1722,8 +1747,14 @@ fn send(tell: &Sender<Event>, window: isize, event: Event) {
     }
 }
 
+/// The letter on an account's stamp. People often use one name everywhere, so
+/// it comes from the company: G for Gmail, Y for Yahoo.
 fn initial(email: &str) -> char {
-    email.chars().next().unwrap_or('@')
+    let company = match Provider::of(email) {
+        None | Some(Provider::Other) => email.rsplit('@').next().unwrap_or_default(),
+        Some(provider) => provider.name(),
+    };
+    company.chars().next().unwrap_or('@')
 }
 
 fn clip(text: &str, most: usize) -> String {
@@ -1757,6 +1788,12 @@ fn place(hwnd: HWND, x: i32, y: i32, width: i32, height: i32) {
 fn show(hwnd: HWND, visible: bool) {
     unsafe {
         ui::ShowWindow(hwnd, if visible { ui::SW_SHOWNA } else { ui::SW_HIDE });
+    }
+}
+
+fn select_all(field: HWND) {
+    unsafe {
+        ui::SendMessageW(field, EM_SETSEL, 0, -1);
     }
 }
 
@@ -1802,8 +1839,8 @@ fn point(lparam: isize) -> (i32, i32) {
     (i32::from(lparam as i16), i32::from((lparam >> 16) as i16))
 }
 
-/// Shows "Search mail" while the box is empty.
-unsafe extern "system" fn search_proc(
+/// Ctrl+A, which old edit boxes lack, and "Search mail" in the empty search.
+unsafe extern "system" fn field_proc(
     hwnd: HWND,
     message: u32,
     wparam: usize,
@@ -1811,9 +1848,23 @@ unsafe extern "system" fn search_proc(
     _: usize,
     _: usize,
 ) -> isize {
+    if message == ui::WM_CHAR && wparam == 1 {
+        select_all(hwnd);
+        return 0;
+    }
     let result = DefSubclassProc(hwnd, message, wparam, lparam);
+    // Edit boxes paint over the placeholder at these moments, without WM_PAINT.
+    let painted = [
+        ui::WM_SETFOCUS,
+        ui::WM_KILLFOCUS,
+        ui::WM_SETTEXT,
+        ui::WM_CHAR,
+    ];
+    if painted.contains(&message) && ui::GetWindowTextLengthW(hwnd) == 0 {
+        redraw(hwnd);
+    }
     if message == ui::WM_PAINT && ui::GetWindowTextLengthW(hwnd) == 0 {
-        if let Some(state) = state(ui::GetParent(hwnd)) {
+        if let Some(state) = state(ui::GetParent(hwnd)).filter(|state| state.search == hwnd) {
             let mut rect = RECT::default();
             ui::GetClientRect(hwnd, &mut rect);
             rect.left += 2;
@@ -1883,6 +1934,11 @@ unsafe extern "system" fn reader_proc(
             0
         }
         ui::WM_CHAR if wparam == usize::from(VK_TAB) => 0,
+        ui::WM_SETFOCUS => {
+            let result = pass();
+            ui::HideCaret(hwnd); // Nothing can be typed here.
+            result
+        }
         ui::WM_SETCURSOR => {
             let mut at = POINT { x: 0, y: 0 };
             ui::GetCursorPos(&mut at);
@@ -1969,6 +2025,18 @@ unsafe extern "system" fn window_proc(
                 suggested.bottom - suggested.top,
                 ui::SWP_NOZORDER | ui::SWP_NOACTIVATE,
             );
+            0
+        }
+        ui::WM_ACTIVATE => {
+            if wparam & 0xFFFF == ui::WA_INACTIVE as usize {
+                state.focus = GetFocus();
+            }
+            ui::DefWindowProcW(hwnd, message, wparam, lparam)
+        }
+        ui::WM_SETFOCUS => {
+            let last = state.focus;
+            let there = ui::GetParent(last) == hwnd && ui::IsWindowVisible(last) != 0;
+            win32::focus(if there { last } else { state.first_focus() });
             0
         }
         WM_NEWS => {

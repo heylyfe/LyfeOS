@@ -47,6 +47,7 @@ It replaces reading the separate `OWNER-TEST.md` files on day one. Use those lat
    | Clipboard | Tick Collect what I copy, copy three things, click in Notepad, press Ctrl+Alt+B three times | They appear in the order you copied them |
    | Packages | Open it, press Save this PC, then Open a saved file and pick that file | Every WinGet app says On this PC |
    | Control Centre | Play a sound, move that app's slider | Only that app gets quieter |
+   | Mail | Add one Gmail address with the steps on screen | Your newest mail shows, in tabs |
    | Screenshot | Leave it running, press Print Screen, drag, then paste | The cropped picture |
 
 5. Check the apps do not break each other. Leave Notes, Calculator, Clipboard, Search, Launcher and Screenshot open together. Expect: no "hotkey is unavailable" message. Close them, open Helper, and press Ctrl+Alt+A and Print Screen. Expect: Control Centre, then a screenshot.

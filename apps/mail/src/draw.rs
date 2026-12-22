@@ -162,6 +162,9 @@ impl Painter<'_> {
         color: Rgb,
         align: u32,
     ) {
+        if text.is_empty() {
+            return;
+        }
         let text: Vec<u16> = text.encode_utf16().collect();
         let how =
             align | gdi::DT_VCENTER | gdi::DT_SINGLELINE | gdi::DT_NOPREFIX | gdi::DT_END_ELLIPSIS;
@@ -175,6 +178,9 @@ impl Painter<'_> {
     }
 
     pub fn width(&self, hdc: gdi::HDC, text: &str, font: gdi::HFONT) -> i32 {
+        if text.is_empty() {
+            return 0;
+        }
         let text: Vec<u16> = text.encode_utf16().collect();
         let mut size = Default::default();
         unsafe {
@@ -379,6 +385,10 @@ impl Painter<'_> {
             theme.text_muted
         };
         fill_rect(hdc, &rect, theme.surface);
+        if Self::state(item).1 {
+            let (ring, behind) = (theme.focus_ring, theme.surface);
+            round_box(hdc, rect, self.px(RADIUS), self.px(2), behind, ring, behind);
+        }
         let font = if active {
             self.fonts.bold
         } else {
@@ -475,17 +485,6 @@ impl Painter<'_> {
                 );
             }
         }
-        if Self::state(item).1 {
-            let ring = theme.focus_ring;
-            let rect = inset(rect, self.px(1));
-            unsafe {
-                let brush = gdi::CreateSolidBrush(colorref(ring));
-                for by in 0..self.px(2) {
-                    gdi::FrameRect(hdc, &inset(rect, by), brush);
-                }
-                gdi::DeleteObject(brush);
-            }
-        }
     }
 
     /// The highlighted box of a list row; returns the colour behind the words.
@@ -574,7 +573,23 @@ impl Painter<'_> {
             right: end - wide - self.px(6),
             ..rect
         };
-        self.text(hdc, name, words, font, theme.text, LEFT);
+        let Some((person, company)) = name.split_once('@') else {
+            return self.text(hdc, name, words, font, theme.text, LEFT);
+        };
+        let middle = (rect.top + rect.bottom) / 2;
+        let above = RECT {
+            top: middle - self.px(19),
+            bottom: middle + self.px(1),
+            ..words
+        };
+        let below = RECT {
+            top: middle,
+            bottom: middle + self.px(17),
+            ..words
+        };
+        self.text(hdc, person, above, font, theme.text, LEFT);
+        let small = self.fonts.small;
+        self.text(hdc, company, below, small, theme.text_muted, LEFT);
     }
 
     pub fn letter(&self, item: &controls::DRAWITEMSTRUCT, row: &Row) {
