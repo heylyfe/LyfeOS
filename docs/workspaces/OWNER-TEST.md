@@ -27,3 +27,10 @@ Run on the Ryzen PC with all monitors connected. Nothing here needs admin. Run c
 18. **Smart zones:** `ws snap my.toml right`, then click a browser window within 3 s: it lands in the widest zone to its right. Repeat with Windows Terminal (expect the narrow, tall zone) and at the right edge of the last screen (expect no move).
 19. **Preview:** `ws preview my.toml` prints about 5 frames ending on the real zones. Nothing moves.
 20. Paste the outputs of 17-19 into the PR.
+
+## Window and Setup
+21. Build the pack with `scripts/build-pack.ps1`, install only Workspaces through Setup, and confirm that no administrator prompt or background process is needed. Remove it later and confirm that your TOML files and unrelated apps are left alone.
+22. Choose **New setup**, name it **Coding**, arrange two apps, then choose **Save current windows**. Create **Study** too. Both names appear as cards; the Workspaces window itself is not captured.
+23. Click **Coding** once: its rules apply and the Results area lists each outcome. Choose **Undo** and check the previous frames and minimised/maximised states return. Arrow through the cards without applying, then press Enter on **Study** to apply it.
+24. Rename and edit a setup, save invalid TOML to see a clear unchanged-file error, and delete a setup after its confirmation. Try an elevated or fullscreen app to check its skipped/failed message.
+25. Repeat the card, editor and Undo checks with Narrator, keyboard only, high contrast, reduced motion, and 100% and 200% DPI. Record anything clipped or unannounced in the PR.

@@ -1,6 +1,6 @@
 # Workspaces (P2): design
 
-FancyZones-inspired multi-monitor window layouts. Code: `apps/workspaces` (`workspaces-core` library crate).
+FancyZones-inspired multi-monitor window layouts. Code: `apps/workspaces` (`workspaces-core` library crate), with the normal-user window in `apps/workspaces/app`.
 
 ## Scope (v1)
 - Layouts: grid (1-16 x 1-16) and custom zones, as fractions of a monitor's work area, with a gap in logical pixels.
@@ -10,11 +10,17 @@ FancyZones-inspired multi-monitor window layouts. Code: `apps/workspaces` (`work
 - Verified results: every moved window is re-read and reported as placed, elsewhere, refused, closed, skipped or failed.
 - Monitor topology changes: a missing monitor maps to the closest connected one; when it returns, the next apply restores.
 
+## Window
+
+`workspaces-app` stores one TOML file per setup in `%LOCALAPPDATA%\LyfeOS\Workspaces`. Setup cards apply on one click or Enter; arrow keys only select. The same window creates, renames, edits and deletes setups, captures the current windows into the selected setup (excluding the Workspaces window itself), and undoes an apply through the core `History`. A scrollable results view reports every placed, skipped or failed window. Files are validated as a set and replaced atomically. The window uses `design_tokens::ui` and `IconKind::Workspaces`, needs no administrator rights, and adds no hotkeys, auto-apply, hooks or background work. Setup installs it as the `workspaces` component through `scripts/build-pack.ps1`.
+
+[OFFSCREEN preview, not a Windows runtime capture](window-preview.svg).
+
 ## Non-goals (v1)
 - Drag-to-snap, Shift-drag overlays, low-level mouse or keyboard hooks, DLL injection, WinEvent hooks into other processes.
 - Automatic placement when a window opens (needs an always-on window hook; candidate for an opt-in later, see RESEARCH.md).
 - Launching apps that are not running (Terminal or Setup adapters, through `Project`).
-- Layout editor UI (the TOML format is the contract a later UI writes).
+- Visual drag-and-drop layout editing (the window edits the existing TOML contract as text).
 - **Future decision, not built:** separate desktops (Windows virtual desktops) and isolated graphical sessions. These are different ideas from layouts (ROADMAP.md) and need their own design; the Sandbox design covers isolation.
 
 ## Data model

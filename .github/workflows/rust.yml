@@ -152,6 +152,7 @@ jobs:
               {"name": "Network diagnostics", "path": "apps/network"},
               {"name": "Sandbox core", "path": "apps/sandbox"},
               {"name": "Workspaces", "path": "apps/workspaces"},
+              {"name": "Workspaces window", "path": "apps/workspaces/app"},
               {"name": "Desktop Agent", "path": "apps/desktop-agent"},
               {"name": "Echo gate (vendored)", "path": "third_party/echo-gate"},
               {"name": "Cross-crate smoke test", "path": "tests/cross-crate-smoke"},
