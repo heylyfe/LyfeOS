@@ -12,7 +12,9 @@ use windows_sys::Win32::Graphics::Gdi::{
     PAINTSTRUCT, SRCCOPY,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows_sys::Win32::UI::HiDpi::{
+    AdjustWindowRectExForDpi, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, PostMessageW, RegisterClassExW,
     SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOW,
@@ -79,7 +81,7 @@ impl PinGroup {
             })?;
         self.host = host;
         ACTIVE_PINS.store(self, Ordering::SeqCst);
-        let hwnd = create_pin_window(bounds)?;
+        let hwnd = create_pin_window(bounds, dpi_x.max(96))?;
         self.windows.retain(|window| !window.hwnd.is_null());
         self.windows.push(PinWindow { hwnd, frame });
         unsafe {
@@ -166,7 +168,7 @@ unsafe extern "system" fn pin_wndproc(
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
 }
 
-fn create_pin_window(bounds: Rect) -> std::io::Result<HWND> {
+fn create_pin_window(bounds: Rect, dpi: u32) -> std::io::Result<HWND> {
     unsafe {
         let instance = GetModuleHandleW(null());
         let class = wide("LyfeOS.Screenshot.Pin");
@@ -181,6 +183,14 @@ fn create_pin_window(bounds: Rect) -> std::io::Result<HWND> {
         };
         RegisterClassExW(&window_class);
         let title = wide("Screenshot — Pinned capture");
+        // Room for the title bar and edges, so the picture fills the inside without bars.
+        let mut outer = RECT {
+            left: 0,
+            top: 0,
+            right: bounds.width() as i32,
+            bottom: bounds.height() as i32,
+        };
+        AdjustWindowRectExForDpi(&mut outer, WS_OVERLAPPEDWINDOW, 0, WS_EX_TOPMOST, dpi);
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST,
             class.as_ptr(),
@@ -188,8 +198,8 @@ fn create_pin_window(bounds: Rect) -> std::io::Result<HWND> {
             WS_OVERLAPPEDWINDOW,
             bounds.left,
             bounds.top,
-            bounds.width() as i32,
-            bounds.height() as i32,
+            outer.right - outer.left,
+            outer.bottom - outer.top,
             null_mut(),
             null_mut(),
             instance,
