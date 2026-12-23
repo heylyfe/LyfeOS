@@ -10,7 +10,7 @@ The host is off unless `run --enabled` is explicitly supplied. `mic-test` is als
 
 - Push-to-talk unless one or more `--wake-ref WAV` files are supplied.
 - Global push-to-talk hotkey `Ctrl+Alt+J` from `jarvis.host.push_to_talk_hotkey`; Enter remains a console fallback. Wake-word mode and `mic-test` do not register a global hotkey.
-- TinyASR `finished_recording`, 2 threads, beam 4; eSpeak NG one-shot synthesis.
+- TinyASR `finished_recording`, 2 threads, beam 4, in one worker (`--serve`) that keeps its model loaded and rests while a game or full-screen app is in front; eSpeak NG one-shot synthesis.
 - Note vault: `%USERPROFILE%\Documents\LyfeOS Notes`, or the explicit `--vault-root DIR`; lookup is lazy and read-only.
 - ASR/TTS process timeout: 30 seconds. One fresh-process retry after an ASR/TTS crash or disconnect; no retry after timeout or cancellation.
 - Resource Engine poll: 1 second. Windows presence poll: 200 ms.
@@ -75,7 +75,7 @@ cargo test --locked -- --test-threads=1
 cargo run --locked --bin jarvis-host
 ```
 
-Expected on Windows: **33 passed** = 1 hotkey-gate unit test + 6 app-command + 5 CLI + 7 Desktop Agent voice/host + 1 Desktop Agent risky-line + 6 host/resource/Core + 4 hotkey/config + 3 note-command tests. `tests/supervision.rs` reports zero tests there because its three scripted-process fixtures are Unix-only. The Linux run has **37 passed**: the same 33 plus those 3 fixtures and the Linux-only no-registration test. The no-argument command prints `jarvis-host is off by default; no audio or workers were started.` and exits without opening audio, registering a hotkey, or starting workers.
+Expected on Windows: **44 passed**: 2 unit, 7 app-command, 5 CLI, 8 Desktop Agent voice, 1 risky-line, 8 hands-on, 6 host, 4 hotkey and 3 note-command tests. The Linux run has **46 passed**: the same plus 1 Unix-only worker test and 1 Linux-only no-registration test. The no-argument command prints `jarvis-host is off by default; no audio or workers were started.` and exits without opening audio, registering a hotkey, or starting workers.
 
 On Windows, also run:
 

@@ -5,7 +5,9 @@
 //! speaks Echo's Rust client protocol; every planner line still goes through
 //! Echo's streaming parser and safety gate before it can reach that client.
 
+pub mod apps;
 pub mod control;
+pub mod engine;
 pub mod indicator;
 pub mod instant;
 pub mod planner;
@@ -17,8 +19,9 @@ pub mod speed;
 pub mod uia;
 pub mod vision;
 
+pub use engine::Engine;
 pub use instant::SpeedPlanner;
-pub use planner::{LlamaServerPlanner, MistralPlanner, PlannerConfig, PlannerKind};
+pub use planner::{BigModel, LlamaServerPlanner, MistralPlanner, PlannerConfig, PlannerKind};
 pub use settings::EchoSettings;
 pub use speed::{HistoryEntry, LocalState, Macro, MacroStep};
 
@@ -146,6 +149,9 @@ pub trait Planner: Send {
     ) -> Result<Option<PlanDirective>, String> {
         Ok(None)
     }
+
+    /// The task is over; free what was only needed for it.
+    fn finished(&mut self) {}
 
     fn plan_stream(
         &mut self,

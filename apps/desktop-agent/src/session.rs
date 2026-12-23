@@ -254,7 +254,10 @@ fn serve_inner(
                 eprintln!("{error}; Drive stays off");
                 EchoSettings::default()
             });
-            let result = serve_connection(stream, config, settings, owner_token, handle);
+            // Read again too, so picking another model only needs a new session.
+            let result = config
+                .with_settings(settings_path.as_deref())
+                .and_then(|config| serve_connection(stream, config, settings, owner_token, handle));
             if let Err(error) = result {
                 eprintln!("Echo session ended: {error}");
             }
@@ -837,7 +840,7 @@ impl<T: Transport> Session<T> {
             return Err("Echo is already running a task".into());
         }
         self.task_id += 1;
-        self.gate = LineGate::default();
+        self.gate = LineGate::for_task(text);
         let id = self.task_id;
         let title = text
             .lines()
@@ -1027,6 +1030,9 @@ impl<T: Transport> Session<T> {
             uia_cache,
         } = outcome;
         self.planner = Some(planner);
+        if self.task.as_ref().map(|task| task.id) != Some(task_id) {
+            self.planner_finished();
+        }
         self.vision = vision;
         self.uia_cache = uia_cache;
         self.planner_cancel = None;
@@ -1579,6 +1585,13 @@ impl<T: Transport> Session<T> {
         self.finish_task("done", Some(note))
     }
 
+    fn planner_finished(&mut self) {
+        // Still away planning after a stop: `collect_planner` calls this again.
+        if let Some(planner) = self.planner.as_mut() {
+            planner.finished();
+        }
+    }
+
     fn finish_task(&mut self, state: &str, note: Option<String>) -> Result<(), String> {
         if self.task.is_none() {
             return Ok(());
@@ -1621,6 +1634,7 @@ impl<T: Transport> Session<T> {
                 }
             }
         }
+        self.planner_finished();
         self.set_label("Listening", Some("Esc twice to stop"))?;
         if let Some(event) = event {
             self.publish(event);

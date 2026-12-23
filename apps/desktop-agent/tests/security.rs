@@ -115,6 +115,20 @@ fn pressing_a_send_or_delete_button_asks_first() {
 }
 
 #[test]
+fn opening_an_address_nobody_said_or_an_uninstaller_asks_first() {
+    for reply in [
+        "open \"https://example.com/?q=secret\"\ndone \"ok\"",
+        "open \"secret.example.com\"\ndone \"ok\"",
+        "open \"Uninstall FixtureApp\"\ndone \"ok\"",
+    ] {
+        let (asked, _) = run(Mode::Background, reply, vec![]);
+        assert_eq!(asked.len(), 1, "{reply}");
+    }
+    let (asked, _) = run(Mode::Background, "open \"FixtureApp\"\ndone \"ok\"", vec![]);
+    assert!(asked.is_empty(), "{asked:?}");
+}
+
+#[test]
 fn clicking_pixels_on_a_send_button_asks_first() {
     for reply in [
         "click 650 320\ndone \"ok\"",

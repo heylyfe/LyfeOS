@@ -18,4 +18,4 @@ pub use hotkey::WindowsHotkey;
 pub use hotkey::{platform_hotkey, HotkeyBackend, NoopHotkey};
 pub use notes::{NoteReading, NoteVault, MAX_NOTE_CHARS};
 pub use resource::{ActivityPoll, FixedActivity, ResourceEngineActivity};
-pub use supervision::{RestartingAsrProvider, RestartingTtsProvider};
+pub use supervision::RestartingTtsProvider;

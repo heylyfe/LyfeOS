@@ -73,9 +73,45 @@ const NAMES: &[(&str, &str, &str, Unit)] = &[
         Unit::None,
     ),
     (
+        "echo.big_engine",
+        "Echo: program for the bigger model, for long requests",
+        "agent ai model llm engine llama unsloth strata radiance",
+        Unit::None,
+    ),
+    (
+        "echo.big_model",
+        "Echo: name of the bigger model",
+        "agent ai model llm loyal",
+        Unit::None,
+    ),
+    (
+        "echo.big_url",
+        "Echo: address of the bigger model, if not the usual one",
+        "agent ai model llm engine url port",
+        Unit::None,
+    ),
+    (
         "echo.drive_enabled",
         "Echo: may use mouse and keyboard, after asking each time",
         "agent drive control ai",
+        Unit::None,
+    ),
+    (
+        "echo.engine",
+        "Echo: program that runs the quick model",
+        "agent ai model llm engine llama unsloth strata radiance",
+        Unit::None,
+    ),
+    (
+        "echo.engine_url",
+        "Echo: address of the quick model, if not the usual one",
+        "agent ai model llm engine url port",
+        Unit::None,
+    ),
+    (
+        "echo.model",
+        "Echo: name of the quick model",
+        "agent ai model llm lfm",
         Unit::None,
     ),
     (
@@ -94,6 +130,12 @@ const NAMES: &[(&str, &str, &str, Unit)] = &[
         "echo.voice_drive",
         "Echo: do what I say, asking only before risky steps",
         "agent voice drive control ai skydive jarvis",
+        Unit::None,
+    ),
+    (
+        "echo.words",
+        "Echo: names and words I often say",
+        "agent ai voice misheard vocabulary",
         Unit::None,
     ),
     (

@@ -103,7 +103,9 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            let config = match PlannerConfig::load(config_path.as_deref()) {
+            let config = match PlannerConfig::load(config_path.as_deref())
+                .and_then(|config| config.with_settings(settings_path.as_deref()))
+            {
                 Ok(config) => config,
                 Err(error) => {
                     eprintln!("{error}");

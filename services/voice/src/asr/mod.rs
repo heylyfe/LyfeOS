@@ -7,8 +7,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 mod process;
+mod served;
 
 pub use process::ProcessAsrProvider;
+pub use served::{ServedAsrProvider, ServedReply, ServedRequest};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AsrCapabilities {

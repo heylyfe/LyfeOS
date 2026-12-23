@@ -179,6 +179,8 @@ fn is_return(command: &freefall_gate::Command) -> bool {
 /// One task's memory of what already ran.
 pub(crate) struct LineGate {
     rules: Rules,
+    /// What the person asked for, to tell their links from invented ones.
+    task: String,
     typed: String,
     focus: Focus,
     pointer: Option<(i64, i64)>,
@@ -189,6 +191,7 @@ impl Default for LineGate {
     fn default() -> Self {
         Self {
             rules: Rules::new(Platform::Windows),
+            task: String::new(),
             typed: String::new(),
             focus: Focus::Unknown,
             pointer: None,
@@ -198,6 +201,13 @@ impl Default for LineGate {
 }
 
 impl LineGate {
+    pub(crate) fn for_task(task: &str) -> Self {
+        Self {
+            task: words(task),
+            ..Self::default()
+        }
+    }
+
     /// "confirm" or "deny" with the reason, or None to leave the line alone.
     pub(crate) fn check(&self, command: &Command, table: Option<&ElementTable>) -> Option<Verdict> {
         let gate = crate::gate_command(command);
@@ -236,6 +246,15 @@ impl LineGate {
                 if let Some(reason) = risky_element(element) {
                     return Some(reason);
                 }
+            }
+        }
+        if command.verb == "open" {
+            if risky(input) {
+                return Some(format!("opens {input:?}"));
+            }
+            // A link can carry what is on screen to a website.
+            if input.contains([':', '/', '\\', '.']) && !self.task.contains(&words(input)) {
+                return Some("opens an address you did not say".into());
             }
         }
         if let Some(point) = self.pressed_point(command) {

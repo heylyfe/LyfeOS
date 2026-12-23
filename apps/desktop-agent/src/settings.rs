@@ -1,6 +1,7 @@
 use settings::{
-    PerUserConfigBackend, SettingValue, SettingsBackend, ECHO_DRIVE_ENABLED, ECHO_SHOW_PILL,
-    ECHO_VOICE_DRIVE,
+    PerUserConfigBackend, SettingValue, SettingsBackend, ECHO_BIG_ENGINE, ECHO_BIG_MODEL,
+    ECHO_BIG_URL, ECHO_DRIVE_ENABLED, ECHO_ENGINE, ECHO_ENGINE_FROM_FILE, ECHO_ENGINE_URL,
+    ECHO_MODEL, ECHO_SHOW_PILL, ECHO_VOICE_DRIVE, ECHO_WORDS,
 };
 use std::path::Path;
 
@@ -14,11 +15,7 @@ pub struct EchoSettings {
 
 impl EchoSettings {
     pub fn load(path: Option<&Path>) -> Result<Self, String> {
-        let path = match path {
-            Some(path) => path.to_path_buf(),
-            None => PerUserConfigBackend::default_path().map_err(|error| error.to_string())?,
-        };
-        let mut backend = PerUserConfigBackend::new(path);
+        let mut backend = backend(path)?;
         let drive_enabled = flag(&mut backend, ECHO_DRIVE_ENABLED, false)?;
         Ok(Self {
             drive_enabled,
@@ -29,11 +26,60 @@ impl EchoSettings {
     }
 }
 
-fn flag(backend: &mut PerUserConfigBackend, key: &str, default: bool) -> Result<bool, String> {
-    match backend
+/// The engine and models picked in Settings. None keeps the config file's.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ModelSettings {
+    pub engine: Option<String>,
+    pub url: String,
+    pub model: String,
+    pub big_engine: Option<String>,
+    pub big_url: String,
+    pub big_model: String,
+    pub words: Vec<String>,
+}
+
+impl ModelSettings {
+    pub fn load(path: Option<&Path>) -> Result<Self, String> {
+        let mut backend = backend(path)?;
+        let words = match read(&mut backend, ECHO_WORDS)? {
+            None => Vec::new(),
+            Some(SettingValue::StringList(words)) => words,
+            Some(other) => return Err(format!("{ECHO_WORDS} must be a list, got {other}")),
+        };
+        let mut text = |key: &str| match read(&mut backend, key)? {
+            None => Ok(String::new()),
+            Some(SettingValue::String(value)) => Ok(value),
+            Some(other) => Err(format!("{key} must be text, got {other}")),
+        };
+        let picked =
+            |engine: String| Some(engine).filter(|e| !e.is_empty() && e != ECHO_ENGINE_FROM_FILE);
+        Ok(Self {
+            engine: picked(text(ECHO_ENGINE)?),
+            url: text(ECHO_ENGINE_URL)?,
+            model: text(ECHO_MODEL)?,
+            big_engine: picked(text(ECHO_BIG_ENGINE)?),
+            big_url: text(ECHO_BIG_URL)?,
+            big_model: text(ECHO_BIG_MODEL)?,
+            words,
+        })
+    }
+}
+
+fn backend(path: Option<&Path>) -> Result<PerUserConfigBackend, String> {
+    Ok(PerUserConfigBackend::new(match path {
+        Some(path) => path.to_path_buf(),
+        None => PerUserConfigBackend::default_path().map_err(|error| error.to_string())?,
+    }))
+}
+
+fn read(backend: &mut PerUserConfigBackend, key: &str) -> Result<Option<SettingValue>, String> {
+    backend
         .read(key)
-        .map_err(|error| format!("could not read Echo Settings: {error}"))?
-    {
+        .map_err(|error| format!("could not read Echo Settings: {error}"))
+}
+
+fn flag(backend: &mut PerUserConfigBackend, key: &str, default: bool) -> Result<bool, String> {
+    match read(backend, key)? {
         None => Ok(default),
         Some(SettingValue::Bool(value)) => Ok(value),
         Some(other) => Err(format!("{key} must be a boolean, got {other}")),

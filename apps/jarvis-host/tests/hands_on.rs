@@ -4,7 +4,7 @@
 
 use desktop_agent::control::{self, ControlClient};
 use desktop_agent::session::{Session, SessionHandle};
-use desktop_agent::{Brain, EchoSettings, LinesPlanner, Planner};
+use desktop_agent::{Brain, EchoSettings, LinesPlanner, LocalState, Planner};
 use freefall_client_core::fakes::{self, FakeConfirmer, FakeHandles};
 use freefall_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
 use freefall_client_core::protocol::Mode;
@@ -43,12 +43,16 @@ struct Pc {
     agent: ControlClient,
     _endpoint: control::Endpoint,
     _dir: tempfile::TempDir,
+    _history: tempfile::TempDir,
 }
 
 impl Pc {
     fn new(plan: &'static str, settings: EchoSettings) -> Self {
         let (client_transport, brain_transport) = mem_pair();
-        let handle = SessionHandle::new();
+        let history = tempfile::tempdir().unwrap();
+        let local = LocalState::with_root(history.path().to_path_buf())
+            .with_apps(|| vec!["FixtureApp".into()]);
+        let handle = SessionHandle::with_local_state(local);
         let session = handle.clone();
         std::thread::spawn(move || {
             Session::with_handle(
@@ -108,6 +112,7 @@ impl Pc {
             agent,
             _endpoint: endpoint,
             _dir: dir,
+            _history: history,
         }
     }
 
@@ -213,4 +218,53 @@ fn it_stays_off_without_the_setting_and_for_anything_not_spoken() {
     assert!(pc.agent.run_task("open a new tab").is_err());
     let _ = pc.client.pump(Duration::from_millis(50)).unwrap();
     assert_eq!(pc.posted(), 0);
+}
+
+#[test]
+fn a_misheard_name_and_app_still_open_the_app_without_the_model() {
+    // The model would press a key; opening an app presses none.
+    for said in [
+        "Eko, open fixture up.",
+        "open FixtureApp",
+        "ouvre fixtureapp",
+    ] {
+        let mut pc = Pc::new("press ctrl+t", ON);
+        assert!(pc.say(said).starts_with("On it: "), "{said}");
+        // The fake client refuses to open apps, so the note shows what it was asked.
+        let task = pc.finish();
+        assert!(
+            task.notes
+                .iter()
+                .any(|note| note.contains("open \"FixtureApp\"")),
+            "{task:?}"
+        );
+        assert_eq!(pc.posted(), 0, "{said}");
+    }
+}
+
+#[test]
+fn a_known_command_works_without_saying_echo_but_only_hands_on() {
+    let mut pc = Pc::new("press alt+f4", ON);
+    assert_eq!(pc.say("Copy that."), "On it: Copy that.");
+    assert_eq!(pc.finish().outcome.as_deref(), Some("completed"));
+    assert!(pc.posted() > 0);
+
+    let mut adapter = HostCoreAdapter::new().unwrap();
+    adapter
+        .attach_desktop_agent(Arc::new(pc.agent.clone()))
+        .unwrap();
+    pc.adapter = adapter;
+    assert!(!pc.say("Copy that.").starts_with("On it"));
+}
+
+#[test]
+fn the_screen_watcher_warms_up_once_and_frees_memory_while_a_game_is_in_front() {
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&calls);
+    let mut adapter = HostCoreAdapter::new().unwrap();
+    adapter.on_screen_free(move |free| seen.lock().unwrap().push(free));
+    for free in [true, true, false, false, true] {
+        adapter.set_screen_free(free).unwrap();
+    }
+    assert_eq!(*calls.lock().unwrap(), [true, false, false, true]);
 }

@@ -5,10 +5,10 @@ use jarvis_host::ResourceEngineActivity;
 use jarvis_host::{
     load_host_settings, platform_hotkey, run_host, ActivityPoll, FakeAudioInput, FixedActivity,
     HostControl, HostCoreAdapter, HostRenderer, HotkeyBackend, NoopHotkey, NoteVault,
-    RestartingAsrProvider, RestartingTtsProvider, VoiceAppTable, VoiceHost,
+    RestartingTtsProvider, VoiceAppTable, VoiceHost,
 };
 use jarvis_pill::{PillConfig, PillFrame};
-use lyfe_voice::asr::{MockAsrProvider, ProcessAsrProvider};
+use lyfe_voice::asr::{MockAsrProvider, ServedAsrProvider};
 use lyfe_voice::contract::Language;
 #[cfg(feature = "native-audio")]
 use lyfe_voice::cpal_io::{CpalAudioInput, CpalAudioOutput};
@@ -19,7 +19,7 @@ use lyfe_voice::tts::{MockTtsProvider, ProcessTtsProvider};
 use lyfe_voice::wake_word::{
     DisabledWakeWord, TemplateWakeWord, TemplateWakeWordConfig, WakeWordDetector,
 };
-use lyfe_voice::{AsrProvider, TtsProvider};
+use lyfe_voice::TtsProvider;
 #[cfg(windows)]
 use notifications_core::windows::WindowsPresence;
 use notifications_core::PolicyState;
@@ -240,7 +240,7 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
         &tinyasr_model,
         &tinyasr_vad,
         options.tinyasr_french_model.as_deref(),
-    )?;
+    );
     let tts = make_tts(&espeak_worker)?;
     let wake_word = make_wake_word(&options.wake_refs)?;
     let apps = VoiceAppTable::load_system()?;
@@ -250,6 +250,14 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
     };
     let mut core = HostCoreAdapter::with_native_apps_and_notes(apps, notes)
         .map_err(|error| error.to_string())?;
+    let speech = Arc::clone(&asr);
+    core.on_screen_free(move |free| {
+        if !free {
+            speech.rest();
+        } else if let Err(error) = speech.warm_up() {
+            eprintln!("jarvis-host: {error}");
+        }
+    });
     let agent = ControlClient::from_env()?;
     // A wake word can be set off by a video, so only a held key gets hands-on.
     if echo.voice_drive && options.wake_refs.is_empty() {
@@ -334,7 +342,7 @@ fn make_asr(
     model: &Path,
     vad: &Path,
     french_model: Option<&Path>,
-) -> Result<Arc<dyn AsrProvider>, String> {
+) -> Arc<ServedAsrProvider> {
     let mut args = vec![
         "--model".to_string(),
         model.to_string_lossy().into_owned(),
@@ -346,11 +354,7 @@ fn make_asr(
         "4".to_string(),
         "--decode-mode".to_string(),
         "finished_recording".to_string(),
-        "--one-shot".to_string(),
-        "--input".to_string(),
-        "{audio}".to_string(),
-        "--language".to_string(),
-        "{language}".to_string(),
+        "--serve".to_string(),
     ];
     if let Some(model) = french_model {
         args.extend([
@@ -358,9 +362,12 @@ fn make_asr(
             model.to_string_lossy().into_owned(),
         ]);
     }
-    let provider = ProcessAsrProvider::new("tinyasr-worker", worker, args, WORKER_TIMEOUT)
-        .map_err(|error| error.to_string())?;
-    Ok(Arc::new(RestartingAsrProvider::new(provider)))
+    Arc::new(ServedAsrProvider::new(
+        "tinyasr-worker",
+        worker,
+        args,
+        WORKER_TIMEOUT,
+    ))
 }
 
 fn make_tts(worker: &Path) -> Result<Arc<dyn TtsProvider>, String> {

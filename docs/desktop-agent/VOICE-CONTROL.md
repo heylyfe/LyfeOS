@@ -31,6 +31,45 @@ The risky-word list is exact words in two languages. A dangerous button with an 
 7. Start a longer task and move the mouse. Expected: it stops. Repeat with Esc twice and with the talk key.
 8. Turn "Echo: do what I say" off again, then restart both programs.
 
+## What makes it quick
+
+1. **Common commands skip the LLM.** About 45 in English and French, in `apps/desktop-agent/src/instant.rs`: tabs, windows, back, refresh, scroll, copy, paste, undo, volume, media keys and so on. Also "open (any installed app)", "switch to ..." and "click ...". App names come from the Start menu. "Open" also takes known folders and websites. An uninstaller, or an address you did not say yourself, asks first.
+2. **The speech model stays loaded** between sentences (the TinyASR worker's new `--serve` mode, so rebuild that worker together with the host). It is unloaded while a game or full-screen app is in front.
+3. **The LLM can only write Echo commands** (llama.cpp only, `apps/desktop-agent/src/echo.gbnf`). Checked with real llama.cpp and a tiny random model: 691 lines out of 691 were valid commands. Valid does not mean the right command.
+4. **Misheard words** are matched to your apps and to the names on screen, when only one name is close. "Eko" and "écho" count as "Echo". Put names you often say in the setting "Echo: names and words I often say"; the LLM gets them as a hint.
+
+With hands-on control on, the known commands also work without saying "Echo" first.
+
+## Choose the model and the engine
+
+Settings has two slots. A change counts from the next Echo session.
+
+- **Quick model**, for short requests: "Echo: program that runs the quick model", plus its name and address. "From file" keeps what the config file says.
+- **Bigger model**, off by default, for long requests: 14 words or more, or a shorter one with several steps ("... then ...", "... puis ..."). If it does not answer, the quick model takes over.
+
+Everything stays on this PC: only `127.0.0.1` addresses are accepted. LyfeOS starts no engine and downloads no model. Keys come from environment variables only.
+
+| Engine | Usual port | Key variable | Unloads the bigger model after the task | On the target PC |
+|---|---|---|---|---|
+| [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT, checked with Core's pinned `80d05b1`) | 8080 | `LLAMA_API_KEY` | yes, in router mode | Vulkan build, untested |
+| [Unsloth](https://unsloth.ai/docs/basics/api) | 8888 | `UNSLOTH_STUDIO_AUTH_TOKEN` | no, it documents no way | untested; its setup is not touched |
+| [Strata by Niko1221](https://github.com/Niko1221/Strata) (MIT) | 8080 | `STRATA_API_KEY` | no; run `strata launch --stop` | lists the RX 9060; untested by us |
+| [strata by mehbul](https://github.com/mehbul/strata) (Apache-2.0, another project with the same name) | 8080 | `STRATA_API_KEY` | yes | Windows 11 with ROCm; untested by us |
+| [Radiance](https://github.com/AndrzejukPawel/radiance) (Apache-2.0, docs for 2.12.1) | 8000 | `RADIANCE_API_KEY` | no; it has its own idle timer | **Linux only** |
+| Other, with an OpenAI-style address | none | `ECHO_ENGINE_KEY` | no | |
+
+Checked 2026-12-23 on each project's own pages. None is bundled or copied. Only llama.cpp gets the command limit, and starts acting while the model is still writing.
+
+**Both models with one llama.cpp**, loaded by name when needed:
+
+```powershell
+llama-server.exe --models-dir "D:\LyfeOS\models" --models-max 2 --host 127.0.0.1 --port 8080
+```
+
+Set both engines to llama.cpp and give each model's name as the server lists it. The bigger model is unloaded when the task ends, also when a game stops the task. The quick model stays loaded; stop the server to free it.
+
+**Loyal 6GB** ([page](https://loyal.ai/6gb), Apache-2.0, 6.16 GB file) is the bigger model Marie wants. It needs its own patched llama.cpp, and its card covers NVIDIA and CPU only. Nobody we found has run it on a Radeon. If its server starts on the PC, pick llama.cpp as the bigger engine and enter its address. If not, Strata is the first thing to try, because it lists this card.
+
 ## Compared with Skydive
 
 Checked 2026-12-23.
@@ -48,8 +87,8 @@ Checked 2026-12-23.
 What is known about our speed:
 
 - From finished transcript to first key press, for a planner that answers instantly: 41 ms median, 21 to 50 ms over 30 runs, Linux container with pretend input. This is only our own plumbing.
-- On top come speech recognition, which runs after you let go and starts a fresh process each time, and the model. LFM 3 1.7B took about 1.9 s for a turn on a Linux container's CPU ([SPEED-RESEARCH.md](../jarvis/SPEED-RESEARCH.md)). The Radeon has not been tried.
-- Fixed phrases such as "new tab" and "switch to ..." skip the model.
+- On top come speech recognition, which runs after you let go (its model now stays loaded, see below), and the model. LFM 3 1.7B took about 1.9 s for a turn on a Linux container's CPU ([SPEED-RESEARCH.md](../jarvis/SPEED-RESEARCH.md)). The Radeon has not been tried.
+- Common commands skip the model, see the next section.
 
 So expect short pauses between steps, and more mistakes on long tasks than Skydive. A 1.7B text model is much smaller than what Skydive uses. No local model we found claims to match it; coming close needs a cloud model that receives the screen and the microphone live. That is off the table unless Marie chooses it.
 
@@ -72,5 +111,4 @@ Worth trying next: [Deixis 0.8B](https://lmstudio.ai/mertkayaai/deixis-0.8b) (Ap
 
 - Talking while it works to correct it ("no, the other one"). Talking stops the task for now.
 - Listening without a key, and answering a question by voice.
-- Keeping the speech model loaded between sentences.
 - One button that starts all the parts.

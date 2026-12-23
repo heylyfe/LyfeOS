@@ -18,6 +18,8 @@ use lyfe_voice::CancellationToken;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+type ScreenWatcher = Box<dyn Fn(bool) + Send + Sync>;
+
 pub struct HostCoreAdapter {
     core: Mutex<JarvisCore>,
     apps: VoiceAppTable,
@@ -25,6 +27,7 @@ pub struct HostCoreAdapter {
     desktop: Option<DesktopContext>,
     /// False while a game, a full-screen app or the lock screen is in front.
     screen_free: AtomicBool,
+    screen_watcher: Option<ScreenWatcher>,
     cancel: CancelToken,
     next_request_id: AtomicU64,
 }
@@ -118,6 +121,7 @@ impl HostCoreAdapter {
             notes,
             desktop: None,
             screen_free: AtomicBool::new(false),
+            screen_watcher: None,
             cancel: CancelToken::new(),
             next_request_id: AtomicU64::new(1),
         }
@@ -133,10 +137,19 @@ impl HostCoreAdapter {
         self.attach(port, true)
     }
 
+    /// Called with true when the screen becomes free, and with false again and
+    /// again while a game is in front, to give memory back to it.
+    pub fn on_screen_free(&mut self, watcher: impl Fn(bool) + Send + Sync + 'static) {
+        self.screen_watcher = Some(Box::new(watcher));
+    }
+
     /// Tell the adapter if something Echo must not act on is in front.
     /// A hands-on task that is running then stops.
     pub fn set_screen_free(&self, free: bool) -> VoiceResult<()> {
-        self.screen_free.store(free, Ordering::Release);
+        let was_free = self.screen_free.swap(free, Ordering::AcqRel);
+        if let Some(watcher) = self.screen_watcher.as_ref().filter(|_| !free || !was_free) {
+            watcher(free);
+        }
         if !free && self.hands_on() {
             self.cancel_desktop_task()?;
         }
@@ -147,6 +160,24 @@ impl HostCoreAdapter {
         self.desktop
             .as_ref()
             .is_some_and(|desktop| desktop.hands_on)
+    }
+
+    /// Puts right a misheard "Echo", and with hands-on control adds it to a
+    /// known command, so "scroll down" is enough.
+    fn echo_request(&self, text: &str) -> String {
+        if self.desktop.is_none() {
+            return text.to_string();
+        }
+        if let Some(request) = after_echo(text) {
+            return format!("Echo, {request}");
+        }
+        if self.hands_on()
+            && self.apps.resolve(text).is_none()
+            && desktop_agent::instant::is_command(text)
+        {
+            return format!("Echo, {}", text.trim());
+        }
+        text.to_string()
     }
 
     fn attach(&mut self, port: Arc<dyn DesktopAgentPort>, hands_on: bool) -> VoiceResult<()> {
@@ -365,7 +396,7 @@ impl CoreAdapter for HostCoreAdapter {
             self.apps
                 .resolve(&transcription.text)
                 .map(|app| app.core_command())
-                .unwrap_or_else(|| transcription.text.clone())
+                .unwrap_or_else(|| self.echo_request(&transcription.text))
         } else {
             transcription.text.clone()
         };
@@ -462,6 +493,19 @@ fn is_desktop_cancel(text: &str) -> bool {
             .as_str(),
         "cancel" | "stop" | "stop echo" | ":stop" | "arrête" | "arrete" | "annule"
     )
+}
+
+/// What follows "Echo", also when speech recognition wrote it another way.
+fn after_echo(text: &str) -> Option<&str> {
+    let (name, request) = text.trim().split_once([' ', ','])?;
+    let name = name.trim_end_matches(['.', '!']).to_lowercase();
+    let request = request.trim_start_matches([' ', ',']);
+    (!request.is_empty()
+        && matches!(
+            name.as_str(),
+            "echo" | "écho" | "eko" | "ekko" | "ecko" | "ecco" | "eco" | "éco" | "echos" | "hecho"
+        ))
+    .then_some(request)
 }
 
 #[derive(Clone, Copy)]

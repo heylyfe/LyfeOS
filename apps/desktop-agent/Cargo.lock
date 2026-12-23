@@ -165,6 +165,7 @@ dependencies = [
  "settings",
  "tungstenite",
  "ureq",
+ "windows 0.101.0",
 ]
 
 [[package]]
