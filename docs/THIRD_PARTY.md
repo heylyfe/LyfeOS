@@ -268,7 +268,7 @@ Open-Meteo's server is AGPL-3.0. We only ask it questions over the internet; non
 
 Our own window and code; nothing forked. `png` was already in use by the shared logos, and photos are read by Windows' own decoder (WIC). The photos are **not in Git**: Marie keeps them in `D:\LyfeOS\pictures`, and `scripts/build-pack.ps1` puts them in the pack.
 
-Six photos are under the [Unsplash License](https://unsplash.com/license), checked 2026-12-23: free to use, change and share, also commercially, without asking. Credit is not required, but the window names each photographer. Not allowed: selling a photo unchanged, or collecting them to build a service like Unsplash. We cropped them to 16:9.
+Seven photos are under the [Unsplash License](https://unsplash.com/license), checked 2026-12-23: free to use, change and share, also commercially, without asking. Credit is not required, but the window names each photographer. Not allowed: selling a photo unchanged, or collecting them to build a service like Unsplash. We cropped them to 16:9.
 
 | Our name | Photo | Photographer |
 |---|---|---|
@@ -278,8 +278,9 @@ Six photos are under the [Unsplash License](https://unsplash.com/license), check
 | Kyoto at night | https://unsplash.com/photos/KyDRCMZlsUo | Julien (@domsson) |
 | Fuji over the town | https://unsplash.com/photos/Y0A9rXbn4x0 | Fabio Montello |
 | Mountains in the mist | https://unsplash.com/photos/H4hfkUue_KM | Sebastian Herrmann |
+| Pagoda over Kyoto | https://unsplash.com/photos/4Q-Rbu8Ipcg | Nathalie Lays |
 
-Four pictures came from Marie, enlarged with Higgsfield: Blossom in the mist, Castle and blossoms, Ink bamboo and Fuji valley. **Their source and licence are unknown**, so keep them for personal use and leave them out of any pack that goes to other people. Fuji valley carries Gemini's mark.
+Three pictures came from Marie, enlarged with Higgsfield: Blossom in the mist, Castle and blossoms, and Ink bamboo. **Their source and licence are unknown**, so keep them for personal use and leave them out of any pack that goes to other people.
 
 The full package list is in [apps/backgrounds/SBOM.md](../apps/backgrounds/SBOM.md).
 
