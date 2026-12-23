@@ -14,5 +14,6 @@
 10. In Task Manager, note Mail's memory after ten minutes.
 11. Choose an account, press **Change icon** and pick a photo from your phone. Expect it upright on the stamp. Press it again and choose **Use the letter**.
 12. Choose an account and press **Remove account**. Expect its Credential Manager entry to be gone and your mail untouched on the phone.
+13. Open **New senders** and press **Hold new senders**. Send yourself a letter from an address that never wrote to you. Expect it there and not in the inbox, while a letter from someone you know goes to the inbox. Open it and press **Keep out**. Expect it to be gone here, still there on your phone, and still found by search. Open it from the search and press **Let in**. Expect it in the inbox.
 
 To undo everything: remove each account in Mail, then delete the app passwords on the Google, Yahoo or Apple page.

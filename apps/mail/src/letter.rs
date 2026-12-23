@@ -107,6 +107,7 @@ pub fn row(account: &str, id: String, head: &[u8], when: i64, unread: bool) -> M
             account: account.into(),
             id,
             from: "(no sender)".into(),
+            address: String::new(),
             subject: "(no subject)".into(),
             snippet: String::new(),
             when,
@@ -130,6 +131,7 @@ pub fn row(account: &str, id: String, head: &[u8], when: i64, unread: bool) -> M
         } else {
             name
         },
+        address: html::one_line(address).to_lowercase(),
         subject: subject(message),
         snippet: snippet.chars().take(200).collect(),
         when,
