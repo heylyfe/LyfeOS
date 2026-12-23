@@ -264,6 +264,10 @@ impl Planner for TwoModels {
             .plan_stream_with_context(task, context, cancel, on_chunk)
     }
 
+    fn may_start_early(&self, task: &str) -> bool {
+        !needs_big_model(task) && self.small.may_start_early(task)
+    }
+
     fn finished(&mut self) {
         if std::mem::take(&mut self.big_ran) {
             self.big.finished();

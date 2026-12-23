@@ -32,6 +32,10 @@ const ON: EchoSettings = EchoSettings {
 struct Says(&'static str);
 
 impl Planner for Says {
+    fn may_start_early(&self, _task: &str) -> bool {
+        true
+    }
+
     fn plan(&mut self, _task: &str) -> Result<String, String> {
         Ok(self.0.into())
     }
@@ -300,4 +304,20 @@ fn talking_while_it_works_waits_and_what_you_say_decides() {
     let id = state(&pc).id;
     assert_eq!(pc.say("open FixtureApp"), "On it: open FixtureApp");
     assert_ne!(state(&pc).id, id);
+}
+
+#[test]
+fn a_pause_only_prepares_a_task_for_echo() {
+    let mut pc = Pc::new("press ctrl+t\ndone \"ok\"", ON);
+    assert!(pc.adapter.wants_drafts());
+    let words = "Echo, find the blue one";
+    let draft = Transcription::new(1, words.into(), Language::English, "test".into());
+    pc.adapter.draft(&draft);
+    for _ in 0..20 {
+        pc.client.pump(Duration::from_millis(15)).unwrap();
+    }
+    assert_eq!(pc.posted(), 0);
+    pc.say(words);
+    pc.finish();
+    assert!(pc.posted() > 0);
 }

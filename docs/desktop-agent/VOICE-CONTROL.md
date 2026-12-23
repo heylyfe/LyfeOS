@@ -34,7 +34,8 @@ The risky-word list is exact words in two languages. A dangerous button with an 
 6. Say "Echo, close this window". Expected: a question on screen. Let it run out: nothing closes.
 7. Start a longer task and move the mouse right after you let go of the key, before anything happens on screen. Expected: it stops, and the pill asks "Want me to continue?". Press Continue: it goes on. Do it again without pressing: the question leaves after 20 seconds, and nothing more happens. Then select a file on the desktop and say "Echo, press delete". Expected: a question. Let it run out: the file stays. Start the longer task again and move the mouse while it acts. Repeat with Esc twice, and by holding the talk key and saying "stop".
 8. Try the three new ones in the section below: change a task, "undo that", and Background mode. Take a screenshot while the pill shows: the pill is not in it.
-9. Turn "Echo: do what I say" off again, then restart both programs.
+9. Say "Echo, click" and the name of a button, and keep the key down. Expected: it clicks about half a second after your last word. Then say "Echo, open Notepad", wait a moment and add "and type hello" before you let go: a pause longer than half a second ends the request, a shorter one does not.
+10. Turn "Echo: do what I say" off again, then restart both programs.
 
 ## Change it, take it back, keep your mouse
 
@@ -69,10 +70,16 @@ codex mcp add lyfeos-echo -- "C:\path\to\desktop-agent.exe" mcp
 4. **Misheard words** are matched to your apps and to the names on screen, when only one name is close. "Eko" and "écho" count as "Echo". Put names you often say in the setting "Echo: names and words I often say"; the LLM gets them as a hint.
 5. **Echo keeps one conversation for each task** and tells the model only what is new on screen. See the next section.
 6. **The quick model gets short instructions** (`apps/desktop-agent/src/small.rs`). In a first try with the real LFM 3 1.7B (Q4_K_M, Linux CPU), Echo's long instructions got 1 of 20 practice steps right. With short ones, worked examples, one command at a time and clicks limited to names on screen, it got 33 of 40. We made the 40 steps ourselves, with made-up lists of buttons, and wrote the instructions while looking at the first 20 (18 right); the other 20 gave 15. The quick model therefore works by name only; clicks at a point and drawing need the bigger model.
+7. **It starts at each pause, before you let go of the key.** 0.12 s after your last word, what you said so far becomes text, and Echo already makes the plan for it. Nothing runs yet. When you let go, or stay quiet for 0.55 s, and nothing was added and the screen is the same, the plan is used at once. If you said more, it is thrown away and made again.
+   - **What it saves:** the time between your last word and the end of the request, so at most about 0.4 s when you stay quiet and less when you let go at once. This is worked out from the code, not measured on the target PC.
+   - **What it costs:** some extra work for the speech model at pauses. If you talk on just then, your request can wait for that one short reading to end.
+   - Only for the local quick model. It never guesses with a cloud model, which costs money, with the bigger model, or with a picture model set up.
 
 With hands-on control on, the known commands also work without saying "Echo" first.
 
-**What TerpPilot does** (read 2026-12-23; its speeds are its own, measured on one PC). Echo already has four of its tricks: short commands matched to names on screen without a model, names instead of pictures, each step running while the next is written, and a short step format. It also starts early: it reads the window and plans while you still speak, on one conversation kept ready. That is the best thing to take next: warm the model and read the screen when the talk key goes down. Not built yet.
+**What TerpPilot does** (read 2026-12-23; its speeds are its own, measured on one PC). Echo already has four of its tricks: short commands matched to names on screen without a model, names instead of pictures, each step running while the next is written, and a short step format. It also starts early, while you still speak. Echo now does that at each pause, see 7 above.
+
+**Tried and dropped:** letting the model read the screen when the talk key goes down, before it knows the task. With the real LFM 3 1.7B on a Linux CPU and 100 buttons on screen, the wait after the request fell from 5.8 s to 1.0 s. But it chose the right next step in 59 of 70 made-up cases, against 65 when it reads the task first. Four other wordings were no better. Worth another try with a stronger model, or if the Radeon turns out slow with full screens.
 
 ## The live loop
 
@@ -211,6 +218,5 @@ Worth trying next: [Deixis 0.8B](https://lmstudio.ai/mertkayaai/deixis-0.8b) (Ap
 
 ## Not built yet
 
-- Reading the screen and warming the model while you still speak (see What TerpPilot does).
 - Listening without a key, and answering a question by voice.
 - One button that starts all the parts.

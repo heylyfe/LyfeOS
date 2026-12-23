@@ -160,6 +160,12 @@ pub trait Planner: Send {
         Ok(None)
     }
 
+    /// True if a plan may be made before the person finished talking. Not where
+    /// a guess costs money, leaves this PC, or loads a big model.
+    fn may_start_early(&self, _task: &str) -> bool {
+        false
+    }
+
     /// The task is over; free what was only needed for it.
     fn finished(&mut self) {}
 
@@ -469,14 +475,15 @@ impl Brain {
                 self.tasks.push(task);
                 Ok(d)
             }
-            // Both only from the talk key, like a spoken task.
-            "hold" | "change" => {
+            // Only from the talk key, like a spoken task.
+            "hold" | "change" | "prepare" => {
                 if s("origin") != Some("voice") {
                     return Err("only the person can do this, by voice".into());
                 }
                 let session = self.session.clone().ok_or("no Echo session")?;
                 match s("op") {
                     Some("hold") => session.hold(),
+                    Some("prepare") => session.prepare(s("text").unwrap_or("")),
                     _ => session.change(s("text").unwrap_or("")),
                 }
             }

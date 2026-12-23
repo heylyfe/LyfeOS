@@ -106,6 +106,8 @@ impl PipelineConfig {
 }
 
 enum WorkerCommand {
+    /// What was said up to a pause, while the person may still talk.
+    Draft(AudioSegment),
     Segment(AudioSegment),
 }
 
@@ -120,6 +122,8 @@ pub struct VoicePipeline {
     metrics: PipelineMetrics,
     cancel: CancellationToken,
     push_to_talk: AtomicBool,
+    /// The end of the newest draft; older ones are not worth reading.
+    newest_draft: Arc<AtomicU64>,
     next_text_segment_id: AtomicU64,
 }
 
@@ -155,6 +159,7 @@ impl VoicePipeline {
             metrics,
             cancel: CancellationToken::new(),
             push_to_talk: AtomicBool::new(false),
+            newest_draft: Arc::default(),
             next_text_segment_id: AtomicU64::new(1_000_000_000),
         })
     }
@@ -369,6 +374,13 @@ impl VoicePipeline {
         }
         let events = vad.push(&mono.samples);
         self.handle_vad_events(events, sender);
+        if self.core.wants_drafts() {
+            if let Some(draft) = vad.draft() {
+                self.newest_draft.store(draft.end_sample, Ordering::Release);
+                // Without room there is real work waiting.
+                let _ = sender.try_send(WorkerCommand::Draft(draft));
+            }
+        }
         Ok(())
     }
 
@@ -413,16 +425,37 @@ impl VoicePipeline {
         let metrics = self.metrics.clone();
         let cancel = self.cancel.clone();
         let language = self.config.language;
+        let newest_draft = Arc::clone(&self.newest_draft);
         thread::Builder::new()
             .name("voice-processing".to_string())
             .spawn(move || {
+                let mut drafted: Option<(u64, Transcription)> = None;
                 while let Ok(command) = receiver.recv() {
                     if cancel.is_cancelled() {
                         metrics.cancelled();
                         continue;
                     }
                     match command {
+                        WorkerCommand::Draft(segment) => {
+                            if newest_draft.load(Ordering::Acquire) != segment.end_sample {
+                                continue;
+                            }
+                            // An error comes again, and is told, with the whole segment.
+                            drafted = asr
+                                .transcribe(&segment, language, &cancel, &mut |_| {})
+                                .ok()
+                                .map(|said| (segment.end_sample, said));
+                            if let Some((_, said)) = &drafted {
+                                core.draft(said);
+                            }
+                        }
                         WorkerCommand::Segment(segment) => {
+                            let said = drafted
+                                .take()
+                                .filter(|(end, said)| {
+                                    *end == segment.end_sample && said.segment_id == segment.id
+                                })
+                                .map(|(_, said)| said);
                             process_segment(
                                 asr.as_ref(),
                                 core.as_ref(),
@@ -430,6 +463,7 @@ impl VoicePipeline {
                                 &events,
                                 &metrics,
                                 segment,
+                                said,
                                 language,
                                 &cancel,
                             );
@@ -468,6 +502,7 @@ fn process_segment(
     events: &mpsc::Sender<VoiceEvent>,
     metrics: &PipelineMetrics,
     segment: AudioSegment,
+    drafted: Option<Transcription>,
     language: Language,
     cancel: &CancellationToken,
 ) {
@@ -481,7 +516,10 @@ fn process_segment(
         };
         send_input(events, event);
     };
-    let result = asr.transcribe(&segment, language, cancel, &mut on_partial);
+    let result = match drafted {
+        Some(said) => Ok(said),
+        None => asr.transcribe(&segment, language, cancel, &mut on_partial),
+    };
     metrics.transcription(started.elapsed());
     match result {
         Ok(transcription) => {
@@ -866,6 +904,113 @@ mod tests {
             })
             .collect();
         assert_eq!(push_to_talk, [true, false]);
+    }
+
+    /// Counts how often it reads, and what the core heard at pauses.
+    struct Counts {
+        inner: MockAsrProvider,
+        reads: AtomicU64,
+        drafts: AtomicU64,
+        next: MockCoreAdapter,
+    }
+
+    impl AsrProvider for Counts {
+        fn name(&self) -> &str {
+            "counts"
+        }
+
+        fn capabilities(&self) -> crate::asr::AsrCapabilities {
+            self.inner.capabilities()
+        }
+
+        fn supported_languages(&self) -> Vec<Language> {
+            self.inner.supported_languages()
+        }
+
+        fn transcribe(
+            &self,
+            segment: &AudioSegment,
+            language: Language,
+            cancel: &CancellationToken,
+            on_partial: &mut dyn FnMut(Transcription),
+        ) -> VoiceResult<Transcription> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            self.inner.transcribe(segment, language, cancel, on_partial)
+        }
+    }
+
+    impl CoreAdapter for Counts {
+        fn name(&self) -> &str {
+            "counts"
+        }
+
+        fn handle_event(
+            &self,
+            event: &VoiceInputEvent,
+            cancel: &CancellationToken,
+        ) -> VoiceResult<crate::core::CoreDirective> {
+            self.next.handle_event(event, cancel)
+        }
+
+        fn wants_drafts(&self) -> bool {
+            true
+        }
+
+        fn draft(&self, _said: &Transcription) {
+            self.drafts.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn a_pause_is_read_early_and_not_again_when_nothing_follows() {
+        let speech = |ms: usize| vec![0.4; ms * 16];
+        let quiet = |ms: usize| vec![0.0; ms * 16];
+        for (after, reads, drafts) in [(None, 1, 1), (Some(speech(90)), 2, 1)] {
+            let mut script = vec![(true, speech(300))];
+            // The pause comes in small pieces, as from a microphone.
+            script.extend((0..8).map(|_| (true, quiet(30))));
+            script.extend(after.map(|more| (true, more)));
+            script.push((false, quiet(30)));
+            let input = Arc::new(ScriptedPushToTalkInput {
+                pipeline: Mutex::new(Weak::new()),
+                script,
+            });
+            let counts = Arc::new(Counts {
+                inner: MockAsrProvider::new("test", Language::English),
+                reads: AtomicU64::new(0),
+                drafts: AtomicU64::new(0),
+                next: MockCoreAdapter::new(),
+            });
+            let (events, receiver) = mpsc::channel();
+            let config = PipelineConfig {
+                segment_queue_capacity: 8,
+                ..PipelineConfig::default()
+            };
+            let pipeline = Arc::new(
+                VoicePipeline::new(
+                    config,
+                    input.clone(),
+                    counts.clone(),
+                    counts.clone(),
+                    Arc::new(MockTtsProvider::default()),
+                    Arc::new(MockAudioOutput::default()),
+                    Box::new(DisabledWakeWord),
+                    events,
+                )
+                .unwrap(),
+            );
+            *input.pipeline.lock().unwrap() = Arc::downgrade(&pipeline);
+            pipeline.run().unwrap();
+            assert_eq!(counts.reads.load(Ordering::SeqCst), reads);
+            assert_eq!(counts.drafts.load(Ordering::SeqCst), drafts);
+            let finals = receiver.try_iter().filter(|event| {
+                matches!(
+                    event,
+                    VoiceEvent::Input(VoiceInputEvent::TranscriptionFinal { .. })
+                )
+            });
+            assert_eq!(finals.count(), 1);
+        }
     }
 
     #[derive(Default)]

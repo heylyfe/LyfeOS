@@ -18,7 +18,9 @@ use jarvis_core::voice::TranscriptionResult;
 use jarvis_core::{
     CancelToken, CoreError, JarvisCore, Language as CoreLanguage, PermissionPolicy, TurnResult,
 };
-use lyfe_voice::contract::{Language, TtsRequest, VoiceInputEvent, VOICE_CONTRACT_VERSION};
+use lyfe_voice::contract::{
+    Language, Transcription, TtsRequest, VoiceInputEvent, VOICE_CONTRACT_VERSION,
+};
 use lyfe_voice::core::{CoreAdapter, CoreDirective};
 use lyfe_voice::error::{VoiceError, VoiceResult};
 use lyfe_voice::CancellationToken;
@@ -508,6 +510,23 @@ fn hands_on_task(turn: &TurnResult) -> Option<(String, String)> {
 impl CoreAdapter for HostCoreAdapter {
     fn name(&self) -> &str {
         "jarvis-core"
+    }
+
+    fn wants_drafts(&self) -> bool {
+        !self.resting()
+    }
+
+    /// A pause in the person's words: Echo may already plan what they ask so
+    /// far. `handle_event_early` decides later if it is really a task.
+    fn draft(&self, said: &Transcription) {
+        let text = self.echo_request(&said.text);
+        let (Some(desktop), Some(task)) = (&self.desktop, after_echo(&text)) else {
+            return;
+        };
+        if self.hands_on() && self.screen_free.load(Ordering::Acquire) {
+            // Without it the task only starts a little later.
+            let _ = desktop.port.prepare(task.trim());
+        }
     }
 
     fn handle_event(
