@@ -25,8 +25,12 @@ pub enum Block {
     Tiles,
     Startup,
     Pets,
-    /// Turns every advert in Windows off.
-    NoAds,
+    /// Turns every advert and all tracking in Windows off.
+    NoTracking,
+    /// What Windows sends that needs an administrator to stop.
+    Senders,
+    /// Apps that come with Windows, to remove or get back.
+    Extras,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -224,6 +228,7 @@ pub const PLACES: &[Place] = &[
         IconKind::Packages,
         &[
             card("Open when I sign in", &[Part(B::Startup)]),
+            card("Extras that came with Windows", &[Part(B::Extras)]),
             card(
                 "In Windows Settings",
                 &[Links(&[
@@ -363,19 +368,24 @@ pub const PLACES: &[Place] = &[
         "Privacy",
         IconKind::Privacy,
         &[
-            card("Adverts in Windows", &[Part(B::NoAds), All("windows.ads.")]),
+            card("Tracking", &[Part(B::NoTracking)]),
             card(
-                "What others see",
+                "What Windows sends or remembers",
                 &[
+                    Part(B::Senders),
                     All("windows.privacy."),
-                    Links(&[
-                        "privacy-webcam",
-                        "privacy-microphone",
-                        "privacy-location",
-                        "privacy-feedback",
-                        "windowsdefender",
-                    ]),
+                    Links(&["privacy-feedback"]),
                 ],
+            ),
+            card("Adverts in Windows", &[All("windows.ads.")]),
+            card(
+                "What apps may use",
+                &[Links(&[
+                    "privacy-webcam",
+                    "privacy-microphone",
+                    "privacy-location",
+                    "windowsdefender",
+                ])],
             ),
         ],
     ),
@@ -450,10 +460,58 @@ pub fn place_of(key: &str) -> Option<usize> {
     (1..PLACES.len()).find(|index| has(&PLACES[*index]))
 }
 
+/// What the search box should find although it is no setting: a name, other
+/// words, and the place it is on.
+const SPOTS: &[(&str, &str, &str)] = &[
+    (
+        "Turn all tracking off",
+        "telemetry tracking privacy usage data diagnostics bing web search télémétrie",
+        "Privacy",
+    ),
+    (
+        "Remove extras that came with Windows",
+        "uninstall bloat copilot widgets news teams outlook office clipchamp solitaire",
+        "Apps",
+    ),
+];
+
+/// Those that have every word of `query`, with the number of their place.
+pub fn spots(query: &str) -> Vec<(&'static str, usize)> {
+    let query = query.to_lowercase();
+    let mut words = query.split_whitespace().peekable();
+    if words.peek().is_none() {
+        return Vec::new();
+    }
+    let words: Vec<&str> = words.collect();
+    SPOTS
+        .iter()
+        .filter(|(name, more, _)| {
+            let all = format!("{} {more}", name.to_lowercase());
+            words.iter().all(|word| all.contains(word))
+        })
+        .filter_map(|(name, _, place)| {
+            let index = PLACES.iter().position(|known| known.name == *place)?;
+            Some((*name, index))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::PAGES;
+
+    #[test]
+    fn the_search_box_finds_tracking_and_copilot() {
+        let found = |query: &str| {
+            let spots = spots(query).into_iter();
+            spots.map(|(_, at)| PLACES[at].name).collect::<Vec<_>>()
+        };
+        assert_eq!(found("Telemetry"), ["Privacy"]);
+        assert_eq!(found("copilot"), ["Apps"]);
+        assert_eq!(found(""), [""; 0]);
+        assert_eq!(found("zzz"), [""; 0]);
+    }
 
     #[test]
     fn every_setting_is_on_one_page_once() {

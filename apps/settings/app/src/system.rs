@@ -1,17 +1,28 @@
 //! The choices of `settings_app::prefs`, in Windows itself. Only calls that
-//! Microsoft documents and numbers under this user's own registry key.
+//! Microsoft documents and numbers under this user's own registry key. The
+//! policies of `settings_app::tracking` need an administrator, and so a second
+//! copy of this program that lives for one change.
 #![allow(unsafe_code)]
 
 use design_tokens::ui::win32::{self, tell_settings_changed, wide};
+use settings_app::extras::{Extra, EXTRAS};
 use settings_app::prefs::{Call, Where, Windows};
+use settings_app::tracking::{Root, Sender, SENDERS};
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
+use windows::Management::Deployment::PackageManager;
 use windows_sys::core::GUID;
-use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER,
+    ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SUCCESS, HWND,
+};
+use windows_sys::Win32::Storage::Packaging::Appx as appx;
 use windows_sys::Win32::System::Power as power;
 use windows_sys::Win32::System::Registry as reg;
+use windows_sys::Win32::System::Services as svc;
 use windows_sys::Win32::System::SystemServices as services;
+use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
 use windows_sys::Win32::UI::Accessibility as access;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows_sys::Win32::UI::Shell as shell;
@@ -60,10 +71,14 @@ impl Windows for ThisPc {
 }
 
 fn read(folder: &str, name: &str) -> Result<Option<u32>, String> {
+    read_in(reg::HKEY_CURRENT_USER, folder, name)
+}
+
+fn read_in(root: reg::HKEY, folder: &str, name: &str) -> Result<Option<u32>, String> {
     let (mut number, mut size) = (0_u32, size_of::<u32>() as u32);
     let code = unsafe {
         reg::RegGetValueW(
-            reg::HKEY_CURRENT_USER,
+            root,
             wide(folder).as_ptr(),
             wide(name).as_ptr(),
             reg::RRF_RT_REG_DWORD,
@@ -80,9 +95,13 @@ fn read(folder: &str, name: &str) -> Result<Option<u32>, String> {
 }
 
 fn write(folder: &str, name: &str, number: u32) -> Result<(), String> {
+    write_in(reg::HKEY_CURRENT_USER, folder, name, number)
+}
+
+fn write_in(root: reg::HKEY, folder: &str, name: &str, number: u32) -> Result<(), String> {
     let code = unsafe {
         reg::RegSetKeyValueW(
-            reg::HKEY_CURRENT_USER,
+            root,
             wide(folder).as_ptr(),
             wide(name).as_ptr(),
             reg::REG_DWORD,
@@ -380,4 +399,251 @@ pub fn let_start(name: &str, on: bool) -> Result<(), String> {
         ERROR_SUCCESS => Ok(()),
         code => Err(error(code)),
     }
+}
+
+fn key_of(root: Root) -> reg::HKEY {
+    match root {
+        Root::Pc => reg::HKEY_LOCAL_MACHINE,
+        Root::Person => reg::HKEY_CURRENT_USER,
+    }
+}
+
+/// What still sends something.
+pub fn senders_on() -> Vec<&'static Sender> {
+    let read = |root, folder: &str, name: &str| read_in(key_of(root), folder, name).ok().flatten();
+    SENDERS
+        .iter()
+        .filter(|s| !s.is_off(read, can_run))
+        .collect()
+}
+
+/// Lets each send (`true`) or stops it. Windows asks first; `Ok(false)` when
+/// the person said no.
+pub fn change_senders(window: HWND, change: &[(&Sender, bool)]) -> Result<bool, String> {
+    let words: Vec<String> = change
+        .iter()
+        .map(|(sender, on)| format!("{}{}", if *on { '+' } else { '-' }, sender.id))
+        .collect();
+    let program = std::env::current_exe().map_err(|error| error.to_string())?;
+    let (verb, program) = (wide("runas"), wide(&program.to_string_lossy()));
+    let words = wide(&format!("--tracking {}", words.join(" ")));
+    let mut info = shell::SHELLEXECUTEINFOW {
+        cbSize: size_of::<shell::SHELLEXECUTEINFOW>() as u32,
+        fMask: shell::SEE_MASK_NOCLOSEPROCESS,
+        hwnd: window,
+        lpVerb: verb.as_ptr(),
+        lpFile: program.as_ptr(),
+        lpParameters: words.as_ptr(),
+        nShow: ui::SW_HIDE,
+        ..Default::default()
+    };
+    unsafe {
+        if shell::ShellExecuteExW(&mut info) == 0 {
+            return match GetLastError() {
+                ERROR_CANCELLED => Ok(false),
+                code => Err(error(code)),
+            };
+        }
+        // A few numbers and one service, so the window can wait.
+        let mut code = 1;
+        WaitForSingleObject(info.hProcess, INFINITE);
+        GetExitCodeProcess(info.hProcess, &mut code);
+        CloseHandle(info.hProcess);
+        if code != 0 {
+            return Err("Windows refused the change".into());
+        }
+    }
+    // shortcut: with another person's administrator password, their web results
+    // change instead of this person's. Worth a fix once LyfeOS has several users.
+    let on = senders_on();
+    let held = |(sender, wanted): &(&Sender, bool)| {
+        on.iter().any(|known| known.id == sender.id) == *wanted
+    };
+    if change.iter().all(held) {
+        Ok(true)
+    } else {
+        Err("Windows kept some of it as it was".into())
+    }
+}
+
+/// The administrator's part of [`change_senders`].
+pub fn apply_senders(change: &[(&Sender, bool)]) -> Result<(), String> {
+    let mut result = Ok(());
+    for (sender, on) in change {
+        for (root, folder, name, off) in sender.values {
+            let done = if *on {
+                forget(key_of(*root), folder, name)
+            } else {
+                write_in(key_of(*root), folder, name, *off)
+            };
+            result = result.and(done);
+        }
+        if let Some(service) = sender.service {
+            result = result.and(let_run(service, *on));
+        }
+    }
+    result
+}
+
+/// Without a number, Windows does what it came with.
+fn forget(root: reg::HKEY, folder: &str, name: &str) -> Result<(), String> {
+    let (folder, name) = (wide(folder), wide(name));
+    match unsafe { reg::RegDeleteKeyValueW(root, folder.as_ptr(), name.as_ptr()) } {
+        ERROR_SUCCESS | ERROR_FILE_NOT_FOUND => Ok(()),
+        code => Err(error(code)),
+    }
+}
+
+/// Whether Windows may start this service, by itself or when asked.
+fn can_run(name: &str) -> bool {
+    unsafe {
+        let manager = svc::OpenSCManagerW(null(), null(), svc::SC_MANAGER_CONNECT);
+        let service = svc::OpenServiceW(manager, wide(name).as_ptr(), svc::SERVICE_QUERY_CONFIG);
+        // The most it may answer is 8 KB, and it holds pointers.
+        let (mut answer, mut needed) = ([0_u64; 1024], 0);
+        let config: *mut svc::QUERY_SERVICE_CONFIGW = answer.as_mut_ptr().cast();
+        let size = size_of_val(&answer) as u32;
+        let known = svc::QueryServiceConfigW(service, config, size, &mut needed) != 0;
+        let runs = known && (*config).dwStartType != svc::SERVICE_DISABLED;
+        if !service.is_null() {
+            svc::CloseServiceHandle(service);
+        }
+        if !manager.is_null() {
+            svc::CloseServiceHandle(manager);
+        }
+        runs
+    }
+}
+
+/// Starts a service now and with Windows, or stops it for good.
+fn let_run(name: &str, on: bool) -> Result<(), String> {
+    unsafe {
+        let manager = svc::OpenSCManagerW(null(), null(), svc::SC_MANAGER_CONNECT);
+        check(!manager.is_null())?;
+        let rights = svc::SERVICE_CHANGE_CONFIG | svc::SERVICE_START | svc::SERVICE_STOP;
+        let service = svc::OpenServiceW(manager, wide(name).as_ptr(), rights);
+        let result = if service.is_null() {
+            match GetLastError() {
+                // Some Windows come without it.
+                ERROR_SERVICE_DOES_NOT_EXIST => Ok(()),
+                code => Err(error(code)),
+            }
+        } else {
+            let how = if on {
+                svc::SERVICE_AUTO_START
+            } else {
+                svc::SERVICE_DISABLED
+            };
+            let same = svc::SERVICE_NO_CHANGE;
+            let none = null();
+            let changed = check(
+                svc::ChangeServiceConfigW(
+                    service,
+                    same,
+                    how,
+                    same,
+                    none,
+                    none,
+                    null_mut(),
+                    none,
+                    none,
+                    none,
+                    none,
+                ) != 0,
+            );
+            // It may already be as asked. If it will not stop now, it does not
+            // come back after a restart.
+            if changed.is_ok() && on {
+                svc::StartServiceW(service, 0, null());
+            } else if changed.is_ok() {
+                let mut status = zeroed();
+                svc::ControlService(service, svc::SERVICE_CONTROL_STOP, &mut status);
+            }
+            svc::CloseServiceHandle(service);
+            changed
+        };
+        svc::CloseServiceHandle(manager);
+        result
+    }
+}
+
+/// The full names of an app's packages that this person has.
+fn packages(family: &str) -> Vec<String> {
+    let family = wide(family);
+    let (mut count, mut length) = (0, 0);
+    unsafe {
+        let code = appx::GetPackagesByPackageFamily(
+            family.as_ptr(),
+            &mut count,
+            null_mut(),
+            &mut length,
+            null_mut(),
+        );
+        if code != ERROR_INSUFFICIENT_BUFFER {
+            return Vec::new();
+        }
+        let mut names = vec![null_mut(); count as usize];
+        let mut buffer = vec![0_u16; length as usize];
+        let code = appx::GetPackagesByPackageFamily(
+            family.as_ptr(),
+            &mut count,
+            names.as_mut_ptr(),
+            &mut length,
+            buffer.as_mut_ptr(),
+        );
+        if code != ERROR_SUCCESS {
+            return Vec::new();
+        }
+        // One name after another, each with a zero at its end.
+        buffer[..length as usize]
+            .split(|unit| *unit == 0)
+            .filter(|name| !name.is_empty())
+            .map(String::from_utf16_lossy)
+            .collect()
+    }
+}
+
+pub fn has_app(family: &str) -> bool {
+    !packages(family).is_empty()
+}
+
+/// The extras on this PC that go unless someone wants them.
+pub fn extras_here() -> Vec<&'static Extra> {
+    let going = EXTRAS.iter().filter(|extra| !extra.optional);
+    going.filter(|extra| has_app(extra.family)).collect()
+}
+
+/// One that will not go does not keep the others.
+pub fn remove_apps(extras: &[&Extra]) -> Result<(), String> {
+    let kept: Vec<String> = extras
+        .iter()
+        .filter_map(|extra| {
+            let error = remove_app(extra.family).err()?;
+            Some(format!("{} stayed ({error})", extra.name))
+        })
+        .collect();
+    if kept.is_empty() {
+        Ok(())
+    } else {
+        Err(kept.join(", "))
+    }
+}
+
+/// Removes a Store app for this person only, as Windows Settings does.
+fn remove_app(family: &str) -> Result<(), String> {
+    let manager = PackageManager::new().map_err(|error| error.message())?;
+    for package in packages(family) {
+        let result = manager
+            .RemovePackageAsync(&package.into())
+            .and_then(|removing| removing.join())
+            .map_err(|error| error.message())?;
+        // Windows also answers without an error when it could not.
+        let code = result
+            .ExtendedErrorCode()
+            .map_err(|error| error.message())?;
+        if code.is_err() {
+            return Err(code.message());
+        }
+    }
+    Ok(())
 }

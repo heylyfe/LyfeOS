@@ -1,17 +1,19 @@
 //! What the Settings window shows: names, search, and values as text.
 
 mod companion;
+pub mod extras;
 pub mod menu;
 pub mod models;
 mod names;
 mod pages;
 mod places;
 pub mod prefs;
+pub mod tracking;
 
 pub use companion::{adopt, choices, pet_name};
 pub use names::{describe, Named, Unit};
 pub use pages::{Page, PAGES};
-pub use places::{place_of, Block, Card, Place, Row, PLACES};
+pub use places::{place_of, spots, Block, Card, Place, Row, PLACES};
 
 use notifications_core::settings::NotificationSettingsProvider;
 use settings::{

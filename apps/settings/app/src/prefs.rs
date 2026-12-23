@@ -1,7 +1,7 @@
 //! This user's own choices in Windows that LyfeOS can change. The list is fixed
 //! and reviewed here: nothing outside it can be read or written, nothing needs
 //! administrator rights, and Defender, Windows Update, Secure Boot and the like
-//! are never in it. Every one of them is also in Windows' own Settings app.
+//! are never in it. All but `windows.ads.installs` are also in Windows' own Settings app.
 
 use settings::{
     BackendError, BackendKind, PerUserConfigBackend, SafetyClass, SettingRule, SettingSchema,
@@ -541,6 +541,55 @@ pub const PREFS: &[Pref] = &[
         user(
             r"Software\Microsoft\Windows\CurrentVersion\Privacy",
             &["TailoredExperiencesWithDiagnosticDataEnabled"],
+        ),
+    ),
+    pref(
+        "windows.ads.installs",
+        (
+            "Apps that install themselves",
+            "Games and offers that Microsoft picks",
+        ),
+        "ads silent candy crush publicité",
+        ON,
+        user(OFFERS, &["SilentInstalledAppsEnabled"]),
+    ),
+    pref(
+        "windows.privacy.typing",
+        (
+            "Samples of what I type",
+            "Microsoft uses them to improve its suggestions",
+        ),
+        "telemetry inking tracking keyboard clavier",
+        ON,
+        user(r"Software\Microsoft\Input\TIPC", &["Enabled"]),
+    ),
+    pref(
+        "windows.privacy.dictionary",
+        (
+            "Learn my words and handwriting",
+            "Windows keeps a list for its suggestions",
+        ),
+        "telemetry inking typing personal dictionary",
+        Kind::Switch(true, [1, 0]),
+        user(
+            r"Software\Microsoft\InputPersonalization",
+            &[
+                "RestrictImplicitTextCollection",
+                "RestrictImplicitInkCollection",
+            ],
+        ),
+    ),
+    pref(
+        "windows.privacy.speech",
+        (
+            "Send my voice to Microsoft",
+            "For Windows' own dictation. LyfeOS listens on this PC",
+        ),
+        "telemetry online speech recognition microphone voix",
+        ON,
+        user(
+            r"Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy",
+            &["HasAccepted"],
         ),
     ),
     pref(

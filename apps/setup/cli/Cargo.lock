@@ -558,6 +558,7 @@ dependencies = [
  "session",
  "settings",
  "setup",
+ "setup-launcher",
  "tempfile",
  "windows 0.101.0",
 ]
