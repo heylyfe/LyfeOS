@@ -6,6 +6,7 @@
 
 use std::time::{Duration, Instant};
 
+use design_tokens::pets::{self, Pet};
 use notifications_core::{Notification, PolicyState, Severity, Source, SystemPresence};
 
 /// What the pill is telling the user.
@@ -66,6 +67,8 @@ pub struct PillConfig {
     /// Show over full-screen apps and games. Off by default: the roadmap
     /// rules out gaming overlays and we cannot test anti-cheat from here.
     pub show_over_fullscreen: bool,
+    /// The pixel pet at the left of the pill. `None` draws the rose dot.
+    pub pet: Option<&'static Pet>,
 }
 
 impl Default for PillConfig {
@@ -79,6 +82,7 @@ impl Default for PillConfig {
             done_hold: Duration::from_millis(900),
             error_hold: Duration::from_millis(2_500),
             show_over_fullscreen: false,
+            pet: pets::find(pets::DEFAULT),
         }
     }
 }
@@ -147,6 +151,17 @@ pub struct PillFrame {
     pub error: Option<String>,
     /// Glyph opacity, so content fades in after the outline grows.
     pub content_opacity: f32,
+    pub pet: Option<PetPose>,
+}
+
+/// The pet and what it does right now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PetPose {
+    pub pet: &'static Pet,
+    /// Which of its two pictures: `false` at rest.
+    pub moving: bool,
+    /// In the air, hopping because the answer is there.
+    pub hop: bool,
 }
 
 // Motion tokens (design-tokens.json): slow 300 ms, normal 200 ms.
@@ -154,6 +169,10 @@ const EXPAND: Duration = Duration::from_millis(300);
 const MORPH: Duration = Duration::from_millis(200);
 const COLLAPSE: Duration = Duration::from_millis(200);
 const DOT_STEP: Duration = Duration::from_millis(600);
+// The pet swaps pictures only while JARVIS works, then sits still.
+const PET_WORK: Duration = Duration::from_millis(500);
+const PET_TALK: Duration = Duration::from_millis(250);
+const PET_HOP: Duration = Duration::from_millis(180);
 // 60 Hz while the outline moves, 24 Hz for decorative updates (token cap).
 const TRANSITION_FRAME: Duration = Duration::from_micros(16_667);
 const DECORATIVE_FRAME: Duration = Duration::from_micros(41_667);
@@ -367,7 +386,37 @@ impl PillModel {
                 .then(|| self.error.clone())
                 .flatten(),
             content_opacity,
+            pet: self.config.pet.map(|pet| self.pose(pet, held)),
         })
+    }
+
+    /// How long the pet keeps each picture in this state.
+    fn pet_step(&self) -> Option<Duration> {
+        if self.config.pet.is_none() || self.config.reduced_motion {
+            return None;
+        }
+        match self.state {
+            PillState::Thinking | PillState::Acting => Some(PET_WORK),
+            PillState::Speaking => Some(PET_TALK),
+            PillState::Done => Some(PET_HOP),
+            _ => None,
+        }
+    }
+
+    fn pose(&self, pet: &'static Pet, held: Duration) -> PetPose {
+        let step = self
+            .pet_step()
+            .map_or(0, |step| held.as_millis() / step.as_millis());
+        let hop = self.state == PillState::Done && step == 1;
+        PetPose {
+            pet,
+            moving: match self.state {
+                PillState::Done => hop,
+                PillState::Error => true, // eyes closed
+                _ => step % 2 == 1,
+            },
+            hop,
+        }
     }
 
     /// When the owner should next call `tick` and redraw. `None`: wait for input.
@@ -379,6 +428,14 @@ impl PillModel {
         let mut at = |t: Instant| next = Some(next.map_or(t, |n: Instant| n.min(t)));
         if self.transitioning(now) {
             at(now + TRANSITION_FRAME);
+        }
+        if let Some(step) = self.pet_step() {
+            let steps =
+                (now.saturating_duration_since(self.entered)).as_millis() / step.as_millis();
+            // One hop is enough.
+            if self.state != PillState::Done || steps < 2 {
+                at(self.entered + step * (steps as u32 + 1));
+            }
         }
         let reduced = self.config.reduced_motion;
         let c = &self.config;

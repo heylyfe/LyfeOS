@@ -1,7 +1,9 @@
+use design_tokens::pets;
 use design_tokens::ui::win32::panel::{self, End, Event, Field, Item, Mark, Panel, Spec, View};
 use design_tokens::ui::win32::IconKind;
 use settings::{
     ApplyReport, PerUserConfigBackend, SettingRule, SettingSchema, SettingValue, SettingsError,
+    JARVIS_PILL_COMPANION,
 };
 use settings_app::{
     describe, next_value, open_store, parse, schemas, search, show, Found, Page, Store,
@@ -136,7 +138,17 @@ impl Window {
                             Ok(value) => End::Text(short(schema.key(), &value)),
                             Err(_) => End::Text("unreadable, use default".into()),
                         };
-                        items.push(item(&describe(schema.key()).name, "", value));
+                        let pet = match &value {
+                            End::Text(id) if schema.key() == JARVIS_PILL_COMPANION => {
+                                pets::find(id)
+                            }
+                            _ => None,
+                        };
+                        let mut row = item(&describe(schema.key()).name, "", value);
+                        if let Some(pet) = pet {
+                            row.badge = Some(("sky", Mark::Pet(pet)));
+                        }
+                        items.push(row);
                         self.rows.push(Row::Setting(schema.clone()));
                     }
                     Found::Page(page) => {
@@ -204,6 +216,9 @@ impl Window {
                 Err(error) => return view.say(&error),
             }
             match schema.rule() {
+                SettingRule::Choice { .. } if schema.key() == JARVIS_PILL_COMPANION => {
+                    view.say("Double-click it to meet the next one. None is the last.")
+                }
                 SettingRule::Choice { options } => view.say(&format!(
                     "One of: {}. Double-click for the next.",
                     options.join(", ")

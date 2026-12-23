@@ -25,6 +25,8 @@ pub use echo::{
     EchoConfig, EchoEvent, EchoFrame, EchoMode, EchoModel, EchoOutline, EchoState,
     OUTLINE_THICKNESS_PX,
 };
-pub use model::{ease_standard, PillConfig, PillFrame, PillInput, PillModel, PillState, Shape};
+pub use model::{
+    ease_standard, PetPose, PillConfig, PillFrame, PillInput, PillModel, PillState, Shape,
+};
 pub use paint::{paint, Canvas, Colors, EchoRenderer, PillRenderer};
 pub use voice::{apply_voice_event, input_from_voice};

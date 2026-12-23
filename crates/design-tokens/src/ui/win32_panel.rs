@@ -3,6 +3,7 @@
 
 use super::canvas::{self, button_face, Canvas, Look, CENTER, LEFT, RIGHT};
 use super::*;
+use crate::pets::Pet;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use windows_sys::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED};
@@ -51,6 +52,8 @@ pub enum Mark {
     Folder,
     Check,
     Plus,
+    /// A pixel pet, without a badge behind it.
+    Pet(&'static Pet),
     /// The app's logo, right of the title instead of on a badge.
     Logo(IconKind),
 }

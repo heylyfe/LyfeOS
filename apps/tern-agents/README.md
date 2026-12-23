@@ -23,7 +23,7 @@ one, it starts your default agent to test it with this panel. It never installs 
 **Next agent:** Ctrl+Alt+Shift+Z goes to the agent that needs you, then to one that
 finished while you looked elsewhere (green dot).
 
-**Pets:** ten to choose from in the panel's settings, or none. *New pet* draws one: 16 by
+**Pets:** eleven to choose from in the panel's settings, or none. *New pet* draws one: 16 by
 16 pixels, two pictures that it switches between. *Copy code* gives a text to send
 to someone, who pastes it under *Add a pet*. A code holds only a name and
 colours, and anything else is refused.

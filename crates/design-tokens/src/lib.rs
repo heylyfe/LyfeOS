@@ -6,6 +6,7 @@
 //! consumers can enforce accessibility invariants.
 
 mod color;
+pub mod pets;
 mod tokens;
 pub mod ui;
 

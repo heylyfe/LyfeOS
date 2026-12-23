@@ -1,9 +1,10 @@
 use crate::{EchoConfig, PillConfig};
 use ::settings::{
     ProviderError, SettingValue, SettingsBackend, ECHO_SHOW_OUTLINE, ECHO_SHOW_PILL,
-    JARVIS_PILL_ENABLED, JARVIS_PILL_REDUCED_MOTION, JARVIS_PILL_SHOW_OVER_FULLSCREEN,
-    REDUCED_MOTION_SETTING,
+    JARVIS_PILL_COMPANION, JARVIS_PILL_ENABLED, JARVIS_PILL_REDUCED_MOTION,
+    JARVIS_PILL_SHOW_OVER_FULLSCREEN, REDUCED_MOTION_SETTING,
 };
+use design_tokens::pets::{self, Pet};
 use std::collections::BTreeMap;
 
 pub fn config_from_values(
@@ -19,6 +20,7 @@ pub fn config_from_values(
         )?,
         reduced_motion: flag(values, JARVIS_PILL_REDUCED_MOTION, defaults.reduced_motion)?
             || flag(values, REDUCED_MOTION_SETTING, false)?,
+        pet: pet(values, defaults.pet)?,
         ..defaults
     })
 }
@@ -65,6 +67,7 @@ pub fn echo_config_from_backend(
 pub fn config_from_backend(backend: &mut dyn SettingsBackend) -> Result<PillConfig, ProviderError> {
     let mut values = BTreeMap::new();
     for key in [
+        JARVIS_PILL_COMPANION,
         JARVIS_PILL_ENABLED,
         JARVIS_PILL_SHOW_OVER_FULLSCREEN,
         JARVIS_PILL_REDUCED_MOTION,
@@ -78,6 +81,22 @@ pub fn config_from_backend(backend: &mut dyn SettingsBackend) -> Result<PillConf
         }
     }
     config_from_values(&values)
+}
+
+fn pet(
+    values: &BTreeMap<String, SettingValue>,
+    default: Option<&'static Pet>,
+) -> Result<Option<&'static Pet>, ProviderError> {
+    let Some(value) = values.get(JARVIS_PILL_COMPANION) else {
+        return Ok(default);
+    };
+    match value.as_str() {
+        Some(pets::NONE) => Ok(None),
+        Some(id) if pets::find(id).is_some() => Ok(pets::find(id)),
+        _ => Err(ProviderError::new(format!(
+            "{JARVIS_PILL_COMPANION} must name a pet"
+        ))),
+    }
 }
 
 fn flag(
