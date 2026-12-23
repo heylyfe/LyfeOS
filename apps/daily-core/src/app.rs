@@ -599,7 +599,7 @@ impl<B: DeliveryBackend> Daily<B> {
     }
 
     pub fn tick_clock(&mut self, now: ClockNow) -> Result<Vec<String>, DailyError> {
-        let mut next = self.clock.clone();
+        let mut next = self.saved_clock();
         let settled = next.settle(now, &self.clock_handed)?;
         let report = next.tick(now, &mut self.notifier)?;
         if !settled.is_empty() || !report.fired.is_empty() {
@@ -708,11 +708,21 @@ impl<B: DeliveryBackend> Daily<B> {
             .ok_or_else(|| DailyError(format!("unknown event UID {uid}")))
     }
 
+    /// Launcher and Clock both write this file: start from what is saved, or
+    /// one would erase the other's timers and alarms.
+    fn saved_clock(&self) -> Clock {
+        let path = self.config.clock_path();
+        match Clock::load(&path) {
+            Ok(clock) if path.exists() => clock,
+            _ => self.clock.clone(),
+        }
+    }
+
     fn update_clock<R>(
         &mut self,
         update: impl FnOnce(&mut Clock) -> Result<R, ClockError>,
     ) -> Result<R, DailyError> {
-        let mut next = self.clock.clone();
+        let mut next = self.saved_clock();
         let result = update(&mut next)?;
         next.save(&self.config.clock_path())?;
         self.clock = next;

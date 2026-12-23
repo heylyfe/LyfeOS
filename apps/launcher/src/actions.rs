@@ -12,6 +12,8 @@ pub enum Activation {
     OpenPath(PathBuf),
     OpenDaily(PathBuf),
     Results(Vec<Item>),
+    /// Text for the clipboard.
+    Copy(String),
     /// Nothing left to show. `restore` gives the focus back to the previous window.
     Done {
         restore: bool,
@@ -314,7 +316,10 @@ fn calculator_item(query: &str) -> Option<Item> {
 }
 
 fn calculator_result(expression: &str, mode: Mode, explicit: bool) -> Option<Item> {
-    match evaluate_text(expression, mode) {
+    let answer = evaluate_text(expression, mode)
+        // "3,5+2" is how half of Europe types 3.5+2.
+        .or_else(|error| evaluate_text(&expression.replace(',', "."), mode).map_err(|_| error));
+    match answer {
         Ok(answer) => Some(calculator_answer(expression, mode, answer)),
         Err(error) if explicit => Some(calculator_error(error.to_string())),
         Err(_) => {

@@ -139,10 +139,10 @@ Record the Windows build, PC hardware, Launcher commit, and the step number plus
    - Expected: no `action:` entry and no copy of the note prompt/text. The intentional note file itself is not a recent-history leak.
 4. Leave the note in place until cleanup so the exact created file can be removed safely.
 
-### C3. Clock timer and running-window guard
+### C3. Clock timer
 
 1. If Clock is installed, start it with `& $clock` and leave its window open. In Launcher enter `timer 2m launcher-owner-open-7d8702` and press Enter.
-   - Expected: an error says to close Clock and explicitly says no timer was created. Verify the unique label is absent from `%APPDATA%\LyfeOS\Daily\clock.json`. If the timer was created, stop the test and record the data-safety failure.
+   - Expected: Clock comes to the front and shows the new timer beside the ones it already had. If a timer disappears, stop the test and record the data-safety failure.
 2. Close Clock completely and confirm its window/process is gone. Do not reopen it until the next step finishes. Enter `timer 2m launcher-owner-7d8702` and press Enter.
    - Expected: Clock opens through its stable Setup launcher and shows the new timer with the same absolute deadline. The label/deadline is in Clock's clock file, not Launcher recents.
 3. If Clock instead reports an open failure after the save, expected behavior is a warning that the timer **was already created**. Do not enter the timer again. Record the exact error and open Clock manually once to verify the saved timer.
