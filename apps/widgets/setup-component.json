@@ -1,0 +1,13 @@
+{
+  "id": "widgets",
+  "name": "Widgets",
+  "depends": [],
+  "exe": "widgets/widgets.exe",
+  "features": [
+    {
+      "id": "startup",
+      "label": "Start Widgets with Windows",
+      "kind": "startup"
+    }
+  ]
+}

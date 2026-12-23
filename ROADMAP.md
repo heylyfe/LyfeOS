@@ -232,6 +232,7 @@ Signed suite updates with staged rollout and tested rollback; do not interfere w
 | Sketch | `apps/sketch` | P2 | Painting app, phase A: layers, brushes, OpenRaster files |
 | Mail | `apps/mail` | P2 | Reads and searches Gmail, Yahoo, iCloud and other IMAP inboxes together. Missing: Outlook/Hotmail sign-in, writing and replying. Never tried with a real mailbox |
 | Weather | `apps/weather` | P2 | Now, the next 24 hours and 7 days for one city, from Open-Meteo (free, no account). Nothing runs in the background. Never run on Windows |
+| Widgets | `apps/widgets` | P2 (active by owner decision) | Clock, weather, month, PC load and a cat on the desktop, behind every window; quiet during games with Session; tried in Wine, never run on Windows |
 | Browser setup | `apps/browser-setup` | P2 | Installs Brave through WinGet and sets official Brave policies, with full undo. Saving needs one administrator approval because the policies are machine-wide |
 | Echo | `apps/desktop-agent`, `docs/desktop-agent/PLAN.md` | P3 | Screen assistant ported from Echo (MIT) to Rust; acting on the screen is off by default and needs consent for each session |
 | Vault MCP | `apps/vault-mcp` | P3 | Local MCP server over the notes vault; read-only by default |

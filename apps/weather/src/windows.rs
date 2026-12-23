@@ -1,7 +1,6 @@
 #![allow(unsafe_code)]
 
 use crate::draw::{buffered, Fonts, Painter, Picture, CENTER, LEFT};
-use crate::http;
 use design_tokens::ui::win32::smooth::inset;
 use design_tokens::ui::win32::{self, fill_rect, wide, AppClass, Brushes, IconKind};
 use design_tokens::ui::{colorref, Metrics};
@@ -10,7 +9,7 @@ use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 use weather_core::{
-    clock, forecast_path, read_places, search_path, sky, Forecast, Place, Sky, CHOICES,
+    clock, forecast_path, http, read_places, search_path, sky, Forecast, Place, Sky, CHOICES,
     FORECAST_HOST, GEOCODING_HOST,
 };
 use windows_sys::Win32::Foundation::{HWND, RECT};
