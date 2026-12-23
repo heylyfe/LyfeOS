@@ -6,6 +6,7 @@ The JARVIS wake status pill: when JARVIS is woken, a small solid pill grows at t
 - `apply_voice_event`: forwards Voice contract events into the pill; `input_from_voice` exposes the mapping.
 - `settings`: builds `PillConfig` from the shared on/off, full-screen, and reduced-motion preferences.
 - `set_full_access`: red warning marker in wake states and a static marker while otherwise hidden; default off.
+- `PillConfig::pet`: the pixel pet at the left (`design_tokens::pets`), chosen in Setup or Settings; `None` draws the rose dot.
 - `paint`: software painter (premultiplied BGRA) and the `PillRenderer` seam for a future UI framework.
 - `windows::Overlay` (Windows only): topmost, click-through, never takes focus, per-monitor DPI, no admin.
 - `EchoModel` / `EchoFrame`: independent pointing, acting, waiting-for-you, done, and stopped states with `Esc Esc to stop`.
@@ -18,6 +19,7 @@ cargo test --locked
 cargo run --release --bin jarvis-pill-demo -- --frames out/      # any OS: PPM frames
 cargo run --release --bin jarvis-pill-demo                       # Windows: real overlay, 12 s
 cargo run --release --bin jarvis-pill-demo -- --reduced-motion
+cargo run --release --bin jarvis-pill-demo -- --pet frog
 cargo run --release --bin jarvis-pill-demo -- --settings /path/to/config.json
 cargo run --release --bin jarvis-pill-demo -- --frames out-full-access/ --full-access
 ```

@@ -3,7 +3,7 @@
 //!
 //!   jarvis-pill-demo                      Windows: shows the real overlay
 //!   jarvis-pill-demo --frames DIR [--scale 1.5]   any OS: writes PPM frames
-//!   add --reduced-motion, --full-access or --settings PATH to either
+//!   add --pet ID, --reduced-motion, --full-access or --settings PATH to either
 
 use std::time::{Duration, Instant};
 
@@ -130,6 +130,9 @@ fn main() {
     };
     if args.iter().any(|a| a == "--reduced-motion") {
         config.reduced_motion = true;
+    }
+    if let Some(id) = flag("--pet") {
+        config.pet = design_tokens::pets::find(&id);
     }
     config.full_access = args.iter().any(|a| a == "--full-access");
     println!(

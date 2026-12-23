@@ -82,3 +82,31 @@ fn changes_are_kept_between_openings_and_undone() {
     assert_eq!(store.get("appearance.theme").unwrap(), "system".into());
     assert_eq!(store.open_changes().count(), 0);
 }
+
+#[test]
+fn a_pasted_pet_code_joins_the_choices() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut store = open_store(&folder.path().join("config.json")).unwrap();
+    let code = format!("PET1|Dot|{0}|{0}", "4".repeat(256));
+    let chosen = |store: &mut settings_app::Store| match store.get("jarvis.pill.companion") {
+        Ok(SettingValue::String(id)) => settings_app::pet_name(&id),
+        other => panic!("{other:?}"),
+    };
+
+    settings_app::adopt(&mut store, &format!(" {code}\n")).unwrap();
+    assert_eq!(chosen(&mut store), "Dot");
+    settings_app::adopt(&mut store, "mochi").unwrap();
+    assert_eq!(chosen(&mut store), "Mochi the cat");
+    settings_app::adopt(&mut store, "dot").unwrap();
+    assert_eq!(chosen(&mut store), "Dot");
+    assert!(settings_app::adopt(&mut store, &code[..300]).is_err());
+    assert!(settings_app::adopt(&mut store, "dinosaur").is_err());
+    let mine = store.get("jarvis.pill.my_pets").unwrap();
+    assert_eq!(mine, SettingValue::StringList(vec![code]), "kept once");
+
+    // Round once: Dot, nobody, then the first pet again.
+    settings_app::next_pet(&mut store).unwrap();
+    assert_eq!(chosen(&mut store), "none");
+    settings_app::next_pet(&mut store).unwrap();
+    assert_eq!(chosen(&mut store), "Miso the sunset cat");
+}
