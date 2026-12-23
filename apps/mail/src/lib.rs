@@ -4,10 +4,13 @@
 pub mod html;
 pub mod imap;
 pub mod letter;
+pub mod outlook;
 pub mod secrets;
 pub mod senders;
+pub mod smtp;
 pub mod sort;
 pub mod worker;
+pub mod write;
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -62,7 +65,7 @@ impl Provider {
             Self::Gmail => "imap.gmail.com".into(),
             Self::Yahoo => "imap.mail.yahoo.com".into(),
             Self::ICloud => "imap.mail.me.com".into(),
-            // Not yet: Microsoft only takes its own sign-in page.
+            // It has its own way in: see `outlook`.
             Self::Outlook => String::new(),
             Self::Other => format!("imap.{}", email.rsplit('@').next().unwrap_or_default()),
         }
@@ -74,12 +77,36 @@ pub struct Account {
     pub email: String,
     pub provider: Provider,
     pub server: String,
+    /// The outgoing server, when it is not the one that can be guessed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub smtp: String,
     /// The file name of the user's own picture, next to the accounts file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
 }
 
 impl Account {
+    /// The server that takes letters to send.
+    pub fn outgoing(&self) -> String {
+        if !self.smtp.is_empty() {
+            return self.smtp.clone();
+        }
+        match self.server.strip_prefix("imap.") {
+            Some(rest) => format!("smtp.{rest}"),
+            None => self.server.clone(),
+        }
+    }
+
+    /// The most that the files of one letter may weigh, in megabytes. They
+    /// grow by a third on the way, and most companies stop at 25 MB.
+    pub fn most(&self) -> usize {
+        if self.provider == Provider::ICloud {
+            14
+        } else {
+            18
+        }
+    }
+
     /// Where the picture is. A name that leads out of the folder is ignored.
     pub fn icon_path(&self, folder: &Path) -> Option<PathBuf> {
         let name = self.icon.as_deref()?;
@@ -199,6 +226,20 @@ pub trait Mailbox: Send {
     /// The whole letter as it was sent.
     fn raw(&mut self, id: &str) -> Outcome<Vec<u8>>;
     fn set_read(&mut self, id: &str, read: bool) -> Outcome<()>;
+    /// Sends a letter. The text is about something small that went wrong after.
+    fn send(&mut self, letter: &write::Outgoing) -> Outcome<Option<String>>;
+}
+
+/// Signs in with what Windows Credential Manager keeps for this account.
+pub fn connect(
+    account: &Account,
+    secret: &str,
+    keep: impl Fn(&str) -> Result<(), String>,
+) -> Outcome<Box<dyn Mailbox>> {
+    Ok(match account.provider {
+        Provider::Outlook => Box::new(outlook::connect(&account.email, secret, keep)?),
+        _ => Box::new(imap::connect(account, secret)?),
+    })
 }
 
 /// The letter that reached the inbox first. Not the one with the oldest date:
@@ -361,6 +402,7 @@ mod tests {
                 email: "a@me.com".into(),
                 provider: Provider::ICloud,
                 server: "imap.mail.me.com".into(),
+                smtp: String::new(),
                 icon: Some("icon-1.png".into()),
             }],
         };
@@ -370,6 +412,8 @@ mod tests {
         std::fs::write(&path, old).unwrap();
         let mut account = Config::load(&path).unwrap().accounts.remove(0);
         assert_eq!(account.icon_path(&folder), None);
+        account.server = "imap.mail.me.com".into();
+        assert_eq!(account.outgoing(), "smtp.mail.me.com");
         account.icon = Some("icon-1.png".into());
         assert_eq!(account.icon_path(&folder), Some(folder.join("icon-1.png")));
         account.icon = Some("../x.png".into());

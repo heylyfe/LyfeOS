@@ -13,10 +13,12 @@ mod fake;
 mod game;
 mod geometry;
 mod layout;
+mod open;
 mod profiles;
 mod project;
 mod rescue;
 mod safety;
+mod saved;
 mod smart;
 mod snapshot;
 mod topology;
@@ -36,6 +38,10 @@ pub use fake::{FakeDesktop, FakeWindow, HeadlessDesktop};
 pub use game::{game_pause, PauseReason};
 pub use geometry::Rect;
 pub use layout::{nearest_zone, Layout, LayoutError, ZoneFrac};
+pub use open::{
+    can_start, open_items, open_setup, web_page, OpenItem, OpenStep, Opener, Opening, StepState,
+    StoredApp,
+};
 pub use profiles::{pick_workspace, TopologyWatcher};
 pub use project::{
     validate_projects, AudioPresets, DesktopAgent, FolderOpener, Integrations, Project,
@@ -43,6 +49,10 @@ pub use project::{
 };
 pub use rescue::{is_offscreen, rescue_offscreen, rescue_target, RescueReport};
 pub use safety::DenyList;
+pub use saved::{
+    capture_places, default_folder, layout_map, safe_name, setup_hotkeys, setup_names, setup_path,
+    LayoutMap,
+};
 pub use smart::{smart_zone, snap_focused, Direction, WindowKind};
 pub use snapshot::{capture, History, SavedWindow, Snapshot};
 pub use topology::{resolve, Remap, Resolved};

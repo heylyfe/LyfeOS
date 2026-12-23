@@ -2,7 +2,9 @@
 
 use crate::html::{self, Rich};
 use crate::{sort, Mail};
-use mail_parser::{Address, Message, MessageParser, MessagePart, MimeHeaders, PartType};
+use mail_parser::{
+    Address, HeaderValue, Message, MessageParser, MessagePart, MimeHeaders, PartType,
+};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -23,6 +25,11 @@ pub struct Letter {
     pub to: String,
     pub body: Rich,
     pub attachments: Vec<Attachment>,
+    /// Names and addresses: who wants the answer, and who else got it.
+    pub reply_to: Vec<(String, String)>,
+    pub others: Vec<(String, String)>,
+    /// The ids of the letters before this one, and then its own.
+    pub thread: Vec<String>,
 }
 
 fn sender<'a>(message: &'a Message) -> (&'a str, &'a str) {
@@ -46,6 +53,31 @@ fn people(address: Option<&Address>) -> String {
         names.push(format!("{more} more"));
     }
     names.join(", ")
+}
+
+fn persons(address: Option<&Address>) -> Vec<(String, String)> {
+    let all = address.into_iter().flat_map(|address| address.iter());
+    all.filter_map(|person| {
+        let name = html::one_line(person.name().unwrap_or_default());
+        Some((name, html::one_line(person.address()?)))
+    })
+    .collect()
+}
+
+fn thread(message: &Message) -> Vec<String> {
+    let mut ids: Vec<&str> = match message.references() {
+        HeaderValue::Text(id) => vec![id],
+        HeaderValue::TextList(ids) => ids.iter().map(|id| id.as_ref()).collect(),
+        _ => Vec::new(),
+    };
+    ids.extend(message.message_id());
+    // The first one and the newest are enough to keep a long talk together.
+    if ids.len() > 20 {
+        ids.drain(1..ids.len() - 19);
+    }
+    let safe =
+        |id: &&str| !id.contains(|c: char| c.is_whitespace() || c.is_control() || "<>".contains(c));
+    ids.into_iter().filter(safe).map(str::to_owned).collect()
 }
 
 fn subject(message: &Message) -> String {
@@ -141,7 +173,7 @@ pub fn row(account: &str, id: String, head: &[u8], when: i64, unread: bool) -> M
 }
 
 /// A name that is safe to save under on Windows.
-fn file_name(name: &str) -> String {
+pub fn file_name(name: &str) -> String {
     let name = html::one_line(name);
     let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
     let name: String = name
@@ -208,6 +240,12 @@ pub fn open(raw: &[u8]) -> Letter {
         to: people(message.to()),
         body: body(&message),
         attachments,
+        reply_to: persons(message.reply_to().or(message.from())),
+        others: persons(message.to())
+            .into_iter()
+            .chain(persons(message.cc()))
+            .collect(),
+        thread: thread(&message),
     }
 }
 

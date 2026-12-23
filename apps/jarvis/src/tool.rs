@@ -293,6 +293,7 @@ impl Default for PermissionPolicy {
             "screen_task",
             "start_echo",
             "play_macro",
+            "open_setup",
         ]
             .into_iter()
             .map(str::to_string)

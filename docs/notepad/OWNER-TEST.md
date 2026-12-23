@@ -408,3 +408,17 @@ above.
    **Ctrl+S**. Expected: Notepad asks before replacing the other version.
 7. With Narrator on, move by character and line. Expected: it reads the text
    and says it is an edit field.
+
+## Test 15: Board
+
+1. Open a `TODO.md` with a few `- [ ]` lines and press **Ctrl+Shift+B**.
+   Expected: the tasks are cards, also with display scaling at 150%.
+2. Drag a card to Doing, then press **Ctrl+Right**. Expected: it is in Done, and
+   the file has that change and no other one.
+3. Press **Ctrl+Z** twice. Expected: the file is as it was.
+4. Let Claude Code or another editor add a task to the file while the board is
+   open. Expected: the card appears within two seconds, and nothing is lost.
+5. Type in the note without saving, then change the file elsewhere. Expected:
+   the board says it is not up to date and changes nothing.
+6. With Narrator on, move through the cards with the arrow keys. Expected: it
+   reads each card.

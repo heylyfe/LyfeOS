@@ -261,7 +261,11 @@ fn parse_list_marker(line: &str) -> Option<(bool, &str)> {
 }
 
 fn parse_task(content: &str) -> (Option<bool>, &str) {
-    if let Some(rest) = content.strip_prefix("[ ] ") {
+    // "[/]" is a task someone is busy with, see `board`.
+    if let Some(rest) = content
+        .strip_prefix("[ ] ")
+        .or_else(|| content.strip_prefix("[/] "))
+    {
         (Some(false), rest)
     } else if let Some(rest) = content
         .strip_prefix("[x] ")

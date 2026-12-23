@@ -1,10 +1,12 @@
 //! One mailbox over IMAP, always encrypted, using the `imap` crate.
 
+use crate::write::{Outgoing, Ready};
 use crate::{
-    letter, newest_first, sort::Tab, Account, Mail, Mailbox, Outcome, Problem, Provider, PAGE,
+    letter, newest_first, smtp, sort::Tab, Account, Mail, Mailbox, Outcome, Problem, Provider, PAGE,
 };
-use imap::types::{Fetches, Flag};
+use imap::types::{Fetches, Flag, Name};
 use imap::{Error, Session};
+use imap_proto::NameAttribute;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
@@ -12,15 +14,18 @@ use std::time::Duration;
 const WAIT: Duration = Duration::from_secs(30);
 /// Enough text for a preview, without downloading whole letters.
 const PREVIEW: usize = 4096;
+/// Some companies need a moment to put a sent letter in the Sent folder.
+const COPY: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 2 });
 /// Larger letters are not downloaded.
 const LARGEST: u32 = 50 * 1024 * 1024;
 
 pub struct Imap<T: Read + Write> {
     session: Session<T>,
-    account: String,
     gmail: bool,
     /// The server can take text in any language without a pause.
     literal: bool,
+    who: Account,
+    password: String,
 }
 
 fn problem(error: Error) -> Problem {
@@ -96,7 +101,8 @@ fn sign_in<T: Read + Write>(
                     .is_ok_and(|can| can.has_str("LITERAL+") || can.has_str("LITERAL-"));
                 return Ok(Imap {
                     session,
-                    account: account.email.clone(),
+                    who: account.clone(),
+                    password: password.into(),
                     gmail: account.provider == Provider::Gmail,
                     literal,
                 });
@@ -155,7 +161,7 @@ impl<T: Read + Write> Imap<T> {
             head.extend_from_slice(one.text().unwrap_or_default());
             uids.push(uid);
             list.push(letter::row(
-                &self.account,
+                &self.who.email,
                 format!("{validity}.{uid}"),
                 &head,
                 one.internal_date().map_or(0, |date| date.timestamp()),
@@ -195,6 +201,28 @@ impl<T: Read + Write> Imap<T> {
                 mail.tab = tab.unwrap_or(Tab::Inbox);
             }
         }
+    }
+
+    /// Puts a sent letter in the Sent folder, unless the company already did.
+    fn keep_copy(&mut self, letter: &Ready) -> Outcome<()> {
+        let names = self.session.list(None, Some("*")).map_err(problem)?;
+        let sent = |name: &&Name| name.attributes().contains(&NameAttribute::Sent);
+        let usual = |name: &&Name| {
+            let last = name.name().rsplit(['/', '.']).next().unwrap_or_default();
+            ["Sent", "Sent Messages", "Sent Items", "Sent Mail"].contains(&last)
+        };
+        let folder = names.iter().find(sent).or(names.iter().find(usual));
+        let folder = folder.map(|name| name.name().to_owned());
+        let folder =
+            folder.ok_or_else(|| Problem::Failed("The mail server has no such folder".into()))?;
+        std::thread::sleep(COPY);
+        self.session.examine(&folder).map_err(problem)?;
+        let query = format!("HEADER Message-ID \"<{}>\"", letter.id);
+        if self.session.uid_search(query).map_err(problem)?.is_empty() {
+            let mut copy = self.session.append(&folder, &letter.bytes);
+            copy.flag(Flag::Seen).finish().map_err(problem)?;
+        }
+        Ok(())
     }
 
     fn one(&mut self, uid: u32, wanted: &str) -> Outcome<Fetches> {
@@ -290,6 +318,17 @@ impl<T: Read + Write + Send> Mailbox for Imap<T> {
             .map(|_| ())
             .map_err(problem)
     }
+
+    fn send(&mut self, letter: &Outgoing) -> Outcome<Option<String>> {
+        let letter = letter.ready(true)?;
+        smtp::send(&self.who, &self.password, &letter)?;
+        if self.gmail {
+            return Ok(None); // Gmail always keeps a copy.
+        }
+        let copy = self.keep_copy(&letter).err();
+        Ok(copy
+            .map(|problem| format!("Sent, but not kept in your Sent folder: {}", problem.text())))
+    }
 }
 
 #[cfg(test)]
@@ -336,6 +375,7 @@ mod tests {
             email: email.into(),
             provider,
             server: provider.server(email),
+            smtp: String::new(),
             icon: None,
         }
     }
@@ -437,6 +477,23 @@ BODY[HEADER.FIELDS (FROM SUBJECT)] {35}\nFrom: lea@ex.fr\nSubject: Hello\n\n BOD
             sent.contains("CHARSET UTF-8 TEXT {6+}\r\ndîner\r\n"),
             "{sent}"
         );
+    }
+
+    #[test]
+    fn a_sent_letter_is_kept_once() {
+        let folders = "* LIST (\\HasNoChildren) \"/\" INBOX\n\
+* LIST (\\Sent) \"/\" \"Sent Messages\"\nTAG OK\n";
+        let letter = crate::write::tests::outgoing().ready(true).unwrap();
+        for (found, copies) in [("* SEARCH\nTAG OK\n", 1), ("* SEARCH 4\nTAG OK\n", 0)] {
+            let append = "+ go\nTAG OK\n";
+            let (opened, sent) = open("a@me.com", &[IN, CAN, folders, SELECT, found, append]);
+            opened.unwrap().keep_copy(&letter).unwrap();
+            let sent = sent.lock().unwrap();
+            assert!(sent.contains("EXAMINE \"Sent Messages\""), "{sent}");
+            assert!(sent.contains(&letter.id), "{sent}");
+            let copy = "APPEND \"Sent Messages\" (\\Seen)";
+            assert_eq!(sent.matches(copy).count(), copies, "{sent}");
+        }
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Control Centre's own painting, on the shared smooth shapes.
 
 use crate::icons::{distance, Icon};
-use control_centre_core::{layout_map, THEMES};
+use control_centre_core::THEMES;
 use design_tokens::ui::win32::fill_rect;
 pub use design_tokens::ui::win32::smooth::inset;
 use design_tokens::ui::win32::smooth::{self, centered, draw_shape, mix, round_box};
@@ -12,7 +12,7 @@ use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi as gdi;
 use windows_sys::Win32::UI::Controls as controls;
 use windows_sys::Win32::UI::WindowsAndMessaging as ui;
-use workspaces_core::Workspace;
+use workspaces_core::{layout_map, Workspace};
 
 pub struct RoundButton {
     pub icon: Icon,

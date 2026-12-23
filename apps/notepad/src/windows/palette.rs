@@ -305,6 +305,10 @@ unsafe fn execute(hwnd: HWND, state: &mut UiState) {
                 error_box(hwnd, &format!("Flashcards could not open: {error}"));
             }
         }
+        Ok(PaletteOutcome::OpenBoard) => {
+            hide(hwnd, state);
+            super::show_board(hwnd, state);
+        }
         Err(error) => error_box(hwnd, &format!("Command failed: {error}")),
     }
 }

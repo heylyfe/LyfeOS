@@ -13,7 +13,7 @@ other LyfeOS apps' settings, so back it up rather than deleting it.
 framework, so **all logic lives in this headless core crate with a tested
 API**. Front-ends sit behind the `frontend::Frontend` trait: a scripting
 `HeadlessFrontend`, the CLI, and a thin Win32 shell (`src/windows.rs`,
-hand-written FFI, zero external crates) that is **compile-checked only** — it
+hand-written FFI; only the board uses the shared `windows-sys` look) that is **compile-checked only** — it
 has not run on physical Windows hardware here. Design and defaults are in
 [docs/notepad/DESIGN.md](../../docs/notepad/DESIGN.md); the owner acceptance
 steps are in [docs/notepad/OWNER-TEST.md](../../docs/notepad/OWNER-TEST.md).
@@ -104,7 +104,7 @@ rebuilds from the files; it is never the source of truth.
   data model, templates folder, attachments folder (explicit copy-in, never
   overwrites).
 - **Tasks page:** Ctrl+Shift+T lists every unticked checkbox in the vault with
-  its note and line. Type to filter; Enter or a double-click opens the note at
+  its note and line, `[/]` included. Type to filter; Enter or a double-click opens the note at
   that line. Checkboxes inside code blocks are left out, and an open note counts
   as it is on screen, saved or not. Tick the box in the note itself.
 - **Flashcards:** tag a note `#flashcards` and write lines like
@@ -116,6 +116,13 @@ rebuilds from the files; it is never the source of truth.
   `%APPDATA%\LyfeOS\Notepad\cards.json`, by question, so changing the question
   starts that card again. Idea from obsidian-spaced-repetition (MIT); no code
   from it is used.
+- **Board:** Ctrl+Shift+B shows the note in front, such as a project's
+  `TODO.md`, as cards in Todo, Doing and Done. Drag a card, or press Ctrl+Left
+  and Ctrl+Right. The note stays plain Markdown: headings such as `## Doing`
+  are the columns, and without them the box is (`[ ]`, `[/]`, `[x]`). Moving a
+  card changes only its own lines and saves the note. When another program
+  changes the file, the board follows it and never writes over it. Ctrl+Z
+  takes back the last move.
 - **Graph window:** Ctrl+G opens the default vault if needed and shows a
   deterministic circular graph using the existing graph model. Click a node
   to open that note; Escape closes the graph. Layout and hit-testing are

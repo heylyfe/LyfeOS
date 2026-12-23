@@ -145,8 +145,10 @@ pub fn plan(ws: &Workspace, desk: &dyn Desktop, deny: &DenyList) -> Result<Plan,
     let monitors = desk.monitors()?;
     let (zones, remaps) = zone_rects(ws, &monitors)?;
     let mut moves = Vec::new();
-    for w in desk.windows()? {
-        let Some(rule) = ws.rule_for(&w) else {
+    let windows = desk.windows()?;
+    let rules = ws.assign(&windows);
+    for (w, rule) in windows.into_iter().zip(rules) {
+        let Some(rule) = rule else {
             continue;
         };
         let r = &ws.rules[rule];

@@ -19,6 +19,7 @@
 //!   explicit actions; external edits produce conflict copies, never
 //!   clobbers.
 
+pub mod board;
 pub mod buffer;
 pub mod cards;
 pub mod clipboard;

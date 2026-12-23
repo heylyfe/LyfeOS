@@ -101,6 +101,26 @@ pub fn prepare(hwnd: HWND, theme: &UiTheme) {
     }
 }
 
+/// The box for a new letter: plain text only, so nothing pasted brings its own
+/// looks or pictures.
+pub fn prepare_writing(hwnd: HWND, theme: &UiTheme) {
+    const EM_SETTEXTMODE: u32 = ui::WM_USER + 89;
+    const TM_PLAINTEXT: usize = 1;
+    const SCF_ALL: usize = 4;
+    let format = format(theme, Style::default());
+    unsafe {
+        // Only an empty box takes this, so it works the first time.
+        ui::SendMessageW(hwnd, EM_SETTEXTMODE, TM_PLAINTEXT, 0);
+        ui::SendMessageW(hwnd, EM_EXLIMITTEXT, 0, LONGEST as isize);
+        let color = colorref(theme.surface_raised) as isize;
+        ui::SendMessageW(hwnd, EM_SETBKGNDCOLOR, 0, color);
+        // For the text to come, and for the letter that is there already.
+        for part in [SCF_DEFAULT, SCF_ALL] {
+            ui::SendMessageW(hwnd, EM_SETCHARFORMAT, part, &raw const format as isize);
+        }
+    }
+}
+
 impl Reader {
     pub fn show(&mut self, hwnd: HWND, theme: &UiTheme, head: &[Span], body: &Rich) {
         self.links.clear();

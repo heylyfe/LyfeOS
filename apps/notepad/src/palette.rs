@@ -36,6 +36,7 @@ pub enum CommandId {
     FullTextSearch,
     Tasks,
     Cards,
+    Board,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -149,6 +150,12 @@ pub const COMMAND_DEFINITIONS: &[CommandDefinition] = &[
         category: CommandCategory::Vault,
         keywords: "vault cards learn study practice words repeat",
     },
+    CommandDefinition {
+        id: CommandId::Board,
+        title: "Show this note as a board",
+        category: CommandCategory::Editor,
+        keywords: "board tasks todo doing done cards kanban ctrl shift b",
+    },
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -195,6 +202,7 @@ pub enum PaletteOutcome {
     OpenSettings,
     OpenGraph,
     OpenCards,
+    OpenBoard,
 }
 
 pub struct CommandPalette {
@@ -444,6 +452,7 @@ impl CommandPalette {
                 self.set_mode(PaletteMode::VaultSearch);
                 Ok(PaletteOutcome::ModeChanged)
             }
+            CommandId::Board => Ok(PaletteOutcome::OpenBoard),
             CommandId::Tasks => {
                 ensure_vault(app)?;
                 self.set_mode(PaletteMode::Tasks);

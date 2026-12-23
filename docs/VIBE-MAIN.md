@@ -3,14 +3,28 @@
 `vibe/main` is `main` plus all the draft PRs and feature branches from the vibe work, combined with normal merge commits so that everything builds and tests together. Created 2026-12-20 at Marie's request.
 
 - `main` is untouched. Nothing was pushed to, merged into or changed on `main`.
-- The original PRs (#9, #13 to #135, except #76) are still open, unchanged. `vibe/main` only reads their branches.
+- The original PRs (#9, #13 to #151, except #76, #145, #146, #147 and #149) are still open, unchanged. `vibe/main` only reads their branches.
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
-## Status of every open PR (twenty-ninth pass, 2026-12-22, vibe/main at `3952b94` + docs)
+## Status of every open PR (thirtieth pass, 2026-12-23, vibe/main at `7a424d0` + docs)
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
+| #151 | Agent control panel for Tern | `f398cef` | Yes (thirtieth pass). A plugin for Tern in `apps/tern-agents`, not in the pack or Setup. Tried with Tern on Linux and a stand-in agent only. |
+| #150 | Workspaces window, agent chats, parked windows, Notepad board and the Review app | `ff27978` | Yes (thirtieth pass; fixes below). Contains and replaces #146. Tried in Wine only. |
+| #149 | Sandbox window | `1704e14` | **No.** Scrapped by Marie on 2026-12-22; #151 takes its place. |
+| #148 | Tern research for Workspaces | `b43b287` | Yes (thirtieth pass; text only) |
+| #147 | Tern integration research | `f5c0017` | **No.** Targets `main`, and #148 covers the same ground. |
+| #146 | Workspaces setup card window | `98ae83a` | Only through #150, which contains it |
+| #145 | Sandbox window, first version | `2ed5fe3` | **No.** Scrapped together with #149. |
+| #143 | ASCII pictures that loop in empty windows | `6dc642c` | Yes (merged by its own thread, no CI) |
+| #142 | Updates: a window for the LyfeOS updater | `dc33f72` | Yes (merged by its own thread, no CI) |
+| #141 | Automation: window, macro recorder and JARVIS | `9dcdc94` | Yes (merged by its own thread, no CI) |
+| #140 | Dictation: Cohere Transcribe 2 instead of TinyASR | `75badb1` | Yes (merged by its own thread, no CI) |
+| #139 | Eleven app windows in one shared look | `ef243db` | Yes (merged by its own thread, no CI) |
+| #138 | Mail: Outlook and Hotmail, writing, replying and sending | `fe71818` | Yes (thirtieth pass; one text fix below). Outlook and Hotmail stay off until Marie registers the app with Microsoft (`docs/mail/HOTMAIL-SETUP.md`). Never used with a real mailbox. |
+| #136 | Preview: sandbox files without administrator rights | `ae6aa32` | Yes (merged by its own thread, no CI) |
 | #137 | Weather: our own light window | `4f27652` | Yes (merged by its own thread, no CI). Checked with real forecasts for 8 cities against MET Norway; tried in Wine only. |
 | #144 | New app logos: one small object per app | `claude/project-thread-j82c5k` | Yes (merged by its own thread, no CI). Tried in Wine only. #137 and #142 add the same `IconKind` names: keep one and drop their drawing code in `win32.rs`. |
 | #135 | Correct the wiki against vibe/main | `bc65f99` | Yes (merged by the wiki thread; text only) |
@@ -273,6 +287,15 @@ Checked locally only, as described in [TEST-REPORT.md](TEST-REPORT.md): tests wi
 | 62 | PR #54 | `claude/project-thread-ln9gz0` | `b9e0b72` | `4465edc` | Workspaces round 2 (43 tests) |
 | 63 | PR #57 | `claude/project-thread-2ya4zf-hosts` | `0045ab6` | `73addc7` | Terminal WezTerm/Alacritty hosts and command palette (7 CTest suites) |
 | 64 | PR #58 | `claude/project-thread-i4q6vq-local-checks` | `6a20379` | `d150ab0` | `scripts/local-checks.sh`, `deny.toml`, `tests/cross-crate-smoke` (28th crate in CRATES), `docs/TEST-REPORT.md` |
+
+Thirtieth pass (2026-12-23, no CI): #148 (`b43b287`), #138 (`fe71818`), #151 (`f398cef`) and #150 (`ff27978`). One conflict, the app list in `scripts/build-pack.ps1` (Weather and Workspaces; both kept). Lock files refreshed for `apps/daily-core`, `apps/notes`, `apps/screenshot` and `apps/vault-mcp`, which were out of date since the merges by other threads. Direct fixes:
+
+- `apps/workspaces/app`: reopening a chat runs `cmd` in the project's folder, and `cmd` looks there first for `claude` or `codex`. A downloaded project could have put its own program under that name. `NoDefaultCurrentDirectoryInExePath` now switches that off.
+- `apps/notepad`: the board's text box took the theme of all apps instead of Notepad's own, so it was a black box in a light Notepad on a dark PC.
+- `apps/mail`: the first page no longer says that Outlook and Hotmail work while they are off.
+- `apps/tern-agents`: the README installs from `vibe/main`.
+
+Used in Wine: a setup with one app that starts and one that is gone, a "needs you" card from the hook, Review with a real changed folder (through a stand-in for Git for Windows), the Notepad board, and Mail with stand-in servers (a refused address, a sent letter, a reply). Still open: Review's four safety tests print `NOT PROVEN` where Git itself refuses the planted programs, as it does in the container. Run `CI=1 cargo test` in `apps/review` once on a normal PC.
 
 After the twenty-ninth pass (2026-12-22, no CI): #132 (Browser setup) went in from its own thread, on top of #133. One conflict, two new icons in `crates/design-tokens/src/ui/components.rs`; both kept. Local checks on `apps/browser-setup`: 4 tests, fmt, clippy, deny, audit and a linked `x86_64-pc-windows-gnu` build.
 

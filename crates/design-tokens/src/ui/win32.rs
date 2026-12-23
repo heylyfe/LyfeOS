@@ -1146,9 +1146,27 @@ pub fn page_text(
 /// Tells a one-line box that it sits on a card, whose colour shows at its corners.
 pub fn field_on_card(edit: foundation::HWND) {
     unsafe {
-        shell::SetWindowSubclass(edit, Some(field_proc), 0, 1);
+        shell::SetWindowSubclass(edit, Some(field_proc), 0, ON_CARD);
     }
 }
+
+/// For a one-line box in a window that has its own theme, not the one of all apps.
+pub fn field_in_theme(edit: foundation::HWND, theme: &UiTheme) {
+    let theme = match theme.name {
+        "light" => LIGHT,
+        "high-contrast" => HIGH_CONTRAST,
+        _ => DARK,
+    };
+    unsafe {
+        shell::SetWindowSubclass(edit, Some(field_proc), 0, theme);
+    }
+}
+
+/// What `field_proc` is told about its box; 0 is the page in the theme of all apps.
+const ON_CARD: usize = 1;
+const LIGHT: usize = 2;
+const DARK: usize = 3;
+const HIGH_CONTRAST: usize = 4;
 
 /// Gives a one-line box round corners: its frame holds the padding and is painted here.
 unsafe extern "system" fn field_proc(
@@ -1157,7 +1175,7 @@ unsafe extern "system" fn field_proc(
     wparam: usize,
     lparam: isize,
     _: usize,
-    on_card: usize,
+    place: usize,
 ) -> isize {
     let dpi = hidpi::GetDpiForWindow(hwnd).max(96);
     let scale = |value| Metrics::scale(value, dpi);
@@ -1192,7 +1210,12 @@ unsafe extern "system" fn field_proc(
                 right: window.right - x,
                 bottom: window.bottom - y,
             };
-            let theme = system_theme();
+            let theme = match place {
+                LIGHT => UiTheme::light(),
+                DARK => UiTheme::dark(),
+                HIGH_CONTRAST => UiTheme::high_contrast(),
+                _ => system_theme(),
+            };
             let focused = input::GetFocus() == hwnd;
             let radius = scale(Metrics::standard().radius);
             let hdc = gdi::GetWindowDC(hwnd);
@@ -1203,7 +1226,7 @@ unsafe extern "system" fn field_proc(
                 client.right - x,
                 client.bottom - y,
             );
-            let behind = if on_card == 1 {
+            let behind = if place == ON_CARD {
                 theme.surface
             } else {
                 theme.background

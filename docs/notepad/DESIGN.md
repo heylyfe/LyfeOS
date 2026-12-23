@@ -15,8 +15,8 @@ with a tested API, and adds only a **thin front-end behind the
 `frontend::Frontend` trait**:
 
 - `HeadlessFrontend` — scripted command driver (CLI `--demo`, tests).
-- `windows::Win32Frontend` — hand-written FFI, zero external crates (same
-  convention as `apps/explorer`). It opens files from the command line and
+- `windows::Win32Frontend` — hand-written FFI (same convention as
+  `apps/explorer`; only the board uses `windows-sys`). It opens files from the command line and
   drag-and-drop, restores the session, lets you type in the active tab, shows encoding/line-ending/wrap/zoom status,
   saves atomically on Ctrl+S (Ctrl+Shift+S chooses a name), cycles tabs on Ctrl+Tab, and advances the
   background scan on a 400 ms timer. Ctrl+, opens the four-tab settings dialog;
@@ -58,7 +58,8 @@ functional/artistic/whimsical. Colors come from `crates/design-tokens`
 | Settings | four tabs through the shared Settings provider/store; the entire candidate is schema-validated before any write; wrap defaults apply to existing and new tabs | Font = Consolas 14 (8–72); wrap = off, 100 columns (20–500); theme = System; syntax = Match theme (match-theme/dark/light/high-contrast) |
 | Settings persistence | shared per-user JSON, including the shared `appearance.theme`; System reads HKCU app-theme/high-contrast state without writing the registry | `%LOCALAPPDATA%\LyfeOS\Settings\config.json`; back up this shared file before owner tests |
 | Recent files | absolute paths, MRU deduplication, bounded atomic JSON through `FsBackend`; relative command-line paths become absolute before recording; history failure warns without blocking opens | 20 entries at `%APPDATA%\LyfeOS\Notepad\recent.json`; Ctrl+R |
-| Command palette | tested modes for Commands, Recent, VaultNotes, VaultSearch and Tasks; Flashcards opens its own process; executable outcomes stay in the core and the Win32 panel only renders/routes them | Ctrl+Shift+P commands; Ctrl+O quick switch; Ctrl+Shift+T tasks; 17 commands; Up/Down/Enter/Escape |
+| Command palette | tested modes for Commands, Recent, VaultNotes, VaultSearch and Tasks; Flashcards opens its own process; executable outcomes stay in the core and the Win32 panel only renders/routes them | Ctrl+Shift+P commands; Ctrl+O quick switch; Ctrl+Shift+T tasks; Up/Down/Enter/Escape |
+| Board | `board.rs` reads cards from plain text and returns the new text; `App::board_*` applies it as one undo step, saves when nothing else was unsaved, and first reads the file again if another program changed it (`follow_file`, which clears the undo steps because their places are gone). With unsaved typing and an outside change it refuses. A missing column heading is added in its place. Idea from Tern's board, no code copied (`lib/board`, https://github.com/stencil-hq/tern, commit `5469cf783ef37901c43b1e089309afcd369fa484`, MIT) | Ctrl+Shift+B; checked once a second while open; no order within a column and no deleting, both are done in the note |
 | Data locations | `%APPDATA%\LyfeOS\Notepad` (XDG data home on Linux) for session/autosave/cache/recent; shared Settings path above; vault default `%USERPROFILE%\Documents\LyfeOS Notes` | user-level only; no HKLM, no registry writes, no default-app registration |
 
 Performance targets from the task: cold start < 150 ms, keystroke < 16 ms,

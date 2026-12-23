@@ -1,0 +1,37 @@
+/* The window, its rows and its controls are Tern's own classes (its Settings).
+   Tern sizes and paints that window by where it hangs, so this repeats it here. */
+:scope { position: fixed; inset: 0; display: grid; place-items: center; }
+.dim { position: absolute; inset: 0; background: var(--modal-dim); backdrop-filter: var(--modal-dim-filter); }
+.pf.sheet { position: relative; flex: none; width: 680px; max-width: calc(100vw - 48px); max-height: calc(100vh - 48px); border-radius: 16px; overflow: hidden; outline: none; background: var(--modal-fill); backdrop-filter: var(--modal-filter); box-shadow: var(--modal-shadow); font-size: var(--fs-chrome); color: var(--t1); }
+.pf.sheet.wide.on .pf-doc { padding-bottom: 28px; }
+.pf .pf-row:not(.stack) { flex-wrap: nowrap; }
+.pf .pf-ctl { flex: none; }
+.pf .pf-ctl > .pf-in { width: 200px; }
+.pf.sheet .pf-row.stack > .pf-ctl { max-width: 100%; }
+.pf.sheet .pf-row.stack > .pf-ctl > .pf-in { width: 100%; max-width: 100%; }
+.pf .btn:disabled, .pf .icon-btn:disabled { opacity: .45; pointer-events: none; }
+.glyph { display: grid; place-items: center; }
+.glyph svg { width: 14px; height: 14px; }
+/* A picture to pick, as Tern's prompt styles are. */
+.tiles { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; }
+.tile { display: flex; flex-direction: column; align-items: center; gap: 6px; min-width: 0; padding: 10px 4px 6px; border-radius: 10px; color: var(--t2); box-shadow: 0 0 0 1px var(--l1); transition: box-shadow .15s var(--ease); }
+.tile:hover { box-shadow: 0 0 0 1px var(--l4); }
+.tile.on, .tile:focus-visible { outline: none; color: var(--t1); box-shadow: 0 0 0 1px var(--accent), 0 0 0 4px var(--accent-border); }
+.space { display: block; width: 48px; height: 48px; }
+.tname { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-meta); line-height: var(--lh-meta); }
+/* Drawing */
+.maker { display: flex; align-items: stretch; gap: 20px; }
+.maker .pf-rows { flex: 1; min-width: 0; }
+.easel { flex: none; width: 288px; display: flex; flex-direction: column; gap: 10px; }
+.bar { display: flex; align-items: center; gap: 2px; }
+.bar .seg { margin-right: auto; }
+.grid { width: 288px; height: 288px; border-radius: 6px; background: #ececf0; outline: none; cursor: crosshair; }
+.grid:focus-visible { box-shadow: 0 0 0 1px var(--accent), 0 0 0 4px var(--accent-border); }
+.inks { display: grid; grid-template-columns: repeat(9, 20px); gap: 8px; }
+.ink { width: 20px; height: 20px; border-radius: 5px; box-shadow: 0 0 0 1px var(--l3); }
+.ink:focus-visible, .ink[aria-pressed="true"] { outline: none; box-shadow: 0 0 0 2px var(--bg-4), 0 0 0 4px var(--accent); }
+.rub { width: 20px; height: 20px; grid-column: 9; grid-row: 1; }
+.rub.on { background: var(--accent-tint); color: var(--accent-ink); }
+.look { display: flex; gap: 22px; }
+.mood { display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--t3); }
+.ends { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }

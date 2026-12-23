@@ -364,28 +364,35 @@ impl View {
     }
 
     pub fn choose_folder(&self, title: &str) -> Option<PathBuf> {
-        let title = wide(title);
-        let info = shell::BROWSEINFOW {
-            hwndOwner: self.hwnd,
-            lpszTitle: title.as_ptr(),
-            ulFlags: shell::BIF_RETURNONLYFSDIRS | shell::BIF_NEWDIALOGSTYLE,
-            ..Default::default()
-        };
-        let mut path = [0u16; 260];
-        unsafe {
-            let item = shell::SHBrowseForFolderW(&info);
-            if item.is_null() {
-                return None;
-            }
-            let found = shell::SHGetPathFromIDListW(item, path.as_mut_ptr());
-            CoTaskMemFree(item as *const c_void);
-            if found == 0 {
-                self.say("That folder has no path that can be used here.");
-                return None;
-            }
-        }
-        path.split(|unit| *unit == 0).next().map(path_from_wide)
+        ask_folder(self.hwnd, title).unwrap_or_else(|error| {
+            self.say(error);
+            None
+        })
     }
+}
+
+/// Asks for a folder.
+pub fn ask_folder(owner: foundation::HWND, title: &str) -> Result<Option<PathBuf>, &'static str> {
+    let title = wide(title);
+    let info = shell::BROWSEINFOW {
+        hwndOwner: owner,
+        lpszTitle: title.as_ptr(),
+        ulFlags: shell::BIF_RETURNONLYFSDIRS | shell::BIF_NEWDIALOGSTYLE,
+        ..Default::default()
+    };
+    let mut path = [0u16; 260];
+    unsafe {
+        let item = shell::SHBrowseForFolderW(&info);
+        if item.is_null() {
+            return Ok(None);
+        }
+        let found = shell::SHGetPathFromIDListW(item, path.as_mut_ptr());
+        CoTaskMemFree(item as *const c_void);
+        if found == 0 {
+            return Err("That folder has no path that can be used here.");
+        }
+    }
+    Ok(path.split(|unit| *unit == 0).next().map(path_from_wide))
 }
 
 /// Asks for one file to open.
