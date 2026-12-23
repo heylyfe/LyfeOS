@@ -51,6 +51,7 @@ It replaces reading the separate `OWNER-TEST.md` files on day one. Use those lat
    | Automation | Record two clicks and a word in Notepad, name it, press Play | It repeats them, and Esc stops it |
    | Mail | Add one Gmail address with the steps on screen | Your newest mail shows, in tabs |
    | Weather | Type your city, Enter. Close it and open it again | The forecast, and the second time without typing |
+   | Backgrounds | Pick a photo, press Use on desktop. Pick Bloom, press Use on lock screen, then Win+L. Sign in, press Put mine back | Both change, and both of your old pictures return |
    | Screenshot | Leave it running, press Print Screen, drag, then paste | The cropped picture |
 
 5. Check the apps do not break each other. Leave Notes, Calculator, Clipboard, Search, Launcher and Screenshot open together. Expect: no "hotkey is unavailable" message. Close them, open Helper, and press Ctrl+Alt+A and Print Screen. Expect: Control Centre, then a screenshot.

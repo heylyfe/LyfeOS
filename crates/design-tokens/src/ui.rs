@@ -11,6 +11,7 @@ use crate::color::Rgb;
 use crate::tokens::TokenSet;
 
 pub mod art;
+pub mod bloom;
 mod components;
 mod logo;
 pub mod motion;

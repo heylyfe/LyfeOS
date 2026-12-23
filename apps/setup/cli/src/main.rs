@@ -3,7 +3,6 @@
 //! library (docs/setup/DESIGN.md); this is the plain-language front end.
 #![cfg_attr(not(windows), allow(dead_code))]
 
-mod bloom;
 mod companion;
 mod welcome;
 
@@ -471,6 +470,7 @@ impl<H: Host, R: Releases> App<'_, H, R> {
                     if let Err(e) = kept {
                         self.ui.say(format!("Could not save your companion: {e}"));
                     }
+                    self.flower_at_next_sign_in(&plan);
                 }
                 self.offer_launch(&plan, args.launch);
                 Ok(true)
@@ -775,6 +775,22 @@ impl<H: Host, R: Releases> App<'_, H, R> {
         _minutes: Option<u64>,
     ) -> Result<Option<Vec<String>>, String> {
         Err("trying apps needs Windows".into())
+    }
+
+    /// After the first install only: the welcome rose once more, on the whole
+    /// screen, when the user signs in to Windows again.
+    fn flower_at_next_sign_in(&mut self, plan: &Plan) {
+        let unit = plan.units.iter().find(|u| u.name == "backgrounds");
+        let Some(exe) = unit.and_then(|u| u.entry.as_ref()) else {
+            return;
+        };
+        let asked = std::process::Command::new(exe)
+            .arg("--at-next-sign-in")
+            .status();
+        if asked.is_ok_and(|status| status.success()) {
+            self.ui
+                .say("The flower plays once more at your next sign-in. Any key skips it.");
+        }
     }
 
     fn offer_launch(&mut self, plan: &Plan, launch: bool) {

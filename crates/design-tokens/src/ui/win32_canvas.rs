@@ -240,6 +240,36 @@ impl Canvas {
         palette("ink")
     }
 
+    /// Draws a finished picture (`0x00RRGGBB`, top row first) into `rect`.
+    pub fn picture(&mut self, rect: RECT, pixels: &[u32], width: i32, height: i32) {
+        assert_eq!(pixels.len(), (width * height) as usize);
+        unsafe {
+            let mut info: gdi::BITMAPINFO = zeroed();
+            info.bmiHeader.biSize = size_of::<gdi::BITMAPINFOHEADER>() as u32;
+            info.bmiHeader.biWidth = width;
+            info.bmiHeader.biHeight = -height;
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            gdi::SetStretchBltMode(self.hdc, gdi::HALFTONE);
+            gdi::SetBrushOrgEx(self.hdc, 0, 0, null_mut());
+            gdi::StretchDIBits(
+                self.hdc,
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+                0,
+                0,
+                width,
+                height,
+                pixels.as_ptr().cast(),
+                &info,
+                gdi::DIB_RGB_COLORS,
+                gdi::SRCCOPY,
+            );
+        }
+    }
+
     /// An app's or file's own icon, as large as `rect`.
     pub fn icon(&mut self, icon: ui::HICON, rect: RECT) {
         let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);

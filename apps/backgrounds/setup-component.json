@@ -1,0 +1,7 @@
+{
+  "id": "backgrounds",
+  "name": "Backgrounds",
+  "depends": [],
+  "exe": "backgrounds/backgrounds.exe",
+  "features": []
+}
