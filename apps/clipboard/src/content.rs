@@ -1,15 +1,19 @@
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use image::codecs::png::{CompressionType, FilterType, PngDecoder, PngEncoder};
+use image::{DynamicImage, ExtendedColorType, ImageDecoder as _, ImageEncoder as _};
 use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::fmt::{Debug, Display, Formatter};
-use zeroize::Zeroize;
+use std::io::Cursor;
+use zeroize::{Zeroize, Zeroizing};
 
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 pub const MAX_RTF_BYTES: usize = 1024 * 1024;
-pub const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
-pub const MAX_IMAGE_DIMENSION: u32 = 4096;
-pub const MAX_IMAGE_PIXELS: u64 = 1024 * 1024;
+/// Once unpacked. Room for a screenshot of two 4K screens.
+pub const MAX_IMAGE_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_IMAGE_DIMENSION: u32 = 8192;
+pub const MAX_IMAGE_PIXELS: u64 = 16 * 1024 * 1024;
 pub const MAX_FILE_PATHS: usize = 1024;
 pub const MAX_FILE_LIST_BYTES: usize = 64 * 1024;
 
@@ -32,7 +36,9 @@ pub struct RichTextContent {
 pub struct ImageContent {
     pub width: u32,
     pub height: u32,
-    pub rgba_base64: String,
+    /// Older histories hold the bare RGBA pixels here.
+    #[serde(alias = "rgba_base64")]
+    pub png_base64: String,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,7 +89,11 @@ impl ClipboardContent {
         Ok(Self::Image(ImageContent {
             width,
             height,
-            rgba_base64: STANDARD.encode(rgba),
+            png_base64: match validate_image(width, height, rgba.len()) {
+                Ok(()) => STANDARD.encode(&*encode_png(width, height, rgba)?),
+                // `validate` says what is wrong with it.
+                Err(_) => STANDARD.encode(rgba),
+            },
         }))
     }
 
@@ -164,7 +174,7 @@ impl ClipboardContent {
                 base64_decoded_len(&rich.rtf_base64).unwrap_or(rich.rtf_base64.len()),
             ),
             Self::Image(image) => {
-                base64_decoded_len(&image.rgba_base64).unwrap_or(image.rgba_base64.len())
+                base64_decoded_len(&image.png_base64).unwrap_or(image.png_base64.len())
             }
             Self::Files(files) => files
                 .paths
@@ -180,7 +190,7 @@ impl ClipboardContent {
                 let mut text = rich.plain_text.clone();
                 if let Ok(rtf) = rich.decoded_rtf() {
                     text.push(' ');
-                    text.push_str(&String::from_utf8_lossy(&rtf));
+                    text.push_str(&rtf_text(&rtf));
                 }
                 text
             }
@@ -199,6 +209,8 @@ impl ClipboardContent {
                 format!("{} file(s): {first}", files.paths.len())
             }
         };
+        // One line, however many the content has.
+        let summary = summary.split_whitespace().collect::<Vec<_>>().join(" ");
         let mut characters = summary.chars();
         let truncated: String = characters.by_ref().take(maximum_chars).collect();
         if characters.next().is_some() {
@@ -207,6 +219,82 @@ impl ClipboardContent {
             truncated
         }
     }
+}
+
+/// The words in an RTF document, without fonts, styles, pictures and control
+/// words. Those look like random tokens and would match any search.
+fn rtf_text(rtf: &[u8]) -> String {
+    const NOT_TEXT: [&[u8]; 10] = [
+        b"fonttbl",
+        b"colortbl",
+        b"stylesheet",
+        b"info",
+        b"pict",
+        b"themedata",
+        b"colorschememapping",
+        b"latentstyles",
+        b"datastore",
+        b"generator",
+    ];
+    let mut text = String::new();
+    let mut skipped = vec![false];
+    let mut at = 0;
+    while let Some(&byte) = rtf.get(at) {
+        at += 1;
+        let skipping = skipped.last().copied().unwrap_or(false);
+        match byte {
+            b'{' => skipped.push(skipping),
+            b'}' => drop(skipped.pop()),
+            b'\r' | b'\n' => {}
+            b'\\' => {
+                let rest = &rtf[at..];
+                let letters = rest
+                    .iter()
+                    .take_while(|byte| byte.is_ascii_alphabetic())
+                    .count();
+                if letters > 0 {
+                    let word = &rest[..letters];
+                    at += letters;
+                    at += usize::from(rtf.get(at) == Some(&b'-'));
+                    at += rtf[at..].iter().take_while(|b| b.is_ascii_digit()).count();
+                    at += usize::from(rtf.get(at) == Some(&b' '));
+                    if NOT_TEXT.contains(&word) {
+                        if let Some(skip) = skipped.last_mut() {
+                            *skip = true;
+                        }
+                    } else if matches!(word, b"par" | b"line" | b"tab" | b"cell" | b"row") {
+                        text.push('\n');
+                    }
+                } else {
+                    at += 1;
+                    match rest.first() {
+                        Some(b'*') => {
+                            if let Some(skip) = skipped.last_mut() {
+                                *skip = true;
+                            }
+                        }
+                        Some(b'\'') => {
+                            let code = rest.get(1..3).and_then(|hex| std::str::from_utf8(hex).ok());
+                            if let Some(code) =
+                                code.and_then(|hex| u8::from_str_radix(hex, 16).ok())
+                            {
+                                at += 2;
+                                if !skipping {
+                                    text.push(char::from(code));
+                                }
+                            }
+                        }
+                        Some(b'~') if !skipping => text.push(' '),
+                        Some(&symbol) if !skipping => text.push(char::from(symbol)),
+                        _ => {}
+                    }
+                }
+            }
+            _ if !skipping => text.push(char::from(byte)),
+            _ => {}
+        }
+    }
+    text
 }
 
 impl RichTextContent {
@@ -219,9 +307,30 @@ impl RichTextContent {
 
 impl ImageContent {
     pub fn decoded_rgba(&self) -> Result<Vec<u8>, ContentError> {
-        STANDARD
-            .decode(&self.rgba_base64)
-            .map_err(|_| ContentError::InvalidBase64("image"))
+        let bytes = Zeroizing::new(
+            STANDARD
+                .decode(&self.png_base64)
+                .map_err(|_| ContentError::InvalidBase64("image"))?,
+        );
+        if !bytes.starts_with(b"\x89PNG\r\n") {
+            return Ok(bytes.to_vec());
+        }
+        let decoder =
+            PngDecoder::new(Cursor::new(&*bytes)).map_err(|_| ContentError::InvalidImage)?;
+        // Before unpacking, so a small file cannot claim gigabytes.
+        let size = (self.width, self.height);
+        let unpacked = u64::from(size.0) * u64::from(size.1) * 4;
+        if decoder.dimensions() != size || unpacked > MAX_IMAGE_BYTES as u64 {
+            return Err(ContentError::InvalidImage);
+        }
+        let image = DynamicImage::from_decoder(decoder).map_err(|_| ContentError::InvalidImage)?;
+        Ok(image.into_rgba8().into_raw())
+    }
+
+    /// As a PNG file.
+    pub fn png(&self) -> Result<Zeroizing<Vec<u8>>, ContentError> {
+        let rgba = Zeroizing::new(self.decoded_rgba()?);
+        encode_png(self.width, self.height, &rgba)
     }
 }
 
@@ -249,7 +358,7 @@ impl Zeroize for ClipboardContent {
                 rich.plain_text.zeroize();
                 rich.rtf_base64.zeroize();
             }
-            Self::Image(image) => image.rgba_base64.zeroize(),
+            Self::Image(image) => image.png_base64.zeroize(),
             Self::Files(files) => {
                 for path in &mut files.paths {
                     path.zeroize();
@@ -263,6 +372,14 @@ impl Drop for ClipboardContent {
     fn drop(&mut self) {
         self.zeroize();
     }
+}
+
+fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Zeroizing<Vec<u8>>, ContentError> {
+    let mut png = Zeroizing::new(Vec::new());
+    PngEncoder::new_with_quality(&mut *png, CompressionType::Fast, FilterType::Adaptive)
+        .write_image(rgba, width, height, ExtendedColorType::Rgba8)
+        .map_err(|_| ContentError::InvalidImage)?;
+    Ok(png)
 }
 
 fn validate_image(width: u32, height: u32, actual_bytes: usize) -> Result<(), ContentError> {

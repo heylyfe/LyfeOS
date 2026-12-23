@@ -129,3 +129,20 @@ fn session_uses_fake_subtitles_and_preserves_track_on_manual_failure() {
         .is_err());
     assert_eq!(session.subtitles().unwrap().cues()[0].text, "Hello");
 }
+
+#[test]
+fn older_encodings_open_and_markup_is_not_shown() {
+    let french = parse_subtitles(
+        b"1\n00:00:01,000 --> 00:00:02,000\n{\\an8}<i>O\xf9 \xeates-vous\x85</i>\n \n2\n00:00:03,000 --> 00:00:04,000\n<font color=\"red\">1 < 2 &amp; 3</font> {ok}\n",
+    )
+    .unwrap();
+    assert_eq!(french.cues().len(), 2);
+    assert_eq!(french.cues()[0].text, "Où êtes-vous…");
+    assert_eq!(french.cues()[1].text, "1 < 2 & 3 {ok}");
+
+    let mut utf16 = vec![0xff, 0xfe];
+    for unit in "1\r\n00:00:01,000 --> 00:00:02,000\r\nDéjà\r\n".encode_utf16() {
+        utf16.extend_from_slice(&unit.to_le_bytes());
+    }
+    assert_eq!(parse_subtitles(&utf16).unwrap().cues()[0].text, "Déjà");
+}

@@ -23,6 +23,8 @@ pub struct WindowsMediaBackend {
     engine: Option<IMFMediaEngineEx>,
     notify: Option<IMFMediaEngineNotify>,
     snapshot: PlaybackSnapshot,
+    /// Tells this engine's events from late ones of the engine before it.
+    generation: usize,
     com_initialized: bool,
     mf_started: bool,
 }
@@ -43,6 +45,7 @@ impl WindowsMediaBackend {
             engine: None,
             notify: None,
             snapshot: PlaybackSnapshot::default(),
+            generation: 0,
             com_initialized: true,
             mf_started: true,
         })
@@ -52,7 +55,10 @@ impl WindowsMediaBackend {
         self.theme = theme;
     }
 
-    pub fn handle_event(&mut self, event: u32) {
+    pub fn handle_event(&mut self, event: u32, generation: usize) {
+        if generation != self.generation {
+            return;
+        }
         let status = if event == MF_MEDIA_ENGINE_EVENT_ERROR.0 as u32 {
             let code = self.engine.as_ref().map(|engine| unsafe {
                 engine
@@ -125,6 +131,7 @@ impl WindowsMediaBackend {
             .ok_or_else(|| BackendError::new("Media Foundation returned no attribute store"))?;
         let notify: IMFMediaEngineNotify = EngineNotify {
             hwnd: self.hwnd.0 as usize,
+            generation: self.generation.wrapping_add(1),
         }
         .into();
         unsafe { attributes.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, &notify) }
@@ -213,6 +220,7 @@ impl MediaBackend for WindowsMediaBackend {
             return Err(error);
         }
         self.shutdown();
+        self.generation = self.generation.wrapping_add(1);
         self.engine = Some(engine);
         self.notify = Some(notify);
         self.snapshot = PlaybackSnapshot {
@@ -352,6 +360,7 @@ impl Drop for WindowsMediaBackend {
 #[implement(IMFMediaEngineNotify)]
 struct EngineNotify {
     hwnd: usize,
+    generation: usize,
 }
 
 impl IMFMediaEngineNotify_Impl for EngineNotify_Impl {
@@ -361,7 +370,7 @@ impl IMFMediaEngineNotify_Impl for EngineNotify_Impl {
                 Some(HWND(self.hwnd as *mut std::ffi::c_void)),
                 WM_MEDIA_EVENT,
                 WPARAM(event as usize),
-                LPARAM(0),
+                LPARAM(self.generation as isize),
             )
         }
     }

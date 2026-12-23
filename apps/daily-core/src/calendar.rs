@@ -342,6 +342,8 @@ pub struct CalendarView {
 pub struct ImportReport {
     pub imported: usize,
     pub duplicates: usize,
+    /// Why each event Calendar can't keep was left out.
+    pub skipped: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -443,6 +445,7 @@ pub struct Calendar {
     root: PathBuf,
     reminder_path: PathBuf,
     events: Vec<Event>,
+    unreadable: Vec<String>,
     reminders: ReminderState,
 }
 
@@ -455,6 +458,7 @@ impl Calendar {
             root: root.into(),
             reminder_path: reminder_path.into(),
             events: Vec::new(),
+            unreadable: Vec::new(),
             reminders: ReminderState::default(),
         };
         calendar.reload()?;
@@ -462,13 +466,18 @@ impl Calendar {
     }
 
     pub fn reload(&mut self) -> Result<(), CalendarError> {
-        self.events = load_events(&self.root)?;
+        (self.events, self.unreadable) = load_events(&self.root)?;
         self.reminders = ReminderState::load(&self.reminder_path)?;
         Ok(())
     }
 
     pub fn events(&self) -> &[Event] {
         &self.events
+    }
+
+    /// Files left out of the calendar, each with the reason.
+    pub fn unreadable(&self) -> &[String] {
+        &self.unreadable
     }
 
     pub fn root(&self) -> &Path {
@@ -512,12 +521,32 @@ impl Calendar {
         Ok(())
     }
 
+    /// Moves the event's file to `.trash` beside it, repeats included.
+    pub fn delete_event(&mut self, uid: &str) -> Result<Event, CalendarError> {
+        let index = self
+            .events
+            .iter()
+            .position(|event| event.uid == uid)
+            .ok_or_else(|| CalendarError::Invalid(format!("unknown event UID {uid}")))?;
+        let name = format!("{uid}.ics");
+        let trash = self.root.join(".trash");
+        fs::create_dir_all(&trash)?;
+        let mut target = trash.join(&name);
+        let mut suffix = 2;
+        while target.exists() {
+            target = trash.join(format!("{name}.{suffix}"));
+            suffix += 1;
+        }
+        fs::rename(self.root.join(&name), target)?;
+        Ok(self.events.remove(index))
+    }
+
     pub fn import_ics(
         &mut self,
         text: &str,
         now: DateTime<Utc>,
     ) -> Result<ImportReport, CalendarError> {
-        let events = crate::ics::import_events(text)?;
+        let (events, skipped) = crate::ics::import_each(text)?;
         let new_events = events
             .iter()
             .filter(|event| !self.events.iter().any(|existing| existing.uid == event.uid))
@@ -527,7 +556,10 @@ impl Calendar {
                 "import exceeds the {MAX_EVENTS}-event calendar limit; no events were written"
             )));
         }
-        let mut report = ImportReport::default();
+        let mut report = ImportReport {
+            skipped,
+            ..ImportReport::default()
+        };
         for event in events {
             if self.events.iter().any(|existing| existing.uid == event.uid) {
                 report.duplicates += 1;
@@ -669,11 +701,17 @@ impl Calendar {
         timezone: Tz,
     ) -> Result<Vec<PendingReminder>, CalendarError> {
         let current = datetime_from_ms(now.unix_ms)?;
-        let occurrences = self.occurrences_between(
-            current - Duration::days(38),
-            current + Duration::days(366),
-            timezone,
-        )?;
+        // As far back as an event can last, as far ahead as one is handed over.
+        let from = current - Duration::days(MAX_EVENT_DAYS + 7);
+        let to = current
+            + Duration::milliseconds(SCHEDULE_HORIZON_MS as i64)
+            + Duration::minutes(i64::from(MAX_REMINDER_MINUTES) + 1);
+        let mut occurrences = Vec::new();
+        for event in &self.events {
+            if event.reminder_minutes.is_some() {
+                expand_event(event, from, to, timezone, &mut occurrences)?;
+            }
+        }
         let mut pending = Vec::new();
         for occurrence in occurrences {
             let Some(minutes) = occurrence.event.reminder_minutes else {
@@ -779,10 +817,13 @@ impl Calendar {
     }
 }
 
-fn load_events(root: &Path) -> Result<Vec<Event>, CalendarError> {
+/// The events, and why each file that can't be read was left out.
+fn load_events(root: &Path) -> Result<(Vec<Event>, Vec<String>), CalendarError> {
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok((Vec::new(), Vec::new()))
+        }
         Err(error) => return Err(CalendarError::Io(error)),
     };
     let mut paths = Vec::new();
@@ -804,26 +845,23 @@ fn load_events(root: &Path) -> Result<Vec<Event>, CalendarError> {
     }
     paths.sort();
     let mut events = Vec::new();
+    let mut unreadable = Vec::new();
     let mut uids = BTreeSet::new();
     for path in paths {
-        let bytes = fs::read(&path)?;
-        if bytes.len() > MAX_EVENT_FILE_BYTES {
-            return Err(CalendarError::Invalid(format!(
-                "event file is larger than 1 MiB: {}",
-                path.display()
-            )));
-        }
-        let text = String::from_utf8(bytes)
-            .map_err(|_| CalendarError::Format(format!("{} is not UTF-8", path.display())))?;
-        for event in crate::ics::import_events(&text)? {
-            event.validate()?;
-            if !uids.insert(event.uid.clone()) {
-                return Err(CalendarError::Format(format!(
-                    "duplicate event UID {}",
-                    event.uid
-                )));
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let file_events = match read_events(&path) {
+            Ok(events) => events,
+            Err(error) => {
+                unreadable.push(format!("{name}: {error}"));
+                continue;
             }
-            events.push(event);
+        };
+        for event in file_events {
+            if uids.insert(event.uid.clone()) {
+                events.push(event);
+            } else {
+                unreadable.push(format!("{name}: duplicate event UID {}", event.uid));
+            }
         }
         if events.len() > MAX_EVENTS {
             return Err(CalendarError::Invalid(format!(
@@ -832,7 +870,14 @@ fn load_events(root: &Path) -> Result<Vec<Event>, CalendarError> {
         }
     }
     events.sort_by(|left, right| left.uid.cmp(&right.uid));
-    Ok(events)
+    Ok((events, unreadable))
+}
+
+fn read_events(path: &Path) -> Result<Vec<Event>, CalendarError> {
+    let bytes = fs::read(path)?;
+    let text =
+        String::from_utf8(bytes).map_err(|_| CalendarError::Format("file is not UTF-8".into()))?;
+    crate::ics::import_events(&text)
 }
 
 fn expand_event(
@@ -1013,8 +1058,16 @@ fn push_occurrence(
     if candidate >= naive_range_end || candidate_end <= naive_range_start {
         return Ok(());
     }
-    let start = event.start.resolve(candidate, viewer)?;
-    let end = event.end.resolve(candidate_end, viewer)?;
+    // A repeat can land in the hour that spring skips: it moves on an hour.
+    let resolve = |time: &EventTime, naive: NaiveDateTime| {
+        time.resolve(naive, viewer)
+            .or_else(|_| time.resolve(naive + Duration::hours(1), viewer))
+    };
+    let start = resolve(&event.start, candidate)?;
+    let mut end = resolve(&event.end, candidate_end)?;
+    if end <= start {
+        end = start + duration;
+    }
     if start >= range_end || end <= range_start {
         return Ok(());
     }

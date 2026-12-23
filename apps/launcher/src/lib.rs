@@ -117,14 +117,25 @@ impl<P: SearchProvider> Launcher<P> {
     }
 
     pub fn query(&mut self, query: &str) -> Vec<Item> {
+        self.query_with(query, self.config.file_search)
+    }
+
+    /// Looking through files is the slow part: the window shows the rest first.
+    pub fn searches_files(&self, query: &str) -> bool {
+        self.config.file_search && !query.trim().is_empty()
+    }
+
+    pub fn query_with(&mut self, query: &str, files: bool) -> Vec<Item> {
         if query.trim().is_empty() {
             return self.home();
         }
-        if let Some(item) =
-            actions::quick_item(query, &self.install_root, self.pending_jarvis.as_deref())
-        {
-            return vec![item];
-        }
+        let quick = actions::quick_item(query, &self.install_root, self.pending_jarvis.as_deref());
+        // "note de frais" can be a file as well.
+        let note = match quick {
+            Some(item) if item.kind == ItemKind::Note => Some(item),
+            Some(item) => return vec![item],
+            None => None,
+        };
         let event = actions::event_item(query);
         let desktop = self.desktop.as_deref_mut();
         let (doing, open) = desktop.map_or_else(Default::default, |desktop| {
@@ -139,9 +150,7 @@ impl<P: SearchProvider> Launcher<P> {
             .iter()
             .map(|item| item.id.clone())
             .collect();
-        let mut ranked =
-            self.search
-                .search(query, self.config.result_limit, self.config.file_search);
+        let mut ranked = self.search.search(query, self.config.result_limit, files);
         ranked.extend(
             catalog::installed_apps(&self.install_root)
                 .into_iter()
@@ -186,7 +195,7 @@ impl<P: SearchProvider> Launcher<P> {
             items.truncate(self.config.result_limit.saturating_sub(1));
             items.insert(if certain { 0 } else { items.len() }, item);
         }
-        items.splice(0..0, doing);
+        items.splice(0..0, note.into_iter().chain(doing));
         items.truncate(self.config.result_limit);
         items
     }
@@ -194,11 +203,16 @@ impl<P: SearchProvider> Launcher<P> {
     pub fn activate(&mut self, item: &Item, now: ClockNow) -> Result<Activation, String> {
         match &item.target {
             LaunchTarget::OpenPath(path) => Ok(Activation::OpenPath(path.clone())),
+            LaunchTarget::Inline => Ok(match item.title.strip_prefix("= ") {
+                Some(answer) if item.kind == ItemKind::Calculator => {
+                    Activation::Copy(answer.to_string())
+                }
+                _ => Activation::None,
+            }),
             LaunchTarget::OpenSetup(name) => {
                 self.setups()?.start(name).map_err(|e| e.to_string())?;
                 Ok(Activation::Done { restore: false })
             }
-            LaunchTarget::Inline => Ok(Activation::None),
             LaunchTarget::Window { id, action } => {
                 self.desktop()?.act(*id, *action)?;
                 Ok(Activation::Done {

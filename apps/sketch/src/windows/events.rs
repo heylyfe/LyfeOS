@@ -48,7 +48,7 @@ impl App {
             VK_L if !control && !shift && !alt => Action::Tool(Tool::Lasso),
             VK_W if !control && !shift && !alt => Action::Tool(Tool::Wand),
             VK_OEM_4 if !control && !shift && !alt => Action::BrushSize(-1),
-            VK_OEM_5 if !control && !shift && !alt => Action::BrushSize(1),
+            VK_OEM_5 | VK_OEM_6 if !control && !shift && !alt => Action::BrushSize(1),
             VK_Z if control && shift => Action::Redo,
             VK_Z if control => Action::Undo,
             VK_Y if control => Action::Redo,

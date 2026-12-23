@@ -77,12 +77,18 @@ fn launch(files: Vec<PathBuf>, script: Option<Vec<HeadlessCommand>>) -> Result<(
         }
         return Ok(());
     }
-    let report = app.restore_session().map_err(|e| e.to_string())?;
-    for warning in &report.warnings {
-        eprintln!("recovery warning: {warning}");
-    }
+    // The window must open whatever happens here: there is no console to read.
+    let mut problems = match app.restore_session() {
+        Ok(report) => report.warnings,
+        Err(error) => vec![format!("the last tabs could not be opened: {error}")],
+    };
     for file in &files {
-        app.open_file(file).map_err(|e| e.to_string())?;
+        if let Err(error) = app.open_file(file) {
+            problems.push(format!("{} could not be opened: {error}", file.display()));
+        }
+    }
+    if !problems.is_empty() {
+        app.notify(problems.join("; "));
     }
     if app.tabs().is_empty() {
         app.new_tab();
@@ -267,7 +273,7 @@ fn vault_command(args: &[String]) -> Result<(), String> {
                     let value = rest.get(pos + 1).ok_or("daily: --date needs a value")?;
                     Date::parse_iso(value).map_err(|e| e.to_string())?
                 }
-                None => Date::today_utc(),
+                None => Date::today(),
             };
             let rel = vault.daily_note(&date).map_err(|e| e.to_string())?;
             println!("daily note: {}", vault.root().join(&rel).display());

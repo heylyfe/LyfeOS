@@ -966,24 +966,43 @@ impl Host {
         use std::os::windows::ffi::OsStringExt;
 
         let handle = DropHandle(handle);
-        let length = unsafe { DragQueryFileW(handle.0, 0, None) } as usize;
-        if length == 0 {
-            return;
+        let count = unsafe { DragQueryFileW(handle.0, u32::MAX, None) };
+        let mut opened = false;
+        for index in 0..count {
+            let length = unsafe { DragQueryFileW(handle.0, index, None) } as usize;
+            if length == 0 {
+                continue;
+            }
+            let mut buffer = vec![0_u16; length + 1];
+            unsafe { DragQueryFileW(handle.0, index, Some(&mut buffer)) };
+            let path = PathBuf::from(std::ffi::OsString::from_wide(&buffer[..length]));
+            // The first one opens and the others wait in the queue.
+            if opened {
+                self.add_path(&path, true);
+            } else {
+                self.open_path(&path);
+                opened = self.status.is_none();
+            }
         }
-        let mut buffer = vec![0_u16; length + 1];
-        unsafe { DragQueryFileW(handle.0, 0, Some(&mut buffer)) };
-        let path = PathBuf::from(std::ffi::OsString::from_wide(&buffer[..length]));
-        self.open_path(&path);
     }
 
-    fn media_event(&mut self, event: u32) {
-        self.session.backend_mut().handle_event(event);
+    fn media_event(&mut self, event: u32, generation: usize) {
+        self.session.backend_mut().handle_event(event, generation);
         self.refresh_playback();
     }
 
     fn refresh_playback(&mut self) {
         let result = self.session.refresh_playback();
         self.finish(result, false);
+        let (width, height) = self.surface_size();
+        match self.session.advance_after_end(width, height) {
+            Ok(true) => {
+                self.session.autoload_subtitles(&FileSubtitles);
+                self.finish_with_save(Ok(()), true);
+            }
+            Ok(false) => {}
+            Err(error) => self.finish(Err(error), false),
+        }
     }
 
     fn timer_tick(&mut self) {
@@ -1014,7 +1033,13 @@ impl Host {
     }
 
     fn size(&mut self, mode: u32) {
+        // Music plays on; a video nobody can see waits.
+        let video = self
+            .session
+            .current_item()
+            .is_some_and(|item| item.kind() == MediaKind::Video);
         if mode == SIZE_MINIMIZED
+            && video
             && self
                 .session
                 .playback()
@@ -1629,7 +1654,7 @@ unsafe fn dispatch(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> 
             LRESULT(0)
         }
         WM_MEDIA_EVENT => {
-            host.media_event(wparam.0 as u32);
+            host.media_event(wparam.0 as u32, lparam.0 as usize);
             LRESULT(0)
         }
         WM_SMTC_EVENT => {

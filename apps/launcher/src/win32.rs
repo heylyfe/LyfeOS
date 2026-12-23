@@ -26,6 +26,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging as ui;
 const HOTKEY_ID: i32 = 1;
 const WM_SHOW: u32 = ui::WM_APP + 1;
 const WM_ICON: u32 = ui::WM_APP + 2;
+const FILES_TIMER: usize = 0x46;
+/// The pause in typing after which files are searched.
+const FILES_DELAY_MS: u32 = 120;
 const CLASS_NAME: &str = "LyfeOS.Launcher.Window";
 const CUE: &str = "What do you need?";
 
@@ -225,6 +228,8 @@ fn run_inner(args: impl Iterator<Item = String>) -> Result<std::process::ExitCod
             activating: false,
             hiding: false,
             suppress_change: false,
+            files_wait: false,
+            stale: false,
             hotkey_registered: false,
             backdrop,
             art: ArtPlayer::default(),
@@ -286,6 +291,10 @@ struct App {
     activating: bool,
     hiding: bool,
     suppress_change: bool,
+    /// The files are still to come.
+    files_wait: bool,
+    /// The items are those of an earlier query.
+    stale: bool,
     hotkey_registered: bool,
     backdrop: Backdrop,
     art: ArtPlayer,
@@ -381,9 +390,45 @@ impl App {
         }
     }
 
+    /// Shows what is quick to find, and the files once the typing pauses.
     fn refresh_query(&mut self) {
+        self.run_query(false);
+    }
+
+    fn add_files(&mut self) {
+        if !self.files_wait {
+            return;
+        }
+        let chosen = (self.chosen > 0)
+            .then(|| self.items.get(self.chosen).map(|item| item.id.clone()))
+            .flatten();
+        self.run_query(true);
+        let same = |id| self.items.iter().position(|item| item.id == id);
+        if let Some(index) = chosen.and_then(same) {
+            self.choose(index);
+        }
+    }
+
+    fn wait_for_files(&mut self, wait: bool) {
+        self.files_wait = wait;
+        unsafe {
+            if wait {
+                ui::SetTimer(self.hwnd, FILES_TIMER, FILES_DELAY_MS, None);
+            } else {
+                ui::KillTimer(self.hwnd, FILES_TIMER);
+            }
+        }
+    }
+
+    fn run_query(&mut self, files: bool) {
         let query = unsafe { window_text(self.edit) };
-        let mut items = self.launcher.query(&query);
+        let mut items = self.launcher.query_with(&query, files);
+        self.wait_for_files(!files && self.launcher.searches_files(&query));
+        self.stale = self.files_wait && items.is_empty();
+        if self.stale {
+            // "Nothing found" would flash before the files are in.
+            return;
+        }
         self.next = None;
         let home = query.trim().is_empty();
         if home {
@@ -533,10 +578,14 @@ impl App {
     }
 
     fn activate_selected(&mut self) {
+        if self.stale {
+            self.add_files();
+        }
         self.activate_index(self.chosen);
     }
 
     fn activate_index(&mut self, index: usize) {
+        self.wait_for_files(false);
         let Some(item) = self.items.get(index).cloned() else {
             return;
         };
@@ -584,6 +633,18 @@ impl App {
             Ok(Activation::Done { restore }) => {
                 self.activating = false;
                 self.hide(restore);
+            }
+            Ok(Activation::Copy(text)) => {
+                self.activating = false;
+                unsafe {
+                    self.suppress_change = true;
+                    let text = wide(&text);
+                    ui::SetWindowTextW(self.edit, text.as_ptr());
+                    self.suppress_change = false;
+                    ui::SendMessageW(self.edit, controls::EM_SETSEL, 0, -1);
+                    ui::SendMessageW(self.edit, ui::WM_COPY, 0, 0);
+                }
+                self.hide(true);
             }
             Ok(Activation::None) => {
                 self.activating = false;
@@ -714,6 +775,7 @@ impl App {
                 return;
             }
             self.visible = false;
+            self.wait_for_files(false);
             self.hiding = true;
             // Plain hiding looks for another window to focus, and can pick the
             // backdrop. The previous window gets the focus below.
@@ -1054,6 +1116,11 @@ fn pretranslate(app: &mut App, message: &ui::MSG) -> bool {
             key @ (input::VK_LEFT | input::VK_RIGHT | input::VK_UP | input::VK_DOWN) => {
                 app.arrow(key)
             }
+            value if value == b'A' as u16 && input::GetKeyState(input::VK_CONTROL as i32) < 0 => {
+                input::SetFocus(app.edit);
+                ui::SendMessageW(app.edit, controls::EM_SETSEL, 0, -1);
+                true
+            }
             value if value == b'Q' as u16 && input::GetKeyState(input::VK_CONTROL as i32) < 0 => {
                 app.quit();
                 true
@@ -1080,6 +1147,10 @@ unsafe extern "system" fn wndproc(
             let area = app.art_area().filter(|_| app.visible);
             let behind = theme.background;
             app.art.tick(hwnd, area, &art::CAT, theme, behind, app.dpi);
+            0
+        }
+        ui::WM_TIMER if wparam == FILES_TIMER => {
+            app.add_files();
             0
         }
         ui::WM_HOTKEY => {

@@ -8,8 +8,8 @@ mod windows;
 
 #[cfg(windows)]
 pub use windows::{
-    press_paste, system_reduced_motion, system_work_area, wake_popup, WindowsClipboard,
-    WindowsClipboardListener,
+    press_paste, press_paste_after_hiding, system_reduced_motion, system_work_area, wake_popup,
+    WindowsClipboard, WindowsClipboardListener,
 };
 
 #[derive(PartialEq, Eq)]

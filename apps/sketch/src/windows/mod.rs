@@ -30,6 +30,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{
     SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_R, VK_SPACE};
 use windows_sys::Win32::UI::Input::Pointer::EnableMouseInPointer;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -186,6 +187,8 @@ pub(super) struct App {
     pub height: i32,
     pub last_input: Option<(Point, u32)>,
     pub fit_on_size: bool,
+    /// Not in a file of the user's yet; a recovery snapshot does not count.
+    pub unsaved: bool,
 }
 
 impl App {
@@ -240,6 +243,7 @@ impl App {
             height: 900,
             last_input: None,
             fit_on_size: true,
+            unsaved: false,
         }
     }
 
@@ -318,7 +322,26 @@ impl App {
         }
     }
 
+    pub fn name(&self) -> String {
+        let name = self.source_path.as_ref().and_then(|path| path.file_name());
+        name.map_or("Untitled".to_owned(), |name| {
+            name.to_string_lossy().into_owned()
+        })
+    }
+
+    pub fn update_title(&self) {
+        let mark = if self.unsaved { "*" } else { "" };
+        let title = dialogs::wide(&format!("{}{mark} — Sketch", self.name()));
+        unsafe {
+            SetWindowTextW(self.hwnd, title.as_ptr());
+        }
+    }
+
     pub fn mark_changed(&mut self) {
+        if !self.unsaved {
+            self.unsaved = true;
+            self.update_title();
+        }
         self.queue_document_dirty();
         self.queue_ui();
         let now = SystemTime::now();
@@ -400,6 +423,9 @@ impl App {
         self.cancel_active();
         self.document = document;
         self.source_path = path;
+        self.unsaved = false;
+        self.disarm_autosave();
+        self.update_title();
         self.view = View::default();
         self.view.fit(
             self.document.width(),
@@ -418,6 +444,15 @@ impl App {
 }
 
 pub fn run_windows(file: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
+    let result = run_window(file);
+    if let Err(error) = &result {
+        // There is no console to say it on.
+        dialogs::message(null_mut(), &format!("Sketch cannot start: {error}"), true);
+    }
+    result
+}
+
+fn run_window(file: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
     unsafe {
         FreeConsole();
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -471,17 +506,26 @@ pub fn run_windows(file: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
     }
     if let Some(path) = file {
         if !recovered {
-            document = load_auto(&path, settings.sketch.memory_cap_bytes)?;
-            source_path = Some(path);
+            match load_auto(&path, settings.sketch.memory_cap_bytes) {
+                Ok(opened) => {
+                    document = opened;
+                    source_path = Some(path);
+                }
+                Err(error) => {
+                    let text = format!("Could not open {}: {error}", path.display());
+                    dialogs::message(null_mut(), &text, true);
+                }
+            }
         }
     }
-    let app = Box::new(App::new(
+    let mut app = Box::new(App::new(
         document,
         settings,
         brushes,
         source_path,
         recovery_dir,
     ));
+    app.unsaved = recovered;
     unsafe {
         let instance = GetModuleHandleW(null());
         let class_name = dialogs::wide("SketchWindowClass");
@@ -494,7 +538,7 @@ pub fn run_windows(file: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
             cbWndExtra: 0,
             hInstance: instance,
             hIcon: icon,
-            hCursor: null_mut(),
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
             hbrBackground: null_mut(),
             lpszMenuName: null(),
             lpszClassName: class_name.as_ptr(),
@@ -523,6 +567,7 @@ pub fn run_windows(file: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
             drop(Box::from_raw(raw));
             return Err(std::io::Error::last_os_error().into());
         }
+        (*raw).update_title();
         ShowWindow(hwnd, SW_SHOW);
         UpdateWindow(hwnd);
         let mut message: MSG = zeroed();
@@ -575,8 +620,21 @@ unsafe extern "system" fn window_proc(
             0
         }
         WM_CLOSE => {
-            DestroyWindow(hwnd);
+            if app.may_leave() {
+                DestroyWindow(hwnd);
+            }
             0
+        }
+        // Windows shuts down: keep the work for the next start.
+        WM_QUERYENDSESSION => {
+            // Unchanged since the last snapshot means that one is still good.
+            if app.unsaved && app.document.is_changed() {
+                let store = RecoveryStore::new(&app.recovery_dir);
+                if let Err(error) = store.save(&app.document, SystemTime::now()) {
+                    app.status = format!("Recovery error: {error}");
+                }
+            }
+            1
         }
         WM_DESTROY => {
             PostQuitMessage(0);
@@ -596,6 +654,12 @@ unsafe extern "system" fn window_proc(
         }
         WM_KEYUP | WM_SYSKEYUP => {
             app.key_up(wparam as u16);
+            0
+        }
+        // Alt+Tab with a key held: its key-up goes to the other window.
+        WM_KILLFOCUS => {
+            app.key_up(VK_SPACE);
+            app.key_up(VK_R);
             0
         }
         WM_POINTERDOWN => {

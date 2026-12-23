@@ -124,3 +124,70 @@ fn long_answers_are_shown_short() {
     assert_eq!(short_answer("15330"), "15330");
     assert_eq!(short_answer("0xFF0"), "0xFF0");
 }
+
+#[test]
+fn the_sign_key_negates_the_whole_expression() {
+    let value = |start: &str| {
+        let mut session = CalculatorSession::default();
+        session.push(start).unwrap();
+        session.toggle_sign();
+        session.evaluate().unwrap()
+    };
+    assert_eq!(value("-5"), "5");
+    assert_eq!(value("-5+3"), "2");
+    assert_eq!(value("-(1)+(2)"), "-1");
+    assert_eq!(value("-(1+2)"), "3");
+}
+
+#[test]
+fn memory_recall_goes_on_from_an_unfinished_sum() {
+    let mut session = CalculatorSession::default();
+    session.push("7").unwrap();
+    session.memory_add(false).unwrap();
+    session.push("+").unwrap();
+    session.memory_recall().unwrap();
+    assert_eq!(session.expression(), "7+7");
+    assert_eq!(session.evaluate().unwrap(), "14");
+    session.memory_recall().unwrap();
+    assert_eq!(session.expression(), "7");
+}
+
+#[test]
+fn changing_base_or_mode_keeps_what_is_being_typed() {
+    let mut session = CalculatorSession::default();
+    session.set_mode(SessionMode::Programmer);
+    session.push("255").unwrap();
+    assert_eq!(session.evaluate().unwrap(), "0xFF");
+    session.set_mode(SessionMode::Standard);
+    assert_eq!(session.expression(), "255");
+    session.set_mode(SessionMode::Programmer);
+    session.push("12").unwrap();
+    session.cycle_base();
+    assert_eq!(session.expression(), "12");
+}
+
+#[test]
+fn a_huge_temperature_is_an_error() {
+    let mut session = CalculatorSession::default();
+    session
+        .push("convert temperature -79228162514264337593543950335 F C")
+        .unwrap();
+    assert!(session.evaluate().is_err());
+}
+
+#[test]
+fn written_numbers_are_understood_as_typed_and_as_pasted() {
+    let read = |parts: &[&str], comma: bool| {
+        let mut session = CalculatorSession::default();
+        for part in parts {
+            session.push_written(part, comma).unwrap();
+        }
+        session.expression().to_owned()
+    };
+    assert_eq!(read(&["3", ",", "5"], true), "3.5");
+    assert_eq!(read(&["3", ",", "5"], false), "3,5");
+    assert_eq!(read(&[" 1.234,50\r\n"], true), "1234.50");
+    assert_eq!(read(&["1,234.50"], false), "1234.50");
+    assert_eq!(read(&["12\u{a0}000 \u{d7} 2"], true), "12000 * 2");
+    assert_eq!(read(&["min(", "1", ",", "2"], true), "min(1,2");
+}

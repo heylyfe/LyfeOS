@@ -3,7 +3,7 @@
 use chrono::{Datelike, Duration, NaiveDate, Weekday};
 use chrono_tz::Tz;
 use daily_core::app::{Command, Daily};
-use daily_core::calendar::{datetime_from_ms, Occurrence};
+use daily_core::calendar::{datetime_from_ms, Occurrence, Recurrence};
 use daily_core::calendar_grid::{CalendarGrid, CalendarGridCell};
 use daily_core::clock::ClockNow;
 use daily_core::runtime::{system_app, SystemBackend};
@@ -27,6 +27,7 @@ const IDC_TODAY: i32 = 111;
 const IDC_NEXT: i32 = 112;
 const IDC_EVENTS: i32 = 120;
 const IDC_REMIND: i32 = 121;
+const IDC_DELETE: i32 = 122;
 const IDC_NEW: i32 = 130;
 const IDC_ADD: i32 = 131;
 const IDC_IMPORT: i32 = 132;
@@ -105,6 +106,7 @@ struct State {
     days: Vec<HWND>,
     events: HWND,
     remind: HWND,
+    delete: HWND,
     new: HWND,
     add: HWND,
     import: HWND,
@@ -175,6 +177,7 @@ impl State {
                 1,
             ),
             remind: button(IDC_REMIND, ""),
+            delete: button(IDC_DELETE, "Delete"),
             new: win32::edit(hwnd, IDC_NEW, "", 0, 0, 1, 1, false, false),
             add: button(IDC_ADD, "Add"),
             import: button(IDC_IMPORT, "Import"),
@@ -195,6 +198,7 @@ impl State {
             self.next,
             self.events,
             self.remind,
+            self.delete,
             self.new,
             self.add,
             self.import,
@@ -338,6 +342,12 @@ impl State {
             }
             None => {}
         }
+        let unreadable = self.app.iter().flat_map(|app| app.calendar().unreadable());
+        let unreadable = unreadable.cloned().collect::<Vec<_>>();
+        if self.notice.is_empty() && !unreadable.is_empty() {
+            self.failed = true;
+            self.notice = format!("Left out, can't be read: {}", unreadable.join("; "));
+        }
         for (index, button) in self.days.iter().enumerate() {
             let cell = self.cells().get(index);
             if let Some(cell) = cell {
@@ -396,7 +406,7 @@ impl State {
     fn name_reminder(&self) {
         let text = match self.chosen().map(|event| event.event.reminder_minutes) {
             Some(Some(_)) => "Turn reminder off",
-            _ => "Remind me 10 min before",
+            _ => "Remind 10 min before",
         };
         win32::set_text(self.remind, text);
         redraw(self.remind);
@@ -423,6 +433,25 @@ impl State {
                 _ => format!("Windows reminds you {minutes} minutes before {name}."),
             };
             self.say(hwnd, Ok(done));
+        }
+    }
+
+    fn delete_chosen(&mut self, hwnd: HWND) {
+        let Some(event) = self.chosen().map(|chosen| chosen.event.clone()) else {
+            return;
+        };
+        let repeats = match event.recurrence {
+            Recurrence::Once => "",
+            Recurrence::Repeating { .. } => " It repeats, and every one of them goes.",
+        };
+        let question = win32::wide(&format!("Delete “{}”?{repeats}", event.summary));
+        let title = win32::wide("Calendar");
+        let how = ui::MB_YESNO | ui::MB_ICONQUESTION | ui::MB_DEFBUTTON2;
+        let answer = unsafe { ui::MessageBoxW(hwnd, question.as_ptr(), title.as_ptr(), how) };
+        if answer == ui::IDYES {
+            self.act(hwnd, Command::EventDelete { uid: event.uid });
+            // The Delete button may be gone now, and must not keep the keyboard.
+            win32::focus(self.new);
         }
     }
 
@@ -505,6 +534,7 @@ impl State {
                 self.turn_to(hwnd, self.today);
             }
             IDC_REMIND => self.toggle_reminder(hwnd),
+            IDC_DELETE => self.delete_chosen(hwnd),
             IDC_ADD => self.add_typed(hwnd),
             IDC_IMPORT => self.files(hwnd, true),
             IDC_EXPORT => self.files(hwnd, false),
@@ -576,8 +606,9 @@ impl State {
         let has_events = !self.page().is_empty();
         let remind = page.bottom - px(52);
         place(self.events, left, top, width, remind - px(8) - top);
-        place(self.remind, left, remind, width, px(40));
-        for child in [self.events, self.remind] {
+        place(self.remind, left, remind, width - px(76), px(40));
+        place(self.delete, left + width - px(68), remind, px(68), px(40));
+        for child in [self.events, self.remind, self.delete] {
             unsafe {
                 let how = if has_events {
                     ui::SW_SHOWNA
@@ -877,7 +908,7 @@ impl State {
         let (look, behind) = match id {
             IDC_ADD => (Look::Primary, theme.surface),
             IDC_IMPORT | IDC_EXPORT => (Look::Quiet, theme.surface),
-            IDC_REMIND => (Look::Soft, theme.surface_raised),
+            IDC_REMIND | IDC_DELETE => (Look::Soft, theme.surface_raised),
             IDC_TAB | 101 if (id != IDC_TAB) == self.week => (Look::Primary, theme.background),
             _ => (Look::Quiet, theme.background),
         };

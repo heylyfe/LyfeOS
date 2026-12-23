@@ -167,3 +167,30 @@ fn detect_format_rejects_unknown() {
         ArchiveError::UnknownFormat(_)
     ));
 }
+
+#[test]
+fn one_gzipped_file_opens_and_the_dot_folder_of_a_tar_is_fine() {
+    use std::io::Write;
+    let f = fixture("notes.txt.gz");
+    let gzip = |bytes: &[u8]| {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), Default::default());
+        encoder.write_all(bytes).unwrap();
+        encoder.finish().unwrap()
+    };
+    // Two gzip members in a row are one file, as `cat a.gz b.gz` makes.
+    let packed = [gzip(b"first, "), gzip(b"second")].concat();
+    std::fs::write(&f.archive, packed).unwrap();
+    assert_eq!(detect_format(&f.archive).unwrap(), ArchiveFormat::Gz);
+    let listed = archive::list_archive(&f.archive, &ExtractionOptions::default()).unwrap();
+    assert_eq!(listed[0].name, "notes.txt");
+    extract_archive(&f.archive, &f.dest, &ExtractionOptions::default()).expect("extract gz");
+    assert_eq!(read(&f.dest.join("notes.txt")), b"first, second");
+
+    let f = fixture("dot.tar.gz");
+    write_tar_gz(
+        &f.archive,
+        &[TarSpec::dir("./"), TarSpec::file("./file.txt", b"in the dot")],
+    );
+    extract_archive(&f.archive, &f.dest, &ExtractionOptions::default()).expect("extract dot tar");
+    assert_eq!(read(&f.dest.join("file.txt")), b"in the dot");
+}

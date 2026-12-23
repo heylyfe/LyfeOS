@@ -25,7 +25,7 @@ pub use brush::{
     builtin_brush, load_brush, save_brush, write_builtin_brushes, Brush, BrushEngine, BrushTip,
     Curve, CurvePoint, Dab, Dynamics, InputSample, LazyMouse, StrokeStabiliser, BUILTIN_BRUSHES,
 };
-pub use canvas::{Canvas, TileCoord, TILE_SIZE};
+pub use canvas::{Canvas, TileCoord, MAX_CANVAS_DIMENSION, TILE_SIZE};
 pub use color::{Color, ColourState, Hsv};
 pub use config::{
     default_brush_dir, default_recovery_dir, default_settings_path, load_settings,
@@ -34,8 +34,8 @@ pub use config::{
 };
 pub use document::{Document, DocumentAction, DocumentError, PaintContext, DEFAULT_MEMORY_CAP};
 pub use files::{
-    decode_png, encode_png, load_auto, load_ora, load_png, open_recovery, save_ora, save_png,
-    Autosave, FileError, RecoveryStore,
+    decode_png, encode_png, fits_in_png, load_auto, load_ora, load_png, open_recovery,
+    parse_canvas_size, save_ora, save_png, Autosave, FileError, RecoveryStore,
 };
 pub use geometry::{Point, Rect};
 pub use history::{History, HistoryEntry};

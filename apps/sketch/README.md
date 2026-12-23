@@ -57,7 +57,7 @@ One release-mode Linux sandbox run recorded **3210.878261 ms**, **69,824,512 byt
 | V | Move selection contents |
 | `[` / `]` | Decrease / increase brush size |
 | Ctrl+Z / Ctrl+Shift+Z or Ctrl+Y | Undo / redo |
-| Ctrl+N / Ctrl+O / Ctrl+S | New / open / save OpenRaster |
+| Ctrl+N / Ctrl+O / Ctrl+S | New (asks for the size) / open / save |
 | Ctrl+Shift+E | Export flattened PNG |
 | X | Swap foreground and background colours |
 | H | Flip the view horizontally |

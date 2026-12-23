@@ -3,11 +3,10 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use zip::result::ZipError;
 use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, DateTime, ZipWriter};
+use zip::{CompressionMethod, ZipWriter};
 
 use crate::control::{ExtractionControl, ExtractionPhase, ExtractionProgress};
 use crate::error::ArchiveError;
@@ -145,7 +144,7 @@ fn write_zip(
             continue;
         }
         let mut source = File::open(&item.path).map_err(|error| named(&item.path, error))?;
-        if let Some(modified) = source.metadata()?.modified().ok().and_then(dos_time) {
+        if let Some(modified) = source.metadata()?.modified().ok().and_then(crate::times::to_zip) {
             options = options.last_modified_time(modified);
         }
         writer
@@ -183,61 +182,4 @@ fn write_zip(
         ..progress
     })?;
     Ok(files)
-}
-
-/// shortcut: UTC, because std has no local time; zip readers show it as local,
-/// so times are off by the time zone. Use a time crate if that ever matters.
-fn dos_time(time: SystemTime) -> Option<DateTime> {
-    let seconds = time.duration_since(UNIX_EPOCH).ok()?.as_secs();
-    let (mut year, mut days) = (1970u16, seconds / 86_400);
-    let leap = |year: u16| {
-        year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
-    };
-    while days >= 365 + u64::from(leap(year)) {
-        days -= 365 + u64::from(leap(year));
-        year = year.checked_add(1)?;
-    }
-    let february = 28 + u64::from(leap(year));
-    let mut month = 1;
-    for length in [31, february, 31, 30, 31, 30, 31, 31, 30, 31, 30] {
-        if days < length {
-            break;
-        }
-        days -= length;
-        month += 1;
-    }
-    let of_day = |unit: u64, limit: u64| (seconds / unit % limit) as u8;
-    DateTime::from_date_and_time(
-        year,
-        month,
-        days as u8 + 1,
-        of_day(3600, 24),
-        of_day(60, 60),
-        of_day(1, 60),
-    )
-    .ok()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::Duration;
-
-    #[test]
-    fn dates_are_right_around_leap_days() {
-        let text = |seconds| {
-            let time = dos_time(UNIX_EPOCH + Duration::from_secs(seconds)).unwrap();
-            (
-                time.year(),
-                time.month(),
-                time.day(),
-                time.hour(),
-                time.minute(),
-            )
-        };
-        assert_eq!(text(951_782_400), (2000, 2, 29, 0, 0));
-        assert_eq!(text(1_709_251_140), (2024, 2, 29, 23, 59));
-        assert_eq!(text(1_735_689_599), (2024, 12, 31, 23, 59));
-        assert!(dos_time(UNIX_EPOCH).is_none());
-    }
 }

@@ -71,13 +71,33 @@ impl MediaSettings {
             .join("LyfeOS")
             .join("Media")
             .join("settings.json");
-        match Self::load(path) {
-            Ok(settings) => (settings, None),
-            Err(error) => (
-                Self::default(),
-                Some(format!("playback settings are not being saved: {error}")),
-            ),
+        Self::load_or_set_aside(path)
+    }
+
+    /// Starts afresh when the file is damaged and keeps the old one beside it.
+    pub fn load_or_set_aside(path: PathBuf) -> (Self, Option<String>) {
+        let error = match Self::load(path.clone()) {
+            Ok(settings) => return (settings, None),
+            Err(error) => error,
+        };
+        let aside = path.with_extension("damaged.json");
+        // A file that cannot even be read may only be busy: leave it.
+        if std::fs::read(&path).is_ok() && std::fs::rename(&path, &aside).is_ok() {
+            return (
+                Self {
+                    path: Some(path),
+                    ..Self::default()
+                },
+                Some(format!(
+                    "playback settings were damaged and start afresh; the old file is {}",
+                    aside.display()
+                )),
+            );
         }
+        (
+            Self::default(),
+            Some(format!("playback settings are not being saved: {error}")),
+        )
     }
 
     pub fn validate(&self) -> Result<()> {

@@ -111,6 +111,12 @@ fn invalid_utf8_large_notes_and_control_characters_fail_explicitly() {
     assert!(matches!(notes.open("bad.md"), Err(NotesError::Format(_))));
     assert!(notes.create("bad", "a\0b").is_err());
     assert!(notes.create("big", &"x".repeat(1024 * 1024 + 1)).is_err());
+    // One bad file must not hide the good notes.
+    notes.create("good", "text").unwrap();
+    let list = notes.list().unwrap();
+    assert_eq!(list.len(), 2);
+    assert!(list[0].markdown.contains("could not be read"));
+    assert_eq!(list[1].title, "good");
 }
 
 #[test]

@@ -57,7 +57,11 @@ pub fn collect_transcript(
                         language.as_str()
                     ));
                 }
-                parts.push(validate_text(&result.text)?);
+                // Engines may break lines. A space is safe to type, Enter is not.
+                let words: Vec<_> = result.text.split_whitespace().collect();
+                if !words.is_empty() {
+                    parts.push(validate_text(&words.join(" "))?);
+                }
             }
             TranscriptionEvent::Cancelled {
                 session_id: cancelled_session,
@@ -172,6 +176,18 @@ mod tests {
             }),
             final_event(7, 1, "hello", Language::English),
             final_event(7, 2, "world", Language::English),
+        ];
+        assert_eq!(
+            collect_transcript(&events, 7, Language::English).unwrap(),
+            TranscriptOutcome::Text("hello world".into())
+        );
+    }
+
+    #[test]
+    fn line_breaks_become_spaces_and_empty_segments_are_skipped() {
+        let events = vec![
+            final_event(7, 1, "hello\nworld\t", Language::English),
+            final_event(7, 2, " ", Language::English),
         ];
         assert_eq!(
             collect_transcript(&events, 7, Language::English).unwrap(),

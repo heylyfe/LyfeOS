@@ -102,16 +102,20 @@ impl CalculatorSession {
     }
 
     pub fn set_mode(&mut self, mode: SessionMode) {
+        // Only Programmer reads an answer such as 0xFF.
+        if self.answered && self.mode == SessionMode::Programmer && mode != self.mode {
+            self.set_base(Base::Decimal);
+        }
         self.mode = mode;
     }
 
     pub fn toggle_mode(&mut self) {
-        self.mode = self.mode.next();
+        self.set_mode(self.mode.next());
     }
 
     pub fn set_base(&mut self, base: Base) {
         self.base = base;
-        if self.mode == SessionMode::Programmer {
+        if self.mode == SessionMode::Programmer && self.answered {
             if let Some(value) = self
                 .last_result
                 .as_deref()
@@ -166,13 +170,40 @@ impl CalculatorSession {
         Ok(())
     }
 
+    /// Typed or pasted text as people write numbers: `×`, `1 000`, and `3,5`
+    /// where the comma is the decimal sign.
+    pub fn push_written(&mut self, text: &str, comma: bool) -> Result<(), CalculatorError> {
+        let pasted = text.trim().chars().count() > 1;
+        let mut text = text
+            .trim()
+            .replace(['\u{d7}', '\u{22c5}'], "*")
+            .replace('\u{f7}', "/")
+            .replace(['\u{2212}', '\u{2013}'], "-")
+            .replace(['\u{a0}', '\u{202f}', '\''], "");
+        // min(1, 2) needs its comma.
+        let list = |words: &str| words.contains("min(") || words.contains("max(");
+        if !list(&self.expression) && !list(&text) {
+            if comma {
+                if pasted && text.contains(',') {
+                    text = text.replace('.', "");
+                }
+                text = text.replace(',', ".");
+            } else if pasted {
+                text = text.replace(',', "");
+            }
+        }
+        self.push(&text)
+    }
+
     pub fn toggle_sign(&mut self) {
-        if self.expression.starts_with("-(") && self.expression.ends_with(')') {
-            self.expression.truncate(self.expression.len() - 1);
-            self.expression.remove(0);
-            self.expression.remove(0);
-        } else if self.expression.starts_with('-') {
-            self.expression.remove(0);
+        let rest = self.expression.strip_prefix('-');
+        if let Some(inside) = rest.and_then(whole_brackets) {
+            self.expression = inside.to_owned();
+        } else if let Some(number) = rest.filter(|rest| {
+            rest.bytes()
+                .all(|byte| byte.is_ascii_digit() || byte == b'.')
+        }) {
+            self.expression = number.to_owned();
         } else if !self.expression.is_empty() {
             self.expression = format!("-({})", self.expression);
         }
@@ -224,7 +255,7 @@ impl CalculatorSession {
     }
 
     pub fn memory_recall(&mut self) -> Result<(), CalculatorError> {
-        self.expression = if self.mode == SessionMode::Programmer {
+        let memory = if self.mode == SessionMode::Programmer {
             let value = self.memory.to_u64().ok_or_else(|| {
                 CalculatorError("memory is outside the unsigned 64-bit range".into())
             })?;
@@ -232,7 +263,16 @@ impl CalculatorSession {
         } else {
             format_decimal(self.memory)
         };
-        Ok(())
+        // "5 +" goes on with the memory; anything finished is replaced.
+        if !self
+            .expression
+            .ends_with(|end| "+-*/^%(&|<>~,".contains(end))
+            || (self.mode != SessionMode::Programmer && self.expression.ends_with('%'))
+        {
+            self.expression.clear();
+        }
+        self.answered = false;
+        self.push(&memory)
     }
 
     pub fn recall(&mut self, index: usize) -> Result<(), CalculatorError> {
@@ -244,6 +284,21 @@ impl CalculatorSession {
         self.answered = false;
         Ok(())
     }
+}
+
+/// What is inside, when one pair of brackets holds all of `text`.
+fn whole_brackets(text: &str) -> Option<&str> {
+    let inside = text.strip_prefix('(')?.strip_suffix(')')?;
+    let mut depth = 0;
+    for byte in inside.bytes() {
+        match byte {
+            b'(' => depth += 1,
+            b')' if depth == 0 => return None,
+            b')' => depth -= 1,
+            _ => {}
+        }
+    }
+    Some(inside)
 }
 
 fn evaluate_expression(expression: &str, mode: Mode) -> Result<String, CalculatorError> {

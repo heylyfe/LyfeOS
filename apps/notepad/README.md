@@ -67,15 +67,16 @@ fields that still need owner clarification.
   20–500. The whole candidate is validated before any write; valid values
   apply to existing and new tabs and persist through the shared Settings
   crate. `appearance.theme` is shared with other LyfeOS apps.
-- **Type in the window.** Ctrl+N new tab, Ctrl+S save, Ctrl+Shift+S save as,
-  Ctrl+Z/Ctrl+Y undo and redo. Unsaved tabs come back after closing. Files over
+- **Type in the window.** Ctrl+N new tab, Ctrl+Shift+O open file, Ctrl+S save,
+  Ctrl+Shift+S save as, Ctrl+W close tab, Ctrl+F find, Ctrl+H replace, F3 find
+  next, Ctrl+Z/Ctrl+Y undo and redo. Unsaved tabs come back after closing. Files over
   2 million characters are read-only in the window.
 - **Ctrl+R opens recent files.** The 20 most recently opened absolute paths
   are deduplicated in MRU order and written atomically to
   `%APPDATA%\LyfeOS\Notepad\recent.json`. Filtering preserves the original
   MRU index; a corrupt history reports a warning without blocking file opens.
-- **Ctrl+Shift+P opens the command palette.** Sixteen executable editor and
-  vault commands cover new/save/undo/redo, wrap, zoom, recent files, settings,
+- **Ctrl+Shift+P opens the command palette.** Twenty executable editor and
+  vault commands cover new/open/save/close/find/replace/undo/redo, wrap, zoom, recent files, settings,
   vault open/rebuild/daily note/graph, quick switch and full-text search.
   **Ctrl+O** opens vault quick switch directly. Type to fuzzy-filter, use
   Up/Down and Enter, or Escape to close. Full-text search is also available as

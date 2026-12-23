@@ -17,21 +17,20 @@ pub struct Recording {
 }
 
 impl Recording {
-    pub fn push(&mut self, audio: AudioData) -> Result<(), String> {
+    /// `false` once there is no room for more; what fits is kept.
+    pub fn push(&mut self, audio: AudioData) -> Result<bool, String> {
         let audio = audio
             .resampled(SAMPLE_RATE)
             .map_err(|error| error.to_string())?;
         let mono = audio.to_mono();
-        if mono.len() > MAX_SAMPLES.saturating_sub(self.samples.len()) {
-            return Err(format!(
-                "dictation is limited to {MAX_RECORDING_SECONDS} seconds; release the hotkey"
-            ));
-        }
+        let room = MAX_SAMPLES.saturating_sub(self.samples.len());
+        let fits = mono.len() <= room;
         self.samples.extend(
             mono.into_iter()
+                .take(room)
                 .map(|sample| (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16),
         );
-        Ok(())
+        Ok(fits)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -58,14 +57,20 @@ pub fn capture_audio(
 ) -> Result<CaptureOutcome, String> {
     let mut recording = Recording::default();
     let mut first_audio = true;
+    let mut full = false;
     let result = input.capture(device_id, SAMPLE_RATE, stop_capture, &mut |audio| {
         cancel_session
             .check()
             .map_err(|error| VoiceError::AudioInput(error.to_string()))?;
-        recording.push(audio).map_err(VoiceError::AudioInput)?;
+        full = !recording.push(audio).map_err(VoiceError::AudioInput)?;
         if first_audio {
             first_audio = false;
             on_first_audio();
+        }
+        if full {
+            // Out of time: the microphone stops, and what was said is typed.
+            stop_capture.cancel();
+            return Err(VoiceError::Cancelled);
         }
         Ok(())
     });
@@ -167,8 +172,8 @@ mod tests {
             .unwrap();
         assert_eq!(recording.samples(), &[0, 0]);
         let large = AudioData::mono(vec![0.0; MAX_SAMPLES + 1], SAMPLE_RATE);
-        assert!(recording.push(large).is_err());
-        assert_eq!(recording.samples().len(), 2);
+        assert!(!recording.push(large).unwrap());
+        assert_eq!(recording.samples().len(), MAX_SAMPLES);
     }
 
     struct FakeInput {
@@ -224,6 +229,41 @@ mod tests {
             CaptureOutcome::Cancelled
         );
         assert_eq!(*input.calls.lock().unwrap(), 2);
+    }
+
+    struct EndlessInput;
+
+    impl AudioInput for EndlessInput {
+        fn name(&self) -> &str {
+            "endless"
+        }
+
+        fn list_devices(&self) -> VoiceResult<Vec<AudioDeviceInfo>> {
+            Ok(Vec::new())
+        }
+
+        fn capture(
+            &self,
+            _device_id: Option<&str>,
+            _target_sample_rate: u32,
+            cancel: &CancellationToken,
+            on_audio: &mut dyn FnMut(AudioData) -> VoiceResult<()>,
+        ) -> VoiceResult<()> {
+            loop {
+                cancel.check()?;
+                on_audio(AudioData::mono(vec![0.25; 7_000], SAMPLE_RATE))?;
+            }
+        }
+    }
+
+    #[test]
+    fn a_minute_of_speech_is_kept_when_time_runs_out() {
+        let (stop, cancel) = (CancellationToken::new(), CancellationToken::new());
+        let outcome = capture_audio(&EndlessInput, None, &stop, &cancel, &mut || {}).unwrap();
+        let CaptureOutcome::Recorded(recording) = outcome else {
+            panic!("the recording was thrown away")
+        };
+        assert_eq!(recording.samples().len(), MAX_SAMPLES);
     }
 
     #[derive(Default)]

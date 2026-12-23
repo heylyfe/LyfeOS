@@ -879,8 +879,9 @@ fn convert_temperature(value: Decimal, from: &str, to: &str) -> Result<Decimal, 
     let thirty_two = decimal("32")?;
     let celsius = match source {
         'C' => value,
-        'F' => (value - thirty_two)
-            .checked_mul(five)
+        'F' => value
+            .checked_sub(thirty_two)
+            .and_then(|value| value.checked_mul(five))
             .and_then(|value| value.checked_div(nine))
             .ok_or_else(|| error("temperature conversion overflow"))?,
         'K' => value

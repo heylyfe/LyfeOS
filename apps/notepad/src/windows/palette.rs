@@ -288,6 +288,10 @@ unsafe fn execute(hwnd: HWND, state: &mut UiState) {
             layout_main(hwnd, state);
             super::SetFocus(state.palette.query);
         }
+        Ok(PaletteOutcome::Window(command)) => {
+            hide(hwnd, state);
+            super::run_command(hwnd, state, command);
+        }
         Ok(PaletteOutcome::OpenSettings) => {
             hide(hwnd, state);
             show_settings(hwnd, state);

@@ -20,7 +20,11 @@ impl CommandCategory {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommandId {
     NewTab,
+    OpenFile,
     Save,
+    CloseTab,
+    Find,
+    Replace,
     Undo,
     Redo,
     ToggleWrap,
@@ -54,10 +58,34 @@ pub const COMMAND_DEFINITIONS: &[CommandDefinition] = &[
         keywords: "new empty document ctrl n",
     },
     CommandDefinition {
+        id: CommandId::OpenFile,
+        title: "Open file…",
+        category: CommandCategory::Editor,
+        keywords: "open file browse ctrl shift o",
+    },
+    CommandDefinition {
         id: CommandId::Save,
         title: "Save active tab",
         category: CommandCategory::Editor,
         keywords: "save atomic ctrl s",
+    },
+    CommandDefinition {
+        id: CommandId::CloseTab,
+        title: "Close tab",
+        category: CommandCategory::Editor,
+        keywords: "close tab ctrl w",
+    },
+    CommandDefinition {
+        id: CommandId::Find,
+        title: "Find…",
+        category: CommandCategory::Editor,
+        keywords: "find search text ctrl f f3",
+    },
+    CommandDefinition {
+        id: CommandId::Replace,
+        title: "Replace…",
+        category: CommandCategory::Editor,
+        keywords: "replace find text ctrl h",
     },
     CommandDefinition {
         id: CommandId::Undo,
@@ -192,6 +220,8 @@ pub struct PaletteItem {
 pub enum PaletteOutcome {
     Close,
     ModeChanged,
+    /// The window has to do this one: it asks the user something.
+    Window(CommandId),
     OpenSettings,
     OpenGraph,
     OpenBoard,
@@ -368,6 +398,9 @@ impl CommandPalette {
                 app.notify(format!("new tab {tab}"));
                 Ok(PaletteOutcome::Close)
             }
+            CommandId::OpenFile | CommandId::CloseTab | CommandId::Find | CommandId::Replace => {
+                Ok(PaletteOutcome::Window(id))
+            }
             CommandId::Save => {
                 let tab = active_tab(app)?;
                 app.save_tab(tab)?;
@@ -425,7 +458,7 @@ impl CommandPalette {
                     .vault
                     .as_mut()
                     .expect("vault opened")
-                    .daily_note(&Date::today_utc())?;
+                    .daily_note(&Date::today())?;
                 app.open_vault_note(&rel_path)?;
                 Ok(PaletteOutcome::Close)
             }

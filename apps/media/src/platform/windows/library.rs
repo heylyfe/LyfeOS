@@ -143,7 +143,17 @@ impl Host {
             return;
         };
         match self.session.music().track_path(index) {
-            Ok(path) => self.open_path(&path),
+            Ok(path) => {
+                self.open_path(&path);
+                let opened = self
+                    .session
+                    .current_item()
+                    .is_some_and(|item| item.path() == path);
+                if opened && self.status.is_none() {
+                    let result = self.session.start_playback();
+                    self.finish(result, false);
+                }
+            }
             Err(error) => self.finish(Err(error), false),
         }
     }

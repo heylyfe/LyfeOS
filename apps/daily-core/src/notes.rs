@@ -272,7 +272,17 @@ impl Notes {
             paths.push(name);
         }
         paths.sort();
-        paths.iter().map(|path| self.open(path)).collect()
+        // A file that can't be read says so in the list; the others still show.
+        Ok(paths
+            .into_iter()
+            .map(|path| {
+                self.open(&path).unwrap_or_else(|error| Note {
+                    title: path.clone(),
+                    markdown: format!("This file could not be read. {error}"),
+                    path,
+                })
+            })
+            .collect())
     }
 
     pub fn delete(&self, relative: &str) -> Result<PathBuf, NotesError> {

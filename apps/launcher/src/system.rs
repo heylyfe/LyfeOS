@@ -20,7 +20,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
 
 pub struct SystemActions {
     config: Config,
-    daily: Option<Result<Daily<ToastBackend>, String>>,
     jarvis: Option<Result<JarvisCore, String>>,
 }
 
@@ -28,18 +27,7 @@ impl SystemActions {
     pub fn new(config: Config) -> Self {
         Self {
             config,
-            daily: None,
             jarvis: None,
-        }
-    }
-
-    fn daily(&mut self) -> Result<&mut Daily<ToastBackend>, String> {
-        if self.daily.is_none() {
-            self.daily = Some(build_daily());
-        }
-        match self.daily.as_mut().expect("Daily initializer ran") {
-            Ok(daily) => Ok(daily),
-            Err(error) => Err(error.clone()),
         }
     }
 
@@ -56,16 +44,16 @@ impl SystemActions {
 
 impl ActionBackend for SystemActions {
     fn start_timer(&mut self, label: &str, duration_ms: u64, now: ClockNow) -> Result<(), String> {
-        ensure_clock_closed()?;
-        daily_start_timer(self.daily()?, label, duration_ms, now)
+        ensure_old_daily_closed()?;
+        daily_start_timer(&mut build_daily()?, label, duration_ms, now)
     }
 
     fn create_note(&mut self, title: &str, text: &str, now: ClockNow) -> Result<String, String> {
-        daily_create_note(self.daily()?, title, text, now)
+        daily_create_note(&mut build_daily()?, title, text, now)
     }
 
     fn create_event(&mut self, text: &str, now: ClockNow) -> Result<String, String> {
-        daily_create_event(self.daily()?, text, now)
+        daily_create_event(&mut build_daily()?, text, now)
     }
 
     fn ask_jarvis(&mut self, prompt: &str) -> Result<JarvisTurn, String> {
@@ -77,17 +65,18 @@ impl ActionBackend for SystemActions {
     }
 }
 
-fn ensure_clock_closed() -> Result<(), String> {
-    for name in ["LyfeOS.Clock.Window", "LyfeOSDailyWindow"] {
-        let class = name.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
-        let existing = unsafe { FindWindowW(class.as_ptr(), null()) };
-        if !existing.is_null() {
-            return Err("Close Clock and the legacy Daily app before creating a timer from Launcher; no timer was created. Neither app has cross-process clock locking".to_string());
-        }
+/// The old combined Daily app writes its own copy of the timers over ours.
+/// Clock reads the file again first, so it can stay open.
+fn ensure_old_daily_closed() -> Result<(), String> {
+    let class = "LyfeOSDailyWindow\0".encode_utf16().collect::<Vec<_>>();
+    if unsafe { FindWindowW(class.as_ptr(), null()) }.is_null() {
+        return Ok(());
     }
-    Ok(())
+    Err("Close the old Daily app first. No timer was created.".to_string())
 }
 
+/// Built for each action: the apps change the same files, and this program
+/// stays open for days.
 fn build_daily() -> Result<Daily<ToastBackend>, String> {
     let backend = ToastBackend::new(DEFAULT_AUMID).map_err(|error| error.to_string())?;
     let notifier = Notifier::new(

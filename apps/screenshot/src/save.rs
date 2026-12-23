@@ -54,6 +54,11 @@ impl From<crate::image::ImageError> for SaveError {
 }
 
 pub fn default_save_folder() -> Result<String, SaveError> {
+    // Pictures is often moved into OneDrive.
+    #[cfg(windows)]
+    if let Some(folder) = crate::windows::screenshots_folder() {
+        return Ok(folder.to_string_lossy().into_owned());
+    }
     #[cfg(windows)]
     let variable = "USERPROFILE";
     #[cfg(not(windows))]
@@ -113,11 +118,13 @@ pub fn save_bytes(bytes: &[u8], folder: &str, unix_ms: i64) -> Result<PathBuf, S
         source,
     })?;
     reject_symlinks(requested)?;
-    let folder = fs::canonicalize(requested).map_err(|source| SaveError::Io {
-        operation: "resolve save folder",
-        path: requested.to_owned(),
-        source,
-    })?;
+    let folder = fs::canonicalize(requested)
+        .map(plain)
+        .map_err(|source| SaveError::Io {
+            operation: "resolve save folder",
+            path: requested.to_owned(),
+            source,
+        })?;
     if !folder.is_dir() {
         return Err(SaveError::InvalidFolder(
             "the save path is not a directory".to_owned(),
@@ -159,10 +166,22 @@ pub fn save_bytes(bytes: &[u8], folder: &str, unix_ms: i64) -> Result<PathBuf, S
     ))
 }
 
+/// Windows' answer starts with `\\?\`, which its own dialogs refuse and people
+/// should not see. Only paths too long for them keep it.
+fn plain(path: PathBuf) -> PathBuf {
+    let short = path
+        .to_str()
+        .and_then(|text| text.strip_prefix(r"\\?\"))
+        .filter(|text| text.as_bytes().get(1) == Some(&b':') && text.len() < 248)
+        .map(PathBuf::from);
+    short.unwrap_or(path)
+}
+
 fn reject_symlinks(path: &Path) -> Result<(), SaveError> {
     for ancestor in path.ancestors() {
         match fs::symlink_metadata(ancestor) {
-            Ok(metadata) if is_reparse_point(&metadata) => {
+            // Junctions count as links here. OneDrive folders do not.
+            Ok(metadata) if metadata.file_type().is_symlink() => {
                 return Err(SaveError::InvalidFolder(format!(
                     "{} is a symbolic link",
                     ancestor.display()
@@ -180,17 +199,6 @@ fn reject_symlinks(path: &Path) -> Result<(), SaveError> {
         }
     }
     Ok(())
-}
-
-#[cfg(not(windows))]
-fn is_reparse_point(metadata: &fs::Metadata) -> bool {
-    metadata.file_type().is_symlink()
-}
-
-#[cfg(windows)]
-fn is_reparse_point(metadata: &fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    metadata.file_attributes() & 0x400 != 0
 }
 
 fn civil_from_days(days: i64) -> Option<(i64, i64, i64)> {

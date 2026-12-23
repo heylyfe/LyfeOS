@@ -114,6 +114,20 @@ impl From<DiagnosticError> for CheckError {
     }
 }
 
+/// The name in a pasted address: `https://example.com/a?b` is `example.com`.
+pub fn website_name(address: &str) -> &str {
+    let address = address.trim();
+    let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let (name, port) = host.rsplit_once(':').unwrap_or((host, ""));
+    let name = if port.bytes().all(|byte| byte.is_ascii_digit()) {
+        name
+    } else {
+        host
+    };
+    name.strip_suffix('.').unwrap_or(name)
+}
+
 pub fn website_probe_target(website: &str) -> Result<ProbeTarget, TargetError> {
     let website = website.trim();
     let target = ProbeTarget::hostname(website);
@@ -239,6 +253,11 @@ fn check_snapshot(
         {
             "All completed replies were below the heuristic thresholds, or the evidence was mixed. This does not prove the connection is healthy; nothing was changed or uploaded.".to_string()
         }
+        CheckVerdict::Inconclusive
+            if provider_probe.reply().is_some() && website_probe.is_timeout() =>
+        {
+            "Your connection answers normally. The website did not answer the ping, and many websites never do. If it is slow for you, try it on your phone without Wi-Fi: slow there too means it is the website. Nothing was changed or uploaded.".to_string()
+        }
         _ => MIXED_CAVEAT.to_string(),
     };
     CheckResult::new(verdict, metrics, caveat)
@@ -265,10 +284,11 @@ fn classify_external(
             }
         }
         (Some(provider_rtt), None) if website.is_timeout() => {
+            // Silence is no sign of trouble: many websites never answer a ping.
             if provider_rtt >= HIGH_PATH_RTT {
                 CheckVerdict::Provider
             } else {
-                CheckVerdict::Website
+                CheckVerdict::Inconclusive
             }
         }
         (None, Some(website_rtt)) if provider.is_timeout() => {
@@ -644,14 +664,28 @@ mod tests {
     }
 
     #[test]
-    fn website_timeout_with_healthy_provider_path_is_likely_website() {
+    fn a_pasted_address_is_cut_to_its_name() {
+        for (typed, name) in [
+            (" https://example.com/a/b?c=d#e ", "example.com"),
+            ("http://example.com:8080", "example.com"),
+            ("example.com.", "example.com"),
+            ("example.com", "example.com"),
+        ] {
+            assert_eq!(website_name(typed), name);
+        }
+        assert!(website_probe_target(website_name("not a site")).is_err());
+        assert!(website_probe_target(website_name("https://")).is_err());
+    }
+
+    #[test]
+    fn a_website_that_ignores_the_ping_is_not_blamed() {
         let (result, _) = run_with(
             snapshot(up_adapter(AdapterKind::Wireless)),
             [reply(5), reply(20), ProbeOutcome::Timeout],
         );
 
-        assert_eq!(result.verdict, CheckVerdict::Website);
-        assert!(result.caveat.contains("can be blocked"));
+        assert_eq!(result.verdict, CheckVerdict::Inconclusive);
+        assert!(result.caveat.contains("many websites never do"));
     }
 
     #[test]

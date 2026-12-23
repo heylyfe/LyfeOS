@@ -25,9 +25,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
     GetWindowTextLengthW, GetWindowTextW, PostMessageW, PostQuitMessage, RegisterClassExW,
-    SetForegroundWindow, ShowWindow, TranslateMessage, ES_AUTOHSCROLL, SW_SHOW, WM_APP, WM_COMMAND,
-    WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WNDCLASSEXW,
-    WS_CHILD, WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
+    SendMessageW, SetForegroundWindow, ShowWindow, TranslateMessage, ES_AUTOHSCROLL, SW_SHOW,
+    WM_APP, WM_COMMAND, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_PAINT, WNDCLASSEXW, WS_CHILD, WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
 };
 
 pub const WM_ANNOTATION_COMMIT: u32 = WM_APP + 0x52;
@@ -80,6 +80,7 @@ pub struct AnnotationEditor {
     drag: Option<Drag>,
     scale: f32,
     toolbar_height: i32,
+    toolbar_width: i32,
     display_width: i32,
     display_height: i32,
     status: String,
@@ -122,6 +123,8 @@ impl AnnotationEditor {
             .clamp(0.05, 1.0);
         let display_width = ((image_width as f32 * scale).round() as i32).max(1);
         let display_height = ((image_height as f32 * scale).round() as i32).max(1);
+        // The help and buttons need room above a small capture too.
+        let toolbar_width = display_width.max(Metrics::scale(560, dpi).min(available_width));
         let mut editor = Box::new(Self {
             host,
             hwnd: null_mut(),
@@ -130,6 +133,7 @@ impl AnnotationEditor {
             drag: None,
             scale,
             toolbar_height,
+            toolbar_width,
             display_width,
             display_height,
             status: "Drag to annotate".to_owned(),
@@ -138,7 +142,7 @@ impl AnnotationEditor {
         let mut desired = RECT {
             left: 0,
             top: 0,
-            right: display_width,
+            right: toolbar_width,
             bottom: display_height + toolbar_height,
         };
         if unsafe { AdjustWindowRectExForDpi(&mut desired, WS_OVERLAPPEDWINDOW, 0, 0, dpi) } == 0 {
@@ -149,7 +153,7 @@ impl AnnotationEditor {
         let x = work.left + (work.right - work.left - width) / 2;
         let y = work.top + (work.bottom - work.top - height) / 2;
         editor.hwnd = create_editor_window(x, y, width, height)?;
-        create_editor_buttons(editor.hwnd, display_width, dpi)?;
+        create_editor_buttons(editor.hwnd, toolbar_width, dpi)?;
         ACTIVE_EDITOR.store(&mut *editor, Ordering::SeqCst);
         unsafe {
             ShowWindow(editor.hwnd, SW_SHOW);
@@ -175,7 +179,7 @@ impl AnnotationEditor {
                 ID_PIN_CAPTURE => {
                     self.status = "Pin requested".to_owned();
                     self.repaint();
-                    self.notify_host(WM_ANNOTATION_PIN);
+                    self.notify_host(WM_ANNOTATION_PIN, false);
                     unsafe {
                         SetFocus(self.hwnd);
                     }
@@ -185,8 +189,13 @@ impl AnnotationEditor {
             },
             WM_KEYDOWN => {
                 match wparam as u32 {
-                    key if key == VK_ESCAPE as u32 => self.notify_host(WM_ANNOTATION_CANCEL),
-                    key if key == VK_RETURN as u32 => self.notify_host(WM_ANNOTATION_COMMIT),
+                    key if key == VK_ESCAPE as u32 => self.notify_host(WM_ANNOTATION_CANCEL, false),
+                    key if key == VK_RETURN as u32 => self.notify_host(WM_ANNOTATION_COMMIT, false),
+                    key if key == u32::from(b'S')
+                        && unsafe { GetKeyState(i32::from(VK_CONTROL)) } < 0 =>
+                    {
+                        self.notify_host(WM_ANNOTATION_COMMIT, true);
+                    }
                     key if key == u32::from(b'A') => self.set_tool(Tool::Arrow),
                     key if key == u32::from(b'B') => self.set_tool(Tool::Outline),
                     key if key == u32::from(b'P') => self.set_tool(Tool::Pen),
@@ -206,6 +215,7 @@ impl AnnotationEditor {
                 }
                 Some(0)
             }
+            WM_LBUTTONDOWN if !self.on_image(lparam) => Some(0),
             WM_LBUTTONDOWN => {
                 let point = self.image_point(lparam);
                 if self.tool == Tool::Text {
@@ -264,7 +274,7 @@ impl AnnotationEditor {
             }
             WM_DESTROY => {
                 if !self.closing {
-                    self.notify_host(WM_ANNOTATION_CANCEL);
+                    self.notify_host(WM_ANNOTATION_CANCEL, false);
                 }
                 Some(0)
             }
@@ -311,6 +321,12 @@ impl AnnotationEditor {
         }
     }
 
+    fn on_image(&self, lparam: LPARAM) -> bool {
+        let x = i32::from(lparam as u16 as i16);
+        let y = i32::from((lparam >> 16) as u16 as i16) - self.toolbar_height;
+        (0..self.display_width).contains(&x) && (0..self.display_height).contains(&y)
+    }
+
     fn image_point(&self, lparam: LPARAM) -> Point {
         let packed = lparam as u32;
         let x = (packed as u16) as i16 as i32;
@@ -331,9 +347,9 @@ impl AnnotationEditor {
         }
     }
 
-    fn notify_host(&self, message: u32) {
+    fn notify_host(&self, message: u32, save: bool) {
         unsafe {
-            PostMessageW(self.host, message, 0, 0);
+            PostMessageW(self.host, message, usize::from(save), 0);
         }
     }
 
@@ -354,14 +370,14 @@ impl AnnotationEditor {
             SetBkMode(dc, TRANSPARENT as i32);
         }
         let instructions = wide(&format!(
-            "{} · B box · A arrow · P pen · T text · N step · L blur · R redact · Ctrl+Z undo\n{} · Enter copy · Esc cancel · Pin button pins this edit",
+            "{} · B box · A arrow · P pen · T text · N step · L blur · R redact · Ctrl+Z undo\n{} · Enter copy · Ctrl+S copy and save · Esc cancel",
             self.tool.label(),
             self.status
         ));
         let mut toolbar = RECT {
             left: 8,
             top: 4,
-            right: self.display_width - 8,
+            right: self.toolbar_width - 8,
             bottom: self.toolbar_height / 2,
         };
         unsafe {
@@ -627,6 +643,17 @@ fn prompt_text(owner: HWND) -> Option<String> {
                     PostQuitMessage(message.wParam as i32);
                     break;
                 }
+                if message.message == WM_KEYDOWN {
+                    let command = match message.wParam as u16 {
+                        VK_RETURN => 1,
+                        VK_ESCAPE => 2,
+                        _ => 0,
+                    };
+                    if command != 0 {
+                        SendMessageW(input.hwnd, WM_COMMAND, command, 0);
+                        continue;
+                    }
+                }
                 TranslateMessage(&message);
                 DispatchMessageW(&message);
             }
@@ -677,7 +704,7 @@ fn create_input_window(owner: HWND, x: i32, y: i32, edit: &mut HWND) -> std::io:
             return Err(std::io::Error::last_os_error());
         }
         let children = (|| -> std::io::Result<()> {
-            let label = wide("Text (printable ASCII)");
+            let label = wide("Text (Enter to add, Esc to cancel)");
             if CreateWindowExW(
                 0,
                 wide("STATIC").as_ptr(),

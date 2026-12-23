@@ -1,7 +1,7 @@
 use crate::geometry::{Point, Rect};
 use crate::image::{ClipboardPayload, Frame, ImageError};
 use crate::theme::{Bgra, ScreenshotColors};
-use font8x8::{UnicodeFonts, BASIC_FONTS};
+use font8x8::{UnicodeFonts, BASIC_FONTS, LATIN_FONTS};
 use std::error::Error;
 use std::fmt;
 
@@ -211,9 +211,17 @@ impl AnnotationDocument {
                 if length == 0 || length > MAX_TEXT_CHARS {
                     return Err(AnnotationError::InvalidText);
                 }
+                // The typographic signs that keyboards and pasted text bring.
+                let text = text
+                    .replace(['‘', '’'], "'")
+                    .replace(['“', '”'], "\"")
+                    .replace(['–', '—'], "-")
+                    .replace('…', "...")
+                    .replace('œ', "oe")
+                    .replace('Œ', "OE");
                 if text
                     .chars()
-                    .any(|character| character != '\n' && !(' '..='~').contains(&character))
+                    .any(|character| character != '\n' && glyph(character).is_none())
                 {
                     return Err(AnnotationError::UnsupportedText);
                 }
@@ -239,15 +247,21 @@ impl fmt::Display for AnnotationError {
             Self::OutsideImage => "the annotation is outside the image or empty",
             Self::InvalidPen => "a pen stroke needs 2-4096 points inside the image",
             Self::InvalidText => "annotation text must contain 1-256 characters",
-            Self::UnsupportedText => {
-                "the minimal editor supports printable ASCII text and newlines"
-            }
+            Self::UnsupportedText => "only western letters, numbers and signs can be drawn",
         };
         formatter.write_str(message)
     }
 }
 
 impl Error for AnnotationError {}
+
+fn glyph(character: char) -> Option<[u8; 8]> {
+    match character {
+        ' '..='~' => BASIC_FONTS.get(character),
+        '\u{a0}'..='ÿ' => LATIN_FONTS.get(character),
+        _ => None,
+    }
+}
 
 fn fill_rect(
     pixels: &mut [u8],
@@ -416,7 +430,7 @@ fn draw_text(
     fill_rect(pixels, stride, width, height, background, colors.paper, 0);
     for (line_index, line) in lines.iter().enumerate() {
         for (column, character) in line.chars().enumerate() {
-            let Some(rows) = BASIC_FONTS.get(character) else {
+            let Some(rows) = glyph(character) else {
                 continue;
             };
             for (row, bits) in rows.iter().enumerate() {
@@ -437,28 +451,30 @@ fn draw_text(
     }
 }
 
+/// One flat colour for each block: a soft blur leaves letters readable.
 fn blur_rect(pixels: &mut [u8], stride: usize, width: u32, height: u32, rect: Rect) {
-    let source = pixels.to_vec();
+    const BLOCK: usize = 16;
     let frame = Rect::new(0, 0, width as i32, height as i32);
     let Some(rect) = rect.intersection(frame) else {
         return;
     };
-    for y in rect.top..rect.bottom {
-        for x in rect.left..rect.right {
+    for top in (rect.top..rect.bottom).step_by(BLOCK) {
+        for left in (rect.left..rect.right).step_by(BLOCK) {
+            let block = (top..(top + BLOCK as i32).min(rect.bottom)).flat_map(|y| {
+                (left..(left + BLOCK as i32).min(rect.right))
+                    .map(move |x| y as usize * stride + x as usize * 4)
+            });
             let mut totals = [0_u32; 4];
             let mut count = 0_u32;
-            for sample_y in (y - 2).max(0)..=(y + 2).min(height as i32 - 1) {
-                for sample_x in (x - 2).max(0)..=(x + 2).min(width as i32 - 1) {
-                    let index = sample_y as usize * stride + sample_x as usize * 4;
-                    for channel in 0..4 {
-                        totals[channel] += u32::from(source[index + channel]);
-                    }
-                    count += 1;
+            for index in block.clone() {
+                for (total, value) in totals.iter_mut().zip(&pixels[index..index + 4]) {
+                    *total += u32::from(*value);
                 }
+                count += 1;
             }
-            let index = y as usize * stride + x as usize * 4;
-            for channel in 0..4 {
-                pixels[index + channel] = (totals[channel] / count) as u8;
+            let average = totals.map(|total| (total / count) as u8);
+            for index in block {
+                pixels[index..index + 4].copy_from_slice(&average);
             }
         }
     }

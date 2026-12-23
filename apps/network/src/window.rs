@@ -1,13 +1,14 @@
 #![allow(unsafe_code)]
 
 use std::ptr::{null, null_mut};
+use std::sync::mpsc::{channel, Receiver};
 
 use crate::{is_check_command, IDC_CHECK};
 use design_tokens::ui::win32::canvas::{self, button_face, Canvas, Look, CENTER, LEFT};
 use design_tokens::ui::win32::{self, AppClass, Brushes, IconKind};
 use design_tokens::ui::Metrics;
 use network_diagnostics::{
-    run_slow_check, website_probe_target, CheckError, CheckResult, CheckVerdict,
+    run_slow_check, website_name, website_probe_target, CheckError, CheckResult, CheckVerdict,
     WindowsDiagnostics, WindowsPingProbe,
 };
 use windows_sys::Win32::Foundation::{HWND, RECT};
@@ -20,6 +21,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging as ui;
 const IDC_WEBSITE: i32 = 102;
 const IDC_DETAILS: i32 = 105;
 const GWLP_USERDATA: i32 = -21;
+/// The check has an answer.
+const WM_ANSWER: u32 = ui::WM_APP + 1;
 const EDGE: i32 = 24;
 const CHECK_LABEL: &str = "Find out";
 /// What is sent, and to whom, is said before anything is.
@@ -67,6 +70,7 @@ struct State {
     check: HWND,
     details: HWND,
     shown: Shown,
+    answer: Option<Receiver<Result<CheckResult, CheckError>>>,
     brushes: Brushes,
     dpi: u32,
     fonts: Fonts,
@@ -80,6 +84,7 @@ impl State {
             check: win32::button(hwnd, IDC_CHECK, CHECK_LABEL, 0, 0, 1, 1),
             details: win32::page_text(hwnd, IDC_DETAILS, INTRODUCTION, true),
             shown: Shown::Nothing,
+            answer: None,
             brushes: Brushes::new(),
             dpi,
             fonts: Fonts::new(dpi),
@@ -106,8 +111,8 @@ impl State {
 
     fn run_check(&mut self, hwnd: HWND) {
         let website = win32::window_text(self.website);
-        let website = website.trim();
-        if let Err(error) = website_probe_target(website) {
+        let website = website_name(&website).to_owned();
+        if let Err(error) = website_probe_target(&website) {
             win32::focus(self.website);
             self.show(
                 hwnd,
@@ -118,16 +123,30 @@ impl State {
         }
 
         self.enable(false);
-        // The check runs right here, so the window waits for a few seconds.
         self.show(hwnd, Shown::Checking, "This takes a few seconds.");
+        let (sender, answer) = channel();
+        self.answer = Some(answer);
+        let window = hwnd as isize;
+        // A website name that nobody knows can take Windows many seconds.
+        std::thread::spawn(move || {
+            let result = WindowsDiagnostics::with_dns_query(website.as_str())
+                .map_err(CheckError::Collection)
+                .and_then(|mut diagnostics| {
+                    let mut ping = WindowsPingProbe;
+                    run_slow_check(&mut diagnostics, &mut ping, &website)
+                });
+            if sender.send(result).is_ok() {
+                unsafe {
+                    ui::PostMessageW(window as HWND, WM_ANSWER, 0, 0);
+                }
+            }
+        });
+    }
 
-        let result = WindowsDiagnostics::with_dns_query(website)
-            .map_err(CheckError::Collection)
-            .and_then(|mut diagnostics| {
-                let mut ping = WindowsPingProbe;
-                run_slow_check(&mut diagnostics, &mut ping, website)
-            });
-
+    fn finish_check(&mut self, hwnd: HWND) {
+        let Some(result) = self.answer.take().and_then(|answer| answer.recv().ok()) else {
+            return;
+        };
         self.enable(true);
         win32::focus(self.check);
         match result {
@@ -477,6 +496,7 @@ unsafe extern "system" fn window_proc(
                 state.run_check(hwnd);
             }
         }
+        WM_ANSWER => state.finish_check(hwnd),
         ui::WM_DRAWITEM => {
             state.paint_button(&*(lparam as *const controls::DRAWITEMSTRUCT));
             return 1;

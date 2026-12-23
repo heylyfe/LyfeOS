@@ -168,3 +168,22 @@ fn app_find_next_selects_match() {
     };
     assert_eq!(text, "alpha BETA gamma");
 }
+
+#[test]
+fn replace_next_replaces_only_a_selected_match() {
+    use notepad::editor::{App, Config};
+    let fs = std::sync::Arc::new(notepad::fake::FakeFs::new());
+    let mut app = App::new(fs, Config::for_data_dir("/data".into()));
+    let id = app.new_tab();
+    app.insert_text(id, "cat dog cat").unwrap();
+    app.set_selection(id, 4, 7).unwrap();
+    let options = FindOptions::default();
+    let mut step = || {
+        let found = app.replace_next(id, "cat", "cow", &options).unwrap();
+        let text = app.tab_mut(id).unwrap().buffer.text().unwrap();
+        (found.map(|found| found.start), text)
+    };
+    assert_eq!(step(), (Some(8), "cat dog cat".into()));
+    assert_eq!(step(), (Some(0), "cat dog cow".into()));
+    assert_eq!(step(), (None, "cow dog cow".into()));
+}

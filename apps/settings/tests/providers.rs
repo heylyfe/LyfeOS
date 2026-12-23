@@ -337,8 +337,8 @@ fn clipboard_values_match_config_and_normalize_on_read_back() {
     let config = clipboard_config_from_values(&reopened.state().values).unwrap();
     assert_eq!(config.history.max_entries, 250);
     assert_eq!(config.history.max_age_seconds, None);
-    assert_eq!(config.history.max_entry_bytes, 4 * 1024 * 1024);
-    assert_eq!(config.history.max_total_bytes, 16 * 1024 * 1024);
+    assert_eq!(config.history.max_entry_bytes, 8 * 1024 * 1024);
+    assert_eq!(config.history.max_total_bytes, 32 * 1024 * 1024);
     assert!(config.history.sensitive_filter);
     assert_eq!(config.hotkey, "Ctrl+Alt+Shift+V");
     assert_eq!(
@@ -499,11 +499,11 @@ fn version_one_migrates_to_namespaced_version_two() {
     );
     assert_eq!(
         store.get(CLIPBOARD_MAX_ENTRY_BYTES).unwrap(),
-        SettingValue::Integer(4 * 1024 * 1024)
+        SettingValue::Integer(8 * 1024 * 1024)
     );
     assert_eq!(
         store.get(CLIPBOARD_MAX_TOTAL_BYTES).unwrap(),
-        SettingValue::Integer(16 * 1024 * 1024)
+        SettingValue::Integer(32 * 1024 * 1024)
     );
     assert_eq!(
         store.get(CLIPBOARD_SENSITIVE_FILTER).unwrap(),
