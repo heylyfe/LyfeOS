@@ -23,6 +23,7 @@ struct Fixture {
     media: PathBuf,
     launcher: PathBuf,
     updates: PathBuf,
+    review: PathBuf,
     decoy: PathBuf,
 }
 
@@ -35,6 +36,7 @@ fn fixture() -> Fixture {
     let media = directory.path().join("Programs/LyfeOS/media/launch.exe");
     let launcher = directory.path().join("Programs/LyfeOS/launcher/launch.exe");
     let updates = directory.path().join("Programs/LyfeOS/updates/launch.exe");
+    let review = directory.path().join("Programs/LyfeOS/review/launch.exe");
     let decoy = system32.join("decoy.exe");
     for path in [
         &notepad,
@@ -43,6 +45,7 @@ fn fixture() -> Fixture {
         &media,
         &launcher,
         &updates,
+        &review,
         &decoy,
     ] {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -56,6 +59,7 @@ fn fixture() -> Fixture {
         media: fs::canonicalize(media).unwrap(),
         launcher: fs::canonicalize(launcher).unwrap(),
         updates: fs::canonicalize(updates).unwrap(),
+        review: fs::canonicalize(review).unwrap(),
         decoy: fs::canonicalize(decoy).unwrap(),
         table,
         _directory: directory,
@@ -145,6 +149,8 @@ fn installed_app_phrases_launch_only_after_confirmation() {
         ("launch launcher", &fixture.launcher),
         ("open updates", &fixture.updates),
         ("check for updates", &fixture.updates),
+        ("open review", &fixture.review),
+        ("review changes", &fixture.review),
     ];
 
     for (index, (phrase, expected)) in cases.into_iter().enumerate() {

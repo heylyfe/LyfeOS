@@ -48,6 +48,17 @@ impl DeterministicRouter {
                 arguments: json!({ "name": name }),
             });
         }
+        if let Some(name) = setup_name(command) {
+            if name.is_empty() {
+                return RouteDecision::Respond(
+                    "Which setup should I open? Say 'open setup <name>'.".to_string(),
+                );
+            }
+            return RouteDecision::Tool(ToolCall {
+                tool: "open_setup".to_string(),
+                arguments: json!({ "name": name }),
+            });
+        }
         if is_blocked(&lower) {
             return RouteDecision::Refused(
                 "Shell execution and destructive operations are not available; no action was taken."
@@ -189,6 +200,33 @@ impl DeterministicRouter {
     }
 }
 
+/// The name in "open setup coding", "open project coding" or "open my coding
+/// setup", or nothing if there is no name yet.
+fn setup_name(command: &str) -> Option<&str> {
+    let (verb, rest) = command.split_once(' ')?;
+    if !["open", "start", "ouvre", "lance"].contains(&verb) {
+        return None;
+    }
+    let rest = rest.trim_start();
+    let owned = ["my ", "the ", "le ", "mon ", "l'", "l’"]
+        .iter()
+        .find_map(|word| rest.strip_prefix(word));
+    let rest = owned.unwrap_or(rest);
+    for kind in ["setup", "project", "workspace", "projet", "espace"] {
+        if let Some(name) = rest.strip_prefix(kind) {
+            if name.is_empty() || name.starts_with(' ') {
+                return Some(name.trim());
+            }
+        }
+        // Only with "my" or "the", because a path can end in these words too.
+        let name = rest.strip_suffix(kind).filter(|_| owned.is_some());
+        if let Some(name) = name.and_then(|name| name.strip_suffix(' ')) {
+            return Some(name.trim());
+        }
+    }
+    None
+}
+
 /// The name after "play macro", or nothing if there is no name yet.
 fn macro_name(command: &str) -> Option<&str> {
     let (verb, rest) = command.split_once(' ')?;
@@ -272,10 +310,10 @@ fn is_blocked(lower: &str) -> bool {
 fn help_text(language: Language) -> &'static str {
     match language {
         Language::French => {
-            "Commandes : remember this <fait>, forget that, what do you know about <sujet>, morning brief, screen task <texte>, ask my vault <texte>, find <texte>, file info <chemin>, create folder <chemin>, open <chemin>, joue la macro <nom>, monitor cpu|memory|gpu. Les changements de fichiers, réglages, réseau et mémoire vault demandent un oui explicite. Dites « qu'as-tu fait » pour les 20 dernières actions."
+            "Commandes : remember this <fait>, forget that, what do you know about <sujet>, morning brief, screen task <texte>, ask my vault <texte>, find <texte>, file info <chemin>, create folder <chemin>, open <chemin>, joue la macro <nom>, ouvre le projet <nom>, monitor cpu|memory|gpu. Les changements de fichiers, réglages, réseau et mémoire vault demandent un oui explicite. Dites « qu'as-tu fait » pour les 20 dernières actions."
         }
         _ => {
-            "Commands: remember this <fact>, forget that, what do you know about <topic>, morning brief, screen task <text>, ask my vault <text>, find <text>, file info <path>, create folder <path>, open <path>, play macro <name>, monitor cpu|memory|gpu. File, settings, network and vault-memory changes require an explicit yes. Say 'what did you just do' for the last 20 actions."
+            "Commands: remember this <fact>, forget that, what do you know about <topic>, morning brief, screen task <text>, ask my vault <text>, find <text>, file info <path>, create folder <path>, open <path>, play macro <name>, open setup <name>, monitor cpu|memory|gpu. File, settings, network and vault-memory changes require an explicit yes. Say 'what did you just do' for the last 20 actions."
         }
     }
 }

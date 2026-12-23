@@ -47,6 +47,7 @@ $apps = @(
     @("notes", "apps/notes", "notes"),
     @("preview", "apps/preview", "preview"),
     @("recovery", "apps/recovery", "recovery"),
+    @("review", "apps/review", "review"),
     @("screenshot", "apps/screenshot", "screenshot"),
     @("search", "apps/search", "lyfe-search"),
     @("settings", "apps/settings/app", "settings"),
@@ -54,7 +55,8 @@ $apps = @(
     @("sketch", "apps/sketch", "sketch"),
     @("storage", "apps/storage", "storage-prototype"),
     @("updates", "apps/updater/app", "updates"),
-    @("weather", "apps/weather", "weather")
+    @("weather", "apps/weather", "weather"),
+    @("workspaces", "apps/workspaces/app", "workspaces")
 )
 
 New-Item -ItemType Directory -Force $Out, (Split-Path -Parent $Key) | Out-Null
@@ -84,6 +86,8 @@ foreach ($app in $apps) {
     New-Item -ItemType Directory -Force $dir | Out-Null
     Copy-Item (Join-Path $release "$exe.exe") (Join-Path $dir "$id.exe")
     if ($id -eq "preview") { Copy-Item (Join-Path $release "preview-worker.exe") $dir }
+    # Agents start the first at each event; the second shows the cards.
+    if ($id -eq "workspaces") { Copy-Item (Join-Path $release "workspaces-hook.exe"), (Join-Path $release "workspaces-cards.exe") $dir }
     if ($id -eq "automation") {
         # Routines run each step in a second program.
         Invoke-Cargo build --locked --release --manifest-path (Join-Path $repo "apps/automation/Cargo.toml") --bin automation-worker

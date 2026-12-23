@@ -21,13 +21,15 @@
 //!   Ctrl+Tab, and advances the background scan of large files on a timer;
 //! - uses solid design-token colors (no glass, no blur, no animation).
 //!
-//! Hand-written FFI with zero external crates, following `apps/explorer`.
+//! Hand-written FFI, following `apps/explorer`. Only the board
+//! (`windows/board.rs`) is drawn with the shared look and `windows-sys`.
 
 #![allow(non_snake_case, non_camel_case_types, dead_code)]
 // Win32 type and constant names mirror the Microsoft documentation on
 // purpose, so they stay auditable against the SDK docs.
 #![allow(clippy::upper_case_acronyms)]
 
+mod board;
 mod find;
 mod graph;
 mod palette;
@@ -107,6 +109,7 @@ const VK_F: i32 = 0x46;
 const VK_H: i32 = 0x48;
 const VK_W: i32 = 0x57;
 const VK_F3: i32 = 0x72;
+const VK_B: i32 = 0x42;
 const VK_G: i32 = 0x47;
 const VK_O: i32 = 0x4F;
 const VK_P: i32 = 0x50;
@@ -290,6 +293,7 @@ struct UiState {
     find: find::FindPanel,
     title: String,
     settings_window: HWND,
+    board: HWND,
     settings: NotepadSettings,
     theme_name: &'static str,
     syntax_theme_name: &'static str,
@@ -401,6 +405,7 @@ unsafe fn run_window(app: &mut App) -> Result<(), FrontendError> {
         find: find::FindPanel::new(),
         title: String::new(),
         settings_window: std::ptr::null_mut(),
+        board: std::ptr::null_mut(),
         settings,
         theme_name,
         syntax_theme_name,
@@ -449,6 +454,9 @@ unsafe fn run_window(app: &mut App) -> Result<(), FrontendError> {
                 )
             })
             .unwrap_or((false, std::ptr::null_mut(), false));
+        if state_of(hwnd).is_some_and(|state| board::takes(state.board, &msg)) {
+            continue;
+        }
         // The Edit control would insert Ctrl+Backspace as a character.
         if in_text && msg.message == WM_CHAR && msg.wParam == 0x7F {
             continue;
@@ -468,6 +476,7 @@ unsafe fn run_window(app: &mut App) -> Result<(), FrontendError> {
             && GetKeyState(VK_MENU) >= 0
             && (msg.wParam == VK_S as usize
                 || msg.wParam == VK_TAB as usize
+                || (msg.wParam == VK_B as usize && GetKeyState(VK_SHIFT) < 0)
                 || msg.wParam == VK_G as usize
                 || msg.wParam == VK_O as usize
                 || msg.wParam == VK_P as usize
@@ -797,6 +806,13 @@ unsafe fn show_graph(hwnd: HWND, state: &mut UiState) {
     }
 }
 
+unsafe fn show_board(hwnd: HWND, state: &mut UiState) {
+    match board::show(hwnd, state) {
+        Ok(board) => state.board = board,
+        Err(error) => error_box(hwnd, &format!("The board did not open: {error}")),
+    }
+}
+
 fn system_theme() -> Option<ResolvedTheme> {
     unsafe {
         let mut contrast: HIGHCONTRASTW = std::mem::zeroed();
@@ -1021,6 +1037,11 @@ unsafe extern "system" fn window_proc(
             } else if ctrl && wparam == VK_OEM_COMMA as usize {
                 if let Some(state) = state_of(hwnd) {
                     show_settings(hwnd, state);
+                }
+                0
+            } else if ctrl && shift && wparam == VK_B as usize {
+                if let Some(state) = state_of(hwnd) {
+                    show_board(hwnd, state);
                 }
                 0
             } else if ctrl && wparam == VK_G as usize {

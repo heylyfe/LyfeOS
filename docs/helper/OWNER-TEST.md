@@ -3,7 +3,7 @@
 **Status: not run on Windows.** Normal user, no admin. Install with [FIRST-DAY.md](../FIRST-DAY.md) first, and close Clipboard, Screenshot and Launcher so their hotkeys are free.
 
 1. Open **Helper** from the Start menu. Expect a tray icon (perhaps under the `^` arrow) and no window or console.
-2. Right-click it. Expect five apps with their hotkeys, and **Save everything I copy** unticked.
+2. Right-click it. Expect eight actions with their hotkeys, and **Save everything I copy** unticked.
 3. Press each hotkey: `Ctrl+Alt+A`, `Print Screen`, `Ctrl+Alt+T`, `Ctrl+Alt+V`, `Ctrl+Space`. Expect the app to come to the front, ready to type or select.
 4. Close each app. In Task Manager, expect no `clipboard.exe` or `screenshot.exe` left. `launcher.exe` stays, hidden.
 5. Copy a word, then open Clipboard history. Copy another with the popup closed. Expect the second one **not** to be recorded.

@@ -10,11 +10,14 @@ use mail_core::html::{misleading, Span, Style};
 use mail_core::letter::{self, Attachment, Letter};
 use mail_core::sort::{Tab, TABS};
 use mail_core::worker::{self, Ask, News};
-use mail_core::{config_path, imap, newest_first, oldest, refresh, secrets, short_date};
+use mail_core::write::{people, Outgoing};
+use mail_core::{config_path, newest_first, oldest, outlook, refresh, secrets, short_date};
 use mail_core::{Account, Config, Mail, Outcome, Problem, Provider, PAGE};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Dwm as dwm;
 use windows_sys::Win32::Graphics::Gdi as gdi;
@@ -23,7 +26,9 @@ use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
 use windows_sys::Win32::UI::Controls as controls;
 use windows_sys::Win32::UI::Controls::Dialogs as dialogs;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState, VK_SHIFT, VK_TAB};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    EnableWindow, GetFocus, GetKeyState, VK_ESCAPE, VK_SHIFT, VK_TAB,
+};
 use windows_sys::Win32::UI::Shell::{
     DefSubclassProc, FOLDERID_Downloads, SHGetKnownFolderPath, SetWindowSubclass, ShellExecuteW,
 };
@@ -51,6 +56,7 @@ const EM_SETSEL: u32 = 0xB1;
 const EM_SETRECT: u32 = 0xB3;
 const EM_SETPASSWORDCHAR: u32 = 0xCC;
 const EM_SETLIMITTEXT: u32 = 0xC5;
+const EM_SETREADONLY: u32 = 0xCF;
 
 const IDC_STATIC: i32 = 100;
 const IDC_FOLDERS: i32 = 101;
@@ -74,6 +80,19 @@ const IDC_CANCEL: i32 = 118;
 const IDC_ICON: i32 = 119;
 const IDC_TAB: i32 = 120;
 
+const IDC_WRITE: i32 = 130;
+const IDC_REPLY: i32 = 131;
+const IDC_REPLY_ALL: i32 = 132;
+const IDC_SEND: i32 = 133;
+const IDC_ATTACH: i32 = 134;
+const IDC_DISCARD: i32 = 135;
+const IDC_FROM: i32 = 136;
+const IDC_DROP_FILES: i32 = 137;
+const IDC_TO: i32 = 140;
+const IDC_CC: i32 = 141;
+const IDC_SUBJECT: i32 = 142;
+const IDC_BODY: i32 = 143;
+
 /// What the big card shows.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
@@ -82,6 +101,7 @@ enum View {
     /// Adding an account: first the address, then the password.
     Email,
     Password,
+    Write,
 }
 
 enum Event {
@@ -177,6 +197,17 @@ struct State {
     /// The open letter, and its files once it has come.
     letter: Option<(u64, Mail)>,
     files: Vec<Attachment>,
+    /// The open letter without its files, for an answer.
+    opened: Letter,
+    /// The letter being written: its account and files, and the text it began
+    /// with. The rest is in the fields, also while something else is shown.
+    sender: String,
+    sending_files: Vec<Attachment>,
+    thread: Vec<String>,
+    began: String,
+    /// The account that is sending it right now.
+    sending: Option<u64>,
+    unsent: bool,
     reader: Reader,
     /// The bottom line shows the address of the link under the mouse.
     on_link: bool,
@@ -186,7 +217,10 @@ struct State {
     adding: Option<Account>,
     attempt: u64,
     connecting: bool,
+    /// Ends the wait for Microsoft's page.
+    stop: Arc<AtomicBool>,
 
+    write: HWND,
     add: HWND,
     folders: HWND,
     search: HWND,
@@ -195,9 +229,24 @@ struct State {
     list: HWND,
     empty: HWND,
     back: HWND,
+    reply: HWND,
+    reply_all: HWND,
     unread: HWND,
     save: HWND,
     letter_box: HWND,
+    /// "From", "To", "Cc" and "Subject", then what stands behind each.
+    names: [HWND; 4],
+    from: HWND,
+    to: HWND,
+    cc: HWND,
+    subject: HWND,
+    body: HWND,
+    attached: HWND,
+    drop_files: HWND,
+    not_sent: HWND,
+    send: HWND,
+    attach: HWND,
+    discard: HWND,
     title: HWND,
     intro: HWND,
     steps: Vec<HWND>,
@@ -210,6 +259,8 @@ struct State {
     password: HWND,
     server_label: HWND,
     server: HWND,
+    smtp_label: HWND,
+    smtp: HWND,
     problem: HWND,
     go: HWND,
     cancel: HWND,
@@ -295,9 +346,10 @@ impl State {
         };
         // Made in the order that Tab visits them. A label comes just before
         // its field, which is how Narrator names the field.
-        let add = button(IDC_ADD, "Add account");
+        let write = button(IDC_WRITE, "Write");
         line("Accounts");
         let folders = listbox(IDC_FOLDERS, "Accounts");
+        let add = button(IDC_ADD, "Add account");
         line("Search mail");
         let search = edit(IDC_SEARCH, 0);
         let refresh = button(IDC_REFRESH, "Look for new mail");
@@ -309,11 +361,31 @@ impl State {
         let list = listbox(IDC_LIST, "Mail");
         let empty = label("");
         let back = button(IDC_BACK, "Back");
-        let unread = button(IDC_UNREAD, "Mark as unread");
+        let reply = button(IDC_REPLY, "Reply");
+        let reply_all = button(IDC_REPLY_ALL, "Reply all");
+        let unread = button(IDC_UNREAD, "Mark unread");
         let save = button(IDC_SAVE, "");
         let style = ui::ES_MULTILINE | ui::ES_READONLY | ui::ES_AUTOVSCROLL | ui::ES_NOHIDESEL;
         let style = style as u32 | ui::WS_TABSTOP | ui::WS_VSCROLL;
         let letter_box = child(IDC_READER, "RICHEDIT50W", "", style);
+        let from_name = line("From");
+        let from = button(IDC_FROM, "");
+        let to_name = line("To");
+        let to = edit(IDC_TO, 0);
+        let cc_name = line("Cc");
+        let cc = edit(IDC_CC, 0);
+        let subject_name = line("Subject");
+        let subject = edit(IDC_SUBJECT, 0);
+        line("Letter");
+        let style = ui::ES_MULTILINE | ui::ES_AUTOVSCROLL | ui::ES_WANTRETURN;
+        let style = style as u32 | ui::WS_TABSTOP | ui::WS_VSCROLL;
+        let body = child(IDC_BODY, "RICHEDIT50W", "", style);
+        let attached = line("");
+        let drop_files = button(IDC_DROP_FILES, "Remove files");
+        let not_sent = label("");
+        let send = button(IDC_SEND, "Send");
+        let attach = button(IDC_ATTACH, "Attach files");
+        let discard = button(IDC_DISCARD, "Discard");
         let title = line("");
         let intro = label("");
         let steps = (0..3).map(|_| line("")).collect();
@@ -326,6 +398,8 @@ impl State {
         let password = edit(IDC_PASSWORD, ui::ES_PASSWORD);
         let server_label = line("Mail server (IMAP)");
         let server = edit(IDC_SERVER, 0);
+        let smtp_label = line("Outgoing server (SMTP)");
+        let smtp = edit(IDC_SERVER, 0);
         let problem = label("");
         let go = button(IDC_GO, "Next");
         let cancel = button(IDC_CANCEL, "Cancel");
@@ -335,11 +409,15 @@ impl State {
         let remove = button(IDC_REMOVE, "Remove account");
         unsafe {
             ui::SendMessageW(password, EM_SETPASSWORDCHAR, 0x25CF, 0);
-            for field in [search, email, password, server] {
+            for field in [to, cc] {
+                ui::SendMessageW(field, EM_SETLIMITTEXT, 10_000, 0);
+            }
+            for field in [search, email, password, server, smtp, to, cc, subject] {
                 SetWindowSubclass(field, Some(field_proc), 0, 0);
             }
             SetWindowSubclass(list, Some(list_proc), 0, 0);
             SetWindowSubclass(letter_box, Some(reader_proc), 0, 0);
+            SetWindowSubclass(body, Some(body_proc), 0, 0);
         }
 
         let (tell, events) = channel();
@@ -359,12 +437,21 @@ impl State {
             last_row: None,
             letter: None,
             files: Vec::new(),
+            opened: Letter::default(),
+            sender: String::new(),
+            sending_files: Vec::new(),
+            thread: Vec::new(),
+            began: String::new(),
+            sending: None,
+            unsent: false,
             reader: Reader::default(),
             on_link: false,
             focus: null_mut(),
             adding: None,
             attempt: 0,
             connecting: false,
+            stop: Arc::default(),
+            write,
             add,
             folders,
             search,
@@ -373,9 +460,23 @@ impl State {
             list,
             empty,
             back,
+            reply,
+            reply_all,
             unread,
             save,
             letter_box,
+            names: [from_name, to_name, cc_name, subject_name],
+            from,
+            to,
+            cc,
+            subject,
+            body,
+            attached,
+            drop_files,
+            not_sent,
+            send,
+            attach,
+            discard,
             title,
             intro,
             steps,
@@ -388,6 +489,8 @@ impl State {
             password,
             server_label,
             server,
+            smtp_label,
+            smtp,
             problem,
             go,
             cancel,
@@ -406,6 +509,7 @@ impl State {
         for account in config.accounts {
             state.start(account);
         }
+        state.begin(Outgoing::default());
         state.set_fonts();
         state.refresh_theme();
         Ok(state)
@@ -467,11 +571,12 @@ impl State {
             };
             set(dwm::DWMWA_USE_IMMERSIVE_DARK_MODE, &dark);
             set(dwm::DWMWA_WINDOW_CORNER_PREFERENCE, &round);
-            for scrolls in [self.list, self.folders, self.letter_box] {
+            for scrolls in [self.list, self.folders, self.letter_box, self.body] {
                 controls::SetWindowTheme(scrolls, style.as_ptr(), null());
             }
         }
         reader::prepare(self.letter_box, &theme);
+        reader::prepare_writing(self.body, &theme);
         if self.view == View::Letter {
             self.open_letter_again();
         }
@@ -496,7 +601,7 @@ impl State {
         let asks = worker::start(
             move || {
                 let password = secrets::load(&who.email).map_err(Problem::Refused)?;
-                Ok(Box::new(imap::connect(&who, &password)?))
+                mail_core::connect(&who, &password, |new| secrets::save(&who.email, new))
             },
             move |news| send(&tell, window, Event::News(number, news)),
         );
@@ -545,16 +650,15 @@ impl State {
                 provider => provider.name(),
             }
         );
-        let flags = ui::MB_YESNO | ui::MB_ICONQUESTION | ui::MB_DEFBUTTON2;
-        let (question, title) = (win32::wide(&question), win32::wide("Mail"));
-        let answer =
-            unsafe { ui::MessageBoxW(self.hwnd, question.as_ptr(), title.as_ptr(), flags) };
-        if answer != ui::IDYES {
+        if !sure(self.hwnd, &question, ui::MB_ICONQUESTION) {
             return;
         }
         // The password first: if that fails, the account is still here to try again.
         if let Err(error) = secrets::forget(&email) {
             return self.say(&error);
+        }
+        if self.sending == Some(number) {
+            self.not_sent(number, "The account was removed");
         }
         self.set_icon(number, None);
         self.inboxes.retain(|inbox| inbox.number != number);
@@ -582,7 +686,8 @@ impl State {
         };
         let number = inbox.number;
         if inbox.account.icon.is_some() {
-            match icon_menu(self.hwnd, self.icon) {
+            let choices = ["Choose another picture…", "Use the letter"];
+            match menu(self.hwnd, self.icon, &choices) {
                 1 => {}
                 2 => {
                     self.set_icon(number, None);
@@ -591,7 +696,9 @@ impl State {
                 _ => return,
             }
         }
-        let Some(from) = pick_picture(self.hwnd) else {
+        let filter = "Pictures\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.ico\0";
+        let title = "Choose a picture for this account";
+        let Some(from) = pick_files(self.hwnd, title, filter, false).pop() else {
             return;
         };
         let folder = self.folder_of_icons();
@@ -642,12 +749,13 @@ impl State {
     fn show(&mut self, view: View) {
         self.view = view;
         if view != View::Password {
+            self.stop.store(true, Ordering::Relaxed);
             // Also stops a sign-in that is still running from being used.
             self.attempt += 1;
             self.connecting = false;
             win32::set_text(self.password, "");
         }
-        if matches!(view, View::List | View::Letter) {
+        if !matches!(view, View::Email | View::Password) {
             self.adding = None;
         }
         change_text(self.problem, "");
@@ -659,6 +767,7 @@ impl State {
         self.fill_folders();
         self.fill_list();
         self.fill_steps();
+        self.fill_write();
         self.layout();
         select_all(self.email);
         win32::focus(self.first_focus());
@@ -670,7 +779,10 @@ impl State {
             View::List => self.list,
             View::Letter => self.letter_box,
             View::Email => self.email,
+            View::Password if self.microsoft() => self.go,
             View::Password => self.password,
+            View::Write if win32::window_text(self.to).is_empty() => self.to,
+            View::Write => self.body,
         }
     }
 
@@ -856,6 +968,7 @@ impl State {
         };
         self.letter = Some((inbox.number, mail.clone()));
         self.files.clear();
+        self.opened = Letter::default();
         self.open_letter_again();
         self.show(View::Letter);
         self.say("");
@@ -929,7 +1042,7 @@ impl State {
             .show(self.letter_box, &theme, &head, &letter.body);
     }
 
-    fn letter_came(&mut self, number: u64, id: String, letter: Letter) {
+    fn letter_came(&mut self, number: u64, id: String, mut letter: Letter) {
         let Some((of, mail)) = self.letter.clone() else {
             return;
         };
@@ -942,7 +1055,8 @@ impl State {
             &letter,
             if empty { "This mail has no text." } else { "" },
         );
-        self.files = letter.attachments;
+        self.files = std::mem::take(&mut letter.attachments);
+        self.opened = letter;
         let save = match self.files.len() {
             1 => "Save 1 file".to_owned(),
             count => format!("Save {count} files"),
@@ -997,11 +1111,7 @@ impl State {
                 clip(words, 200),
                 clip(address, 200)
             );
-            let (question, title) = (win32::wide(&question), win32::wide("Mail"));
-            let flags = ui::MB_YESNO | ui::MB_ICONWARNING | ui::MB_DEFBUTTON2;
-            let answer =
-                unsafe { ui::MessageBoxW(self.hwnd, question.as_ptr(), title.as_ptr(), flags) };
-            if answer != ui::IDYES {
+            if !sure(self.hwnd, &question, ui::MB_ICONWARNING) {
                 return;
             }
         }
@@ -1116,6 +1226,11 @@ impl State {
             }
             News::Letter(id, letter) => self.letter_came(number, id, letter),
             News::Read(..) => {}
+            News::Sent(note) => {
+                inbox.trouble = None;
+                self.mail_changed();
+                self.sent(number, note);
+            }
             News::Trouble(ask, problem) => {
                 let email = inbox.account.email.clone();
                 if matches!(ask, Ask::Newest) || matches!(problem, Problem::Refused(_)) {
@@ -1134,6 +1249,9 @@ impl State {
                         };
                         self.show_letter(&mail, &empty, problem.text());
                     }
+                }
+                if matches!(ask, Ask::Send(_)) {
+                    self.not_sent(number, problem.text());
                 }
                 self.mail_changed();
                 if matches!(&ask, Ask::Search(words) if *words == self.found.0) {
@@ -1176,10 +1294,12 @@ impl State {
         let account = self.adding.clone();
         let (Some(account), View::Password) = (account, self.view) else {
             change_text(self.title, "Add a mail account");
-            change_text(
-                self.intro,
-                "Gmail, Yahoo, iCloud and most other mail work. Outlook and Hotmail come next.",
-            );
+            let works = if outlook::APP.is_empty() {
+                "Gmail, Yahoo, iCloud and most other mail work. Outlook and Hotmail come later."
+            } else {
+                "Gmail, Yahoo, Outlook, Hotmail, iCloud and most other mail work."
+            };
+            change_text(self.intro, works);
             change_text(self.go, "Next");
             return;
         };
@@ -1187,13 +1307,25 @@ impl State {
         change_text(self.title, &format!("Connect {}", account.email));
         change_text(
             self.go,
-            if self.connecting {
+            if provider == Provider::Outlook {
+                if self.connecting {
+                    "Waiting for Microsoft…"
+                } else {
+                    "Sign in with Microsoft"
+                }
+            } else if self.connecting {
                 "Connecting…"
             } else {
                 "Connect"
             },
         );
-        if let Some(steps) = steps(provider) {
+        if provider == Provider::Outlook {
+            change_text(
+                self.intro,
+                "Microsoft's page opens in your browser. You type your password there, \
+                 and this app never sees it.",
+            );
+        } else if let Some(steps) = steps(provider) {
             let intro = format!(
                 "{} gives this app its own password, so your real one stays private.",
                 match provider {
@@ -1233,8 +1365,8 @@ impl State {
         let known = |inbox: &Inbox| inbox.account.email.eq_ignore_ascii_case(&email);
         let problem = match Provider::of(&email) {
             None => "Type a full address, like name@gmail.com",
-            Some(Provider::Outlook) => {
-                "Outlook and Hotmail need Microsoft's own sign-in, which this app does not have yet."
+            Some(Provider::Outlook) if outlook::APP.is_empty() => {
+                "Outlook and Hotmail are not switched on in this copy of Mail yet."
             }
             Some(_) if self.inboxes.iter().any(known) => "This account is already here.",
             Some(provider) => {
@@ -1243,6 +1375,7 @@ impl State {
                     email,
                     provider,
                     server,
+                    smtp: String::new(),
                     icon: None,
                 });
                 return;
@@ -1254,6 +1387,7 @@ impl State {
 
     fn ask_password(&mut self, account: Account) {
         win32::set_text(self.server, &account.server);
+        win32::set_text(self.smtp, &account.outgoing());
         self.adding = Some(account);
         self.show(View::Password);
     }
@@ -1270,6 +1404,9 @@ impl State {
         let Some(mut account) = self.adding.clone() else {
             return;
         };
+        if account.provider == Provider::Outlook {
+            return self.connect_microsoft(account);
+        }
         let mut password = win32::window_text(self.password);
         if account.provider != Provider::Other {
             // They are shown in groups of four, with spaces that do not count.
@@ -1288,6 +1425,7 @@ impl State {
                 );
                 return win32::focus(self.server);
             }
+            account.smtp = win32::window_text(self.smtp).trim().to_owned();
         }
         self.attempt += 1;
         self.connecting = true;
@@ -1296,8 +1434,9 @@ impl State {
         redraw(self.go);
         let (tell, window, attempt) = (self.tell.clone(), self.hwnd as isize, self.attempt);
         std::thread::spawn(move || {
-            let work =
-                std::panic::AssertUnwindSafe(|| imap::connect(&account, &password).map(drop));
+            let work = std::panic::AssertUnwindSafe(|| {
+                mail_core::connect(&account, &password, |_| Ok(())).map(drop)
+            });
             let outcome = std::panic::catch_unwind(work).unwrap_or_else(|_| {
                 Err(Problem::Failed(
                     "The mail server gave a strange answer".into(),
@@ -1318,8 +1457,11 @@ impl State {
             .and_then(|()| secrets::save(&account.email, password));
         if let Err(error) = outcome {
             change_text(self.problem, &error);
-            change_text(self.go, "Connect");
+            self.fill_steps();
             redraw(self.go);
+            if self.microsoft() {
+                return win32::focus(self.go);
+            }
             select_all(self.password); // The next paste replaces the wrong one.
             return win32::focus(self.password);
         }
@@ -1353,6 +1495,18 @@ impl State {
             ui::IDOK => self.enter(focus),
             ui::IDCANCEL => self.escape(),
             IDC_ADD => self.show(View::Email),
+            IDC_WRITE => self.write_letter(),
+            IDC_REPLY => self.answer(false),
+            IDC_REPLY_ALL => self.answer(true),
+            IDC_SEND => self.send_letter(),
+            IDC_ATTACH => self.attach_files(),
+            IDC_DROP_FILES => {
+                self.sending_files.clear();
+                self.files_changed();
+                win32::focus(self.attach);
+            }
+            IDC_DISCARD => self.discard_letter(),
+            IDC_FROM => self.choose_sender(),
             IDC_FOLDERS if code == ui::LBN_SELCHANGE => {
                 let at = unsafe { ui::SendMessageW(self.folders, ui::LB_GETCURSEL, 0, 0) };
                 self.folder = at.max(0) as usize;
@@ -1434,8 +1588,14 @@ impl State {
             if let Some((words, address)) = link.map(|(a, b)| (a.to_owned(), b.to_owned())) {
                 self.open_link(&words, &address);
             }
-        } else if [self.email, self.password, self.server].contains(&focus) {
+        } else if [self.email, self.password, self.server, self.smtp].contains(&focus) {
             self.go();
+        } else if focus == self.to {
+            win32::focus(self.cc);
+        } else if focus == self.cc {
+            win32::focus(self.subject);
+        } else if focus == self.subject {
+            win32::focus(self.body);
         } else if unsafe { ui::GetParent(focus) } == self.hwnd {
             // A button: Enter does what Space does.
             unsafe {
@@ -1446,7 +1606,7 @@ impl State {
 
     fn escape(&mut self) {
         match self.view {
-            View::Letter => self.back(),
+            View::Letter | View::Write => self.back(),
             View::List => {
                 self.clear_search();
                 self.start_over();
@@ -1460,6 +1620,331 @@ impl State {
                 self.say_state();
             }
         }
+    }
+
+    // Writing
+
+    fn microsoft(&self) -> bool {
+        let adding = self.adding.as_ref();
+        adding.is_some_and(|account| account.provider == Provider::Outlook)
+    }
+
+    /// Opens Microsoft's page and waits for what the browser brings back.
+    fn connect_microsoft(&mut self, account: Account) {
+        let door = match outlook::Door::open(&account.email) {
+            Ok(door) => door,
+            Err(problem) => return change_text(self.problem, problem.text()),
+        };
+        self.attempt += 1;
+        self.connecting = true;
+        self.stop = Arc::default();
+        change_text(self.problem, "");
+        self.fill_steps();
+        redraw(self.go);
+        self.open(&door.page);
+        let (tell, window, attempt) = (self.tell.clone(), self.hwnd as isize, self.attempt);
+        let stop = self.stop.clone();
+        let known = self
+            .inboxes
+            .iter()
+            .any(|inbox| inbox.account.email == account.email);
+        std::thread::spawn(move || {
+            let mut account = account;
+            let mut token = String::new();
+            let outcome = door.wait(&stop).and_then(|pass| {
+                let same = pass.email.eq_ignore_ascii_case(&account.email);
+                if known && !same {
+                    return Err(Problem::Failed(format!(
+                        "You signed in as {}. Choose {} on Microsoft's page.",
+                        pass.email, account.email
+                    )));
+                }
+                if !same {
+                    account.email = pass.email;
+                }
+                token = pass.token;
+                Ok(())
+            });
+            send(
+                &tell,
+                window,
+                Event::Tried(attempt, account, token, outcome),
+            );
+        });
+    }
+
+    /// What is written so far. The files are not in it.
+    fn written(&self) -> Outgoing {
+        let text = win32::window_text;
+        Outgoing {
+            from: self.sender.clone(),
+            to: text(self.to),
+            cc: text(self.cc),
+            subject: text(self.subject),
+            body: text(self.body),
+            files: Vec::new(),
+            thread: self.thread.clone(),
+        }
+    }
+
+    fn all_text(&self) -> String {
+        let letter = self.written();
+        [letter.to, letter.cc, letter.subject, letter.body].join("\0")
+    }
+
+    fn unfinished(&self) -> bool {
+        self.sending.is_some() || !self.sending_files.is_empty() || self.all_text() != self.began
+    }
+
+    /// Goes on with the unfinished letter, or starts one.
+    fn write_letter(&mut self) {
+        if !self.unfinished() {
+            let chosen = self.folder.saturating_sub(1);
+            let inbox = self.inboxes.get(chosen);
+            let from = inbox.map(|inbox| inbox.account.email.clone());
+            self.begin(Outgoing {
+                from: from.unwrap_or_default(),
+                ..Outgoing::default()
+            });
+        }
+        self.show(View::Write);
+        self.say("");
+    }
+
+    fn answer(&mut self, all: bool) {
+        let Some((number, mail)) = self.letter.clone() else {
+            return;
+        };
+        if self.opened.reply_to.is_empty() {
+            return self.say("This letter does not say who sent it");
+        }
+        let Some(inbox) = self.inboxes.iter().find(|inbox| inbox.number == number) else {
+            return;
+        };
+        let email = inbox.account.email.clone();
+        if !self.may_discard() {
+            return;
+        }
+        let when = chrono::DateTime::from_timestamp(mail.when, 0).map(|when| {
+            let when = when.with_timezone(&chrono::Local);
+            when.format("%-d %B %Y at %H:%M").to_string()
+        });
+        let when = when.unwrap_or_default();
+        self.begin(Outgoing::reply(&email, &self.opened, &when, all));
+        self.show(View::Write);
+        self.say("");
+    }
+
+    fn begin(&mut self, letter: Outgoing) {
+        win32::set_text(self.to, &letter.to);
+        win32::set_text(self.cc, &letter.cc);
+        win32::set_text(self.subject, &letter.subject);
+        win32::set_text(self.body, &letter.body.replace('\n', "\r\n"));
+        (self.sender, self.thread) = (letter.from, letter.thread);
+        self.sending_files.clear();
+        self.unsent = false;
+        change_text(self.not_sent, "");
+        self.began = self.all_text();
+    }
+
+    /// True when there is nothing to lose, or the user does not mind.
+    fn may_discard(&self) -> bool {
+        if self.sending.is_some() {
+            self.say("A letter is still being sent. Wait a moment.");
+            return false;
+        }
+        let question = "Throw away the letter that you were writing?";
+        !self.unfinished() || sure(self.hwnd, question, ui::MB_ICONQUESTION)
+    }
+
+    fn discard_letter(&mut self) {
+        if self.may_discard() {
+            self.begin(Outgoing::default());
+            self.back();
+        }
+    }
+
+    fn may_close(&self) -> bool {
+        let question = if self.sending.is_some() {
+            "A letter is still being sent. Close Mail anyway?"
+        } else {
+            "The letter that you were writing is not sent and will be lost. Close Mail anyway?"
+        };
+        !self.unfinished() || sure(self.hwnd, question, ui::MB_ICONWARNING)
+    }
+
+    fn choose_sender(&mut self) {
+        let emails = self
+            .inboxes
+            .iter()
+            .map(|inbox| inbox.account.email.as_str());
+        let emails: Vec<&str> = emails.collect();
+        let chosen = match menu(self.hwnd, self.from, &emails).checked_sub(1) {
+            Some(at) => emails.get(at).map(|email| (*email).to_owned()),
+            None => None,
+        };
+        if let Some(email) = chosen {
+            self.sender = email;
+            self.fill_write();
+        }
+    }
+
+    fn attach_files(&mut self) {
+        let picked = pick_files(self.hwnd, "Attach files", "All files\0*.*\0", true);
+        if !picked.is_empty() {
+            change_text(self.not_sent, "");
+        }
+        for path in picked {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let size = std::fs::metadata(&path).map_or(0, |file| file.len());
+            let sum = self.weight() as u64 + size;
+            let most = self.most();
+            if sum > most as u64 * 1_000_000 {
+                self.trouble_sending(&format!(
+                    "{name} is too large. The files of one letter can be {most} MB together."
+                ));
+                break;
+            }
+            match std::fs::read(&path) {
+                Ok(bytes) => self.sending_files.push(Attachment {
+                    name: letter::file_name(&name),
+                    bytes,
+                }),
+                Err(error) => {
+                    self.trouble_sending(&format!("Could not read {name}: {error}"));
+                    break;
+                }
+            }
+        }
+        self.files_changed();
+    }
+
+    fn weight(&self) -> usize {
+        self.sending_files.iter().map(|file| file.bytes.len()).sum()
+    }
+
+    fn most(&self) -> usize {
+        let mut accounts = self.inboxes.iter().map(|inbox| &inbox.account);
+        let account = accounts.find(|account| account.email == self.sender);
+        account.map_or(0, Account::most)
+    }
+
+    fn files_changed(&mut self) {
+        self.fill_write();
+        self.layout();
+    }
+
+    /// The parts of the writing page that are not typed.
+    fn fill_write(&self) {
+        let writing = if self.sending.is_some() {
+            "Sending…"
+        } else if self.unsent {
+            "Check letter"
+        } else if self.view != View::Write && self.unfinished() {
+            "Continue letter"
+        } else {
+            "Write"
+        };
+        change_text(self.write, writing);
+        redraw(self.write);
+        let busy = self.sending.is_some();
+        change_text(self.send, if busy { "Sending…" } else { "Send" });
+        let locked = [
+            self.send,
+            self.attach,
+            self.discard,
+            self.from,
+            self.drop_files,
+        ];
+        let fields = [self.to, self.cc, self.subject];
+        unsafe {
+            for part in locked.into_iter().chain(fields) {
+                EnableWindow(part, i32::from(!busy));
+            }
+            ui::SendMessageW(self.body, EM_SETREADONLY, usize::from(busy), 0);
+        }
+        change_text(self.from, &self.sender);
+        redraw(self.from);
+        let names: Vec<&str> = self
+            .sending_files
+            .iter()
+            .map(|file| file.name.as_str())
+            .collect();
+        let weight = (self.weight() as f64 / 1e6).max(0.1);
+        change_text(
+            self.attached,
+            &format!("{} ({weight:.1} MB)", names.join(", ")),
+        );
+    }
+
+    fn send_letter(&mut self) {
+        let mut letter = self.written();
+        let problem = match (people(&letter.to), people(&letter.cc)) {
+            (Err(error), _) => Some((error, self.to)),
+            (_, Err(error)) => Some((error, self.cc)),
+            (Ok(to), Ok(_)) if to.is_empty() => {
+                Some(("Who is it for? Type an address.".into(), self.to))
+            }
+            _ => None,
+        };
+        if let Some((problem, field)) = problem {
+            self.trouble_sending(&problem);
+            return win32::focus(field);
+        }
+        let most = self.most();
+        if self.weight() > most * 1_000_000 {
+            return self.trouble_sending(&format!(
+                "The files are too large for this account. They can be {most} MB together."
+            ));
+        }
+        let question = "Send it without a subject?";
+        if letter.subject.trim().is_empty() && !sure(self.hwnd, question, ui::MB_ICONQUESTION) {
+            return win32::focus(self.subject);
+        }
+        let inbox = self
+            .inboxes
+            .iter()
+            .find(|inbox| inbox.account.email == self.sender);
+        let Some(number) = inbox.map(|inbox| inbox.number) else {
+            return self.trouble_sending("This account is gone. Choose another one after From.");
+        };
+        letter.files = self.sending_files.clone();
+        self.trouble_sending("");
+        self.sending = Some(number);
+        self.unsent = false;
+        self.ask(number, Ask::Send(Box::new(letter)));
+        self.fill_write();
+        self.say("Sending…");
+        win32::focus(self.folders); // The fields are locked now.
+    }
+
+    fn sent(&mut self, number: u64, note: Option<String>) {
+        if self.sending != Some(number) {
+            return;
+        }
+        self.sending = None;
+        let to = win32::window_text(self.to);
+        self.begin(Outgoing::default());
+        if self.view == View::Write {
+            self.show(View::List);
+        }
+        self.fill_write();
+        self.say(&note.unwrap_or(format!("Sent to {}", clip(&to, 200))));
+    }
+
+    fn not_sent(&mut self, number: u64, why: &str) {
+        if self.sending == Some(number) {
+            self.sending = None;
+            self.unsent = true;
+            self.fill_write();
+            self.trouble_sending(why);
+        }
+    }
+
+    /// Says it on the page itself, in the place that it needs.
+    fn trouble_sending(&mut self, text: &str) {
+        change_text(self.not_sent, text);
+        self.layout();
     }
 
     // Layout and painting
@@ -1498,14 +1983,15 @@ impl State {
         let mut fields = Vec::new();
         let mut numbers = Vec::new();
 
-        place(self.add, edge, edge, px(RAIL), bar);
+        place(self.write, edge, edge, px(RAIL), bar);
         place(
             self.folders,
             edge,
             card.top,
             px(RAIL),
-            card.bottom - card.top,
+            card.bottom - card.top - bar - gap,
         );
+        place(self.add, edge, card.bottom - bar, px(RAIL), bar);
         place(
             self.search,
             left + at.1,
@@ -1514,7 +2000,14 @@ impl State {
             line - px(2),
         );
         place(self.refresh, search.right + gap, edge, bar, bar);
-        for part in [self.add, self.folders, self.search, self.refresh] {
+        let parts = [
+            self.write,
+            self.add,
+            self.folders,
+            self.search,
+            self.refresh,
+        ];
+        for part in parts {
             show(part, has_mail);
         }
 
@@ -1547,13 +2040,20 @@ impl State {
         let reading = self.view == View::Letter;
         let button = px(36);
         let mut x = card.left + px(16);
-        for (hwnd, width) in [(self.back, 92), (self.unread, 136), (self.save, 124)] {
-            place(hwnd, x, card.top + px(14), px(width), button);
-            show(
-                hwnd,
-                reading && (hwnd != self.save || !self.files.is_empty()),
-            );
-            x += px(width) + gap;
+        let came = !self.opened.reply_to.is_empty();
+        let many = came && self.opened.others.len() + self.opened.reply_to.len() > 2;
+        for (hwnd, width, useful) in [
+            (self.back, 84, true),
+            (self.reply, 76, came),
+            (self.reply_all, 92, many),
+            (self.unread, 116, true),
+            (self.save, 108, !self.files.is_empty()),
+        ] {
+            show(hwnd, reading && useful);
+            if useful {
+                place(hwnd, x, card.top + px(14), px(width), button);
+                x += px(width) + gap;
+            }
         }
         let top = card.top + px(14) + button + px(12);
         let width = card.right - card.left - px(12);
@@ -1577,6 +2077,96 @@ impl State {
         }
         show(self.letter_box, reading);
 
+        // Writing
+        let writing = self.view == View::Write;
+        let (mut x, top) = (card.left + px(16), card.top + px(14));
+        for (hwnd, width) in [(self.send, 104), (self.attach, 116), (self.discard, 92)] {
+            place(hwnd, x, top, px(width), button);
+            show(hwnd, writing);
+            x += px(width) + gap;
+        }
+        let (x, right_edge) = (card.left + px(16), card.right - px(16));
+        let mut y = top + button + px(12);
+        let start = x + px(68);
+        for (name, hwnd) in self
+            .names
+            .into_iter()
+            .zip([self.from, self.to, self.cc, self.subject])
+        {
+            place(name, x + px(4), y, start - x - px(4), button);
+            let rect = RECT {
+                left: start,
+                top: y,
+                right: right_edge,
+                bottom: y + button,
+            };
+            if hwnd == self.from {
+                place(hwnd, start, y, (right_edge - start).min(px(320)), button);
+            } else {
+                place(
+                    hwnd,
+                    start + px(14),
+                    y + px(8),
+                    right_edge - start - px(28),
+                    px(22),
+                );
+                if writing {
+                    fields.push((hwnd, rect));
+                }
+            }
+            show(name, writing);
+            show(hwnd, writing);
+            y += button + px(6);
+        }
+        let mut bottom = card.bottom - px(14);
+        let trouble = writing && !win32::window_text(self.not_sent).is_empty();
+        if trouble {
+            bottom -= px(40);
+            place(
+                self.not_sent,
+                x + px(4),
+                bottom,
+                right_edge - x - px(8),
+                px(40),
+            );
+            bottom -= px(6);
+        }
+        let files = writing && !self.sending_files.is_empty();
+        if files {
+            bottom -= px(28);
+            let width = right_edge - x - px(4) - px(120);
+            place(self.attached, x + px(4), bottom, width, px(28));
+            place(
+                self.drop_files,
+                right_edge - px(112),
+                bottom,
+                px(112),
+                px(28),
+            );
+            bottom -= px(6);
+        }
+        show(self.not_sent, trouble);
+        show(self.attached, files);
+        show(self.drop_files, files);
+        let rect = RECT {
+            left: x,
+            top: y,
+            right: right_edge,
+            bottom,
+        };
+        let height = bottom - y - px(16);
+        place(
+            self.body,
+            x + px(12),
+            y + px(8),
+            right_edge - x - px(16),
+            height,
+        );
+        show(self.body, writing);
+        if writing {
+            fields.push((self.body, rect));
+        }
+
         // Adding an account, on a card that is only as large as it needs to be.
         if adding {
             let width = px(624).min(card.right - card.left);
@@ -1596,6 +2186,7 @@ impl State {
         let mut y = card.top + px(24);
         place(self.title, x, y, width, px(36));
         y += px(36) + px(4);
+        let microsoft = password_page && self.microsoft();
         let tall = if password_page && !guided {
             px(44)
         } else {
@@ -1622,30 +2213,44 @@ impl State {
             place(self.note, x, y, width, px(22));
             y += px(22) + px(12);
         }
-        let mut field = |label: HWND, edit: HWND, visible: bool, y: &mut i32| {
+        let other = password_page && !guided && !microsoft;
+        let half = (width - px(12)) / 2;
+        // The two servers stand side by side, so that all fits a small window.
+        for (label, edit, visible, at, wide, last) in [
+            (self.email_label, self.email, email_page, 0, px(400), true),
+            (
+                self.password_label,
+                self.password,
+                password_page && !microsoft,
+                0,
+                px(400),
+                true,
+            ),
+            (self.server_label, self.server, other, 0, half, false),
+            (self.smtp_label, self.smtp, other, half + px(12), half, true),
+        ] {
             show(label, visible);
             show(edit, visible);
-            if visible {
-                place(label, x, *y, width, px(24));
-                *y += px(24) + px(4);
-                let rect = RECT {
-                    left: x,
-                    top: *y,
-                    right: x + width.min(px(400)),
-                    bottom: *y + bar,
-                };
-                let edit_width = rect.right - rect.left - px(28);
-                place(edit, x + px(14), *y + px(10), edit_width, px(22));
-                fields.push((edit, rect));
-                *y += bar + px(12);
+            if !visible {
+                continue;
             }
-        };
-        field(self.email_label, self.email, email_page, &mut y);
-        field(self.password_label, self.password, password_page, &mut y);
-        let other = password_page && !guided;
-        field(self.server_label, self.server, other, &mut y);
-        place(self.go, x, y, px(124), button);
-        place(self.cancel, x + px(124) + gap, y, px(92), button);
+            let (x, wide) = (x + at, wide.min(width));
+            place(label, x, y, wide, px(24));
+            let rect = RECT {
+                left: x,
+                top: y + px(28),
+                right: x + wide,
+                bottom: y + px(28) + bar,
+            };
+            place(edit, x + px(14), rect.top + px(10), wide - px(28), px(22));
+            fields.push((edit, rect));
+            if last {
+                y = rect.bottom + px(12);
+            }
+        }
+        let go = if microsoft { px(196) } else { px(124) };
+        place(self.go, x, y, go, button);
+        place(self.cancel, x + go + gap, y, px(92), button);
         y += button + px(12);
         place(self.problem, x, y, width, px(44));
         if adding {
@@ -1799,6 +2404,37 @@ impl State {
             paint.tab(item, Icon::of(tab), name, self.unread_in(tab), active);
         } else if hwnd == self.refresh {
             paint.round_button(item, Icon::Refresh, theme.background);
+        } else if hwnd == self.write {
+            paint.button(item, &win32::window_text(hwnd), true, theme.background);
+            let disabled = item.itemState & controls::ODS_DISABLED != 0;
+            if !disabled {
+                self.button_icon(&paint, item, Icon::Pencil);
+            }
+        } else if hwnd == self.from {
+            // Like the fields below it, with the account's stamp.
+            paint.button(item, "", false, theme.surface);
+            let rect = item.rcItem;
+            let mut inbox = self.inboxes.iter().enumerate();
+            if let Some((at, inbox)) = inbox.find(|(_, inbox)| inbox.account.email == self.sender) {
+                let (size, left) = (paint.px(22), rect.left + paint.px(10));
+                let top = (rect.top + rect.bottom - size) / 2;
+                let stamp = RECT {
+                    left,
+                    top,
+                    right: left + size,
+                    bottom: top + size,
+                };
+                paint.stamp(item.hDC, stamp, inbox.mark(at), theme.surface_raised);
+            }
+            let words = RECT {
+                left: rect.left + paint.px(42),
+                right: rect.right - paint.px(10),
+                ..rect
+            };
+            let font = self.fonts.body;
+            paint.text(item.hDC, &self.sender, words, font, theme.text, LEFT);
+        } else if hwnd == self.drop_files {
+            paint.link(item, &win32::window_text(hwnd), theme.surface);
         } else if [self.remove, self.icon, self.sign_in].contains(&hwnd) {
             paint.link(item, &win32::window_text(hwnd), theme.background);
         } else if hwnd == self.add {
@@ -1808,7 +2444,7 @@ impl State {
             paint.button(item, "    Back", false, theme.surface);
             self.button_icon(&paint, item, Icon::Back);
         } else {
-            let primary = hwnd == self.go;
+            let primary = [self.go, self.send, self.reply].contains(&hwnd);
             paint.button(item, &win32::window_text(hwnd), primary, theme.surface);
         }
     }
@@ -1825,12 +2461,14 @@ impl State {
         };
         let pressed = item.itemState & controls::ODS_SELECTED != 0;
         let theme = &paint.theme;
-        let behind = if pressed {
-            theme.surface
+        let (color, behind) = if item.hwndItem == self.write {
+            (theme.accent_text, theme.accent_fill)
+        } else if pressed {
+            (theme.text, theme.surface)
         } else {
-            theme.surface_raised
+            (theme.text, theme.surface_raised)
         };
-        paint.icon(item.hDC, place, icon, theme.text, behind);
+        paint.icon(item.hDC, place, icon, color, behind);
     }
 
     /// Colours for the labels, fields and lists that Windows paints.
@@ -1842,9 +2480,11 @@ impl State {
             (theme.text_muted, theme.background)
         } else if hwnd == self.folders {
             (theme.text, theme.background)
-        } else if hwnd == self.problem {
+        } else if [self.problem, self.not_sent].contains(&hwnd) {
             (theme.danger, theme.surface)
-        } else if [self.intro, self.note, self.empty].contains(&hwnd) {
+        } else if [self.intro, self.note, self.empty, self.attached].contains(&hwnd)
+            || self.names.contains(&hwnd)
+        {
             (theme.text_muted, theme.surface)
         } else {
             (theme.text, theme.surface)
@@ -1909,27 +2549,33 @@ fn clip(text: &str, most: usize) -> String {
     short
 }
 
-/// 1 to choose a picture, 2 for the letter, 0 for neither.
-fn icon_menu(window: HWND, button: HWND) -> i32 {
+/// A small menu at a button. The answer counts from 1; 0 is none of them.
+fn menu(window: HWND, button: HWND, choices: &[&str]) -> usize {
     let mut place = RECT::default();
     unsafe {
         ui::GetWindowRect(button, &mut place);
         let menu = ui::CreatePopupMenu();
-        for (id, text) in [(1, "Choose another picture…"), (2, "Use the letter")] {
-            ui::AppendMenuW(menu, ui::MF_STRING, id, win32::wide(text).as_ptr());
+        for (id, text) in (1..).zip(choices) {
+            let text = win32::wide(&text.replace('&', "&&"));
+            ui::AppendMenuW(menu, ui::MF_STRING, id, text.as_ptr());
         }
         let flags = ui::TPM_RETURNCMD | ui::TPM_BOTTOMALIGN | ui::TPM_NONOTIFY;
         let (x, y) = (place.left, place.top);
         let chosen = ui::TrackPopupMenu(menu, flags, x, y, 0, window, null());
         ui::DestroyMenu(menu);
-        chosen
+        chosen as usize
     }
 }
 
-fn pick_picture(window: HWND) -> Option<PathBuf> {
-    let filter = win32::wide("Pictures\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.ico\0");
-    let title = win32::wide("Choose a picture for this account");
-    let mut path = [0_u16; 1024];
+/// Windows' own window for choosing files.
+fn pick_files(window: HWND, title: &str, filter: &str, many: bool) -> Vec<PathBuf> {
+    let (title, filter) = (win32::wide(title), win32::wide(filter));
+    let mut path = vec![0_u16; 32 * 1024];
+    let many = if many {
+        dialogs::OFN_ALLOWMULTISELECT
+    } else {
+        0
+    };
     let mut dialog = dialogs::OPENFILENAMEW {
         lStructSize: size_of::<dialogs::OPENFILENAMEW>() as u32,
         hwndOwner: window,
@@ -1940,14 +2586,29 @@ fn pick_picture(window: HWND) -> Option<PathBuf> {
         Flags: dialogs::OFN_FILEMUSTEXIST
             | dialogs::OFN_HIDEREADONLY
             | dialogs::OFN_NOCHANGEDIR
-            | dialogs::OFN_EXPLORER,
+            | dialogs::OFN_EXPLORER
+            | many,
         ..unsafe { std::mem::zeroed() }
     };
     if unsafe { dialogs::GetOpenFileNameW(&mut dialog) } == 0 {
-        return None;
+        return Vec::new();
     }
-    let length = path.iter().position(|unit| *unit == 0)?;
-    Some(String::from_utf16_lossy(&path[..length]).into())
+    // One path, or a folder and then the names in it.
+    let mut parts = path.split(|unit| *unit == 0).map(String::from_utf16_lossy);
+    let first = PathBuf::from(parts.next().unwrap_or_default());
+    let names: Vec<String> = parts.take_while(|name| !name.is_empty()).collect();
+    if names.is_empty() {
+        vec![first]
+    } else {
+        names.iter().map(|name| first.join(name)).collect()
+    }
+}
+
+/// Yes or no, where Enter means no.
+fn sure(window: HWND, question: &str, icon: u32) -> bool {
+    let (question, title) = (win32::wide(question), win32::wide("Mail"));
+    let flags = ui::MB_YESNO | icon | ui::MB_DEFBUTTON2;
+    unsafe { ui::MessageBoxW(window, question.as_ptr(), title.as_ptr(), flags) == ui::IDYES }
 }
 
 fn downloads() -> Option<PathBuf> {
@@ -2162,6 +2823,28 @@ unsafe extern "system" fn reader_proc(
     }
 }
 
+/// Tab leaves the letter and Esc goes back, as in every other field.
+unsafe extern "system" fn body_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: usize,
+    lparam: isize,
+    _: usize,
+    _: usize,
+) -> isize {
+    if message == ui::WM_GETDLGCODE {
+        let key = (lparam as *const ui::MSG).as_ref();
+        let leaves = key.is_some_and(|key| {
+            [VK_TAB, VK_ESCAPE].map(usize::from).contains(&key.wParam)
+                && key.message == ui::WM_KEYDOWN
+        });
+        if leaves {
+            return (ui::DLGC_WANTARROWS | ui::DLGC_WANTCHARS) as isize;
+        }
+    }
+    DefSubclassProc(hwnd, message, wparam, lparam)
+}
+
 unsafe extern "system" fn window_proc(
     hwnd: HWND,
     message: u32,
@@ -2281,6 +2964,12 @@ unsafe extern "system" fn window_proc(
         }
         ui::WM_SETTINGCHANGE | ui::WM_THEMECHANGED => {
             state.refresh_theme();
+            0
+        }
+        ui::WM_CLOSE => {
+            if state.may_close() {
+                ui::DestroyWindow(hwnd);
+            }
             0
         }
         ui::WM_DESTROY => {

@@ -7,9 +7,7 @@ use audio_core::{
     ApplicationVolume, AudioBackend, AudioResult, MainDevice, MainLevel, Volume,
     WindowsAudioBackend,
 };
-use control_centre_core::{
-    capture_layout, connection_text, layout_path, layouts, save_layout, set_theme, theme, THEMES,
-};
+use control_centre_core::{connection_text, layouts, save_layout, set_theme, theme, THEMES};
 use design_tokens::ui::win32::{self, AppClass, Brushes, IconKind};
 use design_tokens::ui::{colorref, Metrics};
 use settings::PerUserConfigBackend;
@@ -28,7 +26,9 @@ use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetCapture, GetFocus};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, ShellExecuteW};
 use windows_sys::Win32::UI::WindowsAndMessaging as ui;
-use workspaces_core::{apply, DenyList, History, Outcome, WindowsDesktop, Workspace};
+use workspaces_core::{
+    apply, capture_places, setup_path, DenyList, History, Outcome, WindowsDesktop, Workspace,
+};
 
 const CLASS: &str = "LyfeOS.ControlCentre.Window";
 // shortcut: six apps making sound at once, add scrolling when that is too few.
@@ -257,7 +257,7 @@ impl State {
             hwnd,
             settings_file: PerUserConfigBackend::default_path()
                 .map_err(|error| error.to_string())?,
-            layouts_folder: folder("APPDATA")?.join("LyfeOS\\Workspaces"),
+            layouts_folder: workspaces_core::default_folder()?,
             settings_app,
             audio: WindowsAudioBackend::new(),
             applications: Vec::new(),
@@ -767,24 +767,24 @@ impl State {
             win32::focus(self.name);
             return;
         }
-        if layout_path(&self.layouts_folder, &name).exists()
+        if setup_path(&self.layouts_folder, &name).exists()
             && !self.confirm(&format!("Replace the layout {name}?"))
         {
             return;
         }
-        let saved = capture_layout(&self.desktop, &name, &self.deny).and_then(|layout| {
+        let saved = capture_places(&self.desktop, &name, &self.deny).and_then(|layout| {
             save_layout(&self.layouts_folder, &layout).map_err(|error| error.to_string())?;
             Ok(layout.rules.len())
         });
         match saved {
-            Ok(apps) => {
+            Ok(windows) => {
                 win32::set_text(self.name, "");
-                let apps = if apps == 1 {
-                    "1 app".to_owned()
+                let windows = if windows == 1 {
+                    "1 window".to_owned()
                 } else {
-                    format!("{apps} apps")
+                    format!("{windows} windows")
                 };
-                self.say(&format!("Saved {name} with {apps}."));
+                self.say(&format!("Saved {name} with {windows}."));
             }
             Err(error) => self.say(&format!("{name} was not saved: {error}")),
         }

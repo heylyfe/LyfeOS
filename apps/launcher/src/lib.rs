@@ -33,6 +33,7 @@ pub use search::SearchServiceAdapter;
 pub use today::TodayProvider;
 
 use ::daily_core::clock::ClockNow;
+use jarvis_core::setups::LocalSetups;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -45,6 +46,7 @@ pub struct Launcher<P> {
     pending_jarvis: Option<String>,
     today: Option<Box<dyn TodayProvider>>,
     desktop: Option<Box<dyn Desktop>>,
+    setups_folder: Option<PathBuf>,
 }
 
 impl<P: SearchProvider> Launcher<P> {
@@ -58,6 +60,7 @@ impl<P: SearchProvider> Launcher<P> {
             pending_jarvis: None,
             today: None,
             desktop: None,
+            setups_folder: jarvis_core::setups::default_folder(),
         }
     }
 
@@ -68,6 +71,11 @@ impl<P: SearchProvider> Launcher<P> {
 
     pub fn with_today_provider<D: TodayProvider + 'static>(mut self, provider: D) -> Self {
         self.today = Some(Box::new(provider));
+        self
+    }
+
+    pub fn with_setups_folder(mut self, folder: PathBuf) -> Self {
+        self.setups_folder = Some(folder);
         self
     }
 
@@ -150,6 +158,9 @@ impl<P: SearchProvider> Launcher<P> {
                     fuzzy::score_item(&item, query).map(|score| RankedItem::new(item, score))
                 }),
         );
+        ranked.extend(self.setup_items().into_iter().filter_map(|item| {
+            fuzzy::score_item(&item, query).map(|score| RankedItem::new(item, score))
+        }));
         ranked.extend(self.today_items().into_iter().filter_map(|item| {
             fuzzy::score_item(&item, query)
                 .map(|score| RankedItem::new(item, score.saturating_add(20)))
@@ -164,7 +175,9 @@ impl<P: SearchProvider> Launcher<P> {
             let typed = query.trim().to_lowercase();
             let named = |name: &String| name.to_lowercase().starts_with(&typed);
             let app = match item.item.kind {
-                ItemKind::LyfeOsApp | ItemKind::WindowsApp => named(&item.item.title),
+                ItemKind::LyfeOsApp | ItemKind::WindowsApp | ItemKind::Workspace => {
+                    named(&item.item.title)
+                }
                 // The keyword of an open window is its app.
                 ItemKind::Window => item.item.keywords.iter().any(named),
                 _ => false,
@@ -196,6 +209,10 @@ impl<P: SearchProvider> Launcher<P> {
                 }
                 _ => Activation::None,
             }),
+            LaunchTarget::OpenSetup(name) => {
+                self.setups()?.start(name).map_err(|e| e.to_string())?;
+                Ok(Activation::Done { restore: false })
+            }
             LaunchTarget::Window { id, action } => {
                 self.desktop()?.act(*id, *action)?;
                 Ok(Activation::Done {
@@ -255,6 +272,32 @@ impl<P: SearchProvider> Launcher<P> {
                 Ok(Activation::Results(actions::jarvis_items(turn)))
             }
         }
+    }
+
+    fn setups(&self) -> Result<LocalSetups, String> {
+        let folder = self
+            .setups_folder
+            .clone()
+            .ok_or("There is no Windows user profile")?;
+        let program = self.install_root.join("workspaces").join("launch.exe");
+        Ok(LocalSetups::new(folder, program))
+    }
+
+    /// The setups of Workspaces, when that app is installed.
+    fn setup_items(&self) -> Vec<Item> {
+        let installed = catalog::installed_apps(&self.install_root);
+        let (true, Ok(setups)) = (
+            installed.iter().any(|item| item.id == "lyfeos:workspaces"),
+            self.setups(),
+        ) else {
+            return Vec::new();
+        };
+        let item = |name: String| {
+            let id = format!("setup:{name}");
+            Item::inline(id, &name, "Opens these windows", ItemKind::Workspace)
+                .with_target(LaunchTarget::OpenSetup(name))
+        };
+        setups.names().into_iter().map(item).collect()
     }
 
     fn desktop(&mut self) -> Result<&mut (dyn Desktop + 'static), String> {

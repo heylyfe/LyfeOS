@@ -1,0 +1,25 @@
+# Two stand-in agents: each shows a prompt, then one reports that it works (OSC 9;4).
+size 1200 760
+ready
+plugins run plugin.lyfeos-agents.show
+expect-node ".agents .none"
+shot empty
+agent-command "printf '\\033]0;Write the release notes\\007\\033]133;A\\007> \\033]133;B\\007'; exec cat >/dev/null"
+block agent
+agent-command "printf '\\033]0;Fix the login page\\007Reading src/login.rs\\n\\033]133;A\\007> \\033]133;B\\007'; sleep 1; printf '\\033]133;C\\007\\033]9;4;3\\007'; sleep 600"
+block agent
+expect-node ".agents [data-state=idle]"
+expect-node ".agents [data-state=working]"
+wait 1500
+shot working
+hover ".agents [data-state=idle] .go"
+wait 200
+click ".agents [data-state=idle] .acts .icon-btn"
+wait 600
+shot message
+key Escape
+hover ".agents [data-state=working] .go"
+wait 200
+click ".agents [data-state=working] .acts .icon-btn:last-child"
+expect-node ".agents [data-state=exited]"
+shot stopped

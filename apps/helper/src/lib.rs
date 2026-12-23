@@ -17,15 +17,21 @@ pub enum Action {
     CopyText,
     Clipboard,
     Launcher,
+    Park,
+    Parked,
+    Terminal,
 }
 
 impl Action {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 8] = [
         Self::ControlCentre,
         Self::Screenshot,
         Self::CopyText,
         Self::Clipboard,
         Self::Launcher,
+        Self::Park,
+        Self::Parked,
+        Self::Terminal,
     ];
 
     pub fn label(self) -> &'static str {
@@ -35,16 +41,21 @@ impl Action {
             Self::CopyText => "Copy text from the screen",
             Self::Clipboard => "Clipboard history",
             Self::Launcher => "Launcher",
+            Self::Park => "Park this window",
+            Self::Parked => "Parked windows",
+            Self::Terminal => "Drop-down terminal",
         }
     }
 
-    /// Setup's id for the app that does this.
+    /// Setup's id for the app that does this, or Windows' own program.
     pub fn app(self) -> &'static str {
         match self {
             Self::ControlCentre => "control-centre",
             Self::Screenshot | Self::CopyText => "screenshot",
             Self::Clipboard => "clipboard",
             Self::Launcher => "launcher",
+            Self::Park | Self::Parked => "workspaces",
+            Self::Terminal => "wt",
         }
     }
 
@@ -55,6 +66,10 @@ impl Action {
             Self::CopyText => &["capture", "text"],
             Self::Clipboard => &["popup", "--show"],
             Self::Launcher => &["--show"],
+            Self::Park => &["--park"],
+            Self::Parked => &["--parked"],
+            // Shows the one that is open, or opens the first one.
+            Self::Terminal => &["-w", "_quake", "focus-tab", "-t", "0"],
         }
     }
 }
@@ -111,6 +126,9 @@ impl Preferences {
             Action::CopyText => "Ctrl+Alt+T",
             Action::Clipboard => &self.clipboard,
             Action::Launcher => &self.launcher,
+            Action::Park => "Ctrl+Alt+Down",
+            Action::Parked => "Ctrl+Alt+Up",
+            Action::Terminal => "Ctrl+Alt+Enter",
         }
     }
 }
@@ -190,6 +208,23 @@ fn virtual_key(name: &str) -> Option<u32> {
     }
 }
 
+/// Windows Terminal, which is only a link in this folder, not a normal file.
+pub fn find_terminal(local_app_data: &Path) -> Option<PathBuf> {
+    let link = local_app_data.join("Microsoft/WindowsApps/wt.exe");
+    std::fs::symlink_metadata(&link).is_ok().then_some(link)
+}
+
+/// Whether a Windows Terminal window is the drop-down one: at the top of its
+/// screen, as wide as that, and not as high. Windows gives it no mark.
+/// Both are left, top, right, bottom; `edge` is the invisible border.
+pub fn drops_down(window: [i32; 4], screen: [i32; 4], edge: i32) -> bool {
+    let near = |a: i32, b: i32| (a - b).abs() <= edge;
+    near(window[0], screen[0])
+        && near(window[1], screen[1])
+        && near(window[2], screen[2])
+        && window[3] < screen[3] - edge
+}
+
 /// The app's current release as Setup installed it, else a build of it next to
 /// this program.
 pub fn find_app(install_root: &Path, own_folder: &Path, app: &str) -> Option<PathBuf> {
@@ -220,6 +255,16 @@ mod tests {
         for bad in ["", "Ctrl", "Ctrl+A+B", "Ctrl+F25", "Ctrl+é", "Ctrl++"] {
             assert_eq!(parse_hotkey(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn the_drop_down_terminal_is_told_from_other_windows() {
+        let screen = [0, 0, 2560, 1400];
+        assert!(drops_down([-8, 0, 2568, 700], screen, 16));
+        // Maximised, snapped to the left, and a normal window.
+        assert!(!drops_down([-8, -8, 2568, 1408], screen, 16));
+        assert!(!drops_down([-8, 0, 1288, 700], screen, 16));
+        assert!(!drops_down([-8, 300, 2568, 900], screen, 16));
     }
 
     #[test]

@@ -5,6 +5,7 @@
 //! Everything here is UI-framework neutral and driven through [`App`]; the
 //! Windows front-end and the tests use the same API.
 
+use crate::board::{self, Card, Column};
 use crate::buffer::{Buffer, BufferError};
 use crate::encoding::{self, EncodeError, Encoding, LineEnding, LineEndingCounts};
 use crate::find::{self, FindError, FindOptions, Match};
@@ -29,6 +30,8 @@ pub const DEFAULT_LARGE_FILE_THRESHOLD: u64 = 8 * 1024 * 1024;
 /// Viewport height used by [`App::view`] when the caller does not specify
 /// one.
 pub const DEFAULT_VIEWPORT_LINES: usize = 40;
+/// Names the undo steps of the board, see [`App::board_undo`].
+const BOARD: &str = "board";
 
 /// Errors from editor operations. Encoding problems are explicit errors,
 /// never silent replacements.
@@ -739,6 +742,111 @@ impl App {
         self.apply_command(id, command)?;
         let tab = self.tab_mut(id)?;
         tab.cursors = new_carets.into_iter().map(Selection::caret).collect();
+        Ok(())
+    }
+
+    /// Reads the file again when another program changed it. `true` when it
+    /// did. A tab with unsaved text stays as it is and gives an error.
+    pub fn follow_file(&mut self, id: TabId) -> Result<bool, EditorError> {
+        let fs = self.fs.clone();
+        let tab = self.tab_mut(id)?;
+        let Some(path) = tab.path.clone() else {
+            return Ok(false);
+        };
+        let meta = fs.meta(&path)?;
+        if (meta.len_bytes, meta.modified_ms) == (tab.base_len_bytes, tab.base_modified_ms) {
+            return Ok(false);
+        }
+        if tab.dirty {
+            return Err(EditorError::Message(
+                "another program changed this note, and it has unsaved text here".to_string(),
+            ));
+        }
+        let (mut buffer, detection) = Buffer::open_file(fs, &path)?;
+        buffer.scan_all()?;
+        tab.buffer = buffer;
+        tab.encoding = detection.encoding;
+        tab.bom = detection.bom;
+        // Old steps would undo at places that have moved.
+        tab.undo = UndoTree::new();
+        tab.save_point = Some(tab.undo.root());
+        tab.base_len_bytes = meta.len_bytes;
+        tab.base_modified_ms = meta.modified_ms;
+        tab.clamp_cursors();
+        Ok(true)
+    }
+
+    /// The tasks of a tab as cards.
+    pub fn board_cards(&mut self, id: TabId) -> Result<Vec<Card>, EditorError> {
+        Ok(board::cards(&self.tab_mut(id)?.buffer.text()?))
+    }
+
+    /// Moves a card and saves the note.
+    pub fn board_move(&mut self, id: TabId, card: &Card, to: Column) -> Result<(), EditorError> {
+        self.board_edit(id, |text| board::moved(text, card, to))
+    }
+
+    /// Adds a card to Todo and saves the note.
+    pub fn board_add(&mut self, id: TabId, card: &str) -> Result<(), EditorError> {
+        self.board_edit(id, |text| Some(board::added(text, card)))
+    }
+
+    /// Takes back the last change of the board, unless something else changed
+    /// after it. `false` when there is none.
+    pub fn board_undo(&mut self, id: TabId) -> Result<bool, EditorError> {
+        self.follow_file(id)?;
+        if !self.can_undo_board(id) {
+            return Ok(false);
+        }
+        let save = !self.tab(id)?.dirty;
+        self.undo(id)?;
+        self.save_board(id, save)?;
+        Ok(true)
+    }
+
+    pub fn can_undo_board(&self, id: TabId) -> bool {
+        self.tab(id)
+            .is_ok_and(|tab| tab.undo.can_undo() && tab.undo.label_of(tab.undo.current()) == BOARD)
+    }
+
+    fn board_edit(
+        &mut self,
+        id: TabId,
+        change: impl FnOnce(&str) -> Option<String>,
+    ) -> Result<(), EditorError> {
+        self.follow_file(id)?;
+        let tab = self.tab_mut(id)?;
+        let save = !tab.dirty;
+        let before = tab.buffer.text()?;
+        let after = change(&before)
+            .ok_or_else(|| EditorError::Message("the note changed, try again".to_string()))?;
+        if after == before {
+            return Ok(());
+        }
+        let same = |(a, b): &(char, char)| a == b;
+        let start = before.chars().zip(after.chars()).take_while(same).count();
+        let (old, new) = (before.chars().count(), after.chars().count());
+        let room = old.min(new) - start;
+        let ends = before.chars().rev().zip(after.chars().rev());
+        let end = ends.take(room).take_while(same).count();
+        let middle = |text: &str, count: usize| text.chars().skip(start).take(count).collect();
+        let command = Command::Composite {
+            label: BOARD.to_string(),
+            cmds: vec![Command::Replace {
+                pos: start,
+                old: middle(&before, old - start - end),
+                new: middle(&after, new - start - end),
+            }],
+        };
+        self.apply_command(id, command)?;
+        self.save_board(id, save)
+    }
+
+    /// A note without other unsaved text is saved at once, so agents see it.
+    fn save_board(&mut self, id: TabId, save: bool) -> Result<(), EditorError> {
+        if save && self.tab(id)?.path.is_some() {
+            self.save_tab(id)?;
+        }
         Ok(())
     }
 

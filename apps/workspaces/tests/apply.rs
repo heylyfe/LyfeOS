@@ -191,6 +191,8 @@ fn deny_list_beats_a_matching_rule() {
         exe: "steam.exe".into(),
         class: None,
         title: None,
+        last_title: None,
+        app_id: None,
         monitor: "left".into(),
         zone: 0,
     });
@@ -198,6 +200,8 @@ fn deny_list_beats_a_matching_rule() {
         exe: "game.exe".into(),
         class: None,
         title: None,
+        last_title: None,
+        app_id: None,
         monitor: "left".into(),
         zone: 0,
     });

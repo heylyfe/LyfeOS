@@ -39,6 +39,7 @@ pub enum CommandId {
     QuickSwitch,
     FullTextSearch,
     Tasks,
+    Board,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -170,6 +171,12 @@ pub const COMMAND_DEFINITIONS: &[CommandDefinition] = &[
         category: CommandCategory::Vault,
         keywords: "vault tasks todo checkbox unticked ctrl shift t",
     },
+    CommandDefinition {
+        id: CommandId::Board,
+        title: "Show this note as a board",
+        category: CommandCategory::Editor,
+        keywords: "board tasks todo doing done cards kanban ctrl shift b",
+    },
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,6 +224,7 @@ pub enum PaletteOutcome {
     Window(CommandId),
     OpenSettings,
     OpenGraph,
+    OpenBoard,
 }
 
 pub struct CommandPalette {
@@ -468,6 +476,7 @@ impl CommandPalette {
                 self.set_mode(PaletteMode::VaultSearch);
                 Ok(PaletteOutcome::ModeChanged)
             }
+            CommandId::Board => Ok(PaletteOutcome::OpenBoard),
             CommandId::Tasks => {
                 ensure_vault(app)?;
                 self.set_mode(PaletteMode::Tasks);

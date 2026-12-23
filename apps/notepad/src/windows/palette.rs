@@ -300,6 +300,10 @@ unsafe fn execute(hwnd: HWND, state: &mut UiState) {
             hide(hwnd, state);
             show_graph(hwnd, state);
         }
+        Ok(PaletteOutcome::OpenBoard) => {
+            hide(hwnd, state);
+            super::show_board(hwnd, state);
+        }
         Err(error) => error_box(hwnd, &format!("Command failed: {error}")),
     }
 }

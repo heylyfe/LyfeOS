@@ -90,6 +90,10 @@ The CLI reads version-2 `vault_mcp.exclude` from the per-user LyfeOS `Settings/c
 
 Persistent action-journal summaries for these tools omit raw facts, topics, excerpts and calendar details, while the requested answer remains visible in the turn. See the **UNRUN** [vault-memory owner-PC steps](../../docs/jarvis/VAULT-MEMORY-OWNER-TEST.md) and the earlier [read-only owner steps](../../docs/jarvis/VAULT-OWNER-TEST.md); nothing ran on Windows.
 
+## Workspaces setups
+
+`open setup <name>` (also `open my <name> setup`, `ouvre le projet <nom>`) opens a setup that the user saved in Workspaces. JARVIS reads the names in `%APPDATA%\LyfeOS\Workspaces`, asks every time, in Full Access too, and then starts `%LOCALAPPDATA%\Programs\LyfeOS\workspaces\launch.exe --open NAME`. Workspaces starts the apps and shows what worked, so JARVIS reports the outcome as unverified. Linux-tested with a recording port; never run on Windows.
+
 ## Automation macros
 
 `play macro <name>` (also `run`, `start`, `joue la macro`) plays a macro that the user recorded in Automation. JARVIS reads the names in `%APPDATA%\LyfeOS\Automation\macros`, says how many clicks and keys the macro has, and asks every time, in Full Access too. After a yes it starts `%LOCALAPPDATA%\Programs\LyfeOS\automation\launch.exe --play NAME`; Automation shows the stop button and does the playing. JARVIS sends no input itself, cannot record or change a macro, and reports the outcome as unverified. Linux-tested with a recording port; never run on Windows.

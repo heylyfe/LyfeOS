@@ -1,6 +1,6 @@
 # Workspaces (P2): design
 
-FancyZones-inspired multi-monitor window layouts. Code: `apps/workspaces` (`workspaces-core` library crate).
+FancyZones-inspired multi-monitor window layouts. Code: `apps/workspaces` (`workspaces-core` library crate), with the normal-user window in `apps/workspaces/app`.
 
 ## Scope (v1)
 - Layouts: grid (1-16 x 1-16) and custom zones, as fractions of a monitor's work area, with a gap in logical pixels.
@@ -10,11 +10,87 @@ FancyZones-inspired multi-monitor window layouts. Code: `apps/workspaces` (`work
 - Verified results: every moved window is re-read and reported as placed, elsewhere, refused, closed, skipped or failed.
 - Monitor topology changes: a missing monitor maps to the closest connected one; when it returns, the next apply restores.
 
+## Window
+
+`workspaces-app` (Setup id `workspaces`) shows every setup as a card with a small map of its windows, and has tabs for [parked windows](#parked-windows) and [chats with coding agents](#chats-with-coding-agents). For setups it has three pages:
+
+- **Setups:** click a card, or press Enter on it, to open it. The dots on a card, or Edit, change it. "Save open windows" makes a new setup without the Workspaces window itself.
+- **Edit:** name, the saved apps (take one out, or give it a file, folder or web page to open), "Where I left off", web pages, folders and files that open too, two switches (start closed apps, minimise all other windows), "Use my open windows" and Delete.
+- **Opening:** one line for each thing with its result: already open, opened, or why not. "Try again" repeats only the chosen one. Undo puts back every window that was moved or minimised.
+
+Files, shared with Control Centre through `saved.rs`:
+
+| File | Holds |
+|---|---|
+| `%APPDATA%\LyfeOS\Workspaces\*.toml` | The layout: screens, zones, apps |
+| `%APPDATA%\LyfeOS\Workspaces\Projects\*.toml` | What else opens (`Project`), under the same file name. Not written when there is nothing to keep |
+| `%USERPROFILE%\Documents\LyfeOS Notes\Projects\*.md` | The project's note in Notepad's folder. Its first line is "Where I left off" on the card. Made only when you write that line or press Open note; it stays when a setup is deleted |
+
+### Opening a setup (`open.rs`)
+
+1. Stop if a game is running.
+2. Minimise the other windows, only if the setup says so. Nothing is ever closed.
+3. Put the windows that are open already in their places.
+4. Start what is missing, then folders, files and web pages. One failure does not stop the rest.
+5. For 20 seconds at most, look four times a second for new windows, and place each one when it appears. It goes on for two seconds after the last one, because some apps show a splash screen first. Then it stops watching. There is no hook and nothing in the background.
+
+Safety: only whole local paths to `.exe` files start, straight from the process call and never through a shell; Store apps start by their id. Nothing is started as administrator. File types that can run code are refused (`AssocIsDangerous`). Web pages must be `http` or `https` and open in one new Brave window. Games, launchers and anti-cheat are never started, moved or minimised.
+
+### Two windows of one app
+
+`capture` saves one place for each window. Titles tell them apart when they still match; otherwise windows and places are paired in order, so two browser windows can swap. Extra windows stay where they are. If an app has one saved place, all its windows go there. Window classes that change with every start (WPF and Windows Forms) are not saved.
+
+### Open by name
+
+`workspaces.exe --open "name"` opens a setup, in the window that is open already if there is one. Launcher finds setups by name. JARVIS understands "open setup coding" and "open my coding setup", and asks first every time, in Full Access too.
+
+### Hotkeys and Helper
+
+A setup can have a hotkey, typed in its Edit page. Helper owns all hotkeys, so nothing else has to run: it reads them from the setup files, and Workspaces tells it when one changed. A key that another app has is left alone, and Helper's menu says so.
+
+### Parked windows
+
+`Ctrl+Alt+Down` (Helper) or "Park a window" sets a window aside; `Ctrl+Alt+Up` shows the parked ones as cards. Clicking one brings it back.
+
+- A parked window is only minimised, so Windows itself knows its place and it is on the taskbar too. If Workspaces closes or crashes, nothing is lost. One that comes back from the taskbar leaves the list.
+- What is kept: one small file for each in `%LOCALAPPDATA%\LyfeOS\Parked` with the window, its program, title and time.
+- Cards show Windows' own live picture (`DwmRegisterThumbnail`), only while that tab is open. Windows may keep only a title bar of a minimised window; then the card shows the app's icon. No picture is ever saved.
+- One whose chat needs you comes first.
+- Games, launchers, fullscreen, administrator and untitled windows are left alone, and nothing is parked while a game runs.
+
+### Picture in picture
+
+"Keep in view" shows a live picture of a window in a small one that stays on top (`workspaces.exe --view`). It can be moved and sized, but not clicked through: a click brings the real window forward. It closes with the real window and hides while something fills the screen. A minimised window has no live picture, so the picture stands still then.
+
+### Drop-down terminal
+
+`Ctrl+Alt+Enter` (Helper) runs `wt -w _quake`, Windows Terminal's own drop-down window; the same key puts it away. It takes the top half of the screen and there is one. Windows gives that window no mark, so Helper knows it by its place: in front, at the top, as wide as the screen and not as high.
+
+### Chats with coding agents
+
+The tabs Chats, Working and Settled follow chats in Claude Code and Codex, wherever they run on this PC. The idea of settling a chat comes from [T3 Code](https://github.com/pingdotgg/t3code) (MIT; idea only, no code copied).
+
+| Tab | Holds |
+|---|---|
+| Chats | Your turn: chats that need you first, then finished and failed ones |
+| Working | Chats whose agent runs now. They go to Chats when they finish, fail or need you |
+| Settled | Out of the way: settled by hand (with 5 seconds to undo) or after 7 quiet days. A new message brings one back. A chat that works or waits for you never settles |
+
+Clicking a chat brings its window forward, or opens it again in a terminal (`claude --resume`, `codex resume`) when it was closed. Windows Terminal cannot be told which tab to show, so with several tabs only the window comes forward.
+
+**How it knows.** The agents' own hooks, never the text in a terminal. The Agents page shows the exact line before a switch adds it to `%USERPROFILE%\.claude\settings.json` or `%USERPROFILE%\.codex\hooks.json`; switching off takes out only that line. A settings file that cannot be read is left alone. Codex runs a new hook only after you trust it with `/hooks`. The line starts `workspaces-hook.exe`, a copy in `%LOCALAPPDATA%\LyfeOS\Chats\bin`, because an update moves the app itself. Turn the agents off before you uninstall.
+
+**What is kept.** One small file for each chat in `%LOCALAPPDATA%\LyfeOS\Chats`: the first line typed, what the agent asks, folder, state, and its process and window. Never commands or answers. Forgotten after 30 days, when Claude Code deletes the chat itself. Reports are untrusted: read up to 8 MB, ids checked, text cut to one plain line of 160 characters.
+
+**"Needs you" cards.** When a chat asks for something, `workspaces-cards.exe` shows a card above the taskbar with agent, question, project and waiting time, at most three. Clicking jumps to the chat; the cross hides the card until it asks something else. It never answers, approves or takes the focus, shows nothing over a fullscreen app, and hides while that chat's window is in front. It ends by itself when no chat needs you, so nothing stays in the background.
+
+**Known limits.** After you approve a long step, the chat says "Needs you" until that step ends, because the agents report no earlier event. Agents inside WSL are not followed.
+
 ## Non-goals (v1)
 - Drag-to-snap, Shift-drag overlays, low-level mouse or keyboard hooks, DLL injection, WinEvent hooks into other processes.
 - Automatic placement when a window opens (needs an always-on window hook; candidate for an opt-in later, see RESEARCH.md).
-- Launching apps that are not running (Terminal or Setup adapters, through `Project`).
-- Layout editor UI (the TOML format is the contract a later UI writes).
+- Visual drag-and-drop layout editing: arrange the real windows and press "Use my open windows".
+- Reading or saving browser tabs, and closing other apps.
 - **Future decision, not built:** separate desktops (Windows virtual desktops) and isolated graphical sessions. These are different ideas from layouts (ROADMAP.md) and need their own design; the Sandbox design covers isolation.
 
 ## Data model
@@ -120,3 +196,6 @@ Comparison with FancyZones, Snap Layouts, komorebi, GlazeWM, AquaSnap and virtua
 
 ## Dependencies
 `serde` 1.0.230 and `toml` 0.9.12 (both MIT OR Apache-2.0); on Windows `windows` 0.101.0 (MIT OR Apache-2.0). Full resolved list: docs/THIRD_PARTY.md, "apps/workspaces".
+
+## Review changes
+A chat's card has a **Review** button, and the bottom row has the same for the keyboard. It starts the [Review](../review/DESIGN.md) app with the chat's folder. Both are left out when Review is not installed. Workspaces itself never starts Git.

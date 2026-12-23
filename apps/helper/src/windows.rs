@@ -1,14 +1,19 @@
 #![allow(unsafe_code)]
 
 use design_tokens::ui::win32::{self, AppClass, IconKind};
-use helper_core::{find_app, parse_hotkey, set_record_clipboard, Action, Preferences};
+use helper_core::{
+    drops_down, find_app, find_terminal, parse_hotkey, set_record_clipboard, Action, Preferences,
+};
 use settings::PerUserConfigBackend;
 use std::mem::{size_of, zeroed};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::ptr::{null, null_mut};
-use windows_sys::Win32::Foundation::{HWND, POINT};
+use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+use windows_sys::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
 use windows_sys::Win32::System::DataExchange::{
     AddClipboardFormatListener, RemoveClipboardFormatListener,
 };
@@ -16,10 +21,13 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, MOD_NOREPEAT,
 };
 use windows_sys::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_INFO, NIM_ADD,
-    NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIN_SELECT, NOTIFYICONDATAW, NOTIFYICON_VERSION_4,
+    SHQueryUserNotificationState, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP,
+    NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIN_SELECT,
+    NOTIFYICONDATAW, NOTIFYICON_VERSION_4, QUNS_BUSY, QUNS_PRESENTATION_MODE,
+    QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging as ui;
+use workspaces_core::{setup_hotkeys, Hotkey};
 
 const CLASS: &str = "LyfeOS.Helper.Window";
 const WM_TRAY: u32 = ui::WM_APP + 1;
@@ -30,6 +38,9 @@ const RECORDER_TIMER: usize = 1;
 const ID_RECORD: usize = 100;
 const ID_PAUSE: usize = 101;
 const ID_EXIT: usize = 102;
+/// The setups of Workspaces, in the menu and as hotkeys.
+const ID_SETUP: usize = 1000;
+const MOST_SETUPS: usize = 100;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// `clipboard capture --background` on an encrypted history.
 const NEEDS_PASSPHRASE: i32 = 3;
@@ -42,6 +53,12 @@ struct State {
     launcher_file: PathBuf,
     install_root: PathBuf,
     own_folder: PathBuf,
+    local_app_data: PathBuf,
+    setups_folder: PathBuf,
+    /// Workspaces saved a setup.
+    reload_news: u32,
+    /// Setups with a hotkey, that hotkey, and whether Windows gave it to us.
+    setups: Vec<(String, String, bool)>,
     preferences: Preferences,
     /// Whether Windows gave us each action's hotkey.
     registered: [bool; Action::ALL.len()],
@@ -76,7 +93,8 @@ pub fn run() -> Result<(), String> {
         .to_path_buf();
     let settings_file = PerUserConfigBackend::default_path().map_err(|error| error.to_string())?;
     let launcher_file = folder("APPDATA")?.join("LyfeOS\\Launcher\\config.json");
-    let install_root = folder("LOCALAPPDATA")?.join("Programs\\LyfeOS");
+    let local_app_data = folder("LOCALAPPDATA")?;
+    let install_root = local_app_data.join("Programs\\LyfeOS");
 
     let _class = AppClass::register(CLASS, IconKind::Helper, Some(window_proc))?;
     // Hidden, but a real top-level window: only those hear that Explorer
@@ -111,6 +129,12 @@ pub fn run() -> Result<(), String> {
         launcher_file,
         install_root,
         own_folder,
+        local_app_data,
+        setups_folder: workspaces_core::default_folder()?,
+        reload_news: unsafe {
+            ui::RegisterWindowMessageW(win32::wide("LyfeOS.Helper.Reload").as_ptr())
+        },
+        setups: Vec::new(),
         registered: [false; Action::ALL.len()],
         paused: false,
         listening: false,
@@ -151,11 +175,31 @@ impl State {
                 }
             }
         }
+        self.take_setup_hotkeys();
         self.listen(self.preferences.record_clipboard && !self.paused);
         self.update_tip();
     }
 
+    fn take_setup_hotkeys(&mut self) {
+        if self.find(Action::Parked).is_none() {
+            return;
+        }
+        let setups = setup_hotkeys(&self.setups_folder).into_iter();
+        for (index, (name, hotkey)) in setups.take(MOST_SETUPS).enumerate() {
+            let ours = !self.paused
+                && Hotkey::parse(&hotkey).is_ok_and(|key| unsafe {
+                    RegisterHotKey(self.hwnd, (ID_SETUP + index) as i32, key.modifiers, key.vk) != 0
+                });
+            self.setups.push((name, hotkey, ours));
+        }
+    }
+
     fn release_hotkeys(&mut self) {
+        for (index, (_, _, ours)) in self.setups.drain(..).enumerate() {
+            if ours {
+                unsafe { UnregisterHotKey(self.hwnd, (ID_SETUP + index) as i32) };
+            }
+        }
         for (index, registered) in self.registered.iter_mut().enumerate() {
             if std::mem::take(registered) {
                 unsafe {
@@ -180,16 +224,37 @@ impl State {
     }
 
     fn find(&self, action: Action) -> Option<PathBuf> {
+        if action == Action::Terminal {
+            return find_terminal(&self.local_app_data);
+        }
         find_app(&self.install_root, &self.own_folder, action.app())
+    }
+
+    fn open_setup(&mut self, index: usize) {
+        let setup = self.setups.get(index);
+        if let Some(name) = setup.map(|(name, ..)| name.clone()) {
+            self.start(Action::Parked, &["--open", &name]);
+        }
     }
 
     fn open(&mut self, action: Action) {
         self.open
             .retain_mut(|(_, child)| matches!(child.try_wait(), Ok(None)));
-        // Launcher shows its own window again; the others are already open.
-        if action != Action::Launcher && self.open.iter().any(|(open, _)| *open == action) {
+        // These show their own window again; the others are already open.
+        let again = matches!(
+            action,
+            Action::Launcher | Action::Park | Action::Parked | Action::Terminal
+        );
+        if !again && self.open.iter().any(|(open, _)| *open == action) {
             return;
         }
+        if action == Action::Terminal && (put_terminal_away() || screen_is_taken()) {
+            return;
+        }
+        self.start(action, action.arguments());
+    }
+
+    fn start(&mut self, action: Action, arguments: &[&str]) {
         let Some(exe) = self.find(action) else {
             self.balloon(&format!("{} is not installed.", action.label()));
             return;
@@ -199,7 +264,7 @@ impl State {
             ui::AllowSetForegroundWindow(ui::ASFW_ANY);
         }
         match Command::new(exe)
-            .args(action.arguments())
+            .args(arguments)
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
         {
@@ -304,6 +369,9 @@ impl State {
             for (index, action) in Action::ALL.into_iter().enumerate() {
                 let (flags, note) = if self.find(action).is_none() {
                     (ui::MF_GRAYED, "not installed".to_owned())
+                } else if action == Action::Park {
+                    // From this menu no other window is in front, so only its key works.
+                    (ui::MF_GRAYED, self.preferences.hotkey(action).to_owned())
                 } else if self.paused {
                     (0, String::new())
                 } else if self.registered[index] {
@@ -313,6 +381,18 @@ impl State {
                     (0, format!("{hotkey} is used by another app"))
                 };
                 add(index + 1, flags, &format!("{}\t{note}", action.label()));
+            }
+            if !self.setups.is_empty() {
+                line();
+            }
+            for (index, (name, hotkey, ours)) in self.setups.iter().enumerate() {
+                let note = if *ours || self.paused {
+                    hotkey.clone()
+                } else {
+                    format!("{hotkey} is used by another app")
+                };
+                let name = name.replace('&', "&&");
+                add(ID_SETUP + index, 0, &format!("Open {name}\t{note}"));
             }
             line();
             let checked = |on| if on { ui::MF_CHECKED } else { 0 };
@@ -362,6 +442,7 @@ impl State {
                 ui::DestroyWindow(self.hwnd);
             },
             index if (1..=Action::ALL.len()).contains(&index) => self.open(Action::ALL[index - 1]),
+            index if index >= ID_SETUP => self.open_setup(index - ID_SETUP),
             _ => {}
         }
     }
@@ -415,6 +496,45 @@ impl State {
     }
 }
 
+/// Hides the drop-down terminal when it is in front. Whether it was.
+fn put_terminal_away() -> bool {
+    unsafe {
+        let front = ui::GetForegroundWindow();
+        let mut class = [0_u16; 64];
+        let length = ui::GetClassNameW(front, class.as_mut_ptr(), 64).max(0) as usize;
+        if String::from_utf16_lossy(&class[..length]) != "CASCADIA_HOSTING_WINDOW_CLASS" {
+            return false;
+        }
+        let mut at = RECT::default();
+        let mut screen = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..zeroed()
+        };
+        ui::GetWindowRect(front, &mut at);
+        GetMonitorInfoW(
+            MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST),
+            &mut screen,
+        );
+        let sides = |rect: RECT| [rect.left, rect.top, rect.right, rect.bottom];
+        let ours = drops_down(sides(at), sides(screen.rcWork), 24);
+        // Windows Terminal hides this one, instead of leaving it on the taskbar.
+        ours && ui::ShowWindowAsync(front, ui::SW_MINIMIZE) != 0
+    }
+}
+
+/// Whether something fills the screen now, such as a game, a video or slides.
+fn screen_is_taken() -> bool {
+    let mut state = 0;
+    let known = unsafe { SHQueryUserNotificationState(&mut state) } >= 0;
+    known
+        && [
+            QUNS_BUSY,
+            QUNS_RUNNING_D3D_FULL_SCREEN,
+            QUNS_PRESENTATION_MODE,
+        ]
+        .contains(&state)
+}
+
 /// Copy into a fixed field, cut to fit, always ending in a zero.
 fn copy_text(field: &mut [u16], text: &str) {
     let room = field.len() - 1;
@@ -437,6 +557,8 @@ unsafe extern "system" fn window_proc(
         ui::WM_HOTKEY => {
             if let Some(action) = Action::ALL.get(wparam) {
                 state.open(*action);
+            } else if wparam >= ID_SETUP {
+                state.open_setup(wparam - ID_SETUP);
             }
             0
         }
@@ -473,6 +595,10 @@ unsafe extern "system" fn window_proc(
         }
         message if message == state.taskbar_created => {
             state.add_icon();
+            0
+        }
+        message if message == state.reload_news => {
+            state.reload();
             0
         }
         _ => ui::DefWindowProcW(hwnd, message, wparam, lparam),
