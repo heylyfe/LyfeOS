@@ -1294,10 +1294,12 @@ impl State {
         let account = self.adding.clone();
         let (Some(account), View::Password) = (account, self.view) else {
             change_text(self.title, "Add a mail account");
-            change_text(
-                self.intro,
-                "Gmail, Yahoo, Outlook, Hotmail, iCloud and most other mail work.",
-            );
+            let works = if outlook::APP.is_empty() {
+                "Gmail, Yahoo, iCloud and most other mail work. Outlook and Hotmail come later."
+            } else {
+                "Gmail, Yahoo, Outlook, Hotmail, iCloud and most other mail work."
+            };
+            change_text(self.intro, works);
             change_text(self.go, "Next");
             return;
         };
