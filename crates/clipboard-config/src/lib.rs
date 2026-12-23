@@ -24,8 +24,8 @@ impl Default for HistoryConfig {
     fn default() -> Self {
         Self {
             max_entries: 100,
-            max_entry_bytes: 4 * 1024 * 1024,
-            max_total_bytes: 16 * 1024 * 1024,
+            max_entry_bytes: 8 * 1024 * 1024,
+            max_total_bytes: 32 * 1024 * 1024,
             max_age_seconds: Some(30 * 24 * 60 * 60),
             sensitive_filter: true,
             excluded_apps: default_excluded_apps(),

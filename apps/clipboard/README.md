@@ -29,10 +29,10 @@ History and pins use separate files, so history clearing and retention cannot de
 
 | Content / store | Default limit |
 |---|---|
-| History | 100 entries, 30 days, 16 MiB total decoded content |
+| History | 100 entries, 30 days, 32 MiB in total |
 | Text | 64 KiB UTF-8 |
 | Rich text | 1 MiB RTF plus 64 KiB plain-text fallback |
-| Image | RGBA, 4,096 per axis, 1,048,576 pixels, 4 MiB decoded |
+| Image | Kept as PNG, 8 MiB each (a setting); 8,192 per axis, 16,777,216 pixels |
 | File list | 1–1,024 absolute local paths, 64 KiB total |
 | Pins | 500 pins, 50 user categories, 32 MiB total; new items are rejected at the limit, never auto-evicted |
 
@@ -135,7 +135,7 @@ Writes use same-directory temporary files, `sync_all`, and atomic replacement. U
 - Sensitive detection is best-effort and can have false positives or false negatives. RTF scanning covers plain fallback and raw RTF, not every possible encoding.
 - Images are not OCR-scanned; the pin dialog warns about visible text in images.
 - Per-app identity can be unavailable for protected processes. The owner opt-out format and content heuristics still apply.
-- Windows reads HDROP, RTF, PNG, packed 24/32-bit BI_RGB DIB, and Unicode text. Bitmap-only `CF_BITMAP` without DIB/PNG is rejected. Image paste writes packed 32-bit DIB. Physical interoperability testing is still required.
+- Windows reads HDROP, RTF, PNG, packed 24/32-bit DIB (BI_RGB, or BI_BITFIELDS with the usual masks), and Unicode text. Bitmap-only `CF_BITMAP` without DIB/PNG is rejected. Image paste writes packed 32-bit DIB. Physical interoperability testing is still required.
 - Clearing and zeroization do not guarantee erasure from SSDs, memory, swap, crash dumps, backups, the system clipboard, or other processes. Power loss can leave a temporary file.
 - The popup and listener are compile-checked, not run on physical Windows hardware in this environment. Hotkey conflicts, accessibility, DPI, hidden-read behavior, and format interoperability remain validation items.
 

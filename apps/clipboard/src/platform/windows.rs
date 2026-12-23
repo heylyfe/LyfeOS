@@ -18,9 +18,11 @@ const CF_UNICODETEXT: u32 = 13;
 const CF_HDROP: u32 = 15;
 const GMEM_MOVEABLE: u32 = 0x0002;
 const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
-const MAX_CLIPBOARD_BYTES: usize = 16 * 1024 * 1024;
+// The largest picture, and its header.
+const MAX_CLIPBOARD_BYTES: usize = crate::content::MAX_IMAGE_BYTES + 4096;
 const OPEN_ATTEMPTS: usize = 5;
 const BI_RGB: u32 = 0;
+const BI_BITFIELDS: u32 = 3;
 const SPI_GETWORKAREA: u32 = 0x0030;
 const SPI_GETANIMATION: u32 = 0x0048;
 const SPI_GETCLIENTAREAANIMATION: u32 = 0x1042;
@@ -341,7 +343,11 @@ impl ClipboardBackend for WindowsClipboard {
             }
             ClipboardContent::Image(image) => {
                 let rgba = image.decoded_rgba()?;
-                vec![(CF_DIB, build_dib(image.width, image.height, &rgba)?)]
+                vec![
+                    // The one that keeps see-through parts.
+                    (register_clipboard_format("PNG")?, image.png()?.to_vec()),
+                    (CF_DIB, build_dib(image.width, image.height, &rgba)?),
+                ]
             }
             ClipboardContent::Files(files) => {
                 vec![(CF_HDROP, build_file_list(&files.paths)?)]
@@ -553,7 +559,7 @@ fn parse_dib(bytes: &[u8]) -> Result<ClipboardContent, ClipboardError> {
         || header.height == i32::MIN
         || header.planes != 1
         || !matches!(header.bit_count, 24 | 32)
-        || header.compression != BI_RGB
+        || !matches!(header.compression, BI_RGB | BI_BITFIELDS)
     {
         return Err(ClipboardError::InvalidData("unsupported DIB header"));
     }
@@ -565,7 +571,17 @@ fn parse_dib(bytes: &[u8]) -> Result<ClipboardContent, ClipboardError> {
     let pixel_bytes = stride
         .checked_mul(height as usize)
         .ok_or(ClipboardError::InvalidData("DIB dimensions overflow"))?;
-    let offset = header.size as usize;
+    let mut offset = header.size as usize;
+    if header.compression == BI_BITFIELDS {
+        // Where each colour sits, which Windows adds to a Print Screen. After
+        // the short header or inside a longer one, the place is the same.
+        let masks = bytes.get(header_size..header_size + 12);
+        let usual = [0, 0, 0xFF, 0, 0, 0xFF, 0, 0, 0xFF, 0, 0, 0];
+        if header.bit_count != 32 || masks != Some(&usual[..]) {
+            return Err(ClipboardError::InvalidData("unsupported DIB colour masks"));
+        }
+        offset = offset.max(header_size + 12);
+    }
     if bytes.len() < offset.saturating_add(pixel_bytes) {
         return Err(ClipboardError::InvalidData("DIB pixels are truncated"));
     }
@@ -586,6 +602,10 @@ fn parse_dib(bytes: &[u8]) -> Result<ClipboardContent, ClipboardError> {
             target[2] = source[0];
             target[3] = if bytes_per_pixel == 4 { source[3] } else { 255 };
         }
+    }
+    // Many apps leave the fourth byte empty, which would make it invisible.
+    if rgba.chunks_exact(4).all(|pixel| pixel[3] == 0) {
+        rgba.chunks_exact_mut(4).for_each(|pixel| pixel[3] = 255);
     }
     Ok(ClipboardContent::image(width, height, &rgba)?)
 }
@@ -706,4 +726,29 @@ unsafe fn clipboard_owner_path() -> Option<String> {
         return None;
     }
     String::from_utf16(&buffer[..length as usize]).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_print_screen_picture_is_read_and_can_be_seen() {
+        // 40-byte header, 1 by 1, 32 bits, BI_BITFIELDS, then the three masks.
+        let mut dib = Vec::new();
+        for field in [40u32, 1, 1, 1 | 32 << 16, BI_BITFIELDS, 4, 0, 0, 0, 0] {
+            dib.extend(field.to_le_bytes());
+        }
+        for mask in [0x00FF_0000u32, 0x0000_FF00, 0x0000_00FF] {
+            dib.extend(mask.to_le_bytes());
+        }
+        dib.extend([3, 2, 1, 0]);
+        let content = parse_dib(&dib).unwrap();
+        let ClipboardContent::Image(image) = &content else {
+            panic!("not a picture");
+        };
+        assert_eq!(image.decoded_rgba().unwrap(), [1, 2, 3, 255]);
+        dib[40] = 9;
+        assert!(parse_dib(&dib).is_err());
+    }
 }
