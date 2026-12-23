@@ -235,7 +235,7 @@ impl State {
 
     fn side_height(&self, side: &Side) -> i32 {
         self.px(match side {
-            Side::Head(_) => 38,
+            Side::Head(_) => 42,
             _ => 36,
         })
     }
@@ -601,8 +601,12 @@ impl State {
         let middle = ((logo.left + logo.right) as f32 / 2.0, height as f32 / 2.0);
         let (name, now) = match side {
             Side::Head(name) => {
+                // A line between groups, as in the list of models.
+                let thick = self.px(1).max(1);
+                let line = rect(edge, self.px(6), width - 2 * edge, thick);
+                paint.fill(line, theme.border);
                 let area = RECT {
-                    top: self.px(10),
+                    top: self.px(12),
                     ..words(edge, width - edge)
                 };
                 paint.text(name, area, get(Font::Small), theme.text_muted, LEFT);
