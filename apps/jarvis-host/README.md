@@ -24,9 +24,12 @@ Push-to-talk is the default. Supplying `--wake-ref WAV` enables the template wak
 | `take a screenshot`, `take screenshot`, `open snipping tool` | `%SystemRoot%\System32\SnippingTool.exe` |
 | `open sketch`, `launch sketch` | `%LOCALAPPDATA%\Programs\LyfeOS\sketch\launch.exe` |
 | `open media`, `launch media`, `play music` | `%LOCALAPPDATA%\Programs\LyfeOS\media\launch.exe` |
+| `open automation`, `launch automation` | `%LOCALAPPDATA%\Programs\LyfeOS\automation\launch.exe` |
 | `open launcher`, `launch launcher` | `%LOCALAPPDATA%\Programs\LyfeOS\launcher\launch.exe` |
 
 The table is fixed in `src/apps.rs`. Startup resolves the system executables and any installed per-user Setup launchers; missing Sketch/Media/Launcher launchers are skipped so they do not prevent host startup. Core allowlists only the exact canonical files that were found; an arbitrary `open PATH` transcript is not authorized by this table. Every launch returns a Core confirmation prompt. Say `confirm` or `deny`, or type `:confirm ID` / `:deny ID` and press Enter. Nothing launches before confirmation.
+
+`play macro NAME` (also `run macro NAME`, `joue la macro NAME`) plays a macro saved in Automation. JARVIS says what it will do and waits for a yes every time. A name it does not know is answered aloud with the saved names.
 
 The screenshot phrase opens Snipping Tool for the current user; it does **not** capture or save an image automatically. `play music` only opens Media; it does not select or play a track. Launcher keeps its normal startup behavior and can remain hidden until its configured hotkey is pressed. No Sketch app exists in this repository; the owner confirmed the standard Setup component ID `sketch` as the command default, but its stable launcher and actual behavior remain owner-verification items. Launch uses the existing Core `NativeLauncher`/`ShellExecuteW` path without elevation. A launch receipt does not prove window state, playback, or a successful capture.
 

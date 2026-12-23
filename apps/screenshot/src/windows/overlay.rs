@@ -1,5 +1,5 @@
 use super::capture::cursor_position;
-use super::icon::handle as icon_handle;
+use super::icon::{handle as icon_handle, small_handle as small_icon_handle};
 use super::wide;
 use crate::theme::ScreenshotColors;
 use crate::{hex_color, DesktopFrame, Point, Rect};
@@ -227,7 +227,7 @@ fn create_overlay_window(bounds: Rect) -> std::io::Result<HWND> {
             lpfnWndProc: Some(overlay_wndproc),
             hInstance: instance,
             hIcon: icon_handle(),
-            hIconSm: icon_handle(),
+            hIconSm: small_icon_handle(),
             lpszClassName: class.as_ptr(),
             ..zeroed()
         };

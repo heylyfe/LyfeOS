@@ -211,7 +211,7 @@ impl<H: Host, R: Releases> App<'_, H, R> {
         let cat = self.setup.load_catalogue(&media).map_err(s)?;
         let rows: Vec<UpdateRow> = self
             .setup
-            .updates(&cat, &media)
+            .updates(&cat, Some(&media))
             .map_err(s)?
             .into_iter()
             .filter(|r| only.is_empty() || only.contains(&r.id))
@@ -574,7 +574,6 @@ fn main() -> std::process::ExitCode {
 #[cfg(windows)]
 fn windows_main() -> Result<bool, String> {
     use setup::{Paths, SystemHost, UpdaterReleases};
-    use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::process::CommandExt;
     use windows::core::BOOL;
     use windows::Win32::System::Console::{
@@ -604,15 +603,7 @@ fn windows_main() -> Result<bool, String> {
         return Ok(true);
     }
 
-    // One Setup at a time. The lock file deletes itself when Setup exits.
-    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
-    let _lock = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .share_mode(0)
-        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
-        .open(std::env::temp_dir().join("LyfeOS-Setup.lock"))
-        .map_err(|_| "Setup is already running in another window.")?;
+    let _lock = setup::lock()?;
 
     unsafe extern "system" fn on_ctrl(event: u32) -> BOOL {
         let cancel =
@@ -626,13 +617,7 @@ fn windows_main() -> Result<bool, String> {
     }
     unsafe { SetConsoleCtrlHandler(Some(on_ctrl), true) }.map_err(|e| e.to_string())?;
 
-    let key = option_env!("LYFEOS_RELEASE_KEY")
-        .ok_or("this setup.exe was built without the release key (see docs/setup/PACK.md)")?;
-    let key: [u8; 32] = hex::decode(key)
-        .ok()
-        .and_then(|k| k.try_into().ok())
-        .ok_or("LYFEOS_RELEASE_KEY must be 64 hex digits")?;
-    let key = ed25519_dalek::VerifyingKey::from_bytes(&key).map_err(|e| e.to_string())?;
+    let releases = UpdaterReleases::built_in()?;
 
     let beside = me.parent().map(PathBuf::from);
     let media = args.from.clone().or_else(|| {
@@ -644,7 +629,7 @@ fn windows_main() -> Result<bool, String> {
     let mut out = std::io::stdout();
     let (look, restore) = console_look(args.plain);
     let mut app = App {
-        setup: Setup::new(SystemHost, UpdaterReleases::new(key), paths),
+        setup: Setup::new(SystemHost, releases, paths),
         media,
         ui: Ui {
             input: &mut input,

@@ -104,7 +104,7 @@ For a file navigation, Preview cancels the old worker, emits `navigate` with a f
 | `+` or `=` / `-` | Zoom an image or PDF page in/out, bounded to 25–400%. |
 | `0` / Reset zoom | Restore 100%. |
 
-Every action also has a visible button where applicable. Text and errors are selectable labels; archive names and document text are not hyperlinks. Content is never opened externally without an explicit **Open in…** click. That handoff is local to Preview, emits no Explorer event, uses a fixed per-user launcher, and performs no default-app writes.
+Every action also has a visible button where applicable. Text and errors are selectable labels; archive names and document text are not hyperlinks. Content is never opened externally without an explicit **Open in** click. That handoff is local to Preview, emits no Explorer event, uses a fixed per-user launcher, and performs no default-app writes.
 
 ## Production integration gates
 

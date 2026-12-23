@@ -165,6 +165,23 @@ impl Updater {
         self.inspect_release(&pointer.release)
     }
 
+    /// The newest kept release that is older than the active one: what
+    /// [`Updater::rollback_to`] can go back to. Its files are checked then.
+    pub fn previous(&self) -> Result<Option<(String, Version)>, UpdateError> {
+        let active = self.inspect()?.version;
+        let releases = self.layout.releases_dir();
+        let entries = fs::read_dir(&releases)
+            .map_err(|error| io_error("reading kept releases", &releases, error))?;
+        Ok(entries
+            .flatten()
+            .filter_map(|entry| {
+                let id = entry.file_name().into_string().ok()?;
+                let version = self.verified_release(&id).ok()?.manifest().version.clone();
+                (version < active).then_some((id, version))
+            })
+            .max_by(|a, b| a.1.cmp(&b.1)))
+    }
+
     pub fn rollback_to(
         &self,
         release_id: &str,

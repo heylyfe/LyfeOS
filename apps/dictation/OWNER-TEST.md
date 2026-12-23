@@ -1,35 +1,75 @@
-# UNRUN Windows and real-microphone acceptance test
+# Test Dictation on the Windows PC
 
-**No step below ran in the agent sandbox.** Do not run these steps on an active desktop until the owner chooses an isolated test session. The implementation must not be described as Windows-, microphone-, accessibility-, gaming-, or performance-verified until the owner supplies results.
+**Everything here is UNRUN.** Nothing has been tried on Windows, the Ryzen, the Radeon or in a game. Run the commands in PowerShell from the LyfeOS folder. Do not paste private text or recordings into the PR.
 
-## Preparation
+## 1. Get the files (once)
 
-1. Build the separate TinyASR worker and Dictation with the README commands. Use only owner-approved pinned models and review their licences.
-2. Close other LyfeOS apps that use the chosen hotkey. Start Dictation with `--enabled` and `--language en`.
-3. Open Notepad with an empty non-password document. Keep the Dictation console visible so errors can be recorded without saving dictated text.
+```powershell
+mkdir target\dictation-models -Force; cd target\dictation-models
+curl.exe -fLO https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/e964315c3683c5c767418452ccce0819f455ac11/cohere-transcribe-2.0-nano-Q8_0.gguf
+curl.exe -fLO https://huggingface.co/handy-computer/silero-vad-v6.2-gguf/resolve/a9b2d61c20ae4ddf3644edb34969e8185a485448/silero-vad-v6.2-F32.gguf
+Get-FileHash *.gguf | Format-List; cd ..\..
+```
 
-## Checks
+The hashes must match [THIRD_PARTY.md](THIRD_PARTY.md).
 
-| Check | Action | Expected result | Actual result / evidence |
-|---|---|---|---|
-| Idle privacy | Wait 30 seconds without pressing the hotkey. | Microphone indicator/LED stays off; no Dictation worker process exists. | UNRUN |
-| English hold/release | Hold Ctrl+Alt+D, say a short sentence, release. | `MIC ON` appears only while capture is active; text appears at the caret; no Enter is sent. | UNRUN |
-| Escape during capture | Hold the hotkey, press Esc before release. | Capture stops and no text appears. | UNRUN |
-| Escape during recognition | Release, then press Esc while `transcribing` is shown. | Worker exits and no text appears. | UNRUN |
-| French | Restart with `--language fr`; dictate a sentence with accents. | The same French text appears; it is not translated. | UNRUN |
-| Wrong-language rejection | Use the English model setting while speaking French. | An error or incorrect recognition is visible; no silent translation occurs. | UNRUN |
-| Password protection | Focus a Windows credential/password field and hold the hotkey. | Dictation refuses before microphone capture; no text appears. | UNRUN |
-| Unknown provider | Try an app that does not expose UIA `IsPassword=false`. | Dictation refuses rather than guessing. Record the app and UIA properties. | UNRUN |
-| Focus change | Start in Notepad, then focus another app before release. | Nothing is inserted into the new app. | UNRUN |
-| Modifier release | Release the letter while still holding Ctrl/Alt, then release the modifiers. | Insertion waits until modifiers are up; Esc discards the pending text. | UNRUN |
-| No Enter or controls | Dictate separate sentences and punctuation. | No Enter, Tab, shortcut, message send, or clipboard write occurs. | UNRUN |
-| Worker unload | After each utterance, inspect processes and RAM. | The utterance's worker has exited; no speech model remains resident while idle. Record private working set, not just model file size. | UNRUN |
-| Duration bounds | Hold for more than 60 seconds. | Capture stops with a visible limit error; memory remains bounded. | UNRUN |
-| Hotkey conflicts | Start Clipboard, JARVIS, Search, and Dictation with conflicting settings. | Dictation refuses the conflict; no existing registration is overridden. | UNRUN |
-| DPI and contrast | Test 100%/150%/200% scaling and High Contrast. | `MIC ON` remains readable and the overlay never takes focus. Record screenshots only in the isolated session. | UNRUN |
-| Screen reader | Repeat with the owner's screen reader. | Status text is perceivable and does not trap focus. | UNRUN |
-| Elevated app | Try an elevated editor without elevating Dictation. | UIPI may block insertion; the error is visible and no bypass is attempted. | UNRUN |
-| Games/anti-cheat | Only with explicit owner approval in an isolated test. | No crash, ban, overlay conflict, or input anomaly. Otherwise leave untested and do not use. | UNRUN |
-| Reversal | Quit with Ctrl+C and restart. | Capture/worker cleanup completes; no autostart, service, or registry change remains. | UNRUN |
+## 2. Build (once)
 
-Record Windows build, CPU/GPU, RAM, microphone, app versions, Dictation commit, language, actual behavior, and any error text. Do not paste recordings, transcripts, credentials, or other sensitive content into the PR.
+Needs Rust, CMake and Visual Studio Build Tools with C++.
+
+```powershell
+cargo build --release --locked --manifest-path services\voice-transcribe\Cargo.toml
+cargo build --release --locked --features native-audio --manifest-path apps\dictation\Cargo.toml
+```
+
+## 3. Small model on the processor
+
+```powershell
+$m = "target\dictation-models"
+.\apps\dictation\target\release\dictation.exe --enabled --worker services\voice-transcribe\target\release\transcribe-worker.exe --model $m\cohere-transcribe-2.0-nano-Q8_0.gguf --vad $m\silero-vad-v6.2-F32.gguf --backend cpu --language fr
+```
+
+Open Notepad, hold Ctrl+Alt+D, speak, release. For English, close it with Ctrl+C and start again with `--language en`.
+
+| Check | Expected | Result |
+|---|---|---|
+| 10 everyday French sentences | Right words, accents and punctuation. Note the wait after release | UNRUN |
+| 10 everyday English sentences | Same | UNRUN |
+| Just "oui", then just "yes" | The word is typed | UNRUN |
+| Hold for 3 seconds in silence | "No speech heard", nothing typed | UNRUN |
+| RAM and processes after a sentence | `transcribe-worker` is gone from Task Manager | UNRUN |
+
+## 4. Safety
+
+| Check | Expected | Result |
+|---|---|---|
+| Wait 30 seconds without the hotkey | Microphone light stays off | UNRUN |
+| Esc while speaking, then Esc while transcribing | Nothing typed, worker gone | UNRUN |
+| Password field | Refused before the microphone starts | UNRUN |
+| Switch to another app before release | Nothing typed there | UNRUN |
+| Release D but keep Ctrl+Alt held | Text waits until the keys are up; no Enter is sent | UNRUN |
+| Speak for more than 60 seconds | Stops with a clear message | UNRUN |
+| 100%, 150%, 200% scaling, High Contrast, screen reader | Status is readable and never takes focus | UNRUN |
+| App running as administrator | Refused or blocked, with a message | UNRUN |
+| Another LyfeOS app set to the same hotkey | Dictation refuses to start | UNRUN |
+
+Leave games and anti-cheat for later: do not run Dictation next to them yet.
+
+## 5. Big model on the Radeon (only if step 3 works)
+
+Needs the [Vulkan SDK](https://vulkan.lunarg.com/sdk/home) for the build. The file is about 2.4 GB.
+
+```powershell
+cd target\dictation-models
+curl.exe -fLO https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/c5ee570b152bafdede71a08da15a10526d889209/cohere-transcribe-2.0-Q8_0.gguf
+Get-FileHash cohere-transcribe-2.0-Q8_0.gguf | Format-List; cd ..\..
+cargo build --release --locked --features vulkan --manifest-path services\voice-transcribe\Cargo.toml
+```
+
+Start it as in step 3 with `cohere-transcribe-2.0-Q8_0.gguf` and `--backend vulkan`, then repeat the step 3 table. Watch for a crash or nonsense text: other people reported both with this kind of engine on Radeon cards. If that happens, go back to step 3.
+
+| Check | Expected | Result |
+|---|---|---|
+| Step 3 table on the Radeon | Same or better words, shorter wait | UNRUN |
+
+Write down: Windows version, driver version, microphone, commit, and any error text.

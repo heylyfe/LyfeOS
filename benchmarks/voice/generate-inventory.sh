@@ -59,6 +59,8 @@ write_inventory lyfe-voice "$repo_root/services/voice" \
     "$script_dir/dependency-tree.txt" "$script_dir/sbom.json"
 write_inventory voice-tinyasr-worker "$repo_root/services/voice-tinyasr" \
     "$script_dir/dependency-tree-tinyasr-worker.txt" "$script_dir/sbom-tinyasr-worker.json"
+write_inventory voice-transcribe-worker "$repo_root/services/voice-transcribe" \
+    "$script_dir/dependency-tree-transcribe-worker.txt" "$script_dir/sbom-transcribe-worker.json"
 write_inventory voice-espeak-worker "$repo_root/services/voice-espeak" \
     "$script_dir/dependency-tree-espeak-worker.txt" "$script_dir/sbom-espeak-worker.json"
 

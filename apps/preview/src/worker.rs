@@ -362,6 +362,7 @@ struct WorkerArgs {
     cpu_seconds: u64,
     self_test: bool,
     network_target: Option<SocketAddr>,
+    file_target: Option<PathBuf>,
     svg_fonts: bool,
 }
 
@@ -376,6 +377,16 @@ pub fn worker_main() -> i32 {
             Err(error) => {
                 eprintln!("Preview sandbox parent self-test failed: {error}");
                 4
+            }
+        };
+    }
+    #[cfg(target_os = "windows")]
+    if arguments.len() == 1 && arguments[0] == "--remove-profile" {
+        return match crate::windows_sandbox::remove_profile() {
+            Ok(()) => 0,
+            Err(error) => {
+                eprintln!("{error}");
+                1
             }
         };
     }
@@ -403,7 +414,9 @@ pub fn worker_main() -> i32 {
             arguments.memory_bytes,
             arguments.cpu_seconds,
             arguments.network_target,
-        ) {
+        )
+        .and_then(|()| check_file_denied(arguments.file_target.as_deref()))
+        {
             Ok(()) => {
                 println!("sandbox self-test passed");
                 0
@@ -428,6 +441,7 @@ fn parse_args(arguments: &[String]) -> Result<WorkerArgs, String> {
     let mut cpu = None;
     let mut self_test = false;
     let mut network_target = None;
+    let mut file_target = None;
     let mut svg_fonts = false;
     let mut arguments = arguments.iter();
     while let Some(argument) = arguments.next() {
@@ -464,6 +478,12 @@ fn parse_args(arguments: &[String]) -> Result<WorkerArgs, String> {
                         .map_err(|_| "invalid network target".to_string())?,
                 );
             }
+            "--file-target" => {
+                let value = arguments
+                    .next()
+                    .ok_or_else(|| "missing file target".to_string())?;
+                file_target = Some(PathBuf::from(value));
+            }
             _ => return Err(format!("unknown argument: {argument}")),
         }
     }
@@ -472,6 +492,7 @@ fn parse_args(arguments: &[String]) -> Result<WorkerArgs, String> {
         cpu_seconds: cpu.ok_or_else(|| "missing CPU limit".to_string())?,
         self_test,
         network_target,
+        file_target,
         svg_fonts,
     })
 }
@@ -503,7 +524,10 @@ fn parent_self_test() -> Result<(), PreviewError> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     listener.set_nonblocking(true)?;
     let target = listener.local_addr()?;
-    let arguments = worker_arguments(&options, PreviewKind::Text, Some(target));
+    let mut arguments = worker_arguments(&options, PreviewKind::Text, Some(target));
+    let private_file = PrivateFile::create()?;
+    arguments.push("--file-target".to_string());
+    arguments.push(private_file.0.to_string_lossy().into_owned());
     let worker_path = std::env::current_exe()?;
     let SpawnedWorker {
         mut child,
@@ -540,6 +564,40 @@ fn parent_self_test() -> Result<(), PreviewError> {
         Preview::Text(text) if text.text == "sandbox smoke" => Ok(()),
         _ => Err(PreviewError::WorkerProtocol(
             "worker returned the wrong self-test response".to_string(),
+        )),
+    }
+}
+
+/// An ordinary file of the user's, which the worker must not be able to read.
+struct PrivateFile(PathBuf);
+
+impl PrivateFile {
+    fn create() -> Result<Self, PreviewError> {
+        let path =
+            std::env::temp_dir().join(format!("preview-self-test-{}.txt", std::process::id()));
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for PrivateFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn check_file_denied(path: Option<&Path>) -> Result<(), PreviewError> {
+    let Some(path) = path else { return Ok(()) };
+    match std::fs::File::open(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => Ok(()),
+        Err(error) => Err(PreviewError::SandboxUnavailable(format!(
+            "file read failed for the wrong reason: {error}"
+        ))),
+        Ok(_) => Err(PreviewError::SandboxUnavailable(
+            "worker read a user file after lockdown".to_string(),
         )),
     }
 }

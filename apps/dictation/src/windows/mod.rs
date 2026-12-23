@@ -4,9 +4,7 @@
 mod overlay;
 mod target;
 
-use crate::config::{
-    ensure_no_settings_conflicts, parse_hotkey, parse_language, select_model, DEFAULT_HOTKEY,
-};
+use crate::config::{ensure_no_settings_conflicts, parse_hotkey, parse_language, DEFAULT_HOTKEY};
 use crate::session::{capture_audio, transcribe_recording, CaptureOutcome};
 use crate::transcript::TranscriptOutcome;
 use lyfe_voice::audio::CancellationToken;
@@ -44,7 +42,7 @@ pub fn run() -> Result<(), String> {
     let hotkey = parse_hotkey(&options.hotkey)?;
     ensure_no_settings_conflicts(hotkey, options.settings.clone())?;
     let language = parse_language(&options.language)?;
-    let worker = worker_config(&options, language)?;
+    let worker = worker_config(&options)?;
     #[cfg(not(feature = "native-audio"))]
     {
         let _ = (worker, language, hotkey);
@@ -580,8 +578,8 @@ struct Options {
     language: String,
     worker: Option<PathBuf>,
     model: Option<PathBuf>,
-    french_model: Option<PathBuf>,
     vad: Option<PathBuf>,
+    backend: String,
     settings: Option<PathBuf>,
     input_device: Option<String>,
 }
@@ -594,8 +592,8 @@ impl Default for Options {
             language: "en".into(),
             worker: None,
             model: None,
-            french_model: None,
             vad: None,
+            backend: "cpu".into(),
             settings: None,
             input_device: None,
         }
@@ -616,12 +614,10 @@ fn parse_options() -> Result<Option<Options>, String> {
             "--enabled" => options.enabled = true,
             "--hotkey" => options.hotkey = value("--hotkey")?,
             "--language" => options.language = value("--language")?,
-            "--tinyasr-worker" => options.worker = Some(PathBuf::from(value("--tinyasr-worker")?)),
-            "--tinyasr-model" => options.model = Some(PathBuf::from(value("--tinyasr-model")?)),
-            "--tinyasr-french-model" => {
-                options.french_model = Some(PathBuf::from(value("--tinyasr-french-model")?))
-            }
-            "--tinyasr-vad" => options.vad = Some(PathBuf::from(value("--tinyasr-vad")?)),
+            "--worker" => options.worker = Some(PathBuf::from(value("--worker")?)),
+            "--model" => options.model = Some(PathBuf::from(value("--model")?)),
+            "--vad" => options.vad = Some(PathBuf::from(value("--vad")?)),
+            "--backend" => options.backend = value("--backend")?,
             "--settings" => options.settings = Some(PathBuf::from(value("--settings")?)),
             "--input-device" => options.input_device = Some(value("--input-device")?),
             "--help" | "-h" => return Ok(None),
@@ -631,44 +627,30 @@ fn parse_options() -> Result<Option<Options>, String> {
     Ok(any.then_some(options))
 }
 
-fn worker_config(options: &Options, language: Language) -> Result<WorkerProcessConfig, String> {
-    let (worker, model, french_model, vad) = match (
-        &options.worker,
-        &options.model,
-        &options.french_model,
-        &options.vad,
-    ) {
-        (Some(worker), Some(model), Some(french_model), Some(vad)) => {
-            (worker, model, french_model, vad)
-        }
-        _ => {
-            return Err(concat!(
-                "--enabled requires --tinyasr-worker, --tinyasr-model, ",
-                "--tinyasr-french-model and --tinyasr-vad"
-            )
-            .into())
-        }
+fn worker_config(options: &Options) -> Result<WorkerProcessConfig, String> {
+    let (Some(worker), Some(model), Some(vad)) = (&options.worker, &options.model, &options.vad)
+    else {
+        return Err("--enabled requires --worker, --model and --vad".into());
     };
     for (label, path) in [
-        ("TinyASR worker", worker),
-        ("English model", model),
-        ("French model", french_model),
-        ("Silero VAD", vad),
+        ("speech worker", worker),
+        ("speech model", model),
+        ("voice detector", vad),
     ] {
         require_file(label, path)?;
     }
-    let selected_model = select_model(language, model, french_model)?;
+    if !matches!(options.backend.as_str(), "cpu" | "vulkan") {
+        return Err("--backend must be cpu or vulkan".into());
+    }
     let args = vec![
         "--model".into(),
-        selected_model.to_string_lossy().into_owned(),
+        model.to_string_lossy().into_owned(),
         "--vad".into(),
         vad.to_string_lossy().into_owned(),
         "--threads".into(),
-        "2".into(),
-        "--beam".into(),
         "4".into(),
-        "--decode-mode".into(),
-        "finished_recording".into(),
+        "--backend".into(),
+        options.backend.clone(),
     ];
     WorkerProcessConfig::new(worker, args, WORKER_TIMEOUT).map_err(|error| error.to_string())
 }
@@ -688,8 +670,8 @@ fn print_usage() {
 fn usage() -> &'static str {
     concat!(
         "Dictation is off until --enabled and all local worker/model paths are supplied.\n",
-        "dictation --enabled --tinyasr-worker PATH --tinyasr-model PATH \\\n",
-        "  --tinyasr-french-model PATH --tinyasr-vad PATH [--language en|fr] \\\n",
+        "dictation --enabled --worker PATH --model MODEL.gguf --vad SILERO.gguf \\\n",
+        "  [--backend cpu|vulkan] [--language en|fr] \\\n",
         "  [--hotkey Ctrl+Alt+D] [--input-device ID] [--settings CONFIG.json]\n",
         "Hold the hotkey, speak, and release. Esc cancels. No Enter is sent.\n",
         "Build with --features native-audio. No downloads, Python, cloud, or Unsloth changes."

@@ -1,11 +1,14 @@
 #![allow(unsafe_code)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
+#[path = "win32_canvas.rs"]
+pub mod canvas;
 #[path = "win32_panel.rs"]
 pub mod panel;
 #[path = "win32_smooth.rs"]
 pub mod smooth;
 
+use super::art::{art_colors, Art, STEP_MS};
 pub use super::IconKind;
 use super::{
     card_layout, chip_colors, colorref, control_lines, empty_state_layout, fonts, kbd_colors,
@@ -25,6 +28,7 @@ use windows_sys::Win32::UI::Accessibility as accessibility;
 use windows_sys::Win32::UI::Controls as controls;
 use windows_sys::Win32::UI::HiDpi as hidpi;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse as input;
+use windows_sys::Win32::UI::Shell as shell;
 use windows_sys::Win32::UI::WindowsAndMessaging as ui;
 
 pub fn wide(value: &str) -> Vec<u16> {
@@ -371,14 +375,7 @@ pub fn draw_card_with_theme(
     dpi: u32,
 ) {
     let metrics = Metrics::standard();
-    rounded_rect(
-        hdc,
-        rect,
-        Some(theme.surface),
-        theme.border,
-        Metrics::scale(1, dpi).max(1),
-        Metrics::scale(metrics.radius, dpi),
-    );
+    smooth::card(hdc, raw_rect(rect), &theme, dpi);
     let layout = card_layout(rect, dpi);
     draw_text(
         hdc,
@@ -481,7 +478,7 @@ pub fn draw_empty_state_with_theme(
 ) -> EmptyStateLayout {
     let metrics = Metrics::standard();
     let layout = empty_state_layout(rect, dpi);
-    let icon_handle = create_icon_for_theme(icon, theme);
+    let icon_handle = app_icon(icon, layout.icon.right - layout.icon.left);
     if !icon_handle.is_null() {
         unsafe {
             ui::DrawIconEx(
@@ -521,6 +518,135 @@ pub fn draw_empty_state_with_theme(
         dpi,
     );
     layout
+}
+
+/// Draws the picture centred in `area` and says where, or `None` without room.
+/// Built off screen, so a moving picture does not flicker.
+pub fn draw_art(
+    hdc: gdi::HDC,
+    area: UiRect,
+    art: &Art,
+    step: Option<usize>,
+    theme: UiTheme,
+    behind: Rgb,
+    dpi: u32,
+) -> Option<UiRect> {
+    let at = art.layout(area, dpi)?;
+    let (wide_px, high_px) = (at.rect.right - at.rect.left, at.rect.bottom - at.rect.top);
+    let (ink, rose) = art_colors(theme);
+    let (ink_layer, rose_layer) = art.layers(step);
+    let face = wide(fonts::MONO);
+    // Every letter is placed by `cells`, so the grid holds in any font.
+    let cells = vec![at.cell; art.size().0 as usize];
+    unsafe {
+        let font = gdi::CreateFontW(
+            -at.line,
+            0,
+            0,
+            0,
+            gdi::FW_NORMAL as i32,
+            0,
+            0,
+            0,
+            gdi::DEFAULT_CHARSET as u32,
+            gdi::OUT_DEFAULT_PRECIS as u32,
+            gdi::CLIP_DEFAULT_PRECIS as u32,
+            gdi::CLEARTYPE_QUALITY as u32,
+            0,
+            face.as_ptr(),
+        );
+        let canvas = gdi::CreateCompatibleDC(hdc);
+        let bitmap = gdi::CreateCompatibleBitmap(hdc, wide_px, high_px);
+        let old_bitmap = gdi::SelectObject(canvas, bitmap as _);
+        let old_font = gdi::SelectObject(canvas, font as _);
+        let all = foundation::RECT {
+            left: 0,
+            top: 0,
+            right: wide_px,
+            bottom: high_px,
+        };
+        fill_rect(canvas, &all, behind);
+        gdi::SetBkMode(canvas, gdi::TRANSPARENT as i32);
+        for (layer, color) in [(ink_layer, ink), (rose_layer, rose)] {
+            gdi::SetTextColor(canvas, colorref(color));
+            for (row, text) in layer.lines().enumerate() {
+                let text: Vec<u16> = text.encode_utf16().collect();
+                gdi::ExtTextOutW(
+                    canvas,
+                    0,
+                    row as i32 * at.line,
+                    0,
+                    null(),
+                    text.as_ptr(),
+                    text.len() as u32,
+                    cells.as_ptr(),
+                );
+            }
+        }
+        let (left, top) = (at.rect.left, at.rect.top);
+        gdi::BitBlt(hdc, left, top, wide_px, high_px, canvas, 0, 0, gdi::SRCCOPY);
+        gdi::SelectObject(canvas, old_font);
+        gdi::SelectObject(canvas, old_bitmap);
+        gdi::DeleteDC(canvas);
+        gdi::DeleteObject(bitmap as _);
+        gdi::DeleteObject(font as _);
+    }
+    Some(at.rect)
+}
+
+/// Plays a picture once and then leaves it still. Windows' "Animation
+/// effects" setting turns the movement off.
+#[derive(Default)]
+pub struct ArtPlayer {
+    step: Option<usize>,
+}
+
+impl ArtPlayer {
+    /// The `wparam` of this player's `WM_TIMER`.
+    pub const TIMER: usize = 0x417274;
+
+    /// For `draw_art`; `None` at rest.
+    pub fn step(&self) -> Option<usize> {
+        self.step
+    }
+
+    /// Starts the loop, unless it is already playing.
+    pub fn play(&mut self, hwnd: foundation::HWND) {
+        if self.step.is_none() && !super::motion::reduced_motion() {
+            let timer = unsafe { ui::SetTimer(hwnd, Self::TIMER, STEP_MS, None) };
+            self.step = (timer != 0).then_some(0);
+        }
+    }
+
+    /// One `WM_TIMER`. The loop goes on while `hwnd` is the window in front;
+    /// after that it ends its turn and rests. Without an `area` the picture is
+    /// gone, so it stops at once.
+    pub fn tick(
+        &mut self,
+        hwnd: foundation::HWND,
+        area: Option<UiRect>,
+        art: &Art,
+        theme: UiTheme,
+        behind: Rgb,
+        dpi: u32,
+    ) {
+        let before = art.layers(self.step);
+        let next = self.step.map_or(0, |step| (step + 1) % art.steps());
+        let again = next > 0
+            || unsafe { ui::GetForegroundWindow() } == hwnd && !super::motion::reduced_motion();
+        self.step = (area.is_some() && again).then_some(next);
+        unsafe {
+            if self.step.is_none() {
+                ui::KillTimer(hwnd, Self::TIMER);
+            }
+            let changed = art.layers(self.step) != before;
+            if let Some(area) = area.filter(|_| changed) {
+                let hdc = gdi::GetDC(hwnd);
+                draw_art(hdc, area, art, self.step, theme, behind, dpi);
+                gdi::ReleaseDC(hwnd, hdc);
+            }
+        }
+    }
 }
 
 pub fn draw_kbd(hdc: gdi::HDC, rect: UiRect, label: &str) {
@@ -831,6 +957,7 @@ pub fn draw_button(
     let pressed = item.itemState & controls::ODS_SELECTED != 0;
     let disabled = item.itemState & controls::ODS_DISABLED != 0;
     let focused = item.itemState & controls::ODS_FOCUS != 0;
+    let primary = primary && !disabled;
     fill_rect(item.hDC, &rectangle, theme.background);
     let (face, text, edge) = if primary {
         (theme.accent_fill, theme.accent_text, theme.accent_fill)
@@ -851,26 +978,18 @@ pub fn draw_button(
             if active { theme.accent } else { theme.border },
         )
     };
-    let radius = scale(metrics.radius);
+    smooth::ringed(
+        item.hDC,
+        rectangle,
+        scale(metrics.radius),
+        focused,
+        face,
+        edge,
+        theme.background,
+        theme.focus_ring,
+        dpi,
+    );
     unsafe {
-        let brush = gdi::CreateSolidBrush(colorref(face));
-        let pen = gdi::CreatePen(gdi::PS_SOLID, scale(1).max(1), colorref(edge));
-        let old_brush = gdi::SelectObject(item.hDC, brush);
-        let old_pen = gdi::SelectObject(item.hDC, pen);
-        gdi::RoundRect(
-            item.hDC,
-            rectangle.left,
-            rectangle.top,
-            rectangle.right,
-            rectangle.bottom,
-            radius,
-            radius,
-        );
-        gdi::SelectObject(item.hDC, old_pen);
-        gdi::SelectObject(item.hDC, old_brush);
-        gdi::DeleteObject(pen);
-        gdi::DeleteObject(brush);
-
         let mut label = [0u16; 256];
         let length = ui::GetWindowTextW(item.hwndItem, label.as_mut_ptr(), label.len() as i32);
         let mut measure = foundation::RECT::default();
@@ -925,26 +1044,6 @@ pub fn draw_button(
         gdi::SetBkMode(item.hDC, gdi::TRANSPARENT as i32);
         gdi::SetTextColor(item.hDC, colorref(text));
         gdi::DrawTextW(item.hDC, label.as_ptr(), length, &mut text_rect, format);
-
-        if focused {
-            let width = scale(metrics.focus_width.max(2)).max(2);
-            let pen = gdi::CreatePen(gdi::PS_SOLID, width, colorref(theme.focus_ring));
-            let old_pen = gdi::SelectObject(item.hDC, pen);
-            let old_brush = gdi::SelectObject(item.hDC, gdi::GetStockObject(gdi::NULL_BRUSH));
-            let inset = width / 2;
-            gdi::RoundRect(
-                item.hDC,
-                rectangle.left + inset,
-                rectangle.top + inset,
-                rectangle.right - inset + 1,
-                rectangle.bottom - inset + 1,
-                radius,
-                radius,
-            );
-            gdi::SelectObject(item.hDC, old_brush);
-            gdi::SelectObject(item.hDC, old_pen);
-            gdi::DeleteObject(pen);
-        }
     }
 }
 
@@ -1004,12 +1103,14 @@ pub fn edit(
     multiline: bool,
     readonly: bool,
 ) -> foundation::HWND {
-    let mut style = ui::WS_CHILD | ui::WS_VISIBLE | ui::WS_TABSTOP | ui::WS_BORDER;
+    let mut style = ui::WS_CHILD | ui::WS_VISIBLE | ui::WS_TABSTOP;
     // Without ES_AUTOHSCROLL a multi-line box wraps long lines instead of cutting them off.
     if !multiline {
         style |= ui::ES_AUTOHSCROLL as u32;
     } else {
-        style |= ui::ES_MULTILINE as u32
+        // shortcut: square, since Windows places the scroll bar itself; round it with an own scroll bar.
+        style |= ui::WS_BORDER
+            | ui::ES_MULTILINE as u32
             | ui::ES_AUTOVSCROLL as u32
             | ui::ES_WANTRETURN as u32
             | ui::WS_VSCROLL;
@@ -1017,7 +1118,119 @@ pub fn edit(
     if readonly {
         style |= ui::ES_READONLY as u32;
     }
-    control(parent, id, "Edit", text, style, x, y, width, height)
+    let edit = control(parent, id, "Edit", text, style, x, y, width, height);
+    if !multiline && !edit.is_null() {
+        unsafe {
+            shell::SetWindowSubclass(edit, Some(field_proc), 0, 0);
+        }
+    }
+    edit
+}
+
+/// A long text box without a frame, for words that are part of the page.
+/// Windows draws the frame itself, so it can't be taken away afterwards.
+pub fn page_text(
+    parent: foundation::HWND,
+    id: i32,
+    text: &str,
+    readonly: bool,
+) -> foundation::HWND {
+    let mut style = ui::ES_MULTILINE | ui::ES_AUTOVSCROLL | ui::ES_WANTRETURN;
+    if readonly {
+        style |= ui::ES_READONLY;
+    }
+    let style = ui::WS_CHILD | ui::WS_VISIBLE | ui::WS_TABSTOP | ui::WS_VSCROLL | style as u32;
+    control(parent, id, "Edit", text, style, 0, 0, 1, 1)
+}
+
+/// Tells a one-line box that it sits on a card, whose colour shows at its corners.
+pub fn field_on_card(edit: foundation::HWND) {
+    unsafe {
+        shell::SetWindowSubclass(edit, Some(field_proc), 0, 1);
+    }
+}
+
+/// Gives a one-line box round corners: its frame holds the padding and is painted here.
+unsafe extern "system" fn field_proc(
+    hwnd: foundation::HWND,
+    message: u32,
+    wparam: usize,
+    lparam: isize,
+    _: usize,
+    on_card: usize,
+) -> isize {
+    let dpi = hidpi::GetDpiForWindow(hwnd).max(96);
+    let scale = |value| Metrics::scale(value, dpi);
+    match message {
+        ui::WM_NCCALCSIZE => {
+            // The first rectangle, whichever structure `lparam` points to.
+            let rect = &mut *(lparam as *mut foundation::RECT);
+            let font = ui::SendMessageW(hwnd, ui::WM_GETFONT, 0, 0) as gdi::HFONT;
+            let mut metrics: gdi::TEXTMETRICW = zeroed();
+            let hdc = gdi::GetDC(null_mut());
+            let old = gdi::SelectObject(hdc, font);
+            gdi::GetTextMetricsW(hdc, &mut metrics);
+            gdi::SelectObject(hdc, old);
+            gdi::ReleaseDC(null_mut(), hdc);
+            let side = scale(10).min((rect.right - rect.left) / 2);
+            let above = ((rect.bottom - rect.top - metrics.tmHeight) / 2).max(0);
+            rect.left += side;
+            rect.right -= side;
+            rect.top += above;
+            rect.bottom -= above;
+            return 0;
+        }
+        ui::WM_NCPAINT => {
+            let (mut window, mut client) = (zeroed(), zeroed());
+            ui::GetWindowRect(hwnd, &mut window);
+            ui::GetClientRect(hwnd, &mut client);
+            gdi::MapWindowPoints(hwnd, null_mut(), &mut client as *mut _ as _, 2);
+            let (x, y) = (window.left, window.top);
+            let all = foundation::RECT {
+                left: 0,
+                top: 0,
+                right: window.right - x,
+                bottom: window.bottom - y,
+            };
+            let theme = system_theme();
+            let focused = input::GetFocus() == hwnd;
+            let radius = scale(Metrics::standard().radius);
+            let hdc = gdi::GetWindowDC(hwnd);
+            gdi::ExcludeClipRect(
+                hdc,
+                client.left - x,
+                client.top - y,
+                client.right - x,
+                client.bottom - y,
+            );
+            let behind = if on_card == 1 {
+                theme.surface
+            } else {
+                theme.background
+            };
+            fill_rect(hdc, &all, behind);
+            smooth::field(hdc, all, radius, focused, behind, &theme, dpi);
+            gdi::ReleaseDC(hwnd, hdc);
+            return 0;
+        }
+        // A click on the padding counts as a click on the text.
+        ui::WM_NCHITTEST => return ui::HTCLIENT as isize,
+        _ => {}
+    }
+    let result = shell::DefSubclassProc(hwnd, message, wparam, lparam);
+    match message {
+        ui::WM_SETFOCUS | ui::WM_KILLFOCUS => {
+            let how = gdi::RDW_FRAME | gdi::RDW_INVALIDATE;
+            gdi::RedrawWindow(hwnd, null(), null_mut(), how);
+        }
+        ui::WM_SETFONT => {
+            let how = ui::SWP_FRAMECHANGED | ui::SWP_NOMOVE | ui::SWP_NOSIZE;
+            let how = how | ui::SWP_NOZORDER | ui::SWP_NOACTIVATE;
+            ui::SetWindowPos(hwnd, null_mut(), 0, 0, 0, 0, how);
+        }
+        _ => {}
+    }
+    result
 }
 
 pub fn listbox(
@@ -1104,17 +1317,20 @@ pub fn control(
 pub struct AppClass {
     name: Vec<u16>,
     icon: ui::HICON,
+    small_icon: ui::HICON,
 }
 
 impl AppClass {
     pub fn register(name: &str, icon: IconKind, wndproc: ui::WNDPROC) -> Result<Self, String> {
         let name = wide(name);
-        let icon = create_icon(icon);
-        if icon.is_null() {
-            return Err("could not create the original app icon".into());
-        }
         unsafe {
             hidpi::SetProcessDpiAwarenessContext(hidpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let (icon, small_icon) = window_icons(icon);
+            if icon.is_null() || small_icon.is_null() {
+                ui::DestroyIcon(icon);
+                ui::DestroyIcon(small_icon);
+                return Err("could not create the original app icon".into());
+            }
             let class = ui::WNDCLASSEXW {
                 cbSize: size_of::<ui::WNDCLASSEXW>() as u32,
                 style: ui::CS_DBLCLKS,
@@ -1124,15 +1340,20 @@ impl AppClass {
                 hCursor: ui::LoadCursorW(null_mut(), ui::IDC_ARROW),
                 hbrBackground: null_mut(),
                 lpszClassName: name.as_ptr(),
-                hIconSm: icon,
+                hIconSm: small_icon,
                 ..zeroed()
             };
             if ui::RegisterClassExW(&class) == 0 {
                 ui::DestroyIcon(icon);
+                ui::DestroyIcon(small_icon);
                 return Err("could not register the app window class".into());
             }
+            Ok(Self {
+                name,
+                icon,
+                small_icon,
+            })
         }
-        Ok(Self { name, icon })
     }
 
     pub fn create(
@@ -1179,6 +1400,7 @@ impl Drop for AppClass {
         unsafe {
             ui::UnregisterClassW(self.name.as_ptr(), instance());
             ui::DestroyIcon(self.icon);
+            ui::DestroyIcon(self.small_icon);
         }
     }
 }
@@ -1214,15 +1436,9 @@ pub fn message_loop() -> Result<(), String> {
 }
 
 pub fn invalidate_tree(hwnd: foundation::HWND) {
-    unsafe extern "system" fn child(hwnd: foundation::HWND, _: isize) -> i32 {
-        unsafe {
-            gdi::InvalidateRect(hwnd, null(), 1);
-        }
-        1
-    }
+    let how = gdi::RDW_INVALIDATE | gdi::RDW_ERASE | gdi::RDW_FRAME | gdi::RDW_ALLCHILDREN;
     unsafe {
-        gdi::InvalidateRect(hwnd, null(), 1);
-        ui::EnumChildWindows(hwnd, Some(child), 0);
+        gdi::RedrawWindow(hwnd, null(), null_mut(), how);
     }
 }
 
@@ -1243,174 +1459,31 @@ fn instance() -> foundation::HINSTANCE {
     unsafe { loader::GetModuleHandleW(null()) }
 }
 
-fn create_icon(kind: IconKind) -> ui::HICON {
-    create_icon_for_theme(kind, UiTheme::dark())
-}
-
-fn create_icon_for_theme(kind: IconKind, theme: UiTheme) -> ui::HICON {
-    let mut image = IconImage::new(theme.surface_raised);
-    match kind {
-        IconKind::Calculator => {
-            image.rect(4, 4, 28, 28, theme.accent_fill);
-            image.rect(7, 7, 25, 13, theme.accent_text);
-            for y in [17, 22] {
-                for x in [7, 13, 19, 25] {
-                    image.rect(x - 1, y - 1, x + 2, y + 2, theme.accent_text);
-                }
-            }
-        }
-        IconKind::Clock => {
-            image.rect(3, 3, 29, 29, theme.accent_fill);
-            image.circle(16, 16, 11, theme.accent_text);
-            image.rect(15, 8, 18, 17, theme.accent_fill);
-            image.rect(15, 15, 23, 18, theme.accent_fill);
-        }
-        IconKind::Notes => {
-            image.rect(3, 3, 29, 29, theme.accent);
-            image.rect(7, 5, 25, 27, theme.accent_text);
-            for y in [10, 15, 20] {
-                image.rect(10, y, 22, y + 2, theme.accent);
-            }
-        }
-        IconKind::Calendar => {
-            image.rect(3, 3, 29, 29, theme.accent_fill);
-            image.rect(6, 7, 26, 27, theme.accent_text);
-            image.rect(6, 7, 26, 12, theme.accent);
-            image.rect(10, 4, 12, 10, theme.accent_text);
-            image.rect(20, 4, 22, 10, theme.accent_text);
-            for y in [16, 21] {
-                for x in [10, 16, 22] {
-                    image.rect(x - 1, y - 1, x + 2, y + 2, theme.accent);
-                }
-            }
-        }
-        IconKind::Controls => {
-            image.rect(3, 3, 29, 29, theme.accent_fill);
-            for (y, knob) in [(11, 20), (21, 12)] {
-                image.rect(7, y - 1, 25, y + 1, theme.accent_text);
-                image.circle(knob, y, 4, theme.accent_text);
-                image.circle(knob, y, 2, theme.accent_fill);
-            }
-        }
-        IconKind::Archive => {
-            image.rect(3, 3, 29, 29, theme.accent_fill);
-            image.rect(6, 8, 26, 26, theme.accent_text);
-            for (index, y) in (6..20).step_by(2).enumerate() {
-                let x = if index % 2 == 0 { 14 } else { 16 };
-                image.rect(x, y, x + 2, y + 2, theme.accent);
-            }
-            image.rect(14, 20, 18, 24, theme.accent);
-        }
-        IconKind::Recovery => {
-            image.rect(3, 3, 29, 29, theme.accent_fill);
-            image.rect(12, 5, 26, 21, theme.accent);
-            image.rect(7, 9, 21, 27, theme.accent_text);
-            image.circle(14, 18, 4, theme.accent_fill);
-        }
-        IconKind::Settings => {
-            image.rect(3, 3, 29, 29, theme.accent_fill);
-            for y in [8, 15, 22] {
-                image.rect(7, y, 16, y + 2, theme.accent_text);
-                image.rect(18, y - 1, 26, y + 3, theme.accent_text);
-                image.rect(22, y, 25, y + 2, theme.accent_fill);
-            }
-        }
-        IconKind::Mail => {
-            image.rect(3, 3, 29, 29, theme.accent_fill);
-            image.rect(6, 9, 26, 24, theme.accent_text);
-            for step in 0..10 {
-                for x in [6 + step, 25 - step] {
-                    image.rect(
-                        x,
-                        9 + step * 3 / 4,
-                        x + 1,
-                        11 + step * 3 / 4,
-                        theme.accent_fill,
-                    );
-                }
-            }
-        }
-        IconKind::Weather => {
-            image.rect(3, 3, 29, 29, theme.accent_fill);
-            image.circle(16, 13, 6, theme.accent_text);
-            image.rect(3, 18, 29, 29, theme.accent_fill);
-            for (y, shift) in [(18, 0), (23, 3)] {
-                for x in 6..26 {
-                    let up = i32::from((x + shift) % 6 < 3);
-                    image.rect(x, y - up, x + 1, y - up + 2, theme.accent_text);
-                }
-            }
-        }
-        IconKind::Packages => {
-            image.rect(3, 3, 29, 29, theme.accent_fill);
-            for (x, y) in [(6, 6), (17, 6), (6, 17), (17, 17)] {
-                image.rect(x, y, x + 9, y + 9, theme.accent_text);
-                image.rect(x + 4, y, x + 5, y + 9, theme.accent);
-            }
-        }
-        IconKind::Browser => {
-            image.rect(3, 3, 29, 29, theme.accent_fill);
-            image.circle(16, 16, 10, theme.accent_text);
-            image.rect(15, 6, 17, 27, theme.accent);
-            image.rect(6, 15, 27, 17, theme.accent);
-            image.circle(16, 16, 3, theme.accent);
-        }
-    }
-    let mask = [0u8; 32 * 4];
+/// The logo of an app as a Windows icon of `size` pixels. The caller owns it.
+pub fn app_icon(kind: IconKind, size: i32) -> ui::HICON {
+    let size = size.clamp(16, 256);
+    let pixels = kind.bgra(size as u32);
+    // One bit per pixel, rows padded to 16 bits. The colours carry the alpha.
+    let mask = vec![0_u8; ((size + 15) / 16 * 2 * size) as usize];
     unsafe {
         ui::CreateIcon(
             instance(),
-            32,
-            32,
+            size,
+            size,
             1,
             32,
             mask.as_ptr(),
-            image.pixels.as_ptr(),
+            pixels.as_ptr(),
         )
     }
 }
 
-struct IconImage {
-    pixels: Vec<u8>,
-}
-
-impl IconImage {
-    fn new(color: Rgb) -> Self {
-        let mut image = Self {
-            pixels: vec![0; 32 * 32 * 4],
-        };
-        image.rect(0, 0, 32, 32, color);
-        image
-    }
-
-    fn set(&mut self, x: i32, y: i32, color: Rgb) {
-        if !(0..32).contains(&x) || !(0..32).contains(&y) {
-            return;
-        }
-        let index = (y as usize * 32 + x as usize) * 4;
-        self.pixels[index] = color.b;
-        self.pixels[index + 1] = color.g;
-        self.pixels[index + 2] = color.r;
-        self.pixels[index + 3] = 255;
-    }
-
-    fn rect(&mut self, left: i32, top: i32, right: i32, bottom: i32, color: Rgb) {
-        for y in top..bottom {
-            for x in left..right {
-                self.set(x, y, color);
-            }
-        }
-    }
-
-    fn circle(&mut self, center_x: i32, center_y: i32, radius: i32, color: Rgb) {
-        for y in center_y - radius..=center_y + radius {
-            for x in center_x - radius..=center_x + radius {
-                if (x - center_x) * (x - center_x) + (y - center_y) * (y - center_y)
-                    <= radius * radius
-                {
-                    self.set(x, y, color);
-                }
-            }
-        }
-    }
+/// The logo at the two sizes a window class needs: `(hIcon, hIconSm)`.
+pub fn window_icons(kind: IconKind) -> (ui::HICON, ui::HICON) {
+    let size =
+        |index| unsafe { hidpi::GetSystemMetricsForDpi(index, hidpi::GetDpiForSystem().max(96)) };
+    (
+        app_icon(kind, size(ui::SM_CXICON)),
+        app_icon(kind, size(ui::SM_CXSMICON)),
+    )
 }

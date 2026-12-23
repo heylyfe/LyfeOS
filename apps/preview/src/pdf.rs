@@ -55,7 +55,8 @@ pub(crate) fn preview(
     let max_axis = options.max_thumbnail_dimension.min(u32::from(u16::MAX)) as f64;
     let source_width_f64 = f64::from(source_width);
     let source_height_f64 = f64::from(source_height);
-    let mut scale = 1.0_f64
+    // A page is measured in points, so twice that size reads well on a screen.
+    let mut scale = 2.0_f64
         .min(max_axis / source_width_f64)
         .min(max_axis / source_height_f64);
     let max_pixels = options

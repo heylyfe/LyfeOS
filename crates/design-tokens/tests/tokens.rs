@@ -99,10 +99,10 @@ fn spacing_scale_is_ascending_on_the_base_grid() {
 fn radii_and_font_sizes_are_ascending() {
     let tokens = TokenSet::embedded();
     let radii = tokens.root()["radii"].as_object().unwrap();
-    let ordered: Vec<u32> = ["none", "sm", "md", "lg"].iter().map(|k| px(&radii[*k])).collect();
+    let ordered: Vec<u32> = ["none", "sm", "md", "lg", "xl"].iter().map(|k| px(&radii[*k])).collect();
     let mut sorted = ordered.clone();
     sorted.sort_unstable();
-    assert_eq!(ordered, sorted, "radii must ascend none < sm < md < lg");
+    assert_eq!(ordered, sorted, "radii must ascend none < sm < md < lg < xl");
 
     let sizes = tokens.root()["typography"]["fontSize"].as_object().unwrap();
     let ordered: Vec<u32> = ["xs", "sm", "md", "lg", "xl", "2xl"]

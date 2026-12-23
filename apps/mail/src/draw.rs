@@ -4,7 +4,7 @@
 use crate::picture::Picture;
 use design_tokens::ui::win32::fill_rect;
 use design_tokens::ui::win32::smooth::{
-    arc, centered, dot, draw_shape, inset, line, path, round_box, PEN,
+    self, arc, centered, dot, draw_shape, inset, line, path, round_box, PEN,
 };
 use design_tokens::ui::{colorref, shiori_layout, Metrics, Rect as UiRect, UiTheme};
 use design_tokens::{Rgb, TokenSet};
@@ -12,10 +12,6 @@ use mail_core::sort::Tab;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi as gdi;
 use windows_sys::Win32::UI::Controls as controls;
-
-/// Softer than the shared 12 and 8 px, like Control Centre.
-const CARD_RADIUS: i32 = 20;
-const RADIUS: i32 = 12;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
@@ -203,35 +199,13 @@ impl Painter<'_> {
     }
 
     pub fn card(&self, hdc: gdi::HDC, rect: RECT) {
-        let theme = &self.theme;
-        round_box(
-            hdc,
-            rect,
-            self.px(CARD_RADIUS),
-            self.px(1),
-            theme.surface,
-            theme.border,
-            theme.background,
-        );
+        smooth::card(hdc, rect, &self.theme, self.dpi);
     }
 
     /// The box around something to type in.
     pub fn field(&self, hdc: gdi::HDC, rect: RECT, focused: bool, radius: i32, behind: Rgb) {
-        let theme = &self.theme;
-        let (edge, width) = if focused {
-            (theme.focus_ring, 2)
-        } else {
-            (theme.border, 1)
-        };
-        round_box(
-            hdc,
-            rect,
-            self.px(radius),
-            self.px(width),
-            theme.surface_raised,
-            edge,
-            behind,
-        );
+        let radius = self.px(radius);
+        smooth::field(hdc, rect, radius, focused, behind, &self.theme, self.dpi);
     }
 
     pub fn icon(&self, hdc: gdi::HDC, rect: RECT, icon: Icon, color: Rgb, behind: Rgb) {
@@ -300,7 +274,15 @@ impl Painter<'_> {
         } else {
             theme.border
         };
-        self.ringed(hdc, rect, RADIUS, focused, fill, edge, behind);
+        self.ringed(
+            hdc,
+            rect,
+            Metrics::standard().radius,
+            focused,
+            fill,
+            edge,
+            behind,
+        );
         let font = if primary {
             self.fonts.bold
         } else {
@@ -321,29 +303,10 @@ impl Painter<'_> {
         edge: Rgb,
         behind: Rgb,
     ) {
-        if focused {
-            round_box(
-                hdc,
-                rect,
-                self.px(radius),
-                self.px(2),
-                behind,
-                self.theme.focus_ring,
-                behind,
-            );
-            let inner = inset(rect, self.px(3));
-            round_box(
-                hdc,
-                inner,
-                self.px(radius - 3),
-                self.px(1),
-                fill,
-                edge,
-                behind,
-            );
-        } else {
-            round_box(hdc, rect, self.px(radius), self.px(1), fill, edge, behind);
-        }
+        let (radius, ring) = (self.px(radius), self.theme.focus_ring);
+        smooth::ringed(
+            hdc, rect, radius, focused, fill, edge, behind, ring, self.dpi,
+        );
     }
 
     pub fn round_button(&self, item: &controls::DRAWITEMSTRUCT, icon: Icon, behind: Rgb) {
@@ -403,7 +366,15 @@ impl Painter<'_> {
         fill_rect(hdc, &rect, theme.surface);
         if Self::state(item).1 {
             let (ring, behind) = (theme.focus_ring, theme.surface);
-            round_box(hdc, rect, self.px(RADIUS), self.px(2), behind, ring, behind);
+            round_box(
+                hdc,
+                rect,
+                self.px(Metrics::standard().radius),
+                self.px(2),
+                behind,
+                ring,
+                behind,
+            );
         }
         let font = if active {
             self.fonts.bold
@@ -520,7 +491,7 @@ impl Painter<'_> {
         round_box(
             item.hDC,
             rect,
-            self.px(RADIUS),
+            self.px(Metrics::standard().radius),
             self.px(width),
             theme.surface_raised,
             edge,

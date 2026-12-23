@@ -2,9 +2,12 @@
 
 use daily_core::app::Config;
 use daily_core::note_windows::{NoteWindow, NoteWindows};
-use daily_core::notes::{Note, Notes, NotesError};
+use daily_core::notes::{Note, NoteColor, Notes, NotesError};
+use design_tokens::ui::win32::canvas::{self, button_face, Canvas, Look, CENTER, LEFT};
+use design_tokens::ui::win32::smooth::mix;
 use design_tokens::ui::win32::{self, AppClass, Brushes, IconKind};
-use design_tokens::ui::{colorref, Metrics};
+use design_tokens::ui::{colorref, Metrics, UiTheme};
+use design_tokens::Rgb;
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -21,18 +24,19 @@ const IDC_TITLE: i32 = 101;
 const IDC_NEW: i32 = 102;
 const IDC_OPEN: i32 = 103;
 const IDC_DELETE: i32 = 104;
-const IDC_MANAGER_DISPLAY: i32 = 105;
 const IDC_BRING_BACK: i32 = 106;
 const IDC_PUT_AWAY: i32 = 107;
 const IDC_EDITOR: i32 = 300;
 const IDC_SAVE: i32 = 301;
 const IDC_TOPMOST: i32 = 302;
-const IDC_NOTE_DISPLAY: i32 = 303;
-const IDC_NOTE_STATUS: i32 = 304;
-const IDC_COLOR: i32 = 305;
+const IDC_COLOR: i32 = 310;
 const IDC_INBOX: i32 = 306;
 const QUICK_CAPTURE_HOTKEY_ID: i32 = 1;
 const GWLP_USERDATA: i32 = -21;
+const EDGE: i32 = 20;
+/// A note on the wall, with the room around it.
+const CARD: (i32, i32) = (196, 160);
+const HINT: &str = "Ctrl+Alt+M makes a note from anywhere.";
 
 const CLASS_NAME: &str = "LyfeOS.Notes.Window";
 /// Notes was started again: show the manager of this one.
@@ -74,36 +78,38 @@ fn window_of(path: &str) -> Option<foundation::HWND> {
 
 struct Common {
     brushes: Brushes,
+    dpi: u32,
     font: gdi::HFONT,
+    strong: gdi::HFONT,
     title_font: gdi::HFONT,
+    small: gdi::HFONT,
 }
 
 impl Common {
-    fn new(hwnd: foundation::HWND) -> Option<Self> {
+    fn new(hwnd: foundation::HWND) -> Self {
         let dpi = unsafe { hidpi::GetDpiForWindow(hwnd) }.max(96);
         let metrics = Metrics::standard();
-        let font = win32::create_font(dpi, metrics.font_body, false);
-        let title_font = win32::create_font(dpi, metrics.font_title, true);
-        if font.is_null() || title_font.is_null() {
-            unsafe {
-                gdi::DeleteObject(font);
-                gdi::DeleteObject(title_font);
-            }
-            return None;
-        }
-        Some(Self {
+        Self {
             brushes: Brushes::new(),
-            font,
-            title_font,
-        })
+            dpi,
+            font: win32::create_font(dpi, metrics.font_body, false),
+            strong: win32::create_font(dpi, 15, true),
+            title_font: win32::create_font(dpi, 22, true),
+            small: win32::create_font(dpi, metrics.font_small, false),
+        }
+    }
+
+    fn px(&self, value: i32) -> i32 {
+        Metrics::scale(value, self.dpi)
     }
 }
 
 impl Drop for Common {
     fn drop(&mut self) {
-        unsafe {
-            gdi::DeleteObject(self.font);
-            gdi::DeleteObject(self.title_font);
+        for font in [self.font, self.strong, self.title_font, self.small] {
+            unsafe {
+                gdi::DeleteObject(font);
+            }
         }
     }
 }
@@ -112,8 +118,7 @@ struct ManagerState {
     class: *const AppClass,
     notes: Notes,
     windows: NoteWindows,
-    items: Vec<Note>,
-    display: foundation::HWND,
+    items: Vec<(Note, NoteColor)>,
     title: foundation::HWND,
     list: foundation::HWND,
     new: foundation::HWND,
@@ -131,13 +136,12 @@ struct NoteState {
     notes: Notes,
     windows: NoteWindows,
     look: NoteWindow,
-    display: foundation::HWND,
+    title: String,
     editor: foundation::HWND,
     save: foundation::HWND,
     topmost: foundation::HWND,
-    color_button: foundation::HWND,
+    colors: [foundation::HWND; 6],
     inbox: foundation::HWND,
-    status: foundation::HWND,
     common: Common,
     color_brush: gdi::HBRUSH,
     notice: String,
@@ -154,6 +158,14 @@ impl State {
         match self {
             Self::Manager(state) => &state.common,
             Self::Note(state) => &state.common,
+        }
+    }
+
+    /// The controls that have words in the body font.
+    fn controls(&self) -> Vec<foundation::HWND> {
+        match self {
+            Self::Manager(state) => vec![state.title],
+            Self::Note(state) => vec![state.editor],
         }
     }
 
@@ -177,37 +189,25 @@ struct CreateParams {
 
 impl ManagerState {
     fn create(hwnd: foundation::HWND, class: *const AppClass) -> Option<Box<Self>> {
-        let common = Common::new(hwnd)?;
+        let common = Common::new(hwnd);
         let config = Config::for_user();
+        let button = |id, text| hot_button(hwnd, id, text);
         let mut state = Box::new(Self {
             class,
             notes: Notes::new(config.notes_root),
             windows: NoteWindows::new(&config.data_dir),
             items: Vec::new(),
-            display: win32::static_control(hwnd, IDC_MANAGER_DISPLAY, "Sticky Notes", 0, 0, 1, 1),
             title: win32::edit(hwnd, IDC_TITLE, "", 0, 0, 1, 1, false, false),
-            list: win32::listbox(hwnd, IDC_LIST, 0, 0, 1, 1),
-            new: win32::button(hwnd, IDC_NEW, "New note", 0, 0, 1, 1),
-            open: win32::button(hwnd, IDC_OPEN, "Open", 0, 0, 1, 1),
-            delete: win32::button(hwnd, IDC_DELETE, "Move to trash", 0, 0, 1, 1),
-            bring_back: win32::button(hwnd, IDC_BRING_BACK, "Bring all back", 0, 0, 1, 1),
-            put_away: win32::button(hwnd, IDC_PUT_AWAY, "Put all away", 0, 0, 1, 1),
+            new: button(IDC_NEW, "New note"),
+            list: wall_list(hwnd),
+            open: button(IDC_OPEN, "Open"),
+            delete: button(IDC_DELETE, "Move to trash"),
+            bring_back: button(IDC_BRING_BACK, "Bring all back"),
+            put_away: button(IDC_PUT_AWAY, "Put all away"),
             common,
-            notice: "Sticky Notes".into(),
+            notice: String::new(),
         });
-        if state.display.is_null()
-            || state.title.is_null()
-            || state.list.is_null()
-            || state.new.is_null()
-            || state.open.is_null()
-            || state.delete.is_null()
-            || state.bring_back.is_null()
-            || state.put_away.is_null()
-        {
-            return None;
-        }
-        for control in [
-            state.display,
+        let controls = [
             state.title,
             state.list,
             state.new,
@@ -215,30 +215,93 @@ impl ManagerState {
             state.delete,
             state.bring_back,
             state.put_away,
-        ] {
+        ];
+        if controls.iter().any(|control| control.is_null()) {
+            return None;
+        }
+        for control in controls {
             win32::set_font(control, state.common.font);
         }
-        win32::set_font(state.display, state.common.title_font);
-        state.refresh_list();
+        state.refresh_list(hwnd);
         Some(state)
     }
 
-    fn refresh_list(&mut self) {
+    fn refresh_list(&mut self, hwnd: foundation::HWND) {
+        let chosen = self.selected_path();
         match self.notes.list() {
-            Ok(items) => self.items = items,
+            Ok(items) => {
+                let color = |note: &Note| self.windows.get(&note.path).color;
+                self.items = items
+                    .into_iter()
+                    .map(|note| {
+                        let color = color(&note);
+                        (note, color)
+                    })
+                    .collect();
+            }
             Err(error) => {
                 self.notice = error.to_string();
                 self.items.clear();
             }
         }
         unsafe {
-            ui::SendMessageW(self.list, ui::LB_RESETCONTENT, 0, 0);
-            for note in &self.items {
-                let path = win32::wide(&note.path);
-                ui::SendMessageW(self.list, ui::LB_ADDSTRING, 0, path.as_ptr() as isize);
+            let ask = |what, wparam, lparam| ui::SendMessageW(self.list, what, wparam, lparam);
+            let top = ask(ui::LB_GETTOPINDEX, 0, 0).max(0) as usize;
+            ask(ui::WM_SETREDRAW, 0, 0);
+            ask(ui::LB_RESETCONTENT, 0, 0);
+            for (note, _) in &self.items {
+                let title = win32::wide(&note.title);
+                ask(ui::LB_ADDSTRING, 0, title.as_ptr() as isize);
+            }
+            let chosen = self
+                .items
+                .iter()
+                .position(|(note, _)| Some(&note.path) == chosen.as_ref());
+            if let Some(index) = chosen {
+                ask(ui::LB_SETCURSEL, index, 0);
+            }
+            ask(ui::LB_SETTOPINDEX, top, 0);
+            ask(ui::WM_SETREDRAW, 1, 0);
+            let how = if self.items.is_empty() {
+                ui::SW_HIDE
+            } else {
+                ui::SW_SHOWNA
+            };
+            ui::ShowWindow(self.list, how);
+        }
+        self.enable();
+        win32::invalidate_tree(hwnd);
+    }
+
+    fn blend(&self, hwnd: foundation::HWND) {
+        let theme = self.common.brushes.theme();
+        canvas::blend_title_bar(hwnd, &theme);
+        canvas::theme_scroll_bars(self.list, &theme);
+        win32::invalidate_tree(hwnd);
+    }
+
+    /// Open and Move to trash need a chosen note.
+    fn enable(&self) {
+        let chosen = i32::from(self.selected_path().is_some());
+        for button in [self.open, self.delete] {
+            unsafe {
+                if chosen == 0 && input::GetFocus() == button {
+                    win32::focus(self.title);
+                }
+                input::EnableWindow(button, chosen);
             }
         }
-        win32::set_text(self.display, &self.notice);
+    }
+
+    /// A new note gets the next pastel, so the wall is not one colour.
+    fn color_new(&self, note: &Note) {
+        let pastels = &NoteColor::ALL[1..];
+        let look = NoteWindow {
+            color: pastels[self.items.len() % pastels.len()],
+            ..Default::default()
+        };
+        // Only the colour is lost if this fails.
+        let _ = self.windows.set(&note.path, &look);
     }
 
     fn selected_path(&self) -> Option<String> {
@@ -246,26 +309,29 @@ impl ManagerState {
         if index < 0 {
             return None;
         }
-        self.items.get(index as usize).map(|note| note.path.clone())
+        self.items
+            .get(index as usize)
+            .map(|(note, _)| note.path.clone())
     }
 
-    fn create_note(&mut self) {
+    fn create_note(&mut self, hwnd: foundation::HWND) {
         let title = win32::window_text(self.title);
         match self.notes.create(&title, "") {
             Ok(note) => {
-                self.notice = format!("created {}", note.path);
+                self.color_new(&note);
+                self.notice.clear();
                 win32::set_text(self.title, "");
-                self.refresh_list();
+                self.refresh_list(hwnd);
                 open_note(self, &note.path);
             }
             Err(error) => {
                 self.notice = error.to_string();
-                win32::set_text(self.display, &self.notice);
+                win32::invalidate_tree(hwnd);
             }
         }
     }
 
-    fn quick_capture(&mut self) {
+    fn quick_capture(&mut self, hwnd: foundation::HWND) {
         let captured = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|error| format!("system clock is before the Unix epoch: {error}"))
@@ -280,13 +346,14 @@ impl ManagerState {
             });
         match captured {
             Ok(note) => {
-                self.notice = format!("created {}", note.path);
-                self.refresh_list();
+                self.color_new(&note);
+                self.notice.clear();
+                self.refresh_list(hwnd);
                 open_note(self, &note.path);
             }
             Err(error) => {
                 self.notice = error;
-                win32::set_text(self.display, &self.notice);
+                win32::invalidate_tree(hwnd);
             }
         }
     }
@@ -295,15 +362,13 @@ impl ManagerState {
         if let Some(path) = self.selected_path() {
             open_note(self, &path);
         } else {
-            self.notice = "Select a note first.".into();
-            win32::set_text(self.display, &self.notice);
+            self.say("Choose a note first.");
         }
     }
 
-    fn delete_selected(&mut self) {
+    fn delete_selected(&mut self, hwnd: foundation::HWND) {
         let Some(path) = self.selected_path() else {
-            self.notice = "Select a note first.".into();
-            win32::set_text(self.display, &self.notice);
+            self.say("Choose a note first.");
             return;
         };
         if let Some(hwnd) = window_of(&path) {
@@ -317,21 +382,23 @@ impl ManagerState {
         }
         match self.notes.delete(&path) {
             Ok(trash) => {
-                self.notice = format!("moved {path} to {}", trash.display());
+                self.notice = format!("Moved to {}", trash.display());
                 // Only the look is lost if this fails, and it is not used again.
                 let _ = self.windows.forget(&path);
-                self.refresh_list();
+                self.refresh_list(hwnd);
             }
             Err(error) => {
                 self.notice = error.to_string();
-                win32::set_text(self.display, &self.notice);
+                win32::invalidate_tree(hwnd);
             }
         }
     }
 
     fn say(&mut self, notice: &str) {
         self.notice = notice.into();
-        win32::set_text(self.display, &self.notice);
+        unsafe {
+            win32::invalidate_tree(ui::GetParent(self.list));
+        }
     }
 
     fn bring_back(&mut self) {
@@ -377,10 +444,10 @@ impl NoteState {
         let windows = NoteWindows::new(&config.data_dir);
         let note = notes.open(&path).ok()?;
         let registration = OpenRegistration::new(note.path.clone(), hwnd)?;
-        let common = Common::new(hwnd)?;
+        let common = Common::new(hwnd);
         let look = windows.get(&note.path);
-        let colors = look.color.colors(common.brushes.theme());
-        let color_brush = unsafe { gdi::CreateSolidBrush(colorref(colors.surface)) };
+        let surface = note_theme(look.color, common.brushes.theme()).background;
+        let color_brush = unsafe { gdi::CreateSolidBrush(colorref(surface)) };
         if color_brush.is_null() {
             return None;
         }
@@ -389,59 +456,29 @@ impl NoteState {
             path: note.path.clone(),
             notes,
             windows,
-            display: win32::static_control(hwnd, IDC_NOTE_DISPLAY, &note.title, 0, 0, 1, 1),
-            editor: win32::edit(hwnd, IDC_EDITOR, &note.markdown, 0, 0, 1, 1, true, false),
-            save: win32::button(hwnd, IDC_SAVE, "Save", 0, 0, 1, 1),
-            topmost: win32::checkbox(hwnd, IDC_TOPMOST, "Always on top", 0, 0, 1, 1),
-            color_button: win32::button(
-                hwnd,
-                IDC_COLOR,
-                &format!("Colour: {}", look.color.label()),
-                0,
-                0,
-                1,
-                1,
-            ),
-            inbox: win32::button(hwnd, IDC_INBOX, "Send to Inbox", 0, 0, 1, 1),
-            status: win32::static_control(hwnd, IDC_NOTE_STATUS, &note.path, 0, 0, 1, 1),
+            title: note.title.clone(),
+            editor: win32::page_text(hwnd, IDC_EDITOR, &note.markdown, false),
+            colors: std::array::from_fn(|index| {
+                let name = NoteColor::ALL[index].label();
+                hot_button(hwnd, IDC_COLOR + index as i32, name)
+            }),
+            topmost: hot_button(hwnd, IDC_TOPMOST, "Pin"),
+            save: hot_button(hwnd, IDC_SAVE, "Save"),
+            inbox: hot_button(hwnd, IDC_INBOX, "Send to Inbox"),
             common,
             look,
             color_brush,
             notice: String::new(),
             _registration: registration,
         });
-        if state.display.is_null()
-            || state.editor.is_null()
-            || state.save.is_null()
-            || state.topmost.is_null()
-            || state.color_button.is_null()
-            || state.inbox.is_null()
-            || state.status.is_null()
-        {
-            return None;
-        }
-        for control in [
-            state.display,
-            state.editor,
-            state.save,
-            state.topmost,
-            state.color_button,
-            state.inbox,
-            state.status,
-        ] {
-            win32::set_font(control, state.common.font);
-        }
-        win32::set_font(state.display, state.common.title_font);
-        if state.look.on_top {
-            unsafe {
-                ui::SendMessageW(
-                    state.topmost,
-                    ui::BM_SETCHECK,
-                    controls::BST_CHECKED as usize,
-                    0,
-                );
+        let single = [state.editor, state.save, state.topmost, state.inbox];
+        for control in single.iter().chain(&state.colors) {
+            if control.is_null() {
+                return None;
             }
+            win32::set_font(*control, state.common.font);
         }
+        state.name_pin();
         Some(state)
     }
 
@@ -468,6 +505,39 @@ impl NoteState {
         self.apply_on_top(hwnd);
     }
 
+    fn theme(&self) -> UiTheme {
+        note_theme(self.look.color, self.common.brushes.theme())
+    }
+
+    fn name_pin(&self) {
+        let name = if self.look.on_top { "Unpin" } else { "Pin" };
+        win32::set_text(self.topmost, name);
+    }
+
+    fn say(&mut self, notice: String) {
+        self.notice = notice;
+        unsafe {
+            gdi::InvalidateRect(ui::GetParent(self.editor), std::ptr::null(), 0);
+        }
+    }
+
+    /// A scroll bar only when the text is longer than the paper.
+    fn fit_scroll_bar(&self) {
+        unsafe {
+            let mut client = foundation::RECT::default();
+            ui::GetClientRect(self.editor, &mut client);
+            let lines = ui::SendMessageW(self.editor, controls::EM_GETLINECOUNT, 0, 0) as i32;
+            let hdc = gdi::GetDC(self.editor);
+            let old = gdi::SelectObject(hdc, self.common.font);
+            let mut metrics = std::mem::zeroed();
+            gdi::GetTextMetricsW(hdc, &mut metrics);
+            gdi::SelectObject(hdc, old);
+            gdi::ReleaseDC(self.editor, hdc);
+            let long = lines * metrics.tmHeight > client.bottom;
+            controls::ShowScrollBar(self.editor, ui::SB_VERT, i32::from(long));
+        }
+    }
+
     fn apply_on_top(&self, hwnd: foundation::HWND) {
         let order = if self.look.on_top {
             ui::HWND_TOPMOST
@@ -491,8 +561,7 @@ impl NoteState {
         }
         self.look.open = open;
         if let Err(error) = self.windows.set(&self.path, &self.look) {
-            self.notice = format!("could not remember this window: {error}");
-            win32::set_text(self.status, &self.notice);
+            self.say(format!("Could not remember this window: {error}"));
         }
     }
 
@@ -529,37 +598,33 @@ impl NoteState {
             .save(&self.path, &markdown)
             .map(|_| ())
             .map_err(|error| error.to_string());
-        self.notice = match &result {
+        let notice = match &result {
             Ok(()) => {
                 unsafe {
                     ui::SendMessageW(self.editor, controls::EM_SETMODIFY, 0, 0);
                 }
-                format!("saved {}", self.path)
+                "Saved".into()
             }
             Err(error) => error.clone(),
         };
-        win32::set_text(self.status, &self.notice);
+        self.say(notice);
         result
     }
 
-    fn cycle_color(&mut self, hwnd: foundation::HWND) {
-        self.look.color = self.look.color.next();
-        win32::set_text(
-            self.color_button,
-            &format!("Colour: {}", self.look.color.label()),
-        );
+    fn set_color(&mut self, hwnd: foundation::HWND, color: NoteColor) {
+        self.look.color = color;
         self.refresh_color(hwnd);
         self.remember(hwnd, true);
     }
 
     fn refresh_color(&mut self, hwnd: foundation::HWND) {
-        let colors = self.look.color.colors(self.common.brushes.theme());
-        let brush = unsafe { gdi::CreateSolidBrush(colorref(colors.surface)) };
+        let theme = self.theme();
+        let brush = unsafe { gdi::CreateSolidBrush(colorref(theme.background)) };
         if brush.is_null() {
-            self.notice = "could not create the note colour brush".into();
-            win32::set_text(self.status, &self.notice);
-            return;
+            return self.say("Windows could not make this colour.".into());
         }
+        canvas::blend_title_bar(hwnd, &theme);
+        canvas::theme_scroll_bars(self.editor, &theme);
         unsafe {
             gdi::DeleteObject(self.color_brush);
         }
@@ -572,10 +637,9 @@ impl NoteState {
             return;
         }
         match self.notes.send_to_inbox(&self.path) {
-            Ok(inbox) => self.notice = format!("created {inbox}; original kept"),
-            Err(error) => self.notice = error.to_string(),
+            Ok(inbox) => self.say(format!("Copied to {inbox}")),
+            Err(error) => self.say(error.to_string()),
         }
-        win32::set_text(self.status, &self.notice);
     }
 }
 
@@ -585,6 +649,63 @@ impl Drop for NoteState {
             gdi::DeleteObject(self.color_brush);
         }
     }
+}
+
+/// The wall: notes hang below each other, then in the next column.
+fn wall_list(hwnd: foundation::HWND) -> foundation::HWND {
+    let style = ui::WS_CHILD
+        | ui::WS_TABSTOP
+        | ui::WS_HSCROLL
+        | (ui::LBS_OWNERDRAWFIXED
+            | ui::LBS_HASSTRINGS
+            | ui::LBS_MULTICOLUMN
+            | ui::LBS_NOTIFY
+            | ui::LBS_NOINTEGRALHEIGHT) as u32;
+    win32::control(hwnd, IDC_LIST, "ListBox", "", style, 0, 0, 1, 1)
+}
+
+fn hot_button(hwnd: foundation::HWND, id: i32, text: &str) -> foundation::HWND {
+    let button = win32::button(hwnd, id, text, 0, 0, 1, 1);
+    canvas::watch_mouse(button);
+    button
+}
+
+/// The window's colours on this paper. A pastel is light in every theme.
+fn note_theme(color: NoteColor, theme: UiTheme) -> UiTheme {
+    let colors = color.colors(theme);
+    if color == NoteColor::Theme || theme.name == "high-contrast" {
+        return UiTheme {
+            background: colors.surface,
+            ..theme
+        };
+    }
+    let (paper, ink) = (colors.surface, colors.text);
+    let white = Rgb {
+        r: 255,
+        g: 255,
+        b: 255,
+    };
+    UiTheme {
+        background: paper,
+        surface: paper,
+        surface_raised: mix(paper, white, 0.6),
+        border: mix(paper, ink, 0.18),
+        text: ink,
+        text_muted: mix(paper, ink, 0.72),
+        ..UiTheme::light()
+    }
+}
+
+/// What a note says, without the title that is above it already.
+fn preview(note: &Note) -> String {
+    let mut lines = note.markdown.trim_start().lines().peekable();
+    lines.next_if(|line| line.trim_start_matches('#').trim() == note.title);
+    let text: Vec<_> = lines
+        .map(|line| line.trim_start_matches('#').trim())
+        .skip_while(|line| line.is_empty())
+        .take(8)
+        .collect();
+    text.join("\n")
 }
 
 fn bring_to_front(hwnd: foundation::HWND) {
@@ -615,8 +736,7 @@ fn open_note(manager: &mut ManagerState, path: &str) {
     let note = match manager.notes.open(path) {
         Ok(note) => note,
         Err(error) => {
-            manager.notice = error.to_string();
-            win32::set_text(manager.display, &manager.notice);
+            manager.say(&error.to_string());
             return;
         }
     };
@@ -632,13 +752,12 @@ fn open_note(manager: &mut ManagerState, path: &str) {
         (*manager.class).create(
             &format!("Notes · {path}"),
             340,
-            420,
+            440,
             &params as *const CreateParams as *const c_void,
         )
     };
     if let Err(error) = result {
-        manager.notice = error;
-        win32::set_text(manager.display, &manager.notice);
+        manager.say(&error);
     }
 }
 
@@ -652,6 +771,9 @@ pub fn run() -> Result<(), String> {
         manager.bring_back();
     }
     bring_to_front(hwnd);
+    if let Some(State::Manager(manager)) = unsafe { state_of(hwnd) } {
+        win32::focus(manager.title);
+    }
     win32::message_loop()
 }
 
@@ -662,8 +784,8 @@ fn open_manager(class: &AppClass) -> Result<foundation::HWND, String> {
     };
     let hwnd = class.create(
         "Sticky Notes",
-        560,
-        500,
+        680,
+        600,
         &params as *const CreateParams as *const c_void,
     )?;
     MANAGER.store(hwnd as usize, Ordering::Relaxed);
@@ -684,125 +806,254 @@ fn open_manager(class: &AppClass) -> Result<foundation::HWND, String> {
     Ok(hwnd)
 }
 
-fn layout(hwnd: foundation::HWND, state: &State) {
+fn client_of(hwnd: foundation::HWND) -> foundation::RECT {
     let mut client = foundation::RECT::default();
     unsafe {
-        if ui::GetClientRect(hwnd, &mut client) == 0 {
-            return;
-        }
+        ui::GetClientRect(hwnd, &mut client);
     }
-    let dpi = unsafe { hidpi::GetDpiForWindow(hwnd) }.max(96);
-    let scale = |value| Metrics::scale(value, dpi);
-    let padding = scale(Metrics::standard().window_padding);
-    let gap = scale(Metrics::standard().gap);
-    let width = (client.right - client.left).max(scale(280));
-    let content = width - 2 * padding;
+    client
+}
+
+fn layout(hwnd: foundation::HWND, state: &State) {
+    let client = client_of(hwnd);
+    let px = |value| state.common().px(value);
+    let edge = px(EDGE);
+    let place = |child, left: i32, top: i32, width: i32, height: i32| unsafe {
+        ui::MoveWindow(child, left, top, width.max(1), height.max(1), 1);
+    };
     match state {
         State::Manager(state) => {
-            let display_height = scale(48);
-            let row_height = scale(40);
+            let (right, bottom) = (client.right - edge, client.bottom - edge);
+            place(state.title, edge, edge, right - edge - px(120), px(40));
+            place(state.new, right - px(112), edge, px(112), px(40));
+            let wall = state.wall(hwnd);
+            let width = wall.right - wall.left;
+            place(
+                state.list,
+                wall.left,
+                wall.top,
+                width,
+                wall.bottom - wall.top,
+            );
+            // Whole notes only, sharing what is left over.
+            let columns = (width / px(CARD.0)).max(1);
             unsafe {
-                ui::MoveWindow(state.display, padding, padding, content, display_height, 1);
-                let title_y = padding + display_height + gap;
-                let new_width = scale(104);
-                ui::MoveWindow(
-                    state.title,
-                    padding,
-                    title_y,
-                    content - new_width - gap,
-                    row_height,
-                    1,
-                );
-                ui::MoveWindow(
-                    state.new,
-                    padding + content - new_width,
-                    title_y,
-                    new_width,
-                    row_height,
-                    1,
-                );
-                let list_y = title_y + row_height + gap;
-                let button_y = client.bottom - padding - row_height;
-                ui::MoveWindow(
-                    state.list,
-                    padding,
-                    list_y,
-                    content,
-                    (button_y - row_height - list_y - 2 * gap).max(scale(120)),
-                    1,
-                );
-                let open_width = (content - gap) / 2;
-                let right = padding + open_width + gap;
-                let right_width = content - open_width - gap;
-                let set_y = button_y - row_height - gap;
-                ui::MoveWindow(state.bring_back, padding, set_y, open_width, row_height, 1);
-                ui::MoveWindow(state.put_away, right, set_y, right_width, row_height, 1);
-                ui::MoveWindow(state.open, padding, button_y, open_width, row_height, 1);
-                ui::MoveWindow(
-                    state.delete,
-                    padding + open_width + gap,
-                    button_y,
-                    content - open_width - gap,
-                    row_height,
-                    1,
-                );
+                let column = (width / columns) as usize;
+                ui::SendMessageW(state.list, ui::LB_SETCOLUMNWIDTH, column, 0);
             }
+            let top = bottom - px(40);
+            place(state.open, edge, top, px(84), px(40));
+            place(state.delete, edge + px(92), top, px(128), px(40));
+            place(state.put_away, right - px(116), top, px(116), px(40));
+            place(state.bring_back, right - px(244), top, px(124), px(40));
         }
         State::Note(state) => {
-            let display_height = scale(44);
-            let row_height = scale(40);
-            let status_height = scale(24);
-            unsafe {
-                ui::MoveWindow(state.display, padding, padding, content, display_height, 1);
-                let editor_y = padding + display_height + gap;
-                let row_y = client.bottom - padding - status_height - gap - row_height;
-                let color_y = row_y - row_height - gap;
-                ui::MoveWindow(
-                    state.editor,
-                    padding,
-                    editor_y,
-                    content,
-                    (color_y - editor_y - gap).max(scale(120)),
-                    1,
-                );
-                let color_width = (content - gap) / 2;
-                ui::MoveWindow(
-                    state.color_button,
-                    padding,
-                    color_y,
-                    color_width,
-                    row_height,
-                    1,
-                );
-                ui::MoveWindow(
-                    state.inbox,
-                    padding + color_width + gap,
-                    color_y,
-                    content - color_width - gap,
-                    row_height,
-                    1,
-                );
-                let save_width = scale(88);
-                ui::MoveWindow(state.save, padding, row_y, save_width, row_height, 1);
-                ui::MoveWindow(
-                    state.topmost,
-                    padding + save_width + gap,
-                    row_y,
-                    content - save_width - gap,
-                    row_height,
-                    1,
-                );
-                ui::MoveWindow(
-                    state.status,
-                    padding,
-                    row_y + row_height + gap,
-                    content,
-                    status_height,
-                    1,
-                );
+            let edge = px(16);
+            let (right, bottom) = (client.right - edge, client.bottom - px(12));
+            let save = bottom - px(36);
+            let dots = save - px(40);
+            let top = px(52);
+            place(
+                state.editor,
+                edge,
+                top,
+                client.right - edge - px(6),
+                dots - px(8) - top,
+            );
+            for (index, dot) in (0..).zip(&state.colors) {
+                place(*dot, edge + index * px(34), dots, px(28), px(28));
             }
+            place(state.topmost, right - px(72), dots - px(2), px(72), px(32));
+            place(state.save, edge, save, px(72), px(36));
+            place(state.inbox, edge + px(80), save, px(124), px(36));
+            state.fit_scroll_bar();
         }
     }
+    win32::invalidate_tree(hwnd);
+}
+
+impl ManagerState {
+    /// Where the notes hang.
+    fn wall(&self, hwnd: foundation::HWND) -> foundation::RECT {
+        let client = client_of(hwnd);
+        let px = |value| self.common.px(value);
+        foundation::RECT {
+            left: px(EDGE - 6),
+            top: px(EDGE + 80),
+            right: client.right - px(EDGE - 6),
+            bottom: client.bottom - px(EDGE + 52),
+        }
+    }
+
+    fn paint(&self, hwnd: foundation::HWND, canvas: &mut Canvas) {
+        let theme = canvas.theme;
+        let common = &self.common;
+        canvas.fill(canvas.all, theme.background);
+        let line = foundation::RECT {
+            left: common.px(EDGE + 2),
+            top: common.px(EDGE + 46),
+            right: canvas.all.right - common.px(EDGE),
+            bottom: common.px(EDGE + 70),
+        };
+        let notice = if self.notice.is_empty() {
+            HINT
+        } else {
+            &self.notice
+        };
+        canvas.text(notice, line, common.font, theme.text_muted, LEFT);
+        if self.items.is_empty() {
+            let words = ("No notes yet", "Write a title at the top to start one.");
+            canvas.empty_state(self.wall(hwnd), words, common.title_font, common.font);
+        }
+    }
+
+    /// One note on the wall: coloured paper with a folded corner.
+    fn paint_note(&self, item: &controls::DRAWITEMSTRUCT) {
+        let Some((note, color)) = self.items.get(item.itemID as usize) else {
+            return;
+        };
+        let rect = item.rcItem;
+        let theme = self.common.brushes.theme();
+        let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+        let Some(mut canvas) = Canvas::new(width, height, theme, self.common.dpi) else {
+            return;
+        };
+        let px = |value| self.common.px(value);
+        canvas.fill(canvas.all, theme.background);
+        let paper = note_theme(*color, theme);
+        let mut face = foundation::RECT {
+            left: px(6),
+            top: px(6),
+            right: width - px(6),
+            bottom: height - px(6),
+        };
+        let is = |state| item.itemState & state != 0;
+        if is(controls::ODS_SELECTED) {
+            let ring = if is(controls::ODS_FOCUS) {
+                theme.focus_ring
+            } else {
+                theme.text_muted
+            };
+            let outer = win32::smooth::inset(face, -px(4));
+            canvas.boxed(outer, px(16), px(2), theme.background, ring);
+        }
+        canvas.boxed(face, px(12), px(1), paper.background, paper.border);
+        // Turned up at the corner: what is behind shows, then the fold.
+        let fold = px(20) as f32;
+        let (right, bottom) = (face.right as f32, face.bottom as f32);
+        let corner = foundation::RECT {
+            left: face.right - px(21),
+            top: face.bottom - px(21),
+            right: face.right + 1,
+            bottom: face.bottom + 1,
+        };
+        // Stops at the paper's round corner, before the ring around a chosen note.
+        let round = px(12) as f32;
+        let edge = move |x: f32, y: f32| {
+            let (dx, dy) = (x - right + round, y - bottom + round);
+            let beyond = dx.max(0.0).hypot(dy.max(0.0)) - round - 1.0;
+            let cut = (right - x + bottom - y - fold) / std::f32::consts::SQRT_2;
+            cut.max(beyond)
+        };
+        canvas.shape(corner, theme.background, edge);
+        canvas.shape(corner, paper.border, move |x, y| {
+            let inside = (right - fold - x).max(bottom - fold - y);
+            inside.max(-edge(x, y))
+        });
+        face = win32::smooth::inset(face, px(12));
+        let title = foundation::RECT {
+            bottom: face.top + px(24),
+            ..face
+        };
+        canvas.text(&note.title, title, self.common.strong, paper.text, LEFT);
+        let words = foundation::RECT {
+            top: title.bottom + px(4),
+            bottom: face.bottom - px(4),
+            ..face
+        };
+        canvas.lines(&preview(note), words, self.common.small, paper.text);
+        canvas.present(item.hDC, rect.left, rect.top);
+    }
+}
+
+impl NoteState {
+    fn paint(&self, canvas: &mut Canvas) {
+        let theme = canvas.theme;
+        let common = &self.common;
+        canvas.fill(canvas.all, theme.background);
+        let title = foundation::RECT {
+            left: common.px(16),
+            top: common.px(8),
+            right: canvas.all.right - common.px(16),
+            bottom: common.px(44),
+        };
+        canvas.text(&self.title, title, common.title_font, theme.text, LEFT);
+        let notice = foundation::RECT {
+            left: common.px(16 + 80 + 124 + 10),
+            top: canvas.all.bottom - common.px(48),
+            right: canvas.all.right - common.px(12),
+            bottom: canvas.all.bottom - common.px(12),
+        };
+        canvas.text(&self.notice, notice, common.small, theme.text_muted, LEFT);
+    }
+
+    /// A drop of colour; the paper's own has a ring around it.
+    fn paint_color(&self, item: &controls::DRAWITEMSTRUCT, index: usize) {
+        let theme = self.theme();
+        let size = item.rcItem.right - item.rcItem.left;
+        let Some(mut canvas) = Canvas::new(size, size, theme, self.common.dpi) else {
+            return;
+        };
+        canvas.fill(canvas.all, theme.background);
+        let color = NoteColor::ALL[index];
+        let drop = note_theme(color, self.common.brushes.theme()).background;
+        let middle = (size as f32 / 2.0, size as f32 / 2.0);
+        let one = canvas.px(1) as f32;
+        let focused = item.itemState & controls::ODS_FOCUS != 0
+            && item.itemState & controls::ODS_NOFOCUSRECT == 0;
+        if focused || color == self.look.color {
+            let ring = if focused {
+                theme.focus_ring
+            } else {
+                theme.text
+            };
+            canvas.dot(middle, 14.0 * one, ring);
+            canvas.dot(middle, 12.0 * one, theme.background);
+        }
+        canvas.dot(middle, 10.0 * one, mix(drop, theme.text, 0.35));
+        canvas.dot(middle, 9.0 * one, drop);
+        canvas.present(item.hDC, item.rcItem.left, item.rcItem.top);
+    }
+}
+
+fn paint_button(item: &controls::DRAWITEMSTRUCT, state: &State) {
+    let id = item.CtlID as i32;
+    let common = state.common();
+    let (theme, look) = match state {
+        State::Manager(_) => (
+            common.brushes.theme(),
+            match id {
+                IDC_NEW => Look::Primary,
+                IDC_BRING_BACK | IDC_PUT_AWAY => Look::Quiet,
+                _ => Look::Soft,
+            },
+        ),
+        State::Note(note) => {
+            let index = usize::try_from(id - IDC_COLOR).unwrap_or(usize::MAX);
+            if index < note.colors.len() {
+                return note.paint_color(item, index);
+            }
+            let quiet = id == IDC_TOPMOST && !note.look.on_top;
+            (note.theme(), if quiet { Look::Quiet } else { Look::Soft })
+        }
+    };
+    let face = button_face(item, look, 20, theme.background, theme, common.dpi);
+    let Some((mut canvas, color)) = face else {
+        return;
+    };
+    let text = win32::window_text(item.hwndItem);
+    canvas.text(&text, canvas.all, common.font, color, CENTER);
+    canvas.present(item.hDC, item.rcItem.left, item.rcItem.top);
 }
 
 unsafe fn state_of<'a>(hwnd: foundation::HWND) -> Option<&'a mut State> {
@@ -810,9 +1061,9 @@ unsafe fn state_of<'a>(hwnd: foundation::HWND) -> Option<&'a mut State> {
 }
 
 unsafe fn note_control_colors(state: &NoteState, hdc: gdi::HDC) -> isize {
-    let colors = state.look.color.colors(state.common.brushes.theme());
-    gdi::SetTextColor(hdc, colorref(colors.text));
-    gdi::SetBkColor(hdc, colorref(colors.surface));
+    let theme = state.theme();
+    gdi::SetTextColor(hdc, colorref(theme.text));
+    gdi::SetBkColor(hdc, colorref(theme.background));
     state.color_brush as isize
 }
 
@@ -841,9 +1092,14 @@ unsafe extern "system" fn window_proc(
             1
         }
         ui::WM_CREATE => {
-            if let Some(State::Note(note)) = state_of(hwnd) {
-                note.restore(hwnd);
-                note.remember(hwnd, true);
+            match state_of(hwnd) {
+                Some(State::Note(note)) => {
+                    note.refresh_color(hwnd);
+                    note.restore(hwnd);
+                    note.remember(hwnd, true);
+                }
+                Some(State::Manager(manager)) => manager.blend(hwnd),
+                None => {}
             }
             0
         }
@@ -893,8 +1149,8 @@ unsafe extern "system" fn window_proc(
             let info = &mut *(lparam as *mut ui::MINMAXINFO);
             let dpi = hidpi::GetDpiForWindow(hwnd).max(96);
             let (width, height) = match state_of(hwnd) {
-                Some(State::Manager(_)) => (520, 460),
-                _ => (320, 400),
+                Some(State::Manager(_)) => (600, 460),
+                _ => (320, 320),
             };
             info.ptMinTrackSize.x = Metrics::scale(width, dpi);
             info.ptMinTrackSize.y = Metrics::scale(height, dpi);
@@ -902,7 +1158,7 @@ unsafe extern "system" fn window_proc(
         }
         ui::WM_HOTKEY if wparam == QUICK_CAPTURE_HOTKEY_ID as usize => {
             if let Some(State::Manager(state)) = state_of(hwnd) {
-                state.quick_capture();
+                state.quick_capture(hwnd);
             }
             0
         }
@@ -910,29 +1166,41 @@ unsafe extern "system" fn window_proc(
             let Some(state) = state_of(hwnd) else {
                 return 0;
             };
-            let id = (wparam & 0xffff) as i32;
+            let mut id = (wparam & 0xffff) as i32;
             let notification = (wparam >> 16) as u32;
+            if id == ui::IDOK {
+                // Enter: presses the button it is on, or does what the box is for.
+                id = match ui::GetDlgCtrlID(input::GetFocus()) {
+                    IDC_TITLE => IDC_NEW,
+                    IDC_LIST => IDC_OPEN,
+                    other => other,
+                };
+            }
             match state {
                 State::Manager(state) => match id {
-                    IDC_NEW => state.create_note(),
+                    IDC_NEW => state.create_note(hwnd),
                     IDC_OPEN => state.open_selected(),
-                    IDC_DELETE => state.delete_selected(),
+                    IDC_DELETE => state.delete_selected(hwnd),
                     IDC_BRING_BACK => state.bring_back(),
                     IDC_PUT_AWAY => state.put_away(),
                     IDC_LIST if notification == ui::LBN_DBLCLK => state.open_selected(),
+                    IDC_LIST if notification == ui::LBN_SELCHANGE => state.enable(),
                     _ => {}
                 },
                 State::Note(state) => match id {
                     IDC_SAVE => {
                         let _ = state.save();
                     }
-                    IDC_COLOR => state.cycle_color(hwnd),
+                    IDC_EDITOR if notification == ui::EN_CHANGE => state.fit_scroll_bar(),
                     IDC_INBOX => state.send_to_inbox(),
                     IDC_TOPMOST => {
-                        state.look.on_top = ui::SendMessageW(state.topmost, ui::BM_GETCHECK, 0, 0)
-                            == controls::BST_CHECKED as isize;
+                        state.look.on_top = !state.look.on_top;
+                        state.name_pin();
                         state.apply_on_top(hwnd);
                         state.remember(hwnd, true);
+                    }
+                    IDC_COLOR..=315 => {
+                        state.set_color(hwnd, NoteColor::ALL[(id - IDC_COLOR) as usize]);
                     }
                     _ => {}
                 },
@@ -944,14 +1212,10 @@ unsafe extern "system" fn window_proc(
                 return 0;
             };
             let item = &*(lparam as *const controls::DRAWITEMSTRUCT);
-            let primary = item.CtlID as i32 == IDC_NEW || item.CtlID as i32 == IDC_SAVE;
-            win32::draw_button(
-                item,
-                &state.common().brushes,
-                hidpi::GetDpiForWindow(hwnd),
-                primary,
-                false,
-            );
+            match state {
+                State::Manager(state) if item.CtlID as i32 == IDC_LIST => state.paint_note(item),
+                _ => paint_button(item, state),
+            }
             1
         }
         ui::WM_CTLCOLOREDIT => {
@@ -966,36 +1230,82 @@ unsafe extern "system" fn window_proc(
                     as isize,
             }
         }
-        ui::WM_CTLCOLORSTATIC | ui::WM_CTLCOLORLISTBOX => {
+        ui::WM_CTLCOLORLISTBOX => {
             let Some(state) = state_of(hwnd) else {
                 return 0;
             };
-            match state {
-                State::Note(note) if lparam as foundation::HWND == note.display => {
-                    note_control_colors(note, wparam as gdi::HDC)
+            state.common().brushes.background() as isize
+        }
+        // The colours and titles may have changed in the notes' own windows.
+        ui::WM_ACTIVATE => {
+            if let Some(State::Manager(state)) = state_of(hwnd) {
+                if wparam & 0xffff != 0 {
+                    state.refresh_list(hwnd);
                 }
-                _ => win32::static_colors(&state.common().brushes, wparam as gdi::HDC, true, false)
-                    as isize,
             }
+            ui::DefWindowProcW(hwnd, message, wparam, lparam)
         }
-        ui::WM_CTLCOLORBTN => {
+        ui::WM_PAINT => {
             let Some(state) = state_of(hwnd) else {
-                return 0;
+                return ui::DefWindowProcW(hwnd, message, wparam, lparam);
             };
-            win32::static_colors(&state.common().brushes, wparam as gdi::HDC, false, false) as isize
+            let mut paint = std::mem::zeroed();
+            let hdc = gdi::BeginPaint(hwnd, &mut paint);
+            let client = client_of(hwnd);
+            let theme = match state {
+                State::Manager(state) => state.common.brushes.theme(),
+                State::Note(note) => note.theme(),
+            };
+            let canvas = Canvas::new(client.right, client.bottom, theme, state.common().dpi);
+            if let Some(mut canvas) = canvas {
+                match state {
+                    State::Manager(state) => state.paint(hwnd, &mut canvas),
+                    State::Note(note) => note.paint(&mut canvas),
+                }
+                canvas.present(hdc, 0, 0);
+            }
+            gdi::EndPaint(hwnd, &paint);
+            0
         }
-        ui::WM_ERASEBKGND => {
-            let Some(state) = state_of(hwnd) else {
-                return 0;
-            };
-            win32::erase_background(hwnd, wparam as gdi::HDC, &state.common().brushes) as isize
+        ui::WM_ERASEBKGND => 1,
+        // Asked only while the list is made, and the one way to get more than 255 pixels.
+        ui::WM_MEASUREITEM => {
+            let dpi = hidpi::GetDpiForWindow(hwnd).max(96);
+            (*(lparam as *mut controls::MEASUREITEMSTRUCT)).itemHeight =
+                Metrics::scale(CARD.1, dpi) as u32;
+            1
+        }
+        ui::WM_DPICHANGED => {
+            if let Some(state) = state_of(hwnd) {
+                let old = std::mem::replace(state.common_mut(), Common::new(hwnd));
+                for control in state.controls() {
+                    win32::set_font(control, state.common().font);
+                }
+                drop(old);
+                if let State::Manager(state) = state {
+                    let list = wall_list(hwnd);
+                    if !list.is_null() {
+                        let how = ui::SWP_NOMOVE | ui::SWP_NOSIZE | ui::SWP_NOACTIVATE;
+                        ui::SetWindowPos(list, state.new, 0, 0, 0, 0, how);
+                        ui::DestroyWindow(std::mem::replace(&mut state.list, list));
+                        canvas::theme_scroll_bars(list, &state.common.brushes.theme());
+                        state.refresh_list(hwnd);
+                    }
+                }
+                let to = &*(lparam as *const foundation::RECT);
+                let (width, height) = (to.right - to.left, to.bottom - to.top);
+                let how = ui::SWP_NOZORDER | ui::SWP_NOACTIVATE;
+                let first = std::ptr::null_mut();
+                ui::SetWindowPos(hwnd, first, to.left, to.top, width, height, how);
+            }
+            0
         }
         ui::WM_SETTINGCHANGE | ui::WM_THEMECHANGED => {
             if let Some(state) = state_of(hwnd) {
                 state.common_mut().brushes.refresh();
                 match state {
                     State::Note(note) => note.refresh_color(hwnd),
-                    State::Manager(_) => win32::invalidate_tree(hwnd),
+                    State::Manager(state) => state.blend(hwnd),
                 }
             }
             0

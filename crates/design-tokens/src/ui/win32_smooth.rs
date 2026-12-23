@@ -3,7 +3,7 @@
 //! distance to their lines, which stays sharp at any size.
 
 use super::fill_rect;
-use crate::ui::colorref;
+use crate::ui::{colorref, Metrics, UiTheme};
 use crate::Rgb;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi as gdi;
@@ -98,6 +98,71 @@ pub fn round_box(
             }
         }
     }
+}
+
+/// A card on the window's background.
+pub fn card(hdc: gdi::HDC, rect: RECT, theme: &UiTheme, dpi: u32) {
+    round_box(
+        hdc,
+        rect,
+        Metrics::scale(Metrics::standard().radius_large, dpi),
+        Metrics::scale(1, dpi),
+        theme.surface,
+        theme.border,
+        theme.background,
+    );
+}
+
+/// The box around something to type in. `radius` is in device pixels.
+pub fn field(
+    hdc: gdi::HDC,
+    rect: RECT,
+    radius: i32,
+    focused: bool,
+    behind: Rgb,
+    theme: &UiTheme,
+    dpi: u32,
+) {
+    let (edge, width) = if focused {
+        (theme.focus_ring, Metrics::standard().focus_width)
+    } else {
+        (theme.border, 1)
+    };
+    let width = Metrics::scale(width, dpi);
+    round_box(hdc, rect, radius, width, theme.surface_raised, edge, behind);
+}
+
+/// A button's box. The keyboard focus is a ring with a gap, so it shows on a
+/// fill of the same colour. `radius` is in device pixels.
+#[allow(clippy::too_many_arguments)]
+pub fn ringed(
+    hdc: gdi::HDC,
+    rect: RECT,
+    radius: i32,
+    focused: bool,
+    fill: Rgb,
+    edge: Rgb,
+    behind: Rgb,
+    ring: Rgb,
+    dpi: u32,
+) {
+    let px = |value| Metrics::scale(value, dpi);
+    if !focused {
+        round_box(hdc, rect, radius, px(1), fill, edge, behind);
+        return;
+    }
+    let width = px(Metrics::standard().focus_width);
+    round_box(hdc, rect, radius, width, behind, ring, behind);
+    let gap = width + px(1);
+    round_box(
+        hdc,
+        inset(rect, gap),
+        radius - gap,
+        px(1),
+        fill,
+        edge,
+        behind,
+    );
 }
 
 /// Draws a shape given as a distance on a 24 by 24 grid (negative inside).
