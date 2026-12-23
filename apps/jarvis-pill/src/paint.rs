@@ -4,9 +4,10 @@
 //! premultiplied BGRA buffer (what `UpdateLayeredWindow` wants). A future
 //! framework implements [`PillRenderer`] itself and can ignore [`paint`].
 
+use design_tokens::pets::SIZE;
 use design_tokens::{Rgb, TokenSet};
 
-use crate::{EchoFrame, PillFrame, PillState, Shape};
+use crate::{EchoFrame, PetPose, PillFrame, PillState, Shape};
 
 /// Anything that can put a frame on screen.
 pub trait PillRenderer {
@@ -111,8 +112,15 @@ pub fn paint(frame: &PillFrame, scale: f32, colors: &Colors) -> Canvas {
     let right = cx + hw;
     let u = |dip: f32| dip * scale;
 
-    // Mark: a small rose dot, JARVIS's presence. Error tints it.
-    if frame.state != PillState::Hidden {
+    // JARVIS's presence: the person's pet, or a small rose dot that an error
+    // tints.
+    let pet = frame
+        .pet
+        .as_ref()
+        .filter(|_| frame.state != PillState::Hidden);
+    if let Some(pose) = pet {
+        c.pet(pose, left + u(10.0), cy, scale, a);
+    } else if frame.state != PillState::Hidden {
         let mark = if frame.state == PillState::Error {
             colors.error
         } else {
@@ -123,7 +131,10 @@ pub fn paint(frame: &PillFrame, scale: f32, colors: &Colors) -> Canvas {
     }
 
     // Content area right of the mark.
-    let (x0, x1) = (left + u(36.0), right - u(16.0));
+    let (x0, x1) = (
+        left + u(if pet.is_some() { 48.0 } else { 36.0 }),
+        right - u(16.0),
+    );
     let mid = (x0 + x1) / 2.0;
     match frame.state {
         PillState::Listening => {
@@ -276,6 +287,45 @@ pub fn paint_echo_outline(frame: &EchoFrame, width: u32, height: u32, colors: &C
 }
 
 impl Canvas {
+    /// The pet, vertically centred on `cy`, 32 DIP or a little less: every
+    /// drawn pixel is the same whole number of real ones.
+    fn pet(&mut self, pose: &PetPose, left: f32, cy: f32, scale: f32, alpha: f32) {
+        let px = ((2.0 * scale) as u32).max(1);
+        let half = (SIZE as u32 * px) as f32 / 2.0;
+        let room = 16.0 * scale - half;
+        let hop = if pose.hop { 2.0 * scale } else { 0.0 };
+        let (x0, y0) = (
+            (left + room).round() as u32,
+            (cy - half - hop).round() as u32,
+        );
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                let Some(color) = pose.pet.pixel(pose.moving, x, y) else {
+                    continue;
+                };
+                let (x, y) = (x0 + x as u32 * px, y0 + y as u32 * px);
+                self.fill_over(x, y, px, color, alpha);
+            }
+        }
+    }
+
+    /// A square of `size` pixels, over what is there.
+    fn fill_over(&mut self, x0: u32, y0: u32, size: u32, color: Rgb, alpha: f32) {
+        for y in y0..(y0 + size).min(self.height) {
+            for x in x0..(x0 + size).min(self.width) {
+                self.over(x, y, color, alpha);
+            }
+        }
+    }
+
+    fn over(&mut self, x: u32, y: u32, color: Rgb, cov: f32) {
+        let i = ((y * self.width + x) * 4) as usize;
+        let px = &mut self.pixels[i..i + 4];
+        for (k, ch) in [color.b, color.g, color.r, 255].into_iter().enumerate() {
+            px[k] = (ch as f32 * cov + px[k] as f32 * (1.0 - cov)).round() as u8;
+        }
+    }
+
     fn fill_rect(&mut self, x0: u32, y0: u32, x1: u32, y1: u32, color: Rgb, alpha: f32) {
         for y in y0..y1 {
             for x in x0..x1 {
@@ -297,12 +347,7 @@ impl Canvas {
                 if cov <= 0.0 {
                     continue;
                 }
-                let i = ((y * self.width + x) * 4) as usize;
-                let px = &mut self.pixels[i..i + 4];
-                let keep = 1.0 - cov;
-                for (k, ch) in [color.b, color.g, color.r, 255].into_iter().enumerate() {
-                    px[k] = (ch as f32 * cov + px[k] as f32 * keep).round() as u8;
-                }
+                self.over(x, y, color, cov);
             }
         }
     }

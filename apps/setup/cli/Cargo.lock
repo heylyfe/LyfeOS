@@ -556,6 +556,7 @@ dependencies = [
  "serde",
  "serde_json",
  "session",
+ "settings",
  "setup",
  "tempfile",
  "windows 0.101.0",

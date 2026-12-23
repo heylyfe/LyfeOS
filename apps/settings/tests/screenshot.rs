@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 fn screenshot_provider_registers_and_round_trips_every_setting() {
     let mut registry = Registry::new();
     register_providers(&mut registry).unwrap();
-    assert_eq!(registry.len(), 32);
+    assert_eq!(registry.len(), 34);
     let config = ScreenshotConfig {
         default_mode: CaptureMode::ActiveWindow,
         auto_save: true,

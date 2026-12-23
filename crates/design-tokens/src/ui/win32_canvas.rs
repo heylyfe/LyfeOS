@@ -6,7 +6,7 @@ use super::panel::Mark;
 use super::smooth::mix;
 use super::wide;
 use crate::ui::{colorref, Metrics, UiTheme};
-use crate::Rgb;
+use crate::{pets, Rgb};
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicPtr, Ordering};
@@ -288,6 +288,27 @@ impl Canvas {
             right: center.0 + half,
             bottom: center.1 + half,
         };
+        if let Mark::Pet(pet) = mark {
+            let side = self.px(2);
+            let start = |middle: i32| middle - pets::SIZE as i32 * side / 2;
+            for (x, y) in (0..pets::SIZE).flat_map(|y| (0..pets::SIZE).map(move |x| (x, y))) {
+                if let Some(color) = pet.pixel(false, x, y) {
+                    let left = start(center.0) + x as i32 * side;
+                    let top = start(center.1) + y as i32 * side;
+                    let (right, bottom) = (left + side, top + side);
+                    self.fill(
+                        RECT {
+                            left,
+                            top,
+                            right,
+                            bottom,
+                        },
+                        color,
+                    );
+                }
+            }
+            return;
+        }
         let ink = self.pastel(rect, 18, color);
         let one = self.px(1) as f32;
         let (x, y) = (center.0 as f32, center.1 as f32);
@@ -302,8 +323,8 @@ impl Canvas {
                 let text: String = text.chars().take(4).collect();
                 self.text(&text, rect, font, ink, CENTER);
             }
-            // Drawn by the row, beside its title.
-            Mark::Logo(_) => {}
+            // Drawn above, or by the row beside its title.
+            Mark::Pet(_) | Mark::Logo(_) => {}
             Mark::Check => lines(&[(-6.0, 0.0), (-2.0, 4.0), (6.0, -4.0)]),
             Mark::Plus => {
                 lines(&[(-6.0, 0.0), (6.0, 0.0)]);
