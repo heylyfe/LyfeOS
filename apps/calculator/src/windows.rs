@@ -29,6 +29,7 @@ const IDC_HISTORY: i32 = 103;
 const IDC_MINI: i32 = 105;
 const IDC_COPY: i32 = 106;
 const IDC_BASE: i32 = 107;
+const IDC_PAGE: i32 = 108;
 const IDC_KEY: i32 = 1000;
 const COPY_HOTKEY_ID: i32 = 1;
 const CF_UNICODETEXT: u32 = 13;
@@ -164,6 +165,7 @@ struct State {
     modes: [HWND; 3],
     mini_button: HWND,
     copy_button: HWND,
+    page_button: HWND,
     base_button: HWND,
     history: HWND,
     buttons: Vec<Button>,
@@ -220,6 +222,7 @@ impl State {
                 })
                 .collect(),
             copy_button: button(IDC_COPY, "Copy"),
+            page_button: button(IDC_PAGE, "Page"),
             mini_button: button(IDC_MINI, "Mini"),
             history: win32::control(
                 hwnd,
@@ -248,6 +251,7 @@ impl State {
         let single = [
             state.mini_button,
             state.copy_button,
+            state.page_button,
             state.base_button,
             state.history,
         ];
@@ -285,7 +289,7 @@ impl State {
         for button in &self.buttons {
             show(button.hwnd, button.mode.is_none_or(|own| own == mode));
         }
-        for button in self.modes {
+        for button in self.modes.into_iter().chain([self.page_button]) {
             show(button, !self.mini);
         }
         show(self.base_button, mode != SessionMode::Standard);
@@ -463,7 +467,9 @@ impl State {
                 }
             }
         };
-        row(&self.modes, pad.top, self.px(36), 0);
+        let mut top_row = self.modes.to_vec();
+        top_row.push(self.page_button);
+        row(&top_row, pad.top, self.px(36), 0);
         let mode = self.session.mode();
         let mut keys: Vec<HWND> = self.buttons[..SMALL_KEYS.len() + PAD_KEYS.len()]
             .iter()
@@ -736,6 +742,8 @@ impl State {
             radius = 18;
         } else if id == IDC_COPY || (id == IDC_MINI && !self.mini) {
             behind = theme.surface;
+        } else if id == IDC_PAGE {
+            radius = 18;
         } else if id == IDC_BASE {
             look = Look::Pastel("lilac");
         } else if let Ok(index) = usize::try_from(id - IDC_KEY) {
@@ -872,7 +880,7 @@ pub fn run() -> Result<(), String> {
     win32::message_loop()
 }
 
-fn copy_text(hwnd: HWND, value: &str) -> Result<(), String> {
+pub(crate) fn copy_text(hwnd: HWND, value: &str) -> Result<(), String> {
     let wide = win32::wide(value);
     unsafe {
         let handle = memory::GlobalAlloc(memory::GMEM_MOVEABLE, wide.len() * size_of::<u16>());
@@ -960,6 +968,10 @@ unsafe extern "system" fn window_proc(
                 state.copy_result(hwnd);
             } else if id == IDC_BASE {
                 state.cycle_base(hwnd);
+            } else if id == IDC_PAGE {
+                if let Err(error) = crate::page::open(false) {
+                    state.done(hwnd, Err(error));
+                }
             } else if id == IDC_HISTORY {
                 let chosen = ui::SendMessageW(state.history, ui::LB_GETCURSEL, 0, 0);
                 let newest = state.session.history().len() as isize - 1;
@@ -1035,6 +1047,7 @@ unsafe extern "system" fn window_proc(
         }
         ui::WM_SETTINGCHANGE | ui::WM_THEMECHANGED => state.refresh_theme(hwnd),
         ui::WM_DESTROY => {
+            crate::page::close();
             input::UnregisterHotKey(hwnd, COPY_HOTKEY_ID);
             ui::PostQuitMessage(0);
         }
