@@ -1,0 +1,7 @@
+{
+  "id": "arcade",
+  "name": "Arcade",
+  "depends": [],
+  "exe": "arcade/arcade.exe",
+  "features": []
+}

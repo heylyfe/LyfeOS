@@ -268,6 +268,20 @@ Open-Meteo's server is AGPL-3.0. We only ask it questions over the internet; non
 
 Our own code and drawings; the idea of widgets on the desktop is Rainmeter's (https://www.rainmeter.net/, GPL-2.0-or-later). Its source was not read, and no code, skin or art was copied. No new package. It asks Open-Meteo through Weather's own code, under the terms above, and shows "Weather data by Open-Meteo.com" with links in its menu. The full package list is in [apps/widgets/SBOM.md](../apps/widgets/SBOM.md).
 
+## apps/arcade
+
+Our own code and drawings; nothing forked and no new package. Where each launcher writes down its games is a fact that other projects found first. Read on 2026-12-23, and no code was copied:
+
+| Project | Licence | What we learned |
+|---|---|---|
+| [game-scanner](https://github.com/EqualGames/game-scanner) 1.1.4 | MIT, Copyright (c) 2020 Matheus Albino | Where the launchers keep their lists |
+| [GameFinder](https://github.com/erri120/GameFinder) | GPL-3.0 | The same, for Xbox and EA. Facts only; none of its code is here |
+| [PlayniteExtensions](https://github.com/JosefNemec/PlayniteExtensions) | MIT, Copyright (c) 2020 Josef Nemec | Battle.net's short names for its games |
+| [Steam-Dock-Extension, issue 1](https://github.com/ScymicX/Steam-Dock-Extension/issues/1) | No code read | The names of Steam's cover files |
+| [BetelgeuseOS](https://github.com/ssa9er/BetelgeuseOS) | Its own parts are not open source | The idea of a game centre, from one screenshot |
+
+Covers belong to their makers. Arcade shows the files that the launchers already keep on this PC, and asks Epic's own server for an Epic cover. None is in Git or in a pack. Launcher names are only used to say where a game comes from; no logo is copied. The full package list is in [apps/arcade/SBOM.md](../apps/arcade/SBOM.md).
+
 ## apps/backgrounds
 
 Our own code; nothing forked. Settings shows the pictures. `png` was already in use by the shared logos, and photos are read by Windows' own decoder (WIC). The photos are **not in Git**: Marie keeps them in `D:\LyfeOS\pictures`, and `scripts/build-pack.ps1` puts them in the pack.
