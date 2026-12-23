@@ -360,7 +360,13 @@ Set-Content $recentB "beta"
 5. Press **Ctrl+Shift+P**, run **Search vault full text…**, type a unique word
    from a disposable note, and press **Enter**. Expected: the matching note
    opens. Run **Show vault graph** (or Ctrl+G) and confirm Test 8 still works.
-6. Check Narrator focus/announcements and keyboard routing at 125%/150% DPI.
+6. Save a note with `#flashcards` and the lines `neko :: cat` and `umi :: sea`.
+   Press **Ctrl+Shift+P**, run **Practise flashcards**. Expected: a second
+   window shows `neko` in the middle. **Space** shows `cat`. Press **Not yet**:
+   `neko` comes back after `umi`. Answer both with **I knew it**: the window
+   says **Nothing left today**. Close it and open it again: still nothing left.
+   Try a question in Japanese characters: they are drawn, not empty boxes.
+7. Check Narrator focus/announcements and keyboard routing at 125%/150% DPI.
    **No palette window, shortcut or command has run on Windows.**
 
 ---

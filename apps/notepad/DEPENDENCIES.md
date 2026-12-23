@@ -17,6 +17,7 @@ clarification remains a repository owner action.
 | `syntax-highlight` | 0.1.0 (in-repo) | **Undeclared** | `crates/syntax-highlight` (PR #65) | Existing dependency-free highlighter for Rust, JSON, TOML, shell, PowerShell and Markdown. Plain text stays the default fast path. |
 | `settings` | 0.1.0 (in-repo) | MIT (`apps/settings/LICENSE`) | `apps/settings` | Shared schemas, validation, theme resolution and per-user JSON persistence for Notepad's four settings tabs. |
 | `regex` | 1.13.2 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex | Find/replace with regex and Unicode-aware case-insensitive literal search. |
+| `windows-sys` | 0.61.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | Windows only, for the flashcards window. Already in the graph through `design-tokens`; this adds no package. |
 | `serde` | 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde | Serialization for session/autosave files, recent history, the vault index and shared Settings. |
 | `serde_json` | 1.0.157 | MIT OR Apache-2.0 | https://github.com/serde-rs/json | JSON for `session.json`, `recent.json`, the rebuildable vault index and shared Settings. |
 
@@ -55,6 +56,8 @@ CLI command; no Notepad path dependency to Clipboard was added.
   `docs/design/UI-FRAMEWORK-EVALUATION.md`) has not selected a framework, so
   all logic is headless and the only Windows code is hand-written FFI in
   `src/windows.rs` (zero external crates, same convention as `apps/explorer`).
+  The flashcards window is the exception: it uses the shared `design-tokens`
+  window parts and `windows-sys`, both already in the graph.
 - **No `encoding_rs`.** UTF-8/UTF-16 and a clean-room Windows-1252 table are
   implemented in `src/encoding.rs` to keep the graph small and auditable;
   other legacy encodings can be added later behind the same `Encoding` enum.

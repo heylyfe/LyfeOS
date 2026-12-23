@@ -20,6 +20,7 @@
 //!   clobbers.
 
 pub mod buffer;
+pub mod cards;
 pub mod clipboard;
 pub mod editor;
 pub mod encoding;

@@ -32,6 +32,7 @@ fn run() -> Result<(), String> {
         "--check" => check_command(),
         "--demo" => demo_command(),
         "vault" => vault_command(&args[1..]),
+        "cards" => cards_command(),
         "--help" | "-h" | "help" => {
             print_usage();
             Ok(())
@@ -52,6 +53,7 @@ fn print_usage() {
          \x20 notepad --status FILE...       show detected encoding, line endings, size\n\
          \x20 notepad --check                run the headless self-check\n\
          \x20 notepad --demo                 run a scripted headless editing demo\n\
+         \x20 notepad cards                  practise the flashcards in your notes\n\
          \x20 notepad vault [--root DIR] <command>\n\
          \x20   rebuild | search <q> | quick <q> | backlinks <note> | graph | tags\n\
          \x20   daily [--date YYYY-MM-DD] | rename <from> <to> [--apply|--undo]\n\
@@ -191,6 +193,23 @@ fn demo_command() -> Result<(), String> {
         HeadlessCommand::Status,
     ];
     launch(vec![], Some(script))
+}
+
+#[cfg(windows)]
+fn cards_command() -> Result<(), String> {
+    notepad::windows::cards::run()
+}
+
+#[cfg(not(windows))]
+fn cards_command() -> Result<(), String> {
+    let mut app = headless_app();
+    app.open_default_vault().map_err(|e| e.to_string())?;
+    let cards = app.vault_cards().map_err(|e| e.to_string())?;
+    for card in &cards {
+        println!("{}: {} :: {}", card.note, card.question, card.answer);
+    }
+    println!("{} card(s)", cards.len());
+    Ok(())
 }
 
 fn vault_command(args: &[String]) -> Result<(), String> {

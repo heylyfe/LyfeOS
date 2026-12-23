@@ -296,6 +296,15 @@ unsafe fn execute(hwnd: HWND, state: &mut UiState) {
             hide(hwnd, state);
             show_graph(hwnd, state);
         }
+        Ok(PaletteOutcome::OpenCards) => {
+            hide(hwnd, state);
+            // Its own process, so a round goes on when Notepad closes.
+            let opened = std::env::current_exe()
+                .and_then(|exe| std::process::Command::new(exe).arg("cards").spawn());
+            if let Err(error) = opened {
+                error_box(hwnd, &format!("Flashcards could not open: {error}"));
+            }
+        }
         Err(error) => error_box(hwnd, &format!("Command failed: {error}")),
     }
 }

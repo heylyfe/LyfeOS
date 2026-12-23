@@ -28,6 +28,7 @@
 // purpose, so they stay auditable against the SDK docs.
 #![allow(clippy::upper_case_acronyms)]
 
+pub mod cards;
 mod graph;
 mod palette;
 mod settings;
