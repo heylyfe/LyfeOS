@@ -108,6 +108,26 @@ pub fn load_auto(path: &Path, memory_cap: usize) -> Result<Document, FileError> 
     }
 }
 
+/// Whether saving into the opened PNG again keeps everything there is.
+pub fn fits_in_png(document: &Document) -> bool {
+    matches!(document.layers(), [layer] if !layer.is_group())
+}
+
+/// `1920 x 1080`, `1920x1080` or `1920 1080`.
+pub fn parse_canvas_size(text: &str) -> Option<(u32, u32)> {
+    let numbers: Vec<u32> = text
+        .split(|letter: char| !letter.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .ok()?;
+    let good = |size: &u32| (1..=crate::MAX_CANVAS_DIMENSION).contains(size);
+    match numbers[..] {
+        [width, height] if numbers.iter().all(good) => Some((width, height)),
+        _ => None,
+    }
+}
+
 pub(crate) fn read_file_bounded(path: &Path, maximum: u64) -> Result<Vec<u8>, FileError> {
     let metadata = fs::metadata(path)?;
     if !metadata.is_file() || metadata.len() > maximum {
@@ -141,4 +161,29 @@ pub(crate) fn temporary_path(path: &Path) -> PathBuf {
     let mut value = path.as_os_str().to_os_string();
     value.push(".tmp");
     PathBuf::from(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canvas_sizes_and_what_a_png_can_hold() {
+        assert_eq!(parse_canvas_size("1920 x 1080"), Some((1920, 1080)));
+        assert_eq!(parse_canvas_size("64x32"), Some((64, 32)));
+        for bad in [
+            "",
+            "1920",
+            "0 x 5",
+            "9000 x 9000",
+            "1 2 3",
+            "99999999999 x 1",
+        ] {
+            assert_eq!(parse_canvas_size(bad), None, "{bad}");
+        }
+        let mut document = Document::new(4, 4).unwrap();
+        assert!(fits_in_png(&document));
+        document.add_layer("Two");
+        assert!(!fits_in_png(&document));
+    }
 }

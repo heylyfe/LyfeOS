@@ -67,8 +67,10 @@ impl View {
         if canvas_width == 0 || canvas_height == 0 || viewport_width == 0 || viewport_height == 0 {
             return;
         }
-        self.zoom = (f64::from(viewport_width) / f64::from(canvas_width))
-            .min(f64::from(viewport_height) / f64::from(canvas_height))
+        // Room for the edge of the drawing.
+        let room = |size: u32| f64::from(size.saturating_sub(16).max(1));
+        self.zoom = (room(viewport_width) / f64::from(canvas_width))
+            .min(room(viewport_height) / f64::from(canvas_height))
             .clamp(0.01, 32.0);
         self.pan = Point::default();
     }
@@ -297,7 +299,7 @@ mod tests {
         assert_eq!(view.zoom, 32.0);
         view.set_zoom(0.0, Point::new(100.0, 100.0), 100, 100, 500, 500);
         assert_eq!(view.zoom, 0.01);
-        view.fit(100, 50, 500, 500);
+        view.fit(100, 50, 516, 516);
         assert_eq!(view.zoom, 5.0);
         assert_eq!(view.pan, Point::default());
     }

@@ -2,8 +2,8 @@ use super::dialogs;
 use super::input;
 use super::{client_to_screen, Action, App};
 use crate::{
-    load_auto, save_ora, save_png, BlendMode, Color, Document, DocumentError, Palette, Point,
-    RecoveryStore, Resampling, Symmetry, Transform,
+    fits_in_png, load_auto, parse_canvas_size, save_ora, save_png, BlendMode, Color, Document,
+    DocumentError, Palette, Point, RecoveryStore, Resampling, Symmetry, Transform,
 };
 use std::str::FromStr;
 
@@ -88,7 +88,7 @@ impl App {
                     "Colour distance (0 to 441.68)",
                     &self.tolerance.to_string(),
                 )
-                .and_then(|value| value.parse::<f64>().ok())
+                .and_then(|value| value.replace(',', ".").parse::<f64>().ok())
                 {
                     if (0.0..=441.68).contains(&value) {
                         self.tolerance = value;
@@ -271,16 +271,57 @@ impl App {
         self.edit(label, |document| operation(document, id));
     }
 
+    /// Asks about unsaved work. `false` when the user wants to stay with it.
+    pub(super) fn may_leave(&mut self) -> bool {
+        if !self.unsaved {
+            return true;
+        }
+        let question = format!("Save your changes to {}?", self.name());
+        match dialogs::ask(self.hwnd, &question) {
+            Some(true) => {
+                self.save_document();
+                !self.unsaved
+            }
+            Some(false) => {
+                if let Err(error) = RecoveryStore::new(&self.recovery_dir).dismiss() {
+                    self.status = format!("Recovery cleanup failed: {error}");
+                }
+                true
+            }
+            None => false,
+        }
+    }
+
     fn new_document(&mut self) {
-        match Document::with_memory_cap(1024, 1024, self.settings.sketch.memory_cap_bytes) {
+        if !self.may_leave() {
+            return;
+        }
+        let now = format!("{} x {}", self.document.width(), self.document.height());
+        let prompt = format!(
+            "Width x height in pixels, up to {}",
+            crate::MAX_CANVAS_DIMENSION
+        );
+        let Some(size) = dialogs::text_input(self.hwnd, "New drawing", &prompt, &now) else {
+            return;
+        };
+        let Some((width, height)) = parse_canvas_size(&size) else {
+            self.status = format!("{size} is not a size such as 1920 x 1080");
+            self.queue_ui();
+            return;
+        };
+        match Document::with_memory_cap(width, height, self.settings.sketch.memory_cap_bytes) {
             Ok(document) => {
                 self.set_document(document, None);
+                self.status = format!("New drawing, {width} x {height}");
             }
             Err(error) => self.status = error.to_string(),
         }
     }
 
     fn open_document(&mut self) {
+        if !self.may_leave() {
+            return;
+        }
         let path = dialogs::file_dialog(
             self.hwnd,
             false,
@@ -302,22 +343,37 @@ impl App {
     }
 
     fn save_document(&mut self) {
+        let is_png = |path: &std::path::Path| {
+            path.extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
+        };
+        // A PNG has no layers. Once there are more, they go in an .ora beside it.
         let path = match &self.source_path {
-            Some(path) => Some(path.clone()),
-            None => dialogs::file_dialog(
+            Some(path) if !is_png(path) || fits_in_png(&self.document) => Some(path.clone()),
+            source => dialogs::file_dialog(
                 self.hwnd,
                 true,
                 "Save OpenRaster",
                 &[("OpenRaster", "*.ora")],
                 "ora",
-                Some(std::path::Path::new("sketch.ora")),
+                Some(
+                    &source
+                        .as_ref()
+                        .map_or("sketch.ora".into(), |path| path.with_extension("ora")),
+                ),
             ),
         };
         let Some(path) = path else {
             return;
         };
-        match save_ora(&self.document, &path) {
+        let saved = if is_png(&path) {
+            save_png(&self.document, &path)
+        } else {
+            save_ora(&self.document, &path)
+        };
+        match saved {
             Ok(()) => {
+                self.unsaved = false;
                 self.document.mark_saved();
                 self.source_path = Some(path);
                 self.disarm_autosave();
@@ -326,6 +382,7 @@ impl App {
                 } else {
                     self.status = "Saved".to_owned();
                 }
+                self.update_title();
                 self.queue_ui();
             }
             Err(error) => dialogs::message(self.hwnd, &error.to_string(), true),
@@ -460,7 +517,7 @@ impl App {
             ("Scale selection", "Scale factor (0.01 to 100)", "1.0")
         };
         let Some(value) = dialogs::text_input(self.hwnd, title, prompt, default)
-            .and_then(|value| value.parse::<f64>().ok())
+            .and_then(|value| value.replace(',', ".").parse::<f64>().ok())
         else {
             return;
         };
