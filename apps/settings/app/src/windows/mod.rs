@@ -5,9 +5,11 @@
 mod frame;
 mod paint;
 mod parts;
+mod picker;
 mod pictures;
 
 use crate::system::{self, ThisPc};
+use ai_cli::{Cli, Model};
 use audio_core::{MainDevice, Volume, WindowsAudioBackend};
 use backgrounds_core::{ready, wallpaper};
 use design_tokens::ui::motion;
@@ -22,12 +24,17 @@ use pictures::{post, Pictures};
 use settings::night::{DARK_FROM, DARK_UNTIL, DARK_WHEN};
 use settings::{
     ApplyReport, PerUserConfigBackend, PersistenceStatus, SettingRule, SettingSchema, SettingValue,
-    SettingsError, THEME_SETTING,
+    SettingsError, ECHO_CLIS, ECHO_FAVORITES, THEME_SETTING,
 };
-use settings_app::{adopt, choice_name, describe, open_store, parse, schemas, Store, PLACES};
+use settings_app::menu::{Answer, Listed, Menu};
+use settings_app::models::{Kind, Lists, Slot, Source};
+use settings_app::{
+    adopt, choice_name, describe, models, open_store, parse, schemas, Store, PLACES,
+};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi as gdi;
 use windows_sys::Win32::UI::Controls as controls;
@@ -45,6 +52,10 @@ const WM_PICTURE: u32 = ui::WM_APP;
 const WM_DONE: u32 = ui::WM_APP + 1;
 /// Make the page again, after the message that asked for it is over.
 const WM_REMAKE: u32 = ui::WM_APP + 2;
+/// The menu of models: `lparam` is a boxed `picker::Did`.
+const WM_PICKER: u32 = ui::WM_APP + 4;
+/// A program told its models: `lparam` is a boxed `Told`.
+const WM_MODELS: u32 = ui::WM_APP + 5;
 /// To the scrolling part: `lparam` is a control that has the keyboard now.
 const WM_SHOW_ME: u32 = ui::WM_APP + 3;
 
@@ -95,6 +106,17 @@ impl Drop for Fonts {
     }
 }
 
+/// What a program answered when it was asked for its models.
+struct Told {
+    source: Source,
+    models: Result<Vec<Model>, String>,
+    /// It is new, and joins the list only if it answers.
+    adding: bool,
+}
+
+/// A program may have to update or sign in before it answers.
+const ASK_FOR: Duration = Duration::from_secs(30);
+
 #[derive(Clone, Copy)]
 struct Slide {
     start: Instant,
@@ -140,6 +162,13 @@ struct State {
     /// The line at the bottom, and the changes its Undo takes back.
     said: Option<(String, Vec<u64>)>,
     focus: HWND,
+    lists: Lists,
+    /// How each program answered since this window opened.
+    answers: HashMap<String, Answer>,
+    /// The open menu of models, and when the last one closed.
+    picker: HWND,
+    picker_slot: Slot,
+    picker_closed: Option<Instant>,
 }
 
 impl Drop for State {
@@ -166,6 +195,7 @@ pub fn run(after_flower: bool) -> Result<(), String> {
     let class = AppClass::register(CLASS, IconKind::Settings, Some(window_proc))?;
     register(VIEW_CLASS, view_proc);
     register(PAGE_CLASS, page_proc);
+    picker::register();
     let start = Box::new((config, after_flower));
     let hwnd = class.create("Settings", 1016, 800, Box::into_raw(start).cast())?;
     if let Some(state) = unsafe { state_of(hwnd) } {
@@ -248,6 +278,11 @@ impl State {
             fonts: Fonts::new(dpi),
             folded: config.with_file_name(FOLDED_FILE).exists(),
             sliding: None,
+            lists: Lists::open(&config),
+            answers: HashMap::new(),
+            picker: null_mut(),
+            picker_slot: Slot::Quick,
+            picker_closed: None,
             config,
             schemas: schemas(),
             view: View::Place(usize::from(after_flower)),
@@ -486,6 +521,7 @@ impl State {
                 pictures: &self.pictures,
                 schemas: &self.schemas,
                 store: &mut store,
+                lists: &self.lists,
                 volume,
                 measure,
                 page: Page {
@@ -655,6 +691,8 @@ impl State {
             }
             Act::Pick(key, value) => self.set(&key, value),
             Act::Menu(key) => self.menu(index, &key),
+            Act::Models(slot) => self.pick_model(index, slot, false),
+            Act::AddCli => self.pick_model(index, Slot::Bigger, true),
             Act::Link(address) => {
                 let opened = std::process::Command::new("explorer.exe")
                     .arg(format!("ms-settings:{address}"))
@@ -729,20 +767,22 @@ impl State {
 
     /// The choices that do not fit beside each other.
     fn menu(&mut self, index: usize, key: &str) {
+        let Ok(mut store) = self.open() else {
+            return;
+        };
         let schema = self.schemas.iter().find(|schema| schema.key() == key);
         let Some(SettingRule::Choice { options }) = schema.map(SettingSchema::rule) else {
             return;
         };
-        let options = options.clone();
-        let now = self
-            .open()
-            .and_then(|mut store| store.get(key).map_err(|e| e.to_string()));
+        let named = |option: &String| (choice_name(key, option), option.clone().into());
+        let choices: Vec<(String, SettingValue)> = options.iter().map(named).collect();
+        let now = store.get(key).ok();
         let chosen = unsafe {
             let menu = ui::CreatePopupMenu();
-            for (number, option) in (1..).zip(&options) {
-                let is_now = now.as_ref().is_ok_and(|now| now.as_str() == Some(option));
+            for (number, (name, value)) in (1..).zip(&choices) {
+                let is_now = now.as_ref() == Some(value);
                 let how = ui::MF_STRING | if is_now { ui::MF_CHECKED } else { 0 };
-                let words = wide(&choice_name(key, option));
+                let words = wide(name);
                 ui::AppendMenuW(menu, how, number, words.as_ptr());
             }
             let mut below = RECT::default();
@@ -753,11 +793,191 @@ impl State {
             ui::DestroyMenu(menu);
             chosen
         };
-        if let Some(option) = (chosen as usize)
+        if let Some((_, value)) = (chosen as usize)
             .checked_sub(1)
-            .and_then(|n| options.get(n))
+            .and_then(|n| choices.get(n))
         {
-            self.set(key, option.clone().into());
+            self.set(key, value.clone());
+        }
+    }
+
+    /// The menu of models under the button that was pressed.
+    fn pick_model(&mut self, index: usize, slot: Slot, adding: bool) {
+        // Pressing the button again closes the menu: that click already did.
+        let just = self.picker_closed.take();
+        if just.is_some_and(|at| at.elapsed() < Duration::from_millis(250)) {
+            return;
+        }
+        let Ok(mut store) = self.open() else {
+            return;
+        };
+        for source in models::sources(&mut store, Cli::installed) {
+            let key = source.key();
+            let Some(cli) = source.cli() else {
+                continue;
+            };
+            // Once for each time this window opens is enough.
+            let answered = self.answers.get(&key);
+            if matches!(answered, Some(Answer::Ready | Answer::Asking)) {
+                continue;
+            }
+            if !cli.installed() {
+                self.answers.insert(key, Answer::Missing);
+                continue;
+            }
+            self.answers.insert(key, Answer::Asking);
+            self.ask(source, cli, false);
+        }
+        self.picker_slot = slot;
+        let below = picker::on_screen(self.page.parts[index].hwnd);
+        let menu = self.model_menu(&mut store);
+        self.picker = picker::open(self.hwnd, self.dpi, self.theme, below, menu, adding);
+    }
+
+    /// Beside the window, since a program takes a second or two to answer.
+    fn ask(&self, source: Source, cli: Cli, adding: bool) {
+        let window = self.hwnd as isize;
+        std::thread::spawn(move || {
+            let told = Told {
+                models: cli.models(ASK_FOR),
+                source,
+                adding,
+            };
+            post(window, WM_MODELS, 0, told);
+        });
+    }
+
+    fn model_menu(&self, store: &mut Store) -> Menu {
+        let listed = models::sources(store, Cli::installed)
+            .into_iter()
+            .map(|source| Listed {
+                models: self.lists.of(&source.engine, &source.address),
+                answer: self
+                    .answers
+                    .get(&source.key())
+                    .cloned()
+                    .unwrap_or(Answer::Ready),
+                source,
+            });
+        Menu {
+            slot: self.picker_slot,
+            now: models::picked(store, self.picker_slot),
+            starred: models::favorites(store),
+            listed: listed.collect(),
+        }
+    }
+
+    fn refresh_picker(&mut self) {
+        if !self.picker.is_null() {
+            if let Ok(mut store) = self.open() {
+                picker::show(self.picker, self.model_menu(&mut store));
+            }
+        }
+    }
+
+    fn told(&mut self, told: Told) {
+        let Told {
+            source,
+            models,
+            adding,
+        } = told;
+        let failed = models.as_ref().err().cloned();
+        if adding {
+            let added = match &failed {
+                Some(why) => Err(format!("It was not added: {why}")),
+                None => self.add_cli(&source),
+            };
+            if let Err(why) = added {
+                return picker::tried(self.picker, Err(why));
+            }
+        }
+        let before = self.picked_names();
+        if let Ok(models) = models {
+            self.lists.keep(&source, models);
+        }
+        let answer = failed.map_or(Answer::Ready, Answer::Failed);
+        self.answers.insert(source.key(), answer);
+        self.refresh_picker();
+        if adding {
+            picker::tried(self.picker, Ok(()));
+        }
+        // The button may know a better name for its model now.
+        if self.picked_names() != before {
+            self.remake();
+        }
+    }
+
+    fn picked_names(&self) -> Option<[Option<String>; 2]> {
+        let mut store = self.open().ok()?;
+        Some(
+            [Slot::Quick, Slot::Bigger]
+                .map(|slot| models::picked(&mut store, slot).map(|pick| self.lists.name_of(&pick))),
+        )
+    }
+
+    fn add_cli(&mut self, source: &Source) -> Result<(), String> {
+        let mut store = self.open()?;
+        let list = models::add(&mut store, &source.name, &source.address)?;
+        done(store.set(ECHO_CLIS, list, Default::default()))?;
+        Ok(())
+    }
+
+    fn picker_did(&mut self, did: picker::Did) {
+        match did {
+            picker::Did::Closed => {
+                self.picker = null_mut();
+                self.picker_closed = Some(Instant::now());
+            }
+            picker::Did::Picked(slot, pick) => {
+                let name = pick.as_ref().map(|pick| self.lists.name_of(pick));
+                self.change(|store| {
+                    for (key, value) in models::changes(store, slot, pick.as_ref()) {
+                        done(store.set(key, value, Default::default()))?;
+                    }
+                    let which = match slot {
+                        Slot::Quick => "Echo's quick model",
+                        Slot::Bigger => "Echo's bigger model",
+                    };
+                    Ok(match name {
+                        Some(name) => format!("{which} is {name} from its next session."),
+                        None => format!("{which}: {}.", slot.none().1),
+                    })
+                });
+            }
+            picker::Did::Starred(pick) => {
+                let starred = self.open().and_then(|mut store| {
+                    let stars = models::star(&mut store, &pick);
+                    done(store.set(ECHO_FAVORITES, stars, Default::default()))
+                });
+                if let Err(error) = starred {
+                    self.say(format!("Nothing changed: {error}"), Vec::new());
+                }
+                self.refresh_picker();
+            }
+            picker::Did::Remove(source) => {
+                self.change(|store| {
+                    let left = models::remove(store, &source.address);
+                    done(store.set(ECHO_CLIS, left, Default::default()))?;
+                    Ok(format!("{} is off the list.", source.name))
+                });
+                self.refresh_picker();
+            }
+            picker::Did::Try(name, command) => {
+                let source = Source {
+                    name,
+                    engine: "cli".into(),
+                    address: command,
+                    kind: Kind::Added,
+                };
+                let fits = self
+                    .open()
+                    .and_then(|mut store| models::add(&mut store, &source.name, &source.address));
+                match (fits, source.cli()) {
+                    (Err(why), _) => picker::tried(self.picker, Err(why)),
+                    (Ok(_), Some(cli)) => self.ask(source, cli, true),
+                    _ => {}
+                }
+            }
         }
     }
 
@@ -1332,6 +1552,47 @@ unsafe extern "system" fn part_proc(
     DefSubclassProc(hwnd, message, wparam, lparam)
 }
 
+/// Draws the magnifier in a search box, and what it is for while it is empty.
+fn draw_search(hwnd: HWND, words: &str, theme: &UiTheme, dpi: u32, font: gdi::HFONT) {
+    let px = |value| Metrics::scale(value, dpi);
+    unsafe {
+        let mut client = RECT::default();
+        ui::GetClientRect(hwnd, &mut client);
+        let empty = ui::GetWindowTextLengthW(hwnd) == 0;
+        let width = if empty { client.right } else { px(22) };
+        let Some(mut paint) = Canvas::new(width, client.bottom, *theme, dpi) else {
+            return;
+        };
+        paint.fill(paint.all, theme.surface_raised);
+        magnifier(&mut paint, (px(9), client.bottom / 2), theme.text_muted);
+        if empty {
+            let area = RECT {
+                left: px(26),
+                ..client
+            };
+            paint.text(words, area, font, theme.text_muted, LEFT);
+        }
+        let hdc = gdi::GetDC(hwnd);
+        ui::HideCaret(hwnd);
+        paint.present(hdc, 0, 0);
+        ui::ShowCaret(hwnd);
+        gdi::ReleaseDC(hwnd, hdc);
+    }
+}
+
+/// Which messages wipe what `draw_search` drew.
+fn wipes_search(message: u32) -> bool {
+    [
+        ui::WM_PAINT,
+        ui::WM_SETFOCUS,
+        ui::WM_KILLFOCUS,
+        ui::WM_CHAR,
+        ui::WM_KEYDOWN,
+        ui::WM_SETTEXT,
+    ]
+    .contains(&message)
+}
+
 /// The magnifier in the search box, and its words while it is empty.
 unsafe extern "system" fn search_proc(
     hwnd: HWND,
@@ -1342,38 +1603,10 @@ unsafe extern "system" fn search_proc(
     _: usize,
 ) -> isize {
     let result = DefSubclassProc(hwnd, message, wparam, lparam);
-    let redraw = [
-        ui::WM_PAINT,
-        ui::WM_SETFOCUS,
-        ui::WM_KILLFOCUS,
-        ui::WM_CHAR,
-        ui::WM_KEYDOWN,
-    ];
-    if redraw.contains(&message) || message == ui::WM_SETTEXT {
+    if wipes_search(message) {
         if let Some(state) = state_of(ui::GetParent(hwnd)) {
-            let mut client = RECT::default();
-            ui::GetClientRect(hwnd, &mut client);
-            let empty = ui::GetWindowTextLengthW(hwnd) == 0;
-            let width = if empty { client.right } else { state.px(22) };
-            let theme = state.theme;
-            if let Some(mut paint) = Canvas::new(width, client.bottom, theme, state.dpi) {
-                paint.fill(paint.all, theme.surface_raised);
-                let middle = client.bottom / 2;
-                magnifier(&mut paint, (state.px(9), middle), theme.text_muted);
-                if empty {
-                    let area = RECT {
-                        left: state.px(26),
-                        ..client
-                    };
-                    let font = state.fonts.get(Font::Body);
-                    paint.text("Find a setting", area, font, theme.text_muted, LEFT);
-                }
-                let hdc = gdi::GetDC(hwnd);
-                ui::HideCaret(hwnd);
-                paint.present(hdc, 0, 0);
-                ui::ShowCaret(hwnd);
-                gdi::ReleaseDC(hwnd, hdc);
-            }
+            let font = state.fonts.get(Font::Body);
+            draw_search(hwnd, "Find a setting", &state.theme, state.dpi, font);
         }
     }
     result
@@ -1414,6 +1647,14 @@ unsafe extern "system" fn window_proc(
             state.enable_pictures();
             0
         }
+        WM_PICKER => {
+            state.picker_did(*Box::from_raw(lparam as *mut picker::Did));
+            0
+        }
+        WM_MODELS => {
+            state.told(*Box::from_raw(lparam as *mut Told));
+            0
+        }
         ui::WM_TIMER if wparam == SLIDE => {
             state.slide_list();
             0
@@ -1446,8 +1687,9 @@ unsafe extern "system" fn window_proc(
         ui::WM_ACTIVATE => {
             if wparam & 0xFFFF == ui::WA_INACTIVE as usize {
                 state.focus = GetFocus();
-            } else if ui::IsIconic(hwnd) == 0 {
-                // Another app may have saved a setting meanwhile.
+            } else if ui::IsIconic(hwnd) == 0 && state.picker.is_null() {
+                // Another app may have saved a setting meanwhile. Not when
+                // only our own menu closes.
                 state.remake();
             }
             0

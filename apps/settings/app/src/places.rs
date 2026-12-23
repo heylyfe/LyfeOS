@@ -298,10 +298,15 @@ pub const PLACES: &[Place] = &[
             card(
                 "AI models",
                 &[
-                    Set("echo.model"),
                     Set("echo.engine"),
+                    Set("echo.model"),
                     Set("echo.engine_url"),
-                    All("echo.big_"),
+                    Set("echo.big_engine"),
+                    Set("echo.big_model"),
+                    Set("echo.big_url"),
+                    Set("echo.clis"),
+                    Set("echo.favorite_models"),
+                    Set("echo.cloud_sees_screen"),
                 ],
             ),
         ],

@@ -705,6 +705,13 @@ pub fn theme_scroll_bars(hwnd: HWND, theme: &UiTheme) {
     }
 }
 
+/// Round corners for a window without a title bar. Windows 10 has none.
+pub fn round_corners(hwnd: HWND) {
+    let round = dwm::DWMWCP_ROUND;
+    let what = dwm::DWMWA_WINDOW_CORNER_PREFERENCE as u32;
+    unsafe { dwm::DwmSetWindowAttribute(hwnd, what, (&raw const round).cast(), 4) };
+}
+
 /// Gives the title bar the window's own colour. Windows 10 only turns it dark.
 pub fn blend_title_bar(hwnd: HWND, theme: &UiTheme) {
     let dark = i32::from(theme.name != "light");

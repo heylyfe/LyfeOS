@@ -57,7 +57,8 @@ impl IconKind {
     }
 }
 
-fn draw(svg: &str, size: u32) -> Vec<u8> {
+/// An SVG of that subset as `size` × `size` straight-alpha BGRA.
+pub fn draw(svg: &str, size: u32) -> Vec<u8> {
     let scale = size as f32 / 128.0;
     let hidden = if size > SMALL { "s" } else { "d" };
     let mut canvas = vec![[0.0_f32; 4]; (size * size) as usize];

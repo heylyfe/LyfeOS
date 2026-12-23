@@ -202,7 +202,7 @@ impl Painter<'_> {
         let (look, radius) = match part.face {
             Face::Button(look) => (look, 18),
             Face::Link => (Look::Soft, 18),
-            Face::Menu => (Look::Soft, radius),
+            Face::Menu | Face::Model(_) => (Look::Soft, radius),
             Face::Segment if part.on => (Look::Primary, 9),
             Face::Segment => (Look::Quiet, 9),
             Face::Switch | Face::Words => (Look::Quiet, 14),
@@ -258,9 +258,17 @@ impl Painter<'_> {
                 line((-2.0, -4.0), (4.0, -4.0));
                 line((4.0, -4.0), (4.0, 2.0));
             }
-            Face::Menu => {
+            Face::Menu | Face::Model(_) => {
+                let mut left = self.px(14);
+                if let Face::Model(pick) = &part.face {
+                    let side = self.px(18);
+                    let logo = rect(left, (all.bottom - side) / 2, side, side);
+                    let font = self.fonts.get(Font::Small);
+                    super::picker::mark(&mut paint, logo, pick, &part.label, font);
+                    left = logo.right + self.px(10);
+                }
                 let area = RECT {
-                    left: self.px(14),
+                    left,
                     right: all.right - self.px(30),
                     ..all
                 };
