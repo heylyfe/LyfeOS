@@ -162,7 +162,7 @@ pub fn mark(paint: &mut Canvas, area: RECT, pick: &Pick, name: &str, font: gdi::
     });
     let svg = match (&*pick.engine, program) {
         ("claude code" | "claude api", _) => include_str!("../../art/cli/claude.svg"),
-        ("codex" | "openai api", _) => include_str!("../../art/cli/prompt.svg"),
+        ("codex" | "openai api", _) => include_str!("../../art/cli/openai.svg"),
         ("mistral api", _) | ("cli", "vibe-acp") => include_str!("../../art/cli/mistralai.svg"),
         ("cli", "opencode") => include_str!("../../art/cli/opencode.svg"),
         ("cli", "gemini") => include_str!("../../art/cli/googlegemini.svg"),
@@ -224,7 +224,7 @@ impl State {
 
     fn height(&self, row: &Row) -> i32 {
         self.px(match row {
-            Row::Head(_) => 44,
+            Row::Head(_) => 52,
             Row::Note(_) => 48,
             _ => 40,
         })
@@ -458,9 +458,20 @@ impl State {
         match row {
             Row::Head(head) => {
                 let mut left = side;
+                // A line between groups, so not above the first row.
+                if item.itemID > 0 {
+                    let (y, thick) = (self.px(8), self.px(1).max(1));
+                    let line = RECT {
+                        left: side,
+                        top: y,
+                        right: width - side,
+                        bottom: y + thick,
+                    };
+                    paint.fill(line, theme.border);
+                }
                 // A little lower, so that it belongs to what is below.
                 let down = |area: RECT| RECT {
-                    top: area.top + self.px(6),
+                    top: area.top + self.px(12),
                     ..area
                 };
                 if let Some(of) = &head.of {
