@@ -23,6 +23,8 @@ use crate::storage::{PinStorage, Storage, StorageError};
 use crate::theme::{DisplayMetrics, PopupThemePreference, ThemeKind, ThemeMapping};
 use crate::transform::Change;
 
+const CHANGED: &str = "Copied the changed text. Press Ctrl+V where it should go";
+
 pub struct PopupStores {
     pub history: History,
     pub pins: PinStore,
@@ -407,6 +409,10 @@ impl PopupApp {
                                 CaptureOutcome::Excluded(reason) => Some(format!(
                                     "On the clipboard, but not kept in history: {reason}"
                                 )),
+                                // Our own copy, reported back by Windows.
+                                _ if self.status.as_deref() == Some(CHANGED) => {
+                                    Some(CHANGED.into())
+                                }
                                 _ => Some("Copies are kept while this window is open".into()),
                             };
                         }
@@ -477,7 +483,7 @@ impl PopupApp {
         let changed = change.apply(&text).map(ClipboardContent::Text);
         self.status = Some(match changed {
             Ok(content) => match self.backend.write(&content) {
-                Ok(()) => "Copied the changed text. Press Ctrl+V where it should go".to_string(),
+                Ok(()) => CHANGED.to_string(),
                 Err(error) => error.to_string(),
             },
             Err(reason) => reason.to_string(),
