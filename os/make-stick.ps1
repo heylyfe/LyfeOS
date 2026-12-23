@@ -141,6 +141,8 @@ try {
 
     Step "Putting LyfeOS in"
     Copy-Item $Pack "$mount\Program Files\LyfeOS" -Recurse
+    # Downloaded files are marked, and Windows would ask about each at the first sign-in.
+    Get-ChildItem "$mount\Program Files\LyfeOS" -Recurse -File | Unblock-File
 
     Step "Closing it"
     Dismount-WindowsImage -Path $mount -Save | Out-Null
