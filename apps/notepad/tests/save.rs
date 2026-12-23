@@ -1,7 +1,7 @@
 mod common;
 
 use common::test_app;
-use notepad::editor::EditorError;
+use notepad::editor::{App, EditorError};
 use notepad::encoding::Encoding;
 use notepad::fake::{Failure, FakeFs};
 use notepad::fs::FsBackend;
@@ -432,4 +432,133 @@ fn a_session_file_that_cannot_be_read_or_moved_keeps_unsaved_text() {
     assert_eq!(app.restore_session().unwrap().restored, 2);
     assert_eq!(text_of(&mut app, 0), "keep me");
     assert_eq!(text_of(&mut app, 1), "other");
+}
+
+/// Close and open again, the way the window does it.
+fn reopened(fs: &Arc<FakeFs>, app: App) -> App {
+    let mut app = app;
+    let dirty: Vec<_> = app
+        .tabs()
+        .iter()
+        .filter(|t| t.dirty)
+        .map(|t| t.id)
+        .collect();
+    for id in dirty {
+        app.autosave_now(id).unwrap();
+    }
+    app.save_session_now().unwrap();
+    let mut app = test_app(fs, "/data");
+    let report = app.restore_session().unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    app
+}
+
+#[test]
+fn edits_after_a_save_come_back_once() {
+    let fs = Arc::new(FakeFs::new());
+    let path = common::abs("/doc.txt");
+    fs.put_file_direct(&path, b"base");
+    let mut app = test_app(&fs, "/data");
+    let id = app.open_file(&path).unwrap();
+    app.insert_text(id, "one ").unwrap();
+    app.save_tab(id).unwrap();
+    app.insert_text(id, "two ").unwrap();
+    let mut app = reopened(&fs, app);
+    assert_eq!(text_of(&mut app, 0), "one two base");
+    // Again, now that the text on disk is not where the undo steps start.
+    let id = app.tabs()[0].id;
+    app.insert_text(id, "three ").unwrap();
+    let mut app = reopened(&fs, app);
+    assert_eq!(text_of(&mut app, 0), "one two three base");
+    assert_eq!(app.tabs()[0].path.as_deref(), Some(path.as_path()));
+    // Undone past the save, the file on disk is the newer one.
+    let id = app.tabs()[0].id;
+    app.save_tab(id).unwrap();
+    app.insert_text(id, "four ").unwrap();
+    app.save_tab(id).unwrap();
+    app.undo(id).unwrap();
+    let mut app = reopened(&fs, app);
+    assert_eq!(text_of(&mut app, 0), "one two three base");
+    assert!(app.tabs()[0].dirty);
+}
+
+#[test]
+fn a_restored_text_stays_unsaved_when_typing_is_undone() {
+    let fs = Arc::new(FakeFs::new());
+    let mut app = test_app(&fs, "/data");
+    let id = app.new_tab();
+    app.insert_text(id, "keep me").unwrap();
+    let mut app = reopened(&fs, app);
+    let id = app.tabs()[0].id;
+    app.insert_text(id, "typo").unwrap();
+    app.autosave_now(id).unwrap();
+    app.undo(id).unwrap();
+    assert!(app.tabs()[0].dirty);
+    let mut app = reopened(&fs, app);
+    assert_eq!(text_of(&mut app, 0), "keep me");
+}
+
+#[test]
+fn text_undone_to_nothing_does_not_come_back() {
+    let fs = Arc::new(FakeFs::new());
+    let mut app = test_app(&fs, "/data");
+    app.new_tab();
+    let id = app.new_tab();
+    app.insert_text(id, "never mind").unwrap();
+    app.autosave_now(id).unwrap();
+    let kept = app.tabs()[1].autosave_file.clone().unwrap();
+    app.undo(id).unwrap();
+    assert!(!fs.exists(&kept));
+    let mut app = reopened(&fs, app);
+    assert_eq!(text_of(&mut app, 1), "");
+}
+
+#[test]
+fn every_tab_comes_back_in_its_place() {
+    let fs = Arc::new(FakeFs::new());
+    let path = common::abs("/doc.txt");
+    fs.put_file_direct(&path, b"some text");
+    let mut app = test_app(&fs, "/data");
+    app.new_tab();
+    let draft = app.new_tab();
+    app.insert_text(draft, "draft").unwrap();
+    let doc = app.open_file(&path).unwrap();
+    app.set_selection(doc, 5, 9).unwrap();
+    app.tab_mut(doc).unwrap().zoom = 1.5;
+    app.new_tab();
+    app.activate_tab(doc).unwrap();
+    let app = reopened(&fs, app);
+    let titles: Vec<_> = app.tabs().iter().map(|tab| tab.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        ["Untitled-1", "Untitled-2", "doc.txt", "Untitled-3"]
+    );
+    let tab = app.active_tab().unwrap();
+    assert_eq!(
+        (tab.title.as_str(), tab.primary().range()),
+        ("doc.txt", (5, 9))
+    );
+    assert_eq!(tab.zoom, 1.5);
+}
+
+#[test]
+fn a_lost_file_does_not_move_the_active_tab_or_vanish_silently() {
+    let fs = Arc::new(FakeFs::new());
+    let mut app = test_app(&fs, "/data");
+    for name in ["/a.txt", "/b.txt", "/c.txt"] {
+        fs.put_file_direct(&common::abs(name), name.as_bytes());
+        app.open_file(&common::abs(name)).unwrap();
+    }
+    let b = app.tabs()[1].id;
+    app.activate_tab(b).unwrap();
+    app.save_session_now().unwrap();
+    fs.remove_file(&common::abs("/a.txt")).unwrap();
+    let mut app = test_app(&fs, "/data");
+    let report = app.restore_session().unwrap();
+    assert!(
+        report.warnings[0].contains("a.txt"),
+        "{:?}",
+        report.warnings
+    );
+    assert_eq!(app.active_tab().unwrap().title, "b.txt");
 }

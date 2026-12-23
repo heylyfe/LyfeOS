@@ -43,8 +43,10 @@ fields that still need owner clarification.
 - **Atomic saves + crash recovery.** Save = temp file in the same directory +
   `sync_all` + atomic replace (`MoveFileExW` replace/write-through on
   Windows). Autosave stores the undo **script** for file tabs (cheap even for
-  huge files) and full text for unnamed tabs; after a crash, `restore_session`
-  brings unsaved tabs back dirty. A script is only replayed onto a file that
+  huge files) and full text for unnamed tabs and files saved since they were
+  opened. Closing the window asks nothing: `restore_session` brings every tab
+  back at the next start, unsaved ones dirty, also after a crash. Only one
+  window is open at a time; a second start hands its files to it. A script is only replayed onto a file that
   is byte-identical to the recorded identity — otherwise the file opens clean
   with a warning, never overwritten.
 - **Editing.** Undo/redo **tree** (branching preserved, multi-cursor edits and

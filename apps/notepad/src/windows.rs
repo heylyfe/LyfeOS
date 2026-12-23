@@ -35,6 +35,7 @@ mod find;
 mod graph;
 mod palette;
 mod settings;
+pub mod single;
 mod typing;
 
 use crate::editor::App;
@@ -350,7 +351,7 @@ unsafe fn run_window(app: &mut App) -> Result<(), FrontendError> {
     let background = CreateSolidBrush(colorref(Theme::by_name(theme_name).background()));
     let edit_background =
         CreateSolidBrush(colorref(Theme::by_name(syntax_theme_name).background()));
-    let class_name = wide("LyfeOSNotepadWindow");
+    let class_name = wide(single::CLASS);
     let mut class: WNDCLASSW = std::mem::zeroed();
     class.lpfnWndProc = Some(window_proc);
     class.hInstance = instance;
@@ -1103,6 +1104,22 @@ unsafe extern "system" fn window_proc(
             } else {
                 state.brush as LRESULT
             }
+        }
+        single::WM_COPYDATA => {
+            let Some((state, files)) = state_of(hwnd).zip(single::asked(lparam)) else {
+                return 0;
+            };
+            typing::sync(state);
+            let app = &mut *state.app;
+            for file in files {
+                // No message box: the other Notepad waits for the answer.
+                if let Err(error) = app.open_file(&file) {
+                    app.notify(format!("{} could not be opened: {error}", file.display()));
+                }
+            }
+            refresh(hwnd);
+            single::bring_forward(hwnd);
+            1
         }
         WM_DROPFILES => {
             let drop = wparam as HDROP;

@@ -32,6 +32,9 @@ pub const DEFAULT_LARGE_FILE_THRESHOLD: u64 = 8 * 1024 * 1024;
 pub const DEFAULT_VIEWPORT_LINES: usize = 40;
 /// Names the undo steps of the board, see [`App::board_undo`].
 const BOARD: &str = "board";
+/// Save point of a restored text that no file holds: no undo step reaches it,
+/// so the text stays unsaved until it is saved.
+const NEVER_SAVED: usize = usize::MAX;
 
 /// Errors from editor operations. Encoding problems are explicit errors,
 /// never silent replacements.
@@ -248,6 +251,15 @@ impl Tab {
             c.anchor = c.anchor.min(len);
             c.caret = c.caret.min(len);
         }
+    }
+
+    fn restore_view(&mut self, entry: &SessionTab) {
+        self.wrap = entry.wrap;
+        self.wrap_width = entry.wrap_width;
+        self.zoom = entry.zoom;
+        self.scroll_line = entry.scroll_line;
+        self.cursors = restore_cursors(&entry.cursors);
+        self.clamp_cursors();
     }
 
     fn recompute_dirty(&mut self) {
@@ -1224,6 +1236,15 @@ impl App {
         let fs = self.fs.clone();
         let tab = self.tab_mut(id)?;
         if !tab.dirty {
+            // Undone back to the saved text: the kept copy is out of date.
+            if tab.autosave_kind != AutosaveKind::None {
+                tab.autosave_kind = AutosaveKind::None;
+                let old = tab.autosave_file.take();
+                self.save_session_now()?;
+                if let Some(old) = old {
+                    session::remove_autosave(fs.as_ref(), &old)?;
+                }
+            }
             return Ok(());
         }
         let due = tab.edits_since_autosave >= after_edits
@@ -1232,8 +1253,10 @@ impl App {
         if !due {
             return Ok(());
         }
-        let use_script =
-            tab.path.is_some() && tab.undo.script().len() <= session::MAX_SCRIPT_COMMANDS;
+        // A script starts at the undo root, so the file must still hold that text.
+        let use_script = tab.path.is_some()
+            && tab.save_point == Some(tab.undo.root())
+            && tab.undo.script().len() <= session::MAX_SCRIPT_COMMANDS;
         tab.autosave_kind = if use_script {
             AutosaveKind::Script
         } else {
@@ -1310,7 +1333,7 @@ impl App {
         Ok(())
     }
 
-    /// Restore tabs after a crash from the persisted session. Unsaved tabs
+    /// Restore the tabs of the last run from the persisted session. Unsaved tabs
     /// come back dirty; script autosaves are replayed only when the file is
     /// byte-identical to the recorded identity, otherwise a warning is
     /// reported and the file is opened clean.
@@ -1333,17 +1356,37 @@ impl App {
             .filter_map(|tab| tab.title.strip_prefix("Untitled-")?.parse().ok())
             .fold(self.untitled_counter, u32::max);
         self.restoring = true;
-        for entry in &session.tabs {
+        let mut active = 0;
+        for (index, entry) in session.tabs.iter().enumerate() {
+            let before = self.tabs.len();
+            // One empty tab is what Notepad starts with anyway.
+            let empty = entry.path.is_none() && entry.autosave_kind == AutosaveKind::None;
+            if empty && session.tabs.len() == 1 {
+                continue;
+            }
             match self.restore_tab(entry, &mut report.warnings) {
-                Ok(true) => report.restored += 1,
-                Ok(false) => {}
-                Err(e) => report.warnings.push(format!("{}: {e}", entry.title)),
+                Ok(()) => report.restored += 1,
+                Err(e) => {
+                    self.tabs.truncate(before);
+                    let kept = entry.dirty && self.recover_copy(entry).unwrap_or(false);
+                    report.restored += usize::from(kept);
+                    report.warnings.push(format!(
+                        "{}: {e}{}",
+                        entry.title,
+                        if kept {
+                            "; your unsaved text is in its own tab"
+                        } else {
+                            ""
+                        }
+                    ));
+                }
+            }
+            if index <= session.active && self.tabs.len() > before {
+                active = before;
             }
         }
         self.restoring = false;
-        if !self.tabs.is_empty() {
-            self.active = session.active.min(self.tabs.len() - 1);
-        }
+        self.active = active;
         self.save_session_now()?;
         Ok(report)
     }
@@ -1385,6 +1428,7 @@ impl App {
                     let title = format!("Recovered-{}", report.restored + 1);
                     let mut tab = Tab::new(id, title, buffer, &self.config);
                     tab.dirty = true;
+                    tab.save_point = Some(NEVER_SAVED);
                     tab.autosave_kind = AutosaveKind::FullText;
                     tab.autosave_file = Some(path);
                     self.tabs.push(tab);
@@ -1400,40 +1444,25 @@ impl App {
         &mut self,
         entry: &SessionTab,
         warnings: &mut Vec<String>,
-    ) -> Result<bool, EditorError> {
-        match entry.autosave_kind {
-            AutosaveKind::FullText => {
-                let Some(path) = &entry.autosave_file else {
-                    return Ok(false);
-                };
-                if !self.fs.is_file(path) {
-                    return Ok(false);
-                }
-                let mut tab = self.tab_from_autosave(entry, path)?;
+    ) -> Result<(), EditorError> {
+        let missing = |path: &Path| EditorError::Message(format!("{} is missing", path.display()));
+        match (&entry.autosave_kind, &entry.path) {
+            (AutosaveKind::FullText, _) => {
+                let path = entry.autosave_file.as_deref().unwrap_or(Path::new(""));
+                let mut tab = self
+                    .tab_from_autosave(entry, path)
+                    .map_err(|e| EditorError::Message(format!("{}: {e}", path.display())))?;
                 tab.path = entry.path.clone();
-                tab.dirty = entry.dirty;
                 tab.base_len_bytes = entry.base_len_bytes;
                 tab.base_modified_ms = entry.base_modified_ms;
-                tab.highlighter = tab
-                    .path
-                    .as_deref()
-                    .map(Highlighter::for_path)
-                    .unwrap_or(Highlighter::Plain);
+                if let Some(path) = &tab.path {
+                    tab.highlighter = Highlighter::for_path(path);
+                }
                 self.tabs.push(tab);
-                Ok(true)
             }
-            AutosaveKind::Script => {
-                let Some(path) = &entry.path else {
-                    return Ok(false);
-                };
+            (AutosaveKind::Script, Some(path)) => {
                 if !self.fs.is_file(path) {
-                    let kept = self.recover_copy(entry)?;
-                    let missing = format!("{} is missing", path.display());
-                    if !kept {
-                        return Err(EditorError::Message(missing));
-                    }
-                    warnings.push(format!("{missing}; your unsaved text is in its own tab"));
-                    return Ok(true);
+                    return Err(missing(path));
                 }
                 let meta = self.fs.meta(path)?;
                 if meta.len_bytes != entry.base_len_bytes
@@ -1452,7 +1481,7 @@ impl App {
                             ", unsaved edits could not be kept"
                         }
                     ));
-                    return Ok(true);
+                    return Ok(());
                 }
                 let id = self.open_file(path)?;
                 let tab = self.tab_mut(id)?;
@@ -1462,30 +1491,27 @@ impl App {
                     tab.undo.record(cmd.clone(), inverse, label);
                 }
                 tab.dirty = entry.dirty;
-                tab.wrap = entry.wrap;
-                tab.wrap_width = entry.wrap_width;
-                tab.zoom = entry.zoom;
-                tab.scroll_line = entry.scroll_line;
-                tab.cursors = restore_cursors(&entry.cursors);
+                tab.restore_view(entry);
                 tab.autosave_kind = AutosaveKind::Script;
                 tab.autosave_file = entry.autosave_file.clone();
                 tab.base_len_bytes = entry.base_len_bytes;
                 tab.base_modified_ms = entry.base_modified_ms;
-                Ok(true)
             }
-            AutosaveKind::None => {
-                if entry.dirty {
-                    return Ok(false);
+            (_, Some(path)) => {
+                if !self.fs.is_file(path) {
+                    return Err(missing(path));
                 }
-                match &entry.path {
-                    Some(path) if self.fs.is_file(path) => {
-                        self.open_file(path)?;
-                        Ok(true)
-                    }
-                    _ => Ok(false),
-                }
+                let id = self.open_file(path)?;
+                self.tab_mut(id)?.restore_view(entry);
+            }
+            (_, None) => {
+                let id = self.new_tab();
+                let tab = self.tab_mut(id)?;
+                tab.title = entry.title.clone();
+                tab.restore_view(entry);
             }
         }
+        Ok(())
     }
 
     fn tab_from_autosave(&mut self, entry: &SessionTab, path: &Path) -> Result<Tab, EditorError> {
@@ -1501,11 +1527,9 @@ impl App {
         tab.bom = entry.bom;
         tab.line_ending = entry.line_ending;
         tab.enter_ending = entry.enter_ending;
-        tab.wrap = entry.wrap;
-        tab.wrap_width = entry.wrap_width;
-        tab.zoom = entry.zoom;
-        tab.scroll_line = entry.scroll_line;
-        tab.cursors = restore_cursors(&entry.cursors);
+        tab.dirty = true;
+        tab.save_point = Some(NEVER_SAVED);
+        tab.restore_view(entry);
         tab.autosave_kind = AutosaveKind::FullText;
         tab.autosave_file = Some(path.to_path_buf());
         Ok(tab)
@@ -1522,7 +1546,6 @@ impl App {
         };
         let mut tab = self.tab_from_autosave(entry, path)?;
         tab.title = format!("{} (recovered)", entry.title);
-        tab.dirty = true;
         self.tabs.push(tab);
         Ok(true)
     }

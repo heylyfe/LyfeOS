@@ -79,6 +79,9 @@ fn launch(files: Vec<PathBuf>, script: Option<Vec<HeadlessCommand>>) -> Result<(
         }
         return Ok(());
     }
+    if !notepad::windows::single::is_first(&files) {
+        return Ok(());
+    }
     // The window must open whatever happens here: there is no console to read.
     let mut problems = match app.restore_session() {
         Ok(report) => report.warnings,
