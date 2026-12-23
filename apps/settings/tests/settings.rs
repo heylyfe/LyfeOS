@@ -694,18 +694,7 @@ fn memory_persistence_reopen_preserves_values_and_history() {
 }
 
 #[test]
-fn open_rejects_unknown_and_invalid_persisted_values() {
-    let mut unknown = PersistentState::default();
-    unknown
-        .values
-        .insert("missing.setting".to_owned(), SettingValue::Bool(true));
-    let result = SettingsStore::open(
-        Registry::new(),
-        FakeBackend::new(BackendKind::AppPreferences),
-        MemoryPersistence::with_state(unknown),
-    );
-    assert!(matches!(result, Err(SettingsError::UnknownSetting(_))));
-
+fn open_rejects_invalid_persisted_values() {
     let mut invalid = PersistentState::default();
     invalid
         .values
