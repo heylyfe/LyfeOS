@@ -80,7 +80,7 @@ pub fn model_for_engine(engine: &str, saved: &str) -> String {
     let name = find_cloud_model(saved).map_or(saved, |model| model.name);
     match (named(cloud_models(engine), name), find_cloud_model(saved)) {
         (Some(model), _) => model.id.into(),
-        (None, Some(_)) if engine != "other api" => String::new(),
+        (None, Some(_)) if !matches!(engine, "other api" | "cli") => String::new(),
         _ => saved.into(),
     }
 }

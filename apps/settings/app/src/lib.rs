@@ -1,14 +1,14 @@
 //! What the Settings window shows: names, search, and values as text.
 
 mod companion;
-mod models;
+pub mod menu;
+pub mod models;
 mod names;
 mod pages;
 mod places;
 pub mod prefs;
 
 pub use companion::{adopt, choices, pet_name};
-pub use models::{model_name, models};
 pub use names::{describe, Named, Unit};
 pub use pages::{Page, PAGES};
 pub use places::{place_of, Block, Card, Place, Row, PLACES};
@@ -193,6 +193,7 @@ pub fn choice_name(key: &str, option: &str) -> String {
         (settings::night::DARK_WHEN, "hours") => "At set hours",
         (_, "auto") => "By itself",
         (settings::ECHO_ENGINE | settings::ECHO_BIG_ENGINE, "llama.cpp") => "llama.cpp",
+        (_, "cli") => "Another CLI",
         (_, "claude api") => "Claude API",
         (_, "claude code") => "Claude Code",
         (_, "openai api") => "OpenAI API",

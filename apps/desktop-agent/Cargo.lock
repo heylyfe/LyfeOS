@@ -12,6 +12,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ai-cli"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "serde_json",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -151,6 +160,7 @@ dependencies = [
 name = "desktop-agent"
 version = "0.1.0"
 dependencies = [
+ "ai-cli",
  "data-encoding",
  "freefall-client-core",
  "freefall-gate",

@@ -9,10 +9,13 @@ use design_tokens::ui::win32::canvas::{self, Canvas, Look};
 use design_tokens::ui::win32::{self, wide};
 use design_tokens::ui::Metrics;
 use settings::night::DARK_WHEN;
-use settings::{SettingRule, SettingSchema, SettingValue, JARVIS_PILL_COMPANION};
+use settings::{
+    SettingRule, SettingSchema, SettingValue, ECHO_CLIS, ECHO_FAVORITES, JARVIS_PILL_COMPANION,
+};
+use settings_app::models::{has_address, picked, Lists, Pick, Slot};
 use settings_app::{
-    choice_name, describe, model_name, models, place_of, search, show, Block, Card, Found, Row,
-    Store, Unit, PAGES, PLACES,
+    choice_name, describe, place_of, search, show, Block, Card, Found, Row, Store, Unit, PAGES,
+    PLACES,
 };
 use std::sync::Arc;
 use windows_sys::Win32::Foundation::{HWND, RECT};
@@ -31,6 +34,10 @@ pub enum Act {
     Switch(String),
     Pick(String, SettingValue),
     Menu(String),
+    /// The menu of models.
+    Models(Slot),
+    /// The same, at the page that adds a program.
+    AddCli,
     Slide(String),
     Volume,
     Edit(String),
@@ -57,6 +64,8 @@ pub enum Face {
     Words,
     Link,
     Menu,
+    /// A menu with the logo of what runs the model.
+    Model(Pick),
     Segment,
     Tile(usize),
     Pet(Option<Arc<Pet>>),
@@ -91,6 +100,7 @@ pub struct Builder<'a> {
     pub pictures: &'a Pictures,
     pub schemas: &'a [SettingSchema],
     pub store: &'a mut Store,
+    pub lists: &'a Lists,
     /// The main volume in percent, and whether it is off.
     pub volume: Option<(i64, bool)>,
     pub measure: Canvas,
@@ -121,9 +131,6 @@ pub fn short_name(key: &str) -> String {
 pub fn words_for(key: &str, value: &SettingValue) -> String {
     let words = match value {
         SettingValue::String(id) if key == JARVIS_PILL_COMPANION => settings_app::pet_name(id),
-        SettingValue::String(id) if model_name(key, id).is_some() => {
-            model_name(key, id).unwrap_or_default().into()
-        }
         SettingValue::String(option) => {
             let schemas = settings_app::schemas();
             let choice = schemas.iter().any(|schema| {
@@ -386,6 +393,22 @@ impl Builder<'_> {
         }
     }
 
+    fn model(&self, slot: Slot, now: Option<Pick>) -> End {
+        let label = match &now {
+            Some(now) => self.lists.name_of(now),
+            None => slot.none().1.into(),
+        };
+        let logo = if now.is_some() { 28 } else { 0 };
+        let width = self.wide(&label, Font::Body) + self.px(52 + logo);
+        End {
+            width: width.min(self.width * 3 / 5),
+            act: Act::Models(slot),
+            face: now.map_or(Face::Menu, Face::Model),
+            label,
+            on: false,
+        }
+    }
+
     /// One setting. `place` is where it lives, for the results of a search.
     fn setting(&mut self, key: &str, line: bool, place: Option<&str>) {
         let Some(schema) = self.schemas.iter().find(|schema| schema.key() == key) else {
@@ -414,8 +437,24 @@ impl Builder<'_> {
             let look = self.words(Act::Go(View::Place(index)), "Choose");
             return self.row(&name, hint, line, vec![look]);
         }
-        if let Some((choices, now)) = models(self.store, key) {
-            return self.choices(key, (&name, hint), line, &choices, &now);
+        match key {
+            ECHO_FAVORITES => return,
+            ECHO_CLIS => {
+                let add = self.button(Act::AddCli, "Add a CLI", Look::Soft);
+                return self.row(&name, hint, line, vec![add]);
+            }
+            _ => {}
+        }
+        if let Some(slot) = Slot::of(key) {
+            let now = picked(self.store, slot);
+            if key == slot.keys()[0] {
+                let end = self.model(slot, now);
+                return self.row(&name, hint, line, vec![end]);
+            }
+            // Only a few engines need these typed.
+            if !now.is_some_and(|now| has_address(&now.engine)) {
+                return;
+            }
         }
         match (schema.rule(), &value) {
             (SettingRule::Boolean, SettingValue::Bool(on)) => {

@@ -97,13 +97,13 @@ const NAMES: &[(&str, &str, &str, Unit)] = &[
     ),
     (
         "echo.big_engine",
-        "Echo: bigger model runs on",
+        "Echo: bigger model",
         "agent ai model llm engine llama unsloth strata radiance claude codex chatgpt openai mistral api cloud",
         Unit::None,
     ),
     (
         "echo.big_model",
-        "Echo: bigger model",
+        "Echo: bigger model's name",
         "agent ai model llm loyal haiku sonnet opus fable luna terra sol astra mistral",
         Unit::None,
     ),
@@ -120,6 +120,12 @@ const NAMES: &[(&str, &str, &str, Unit)] = &[
         Unit::None,
     ),
     (
+        "echo.clis",
+        "Echo: other AI programs",
+        "agent ai model cli acp command opencode vibe gemini copilot cursor qwen",
+        Unit::None,
+    ),
+    (
         "echo.drive_enabled",
         "Echo: may use mouse and keyboard, after asking each time",
         "agent drive control ai",
@@ -127,7 +133,7 @@ const NAMES: &[(&str, &str, &str, Unit)] = &[
     ),
     (
         "echo.engine",
-        "Echo: quick model runs on",
+        "Echo: quick model",
         "agent ai model llm engine llama unsloth strata radiance claude codex chatgpt openai mistral api cloud",
         Unit::None,
     ),
@@ -138,8 +144,14 @@ const NAMES: &[(&str, &str, &str, Unit)] = &[
         Unit::None,
     ),
     (
+        "echo.favorite_models",
+        "Echo: starred models",
+        "agent ai model favourite star",
+        Unit::None,
+    ),
+    (
         "echo.model",
-        "Echo: quick model",
+        "Echo: quick model's name",
         "agent ai model llm lfm haiku sonnet opus fable luna terra sol astra mistral",
         Unit::None,
     ),
@@ -383,7 +395,8 @@ const HINTS: &[(&str, &str)] = &[
     ("echo.big_engine", "For long requests"),
     ("echo.big_url", "Empty is the usual one"),
     ("echo.cloud_sees_screen", "Names, text and a picture"),
-    ("echo.engine", "This PC or the cloud"),
+    ("echo.clis", "OpenCode, Mistral Vibe or your own"),
+    ("echo.engine", "For short requests"),
     ("echo.engine_url", "Empty is the usual one"),
     ("echo.words", "Put ; between words"),
     ("gaming.mode", "LyfeOS goes quiet while a game runs"),

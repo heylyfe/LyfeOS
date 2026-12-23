@@ -1567,8 +1567,17 @@ fn instance() -> foundation::HINSTANCE {
 
 /// The logo of an app as a Windows icon of `size` pixels. The caller owns it.
 pub fn app_icon(kind: IconKind, size: i32) -> ui::HICON {
-    let size = size.clamp(16, 256);
-    let pixels = kind.bgra(size as u32);
+    icon_of(size, |size| kind.bgra(size))
+}
+
+/// The same for a drawing that is not an app's logo. See [`super::logo::draw`].
+pub fn svg_icon(svg: &str, size: i32) -> ui::HICON {
+    icon_of(size, |size| super::logo::draw(svg, size))
+}
+
+fn icon_of(size: i32, draw: impl Fn(u32) -> Vec<u8>) -> ui::HICON {
+    let size = size.clamp(12, 256);
+    let pixels = draw(size as u32);
     // One bit per pixel, rows padded to 16 bits. The colours carry the alpha.
     let mask = vec![0_u8; ((size + 15) / 16 * 2 * size) as usize];
     unsafe {

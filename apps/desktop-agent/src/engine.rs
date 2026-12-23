@@ -32,6 +32,10 @@ pub enum Engine {
     /// The owner's own Codex, signed in with their ChatGPT plan.
     #[serde(rename = "codex")]
     Codex,
+    /// Any other program of the owner's that speaks the Agent Client Protocol.
+    /// Its command is in the address.
+    #[serde(rename = "cli")]
+    Cli,
     #[serde(rename = "claude api")]
     ClaudeApi,
     #[serde(rename = "openai api")]
@@ -48,7 +52,7 @@ impl Engine {
         serde_json::from_value(json!(name)).map_err(|_| {
             format!(
                 "unknown engine {name:?}: use llama.cpp, unsloth, strata, radiance, other, \
-                 claude code, codex, claude api, openai api, mistral api or other api"
+                 claude code, codex, cli, claude api, openai api, mistral api or other api"
             )
         })
     }
@@ -59,6 +63,7 @@ impl Engine {
             Self::LlamaCpp | Self::Unsloth | Self::Strata | Self::Radiance | Self::Other => false,
             Self::ClaudeCode
             | Self::Codex
+            | Self::Cli
             | Self::ClaudeApi
             | Self::OpenAiApi
             | Self::MistralApi
@@ -75,7 +80,7 @@ impl Engine {
             Self::OpenAiApi => Some("https://api.openai.com/v1/chat/completions"),
             Self::MistralApi => Some(crate::planner::MISTRAL_URL),
             Self::ClaudeApi => Some("https://api.anthropic.com/v1/messages"),
-            Self::Other | Self::OtherApi | Self::ClaudeCode | Self::Codex => None,
+            Self::Other | Self::OtherApi | Self::ClaudeCode | Self::Codex | Self::Cli => None,
         }
     }
 
@@ -107,7 +112,7 @@ impl Engine {
             Self::ClaudeApi | Self::ClaudeCode => "ECHO_CLAUDE_KEY",
             Self::OpenAiApi | Self::Codex => "ECHO_OPENAI_KEY",
             Self::MistralApi => "MISTRAL_API_KEY",
-            Self::OtherApi => "ECHO_CLOUD_KEY",
+            Self::OtherApi | Self::Cli => "ECHO_CLOUD_KEY",
         }
     }
 

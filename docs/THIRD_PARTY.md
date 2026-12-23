@@ -291,3 +291,9 @@ Clean-room Dictation code reuses the first-party `lyfe-voice` 0.1.0 capture/PCM/
 ## WinRust (ideas only, 2026-12-23)
 
 [HuhDept/WinRust](https://github.com/HuhDept/WinRust), MIT OR Apache-2.0, read as of v0.8.8. The idea of trying apps before installing them, and of looking for idle work, came from its README. Its source was not read and no code, art or text was copied, so there is no notice to carry. Its README does not allow Anthropic to train on the project. What was taken and what was left out: [docs/performance/WINRUST-IDEAS.md](performance/WINRUST-IDEAS.md).
+
+## Logos in the model menu (2026-12-23)
+
+`apps/settings/app/art/cli/` holds the marks of Claude, Cursor, GitHub Copilot, Google Gemini, Mistral AI, OpenCode and Qwen, converted from [Simple Icons](https://github.com/simple-icons/simple-icons) 16.41.0, CC0-1.0, no notice needed. CC0 covers the drawings only: names and logos stay trademarks of their owners and are used here only to say which program a model comes from. Simple Icons has no OpenAI logo, so Codex gets our own prompt sign. `star.svg` is ours too.
+
+The commands in `crates/ai-cli` for known programs come from the [ACP registry](https://github.com/agentclientprotocol/registry). No program is bundled. The layout of the menu follows [T3 Code](https://github.com/pingdotgg/t3code) (MIT); no code or art of it was copied.

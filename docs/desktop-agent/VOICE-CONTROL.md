@@ -61,7 +61,7 @@ From OpenDive's idea, built our own way (`apps/desktop-agent/src/talk.rs` and `s
 
 Settings has two slots. A change counts from the next Echo session.
 
-- **Quick model**, for short requests: JARVIS page in Settings, card "AI models", "Quick model runs on", plus its name and address. "From file" keeps what the config file says.
+- **Quick model**, for short requests: JARVIS page in Settings, card "AI models". "As in Echo's own file" keeps what the config file says.
 - **Bigger model**, off by default, for long requests: 14 words or more, or a shorter one with several steps ("... then ...", "... puis ..."). If it does not answer, the quick model takes over.
 
 With these engines everything stays on this PC: only `127.0.0.1` addresses are accepted. LyfeOS starts no engine and downloads no model. Keys come from environment variables only. For Claude, Codex or an API key, see the next section.
@@ -89,23 +89,34 @@ Set both engines to llama.cpp and give each model's name as the server lists it.
 
 ## Use Claude, Codex or an API key instead
 
-Local stays the default. Each slot can also use one of these, so "quick model local, bigger model Claude" works too. In Settings, open JARVIS, go to the card "AI models", and pick it under "Quick model runs on" or "Bigger model runs on". The row below then lists its models:
+Local stays the default. Each slot can also use one of these, so "quick model local, bigger model Claude" works too. In Settings, open JARVIS, go to the card "AI models" and click the model next to "Quick model" or "Bigger model". The menu that opens is laid out like the one in [T3 Code](https://github.com/pingdotgg/t3code):
 
-| Program | Models to pick (**bold** is the default) |
-|---|---|
-| claude code, claude api | **Haiku**, Sonnet, Opus, Fable |
-| openai api | Luna, **Terra**, Sol, Astra |
-| codex | **Codex decides**, Luna, Terra, Sol, Astra |
-| mistral api | **Mistral Small**, Mistral Large |
-
-- A model id that was saved before stays in the list. For a model on no list, use `other api`. The lists are in `apps/settings/src/cloud_models.rs`, one line per model.
+- **One group for each program**, with its logo. Only installed programs are listed.
+- **The models come from the program itself**, so new ones show up without an update of LyfeOS. "Default" marks what the program picks when nobody chooses. The last answer is kept in `models.txt` beside the settings, so the menu opens at once.
+- **Star** a model to keep it on top. Type to search. Keys: arrows, Enter, Escape, Ctrl+D for the star.
+- Claude, OpenAI and Mistral with an API key have a short fixed list, in `apps/settings/src/cloud_models.rs`. For a model on no list, use `other api`.
 - Which models work depends on your plan. On a Claude plan, Fable may bill extra usage.
-- After switching program, a model with the same name is kept (Sonnet stays Sonnet), anything else becomes the default.
+
+### Add another CLI
+
+Any program that speaks [ACP](https://agentclientprotocol.com), the Agent Client Protocol that T3 Code uses too, can run Echo. These show up by themselves when they are installed: Mistral Vibe, OpenCode, Gemini CLI, GitHub Copilot, Cursor, Grok, Qwen Code, Kimi, Kiro, Goose, Kilo and Muse. For any other:
+
+1. Sign in to it once in a terminal.
+2. In the card "AI models", click "Add a CLI".
+3. Type a name and its ACP command, such as `goose acp`. It is added only if it starts and answers.
+
+Such a program is made for coding and brings its own tools. Echo wants words only, so:
+
+- It starts in an empty folder that is deleted afterwards. Echo offers it no files and no terminal.
+- At its first tool call or question for permission Echo ends it, and the step counts as failed. OpenCode is also told to refuse all its tools.
+- **This is not a wall.** The program runs as you, and a tool that it starts without telling Echo cannot be stopped. Add only programs you trust.
+- It gets your request, and the screen only with "Cloud models may see my screen", also when its model happens to run on this PC.
 
 | Choice | Pays with | Set up once | Default model |
 |---|---|---|---|
 | `claude code` | your Claude plan | install [Claude Code](https://code.claude.com/docs/en/overview), run `claude`, sign in | `haiku` |
 | `codex` | your ChatGPT plan | install [Codex](https://learn.chatgpt.com/docs/codex/cli), run `codex login` | Codex's own |
+| another CLI (`cli`) | whatever it uses | install it and sign in | its own |
 | `claude api` | API key | `ECHO_CLAUDE_KEY` | `claude-haiku-5-5` |
 | `openai api` | API key | `ECHO_OPENAI_KEY` | `gpt-6.1-terra` |
 | `mistral api` | API key | `MISTRAL_API_KEY` | `mistral-small-latest` |
@@ -124,7 +135,7 @@ A key goes in Windows' "Edit environment variables for your account", never in a
 - Anthropic [does not let other apps](https://code.claude.com/docs/en/legal-and-compliance) offer a Claude login or send requests through someone's plan on their behalf, but does not stop you from signing in to the unchanged Claude Code yourself. Its [help page](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan) says `claude -p`, which Echo runs, counts against the plan's limits. Fine for your own PC. **Check again before giving LyfeOS to other people**, where API keys are the safe choice.
 - OpenAI [opens ChatGPT plans](https://developers.openai.com/cookbook/articles/sign-in-with-chatgpt) to open-source projects and to personal projects that run locally. Paid or hosted apps must ask first.
 
-**Checked** with the real Claude Code 2.1.357 and Codex 0.180.0 on Linux against a pretend service, and the APIs against pretend servers. No real account, key or model was used, and nothing ran on Windows.
+**Checked** with the real Claude Code 2.1.357 and Codex 0.180.0 on Linux against a pretend service, and the APIs against pretend servers. The real Claude Code, Codex and OpenCode 1.19.6 gave their own model lists. OpenCode also ran against a pretend service: no tools offered, about 0.1 s a step after the first. Gemini CLI 0.74.1 and Copilot 1.0.129 start, but want a sign-in before they list anything. The other CLIs were not installed; their commands come from the [ACP registry](https://github.com/agentclientprotocol/registry). No real account, key or model was used, and nothing ran on Windows.
 
 ## Compared with Skydive
 

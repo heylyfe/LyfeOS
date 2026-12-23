@@ -151,6 +151,7 @@ jobs:
               {"name": "Updater swap backend", "path": "apps/updater/swap"},
               {"name": "Clipboard config", "path": "crates/clipboard-config"},
               {"name": "Screenshot config", "path": "crates/screenshot-config"},
+              {"name": "AI programs", "path": "crates/ai-cli"},
               {"name": "Recovery", "path": "apps/recovery"},
               {"name": "Audio", "path": "apps/audio"},
               {"name": "Network diagnostics", "path": "apps/network"},

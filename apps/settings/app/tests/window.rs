@@ -1,8 +1,9 @@
+use ai_cli::Model;
 use settings::{SettingRule, SettingValue};
+use settings_app::models::{Kind, Lists, Pick, Slot};
 use settings_app::prefs::{Call, Pretend, Where};
 use settings_app::{
-    choice_name, describe, model_name, models, open_store, parse, schemas, search, show, Found,
-    Store, PAGES,
+    choice_name, describe, models, open_store, parse, schemas, search, show, Found, Store, PAGES,
 };
 use std::collections::HashSet;
 
@@ -146,38 +147,95 @@ fn choices_in_windows_are_changed_and_undone() {
 }
 
 #[test]
-fn a_model_is_picked_by_name_for_the_chosen_engine() {
+fn a_model_is_picked_with_what_runs_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let config = folder.path().join("config.json");
+    let store = &mut open(&config).unwrap();
+    let mut lists = Lists::open(&config);
+    let pick = |engine: &str, address: &str, model: &str| Pick {
+        engine: engine.into(),
+        address: address.into(),
+        model: model.into(),
+    };
+    let choose = |store: &mut Store, slot, pick: Option<&Pick>| {
+        for (key, value) in models::changes(store, slot, pick) {
+            store.set(key, value, Default::default()).unwrap();
+        }
+    };
+    let (quick, bigger) = (Slot::Quick, Slot::Bigger);
+    assert_eq!(models::picked(store, quick), None);
+    let api = pick("claude api", "", "claude-sonnet-5-6");
+    choose(store, quick, Some(&api));
+    assert_eq!(models::picked(store, quick), Some(api.clone()));
+    assert_eq!(lists.name_of(&api), "Claude Sonnet 5.6");
+    assert_eq!(models::changes(store, quick, Some(&api)), []);
+    assert_eq!(models::picked(store, bigger), None);
+
+    // An added program: its command goes along, and away with the next pick.
+    let mine = models::add(store, " My tool ", "tool acp").unwrap();
+    store.set("echo.clis", mine, Default::default()).unwrap();
+    assert!(models::add(store, "My tool", "x").is_err());
+    assert!(models::add(store, "Other", "tool acp").is_err());
+    let all = models::sources(store, |_| false);
+    let added = all.iter().find(|source| source.kind == Kind::Added);
+    let added = added.unwrap();
+    choose(store, bigger, Some(&added.pick("sonnet")));
+    assert_eq!(
+        models::picked(store, bigger),
+        Some(pick("cli", "tool acp", "sonnet"))
+    );
+    lists.keep(
+        added,
+        vec![Model {
+            id: "sonnet".into(),
+            name: "Its\tSonnet".into(),
+            default: true,
+        }],
+    );
+    let lists = Lists::open(&config);
+    assert_eq!(lists.name_of(&added.pick("sonnet")), "Its Sonnet");
+    assert_eq!(lists.name_of(&added.pick("")), "Its Sonnet");
+    let codex = pick("codex", "", "gpt-6.3-astra");
+    choose(store, bigger, Some(&codex));
+    assert_eq!(models::picked(store, bigger), Some(codex));
+    assert_eq!(store.get("echo.big_url").unwrap(), "".into());
+
+    // What was typed for a local engine stays when it is picked again.
+    let local = pick("llama.cpp", "", "");
+    choose(store, quick, Some(&local));
+    assert_eq!(lists.name_of(&local), "llama.cpp");
+    let set = store.set("echo.model", "lfm3".into(), Default::default());
+    assert!(set.unwrap().is_success());
+    assert_eq!(models::changes(store, quick, Some(&local)), []);
+    choose(store, quick, None);
+    assert_eq!(models::picked(store, quick), None);
+
+    // Stars come and go, and removing a program takes only that one.
+    let stars = models::star(store, &api);
+    let star = |store: &mut Store, stars| {
+        let set = store.set("echo.favorite_models", stars, Default::default());
+        assert!(set.unwrap().is_success());
+    };
+    star(store, stars);
+    assert_eq!(models::favorites(store), [api.clone()]);
+    let stars = models::star(store, &api);
+    star(store, stars);
+    assert_eq!(models::favorites(store), []);
+    let none = SettingValue::StringList(Vec::new());
+    assert_eq!(models::remove(store, "tool acp"), none);
+}
+
+#[test]
+fn programs_on_the_pc_are_offered_by_themselves() {
     let folder = tempfile::tempdir().unwrap();
     let store = &mut open(&folder.path().join("config.json")).unwrap();
-    let set = |store: &mut Store, key: &str, value: &str| {
-        store.set(key, value.into(), Default::default()).unwrap();
+    let names = |all: Vec<models::Source>| {
+        let all = all.into_iter().filter(|source| source.cli().is_some());
+        all.map(|source| source.name).collect::<Vec<_>>()
     };
-    let shown = |store: &mut Store| {
-        let (choices, now) = models(store, "echo.model").unwrap();
-        let names: Vec<String> = choices.iter().map(|(name, _)| name.clone()).collect();
-        let now = choices.iter().find(|(_, id)| *id == now).unwrap();
-        (names.join(" "), now.0.clone())
-    };
-    // A local model's name is typed.
-    assert!(models(store, "echo.model").is_none());
-    set(store, "echo.engine", "claude api");
-    let haiku = ("Haiku Sonnet Opus Fable".to_string(), "Haiku".to_string());
-    assert_eq!(shown(store), haiku);
-    set(store, "echo.model", "claude-sonnet-5-6");
-    assert_eq!(shown(store).1, "Sonnet");
-    assert_eq!(
-        model_name("echo.model", "claude-sonnet-5-6"),
-        Some("Sonnet")
-    );
-    // A model of another service gives way to this one's default.
-    set(store, "echo.engine", "openai api");
-    assert_eq!(
-        shown(store),
-        ("Luna Terra Sol Astra".into(), "Terra".into())
-    );
-    set(store, "echo.engine", "codex");
-    assert_eq!(shown(store).1, "Codex decides");
-    set(store, "echo.model", "gpt-7-new");
-    assert_eq!(shown(store).1, "gpt-7-new");
-    assert!(models(store, "echo.big_model").is_none());
+    let none = models::sources(store, |_| false);
+    assert_eq!(names(none), ["Claude Code", "Codex"]);
+    let vibe = ai_cli::Cli::Acp("vibe-acp".into());
+    let all = models::sources(store, |cli| *cli == vibe);
+    assert_eq!(names(all), ["Claude Code", "Codex", "Mistral Vibe"]);
 }
