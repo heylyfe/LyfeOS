@@ -333,6 +333,7 @@ dependencies = [
  "notifications-core",
  "serde",
  "serde_json",
+ "session",
  "setup-launcher",
  "tempfile",
  "windows-sys",
@@ -646,6 +647,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "session"
+version = "0.1.0"
+dependencies = [
+ "design-tokens",
+ "serde",
+ "serde_json",
+ "settings",
+ "setup-launcher",
+ "windows-sys",
 ]
 
 [[package]]

@@ -1,0 +1,16 @@
+# Session owner test (Windows 11)
+
+**Status: not run on Windows.** Normal user, no admin. Install with [FIRST-DAY.md](../FIRST-DAY.md) first. About 10 minutes.
+
+1. In Setup, install **Session**, **Helper**, **Launcher** and **Settings**. Start Session, Helper and Launcher from the Start menu. Expect no window from Session.
+2. Open PowerShell and run `cd (Get-ChildItem "$env:LOCALAPPDATA\Programs\LyfeOS\session\releases\*\payload\session" | Select-Object -Last 1)`, then `.\session.exe status | Out-Host`. Expect `running  helper` and `running  launcher`.
+3. In Settings, change the Screenshot shortcut. Expect the new keys to work at once, and the old ones to do nothing.
+4. Open Clock and Weather, then change the LyfeOS theme in Settings. Expect both to change colours by themselves. Do it again from Control Centre.
+5. In Task Manager, end `helper.exe`. Expect its tray icon back within a few seconds.
+6. Right-click the tray icon and choose **Exit Helper**. Expect it to stay closed.
+7. Run `.\session.exe watch | Out-Host`, lock the PC with `Win+L`, then unlock it. Expect `locked` and `unlocked`. Press `Ctrl+C`.
+8. In Task Manager, look at `session.exe` while you do nothing. Write down its memory. Expect 0% CPU.
+9. Tick **Start Session with Windows** in Setup, sign out and in again. Expect no error window at sign-out, and `status` to work again.
+10. Play a game with anti-cheat with Session running. Expect it to start as usual.
+
+To undo: run `.\session.exe stop`, then remove Session in Setup. The other apps keep working.

@@ -50,6 +50,7 @@ $apps = @(
     @("review", "apps/review", "review"),
     @("screenshot", "apps/screenshot", "screenshot"),
     @("search", "apps/search", "lyfe-search"),
+    @("session", "apps/session", "session"),
     @("settings", "apps/settings/app", "settings"),
     @("packages", "apps/packages/app", "packages"),
     @("sketch", "apps/sketch", "sketch"),

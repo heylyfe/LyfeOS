@@ -50,6 +50,7 @@ Upstreams are unverified candidates; audit before adoption. Each app requires a 
 | P4 | Recovery | Repair and verified rollback |
 | P4 | Updates | Signed staged releases and rollback |
 | P4 | Resource engine | Adaptive contention management, no gaming overlays |
+| P5 | Session | One background process per user that connects the apps: system events, settings news, restart after a crash (active by owner decision, 2026-12-23) |
 | P5 | Setup | Modular install/uninstall and optional shell integration |
 
 Later backlog: peripherals, battery. Notifications exist as a shared library. Only build genuine improvements.
@@ -222,6 +223,7 @@ Signed suite updates with staged rollout and tested rollback; do not interfere w
 | Updates | `apps/updater`, `docs/updates/DESIGN.md` | P4 | Signed (Ed25519) app-only updater core with verified rollback, Windows swap backend and signing runbooks; no keys or releases in Git |
 | JARVIS Core, Voice, bridge, pill, host | `apps/jarvis`, `services/voice*`, `apps/jarvis-voice-bridge`, `apps/jarvis-pill`, `apps/jarvis-host` | P3 (active by owner decision) | Prototypes, including prompt-cache reuse and constrained intent decoding for faster turns (PR #46); opt-in per-user host with no autostart, confirmed Notepad/Snipping Tool voice commands and a conflict-checked push-to-talk hotkey; GPL eSpeak stays in a separate worker process; Windows, global-hotkey, app-launch and real-mic verification remain pending |
 | Control Centre | `apps/control-centre` | P2 | Volume, per-app volume and quick buttons in one window; nothing stays running after closing |
+| Session | `apps/session`, `docs/session/DESIGN.md` | P5 (active by owner decision) | Named pipe for this user only, events for settings, display, power, lock and app stops, restart after a crash; Helper and Launcher use it; tried in Wine, never run on Windows |
 | Helper | `apps/helper` | P2 | Tray icon and hotkeys for the other apps; starts with Windows only if ticked in Setup |
 | Notepad | `apps/notepad`, `docs/notepad/DESIGN.md` | P2 | Text editor with a Markdown notes vault (wikilinks, graph, inbox) and a board for a TODO.md; local only |
 | Review | `apps/review`, `docs/review/DESIGN.md` | P2 | Shows what an agent changed in a Git folder: not committed or the whole branch, tick files off, comment on a line, copy the comments; reads only and never runs a program named by the folder; opens from a chat in Workspaces; tests and tried in Wine with a stand-in for Git, never run on Windows |

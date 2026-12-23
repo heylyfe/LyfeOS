@@ -2,8 +2,9 @@
 
 use design_tokens::ui::win32::{self, AppClass, IconKind};
 use helper_core::{
-    drops_down, find_app, find_terminal, parse_hotkey, set_record_clipboard, Action, Preferences,
+    drops_down, find_terminal, parse_hotkey, set_record_clipboard, Action, Preferences,
 };
+use session_core::{find_app, Event};
 use settings::PerUserConfigBackend;
 use std::mem::{size_of, zeroed};
 use std::os::windows::process::CommandExt;
@@ -147,6 +148,13 @@ pub fn run() -> Result<(), String> {
     unsafe {
         ui::SetWindowLongPtrW(hwnd, ui::GWLP_USERDATA, &mut *state as *mut State as isize);
     }
+    // A changed hotkey works at once, and Helper comes back after a crash.
+    let (window, reload) = (hwnd as isize, state.reload_news);
+    session_core::join("helper", move |event| {
+        if matches!(event, Event::Joined | Event::SettingsChanged { .. }) {
+            unsafe { ui::PostMessageW(window as HWND, reload, 0, 0) };
+        }
+    });
     let result = win32::message_loop();
     state.release_hotkeys();
     state.listen(false);
