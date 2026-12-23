@@ -1,0 +1,30 @@
+/* Rows, headings and buttons are Tern's own classes. Sizes and colours here are
+   the ones Tern's tab list uses. */
+.agents { display: flex; flex-direction: column; gap: 6px; max-height: 60vh; overflow: auto; scrollbar-width: none; }
+.agents .nav-group { flex: none; gap: 1px; }
+.agents .nav-head:hover { color: var(--t3); }
+.agents .nav-head .icon-btn { width: 22px; height: 22px; margin-right: -2px; color: var(--t3); flex: none; }
+.agents .nav-head .icon-btn:last-child { margin-right: -6px; }
+.agents .nav-head .icon-btn:hover { color: var(--t1); }
+.agents .glyph { display: grid; place-items: center; flex: none; width: 15px; height: 15px; }
+.agents .glyph svg { width: 15px; height: 15px; }
+.agents .icon-btn .glyph, .agents .icon-btn .glyph svg { width: 14px; height: 14px; }
+.agents .nav-row { gap: 0; padding: 0 8px 0 0; }
+.agents .nav-row.agent { min-height: 46px; }
+.agents .go { flex: 1; min-width: 0; align-self: stretch; display: flex; align-items: center; gap: 9px; padding: 0 0 0 10px; border-radius: 8px; text-align: left; color: inherit; font-size: inherit; }
+.agents .go:focus-visible { outline: none; box-shadow: 0 0 0 1px var(--accent), 0 0 0 4px var(--accent-border); }
+.agents .line .glyph { color: var(--t3); }
+.agents .line .go > .glyph { width: 18px; }
+.agents .lines { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.agents .lines .lbl { flex: none; }
+.agents .says { overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--t3); }
+.agents .state { flex: none; margin-left: 8px; font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--t3); }
+.agents [data-state="working"] .state { color: var(--live-ink); }
+.agents [data-state="waiting_input"] .state { color: var(--warn-ink); }
+.agents [data-state="finished"] .state { color: var(--ok-ink); }
+.agents [data-state="exited"] .lbl { color: var(--t3); }
+/* The icons take the state's place when the row is pointed at or reached with Tab. */
+.agents .acts { flex: none; display: flex; width: 0; overflow: hidden; opacity: 0; }
+.agents .nav-row:hover .acts, .agents .acts:focus-within { width: auto; margin-left: 4px; margin-right: -4px; opacity: 1; }
+.agents .agent:hover .state, .agents .agent:has(.acts:focus-within) .state { display: none; }
+.agents .none { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 14px 0 10px; font-size: var(--fs-meta); color: var(--t3); }

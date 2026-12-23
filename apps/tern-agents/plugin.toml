@@ -1,0 +1,17 @@
+schema = 1
+id = "lyfeos-agents"
+name = "Agent panel"
+version = "0.2.0"
+description = "Shows every agent, what it is doing, the files it changed and its web pages, with a pixel pet."
+icon = "sparkle"
+window = "window.luau"
+
+[ui.main]
+entry = "ui.luau"
+styles = ["panel.css", "pet.css"]
+modules = ["sprite.luau"]
+
+[ui.settings]
+entry = "settings.luau"
+styles = ["settings.css", "pet.css"]
+modules = ["sprite.luau"]
