@@ -10,6 +10,7 @@ Every package in `Cargo.lock`, from `cargo metadata --locked --format-version 1`
 | `design-tokens` | 0.1.0 | Undeclared | `crates/design-tokens` |
 | `helper` | 0.1.0 | MIT OR Apache-2.0 | `apps/helper` |
 | `screenshot-config` | 0.1.0 | MIT | `crates/screenshot-config` |
+| `session` | 0.1.0 | MIT OR Apache-2.0 | `apps/session` |
 | `settings` | 0.1.0 | MIT | `apps/settings` |
 | `setup-launcher` | 0.1.0 | MIT | `apps/setup/launcher` |
 

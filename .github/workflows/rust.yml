@@ -132,6 +132,7 @@ jobs:
               {"name": "Screenshot", "path": "apps/screenshot"},
               {"name": "Sketch", "path": "apps/sketch"},
               {"name": "Helper", "path": "apps/helper"},
+              {"name": "Session", "path": "apps/session"},
               {"name": "Control Centre", "path": "apps/control-centre"},
               {"name": "Mail", "path": "apps/mail"},
               {"name": "Weather", "path": "apps/weather"},

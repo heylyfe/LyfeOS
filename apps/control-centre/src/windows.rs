@@ -708,10 +708,7 @@ impl State {
             return;
         }
         self.refresh_theme();
-        unsafe {
-            // Ask our own open windows, and nobody else's, to redraw.
-            ui::EnumWindows(Some(tell_theme_changed), 0);
-        }
+        win32::tell_apps_theme_changed();
     }
 
     fn refresh_connection(&mut self) {
@@ -1362,15 +1359,6 @@ fn process_path(process: u32) -> Option<PathBuf> {
 
 unsafe extern "system" fn set_child_font(hwnd: HWND, font: isize) -> i32 {
     win32::set_font(hwnd, font as gdi::HFONT);
-    1
-}
-
-unsafe extern "system" fn tell_theme_changed(hwnd: HWND, _: isize) -> i32 {
-    let mut class = [0u16; 64];
-    let length = ui::GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
-    if String::from_utf16_lossy(&class[..length.max(0) as usize]).starts_with("LyfeOS") {
-        ui::PostMessageW(hwnd, ui::WM_SETTINGCHANGE, 0, 0);
-    }
     1
 }
 
