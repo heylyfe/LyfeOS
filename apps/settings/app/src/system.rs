@@ -7,6 +7,7 @@
 use design_tokens::ui::win32::{self, tell_settings_changed, wide};
 use settings_app::extras::{Extra, EXTRAS};
 use settings_app::prefs::{Call, Where, Windows};
+use settings_app::startup::{self, From, Startup, EVERYWHERE};
 use settings_app::tracking::{Root, Sender, SENDERS};
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
@@ -310,67 +311,161 @@ fn plan(group: &GUID, which: &GUID, set: Option<u32>) -> Result<u32, String> {
     }
 }
 
-/// An app that opens at sign-in, from this user's Run key.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Startup {
-    pub name: String,
-    pub on: bool,
-}
-
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_32: &str = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run";
 /// Where Task Manager and Windows Settings keep their switch for each one.
-const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
+/// The same for Store apps: a folder for each app, and in it one for each of
+/// its tasks, with a `StartupTaskState` in `State`.
+const STORE_APPS: &str = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData";
 
-pub fn startup_apps() -> Vec<Startup> {
+/// The names of the values in a registry folder, or of the folders in it.
+fn names_in(root: reg::HKEY, folder: &str, folders: bool) -> Vec<String> {
     let mut found = Vec::new();
     unsafe {
         let mut key = null_mut();
-        let path = wide(RUN);
-        if reg::RegOpenKeyExW(
-            reg::HKEY_CURRENT_USER,
-            path.as_ptr(),
-            0,
-            reg::KEY_READ,
-            &mut key,
-        ) != ERROR_SUCCESS
+        if reg::RegOpenKeyExW(root, wide(folder).as_ptr(), 0, reg::KEY_READ, &mut key)
+            != ERROR_SUCCESS
         {
             return found;
         }
         for index in 0.. {
             let mut name = [0_u16; 512];
             let mut length = name.len() as u32;
-            let code = reg::RegEnumValueW(
-                key,
-                index,
-                name.as_mut_ptr(),
-                &mut length,
-                null(),
-                null_mut(),
-                null_mut(),
-                null_mut(),
-            );
+            let (text, size) = (name.as_mut_ptr(), &mut length);
+            let (no, none) = (null(), null_mut());
+            let code = if folders {
+                reg::RegEnumKeyExW(key, index, text, size, no, none, none.cast(), none.cast())
+            } else {
+                reg::RegEnumValueW(
+                    key,
+                    index,
+                    text,
+                    size,
+                    no,
+                    none.cast(),
+                    none.cast(),
+                    none.cast(),
+                )
+            };
             if code != ERROR_SUCCESS {
                 break;
             }
             let name = String::from_utf16_lossy(&name[..length as usize]);
             if !name.is_empty() {
-                let on = is_approved(&name);
-                found.push(Startup { name, on });
+                found.push(name);
             }
         }
         reg::RegCloseKey(key);
     }
+    found
+}
+
+fn root_of(from: From) -> reg::HKEY {
+    if from.needs_administrator() {
+        reg::HKEY_LOCAL_MACHINE
+    } else {
+        reg::HKEY_CURRENT_USER
+    }
+}
+
+/// Everything that opens at sign-in, by name.
+pub fn startup_apps() -> Vec<Startup> {
+    let mut found: Vec<_> = EVERYWHERE.into_iter().flat_map(startup_in).collect();
     found.sort_by_key(|app| app.name.to_lowercase());
     found
 }
 
+fn startup_in(from: From) -> Vec<Startup> {
+    let keys = match from {
+        From::Mine => names_in(root_of(from), RUN, false),
+        From::Everyone => names_in(root_of(from), RUN, false),
+        From::Everyone32 => names_in(root_of(from), RUN_32, false),
+        From::MyFolder => files_in("APPDATA"),
+        From::EveryonesFolder => files_in("ProgramData"),
+        From::Store => return store_startup(),
+    };
+    let approved = format!(r"{APPROVED}\{}", from.approved());
+    let app = |key: String| {
+        let name = match from {
+            // Only the icon beside the clock; Defender itself is a service.
+            From::Everyone if key == "SecurityHealth" => "Windows Security icon",
+            From::MyFolder | From::EveryonesFolder => key.rsplit_once('.').map_or(&*key, |n| n.0),
+            _ => &key,
+        };
+        Startup {
+            from,
+            name: name.to_owned(),
+            on: is_approved(root_of(from), &approved, &key),
+            key,
+        }
+    };
+    keys.into_iter().map(app).collect()
+}
+
+/// The files in a Startup folder of the Start menu.
+fn files_in(base: &str) -> Vec<String> {
+    let Some(base) = std::env::var_os(base) else {
+        return Vec::new();
+    };
+    let folder = std::path::Path::new(&base).join(r"Microsoft\Windows\Start Menu\Programs\Startup");
+    let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let names = files.map(|file| file.file_name().to_string_lossy().into_owned());
+    names
+        .filter(|name| !name.eq_ignore_ascii_case("desktop.ini"))
+        .collect()
+}
+
+fn store_startup() -> Vec<Startup> {
+    let mut found = Vec::new();
+    for family in names_in(reg::HKEY_CURRENT_USER, STORE_APPS, true) {
+        let folder = format!(r"{STORE_APPS}\{family}");
+        let tasks = names_in(reg::HKEY_CURRENT_USER, &folder, true);
+        let mut name = None;
+        for task in tasks {
+            let state = read(&format!(r"{folder}\{task}"), "State").ok().flatten();
+            // 0 and 1 are off, 2 is on. What an organisation decided is not ours.
+            let Some(state @ 0..=2) = state else {
+                continue;
+            };
+            // Windows keeps the folder of an app that is gone.
+            if name.is_none() && !has_app(&family) {
+                break;
+            }
+            let name = name.get_or_insert_with(|| app_name(&family)).clone();
+            found.push(Startup {
+                from: From::Store,
+                key: format!(r"{family}\{task}"),
+                name,
+                on: state == 2,
+            });
+        }
+    }
+    found
+}
+
+/// What a Store app calls itself.
+fn app_name(family: &str) -> String {
+    let name = || {
+        let manager = PackageManager::new()?;
+        let nobody_else = Default::default();
+        let packages =
+            manager.FindPackagesByUserSecurityIdPackageFamilyName(&nobody_else, &family.into())?;
+        packages.First()?.Current()?.DisplayName()
+    };
+    match name() {
+        Ok(name) if !name.is_empty() => name.to_string_lossy(),
+        _ => family.split('_').next().unwrap_or(family).to_owned(),
+    }
+}
+
 /// Twelve bytes; an odd first one is off. Nothing at all is on.
-fn is_approved(name: &str) -> bool {
+fn is_approved(root: reg::HKEY, folder: &str, name: &str) -> bool {
     let (mut bytes, mut size) = ([0_u8; 64], 64_u32);
     let code = unsafe {
         reg::RegGetValueW(
-            reg::HKEY_CURRENT_USER,
-            wide(APPROVED).as_ptr(),
+            root,
+            wide(folder).as_ptr(),
             wide(name).as_ptr(),
             reg::RRF_RT_REG_BINARY,
             null_mut(),
@@ -382,14 +477,44 @@ fn is_approved(name: &str) -> bool {
 }
 
 /// The app stays installed and in the list, as with Task Manager's switch.
-pub fn let_start(name: &str, on: bool) -> Result<(), String> {
+/// `Ok(false)` when the person did not give permission.
+pub fn let_start(window: HWND, app: &Startup, on: bool) -> Result<bool, String> {
+    if let Some(words) = startup::words(app, on) {
+        if !as_administrator(window, &format!("--startup {words}"))? {
+            return Ok(false);
+        }
+    } else if app.from == From::Store {
+        write(
+            &format!(r"{STORE_APPS}\{}", app.key),
+            "State",
+            1 + u32::from(on),
+        )?;
+    } else {
+        approve(app.from, &app.key, on)?;
+    }
+    let now = startup_in(app.from).into_iter().find(|a| a.key == app.key);
+    match now {
+        Some(now) if now.on == on => Ok(true),
+        _ => Err("Windows kept it as it was".into()),
+    }
+}
+
+/// The administrator's part of [`let_start`], for apps that are in the list.
+pub fn apply_startup(from: From, key: &str, on: bool) -> Result<(), String> {
+    if !startup_in(from).iter().any(|app| app.key == key) {
+        return Err("no such app opens at sign-in".into());
+    }
+    approve(from, key, on)
+}
+
+fn approve(from: From, key: &str, on: bool) -> Result<(), String> {
     let mut bytes = [0_u8; 12];
     bytes[0] = if on { 2 } else { 3 };
     let code = unsafe {
         reg::RegSetKeyValueW(
-            reg::HKEY_CURRENT_USER,
-            wide(APPROVED).as_ptr(),
-            wide(name).as_ptr(),
+            root_of(from),
+            wide(&format!(r"{APPROVED}\{}", from.approved())).as_ptr(),
+            wide(key).as_ptr(),
             reg::REG_BINARY,
             bytes.as_ptr().cast(),
             bytes.len() as u32,
@@ -399,6 +524,35 @@ pub fn let_start(name: &str, on: bool) -> Result<(), String> {
         ERROR_SUCCESS => Ok(()),
         code => Err(error(code)),
     }
+}
+
+/// Whether Edge is here, and whether any other browser is.
+pub fn browsers() -> (bool, bool) {
+    const LIST: &str = r"SOFTWARE\Clients\StartMenuInternet";
+    let mut all = names_in(reg::HKEY_LOCAL_MACHINE, LIST, true);
+    all.extend(names_in(reg::HKEY_CURRENT_USER, LIST, true));
+    // Internet Explorer stays in the list of a Windows 11 that cannot open it.
+    all.retain(|name| !name.eq_ignore_ascii_case("IEXPLORE.EXE"));
+    let edge = |name: &String| name.starts_with("Microsoft Edge");
+    (all.iter().any(edge), !all.iter().all(edge))
+}
+
+/// Microsoft's uninstaller obeys only Windows' own list of apps, so this opens
+/// that list. In Europe it has an Uninstall button for Edge.
+pub fn remove_edge() -> Result<(), String> {
+    match browsers() {
+        (false, _) => Ok(()),
+        (true, false) => Err("Edge is the only browser here. Install another one first.".into()),
+        (true, true) => open_address("ms-settings:appsfeatures").map_err(|e| e.to_string()),
+    }
+}
+
+/// Opens a page of Windows Settings, of the Store, or of the web.
+pub fn open_address(address: &str) -> std::io::Result<()> {
+    let opened = std::process::Command::new("explorer.exe")
+        .arg(address)
+        .spawn();
+    opened.map(drop)
 }
 
 fn key_of(root: Root) -> reg::HKEY {
@@ -417,16 +571,12 @@ pub fn senders_on() -> Vec<&'static Sender> {
         .collect()
 }
 
-/// Lets each send (`true`) or stops it. Windows asks first; `Ok(false)` when
-/// the person said no.
-pub fn change_senders(window: HWND, change: &[(&Sender, bool)]) -> Result<bool, String> {
-    let words: Vec<String> = change
-        .iter()
-        .map(|(sender, on)| format!("{}{}", if *on { '+' } else { '-' }, sender.id))
-        .collect();
+/// Runs this program once more with `words`, after Windows has asked. `Ok(false)`
+/// when the person said no.
+fn as_administrator(window: HWND, words: &str) -> Result<bool, String> {
     let program = std::env::current_exe().map_err(|error| error.to_string())?;
     let (verb, program) = (wide("runas"), wide(&program.to_string_lossy()));
-    let words = wide(&format!("--tracking {}", words.join(" ")));
+    let words = wide(words);
     let mut info = shell::SHELLEXECUTEINFOW {
         cbSize: size_of::<shell::SHELLEXECUTEINFOW>() as u32,
         fMask: shell::SEE_MASK_NOCLOSEPROCESS,
@@ -452,6 +602,19 @@ pub fn change_senders(window: HWND, change: &[(&Sender, bool)]) -> Result<bool, 
         if code != 0 {
             return Err("Windows refused the change".into());
         }
+    }
+    Ok(true)
+}
+
+/// Lets each send (`true`) or stops it. Windows asks first; `Ok(false)` when
+/// the person said no.
+pub fn change_senders(window: HWND, change: &[(&Sender, bool)]) -> Result<bool, String> {
+    let words: Vec<String> = change
+        .iter()
+        .map(|(sender, on)| format!("{}{}", if *on { '+' } else { '-' }, sender.id))
+        .collect();
+    if !as_administrator(window, &format!("--tracking {}", words.join(" ")))? {
+        return Ok(false);
     }
     // shortcut: with another person's administrator password, their web results
     // change instead of this person's. Worth a fix once LyfeOS has several users.

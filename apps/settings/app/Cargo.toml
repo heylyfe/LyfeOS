@@ -28,6 +28,7 @@ audio-core = { path = "../../audio" }
 backgrounds = { path = "../../backgrounds" }
 design-tokens = { path = "../../../crates/design-tokens", features = ["win32"] }
 windows = { version = "=0.101.0", features = [
+    "ApplicationModel",
     "Foundation_Collections",
     "Management_Deployment",
 ] }

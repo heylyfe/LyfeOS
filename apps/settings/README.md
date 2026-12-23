@@ -39,11 +39,11 @@ Linux tests use fake and real temporary-file backends. The MSVC command compile-
 
 `app/` builds `settings.exe`. On the left is a list of 14 places. The tab on its side folds it to the icons and back, and Settings remembers which. At the top is one search box over every setting and the Windows settings pages.
 
-- **LyfeOS settings** and **54 Windows settings of your account** change right here. Every change shows an **Undo** at the bottom, and Home lists the latest ones. The rules for the Windows ones are in [the specification](../../docs/settings/SPEC.md#windows-preferences).
+- **LyfeOS settings** and **55 Windows settings of your account** change right here. Every change shows an **Undo** at the bottom, and Home lists the latest ones. The rules for the Windows ones are in [the specification](../../docs/settings/SPEC.md#windows-preferences).
 - **Privacy** has one button that turns off tracking and adverts in Windows. Windows asks for permission once, since usage data is a setting of the whole PC. Each part has its own switch to turn it back on.
-- **Apps** removes extras that came with Windows, such as Copilot and Widgets, and gets them back from the Store. What an app saved on the PC goes with it.
+- **Apps** removes extras that came with Windows, such as Copilot and Widgets, and gets them back from the Store. For Edge it opens the Windows page with the Uninstall button. What an app saved on the PC goes with it.
 - **Wallpaper and look** has the pictures for the desktop and the lock screen ([apps/backgrounds](../backgrounds/README.md)), and light, dark, or dark at sunset.
-- **Apps** switches off what opens at sign-in, the same way as Task Manager does.
+- **Apps** shows everything that opens at sign-in, also from the Store and for everyone on the PC, and switches it off the same way as Task Manager does. One more switch stops Store apps from running in the background.
 - **Everything else** is a button that opens the right page of Windows Settings (the `ms-settings:` addresses Microsoft documents).
 
 | File in `app/src` | What it holds |
@@ -51,6 +51,7 @@ Linux tests use fake and real temporary-file backends. The MSVC command compile-
 | `places.rs` | The places, and which settings are on each |
 | `prefs.rs` | The fixed list of Windows settings |
 | `tracking.rs` | What Windows sends, for the whole PC |
+| `startup.rs` | The places where Windows keeps what opens at sign-in |
 | `extras.rs` | The apps of Windows that can go |
 | `system.rs` | How Windows is read and changed |
 | `names.rs` | The words for each setting |

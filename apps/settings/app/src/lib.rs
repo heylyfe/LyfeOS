@@ -8,6 +8,7 @@ mod names;
 mod pages;
 mod places;
 pub mod prefs;
+pub mod startup;
 pub mod tracking;
 
 pub use companion::{adopt, choices, pet_name};

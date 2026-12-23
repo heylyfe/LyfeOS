@@ -694,7 +694,7 @@ impl State {
             Act::Models(slot) => self.pick_model(index, slot, false),
             Act::AddCli => self.pick_model(index, Slot::Bigger, true),
             Act::Link(address) => {
-                if let Err(error) = open_address(&format!("ms-settings:{address}")) {
+                if let Err(error) = system::open_address(&format!("ms-settings:{address}")) {
                     self.say(
                         format!("Windows Settings did not open: {error}"),
                         Vec::new(),
@@ -724,15 +724,15 @@ impl State {
                 self.change(|store| look(store, number));
                 win32::tell_apps_theme_changed();
             }
-            Act::Startup(name) => {
-                let on = !self.page.parts[index].on;
-                match system::let_start(&name, on) {
-                    Ok(()) if on => self.say(format!("{name} opens when you sign in."), Vec::new()),
-                    Ok(()) => {
-                        self.say(format!("{name} stays closed when you sign in."), Vec::new())
-                    }
-                    Err(error) => self.say(format!("Nothing changed: {error}"), Vec::new()),
-                }
+            Act::Startup(app) => {
+                let (name, on) = (&app.name, !app.on);
+                let words = match system::let_start(self.hwnd, &app, on) {
+                    Ok(true) if on => format!("{name} opens when you sign in."),
+                    Ok(true) => format!("{name} stays closed when you sign in."),
+                    Ok(false) => "Nothing changed, since you said no.".into(),
+                    Err(error) => format!("Nothing changed: {error}"),
+                };
+                self.say(words, Vec::new());
                 self.remake();
             }
             Act::Pet(id) => self.pet(&id),
@@ -773,11 +773,25 @@ impl State {
                 self.say(words, Vec::new());
                 self.remake();
             }
+            Act::RemoveEdge => {
+                let words = match system::remove_edge() {
+                    Ok(()) => {
+                        "Find Microsoft Edge there, press its three dots, then Uninstall.".into()
+                    }
+                    Err(error) => error,
+                };
+                self.say(words, Vec::new());
+            }
+            Act::GetEdge => {
+                if let Err(error) = system::open_address("https://www.microsoft.com/edge") {
+                    self.say(format!("The page did not open: {error}"), Vec::new());
+                }
+            }
             Act::Remove(number) => self.remove_extras(vec![&EXTRAS[number]]),
             Act::RemoveAll => self.remove_extras(system::extras_here()),
             Act::GetBack(number) => {
                 let store = format!("ms-windows-store://pdp/?PFN={}", EXTRAS[number].family);
-                if let Err(error) = open_address(&store) {
+                if let Err(error) = system::open_address(&store) {
                     self.say(format!("The Store did not open: {error}"), Vec::new());
                 }
             }
@@ -1485,14 +1499,6 @@ impl State {
         chevron(&mut paint, center, toward, theme.text_muted);
         paint.present(item.hDC, 0, 0);
     }
-}
-
-/// Opens a page of Windows Settings or of the Store.
-fn open_address(address: &str) -> std::io::Result<()> {
-    let opened = std::process::Command::new("explorer.exe")
-        .arg(address)
-        .spawn();
-    opened.map(drop)
 }
 
 fn done(report: Result<ApplyReport, SettingsError>) -> Result<ApplyReport, String> {

@@ -115,7 +115,7 @@ A backend error or read-back failure is surfaced as an error. Backend implementa
 
 ### Windows preferences
 
-`apps/settings/app/src/prefs.rs` holds one fixed list of 54 settings of the signed-in user, the same ones that Windows' own Settings changes. The rules for that list:
+`apps/settings/app/src/prefs.rs` holds one fixed list of 55 settings of the signed-in user, the same ones that Windows' own Settings changes. The rules for that list:
 
 - Only `HKEY_CURRENT_USER`, or a documented call such as `SystemParametersInfoW`. Never a machine-wide key, a policy key, a service or a driver.
 - Each has a schema with every value it may take, is read back after a change, and can be undone. A change that Windows does not keep is reported as such.
@@ -143,7 +143,16 @@ Where Microsoft documents the names, they were checked against its [Windows 11 s
 
 - For this user only, with Windows' own `PackageManager`, as its Settings app does. The person is told first that what an app saved on the PC goes with it.
 - **Get it** opens the app's page in the Store.
-- Never on the list: Store, App Installer, Xbox and Gaming Services, Edge, WebView2, OneDrive, Sticky Notes.
+- Never on the list: Store, App Installer, Xbox and Gaming Services, WebView2, OneDrive, Sticky Notes.
+- **Edge** (Marie asked on 2026-12-23): LyfeOS opens Windows' list of installed apps, where the person presses Uninstall. Microsoft offers that button [in the European Economic Area](https://blogs.windows.com/windows-insider/2025/06/02/updates-to-windows-for-the-digital-markets-act/). Its uninstaller [refuses every other caller](https://learn.microsoft.com/en-us/answers/questions/2136213/edge-uninstallation-fails-through-command-line-but). WinUtil, Win11Debloat and ReviOS get past that with a fake file or a disguised program; LyfeOS does not. It refuses while Edge is the only browser. WebView2, which other apps need, stays.
+
+### What opens at sign-in
+
+`apps/settings/app/src/startup.rs` names the six places: this user's and everyone's `Run` keys (also the 32-bit one), both Startup folders, and Store apps. Switching one off writes what Task Manager writes (`StartupApproved`, or `State` of a Store app's task) and nothing is removed. Microsoft does not document those values, so each is read back.
+
+- Those for everyone need the Windows permission prompt. The second copy of Settings takes one place and one name, and only if that name is in the list there.
+- Scheduled tasks and services that start with Windows are not shown.
+- `windows.apps.background` (Store apps in the background) is one switch for all of them. Windows 11 has no such switch in its own Settings, only one for each app, so it needs a check on a real PC.
 
 Ideas compared, no code copied (read 2026-12-23): [Atlas](https://github.com/Atlas-OS/Atlas) (b0b090c, GPL-3.0), [ReviOS playbook](https://github.com/meetrevision/playbook) (c9cdbd1, CC BY-SA 4.0), [WinUtil](https://github.com/ChrisTitusTech/winutil) (aae4578, MIT), [Win11Debloat](https://github.com/Raphire/Win11Debloat) (c257c53, MIT), [tiny11builder](https://github.com/ntdevlabs/tiny11builder) (no licence file).
 

@@ -13,7 +13,9 @@ settings                      open the window
 settings --flower             play the startup flower, then choose a wallpaper
 settings --at-next-sign-in    play it once, the next time you sign in
 settings --no-tracking        turn tracking and adverts in Windows off
-settings --no-extras          remove Copilot, Widgets and other extras of Windows";
+settings --no-extras          remove Copilot, Widgets and other extras of Windows
+settings --no-edge            open the list where Edge can be uninstalled
+settings --quiet-apps         stop Store apps from running in the background";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -44,7 +46,13 @@ fn run(args: &[&str]) -> Result<(), String> {
         ["--at-next-sign-in"] => flower::at_next_sign_in(),
         ["--no-tracking"] => no_tracking(),
         ["--no-extras"] => system::remove_apps(&system::extras_here()),
-        // Settings starts itself like this, as an administrator.
+        ["--no-edge"] => system::remove_edge(),
+        ["--quiet-apps"] => quiet_apps(),
+        // Settings starts itself like these two, as an administrator.
+        ["--startup", place, name] => {
+            let (from, name, on) = settings_app::startup::parse(place, name)?;
+            system::apply_startup(from, &name, on)
+        }
         ["--tracking", words @ ..] => system::apply_senders(&settings_app::tracking::parse(words)?),
         _ => Err(HELP.into()),
     }
@@ -53,8 +61,7 @@ fn run(args: &[&str]) -> Result<(), String> {
 /// For Setup: the same as the button on the Privacy page.
 #[cfg(windows)]
 fn no_tracking() -> Result<(), String> {
-    let config = settings::PerUserConfigBackend::default_path().map_err(|e| e.to_string())?;
-    let mut store = settings_app::open_store(&config, Box::new(system::ThisPc))?;
+    let mut store = store()?;
     settings_app::tracking::all_off(&mut store)?;
     let change: Vec<_> = system::senders_on()
         .into_iter()
@@ -65,4 +72,21 @@ fn no_tracking() -> Result<(), String> {
     } else {
         Err("Windows was not given permission".into())
     }
+}
+
+/// For Setup: the same as the switch on the Apps page.
+#[cfg(windows)]
+fn quiet_apps() -> Result<(), String> {
+    let done = store()?.set("windows.apps.background", false.into(), Default::default());
+    if done.map_err(|error| error.to_string())?.is_success() {
+        Ok(())
+    } else {
+        Err("Windows kept it as it was".into())
+    }
+}
+
+#[cfg(windows)]
+fn store() -> Result<settings_app::Store, String> {
+    let config = settings::PerUserConfigBackend::default_path().map_err(|e| e.to_string())?;
+    settings_app::open_store(&config, Box::new(system::ThisPc))
 }

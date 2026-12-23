@@ -3,7 +3,7 @@
 
 use super::paint::{rect, Font, Ink};
 use super::{wheel_to_page, Fonts, Pictures, View};
-use crate::system::{self, Startup};
+use crate::system;
 use design_tokens::pets::{self, Pet};
 use design_tokens::ui::win32::canvas::{self, Canvas, Look};
 use design_tokens::ui::win32::{self, wide};
@@ -15,6 +15,7 @@ use settings::{
 use settings_app::extras::EXTRAS;
 use settings_app::models::{has_address, picked, Lists, Pick, Slot};
 use settings_app::prefs::PREFS;
+use settings_app::startup::{From, Startup};
 use settings_app::tracking::{is_tracking, SENDERS};
 use settings_app::{
     choice_name, describe, place_of, search, show, spots, Block, Card, Found, Row, Store, Unit,
@@ -55,11 +56,13 @@ pub enum Act {
     Lock,
     PutBack,
     Tile(usize),
-    Startup(String),
+    Startup(Startup),
     Pet(String),
     NoTracking,
     /// One of `tracking::SENDERS`.
     Sender(usize),
+    RemoveEdge,
+    GetEdge,
     /// One of `extras::EXTRAS`: remove it, or its page in the Store.
     Remove(usize),
     /// All that are not optional.
@@ -922,9 +925,15 @@ impl Builder<'_> {
             let hint = "Apps that ask to open by themselves show up here";
             self.row("Nothing opens by itself", hint, false, vec![]);
         }
-        for (index, Startup { name, on }) in apps.into_iter().enumerate() {
-            let end = self.switch(Act::Startup(name.clone()), on);
-            self.row(&name, "", index > 0, vec![end]);
+        for (index, app) in apps.into_iter().enumerate() {
+            let hint = match app.from {
+                From::Mine | From::MyFolder => "",
+                From::Store => "From the Store",
+                _ => "For everyone on this PC. Windows asks for permission",
+            };
+            let (name, on) = (app.name.clone(), app.on);
+            let end = self.switch(Act::Startup(app), on);
+            self.row(&name, hint, index > 0, vec![end]);
         }
     }
 
@@ -1002,14 +1011,22 @@ impl Builder<'_> {
             let hint = "Outlook and Weather stay unless you remove them below";
             self.row(&name, hint, false, vec![remove]);
         }
-        for (row, (index, extra, here)) in all.into_iter().enumerate() {
+        let (edge, _) = system::browsers();
+        let (end, hint) = if edge {
+            let hint = "Opens Windows' list of apps, where you can uninstall it";
+            (self.words(Act::RemoveEdge, "Remove"), hint)
+        } else {
+            (self.words(Act::GetEdge, "Get it"), "Not on this PC")
+        };
+        self.row("Microsoft Edge", hint, going > 1, vec![end]);
+        for (index, extra, here) in all {
             let (end, hint) = if here {
                 (self.words(Act::Remove(index), "Remove"), extra.hint)
             } else {
                 let back = self.words(Act::GetBack(index), "Get it");
                 (back, "Not on this PC")
             };
-            self.row(extra.name, hint, row > 0 || going > 1, vec![end]);
+            self.row(extra.name, hint, true, vec![end]);
         }
     }
 
