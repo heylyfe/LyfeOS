@@ -201,7 +201,22 @@ fn calculator_answers_inline_and_precedes_normal_results() {
     assert_eq!(answer.title, "= 4");
     assert_eq!(answer.kind, ItemKind::Calculator);
     assert_eq!(answer.target, LaunchTarget::Inline);
-    assert_eq!(launcher.activate(&answer, now()).unwrap(), Activation::None);
+    // Enter on an answer copies it.
+    assert_eq!(
+        launcher.activate(&answer, now()).unwrap(),
+        Activation::Copy("4".into())
+    );
+    assert_eq!(launcher.query("3,5+2").remove(0).title, "= 5.5");
+    // A thousand to some and one to others: no answer beats a wrong one.
+    assert!(launcher
+        .query("1,000*2")
+        .iter()
+        .all(|item| item.kind != ItemKind::Calculator));
+    assert_eq!(launcher.query("max(1,5)").remove(0).title, "= 5");
+    // A note is first, but a file with that name stays in reach.
+    let note = launcher.query("note de frais");
+    assert_eq!(note[0].kind, ItemKind::Note);
+    assert_eq!(note[1].title, "ordinary result");
     assert_eq!(launcher.query("2^3").remove(0).title, "= 8");
     assert_eq!(launcher.query("sqrt(9)").remove(0).title, "= 3");
     assert_eq!(launcher.query("5 km in m").remove(0).title, "= 5000 m");

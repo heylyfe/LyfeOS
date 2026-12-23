@@ -9,7 +9,7 @@ The privacy and pin models are specified in [docs/clipboard/DESIGN.md](../../doc
 ## Privacy and capture defaults
 
 - Popup hotkey: **Ctrl+Alt+V**. The prototype hotkey is fixed in code.
-- The host window starts hidden. It does not read the clipboard while hidden.
+- `popup`, or the Start menu shortcut, opens the popup at once. Closing it hides it, and the hotkey brings it back. It does not read the clipboard while hidden.
 - Opening the popup starts the clipboard listener and captures the current item once. Changes are captured only while the popup remains visible.
 - Escape, Hide, or the window close button stops the listener and hidden rendering. Exit terminates the hotkey host.
 - There is no autostart, tray capture, startup registration, or resident history service.
@@ -29,14 +29,14 @@ History and pins use separate files, so history clearing and retention cannot de
 
 | Content / store | Default limit |
 |---|---|
-| History | 100 entries, 30 days, 16 MiB total decoded content |
+| History | 100 entries, 30 days, 32 MiB in total |
 | Text | 64 KiB UTF-8 |
 | Rich text | 1 MiB RTF plus 64 KiB plain-text fallback |
-| Image | RGBA, 4,096 per axis, 1,048,576 pixels, 4 MiB decoded |
+| Image | Kept as PNG, 8 MiB each (a setting); 8,192 per axis, 16,777,216 pixels |
 | File list | 1–1,024 absolute local paths, 64 KiB total |
 | Pins | 500 pins, 50 user categories, 32 MiB total; new items are rejected at the limit, never auto-evicted |
 
-History deduplicates exact content and evicts oldest entries first. Age/count/total-byte retention is applied on capture and whenever the CLI or popup loads history. File lists store path metadata only: the app never opens the files and rejects relative, UNC, device, and URL paths.
+History keeps exact duplicates once, as the newest item, and evicts oldest entries first. Age/count/total-byte retention is applied on capture and whenever the CLI or popup loads history. File lists store path metadata only: the app never opens the files and rejects relative, UNC, device, and URL paths.
 
 Encryption is optional and off by default. History and pins use independent salts/nonces and different authentication labels. Passphrases contain 12–1024 characters, are prompted interactively, and are not stored. History decryption also accepts the earlier draft's legacy encryption label.
 
@@ -47,7 +47,7 @@ Run `clipboard popup` on Windows. The popup contains searchable **Pinned** and *
 - The theme defaults to **System**, with light as the fallback when the OS preference is unavailable. System/Light/Dark/High contrast can be selected manually for the current session; the override is not persisted.
 - Colors, spacing, radii, and font sizes come from [`design_tokens::EMBEDDED_JSON`](../../crates/design-tokens/src/lib.rs) through the shared `design-tokens` path dependency. The old duplicate JSON snapshot and its provenance file are removed. The JSON is embedded at compile time and never downloaded. It names font stacks but supplies no font files, so egui's proportional and monospace families are used at the exact token sizes.
 - Windows animation settings are polled while the app runs. If either animation flag is disabled, egui animation and scroll durations are zero and loading spinners are disabled.
-- The initial 700×460 logical-pixel window and 480×320 minimum are fitted to 90% of primary work-area width and 85% of height using egui's creation-time scale. Native DPI scaling is retained without a second font multiplier; tests cover 100%, 150%, and 200%.
+- The initial 700×640 logical-pixel window and 480×320 minimum are fitted to 90% of primary work-area width and 85% of height using egui's creation-time scale. Native DPI scaling is retained without a second font multiplier; tests cover 100%, 150%, and 200%.
 - Focus rings are 2 logical pixels, or 3 in high contrast. Active and selected controls use raised surfaces so the ring remains visible; Linux tests check the actual egui colors and WCAG ratios for text, selection, and focus pairs.
 - Type in the search field to filter. All whitespace-separated terms must match, case-insensitively.
 - Pin search covers label, category, and textual content. Image search uses label and category.
@@ -55,7 +55,7 @@ Run `clipboard popup` on Windows. The popup contains searchable **Pinned** and *
 - **Paste as plain text** drops fonts, colours and links for every paste while it is ticked; Shift+Enter does it once. Files become their paths. Images stay images.
 - **Paste in order**: tick **Collect what I copy** and copy several things, or press **Queue** on rows. Then click where the text should go and press **Ctrl+Alt+B** once per item. The popup can be hidden meanwhile. The hotkey is taken only while something is queued, and the queue lives in memory only. Content that history refuses, such as passwords, is not collected.
 - **Change text** makes a changed copy of the chosen text, or of the text on the clipboard when nothing is chosen: links without tracking parts, one line, tidy spaces, upper or lower case, sorted lines, no repeated lines, or tidy JSON. The changed text becomes the current clipboard and a new history entry; the original stays. The idea comes from Boop (MIT); no code from it is used.
-- **Paste** itself puts the item on the clipboard; press Ctrl+V where it should go. Only Ctrl+Alt+B presses Ctrl+V for you, which Windows ignores for apps that run as administrator.
+- **Paste** (also Enter and 1–9) hides the popup and presses Ctrl+V in the window you used before. Windows ignores that for apps that run as administrator; the item is on the clipboard either way, so press Ctrl+V there.
 - Press Tab to move focus from search to the results. With results focused, **1–9** immediately pastes the first nine visible pins. Search retains normal numeric input while focused.
 - **Pin current** assesses the current clipboard directly, including sensitive-content warnings that automatic history capture would block.
 - Editing rich text and saving changed text replaces it with plain text. Images and file lists retain their original content when only metadata is edited.
@@ -136,7 +136,7 @@ Writes use same-directory temporary files, `sync_all`, and atomic replacement. U
 - Sensitive detection is best-effort and can have false positives or false negatives. RTF scanning covers plain fallback and raw RTF, not every possible encoding.
 - Images are not OCR-scanned; the pin dialog warns about visible text in images.
 - Per-app identity can be unavailable for protected processes. The owner opt-out format and content heuristics still apply.
-- Windows reads HDROP, RTF, PNG, packed 24/32-bit BI_RGB DIB, and Unicode text. Bitmap-only `CF_BITMAP` without DIB/PNG is rejected. Image paste writes packed 32-bit DIB. Physical interoperability testing is still required.
+- Windows reads HDROP, RTF, PNG, packed 24/32-bit DIB (BI_RGB, or BI_BITFIELDS with the usual masks), and Unicode text. Bitmap-only `CF_BITMAP` without DIB/PNG is rejected. Image paste writes packed 32-bit DIB. Physical interoperability testing is still required.
 - Clearing and zeroization do not guarantee erasure from SSDs, memory, swap, crash dumps, backups, the system clipboard, or other processes. Power loss can leave a temporary file.
 - The popup and listener are compile-checked, not run on physical Windows hardware in this environment. Hotkey conflicts, accessibility, DPI, hidden-read behavior, and format interoperability remain validation items.
 

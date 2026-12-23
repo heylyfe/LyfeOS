@@ -1,10 +1,13 @@
+mod common;
+
+use common::abs;
 use notepad::clipboard::{ClipboardImage, ImageError};
 use notepad::editor::{App, Config};
 use notepad::fake::FakeFs;
 use notepad::fs::{FsBackend, RealFs};
 use notepad::vault::inbox::attach_screenshot;
 use notepad::vault::VaultError;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 fn image() -> ClipboardImage {
@@ -57,9 +60,9 @@ fn invalid_images_are_rejected() {
 #[test]
 fn paste_inserts_markdown_and_never_overwrites_an_attachment() {
     let fs = Arc::new(FakeFs::new());
-    let root = Path::new("/vault");
+    let root = &abs("/vault");
     fs.put_file_direct(&root.join("Note.md"), b"hello");
-    let mut app = App::new(fs.clone(), Config::for_data_dir(PathBuf::from("/data")));
+    let mut app = App::new(fs.clone(), Config::for_data_dir(abs("/data")));
     app.open_vault(root).expect("open vault");
     let id = app.open_file(&root.join("Note.md")).expect("open note");
     app.set_caret(id, 5).expect("caret");
@@ -87,9 +90,9 @@ fn paste_inserts_markdown_and_never_overwrites_an_attachment() {
 #[test]
 fn paste_from_inbox_uses_a_relative_attachment_link() {
     let fs = Arc::new(FakeFs::new());
-    let root = Path::new("/vault");
+    let root = &abs("/vault");
     fs.put_file_direct(&root.join("Inbox/Note.md"), b"note");
-    let mut app = App::new(fs.clone(), Config::for_data_dir(PathBuf::from("/data")));
+    let mut app = App::new(fs.clone(), Config::for_data_dir(abs("/data")));
     app.open_vault(root).unwrap();
     let id = app.open_file(&root.join("Inbox/Note.md")).unwrap();
     app.set_caret(id, 4).unwrap();
@@ -105,20 +108,20 @@ fn paste_from_inbox_uses_a_relative_attachment_link() {
 #[test]
 fn paste_rejects_files_outside_the_open_vault() {
     let fs = Arc::new(FakeFs::new());
-    fs.put_file_direct(Path::new("/vault/Note.md"), b"note");
-    fs.put_file_direct(Path::new("/outside.txt"), b"outside");
-    let mut app = App::new(fs.clone(), Config::for_data_dir(PathBuf::from("/data")));
-    app.open_vault(Path::new("/vault")).unwrap();
-    app.open_file(Path::new("/outside.txt")).unwrap();
+    fs.put_file_direct(abs("/vault/Note.md").as_path(), b"note");
+    fs.put_file_direct(abs("/outside.txt").as_path(), b"outside");
+    let mut app = App::new(fs.clone(), Config::for_data_dir(abs("/data")));
+    app.open_vault(abs("/vault").as_path()).unwrap();
+    app.open_file(abs("/outside.txt").as_path()).unwrap();
     let error = app.paste_image(&image()).unwrap_err().to_string();
     assert!(error.contains("outside the open vault"), "{error}");
-    assert!(!fs.exists(Path::new("/vault/Attachments/clipboard.bmp")));
+    assert!(!fs.exists(abs("/vault/Attachments/clipboard.bmp").as_path()));
 }
 
 #[test]
 fn screenshot_attachments_are_validated_and_never_overwritten() {
     let fs = Arc::new(FakeFs::new());
-    let root = Path::new("/vault");
+    let root = &abs("/vault");
     let mut png = vec![0; 24];
     png[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
     png[12..16].copy_from_slice(b"IHDR");

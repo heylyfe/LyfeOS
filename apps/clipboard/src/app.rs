@@ -11,11 +11,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use zeroize::Zeroizing;
 
 use crate::content::ClipboardContent;
-use crate::history::{CaptureOutcome, History, HistoryConfig};
+use crate::history::{CaptureOutcome, ExclusionReason, History, HistoryConfig};
 use crate::pins::{PinDraft, PinError, PinStore, GENERAL_CATEGORY_ID};
 use crate::platform::{
-    platform_clipboard, platform_listener, press_paste, system_reduced_motion, system_work_area,
-    wake_popup, ClipboardBackend, ClipboardError, ClipboardListener,
+    platform_clipboard, platform_listener, press_paste, press_paste_after_hiding,
+    system_reduced_motion, system_work_area, wake_popup, ClipboardBackend, ClipboardError,
+    ClipboardListener,
 };
 use crate::queue::PasteQueue;
 use crate::storage::{PinStorage, Storage, StorageError};
@@ -50,8 +51,8 @@ impl PopupStores {
     }
 }
 
-/// Without `show`, wait hidden for Ctrl+Alt+V. With `show`, or when Helper owns
-/// that hotkey, open at once and exit when the popup closes.
+/// Opens the popup. Without `show` it also takes Ctrl+Alt+V and stays, hidden,
+/// when closed. With `show`, or when Helper owns the hotkey, it exits when closed.
 pub fn run_popup(stores: PopupStores, show: bool) -> Result<(), Box<dyn Error>> {
     let manager = if show {
         None
@@ -64,7 +65,6 @@ pub fn run_popup(stores: PopupStores, show: bool) -> Result<(), Box<dyn Error>> 
             Err(error) => return Err(error.into()),
         }
     };
-    let show = manager.is_none();
     let options = NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_icon(eframe::egui::IconData {
@@ -72,9 +72,8 @@ pub fn run_popup(stores: PopupStores, show: bool) -> Result<(), Box<dyn Error>> 
                 width: 64,
                 height: 64,
             })
-            .with_inner_size([700.0, 460.0])
+            .with_inner_size([700.0, 640.0])
             .with_min_inner_size([480.0, 320.0])
-            .with_visible(show)
             .with_always_on_top(),
         ..NativeOptions::default()
     };
@@ -86,7 +85,7 @@ pub fn run_popup(stores: PopupStores, show: bool) -> Result<(), Box<dyn Error>> 
                 .unwrap_or(DisplayMetrics { scale: 1.0 });
             let work_area =
                 system_work_area().unwrap_or((1920.0 * display.scale, 1080.0 * display.scale));
-            let initial_size = display.fit_size((700.0, 460.0), (480.0, 320.0), work_area);
+            let initial_size = display.fit_size((700.0, 640.0), (480.0, 320.0), work_area);
             let minimum_size = display.fit_size((480.0, 320.0), (1.0, 1.0), work_area);
             creation
                 .egui_ctx
@@ -100,7 +99,9 @@ pub fn run_popup(stores: PopupStores, show: bool) -> Result<(), Box<dyn Error>> 
                     minimum_size.0,
                     minimum_size.1,
                 )));
-            let hotkey_pressed = Arc::new(AtomicBool::new(show));
+            // Opens at once: eframe shows its window after the first frame whatever
+            // is asked, and a hidden popup would be an empty window.
+            let hotkey_pressed = Arc::new(AtomicBool::new(true));
             let flag = Arc::clone(&hotkey_pressed);
             let context = creation.egui_ctx.clone();
             let next_pressed = Arc::new(AtomicBool::new(false));
@@ -207,7 +208,15 @@ struct PopupApp {
     visible: bool,
     exiting: bool,
     query: String,
+    /// Put the caret in the search box on the next frame.
+    focus_search: bool,
     search_focused: bool,
+    /// A name of a category is being typed.
+    naming: bool,
+    /// Finishes a paste after the popup is gone.
+    pasting: Option<std::thread::JoinHandle<()>>,
+    /// The pin whose Delete was pressed once.
+    confirm_delete: Option<u64>,
     selected: Option<Selection>,
     pin_results: Vec<u64>,
     history_results: Vec<u64>,
@@ -242,7 +251,11 @@ impl PopupApp {
             visible: false,
             exiting: false,
             query: String::new(),
+            focus_search: true,
             search_focused: true,
+            naming: false,
+            pasting: None,
+            confirm_delete: None,
             selected: None,
             pin_results: Vec::new(),
             history_results: Vec::new(),
@@ -287,14 +300,16 @@ impl PopupApp {
         context.send_viewport_cmd(ViewportCommand::Visible(visible));
         self.editing = None;
         self.confirm_clear = false;
+        self.confirm_delete = None;
         if visible {
-            self.search_focused = true;
+            self.focus_search = true;
+            self.selected = None;
             context.send_viewport_cmd(ViewportCommand::Focus);
             let mut listener = platform_listener();
             match listener.start() {
                 Ok(()) => {
                     self.listener = Some(listener);
-                    self.status = Some("Listening while this popup is open".to_string());
+                    self.status = Some("Copies are kept while this window is open".to_string());
                 }
                 Err(error) => self.status = Some(error.to_string()),
             }
@@ -387,13 +402,13 @@ impl PopupApp {
                         if let Err(error) = self.stores.save_history() {
                             self.status = Some(error.to_string());
                         } else {
-                            self.status = Some(match outcome {
-                                CaptureOutcome::Captured(_) => "Saved in history".to_string(),
-                                CaptureOutcome::Duplicate(_) => "Already in history".to_string(),
-                                CaptureOutcome::Excluded(reason) => {
-                                    format!("On the clipboard, but not kept in history: {reason}")
-                                }
-                            });
+                            self.status = match outcome {
+                                CaptureOutcome::Excluded(ExclusionReason::Empty) => None,
+                                CaptureOutcome::Excluded(reason) => Some(format!(
+                                    "On the clipboard, but not kept in history: {reason}"
+                                )),
+                                _ => Some("Copies are kept while this window is open".into()),
+                            };
                         }
                     }
                     Err(error) => self.status = Some(error.to_string()),
@@ -407,33 +422,33 @@ impl PopupApp {
         }
     }
 
-    fn paste_pin(&mut self, id: u64) {
+    fn paste_pin(&mut self, context: &Context, id: u64) {
         let content = self.stores.pins.pin(id).map(|pin| pin.content.clone());
         if let Some(content) = content {
-            self.paste(content);
+            self.paste_as(context, content, self.plain);
         }
     }
 
-    fn paste_history(&mut self, id: u64) {
+    fn paste_history(&mut self, context: &Context, id: u64) {
         let content = self
             .stores
             .history
             .entry(id)
             .map(|entry| entry.content.clone());
         if let Some(content) = content {
-            self.paste(content);
+            self.paste_as(context, content, self.plain);
         }
     }
 
-    fn paste(&mut self, content: ClipboardContent) {
-        self.paste_as(content, self.plain);
-    }
-
-    fn paste_as(&mut self, content: ClipboardContent, plain: bool) {
+    /// Puts it on the clipboard, gets out of the way and presses Ctrl+V in the
+    /// window that was used before.
+    fn paste_as(&mut self, context: &Context, content: ClipboardContent, plain: bool) {
         let content = if plain { content.plain() } else { content };
-        let kind = content.kind();
         match self.backend.write(&content) {
-            Ok(()) => self.status = Some(format!("Copied {kind}. Press Ctrl+V where it should go")),
+            Ok(()) => {
+                self.pasting = Some(press_paste_after_hiding());
+                self.set_visible(context, false);
+            }
             Err(error) => self.status = Some(error.to_string()),
         }
     }
@@ -479,10 +494,10 @@ impl PopupApp {
         }
     }
 
-    fn paste_selection(&mut self) {
+    fn paste_selection(&mut self, context: &Context) {
         match self.selected {
-            Some(Selection::Pin(id)) => self.paste_pin(id),
-            Some(Selection::History(id)) => self.paste_history(id),
+            Some(Selection::Pin(id)) => self.paste_pin(context, id),
+            Some(Selection::History(id)) => self.paste_history(context, id),
             None => {}
         }
     }
@@ -566,17 +581,20 @@ impl PopupApp {
         if down {
             self.move_selection(1);
         }
+        if self.naming {
+            return;
+        }
         if enter && shift {
             if let Some(content) = self.selected.and_then(|selected| self.content(selected)) {
-                self.paste_as(content, true);
+                self.paste_as(context, content, true);
             }
         } else if enter {
-            self.paste_selection();
+            self.paste_selection(context);
         }
         if unmodified && !self.search_focused {
             if let Some(index) = number {
                 if let Some(id) = self.pin_results.get(index).copied() {
-                    self.paste_pin(id);
+                    self.paste_pin(context, id);
                 }
             }
         }
@@ -757,8 +775,8 @@ impl PopupApp {
 
     fn handle_action(&mut self, context: &Context, action: UiAction) {
         match action {
-            UiAction::PastePin(id) => self.paste_pin(id),
-            UiAction::PasteHistory(id) => self.paste_history(id),
+            UiAction::PastePin(id) => self.paste_pin(context, id),
+            UiAction::PasteHistory(id) => self.paste_history(context, id),
             UiAction::Queue(selection) => {
                 if let Some(content) = self.content(selection) {
                     self.queue.add(content);
@@ -1007,15 +1025,27 @@ impl App for PopupApp {
                     .hint_text("Search pins and history")
                     .desired_width(f32::INFINITY),
             );
+            if std::mem::take(&mut self.focus_search) {
+                search.request_focus();
+            }
             self.search_focused = search.has_focus();
             if search.changed() {
                 self.selected = None;
             }
             ui.label("Tab to results, then press 1–9 to paste a visible pin. Enter pastes the selection, Shift+Enter as plain text.");
             ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut self.plain, "Paste as plain text");
-                ui.checkbox(&mut self.queue.collecting, "Collect what I copy")
-                    .on_hover_text("Keep this window open and copy several things. Then paste them in order.");
+                ui.scope(|ui| {
+                    // The kit's faint edge and round corners make an empty box
+                    // look like nothing at all.
+                    let widgets = &mut ui.visuals_mut().widgets;
+                    for state in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.active] {
+                        state.corner_radius = 3.into();
+                    }
+                    widgets.inactive.bg_stroke = widgets.inactive.fg_stroke;
+                    ui.checkbox(&mut self.plain, "Paste as plain text");
+                    ui.checkbox(&mut self.queue.collecting, "Collect what I copy")
+                        .on_hover_text("Keep this window open and copy several things. Then paste them in order.");
+                });
                 ui.menu_button("Change text", |ui| {
                     for change in Change::ALL {
                         if ui.button(change.label()).clicked() {
@@ -1041,14 +1071,18 @@ impl App for PopupApp {
                 ui.label(status);
             }
             ui.separator();
+            // Out of the way: sorting pins is rare, and this took half the window.
+            self.naming = false;
+            ui.collapsing("Categories", |ui| {
             ui.horizontal(|ui| {
                 ui.label("New category");
-                ui.text_edit_singleline(&mut self.new_category);
+                let name = ui.text_edit_singleline(&mut self.new_category);
+                self.naming |= name.has_focus();
                 if ui.button("Add").clicked() {
                     actions.push(UiAction::AddCategory(self.new_category.clone()));
                 }
             });
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let selected = categories
                     .iter()
                     .find(|category| category.id == self.managed_category)
@@ -1069,7 +1103,8 @@ impl App for PopupApp {
                             }
                         }
                     });
-                ui.text_edit_singleline(&mut self.category_name_edit);
+                let name = ui.text_edit_singleline(&mut self.category_name_edit);
+                self.naming |= name.has_focus();
                 if ui.button("Rename").clicked() {
                     actions.push(UiAction::RenameCategory(
                         self.managed_category,
@@ -1086,8 +1121,11 @@ impl App for PopupApp {
                     actions.push(UiAction::DeleteCategory(self.managed_category));
                 }
             });
+            });
             ui.separator();
-            ScrollArea::vertical().show(ui, |ui| {
+            // Room for Clear history, which a long list would push out of the window.
+            let list_height = (ui.available_height() - 64.0).max(80.0);
+            ScrollArea::vertical().max_height(list_height).show(ui, |ui| {
                 ui.heading("Pinned");
                 for (index, row) in pin_rows.iter().enumerate() {
                     ui.horizontal(|ui| {
@@ -1119,8 +1157,16 @@ impl App for PopupApp {
                         if ui.button("↓").clicked() {
                             actions.push(UiAction::MovePin(row.id, 1));
                         }
-                        if ui.button("Delete").clicked() {
-                            actions.push(UiAction::DeletePin(row.id));
+                        if self.confirm_delete == Some(row.id) {
+                            if ui.button("Delete for good").clicked() {
+                                actions.push(UiAction::DeletePin(row.id));
+                                self.confirm_delete = None;
+                            }
+                            if ui.button("Keep").clicked() {
+                                self.confirm_delete = None;
+                            }
+                        } else if ui.button("Delete").clicked() {
+                            self.confirm_delete = Some(row.id);
                         }
                     });
                     ui.separator();
@@ -1153,13 +1199,15 @@ impl App for PopupApp {
             });
             ui.separator();
             if self.confirm_clear {
-                ui.label("Clear all history? Pins and categories will be preserved.");
-                if ui.button("Confirm clear history").clicked() {
-                    actions.push(UiAction::ClearHistory);
-                }
-                if ui.button("Cancel").clicked() {
-                    self.confirm_clear = false;
-                }
+                ui.horizontal(|ui| {
+                    ui.label("Clear all history? Pins stay.");
+                    if ui.button("Clear for good").clicked() {
+                        actions.push(UiAction::ClearHistory);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.confirm_clear = false;
+                    }
+                });
             } else if ui.button("Clear history").clicked() {
                 self.confirm_clear = true;
             }
@@ -1173,6 +1221,9 @@ impl App for PopupApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if let Some(mut listener) = self.listener.take() {
             let _ = listener.stop();
+        }
+        if let Some(pasting) = self.pasting.take() {
+            let _ = pasting.join();
         }
     }
 }

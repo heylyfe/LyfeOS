@@ -12,6 +12,7 @@ the [owner PC steps](../../docs/OWNER-PC-CLIPBOARD-ARCHIVE.md) for manual
 Windows validation.
 
 Supported formats: **zip** (stored and deflate entries), **tar**, **tar.gz**,
+**gz** (one file),
 **7z** (LZMA/LZMA2 and copy codecs). Format is detected from magic bytes, not
 the file extension. Password-protected zip (AES and the old cipher) and 7z
 open with their password. New archives are always plain zip.
@@ -22,7 +23,8 @@ open with their password. New archives are always plain zip.
 archive on it (or **Open archive**) to see what is inside, type the password if
 it asks for one, then **Extract to**. Drop files and folders (or **Add files**,
 **Add folder**), then **Save zip**. Work runs in the background; **Stop**
-cancels it. Ran under Wine only.
+cancels it. When more than one file is already there, it offers to do the same
+for all of them. Ran under Wine only.
 
 ## Daily-use CLI
 

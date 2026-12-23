@@ -1,8 +1,10 @@
+mod common;
+
+use common::abs;
 use notepad::editor::{App, Config};
 use notepad::fake::FakeFs;
 use notepad::vault::graph_view::{layout_graph, DEFAULT_NODE_RADIUS};
 use notepad::vault::{Graph, GraphLink, GraphNode};
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 fn graph(count: usize) -> Graph {
@@ -103,11 +105,11 @@ fn edges_use_the_existing_graph_model_without_duplicate_layout_state() {
 #[test]
 fn hit_tested_note_opens_through_the_app_and_paths_stay_in_the_vault() {
     let fs = Arc::new(FakeFs::new());
-    let root = Path::new("/vault");
+    let root = &abs("/vault");
     fs.put_file_direct(&root.join("A.md"), b"# A\n\n[[B]]");
     fs.put_file_direct(&root.join("B.md"), b"# B");
-    fs.put_file_direct(Path::new("/outside.md"), b"outside");
-    let mut app = App::new(fs, Config::for_data_dir(PathBuf::from("/data")));
+    fs.put_file_direct(abs("/outside.md").as_path(), b"outside");
+    let mut app = App::new(fs, Config::for_data_dir(abs("/data")));
     app.open_vault(root).unwrap();
     let graph = app.vault.as_ref().unwrap().graph();
     let layout = layout_graph(&graph, 800.0, 600.0);
@@ -122,7 +124,7 @@ fn hit_tested_note_opens_through_the_app_and_paths_stay_in_the_vault() {
     let id = app.open_vault_note(&rel_path).unwrap();
     assert_eq!(
         app.tab(id).unwrap().path.as_deref(),
-        Some(Path::new("/vault/B.md"))
+        Some(abs("/vault/B.md").as_path())
     );
     assert!(app.open_vault_note("../outside.md").is_err());
 }

@@ -739,7 +739,7 @@ impl State {
         let note = if self.layouts.is_empty() {
             "None saved yet"
         } else {
-            "Click to restore"
+            "Click to restore, right-click to delete"
         };
         change_text(self.layouts_note, note);
         for (index, tile) in self.tiles.iter().enumerate() {
@@ -831,6 +831,28 @@ impl State {
             self.page = index / TILES;
             self.refresh_layouts();
         }
+    }
+
+    fn delete_layout(&mut self, tile: usize) {
+        let Some(layout) = self.layouts.get(self.page * TILES + tile) else {
+            return;
+        };
+        let name = layout.name.clone();
+        if !self.confirm(&format!("Delete the layout {name}?")) {
+            return;
+        }
+        let file = setup_path(&self.layouts_folder, &name);
+        match std::fs::remove_file(&file) {
+            Ok(()) => {
+                // What Workspaces opens with it, or the next layout of this
+                // name would get that too.
+                let extras = file.file_name().unwrap_or_default();
+                let _ = std::fs::remove_file(self.layouts_folder.join("Projects").join(extras));
+                self.say(&format!("Deleted {name}."));
+            }
+            Err(error) => self.say(&format!("{name} was not deleted: {error}")),
+        }
+        self.refresh_layouts();
     }
 
     fn confirm(&self, question: &str) -> bool {
@@ -1377,6 +1399,14 @@ unsafe extern "system" fn window_proc(
         return ui::DefWindowProcW(hwnd, message, wparam, lparam);
     };
     match message {
+        // `wparam` is the button that was right-clicked.
+        ui::WM_CONTEXTMENU => {
+            let pressed = state.tiles.iter().position(|tile| *tile as usize == wparam);
+            if let Some(tile) = pressed {
+                state.delete_layout(tile);
+            }
+            0
+        }
         ui::WM_SIZE => {
             state.layout();
             0

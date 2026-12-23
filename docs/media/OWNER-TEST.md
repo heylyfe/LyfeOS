@@ -64,7 +64,7 @@ Use short local audio and video files with codecs already installed on the PC. D
 4. Use Down/Up and M. Expected: 10-point volume steps, 0%–100% clamp, correct mute state, and readable status text.
 5. Use `,` and `.` or the Navigate menu. Expected: 0.25x steps, correct audio/video rate where the installed codec supports it, and clamping at 0.5x and 2x. Record any codec that rejects a rate instead of assuming support.
 6. Set a non-default volume and speed, close Media, and reopen the same item. Expected: `settings.json` contains the values and the next open uses them while remaining paused.
-7. Start playback and minimize. Expected: playback pauses and the 250 ms UI timer stops. Restore and explicitly resume.
+7. Play a video and minimize. Expected: playback pauses and the 250 ms UI timer stops. Restore and explicitly resume. Play music and minimize. Expected: the music plays on, and when the track ends the next one starts.
 8. Navigate among images, audio, and video. Expected: the old engine is cleaned up without overlapping audio or video.
 9. Rename a text file to `broken.mp4` and open it. Expected: a local Media Foundation error, no download, no bundled fallback, and no crash. Repeat with an unsupported installed-codec case if available and record the exact error.
 
@@ -120,7 +120,7 @@ Actual positions, settings, restart behavior, file contents/hashes, warnings, an
 4. If you have a safe way to make SMTC initialization fail in an isolated test build, exercise the fallback. Expected: partial SMTC is disabled and play/pause/next registration is all-or-nothing; a conflict leaves both unregistered with a warning. Otherwise mark fallback **blocked**, not passed.
 5. Close Media and confirm its SMTC session/hotkeys are released.
 6. Press F2 during playback. Expected: the existing window becomes approximately 480×220 logical pixels and stays topmost over other windows. Use Space/Left/Right and menus. Press F2 again. Expected: the previous rectangle and non-topmost state return. Repeat after moving between monitors and at different DPI.
-7. Minimize while playing in normal and mini modes. Expected: playback pauses; restore does not autoplay.
+7. Minimize while a video plays in normal and mini modes. Expected: playback pauses; restore does not autoplay.
 
 Actual SMTC metadata/keys, other-app behavior, fallback coverage, topmost/restore behavior, and failures: ______.
 

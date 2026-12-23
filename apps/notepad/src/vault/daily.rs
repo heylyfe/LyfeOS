@@ -32,6 +32,28 @@ impl Date {
         Ok(Self { year, month, day })
     }
 
+    /// Today's date on the user's clock.
+    #[cfg(windows)]
+    pub fn today() -> Self {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetLocalTime(time: *mut [u16; 8]);
+        }
+        let mut time = [0u16; 8];
+        // SAFETY: SYSTEMTIME is eight 16-bit numbers: year, month, weekday, day, ...
+        unsafe { GetLocalTime(&mut time) };
+        Self {
+            year: time[0].into(),
+            month: time[1].into(),
+            day: time[3].into(),
+        }
+    }
+
+    #[cfg(not(windows))]
+    pub fn today() -> Self {
+        Self::today_utc()
+    }
+
     /// Today's date in UTC.
     pub fn today_utc() -> Self {
         let secs = std::time::SystemTime::now()

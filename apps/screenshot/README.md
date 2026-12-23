@@ -34,7 +34,7 @@ Annotation is **off by default**. Hold Ctrl while releasing the capture drag, or
 
 - **A:** arrow. **B:** box. **L:** blur-out. **P:** freehand pen.
 - **N** or **Step (N):** numbered step marker. Click once per step; markers are numbered in operation order and undo removes the newest operation.
-- Existing **T:** text and **R:** redaction tools remain available. **Ctrl+Z:** undo.
+- Existing **T:** text and **R:** redaction tools remain available. **Ctrl+Z:** undo. **Ctrl+S:** copy and also save a PNG in the save folder. Text takes western letters with accents. Blur-out turns the area into flat blocks, so letters under it cannot be read.
 - **Pin:** render the current edit into a topmost window without copying it. The window has native move, resize, and close controls.
 - **Enter:** render all operations into the image, then use the normal instant clipboard path. **Esc:** cancel without copying.
 
@@ -79,7 +79,7 @@ The no-argument command starts the host. These commands only inspect or change t
 .\target\release\screenshot.exe config set screenshot.notepad_vault "C:\Users\Marie\Documents\LyfeOS Notes"
 ```
 
-Restart the host after a change. Ctrl+Alt+R, Ctrl+Alt+T, Ctrl+Alt+N, Ctrl+Alt+P, and Ctrl+Alt+K are fixed and reserved, so the configurable capture hotkey cannot reuse them. The fixed pin and colour-picker shortcuts were checked against LyfeOS's existing global defaults. If any host key is already owned by another app, Screenshot takes one capture and exits; it never overrides the other app. Auto-save defaults to `%USERPROFILE%\Pictures\Screenshots` when enabled without an explicit folder.
+Restart the host after a change. Ctrl+Alt+R, Ctrl+Alt+T, Ctrl+Alt+N, Ctrl+Alt+P, and Ctrl+Alt+K are fixed and reserved, so the configurable capture hotkey cannot reuse them. The fixed pin and colour-picker shortcuts were checked against LyfeOS's existing global defaults. If any host key is already owned by another app, Screenshot takes one capture and exits; it never overrides the other app. Auto-save defaults to the Screenshots folder of Windows (also when Pictures is in OneDrive) when enabled without an explicit folder.
 
 ## Setup and rollback
 

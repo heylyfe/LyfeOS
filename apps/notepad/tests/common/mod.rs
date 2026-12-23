@@ -9,6 +9,15 @@ use notepad::vault::Vault;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// `/note.md` is not a full path on Windows, `C:/note.md` is.
+pub fn abs(path: &str) -> PathBuf {
+    PathBuf::from(if cfg!(windows) {
+        format!("C:{path}")
+    } else {
+        path.to_owned()
+    })
+}
+
 /// xorshift64* — deterministic, tiny, good enough for property tests.
 pub struct Rng(u64);
 

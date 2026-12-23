@@ -1,14 +1,17 @@
+mod common;
+
+use common::abs;
 use notepad::fake::FakeFs;
 use notepad::fs::FsBackend;
 use notepad::vault::inbox::{create_inbox_markdown, is_inbox_path, INBOX_DIR};
 use notepad::vault::{Vault, VaultError};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 fn open_vault() -> (Arc<FakeFs>, Vault) {
     let fs = Arc::new(FakeFs::new());
-    let vault =
-        Vault::open(fs.clone(), Path::new("/vault"), Path::new("/cache")).expect("open vault");
+    let vault = Vault::open(fs.clone(), abs("/vault").as_path(), abs("/cache").as_path())
+        .expect("open vault");
     (fs, vault)
 }
 
@@ -17,10 +20,10 @@ fn pr86_inbox_notes_are_marked_in_quick_switch() {
     let (fs, mut vault) = open_vault();
     let rel = "Inbox/2024-02-29-clipboard-7-hello-world.md";
     fs.put_file_direct(
-        &Path::new("/vault").join(rel),
+        &abs("/vault").as_path().join(rel),
         b"---\ntitle: \"Clipped\"\n---\n\nhello",
     );
-    fs.put_file_direct(Path::new("/vault/Other.md"), b"# Clipped");
+    fs.put_file_direct(abs("/vault/Other.md").as_path(), b"# Clipped");
     vault.rebuild_index().unwrap();
     let picks = vault.quick_switch("Clipped");
     let inbox = picks.iter().find(|pick| pick.rel_path == rel).unwrap();
@@ -38,7 +41,7 @@ fn pr86_inbox_notes_are_marked_in_quick_switch() {
 #[test]
 fn markdown_handoff_uses_create_new_and_preserves_existing_files() {
     let fs = FakeFs::new();
-    let root = Path::new("/vault");
+    let root = &abs("/vault");
     fs.put_file_direct(&root.join("Inbox/Idea.md"), b"original");
 
     let second = create_inbox_markdown(&fs, root, "Idea", "# Replacement\n").unwrap();
@@ -66,7 +69,7 @@ fn markdown_handoff_uses_create_new_and_preserves_existing_files() {
 #[test]
 fn inbox_refresh_indexes_external_add_edit_and_delete() {
     let (fs, mut vault) = open_vault();
-    let external = PathBuf::from("/vault/Inbox/2024-02-29-clipboard-7-external.md");
+    let external = abs("/vault/Inbox/2024-02-29-clipboard-7-external.md");
     fs.put_file_direct(&external, b"# External\n\nfirst");
     assert!(vault.quick_switch("external").is_empty());
     assert_eq!(vault.refresh_inbox().unwrap(), 1);

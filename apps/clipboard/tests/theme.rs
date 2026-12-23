@@ -387,11 +387,11 @@ fn popup_is_readable_at_100_150_and_200_percent_without_duplicate_font_scaling()
         for scale in [1.0, 1.5, 2.0] {
             let metrics = DisplayMetrics::new(scale).unwrap();
             let window = metrics.fit_size(
-                (700.0, 460.0),
+                (700.0, 640.0),
                 (480.0, 320.0),
                 (1920.0 * scale, 1080.0 * scale),
             );
-            assert_eq!(window, (700.0, 460.0));
+            assert_eq!(window, (700.0, 640.0));
             let report = metrics.readability(&mapping, window);
             assert!(report.is_readable(), "{} at {scale}", kind.as_str());
             assert_eq!(report.body_text_px, 16.0 * scale);
@@ -407,7 +407,7 @@ fn window_fitting_uses_physical_work_area_and_preserves_logical_minimums() {
     for scale in [1.0, 1.5, 2.0] {
         let metrics = DisplayMetrics::new(scale).unwrap();
         let fitted = metrics.fit_size(
-            (700.0, 460.0),
+            (700.0, 640.0),
             (480.0, 320.0),
             (600.0 * scale, 500.0 * scale),
         );
@@ -415,7 +415,7 @@ fn window_fitting_uses_physical_work_area_and_preserves_logical_minimums() {
         assert!(fitted.0 >= 480.0 && fitted.1 >= 320.0);
 
         let tiny = metrics.fit_size(
-            (700.0, 460.0),
+            (700.0, 640.0),
             (480.0, 320.0),
             (300.0 * scale, 250.0 * scale),
         );

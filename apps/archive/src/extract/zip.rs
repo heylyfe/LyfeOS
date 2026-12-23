@@ -71,6 +71,7 @@ fn raw_entry<R: Read>(
         is_anti_item: false,
         declared_size: entry.size(),
         compressed_size: Some(entry.compressed_size()),
+        modified: crate::times::of_zip(entry),
     })
 }
 

@@ -216,14 +216,18 @@ pub fn parse_subtitles(bytes: &[u8]) -> Result<SubtitleTrack> {
     if bytes.len() as u64 > MAX_SUBTITLE_BYTES {
         return Err(MediaError::new("subtitle file exceeds 4 MiB"));
     }
-    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
-    let text = std::str::from_utf8(bytes)
-        .map_err(|_| MediaError::new("subtitle file is not valid UTF-8"))?;
+    let text = decode_text(bytes);
     let vtt = text
         .lines()
         .find(|line| !line.trim().is_empty())
         .is_some_and(|line| line.trim_start().starts_with("WEBVTT"));
-    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let normalized = text
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .lines()
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join("\n");
     let mut cues = Vec::new();
     for block in normalized.split("\n\n") {
         let lines: Vec<&str> = block
@@ -250,7 +254,7 @@ pub fn parse_subtitles(bytes: &[u8]) -> Result<SubtitleTrack> {
         if end <= start {
             continue;
         }
-        let text = truncate_text(&lines[timing + 1..].join("\n"));
+        let text = truncate_text(&strip_markup(&lines[timing + 1..].join("\n")));
         if text.is_empty() {
             continue;
         }
@@ -263,6 +267,71 @@ pub fn parse_subtitles(bytes: &[u8]) -> Result<SubtitleTrack> {
         return Err(MediaError::new("subtitle file contains no valid cues"));
     }
     SubtitleTrack::new(cues)
+}
+
+/// UTF-8, UTF-16 with its mark, or else Windows-1252, which most older
+/// French and English subtitle files use.
+fn decode_text(bytes: &[u8]) -> String {
+    let utf16 = |unit: fn([u8; 2]) -> u16, bytes: &[u8]| {
+        let units: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|pair| unit([pair[0], pair[1]]))
+            .collect();
+        String::from_utf16_lossy(&units)
+    };
+    if let Some(rest) = bytes.strip_prefix(&[0xff, 0xfe]) {
+        return utf16(u16::from_le_bytes, rest);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xfe, 0xff]) {
+        return utf16(u16::from_be_bytes, rest);
+    }
+    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_string(),
+        Err(_) => bytes.iter().map(|byte| windows_1252(*byte)).collect(),
+    }
+}
+
+fn windows_1252(byte: u8) -> char {
+    const HIGH: [char; 32] = [
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž',
+        '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}',
+        'ž', 'Ÿ',
+    ];
+    match byte {
+        0x80..=0x9f => HIGH[usize::from(byte - 0x80)],
+        _ => char::from(byte),
+    }
+}
+
+/// Takes out `<i>`, `<font …>` and `{\an8}`, which are instructions, not words.
+fn strip_markup(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(['<', '{']) {
+        plain.push_str(&rest[..at]);
+        let tail = &rest[at..];
+        let next = tail[1..].chars().next();
+        let (tag, end) = if tail.starts_with('<') {
+            let tag = next.is_some_and(|c| c == '/' || c.is_ascii_alphanumeric());
+            (tag, '>')
+        } else {
+            (next == Some('\\'), '}')
+        };
+        match tail.find(end).filter(|_| tag) {
+            Some(end) => rest = &tail[end + 1..],
+            None => {
+                plain.push_str(&tail[..1]);
+                rest = &tail[1..];
+            }
+        }
+    }
+    plain.push_str(rest);
+    plain
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&nbsp;", "\u{a0}")
+        .replace("&amp;", "&")
 }
 
 fn parse_timing(line: &str) -> Option<(Duration, Duration)> {

@@ -1,6 +1,6 @@
 //! Safe archive extraction and integrity checking.
 //!
-//! Reads zip (stored/deflate), tar, tar.gz, and 7z, including
+//! Reads zip (stored/deflate), tar, tar.gz, gz, and 7z, including
 //! password-protected zip and 7z, and creates zip. The security model:
 //!
 //! * **Path traversal**: every entry name is validated before anything is
@@ -34,6 +34,7 @@ mod extract;
 mod integrity;
 mod options;
 mod path;
+mod times;
 
 use std::fs::File;
 use std::io::Read;
@@ -59,6 +60,8 @@ pub enum ArchiveFormat {
     Zip,
     Tar,
     TarGz,
+    /// One file packed with gzip, without a tar inside.
+    Gz,
     SevenZ,
 }
 
@@ -68,6 +71,7 @@ impl ArchiveFormat {
             ArchiveFormat::Zip => "zip",
             ArchiveFormat::Tar => "tar",
             ArchiveFormat::TarGz => "tar.gz",
+            ArchiveFormat::Gz => "gz",
             ArchiveFormat::SevenZ => "7z",
         }
     }
@@ -94,7 +98,11 @@ pub fn detect_format(path: &Path) -> Result<ArchiveFormat, ArchiveError> {
         return Ok(ArchiveFormat::SevenZ);
     }
     if head.starts_with(&[0x1F, 0x8B]) {
-        return Ok(ArchiveFormat::TarGz);
+        return Ok(if extract::gz::is_single_file(path)? {
+            ArchiveFormat::Gz
+        } else {
+            ArchiveFormat::TarGz
+        });
     }
     if head.len() >= 262 && &head[257..262] == b"ustar" {
         return Ok(ArchiveFormat::Tar);
@@ -120,6 +128,7 @@ pub fn list_archive(
         ArchiveFormat::Zip => extract::zip::plan(path, options)?,
         ArchiveFormat::Tar => extract::tar::plan(path, false, options)?,
         ArchiveFormat::TarGz => extract::tar::plan(path, true, options)?,
+        ArchiveFormat::Gz => extract::gz::plan(path, options)?,
         ArchiveFormat::SevenZ => extract::sevenz::plan(path, options)?,
     };
     Ok(plan
@@ -173,6 +182,7 @@ fn extract_archive_impl(
         ArchiveFormat::TarGz => {
             extract::tar::extract_tar_gz(archive_path, options, &mut extractor)?
         }
+        ArchiveFormat::Gz => extract::gz::extract(archive_path, options, &mut extractor)?,
         ArchiveFormat::SevenZ => extract::sevenz::extract(archive_path, options, &mut extractor)?,
     }
     extractor.finish()?;

@@ -182,3 +182,32 @@ fn corrupt_clock_state_is_not_silently_replaced() {
     assert!(Daily::load(config.clone(), notifier()).is_err());
     assert_eq!(std::fs::read(config.clock_path()).unwrap(), b"not json");
 }
+
+#[test]
+fn launcher_and_clock_keep_each_others_timers() {
+    let dir = TestDir::new("daily-two-programs");
+    let config = config(dir.path());
+    let mut clock = Daily::load(config.clone(), notifier()).unwrap();
+    let mut launcher = Daily::load(config.clone(), notifier()).unwrap();
+    let run = |app: &mut Daily<_>, text: &str| {
+        app.execute(parse_command(text).unwrap(), "", at(START))
+            .unwrap();
+    };
+    run(&mut launcher, "timer start 5m tea");
+    run(&mut clock, "timer start 9m pasta");
+    run(&mut launcher, "timer start 1h bread");
+    clock.tick_clock(at(START + 1_000)).unwrap();
+
+    let labels = |app: &Daily<_>| {
+        app.clock()
+            .timers()
+            .iter()
+            .map(|timer| timer.label.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(labels(&clock), ["tea", "pasta", "bread"]);
+    assert_eq!(
+        labels(&Daily::load(config, notifier()).unwrap()),
+        ["tea", "pasta", "bread"]
+    );
+}

@@ -40,6 +40,7 @@ const ADD_FILES: usize = 2;
 const ADD_FOLDER: usize = 3;
 const SAVE: usize = 4;
 const UNLOCK: usize = 5;
+const MAX_BYTES: u64 = 200 << 30;
 const ARCHIVES: &[(&str, &str)] = &[
     ("Archives", "*.zip;*.7z;*.tar;*.gz;*.tgz"),
     ("All files", "*.*"),
@@ -47,8 +48,8 @@ const ARCHIVES: &[(&str, &str)] = &[
 
 enum Message {
     Progress(String),
-    /// The answer goes back to the waiting worker.
-    Exists(PathBuf, Sender<Option<bool>>),
+    /// Yes, no or stop; the answer goes back to the waiting worker.
+    Ask(String, Sender<Option<bool>>),
     Done(Result<Outcome, ArchiveError>),
 }
 
@@ -173,9 +174,11 @@ impl Window {
         ExtractionOptions {
             overwrite: OverwriteBehavior::Replace,
             password: (!password.is_empty()).then_some(Password(password)),
-            // One big video is normal; the total still stops zip bombs.
+            // Big videos and games are normal. The ratio still stops most zip
+            // bombs, and the window shows the progress and a Stop button.
             limits: ExtractionLimits {
-                max_entry_size_bytes: limits.max_total_size_bytes,
+                max_entry_size_bytes: MAX_BYTES,
+                max_total_size_bytes: MAX_BYTES,
                 ..limits
             },
             ..Default::default()
@@ -293,6 +296,8 @@ impl Window {
             waker: view.waker(),
             stop: stop.clone(),
             shown: None,
+            replace: None,
+            for_all: None,
         };
         std::thread::spawn(move || {
             let result = work(&mut control);
@@ -317,11 +322,7 @@ impl Window {
         {
             match message {
                 Message::Progress(text) => view.say(&text),
-                Message::Exists(path, answer) => {
-                    let question = format!(
-                        "{} is already there.\n\nReplace it? No keeps the one you have.",
-                        path.display()
-                    );
+                Message::Ask(question, answer) => {
                     let _ = answer.send(view.confirm_or_cancel(&question));
                 }
                 Message::Done(result) => {
@@ -363,6 +364,10 @@ struct Control {
     waker: Waker,
     stop: Arc<AtomicBool>,
     shown: Option<Instant>,
+    /// The last answer about a file that was already there.
+    replace: Option<bool>,
+    /// Whether that answer is for all of them, once that was asked.
+    for_all: Option<bool>,
 }
 
 impl Control {
@@ -371,6 +376,12 @@ impl Control {
         if self.sender.send(message).is_ok() {
             self.waker.wake();
         }
+    }
+
+    fn ask(&self, question: String) -> Result<bool, ArchiveError> {
+        let (sender, answer) = channel();
+        self.send(Message::Ask(question, sender));
+        answer.recv().ok().flatten().ok_or(ArchiveError::Cancelled)
     }
 }
 
@@ -394,13 +405,26 @@ impl ExtractionControl for Control {
     }
 
     fn confirm_overwrite(&mut self, path: &Path) -> Result<OverwriteDecision, ArchiveError> {
-        let (sender, answer) = channel();
-        self.send(Message::Exists(path.to_path_buf(), sender));
-        match answer.recv() {
-            Ok(Some(true)) => Ok(OverwriteDecision::Replace),
-            Ok(Some(false)) => Ok(OverwriteDecision::Skip),
-            Ok(None) | Err(_) => Err(ArchiveError::Cancelled),
+        if let (Some(replace), None) = (self.replace, self.for_all) {
+            let what = if replace { "Replace" } else { "Keep" };
+            self.for_all = Some(self.ask(format!(
+                "{} is already there too.\n\n{what} all files that are already there? No asks about each one.",
+                path.display()
+            ))?);
         }
+        let replace = match (self.replace, self.for_all) {
+            (Some(replace), Some(true)) => replace,
+            _ => self.ask(format!(
+                "{} is already there.\n\nReplace it? No keeps the one you have.",
+                path.display()
+            ))?,
+        };
+        self.replace = Some(replace);
+        Ok(if replace {
+            OverwriteDecision::Replace
+        } else {
+            OverwriteDecision::Skip
+        })
     }
 }
 

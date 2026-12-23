@@ -69,7 +69,18 @@ pub(crate) fn canonical_local_path(path: &Path) -> Result<PathBuf> {
         .map_err(|error| MediaError::new(format!("cannot open {}: {error}", path.display())))?;
     #[cfg(windows)]
     reject_non_local_prefix(&path)?;
-    Ok(path)
+    Ok(plain(path))
+}
+
+/// Windows' answer starts with `\\?\`, which its own dialogs refuse and people
+/// should not see. Only paths too long for them keep it.
+fn plain(path: PathBuf) -> PathBuf {
+    let short = path
+        .to_str()
+        .and_then(|text| text.strip_prefix(r"\\?\"))
+        .filter(|text| text.as_bytes().get(1) == Some(&b':') && text.len() < 248)
+        .map(PathBuf::from);
+    short.unwrap_or(path)
 }
 
 #[cfg(windows)]
@@ -129,10 +140,7 @@ impl MediaLibrary {
             }
         }
         items.sort_by(|left, right| {
-            left.name()
-                .to_lowercase()
-                .cmp(&right.name().to_lowercase())
-                .then_with(|| left.path.cmp(&right.path))
+            natural_cmp(&left.name(), &right.name()).then_with(|| left.path.cmp(&right.path))
         });
         if items.is_empty() {
             return Err(MediaError::new(format!(
@@ -315,6 +323,36 @@ impl MediaLibrary {
     }
 }
 
+/// Ignores case and reads runs of digits as numbers, so `img2` comes before `img10`.
+fn natural_cmp(left: &str, right: &str) -> std::cmp::Ordering {
+    let (left, right) = (left.to_lowercase(), right.to_lowercase());
+    let (mut left, mut right) = (left.as_str(), right.as_str());
+    loop {
+        let digits =
+            |text: &str| text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let (a, b) = (digits(left), digits(right));
+        let order = if a > 0 && b > 0 {
+            let (first, second) = (
+                left[..a].trim_start_matches('0'),
+                right[..b].trim_start_matches('0'),
+            );
+            (left, right) = (&left[a..], &right[b..]);
+            first.len().cmp(&second.len()).then(first.cmp(second))
+        } else {
+            let (mut one, mut two) = (left.chars(), right.chars());
+            let (first, second) = (one.next(), two.next());
+            if first.is_none() || second.is_none() {
+                return first.cmp(&second);
+            }
+            (left, right) = (one.as_str(), two.as_str());
+            first.cmp(&second)
+        };
+        if order.is_ne() {
+            return order;
+        }
+    }
+}
+
 fn shuffled_random(mut state: u64) -> u64 {
     if state == 0 {
         state = 0x9e37_79b9_7f4a_7c15;
@@ -363,4 +401,19 @@ pub(crate) fn audio_path(path: &Path) -> bool {
 
 pub(crate) fn set_library_current(library: &mut MediaLibrary, index: usize, consume_queue: bool) {
     library.set_current(index, consume_queue);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_lose_the_prefix_unless_they_need_it() {
+        let check = |from: &str, to: &str| assert_eq!(plain(from.into()), PathBuf::from(to));
+        check(r"\\?\C:\Music\a.mp3", r"C:\Music\a.mp3");
+        check(r"\\?\UNC\nas\a.mp3", r"\\?\UNC\nas\a.mp3");
+        check("/music/a.mp3", "/music/a.mp3");
+        let long = format!(r"\\?\C:\{}", "a".repeat(250));
+        check(&long, &long);
+    }
 }

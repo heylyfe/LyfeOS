@@ -5,7 +5,7 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::Once;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::UpdateWindow;
+use windows_sys::Win32::Graphics::Gdi::{GetSysColorBrush, UpdateWindow, COLOR_BTNFACE};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT,
@@ -16,6 +16,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 static INPUT_STATE: AtomicPtr<InputState> = AtomicPtr::new(null_mut());
 static REGISTER_INPUT: Once = Once::new();
+// From winuser.h; windows-sys leaves it out.
+const EM_SETSEL: u32 = 0xB1;
 
 struct InputState {
     edit: HWND,
@@ -38,6 +40,23 @@ pub(super) fn message(hwnd: HWND, text: &str, error: bool) {
                 MB_ICONINFORMATION
             },
         );
+    }
+}
+
+/// Yes, no, or `None` to stay.
+pub(super) fn ask(hwnd: HWND, question: &str) -> Option<bool> {
+    let buttons = MB_YESNOCANCEL | MB_ICONQUESTION;
+    match unsafe {
+        MessageBoxW(
+            hwnd,
+            wide(question).as_ptr(),
+            wide("Sketch").as_ptr(),
+            buttons,
+        )
+    } {
+        IDYES => Some(true),
+        IDNO => Some(false),
+        _ => None,
     }
 }
 
@@ -133,8 +152,8 @@ pub(super) fn text_input(hwnd: HWND, title: &str, prompt: &str, current: &str) -
             cbWndExtra: 0,
             hInstance: instance,
             hIcon: null_mut(),
-            hCursor: null_mut(),
-            hbrBackground: null_mut(),
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            hbrBackground: GetSysColorBrush(COLOR_BTNFACE),
             lpszMenuName: null(),
             lpszClassName: class_name.as_ptr(),
             hIconSm: null_mut(),
@@ -189,7 +208,7 @@ pub(super) fn text_input(hwnd: HWND, title: &str, prompt: &str, current: &str) -
             WS_EX_WINDOWEDGE,
             wide("EDIT").as_ptr(),
             wide(current).as_ptr(),
-            WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL as u32,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32,
             12,
             40,
             400,
@@ -204,7 +223,14 @@ pub(super) fn text_input(hwnd: HWND, title: &str, prompt: &str, current: &str) -
                 0,
                 wide("BUTTON").as_ptr(),
                 wide(label).as_ptr(),
-                WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON as u32,
+                WS_CHILD
+                    | WS_VISIBLE
+                    | WS_TABSTOP
+                    | if identifier == 1 {
+                        BS_DEFPUSHBUTTON
+                    } else {
+                        BS_PUSHBUTTON
+                    } as u32,
                 x,
                 82,
                 80,
@@ -216,10 +242,15 @@ pub(super) fn text_input(hwnd: HWND, title: &str, prompt: &str, current: &str) -
             );
         }
         SetFocus(state.edit);
+        SendMessageW(state.edit, EM_SETSEL, 0, -1);
         ShowWindow(window, SW_SHOW);
         UpdateWindow(window);
         let mut message: MSG = zeroed();
         while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
+            // Tab, Enter and Esc.
+            if IsDialogMessageW(window, &message) != 0 {
+                continue;
+            }
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }

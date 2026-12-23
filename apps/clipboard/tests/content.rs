@@ -55,6 +55,34 @@ fn images_validate_dimensions_and_exact_rgba_length() {
 }
 
 #[test]
+fn full_screenshots_fit_and_older_histories_still_open() {
+    let (width, height) = (1920, 1080);
+    let rgba: Vec<u8> = (0..width * height)
+        .flat_map(|pixel| [(pixel / 7) as u8, 40, 90, 255])
+        .collect();
+    let content = ClipboardContent::image(width, height, &rgba).unwrap();
+    content.validate().unwrap();
+    assert!(content.byte_len() < rgba.len() / 2);
+    let ClipboardContent::Image(image) = &content else {
+        panic!("wrong content kind");
+    };
+    assert_eq!(image.decoded_rgba().unwrap(), rgba);
+    assert!(image.png().unwrap().starts_with(b"\x89PNG"));
+
+    // The bare pixels, as saved before.
+    let old = r#"{"kind":"image","value":{"width":1,"height":1,"rgba_base64":"AQIDBA=="}}"#;
+    let old: ClipboardContent = serde_json::from_str(old).unwrap();
+    old.validate().unwrap();
+
+    // A size that is not the picture's own is refused.
+    let wrong = serde_json::to_string(&content)
+        .unwrap()
+        .replace("1920", "1921");
+    let wrong: ClipboardContent = serde_json::from_str(&wrong).unwrap();
+    assert_eq!(wrong.validate(), Err(ContentError::InvalidImage));
+}
+
+#[test]
 fn file_lists_are_absolute_local_metadata_only() {
     let content = ClipboardContent::files(vec![
         "C:\\Users\\me\\document.txt".to_string(),

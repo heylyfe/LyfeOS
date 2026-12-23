@@ -6,6 +6,7 @@ use design_tokens::Rgb;
 use std::ffi::c_void;
 use std::mem::zeroed;
 use std::ptr::null_mut;
+use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Graphics::Gdi::*;
 
 struct Panel {
@@ -111,7 +112,39 @@ pub(super) fn paint(app: &mut App, hdc: HDC) {
     for rect in pending {
         present_region(app, hdc, rect);
     }
-    draw_selection(app, hdc);
+    let (left, top, width, height) = app.viewport();
+    unsafe {
+        let state = SaveDC(hdc);
+        IntersectClipRect(hdc, left, top, left + width as i32, top + height as i32);
+        draw_edge(app, hdc);
+        draw_selection(app, hdc);
+        RestoreDC(hdc, state);
+    }
+}
+
+/// An empty drawing is see-through, so without its edge there is nothing to see.
+fn draw_edge(app: &App, hdc: HDC) {
+    let (left, top, width, height) = app.viewport();
+    let (canvas_width, canvas_height) = (app.document.width(), app.document.height());
+    let (right, bottom) = (f64::from(canvas_width), f64::from(canvas_height));
+    let corners = [(0.0, 0.0), (right, 0.0), (right, bottom), (0.0, bottom)].map(|(x, y)| {
+        let corner = Point::new(x, y);
+        let view = app.view;
+        let point = view.canvas_to_screen(corner, canvas_width, canvas_height, width, height);
+        POINT {
+            x: left + point.x.round() as i32,
+            y: top + point.y.round() as i32,
+        }
+    });
+    unsafe {
+        let pen = CreatePen(PS_SOLID, 1, rgb_colourref(app.colors.muted));
+        let old_pen = SelectObject(hdc, pen);
+        let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+        Polygon(hdc, corners.as_ptr(), 4);
+        SelectObject(hdc, old_brush);
+        SelectObject(hdc, old_pen);
+        DeleteObject(pen);
+    }
 }
 
 fn present_region(app: &App, hdc: HDC, absolute: Rect) {
@@ -458,7 +491,11 @@ fn draw_panel(app: &App, hdc: HDC, panel: &Panel) {
                     rect.height,
                 ),
                 &label,
-                app.colors.text,
+                if app.document.active_layer_id() == *id {
+                    app.colors.accent_text
+                } else {
+                    app.colors.text
+                },
                 false,
             );
         }

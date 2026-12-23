@@ -11,6 +11,7 @@ use sevenz_rust2::{ArchiveEntry, ArchiveReader, Password};
 use super::{plan_entries, Extractor, PlannedEntry, RawEntry};
 use crate::error::ArchiveError;
 use crate::options::ExtractionOptions;
+use crate::times::from_unix;
 
 const FORMAT: &str = "7z";
 
@@ -96,6 +97,11 @@ fn raw_entry(entry: &ArchiveEntry) -> RawEntry {
         is_anti_item: entry.is_anti_item,
         declared_size: if entry.is_directory { 0 } else { entry.size },
         compressed_size: Some(entry.compressed_size),
+        // Counted from 1601 in steps of 100 ns.
+        modified: entry
+            .has_last_modified_date
+            .then(|| u64::from(entry.last_modified_date) / 10_000_000)
+            .and_then(|seconds| from_unix(seconds.checked_sub(11_644_473_600)?)),
     }
 }
 

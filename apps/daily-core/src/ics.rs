@@ -121,6 +121,32 @@ pub fn import_events(text: &str) -> Result<Vec<Event>, CalendarError> {
     Ok(events)
 }
 
+/// Every event that can be read, and why each of the others can't. Fails when
+/// none can.
+pub fn import_each(text: &str) -> Result<(Vec<Event>, Vec<String>), CalendarError> {
+    let whole = import_events(text);
+    let Err(problem) = whole else {
+        return Ok((whole?, Vec::new()));
+    };
+    let mut events = Vec::<Event>::new();
+    let mut skipped = Vec::new();
+    for part in text.split("BEGIN:VEVENT").skip(1) {
+        // Only the last part has more after its end.
+        let body = part.split("END:VEVENT").next().unwrap_or_default();
+        match import_events(&format!("BEGIN:VEVENT{body}END:VEVENT\r\n")) {
+            Ok(mut one) if !events.iter().any(|event| event.uid == one[0].uid) => {
+                events.append(&mut one);
+            }
+            Ok(one) => skipped.push(format!("{} is there twice", one[0].summary)),
+            Err(error) => skipped.push(error.to_string()),
+        }
+    }
+    if events.is_empty() {
+        return Err(problem);
+    }
+    Ok((events, skipped))
+}
+
 pub fn export_events(events: &[Event], now: DateTime<Utc>) -> Result<String, CalendarError> {
     if events.is_empty() || events.len() > MAX_EVENTS {
         return Err(CalendarError::Invalid(format!(

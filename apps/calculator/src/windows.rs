@@ -11,6 +11,7 @@ use std::mem::size_of;
 use std::ptr::{copy_nonoverlapping, null, null_mut};
 use windows_sys::Win32::Foundation as foundation;
 use windows_sys::Win32::Foundation::{HWND, RECT};
+use windows_sys::Win32::Globalization as globalization;
 use windows_sys::Win32::Graphics::Gdi as gdi;
 use windows_sys::Win32::System::DataExchange as data_exchange;
 use windows_sys::Win32::System::Memory as memory;
@@ -322,6 +323,12 @@ impl State {
         self.done(hwnd, result.map_err(|error| error.to_string()));
     }
 
+    /// What was typed or pasted.
+    fn write(&mut self, hwnd: HWND, text: &str) {
+        let result = self.session.push_written(text, comma_is_decimal());
+        self.done(hwnd, result.map_err(|error| error.to_string()));
+    }
+
     fn done(&mut self, hwnd: HWND, result: Result<(), String>) {
         self.notice = result.err().map(|error| (error, true));
         redraw(hwnd);
@@ -409,8 +416,9 @@ impl State {
     }
 
     fn copy_result(&mut self, hwnd: HWND) {
-        let answer = self.session.last_result().map(str::to_owned);
-        self.notice = Some(match answer.or_else(|| self.session.preview()) {
+        // The answer on screen; an older one only when there is none.
+        let last = self.session.last_result().map(str::to_owned);
+        self.notice = Some(match self.session.preview().or(last) {
             None => ("There is no answer to copy yet.".into(), true),
             Some(value) => match copy_text(hwnd, &value) {
                 Ok(()) => (format!("Copied {value}"), false),
@@ -915,6 +923,46 @@ pub(crate) fn copy_text(hwnd: HWND, value: &str) -> Result<(), String> {
     }
 }
 
+fn paste_text(hwnd: HWND) -> Result<String, String> {
+    unsafe {
+        if data_exchange::OpenClipboard(hwnd) == 0 {
+            return Err("clipboard is busy; try again".into());
+        }
+        let handle = data_exchange::GetClipboardData(CF_UNICODETEXT);
+        let source = if handle.is_null() {
+            null_mut()
+        } else {
+            memory::GlobalLock(handle)
+        };
+        let text = if source.is_null() {
+            Err("There is no text to paste.".into())
+        } else {
+            let length = memory::GlobalSize(handle) / size_of::<u16>();
+            let units = std::slice::from_raw_parts(source as *const u16, length);
+            let end = units.iter().position(|unit| *unit == 0).unwrap_or(length);
+            let text = String::from_utf16_lossy(&units[..end]);
+            memory::GlobalUnlock(handle);
+            Ok(text)
+        };
+        data_exchange::CloseClipboard();
+        text
+    }
+}
+
+/// Whether numbers are written `3,5` in this Windows' region.
+fn comma_is_decimal() -> bool {
+    let mut sign = [0u16; 4];
+    unsafe {
+        globalization::GetLocaleInfoEx(
+            null(),
+            globalization::LOCALE_SDECIMAL,
+            sign.as_mut_ptr(),
+            sign.len() as i32,
+        );
+    }
+    sign[0] == u16::from(b',')
+}
+
 unsafe fn state_of<'a>(hwnd: HWND) -> Option<&'a mut State> {
     (ui::GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State).as_mut()
 }
@@ -999,8 +1047,14 @@ unsafe extern "system" fn window_proc(
             Some('\r' | '=') => state.run_action(hwnd, Action::Equals),
             Some('\u{08}') => state.run_action(hwnd, Action::Backspace),
             Some('\u{1b}') => state.run_action(hwnd, Action::Clear),
-            Some(character) if character.is_ascii() && !character.is_control() => {
-                state.push_text(hwnd, character.encode_utf8(&mut [0; 4]));
+            // Ctrl+V.
+            Some('\u{16}') => match paste_text(hwnd) {
+                Ok(text) => state.write(hwnd, &text),
+                Err(error) => state.done(hwnd, Err(error)),
+            },
+            Some(' ') => state.push_text(hwnd, " "),
+            Some(character) if !character.is_control() => {
+                state.write(hwnd, character.encode_utf8(&mut [0; 4]));
             }
             _ => {}
         },

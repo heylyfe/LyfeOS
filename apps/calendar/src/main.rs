@@ -34,7 +34,7 @@ fn interpret(line: &str) -> Result<Command, String> {
     let is_command = match first.as_str() {
         "" => true,
         "help" | "tick" => second.is_empty(),
-        "event" => ["", "add", "new", "repeat", "reminder"].contains(&second),
+        "event" => ["", "add", "new", "repeat", "reminder", "delete"].contains(&second),
         "calendar" => ["", "today", "week", "month", "import", "export"].contains(&second),
         _ => false,
     };
@@ -88,6 +88,7 @@ fn execute(
             | Command::EventNew { .. }
             | Command::EventRepeat { .. }
             | Command::EventReminder { .. }
+            | Command::EventDelete { .. }
     );
     if !allowed {
         return Err("this command belongs to another Daily app; type --help".into());
@@ -102,7 +103,7 @@ fn help_lines() -> Vec<String> {
         "dentist Tuesday 3pm | Mum's birthday 3 May every year (no time means all day)",
         "event add <start> <end> <IANA-zone> <summary>",
         "event repeat <uid> <DAILY|WEEKLY|MONTHLY|YEARLY> <interval>",
-        "event reminder <uid> <minutes; 0 disables>",
+        "event reminder <uid> <minutes; 0 disables> | event delete <uid>",
         "calendar import <path.ics> | calendar export <path.ics>",
         "tick",
     ]

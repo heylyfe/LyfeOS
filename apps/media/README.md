@@ -18,8 +18,8 @@ Media never installs itself, registers file associations, changes default apps, 
 
 ## Defaults and controls
 
-- Images open fitted without upscaling. Animated GIFs play at their own pace, or wait for Space when Windows animations are turned off. Editing one keeps the frame on screen. Playback opens paused at the saved volume and speed; defaults are 100% and 1x. Minimizing a playing item pauses it.
-- Opening a file/folder creates a playlist from all supported items in that folder, sorted case-insensitively. Previous/Next crosses media kinds and wraps with the default **repeat all**. Shuffle starts off. Opening another folder replaces the playlist and resets these session settings.
+- Images open fitted without upscaling. Animated GIFs play at their own pace, or wait for Space when Windows animations are turned off. Editing one keeps the frame on screen. Playback opens paused at the saved volume and speed; defaults are 100% and 1x. Minimizing a playing video pauses it; music plays on.
+- Opening a file/folder creates a playlist from all supported items in that folder, sorted case-insensitively with numbers in order (`img2` before `img10`). Previous/Next crosses media kinds, passes over files that will not open, keeps playing if you were playing, and wraps with the default **repeat all**. When a track ends, the queue plays on, then the next track; a video that ends stays. Dropping several files opens the first and queues the others. Shuffle starts off. Opening another folder replaces the playlist and resets these session settings.
 - **Playlist > Add to playlist** appends without changing the current item. **Add to queue** appends to a FIFO queue that takes precedence on Next. Queue consumption occurs only after a successful load. Repeat cycles **all → one → off**.
 - Videos resume their saved position after Media Foundation reports a duration. Position is saved on navigation, pause/seek, close, and approximately every five seconds while playing. Ended or zero-position entries are removed. Audio does not use video resume entries.
 - **Slideshow** advances every five seconds through images only, skipping audio/video. It stops at a repeat-off boundary and when minimized; manual non-image navigation turns it off.
@@ -119,7 +119,7 @@ Audio filename extensions: MP3, WAV, M4A, AAC, WMA, FLAC, OGG, and Opus. Video f
 | Position flush while playing | About every 5 seconds |
 | Media timer | 250 ms, only for active playback/slideshow and not minimized |
 
-The resume and settings stores reject corrupt, wrong-version, oversized, or out-of-range data and do not overwrite it; persistence then remains memory-only with a status warning. Writes use same-directory process-specific temporary files and rename replacement. Multiple simultaneous Media instances can overwrite each other's updates (last writer wins).
+The resume and settings stores reject corrupt, wrong-version, oversized, or out-of-range data and set the file aside as `*.damaged.json`, start afresh and say so. If the file cannot be read or moved, persistence remains memory-only with a status warning. Writes use same-directory process-specific temporary files and rename replacement. Multiple simultaneous Media instances can overwrite each other's updates (last writer wins).
 
 Folder enumeration, tag/cover reads, image decode/edit, and DIB conversion currently run synchronously on the UI thread. Large files can therefore briefly block interaction. The shell folder picker uses a 260-unit path buffer; longer selections fail visibly rather than being truncated. No startup, decode, playback, memory, CPU, or power measurement has been made; “fast” is a goal, not a verified result.
 

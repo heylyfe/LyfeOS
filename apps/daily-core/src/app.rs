@@ -146,6 +146,9 @@ pub enum Command {
         uid: String,
         minutes: u32,
     },
+    EventDelete {
+        uid: String,
+    },
     Tick,
     Status,
     NotesList,
@@ -311,6 +314,7 @@ impl<B: DeliveryBackend> Daily<B> {
                 | Command::EventNew { .. }
                 | Command::EventRepeat { .. }
                 | Command::EventReminder { .. }
+                | Command::EventDelete { .. }
                 | Command::CalendarImport(_)
         );
         let mut response = self.run(command, note_text, now, timezone)?;
@@ -453,10 +457,17 @@ impl<B: DeliveryBackend> Daily<B> {
                 let report = self
                     .calendar
                     .import_file(&path, datetime_from_ms(now.unix_ms)?)?;
-                Ok(Response::one(format!(
+                let mut line = format!(
                     "imported {} event(s); {} duplicate(s) skipped",
                     report.imported, report.duplicates
-                )))
+                );
+                if let Some(first) = report.skipped.first() {
+                    line.push_str(&format!(
+                        "; {} not imported ({first})",
+                        report.skipped.len()
+                    ));
+                }
+                Ok(Response::one(line))
             }
             Command::CalendarExport(path) => {
                 self.calendar.reload()?;
@@ -519,6 +530,10 @@ impl<B: DeliveryBackend> Daily<B> {
                 self.calendar
                     .replace_event(event, datetime_from_ms(now.unix_ms)?)?;
                 Ok(Response::one(format!("updated reminder for {uid}")))
+            }
+            Command::EventDelete { uid } => {
+                let event = self.calendar.delete_event(&uid)?;
+                Ok(Response::one(format!("Deleted “{}”.", event.summary)))
             }
             Command::Tick => {
                 let mut lines = self.tick_clock(now)?;
@@ -588,7 +603,7 @@ impl<B: DeliveryBackend> Daily<B> {
     }
 
     pub fn tick_clock(&mut self, now: ClockNow) -> Result<Vec<String>, DailyError> {
-        let mut next = self.clock.clone();
+        let mut next = self.saved_clock();
         let settled = next.settle(now, &self.clock_handed)?;
         let report = next.tick(now, &mut self.notifier)?;
         if !settled.is_empty() || !report.fired.is_empty() {
@@ -697,11 +712,21 @@ impl<B: DeliveryBackend> Daily<B> {
             .ok_or_else(|| DailyError(format!("unknown event UID {uid}")))
     }
 
+    /// Launcher and Clock both write this file: start from what is saved, or
+    /// one would erase the other's timers and alarms.
+    fn saved_clock(&self) -> Clock {
+        let path = self.config.clock_path();
+        match Clock::load(&path) {
+            Ok(clock) if path.exists() => clock,
+            _ => self.clock.clone(),
+        }
+    }
+
     fn update_clock<R>(
         &mut self,
         update: impl FnOnce(&mut Clock) -> Result<R, ClockError>,
     ) -> Result<R, DailyError> {
-        let mut next = self.clock.clone();
+        let mut next = self.saved_clock();
         let result = update(&mut next)?;
         next.save(&self.config.clock_path())?;
         self.clock = next;
@@ -1051,6 +1076,9 @@ fn parse_event(rest: &str) -> Option<Command> {
                 minutes: minutes.parse::<u32>().ok()?,
             })
         }
+        "delete" if !tail.is_empty() => Some(Command::EventDelete {
+            uid: tail.to_owned(),
+        }),
         _ => None,
     }
 }
@@ -1154,7 +1182,7 @@ pub fn help_lines() -> Vec<String> {
         "world list | world add|remove <IANA-zone>",
         "calendar today | calendar week <YYYY-MM-DD> | calendar month <YYYY-MM>",
         "event add <start> <end> <IANA-zone> <summary> | event repeat <uid> <DAILY|WEEKLY|MONTHLY|YEARLY> <interval>",
-        "event new dentist Tuesday 3pm (no time means all day) | event reminder <uid> <minutes; 0 disables> | calendar import|export <path.ics>",
+        "event new dentist Tuesday 3pm (no time means all day) | event reminder <uid> <minutes; 0 disables> | event delete <uid> | calendar import|export <path.ics>",
         "note list | note new <title> | note capture | note open|save|delete|inbox <file.md>",
         "Durations: 500ms, 30s, 5m, 2h, 1d, 1h30m; a bare number is seconds.",
         "Apps: Calculator accepts typed convert commands; CLI note save reads stdin. No currency conversion.",

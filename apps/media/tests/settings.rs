@@ -78,3 +78,18 @@ fn saved_volume_and_speed_are_applied_on_open_and_change_clamps() {
     assert_eq!(loaded.volume(), 0.8);
     assert_eq!(loaded.rate(), 0.5);
 }
+
+#[test]
+fn damaged_settings_are_set_aside_and_saving_works_again() {
+    let folder = TestFolder::new();
+    let path = folder.write("settings.json", b"not json");
+    let (mut settings, notice) = MediaSettings::load_or_set_aside(path.clone());
+    assert!(notice.expect("notice").contains("settings.damaged.json"));
+    settings.set_volume(0.5);
+    settings.flush().unwrap();
+    assert_eq!(MediaSettings::load(path).unwrap().volume(), 0.5);
+    assert_eq!(
+        std::fs::read(folder.path().join("settings.damaged.json")).unwrap(),
+        b"not json"
+    );
+}

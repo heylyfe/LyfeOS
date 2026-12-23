@@ -282,3 +282,154 @@ fn autosave_threshold_triggers_automatically() {
     app.insert_text(id, "x").unwrap();
     assert_eq!(app.tab(id).unwrap().autosave_kind, AutosaveKind::Script);
 }
+
+fn text_of(app: &mut notepad::editor::App, index: usize) -> String {
+    let id = app.tabs()[index].id;
+    app.tab_mut(id).unwrap().buffer.text().unwrap()
+}
+
+/// A lazy buffer drops parts of a big file and reads them again. After a save
+/// the old positions no longer fit the file.
+#[test]
+fn a_second_save_of_a_big_file_keeps_the_text() {
+    for lazy in [false, true] {
+        let fs = Arc::new(FakeFs::new());
+        let original: String = (0..500_000).map(|i| format!("line {i}\n")).collect();
+        fs.put_file_direct(Path::new("/big.txt"), original.as_bytes());
+        let mut config = notepad::editor::Config::for_data_dir("/data".into());
+        if lazy {
+            config.large_file_threshold = 1024;
+        }
+        let mut app = notepad::editor::App::new(fs.clone(), config);
+        let id = app.open_file(Path::new("/big.txt")).unwrap();
+        app.set_caret(id, 0).unwrap();
+        app.insert_text(id, "first ").unwrap();
+        app.save_tab(id).unwrap();
+        app.insert_text(id, "second ").unwrap();
+        app.save_tab(id).unwrap();
+        let saved = String::from_utf8(fs.read_all(Path::new("/big.txt")).unwrap()).unwrap();
+        assert!(saved == format!("first second {original}"), "lazy: {lazy}");
+        app.undo(id).unwrap();
+        assert!(text_of(&mut app, 0) == format!("first {original}"));
+    }
+}
+
+#[test]
+fn a_late_accent_in_an_old_file_does_not_stop_it_from_opening() {
+    let fs = Arc::new(FakeFs::new());
+    let mut bytes = b"plain line\n".repeat(20_000);
+    bytes.extend_from_slice(b"caf\xE9\n");
+    fs.put_file_direct(Path::new("/log.txt"), &bytes);
+    let mut app = test_app(&fs, "/data");
+    let id = app.open_file(Path::new("/log.txt")).unwrap();
+    assert_eq!(app.tab(id).unwrap().encoding, Encoding::Windows1252);
+    assert!(text_of(&mut app, 0).ends_with("café\n"));
+}
+
+#[test]
+fn opening_an_open_file_shows_its_tab() {
+    let fs = Arc::new(FakeFs::new());
+    fs.put_file_direct(Path::new("/a.txt"), b"a");
+    let mut app = test_app(&fs, "/data");
+    let id = app.open_file(Path::new("/a.txt")).unwrap();
+    app.new_tab();
+    assert_eq!(app.open_file(Path::new("/a.txt")).unwrap(), id);
+    assert_eq!(app.tabs().len(), 2);
+    assert_eq!(app.active_tab_id(), Some(id));
+}
+
+#[test]
+fn unsaved_text_survives_when_its_file_is_gone_or_changed() {
+    for changed in [false, true] {
+        let fs = Arc::new(FakeFs::new());
+        fs.put_file_direct(Path::new("/doc.txt"), b"base\n");
+        {
+            let mut app = test_app(&fs, "/data");
+            let id = app.open_file(Path::new("/doc.txt")).unwrap();
+            app.set_caret(id, 0).unwrap();
+            app.insert_text(id, "my edit ").unwrap();
+            app.autosave_now(id).unwrap();
+        }
+        if changed {
+            fs.put_file_direct(Path::new("/doc.txt"), b"someone else\n");
+        } else {
+            fs.remove_file(Path::new("/doc.txt")).unwrap();
+        }
+        // Twice: the text must still be there after another crash.
+        for _ in 0..2 {
+            let mut app = test_app(&fs, "/data");
+            app.restore_session().unwrap();
+            let copy = usize::from(changed);
+            assert_eq!(text_of(&mut app, copy), "my edit base\n");
+            let tab = &app.tabs()[copy];
+            assert!(tab.dirty && tab.path.is_none());
+            assert_eq!(app.tabs().len(), 1 + usize::from(changed));
+        }
+    }
+}
+
+#[test]
+fn a_new_tab_does_not_overwrite_the_autosave_of_a_restored_one() {
+    let fs = Arc::new(FakeFs::new());
+    {
+        let mut app = test_app(&fs, "/data");
+        let first = app.new_tab();
+        let second = app.new_tab();
+        app.insert_text(second, "keep me").unwrap();
+        app.autosave_now(second).unwrap();
+        app.close_tab(first).unwrap();
+    }
+    {
+        let mut app = test_app(&fs, "/data");
+        app.restore_session().unwrap();
+        let new = app.new_tab();
+        assert_eq!(app.tab(new).unwrap().title, "Untitled-3");
+        app.insert_text(new, "other").unwrap();
+        app.autosave_now(new).unwrap();
+    }
+    let mut app = test_app(&fs, "/data");
+    app.restore_session().unwrap();
+    assert_eq!(text_of(&mut app, 0), "keep me");
+    assert_eq!(text_of(&mut app, 1), "other");
+}
+
+#[test]
+fn a_damaged_session_file_still_starts_and_keeps_unsaved_text() {
+    let fs = Arc::new(FakeFs::new());
+    {
+        let mut app = test_app(&fs, "/data");
+        let id = app.new_tab();
+        app.insert_text(id, "keep me").unwrap();
+        app.autosave_now(id).unwrap();
+    }
+    fs.put_file_direct(Path::new("/data/session.json"), b"{ torn");
+    for _ in 0..2 {
+        let mut app = test_app(&fs, "/data");
+        assert_eq!(app.restore_session().unwrap().restored, 1);
+        assert_eq!(text_of(&mut app, 0), "keep me");
+    }
+}
+
+#[test]
+fn a_session_file_that_cannot_be_read_or_moved_keeps_unsaved_text() {
+    let fs = Arc::new(FakeFs::new());
+    {
+        let mut app = test_app(&fs, "/data");
+        let id = app.new_tab();
+        app.insert_text(id, "keep me").unwrap();
+        app.autosave_now(id).unwrap();
+    }
+    // As when a virus scanner holds the file while Notepad starts.
+    fs.fail(Failure::ReadPathTimes("/data/session.json".into(), 1));
+    fs.fail(Failure::RenameTimes(1));
+    let mut app = test_app(&fs, "/data");
+    assert_eq!(app.restore_session().unwrap().restored, 1);
+    let new = app.new_tab();
+    app.insert_text(new, "other").unwrap();
+    app.autosave_now(new).unwrap();
+    drop(app);
+    let mut app = test_app(&fs, "/data");
+    assert_eq!(app.restore_session().unwrap().restored, 2);
+    assert_eq!(text_of(&mut app, 0), "keep me");
+    assert_eq!(text_of(&mut app, 1), "other");
+}

@@ -90,7 +90,7 @@ fn windows_unsafe_component(component: &str) -> Option<&'static str> {
 pub(crate) fn name_from_bytes(bytes: &[u8]) -> Result<String, ArchiveError> {
     String::from_utf8(bytes.to_vec()).map_err(|_| {
         ArchiveError::invalid_path(
-            &String::from_utf8_lossy(bytes).into_owned(),
+            &String::from_utf8_lossy(bytes),
             "name is not valid UTF-8",
         )
     })

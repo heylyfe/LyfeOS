@@ -9,7 +9,7 @@
 use crate::fs::{FileMeta, FsBackend};
 use std::collections::{HashMap, HashSet};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
 /// A scheduled failure for the fake backend.
@@ -46,6 +46,14 @@ pub struct FakeFs {
     inner: Mutex<Inner>,
 }
 
+/// The fake disk has no drives: on Windows `C:/note.md` and `/note.md` are the
+/// same file here, so tests can write paths one way everywhere.
+fn key(path: &Path) -> PathBuf {
+    path.components()
+        .filter(|part| !matches!(part, Component::Prefix(_)))
+        .collect()
+}
+
 impl FakeFs {
     pub fn new() -> Self {
         Self::default()
@@ -79,6 +87,7 @@ impl FakeFs {
     /// Write a file directly, as another program would (no failure
     /// schedule, bumps the logical clock). Used to simulate external edits.
     pub fn put_file_direct(&self, path: &Path, data: &[u8]) {
+        let path = &key(path);
         let mut inner = self.inner.lock().unwrap();
         inner.clock += 1;
         let clock = inner.clock;
@@ -91,6 +100,7 @@ impl FakeFs {
 
     /// Delete a file directly, as another program would.
     pub fn delete_direct(&self, path: &Path) {
+        let path = &key(path);
         let mut inner = self.inner.lock().unwrap();
         inner.files.remove(path);
         inner.modified.remove(path);
@@ -98,6 +108,7 @@ impl FakeFs {
 
     /// Force a modification time (logical clock value).
     pub fn set_modified(&self, path: &Path, modified_ms: u64) {
+        let path = &key(path);
         self.inner
             .lock()
             .unwrap()
@@ -126,7 +137,7 @@ impl FakeFs {
             (Failure::AtomicWriteTimes(_), "write") => true,
             (Failure::RenameTimes(_), "rename") => true,
             (Failure::ReadTimes(_), "read") => true,
-            (Failure::ReadPathTimes(p, _), "read") => p == path,
+            (Failure::ReadPathTimes(p, _), "read") => key(p) == path,
             _ => false,
         });
         pos.map(|i| inner.failures.remove(i))
@@ -145,6 +156,7 @@ impl FakeFs {
 
 impl FsBackend for FakeFs {
     fn meta(&self, path: &Path) -> io::Result<FileMeta> {
+        let path = &key(path);
         let inner = self.inner.lock().unwrap();
         match inner.files.get(path) {
             Some(data) => Ok(FileMeta {
@@ -159,6 +171,7 @@ impl FsBackend for FakeFs {
     }
 
     fn read_at(&self, path: &Path, offset: u64, len: usize) -> io::Result<Vec<u8>> {
+        let path = &key(path);
         let mut inner = self.inner.lock().unwrap();
         inner.read_log.push((path.to_path_buf(), offset, len));
         if let Some(f) = Self::take_failure(&mut inner, "read", path) {
@@ -184,6 +197,7 @@ impl FsBackend for FakeFs {
     }
 
     fn write_atomic(&self, path: &Path, data: &[u8]) -> io::Result<()> {
+        let path = &key(path);
         let mut inner = self.inner.lock().unwrap();
         if let Some(f) = Self::take_failure(&mut inner, "write", path) {
             if let Some(rest) = Self::decrement(f) {
@@ -207,6 +221,7 @@ impl FsBackend for FakeFs {
     }
 
     fn write_new(&self, path: &Path, data: &[u8]) -> io::Result<()> {
+        let path = &key(path);
         let mut inner = self.inner.lock().unwrap();
         if inner.files.contains_key(path) {
             return Err(io::Error::new(
@@ -225,6 +240,7 @@ impl FsBackend for FakeFs {
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let (from, to) = (&key(from), &key(to));
         let mut inner = self.inner.lock().unwrap();
         if let Some(f) = Self::take_failure(&mut inner, "rename", from) {
             if let Some(rest) = Self::decrement(f) {
@@ -258,6 +274,7 @@ impl FsBackend for FakeFs {
     }
 
     fn copy(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let (from, to) = (&key(from), &key(to));
         let mut inner = self.inner.lock().unwrap();
         if inner.files.contains_key(to) {
             return Err(io::Error::new(
@@ -285,6 +302,7 @@ impl FsBackend for FakeFs {
     }
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
+        let path = &key(path);
         let mut inner = self.inner.lock().unwrap();
         inner.temp_files.remove(path);
         match inner.files.remove(path) {
@@ -300,8 +318,9 @@ impl FsBackend for FakeFs {
     }
 
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        let path = &key(path);
         let mut inner = self.inner.lock().unwrap();
-        let mut cur = Some(path);
+        let mut cur = Some(path.as_path());
         while let Some(p) = cur {
             inner.dirs.insert(p.to_path_buf());
             cur = p.parent();
@@ -310,6 +329,7 @@ impl FsBackend for FakeFs {
     }
 
     fn list_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
+        let path = &key(path);
         let inner = self.inner.lock().unwrap();
         if !inner.dirs.contains(path) && !inner.files.keys().any(|f| f.parent() == Some(path)) {
             return Err(io::Error::new(
@@ -334,11 +354,13 @@ impl FsBackend for FakeFs {
     }
 
     fn exists(&self, path: &Path) -> bool {
+        let path = &key(path);
         let inner = self.inner.lock().unwrap();
         inner.files.contains_key(path) || inner.dirs.contains(path)
     }
 
     fn is_file(&self, path: &Path) -> bool {
+        let path = &key(path);
         self.inner.lock().unwrap().files.contains_key(path)
     }
 }
