@@ -180,6 +180,36 @@ impl Canvas {
         }
     }
 
+    /// One line of letters that are all `cell` pixels wide, for ASCII pictures.
+    pub fn letters(&mut self, text: &str, at: (i32, i32), cell: i32, font: gdi::HFONT, color: Rgb) {
+        let text: Vec<u16> = text.encode_utf16().collect();
+        let cells = vec![cell; text.len()];
+        let (letters, count) = (text.as_ptr(), text.len() as u32);
+        unsafe {
+            gdi::SelectObject(self.hdc, font);
+            gdi::SetTextColor(self.hdc, colorref(color));
+            gdi::ExtTextOutW(
+                self.hdc,
+                at.0,
+                at.1,
+                0,
+                null(),
+                letters,
+                count,
+                cells.as_ptr(),
+            );
+        }
+    }
+
+    /// Every pixel as `0x00RRGGBB`, the top row first.
+    pub fn pixels(&mut self) -> &mut [u32] {
+        let count = (self.all.right * self.all.bottom) as usize;
+        unsafe {
+            gdi::GdiFlush();
+            std::slice::from_raw_parts_mut(self.pixels, count)
+        }
+    }
+
     /// Text on as many lines as fit.
     pub fn lines(&mut self, text: &str, mut rect: RECT, font: gdi::HFONT, color: Rgb) {
         let text = wide(text);

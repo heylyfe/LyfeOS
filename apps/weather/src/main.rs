@@ -3,8 +3,6 @@
 #[cfg(windows)]
 mod draw;
 #[cfg(windows)]
-mod http;
-#[cfg(windows)]
 mod windows;
 
 fn main() -> std::process::ExitCode {

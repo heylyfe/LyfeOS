@@ -58,6 +58,8 @@ pub enum IconKind {
     Jarvis,
     /// A screen with three panes.
     Workspaces,
+    /// A hanging scroll.
+    Widgets,
     /// Any file in a list.
     File,
     /// Any app that is not ours.
@@ -79,7 +81,7 @@ pub enum IconKind {
 }
 
 impl IconKind {
-    pub const ALL: [Self; 40] = [
+    pub const ALL: [Self; 41] = [
         Self::Calculator,
         Self::Clock,
         Self::Notes,
@@ -111,6 +113,7 @@ impl IconKind {
         Self::Setup,
         Self::Jarvis,
         Self::Workspaces,
+        Self::Widgets,
         Self::File,
         Self::App,
         Self::Window,
@@ -156,6 +159,7 @@ impl IconKind {
             "setup" => Self::Setup,
             "jarvis" | "jarvis-host" => Self::Jarvis,
             "workspaces" => Self::Workspaces,
+            "widgets" => Self::Widgets,
             _ => Self::LyfeOs,
         }
     }
@@ -193,6 +197,7 @@ impl IconKind {
             Self::Setup => include_str!("../../art/logos/setup.svg"),
             Self::Jarvis => include_str!("../../art/logos/jarvis.svg"),
             Self::Workspaces => include_str!("../../art/logos/workspaces.svg"),
+            Self::Widgets => include_str!("../../art/logos/widgets.svg"),
             Self::File => include_str!("../../art/logos/file.svg"),
             Self::App => include_str!("../../art/logos/apps.svg"),
             Self::Window => include_str!("../../art/logos/window.svg"),

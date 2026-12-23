@@ -264,6 +264,10 @@ Our own window, pictures and code; nothing forked. No new package: `serde`, `ser
 
 Open-Meteo's server is AGPL-3.0. We only ask it questions over the internet; none of its code is here. If LyfeOS is ever sold or carries advertising, this app needs Open-Meteo's paid plan or another source. The full package list is in [apps/weather/SBOM.md](../apps/weather/SBOM.md).
 
+## apps/widgets
+
+Our own code and drawings; the idea of widgets on the desktop is Rainmeter's (https://www.rainmeter.net/, GPL-2.0-or-later). Its source was not read, and no code, skin or art was copied. No new package. It asks Open-Meteo through Weather's own code, under the terms above, and shows "Weather data by Open-Meteo.com" with links in its menu. The full package list is in [apps/widgets/SBOM.md](../apps/widgets/SBOM.md).
+
 ## apps/backgrounds
 
 Our own code; nothing forked. Settings shows the pictures. `png` was already in use by the shared logos, and photos are read by Windows' own decoder (WIC). The photos are **not in Git**: Marie keeps them in `D:\LyfeOS\pictures`, and `scripts/build-pack.ps1` puts them in the pack.

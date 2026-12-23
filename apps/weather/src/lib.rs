@@ -1,6 +1,8 @@
 //! What Weather asks Open-Meteo, how it reads the answers, and the words it
-//! makes of them. No window and no network in here.
+//! makes of them. No window in here.
 
+#[cfg(windows)]
+pub mod http;
 pub mod print;
 
 use serde::{Deserialize, Serialize};
