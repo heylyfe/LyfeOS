@@ -78,7 +78,7 @@ fn read_json(path: &Path) -> Value {
 #[test]
 fn defaults_come_from_design_tokens_and_clipboard_config() {
     let registry = provider_registry();
-    assert_eq!(registry.len(), 39);
+    assert_eq!(registry.len(), 40);
     assert_eq!(
         registry.schema(ECHO_DRIVE_ENABLED).unwrap().default_value(),
         &SettingValue::Bool(false)
@@ -602,4 +602,14 @@ fn per_user_backend_normalizes_jarvis_host_hotkey() {
         backend.read(JARVIS_HOST_PUSH_TO_TALK_HOTKEY).unwrap(),
         Some(SettingValue::from("Ctrl+Alt+J"))
     );
+}
+
+#[test]
+fn gaming_mode_is_a_choice_and_starts_on_auto() {
+    let schema = settings::schema_for_key(settings::GAMING_MODE).unwrap();
+    assert_eq!(schema.default_value().as_str(), Some("auto"));
+    for good in ["auto", "on", "off"] {
+        assert!(schema.validate(&SettingValue::from(good)).is_ok(), "{good}");
+    }
+    assert!(schema.validate(&SettingValue::from("maybe")).is_err());
 }

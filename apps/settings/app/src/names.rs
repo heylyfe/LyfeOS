@@ -139,6 +139,12 @@ const NAMES: &[(&str, &str, &str, Unit)] = &[
         Unit::None,
     ),
     (
+        "gaming.mode",
+        "Game mode",
+        "game gaming quiet jeu fps",
+        Unit::None,
+    ),
+    (
         "helper.record_clipboard",
         "Save everything I copy",
         "helper clipboard history record",

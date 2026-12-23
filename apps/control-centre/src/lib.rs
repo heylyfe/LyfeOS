@@ -2,8 +2,8 @@
 
 use network_diagnostics::{Adapter, AdapterKind, Connectivity};
 use settings::{
-    MemoryPersistence, PerUserConfigBackend, Registry, SettingValue, SettingsStore,
-    ThemeSettingsProvider, THEME_SETTING,
+    GamingSettingsProvider, MemoryPersistence, PerUserConfigBackend, Registry, SettingValue,
+    SettingsStore, ThemeSettingsProvider, GAMING_MODE, THEME_SETTING,
 };
 use std::fs;
 use std::io;
@@ -17,12 +17,11 @@ pub const THEMES: [(&str, &str); 4] = [
     ("high-contrast", "Contrast"),
 ];
 
-fn theme_store(
-    path: &Path,
-) -> Result<SettingsStore<PerUserConfigBackend, MemoryPersistence>, String> {
+fn store(path: &Path) -> Result<SettingsStore<PerUserConfigBackend, MemoryPersistence>, String> {
     let mut registry = Registry::new();
     registry
         .register_provider(&ThemeSettingsProvider)
+        .and_then(|()| registry.register_provider(&GamingSettingsProvider))
         .map_err(|error| error.to_string())?;
     SettingsStore::open(
         registry,
@@ -32,18 +31,45 @@ fn theme_store(
     .map_err(|error| error.to_string())
 }
 
+fn read(path: &Path, key: &str, or: &str) -> Result<String, String> {
+    let value = store(path)?.get(key).map_err(|error| error.to_string())?;
+    Ok(value.as_str().unwrap_or(or).to_owned())
+}
+
+fn save(path: &Path, key: &str, value: &str) -> Result<(), String> {
+    store(path)?
+        .set(key, SettingValue::from(value), Default::default())
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
 pub fn theme(path: &Path) -> Result<String, String> {
-    let value = theme_store(path)?
-        .get(THEME_SETTING)
-        .map_err(|error| error.to_string())?;
-    Ok(value.as_str().unwrap_or("system").to_owned())
+    read(path, THEME_SETTING, "system")
 }
 
 pub fn set_theme(path: &Path, theme: &str) -> Result<(), String> {
-    theme_store(path)?
-        .set(THEME_SETTING, SettingValue::from(theme), Default::default())
-        .map(|_| ())
-        .map_err(|error| error.to_string())
+    save(path, THEME_SETTING, theme)
+}
+
+/// `auto`, `on` or `off`.
+pub fn game_mode(path: &Path) -> Result<String, String> {
+    read(path, GAMING_MODE, "auto")
+}
+
+pub fn set_game_mode(path: &Path, mode: &str) -> Result<(), String> {
+    save(path, GAMING_MODE, mode)
+}
+
+/// The name of the Game mode button, and whether it is lit. `gaming` is what
+/// Session says; without Session the choice does nothing.
+pub fn game_label(mode: &str, gaming: Option<bool>) -> (&'static str, bool) {
+    match (mode, gaming) {
+        (_, None) => ("Game mode", false),
+        ("on", _) => ("Game on", true),
+        ("off", _) => ("Game off", false),
+        (_, Some(true)) => ("Game found", true),
+        (_, Some(false)) => ("Game mode", false),
+    }
 }
 
 /// One sentence about the connection.
@@ -118,6 +144,29 @@ mod tests {
             assert_eq!(theme(&path).unwrap(), id);
         }
         assert!(set_theme(&path, "purple").is_err());
+    }
+
+    #[test]
+    fn the_game_button_says_what_is_true() {
+        assert_eq!(game_label("auto", Some(false)), ("Game mode", false));
+        assert_eq!(game_label("auto", Some(true)), ("Game found", true));
+        assert_eq!(game_label("on", Some(true)), ("Game on", true));
+        assert_eq!(game_label("off", Some(false)), ("Game off", false));
+        // Just pressed: Session has not answered yet.
+        assert_eq!(game_label("on", Some(false)), ("Game on", true));
+        // Nobody would hear it.
+        assert_eq!(game_label("on", None), ("Game mode", false));
+    }
+
+    #[test]
+    fn game_mode_is_saved_beside_the_theme() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("config.json");
+        set_theme(&path, "dark").unwrap();
+        assert_eq!(game_mode(&path).unwrap(), "auto");
+        set_game_mode(&path, "on").unwrap();
+        assert_eq!(game_mode(&path).unwrap(), "on");
+        assert_eq!(theme(&path).unwrap(), "dark");
     }
 
     #[test]

@@ -156,6 +156,7 @@ dependencies = [
  "rust_decimal",
  "serde",
  "serde_json",
+ "session",
 ]
 
 [[package]]
@@ -654,6 +655,7 @@ name = "session"
 version = "0.1.0"
 dependencies = [
  "design-tokens",
+ "resource-engine",
  "serde",
  "serde_json",
  "settings",
@@ -1081,6 +1083,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 name = "workspaces-core"
 version = "0.1.0"
 dependencies = [
+ "resource-engine",
  "serde",
  "serde_json",
  "toml",

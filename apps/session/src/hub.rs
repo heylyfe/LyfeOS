@@ -25,6 +25,7 @@ pub struct Hub {
     crashes: BTreeMap<String, Vec<Instant>>,
     stopped: Vec<Stopped>,
     ending: bool,
+    gaming: bool,
 }
 
 /// What to do about an app that stopped.
@@ -50,6 +51,10 @@ impl Hub {
         } else if known.is_none() {
             self.processes.insert(pid, None);
         }
+        if self.gaming {
+            let line = serde_json::to_string(&Event::Gaming { on: true });
+            let _ = sender.try_send(line.expect("events serialise"));
+        }
         self.listeners.push((pid, sender));
         (receiver, known.is_none())
     }
@@ -60,6 +65,18 @@ impl Hub {
         let line = serde_json::to_string(event).expect("events serialise");
         self.listeners
             .retain(|(_, listener)| listener.try_send(line.clone()).is_ok());
+    }
+
+    /// Say it when it changes. Who joins later hears it on joining.
+    pub fn set_gaming(&mut self, on: bool) {
+        if self.gaming != on {
+            self.gaming = on;
+            self.publish(&Event::Gaming { on });
+        }
+    }
+
+    pub fn is_gaming(&self) -> bool {
+        self.gaming
     }
 
     /// The process has ended with `code`. Zero is on purpose.
@@ -196,5 +213,19 @@ mod tests {
         }
         assert_eq!(stuck.iter().count(), BEHIND);
         assert_eq!(hub.listeners.len(), 1);
+    }
+
+    #[test]
+    fn a_game_is_told_once_and_to_an_app_that_starts_during_it() {
+        let mut hub = Hub::default();
+        let (early, _) = hub.join(1, None);
+        hub.set_gaming(true);
+        hub.set_gaming(true);
+        let (late, _) = hub.join(2, None);
+        hub.set_gaming(false);
+        let on = r#"{"event":"gaming","on":true}"#;
+        let off = r#"{"event":"gaming","on":false}"#;
+        assert_eq!(early.try_iter().collect::<Vec<_>>(), [on, off]);
+        assert_eq!(late.try_iter().collect::<Vec<_>>(), [on, off]);
     }
 }

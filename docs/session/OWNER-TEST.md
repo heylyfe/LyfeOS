@@ -1,6 +1,6 @@
 # Session owner test (Windows 11)
 
-**Status: not run on Windows.** Normal user, no admin. Install with [FIRST-DAY.md](../FIRST-DAY.md) first. About 10 minutes.
+**Status: not run on Windows.** Normal user, no admin. Install with [FIRST-DAY.md](../FIRST-DAY.md) first. About 20 minutes.
 
 1. In Setup, install **Session**, **Helper**, **Launcher** and **Settings**. Start Session, Helper and Launcher from the Start menu. Expect no window from Session.
 2. Open PowerShell and run `cd (Get-ChildItem "$env:LOCALAPPDATA\Programs\LyfeOS\session\releases\*\payload\session" | Select-Object -Last 1)`, then `.\session.exe status | Out-Host`. Expect `running  helper` and `running  launcher`.
@@ -12,5 +12,16 @@
 8. In Task Manager, look at `session.exe` while you do nothing. Write down its memory. Expect 0% CPU.
 9. Tick **Start Session with Windows** in Setup, sign out and in again. Expect no error window at sign-out, and `status` to work again.
 10. Play a game with anti-cheat with Session running. Expect it to start as usual.
+
+## Games
+
+Also start Control Centre and JARVIS. Keep the PowerShell window from step 2.
+
+11. Play that game full screen for 10 seconds, press `Alt+Tab` and run `.\session.exe status | Out-Host` at once. Expect `gaming   yes`.
+12. Set a Clock timer for 1 minute and go on playing. Expect no pop-up, and the timer in the notification list afterwards. Do it again with an alarm. Expect a pop-up.
+13. Leave the game for 20 seconds. Expect `gaming   no`.
+14. Do steps 11 and 13 again with the game in borderless mode, then with a game outside the Steam, Epic, GOG, Xbox and Riot folders. Write down which ones were found.
+15. Without a game, press **Game mode** in Control Centre. Expect it to light up and say `Game on`. Press again. Expect `Game mode`.
+16. During a game, end `session.exe` in Task Manager. Expect the button in Control Centre to go dark, and nothing else to break.
 
 To undo: run `.\session.exe stop`, then remove Session in Setup. The other apps keep working.

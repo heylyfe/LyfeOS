@@ -9,6 +9,7 @@ pub enum Icon {
     DoNotDisturb,
     WiFi,
     Bluetooth,
+    Game,
     Screenshot,
     Speaker,
     Sun,
@@ -42,6 +43,12 @@ pub fn distance(icon: Icon, crossed: bool, x: f32, y: f32) -> f32 {
                 (7.2, 16.2),
             ],
         ),
+        // A gamepad: a cross on the left, two buttons on the right.
+        Icon::Game => (line(at, (8.0, 12.5), (16.0, 12.5), 6.2).abs() - PEN)
+            .min(path(at, &[(6.2, 12.5), (10.2, 12.5)]))
+            .min(path(at, &[(8.2, 10.5), (8.2, 14.5)]))
+            .min(dot(at, (14.2, 14.0), 1.1))
+            .min(dot(at, (16.8, 11.2), 1.1)),
         Icon::Screenshot => [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)]
             .into_iter()
             .map(|(x, y)| {

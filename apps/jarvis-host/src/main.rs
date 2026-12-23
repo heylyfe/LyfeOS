@@ -1,12 +1,12 @@
 use desktop_agent::control::ControlClient;
 use desktop_agent::EchoSettings;
-#[cfg(windows)]
-use jarvis_host::ResourceEngineActivity;
 use jarvis_host::{
     load_host_settings, platform_hotkey, run_host, ActivityPoll, FakeAudioInput, FixedActivity,
     HostControl, HostCoreAdapter, HostRenderer, HotkeyBackend, NoopHotkey, NoteVault,
     RestartingTtsProvider, VoiceAppTable, VoiceHost,
 };
+#[cfg(windows)]
+use jarvis_host::{ResourceEngineActivity, WithSession};
 use jarvis_pill::{PillConfig, PillFrame};
 use lyfe_voice::asr::{MockAsrProvider, ServedAsrProvider};
 use lyfe_voice::contract::Language;
@@ -406,9 +406,7 @@ fn live_audio() -> Result<AudioPair, String> {
 }
 
 #[cfg(windows)]
-fn live_activity(
-    allowlist: Option<&Path>,
-) -> Result<ResourceEngineActivity<WindowsSensorSource>, String> {
+fn live_activity(allowlist: Option<&Path>) -> Result<impl ActivityPoll, String> {
     let sensors = WindowsSensorSource::new(SensorOptions {
         game_allowlist: match allowlist {
             Some(path) => read_allowlist(path)?,
@@ -416,7 +414,9 @@ fn live_activity(
         },
         ..SensorOptions::default()
     })?;
-    ResourceEngineActivity::new(PolicyConfig::default(), sensors)
+    let own = ResourceEngineActivity::new(PolicyConfig::default(), sensors)?;
+    session_core::listen(|_| {});
+    Ok(WithSession::new(own, session_core::gaming))
 }
 
 #[cfg(not(windows))]

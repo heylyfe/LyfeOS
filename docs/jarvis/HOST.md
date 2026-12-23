@@ -16,7 +16,7 @@ The host is off unless `run --enabled` is explicitly supplied. `mic-test` is als
 - Resource Engine poll: 1 second. Windows presence poll: 200 ms.
 - Initial/sensor-error pill state: suppressed. After an error, two fresh samples are required before unsuppressing.
 - `jarvis.pill.enabled=true`, `show_over_fullscreen=false`, and `reduced_motion=false` unless the per-user Settings file says otherwise.
-- Empty game allowlist by default: foreground executables are not classified as games. Windows full-screen/presence suppression still applies.
+- Games in the usual folders (`apps/resource-engine/src/games.rs`) are known. `--game-allowlist` adds games from other places, and is empty by default. When [Session](../session/DESIGN.md) runs, its gaming state and the Game mode switch count too. Windows full-screen/presence suppression still applies.
 - `q` then Enter, or stdin EOF, cancels Voice and Core, joins the Voice thread, hides the overlay, and exits. Active one-shot workers receive the existing process-tree cancellation. Apps already launched by the owner-confirmed commands are not closed by host shutdown.
 
 ## Voice commands for apps
@@ -83,7 +83,7 @@ On Windows, also run:
 cargo test --locked --features native-audio -- --test-threads=1
 ```
 
-Expected: the same **33 passed** on Windows. These tests still use fake audio, fake launchers, fake TTS, fake hotkeys, and fake Desktop Agent/capture/UIA/input backends; this command does not test a physical microphone, real app launch, real eSpeak synthesis, global registration, a real model, or a real desktop. Windows crash recovery is not verified by the Unix-only process fixtures.
+Expected: the same **44 passed** on Windows. These tests still use fake audio, fake launchers, fake TTS, fake hotkeys, and fake Desktop Agent/capture/UIA/input backends; this command does not test a physical microphone, real app launch, real eSpeak synthesis, global registration, a real model, or a real desktop. Windows crash recovery is not verified by the Unix-only process fixtures.
 
 Optional shared-settings check from `apps\settings`: `cargo test --locked -- --test-threads=1` should report **37 passed** (2 unit + 10 provider + 4 Screenshot + 21 store/persistence).
 
@@ -237,7 +237,7 @@ Use only a non-anti-cheat application you explicitly allowlist in `$games`; this
 2. Make the allowlisted application foreground and full-screen. After Resource Engine's gaming dwell and the 1-second poll, expect the pill to stay hidden. If it appears, paste the timing and application path; do not assume the allowlist matched.
 3. Leave gaming/full-screen. After policy clear and two fresh samples, a new wake may show the pill again.
 4. Stop the host, set `jarvis.pill.show_over_fullscreen` to `true` in `$config`, and repeat. Expect the pill to be allowed over the same Gaming state. Lock-screen/`Away` suppression must still win.
-5. Repeat with an empty allowlist if useful: Resource Engine will not classify that foreground executable as Gaming, although independent Windows full-screen/presence suppression may still hide the pill.
+5. Repeat with an empty allowlist if useful: unless the application is in a known game folder, Resource Engine will not classify it as Gaming, although independent Windows full-screen/presence suppression may still hide the pill.
 
 Do not run this check in a game with anti-cheat unless you explicitly accept that unverified risk.
 

@@ -8,7 +8,10 @@ use audio_core::{
     ApplicationVolume, AudioBackend, AudioResult, MainDevice, MainLevel, Volume,
     WindowsAudioBackend,
 };
-use control_centre_core::{connection_text, layouts, save_layout, set_theme, theme, THEMES};
+use control_centre_core::{
+    connection_text, game_label, game_mode, layouts, save_layout, set_game_mode, set_theme, theme,
+    THEMES,
+};
 use design_tokens::ui::win32::{self, AppClass, Brushes, IconKind};
 use design_tokens::ui::{colorref, Metrics};
 use settings::PerUserConfigBackend;
@@ -48,6 +51,8 @@ const TIMER: usize = 1;
 
 // WM_USER; windows-sys leaves this one out.
 const TBM_GETPOS: u32 = ui::WM_USER;
+/// News from Session, after 1 to 3 in `radios` and `screens`.
+const WM_SESSION: u32 = ui::WM_APP + 4;
 // Label styles, from winuser.h.
 const SS_RIGHT: u32 = 0x2;
 const SS_NOPREFIX: u32 = 0x80;
@@ -77,14 +82,16 @@ enum Quick {
     DoNotDisturb,
     WiFi,
     Bluetooth,
+    Game,
     Screenshot,
 }
 
-const QUICK: [Quick; 5] = [
+const QUICK: [Quick; 6] = [
     Quick::Microphone,
     Quick::DoNotDisturb,
     Quick::WiFi,
     Quick::Bluetooth,
+    Quick::Game,
     Quick::Screenshot,
 ];
 
@@ -117,6 +124,8 @@ struct State {
     microphone: Option<bool>,
     wifi: Switch,
     bluetooth: Switch,
+    /// The saved choice: `auto`, `on` or `off`.
+    game: String,
     radios: Sender<Request>,
     settings: HWND,
     connection: HWND,
@@ -180,6 +189,11 @@ pub fn run() -> Result<(), String> {
         // Look every 2 seconds, and only while not minimised.
         ui::SetTimer(hwnd, TIMER, 2000, None);
     }
+    // For Game mode: the choice may change elsewhere, and games come and go.
+    let window = hwnd as isize;
+    session_core::listen(move |_| unsafe {
+        ui::PostMessageW(window as HWND, WM_SESSION, 0, 0);
+    });
     win32::message_loop()
 }
 
@@ -282,6 +296,7 @@ impl State {
             microphone: None,
             wifi: Switch::Unknown,
             bluetooth: Switch::Unknown,
+            game: "auto".into(),
             radios: radios::start(hwnd),
             settings,
             connection,
@@ -320,6 +335,7 @@ impl State {
             small_font: null_mut(),
         });
         state.set_fonts();
+        state.read_game();
         state.refresh_theme();
         state.refresh_volume();
         state.refresh_main();
@@ -521,7 +537,7 @@ impl State {
                     crossed: true,
                     ..face(Icon::Microphone, "Mic muted", false)
                 },
-                None => settings(Icon::Microphone, "No mic found"),
+                None => settings(Icon::Microphone, "No mic"),
             },
             // Windows gives apps no supported switch for this one.
             Quick::DoNotDisturb => settings(Icon::DoNotDisturb, "Do not disturb"),
@@ -532,6 +548,10 @@ impl State {
             Quick::Bluetooth => {
                 let labels = ["Bluetooth on", "Bluetooth off", "Bluetooth"];
                 radio(Icon::Bluetooth, self.bluetooth, labels)
+            }
+            Quick::Game => {
+                let (label, lit) = game_label(&self.game, session_core::gaming());
+                face(Icon::Game, label, lit)
             }
             Quick::Screenshot => face(Icon::Screenshot, "Screenshot", false),
         }
@@ -561,8 +581,26 @@ impl State {
             }
             Quick::WiFi => radio(Kind::WiFi, self.wifi, WIFI_PAGE),
             Quick::Bluetooth => radio(Kind::Bluetooth, self.bluetooth, BLUETOOTH_PAGE),
+            Quick::Game => self.press_game(),
             Quick::Screenshot => self.take_screenshot(),
         }
+    }
+
+    fn press_game(&mut self) {
+        if session_core::gaming().is_none() {
+            self.say("Start Session first");
+            return;
+        }
+        let mode = if self.game == "on" { "auto" } else { "on" };
+        if let Err(error) = set_game_mode(&self.settings_file, mode) {
+            self.say(&format!("Game mode was not saved: {error}"));
+        }
+        self.read_game();
+    }
+
+    fn read_game(&mut self) {
+        self.game = game_mode(&self.settings_file).unwrap_or_else(|_| "auto".into());
+        self.refresh_quick();
     }
 
     /// With LyfeOS Screenshot, or else Windows' own.
@@ -1432,6 +1470,10 @@ unsafe extern "system" fn window_proc(
             state.wifi = Switch::from_number(wparam);
             state.bluetooth = Switch::from_number(lparam as usize);
             state.refresh_quick();
+            0
+        }
+        WM_SESSION => {
+            state.read_game();
             0
         }
         screens::WM_BRIGHTNESS => {

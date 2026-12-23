@@ -1,3 +1,5 @@
+use resource_engine::{is_game_path, GAME_FOLDERS};
+
 /// Executables and folders Workspaces never moves: anti-cheat services,
 /// game launchers and game install folders. Matching is case-insensitive.
 #[derive(Clone, Debug)]
@@ -43,23 +45,11 @@ const NAMES: &[&str] = &[
     "freefall-windows.exe",
 ];
 
-const PATH_PARTS: &[&str] = &[
-    "\\steamapps\\common\\",
-    "\\epic games\\",
-    "\\xboxgames\\",
-    "\\riot games\\",
-    "\\windowsapps\\microsoft.gamingapp",
-    "\\gog galaxy\\games\\",
-    "\\ea games\\",
-    "\\ubisoft game launcher\\games\\",
-    "\\battle.net\\",
-];
-
 impl Default for DenyList {
     fn default() -> Self {
         Self {
             names: NAMES.iter().map(|s| s.to_string()).collect(),
-            path_parts: PATH_PARTS.iter().map(|s| s.to_string()).collect(),
+            path_parts: GAME_FOLDERS.iter().map(|s| s.to_string()).collect(),
         }
     }
 }
@@ -68,7 +58,11 @@ impl DenyList {
     /// Installed under a known game folder (not just a launcher).
     pub fn is_game(&self, exe: &str) -> bool {
         let path = exe.replace('/', "\\").to_lowercase();
-        self.path_parts.iter().any(|p| path.contains(p.as_str()))
+        is_game_path(exe)
+            || self
+                .path_parts
+                .iter()
+                .any(|p| !GAME_FOLDERS.contains(&p.as_str()) && path.contains(p.as_str()))
     }
 
     pub fn denies(&self, exe: &str) -> bool {
