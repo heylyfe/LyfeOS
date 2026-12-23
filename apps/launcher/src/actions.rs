@@ -318,7 +318,12 @@ fn calculator_item(query: &str) -> Option<Item> {
 fn calculator_result(expression: &str, mode: Mode, explicit: bool) -> Option<Item> {
     let answer = evaluate_text(expression, mode)
         // "3,5+2" is how half of Europe types 3.5+2.
-        .or_else(|error| evaluate_text(&expression.replace(',', "."), mode).map_err(|_| error));
+        .or_else(|error| {
+            if comma_may_group(expression) {
+                return Err(error);
+            }
+            evaluate_text(&expression.replace(',', "."), mode).map_err(|_| error)
+        });
     match answer {
         Ok(answer) => Some(calculator_answer(expression, mode, answer)),
         Err(error) if explicit => Some(calculator_error(error.to_string())),
@@ -340,6 +345,14 @@ fn calculator_result(expression: &str, mode: Mode, explicit: bool) -> Option<Ite
             None
         }
     }
+}
+
+/// `1,000` is a thousand to some people and one to others.
+fn comma_may_group(expression: &str) -> bool {
+    expression.split(',').skip(1).any(|after| {
+        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        digits == 3
+    })
 }
 
 fn calculator_answer(expression: &str, mode: Mode, answer: String) -> Item {

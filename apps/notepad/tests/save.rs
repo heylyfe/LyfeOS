@@ -409,3 +409,27 @@ fn a_damaged_session_file_still_starts_and_keeps_unsaved_text() {
         assert_eq!(text_of(&mut app, 0), "keep me");
     }
 }
+
+#[test]
+fn a_session_file_that_cannot_be_read_or_moved_keeps_unsaved_text() {
+    let fs = Arc::new(FakeFs::new());
+    {
+        let mut app = test_app(&fs, "/data");
+        let id = app.new_tab();
+        app.insert_text(id, "keep me").unwrap();
+        app.autosave_now(id).unwrap();
+    }
+    // As when a virus scanner holds the file while Notepad starts.
+    fs.fail(Failure::ReadPathTimes("/data/session.json".into(), 1));
+    fs.fail(Failure::RenameTimes(1));
+    let mut app = test_app(&fs, "/data");
+    assert_eq!(app.restore_session().unwrap().restored, 1);
+    let new = app.new_tab();
+    app.insert_text(new, "other").unwrap();
+    app.autosave_now(new).unwrap();
+    drop(app);
+    let mut app = test_app(&fs, "/data");
+    assert_eq!(app.restore_session().unwrap().restored, 2);
+    assert_eq!(text_of(&mut app, 0), "keep me");
+    assert_eq!(text_of(&mut app, 1), "other");
+}

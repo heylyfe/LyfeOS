@@ -207,6 +207,11 @@ fn calculator_answers_inline_and_precedes_normal_results() {
         Activation::Copy("4".into())
     );
     assert_eq!(launcher.query("3,5+2").remove(0).title, "= 5.5");
+    // A thousand to some and one to others: no answer beats a wrong one.
+    assert!(launcher
+        .query("1,000*2")
+        .iter()
+        .all(|item| item.kind != ItemKind::Calculator));
     assert_eq!(launcher.query("max(1,5)").remove(0).title, "= 5");
     // A note is first, but a file with that name stays in reach.
     let note = launcher.query("note de frais");

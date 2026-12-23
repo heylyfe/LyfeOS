@@ -1319,11 +1319,10 @@ impl App {
         let session = match session::load_session(self.fs.as_ref(), &self.config.data_dir) {
             Ok(Some(session)) => session,
             Ok(None) => return Ok(report),
-            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+            Err(error) => {
                 self.recover_without_session(&error, &mut report)?;
                 return Ok(report);
             }
-            Err(error) => return Err(error.into()),
         };
         // New tabs must never write over the autosave of a restored one.
         let last_id = session.tabs.iter().map(|tab| tab.id).max().unwrap_or(0);
@@ -1349,8 +1348,8 @@ impl App {
         Ok(report)
     }
 
-    /// The session file is damaged: set it aside and open every unsaved text
-    /// that is still there, so Notepad starts and nothing is lost.
+    /// The session file is damaged or can't be read: set it aside and open every
+    /// unsaved text that is still there, so Notepad starts and nothing is lost.
     fn recover_without_session(
         &mut self,
         error: &io::Error,
@@ -1358,11 +1357,13 @@ impl App {
     ) -> Result<(), EditorError> {
         let damaged = session::session_path(&self.config.data_dir);
         let aside = damaged.with_file_name(format!("session-damaged-{}.json", self.now_ms()));
-        self.fs.rename(&damaged, &aside)?;
-        report.warnings.push(format!(
-            "the list of open tabs was damaged ({error}) and is now {}",
-            aside.display()
-        ));
+        let list = "the list of open tabs could not be read";
+        report
+            .warnings
+            .push(match self.fs.rename(&damaged, &aside) {
+                Ok(()) => format!("{list} ({error}) and is now {}", aside.display()),
+                Err(_) => format!("{list} ({error})"),
+            });
         let dir = session::autosave_dir(&self.config.data_dir);
         let mut texts: Vec<(TabId, PathBuf)> = self
             .fs
