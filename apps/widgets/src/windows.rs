@@ -12,22 +12,29 @@ use design_tokens::ui::win32::{self, wide, AppClass, IconKind};
 use design_tokens::ui::{art, UiTheme};
 use session_core::Event;
 use std::cell::RefCell;
+use std::io::Write;
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant, SystemTime};
 use weather_core::{forecast_path, http, Forecast, Place, FORECAST_HOST};
+use widgets_core::own::{Line, Now, Open, Own, EXAMPLE};
 use widgets_core::{
     appointments, busy, free_place, read_spots, snap, write_spots, Appointment, Area, CalendarFace,
-    Face, Kind, Look, Spot, WeatherFace, SIZES,
+    Face, Kind, Look, Spot, WeatherFace, EXAMPLE_PC, SIZES,
 };
-use windows_sys::Win32::Foundation::{FILETIME, HWND, POINT, RECT, SIZE, SYSTEMTIME};
+use windows_sys::Win32::Foundation::{
+    FILETIME, HWND, INVALID_HANDLE_VALUE, POINT, RECT, SIZE, SYSTEMTIME, WAIT_OBJECT_0,
+};
 use windows_sys::Win32::Graphics::Gdi as gdi;
-use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows_sys::Win32::Storage::FileSystem::{
+    FindFirstChangeNotificationW, FindNextChangeNotification, GetDiskFreeSpaceExW,
+    FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE,
+};
 use windows_sys::Win32::System::SystemInformation::{
     GetLocalTime, GetWindowsDirectoryW, GlobalMemoryStatusEx, MEMORYSTATUSEX,
 };
-use windows_sys::Win32::System::Threading::GetSystemTimes;
+use windows_sys::Win32::System::Threading::{GetSystemTimes, WaitForSingleObject, INFINITE};
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
@@ -44,6 +51,9 @@ const WM_OPEN_PICKER: u32 = ui::WM_APP;
 const WM_NEWS: u32 = ui::WM_APP + 1;
 /// A forecast; `lparam` is a boxed `Answer`.
 const WM_ANSWER: u32 = ui::WM_APP + 2;
+/// Something changed in the folder of own widgets.
+const WM_FILES: u32 = ui::WM_APP + 3;
+const WM_NEW_WIDGET: u32 = ui::WM_APP + 4;
 const NEWS: usize = 0;
 const AWAY: usize = 1;
 const BACK: usize = 2;
@@ -52,6 +62,13 @@ const MINUTE: usize = 1;
 const PC: usize = 2;
 const SETTLE: usize = 3;
 const WAVE: usize = 4;
+const FILES: usize = 5;
+/// An editor writes a file in a few steps.
+const FILES_AFTER: u32 = 200;
+/// shortcut: more would not fit in the picker, which does not scroll.
+const MOST_OWN: usize = 12;
+/// Larger is no widget.
+const MOST_BYTES: u64 = 64 * 1024;
 const PC_EVERY: u32 = 3_000;
 /// Win+D tells about the new front window before the windows have moved.
 const SETTLE_AFTER: u32 = 300;
@@ -90,6 +107,9 @@ struct Drag {
 pub struct App {
     host: HWND,
     file: PathBuf,
+    /// Where the files of own widgets are.
+    folder: PathBuf,
+    own: Vec<(Kind, Result<Own, String>)>,
     pub spots: Vec<Spot>,
     widgets: Vec<Widget>,
     pub theme: UiTheme,
@@ -133,6 +153,7 @@ pub fn run() -> Result<(), String> {
     let folder = std::env::var_os("APPDATA").ok_or("APPDATA is not set")?;
     let file = PathBuf::from(folder).join(r"LyfeOS\Widgets\widgets.json");
     let spots = read_spots(&std::fs::read_to_string(&file).unwrap_or_default());
+    let own_folder = file.with_file_name("Mine");
 
     let _host = AppClass::register(CLASS, IconKind::Widgets, Some(host_proc))?;
     let _widget = AppClass::register(WIDGET_CLASS, IconKind::Widgets, Some(widget_proc))?;
@@ -142,6 +163,8 @@ pub fn run() -> Result<(), String> {
     let app = App {
         host,
         file,
+        folder: own_folder.clone(),
+        own: read_own(&own_folder),
         spots,
         widgets: Vec::new(),
         theme: win32::system_theme(),
@@ -167,6 +190,7 @@ pub fn run() -> Result<(), String> {
         };
         unsafe { ui::PostMessageW(window as HWND, WM_NEWS, news, 0) };
     });
+    watch(own_folder, window);
     let front = ui::EVENT_SYSTEM_FOREGROUND;
     let how = ui::WINEVENT_OUTOFCONTEXT | ui::WINEVENT_SKIPOWNPROCESS;
     let hook = unsafe { SetWinEventHook(front, front, null_mut(), Some(in_front), 0, 0, how) };
@@ -180,6 +204,49 @@ pub fn run() -> Result<(), String> {
     }
     APP.with(|slot| slot.borrow_mut().take());
     result
+}
+
+/// The widgets of the text files in `folder`, by name.
+fn read_own(folder: &Path) -> Vec<(Kind, Result<Own, String>)> {
+    let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let mut files: Vec<PathBuf> = files.map(|file| file.path()).collect();
+    files.retain(|file| {
+        let ending = file.extension().unwrap_or_default();
+        ending.eq_ignore_ascii_case("txt") && file.is_file()
+    });
+    files.sort();
+    files.truncate(MOST_OWN);
+    let read = |file: PathBuf| {
+        let name = file.file_stem()?.to_str()?;
+        let size = std::fs::metadata(&file).map_or(0, |about| about.len());
+        let own = if size > MOST_BYTES {
+            Err("The file is too large".into())
+        } else {
+            let text = std::fs::read_to_string(&file);
+            text.map_err(|_| "The file could not be read. Save it as UTF-8 text.".into())
+                .and_then(|text| Own::read(&text))
+        };
+        Some((Kind::own(name), own))
+    };
+    files.into_iter().filter_map(read).collect()
+}
+
+/// Tells the hidden window about every change in `folder`, without looking at
+/// it again and again. The thread sleeps until the program ends.
+fn watch(folder: PathBuf, window: isize) {
+    std::thread::spawn(move || unsafe {
+        // Without the folder, "New widget" says what is wrong.
+        let _ = std::fs::create_dir_all(&folder);
+        let folder = wide(&folder.to_string_lossy());
+        let what = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE;
+        let news = FindFirstChangeNotificationW(folder.as_ptr(), 0, what);
+        while news != INVALID_HANDLE_VALUE
+            && WaitForSingleObject(news, INFINITE) == WAIT_OBJECT_0
+            && FindNextChangeNotification(news) != 0
+        {
+            ui::PostMessageW(window as HWND, WM_FILES, 0, 0);
+        }
+    });
 }
 
 fn popup(class: &str, title: &str, style: u32) -> Result<HWND, String> {
@@ -253,21 +320,15 @@ fn window_area(hwnd: HWND) -> Area {
     Area::new((rect.left, rect.top), size)
 }
 
-fn open_web(address: &str) {
+/// A web page, a file or a folder, in the program Windows has for it.
+fn open_outside(address: &str) {
     let (verb, address) = (wide("open"), wide(address));
     let (none, show) = (null_mut(), ui::SW_SHOWNORMAL);
     unsafe { ShellExecuteW(none, verb.as_ptr(), address.as_ptr(), null(), null(), show) };
 }
 
-/// Opens what belongs to a widget, where that is installed.
-fn open_app(kind: Kind) {
-    let app = match kind {
-        Kind::Clock => "clock",
-        Kind::Weather => "weather",
-        Kind::Calendar => "calendar",
-        Kind::Pc => return open_web("taskmgr.exe"),
-        Kind::Cat => return,
-    };
+/// Opens an app of LyfeOS by the name Setup knows, where that is installed.
+fn open_app(app: &str, name: &str) {
     let root = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     let root = root.unwrap_or_default().join(r"Programs\LyfeOS");
     let own = std::env::current_exe().unwrap_or_default();
@@ -278,7 +339,7 @@ fn open_app(kind: Kind) {
         program.creation_flags(CREATE_NO_WINDOW).spawn().is_ok()
     });
     if !started {
-        let words = format!("{} is not installed. You can add it in Setup.", kind.name());
+        let words = format!("{} is not installed. You can add it in Setup.", name);
         win32::show_error(null_mut(), &words);
     }
 }
@@ -310,8 +371,65 @@ fn memory_and_disk() -> [u32; 2] {
 
 impl App {
     pub fn spot(&mut self, kind: Kind) -> &mut Spot {
-        let spot = self.spots.iter_mut().find(|spot| spot.kind == kind);
-        spot.expect("there is a spot for each kind")
+        let known = self.spots.iter().position(|spot| spot.kind == kind);
+        let index = known.unwrap_or_else(|| {
+            self.spots.push(Spot::new(kind));
+            self.spots.len() - 1
+        });
+        &mut self.spots[index]
+    }
+
+    /// The built-in widgets, then those from files.
+    pub fn kinds(&self) -> Vec<Kind> {
+        let own = self.own.iter().map(|(kind, _)| *kind);
+        Kind::BUILT_IN.into_iter().chain(own).collect()
+    }
+
+    /// Reads the files again and shows what is in them now.
+    fn read_files(&mut self) {
+        self.own = read_own(&self.folder);
+        let kinds = self.kinds();
+        self.widgets.retain(|widget| {
+            let stays = kinds.contains(&widget.kind);
+            if !stays {
+                unsafe { ui::DestroyWindow(widget.hwnd) };
+            }
+            stays
+        });
+        self.show_all();
+    }
+
+    /// A file with an example in it, on the desktop. Gives its path.
+    fn new_own(&mut self) -> Result<PathBuf, String> {
+        if self.own.len() >= MOST_OWN {
+            return Err(format!("{MOST_OWN} widgets of your own is the most."));
+        }
+        let failed = |error| format!("The file could not be made: {error}");
+        std::fs::create_dir_all(&self.folder).map_err(failed)?;
+        for number in 1.. {
+            let name = match number {
+                1 => "My widget".to_owned(),
+                _ => format!("My widget {number}"),
+            };
+            let path = self.folder.join(format!("{name}.txt"));
+            let made = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path);
+            match made {
+                Ok(mut file) => {
+                    file.write_all(EXAMPLE.as_bytes()).map_err(failed)?;
+                    self.read_files();
+                    // It may be the name of one that was there before.
+                    *self.spot(Kind::own(&name)) = Spot::new(Kind::own(&name));
+                    self.turn(Kind::own(&name), true);
+                    return Ok(path);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(failed(error)),
+            }
+        }
+        unreachable!("there is always a next number")
     }
 
     pub fn is_on(&self, kind: Kind) -> bool {
@@ -324,9 +442,10 @@ impl App {
     }
 
     fn show_all(&mut self) {
-        let on: Vec<Kind> = self.spots.iter().filter(|s| s.on).map(|s| s.kind).collect();
-        for kind in on {
-            self.add(kind);
+        for kind in self.kinds() {
+            if self.spot(kind).on && !self.is_on(kind) {
+                self.add(kind);
+            }
         }
         self.everything();
     }
@@ -469,8 +588,11 @@ impl App {
 
     /// Measures the PC only while someone can see it.
     fn watch_pc(&mut self) {
-        let widget = self.widgets.iter().find(|widget| widget.kind == Kind::Pc);
-        let seen = widget.is_some_and(|widget| !desktop::is_covered(widget.hwnd));
+        let mut measuring = self
+            .widgets
+            .iter()
+            .filter(|widget| self.measures(widget.kind));
+        let seen = measuring.any(|widget| !desktop::is_covered(widget.hwnd));
         if !seen || self.is_quiet() {
             self.counters = None;
             unsafe { ui::KillTimer(self.host, PC) };
@@ -478,7 +600,7 @@ impl App {
             self.counters = read_counters();
             [self.parts[1], self.parts[2]] = memory_and_disk();
             unsafe { ui::SetTimer(self.host, PC, PC_EVERY, None) };
-            self.draw(Kind::Pc);
+            self.draw_pc();
         }
     }
 
@@ -491,7 +613,22 @@ impl App {
             }
             self.counters = Some(after);
             [self.parts[1], self.parts[2]] = memory_and_disk();
-            self.draw(Kind::Pc);
+            self.draw_pc();
+        }
+    }
+
+    /// Whether a widget shows how busy the PC is.
+    fn measures(&self, kind: Kind) -> bool {
+        let own = self.own.iter().find(|(own, _)| *own == kind);
+        let own = own.and_then(|(_, own)| own.as_ref().ok());
+        kind == Kind::Pc || own.is_some_and(Own::measures_the_pc)
+    }
+
+    fn draw_pc(&mut self) {
+        for kind in self.kinds() {
+            if self.measures(kind) {
+                self.draw(kind);
+            }
         }
     }
 
@@ -510,11 +647,30 @@ impl App {
             Kind::Calendar => Face::Calendar(CalendarFace::new(now, self.events.as_deref())),
             Kind::Pc => Face::Pc(self.parts),
             Kind::Cat => Face::Cat(self.wave),
+            Kind::Own(_) => self.own_face(kind, self.parts),
+        }
+    }
+
+    fn own_face(&self, kind: Kind, pc: [u32; 3]) -> Face {
+        let own = self.own.iter().find(|(own, _)| *own == kind);
+        let time = local_time();
+        Face::Own(match own {
+            Some((_, Ok(own))) => Ok(own.lines(Now { time, pc })),
+            Some((_, Err(what))) => Err(what.clone()),
+            None => Err("Its file is gone".into()),
+        })
+    }
+
+    /// For the picker, while the widget itself has nothing to show yet.
+    pub fn example(&self, kind: Kind) -> Face {
+        match kind {
+            Kind::Own(_) => self.own_face(kind, EXAMPLE_PC),
+            _ => Face::example(kind, local_time()),
         }
     }
 
     fn draw_all(&mut self) {
-        for kind in Kind::ALL {
+        for kind in self.kinds() {
             self.draw(kind);
         }
     }
@@ -541,7 +697,7 @@ impl App {
         let spot = self.spot(kind);
         let (look, size) = (spot.look, spot.size as f32 / 100.0);
         let scale = screen_scale(spot.at.unwrap_or_default()) * size;
-        let wanted = scaled(kind.size(), scale);
+        let wanted = scaled(face.size(), scale);
         let (_, room) = desktop::screen_at(spot.at.unwrap_or_default());
         let gap = (GAP as f32 * scale / size).round() as i32;
         let at = *spot
@@ -556,10 +712,10 @@ impl App {
         if is_there && widget.shown.as_ref() == Some(&new) {
             return;
         }
-        let Some(picture) = picture(&new.0, kind.size(), look, theme, scale) else {
+        let Some(picture) = picture(&new.0, look, theme, scale) else {
             return;
         };
-        let title = spoken(&new.0);
+        let title = spoken(kind, &new.0);
         if show(hwnd, at, &picture) {
             widget.shown = Some(new);
             win32::set_text(hwnd, &title);
@@ -615,7 +771,7 @@ impl App {
             self.draw(kind);
             return None;
         }
-        let (_, high) = kind.size();
+        let (_, high) = self.face(kind).size();
         let down = (drag.from.y - at.top) * high / (at.bottom - at.top).max(1);
         Some((kind, down))
     }
@@ -623,6 +779,12 @@ impl App {
     fn kind_of(&self, hwnd: HWND) -> Option<Kind> {
         let widget = self.widgets.iter().find(|widget| widget.hwnd == hwnd);
         widget.map(|widget| widget.kind)
+    }
+
+    /// What a click on a widget from a file opens.
+    fn opens(&self, kind: Kind) -> Option<Open> {
+        let own = self.own.iter().find(|(own, _)| *own == kind)?;
+        own.1.as_ref().ok()?.open.clone()
     }
 
     fn start_wave(&mut self) {
@@ -661,7 +823,7 @@ fn local_time_ms() -> u16 {
 }
 
 /// What a screen reader says for the picture.
-pub fn spoken(face: &Face) -> String {
+fn spoken(kind: Kind, face: &Face) -> String {
     match face {
         Face::Clock { hour, minute, date } => format!("Clock, {hour:02}:{minute:02}, {date}"),
         Face::Weather(WeatherFace::Known {
@@ -684,6 +846,18 @@ pub fn spoken(face: &Face) -> String {
             format!("This PC, processor {processor}%, memory {memory}%, disk {disk}%")
         }
         Face::Cat(_) => "Lucky cat".into(),
+        Face::Own(Err(what)) => format!("{}. {what}", kind.name()),
+        Face::Own(Ok(lines)) => {
+            let words = lines.iter().filter_map(|line| match line {
+                Line::Title(words) | Line::Big(words) | Line::Text(words) | Line::Small(words) => {
+                    Some(words.clone())
+                }
+                Line::Bar(name, level) => Some(format!("{name} {level}%")),
+                Line::Art(_) => None,
+            });
+            let words: Vec<String> = words.collect();
+            format!("{}. {}", kind.name(), words.join(" "))
+        }
     }
 }
 
@@ -741,6 +915,8 @@ const ID_PICKER: usize = 3;
 const ID_CLOSE: usize = 4;
 const ID_CREDIT: usize = 5;
 const ID_LICENCE: usize = 6;
+const ID_EDIT: usize = 7;
+const ID_FOLDER: usize = 8;
 const ID_LOOK: usize = 10;
 const ID_SIZE: usize = 20;
 const LOOKS: [(Look, &str); 3] = [
@@ -755,6 +931,8 @@ pub fn menu(kind: Kind, at: (i32, i32)) {
     else {
         return;
     };
+    let opens = with(|app| app.opens(kind)).flatten().is_some();
+    let folder = with(|app| app.folder.clone()).unwrap_or_default();
     let chosen = unsafe {
         let menu = ui::CreatePopupMenu();
         if menu.is_null() {
@@ -768,6 +946,13 @@ pub fn menu(kind: Kind, at: (i32, i32)) {
         match kind {
             Kind::Pc => add(ID_OPEN, false, "Open Task Manager"),
             Kind::Cat => add(ID_OPEN, false, "Wave"),
+            Kind::Own(_) => {
+                if opens {
+                    add(ID_OPEN, false, "Open");
+                }
+                add(ID_EDIT, false, "Edit");
+                add(ID_FOLDER, false, "Show its file");
+            }
             _ => add(ID_OPEN, false, &format!("Open {}", kind.name())),
         }
         line();
@@ -799,6 +984,11 @@ pub fn menu(kind: Kind, at: (i32, i32)) {
     };
     match chosen {
         ID_OPEN => open(kind),
+        ID_EDIT => {
+            let file = folder.join(format!("{}.txt", kind.name()));
+            open_outside(&file.to_string_lossy());
+        }
+        ID_FOLDER => open_outside(&folder.to_string_lossy()),
         ID_OFF => {
             with(|app| app.turn(kind, false));
             picker::refresh();
@@ -808,8 +998,8 @@ pub fn menu(kind: Kind, at: (i32, i32)) {
         ID_CLOSE => unsafe {
             ui::PostMessageW(host, ui::WM_CLOSE, 0, 0);
         },
-        ID_CREDIT => open_web(OPEN_METEO),
-        ID_LICENCE => open_web(LICENCE),
+        ID_CREDIT => open_outside(OPEN_METEO),
+        ID_LICENCE => open_outside(LICENCE),
         id if id >= ID_SIZE => {
             if let Some((size, _)) = SIZES.get(id - ID_SIZE) {
                 with(|app| app.change(kind, |spot| spot.size = *size));
@@ -826,10 +1016,37 @@ pub fn menu(kind: Kind, at: (i32, i32)) {
 }
 
 fn open(kind: Kind) {
-    if kind == Kind::Cat {
-        with(App::start_wave);
-    } else {
-        open_app(kind);
+    match kind {
+        Kind::Clock => open_app("clock", kind.name()),
+        Kind::Weather => open_app("weather", kind.name()),
+        Kind::Calendar => open_app("calendar", kind.name()),
+        Kind::Pc => open_outside("taskmgr.exe"),
+        Kind::Cat => {
+            with(App::start_wave);
+        }
+        Kind::Own(_) => match with(|app| app.opens(kind)).flatten() {
+            Some(Open::Web(address)) => open_outside(&address),
+            Some(Open::App(app)) => open_app(&app, &app),
+            None => {}
+        },
+    }
+}
+
+pub fn ask_for_new_widget() {
+    if let Some(host) = with(|app| app.host) {
+        unsafe { ui::PostMessageW(host, WM_NEW_WIDGET, 0, 0) };
+    }
+}
+
+/// Makes a widget to start from and opens its file.
+fn new_widget() {
+    match with(App::new_own) {
+        Some(Ok(file)) => {
+            picker::refresh();
+            open_outside(&file.to_string_lossy());
+        }
+        Some(Err(what)) => win32::show_error(null_mut(), &what),
+        None => {}
     }
 }
 
@@ -868,6 +1085,16 @@ unsafe extern "system" fn host_proc(
                 app.everything();
             });
         }
+        WM_FILES => {
+            ui::SetTimer(hwnd, FILES, FILES_AFTER, None);
+        }
+        ui::WM_TIMER if wparam == FILES => {
+            ui::KillTimer(hwnd, FILES);
+            with(App::read_files);
+            picker::refresh();
+        }
+        // The picker makes its tiles again, so its own button can't do this.
+        WM_NEW_WIDGET => new_widget(),
         ui::WM_TIMER => {
             with(|app| match wparam {
                 MINUTE => app.minute(),
@@ -916,7 +1143,7 @@ unsafe extern "system" fn widget_proc(
                 known && (CREDIT..CREDIT + 20).contains(&down)
             };
             match clicked {
-                Some((Kind::Weather, down)) if on_credit(down) => open_web(OPEN_METEO),
+                Some((Kind::Weather, down)) if on_credit(down) => open_outside(OPEN_METEO),
                 Some((kind, _)) => open(kind),
                 None => {}
             }

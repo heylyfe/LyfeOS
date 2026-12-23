@@ -7,6 +7,7 @@ use design_tokens::ui::win32::wide;
 use design_tokens::ui::{fonts, UiTheme};
 use design_tokens::Rgb;
 use weather_core::print;
+use widgets_core::own::{art_line, Line, MARGIN};
 use widgets_core::{CalendarFace, Face, Look, WeatherFace};
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi as gdi;
@@ -59,13 +60,7 @@ pub fn scaled(size: (i32, i32), scale: f32) -> (i32, i32) {
 }
 
 /// `None` when Windows is out of memory for pictures.
-pub fn picture(
-    face: &Face,
-    size: (i32, i32),
-    look: Look,
-    theme: UiTheme,
-    scale: f32,
-) -> Option<Picture> {
+pub fn picture(face: &Face, look: Look, theme: UiTheme, scale: f32) -> Option<Picture> {
     // Windows' high contrast wins: words need a plain colour behind them.
     let look = if theme.name == "high-contrast" {
         Look::Card
@@ -77,7 +72,7 @@ pub fn picture(
         Look::White => UiTheme::dark(),
         Look::Dark => UiTheme::light(),
     };
-    let (width, height) = scaled(size, scale);
+    let (width, height) = scaled(face.size(), scale);
     let on = |backdrop: Rgb| {
         let mut canvas = Canvas::new(width, height, theme, 96)?;
         canvas.fill(canvas.all, backdrop);
@@ -201,6 +196,8 @@ impl Painter {
             Face::Calendar(face) => self.calendar(face),
             Face::Pc(parts) => self.pc(*parts),
             Face::Cat(step) => self.cat(*step),
+            Face::Own(Ok(lines)) => self.own(lines),
+            Face::Own(Err(what)) => self.mistake(what),
         }
     }
 
@@ -432,6 +429,71 @@ impl Painter {
             self.text(&words, below, 20, true, theme.text, CENTER);
             let below = self.part(left, 138, 88, 20);
             self.text(name, below, 12, false, theme.text_muted, CENTER);
+        }
+    }
+
+    fn own(&mut self, lines: &[Line]) {
+        let theme = self.theme;
+        let mut top = MARGIN;
+        for (index, line) in lines.iter().enumerate() {
+            let high = line.height();
+            let row = self.part(EDGE, top, INSIDE, high);
+            match line {
+                Line::Title(words) => self.text(words, row, 20, true, theme.text, LEFT),
+                Line::Text(words) => self.text(words, row, 15, false, theme.text, LEFT),
+                Line::Small(words) => self.text(words, row, 12, false, theme.text_muted, LEFT),
+                Line::Big(words) => {
+                    // Smaller where it would not fit.
+                    let wide = self.canvas.text_width(words, self.font(60, true).0);
+                    let room = row.right - row.left;
+                    let size = 60 * room / wide.max(room);
+                    self.text(words, row, size, true, theme.text, LEFT);
+                }
+                Line::Bar(name, level) => {
+                    let words = self.part(EDGE, top, INSIDE, 26);
+                    self.text(name, words, 14, false, theme.text, LEFT);
+                    let share = format!("{level}%");
+                    self.text(&share, words, 14, true, theme.text, gdi::DT_RIGHT);
+                    let color = ["sky", "lilac", "mint", "butter"][index % 4];
+                    self.bar(self.part(EDGE, top + 26, INSIDE, 18), *level, color);
+                }
+                Line::Art(rows) => {
+                    let line = self.px(art_line(rows)).max(1);
+                    let font = self.font_of(fonts::MONO, line, false);
+                    for (index, text) in (0..).zip(rows) {
+                        let at = (row.left, row.top + index * line);
+                        let cell = (line * 3 + 2) / 5;
+                        self.canvas.letters(text, at, cell, font.0, theme.text);
+                    }
+                }
+            }
+            top += high;
+        }
+    }
+
+    /// What is wrong with a widget's file.
+    fn mistake(&mut self, what: &str) {
+        let theme = self.theme;
+        let title = self.part(EDGE, 14, INSIDE, 30);
+        self.text("Not quite right yet", title, 18, true, theme.text, LEFT);
+        let font = self.font(14, false);
+        let lines = self.part(EDGE, 48, INSIDE, 60);
+        self.canvas.lines(what, lines, font.0, theme.text_muted);
+    }
+
+    /// Waves from the left, as far as `level` percent.
+    fn bar(&mut self, bar: RECT, level: u32, color: &str) {
+        let theme = self.theme;
+        let line = self.px(1).max(1);
+        let radius = (bar.bottom - bar.top) / 2;
+        self.canvas
+            .boxed(bar, radius, line, theme.surface_raised, theme.border);
+        let mut full = inset(bar, line);
+        // At its smallest it is still a round drop.
+        let (wide, drop) = (full.right - full.left, full.bottom - full.top);
+        full.right = full.left + (wide * level as i32 / 100).max(drop);
+        if level > 0 {
+            self.sea(full, drop / 2, 100, palette(color));
         }
     }
 

@@ -1,24 +1,70 @@
 //! What each widget says, where it stands and what is remembered of it. No
 //! window and no drawing in here.
 
+pub mod own;
+
 use chrono::{DateTime, Datelike, Days, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use chrono_tz::Tz;
 use daily_core::calendar::{day_bounds, Calendar, Occurrence};
 use serde::{Deserialize, Serialize};
+use std::sync::Mutex;
 use weather_core::{degrees, sky, Forecast, Place, Sky};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(into = "String")]
 pub enum Kind {
     Clock,
     Weather,
     Calendar,
     Pc,
     Cat,
+    /// From a file, by the file's name without `.txt`.
+    Own(&'static str),
+}
+
+/// How the saved file names a widget from a file.
+const OWN: &str = "own:";
+
+impl From<Kind> for String {
+    fn from(kind: Kind) -> Self {
+        match kind {
+            Kind::Clock => "clock".into(),
+            Kind::Weather => "weather".into(),
+            Kind::Calendar => "calendar".into(),
+            Kind::Pc => "pc".into(),
+            Kind::Cat => "cat".into(),
+            Kind::Own(name) => format!("{OWN}{name}"),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Kind {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(from)?;
+        let mut built_in = Self::BUILT_IN.into_iter();
+        let known = built_in.find(|kind| String::from(*kind) == text);
+        let own = text.strip_prefix(OWN).map(Self::own);
+        known
+            .or(own)
+            .ok_or_else(|| serde::de::Error::custom("no such widget"))
+    }
 }
 
 impl Kind {
-    pub const ALL: [Self; 5] = [
+    /// Keeps each name once for as long as the program runs, so that a kind
+    /// stays as easy to pass on as a number.
+    pub fn own(name: &str) -> Self {
+        static NAMES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+        let mut names = NAMES.lock().unwrap_or_else(|broken| broken.into_inner());
+        let known = names.iter().find(|known| **known == name).copied();
+        Self::Own(known.unwrap_or_else(|| {
+            let name: &'static str = Box::leak(name.into());
+            names.push(name);
+            name
+        }))
+    }
+
+    pub const BUILT_IN: [Self; 5] = [
         Self::Clock,
         Self::Weather,
         Self::Calendar,
@@ -33,19 +79,8 @@ impl Kind {
             Self::Calendar => "Calendar",
             Self::Pc => "This PC",
             Self::Cat => "Lucky cat",
+            Self::Own(name) => name,
         }
-    }
-
-    /// Width and height in 96-DPI pixels at normal size.
-    pub fn size(self) -> (i32, i32) {
-        let high = match self {
-            Self::Clock => 148,
-            Self::Weather => 280,
-            Self::Calendar => 344,
-            Self::Pc => 180,
-            Self::Cat => 260,
-        };
-        (WIDE, high)
     }
 }
 
@@ -80,11 +115,24 @@ pub struct Spot {
     pub size: u32,
 }
 
+impl Spot {
+    pub fn new(kind: Kind) -> Self {
+        Self {
+            kind,
+            on: false,
+            at: None,
+            look: Look::Card,
+            size: normal(),
+        }
+    }
+}
+
 fn normal() -> u32 {
     100
 }
 
-/// One spot for each kind, whatever the file says.
+/// One spot for each built-in kind, whatever the file says, then those of the
+/// widgets from files.
 pub fn read_spots(text: &str) -> Vec<Spot> {
     let saved: Vec<serde_json::Value> = serde_json::from_str(text).unwrap_or_default();
     let mut saved: Vec<Spot> = saved
@@ -98,15 +146,15 @@ pub fn read_spots(text: &str) -> Vec<Spot> {
     }
     let find = |kind| {
         let known = saved.iter().find(|spot| spot.kind == kind).cloned();
-        known.unwrap_or(Spot {
-            kind,
-            on: false,
-            at: None,
-            look: Look::Card,
-            size: normal(),
-        })
+        known.unwrap_or(Spot::new(kind))
     };
-    Kind::ALL.into_iter().map(find).collect()
+    let mut spots: Vec<Spot> = Kind::BUILT_IN.into_iter().map(find).collect();
+    for spot in &saved {
+        if !spots.iter().any(|known| known.kind == spot.kind) {
+            spots.push(spot.clone());
+        }
+    }
+    spots
 }
 
 pub fn write_spots(spots: &[Spot]) -> String {
@@ -206,6 +254,8 @@ pub fn busy(before: [u64; 3], after: [u64; 3]) -> u32 {
     ((all - idle) as f64 * 100.0 / all as f64).round() as u32
 }
 
+pub const EXAMPLE_PC: [u32; 3] = [24, 58, 41];
+
 /// What a widget shows. A widget is only drawn again when this changes.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Face {
@@ -220,9 +270,25 @@ pub enum Face {
     Pc([u32; 3]),
     /// The step of its movement; `None` at rest.
     Cat(Option<usize>),
+    /// From a file: its lines, or what is wrong with it.
+    Own(Result<Vec<own::Line>, String>),
 }
 
 impl Face {
+    /// Width and height in 96-DPI pixels at normal size.
+    pub fn size(&self) -> (i32, i32) {
+        let high = match self {
+            Self::Clock { .. } => 148,
+            Self::Weather(_) => 280,
+            Self::Calendar(_) => 344,
+            Self::Pc(_) => 180,
+            Self::Cat(_) => 260,
+            Self::Own(Ok(lines)) => own::height(lines),
+            Self::Own(Err(_)) => 120,
+        };
+        (WIDE, high)
+    }
+
     pub fn clock(now: NaiveDateTime) -> Self {
         let time = now.time();
         let minutes = (time - NaiveTime::MIN).num_minutes() as u32;
@@ -245,8 +311,9 @@ impl Face {
                 advice: "Dry for the next 24 hours".into(),
             }),
             Kind::Calendar => Self::Calendar(CalendarFace::new(now, Some(&[]))),
-            Kind::Pc => Self::Pc([24, 58, 41]),
+            Kind::Pc => Self::Pc(EXAMPLE_PC),
             Kind::Cat => Self::Cat(None),
+            Kind::Own(_) => Self::Own(Ok(Vec::new())),
         }
     }
 }
@@ -395,7 +462,7 @@ mod tests {
     fn a_strange_file_still_gives_one_of_each() {
         for text in ["", "{}", "[]", "[1, {\"kind\": \"moon\", \"on\": true}]"] {
             let spots = read_spots(text);
-            assert_eq!(spots.len(), Kind::ALL.len());
+            assert_eq!(spots.len(), Kind::BUILT_IN.len());
             assert!(spots.iter().all(|spot| !spot.on));
         }
         let mut spots = read_spots("");
@@ -406,6 +473,11 @@ mod tests {
         assert_eq!(read_spots(&write_spots(&spots)), spots);
         let odd = read_spots(r#"[{"kind":"pc","on":true,"size":100000}]"#);
         assert!(odd[3].on && odd[3].size == 100);
+        // One from a file is kept, also while its file is gone.
+        let mut own = read_spots("");
+        own.push(Spot::new(Kind::own("My tea")));
+        assert_eq!(read_spots(&write_spots(&own)), own);
+        assert_eq!(Kind::own("My tea").name(), "My tea");
     }
 
     #[test]

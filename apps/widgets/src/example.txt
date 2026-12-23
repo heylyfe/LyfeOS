@@ -1,0 +1,23 @@
+# This file is a widget. Change it, save it, and the desktop follows.
+# The widget's name is the name of this file.
+
+title: Christmas
+big: {days until 25 December}
+text: days to go
+bar: This year {year done}
+
+# ---- What you can write ----
+#
+# title:  a heading                 big:    very large
+# text:   normal words              small:  small grey words
+# bar:    a name and a number from 0 to 100, drawn as waves
+# open:   what a click opens: https://... or a LyfeOS app, like notes
+# art:    a picture made of letters, on the lines below it.
+#         Start each of those lines with a space.
+#
+# These change by themselves:
+#   {time}  {date}  {weekday}  {month}  {year}  {week}
+#   {processor}  {memory}  {disk}  {day done}  {year done}
+#   {days until 25 December}  {days since 1 March 2026}
+#
+# Lines that start with # are not shown.

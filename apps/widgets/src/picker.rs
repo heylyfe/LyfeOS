@@ -1,13 +1,13 @@
 //! The window to choose widgets in: a small wallpaper for each, with a switch.
 
 use crate::draw::picture;
-use crate::windows::{local_time, menu, stop_if_done, with};
+use crate::windows::{ask_for_new_widget, menu, stop_if_done, with};
 use design_tokens::ui::win32::canvas::{
     blend_title_bar, button_face, palette, watch_mouse, Canvas, Look as Face, LEFT,
 };
 use design_tokens::ui::win32::{self, AppClass, IconKind};
 use design_tokens::ui::{Metrics, UiTheme};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ptr::{null, null_mut};
 use widgets_core::{Face as Shown, Kind, Look, WeatherFace};
 use windows_sys::Win32::Foundation::{HWND, RECT};
@@ -18,9 +18,6 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows_sys::Win32::UI::WindowsAndMessaging as ui;
 
 const CLASS: &str = "LyfeOS.Widgets.Window";
-/// The inside of the window, in 96-DPI pixels.
-const WIDTH: i32 = 740;
-const HEIGHT: i32 = 512;
 const EDGE: i32 = 24;
 const TILE: (i32, i32) = (220, 216);
 const GAP: i32 = 16;
@@ -30,9 +27,12 @@ const IDC_ENTER: i32 = 1;
 const IDC_ESCAPE: i32 = 2;
 const IDC_TILE: i32 = 100;
 const IDC_TIDY: i32 = 200;
+const IDC_NEW: i32 = 201;
 
 thread_local! {
     static CLASS_MADE: Cell<Option<*const AppClass>> = const { Cell::new(None) };
+    /// The kinds that have a tile now.
+    static KINDS: RefCell<Vec<Kind>> = const { RefCell::new(Vec::new()) };
     static WINDOW: Cell<HWND> = const { Cell::new(null_mut()) };
 }
 
@@ -54,7 +54,7 @@ pub fn is_open() -> bool {
 pub fn open() -> Result<(), String> {
     if !is_open() {
         let class = CLASS_MADE.get().ok_or("the window class is missing")?;
-        let hwnd = unsafe { (*class).create("Widgets", WIDTH, HEIGHT, null())? };
+        let hwnd = unsafe { (*class).create("Widgets", 740, 512, null())? };
         WINDOW.set(hwnd);
         win32::focus(unsafe { ui::GetDlgItem(hwnd, IDC_TILE) });
     }
@@ -77,7 +77,10 @@ pub fn refresh() {
     if let Some(theme) = with(|app| app.theme) {
         blend_title_bar(hwnd, &theme);
     }
-    for (index, kind) in (0..).zip(Kind::ALL) {
+    if with(|app| app.kinds()).is_some_and(|kinds| kinds != KINDS.with_borrow(Vec::clone)) {
+        return fill(hwnd);
+    }
+    for (index, kind) in (0..).zip(KINDS.with_borrow(Vec::clone)) {
         let on = with(|app| app.is_on(kind)) == Some(true);
         let state = if on { "on" } else { "off" };
         let tile = unsafe { ui::GetDlgItem(hwnd, IDC_TILE + index) };
@@ -86,12 +89,48 @@ pub fn refresh() {
     win32::invalidate_tree(hwnd);
 }
 
-fn place(index: i32) -> (i32, i32) {
-    let across = EDGE + index % 3 * (TILE.0 + GAP);
-    (across, EDGE + index / 3 * (TILE.1 + GAP))
+/// Columns and rows for the tiles and the place for words after them.
+fn grid() -> (i32, i32) {
+    let places = KINDS.with_borrow(Vec::len) as i32 + 1;
+    let grids = [(3, 2), (4, 2), (3, 3), (4, 3), (5, 3)];
+    let fits = grids
+        .into_iter()
+        .find(|(across, down)| across * down >= places);
+    fits.unwrap_or((6, 3))
 }
 
-fn create(hwnd: HWND) {
+fn place(index: i32) -> (i32, i32) {
+    let (columns, _) = grid();
+    let across = EDGE + index % columns * (TILE.0 + GAP);
+    (across, EDGE + index / columns * (TILE.1 + GAP))
+}
+
+/// The words and buttons are in the last corner.
+fn words_place() -> (i32, i32) {
+    let (columns, rows) = grid();
+    place(columns * rows - 1)
+}
+
+fn kind_at(id: i32) -> Option<Kind> {
+    let index = usize::try_from(id - IDC_TILE).ok()?;
+    KINDS.with_borrow(|kinds| kinds.get(index).copied())
+}
+
+/// Makes the tiles and buttons, and the window as large as they need.
+fn fill(hwnd: HWND) {
+    let focus = unsafe { ui::GetDlgCtrlID(GetFocus()) };
+    unsafe {
+        loop {
+            let child = ui::GetWindow(hwnd, ui::GW_CHILD);
+            if child.is_null() || ui::DestroyWindow(child) == 0 {
+                break;
+            }
+        }
+    }
+    let Some(kinds) = with(|app| app.kinds()) else {
+        return;
+    };
+    KINDS.set(kinds.clone());
     let dpi = unsafe { GetDpiForWindow(hwnd) };
     let px = |value| Metrics::scale(value, dpi);
     let button = |id: i32, text: &str, at: (i32, i32), size: (i32, i32)| {
@@ -99,20 +138,26 @@ fn create(hwnd: HWND) {
         let made = win32::button(hwnd, id, text, px(at.0), px(at.1), width, height);
         watch_mouse(made);
     };
-    for (index, kind) in (0..).zip(Kind::ALL) {
+    for (index, kind) in (0..).zip(kinds) {
         button(IDC_TILE + index, kind.name(), place(index), TILE);
     }
-    let (left, top) = place(5);
+    let (left, top) = words_place();
     let below = top + TILE.1 - 40;
+    button(IDC_NEW, "New widget", (left, below - 48), (TILE.0, 40));
     button(IDC_TIDY, "Line them up again", (left, below), (TILE.0, 40));
+    let (columns, rows) = grid();
+    let inside = (
+        2 * EDGE + columns * (TILE.0 + GAP) - GAP,
+        2 * EDGE + rows * (TILE.1 + GAP) - GAP,
+    );
     unsafe {
         // Nothing in here grows, so the window does not either.
         let style = ui::GetWindowLongPtrW(hwnd, ui::GWL_STYLE);
         let fixed = !((ui::WS_THICKFRAME | ui::WS_MAXIMIZEBOX) as isize);
         ui::SetWindowLongPtrW(hwnd, ui::GWL_STYLE, style & fixed);
         let mut frame = RECT {
-            right: px(WIDTH),
-            bottom: px(HEIGHT),
+            right: px(inside.0),
+            bottom: px(inside.1),
             ..Default::default()
         };
         let style = (style & fixed) as u32;
@@ -120,8 +165,13 @@ fn create(hwnd: HWND) {
         let (width, height) = (frame.right - frame.left, frame.bottom - frame.top);
         let how = ui::SWP_NOMOVE | ui::SWP_NOZORDER | ui::SWP_NOACTIVATE | ui::SWP_FRAMECHANGED;
         ui::SetWindowPos(hwnd, null_mut(), 0, 0, width, height, how);
+        // A larger window may stick out of the screen: this moves it back.
+        ui::SendMessageW(hwnd, ui::DM_REPOSITION, 0, 0);
+        let again = ui::GetDlgItem(hwnd, focus);
+        if focus > 0 && !again.is_null() {
+            win32::focus(again);
+        }
     }
-    WINDOW.set(hwnd);
     refresh();
 }
 
@@ -136,6 +186,8 @@ fn paper(kind: Kind, look: Look) -> &'static str {
             Kind::Calendar => "lilac",
             Kind::Pc => "butter",
             Kind::Cat => "mint",
+            // By its name, so that it keeps its colour when others come.
+            Kind::Own(name) => ["sky", "peach", "lilac", "butter", "mint"][name.len() % 5],
         },
     }
 }
@@ -143,16 +195,17 @@ fn paper(kind: Kind, look: Look) -> &'static str {
 fn draw_tile(item: &controls::DRAWITEMSTRUCT, kind: Kind, theme: UiTheme, dpi: u32) {
     let Some((look, on, face)) = with(|app| {
         let on = app.is_on(kind);
-        (app.spot(kind).look, on, app.face(kind))
+        let face = app.face(kind);
+        let unknown =
+            matches!(&face, Shown::Weather(face) if !matches!(face, WeatherFace::Known { .. }));
+        let face = if on && !unknown {
+            face
+        } else {
+            app.example(kind)
+        };
+        (app.spot(kind).look, on, face)
     }) else {
         return;
-    };
-    let ready =
-        on && !matches!(&face, Shown::Weather(face) if !matches!(face, WeatherFace::Known { .. }));
-    let face = if ready {
-        face
-    } else {
-        Shown::example(kind, local_time())
     };
     let radius = Metrics::standard().radius_large;
     let behind = theme.background;
@@ -174,11 +227,11 @@ fn draw_tile(item: &controls::DRAWITEMSTRUCT, kind: Kind, theme: UiTheme, dpi: u
         palette(paper(kind, look))
     };
     canvas.round(sheet, canvas.px(radius - 8), ground);
-    let size = kind.size();
+    let size = face.size();
     let (wide, high) = (sheet.right - sheet.left, sheet.bottom - sheet.top);
     let room = canvas.px(12) * 2;
     let scale = ((wide - room) as f32 / size.0 as f32).min((high - room) as f32 / size.1 as f32);
-    if let Some(small) = picture(&face, size, look, theme, scale) {
+    if let Some(small) = picture(&face, look, theme, scale) {
         let left = sheet.left + (wide - small.width) / 2;
         let top = sheet.top + (high - small.height) / 2;
         let across = canvas.all.right;
@@ -222,8 +275,8 @@ fn draw_item(item: &controls::DRAWITEMSTRUCT) {
     };
     let dpi = unsafe { GetDpiForWindow(item.hwndItem) }.max(96);
     let id = item.CtlID as i32;
-    if let Some(kind) = Kind::ALL.get((id - IDC_TILE) as usize) {
-        return draw_tile(item, *kind, theme, dpi);
+    if let Some(kind) = kind_at(id) {
+        return draw_tile(item, kind, theme, dpi);
     }
     let metrics = Metrics::standard();
     let (radius, behind) = (metrics.radius, theme.background);
@@ -246,7 +299,7 @@ fn paint(hwnd: HWND) {
         let theme = with(|app| app.theme).unwrap_or_else(UiTheme::dark);
         if let Some(mut canvas) = Canvas::new(client.right, client.bottom, theme, dpi) {
             canvas.fill(client, theme.background);
-            let (left, top) = place(5);
+            let (left, top) = words_place();
             let part = |canvas: &Canvas, down: i32, high: i32| RECT {
                 left: canvas.px(left + 4),
                 top: canvas.px(top + down),
@@ -257,9 +310,9 @@ fn paint(hwnd: HWND) {
             let body = win32::create_font(dpi, 14, false);
             let line = part(&canvas, 6, 24);
             canvas.text("On your desktop", line, bold, theme.text, LEFT);
-            let words = "Drag a widget to move it. Right-click it, or its picture here, \
-                         to change its look and size.";
-            let lines = part(&canvas, 38, 110);
+            let words = "Drag one to move it. Right-click for its look and size. \
+                         A new one is a small text file.";
+            let lines = part(&canvas, 36, 84);
             canvas.lines(words, lines, body, theme.text_muted);
             canvas.present(hdc, 0, 0);
             drop(canvas);
@@ -281,14 +334,15 @@ fn command(id: i32) {
         IDC_ESCAPE => unsafe {
             ui::PostMessageW(WINDOW.get(), ui::WM_CLOSE, 0, 0);
         },
+        IDC_NEW => ask_for_new_widget(),
         IDC_TIDY => {
             with(|app| app.tidy());
         }
         _ => {
-            if let Some(kind) = Kind::ALL.get((id - IDC_TILE) as usize) {
+            if let Some(kind) = kind_at(id) {
                 with(|app| {
-                    let on = app.is_on(*kind);
-                    app.turn(*kind, !on);
+                    let on = app.is_on(kind);
+                    app.turn(kind, !on);
                 });
                 refresh();
             }
@@ -303,7 +357,10 @@ unsafe extern "system" fn window_proc(
     lparam: isize,
 ) -> isize {
     match message {
-        ui::WM_CREATE => create(hwnd),
+        ui::WM_CREATE => {
+            WINDOW.set(hwnd);
+            fill(hwnd);
+        }
         ui::WM_COMMAND => command((wparam & 0xFFFF) as i32),
         ui::WM_DRAWITEM => {
             draw_item(&*(lparam as *const controls::DRAWITEMSTRUCT));
@@ -313,7 +370,7 @@ unsafe extern "system" fn window_proc(
         ui::WM_PAINT => paint(hwnd),
         ui::WM_CONTEXTMENU => {
             let id = ui::GetDlgCtrlID(wparam as HWND);
-            let Some(kind) = Kind::ALL.get((id - IDC_TILE) as usize) else {
+            let Some(kind) = kind_at(id) else {
                 return 0;
             };
             let mut at = (lparam as i16 as i32, (lparam >> 16) as i16 as i32);
@@ -323,7 +380,7 @@ unsafe extern "system" fn window_proc(
                 ui::GetWindowRect(wparam as HWND, &mut tile);
                 at = ((tile.left + tile.right) / 2, (tile.top + tile.bottom) / 2);
             }
-            menu(*kind, at);
+            menu(kind, at);
         }
         ui::WM_CLOSE => {
             ui::DestroyWindow(hwnd);
