@@ -59,4 +59,12 @@ Needs two packs from `scripts\build-pack.ps1`, the second with a higher `-Versio
 6. Press **Update all** again and end `updates.exe` in Task Manager while it works. Expect every app to open from the Start menu.
 7. Open Control Centre and Settings side by side and change the theme in one and the corner or motion setting in the other, a few times quickly. Close both and open them again. Expect every change to be kept.
 
+## Part E: try without installing (about 5 minutes)
+
+1. Open a terminal in the pack folder and run `.\setup.exe try notes calculator --minutes 3`. Press Enter at "Start?".
+2. Expect both apps to open, and neither in the Start menu. Write a short note.
+3. After a minute, expect a box: "The trial ends in 2 minutes."
+4. When it ends, expect both apps to close and your note to be in `Documents\LyfeOS trial`. Answer `n` to "Install what you tried?". `%TEMP%\LyfeOS-try` must be gone.
+5. Run it again and close the terminal window with its X while the apps are open. Expect the apps to close. If the folder is still there, run `.\setup.exe list` and expect it to be removed.
+
 Report back: the step number and the first error line for anything that failed.

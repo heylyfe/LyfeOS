@@ -18,6 +18,7 @@ const HELP: &str = "\
 LyfeOS Setup
 
   setup                          pick apps to install (and update what's there)
+  setup try [apps] [--minutes N] try apps for 15 minutes, nothing is installed
   setup update [apps]            update installed apps from this pack
   setup install [apps] [--launch]
   setup uninstall [apps] [--remove-folder]   no apps = everything
@@ -37,6 +38,10 @@ Your data and files you put in app folders are kept unless you use
 static CANCEL: AtomicBool = AtomicBool::new(false);
 /// Ctrl+C is caught only while applying; at a question it just quits.
 static APPLYING: AtomicBool = AtomicBool::new(false);
+/// A trial runs.
+static TRYING: AtomicBool = AtomicBool::new(false);
+/// Setup's own window is being closed during a trial: tidy up fast, ask nothing.
+static CLOSING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Default, PartialEq)]
 struct Args {
@@ -49,6 +54,7 @@ struct Args {
     launch: bool,
     clean: bool,
     plain: bool,
+    minutes: Option<u64>,
     from: Option<PathBuf>,
     /// Running from a %TEMP% copy so Setup can remove its own files.
     temp_copy: bool,
@@ -71,12 +77,20 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "--plain" => out.plain = true,
             "--temp-copy" => out.temp_copy = true,
             "--from" => out.from = Some(args.next().ok_or("--from needs a folder")?.into()),
+            "--minutes" => {
+                let minutes = args.next().and_then(|n| n.parse().ok());
+                out.minutes = Some(
+                    minutes
+                        .filter(|n| (1..=120).contains(n))
+                        .ok_or("--minutes needs a number from 1 to 120")?,
+                );
+            }
             "--on" => list = Some("on"),
             "--off" => list = Some("off"),
             "-h" | "--help" | "/?" => out.command = "help".into(),
             a if a.starts_with('-') => return Err(format!("unknown option {a}")),
             "install" | "uninstall" | "modify" | "features" | "repair" | "check" | "list"
-            | "update" | "help"
+            | "update" | "try" | "help"
                 if first =>
             {
                 out.command = arg;
@@ -151,6 +165,24 @@ impl Ui<'_> {
             Some(a) => a.starts_with('y'),
         }
     }
+}
+
+/// Draws the progress bar. `false` cancels.
+fn show_progress(p: &setup::Progress) -> bool {
+    let verb = match p.phase {
+        Phase::Installing => "Installing",
+        Phase::Removing => "Removing",
+        Phase::RollingBack => "Undoing",
+    };
+    let filled = p.done * 24 / p.total.max(1);
+    eprint!(
+        "\r[{}{}] {:>3}%  {verb} {:<30}",
+        "#".repeat(filled),
+        ".".repeat(24 - filled),
+        p.done * 100 / p.total.max(1),
+        p.unit
+    );
+    !CANCEL.load(Ordering::SeqCst)
 }
 
 struct App<'a, H: Host, R: Releases> {
@@ -354,6 +386,14 @@ impl<H: Host, R: Releases> App<'_, H, R> {
                 Ok(true)
             }
             "update" => self.update_all(&args.apps, false),
+            "try" => match self.try_apps(&args.apps, args.minutes)? {
+                Some(apps) => self.run(&Args {
+                    command: "install".into(),
+                    apps,
+                    ..Args::default()
+                }),
+                None => Ok(true),
+            },
             "install" | "modify" => {
                 let media = self.media()?;
                 let cat = self.setup.load_catalogue(&media).map_err(s)?;
@@ -384,6 +424,8 @@ impl<H: Host, R: Releases> App<'_, H, R> {
                             let name = &cat.get(id).expect("listed").name;
                             self.ui.say(format!("  {}. {name}", i + 1));
                         }
+                        self.ui
+                            .say("Not sure yet? Type try: 15 minutes, nothing is installed.");
                     }
                     let answer = if self.ui.yes {
                         String::new()
@@ -393,7 +435,14 @@ impl<H: Host, R: Releases> App<'_, H, R> {
                             None => return Ok(false),
                         }
                     };
-                    apps = pick(&answer, &choices)?;
+                    apps = if answer.trim().eq_ignore_ascii_case("try") {
+                        match self.try_apps(&[], None)? {
+                            Some(tried) => tried,
+                            None => return Ok(true),
+                        }
+                    } else {
+                        pick(&answer, &choices)?
+                    };
                 }
                 let ids: Vec<&str> = apps.iter().map(|s| s.as_str()).collect();
                 let plan = self.setup.plan_install(&cat, &media, &ids).map_err(s)?;
@@ -537,22 +586,7 @@ impl<H: Host, R: Releases> App<'_, H, R> {
         let hash = plan.hash();
         let report = self
             .setup
-            .apply_with(plan, &hash, &mut |p| {
-                let verb = match p.phase {
-                    Phase::Installing => "Installing",
-                    Phase::Removing => "Removing",
-                    Phase::RollingBack => "Undoing",
-                };
-                let filled = p.done * 24 / p.total.max(1);
-                eprint!(
-                    "\r[{}{}] {:>3}%  {verb} {:<30}",
-                    "#".repeat(filled),
-                    ".".repeat(24 - filled),
-                    p.done * 100 / p.total.max(1),
-                    p.unit
-                );
-                !CANCEL.load(Ordering::SeqCst)
-            })
+            .apply_with(plan, &hash, &mut show_progress)
             .map_err(|e| e.to_string());
         APPLYING.store(false, Ordering::SeqCst);
         let report = report?;
@@ -580,6 +614,151 @@ impl<H: Host, R: Releases> App<'_, H, R> {
         }
     }
 
+    /// Runs apps from a temporary folder for a while, then removes them.
+    /// Returns the apps to install when the user wants to keep them.
+    #[cfg(windows)]
+    fn try_apps(
+        &mut self,
+        wanted: &[String],
+        minutes: Option<u64>,
+    ) -> Result<Option<Vec<String>>, String> {
+        use setup::{Trial, TRIAL_APPS};
+        use std::time::{Duration, Instant};
+        const LAST_CALL: Duration = Duration::from_secs(120);
+
+        let s = |e: SetupError| e.to_string();
+        let media = self.media()?;
+        let cat = self.setup.load_catalogue(&media).map_err(s)?;
+        let installed = self.components().map_err(s)?;
+        let choices: Vec<String> = cat
+            .components
+            .iter()
+            .map(|c| c.id.clone())
+            .filter(|id| TRIAL_APPS.contains(&id.as_str()) && !installed.contains(id))
+            .collect();
+        if choices.is_empty() {
+            self.ui
+                .say("Every app that can be tried is already installed.");
+            return Ok(None);
+        }
+        let apps = if wanted.is_empty() {
+            self.ui.say("Apps to try:");
+            for (i, id) in choices.iter().enumerate() {
+                let name = &cat.get(id).expect("listed").name;
+                self.ui.say(format!("  {}. {name}", i + 1));
+            }
+            let Some(answer) = self.ui.ask("Numbers or names (Enter = all):") else {
+                return Ok(None);
+            };
+            pick(&answer, &choices)?
+        } else {
+            if let Some(other) = wanted.iter().find(|id| !choices.contains(id)) {
+                return Err(format!(
+                    "{other} cannot be tried here. These can: {}",
+                    choices.join(", ")
+                ));
+            }
+            wanted.to_vec()
+        };
+
+        let length = Duration::from_secs(minutes.unwrap_or(15) * 60);
+        self.ui.say(format!(
+            "The apps run from a temporary folder for {} minute(s), then they close and the \
+             folder is deleted.\nFiles you save are kept. Settings, and text you did not save, \
+             are not.",
+            length.as_secs() / 60
+        ));
+        if !self.ui.confirm("Start?", true) {
+            return Ok(None);
+        }
+
+        let trial = Trial::for_current_user();
+        let mut setup = Setup::new(
+            setup::SystemHost,
+            setup::UpdaterReleases::built_in()?,
+            trial.paths(),
+        );
+        let ids: Vec<&str> = apps.iter().map(String::as_str).collect();
+        let mut plan = setup.plan_install(&cat, &media, &ids).map_err(s)?;
+        Trial::files_only(&mut plan);
+        // From here Ctrl+C, and closing this window, end the trial.
+        CANCEL.store(false, Ordering::SeqCst);
+        APPLYING.store(true, Ordering::SeqCst);
+        TRYING.store(true, Ordering::SeqCst);
+        let copied = setup.apply_with(&plan, &plan.hash(), &mut show_progress);
+        eprintln!();
+        let mut problems = match copied {
+            Ok(report) => report.problems,
+            Err(e) => vec![e.to_string()],
+        };
+        let mut open = Vec::new();
+        if problems.is_empty() && !CANCEL.load(Ordering::SeqCst) {
+            for c in cat.components.iter().filter(|c| apps.contains(&c.id)) {
+                match trial.start(&c.id, c.exe.as_deref().unwrap_or_default()) {
+                    Ok(app) => open.push(app),
+                    Err(e) => problems.push(e),
+                }
+            }
+        }
+        for p in &problems {
+            self.ui.say(format!("  {p}"));
+        }
+        let tried = !open.is_empty();
+        if tried {
+            self.ui
+                .say("Have fun. To stop sooner, close the apps or press Ctrl+C here.");
+        }
+        let end = Instant::now() + length;
+        let mut last_call = length > LAST_CALL;
+        while !open.is_empty() && !CANCEL.load(Ordering::SeqCst) {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            if last_call && left <= LAST_CALL {
+                last_call = false;
+                say_last_call();
+            }
+            open.retain_mut(|app| matches!(app.try_wait(), Ok(None)));
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        let closing = CLOSING.load(Ordering::SeqCst);
+        // Windows ends a program five seconds after its console closes.
+        let patience = Duration::from_secs(if closing { 1 } else { 20 });
+        let ended = trial.end(patience);
+        APPLYING.store(false, Ordering::SeqCst);
+        TRYING.store(false, Ordering::SeqCst);
+        if closing {
+            return Ok(None);
+        }
+        self.trial_ended(ended);
+        let question = "Install what you tried?";
+        Ok((tried && !self.ui.yes && self.ui.confirm(question, true)).then_some(apps))
+    }
+
+    #[cfg(windows)]
+    fn trial_ended(&mut self, ended: Result<Option<PathBuf>, String>) {
+        match ended {
+            Ok(None) => self.ui.say("The trial is over and its folder is deleted."),
+            Ok(Some(kept)) => self.ui.say(format!(
+                "The trial is over. The files you saved are in {}.",
+                kept.display()
+            )),
+            Err(e) => self.ui.say(format!(
+                "The trial is over, but some of it is left. The next start of Setup tries again: {e}"
+            )),
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn try_apps(
+        &mut self,
+        _wanted: &[String],
+        _minutes: Option<u64>,
+    ) -> Result<Option<Vec<String>>, String> {
+        Err("trying apps needs Windows".into())
+    }
+
     fn offer_launch(&mut self, plan: &Plan, launch: bool) {
         let Some(entry) = plan
             .units
@@ -600,6 +779,24 @@ impl<H: Host, R: Releases> App<'_, H, R> {
     }
 }
 
+/// On top of the apps, because nobody looks at Setup's window by then. It has
+/// its own thread, so the clock keeps running.
+#[cfg(windows)]
+fn say_last_call() {
+    use windows::core::w;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, MB_ICONINFORMATION, MB_OK, MB_TOPMOST,
+    };
+    std::thread::spawn(|| unsafe {
+        MessageBoxW(
+            None,
+            w!("The trial ends in 2 minutes. Save what you want to keep."),
+            w!("LyfeOS"),
+            MB_OK | MB_ICONINFORMATION | MB_TOPMOST,
+        )
+    });
+}
+
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {
     match windows_main() {
@@ -618,7 +815,8 @@ fn windows_main() -> Result<bool, String> {
     use std::os::windows::process::CommandExt;
     use windows::core::BOOL;
     use windows::Win32::System::Console::{
-        GetConsoleProcessList, SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_C_EVENT,
+        GetConsoleProcessList, SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_CLOSE_EVENT,
+        CTRL_C_EVENT,
     };
 
     let args = parse(std::env::args().skip(1))?;
@@ -652,6 +850,13 @@ fn windows_main() -> Result<bool, String> {
         if cancel {
             CANCEL.store(true, Ordering::SeqCst);
         }
+        if event == CTRL_CLOSE_EVENT && TRYING.load(Ordering::SeqCst) {
+            // Windows ends this program when the handler returns, so give the
+            // trial the time that is allowed to remove itself.
+            CLOSING.store(true, Ordering::SeqCst);
+            CANCEL.store(true, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_secs(10));
+        }
         // Otherwise (at a question, or closing the window) Setup ends as
         // usual; the next start tidies up anything half done.
         cancel.into()
@@ -680,6 +885,12 @@ fn windows_main() -> Result<bool, String> {
         look,
         key_pressed,
     };
+    let left_over = setup::Trial::for_current_user();
+    if left_over.is_left_over() {
+        app.ui.say("Removing a trial that was cut off.");
+        let ended = left_over.end(std::time::Duration::from_secs(20));
+        app.trial_ended(ended);
+    }
     let result = app.run(&args);
     restore();
     if args.temp_copy {
@@ -822,6 +1033,9 @@ mod tests {
         );
         // A component called "list" after the command is an app, not a command.
         assert_eq!(p("install list").apps, ["list"]);
+        let a = p("try notepad --minutes 5");
+        assert_eq!((a.command.as_str(), a.minutes), ("try", Some(5)));
+        assert!(parse(["try", "--minutes", "0"].map(String::from)).is_err());
         assert!(parse(["--bogus".to_string()]).is_err());
         assert!(parse(["features".to_string()]).is_err());
     }
