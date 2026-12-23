@@ -20,6 +20,7 @@ use crate::platform::{
 use crate::queue::PasteQueue;
 use crate::storage::{PinStorage, Storage, StorageError};
 use crate::theme::{DisplayMetrics, PopupThemePreference, ThemeKind, ThemeMapping};
+use crate::transform::Change;
 
 pub struct PopupStores {
     pub history: History,
@@ -161,6 +162,7 @@ enum UiAction {
     PasteHistory(u64),
     Queue(Selection),
     StopQueue,
+    Change(Change),
     NewPin(u64),
     PinCurrent,
     EditPin(u64),
@@ -428,6 +430,34 @@ impl PopupApp {
             Ok(()) => self.status = Some(format!("Copied {kind}. Press Ctrl+V where it should go")),
             Err(error) => self.status = Some(error.to_string()),
         }
+    }
+
+    fn selected_text(&self) -> Option<String> {
+        let content = match self.selected? {
+            Selection::Pin(id) => &self.stores.pins.pin(id)?.content,
+            Selection::History(id) => &self.stores.history.entry(id)?.content,
+        };
+        match content {
+            ClipboardContent::Text(text) => Some(text.clone()),
+            ClipboardContent::RichText(rich) => Some(rich.plain_text.clone()),
+            _ => None,
+        }
+    }
+
+    /// Copies a changed version of the chosen text. Windows then reports it as
+    /// a new copy, so the text it came from stays in history.
+    fn change_text(&mut self, change: Change) {
+        let Some(text) = self.selected_text() else {
+            return;
+        };
+        let changed = change.apply(&text).map(ClipboardContent::Text);
+        self.status = Some(match changed {
+            Ok(content) => match self.backend.write(&content) {
+                Ok(()) => "Copied the changed text. Press Ctrl+V where it should go".to_string(),
+                Err(error) => error.to_string(),
+            },
+            Err(reason) => reason.to_string(),
+        });
     }
 
     fn content(&self, selection: Selection) -> Option<ClipboardContent> {
@@ -730,6 +760,7 @@ impl PopupApp {
                 self.queue.clear();
                 self.sync_next_hotkey();
             }
+            UiAction::Change(change) => self.change_text(change),
             UiAction::NewPin(id) => self.open_new_pin(id),
             UiAction::PinCurrent => self.open_current_pin(),
             UiAction::EditPin(id) => self.open_edit_pin(id),
@@ -976,6 +1007,20 @@ impl App for PopupApp {
                 ui.checkbox(&mut self.plain, "Paste as plain text");
                 ui.checkbox(&mut self.queue.collecting, "Collect what I copy")
                     .on_hover_text("Keep this window open and copy several things. Then paste them in order.");
+                let has_text = self.selected_text().is_some();
+                ui.add_enabled_ui(has_text, |ui| {
+                    ui.menu_button("Change text", |ui| {
+                        for change in Change::ALL {
+                            if ui.button(change.label()).clicked() {
+                                actions.push(UiAction::Change(change));
+                                ui.close();
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text("Copies a changed version of the chosen item. The original stays.")
+                    .on_disabled_hover_text("Choose a text below first.");
+                });
                 if let Some(next) = self.queue.next() {
                     ui.label(format!(
                         "{} to paste in order. Ctrl+Alt+B pastes the next: {}",
