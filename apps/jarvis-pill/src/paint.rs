@@ -18,6 +18,12 @@ pub trait PillRenderer {
 pub trait EchoRenderer {
     type Error;
     fn show(&mut self, frame: &EchoFrame) -> Result<(), Self::Error>;
+
+    /// Whether the pill's button was pressed since the last call.
+    fn pressed(&mut self) -> bool {
+        false
+    }
+
     fn hide(&mut self) -> Result<(), Self::Error>;
     fn pump(&mut self) -> Result<bool, Self::Error> {
         Ok(false)
@@ -28,6 +34,8 @@ pub trait EchoRenderer {
 pub const TOP_MARGIN: f32 = 8.0;
 pub const ECHO_PILL_WIDTH: f32 = 320.0;
 pub const ECHO_PILL_HEIGHT: f32 = 56.0;
+/// The button on the right of the Echo pill: width, height, gap to the edge.
+const ECHO_BUTTON: (f32, f32, f32) = (92.0, 32.0, 12.0);
 const SIDE: f32 = 8.0;
 
 /// Premultiplied BGRA, top-down rows, `width * 4` bytes per row.
@@ -211,6 +219,14 @@ pub fn paint(frame: &PillFrame, scale: f32, colors: &Colors) -> Canvas {
     c
 }
 
+/// Where the Echo pill's button sits in its canvas: left, top, right, bottom.
+pub fn echo_button(scale: f32) -> [i32; 4] {
+    let (width, height, gap) = ECHO_BUTTON;
+    let right = SIDE + ECHO_PILL_WIDTH - gap;
+    let top = TOP_MARGIN + (ECHO_PILL_HEIGHT - height) / 2.0;
+    [right - width, top, right, top + height].map(|edge| (edge * scale).round() as i32)
+}
+
 pub fn paint_echo(frame: &EchoFrame, scale: f32, colors: &Colors) -> Canvas {
     let (width, height) = echo_canvas_size(scale);
     let mut canvas = Canvas {
@@ -237,6 +253,13 @@ pub fn paint_echo(frame: &EchoFrame, scale: f32, colors: &Colors) -> Canvas {
     canvas.fill(colors.mark, alpha, |x, y| {
         circle(x - mark_x, y - cy, 5.0 * scale)
     });
+    if frame.state.button().is_some() {
+        let [left, top, right, bottom] = echo_button(scale).map(|edge| edge as f32);
+        let (bx, by) = ((left + right) / 2.0, (top + bottom) / 2.0);
+        canvas.fill(colors.mark, alpha, |x, y| {
+            rounded_box(x - bx, y - by, (right - left) / 2.0, (bottom - top) / 2.0)
+        });
+    }
     canvas
 }
 

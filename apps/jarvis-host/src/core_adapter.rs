@@ -351,7 +351,7 @@ impl HostCoreAdapter {
         let Some(current) = current else {
             return Ok(None);
         };
-        if !current.is_running() {
+        if !current.is_open() {
             return Ok(Some(current));
         }
         let updated = context
@@ -379,7 +379,7 @@ impl HostCoreAdapter {
             .map_err(|_| VoiceError::Core("Desktop Agent state lock is poisoned".into()))?
             .current
             .clone();
-        let Some(current) = current.filter(DesktopTask::is_running) else {
+        let Some(current) = current.filter(DesktopTask::is_open) else {
             return Ok(None);
         };
         context

@@ -1,5 +1,5 @@
 use design_tokens::TokenSet;
-use jarvis_pill::paint::{paint_echo, paint_echo_outline};
+use jarvis_pill::paint::{echo_button, paint_echo, paint_echo_outline};
 use jarvis_pill::{
     Colors, EchoConfig, EchoEvent, EchoFrame, EchoMode, EchoModel, EchoOutline, EchoRenderer,
     EchoState, OUTLINE_THICKNESS_PX,
@@ -372,4 +372,49 @@ fn settings_defaults_on_and_pill_and_outline_are_independent() {
     );
     disabled.apply(EchoEvent::Acting, start);
     assert!(disabled.frame(start).is_none());
+}
+
+#[test]
+fn the_question_after_taking_the_mouse_has_a_button_and_stays() {
+    let start = Instant::now();
+    let mut model = EchoModel::new(EchoConfig::default(), start);
+    let mode = EchoMode::Drive;
+    model.apply(EchoEvent::Connected { mode }, start);
+    model.apply(EchoEvent::Acting, start);
+    model.apply(EchoEvent::Paused, start + ms(100));
+    for second in 1..10 {
+        model.apply(EchoEvent::Heartbeat, start + ms(second * 1000));
+        model.tick(start + ms(second * 1000));
+    }
+    let frame = model.frame(start + ms(9000)).unwrap();
+    assert_eq!(frame.label, "Want me to continue?");
+    assert_eq!(frame.state.button(), Some("Continue"));
+    assert!(frame.outline.is_none());
+
+    let colors = Colors::from_tokens();
+    for scale in [1.0, 1.5, 2.0] {
+        let canvas = paint_echo(&frame, scale, &colors);
+        let [left, top, right, bottom] = echo_button(scale);
+        let at = |x: i32, y: i32| {
+            let i = ((y as u32 * canvas.width + x as u32) * 4) as usize;
+            [canvas.pixels[i + 2], canvas.pixels[i + 1], canvas.pixels[i]]
+        };
+        let (mark, surface) = (colors.mark, colors.surface);
+        let middle = (top + bottom) / 2;
+        assert_eq!(at((left + right) / 2, middle), [mark.r, mark.g, mark.b]);
+        assert_eq!(at(left - 4, middle), [surface.r, surface.g, surface.b]);
+    }
+    let luminance = |c: design_tokens::Rgb| {
+        let part = |v: u8| {
+            let v = f32::from(v) / 255.0;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * part(c.r) + 0.7152 * part(c.g) + 0.0722 * part(c.b)
+    };
+    let ratio = (luminance(colors.mark) + 0.05) / (luminance(colors.surface) + 0.05);
+    assert!(ratio >= 4.5, "the button's words are hard to read: {ratio}");
 }

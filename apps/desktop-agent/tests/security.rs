@@ -1,7 +1,7 @@
 //! Security regressions, fakes only: a planner that has been talked into
 //! something by screen text, and a web page knocking on the loopback port.
 
-use desktop_agent::session::{serve, Session};
+use desktop_agent::session::{serve, Session, SessionHandle};
 use desktop_agent::takeover::Watch;
 use desktop_agent::vision::VisionResolver;
 use desktop_agent::{EchoSettings, PlanContext, Planner, PlannerConfig};
@@ -9,13 +9,13 @@ use freefall_client_core::fakes::{self, FakeConfirmer, FakeHandles};
 use freefall_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
 use freefall_client_core::protocol::{BrainEvent, Mode};
 use freefall_client_core::safety::ConfirmAnswer;
-use freefall_client_core::transport::{mem_pair, WsTransport};
+use freefall_client_core::transport::{mem_pair, MemTransport, WsTransport};
 use freefall_client_core::{Client, ClientConfig};
 use settings::{PerUserConfigBackend, SettingValue, SettingsBackend, ECHO_DRIVE_ENABLED};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const APP: TargetBinding = TargetBinding {
@@ -160,7 +160,7 @@ fn take_the_mouse(mode: Mode, reply: &'static str, when: Duration) -> (String, S
     }
     // An answer the model was still writing must not run either.
     let late = Instant::now() + Duration::from_millis(700);
-    while ended == "stopped" && Instant::now() < late {
+    while ended == "paused" && Instant::now() < late {
         client.pump(Duration::from_millis(20)).unwrap();
     }
     drop(client);
@@ -174,7 +174,7 @@ fn taking_the_mouse_while_the_model_thinks_stops_the_task() {
     let reply = "press ctrl+t\ndone \"ok\"";
     let early = Duration::from_millis(200);
     let (ended, posted, _) = take_the_mouse(Mode::Drive, reply, early);
-    assert_eq!((ended.as_str(), posted.as_str()), ("stopped", "[]"));
+    assert_eq!((ended.as_str(), posted.as_str()), ("paused", "[]"));
 
     let never = Duration::from_secs(60);
     let (ended, posted, _) = take_the_mouse(Mode::Drive, reply, never);
@@ -184,6 +184,109 @@ fn taking_the_mouse_while_the_model_thinks_stops_the_task() {
     // In the other modes the mouse stays the person's.
     let (ended, _, _) = take_the_mouse(Mode::Background, reply, early);
     assert_eq!(ended, "done");
+}
+
+/// Answers later turns with another line, and keeps what each turn was told.
+struct TwoSteps(Arc<Mutex<Vec<PlanContext>>>);
+
+impl Planner for TwoSteps {
+    fn plan(&mut self, _task: &str) -> Result<String, String> {
+        unreachable!()
+    }
+
+    fn plan_with_context(&mut self, _task: &str, context: &PlanContext) -> Result<String, String> {
+        let mut seen = self.0.lock().unwrap();
+        seen.push(context.clone());
+        Ok(match seen.len() {
+            1 => "press ctrl+t".into(),
+            2 => {
+                drop(seen);
+                std::thread::sleep(Duration::from_millis(500));
+                "press ctrl+l\ndone \"too late\"".into()
+            }
+            _ => "press ctrl+f\ndone \"ok\"".into(),
+        })
+    }
+}
+
+/// Takes the mouse during the second turn, then does `next`.
+fn after_a_pause(
+    next: impl Fn(&SessionHandle, &mut Client<MemTransport>),
+) -> (Vec<String>, Vec<PlanContext>, String) {
+    let mouse = Arc::new(AtomicBool::new(false));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (backends, handles) = fakes::backends(Some(APP));
+    let (client_transport, brain_transport) = mem_pair();
+    let handle = SessionHandle::new();
+    let (taken, planner, brain_handle) = (mouse.clone(), seen.clone(), handle.clone());
+    let brain = std::thread::spawn(move || {
+        let settings = EchoSettings {
+            drive_enabled: true,
+            ..EchoSettings::default()
+        };
+        let planner = Box::new(TwoSteps(planner));
+        Session::with_handle(brain_transport, planner, settings, None, brain_handle)
+            .with_mouse(Box::new(move || Ok(Watch::pretend(taken.clone()))))
+            .run()
+    });
+    let mut client = Client::new(config(Mode::Drive), client_transport, backends);
+    client.start(Duration::from_secs(2)).unwrap();
+    client.capture_once().unwrap();
+    client.send_text("find the word cat for me").unwrap();
+    let mut states = Vec::new();
+    let begun = Instant::now();
+    let mut took = false;
+    while begun.elapsed() < Duration::from_secs(4) && states.last() != Some(&"done".to_string()) {
+        client.capture_once().unwrap();
+        if !took && seen.lock().unwrap().len() == 2 {
+            took = true;
+            mouse.store(true, Ordering::SeqCst);
+        }
+        if let Some(BrainEvent::TaskUpdated(update)) =
+            client.pump(Duration::from_millis(20)).unwrap()
+        {
+            if update.state == "paused" {
+                next(&handle, &mut client);
+            }
+            states.push(update.state);
+        }
+    }
+    drop(client);
+    let _ = brain.join();
+    let turns = seen.lock().unwrap().clone();
+    let posted = format!("{:?}", handles.posted.borrow());
+    (states, turns, posted)
+}
+
+#[test]
+fn continue_picks_the_same_task_up_with_what_it_already_did() {
+    let (states, turns, posted) = after_a_pause(|handle, _| handle.go_on());
+    assert_eq!(states, ["running", "paused", "running", "done"]);
+    assert_eq!(turns.len(), 3);
+    let history = turns[2].history.join("\n");
+    assert!(history.contains("ok"), "{history}");
+    assert!(history.contains("asked you to go on"), "{history}");
+    // What the model was still thinking of when the mouse moved never runs.
+    let key = |name: &str| posted.contains(&format!("{name:?}"));
+    assert!(key("t") && key("f") && !key("l"), "{posted}");
+}
+
+#[test]
+fn a_paused_task_can_be_stopped_or_replaced() {
+    let (states, turns, _) = after_a_pause(|handle, _| {
+        let handle = handle.clone();
+        std::thread::spawn(move || handle.stop());
+    });
+    assert_eq!(states, ["running", "paused", "stopped"]);
+    assert_eq!(turns.len(), 2);
+
+    let (states, turns, _) = after_a_pause(|_, client| {
+        // The model ends its last answer first.
+        std::thread::sleep(Duration::from_millis(600));
+        client.send_text("something else").unwrap();
+    });
+    assert_eq!(states, ["running", "paused", "stopped", "running", "done"]);
+    assert!(turns[2].history.is_empty());
 }
 
 #[test]

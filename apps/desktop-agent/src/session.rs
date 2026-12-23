@@ -10,7 +10,7 @@ use crate::{
 use freefall_client_core::media::{self, MediaKind};
 use freefall_client_core::owner::{self, OwnerToken, Role};
 use freefall_client_core::protocol::brain::{self, ClientEvent, Incoming as ClientIncoming};
-use freefall_client_core::protocol::{self, ev, Mode as ClientMode};
+use freefall_client_core::protocol::{self, ev, Mode as ClientMode, NackScope};
 use freefall_client_core::transport::{Incoming, Transport};
 use freefall_gate::Rules;
 use freefall_lines::elements::ElementStore;
@@ -53,10 +53,17 @@ struct Hub {
     events: Vec<SyncSender<EchoEvent>>,
 }
 
+enum Ask {
+    Run,
+    Stop,
+    /// The person pressed Continue after taking the mouse.
+    GoOn,
+}
+
 struct ControlTask {
     text: String,
     mode: crate::Mode,
-    stop: bool,
+    ask: Ask,
     reply: Sender<Result<Value, String>>,
 }
 
@@ -119,13 +126,27 @@ impl SessionHandle {
             .send(ControlTask {
                 text: text.to_string(),
                 mode,
-                stop: false,
+                ask: Ask::Run,
                 reply,
             })
             .map_err(|_| "Echo session is no longer connected".to_string())?;
         response
             .recv_timeout(Duration::from_secs(5))
             .map_err(|_| "Echo did not accept the control task".to_string())?
+    }
+
+    /// Goes on with the task that stopped when the person took the mouse.
+    /// Only the pill's button calls this, never the control port.
+    pub fn go_on(&self) {
+        let sender = self.inner.lock().ok().and_then(|hub| hub.sender.clone());
+        if let Some(sender) = sender {
+            let _ = sender.send(ControlTask {
+                text: String::new(),
+                mode: crate::Mode::Drive,
+                ask: Ask::GoOn,
+                reply: channel().0,
+            });
+        }
     }
 
     pub fn stop(&self) -> Result<Value, String> {
@@ -141,7 +162,7 @@ impl SessionHandle {
             .send(ControlTask {
                 text: String::new(),
                 mode: crate::Mode::Guide,
-                stop: true,
+                ask: Ask::Stop,
                 reply,
             })
             .map_err(|_| "Echo session is no longer connected".to_string())?;
@@ -509,6 +530,8 @@ fn stream_resolved_chunk(
 
 /// Time to take the hand off the mouse after answering a question.
 const AFTER_ANSWER: Duration = Duration::from_secs(1);
+/// How long "Want me to continue?" stays.
+const OFFER: Duration = Duration::from_secs(20);
 
 struct Task {
     id: u64,
@@ -516,6 +539,7 @@ struct Task {
     watch: Option<Watch>,
     /// Clicking Yes moves the mouse too: until then it does not count.
     watch_from: Instant,
+    paused: Option<Pause>,
     text: String,
     title: String,
     turn: usize,
@@ -530,6 +554,12 @@ struct Task {
     needs_input: bool,
     records: Vec<RecordedStep>,
     macroable: bool,
+}
+
+/// The person took the mouse. The task waits for the Continue button.
+struct Pause {
+    until: Instant,
+    go_on: bool,
 }
 
 struct PlannedLine {
@@ -682,6 +712,7 @@ impl<T: Transport> Session<T> {
             self.poll_control()?;
             self.poll_mouse()?;
             self.poll_planner()?;
+            self.poll_pause()?;
             match self.transport.recv(POLL_INTERVAL) {
                 Ok(Some(Incoming::Text(text))) => {
                     if text.len() > MAX_TEXT_BYTES {
@@ -734,6 +765,10 @@ impl<T: Transport> Session<T> {
             }
             ClientEvent::CommandResults(results) => {
                 self.handle_results(results.results)?;
+                Ok(true)
+            }
+            ClientEvent::InputNack(nack) if nack.scope == NackScope::UserInput => {
+                self.pause()?;
                 Ok(true)
             }
             ClientEvent::InputNack(_) => {
@@ -849,10 +884,23 @@ impl<T: Transport> Session<T> {
         }
     }
 
+    /// Only Drive uses the person's own mouse.
+    fn watch_mouse(&self) -> Result<Option<Watch>, String> {
+        if self.mode != ClientMode::Drive {
+            return Ok(None);
+        }
+        (self.start_watch)().map(Some).map_err(|error| {
+            format!("Echo cannot see if you take the mouse, so it does not start: {error}")
+        })
+    }
+
     fn begin_task(&mut self, text: &str) -> Result<Value, String> {
         let text = text.trim();
         if text.is_empty() || text.len() > 64 * 1024 {
             return Err("task text must be non-empty and at most 64 KiB".into());
+        }
+        if self.task.as_ref().is_some_and(|task| task.paused.is_some()) {
+            self.finish_task("stopped", Some("a new task came".into()))?;
         }
         if self.task.is_some() {
             return Err("Echo is already running a task".into());
@@ -863,12 +911,7 @@ impl<T: Transport> Session<T> {
         if self.planner.is_none() {
             return Err("Echo is already running a task".into());
         }
-        let watch = match self.mode {
-            ClientMode::Drive => Some((self.start_watch)().map_err(|error| {
-                format!("Echo cannot see if you take the mouse, so it does not start: {error}")
-            })?),
-            _ => None,
-        };
+        let watch = self.watch_mouse()?;
         self.task_id += 1;
         self.gate = LineGate::for_task(text, self.gate.app_focus.take());
         let id = self.task_id;
@@ -883,6 +926,7 @@ impl<T: Transport> Session<T> {
             id,
             watch,
             watch_from: Instant::now(),
+            paused: None,
             text: text.to_string(),
             title: title.clone(),
             turn: 1,
@@ -928,7 +972,12 @@ impl<T: Transport> Session<T> {
             crate::Mode::Guide => self.mode == ClientMode::Guide,
             crate::Mode::Drive => self.mode == ClientMode::Drive && self.settings.voice_drive,
         };
-        let result = if command.stop {
+        let result = if matches!(command.ask, Ask::GoOn) {
+            if let Some(pause) = self.task.as_mut().and_then(|task| task.paused.as_mut()) {
+                pause.go_on = true;
+            }
+            Ok(Value::Null)
+        } else if matches!(command.ask, Ask::Stop) {
             self.finish_task("stopped", Some("stopped from the control port".into()))
                 .map(|_| json!({ "stopped": true }))
         } else if matches {
@@ -952,7 +1001,95 @@ impl<T: Transport> Session<T> {
         if !taken || task.confirm.is_some() || Instant::now() < task.watch_from {
             return Ok(());
         }
-        self.finish_task("stopped", Some("you took the mouse".into()))
+        self.pause()
+    }
+
+    /// Stops all work, and offers to go on.
+    fn pause(&mut self) -> Result<(), String> {
+        let Some(task) = self.task.as_mut() else {
+            return Ok(());
+        };
+        if task.paused.is_some() {
+            return Ok(());
+        }
+        // Half a macro cannot be picked up: its next step may not fit the screen.
+        if self.mode != ClientMode::Drive || crate::speed::macro_request(&task.text).is_some() {
+            return self.finish_task("stopped", Some("you took the mouse".into()));
+        }
+        if task.awaiting.take().is_some() {
+            task.history.push(
+                "The last command was cut off, because the person used the mouse or keyboard."
+                    .into(),
+            );
+        }
+        task.queue.clear();
+        task.confirm = None;
+        task.waiting_frame = false;
+        task.watch = None;
+        task.paused = Some(Pause {
+            until: Instant::now() + OFFER,
+            go_on: false,
+        });
+        if let Some(cancel) = self.planner_cancel.take() {
+            cancel.cancel();
+        }
+        self.planner_stream = None;
+        self.send_task_update("paused", Some("you took the mouse".into()))?;
+        // Echo's client drops what it still had to do on this label.
+        self.set_label("Paused", Some("Press Continue to go on"))?;
+        self.publish(EchoEvent::Paused);
+        Ok(())
+    }
+
+    fn poll_pause(&mut self) -> Result<(), String> {
+        let Some(pause) = self.task.as_ref().and_then(|task| task.paused.as_ref()) else {
+            return Ok(());
+        };
+        if pause.go_on {
+            return self.go_on();
+        }
+        if Instant::now() >= pause.until {
+            return self.finish_task("stopped", Some("you took the mouse".into()));
+        }
+        Ok(())
+    }
+
+    /// Looks at the screen again and plans the rest of the same task.
+    fn go_on(&mut self) -> Result<(), String> {
+        if self.planner.is_none() {
+            if self.planner_rx.is_none() {
+                return self.finish_needs_input("planner worker stopped".into());
+            }
+            // The model is still ending its last answer; try again next time.
+            return Ok(());
+        }
+        let watch = match self.watch_mouse() {
+            Ok(watch) => watch,
+            Err(error) => {
+                self.say(&error)?;
+                return self.finish_needs_input(error);
+            }
+        };
+        let Some(task) = self.task.as_mut() else {
+            return Ok(());
+        };
+        task.paused = None;
+        task.watch = watch;
+        // The hand is still on the mouse after pressing the button.
+        task.watch_from = Instant::now() + AFTER_ANSWER;
+        task.turn = 1;
+        if !task.history.is_empty() {
+            task.turn = 2;
+            task.history.push(
+                "The person changed something and asked you to go on. Look at the screen, and do only what is still missing."
+                    .into(),
+            );
+        }
+        // The person may have moved the focus.
+        self.gate = LineGate::for_task(&task.text, None);
+        self.send_task_update("running", None)?;
+        self.acting_label()?;
+        self.begin_planning()
     }
 
     fn begin_planning(&mut self) -> Result<(), String> {
@@ -1430,6 +1567,14 @@ impl<T: Transport> Session<T> {
             if let Some(task) = self.task.as_mut() {
                 task.history.push(note.clone());
                 task.notes.push(note.clone());
+            }
+            // Echo's client stops typing when the person uses the keyboard.
+            if result
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("interrupted"))
+            {
+                return self.pause();
             }
             if !result.ok {
                 self.say(&note)?;

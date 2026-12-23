@@ -150,7 +150,9 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            let indicator = indicator::start(indicator_events, indicator_config);
+            let paused = session_handle.clone();
+            let indicator =
+                indicator::start(indicator_events, indicator_config, move || paused.go_on());
             let control_handle = session_handle.clone();
             std::thread::spawn(move || {
                 if let Err(error) = session::serve_with_handle(

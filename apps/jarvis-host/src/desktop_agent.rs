@@ -62,6 +62,11 @@ impl DesktopTask {
         self.state == "running"
     }
 
+    /// Running, or waiting for the person to press Continue.
+    pub fn is_open(&self) -> bool {
+        self.is_running() || self.state == "paused"
+    }
+
     pub fn summary(&self) -> String {
         match (self.state.as_str(), self.outcome.as_deref()) {
             ("running", _) => format!("Desktop Agent task {} is acting", self.id),
