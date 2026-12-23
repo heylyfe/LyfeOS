@@ -260,6 +260,10 @@ impl Planner for SpeedPlanner {
         self.local(task, context)
     }
 
+    fn may_start_early(&self, task: &str) -> bool {
+        macro_request(task).is_none() && self.inner.may_start_early(task)
+    }
+
     fn finished(&mut self) {
         self.inner.finished();
     }

@@ -1,5 +1,5 @@
 use crate::audio::CancellationToken;
-use crate::contract::{Language, TtsRequest, VoiceInputEvent, VOICE_CONTRACT_VERSION};
+use crate::contract::{Language, Transcription, TtsRequest, VoiceInputEvent, VOICE_CONTRACT_VERSION};
 use crate::error::{VoiceError, VoiceResult};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -29,6 +29,14 @@ pub trait CoreAdapter: Send + Sync {
     ) -> VoiceResult<CoreDirective> {
         self.handle_event(event, cancel)
     }
+
+    /// True to have each pause transcribed while the person may still talk.
+    fn wants_drafts(&self) -> bool {
+        false
+    }
+
+    /// What was said up to a pause. It may go on, so this may only prepare.
+    fn draft(&self, _said: &Transcription) {}
 }
 
 #[derive(Debug)]

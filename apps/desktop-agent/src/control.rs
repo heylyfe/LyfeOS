@@ -85,6 +85,11 @@ impl ControlClient {
         self.call(json!({"op": "hold", "origin": "voice"}))
     }
 
+    /// Plans a spoken task while the person may still talk. Nothing runs.
+    pub fn prepare(&self, task: &str) -> Result<Value, String> {
+        self.call(json!({"op": "prepare", "text": task, "origin": "voice"}))
+    }
+
     /// Changes the task by voice, or goes on when `said` is empty. Null when
     /// there is nothing to change.
     pub fn change(&self, said: &str) -> Result<Value, String> {
