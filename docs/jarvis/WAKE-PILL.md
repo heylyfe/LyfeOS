@@ -8,9 +8,19 @@ Status: **the Voice contract forwarder, Settings schemas/loader, Windows overlay
 
 A pixel pet sits at the left of the pill, where the rose dot was. It is still while JARVIS listens, moves twice a second while he thinks or acts and a little faster while he speaks, hops once when he is done, and closes its eyes on an error. Reduced motion keeps it still. The Echo indicator keeps the rose dot.
 
-- **Choose one:** Setup's welcome asks once (`apps/setup/cli/src/companion.rs`), and Settings has *JARVIS: your companion*. A double click there shows the next pet. The key is `jarvis.pill.companion`: a pet's id, or `none` for the rose dot. The JARVIS host reads it when it starts.
-- **Drawings:** our own, 16 by 16 pixels, two pictures each. They live once, in `apps/tern-agents/pets.luau`; `design_tokens::pets` reads that file, so the agent panel and the pill have the same pets. Pets drawn in the agent panel's pet maker stay in the panel.
-- **Add one:** put it in `pets.luau`. Never rename or remove an id, since people's settings hold it.
+- **Choose one:** Setup's welcome asks once (`apps/setup/cli/src/companion.rs`), and Settings has *JARVIS: your companion*. A double click there shows the next pet. The key is `jarvis.pill.companion`: a pet's id, a pet code, or `none` for the rose dot. The JARVIS host reads it when it starts.
+- **Drawings:** our own, 16 by 16 pixels, two pictures each. They live once, in `apps/tern-agents/pets.luau`; `design_tokens::pets` reads that file, so the agent panel and the pill have the same pets.
+### Add a pet
+
+Your own, without touching any code:
+
+1. In Tern, open the agent panel's settings, press **New pet** and draw its two pictures.
+2. Press **Copy code**. Any code that starts with `PET1` works, also one a friend or an AI made.
+3. In Settings, search *companion*, click *Your companion*, paste the code in **Value** and press **Save**.
+
+It stays among the choices. *JARVIS: pets you added* (`jarvis.pill.my_pets`) holds the codes; delete a code there to remove that pet.
+
+For everyone, built in: copy one `pet("id", "Name the animal", [[ ... ]])` block in `apps/tern-agents/pets.luau` and redraw it. Each row has both pictures side by side, 16 letters each; the letters are the colours in `sprite.luau`, and `.` is see-through. It then shows in the agent panel, the pill, Setup and Settings. Never rename an id, since people's settings hold it. `apps/tern-agents/tests/pets.txt` counts the tiles, so add one to its two tile numbers.
 
 ## States
 
@@ -46,6 +56,7 @@ Stray final, playback, and cancellation events do not pop the pill up while it i
 | `jarvis.pill.enabled` | `true` | Show the pill and accept Voice events. |
 | `jarvis.pill.show_over_fullscreen` | `false` | Allow the pill when Windows reports busy/full-screen/presentation or Resource Engine reports Gaming. Lock-screen suppression still wins. |
 | `jarvis.pill.companion` | `sunset` | Which pixel pet sits in the pill, or `none`. |
+| `jarvis.pill.my_pets` | empty | Codes of the pets you added. |
 | `jarvis.pill.reduced_motion` | `false` | Disable pill animation, meter, and progress motion. |
 
 `jarvis_pill::settings::config_from_values` and `config_from_backend` build `PillConfig`. The pill-specific reduced-motion toggle is ORed with `accessibility.reduced_motion`, so either preference can request reduced motion. Settings remains a headless typed core; this change does not add a Settings GUI. Full Access is not a shared pill preference: the host must mirror `JarvisCore::full_access_enabled()` through `PillModel::set_full_access` and redraw after changes.

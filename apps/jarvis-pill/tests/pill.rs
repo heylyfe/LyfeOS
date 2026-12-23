@@ -443,7 +443,10 @@ fn settings_choose_the_pet_and_it_is_drawn_inside_the_pill() {
     };
     assert_eq!(chosen("frog").unwrap().pet, pets::find("frog"));
     assert_eq!(chosen(pets::NONE).unwrap().pet, None);
-    assert!(chosen("dinosaur").is_err());
+    let mine = format!("PET1|Dot|{0}|{0}", "4".repeat(256));
+    assert_eq!(chosen(&mine).unwrap().pet.unwrap().name, "Dot");
+    let unknown = chosen("dinosaur").unwrap().pet;
+    assert_eq!(unknown, pets::find(pets::DEFAULT));
 
     let colors = Colors::from_tokens();
     for scale in [1.0, 1.25, 1.5, 2.0] {

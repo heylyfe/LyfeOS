@@ -25,7 +25,8 @@ finished while you looked elsewhere (green dot).
 
 **Pets:** eleven to choose from in the panel's settings, or none. *New pet* draws one: 16 by
 16 pixels, two pictures that it switches between. *Copy code* gives a text to send
-to someone, who pastes it under *Add a pet*. A code holds only a name and
+to someone, who pastes it under *Add a pet*. The same code
+pasted in LyfeOS Settings (*Your companion*) puts the pet in the JARVIS pill. A code holds only a name and
 colours, and anything else is refused.
 
 **Usage left:** the panel's settings can install

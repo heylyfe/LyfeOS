@@ -114,7 +114,10 @@ pub fn paint(frame: &PillFrame, scale: f32, colors: &Colors) -> Canvas {
 
     // JARVIS's presence: the person's pet, or a small rose dot that an error
     // tints.
-    let pet = frame.pet.filter(|_| frame.state != PillState::Hidden);
+    let pet = frame
+        .pet
+        .as_ref()
+        .filter(|_| frame.state != PillState::Hidden);
     if let Some(pose) = pet {
         c.pet(pose, left + u(10.0), cy, scale, a);
     } else if frame.state != PillState::Hidden {
@@ -286,7 +289,7 @@ pub fn paint_echo_outline(frame: &EchoFrame, width: u32, height: u32, colors: &C
 impl Canvas {
     /// The pet, vertically centred on `cy`, 32 DIP or a little less: every
     /// drawn pixel is the same whole number of real ones.
-    fn pet(&mut self, pose: PetPose, left: f32, cy: f32, scale: f32, alpha: f32) {
+    fn pet(&mut self, pose: &PetPose, left: f32, cy: f32, scale: f32, alpha: f32) {
         let px = ((2.0 * scale) as u32).max(1);
         let half = (SIZE as u32 * px) as f32 / 2.0;
         let room = 16.0 * scale - half;

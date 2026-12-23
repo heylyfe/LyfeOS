@@ -18,6 +18,7 @@ name = "settings"
 path = "src/main.rs"
 
 [dependencies]
+design-tokens = { path = "../../../crates/design-tokens" }
 notifications-core = { path = "../../notifications" }
 settings = { path = ".." }
 

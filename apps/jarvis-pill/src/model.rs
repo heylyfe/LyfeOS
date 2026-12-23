@@ -4,6 +4,7 @@
 //! step time without sleeping and any renderer (the Windows overlay, a future
 //! UI framework) only has to draw the [`PillFrame`] it is given.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use design_tokens::pets::{self, Pet};
@@ -68,7 +69,7 @@ pub struct PillConfig {
     /// rules out gaming overlays and we cannot test anti-cheat from here.
     pub show_over_fullscreen: bool,
     /// The pixel pet at the left of the pill. `None` draws the rose dot.
-    pub pet: Option<&'static Pet>,
+    pub pet: Option<Arc<Pet>>,
 }
 
 impl Default for PillConfig {
@@ -155,9 +156,9 @@ pub struct PillFrame {
 }
 
 /// The pet and what it does right now.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PetPose {
-    pub pet: &'static Pet,
+    pub pet: Arc<Pet>,
     /// Which of its two pictures: `false` at rest.
     pub moving: bool,
     /// In the air, hopping because the answer is there.
@@ -386,7 +387,7 @@ impl PillModel {
                 .then(|| self.error.clone())
                 .flatten(),
             content_opacity,
-            pet: self.config.pet.map(|pet| self.pose(pet, held)),
+            pet: self.config.pet.clone().map(|pet| self.pose(pet, held)),
         })
     }
 
@@ -403,7 +404,7 @@ impl PillModel {
         }
     }
 
-    fn pose(&self, pet: &'static Pet, held: Duration) -> PetPose {
+    fn pose(&self, pet: Arc<Pet>, held: Duration) -> PetPose {
         let step = self
             .pet_step()
             .map_or(0, |step| held.as_millis() / step.as_millis());

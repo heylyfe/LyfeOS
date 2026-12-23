@@ -6,6 +6,7 @@ use ::settings::{
 };
 use design_tokens::pets::{self, Pet};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 pub fn config_from_values(
     values: &BTreeMap<String, SettingValue>,
@@ -20,7 +21,7 @@ pub fn config_from_values(
         )?,
         reduced_motion: flag(values, JARVIS_PILL_REDUCED_MOTION, defaults.reduced_motion)?
             || flag(values, REDUCED_MOTION_SETTING, false)?,
-        pet: pet(values, defaults.pet)?,
+        pet: pet(values, defaults.pet.clone())?,
         ..defaults
     })
 }
@@ -83,18 +84,19 @@ pub fn config_from_backend(backend: &mut dyn SettingsBackend) -> Result<PillConf
     config_from_values(&values)
 }
 
+/// A pet this version cannot read is no reason for JARVIS not to start.
 fn pet(
     values: &BTreeMap<String, SettingValue>,
-    default: Option<&'static Pet>,
-) -> Result<Option<&'static Pet>, ProviderError> {
+    default: Option<Arc<Pet>>,
+) -> Result<Option<Arc<Pet>>, ProviderError> {
     let Some(value) = values.get(JARVIS_PILL_COMPANION) else {
         return Ok(default);
     };
     match value.as_str() {
         Some(pets::NONE) => Ok(None),
-        Some(id) if pets::find(id).is_some() => Ok(pets::find(id)),
-        _ => Err(ProviderError::new(format!(
-            "{JARVIS_PILL_COMPANION} must name a pet"
+        Some(id) => Ok(pets::find(id).or(default)),
+        None => Err(ProviderError::new(format!(
+            "{JARVIS_PILL_COMPANION} must be text"
         ))),
     }
 }

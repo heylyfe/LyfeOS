@@ -22,7 +22,7 @@ pub fn question(
     look: Look,
 ) -> String {
     let french = language == "fr";
-    let order: Vec<&Pet> = pets::all().iter().collect();
+    let order: Vec<&Pet> = pets::all().iter().map(|pet| &**pet).collect();
 
     say(if french {
         "Qui vous accompagne ?\n"
@@ -42,8 +42,8 @@ pub fn question(
         for (i, pet) in pets.iter().enumerate() {
             // "Mochi the cat" is Mochi under its picture.
             let name = match look.ansi {
-                true => pet.name.split(' ').next().unwrap_or(pet.name),
-                false => pet.name,
+                true => first_name(pet),
+                false => &pet.name,
             };
             let label = format!("{:>4}. {name}", row * per_row + i + 1);
             say(&match look.ansi {
@@ -75,11 +75,11 @@ pub fn question(
         true => format!("{} vous accompagne.\n\n", first_name(pet)),
         false => format!("{} is coming with you.\n\n", first_name(pet)),
     });
-    pet.id.into()
+    pet.id.clone()
 }
 
 fn first_name(pet: &Pet) -> &str {
-    pet.name.split(' ').next().unwrap_or(pet.name)
+    pet.name.split(' ').next().unwrap_or(&pet.name)
 }
 
 /// Pets side by side, as `SIZE / 2` lines of half blocks.

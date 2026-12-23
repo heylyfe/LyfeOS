@@ -121,6 +121,12 @@ const NAMES: &[(&str, &str, &str, Unit)] = &[
         Unit::None,
     ),
     (
+        "jarvis.pill.my_pets",
+        "JARVIS: pets you added",
+        "companion code sprite pixel compagnon",
+        Unit::None,
+    ),
+    (
         "jarvis.pill.reduced_motion",
         "JARVIS: less motion in the pill",
         "animation",

@@ -2,11 +2,12 @@ use design_tokens::pets;
 use design_tokens::ui::win32::panel::{self, End, Event, Field, Item, Mark, Panel, Spec, View};
 use design_tokens::ui::win32::IconKind;
 use settings::{
-    ApplyReport, PerUserConfigBackend, SettingRule, SettingSchema, SettingValue, SettingsError,
-    JARVIS_PILL_COMPANION,
+    ApplyReport, PerUserConfigBackend, SettingRule, SettingSchema, SettingValue,
+    JARVIS_PILL_COMPANION, JARVIS_PILL_MY_PETS,
 };
 use settings_app::{
-    describe, next_value, open_store, parse, schemas, search, show, Found, Page, Store,
+    adopt, describe, next_pet, next_value, open_store, parse, pet_name, schemas, search, show,
+    Found, Page, Store,
 };
 use std::path::PathBuf;
 
@@ -138,9 +139,11 @@ impl Window {
                             Ok(value) => End::Text(short(schema.key(), &value)),
                             Err(_) => End::Text("unreadable, use default".into()),
                         };
-                        let pet = match &value {
-                            End::Text(id) if schema.key() == JARVIS_PILL_COMPANION => {
-                                pets::find(id)
+                        let pet = match store.get(schema.key()) {
+                            Ok(SettingValue::String(id))
+                                if schema.key() == JARVIS_PILL_COMPANION =>
+                            {
+                                pets::find(&id)
                             }
                             _ => None,
                         };
@@ -212,17 +215,22 @@ impl Window {
             let value = open_store(&self.config)
                 .and_then(|mut store| store.get(schema.key()).map_err(|e| e.to_string()));
             match value {
+                // Left empty to paste into: the row already names the pet.
+                Ok(_) if schema.key() == JARVIS_PILL_COMPANION => {}
                 Ok(value) => view.set_field(VALUE, &show(schema.key(), &value)),
                 Err(error) => return view.say(&error),
             }
             match schema.rule() {
-                SettingRule::Choice { .. } if schema.key() == JARVIS_PILL_COMPANION => {
-                    view.say("Double-click it to meet the next one. None is the last.")
+                SettingRule::String { .. } if schema.key() == JARVIS_PILL_COMPANION => {
+                    view.say("Double-click it for the next one, or paste a pet code below.")
                 }
                 SettingRule::Choice { options } => view.say(&format!(
                     "One of: {}. Double-click for the next.",
                     options.join(", ")
                 )),
+                SettingRule::StringList { .. } if schema.key() == JARVIS_PILL_MY_PETS => {
+                    view.say("One code for each pet. Delete a code to remove that pet.")
+                }
                 SettingRule::StringList { .. } => view.say("Put ; between items."),
                 _ => {}
             }
@@ -232,6 +240,10 @@ impl Window {
     fn main(&mut self, view: &View) {
         match self.chosen(view) {
             Some(Row::Page(page)) => open(view, page),
+            Some(Row::Setting(schema)) if schema.key() == JARVIS_PILL_COMPANION => {
+                let typed = view.field(VALUE);
+                self.change(view, |store| adopt(store, &typed));
+            }
             Some(Row::Setting(schema)) => match parse(&schema, &view.field(VALUE)) {
                 Ok(value) => self.change(view, |store| {
                     store.set(schema.key(), value, Default::default())
@@ -247,6 +259,9 @@ impl Window {
         match self.chosen(view) {
             Some(Row::Page(page)) => open(view, page),
             Some(Row::Change(_)) => self.undo(view),
+            Some(Row::Setting(schema)) if schema.key() == JARVIS_PILL_COMPANION => {
+                self.change(view, next_pet)
+            }
             Some(Row::Setting(schema)) => {
                 let next = open_store(&self.config)
                     .ok()
@@ -274,10 +289,10 @@ impl Window {
         });
     }
 
-    fn change(
+    fn change<E: ToString>(
         &mut self,
         view: &View,
-        work: impl FnOnce(&mut Store) -> Result<ApplyReport, SettingsError>,
+        work: impl FnOnce(&mut Store) -> Result<ApplyReport, E>,
     ) {
         let result = open_store(&self.config)
             .and_then(|mut store| work(&mut store).map_err(|error| error.to_string()));
@@ -285,7 +300,7 @@ impl Window {
         view.say(&match result {
             Err(error) => format!("Nothing changed: {error}"),
             Ok(report) if report.is_success() => {
-                let value = show(&report.key, &report.actual_value);
+                let value = short(&report.key, &report.actual_value);
                 format!(
                     "{} is now {}. An open app may need a restart to notice.",
                     describe(&report.key).name,
@@ -322,7 +337,10 @@ fn short(key: &str, value: &SettingValue) -> String {
     if let SettingValue::StringList(items) = value {
         return format!("{} items", items.len());
     }
-    let text = show(key, value);
+    let text = match value {
+        SettingValue::String(id) if key == JARVIS_PILL_COMPANION => pet_name(id),
+        _ => show(key, value),
+    };
     match text.char_indices().nth(32) {
         Some((end, _)) => format!("{}…", &text[..end]),
         None => text,

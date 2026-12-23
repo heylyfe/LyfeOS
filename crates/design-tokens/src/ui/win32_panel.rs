@@ -6,6 +6,7 @@ use super::*;
 use crate::pets::Pet;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
+use std::sync::Arc;
 use windows_sys::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::UI::Controls::Dialogs as dialogs;
 use windows_sys::Win32::UI::Shell as shell;
@@ -53,7 +54,7 @@ pub enum Mark {
     Check,
     Plus,
     /// A pixel pet, without a badge behind it.
-    Pet(&'static Pet),
+    Pet(Arc<Pet>),
     /// The app's logo, right of the title instead of on a badge.
     Logo(IconKind),
 }
