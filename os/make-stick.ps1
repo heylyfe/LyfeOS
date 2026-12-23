@@ -64,18 +64,18 @@ if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
 if (-not (Test-Path "$Pack\setup.exe")) { throw "No LyfeOS pack in $Pack." }
 
 # 1. The stick. Only drives that already hold a 64-bit Windows installer count.
-$sticks = @(Get-Volume | Where-Object {
-        $_.DriveLetter -and $_.DriveType -ne "CD-ROM" -and "$($_.DriveLetter):" -ne $env:SystemDrive -and
-        (Test-Path "$($_.DriveLetter):\efi\boot\bootx64.efi") -and (Find-Image "$($_.DriveLetter):")
+$sticks = @([IO.DriveInfo]::GetDrives() | Where-Object {
+        $_.IsReady -and $_.DriveType -in "Removable", "Fixed" -and $_.Name -ne "$env:SystemDrive\" -and
+        (Test-Path "$($_.Name)efi\boot\bootx64.efi") -and (Find-Image $_.Name.TrimEnd("\"))
     })
-if ($Stick) { $sticks = @($sticks | Where-Object { $_.DriveLetter -eq $Stick.Substring(0, 1) }) }
+if ($Stick) { $sticks = @($sticks | Where-Object { $_.Name[0] -eq $Stick[0] }) }
 if (-not $sticks) {
     throw "No Windows USB stick found. Make one first: open https://www.microsoft.com/software-download/windows11, " +
     "get the Media Creation Tool and choose 'USB flash drive'. A stick LyfeOS already changed has to be made again too."
 }
-if ($sticks.Count -gt 1) { throw "More than one Windows stick: $($sticks.DriveLetter -join ', '). Unplug the others, or add -Stick and its letter." }
-$volume = $sticks[0]
-$root = "$($volume.DriveLetter):"
+if ($sticks.Count -gt 1) { throw "More than one Windows stick: $($sticks.Name -join ', '). Unplug the others, or add -Stick and its letter." }
+$drive = $sticks[0]
+$root = $drive.Name.TrimEnd("\")
 $source = Find-Image $root
 
 # 2. The edition.
@@ -86,9 +86,9 @@ if (-not $image) { throw "This stick has no '$Edition'. Add -Edition and one of:
 New-Item -ItemType Directory -Force $Work | Out-Null
 $Work = Join-Path (Resolve-Path $Work).Path "image"   # a folder of our own, so clearing it is safe
 $mount = "$Work\mount"
-if ((Get-PSDrive $Work.Substring(0, 1)).Free -lt 25GB) { throw "$Work needs 25 GB free. Pick another drive with -Work." }
+if (([IO.DriveInfo]$Work.Substring(0, 1)).AvailableFreeSpace -lt 25GB) { throw "$Work needs 25 GB free. Pick another drive with -Work." }
 
-Write-Host "`n  Stick    $root $($volume.FileSystemLabel)"
+Write-Host "`n  Stick    $root $($drive.VolumeLabel)"
 Write-Host "  Windows  $($image.ImageName) $($image.Version)"
 Write-Host "  The Windows on this stick becomes LyfeOS. Other files on it stay.`n"
 if (-not $Yes -and (Read-Host "Go ahead? [y/N]") -notmatch "^[yo]") { Write-Host "Nothing was changed."; return }
@@ -157,7 +157,7 @@ try {
     # 5. Only now is the stick touched.
     $old = (Get-Item $source).Length
     $new = ($parts | Measure-Object Length -Sum).Sum
-    if ((Get-Volume $volume.DriveLetter).SizeRemaining + $old -lt $new) { throw "The stick is too small. Nothing on it was changed." }
+    if ($drive.AvailableFreeSpace + $old -lt $new) { throw "The stick is too small. Nothing on it was changed." }
     Step "Writing the stick. Do not unplug it"
     Remove-Item $source
     foreach ($part in $parts) {
