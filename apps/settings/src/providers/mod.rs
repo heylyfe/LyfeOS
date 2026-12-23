@@ -1,5 +1,6 @@
 mod clipboard;
 mod echo;
+mod gaming;
 mod helper;
 mod host;
 mod pill;
@@ -15,6 +16,7 @@ pub use clipboard::{
     CLIPBOARD_MAX_TOTAL_BYTES, CLIPBOARD_SENSITIVE_FILTER,
 };
 pub use echo::{EchoSettingsProvider, ECHO_DRIVE_ENABLED, ECHO_SHOW_OUTLINE, ECHO_SHOW_PILL};
+pub use gaming::{GamingSettingsProvider, GAMING_MODE};
 pub use helper::{HelperSettingsProvider, HELPER_RECORD_CLIPBOARD};
 pub use host::{
     normalize_push_to_talk_hotkey, JarvisHostSettingsProvider, PushToTalkHotkey,
@@ -71,6 +73,7 @@ pub fn register_providers(registry: &mut Registry) -> Result<(), RegistryError> 
     registry.register_provider(&ReducedMotionSettingsProvider)?;
     registry.register_provider(&ClipboardSettingsProvider)?;
     registry.register_provider(&EchoSettingsProvider)?;
+    registry.register_provider(&GamingSettingsProvider)?;
     registry.register_provider(&HelperSettingsProvider)?;
     registry.register_provider(&UpdaterSettingsProvider)?;
     registry.register_provider(&PillSettingsProvider)?;
@@ -87,6 +90,7 @@ pub fn schema_for_key(key: &str) -> Option<SettingSchema> {
         .chain(ReducedMotionSettingsProvider.settings())
         .chain(ClipboardSettingsProvider.settings())
         .chain(EchoSettingsProvider.settings())
+        .chain(GamingSettingsProvider.settings())
         .chain(HelperSettingsProvider.settings())
         .chain(UpdaterSettingsProvider.settings())
         .chain(PillSettingsProvider.settings())

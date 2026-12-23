@@ -1,4 +1,5 @@
 pub mod contract;
+pub mod games;
 #[cfg(feature = "network-adapter")]
 mod network;
 pub mod policy;
@@ -13,6 +14,7 @@ pub use contract::{
     ResidencyStatusV1, ResidencyTier, TelemetrySnapshotV1, UsageReport, ValidFields,
     CONTRACT_VERSION,
 };
+pub use games::{is_game_path, GAME_FOLDERS};
 #[cfg(feature = "network-adapter")]
 pub use network::{
     NetworkHealthAdapter, NetworkHealthSignalV1, NetworkHealthState, NetworkSignalSource,

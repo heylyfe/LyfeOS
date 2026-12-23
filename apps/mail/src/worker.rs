@@ -54,9 +54,20 @@ fn answer(mailbox: &mut dyn Mailbox, ask: &Ask) -> Outcome<News> {
     })
 }
 
-/// Drop the sender to stop the thread.
+/// Drop the sender to stop the thread. While `quiet` says so, there is only
+/// new mail for who asks.
 pub fn start(
     connect: impl Fn() -> Outcome<Box<dyn Mailbox>> + Send + 'static,
+    quiet: impl Fn() -> bool + Send + 'static,
+    tell: impl Fn(News) + Send + 'static,
+) -> Sender<Ask> {
+    start_every(EVERY, connect, quiet, tell)
+}
+
+fn start_every(
+    every: Duration,
+    connect: impl Fn() -> Outcome<Box<dyn Mailbox>> + Send + 'static,
+    quiet: impl Fn() -> bool + Send + 'static,
     tell: impl Fn(News) + Send + 'static,
 ) -> Sender<Ask> {
     let (sender, asks) = channel();
@@ -64,10 +75,11 @@ pub fn start(
         let mut mailbox: Option<Box<dyn Mailbox>> = None;
         let mut refused = false;
         loop {
-            let ask = match asks.recv_timeout(EVERY) {
+            let ask = match asks.recv_timeout(every) {
                 Ok(ask) => ask,
                 // Trying a refused password again and again locks accounts.
                 Err(RecvTimeoutError::Timeout) if refused => continue,
+                Err(RecvTimeoutError::Timeout) if quiet() => continue,
                 Err(RecvTimeoutError::Timeout) => Ask::Newest,
                 Err(RecvTimeoutError::Disconnected) => return,
             };
@@ -105,7 +117,7 @@ pub fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
 
     struct Fake {
@@ -147,6 +159,7 @@ mod tests {
                 let works = count.fetch_add(1, Ordering::SeqCst) == 1;
                 Ok(Box::new(Fake { works }) as Box<dyn Mailbox>)
             },
+            || false,
             move |one| send.send(one).unwrap(),
         );
         asks.send(Ask::Newest).unwrap();
@@ -177,10 +190,31 @@ mod tests {
                 count.fetch_add(1, Ordering::SeqCst);
                 Err(Problem::Refused("no".into()))
             },
+            || false,
             move |one| send.send(one).unwrap(),
         );
         asks.send(Ask::Newest).unwrap();
         assert!(matches!(news.recv().unwrap(), News::Trouble(..)));
         assert_eq!(tries.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn no_automatic_check_during_a_game_but_refresh_works() {
+        let quiet = Arc::new(AtomicBool::new(true));
+        let game = Arc::clone(&quiet);
+        let (tell, news) = channel();
+        let asks = start_every(
+            Duration::from_millis(20),
+            || Ok(Box::new(Fake { works: true }) as Box<dyn Mailbox>),
+            move || game.load(Ordering::SeqCst),
+            move |item| drop(tell.send(item)),
+        );
+        let long = Duration::from_secs(5);
+        assert!(news.recv_timeout(Duration::from_millis(300)).is_err());
+        asks.send(Ask::Newest).unwrap();
+        assert!(matches!(news.recv_timeout(long), Ok(News::Newest(_))));
+        assert!(news.recv_timeout(Duration::from_millis(300)).is_err());
+        quiet.store(false, Ordering::SeqCst);
+        assert!(matches!(news.recv_timeout(long), Ok(News::Newest(_))));
     }
 }

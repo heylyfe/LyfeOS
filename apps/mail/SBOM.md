@@ -6,8 +6,26 @@ Every package in `Cargo.lock`, from `cargo metadata --locked --format-version 1`
 
 | Package | Version | Declared licence | Path |
 |---|---|---|---|
+| `clipboard-config` | 0.1.0 | MIT | `crates/clipboard-config` |
 | `design-tokens` | 0.1.0 | Undeclared | `crates/design-tokens` |
 | `mail` | 0.1.0 | MIT OR Apache-2.0 | `apps/mail` |
+| `resource-engine` | 0.1.0 | Undeclared | `apps/resource-engine` |
+| `screenshot-config` | 0.1.0 | MIT | `crates/screenshot-config` |
+| `session` | 0.1.0 | MIT OR Apache-2.0 | `apps/session` |
+| `settings` | 0.1.0 | MIT | `apps/settings` |
+| `setup-launcher` | 0.1.0 | MIT | `apps/setup/launcher` |
+| `windows-collections` | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
+| `windows-core` | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
+| `windows-future` | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
+| `windows-implement` | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
+| `windows-interface` | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
+| `windows-numerics` | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
+| `windows-reference` | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
+| `windows-result` | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
+| `windows-strings` | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
+| `windows-threading` | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
+| `windows-time` | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
+| `windows` | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 
 ## Third party
 

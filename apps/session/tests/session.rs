@@ -4,13 +4,14 @@
 #![allow(unsafe_code)]
 
 use design_tokens::ui::win32::wide;
-use session_core::{ask, run, watch, Ask, Config, Event, Reply, Running, Stopped};
+use session_core::{ask, run, watch, Ask, Config, Dwell, Event, Reply, Running, Stopped};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::mpsc::{channel, Receiver};
 use std::thread::{sleep, spawn, JoinHandle};
 use std::time::{Duration, Instant};
+use windows_sys::Win32::UI::Accessibility::NotifyWinEvent;
 use windows_sys::Win32::UI::WindowsAndMessaging as ui;
 
 struct Test {
@@ -22,12 +23,22 @@ struct Test {
 
 impl Test {
     fn start(name: &str) -> Self {
+        // Not from the fake game of the test beside this one.
+        let never = Duration::from_secs(3600);
+        let (enter, leave) = (never, never);
+        Self::start_with(name, Dwell { enter, leave })
+    }
+
+    fn start_with(name: &str, dwell: Dwell) -> Self {
         let folder = tempfile::tempdir().unwrap().keep();
         let pipe = format!(
             r"\\.\pipe\LyfeOS.Session.test.{name}.{}",
             std::process::id()
         );
-        let config = config(&folder, &pipe);
+        let config = Config {
+            dwell,
+            ..config(&folder, &pipe)
+        };
         let session = Some(spawn(move || run(&config)));
         let mut test = Self {
             folder,
@@ -59,6 +70,19 @@ impl Test {
         window
     }
 
+    /// The next event, while Session hears again and again that another window
+    /// came to the front. Wine 9 does not say so by itself, Windows does.
+    fn news(&self, events: &Receiver<Event>) -> Event {
+        let (window, start) = (self.window(), Instant::now());
+        while start.elapsed() < Duration::from_secs(20) {
+            unsafe { NotifyWinEvent(ui::EVENT_SYSTEM_FOREGROUND, window, ui::OBJID_WINDOW, 0) };
+            if let Ok(event) = events.recv_timeout(Duration::from_millis(100)) {
+                return event;
+            }
+        }
+        panic!("no news");
+    }
+
     fn save(&self, values: &str) {
         // As Settings does it: a new file that then takes the old one's name.
         let path = self.folder.join("Settings/config.json");
@@ -79,7 +103,14 @@ fn config(folder: &Path, pipe: &str) -> Config {
         settings_file: folder.join("Settings/config.json"),
         install_root: folder.join("Programs"),
         own_folder: folder.to_path_buf(),
+        dwell: Dwell::default(),
     }
+}
+
+fn example(name: &str) -> PathBuf {
+    let built = std::env::current_exe().unwrap();
+    let built = built.parent().unwrap().parent().unwrap();
+    built.join(format!("examples/{name}.exe"))
 }
 
 fn next(events: &Receiver<Event>) -> Event {
@@ -171,10 +202,8 @@ fn a_crashed_app_comes_back_and_one_that_exits_does_not() {
     let test = Test::start("crash");
     let events = test.events();
     let folder = &test.folder;
-    let built = std::env::current_exe().unwrap();
-    let built = built.parent().unwrap().parent().unwrap();
     let probe = folder.join("probe.exe");
-    std::fs::copy(built.join("examples/probe.exe"), &probe).unwrap();
+    std::fs::copy(example("probe"), &probe).unwrap();
     std::fs::write(folder.join("pipe.txt"), &test.pipe).unwrap();
 
     let mut first = std::process::Command::new(&probe).spawn().unwrap();
@@ -195,7 +224,9 @@ fn a_crashed_app_comes_back_and_one_that_exits_does_not() {
     let second = started(next(&events));
     assert_ne!(second, first.id());
     match ask(&test.pipe, Ask::Status).unwrap() {
-        Reply::Status { running, stopped } => {
+        Reply::Status {
+            running, stopped, ..
+        } => {
             assert_eq!(running.len(), 1);
             assert_eq!(running[0].pid, second);
             assert_eq!(stopped.len(), 1);
@@ -263,5 +294,33 @@ fn a_second_session_leaves_and_bad_requests_are_refused() {
     }
     // Still there after all that.
     assert!(ask(&test.pipe, Ask::Status).is_ok());
+    test.stop();
+}
+
+#[test]
+fn a_full_screen_game_and_the_switch_reach_every_app() {
+    let (enter, leave) = (Duration::from_millis(300), Duration::from_millis(600));
+    let test = Test::start_with("gaming", Dwell { enter, leave });
+    let events = test.events();
+    let folder = test.folder.join("steamapps/common/fake");
+    std::fs::create_dir_all(&folder).unwrap();
+    let game = folder.join("game.exe");
+    std::fs::copy(example("fake_game"), &game).unwrap();
+    let mut running = std::process::Command::new(&game).spawn().unwrap();
+    assert_eq!(test.news(&events), Event::Gaming { on: true });
+    // Said to an app that starts during the game, and in the status.
+    let late = test.events();
+    assert_eq!(next(&late), Event::Gaming { on: true });
+    let status = ask(&test.pipe, Ask::Status).unwrap();
+    assert!(matches!(status, Reply::Status { gaming: true, .. }));
+
+    std::fs::write(folder.join("leave"), "").unwrap();
+    running.wait().unwrap();
+    assert_eq!(test.news(&events), Event::Gaming { on: false });
+
+    test.save(r#"{"gaming.mode":{"type":"string","value":"on"}}"#);
+    let gaming = std::iter::repeat_with(|| next(&events))
+        .find(|event| matches!(event, Event::Gaming { .. }));
+    assert_eq!(gaming, Some(Event::Gaming { on: true }));
     test.stop();
 }

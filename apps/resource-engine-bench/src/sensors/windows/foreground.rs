@@ -42,7 +42,9 @@ pub fn capture(allowlist: &[String]) -> (ForegroundRecord, Vec<String>) {
         record.process_id = Some(process_id);
         match process_path(process_id) {
             Ok(path) => {
-                record.allowlist_match = allowlist.contains(&path.to_lowercase());
+                // Games outside the usual folders come from the list.
+                record.allowlist_match = allowlist.contains(&path.to_lowercase())
+                    || resource_engine::is_game_path(&path);
                 record.executable_path = Some(path);
             }
             Err(error) => warnings.push(error),

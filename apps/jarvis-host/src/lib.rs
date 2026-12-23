@@ -17,5 +17,5 @@ pub use host::{run_host, FakeAudioInput, HostControl, HostRenderer, VoiceHost};
 pub use hotkey::WindowsHotkey;
 pub use hotkey::{platform_hotkey, HotkeyBackend, NoopHotkey};
 pub use notes::{NoteReading, NoteVault, MAX_NOTE_CHARS};
-pub use resource::{ActivityPoll, FixedActivity, ResourceEngineActivity};
+pub use resource::{ActivityPoll, FixedActivity, ResourceEngineActivity, WithSession};
 pub use supervision::{RestartingAsrProvider, RestartingTtsProvider};
