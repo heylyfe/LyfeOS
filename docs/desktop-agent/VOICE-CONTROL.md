@@ -97,8 +97,20 @@ From OpenDive's idea, built our own way (`apps/desktop-agent/src/talk.rs` and `s
 
 Settings has two slots. A change counts from the next Echo session.
 
-- **Quick model**, for short requests: JARVIS page in Settings, card "AI models". "As in Echo's own file" keeps what the config file says.
+- **Quick model**, for short requests: JARVIS page in Settings, card "AI models". "Echo's default" keeps what the config file says.
 - **Bigger model**, off by default, for long requests: 14 words or more, or a shorter one with several steps ("... then ...", "... puis ..."). If it does not answer, the quick model takes over.
+
+**Pick in three clicks:** JARVIS page, card "AI models", the button next to "Quick model" or "Bigger model".
+
+1. On the left, choose the engine. A dot means that it runs now.
+2. On the right, choose one of its models. Settings asks the engine itself (`/v1/models` on `127.0.0.1`), so there is no name or address to type.
+3. If an engine is not running, start it and open the menu again. The models it had the last time stay listed.
+
+**Your own engine**, such as one for CUDA: click "Add your own", type a name and its address, such as `127.0.0.1:8000`. It has to answer in OpenAI's format, as vLLM, TabbyAPI and LM Studio do, and to run while you add it. If it wants a key, put it in `ECHO_ENGINE_KEY`.
+
+**An engine on another port:** pick "Type an address and a model" on its page. The two boxes show in the card.
+
+This menu is for Echo, which controls the PC. JARVIS's own talking model is set in [HOST.md](../jarvis/HOST.md).
 
 With these engines everything stays on this PC: only `127.0.0.1` addresses are accepted. LyfeOS starts no engine and downloads no model. Keys come from environment variables only. For Claude, Codex or an API key, see the next section.
 
@@ -106,12 +118,12 @@ With these engines everything stays on this PC: only `127.0.0.1` addresses are a
 |---|---|---|---|---|
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT, checked with Core's pinned `80d05b1`) | 8080 | `LLAMA_API_KEY` | yes, in router mode | Vulkan build, untested |
 | [Unsloth](https://unsloth.ai/docs/basics/api) | 8888 | `UNSLOTH_STUDIO_AUTH_TOKEN` | no, it documents no way | untested; its setup is not touched |
-| [Strata by Niko1221](https://github.com/Niko1221/Strata) (MIT) | 8080 | `STRATA_API_KEY` | no; run `strata launch --stop` | lists the RX 9060; untested by us |
+| [Strata by Niko1221](https://github.com/Niko1221/Strata) (MIT) | 8080 | `STRATA_API_KEY` | no; run `strata launch --stop` | lists the RX 9060 XT (gfx1200); untested by us. **Has no LFM 3**, only its own list of big models |
 | [strata by mehbul](https://github.com/mehbul/strata) (Apache-2.0, another project with the same name) | 8080 | `STRATA_API_KEY` | yes | Windows 11 with ROCm; untested by us |
 | [Radiance](https://github.com/AndrzejukPawel/radiance) (Apache-2.0, docs for 2.12.1) | 8000 | `RADIANCE_API_KEY` | no; it has its own idle timer | **Linux only** |
 | Other, with an OpenAI-style address | none | `ECHO_ENGINE_KEY` | no | |
 
-Checked 2026-12-23 on each project's own pages. None is bundled or copied. Only llama.cpp gets the command limit, and starts acting while the model is still writing.
+Checked 2026-12-23 on each project's own pages. None is bundled or copied. Strata and llama.cpp share port 8080, so run one of them on another port to use both. Only llama.cpp gets the command limit, and starts acting while the model is still writing.
 
 **Both models with one llama.cpp**, loaded by name when needed:
 
@@ -125,11 +137,11 @@ Set both engines to llama.cpp and give each model's name as the server lists it.
 
 ## Use Claude, Codex or an API key instead
 
-Local stays the default. Each slot can also use one of these, so "quick model local, bigger model Claude" works too. In Settings, open JARVIS, go to the card "AI models" and click the model next to "Quick model" or "Bigger model". The menu that opens is laid out like the one in [T3 Code](https://github.com/pingdotgg/t3code):
+Local stays the default. Each slot can also use one of these, so "quick model local, bigger model Claude" works too. They are in the same menu, under "With your plan" and "With an API key". It is laid out like the one in [T3 Code](https://github.com/pingdotgg/t3code):
 
-- **One group for each program**, with its logo. Only installed programs are listed.
+- **One line for each program** on the left, with its logo.
 - **The models come from the program itself**, so new ones show up without an update of LyfeOS. "Default" marks what the program picks when nobody chooses. The last answer is kept in `models.txt` beside the settings, so the menu opens at once.
-- **Star** a model to keep it on top. Type to search. Keys: arrows, Enter, Escape, Ctrl+D for the star.
+- **Star** a model to keep it on top. Type to search. A search looks at every engine. Keys: arrows (left and right change sides), Enter, Escape, Ctrl+D for the star.
 - Claude, OpenAI and Mistral with an API key have a short fixed list, in `apps/settings/src/cloud_models.rs`. For a model on no list, use `other api`.
 - Which models work depends on your plan. On a Claude plan, Fable may bill extra usage.
 

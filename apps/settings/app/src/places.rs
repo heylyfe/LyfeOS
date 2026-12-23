@@ -306,6 +306,7 @@ pub const PLACES: &[Place] = &[
                     Set("echo.big_engine"),
                     Set("echo.big_model"),
                     Set("echo.big_url"),
+                    Set("echo.engines"),
                     Set("echo.clis"),
                     Set("echo.favorite_models"),
                     Set("echo.cloud_sees_screen"),

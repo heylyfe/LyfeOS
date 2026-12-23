@@ -144,6 +144,12 @@ const NAMES: &[(&str, &str, &str, Unit)] = &[
         Unit::None,
     ),
     (
+        "echo.engines",
+        "Echo: other engines",
+        "agent ai model local cuda nvidia vllm lm studio tabby exllama add own",
+        Unit::None,
+    ),
+    (
         "echo.engine_url",
         "Echo: quick model's address",
         "agent ai model llm engine url port",
@@ -416,6 +422,7 @@ const HINTS: &[(&str, &str)] = &[
     ("echo.cloud_sees_screen", "Names, text and a picture"),
     ("echo.clis", "OpenCode, Mistral Vibe or your own"),
     ("echo.engine", "For short requests"),
+    ("echo.engines", "Your own on this PC, such as one for CUDA"),
     ("echo.engine_url", "Empty is the usual one"),
     ("echo.words", "Put ; between words"),
     ("gaming.mode", "LyfeOS goes quiet while a game runs"),

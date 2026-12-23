@@ -15,6 +15,8 @@ pub const ECHO_BIG_URL: &str = "echo.big_url";
 pub const ECHO_BIG_MODEL: &str = "echo.big_model";
 /// Programs the person added, each as `Name = command`.
 pub const ECHO_CLIS: &str = "echo.clis";
+/// Engines on this PC the person added, each as `Name = address`.
+pub const ECHO_ENGINES: &str = "echo.engines";
 /// Starred models, each as `engine | address | model`.
 pub const ECHO_FAVORITES: &str = "echo.favorite_models";
 pub const ECHO_WORDS: &str = "echo.words";
@@ -73,6 +75,7 @@ fn models() -> impl Iterator<Item = SettingSchema> {
         (ECHO_BIG_MODEL, "".into(), text()),
         (ECHO_WORDS, none(), list(40)),
         (ECHO_CLIS, none(), list(300)),
+        (ECHO_ENGINES, none(), list(300)),
         (ECHO_FAVORITES, none(), list(500)),
     ]
     .into_iter()

@@ -1,6 +1,7 @@
 //! What the Settings window shows: names, search, and values as text.
 
 mod companion;
+pub mod local;
 pub mod menu;
 pub mod models;
 mod names;

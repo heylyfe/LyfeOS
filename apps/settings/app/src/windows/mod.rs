@@ -23,12 +23,12 @@ use pictures::{post, Pictures};
 use settings::night::{DARK_FROM, DARK_UNTIL, DARK_WHEN};
 use settings::{
     ApplyReport, PerUserConfigBackend, PersistenceStatus, SettingRule, SettingSchema, SettingValue,
-    SettingsError, ECHO_CLIS, ECHO_FAVORITES, THEME_SETTING,
+    SettingsError, ECHO_FAVORITES, THEME_SETTING,
 };
 use settings_app::menu::{Answer, Listed, Menu};
 use settings_app::models::{Kind, Lists, Slot, Source};
 use settings_app::{
-    adopt, choice_name, describe, models, open_store, parse, schemas, Store, PLACES,
+    adopt, choice_name, describe, local, models, open_store, parse, schemas, Store, PLACES,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -108,7 +108,7 @@ impl Drop for Fonts {
 /// What a program answered when it was asked for its models.
 struct Told {
     source: Source,
-    models: Result<Vec<Model>, String>,
+    models: Result<Vec<Model>, Answer>,
     /// It is new, and joins the list only if it answers.
     adding: bool,
 }
@@ -690,8 +690,8 @@ impl State {
             }
             Act::Pick(key, value) => self.set(&key, value),
             Act::Menu(key) => self.menu(index, &key),
-            Act::Models(slot) => self.pick_model(index, slot, false),
-            Act::AddCli => self.pick_model(index, Slot::Bigger, true),
+            Act::Models(slot) => self.pick_model(index, slot, None),
+            Act::AddTo(kind) => self.pick_model(index, Slot::Bigger, Some(kind)),
             Act::Link(address) => {
                 let opened = std::process::Command::new("explorer.exe")
                     .arg(format!("ms-settings:{address}"))
@@ -801,7 +801,7 @@ impl State {
     }
 
     /// The menu of models under the button that was pressed.
-    fn pick_model(&mut self, index: usize, slot: Slot, adding: bool) {
+    fn pick_model(&mut self, index: usize, slot: Slot, adding: Option<Kind>) {
         // Pressing the button again closes the menu: that click already did.
         let just = self.picker_closed.take();
         if just.is_some_and(|at| at.elapsed() < Duration::from_millis(250)) {
@@ -810,9 +810,14 @@ impl State {
         let Ok(mut store) = self.open() else {
             return;
         };
-        for source in models::sources(&mut store, Cli::installed) {
+        for source in models::sources(&mut store, slot, Cli::installed) {
             let key = source.key();
             let Some(cli) = source.cli() else {
+                // An engine here answers at once, and may have started since.
+                if matches!(source.kind, Kind::Local | Kind::Own) {
+                    self.answers.entry(key).or_insert(Answer::Asking);
+                    self.ask(source, false);
+                }
                 continue;
             };
             // Once for each time this window opens is enough.
@@ -825,7 +830,7 @@ impl State {
                 continue;
             }
             self.answers.insert(key, Answer::Asking);
-            self.ask(source, cli, false);
+            self.ask(source, false);
         }
         self.picker_slot = slot;
         let below = picker::on_screen(self.page.parts[index].hwnd);
@@ -834,11 +839,14 @@ impl State {
     }
 
     /// Beside the window, since a program takes a second or two to answer.
-    fn ask(&self, source: Source, cli: Cli, adding: bool) {
+    fn ask(&self, source: Source, adding: bool) {
         let window = self.hwnd as isize;
         std::thread::spawn(move || {
             let told = Told {
-                models: cli.models(ASK_FOR),
+                models: match source.cli() {
+                    Some(cli) => cli.models(ASK_FOR).map_err(Answer::Failed),
+                    None => local::models(&source),
+                },
                 source,
                 adding,
             };
@@ -847,7 +855,7 @@ impl State {
     }
 
     fn model_menu(&self, store: &mut Store) -> Menu {
-        let listed = models::sources(store, Cli::installed)
+        let listed = models::sources(store, self.picker_slot, Cli::installed)
             .into_iter()
             .map(|source| Listed {
                 models: self.lists.of(&source.engine, &source.address),
@@ -883,8 +891,9 @@ impl State {
         let failed = models.as_ref().err().cloned();
         if adding {
             let added = match &failed {
-                Some(why) => Err(format!("It was not added: {why}")),
-                None => self.add_cli(&source),
+                Some(Answer::Failed(why)) => Err(format!("It was not added: {why}")),
+                Some(_) => Err("Nothing answers there. Start the engine, then try again.".into()),
+                None => self.add_source(&source),
             };
             if let Err(why) = added {
                 return picker::tried(self.picker, Err(why));
@@ -894,11 +903,12 @@ impl State {
         if let Ok(models) = models {
             self.lists.keep(&source, models);
         }
-        let answer = failed.map_or(Answer::Ready, Answer::Failed);
-        self.answers.insert(source.key(), answer);
+        let answer = failed.unwrap_or(Answer::Ready);
+        let key = source.key();
+        self.answers.insert(key.clone(), answer);
         self.refresh_picker();
         if adding {
-            picker::tried(self.picker, Ok(()));
+            picker::tried(self.picker, Ok(key));
         }
         // The button may know a better name for its model now.
         if self.picked_names() != before {
@@ -914,10 +924,10 @@ impl State {
         )
     }
 
-    fn add_cli(&mut self, source: &Source) -> Result<(), String> {
+    fn add_source(&mut self, source: &Source) -> Result<(), String> {
         let mut store = self.open()?;
-        let list = models::add(&mut store, &source.name, &source.address)?;
-        done(store.set(ECHO_CLIS, list, Default::default()))?;
+        let list = models::add(&mut store, source)?;
+        done(store.set(models::added_key(source.kind), list, Default::default()))?;
         Ok(())
     }
 
@@ -955,26 +965,19 @@ impl State {
             }
             picker::Did::Remove(source) => {
                 self.change(|store| {
-                    let left = models::remove(store, &source.address);
-                    done(store.set(ECHO_CLIS, left, Default::default()))?;
+                    let left = models::remove(store, &source);
+                    done(store.set(models::added_key(source.kind), left, Default::default()))?;
                     Ok(format!("{} is off the list.", source.name))
                 });
                 self.refresh_picker();
             }
-            picker::Did::Try(name, command) => {
-                let source = Source {
-                    name,
-                    engine: "cli".into(),
-                    address: command,
-                    kind: Kind::Added,
-                };
+            picker::Did::Try(source) => {
                 let fits = self
                     .open()
-                    .and_then(|mut store| models::add(&mut store, &source.name, &source.address));
-                match (fits, source.cli()) {
-                    (Err(why), _) => picker::tried(self.picker, Err(why)),
-                    (Ok(_), Some(cli)) => self.ask(source, cli, true),
-                    _ => {}
+                    .and_then(|mut store| models::add(&mut store, &source));
+                match fits {
+                    Err(why) => picker::tried(self.picker, Err(why)),
+                    Ok(_) => self.ask(source, true),
                 }
             }
         }
