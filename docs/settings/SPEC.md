@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-Settings is a P1 standalone app for detailed, persistent preferences. This change delivers the headless Rust settings-store core, the first real providers, and a per-user JSON config backend. It does not change Windows system settings, install a service, elevate a process, or add a user interface. External Rust dependencies are limited to Serde and its JSON/transitive support crates; the dependency audit records no GPL-family license expressions.
+Settings is a P1 standalone app for detailed, persistent preferences. This change delivers the headless Rust settings-store core, the first real providers, and a per-user JSON config backend. The core itself does not change Windows system settings, install a service, elevate a process, or add a user interface; the Settings window adds the reviewed list described in [Windows preferences](#windows-preferences). External Rust dependencies are limited to Serde and its JSON/transitive support crates; the dependency audit records no GPL-family license expressions.
 
 Linux tests use both a fake backend and the real file backend with temporary per-user files. `PerUserConfigBackend` writes only LyfeOS's own JSON config, defaulting to `%LOCALAPPDATA%\LyfeOS\Settings\config.json` on Windows. It declares `AppPreferences`, rejects every privileged request, and contains no registry or system-settings API. Any future system backend requires a separate supported-API safety review.
 
@@ -21,7 +21,7 @@ Linux tests use both a fake backend and the real file backend with temporary per
 ## Non-goals
 
 - No Defender, Secure Boot, TPM, or Windows Update configuration.
-- No registry tweaks, undocumented APIs, kernel components, injection, debloat, or security bypasses.
+- No free registry access, machine-wide keys, kernel components, injection, debloat, or security bypasses. The one exception to "no registry" is the fixed list in [Windows preferences](#windows-preferences).
 - No automatic elevation or silent privileged changes.
 - No credential or secret storage.
 - No Control Centre implementation in this change.
@@ -50,7 +50,7 @@ The crate is split into six boundaries:
 
 1. **Value and schema:** `SettingValue` supports booleans, signed integers, strings, and string lists. `SettingRule` defines boolean, bounded integer, bounded string, bounded string-list, or choice validation. Every schema has a typed default, safety class, and privilege requirement.
 2. **Registry:** apps implement `SettingsProvider` and return their schemas. The registry rejects invalid schemas and duplicate keys. Keys are lowercase, namespaced identifiers such as `explorer.show_hidden`.
-3. **Backend:** `SettingsBackend` reads a current value and applies a value. Its declared kind is `AppPreferences`, `SupportedSystemApi`, or `Registry`. The core returns the read-back value rather than assuming the requested value was applied.
+3. **Backend:** `SettingsBackend` reads a current value and applies a value. Its declared kind is `AppPreferences`, `WindowsPreferences`, `SupportedSystemApi`, or `Registry`. The core returns the read-back value rather than assuming the requested value was applied.
 4. **Policy:** protected keys and classes, unsupported settings, registry writes, backend/class mismatches, and missing consent fail before a backend read or write.
 5. **Persistence:** `Persistence` loads and saves a versioned snapshot containing confirmed values, change records, and the next change ID. `MemoryPersistence` supports tests; `FilePersistence` provides local binary persistence using a temporary file and replacement.
 6. **Store and history:** `SettingsStore` coordinates validation, apply, read-back, persistence, reports, and undo. `ChangeRecord` stores previous, requested, and actual values plus set/undo relationships.
@@ -72,8 +72,8 @@ The host registers all providers before opening the store. `register_providers` 
 | `ThemeSettingsProvider` | `appearance.theme` is a choice derived from `design_tokens::TokenSet`: light, dark, high-contrast, plus system. `theme_background` resolves actual token colors. | System, with light fallback when the consumer cannot supply an OS theme. |
 | `ReducedMotionSettingsProvider` | `accessibility.reduced_motion` is an app override. `effective_reduced_motion` ORs it with the OS preference so the app cannot disable an OS accessibility request. | False (no additional app override). |
 | `ClipboardSettingsProvider` | Exposes entry count, per-entry bytes, total bytes, maximum age, sensitive filtering, hotkey, and excluded apps. `clipboard_config_from_values` produces the shared `ClipboardConfig`/`HistoryConfig`. | 100 entries, 4 MiB per entry, 16 MiB total, 30 days, sensitive filter on, Ctrl+Alt+V, and Clipboard's existing password-manager exclusions. |
-| `EchoSettingsProvider` | `echo.drive_enabled` is a per-user boolean read by desktop-agent. A session must also explicitly request Drive consent; a client field alone cannot enable it. | False; Guide remains the default and Confirm/Deny are never auto-approved. |
-| `PillSettingsProvider` | `jarvis.pill.enabled`, `jarvis.pill.show_over_fullscreen`, and `jarvis.pill.reduced_motion` are per-user booleans consumed by `jarvis_pill::settings::config_from_values`/`config_from_backend`. Pill reduced motion is ORed with `accessibility.reduced_motion`. | Enabled, hidden over full screen, and no pill-specific reduced-motion override. |
+| `EchoSettingsProvider` | `echo.drive_enabled` is a per-user boolean read by desktop-agent. A session must also explicitly request Drive consent; a client field alone cannot enable it. `echo.voice_drive` lets tasks spoken with the talk key use Drive; it needs `echo.drive_enabled` and `echo.show_pill`. `echo.engine`, `echo.engine_url`, `echo.model`, their `echo.big_*` pair and `echo.words` choose the local engine, models and vocabulary. | False; Guide remains the default and Confirm/Deny are never auto-approved. |
+| `PillSettingsProvider` | `jarvis.pill.enabled`, `jarvis.pill.show_over_fullscreen`, and `jarvis.pill.reduced_motion` are per-user booleans, and `jarvis.pill.companion` is a pet id, a pet code or `none` (default `sunset`), `jarvis.pill.my_pets` lists added pet codes, consumed by `jarvis_pill::settings::config_from_values`/`config_from_backend`. Pill reduced motion is ORed with `accessibility.reduced_motion`. | Enabled, hidden over full screen, and no pill-specific reduced-motion override. |
 | `UpdaterSettingsProvider` | `updates.channel`, `updates.pinned_version`, and `updates.automatic`. | Stable, no pinned version, automatic updates off. |
 | `ScreenshotSettingsProvider` | Eight `screenshot.*` keys for hotkey, default mode, save folder, auto-save, sound, notification, annotation, and Notepad vault. `screenshot_config_from_values` produces the shared `ScreenshotConfig`. | Print Screen, region, no explicit save folder or vault override, auto-save off, sound on, notification on, annotation off. |
 
@@ -104,12 +104,26 @@ A backend error or read-back failure is surfaced as an error. Backend implementa
 | --- | --- |
 | Ordinary app preference on `AppPreferences` | Allowed after schema validation |
 | Supported system setting on `SupportedSystemApi` | Allowed only for a reviewed schema and supported API |
+| `WindowsPreference` on `WindowsPreferences` | Allowed after schema validation. None of them needs privilege |
 | Privileged setting | Requires `Consent::Granted` for each apply and each undo |
 | Defender, Secure Boot, TPM, or Windows Update key | Always rejected before backend access, even if a schema mislabels it |
 | `ProtectedSecurity` class | Always rejected before backend access |
 | `Unsupported` class | Always rejected before backend access |
 | `Registry` backend | Always rejected before backend access |
 | App preference presented by a system backend, or system setting presented by an app backend | Rejected as a backend/class mismatch |
+
+### Windows preferences
+
+`apps/settings/app/src/prefs.rs` holds one fixed list of 50 settings of the signed-in user, the same ones that Windows' own Settings changes. The rules for that list:
+
+- Only `HKEY_CURRENT_USER`, or a documented call such as `SystemParametersInfoW`. Never a machine-wide key, a policy key, a service or a driver.
+- Each has a schema with every value it may take, is read back after a change, and can be undone. A change that Windows does not keep is reported as such.
+- Nothing about Defender, updates, Secure Boot, TPM, drivers or the Store.
+- Nothing is changed until the person changes it. Settings has no defaults to "apply".
+
+Where Microsoft documents the names, they were checked against its [Windows 11 settings reference](https://learn.microsoft.com/en-us/windows/apps/develop/settings/settings-windows-11) and [common settings reference](https://learn.microsoft.com/en-us/windows/apps/develop/settings/settings-common), read 2026-12-23. The rest, such as the switches for adverts, are the values that Windows 11's Settings writes. Microsoft does not promise to keep those, so a Windows update can make one stop working. It then says "Windows does not say how this is set" or does nothing; it cannot break the sign-in.
+
+`appearance.dark_when` (`off`, `sunset` or `hours`), `appearance.dark_from` and `appearance.dark_until` are LyfeOS's own. Session looks at them once a minute, except during a game, and changes Windows' light or dark mode only when the evening begins or ends.
 
 Protected key prefixes are `windows.defender`, `windows.secure_boot`, `windows.tpm`, and `windows.update`. Both the key guard and the schema class are required; classification alone is not trusted.
 

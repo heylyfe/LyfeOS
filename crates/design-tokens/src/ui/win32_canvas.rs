@@ -6,7 +6,7 @@ use super::panel::Mark;
 use super::smooth::mix;
 use super::wide;
 use crate::ui::{colorref, Metrics, UiTheme};
-use crate::Rgb;
+use crate::{pets, Rgb};
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicPtr, Ordering};
@@ -110,11 +110,37 @@ impl Canvas {
         );
         let radius = (radius as f32).min(half_w).min(half_h);
         let center = (rect.left as f32 + half_w, rect.top as f32 + half_h);
-        self.shape(rect, color, |x, y| {
+        let distance = |x: f32, y: f32| {
             let dx = (x - center.0).abs() - half_w + radius;
             let dy = (y - center.1).abs() - half_h + radius;
             dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - radius
-        });
+        };
+        let RECT {
+            left,
+            top,
+            right,
+            bottom,
+        } = rect;
+        let corner = radius.ceil() as i32;
+        if right - left < 2 * corner || bottom - top < 2 * corner {
+            return self.shape(rect, color, distance);
+        }
+        // Only the corners need care. Windows fills the rest far faster.
+        let area = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let (inner_left, inner_right) = (left + corner, right - corner);
+        let (inner_top, inner_bottom) = (top + corner, bottom - corner);
+        self.fill(area(inner_left, top, inner_right, bottom), color);
+        self.fill(area(left, inner_top, inner_left, inner_bottom), color);
+        self.fill(area(inner_right, inner_top, right, inner_bottom), color);
+        for (from, to) in [(left, inner_left), (inner_right, right)] {
+            self.shape(area(from, top, to, inner_top), color, distance);
+            self.shape(area(from, inner_bottom, to, bottom), color, distance);
+        }
     }
 
     /// A round box with a line around it.
@@ -270,6 +296,36 @@ impl Canvas {
         palette("ink")
     }
 
+    /// Draws a finished picture (`0x00RRGGBB`, top row first) into `rect`.
+    pub fn picture(&mut self, rect: RECT, pixels: &[u32], width: i32, height: i32) {
+        assert_eq!(pixels.len(), (width * height) as usize);
+        unsafe {
+            let mut info: gdi::BITMAPINFO = zeroed();
+            info.bmiHeader.biSize = size_of::<gdi::BITMAPINFOHEADER>() as u32;
+            info.bmiHeader.biWidth = width;
+            info.bmiHeader.biHeight = -height;
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            gdi::SetStretchBltMode(self.hdc, gdi::HALFTONE);
+            gdi::SetBrushOrgEx(self.hdc, 0, 0, null_mut());
+            gdi::StretchDIBits(
+                self.hdc,
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+                0,
+                0,
+                width,
+                height,
+                pixels.as_ptr().cast(),
+                &info,
+                gdi::DIB_RGB_COLORS,
+                gdi::SRCCOPY,
+            );
+        }
+    }
+
     /// An app's or file's own icon, as large as `rect`.
     pub fn icon(&mut self, icon: ui::HICON, rect: RECT) {
         let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
@@ -288,6 +344,27 @@ impl Canvas {
             right: center.0 + half,
             bottom: center.1 + half,
         };
+        if let Mark::Pet(pet) = mark {
+            let side = self.px(2);
+            let start = |middle: i32| middle - pets::SIZE as i32 * side / 2;
+            for (x, y) in (0..pets::SIZE).flat_map(|y| (0..pets::SIZE).map(move |x| (x, y))) {
+                if let Some(color) = pet.pixel(false, x, y) {
+                    let left = start(center.0) + x as i32 * side;
+                    let top = start(center.1) + y as i32 * side;
+                    let (right, bottom) = (left + side, top + side);
+                    self.fill(
+                        RECT {
+                            left,
+                            top,
+                            right,
+                            bottom,
+                        },
+                        color,
+                    );
+                }
+            }
+            return;
+        }
         let ink = self.pastel(rect, 18, color);
         let one = self.px(1) as f32;
         let (x, y) = (center.0 as f32, center.1 as f32);
@@ -302,8 +379,8 @@ impl Canvas {
                 let text: String = text.chars().take(4).collect();
                 self.text(&text, rect, font, ink, CENTER);
             }
-            // Drawn by the row, beside its title.
-            Mark::Logo(_) => {}
+            // Drawn above, or by the row beside its title.
+            Mark::Pet(_) | Mark::Logo(_) => {}
             Mark::Check => lines(&[(-6.0, 0.0), (-2.0, 4.0), (6.0, -4.0)]),
             Mark::Plus => {
                 lines(&[(-6.0, 0.0), (6.0, 0.0)]);

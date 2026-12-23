@@ -256,6 +256,7 @@ name = "voice-tinyasr-worker"
 version = "0.1.0"
 dependencies = [
  "lyfe-voice",
+ "serde_json",
  "tinyasr",
 ]
 

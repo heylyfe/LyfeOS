@@ -217,6 +217,13 @@ impl ResourceGovernor {
         self.transition(ResourceState::Standby, now);
     }
 
+    /// Leaves standby at once, without waiting for calm samples.
+    pub fn wake(&mut self, now: Instant) {
+        if self.state == ResourceState::Standby {
+            self.transition(ResourceState::Normal, now);
+        }
+    }
+
     fn transition(&mut self, state: ResourceState, now: Instant) {
         self.state = state;
         self.last_transition = Some(now);

@@ -1,4 +1,5 @@
 use super::ProviderError;
+use crate::night::{DARK_FROM, DARK_UNTIL, DARK_WHEN};
 use crate::{SettingRule, SettingSchema, SettingValue, SettingsProvider};
 use design_tokens::{Rgb, TokenError, TokenSet};
 use std::str::FromStr;
@@ -86,12 +87,31 @@ impl SettingsProvider for ThemeSettingsProvider {
         options.push("system".to_owned());
         options.sort();
         options.dedup();
-        vec![SettingSchema::new(
-            THEME_SETTING,
-            SettingValue::from(ThemePreference::System.as_str()),
-            SettingRule::Choice { options },
-        )
-        .expect("embedded design tokens define valid theme choices")]
+        let minutes = |key: &str, default: i64| {
+            let rule = SettingRule::Integer {
+                min: Some(0),
+                max: Some(24 * 60 - 1),
+            };
+            SettingSchema::new(key, default.into(), rule).expect("a time of day is valid")
+        };
+        vec![
+            SettingSchema::new(
+                THEME_SETTING,
+                SettingValue::from(ThemePreference::System.as_str()),
+                SettingRule::Choice { options },
+            )
+            .expect("embedded design tokens define valid theme choices"),
+            SettingSchema::new(
+                DARK_WHEN,
+                SettingValue::from("off"),
+                SettingRule::Choice {
+                    options: ["off", "sunset", "hours"].map(String::from).into(),
+                },
+            )
+            .expect("dark hours are valid"),
+            minutes(DARK_FROM, 20 * 60),
+            minutes(DARK_UNTIL, 7 * 60),
+        ]
     }
 }
 

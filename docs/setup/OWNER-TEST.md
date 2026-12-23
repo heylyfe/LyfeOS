@@ -41,7 +41,7 @@ Uses a demo app (a copy of Windows' Character Map) so no LyfeOS app build is nee
 
 1. Uninstall everything first (Part B step 8), and delete `%LOCALAPPDATA%\Programs\LyfeOS\setup\data\preferences.json` if it is there.
 2. Double-click `setup.exe` in the pack. Expected (about 12 seconds): a dot grows into a pink ASCII rose on a stem that opens and turns, blows away to the right with a small golden seed, then big gold "LyfeOS" letters arrive one by one with a light running across them, and the title slides to the top with the language question under it. Try it once maximised (finer rose). Pressing a key during it jumps to the title. Compare with `startup-bloom/preview-140x40.mp4` (or `preview-200x55.mp4` for a maximised window) in the project files and note anything that differs on your screen (colours, flicker, speed).
-3. Answer `2` (Français), then Enter, Enter. Expected: the theme and code-colour questions are in French. Install Character Map as in Part B.
+3. Answer `2` (Français), then Enter, Enter. Expected: the theme and code-colour questions are in French. The last question draws eleven pixel pets; pick `4`. Expected: the pet hops and `%LOCALAPPDATA%\LyfeOS\Settings\config.json` holds `"jarvis.pill.companion"` with `frog` after the install (unless Settings had one already). Install Character Map as in Part B.
 4. Expected: `%LOCALAPPDATA%\Programs\LyfeOS\setup\data\preferences.json` holds `"language": "fr"`.
 5. Turn off Settings > Accessibility > Visual effects > Animation effects, delete that preferences file, uninstall, run the pack again. Expected: the open rose only, no animation. Turn animation effects back on.
 6. Build a second pack in a new folder (PACK.md step 3: Setup `1.0.0` again, Character Map as `1.0.1`), then double-click its `setup.exe`. Expected: "Updates", `Character Map 1.0.0 -> 1.0.1`, one question. Enter. Expected: "Character Map is now 1.0.1." and it still opens from the Start menu.
@@ -66,5 +66,27 @@ Needs two packs from `scripts\build-pack.ps1`, the second with a higher `-Versio
 3. After a minute, expect a box: "The trial ends in 2 minutes."
 4. When it ends, expect both apps to close and your note to be in `Documents\LyfeOS trial`. Answer `n` to "Install what you tried?". `%TEMP%\LyfeOS-try` must be gone.
 5. Run it again and close the terminal window with its X while the apps are open. Expect the apps to close. If the folder is still there, run `.\setup.exe list` and expect it to be removed.
+
+## Part F: the flower at the first sign-in (about 5 minutes)
+
+Before the pack is built, the photos must be in `D:\LyfeOS\pictures`.
+
+1. Do Part C steps 1 and 2 with a pack from `scripts\build-pack.ps1`, and install Settings with the rest. Expect the line "The flower plays once more at your next sign-in. Any key skips it."
+2. Sign out and sign in again. After the normal Windows sign-in, expect the rose on the whole main screen for about 12 seconds, then the desktop, then the Settings window at Wallpaper and look. Note how long it takes to appear and whether it stutters.
+3. Sign out and in once more. Expect no flower.
+4. Run `& "$env:LOCALAPPDATA\Programs\LyfeOS\settings\launch.exe" --flower` and press a key at once. Expect the window right away.
+5. In Settings, open **Wallpaper and look**, pick a picture and press **Use on desktop** and **Use on lock screen**, then Win+L to look. Press **Put mine back** and look again. Expect your own pictures. If your lock screen was Windows Spotlight, expect its last picture, and turn Spotlight on again in Settings > Personalisation > Lock screen.
+6. With two monitors that have different pictures, repeat step 5. Expect each to get its own picture back.
+
+## Part G: the new Settings (about 15 minutes)
+
+1. Press the tab on the side of the list. Expect the list to slide shut to the icons, without flicker, and each icon to show its name when you point at it. Close Settings and open it: it must still be folded. Press the tab again.
+2. In **Desktop and taskbar**, change each setting once and press **Undo** at the bottom each time. Expect Windows to follow both ways. Write down any that need a new sign-in, or do nothing.
+3. Do the same in **Mouse and keyboard**, **Screen and sound**, **Games**, **Privacy** and **Ease of use**. If Settings says that Windows kept something as it was, write down which.
+4. In **Apps**, switch off one app under **Open when I sign in** and look in Task Manager > Startup apps. Expect "Disabled". Switch it on again.
+5. In **Wallpaper and look**, press **Light**, **Dark** and **Dark at sunset**. Expect the taskbar, Settings and an open Notepad to follow at once. For sunset, choose a city in Weather first, and expect the hours at the bottom to be right for today.
+6. Set **Turn dark** to **At set hours** with a start two minutes from now, close Settings and wait. Expect Windows to turn dark by itself. This needs Session to run.
+7. Press Tab through one page and use the arrow keys on a slider. Expect a ring on each control, and the page to follow.
+8. Turn on Narrator (Win+Ctrl+Enter) and go through one page. Expect each control to say its name and whether it is on.
 
 Report back: the step number and the first error line for anything that failed.

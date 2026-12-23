@@ -3,9 +3,10 @@
 //! library (docs/setup/DESIGN.md); this is the plain-language front end.
 #![cfg_attr(not(windows), allow(dead_code))]
 
-mod bloom;
+mod companion;
 mod welcome;
 
+use settings::PerUserConfigBackend;
 use setup::{
     human_size, Catalogue, Finding, Host, Phase, Plan, Releases, Report, Setup, SetupError,
     UpdateRow, CORE,
@@ -219,7 +220,8 @@ impl<H: Host, R: Releases> App<'_, H, R> {
             .join("preferences.json")
     }
 
-    /// First run only: the rose, then language, theme and code colours.
+    /// First run only: the rose, then language, theme, code colours and the
+    /// companion.
     fn welcome(&mut self) -> Option<welcome::Prefs> {
         if self.ui.yes || self.prefs_path().exists() {
             return None;
@@ -227,10 +229,20 @@ impl<H: Host, R: Releases> App<'_, H, R> {
         let key = self.key_pressed;
         welcome::bloom(&mut *self.ui.out, self.look, &mut || key());
         let ui = std::cell::RefCell::new(&mut self.ui);
-        let prefs = welcome::questions(
+        let mut prefs = welcome::questions(
             &mut |line| ui.borrow_mut().say(line),
             &mut |q| ui.borrow_mut().ask(q),
             !self.look.motion,
+        );
+        prefs.companion = companion::question(
+            &mut |text| {
+                let ui = &mut *ui.borrow_mut();
+                let _ = write!(ui.out, "{text}");
+                let _ = ui.out.flush();
+            },
+            &mut |q| ui.borrow_mut().ask(q),
+            &prefs.language,
+            self.look,
         );
         Some(prefs)
     }
@@ -453,6 +465,12 @@ impl<H: Host, R: Releases> App<'_, H, R> {
                     if let Err(e) = welcome::save(&self.prefs_path(), &prefs) {
                         self.ui.say(format!("Could not save your choices: {e}"));
                     }
+                    let kept = PerUserConfigBackend::default_path()
+                        .and_then(|path| companion::keep(&path, &prefs.companion));
+                    if let Err(e) = kept {
+                        self.ui.say(format!("Could not save your companion: {e}"));
+                    }
+                    self.flower_at_next_sign_in(&plan);
                 }
                 self.offer_launch(&plan, args.launch);
                 Ok(true)
@@ -757,6 +775,22 @@ impl<H: Host, R: Releases> App<'_, H, R> {
         _minutes: Option<u64>,
     ) -> Result<Option<Vec<String>>, String> {
         Err("trying apps needs Windows".into())
+    }
+
+    /// After the first install only: the welcome rose once more, on the whole
+    /// screen, when the user signs in to Windows again.
+    fn flower_at_next_sign_in(&mut self, plan: &Plan) {
+        let unit = plan.units.iter().find(|u| u.name == "settings");
+        let Some(exe) = unit.and_then(|u| u.entry.as_ref()) else {
+            return;
+        };
+        let asked = std::process::Command::new(exe)
+            .arg("--at-next-sign-in")
+            .status();
+        if asked.is_ok_and(|status| status.success()) {
+            self.ui
+                .say("The flower plays once more at your next sign-in. Any key skips it.");
+        }
     }
 
     fn offer_launch(&mut self, plan: &Plan, launch: bool) {

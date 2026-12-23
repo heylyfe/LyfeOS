@@ -15,6 +15,8 @@ pub enum SafetyClass {
     #[default]
     AppPreference,
     SupportedSystem,
+    /// This user's own choice in Windows, which needs no administrator.
+    WindowsPreference,
     ProtectedSecurity,
     Unsupported,
 }

@@ -15,7 +15,11 @@ pub use clipboard::{
     CLIPBOARD_MAX_AGE_SECONDS, CLIPBOARD_MAX_ENTRIES, CLIPBOARD_MAX_ENTRY_BYTES,
     CLIPBOARD_MAX_TOTAL_BYTES, CLIPBOARD_SENSITIVE_FILTER,
 };
-pub use echo::{EchoSettingsProvider, ECHO_DRIVE_ENABLED, ECHO_SHOW_OUTLINE, ECHO_SHOW_PILL};
+pub use echo::{
+    EchoSettingsProvider, ECHO_BIG_ENGINE, ECHO_BIG_ENGINE_OFF, ECHO_BIG_MODEL, ECHO_BIG_URL,
+    ECHO_DRIVE_ENABLED, ECHO_ENGINE, ECHO_ENGINE_FROM_FILE, ECHO_ENGINE_URL, ECHO_MODEL,
+    ECHO_SHOW_OUTLINE, ECHO_SHOW_PILL, ECHO_VOICE_DRIVE, ECHO_WORDS,
+};
 pub use gaming::{GamingSettingsProvider, GAMING_MODE};
 pub use helper::{HelperSettingsProvider, HELPER_RECORD_CLIPBOARD};
 pub use host::{
@@ -23,8 +27,8 @@ pub use host::{
     DEFAULT_JARVIS_HOST_PUSH_TO_TALK_HOTKEY, JARVIS_HOST_PUSH_TO_TALK_HOTKEY,
 };
 pub use pill::{
-    PillSettingsProvider, JARVIS_PILL_ENABLED, JARVIS_PILL_REDUCED_MOTION,
-    JARVIS_PILL_SHOW_OVER_FULLSCREEN,
+    PillSettingsProvider, JARVIS_PILL_COMPANION, JARVIS_PILL_ENABLED, JARVIS_PILL_MY_PETS,
+    JARVIS_PILL_REDUCED_MOTION, JARVIS_PILL_SHOW_OVER_FULLSCREEN,
 };
 pub use screenshot::{
     normalize_screenshot_hotkey, normalize_screenshot_save_folder, screenshot_config_from_values,

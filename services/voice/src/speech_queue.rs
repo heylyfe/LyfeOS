@@ -1,4 +1,4 @@
-use crate::audio::CancellationToken;
+use crate::audio::{AudioData, CancellationToken};
 use crate::contract::{
     AudioOutputEvent, TtsRequest, VoiceEvent, VOICE_CONTRACT_VERSION,
 };
@@ -7,7 +7,7 @@ use crate::io::AudioOutput;
 use crate::metrics::PipelineMetrics;
 use crate::tts::TtsProvider;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -26,11 +26,25 @@ struct ActiveSpeech {
     cancel: CancellationToken,
 }
 
+/// One answer that is spoken in parts. Once something interrupts it, its later
+/// parts are dropped instead of talking over the person.
+pub struct Answer {
+    generation: u64,
+    started: bool,
+}
+
+impl Answer {
+    pub fn started(&self) -> bool {
+        self.started
+    }
+}
+
 pub struct SpeechQueue {
     sender: Mutex<Option<SyncSender<SpeechCommand>>>,
     worker: Mutex<Option<JoinHandle<()>>>,
     generation: Arc<AtomicU64>,
-    current: Arc<Mutex<Option<ActiveSpeech>>>,
+    /// The part that is playing, and the next one that is being made.
+    current: Arc<Mutex<Vec<ActiveSpeech>>>,
     state_changed: Arc<Condvar>,
 }
 
@@ -50,7 +64,7 @@ impl SpeechQueue {
         }
         let (sender, receiver) = mpsc::sync_channel(capacity);
         let generation = Arc::new(AtomicU64::new(1));
-        let current = Arc::new(Mutex::new(None));
+        let current = Arc::new(Mutex::new(Vec::new()));
         let state_changed = Arc::new(Condvar::new());
         let worker_generation = Arc::clone(&generation);
         let worker_current = Arc::clone(&current);
@@ -85,6 +99,46 @@ impl SpeechQueue {
             self.cancel_all();
         }
         let generation = self.generation.load(Ordering::Acquire);
+        self.send(request, generation, true).map(|_| ())
+    }
+
+    pub fn answer(&self) -> Answer {
+        Answer {
+            generation: self.generation.load(Ordering::Acquire),
+            started: false,
+        }
+    }
+
+    /// Speaks the next part of an answer. The first part stops older speech.
+    /// False means the queue was full and `wait` was off.
+    pub fn say_part(
+        &self,
+        request: TtsRequest,
+        answer: &mut Answer,
+        wait: bool,
+    ) -> VoiceResult<bool> {
+        request.validate().map_err(VoiceError::InvalidConfig)?;
+        if !std::mem::replace(&mut answer.started, true)
+            && self
+                .generation
+                .compare_exchange(
+                    answer.generation,
+                    answer.generation + 1,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_ok()
+        {
+            answer.generation += 1;
+            self.cancel_active(answer.generation);
+        }
+        if self.generation.load(Ordering::Acquire) != answer.generation {
+            return Ok(true);
+        }
+        self.send(request, answer.generation, wait)
+    }
+
+    fn send(&self, request: TtsRequest, generation: u64, wait: bool) -> VoiceResult<bool> {
         let cancel = CancellationToken::new();
         let sender = self
             .sender
@@ -93,46 +147,60 @@ impl SpeechQueue {
             .as_ref()
             .cloned()
             .ok_or(VoiceError::Disconnected)?;
-        sender
-            .send(SpeechCommand::Speak {
-                request,
-                generation,
-                cancel,
-            })
-            .map_err(|_| VoiceError::Disconnected)
+        let command = SpeechCommand::Speak {
+            request,
+            generation,
+            cancel,
+        };
+        if wait {
+            return sender
+                .send(command)
+                .map(|_| true)
+                .map_err(|_| VoiceError::Disconnected);
+        }
+        match sender.try_send(command) {
+            Ok(()) => Ok(true),
+            Err(TrySendError::Full(_)) => Ok(false),
+            Err(TrySendError::Disconnected(_)) => Err(VoiceError::Disconnected),
+        }
     }
 
-    pub fn cancel_all(&self) {
-        self.generation.fetch_add(1, Ordering::AcqRel);
-        if let Some(active) = self
-            .current
-            .lock()
-            .expect("current speech lock")
-            .as_ref()
+    /// Stops speech that is older than this generation.
+    fn cancel_active(&self, generation: u64) {
+        let current = self.current.lock().expect("current speech lock");
+        for active in current
+            .iter()
+            .filter(|active| active.generation < generation)
         {
             active.cancel.cancel();
         }
+    }
+
+    pub fn cancel_all(&self) {
+        let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        self.cancel_active(generation);
     }
 
     pub fn interrupt(&self, timeout: Duration) -> VoiceResult<Option<Duration>> {
         let started = Instant::now();
         let invalidated_generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
         let mut current = self.current.lock().expect("current speech lock");
-        if let Some(active) = current
-            .as_ref()
+        let older = |current: &[ActiveSpeech]| {
+            current
+                .iter()
+                .any(|active| active.generation < invalidated_generation)
+        };
+        for active in current
+            .iter()
             .filter(|active| active.generation < invalidated_generation)
         {
             active.cancel.cancel();
         }
-        if !current.as_ref().is_some_and(|active| {
-            active.generation < invalidated_generation
-        }) {
+        if !older(&current) {
             return Ok(None);
         }
         loop {
-            if !current.as_ref().is_some_and(|active| {
-                active.generation < invalidated_generation
-            }) {
+            if !older(&current) {
                 return Ok(Some(started.elapsed()));
             }
             let remaining = timeout.checked_sub(started.elapsed()).ok_or_else(|| {
@@ -146,11 +214,7 @@ impl SpeechQueue {
                 .wait_timeout(current, remaining)
                 .expect("current speech wait");
             current = next;
-            if wait.timed_out()
-                && current.as_ref().is_some_and(|active| {
-                    active.generation < invalidated_generation
-                })
-            {
+            if wait.timed_out() && older(&current) {
                 return Err(VoiceError::Timeout(format!(
                     "speech did not stop within {} ms",
                     timeout.as_millis()
@@ -184,6 +248,8 @@ impl Drop for SpeechQueue {
     }
 }
 
+/// Makes the sound of each request. The next one is made while the last one
+/// plays, so an answer in parts has no gaps.
 fn speech_worker(
     receiver: Receiver<SpeechCommand>,
     provider: Arc<dyn TtsProvider>,
@@ -192,114 +258,111 @@ fn speech_worker(
     events: mpsc::Sender<VoiceEvent>,
     metrics: PipelineMetrics,
     generation: Arc<AtomicU64>,
-    current: Arc<Mutex<Option<ActiveSpeech>>>,
+    current: Arc<Mutex<Vec<ActiveSpeech>>>,
     state_changed: Arc<Condvar>,
 ) {
-    while let Ok(command) = receiver.recv() {
-        match command {
-            SpeechCommand::Stop => break,
-            SpeechCommand::Speak {
-                request,
-                generation: command_generation,
-                cancel,
-            } => {
+    let done = |cancel: &CancellationToken| {
+        current
+            .lock()
+            .expect("current speech lock")
+            .retain(|active| !active.cancel.same_as(cancel));
+        state_changed.notify_all();
+    };
+    let failed = |request: &TtsRequest, error: VoiceError| {
+        let contract_version = VOICE_CONTRACT_VERSION.to_string();
+        let request_id = request.request_id;
+        let event = if matches!(error, VoiceError::Cancelled) {
+            metrics.cancelled();
+            AudioOutputEvent::Cancelled {
+                contract_version,
+                request_id,
+            }
+        } else {
+            metrics.error();
+            AudioOutputEvent::Error {
+                contract_version,
+                request_id,
+                error: ErrorInfo::new(&error, request.segment_id),
+            }
+        };
+        send_output(&events, event);
+    };
+    let play = |request: &TtsRequest, audio: AudioData, cancel: &CancellationToken| {
+        cancel.check()?;
+        send_output(
+            &events,
+            AudioOutputEvent::PlaybackStarted {
+                contract_version: VOICE_CONTRACT_VERSION.to_string(),
+                request_id: request.request_id,
+                sample_rate: audio.sample_rate,
+                duration_ms: audio.duration_ms(),
+            },
+        );
+        let started = Instant::now();
+        let result = output.play(device_id.as_deref(), audio, cancel);
+        metrics.playback(started.elapsed());
+        result
+    };
+    thread::scope(|scope| {
+        let (made, ready) =
+            mpsc::sync_channel::<(TtsRequest, AudioData, CancellationToken)>(0);
+        scope.spawn(|| {
+            for (request, audio, cancel) in ready {
+                match play(&request, audio, &cancel) {
+                    Ok(()) => send_output(
+                        &events,
+                        AudioOutputEvent::PlaybackFinished {
+                            contract_version: VOICE_CONTRACT_VERSION.to_string(),
+                            request_id: request.request_id,
+                        },
+                    ),
+                    Err(error) => failed(&request, error),
+                }
+                done(&cancel);
+            }
+        });
+        while let Ok(SpeechCommand::Speak {
+            request,
+            generation: command_generation,
+            cancel,
+        }) = receiver.recv()
+        {
+            {
+                let mut active = current.lock().expect("current speech lock");
+                if command_generation != generation.load(Ordering::Acquire)
+                    || cancel.is_cancelled()
                 {
-                    let mut active = current.lock().expect("current speech lock");
-                    if command_generation != generation.load(Ordering::Acquire)
-                        || cancel.is_cancelled()
-                    {
-                        continue;
-                    }
-                    *active = Some(ActiveSpeech {
-                        generation: command_generation,
-                        cancel: cancel.clone(),
-                    });
+                    continue;
                 }
-                let request_id = request.request_id;
-                send_output(
-                    &events,
-                    AudioOutputEvent::SynthesisStarted {
-                        contract_version: VOICE_CONTRACT_VERSION.to_string(),
-                        request_id,
-                    },
-                );
-                let synthesis_started = Instant::now();
-                let synthesized = provider.synthesize(&request, &cancel);
-                metrics.synthesis(synthesis_started.elapsed());
-                match synthesized {
-                    Ok(audio) => {
-                        let sample_rate = audio.sample_rate;
-                        let duration_ms = audio.duration_ms();
-                        send_output(
-                            &events,
-                            AudioOutputEvent::PlaybackStarted {
-                                contract_version: VOICE_CONTRACT_VERSION.to_string(),
-                                request_id,
-                                sample_rate,
-                                duration_ms,
-                            },
-                        );
-                        let playback_started = Instant::now();
-                        let result = output.play(device_id.as_deref(), audio, &cancel);
-                        metrics.playback(playback_started.elapsed());
-                        match result {
-                            Ok(()) => send_output(
-                                &events,
-                                AudioOutputEvent::PlaybackFinished {
-                                    contract_version: VOICE_CONTRACT_VERSION.to_string(),
-                                    request_id,
-                                },
-                            ),
-                            Err(VoiceError::Cancelled) => {
-                                metrics.cancelled();
-                                send_output(
-                                    &events,
-                                    AudioOutputEvent::Cancelled {
-                                        contract_version: VOICE_CONTRACT_VERSION.to_string(),
-                                        request_id,
-                                    },
-                                );
-                            }
-                            Err(error) => {
-                                metrics.error();
-                                send_output(
-                                    &events,
-                                    AudioOutputEvent::Error {
-                                        contract_version: VOICE_CONTRACT_VERSION.to_string(),
-                                        request_id,
-                                        error: ErrorInfo::new(&error, request.segment_id),
-                                    },
-                                );
-                            }
-                        }
-                    }
-                    Err(VoiceError::Cancelled) => {
-                        metrics.cancelled();
-                        send_output(
-                            &events,
-                            AudioOutputEvent::Cancelled {
-                                contract_version: VOICE_CONTRACT_VERSION.to_string(),
-                                request_id,
-                            },
-                        );
-                    }
-                    Err(error) => {
-                        metrics.error();
-                        send_output(
-                            &events,
-                            AudioOutputEvent::Error {
-                                contract_version: VOICE_CONTRACT_VERSION.to_string(),
-                                request_id,
-                                error: ErrorInfo::new(&error, request.segment_id),
-                            },
-                        );
+                active.push(ActiveSpeech {
+                    generation: command_generation,
+                    cancel: cancel.clone(),
+                });
+            }
+            send_output(
+                &events,
+                AudioOutputEvent::SynthesisStarted {
+                    contract_version: VOICE_CONTRACT_VERSION.to_string(),
+                    request_id: request.request_id,
+                },
+            );
+            let started = Instant::now();
+            let synthesized = provider.synthesize(&request, &cancel);
+            metrics.synthesis(started.elapsed());
+            match synthesized {
+                Ok(audio) => {
+                    if made.send((request, audio, cancel)).is_err() {
+                        break;
                     }
                 }
-                *current.lock().expect("current speech lock") = None;
-                state_changed.notify_all();
+                Err(error) => {
+                    failed(&request, error);
+                    done(&cancel);
+                }
             }
         }
-    }
+        drop(made);
+    });
 }
 
 fn send_output(events: &mpsc::Sender<VoiceEvent>, event: AudioOutputEvent) {
@@ -309,7 +372,6 @@ fn send_output(events: &mpsc::Sender<VoiceEvent>, event: AudioOutputEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio::AudioData;
     use crate::contract::Language;
     use crate::io::MockAudioOutput;
     use crate::tts::{MockTtsProvider, TtsCapabilities, TtsProvider};
@@ -476,6 +538,77 @@ mod tests {
         let played = output.played();
         assert_eq!(played.len(), 1);
         assert_eq!(played[0].duration_ms(), 245);
+    }
+
+    #[test]
+    fn the_next_part_is_made_while_one_plays() {
+        let (events, seen) = mpsc::channel();
+        let started = Arc::new(AtomicBool::new(false));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let gate = ReleaseGateOnDrop {
+            release: Arc::clone(&release),
+        };
+        let queue = SpeechQueue::start(
+            Arc::new(MockTtsProvider::default()),
+            Arc::new(GatedOutput {
+                started: Arc::clone(&started),
+                release,
+            }),
+            None,
+            4,
+            events,
+            PipelineMetrics::default(),
+        )
+        .unwrap();
+        for id in 1..=2 {
+            let mut request = TtsRequest::new(id, "part".to_string(), Language::English);
+            request.interrupt_previous = false;
+            queue.speak(request).unwrap();
+        }
+        let second = || {
+            matches!(
+                seen.recv_timeout(Duration::from_secs(1)),
+                Ok(VoiceEvent::Output(AudioOutputEvent::SynthesisStarted { request_id: 2, .. }))
+            )
+        };
+        // Four events at most come before it, and playback is still held.
+        assert!((0..4).any(|_| second()), "the second part had to wait");
+        gate.release();
+        queue.shutdown();
+    }
+
+    #[test]
+    fn an_interrupted_answer_drops_its_later_parts() {
+        let (events, _) = mpsc::channel();
+        let output = Arc::new(MockAudioOutput::default());
+        let queue = SpeechQueue::start(
+            Arc::new(MockTtsProvider::default()),
+            output.clone(),
+            None,
+            4,
+            events,
+            PipelineMetrics::default(),
+        )
+        .unwrap();
+        let part = |id| TtsRequest::new(id, "part".to_string(), Language::English);
+        let mut answer = queue.answer();
+        assert!(!answer.started());
+        assert!(queue.say_part(part(1), &mut answer, false).unwrap());
+        assert!(queue.say_part(part(2), &mut answer, false).unwrap());
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while output.played().len() < 2 {
+            assert!(Instant::now() < deadline, "the second part cut off the first");
+            thread::yield_now();
+        }
+        queue.interrupt(Duration::from_secs(1)).unwrap();
+        assert!(queue.say_part(part(3), &mut answer, true).unwrap());
+        // An answer that was interrupted before its first part stays silent too.
+        let mut late = queue.answer();
+        queue.cancel_all();
+        assert!(queue.say_part(part(4), &mut late, false).unwrap());
+        assert!(late.started());
+        queue.shutdown();
+        assert_eq!(output.played().len(), 2);
     }
 
     #[test]

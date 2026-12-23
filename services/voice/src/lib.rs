@@ -8,6 +8,7 @@ pub mod error;
 pub mod io;
 pub mod metrics;
 pub mod pipeline;
+pub mod pocket;
 mod process;
 mod process_tree;
 pub mod resources;

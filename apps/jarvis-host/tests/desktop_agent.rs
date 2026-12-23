@@ -167,6 +167,23 @@ fn voice_cancel_stops_the_active_task() {
 }
 
 #[test]
+fn a_task_that_waits_for_continue_can_still_be_stopped_or_go_on() {
+    let port = Arc::new(FakePort::default());
+    let adapter = HostCoreAdapter::with_desktop_agent(port.clone()).unwrap();
+    start_confirmed_task(&adapter);
+    let set = |state: &str| {
+        port.state.lock().unwrap().status.as_mut().unwrap().state = state.into();
+        adapter.poll_desktop_task().unwrap().unwrap().state
+    };
+    assert_eq!(set("paused"), "paused");
+    // The person pressed Continue on Echo's pill.
+    assert_eq!(set("running"), "running");
+    assert_eq!(set("paused"), "paused");
+    assert!(handle(&adapter, 3, "cancel").contains("stopped"));
+    assert!(port.calls().iter().any(|call| call == "stop"));
+}
+
+#[test]
 fn voice_cancel_drops_a_pending_confirmation() {
     let port = Arc::new(FakePort::default());
     let adapter = HostCoreAdapter::with_desktop_agent(port.clone()).unwrap();

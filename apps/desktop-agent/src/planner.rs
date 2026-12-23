@@ -4,21 +4,25 @@
 //! Mistral planner is opt-in and reads its credential only from
 //! `MISTRAL_API_KEY`; credentials are never included in errors or logs.
 
+use crate::engine::{Engine, TwoModels};
+use crate::settings::ModelSettings;
 use crate::{LinesPlanner, PlanContext, Planner, PlannerCancellation};
 use data_encoding::BASE64;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use settings::ECHO_BIG_ENGINE_OFF;
 use std::env;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-pub const DEFAULT_LLAMA_URL: &str = "http://127.0.0.1:8080/v1/chat/completions";
 pub const DEFAULT_LLAMA_MODEL: &str = "LFM 3 1.7B";
 pub const DEFAULT_MISTRAL_MODEL: &str = "mistral-small-latest";
 pub const DEFAULT_VISION_MODEL: &str = "Echo Vision 1";
 pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
+/// The big model may have to be loaded first and writes slower.
+const MIN_BIG_TIMEOUT: Duration = Duration::from_secs(120);
 const MISTRAL_URL: &str = "https://api.mistral.ai/v1/chat/completions";
 const MAX_CONFIG_BYTES: u64 = 16 * 1024;
 const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
@@ -58,8 +62,15 @@ impl PlannerKind {
 #[serde(default, deny_unknown_fields)]
 pub struct PlannerConfig {
     pub planner: PlannerKind,
+    /// The program that runs the local model.
+    pub engine: Engine,
+    /// Empty means the engine's usual address.
     pub llama_url: String,
     pub llama_model: String,
+    /// A second, bigger local model for long requests.
+    pub big: Option<BigModel>,
+    /// Names and words this person often says, to help with misheard ones.
+    pub words: Vec<String>,
     pub mistral_model: String,
     pub vision_url: Option<String>,
     pub vision_model: String,
@@ -70,12 +81,23 @@ pub struct PlannerConfig {
     pub mistral_send_screen_text: bool,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct BigModel {
+    pub engine: Engine,
+    pub url: String,
+    pub model: String,
+}
+
 impl Default for PlannerConfig {
     fn default() -> Self {
         Self {
             planner: PlannerKind::Lines,
-            llama_url: DEFAULT_LLAMA_URL.into(),
+            engine: Engine::default(),
+            llama_url: String::new(),
             llama_model: DEFAULT_LLAMA_MODEL.into(),
+            big: None,
+            words: Vec::new(),
             mistral_model: DEFAULT_MISTRAL_MODEL.into(),
             vision_url: None,
             vision_model: DEFAULT_VISION_MODEL.into(),
@@ -131,6 +153,31 @@ impl PlannerConfig {
         Self::load(None)
     }
 
+    /// Apply the engine and models picked in Settings, which win over the file.
+    pub fn with_settings(mut self, path: Option<&Path>) -> Result<Self, String> {
+        let picked = ModelSettings::load(path)?;
+        if let Some(engine) = picked.engine {
+            self.planner = PlannerKind::Local;
+            self.engine = Engine::parse(&engine)?;
+            self.llama_url = picked.url;
+            self.llama_model = picked.model;
+        }
+        match picked.big_engine.as_deref() {
+            None => {}
+            Some(ECHO_BIG_ENGINE_OFF) => self.big = None,
+            Some(engine) => {
+                self.big = Some(BigModel {
+                    engine: Engine::parse(engine)?,
+                    url: picked.big_url,
+                    model: picked.big_model,
+                });
+            }
+        }
+        self.words.extend(picked.words);
+        self.validate()?;
+        Ok(self)
+    }
+
     pub fn primary_send_screenshots(&self) -> bool {
         self.send_screenshots
             && self
@@ -143,16 +190,52 @@ impl PlannerConfig {
         let timeout = Duration::from_millis(self.timeout_ms);
         match self.planner {
             PlannerKind::Lines => Ok(Box::new(LinesPlanner)),
-            PlannerKind::Local => Ok(Box::new(
-                LlamaServerPlanner::with_timeout(&self.llama_url, &self.llama_model, timeout)?
-                    .with_screenshots(self.primary_send_screenshots()),
-            )),
+            PlannerKind::Local => {
+                let small = Box::new(self.local(
+                    self.engine,
+                    &self.llama_url,
+                    &self.llama_model,
+                    timeout,
+                )?);
+                let Some(big) = &self.big else {
+                    return Ok(small);
+                };
+                let mut big = self.local(
+                    big.engine,
+                    &big.url,
+                    &big.model,
+                    timeout.max(MIN_BIG_TIMEOUT),
+                )?;
+                big.unload_after = true;
+                Ok(Box::new(TwoModels::new(small, Box::new(big))))
+            }
             PlannerKind::Mistral => Ok(Box::new(
                 MistralPlanner::from_env_with_timeout(&self.mistral_model, timeout)?
                     .with_screenshots(self.primary_send_screenshots())
                     .with_screen_text(self.mistral_send_screen_text),
             )),
         }
+    }
+
+    fn local(
+        &self,
+        engine: Engine,
+        url: &str,
+        model: &str,
+        timeout: Duration,
+    ) -> Result<LlamaServerPlanner, String> {
+        let url = engine_url(engine, url)?;
+        let model = if model.trim().is_empty() {
+            engine.default_model().unwrap_or_default()
+        } else {
+            model
+        };
+        let mut planner = LlamaServerPlanner::with_timeout(url, model, timeout)?
+            .with_screenshots(self.primary_send_screenshots());
+        planner.engine = engine;
+        planner.api_key = engine.api_key()?;
+        planner.words = self.words.join(", ");
+        Ok(planner)
     }
 
     fn apply_env(&mut self) -> Result<(), String> {
@@ -219,8 +302,12 @@ impl PlannerConfig {
         match self.planner {
             PlannerKind::Lines => {}
             PlannerKind::Local => {
-                local_endpoint(&self.llama_url, "planner")?;
-                validate_model(&self.llama_model)?;
+                let timeout = Duration::from_millis(self.timeout_ms);
+                self.local(self.engine, &self.llama_url, &self.llama_model, timeout)?;
+                if let Some(big) = &self.big {
+                    self.local(big.engine, &big.url, &big.model, timeout)
+                        .map_err(|error| format!("big model: {error}"))?;
+                }
             }
             PlannerKind::Mistral => validate_model(&self.mistral_model)?,
         }
@@ -242,12 +329,28 @@ pub fn default_config_path() -> Option<PathBuf> {
         })
 }
 
-#[derive(Clone, Debug)]
+fn engine_url(engine: Engine, url: &str) -> Result<&str, String> {
+    match url.trim() {
+        "" => engine
+            .default_url()
+            .ok_or_else(|| "this engine needs an address, such as http://127.0.0.1:8080".into()),
+        url => Ok(url),
+    }
+}
+
+/// Any engine on this computer that speaks OpenAI's chat format. It has no
+/// credential-bearing `Debug` output.
+#[derive(Clone)]
 pub struct LlamaServerPlanner {
     endpoint: String,
     model: String,
     timeout: Duration,
     send_screenshots: bool,
+    engine: Engine,
+    api_key: Option<String>,
+    words: String,
+    /// Free the model's memory when a task ends.
+    unload_after: bool,
 }
 
 impl LlamaServerPlanner {
@@ -265,6 +368,10 @@ impl LlamaServerPlanner {
             model: model.trim().to_string(),
             timeout,
             send_screenshots: false,
+            engine: Engine::default(),
+            api_key: None,
+            words: String::new(),
+            unload_after: false,
         })
     }
 
@@ -274,29 +381,34 @@ impl LlamaServerPlanner {
     }
 }
 
+impl LlamaServerPlanner {
+    fn server(&self) -> Server<'_> {
+        Server {
+            endpoint: &self.endpoint,
+            model: &self.model,
+            api_key: self.api_key.as_deref(),
+            timeout: self.timeout,
+            extras: self.engine.extras(),
+            whole_reply: !self.engine.runs_while_writing(),
+        }
+    }
+
+    fn content(&self, task: &str, context: Option<&PlanContext>) -> Value {
+        let task = match self.words.as_str() {
+            "" => task.to_string(),
+            words => format!("{task}\nNames and words this person often says: {words}"),
+        };
+        planner_content(&task, context, self.send_screenshots)
+    }
+}
+
 impl Planner for LlamaServerPlanner {
     fn plan(&mut self, task: &str) -> Result<String, String> {
-        chat_completion(
-            &self.endpoint,
-            &self.model,
-            task,
-            None,
-            self.timeout,
-            None,
-            self.send_screenshots,
-        )
+        self.server().complete(self.content(task, None))
     }
 
     fn plan_with_context(&mut self, task: &str, context: &PlanContext) -> Result<String, String> {
-        chat_completion(
-            &self.endpoint,
-            &self.model,
-            task,
-            None,
-            self.timeout,
-            Some(context),
-            self.send_screenshots,
-        )
+        self.server().complete(self.content(task, Some(context)))
     }
 
     fn plan_stream(
@@ -305,17 +417,8 @@ impl Planner for LlamaServerPlanner {
         cancel: &PlannerCancellation,
         on_chunk: &mut dyn FnMut(&str) -> Result<(), String>,
     ) -> Result<String, String> {
-        chat_completion_stream(
-            &self.endpoint,
-            &self.model,
-            task,
-            None,
-            self.timeout,
-            None,
-            self.send_screenshots,
-            cancel,
-            on_chunk,
-        )
+        self.server()
+            .stream(self.content(task, None), cancel, on_chunk)
     }
 
     fn plan_stream_with_context(
@@ -325,17 +428,15 @@ impl Planner for LlamaServerPlanner {
         cancel: &PlannerCancellation,
         on_chunk: &mut dyn FnMut(&str) -> Result<(), String>,
     ) -> Result<String, String> {
-        chat_completion_stream(
-            &self.endpoint,
-            &self.model,
-            task,
-            None,
-            self.timeout,
-            Some(context),
-            self.send_screenshots,
-            cancel,
-            on_chunk,
-        )
+        self.server()
+            .stream(self.content(task, Some(context)), cancel, on_chunk)
+    }
+
+    fn finished(&mut self) {
+        if self.unload_after {
+            self.engine
+                .unload(&self.endpoint, &self.model, self.api_key.as_deref());
+        }
     }
 }
 
@@ -412,30 +513,31 @@ fn without_screen_text(context: &PlanContext) -> PlanContext {
     }
 }
 
+impl MistralPlanner {
+    fn server(&self) -> Server<'_> {
+        Server {
+            endpoint: &self.endpoint,
+            model: &self.model,
+            api_key: Some(&self.api_key),
+            timeout: self.timeout,
+            extras: Value::Null,
+            whole_reply: false,
+        }
+    }
+
+    fn content(&self, task: &str, context: Option<&PlanContext>) -> Value {
+        let context = context.map(|context| self.may_see(context));
+        planner_content(task, context.as_ref(), self.send_screenshots)
+    }
+}
+
 impl Planner for MistralPlanner {
     fn plan(&mut self, task: &str) -> Result<String, String> {
-        chat_completion(
-            &self.endpoint,
-            &self.model,
-            task,
-            Some(&self.api_key),
-            self.timeout,
-            None,
-            self.send_screenshots,
-        )
+        self.server().complete(self.content(task, None))
     }
 
     fn plan_with_context(&mut self, task: &str, context: &PlanContext) -> Result<String, String> {
-        let context = self.may_see(context);
-        chat_completion(
-            &self.endpoint,
-            &self.model,
-            task,
-            Some(&self.api_key),
-            self.timeout,
-            Some(&context),
-            self.send_screenshots,
-        )
+        self.server().complete(self.content(task, Some(context)))
     }
 
     fn plan_stream(
@@ -444,17 +546,8 @@ impl Planner for MistralPlanner {
         cancel: &PlannerCancellation,
         on_chunk: &mut dyn FnMut(&str) -> Result<(), String>,
     ) -> Result<String, String> {
-        chat_completion_stream(
-            &self.endpoint,
-            &self.model,
-            task,
-            Some(&self.api_key),
-            self.timeout,
-            None,
-            self.send_screenshots,
-            cancel,
-            on_chunk,
-        )
+        self.server()
+            .stream(self.content(task, None), cancel, on_chunk)
     }
 
     fn plan_stream_with_context(
@@ -464,18 +557,8 @@ impl Planner for MistralPlanner {
         cancel: &PlannerCancellation,
         on_chunk: &mut dyn FnMut(&str) -> Result<(), String>,
     ) -> Result<String, String> {
-        let context = self.may_see(context);
-        chat_completion_stream(
-            &self.endpoint,
-            &self.model,
-            task,
-            Some(&self.api_key),
-            self.timeout,
-            Some(&context),
-            self.send_screenshots,
-            cancel,
-            on_chunk,
-        )
+        self.server()
+            .stream(self.content(task, Some(context)), cancel, on_chunk)
     }
 }
 
@@ -535,26 +618,76 @@ fn planner_content(task: &str, context: Option<&PlanContext>, send_screenshots: 
     }
 }
 
-fn chat_completion(
-    endpoint: &str,
-    model: &str,
-    task: &str,
-    api_key: Option<&str>,
+/// One chat server and how to talk to it.
+struct Server<'a> {
+    endpoint: &'a str,
+    model: &'a str,
+    api_key: Option<&'a str>,
     timeout: Duration,
-    context: Option<&PlanContext>,
-    send_screenshots: bool,
-) -> Result<String, String> {
-    let content = planner_content(task, context, send_screenshots);
-    complete_chat(
-        endpoint,
-        model,
-        api_key,
-        timeout,
-        crate::prompt::SYSTEM_PROMPT,
-        content,
-        600,
-        "planner",
-    )
+    /// Request fields beyond the common ones.
+    extras: Value,
+    /// Look at the reply only once it is whole, because it may hold thoughts.
+    whole_reply: bool,
+}
+
+impl Server<'_> {
+    fn complete(&self, content: Value) -> Result<String, String> {
+        complete_chat(
+            self.endpoint,
+            self.model,
+            self.api_key,
+            self.timeout,
+            crate::prompt::SYSTEM_PROMPT,
+            content,
+            600,
+            &self.extras,
+            "planner",
+        )
+        .and_then(without_thoughts)
+    }
+
+    fn stream(
+        &self,
+        content: Value,
+        cancel: &PlannerCancellation,
+        on_chunk: &mut dyn FnMut(&str) -> Result<(), String>,
+    ) -> Result<String, String> {
+        cancel.check()?;
+        let attempt = if self.whole_reply {
+            self.attempt(content.clone(), cancel, &mut |_| Ok(()))?
+        } else {
+            self.attempt(content.clone(), cancel, on_chunk)?
+        };
+        let text = match attempt {
+            StreamAttempt::Streamed(text) if !self.whole_reply => return Ok(text),
+            StreamAttempt::Streamed(text) | StreamAttempt::NotStreaming(text) => {
+                without_thoughts(text)?
+            }
+            // It may also have been an extra field the server does not know.
+            StreamAttempt::Fallback => Server {
+                extras: Value::Null,
+                ..*self
+            }
+            .complete(content)?,
+        };
+        cancel.check()?;
+        on_chunk(&text)?;
+        Ok(text)
+    }
+}
+
+/// Drops what a model wrote while thinking. A command it only considered must
+/// never run.
+fn without_thoughts(text: String) -> Result<String, String> {
+    let reply = match text.rsplit_once("</think>") {
+        Some((_, reply)) => reply,
+        None if text.contains("<think>") => "",
+        None => return Ok(text),
+    };
+    if reply.trim().is_empty() {
+        return Err("planner returned thoughts but no commands; turn thinking off".into());
+    }
+    Ok(reply.to_string())
 }
 
 fn chat_body(
@@ -563,7 +696,7 @@ fn chat_body(
     content: Value,
     max_tokens: u64,
     stream: bool,
-    cache_prompt: bool,
+    extras: &Value,
 ) -> Value {
     let mut body = json!({
         "model": model,
@@ -575,8 +708,8 @@ fn chat_body(
         "max_tokens": max_tokens,
         "stream": stream,
     });
-    if cache_prompt {
-        body["cache_prompt"] = json!(true);
+    for (key, value) in extras.as_object().into_iter().flatten() {
+        body[key] = value.clone();
     }
     body
 }
@@ -590,6 +723,7 @@ pub(crate) fn complete_chat(
     system: &str,
     content: Value,
     max_tokens: u64,
+    extras: &Value,
     kind: &str,
 ) -> Result<String, String> {
     let agent = ureq::AgentBuilder::new()
@@ -599,7 +733,7 @@ pub(crate) fn complete_chat(
         .timeout_write(timeout)
         .timeout(timeout)
         .build();
-    let body = chat_body(model, system, content, max_tokens, false, api_key.is_none());
+    let body = chat_body(model, system, content, max_tokens, false, extras);
     let mut request = agent
         .post(endpoint)
         .set("Accept", "application/json")
@@ -637,109 +771,71 @@ fn read_json_response(response: ureq::Response, kind: &str) -> Result<String, St
         .ok_or_else(|| format!("{kind} response is missing choices[0].message.content"))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn chat_completion_stream(
-    endpoint: &str,
-    model: &str,
-    task: &str,
-    api_key: Option<&str>,
-    timeout: Duration,
-    context: Option<&PlanContext>,
-    send_screenshots: bool,
-    cancel: &PlannerCancellation,
-    on_chunk: &mut dyn FnMut(&str) -> Result<(), String>,
-) -> Result<String, String> {
-    cancel.check()?;
-    let content = planner_content(task, context, send_screenshots);
-    match stream_chat_attempt(endpoint, model, api_key, timeout, content, cancel, on_chunk)? {
-        StreamAttempt::Streamed(text) => Ok(text),
-        StreamAttempt::NotStreaming(text) => {
-            cancel.check()?;
-            on_chunk(&text)?;
-            Ok(text)
-        }
-        StreamAttempt::Fallback => {
-            let text = chat_completion(
-                endpoint,
-                model,
-                task,
-                api_key,
-                timeout,
-                context,
-                send_screenshots,
-            )?;
-            cancel.check()?;
-            on_chunk(&text)?;
-            Ok(text)
-        }
-    }
-}
-
 enum StreamAttempt {
     Streamed(String),
     NotStreaming(String),
     Fallback,
 }
 
-fn stream_chat_attempt(
-    endpoint: &str,
-    model: &str,
-    api_key: Option<&str>,
-    timeout: Duration,
-    content: Value,
-    cancel: &PlannerCancellation,
-    on_chunk: &mut dyn FnMut(&str) -> Result<(), String>,
-) -> Result<StreamAttempt, String> {
-    let started = Instant::now();
-    let agent = ureq::AgentBuilder::new()
-        .redirects(0)
-        .timeout_connect(timeout)
-        .timeout_read(STREAM_POLL_INTERVAL)
-        .timeout_write(timeout)
-        .build();
-    let body = chat_body(
-        model,
-        crate::prompt::SYSTEM_PROMPT,
-        content,
-        600,
-        true,
-        api_key.is_none(),
-    );
-    let mut request = agent.post(endpoint).set("Accept", "text/event-stream");
-    if let Some(key) = api_key {
-        let authorization = format!("Bearer {key}");
-        request = request.set("Authorization", &authorization);
-    }
-    let response = match request.send_json(&body) {
-        Ok(response) => response,
-        Err(ureq::Error::Status(status, _)) if fallback_status(status) => {
-            return Ok(StreamAttempt::Fallback)
+impl Server<'_> {
+    fn attempt(
+        &self,
+        content: Value,
+        cancel: &PlannerCancellation,
+        on_chunk: &mut dyn FnMut(&str) -> Result<(), String>,
+    ) -> Result<StreamAttempt, String> {
+        let timeout = self.timeout;
+        let started = Instant::now();
+        let agent = ureq::AgentBuilder::new()
+            .redirects(0)
+            .timeout_connect(timeout)
+            .timeout_read(STREAM_POLL_INTERVAL)
+            .timeout_write(timeout)
+            .build();
+        let body = chat_body(
+            self.model,
+            crate::prompt::SYSTEM_PROMPT,
+            content,
+            600,
+            true,
+            &self.extras,
+        );
+        let mut request = agent.post(self.endpoint).set("Accept", "text/event-stream");
+        if let Some(key) = self.api_key {
+            let authorization = format!("Bearer {key}");
+            request = request.set("Authorization", &authorization);
         }
-        Err(error) => return Err(request_error(error, "planner")),
-    };
-    if started.elapsed() >= timeout {
-        return Err("planner response read failed or timed out".into());
-    }
-    if response.status() != 200 {
-        if fallback_status(response.status()) {
-            return Ok(StreamAttempt::Fallback);
+        let response = match request.send_json(&body) {
+            Ok(response) => response,
+            Err(ureq::Error::Status(status, _)) if fallback_status(status) => {
+                return Ok(StreamAttempt::Fallback)
+            }
+            Err(error) => return Err(request_error(error, "planner")),
+        };
+        if started.elapsed() >= timeout {
+            return Err("planner response read failed or timed out".into());
         }
-        return Err(format!("planner HTTP status {}", response.status()));
+        if response.status() != 200 {
+            if fallback_status(response.status()) {
+                return Ok(StreamAttempt::Fallback);
+            }
+            return Err(format!("planner HTTP status {}", response.status()));
+        }
+        let is_sse = response
+            .header("Content-Type")
+            .map(|value| {
+                value
+                    .trim_start()
+                    .to_ascii_lowercase()
+                    .starts_with("text/event-stream")
+            })
+            .unwrap_or(false);
+        if !is_sse {
+            return read_json_response(response, "planner").map(StreamAttempt::NotStreaming);
+        }
+        read_sse(response.into_reader(), timeout, started, cancel, on_chunk)
+            .map(StreamAttempt::Streamed)
     }
-    let is_sse = response
-        .header("Content-Type")
-        .map(|value| {
-            value
-                .trim_start()
-                .to_ascii_lowercase()
-                .starts_with("text/event-stream")
-        })
-        .unwrap_or(false);
-    if !is_sse {
-        return read_json_response(response, "planner").map(StreamAttempt::NotStreaming);
-    }
-    read_sse(response.into_reader(), timeout, started, cancel, on_chunk)
-        .map(StreamAttempt::Streamed)
 }
 
 fn fallback_status(status: u16) -> bool {

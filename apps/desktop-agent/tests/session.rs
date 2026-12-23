@@ -509,6 +509,7 @@ fn drive_task_captures_and_executes_safe_lines() {
         Box::new(planner),
         EchoSettings {
             drive_enabled: true,
+            ..EchoSettings::default()
         },
     )
     .unwrap();
@@ -543,6 +544,7 @@ fn session_publishes_drive_indicator_events_heartbeat_and_disconnect() {
         Box::new(planner),
         EchoSettings {
             drive_enabled: true,
+            ..EchoSettings::default()
         },
         handle,
     )
@@ -831,6 +833,7 @@ fn cancel_interrupts_a_blocked_planner_and_ignores_its_late_reply() {
         Box::new(planner),
         EchoSettings {
             drive_enabled: true,
+            ..EchoSettings::default()
         },
     )
     .unwrap();

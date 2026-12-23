@@ -2,12 +2,13 @@
 //! (language, theme, code colours). Answers are saved once, per user, in
 //! Setup's own `data` folder, which uninstall keeps unless asked.
 
+use design_tokens::pets;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
-use crate::bloom;
+use design_tokens::ui::bloom;
 
 const FRAME_TIME: Duration = Duration::from_micros(1_000_000 / bloom::FPS as u64);
 
@@ -86,6 +87,8 @@ pub struct Prefs {
     /// `theme` (match the theme's syntax colours), `high-contrast` or `plain`.
     pub code_colours: String,
     pub reduced_motion: bool,
+    /// A pet's id, or `none`. Asked after the others, see `companion.rs`.
+    pub companion: String,
 }
 
 pub const PREFS_FORMAT: &str = "lyfeos-preferences-v1";
@@ -125,7 +128,7 @@ fn words(lang: &str) -> [&'static str; 9] {
 
 /// Reads `1`..`n` from `answer`. Empty, unreadable or out of range means
 /// the first choice: the welcome screen never blocks.
-fn choice(answer: Option<String>, n: usize) -> usize {
+pub fn choice(answer: Option<String>, n: usize) -> usize {
     answer
         .and_then(|a| a.trim().parse::<usize>().ok())
         .filter(|i| (1..=n).contains(i))
@@ -164,6 +167,7 @@ pub fn questions(
         theme: theme.into(),
         code_colours: code.into(),
         reduced_motion,
+        companion: pets::DEFAULT.into(),
     }
 }
 

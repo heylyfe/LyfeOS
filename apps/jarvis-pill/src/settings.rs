@@ -1,10 +1,12 @@
 use crate::{EchoConfig, PillConfig};
 use ::settings::{
     ProviderError, SettingValue, SettingsBackend, ECHO_SHOW_OUTLINE, ECHO_SHOW_PILL,
-    JARVIS_PILL_ENABLED, JARVIS_PILL_REDUCED_MOTION, JARVIS_PILL_SHOW_OVER_FULLSCREEN,
-    REDUCED_MOTION_SETTING,
+    JARVIS_PILL_COMPANION, JARVIS_PILL_ENABLED, JARVIS_PILL_REDUCED_MOTION,
+    JARVIS_PILL_SHOW_OVER_FULLSCREEN, REDUCED_MOTION_SETTING,
 };
+use design_tokens::pets::{self, Pet};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 pub fn config_from_values(
     values: &BTreeMap<String, SettingValue>,
@@ -19,6 +21,7 @@ pub fn config_from_values(
         )?,
         reduced_motion: flag(values, JARVIS_PILL_REDUCED_MOTION, defaults.reduced_motion)?
             || flag(values, REDUCED_MOTION_SETTING, false)?,
+        pet: pet(values, defaults.pet.clone())?,
         ..defaults
     })
 }
@@ -65,6 +68,7 @@ pub fn echo_config_from_backend(
 pub fn config_from_backend(backend: &mut dyn SettingsBackend) -> Result<PillConfig, ProviderError> {
     let mut values = BTreeMap::new();
     for key in [
+        JARVIS_PILL_COMPANION,
         JARVIS_PILL_ENABLED,
         JARVIS_PILL_SHOW_OVER_FULLSCREEN,
         JARVIS_PILL_REDUCED_MOTION,
@@ -78,6 +82,23 @@ pub fn config_from_backend(backend: &mut dyn SettingsBackend) -> Result<PillConf
         }
     }
     config_from_values(&values)
+}
+
+/// A pet this version cannot read is no reason for JARVIS not to start.
+fn pet(
+    values: &BTreeMap<String, SettingValue>,
+    default: Option<Arc<Pet>>,
+) -> Result<Option<Arc<Pet>>, ProviderError> {
+    let Some(value) = values.get(JARVIS_PILL_COMPANION) else {
+        return Ok(default);
+    };
+    match value.as_str() {
+        Some(pets::NONE) => Ok(None),
+        Some(id) => Ok(pets::find(id).or(default)),
+        None => Err(ProviderError::new(format!(
+            "{JARVIS_PILL_COMPANION} must be text"
+        ))),
+    }
 }
 
 fn flag(

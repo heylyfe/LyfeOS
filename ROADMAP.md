@@ -37,6 +37,7 @@ Upstreams are unverified candidates; audit before adoption. Each app requires a 
 | P2 | Sketch | Painting app, replaces Paint |
 | P2 | Mail | Every inbox in one window |
 | P2 | Weather | Light forecast app; needs a spec |
+| P2 | Backgrounds (in Settings) | Desktop and lock screen pictures, and the flower at the first sign-in |
 | P2 | Browser setup | Installs Brave and switches its extras off, with undo |
 | P3 | AI | Unsloth/Strata preferred, llama.cpp fallback, AMD benchmarks |
 | P3 | JARVIS, Dictation | General voice assistant; offline hold-to-talk typing |
@@ -203,7 +204,7 @@ Signed suite updates with staged rollout and tested rollback; do not interfere w
 | UI framework evaluation | `docs/design/UI-FRAMEWORK-EVALUATION.md` | P0 | Evaluation only; no stack chosen yet |
 | Explorer, Search, Storage | `apps/explorer`, `apps/search`, `apps/storage` | P1 (Explorer), P2 (Search, Storage) | Working Windows prototypes with tests |
 | Launcher | `apps/launcher`, `docs/launcher` | P2 | Optional hotkey overlay with headless core, local recents, app grid, today events/alarms through `TodayProvider`, quick actions (calculator, Clock timer and Notes note, `shot`, ask JARVIS with Yes/No confirmation), and thin Win32 UI; Linux tests pass, MSVC compile-check only, nothing run on Windows |
-| Settings | `apps/settings`, `docs/settings/SPEC.md` | P1 | Typed, reversible settings core with safety policy, theme and Clipboard providers, per-user config file, reset to default; no registry or Windows security backend yet; window in `apps/settings/app` |
+| Settings | `apps/settings`, `docs/settings/SPEC.md` | P1 | Typed, reversible settings core with safety policy, theme and Clipboard providers, per-user config file, reset to default; 50 per-user Windows settings from one fixed list, all with undo; no Windows security settings; window in `apps/settings/app`, tried in Wine only |
 | Archive | `apps/archive` | P2 | Safe extraction, zip creation and integrity checks, with a window |
 | Preview | `apps/preview` | P2 | Bounded, non-executing previews with an optional window; find and copy text in PDFs. Its sandbox no longer needs administrator rights, but has not run on Windows yet, see `docs/preview/WINDOWS_SANDBOX.md` |
 | Audio | `apps/audio`, `docs/audio/DESIGN.md` | P2 | Mixer core: per-app volume/mute, output devices, favourite-output cycling, per-app presets, meeting mode, fake backend for tests. Supported APIs only by default (default-output changes hand off to Windows Settings); the undocumented `IPolicyConfig` switch is opt-in. Windows backend checked in CI only |
@@ -233,6 +234,7 @@ Signed suite updates with staged rollout and tested rollback; do not interfere w
 | Mail | `apps/mail` | P2 | Reads and searches Gmail, Yahoo, iCloud and other IMAP inboxes together. Missing: Outlook/Hotmail sign-in, writing and replying. Never tried with a real mailbox |
 | Weather | `apps/weather` | P2 | Now, the next 24 hours and 7 days for one city, from Open-Meteo (free, no account). Nothing runs in the background. Never run on Windows |
 | Widgets | `apps/widgets` | P2 (active by owner decision) | Clock, weather, month, PC load and a cat on the desktop, behind every window; quiet during games with Session; tried in Wine, never run on Windows |
+| Backgrounds | `apps/backgrounds` | P2 | A library behind the Wallpaper page of Settings: ten photos and the Bloom rose for the desktop and the lock screen, with your own put back in one click. Plays the rose once, full screen, at the first sign-in after the first install. The photos are not in Git. Never run on Windows |
 | Browser setup | `apps/browser-setup` | P2 | Installs Brave through WinGet and sets official Brave policies, with full undo. Saving needs one administrator approval because the policies are machine-wide |
 | Echo | `apps/desktop-agent`, `docs/desktop-agent/PLAN.md` | P3 | Screen assistant ported from Echo (MIT) to Rust; acting on the screen is off by default and needs consent for each session |
 | Vault MCP | `apps/vault-mcp` | P3 | Local MCP server over the notes vault; read-only by default |

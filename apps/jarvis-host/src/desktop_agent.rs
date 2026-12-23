@@ -62,6 +62,11 @@ impl DesktopTask {
         self.state == "running"
     }
 
+    /// Running, or waiting for the person to press Continue.
+    pub fn is_open(&self) -> bool {
+        self.is_running() || self.state == "paused"
+    }
+
     pub fn summary(&self) -> String {
         match (self.state.as_str(), self.outcome.as_deref()) {
             ("running", _) => format!("Desktop Agent task {} is acting", self.id),
@@ -141,6 +146,8 @@ pub(crate) type SharedDesktopState = Arc<Mutex<DesktopState>>;
 pub(crate) struct DesktopContext {
     pub port: Arc<dyn DesktopAgentPort>,
     pub state: SharedDesktopState,
+    /// Echo uses the mouse and keyboard itself, and only risky steps ask.
+    pub hands_on: bool,
 }
 
 pub(crate) struct DesktopAgentTool {
@@ -151,14 +158,24 @@ impl DesktopAgentTool {
     pub(crate) fn new(context: DesktopContext) -> Self {
         Self { context }
     }
+
+    fn mode(&self) -> &'static str {
+        if self.context.hands_on {
+            "Drive"
+        } else {
+            "Guide"
+        }
+    }
 }
 
 impl Tool for DesktopAgentTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "desktop_agent".into(),
-            description:
-                "Run one typed Desktop Agent task in Guide mode after explicit confirmation.".into(),
+            description: format!(
+                "Run one typed Desktop Agent task in {} mode after explicit confirmation.",
+                self.mode()
+            ),
             permission: PermissionLevel::Launch,
             confirmation: ConfirmationRequirement::Always,
             // Echo class: Core asks every time, even with Full Access on
@@ -167,7 +184,7 @@ impl Tool for DesktopAgentTool {
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "task": {"type": "string", "minLength": 1, "maxLength": 65536}
+                    "task": {"type": "string", "minLength": 1, "maxLength": 500}
                 },
                 "required": ["task"],
                 "additionalProperties": false
@@ -196,7 +213,8 @@ impl Tool for DesktopAgentTool {
 
     fn describe_call(&self, arguments: &Value) -> Result<String> {
         Ok(format!(
-            "Run Desktop Agent Guide task: {}",
+            "Run Desktop Agent {} task: {}",
+            self.mode(),
             task_argument(arguments)?
         ))
     }
@@ -233,8 +251,9 @@ impl Tool for DesktopAgentTool {
         state.current = Some(accepted.clone());
         Ok(ToolResult {
             summary: format!(
-                "Desktop Agent task {} accepted in Guide mode; final outcome is asynchronous",
-                accepted.id
+                "Desktop Agent task {} accepted in {} mode; final outcome is asynchronous",
+                accepted.id,
+                self.mode()
             ),
             data: accepted.data(),
             synthetic: self.context.port.is_synthetic(),
@@ -299,6 +318,7 @@ mod tests {
         let tool = DesktopAgentTool::new(DesktopContext {
             port: Arc::new(NoPort),
             state: SharedDesktopState::default(),
+            hands_on: false,
         });
         let definition = tool.definition();
         assert_eq!(definition.action, ActionClass::Echo);

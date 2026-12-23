@@ -28,6 +28,8 @@ pub enum IconKind {
     Mail,
     /// The sun behind a cloud.
     Weather,
+    /// A hanging scroll with a mountain on it.
+    Backgrounds,
     /// A pinwheel.
     Automation,
     /// An arrow up off its base.
@@ -64,12 +66,22 @@ pub enum IconKind {
     App,
     /// Any open window.
     Window,
+    /// A computer mouse, a page of Settings like the next four.
+    Mouse,
+    /// A round bell.
+    Bell,
+    /// A game controller.
+    Games,
+    /// A padlock.
+    Privacy,
+    /// An open eye.
+    Ease,
     /// Our own plum blossom, for a part with no logo yet.
     LyfeOs,
 }
 
 impl IconKind {
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 41] = [
         Self::Calculator,
         Self::Clock,
         Self::Notes,
@@ -84,6 +96,7 @@ impl IconKind {
         Self::Browser,
         Self::Mail,
         Self::Weather,
+        Self::Backgrounds,
         Self::Automation,
         Self::Updates,
         Self::Review,
@@ -104,6 +117,11 @@ impl IconKind {
         Self::File,
         Self::App,
         Self::Window,
+        Self::Mouse,
+        Self::Bell,
+        Self::Games,
+        Self::Privacy,
+        Self::Ease,
         Self::LyfeOs,
     ];
 
@@ -124,6 +142,7 @@ impl IconKind {
             "browser-setup" => Self::Browser,
             "mail" => Self::Mail,
             "weather" => Self::Weather,
+            "backgrounds" => Self::Backgrounds,
             "automation" => Self::Automation,
             "updates" => Self::Updates,
             "review" => Self::Review,
@@ -161,6 +180,7 @@ impl IconKind {
             Self::Browser => include_str!("../../art/logos/browser-setup.svg"),
             Self::Mail => include_str!("../../art/logos/mail.svg"),
             Self::Weather => include_str!("../../art/logos/weather.svg"),
+            Self::Backgrounds => include_str!("../../art/logos/backgrounds.svg"),
             Self::Automation => include_str!("../../art/logos/automation.svg"),
             Self::Updates => include_str!("../../art/logos/updates.svg"),
             Self::Review => include_str!("../../art/logos/review.svg"),
@@ -181,6 +201,11 @@ impl IconKind {
             Self::File => include_str!("../../art/logos/file.svg"),
             Self::App => include_str!("../../art/logos/apps.svg"),
             Self::Window => include_str!("../../art/logos/window.svg"),
+            Self::Mouse => include_str!("../../art/logos/mouse.svg"),
+            Self::Bell => include_str!("../../art/logos/bell.svg"),
+            Self::Games => include_str!("../../art/logos/games.svg"),
+            Self::Privacy => include_str!("../../art/logos/privacy.svg"),
+            Self::Ease => include_str!("../../art/logos/ease.svg"),
             Self::LyfeOs => include_str!("../../art/logos/lyfeos.svg"),
         }
     }

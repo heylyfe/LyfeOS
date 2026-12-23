@@ -3,7 +3,7 @@
 `vibe/main` is `main` plus all the draft PRs and feature branches from the vibe work, combined with normal merge commits so that everything builds and tests together. Created 2026-12-20 at Marie's request.
 
 - `main` is untouched. Nothing was pushed to, merged into or changed on `main`.
-- The original PRs (#9, #13 to #155, #157 to #159, except #76, #145, #146, #147 and #149) are still open, unchanged. `vibe/main` only reads their branches.
+- The original PRs (#9, #13 to #160, #162, #164, except #76, #145, #146, #147 and #149) are still open, unchanged. `vibe/main` only reads their branches.
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
@@ -11,9 +11,13 @@
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
+| #164 | Settings redesigned: folding side list, wallpapers inside, 50 Windows settings, dark at sunset | `c37eda3` | Yes (after Marie's yes; contains #162). Tried in Wine only. |
+| #162 | Backgrounds: ten Japan pictures, and the flower at the first sign-in | `f805a04` | Yes, as part of #164. Tried in Wine only. |
+| #160 | A pixel companion in the JARVIS pill, yours to choose or add | `922be86` | Yes (after Marie's yes). Tried in Wine only. |
 | #159 | Try apps before installing, faster zips, idle Dictation | `57ac048` | Yes (thirty-seventh pass, after Marie's yes). Tried in Wine only. |
 | #158 | Notepad: closing keeps every tab and every unsaved text, one window | `16a6c12` | Yes (thirty-sixth pass, after Marie's yes). Tried in Wine only. |
 | #157 | Safe settings and updates: nothing lost, open apps come back | `cc9a9b9` | Yes (thirty-fifth pass, after Marie's yes). Tried in Wine only. |
+| #156 | Voice control of the PC, and a quicker JARVIS with Peter's voice | `381546e` | Yes (after Marie's yes; settings conflicts with #160 solved, both kept). Tried on Linux, and the mouse stop and Continue button in Wine. |
 | #155 | OS plan, and stage 1: every app knows when a game runs | `09a96b4` | Yes (thirty-fourth pass, after Marie's yes). Tried in Wine only. |
 | #154 | Session: one background process that connects the apps | `bad5065` | Yes (thirty-third pass, after Marie's yes). Tried in Wine only. |
 | #153 | Bug fixes across 14 apps | `9e186cd` | Yes (thirty-first pass; fixes below). Tried in Wine only. |
@@ -294,6 +298,12 @@ Checked locally only, as described in [TEST-REPORT.md](TEST-REPORT.md): tests wi
 | 62 | PR #54 | `claude/project-thread-ln9gz0` | `b9e0b72` | `4465edc` | Workspaces round 2 (43 tests) |
 | 63 | PR #57 | `claude/project-thread-2ya4zf-hosts` | `0045ab6` | `73addc7` | Terminal WezTerm/Alacritty hosts and command palette (7 CTest suites) |
 | 64 | PR #58 | `claude/project-thread-i4q6vq-local-checks` | `6a20379` | `d150ab0` | `scripts/local-checks.sh`, `deny.toml`, `tests/cross-crate-smoke` (28th crate in CRATES), `docs/TEST-REPORT.md` |
+
+PR #164 (2026-12-23, no CI): (`c37eda3`), the new Settings, after Marie said to merge it. It contains PR #162, whose Backgrounds app is now a library behind the Wallpaper page. vibe/main had not moved, so there were no conflicts, and the PR's own local checks hold. Still to try on Windows: `docs/setup/OWNER-TEST.md`, Parts F and G.
+
+PR #156 (2026-12-23, no CI): (`381546e`), voice control of the PC, after Marie said to merge it. It conflicted with #160 in `apps/settings` (both added settings; all 42 kept). After the merge all tests passed in settings, the Settings app, jarvis, jarvis-pill, jarvis-host, desktop-agent, services/voice and setup's command line. Still to try on Windows: `docs/desktop-agent/VOICE-CONTROL.md` (Try it on the PC) and `docs/jarvis/HOST.md`, step 9.
+
+PR #160 (2026-12-23, no CI): (`922be86`), a pixel companion in the JARVIS pill, after Marie said to merge it. The PR's own local checks hold. Still to try on Windows: `docs/setup/OWNER-TEST.md`, Part C, step 3, and Tern's own `tern plugin test apps/tern-agents` with the eleventh pet.
 
 Thirty-seventh pass (2026-12-23, no CI): #159 (`57ac048`), ideas from WinRust, after Marie said to merge it. vibe/main had not moved, so there were no conflicts, and the PR's own local checks hold. Still to try on Windows: a trial (`docs/setup/OWNER-TEST.md`, Part E), and the app sizes of a real pack build.
 

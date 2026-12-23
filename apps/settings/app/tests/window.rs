@@ -1,6 +1,13 @@
 use settings::{SettingRule, SettingValue};
-use settings_app::{describe, next_value, open_store, parse, schemas, search, show, Found, PAGES};
+use settings_app::prefs::{Call, Pretend, Where};
+use settings_app::{
+    choice_name, describe, open_store, parse, schemas, search, show, Found, Store, PAGES,
+};
 use std::collections::HashSet;
+
+fn open(config: &std::path::Path) -> Result<Store, String> {
+    open_store(config, Box::new(Pretend::default()))
+}
 
 fn first(query: &str) -> String {
     match search(query, &schemas()).first() {
@@ -26,7 +33,10 @@ fn every_setting_has_a_name_and_every_page_is_listed_once() {
 
 #[test]
 fn one_box_finds_settings_and_windows_pages() {
-    assert_eq!(first("theme"), "appearance.theme");
+    assert_eq!(first("theme of"), "appearance.theme");
+    assert_eq!(first("extensions"), "windows.files.endings");
+    assert_eq!(first("acceleration"), "windows.mouse.precision");
+    assert_eq!(first("sunset"), "appearance.dark_when");
     assert_eq!(first("clipboard shortcut"), "clipboard.hotkey");
     assert_eq!(first("bluetooth"), "bluetooth");
     assert_eq!(first("wallpaper"), "personalization-background");
@@ -40,12 +50,12 @@ fn default_values_read_back_as_shown() {
     for schema in schemas() {
         let text = show(schema.key(), schema.default_value());
         assert_eq!(parse(&schema, &text).as_ref(), Ok(schema.default_value()));
-        if matches!(
-            schema.rule(),
-            SettingRule::Boolean | SettingRule::Choice { .. }
-        ) {
-            let next = next_value(&schema, schema.default_value()).unwrap();
-            assert_ne!(&next, schema.default_value());
+        if let SettingRule::Choice { options } = schema.rule() {
+            let names: HashSet<_> = options
+                .iter()
+                .map(|o| choice_name(schema.key(), o))
+                .collect();
+            assert_eq!(names.len(), options.len(), "{}", schema.key());
         }
     }
 }
@@ -70,15 +80,66 @@ fn sizes_and_times_are_typed_as_people_say_them() {
 fn changes_are_kept_between_openings_and_undone() {
     let folder = tempfile::tempdir().unwrap();
     let config = folder.path().join("config.json");
-    open_store(&config)
+    open(&config)
         .unwrap()
         .set("appearance.theme", "dark".into(), Default::default())
         .unwrap();
-    let mut store = open_store(&config).unwrap();
+    let mut store = open(&config).unwrap();
     assert_eq!(store.record_outside_changes().unwrap(), 0);
     let id = store.open_changes().next().unwrap().id;
     store.undo(id, Default::default()).unwrap();
-    let mut store = open_store(&config).unwrap();
+    let mut store = open(&config).unwrap();
     assert_eq!(store.get("appearance.theme").unwrap(), "system".into());
     assert_eq!(store.open_changes().count(), 0);
+}
+
+#[test]
+fn a_pasted_pet_code_joins_the_choices() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut store = open(&folder.path().join("config.json")).unwrap();
+    let code = format!("PET1|Dot|{0}|{0}", "4".repeat(256));
+    let chosen = |store: &mut settings_app::Store| match store.get("jarvis.pill.companion") {
+        Ok(SettingValue::String(id)) => settings_app::pet_name(&id),
+        other => panic!("{other:?}"),
+    };
+
+    settings_app::adopt(&mut store, &format!(" {code}\n")).unwrap();
+    assert_eq!(chosen(&mut store), "Dot");
+    settings_app::adopt(&mut store, "mochi").unwrap();
+    assert_eq!(chosen(&mut store), "Mochi the cat");
+    settings_app::adopt(&mut store, "dot").unwrap();
+    assert_eq!(chosen(&mut store), "Dot");
+    assert!(settings_app::adopt(&mut store, &code[..300]).is_err());
+    assert!(settings_app::adopt(&mut store, "dinosaur").is_err());
+    let mine = store.get("jarvis.pill.my_pets").unwrap();
+    assert_eq!(mine, SettingValue::StringList(vec![code]), "kept once");
+}
+
+#[test]
+fn choices_in_windows_are_changed_and_undone() {
+    let folder = tempfile::tempdir().unwrap();
+    let config = folder.path().join("config.json");
+    let mut windows = Pretend::default();
+    // Dark mode is a 0 in Windows, and a number nobody knows is left alone.
+    windows.0.insert(Where::Call(Call::LightOrDark), 0);
+    windows.0.insert(Where::Call(Call::WheelLines), u32::MAX);
+    let mut store = open_store(&config, Box::new(windows)).unwrap();
+    assert_eq!(store.get("windows.look.mode").unwrap(), "Dark".into());
+    assert_eq!(store.get("windows.mouse.lines").unwrap(), 3.into());
+    assert_eq!(store.get("windows.files.endings").unwrap(), false.into());
+
+    // What was chosen in Windows before is not a change made here.
+    assert_eq!(store.record_outside_changes().unwrap(), 0);
+    let done = store.set("windows.files.endings", true.into(), Default::default());
+    assert!(done.unwrap().is_success());
+    assert_eq!(store.get("windows.files.endings").unwrap(), true.into());
+    let id = store.open_changes().next().unwrap().id;
+    store.undo(id, Default::default()).unwrap();
+    assert_eq!(store.get("windows.files.endings").unwrap(), false.into());
+
+    let wrong = store.set("windows.mouse.speed", 21.into(), Default::default());
+    assert!(wrong.is_err(), "Windows has no speed 21");
+    // None of it is in the file that LyfeOS apps share.
+    let shared = std::fs::read_to_string(&config).unwrap_or_default();
+    assert!(!shared.contains("windows."));
 }

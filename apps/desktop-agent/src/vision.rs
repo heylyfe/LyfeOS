@@ -74,6 +74,7 @@ impl VisionResolver for LlamaVisionResolver {
             "You are a GUI grounding model. Output one command line only.",
             content,
             200,
+            &json!({"cache_prompt": true}),
             "vision",
         )?;
         let mut lines = reply.lines().filter(|line| !line.trim().is_empty());

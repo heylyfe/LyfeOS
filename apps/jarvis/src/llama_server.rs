@@ -16,12 +16,14 @@ use serde_json::{json, Map, Value};
 mod schema;
 mod streaming;
 use schema::intent_grammar;
-use streaming::{parse_chat_stream, FirstTokenParser};
+use streaming::{parse_chat_stream, DeltaParser, ReplyText};
 
 use crate::{
     cancellation::CancelToken,
     context::MessageRole,
-    diagnostics::{process_cpu_time, process_memory, ProcessMemory},
+    diagnostics::{
+        process_cpu_time, process_gpu_memory, process_memory, GpuMemory, ProcessMemory,
+    },
     error::{CoreError, Result},
     input::Language,
     model::{ModelProvider, ModelRequest, ModelSpec, ModelTurnMetrics, ResourceUsage},
@@ -33,10 +35,12 @@ const MAX_RESPONSE_BYTES: usize = 128 * 1024;
 const MAX_HEADER_BYTES: usize = 32 * 1024;
 const MAX_LOG_BYTES: usize = 16 * 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LlamaDevice {
     Cpu,
-    Auto,
+    /// A name from `llama-server --list-devices`, such as `Vulkan0`. Falls back
+    /// to the processor when it does not start or cannot be measured.
+    Gpu(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +67,9 @@ pub struct LlamaServerConfig {
     pub prompt_cache: bool,
     pub cache_ram_mib: usize,
     pub intent_schema_mode: IntentSchemaMode,
+    /// Keep the model loaded when a turn is cancelled. The server drops the
+    /// answer by itself once its connection closes.
+    pub keep_on_cancel: bool,
 }
 
 impl LlamaServerConfig {
@@ -89,6 +96,7 @@ impl LlamaServerConfig {
             prompt_cache: true,
             cache_ram_mib: 64,
             intent_schema_mode: IntentSchemaMode::Gbnf,
+            keep_on_cancel: false,
         }
     }
 
@@ -153,10 +161,13 @@ impl LlamaServerConfig {
                 "Prompt-cache RAM must be between 1 and 1024 MiB".to_string(),
             ));
         }
-        if self.device != LlamaDevice::Cpu {
-            return Err(CoreError::ModelUnavailable(
-                "GPU offload is disabled until per-process VRAM telemetry is available; use explicit CPU mode".to_string(),
-            ));
+        if let LlamaDevice::Gpu(name) = &self.device {
+            if name.is_empty() || !name.chars().all(|ch| ch.is_ascii_alphanumeric()) {
+                return Err(CoreError::InvalidInput(
+                    "The GPU must be one name from llama-server --list-devices, such as Vulkan0"
+                        .to_string(),
+                ));
+            }
         }
         Ok(())
     }
@@ -180,17 +191,17 @@ impl LlamaServerConfig {
             "--metrics".to_string(),
             "--no-webui".to_string(),
             "--no-agent".to_string(),
-            "--device".to_string(),
-            "none".to_string(),
-            "--gpu-layers".to_string(),
-            "0".to_string(),
-            "--no-op-offload".to_string(),
             "--no-context-shift".to_string(),
             "--fit".to_string(),
             "off".to_string(),
             "--timeout".to_string(),
             self.request_timeout.as_secs().max(1).to_string(),
         ];
+        let device = match &self.device {
+            LlamaDevice::Cpu => ["--device", "none", "--gpu-layers", "0", "--no-op-offload"].to_vec(),
+            LlamaDevice::Gpu(name) => ["--device", name, "--gpu-layers", "99"].to_vec(),
+        };
+        args.extend(device.into_iter().map(str::to_string));
         if self.prompt_cache {
             args.push("--cache-prompt".to_string());
             args.push("--cache-ram".to_string());
@@ -251,6 +262,7 @@ pub struct LlamaServerProvider {
     server_build: Option<String>,
     cleanup_error: Option<String>,
     repair_schema: Option<Value>,
+    gpu_memory: fn(u32) -> Option<GpuMemory>,
 }
 
 impl Debug for LlamaServerProvider {
@@ -295,6 +307,7 @@ impl LlamaServerProvider {
             server_build: None,
             cleanup_error: None,
             repair_schema: None,
+            gpu_memory: process_gpu_memory,
         }
     }
 
@@ -444,13 +457,13 @@ impl LlamaServerProvider {
         path: &str,
         body: Option<&Value>,
         cancel: &CancelToken,
-        on_first_token: &mut dyn FnMut(),
+        on_delta: &mut dyn FnMut(&str),
     ) -> Result<HttpResponse> {
         cancel.check()?;
         let http = self.http.as_mut().ok_or_else(|| {
             CoreError::ModelUnavailable("llama-server transport is not connected".to_string())
         })?;
-        let response = http.request_stream(method, path, body, cancel, on_first_token)?;
+        let response = http.request_stream(method, path, body, cancel, on_delta)?;
         cancel.check()?;
         Ok(response)
     }
@@ -500,6 +513,15 @@ impl LlamaServerProvider {
             return Err(CoreError::ResourceExceeded(
                 "Cannot measure llama-server total resident memory; refusing to report unknown usage as zero".to_string(),
             ));
+        }
+        if self.config.device != LlamaDevice::Cpu {
+            let gpu = (self.gpu_memory)(pid).ok_or_else(|| {
+                CoreError::ResourceExceeded(
+                    "Cannot measure how much graphics memory llama-server uses".to_string(),
+                )
+            })?;
+            self.usage.dedicated_vram_bytes = Some(gpu.dedicated_bytes);
+            self.usage.shared_vram_bytes = Some(gpu.shared_bytes);
         }
         Ok(())
     }
@@ -581,6 +603,9 @@ impl LlamaServerProvider {
     fn reconcile_after_error<T>(&mut self, result: Result<T>) -> Result<T> {
         match result {
             Ok(value) => Ok(value),
+            Err(CoreError::Cancelled) if self.config.keep_on_cancel && self.loaded => {
+                Err(CoreError::Cancelled)
+            }
             Err(error) => match self.terminate() {
                 Ok(()) => Err(error),
                 Err(cleanup) => Err(CoreError::Internal(format!(
@@ -591,8 +616,8 @@ impl LlamaServerProvider {
     }
 }
 
-impl ModelProvider for LlamaServerProvider {
-    fn load(&mut self, spec: &ModelSpec, cancel: &CancelToken) -> Result<()> {
+impl LlamaServerProvider {
+    fn start(&mut self, spec: &ModelSpec, cancel: &CancelToken) -> Result<()> {
         cancel.check()?;
         if self.loaded && self.child.is_some() {
             return Ok(());
@@ -629,11 +654,12 @@ impl ModelProvider for LlamaServerProvider {
         self.reconcile_after_error(result)
     }
 
-    fn unload(&mut self, _cancel: &CancelToken) -> Result<()> {
-        self.terminate()
-    }
-
-    fn complete(&mut self, request: &ModelRequest, cancel: &CancelToken) -> Result<String> {
+    fn answer(
+        &mut self,
+        request: &ModelRequest,
+        cancel: &CancelToken,
+        mut on_words: Option<&mut dyn FnMut(&str)>,
+    ) -> Result<String> {
         let repairing = self.repair_schema.is_some();
         let schema_override = self.repair_schema.take();
         let turn_started = Instant::now();
@@ -649,7 +675,7 @@ impl ModelProvider for LlamaServerProvider {
             }
             self.ensure_running()?;
             let mut body = completion_request(request, &self.config, schema_override.as_ref())?;
-            let streaming = self.config.measure_first_token;
+            let streaming = self.config.measure_first_token || on_words.is_some();
             if streaming {
                 body["stream"] = json!(true);
             }
@@ -658,9 +684,13 @@ impl ModelProvider for LlamaServerProvider {
             let started = Instant::now();
             let mut first_token = None;
             let response = if streaming {
-                let mut observe = || {
-                    if first_token.is_none() {
-                        first_token = Some(started.elapsed());
+                let mut reply = ReplyText::default();
+                let mut observe = |delta: &str| {
+                    first_token.get_or_insert_with(|| started.elapsed());
+                    if let Some(on_words) = on_words.as_mut() {
+                        if let Some(words) = reply.push(delta) {
+                            on_words(&words);
+                        }
                     }
                 };
                 self.request_stream(
@@ -836,7 +866,7 @@ impl ModelProvider for LlamaServerProvider {
                 );
                 self.telemetry.total_repairs = self.telemetry.total_repairs.saturating_add(1);
                 self.repair_schema = Some(schema);
-                return self.complete(&repaired, cancel);
+                return self.answer(&repaired, cancel, on_words);
             }
             Ok(content.to_string())
         })();
@@ -844,6 +874,40 @@ impl ModelProvider for LlamaServerProvider {
             self.telemetry.last_turn_duration = turn_started.elapsed();
         }
         self.reconcile_after_error(result)
+    }
+}
+
+impl ModelProvider for LlamaServerProvider {
+    fn load(&mut self, spec: &ModelSpec, cancel: &CancelToken) -> Result<()> {
+        let result = self.start(spec, cancel);
+        match (&result, &self.config.device) {
+            (Err(error), LlamaDevice::Gpu(name))
+                if !matches!(error, CoreError::Cancelled | CoreError::InvalidInput(_))
+                    && self.child.is_none() =>
+            {
+                eprintln!("jarvis: {name} did not work, using the processor instead: {error}");
+                self.config.device = LlamaDevice::Cpu;
+                self.start(spec, cancel)
+            }
+            _ => result,
+        }
+    }
+
+    fn complete(&mut self, request: &ModelRequest, cancel: &CancelToken) -> Result<String> {
+        self.answer(request, cancel, None)
+    }
+
+    fn complete_streaming(
+        &mut self,
+        request: &ModelRequest,
+        cancel: &CancelToken,
+        on_words: &mut dyn FnMut(&str),
+    ) -> Result<String> {
+        self.answer(request, cancel, Some(on_words))
+    }
+
+    fn unload(&mut self, _cancel: &CancelToken) -> Result<()> {
+        self.terminate()
     }
 
     fn usage(&self) -> ResourceUsage {
@@ -1470,7 +1534,7 @@ trait HttpTransport: Send {
         path: &str,
         body: Option<&Value>,
         cancel: &CancelToken,
-        on_first_token: &mut dyn FnMut(),
+        on_delta: &mut dyn FnMut(&str),
     ) -> Result<HttpResponse>;
 }
 
@@ -1526,9 +1590,9 @@ impl HttpTransport for TcpHttpTransport {
         path: &str,
         body: Option<&Value>,
         cancel: &CancelToken,
-        on_first_token: &mut dyn FnMut(),
+        on_delta: &mut dyn FnMut(&str),
     ) -> Result<HttpResponse> {
-        self.request_inner(method, path, body, cancel, Some(on_first_token))
+        self.request_inner(method, path, body, cancel, Some(on_delta))
     }
 }
 
@@ -1539,7 +1603,7 @@ impl TcpHttpTransport {
         path: &str,
         body: Option<&Value>,
         cancel: &CancelToken,
-        on_first_token: Option<&mut dyn FnMut()>,
+        on_delta: Option<&mut dyn FnMut(&str)>,
     ) -> Result<HttpResponse> {
         cancel.check()?;
         if !path.starts_with('/') || path.contains("..") {
@@ -1585,7 +1649,7 @@ impl TcpHttpTransport {
             ))
             .map_err(io_error)?;
         stream.flush().map_err(io_error)?;
-        let mut first_token_parser = on_first_token.map(FirstTokenParser::new);
+        let mut delta_parser = on_delta.map(DeltaParser::new);
         let mut received = Vec::new();
         loop {
             cancel.check()?;
@@ -1613,7 +1677,7 @@ impl TcpHttpTransport {
                     })
                 }
                 Ok(read) => {
-                    if let Some(parser) = first_token_parser.as_mut() {
+                    if let Some(parser) = delta_parser.as_mut() {
                         parser.push(&chunk[..read])?;
                     }
                     received.extend_from_slice(&chunk[..read]);

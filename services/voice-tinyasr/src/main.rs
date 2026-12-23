@@ -1,9 +1,10 @@
-use lyfe_voice::asr::{AsrProvider, LanguageAsrRouter};
+use lyfe_voice::asr::{AsrProvider, LanguageAsrRouter, ServedReply, ServedRequest};
 use lyfe_voice::audio::{AudioData, CancellationToken};
 use lyfe_voice::contract::Language;
 use lyfe_voice::core_contract::{ContractSpeechToText, run_asr_stdio_worker};
 use lyfe_voice::error::{VoiceError, VoiceResult};
 use lyfe_voice::vad::{AudioSegment, SegmentEndReason};
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use voice_tinyasr_worker::{TinyAsrDecodeMode, TinyAsrProvider};
@@ -18,6 +19,7 @@ struct Config {
     low_cpu: bool,
     decode_rtf: f32,
     one_shot: bool,
+    serve: bool,
     input: Option<PathBuf>,
     language: Option<Language>,
 }
@@ -34,6 +36,7 @@ impl Default for Config {
             low_cpu: true,
             decode_rtf: 0.1,
             one_shot: false,
+            serve: false,
             input: None,
             language: None,
         }
@@ -97,6 +100,7 @@ fn parse_args() -> VoiceResult<Config> {
                 }
             }
             "--one-shot" => config.one_shot = true,
+            "--serve" => config.serve = true,
             "--input" => config.input = Some(PathBuf::from(value("--input")?)),
             "--language" => {
                 config.language = Some(match value("--language")?.as_str() {
@@ -154,29 +158,62 @@ fn make_provider(config: &Config) -> VoiceResult<Arc<dyn AsrProvider>> {
     Ok(english)
 }
 
+fn transcribe_file(
+    provider: &dyn AsrProvider,
+    input: &Path,
+    language: Language,
+) -> VoiceResult<String> {
+    let audio = AudioData::read(input)?.resampled(16_000)?;
+    let samples = audio.to_mono();
+    let segment = AudioSegment {
+        id: 1,
+        end_sample: samples.len() as u64,
+        samples,
+        sample_rate: 16_000,
+        start_sample: 0,
+        reason: SegmentEndReason::EndOfStream,
+    };
+    provider
+        .transcribe(&segment, language, &CancellationToken::new(), &mut |_| {})
+        .map(|transcription| transcription.text)
+}
+
+/// Keeps the model loaded and answers one request a line until stdin closes.
+fn serve(provider: &dyn AsrProvider) -> VoiceResult<()> {
+    let mut stdout = std::io::stdout().lock();
+    for line in std::io::stdin().lock().lines() {
+        let reply = serde_json::from_str::<ServedRequest>(&line?)
+            .map_err(|error| error.to_string())
+            .and_then(|request| {
+                transcribe_file(provider, &request.input, request.language)
+                    .map_err(|error| error.to_string())
+            });
+        let reply = match reply {
+            Ok(text) => ServedReply::Text(text),
+            Err(error) => ServedReply::Error(error),
+        };
+        let reply = serde_json::to_string(&reply)
+            .map_err(|error| VoiceError::Asr(error.to_string()))?;
+        writeln!(stdout, "{reply}")?;
+        stdout.flush()?;
+    }
+    Ok(())
+}
+
 fn run() -> VoiceResult<()> {
     let config = parse_args()?;
     let provider = make_provider(&config)?;
     if config.one_shot {
-        let audio = AudioData::read(config.input.as_ref().expect("validated input"))?
-            .resampled(16_000)?;
-        let samples = audio.to_mono();
-        let segment = AudioSegment {
-            id: 1,
-            end_sample: samples.len() as u64,
-            samples,
-            sample_rate: 16_000,
-            start_sample: 0,
-            reason: SegmentEndReason::EndOfStream,
-        };
-        let transcription = provider.transcribe(
-            &segment,
+        let text = transcribe_file(
+            provider.as_ref(),
+            config.input.as_ref().expect("validated input"),
             config.language.expect("validated language"),
-            &CancellationToken::new(),
-            &mut |_| {},
         )?;
-        println!("{}", transcription.text);
+        println!("{text}");
         return Ok(());
+    }
+    if config.serve {
+        return serve(provider.as_ref());
     }
     let mut handler = ContractSpeechToText::with_defaults(provider)?;
     run_asr_stdio_worker(&mut handler)

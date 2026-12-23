@@ -2,7 +2,7 @@ use desktop_agent::indicator::run_with;
 use jarvis_pill::{EchoConfig, EchoEvent, EchoFrame, EchoMode, EchoRenderer};
 use notifications_core::{FixedActivity, FixedPresence, PolicyState, SystemPresence};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -17,6 +17,7 @@ enum RenderLog {
 struct FakeRenderer {
     log: Arc<Mutex<Vec<RenderLog>>>,
     refresh: Arc<AtomicBool>,
+    pressed: Arc<AtomicBool>,
 }
 
 impl EchoRenderer for FakeRenderer {
@@ -35,12 +36,17 @@ impl EchoRenderer for FakeRenderer {
     fn pump(&mut self) -> Result<bool, Self::Error> {
         Ok(self.refresh.swap(false, Ordering::SeqCst))
     }
+
+    fn pressed(&mut self) -> bool {
+        self.pressed.swap(false, Ordering::SeqCst)
+    }
 }
 
 struct Harness {
     events: Sender<EchoEvent>,
     stop: Sender<()>,
     renderer: FakeRenderer,
+    continues: Receiver<()>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -50,6 +56,7 @@ impl Harness {
         let (stop, stop_receiver) = channel();
         let renderer = FakeRenderer::default();
         let mut thread_renderer = renderer.clone();
+        let (went_on, continues) = channel();
         let thread = std::thread::spawn(move || {
             run_with(
                 event_receiver,
@@ -58,6 +65,9 @@ impl Harness {
                 FixedActivity::new(PolicyState::Normal),
                 FixedPresence(SystemPresence::Available),
                 config,
+                move || {
+                    let _ = went_on.send(());
+                },
             )
             .unwrap();
         });
@@ -65,6 +75,7 @@ impl Harness {
             events,
             stop,
             renderer,
+            continues,
             thread: Some(thread),
         }
     }
@@ -237,5 +248,32 @@ fn renderer_refresh_replays_an_unchanged_frame() {
         .collect::<Vec<_>>();
     assert_eq!(frames, vec![first, first]);
     drop(log);
+    harness.finish();
+}
+
+#[test]
+fn taking_the_mouse_offers_a_button_and_pressing_it_goes_on() {
+    let mut harness = Harness::start(EchoConfig::default());
+    for event in [
+        EchoEvent::Connected {
+            mode: EchoMode::Drive,
+        },
+        EchoEvent::Acting,
+        EchoEvent::Paused,
+    ] {
+        harness.events.send(event).unwrap();
+    }
+    harness.wait_for(|log| {
+        log.iter().any(|entry| {
+            matches!(entry, RenderLog::Show(frame)
+                if frame.label == "Want me to continue?" && frame.state.button() == Some("Continue"))
+        })
+    });
+    assert!(harness.continues.try_recv().is_err());
+    harness.renderer.pressed.store(true, Ordering::SeqCst);
+    assert!(harness
+        .continues
+        .recv_timeout(Duration::from_secs(2))
+        .is_ok());
     harness.finish();
 }

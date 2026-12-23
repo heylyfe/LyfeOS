@@ -4,8 +4,8 @@ use crate::error::{CoreError, Result};
 
 use super::{MAX_HEADER_BYTES, MAX_RESPONSE_BYTES};
 
-pub(super) struct FirstTokenParser<'a> {
-    callback: Option<&'a mut dyn FnMut()>,
+pub(super) struct DeltaParser<'a> {
+    callback: &'a mut dyn FnMut(&str),
     header: Vec<u8>,
     framing: Option<Framing>,
     chunk_state: ChunkState,
@@ -30,10 +30,10 @@ enum ChunkState {
     Done,
 }
 
-impl<'a> FirstTokenParser<'a> {
-    pub(super) fn new(callback: &'a mut dyn FnMut()) -> Self {
+impl<'a> DeltaParser<'a> {
+    pub(super) fn new(callback: &'a mut dyn FnMut(&str)) -> Self {
         Self {
-            callback: Some(callback),
+            callback,
             header: Vec::new(),
             framing: None,
             chunk_state: ChunkState::Size,
@@ -138,10 +138,7 @@ impl<'a> FirstTokenParser<'a> {
                     .and_then(Value::as_str)
                     .unwrap_or_default();
                 if !content.is_empty() {
-                    if let Some(callback) = self.callback.take() {
-                        callback();
-                    }
-                    self.finished = true;
+                    (self.callback)(content);
                 }
             }
         }
@@ -229,6 +226,68 @@ impl SseDecoder {
         })?;
         Ok(Some(SseEvent::Json(value)))
     }
+}
+
+/// Reads the words of a reply out of the intent JSON while it is still being
+/// written. Only `response` and `noop` have words to say; the grammar puts
+/// `type` first, so nothing of a tool call ever comes out.
+#[derive(Default)]
+pub(super) struct ReplyText {
+    raw: String,
+    given: usize,
+}
+
+impl ReplyText {
+    /// Adds what the model just wrote and returns the new words, if any.
+    pub(super) fn push(&mut self, delta: &str) -> Option<String> {
+        self.raw.push_str(delta);
+        let body = ["{", "\"type\"", ":"]
+            .iter()
+            .try_fold(self.raw.as_str(), |rest, part| {
+                rest.trim_start().strip_prefix(part)
+            })?
+            .trim_start();
+        let body = ["\"response\"", "\"noop\""]
+            .iter()
+            .find_map(|kind| body.strip_prefix(kind))?;
+        let body = [",", "\"text\"", ":", "\""]
+            .iter()
+            .try_fold(body, |rest, part| rest.trim_start().strip_prefix(part))?;
+        let words = decoded_prefix(body);
+        let new = words.get(self.given..).filter(|new| !new.is_empty())?;
+        let new = new.to_string();
+        self.given = words.len();
+        Some(new)
+    }
+}
+
+/// The part of an unfinished JSON string that can already be read.
+fn decoded_prefix(body: &str) -> String {
+    let mut end = 0;
+    let mut chars = body.char_indices();
+    while let Some((at, ch)) = chars.next() {
+        let length = match ch {
+            '"' => break,
+            '\\' => match body[at + 1..].chars().next() {
+                Some('u') => 6,
+                Some(_) => 2,
+                None => break,
+            },
+            _ => ch.len_utf8(),
+        };
+        if at + length > body.len() {
+            break;
+        }
+        end = at + length;
+        while chars.clone().next().is_some_and(|(next, _)| next < end) {
+            chars.next();
+        }
+    }
+    // Half of an emoji written as two \u parts cannot be read yet.
+    [end, end.saturating_sub(6)]
+        .iter()
+        .find_map(|&end| serde_json::from_str(&format!("\"{}\"", body.get(..end)?)).ok())
+        .unwrap_or_default()
 }
 
 pub(super) fn parse_chat_stream(body: &[u8]) -> Result<Value> {
@@ -336,7 +395,7 @@ mod tests {
     }
 
     #[test]
-    fn first_token_parser_handles_fragmented_chunked_sse() {
+    fn delta_parser_handles_fragmented_chunked_sse() {
         let body = format!(
             "{}{}{}data: [DONE]\n\n",
             event(
@@ -360,15 +419,33 @@ mod tests {
             raw.extend_from_slice(b"\r\n");
         }
         raw.extend_from_slice(b"0\r\n\r\n");
-        let mut calls = 0;
+        let mut deltas = String::new();
         {
-            let mut callback = || calls += 1;
-            let mut parser = FirstTokenParser::new(&mut callback);
+            let mut callback = |delta: &str| deltas.push_str(delta);
+            let mut parser = DeltaParser::new(&mut callback);
             for byte in raw {
                 parser.push(&[byte]).unwrap();
             }
         }
-        assert_eq!(calls, 1);
+        assert_eq!(deltas, "{\"type\":\"response\"}");
+    }
+
+    #[test]
+    fn reply_words_come_out_while_they_are_written() {
+        let reply = "{\"type\":\"response\", \"text\":\"C'est \\\"prêt\\\". \\u00c9t\\ud83d\\ude00!\"}";
+        let mut words = ReplyText::default();
+        let mut said = Vec::new();
+        for ch in reply.chars() {
+            said.extend(words.push(ch.encode_utf8(&mut [0; 4])));
+        }
+        assert!(said.len() > 10, "{said:?}");
+        assert_eq!(said.concat(), "C'est \"prêt\". Ét😀!");
+        for silent in [
+            "{\"type\":\"tool_call\",\"tool\":\"search\",\"arguments\":{\"text\":\"x\"}}",
+            "{\"type\":\"screen_task\",\"task\":\"x\"}",
+        ] {
+            assert_eq!(ReplyText::default().push(silent), None);
+        }
     }
 
     #[test]

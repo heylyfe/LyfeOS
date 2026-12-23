@@ -8,7 +8,7 @@ use settings::{
     ThemeSettingsProvider, CLIPBOARD_EXCLUDED_APPS, CLIPBOARD_HOTKEY, CLIPBOARD_MAX_AGE_SECONDS,
     CLIPBOARD_MAX_ENTRIES, CLIPBOARD_MAX_ENTRY_BYTES, CLIPBOARD_MAX_TOTAL_BYTES,
     CLIPBOARD_SENSITIVE_FILTER, CONFIG_FILE_VERSION, ECHO_DRIVE_ENABLED, ECHO_SHOW_OUTLINE,
-    ECHO_SHOW_PILL, JARVIS_HOST_PUSH_TO_TALK_HOTKEY, JARVIS_PILL_ENABLED,
+    ECHO_SHOW_PILL, JARVIS_HOST_PUSH_TO_TALK_HOTKEY, JARVIS_PILL_COMPANION, JARVIS_PILL_ENABLED,
     JARVIS_PILL_REDUCED_MOTION, JARVIS_PILL_SHOW_OVER_FULLSCREEN, REDUCED_MOTION_SETTING,
     THEME_SETTING,
 };
@@ -78,7 +78,7 @@ fn read_json(path: &Path) -> Value {
 #[test]
 fn defaults_come_from_design_tokens_and_clipboard_config() {
     let registry = provider_registry();
-    assert_eq!(registry.len(), 32);
+    assert_eq!(registry.len(), 45);
     assert_eq!(
         registry.schema(ECHO_DRIVE_ENABLED).unwrap().default_value(),
         &SettingValue::Bool(false)
@@ -153,6 +153,10 @@ fn defaults_come_from_design_tokens_and_clipboard_config() {
     assert_eq!(
         store.get(JARVIS_PILL_ENABLED).unwrap(),
         SettingValue::Bool(true)
+    );
+    assert_eq!(
+        store.get(JARVIS_PILL_COMPANION).unwrap(),
+        SettingValue::from("sunset")
     );
     assert_eq!(
         store.get(JARVIS_PILL_SHOW_OVER_FULLSCREEN).unwrap(),

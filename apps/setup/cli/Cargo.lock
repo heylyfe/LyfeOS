@@ -552,9 +552,11 @@ dependencies = [
 name = "setup-cli"
 version = "0.1.0"
 dependencies = [
+ "design-tokens",
  "serde",
  "serde_json",
  "session",
+ "settings",
  "setup",
  "tempfile",
  "windows 0.101.0",

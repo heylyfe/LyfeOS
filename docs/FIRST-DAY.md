@@ -52,6 +52,7 @@ It replaces reading the separate `OWNER-TEST.md` files on day one. Use those lat
    | Mail | Add one Gmail address with the steps on screen | Your newest mail shows, in tabs |
    | Weather | Type your city, Enter. Close it and open it again | The forecast, and the second time without typing |
    | Widgets | Switch on Clock and Weather, then press Win+D | Both stay on the desktop, behind your windows |
+   | Settings | Fold the list with the tab on its side and open it again. In Wallpaper and look, pick a photo, press Use on desktop. Pick Bloom, press Use on lock screen, then Win+L. Sign in, press Put mine back | The list closes to icons and opens. Both pictures change, and both of your old ones return |
    | Screenshot | Leave it running, press Print Screen, drag, then paste | The cropped picture |
 
 5. Check the apps do not break each other. Leave Notes, Calculator, Clipboard, Search, Launcher and Screenshot open together. Expect: no "hotkey is unavailable" message. Close them, open Helper, and press Ctrl+Alt+A and Print Screen. Expect: Control Centre, then a screenshot.

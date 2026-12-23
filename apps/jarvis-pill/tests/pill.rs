@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
+use design_tokens::pets;
 use jarvis_pill::paint::canvas_size;
 use jarvis_pill::{
     apply_voice_event, ease_standard, input_from_voice, paint, Colors, PillConfig, PillInput,
@@ -13,7 +14,7 @@ use lyfe_voice::contract::{
 use lyfe_voice::error::ErrorInfo;
 use notifications_core::{PolicyState, Severity, SystemPresence};
 use settings::{
-    SettingValue, JARVIS_PILL_ENABLED, JARVIS_PILL_REDUCED_MOTION,
+    SettingValue, JARVIS_PILL_COMPANION, JARVIS_PILL_ENABLED, JARVIS_PILL_REDUCED_MOTION,
     JARVIS_PILL_SHOW_OVER_FULLSCREEN, REDUCED_MOTION_SETTING,
 };
 
@@ -402,8 +403,76 @@ fn reduced_motion_snaps_and_never_animates() {
 }
 
 #[test]
-fn thinking_dots_fill_once_and_stop() {
+fn pet_moves_while_jarvis_works_and_hops_once_when_done() {
     let (mut m, t0) = model(PillConfig::default());
+    m.apply(PillInput::Woken, t0);
+    let pose = |m: &PillModel, n| m.frame(t0 + ms(n)).unwrap().pet.unwrap();
+    assert!(!pose(&m, 700).moving, "it sits still to listen");
+
+    m.apply(PillInput::Heard, t0 + ms(1_000));
+    let moving = [1_100, 1_600, 2_100].map(|n| pose(&m, n).moving);
+    assert_eq!(moving, [false, true, false]);
+    // Past the dots: only the pet asks for frames, two a second.
+    assert_eq!(m.next_wakeup(t0 + ms(5_100)), Some(t0 + ms(5_500)));
+
+    m.apply(PillInput::Answered, t0 + ms(6_000));
+    let hop = [6_100, 6_200, 6_400, 6_800].map(|n| pose(&m, n).hop);
+    assert_eq!(hop, [false, true, false, false]);
+    assert_eq!(m.next_wakeup(t0 + ms(6_400)), Some(t0 + ms(6_900)));
+}
+
+#[test]
+fn reduced_motion_keeps_the_pet_still() {
+    let (mut m, t0) = model(PillConfig {
+        reduced_motion: true,
+        ..PillConfig::default()
+    });
+    m.apply(PillInput::Woken, t0);
+    m.apply(PillInput::Heard, t0);
+    for n in [0, 600, 900] {
+        assert!(!m.frame(t0 + ms(n)).unwrap().pet.unwrap().moving);
+    }
+    assert_eq!(m.next_wakeup(t0), Some(t0 + ms(60_000)));
+}
+
+#[test]
+fn settings_choose_the_pet_and_it_is_drawn_inside_the_pill() {
+    let chosen = |id: &str| {
+        let values = BTreeMap::from([(JARVIS_PILL_COMPANION.to_string(), SettingValue::from(id))]);
+        jarvis_pill::settings::config_from_values(&values)
+    };
+    assert_eq!(chosen("frog").unwrap().pet, pets::find("frog"));
+    assert_eq!(chosen(pets::NONE).unwrap().pet, None);
+    let mine = format!("PET1|Dot|{0}|{0}", "4".repeat(256));
+    assert_eq!(chosen(&mine).unwrap().pet.unwrap().name, "Dot");
+    let unknown = chosen("dinosaur").unwrap().pet;
+    assert_eq!(unknown, pets::find(pets::DEFAULT));
+
+    let colors = Colors::from_tokens();
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let drawn = |id| {
+            let config = PillConfig {
+                reduced_motion: true,
+                ..chosen(id).unwrap()
+            };
+            let (mut m, t0) = model(config);
+            m.apply(PillInput::Woken, t0);
+            paint(&m.frame(t0).unwrap(), scale, &colors)
+        };
+        let (frog, dot) = (drawn("frog"), drawn(pets::NONE));
+        assert_ne!(frog.pixels, dot.pixels);
+        // The pet covers no pixel the pill does not.
+        let mut pairs = frog.pixels.chunks(4).zip(dot.pixels.chunks(4));
+        assert!(pairs.all(|(a, b)| a[3] <= b[3]), "at {scale}");
+    }
+}
+
+#[test]
+fn thinking_dots_fill_once_and_stop() {
+    let (mut m, t0) = model(PillConfig {
+        pet: None,
+        ..PillConfig::default()
+    });
     m.apply(PillInput::Woken, t0);
     m.apply(PillInput::Heard, t0);
     let dots: Vec<u8> = [0, 700, 1_300, 5_000, 30_000]
