@@ -65,6 +65,7 @@ $apps = @(
     @("storage", "apps/storage", "storage-prototype"),
     @("updates", "apps/updater/app", "updates"),
     @("weather", "apps/weather", "weather"),
+    @("widgets", "apps/widgets", "widgets"),
     @("workspaces", "apps/workspaces/app", "workspaces")
 )
 

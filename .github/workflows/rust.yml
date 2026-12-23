@@ -136,6 +136,7 @@ jobs:
               {"name": "Control Centre", "path": "apps/control-centre"},
               {"name": "Mail", "path": "apps/mail"},
               {"name": "Weather", "path": "apps/weather"},
+              {"name": "Widgets", "path": "apps/widgets"},
               {"name": "Backgrounds", "path": "apps/backgrounds"},
               {"name": "Preview", "path": "apps/preview"},
               {"name": "Packages", "path": "apps/packages"},
