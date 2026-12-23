@@ -1,6 +1,8 @@
 -- The settings window: the pets, a place to draw one, and the add-on that
 -- shows how much of the person's Claude or Codex limit is left. It only asks;
--- window.luau stores and installs.
+-- window.luau stores and installs. It wears the class names of Tern's own
+-- Settings (pf-*, seg, btn), so it follows Tern's look and the person's theme;
+-- settings.css adds only what Tern has no name for.
 local kit = tern.kit
 local view = kit.view()
 local sprite = require("sprite")
@@ -11,7 +13,8 @@ local EMPTY = string.rep(".", SIZE * SIZE)
 
 local model
 local draft -- the pet being drawn, nil while choosing
-local code = nil -- the pasted pet's text while adding one
+local code = "" -- the pasted pet's text
+local adds = 0 -- names the field anew after each Add, which empties it
 
 local function send(ui, name, value)
 	ui.send("window", name, value or "")
@@ -20,12 +23,43 @@ end
 local function button(parent, key, text, click, opts)
 	opts = opts or {}
 	return kit.el(parent, key, "button", {
-		class = "btn" .. (if opts.main then " main" else ""),
+		class = "btn" .. (if opts.kind then " " .. opts.kind else ""),
 		text = text,
 		disabled = opts.disabled and "" or nil,
-		["aria-pressed"] = opts.pressed ~= nil and tostring(opts.pressed) or nil,
 		on = { click = click },
 	})
+end
+
+local function icon(parent, key, name, label, click, opts)
+	opts = opts or {}
+	local b = kit.el(parent, key, "button", {
+		class = "icon-btn" .. (if opts.class then " " .. opts.class else "") .. (if opts.on then " on" else ""),
+		title = label,
+		["aria-label"] = label,
+		["aria-pressed"] = opts.on ~= nil and tostring(opts.on) or nil,
+		disabled = opts.disabled and "" or nil,
+		on = { click = click },
+	})
+	kit.glyph(b, "i", name, "glyph")
+	return b
+end
+
+-- A titled group of rows, as in Tern's Settings.
+local function section(parent, key, title)
+	local box = kit.el(parent, key, "section", { class = "pf-sec" })
+	kit.el(box, "h", "h2", { class = "pf-sec-t", text = title })
+	return kit.el(box, "rows", "div", { class = "pf-rows" })
+end
+
+-- A row: its name and one line of help. Returns where its controls go.
+local function row(parent, key, name, hint, stack)
+	local box = kit.el(parent, key, "div", { class = "pf-row" .. (if stack then " stack" else "") })
+	local label = kit.el(box, "l", "div", { class = "pf-lbl" })
+	kit.el(label, "t", "div", { class = "t", text = name })
+	if hint then
+		kit.el(label, "h", "div", { class = "h", text = hint })
+	end
+	return kit.el(box, "c", "div", { class = "pf-ctl" })
 end
 
 local render
@@ -110,20 +144,41 @@ local function key(ui, ev)
 	render(ui)
 end
 
-local function maker(card)
-	local body = kit.el(card, "maker", "div", { class = "maker" })
-	local left = kit.el(body, "left", "div", { class = "col" })
-	local pics = kit.el(left, "pics", "div", { class = "row" })
+local function maker(doc)
+	local body = kit.el(doc, "maker", "div", { class = "maker" })
+	local left = kit.el(body, "left", "div", { class = "easel" })
+	local bar = kit.el(left, "bar", "div", { class = "bar" })
+	local pics = kit.el(bar, "pics", "div", { class = "seg mode-seg", role = "radiogroup", ["aria-label"] = "Picture" })
 	for _, pic in { { "a", "Picture 1" }, { "b", "Picture 2" } } do
-		button(pics, pic[1], pic[2], function(ui)
-			draft.at = pic[1]
-			render(ui)
-		end, { pressed = draft.at == pic[1] })
+		kit.el(pics, pic[1], "button", {
+			class = if draft.at == pic[1] then "on" else "",
+			role = "radio",
+			["aria-checked"] = tostring(draft.at == pic[1]),
+			text = pic[2],
+			on = {
+				click = function(ui)
+					draft.at = pic[1]
+					render(ui)
+				end,
+			},
+		})
 	end
-	button(pics, "copy", "Copy 1 to 2", function(ui)
+	icon(bar, "copy", "copy", "Copy picture 1 to picture 2", function(ui)
 		remember()
 		draft.pics.b = draft.pics.a
 		draft.at = "b"
+		render(ui)
+	end)
+	icon(bar, "undo", "undo", "Undo", function(ui)
+		local was = table.remove(draft.undo)
+		if was then
+			draft.pics = was
+		end
+		render(ui)
+	end, { disabled = #draft.undo == 0 })
+	icon(bar, "clear", "trash", "Clear this picture", function(ui)
+		remember()
+		draft.pics[draft.at] = EMPTY
 		render(ui)
 	end)
 	kit.el(left, "grid", "div", {
@@ -153,11 +208,11 @@ local function maker(card)
 		},
 	})
 
-	local right = kit.el(body, "right", "div", { class = "col side" })
-	kit.field(right, "name", {
-		class = "field",
+	local right = kit.el(body, "right", "div", { class = "pf-rows" })
+	kit.field(row(right, "name", "Name", nil, true), "name", {
+		class = "pf-in",
 		value = draft.name,
-		placeholder = "Pet's name",
+		placeholder = "What is it called?",
 		["aria-label"] = "Pet's name",
 		maxlength = "24",
 		on = {
@@ -167,11 +222,11 @@ local function maker(card)
 			end,
 		},
 	})
-	local inks = kit.el(right, "inks", "div", { class = "inks", role = "group", ["aria-label"] = "Colours" })
+	local inks = kit.el(row(right, "ink", "Colour", nil, true), "inks", "div", { class = "inks", role = "group", ["aria-label"] = "Colours" })
 	for _, colour in sprite.colours do
 		kit.el(inks, colour[1], "button", {
 			class = "ink",
-			canvas = { { "rect", 2, 2, 20, 20, fill = colour[3], radius = 5 } },
+			canvas = { { "rect", 0, 0, 20, 20, fill = colour[3], radius = 5 } },
 			title = colour[2],
 			["aria-label"] = colour[2],
 			["aria-pressed"] = tostring(draft.ink == colour[1]),
@@ -183,30 +238,18 @@ local function maker(card)
 			},
 		})
 	end
-	local tools = kit.el(right, "tools", "div", { class = "row" })
-	button(tools, "rub", "Rubber", function(ui)
+	icon(inks, "rub", "eraser", "Eraser", function(ui)
 		draft.ink = "."
 		render(ui)
-	end, { pressed = draft.ink == "." })
-	button(tools, "undo", "Undo", function(ui)
-		local was = table.remove(draft.undo)
-		if was then
-			draft.pics = was
-		end
-		render(ui)
-	end, { disabled = #draft.undo == 0 })
-	button(tools, "clear", "Clear", function(ui)
-		remember()
-		draft.pics[draft.at] = EMPTY
-		render(ui)
-	end)
-	local look = kit.el(right, "look", "div", { class = "look" })
+	end, { on = draft.ink == ".", class = "rub" })
+	local look = kit.el(row(right, "look", "Preview", nil, true), "look", "div", { class = "look" })
 	for _, mood in { { "resting", "Ready" }, { "working", "Working" }, { "needs", "Needs you" } } do
 		local one = kit.el(look, mood[1], "div", { class = "mood" })
 		sprite.pet(one, "pet", both(), 3, mood[1])
 		kit.el(one, "t", "span", { text = mood[2] })
 	end
-	local ends = kit.el(right, "ends", "div", { class = "row end" })
+
+	local ends = kit.el(doc, "ends", "div", { class = "ends" })
 	button(ends, "cancel", "Cancel", function(ui)
 		draft = nil
 		render(ui)
@@ -218,94 +261,102 @@ local function maker(card)
 		send(ui, "save", draft.id .. "|PET1|" .. name .. "|" .. pics.a .. "|" .. pics.b)
 		draft = nil
 		render(ui)
-	end, { main = true, disabled = not ready })
+	end, { kind = "accent", disabled = not ready })
 end
 
 -- Choosing
 
-local function chooser(card)
-	local tiles = kit.el(card, "tiles", "div", { class = "tiles", role = "radiogroup", ["aria-label"] = "Pet" })
+local function tile(tiles, key, name, on, click)
+	local box = kit.el(tiles, key, "button", {
+		class = "tile" .. (if on then " on" else ""),
+		title = name,
+		role = "radio",
+		["aria-checked"] = tostring(on),
+		on = { click = click },
+	})
+	local space = kit.el(box, "p", "span", { class = "space" })
+	-- "Mochi the cat" is Mochi here; the row below the tiles says it in full.
+	kit.el(box, "t", "span", { class = "tname", text = string.match(name, "^(.+) the ") or name })
+	return space
+end
+
+local function chooser(doc)
+	local rows = section(doc, "pets", "Pet")
+	local tiles = kit.el(row(rows, "pick", "Your pet", "Sits beside each agent and shows how that agent is doing.", true), "tiles", "div", {
+		class = "tiles", role = "radiogroup", ["aria-label"] = "Pet",
+	})
 	local mine
 	for _, pet in model.pets do
 		local on = pet.id == model.pet
 		if on then
 			mine = pet
 		end
-		local tile = kit.el(tiles, pet.id, "button", {
-			class = "tile",
-			role = "radio",
-			["aria-checked"] = tostring(on),
-			on = { click = function(ui) send(ui, "choose", pet.id) end },
-		})
-		sprite.pet(tile, "pet", pet, 3, if on then "working" else "resting")
-		kit.el(tile, "t", "span", { class = "tname", text = pet.name })
+		local space = tile(tiles, pet.id, pet.name, on, function(ui) send(ui, "choose", pet.id) end)
+		sprite.pet(space, "pet", pet, 3, if on then "working" else "resting")
 	end
-	local none = kit.el(tiles, "none", "button", {
-		class = "tile",
-		role = "radio",
-		["aria-checked"] = tostring(model.pet == ""),
-		on = { click = function(ui) send(ui, "choose", "") end },
-	})
-	kit.el(none, "t", "span", { class = "tname", text = "No pet" })
+	tile(tiles, "none", "No pet", model.pet == "", function(ui) send(ui, "choose", "") end)
 
-	local acts = kit.el(card, "acts", "div", { class = "row" })
-	button(acts, "make", "Make a pet", function(ui)
-		code = nil
-		begin()
-		render(ui)
-	end, { main = true })
-	button(acts, "add", "Add a pet", function(ui)
-		code = if code then nil else ""
-		render(ui)
-	end, { pressed = code ~= nil })
 	if mine then
-		button(acts, "edit", if mine.own then "Edit" else "Copy and edit", function(ui)
-			code = nil
-			begin(mine, if mine.own then mine.id else nil)
-			render(ui)
-		end)
-		button(acts, "share", "Copy pet code", function(ui) send(ui, "share", mine.id) end)
+		local acts = row(rows, "mine", mine.name, if mine.own then "One of your own pets." else "Comes with the panel. Change a copy to make it yours.")
 		if mine.own then
-			button(acts, "delete", "Delete", function(ui)
-				ui.confirm(card.key, {
+			button(acts, "delete", "Delete…", function(ui)
+				ui.confirm(doc.key, {
 					title = "Delete " .. mine.name .. "?",
 					message = "This can't be undone.",
 					confirm = "Delete",
 					destructive = true,
 				})
-			end)
+			end, { kind = "bad" })
 		end
-	end
-	if code then
-		local add = kit.el(card, "adding", "div", { class = "row" })
-		kit.field(add, "code", {
-			class = "field",
-			value = code,
-			placeholder = "Paste a pet code (it starts with PET1)",
-			["aria-label"] = "Pet code",
-			on = { input = function(_, ev) code = ev.value end },
-		})
-		button(add, "go", "Add", function(ui)
-			send(ui, "add", code)
-			code = nil
+		button(acts, "share", "Copy code", function(ui) send(ui, "share", mine.id) end)
+		button(acts, "edit", if mine.own then "Edit" else "Change a copy", function(ui)
+			begin(mine, if mine.own then mine.id else nil)
 			render(ui)
-		end, { main = true })
+		end)
 	end
+	button(row(rows, "make", "Draw a pet", "Two small pictures that it switches between."), "make", "New pet", function(ui)
+		begin()
+		render(ui)
+	end)
+	local add = row(rows, "add", "Add a pet", "Paste the code someone sent you. It starts with PET1.")
+	kit.field(add, "code" .. adds, {
+		class = "pf-in",
+		value = code,
+		placeholder = "Pet code",
+		["aria-label"] = "Pet code",
+		on = {
+			input = function(ui, ev)
+				code = ev.value
+				render(ui)
+			end,
+		},
+	})
+	button(add, "go", "Add", function(ui)
+		send(ui, "add", code)
+		code = ""
+		adds += 1
+		render(ui)
+	end, { disabled = string.match(code, "%S") == nil })
 end
 
 local QUOTA = {
-	no = "See how much of your Claude or Codex limit is left. This installs Agent quota, a free add-on by ohmy-july. It asks before it reads anything.",
+	no = "Shows how much of your Claude or Codex limit is left. Free, by ohmy-july. It asks before it reads anything.",
 	busy = "Installing…",
-	yes = "Agent quota is installed. Open it to choose Claude or Codex.",
+	yes = "Installed. Open it to choose Claude or Codex.",
 }
 
 function render(ui)
 	view.render(ui, "", nil, function(root)
+		kit.el(root, "dim", "div", { class = "dim" })
 		local card = kit.el(root, "card", "div", {
-			class = "card",
+			class = "pf sheet wide on",
 			role = "dialog",
 			tabindex = "-1",
 			["aria-label"] = "Agent panel settings",
+		})
+		icon(card, "close", "x", "Close", function(ui) send(ui, "close") end, { class = "pf-close" })
+		local doc = kit.el(kit.el(card, "scroll", "div", { class = "pf-scroll" }), if draft then "draw" else "pick", "div", {
+			class = "pf-doc",
 			on = {
 				confirm = function(ui, ev)
 					if ev.value == "confirm" then
@@ -314,23 +365,18 @@ function render(ui)
 				end,
 			},
 		})
-		local head = kit.el(card, "head", "header", { class = "row" })
-		kit.el(head, "h", "h2", { text = if draft then "Make a pet" else "Agent panel settings" })
+		local head = kit.el(doc, "head", "header", { class = "pf-head" })
+		kit.el(head, "h", "h1", { class = "pf-title", text = if draft then (if draft.id ~= "" then "Edit pet" else "New pet") else "Agent panel" })
 		if draft then
-			maker(card)
+			maker(doc)
 			return
 		end
-		button(head, "close", "Done", function(ui) send(ui, "close") end)
-		kit.el(card, "ph", "h3", { text = "Pet" })
-		kit.el(card, "pp", "p", { class = "hint", text = "It sits beside each agent and shows how that agent is doing." })
-		chooser(card)
-		kit.el(card, "qh", "h3", { text = "Usage left" })
-		local quota = kit.el(card, "quota", "div", { class = "row" })
-		kit.el(quota, "t", "p", { class = "hint", text = QUOTA[model.quota] })
+		chooser(doc)
+		local acts = row(section(doc, "usage", "Usage left"), "quota", "Agent quota", QUOTA[model.quota])
 		if model.quota == "no" then
-			button(quota, "install", "Install", function(ui) send(ui, "install") end)
+			button(acts, "install", "Install", function(ui) send(ui, "install") end)
 		elseif model.quota == "yes" then
-			button(quota, "open", "Open", function(ui) send(ui, "quota") end)
+			button(acts, "open", "Open", function(ui) send(ui, "quota") end)
 		end
 	end)
 end

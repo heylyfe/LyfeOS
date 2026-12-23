@@ -12,10 +12,14 @@ expect-node ".agents [data-state=idle]"
 expect-node ".agents [data-state=working]"
 wait 1500
 shot working
-click ".agents [data-state=idle] .acts .btn"
+hover ".agents [data-state=idle] .go"
+wait 200
+click ".agents [data-state=idle] .acts .icon-btn"
 wait 600
 shot message
 key Escape
-click ".agents [data-state=working] .acts .btn:last-child"
+hover ".agents [data-state=working] .go"
+wait 200
+click ".agents [data-state=working] .acts .icon-btn:last-child"
 expect-node ".agents [data-state=exited]"
 shot stopped

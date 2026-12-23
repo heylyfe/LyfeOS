@@ -5,27 +5,30 @@ agent, whether it is working, finished, ready or needs you, the last thing it sa
 (when Tern knows it), how many files changed in its folder, and the web pages
 agents have open. A pixel pet beside each agent shows how it is doing.
 
-| Button | Does |
+| Do this | To |
 |---|---|
-| New | Starts an agent, as Tern's own command does |
-| The agent's name | Goes to its terminal or chat |
-| Message | Sends it a message without leaving what you are doing |
-| Stop, Stop all | Stops the current turn (Ctrl+C for agents other than omp) |
-| 2 changed files | Opens Tern's Git view of the agent's folder. Agents that share a folder share the number |
-| Resume, under Earlier | Starts Claude Code or Codex again in its folder with its last chat, in a new tab. Shows their own list to pick from when there were several. × forgets it |
-| Settings | Pets, and the add-on that shows usage left |
-| Watch, Hide | Shows a page an agent is using, or puts it away while the agent carries on |
-| Check for updates | Asks Tern's build service for the newest version. If there is one, starts your default agent to test it with this panel. It never installs anything |
+| Click an agent | Go to its terminal or chat |
+| Point at an agent | Get its icons: changed files, message, stop. Right-click has the same by name |
+| Changed files | Open Tern's Git view of the agent's folder. Agents that share a folder share the number |
+| Message | Send it a message without leaving what you are doing |
+| Stop | Stop the current turn (Ctrl+C for agents other than omp) |
+| + | Start an agent, as Tern's own command does |
+| ⋯ | Open the panel's settings, check for updates, or stop all agents |
+| Click a row under Earlier | Start Claude Code or Codex again in its folder with its last chat, in a new tab. Shows their own list to pick from when there were several. × forgets it |
+| The eye on a web page | Show a page an agent is using, or put it away while the agent carries on |
+
+**Check for updates** asks Tern's build service for the newest version. If there is
+one, it starts your default agent to test it with this panel. It never installs anything.
 
 **Next agent:** Ctrl+Alt+Shift+Z goes to the agent that needs you, then to one that
 finished while you looked elsewhere (green dot).
 
-**Pets:** ten to choose from in Settings, or none. *Make a pet* draws one: 16 by 16
-pixels, two pictures that it switches between. *Copy pet code* gives a text to send
-to someone, who presses *Add a pet* and pastes it. A code holds only a name and
+**Pets:** ten to choose from in the panel's settings, or none. *New pet* draws one: 16 by
+16 pixels, two pictures that it switches between. *Copy code* gives a text to send
+to someone, who pastes it under *Add a pet*. A code holds only a name and
 colours, and anything else is refused.
 
-**Usage left:** Settings can install
+**Usage left:** the panel's settings can install
 [Agent quota](https://github.com/ohmy-july/tern-agent-quota). It reads nothing
 until you press Connect there. Then it asks the `claude` or `codex` command every
 few minutes. It is someone else's code: this installs the one version we read.
@@ -58,7 +61,7 @@ Not run on Windows yet. Needs Git.
    ```
 
 Check: ask the agent to open example.com. The page is listed in the panel and
-nothing appears on screen until you press Watch. Old Windows PowerShell (5.1)
+nothing appears on screen until you press its eye. Old Windows PowerShell (5.1)
 drops the quotes in step 4's command; use PowerShell 7 if it reports bad JSON.
 
 Undo: `tern plugin remove lyfeos-agents`.
@@ -85,7 +88,7 @@ as it is.
 
 1. In Tern, turn off Settings > General > **Update automatically**. Otherwise
    Tern installs updates before they are tested.
-2. Press **Check for updates** in the panel. The agent uses your plan or credits.
+2. Choose **Check for updates** in the panel's ⋯ menu. The agent uses your plan or credits.
 3. If the agent says it is safe, use Tern's own **Check for updates** command to
    install it. If something breaks later, Tern can go back one version.
 
@@ -98,8 +101,8 @@ panel loads and takes a click, and that a pet can be chosen, drawn, saved and de
 
 2026-12-22, official Tern 1.0.2 (2d7f515) on Linux, signature and SHA-256
 verified: the test above, plus a real window where a stand-in agent opened a
-hidden page, read it, filled in a form and pressed its button, with Watch, Hide
-and Stop.
+hidden page, read it, filled in a form and pressed its button, with showing it,
+hiding it and Stop.
 The update button was tried for: up to date, a newer version (pretend answer, the
 stand-in agent got the request), a bad answer, and no `tern` command. Also in a real window with a stand-in `claude`: the changed files and their button,
 the finished dot, Ctrl+Alt+Shift+Z, Resume after closing the window and after
@@ -118,3 +121,10 @@ No real Claude Code or Codex session, and nothing on Windows. Resume uses `claud
 | [Agent quota](https://github.com/ohmy-july/tern-agent-quota) | 0.12.2, commit 3109ebdee1b6c6e37aa3a249ff9907b58430306c | 0BSD (no conditions) | Optional, downloaded from GitHub when the user presses Install. Not copied here. |
 
 The pets are our own drawings.
+
+## Look
+
+The panel and its settings use Tern's own style names (`nav-row`, `pf-row`, `btn`
+and others), so they follow its themes. Tern does not promise to keep those names.
+If an update changes them, the panel still works but looks plain: compare the
+pictures that `tern plugin test` saves after each update.
