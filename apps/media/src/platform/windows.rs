@@ -1276,7 +1276,6 @@ impl Host {
         }
     }
 
-    /// Off, 30 minutes, 60 minutes, and off again.
     /// Shows the words of the last line and saves the chosen one.
     fn save_word(&mut self) {
         let Some(line) = self.session.last_subtitle_text().map(cards::Line::new) else {
@@ -1352,6 +1351,7 @@ impl Host {
         }
     }
 
+    /// Off, 30 minutes, 60 minutes, and off again.
     fn next_sleep(&mut self) {
         let minutes = match self.sleep_minutes() {
             None => 30,

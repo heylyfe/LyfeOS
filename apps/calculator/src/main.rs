@@ -79,8 +79,10 @@ fn print_help() {
 #[cfg(windows)]
 fn launch(page: bool) -> Result<(), String> {
     if page {
-        page::open(true)?;
-        return design_tokens::ui::win32::message_loop();
+        return match page::open(true)? {
+            true => design_tokens::ui::win32::message_loop(),
+            false => Ok(()),
+        };
     }
     windows::run()
 }

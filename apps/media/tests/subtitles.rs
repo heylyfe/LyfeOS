@@ -145,8 +145,10 @@ fn lyrics_repeat_shift_and_end() {
     assert_eq!(at(11_500), Some("Chorus"));
     assert_eq!(at(19_500), Some("a < b"));
     assert_eq!(at(29_500), None);
-    let old = parse_lyrics(b"[00:01.00]\xe9t\xe9").unwrap();
-    assert_eq!(old.cues()[0].text, "été");
+    let old = parse_lyrics(b"[00:01.00]l\x92\xe9t\xe9").unwrap();
+    assert_eq!(old.cues()[0].text, "l’été");
+    let utf16 = parse_lyrics(b"\xff\xfe[\x000\x001\x00:\x000\x001\x00]\x00a\x00").unwrap();
+    assert_eq!(utf16.cues()[0].text, "a");
     assert!(parse_lyrics(b"[ar:Someone]\nno times").is_err());
 }
 

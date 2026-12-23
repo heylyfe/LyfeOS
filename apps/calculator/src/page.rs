@@ -16,6 +16,7 @@ use windows_sys::Win32::UI::HiDpi as hidpi;
 use windows_sys::Win32::UI::Shell as shell;
 use windows_sys::Win32::UI::WindowsAndMessaging as ui;
 
+const CLASS_NAME: &str = "LyfeOS.Calculator.Page";
 const IDC_PAGE: i32 = 100;
 const SAVE: usize = 1;
 const GWLP_USERDATA: i32 = -21;
@@ -54,18 +55,20 @@ impl Drop for State {
 }
 
 /// Opens the page, or brings it forward. `alone`: closing it ends the app.
-pub fn open(alone: bool) -> Result<(), String> {
-    let old = OPEN.get();
+/// `false` when another Calculator has it open: two would save over each other.
+pub fn open(alone: bool) -> Result<bool, String> {
+    let class = win32::wide(CLASS_NAME);
+    let old = unsafe { ui::FindWindowW(class.as_ptr(), null()) };
     if !old.is_null() {
         unsafe {
             ui::ShowWindow(old, ui::SW_RESTORE);
             ui::SetForegroundWindow(old);
         }
-        return Ok(());
+        return Ok(old == OPEN.get());
     }
     thread_local! {
         static CLASS: Result<AppClass, String> = AppClass::register(
-            "LyfeOS.Calculator.Page",
+            CLASS_NAME,
             IconKind::Calculator,
             Some(window_proc),
         );
@@ -84,7 +87,7 @@ pub fn open(alone: bool) -> Result<(), String> {
             win32::focus(state.page);
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 fn font(dpi: u32, size: i32) -> gdi::HFONT {

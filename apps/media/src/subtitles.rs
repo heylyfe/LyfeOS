@@ -140,10 +140,7 @@ pub fn parse_lyrics(bytes: &[u8]) -> Result<SubtitleTrack> {
     if bytes.len() as u64 > MAX_SUBTITLE_BYTES {
         return Err(MediaError::new("lyrics file exceeds 4 MiB"));
     }
-    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
-    // Older files use the Western Windows letters instead of UTF-8.
-    let text = String::from_utf8(bytes.to_vec())
-        .unwrap_or_else(|_| bytes.iter().map(|byte| char::from(*byte)).collect());
+    let text = decode_text(bytes);
     let mut offset = 0_i64;
     let mut lines: Vec<(Duration, String)> = Vec::new();
     for line in text.lines() {
