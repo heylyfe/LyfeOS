@@ -1,5 +1,8 @@
 use settings::{SettingRule, SettingValue};
-use settings_app::{describe, next_value, open_store, parse, schemas, search, show, Found, PAGES};
+use settings_app::{
+    describe, model_name, model_names, next_model, next_value, open_store, parse, pick_model,
+    schemas, search, show, Found, Store, PAGES,
+};
 use std::collections::HashSet;
 
 fn first(query: &str) -> String {
@@ -109,4 +112,40 @@ fn a_pasted_pet_code_joins_the_choices() {
     assert_eq!(chosen(&mut store), "none");
     settings_app::next_pet(&mut store).unwrap();
     assert_eq!(chosen(&mut store), "Miso the sunset cat");
+}
+
+#[test]
+fn a_model_is_picked_by_name_for_the_chosen_engine() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = &mut open_store(&folder.path().join("config.json")).unwrap();
+    let key = "echo.model";
+    let saved = |store: &mut Store| store.get(key).unwrap().as_str().unwrap().to_owned();
+    // A local model's name is typed.
+    assert!(model_names(store, key).is_empty() && model_name(store, key).is_none());
+    pick_model(store, key, "LFM 3 1.7B").unwrap();
+    assert_eq!(saved(store), "LFM 3 1.7B");
+
+    let engine = |store: &mut Store, name: &str| {
+        store
+            .set("echo.engine", name.into(), Default::default())
+            .unwrap();
+    };
+    engine(store, "claude api");
+    pick_model(store, key, "sonnet").unwrap();
+    assert_eq!(saved(store), "claude-sonnet-5-6");
+    assert_eq!(model_name(store, key).unwrap(), "Sonnet");
+    // A model of another service gives way to this one's default.
+    engine(store, "openai api");
+    assert_eq!(model_names(store, key), ["Luna", "Terra", "Sol", "Astra"]);
+    assert_eq!(model_name(store, key).unwrap(), "Terra");
+    for name in ["Sol", "Astra", "Luna", "Terra"] {
+        next_model(store, key).unwrap();
+        assert_eq!(model_name(store, key).unwrap(), name);
+    }
+    engine(store, "codex");
+    pick_model(store, key, "").unwrap();
+    assert_eq!(model_name(store, key).unwrap(), "Codex's own choice");
+    next_model(store, key).unwrap();
+    assert_eq!(saved(store), "gpt-6-luna");
+    assert!(model_names(store, "echo.big_model").is_empty());
 }

@@ -235,6 +235,18 @@ fn settings_pick_the_engine_and_models_and_only_loopback_is_allowed() {
     assert!(!config.cloud_sees_screen);
     set(ECHO_CLOUD_SEES_SCREEN, true.into());
     assert!(load().unwrap().cloud_sees_screen);
+    // Moving to another service keeps the model of that name, or its default.
+    for (engine, saved, used) in [
+        ("claude code", "claude-sonnet-5-6", "sonnet"),
+        ("codex", "gpt-6-luna", "gpt-6-luna"),
+        ("codex", "sonnet", ""),
+        ("llama.cpp", "gpt-6.3-astra", ""),
+        ("claude code", "claude-new-9", "claude-new-9"),
+    ] {
+        set(ECHO_BIG_ENGINE, engine.into());
+        set(ECHO_BIG_MODEL, saved.into());
+        assert_eq!(load().unwrap().big.unwrap().model, used, "{engine} {saved}");
+    }
     set(ECHO_BIG_ENGINE, "claude api".into());
     assert!(load().unwrap_err().contains("ECHO_CLAUDE_KEY"));
     set(ECHO_BIG_ENGINE, "off".into());

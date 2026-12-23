@@ -81,7 +81,7 @@ const NAMES: &[(&str, &str, &str, Unit)] = &[
     (
         "echo.big_model",
         "Echo: name of the bigger model",
-        "agent ai model llm loyal",
+        "agent ai model llm loyal haiku sonnet opus fable luna terra sol astra mistral",
         Unit::None,
     ),
     (
@@ -117,7 +117,7 @@ const NAMES: &[(&str, &str, &str, Unit)] = &[
     (
         "echo.model",
         "Echo: name of the quick model",
-        "agent ai model llm lfm",
+        "agent ai model llm lfm haiku sonnet opus fable luna terra sol astra mistral",
         Unit::None,
     ),
     (

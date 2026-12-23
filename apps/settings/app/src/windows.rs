@@ -2,12 +2,12 @@ use design_tokens::pets;
 use design_tokens::ui::win32::panel::{self, End, Event, Field, Item, Mark, Panel, Spec, View};
 use design_tokens::ui::win32::IconKind;
 use settings::{
-    ApplyReport, PerUserConfigBackend, SettingRule, SettingSchema, SettingValue,
-    JARVIS_PILL_COMPANION, JARVIS_PILL_MY_PETS,
+    find_cloud_model, ApplyReport, PerUserConfigBackend, SettingRule, SettingSchema, SettingValue,
+    ECHO_BIG_MODEL, ECHO_MODEL, JARVIS_PILL_COMPANION, JARVIS_PILL_MY_PETS,
 };
 use settings_app::{
-    adopt, describe, next_pet, next_value, open_store, parse, pet_name, schemas, search, show,
-    Found, Page, Store,
+    adopt, describe, model_name, model_names, next_model, next_pet, next_value, open_store, parse,
+    pet_name, pick_model, schemas, search, show, Found, Page, Store,
 };
 use std::path::PathBuf;
 
@@ -134,7 +134,9 @@ impl Window {
             for found in search(&view.field(SEARCH), &self.schemas) {
                 match found {
                     Found::Setting(schema) => {
+                        let model = model_name(&mut store, schema.key());
                         let value = match store.get(schema.key()) {
+                            Ok(_) if model.is_some() => End::Text(model.unwrap_or_default()),
                             Ok(SettingValue::Bool(on)) => End::Switch(on),
                             Ok(value) => End::Text(short(schema.key(), &value)),
                             Err(_) => End::Text("unreadable, use default".into()),
@@ -212,20 +214,32 @@ impl Window {
         view.enable(MAIN, matches!(row, Some(Row::Setting(_) | Row::Page(_))));
         view.say("");
         if let Some(Row::Setting(schema)) = row {
-            let value = open_store(&self.config)
-                .and_then(|mut store| store.get(schema.key()).map_err(|e| e.to_string()));
+            let mut models = Vec::new();
+            let mut model = None;
+            let value = open_store(&self.config).and_then(|mut store| {
+                models = model_names(&mut store, schema.key());
+                model = model_name(&mut store, schema.key());
+                store.get(schema.key()).map_err(|e| e.to_string())
+            });
             match value {
                 // Left empty to paste into: the row already names the pet.
                 Ok(_) if schema.key() == JARVIS_PILL_COMPANION => {}
-                Ok(value) => view.set_field(VALUE, &show(schema.key(), &value)),
+                Ok(value) => {
+                    let shown = model.unwrap_or_else(|| show(schema.key(), &value));
+                    view.set_field(VALUE, &shown)
+                }
                 Err(error) => return view.say(&error),
             }
             match schema.rule() {
+                _ if !models.is_empty() => view.say(&format!(
+                    "{}. Double-click for the next, or type another model's name.",
+                    models.join(", ")
+                )),
                 SettingRule::String { .. } if schema.key() == JARVIS_PILL_COMPANION => {
                     view.say("Double-click it for the next one, or paste a pet code below.")
                 }
                 SettingRule::Choice { options } => view.say(&format!(
-                    "One of: {}. Double-click for the next.",
+                    "Double-click for the next. One of: {}.",
                     options.join(", ")
                 )),
                 SettingRule::StringList { .. } if schema.key() == JARVIS_PILL_MY_PETS => {
@@ -243,6 +257,10 @@ impl Window {
             Some(Row::Setting(schema)) if schema.key() == JARVIS_PILL_COMPANION => {
                 let typed = view.field(VALUE);
                 self.change(view, |store| adopt(store, &typed));
+            }
+            Some(Row::Setting(schema)) if is_model(schema.key()) => {
+                let typed = view.field(VALUE);
+                self.change(view, |store| pick_model(store, schema.key(), &typed));
             }
             Some(Row::Setting(schema)) => match parse(&schema, &view.field(VALUE)) {
                 Ok(value) => self.change(view, |store| {
@@ -262,6 +280,9 @@ impl Window {
             Some(Row::Setting(schema)) if schema.key() == JARVIS_PILL_COMPANION => {
                 self.change(view, next_pet)
             }
+            Some(Row::Setting(schema)) if self.has_models(schema.key()) => {
+                self.change(view, |store| next_model(store, schema.key()))
+            }
             Some(Row::Setting(schema)) => {
                 let next = open_store(&self.config)
                     .ok()
@@ -276,6 +297,12 @@ impl Window {
             }
             None => {}
         }
+    }
+
+    fn has_models(&self, key: &str) -> bool {
+        is_model(key)
+            && open_store(&self.config)
+                .is_ok_and(|mut store| !model_names(&mut store, key).is_empty())
     }
 
     fn undo(&mut self, view: &View) {
@@ -312,6 +339,10 @@ impl Window {
     }
 }
 
+fn is_model(key: &str) -> bool {
+    matches!(key, ECHO_MODEL | ECHO_BIG_MODEL)
+}
+
 /// A row for a setting. `Clipboard: shortcut` is Shortcut, in Clipboard.
 fn item(name: &str, detail: &str, end: End) -> Item {
     let (section, title) = name.split_once(": ").unwrap_or(("LyfeOS", name));
@@ -339,6 +370,9 @@ fn short(key: &str, value: &SettingValue) -> String {
     }
     let text = match value {
         SettingValue::String(id) if key == JARVIS_PILL_COMPANION => pet_name(id),
+        SettingValue::String(id) if is_model(key) => {
+            find_cloud_model(id).map_or_else(|| id.clone(), |model| model.name.into())
+        }
         _ => show(key, value),
     };
     match text.char_indices().nth(32) {

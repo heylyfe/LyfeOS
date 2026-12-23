@@ -75,7 +75,18 @@ Set both engines to llama.cpp and give each model's name as the server lists it.
 
 ## Use Claude, Codex or an API key instead
 
-Local stays the default. Each slot can also use one of these, so "quick model local, bigger model Claude" works too. Pick it as the program in Settings and leave the model's name empty for the default.
+Local stays the default. Each slot can also use one of these, so "quick model local, bigger model Claude" works too. Pick it as the program in Settings. Then double-click "Name of the ... model" for the next one, or type a name:
+
+| Program | Models to pick (**bold** is the default) |
+|---|---|
+| claude code, claude api | **Haiku**, Sonnet, Opus, Fable |
+| openai api | Luna, **Terra**, Sol, Astra |
+| codex | **Codex's own choice**, Luna, Terra, Sol, Astra |
+| mistral api | **Mistral Small**, Mistral Large |
+
+- Any other exact model id can be typed too. The list is in `apps/settings/src/cloud_models.rs`, one line per model.
+- Which models work depends on your plan. On a Claude plan, Fable may bill extra usage.
+- After switching program, a model with the same name is kept (Sonnet stays Sonnet), anything else becomes the default.
 
 | Choice | Pays with | Set up once | Default model |
 |---|---|---|---|

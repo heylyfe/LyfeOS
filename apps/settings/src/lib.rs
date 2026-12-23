@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod backend;
+mod cloud_models;
 mod config_backend;
 mod history;
 mod persistence;
@@ -13,6 +14,9 @@ mod value;
 mod what_changed;
 
 pub use backend::{BackendError, BackendKind, Consent, SettingsBackend};
+pub use cloud_models::{
+    cloud_models, default_cloud_model, find_cloud_model, model_for_engine, CloudModel,
+};
 pub use config_backend::{PerUserConfigBackend, CONFIG_FILE_VERSION};
 pub use history::{ApplyReport, ChangeKind, ChangeRecord, PersistenceStatus};
 pub use persistence::{

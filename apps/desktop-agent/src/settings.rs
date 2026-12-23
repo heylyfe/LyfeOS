@@ -1,7 +1,8 @@
 use settings::{
-    PerUserConfigBackend, SettingValue, SettingsBackend, ECHO_BIG_ENGINE, ECHO_BIG_MODEL,
-    ECHO_BIG_URL, ECHO_CLOUD_SEES_SCREEN, ECHO_DRIVE_ENABLED, ECHO_ENGINE, ECHO_ENGINE_FROM_FILE,
-    ECHO_ENGINE_URL, ECHO_MODEL, ECHO_SHOW_PILL, ECHO_VOICE_DRIVE, ECHO_WORDS,
+    model_for_engine, PerUserConfigBackend, SettingValue, SettingsBackend, ECHO_BIG_ENGINE,
+    ECHO_BIG_MODEL, ECHO_BIG_URL, ECHO_CLOUD_SEES_SCREEN, ECHO_DRIVE_ENABLED, ECHO_ENGINE,
+    ECHO_ENGINE_FROM_FILE, ECHO_ENGINE_URL, ECHO_MODEL, ECHO_SHOW_PILL, ECHO_VOICE_DRIVE,
+    ECHO_WORDS,
 };
 use std::path::Path;
 
@@ -55,13 +56,15 @@ impl ModelSettings {
         };
         let picked =
             |engine: String| Some(engine).filter(|e| !e.is_empty() && e != ECHO_ENGINE_FROM_FILE);
+        let engine = text(ECHO_ENGINE)?;
+        let big_engine = text(ECHO_BIG_ENGINE)?;
         Ok(Self {
-            engine: picked(text(ECHO_ENGINE)?),
             url: text(ECHO_ENGINE_URL)?,
-            model: text(ECHO_MODEL)?,
-            big_engine: picked(text(ECHO_BIG_ENGINE)?),
+            model: model_for_engine(&engine, &text(ECHO_MODEL)?),
             big_url: text(ECHO_BIG_URL)?,
-            big_model: text(ECHO_BIG_MODEL)?,
+            big_model: model_for_engine(&big_engine, &text(ECHO_BIG_MODEL)?),
+            engine: picked(engine),
+            big_engine: picked(big_engine),
             words,
             cloud_sees_screen,
         })

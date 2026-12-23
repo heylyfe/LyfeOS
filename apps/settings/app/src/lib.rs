@@ -1,10 +1,12 @@
 //! What the Settings window shows: names, search, and values as text.
 
 mod companion;
+mod models;
 mod names;
 mod pages;
 
 pub use companion::{adopt, next_pet, pet_name};
+pub use models::{model_name, model_names, next_model, pick_model};
 pub use names::{describe, Named, Unit};
 pub use pages::{Page, PAGES};
 

@@ -86,10 +86,10 @@ impl Engine {
             Self::LlamaCpp => Some(crate::planner::DEFAULT_LLAMA_MODEL),
             Self::Unsloth => Some("default"),
             // Quick and cheap: Echo asks again after every few commands.
-            Self::ClaudeCode => Some("haiku"),
-            Self::ClaudeApi => Some("claude-haiku-5-5"),
-            Self::OpenAiApi => Some("gpt-6.1-terra"),
-            Self::MistralApi => Some(crate::planner::DEFAULT_MISTRAL_MODEL),
+            Self::ClaudeCode => settings::default_cloud_model("claude code").map(|m| m.id),
+            Self::ClaudeApi => settings::default_cloud_model("claude api").map(|m| m.id),
+            Self::OpenAiApi => settings::default_cloud_model("openai api").map(|m| m.id),
+            Self::MistralApi => settings::default_cloud_model("mistral api").map(|m| m.id),
             _ => None,
         }
     }
