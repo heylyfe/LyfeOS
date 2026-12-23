@@ -3,7 +3,7 @@
 use super::covers::{Picture, Size};
 use super::wall::{rect, Spot, MARGIN};
 use super::{Row, State, ADD, BACK, FAST, FAVOURITE, FILTER, PLAY, QUIET, TOP};
-use design_tokens::ui::win32::canvas::{button_face, palette, Canvas, Look, CENTER, LEFT};
+use design_tokens::ui::win32::canvas::{blend, button_face, palette, Canvas, Look, CENTER, LEFT};
 use design_tokens::ui::win32::smooth::{inset, mix};
 use design_tokens::ui::win32::{self};
 use design_tokens::ui::Metrics;
@@ -82,52 +82,6 @@ fn moved(area: RECT, down: i32) -> RECT {
         bottom: area.bottom + down,
         ..area
     }
-}
-
-/// A picture with round corners that lets what is behind it show there.
-fn round_picture(paint: &mut Canvas, area: RECT, picture: &Picture, radius: i32) {
-    let all = paint.all;
-    let wide = all.right;
-    let corners = [
-        (area.left, area.top),
-        (area.right - radius, area.top),
-        (area.left, area.bottom - radius),
-        (area.right - radius, area.bottom - radius),
-    ]
-    .map(|(left, top)| rect(left, top, radius, radius));
-    let places = move |corner: RECT| {
-        (corner.top.max(0)..corner.bottom.min(all.bottom))
-            .flat_map(move |y| (corner.left.max(0)..corner.right.min(wide)).map(move |x| (x, y)))
-    };
-    let pixels = paint.pixels();
-    let behind: Vec<u32> = corners
-        .iter()
-        .flat_map(|corner| places(*corner))
-        .map(|(x, y)| pixels[(y * wide + x) as usize])
-        .collect();
-    paint.picture(area, &picture.pixels, picture.width, picture.height);
-    let pixels = paint.pixels();
-    let round = radius as f32;
-    let spots = corners.iter().flat_map(|corner| places(*corner));
-    for ((x, y), behind) in spots.zip(behind) {
-        let (a, b) = (x as f32 + 0.5, y as f32 + 0.5);
-        let near = |at: f32, from: i32, to: i32| {
-            (from as f32 + round - at)
-                .max(at - to as f32 + round)
-                .max(0.0)
-        };
-        let far = near(a, area.left, area.right).hypot(near(b, area.top, area.bottom));
-        let cover = (far - round + 0.5).clamp(0.0, 1.0);
-        let pixel = &mut pixels[(y * wide + x) as usize];
-        *pixel = blend(*pixel, behind, (cover * 256.0) as u32);
-    }
-}
-
-/// `b` when `part` is 256.
-fn blend(a: u32, b: u32, part: u32) -> u32 {
-    let rest = 256 - part;
-    let two = |mask: u32| (((a & mask) * rest + (b & mask) * part) >> 8) & mask;
-    two(0x00FF_00FF) | two(0x0000_FF00)
 }
 
 fn play_sign(paint: &mut Canvas, center: (f32, f32), size: f32, color: Rgb) {
@@ -215,7 +169,12 @@ impl State {
             self.ring(paint, area, radius);
         }
         match self.pictures.get(&(Size::Small, game.key.clone())) {
-            Some(picture) => round_picture(paint, area, picture, radius),
+            Some(picture) => paint.round_picture(
+                area,
+                &picture.pixels,
+                (picture.width, picture.height),
+                radius,
+            ),
             None => paint.round(area, radius, theme.surface_raised),
         }
         if theme.name == "high-contrast" {
@@ -326,7 +285,7 @@ impl State {
         if picture.right - picture.left > self.px(40) {
             match self.pictures.get(&(Size::Wide, game.key.clone())) {
                 Some(wide) => {
-                    round_picture(paint, picture, wide, radius);
+                    paint.round_picture(picture, &wide.pixels, (wide.width, wide.height), radius);
                     // Its left side is straight: it meets the panel there.
                     let strip = RECT {
                         right: picture.left + radius,
@@ -442,7 +401,12 @@ impl State {
             let area = moved(self.page_cover(), down);
             let radius = self.px(COVER_RADIUS);
             match self.cover_of(&game.key) {
-                Some(picture) => round_picture(paint, area, picture, radius),
+                Some(picture) => paint.round_picture(
+                    area,
+                    &picture.pixels,
+                    (picture.width, picture.height),
+                    radius,
+                ),
                 None => paint.round(area, radius, theme.surface_raised),
             }
         }
@@ -673,7 +637,12 @@ impl State {
         if let (Some(from), Some((_, game))) = (flight.cover, self.open_game()) {
             if let Some(picture) = self.cover_of(&game.key) {
                 let place = between(from, self.page_cover(), way);
-                round_picture(&mut paint, place, picture, self.px(COVER_RADIUS));
+                paint.round_picture(
+                    place,
+                    &picture.pixels,
+                    (picture.width, picture.height),
+                    self.px(COVER_RADIUS),
+                );
             }
         }
         Some(paint)

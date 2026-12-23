@@ -2,9 +2,28 @@
 
 Rust core slices for the Packages app, following the draft specification in `heylyfe/LyfeOS` PR #21 and the performance evidence in [the research document](../../docs/packages/RESEARCH.md). The core crate is standalone under `apps/packages` and uses only the Rust standard library. Its licence is MIT OR Apache-2.0; licence texts are included beside this README.
 
-## The window: a my PC file
+## The window: an app store
 
-`apps/packages/app` builds `packages.exe`. It needs WinGet (App Installer) and does three things:
+`apps/packages/app` builds `packages.exe`, a store for free apps. It shows two catalogues that other people keep up to date, so it grows by itself:
+
+- **WinGet's list**, about 17,500 apps, read as the one file WinGet itself uses (`src/store/index.rs`). Fetched again when it is a day old; the last copy works offline. An app's page comes from its WinGet manifest.
+- **GitHub**, by search or by a pasted link. A project's page lists only the files of its newest release that are for Windows, the best one for most PCs first.
+
+Icons and screenshots come from the addresses in UniGetUI's public list; an app without one gets its letter. Discover has one pick a day, then shelves; the picks are ours, in `src/store/shelves.rs`.
+
+What it does to the PC:
+
+- **Get** and **Uninstall** (which asks first) run `winget` for that one app in WinGet's own window. Licence questions stay there and nothing is accepted ahead. Afterwards the list of installed apps is read again, so a check mark means the app is really there.
+- **Download** saves a GitHub file in Downloads and never starts it. It is checked against GitHub's SHA-256 when GitHub gives one, and marked as coming from the internet, so SmartScreen and Defender treat it like a browser's download.
+- Only `https` addresses are used. There is no account, key or telemetry; the servers see the PC's address and `Packages/0.1`. Kept files are in `%LOCALAPPDATA%\LyfeOS\Packages`; pictures unused for 60 days go.
+
+Not there yet: updating installed apps, Microsoft Store apps, and the SPEC's extra question before downloads over 500 MB. GitHub answers 60 questions an hour for one address without an account.
+
+Tried in Wine with the real lists and pictures, a stand-in for WinGet, and a stand-in for GitHub's releases. Never on Windows: see the [owner test](../../docs/packages/OWNER-TEST.md). Packages are listed in [app/SBOM.md](app/SBOM.md).
+
+## The My PC window
+
+The **My PC** button (or `packages.exe my-pc`) needs WinGet (App Installer) and does three things:
 
 1. **Save this PC** writes one `.json` file with the apps WinGet can reinstall, plus the names of the apps it found but cannot match. Those need reinstalling by hand.
 2. **Open a saved file** (or drop it on the window) shows, for each app in it, whether it is missing, needs reinstalling by hand, or is already on this PC.
@@ -12,7 +31,7 @@ Rust core slices for the Packages app, following the draft specification in `hey
 
 The file is a normal WinGet export (`winget import` reads it too) with one extra key, `LyfeOS.ReinstallByHand`. Versions are not saved, so a fresh PC gets the newest ones. Only names, versions, channel and scope are handed to WinGet: installer arguments in a file are ignored. If the Store's terms were never accepted in WinGet, Store apps are listed as by hand.
 
-The app crate uses `serde_json` (MIT OR Apache-2.0); the core below stays on the standard library. Tried in Wine with a stand-in for WinGet, never with the real one and never on Windows.
+The core below stays on the standard library. Tried in Wine with a stand-in for WinGet, never with the real one and never on Windows.
 
 ## Safety boundary
 
