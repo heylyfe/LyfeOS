@@ -1,4 +1,5 @@
 pub mod contract;
+pub mod games;
 #[cfg(feature = "network-adapter")]
 mod network;
 pub mod policy;
@@ -18,6 +19,7 @@ pub use network::{
     NetworkHealthAdapter, NetworkHealthSignalV1, NetworkHealthState, NetworkSignalSource,
     NETWORK_ADAPTER_CONTRACT_VERSION,
 };
+pub use games::{is_game_path, GAME_FOLDERS};
 pub use policy::{
     Budgets, LoadConditions, PolicyConfig, PolicyEngine, PolicyError, PolicyOutput, StateBudget,
     StateTransition, TransitionReason,
