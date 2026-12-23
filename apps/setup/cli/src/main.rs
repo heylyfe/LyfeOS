@@ -228,6 +228,12 @@ impl<H: Host, R: Releases> App<'_, H, R> {
             self.ui.say("Everything is up to date with this pack.");
             return Ok(true);
         }
+        #[cfg(windows)]
+        if session_core::game_runs() {
+            self.ui
+                .say("Updates wait while a game runs or Game mode is on. Nothing was changed.");
+            return Ok(quiet);
+        }
         let question = format!(
             "Update {} app(s)? Data and settings stay; the old version is kept to go back to.",
             todo.len()
@@ -238,8 +244,18 @@ impl<H: Host, R: Releases> App<'_, H, R> {
         }
         let mut ok = true;
         for r in todo {
+            #[cfg(windows)]
+            if session_core::game_runs() {
+                self.ui
+                    .say("  A game started, so the rest wait. Run this again after it.");
+                break;
+            }
             match self.setup.update_app(&r.id, &media) {
-                Ok(v) => self.ui.say(format!("  {} is now {v}.", r.name)),
+                Ok(v) => {
+                    self.ui.say(format!("  {} is now {v}.", r.name));
+                    #[cfg(windows)]
+                    self.change_over(r);
+                }
                 Err(e) => {
                     ok = false;
                     self.ui.say(format!(
@@ -250,6 +266,28 @@ impl<H: Host, R: Releases> App<'_, H, R> {
             }
         }
         Ok(ok)
+    }
+
+    /// An open app still runs its old version.
+    #[cfg(windows)]
+    fn change_over(&mut self, app: &UpdateRow) {
+        use setup::ChangeOver;
+        let root = self.setup.paths.app_root(&app.id);
+        if setup::Running::find(&root).is_none() {
+            return;
+        }
+        let name = &app.name;
+        let question = format!("  {name} is open. Close it and open it again?");
+        let change = if self.ui.confirm(&question, true) {
+            setup::change_over(&root)
+        } else {
+            ChangeOver::StillOpen
+        };
+        self.ui.say(match change {
+            ChangeOver::NotOpen | ChangeOver::OpenAgain => format!("  {name} is open again."),
+            ChangeOver::StillOpen => format!("  Close {name} to change to the new version."),
+            ChangeOver::Closed => format!("  {name} closed. Please open it yourself."),
+        });
     }
 
     fn components(&self) -> Result<Vec<String>, SetupError> {

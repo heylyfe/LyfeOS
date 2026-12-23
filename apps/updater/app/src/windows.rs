@@ -1,8 +1,11 @@
-use crate::{headline, is_pack, newest_pack, note, sort, versions};
+use crate::{headline, is_pack, names, newest_pack, note, sort, summary, versions, Done};
 use design_tokens::ui::win32::panel::{self, End, Event, Item, Mark, Panel, Spec, View};
 use design_tokens::ui::win32::IconKind;
-use setup::{lock, Paths, Setup, SetupError, SystemHost, UpdateRow, UpdaterReleases};
-use std::path::PathBuf;
+use setup::{
+    change_over, lock, ChangeOver, Paths, Running, Setup, SetupError, SystemHost, UpdateRow,
+    UpdaterReleases,
+};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
@@ -27,8 +30,8 @@ const BUILD_FOLDER: &str = "D:\\LyfeOS\\build";
 
 enum Job {
     Check,
-    /// Id and name of each app.
-    Update(Vec<(String, String)>),
+    /// Id and name of each app, and whether open ones close and open again.
+    Update(Vec<(String, String)>, bool),
     GoBack(String, String),
 }
 
@@ -89,36 +92,60 @@ fn try_work(
     out: &mut Outcome,
 ) -> Result<(), String> {
     let _lock = lock()?;
-    let paths = Paths::for_current_user().ok_or("Windows did not say where apps go.")?;
+    let paths = paths()?;
+    let root = paths.root.clone();
+    let open_again = |name: &str| step(format!("Closing {name} and opening it again"));
     let setup = Setup::new(SystemHost, UpdaterReleases::built_in()?, paths);
     match job {
         Job::Check => {}
-        Job::Update(apps) => {
+        Job::Update(apps, reopen) => {
             let pack = pack.as_deref().ok_or("Choose a pack first.")?;
-            let mut done = 0;
+            let mut done = Done::default();
             for (index, (id, name)) in apps.iter().enumerate() {
                 if stop.load(Ordering::SeqCst) {
                     break;
                 }
+                if session_core::game_runs() {
+                    done.waiting = apps.len() - index;
+                    break;
+                }
                 step(format!("Updating {name}, {} of {}", index + 1, apps.len()));
-                match setup.update_app(id, pack) {
-                    Ok(_) => done += 1,
-                    Err(error) => out.failed.push((id.clone(), error.to_string())),
+                if let Err(error) = setup.update_app(id, pack) {
+                    out.failed.push((id.clone(), error.to_string()));
+                    continue;
+                }
+                done.updated += 1;
+                // The new version is in place already, so whatever happens to
+                // this window now, the app opens.
+                match change(&root, id, reopen, || open_again(name)) {
+                    ChangeOver::NotOpen | ChangeOver::OpenAgain => {}
+                    ChangeOver::StillOpen => done.open.push(name.clone()),
+                    ChangeOver::Closed => done.closed.push(name.clone()),
                 }
             }
-            out.said = match out.failed.len() {
-                0 => format!("Updated {done}. Open apps change the next time you start them."),
-                failed => {
-                    format!("Updated {done}. Not updated: {failed}, still working as before.")
-                }
-            };
+            done.failed = out.failed.len();
+            out.said = summary(&done);
+        }
+        Job::GoBack(..) if session_core::game_runs() => {
+            out.said = summary(&Done {
+                waiting: 1,
+                ..Done::default()
+            });
         }
         Job::GoBack(id, name) => {
             step(format!("Going back with {name}"));
             out.said = match setup.go_back(&id) {
-                Ok(version) => {
-                    format!("{name} is back on {version}. Close and open it to use that.")
-                }
+                Ok(version) => match change(&root, &id, true, || open_again(&name)) {
+                    ChangeOver::NotOpen | ChangeOver::OpenAgain => {
+                        format!("{name} is back on {version}.")
+                    }
+                    ChangeOver::StillOpen => {
+                        format!("{name} is back on {version}. Close it to change to that.")
+                    }
+                    ChangeOver::Closed => {
+                        format!("{name} is back on {version}. Please open it yourself.")
+                    }
+                },
                 Err(error) => format!("{name} did not change: {error}"),
             };
         }
@@ -140,6 +167,27 @@ fn try_work(
     Ok(())
 }
 
+fn paths() -> Result<Paths, String> {
+    Paths::for_current_user().ok_or_else(|| "Windows did not say where apps go.".into())
+}
+
+/// This window can't close itself in the middle of its own work.
+const SELF: &str = "updates";
+
+fn change(root: &Path, id: &str, reopen: bool, step: impl FnOnce()) -> ChangeOver {
+    let root = root.join(id);
+    if id == SELF {
+        ChangeOver::StillOpen
+    } else if Running::find(&root).is_none() {
+        ChangeOver::NotOpen
+    } else if !reopen {
+        ChangeOver::StillOpen
+    } else {
+        step();
+        change_over(&root)
+    }
+}
+
 impl Panel for Window {
     fn event(&mut self, view: &View, event: Event) {
         match event {
@@ -151,12 +199,12 @@ impl Panel for Window {
                 let apps = ready
                     .map(|row| (row.id.clone(), row.name.clone()))
                     .collect();
-                self.start(view, Job::Update(apps));
+                self.update(view, apps);
             }
             Event::Button(ONE) | Event::Open(_) => {
                 if let Some(row) = self.selected(view).filter(|row| row.has_update()) {
                     let app = (row.id.clone(), row.name.clone());
-                    self.start(view, Job::Update(vec![app]));
+                    self.update(view, vec![app]);
                 }
             }
             Event::Button(BACK) => self.go_back(view),
@@ -186,6 +234,38 @@ impl Panel for Window {
 impl Window {
     fn selected(&self, view: &View) -> Option<&UpdateRow> {
         self.rows.get(view.selected()?)
+    }
+
+    /// Asks once about all the apps that are open.
+    fn update(&mut self, view: &View, apps: Vec<(String, String)>) {
+        if self.work.is_some() {
+            return;
+        }
+        if session_core::game_runs() {
+            // Nothing to ask: it only says that updates wait.
+            return self.start(view, Job::Update(apps, false));
+        }
+        let is_open = |id: &str| {
+            let running = |paths: Paths| Running::find(&paths.app_root(id)).is_some();
+            id != SELF && paths().is_ok_and(running)
+        };
+        let open: Vec<String> = apps
+            .iter()
+            .filter(|(id, _)| is_open(id))
+            .map(|(_, name)| name.clone())
+            .collect();
+        let question = format!(
+            "Open now: {}.\n\nClose them now and open them again on the new version? An app with unsaved work keeps it or asks you first.\n\nWith No, they change the next time you open them.",
+            names(&open)
+        );
+        let reopen = if open.is_empty() {
+            Some(true)
+        } else {
+            view.confirm_or_cancel(&question)
+        };
+        if let Some(reopen) = reopen {
+            self.start(view, Job::Update(apps, reopen));
+        }
     }
 
     fn start(&mut self, view: &View, job: Job) {
@@ -282,7 +362,7 @@ impl Window {
             return;
         };
         let question = format!(
-            "Go back to {} {previous}?\n\nYour data and settings stay. You can update again any time.",
+            "Go back to {} {previous}?\n\nIf it is open, it closes and opens again. Your data and settings stay. You can update again any time.",
             row.name
         );
         let job = Job::GoBack(row.id.clone(), row.name.clone());

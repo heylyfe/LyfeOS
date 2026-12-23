@@ -1,7 +1,7 @@
 //! Copies of this test program stand in for apps.
 #![cfg(windows)]
 
-use setup::Running;
+use setup::{ChangeOver, Running};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
@@ -147,6 +147,26 @@ fn a_program_without_a_window_of_ours_is_not_an_open_app() {
     let _app = start(folder.path(), "a", "foreign");
     std::thread::sleep(SOON);
     assert!(Running::find(folder.path()).is_none());
+}
+
+#[test]
+fn an_open_app_closes_and_opens_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().join("notes");
+    assert_eq!(setup::change_over(&root), ChangeOver::NotOpen);
+    let mut old = start(&root, "a", "visible");
+    wait_for(&root);
+    // Where Setup puts the launcher of each app. This one only has to start.
+    let comspec = std::env::var_os("COMSPEC").unwrap();
+    std::fs::copy(comspec, root.join("launch.exe")).unwrap();
+    assert_eq!(setup::change_over(&root), ChangeOver::OpenAgain);
+    assert!(old.0.try_wait().unwrap().unwrap().success());
+
+    let root = folder.path().join("without-launcher");
+    let mut old = start(&root, "a", "visible");
+    wait_for(&root);
+    assert_eq!(setup::change_over(&root), ChangeOver::Closed);
+    assert!(old.0.try_wait().unwrap().is_some());
 }
 
 #[test]

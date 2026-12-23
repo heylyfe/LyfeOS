@@ -67,6 +67,55 @@ pub fn versions(row: &UpdateRow) -> String {
     }
 }
 
+/// What an "Update" did, for the line under the list.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Done {
+    pub updated: usize,
+    pub failed: usize,
+    /// Names of apps that still run the old version.
+    pub open: Vec<String>,
+    /// Names of apps that closed and did not open again.
+    pub closed: Vec<String>,
+    /// Apps that a game kept from updating.
+    pub waiting: usize,
+}
+
+pub fn summary(done: &Done) -> String {
+    if done.waiting > 0 && done.updated + done.failed == 0 {
+        return "Updates wait while a game runs or Game mode is on.".into();
+    }
+    let mut said = vec![format!("Updated {}.", done.updated)];
+    if done.failed > 0 {
+        said.push(format!(
+            "Not updated: {}, still working as before.",
+            done.failed
+        ));
+    }
+    if done.waiting > 0 {
+        said.push(format!("{} wait for your game to end.", done.waiting));
+    }
+    if !done.closed.is_empty() {
+        said.push(format!("Please open {} yourself.", names(&done.closed)));
+    }
+    if !done.open.is_empty() {
+        said.push(format!(
+            "Close {} to change to the new version.",
+            names(&done.open)
+        ));
+    }
+    said.join(" ")
+}
+
+/// `Mail`, `Mail and Notes`, or `Mail, Notes and 3 more`.
+pub fn names(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [one, two] => format!("{one} and {two}"),
+        [one, two, more @ ..] => format!("{one}, {two} and {} more", more.len()),
+    }
+}
+
 #[cfg(windows)]
 pub mod windows;
 
@@ -102,6 +151,38 @@ mod tests {
         let folders = [one, dir.path().join("missing"), two.clone()];
         assert_eq!(newest_pack(&folders), Some(two.join("LyfeOS-pack-0.10.0")));
         assert_eq!(newest_pack(&[]), None);
+    }
+
+    #[test]
+    fn the_summary_says_what_is_left_to_do() {
+        let named = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+        let mut done = Done {
+            updated: 3,
+            ..Done::default()
+        };
+        assert_eq!(summary(&done), "Updated 3.");
+        done.open = named(&["Notes"]);
+        let open = "Updated 3. Close Notes to change to the new version.";
+        assert_eq!(summary(&done), open);
+        done.open = named(&["Notes", "Mail"]);
+        assert!(summary(&done).contains("Close Notes and Mail to"));
+        done.open = named(&["Notes", "Mail", "Clock", "Media"]);
+        assert!(summary(&done).contains("Close Notes, Mail and 2 more to"));
+        done = Done {
+            updated: 1,
+            failed: 1,
+            waiting: 2,
+            closed: named(&["Clock"]),
+            ..Done::default()
+        };
+        let all = "Updated 1. Not updated: 1, still working as before. \
+                   2 wait for your game to end. Please open Clock yourself.";
+        assert_eq!(summary(&done), all);
+        done = Done {
+            waiting: 2,
+            ..Done::default()
+        };
+        assert!(summary(&done).starts_with("Updates wait while a game runs"));
     }
 
     #[test]

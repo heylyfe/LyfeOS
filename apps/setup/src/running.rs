@@ -2,11 +2,10 @@
 //! was just switched to. An app is asked as its own close button does, and
 //! never ended by force: what is not saved is between the app and the user.
 
-use crate::LAUNCHER;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use windows::core::{BOOL, PWSTR};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WPARAM};
@@ -19,6 +18,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetWindow, GetWindowThreadProcessId, IsWindowVisible, PostMessageW,
     GW_OWNER, WM_CLOSE,
 };
+
+/// Long enough to answer "save this?".
+const PATIENCE: Duration = Duration::from_secs(30);
 
 /// The open windows and programs of one app, of any of its versions.
 pub struct Running {
@@ -58,7 +60,7 @@ impl Running {
     }
 
     /// Asks the app to close and waits for it. `false` when it stays open.
-    pub fn close(self, wait: Duration) -> bool {
+    pub fn close(&self, wait: Duration) -> bool {
         // A window behind its own question can't be used. Closing it from
         // outside would skip the answer.
         if self
@@ -81,9 +83,37 @@ impl Running {
     }
 }
 
+/// What happened to an app that has a new version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeOver {
+    /// It was not open, so there was nothing to do.
+    NotOpen,
+    OpenAgain,
+    /// It runs the old version until the user closes it.
+    StillOpen,
+    /// It closed, but the new version did not start.
+    Closed,
+}
+
+/// Closes an app that is open and opens it again.
+pub fn change_over(app_root: &Path) -> ChangeOver {
+    match Running::find(app_root) {
+        None => ChangeOver::NotOpen,
+        Some(app) if !app.close(PATIENCE) => ChangeOver::StillOpen,
+        Some(_) if reopen(app_root).is_err() => ChangeOver::Closed,
+        Some(_) => ChangeOver::OpenAgain,
+    }
+}
+
 /// Opens the version that is active now, as the Start menu does.
 pub fn reopen(app_root: &Path) -> io::Result<()> {
-    Command::new(app_root.join(LAUNCHER)).spawn().map(drop)
+    // Not on our console: the app outlives it.
+    Command::new(app_root.join("launch.exe"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(drop)
 }
 
 fn top_windows() -> Vec<HWND> {
