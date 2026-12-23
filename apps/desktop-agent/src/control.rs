@@ -80,6 +80,17 @@ impl ControlClient {
         )
     }
 
+    /// Waits with the task while the person talks. Null when nothing waits.
+    pub fn hold(&self) -> Result<Value, String> {
+        self.call(json!({"op": "hold", "origin": "voice"}))
+    }
+
+    /// Changes the task by voice, or goes on when `said` is empty. Null when
+    /// there is nothing to change.
+    pub fn change(&self, said: &str) -> Result<Value, String> {
+        self.call(json!({"op": "change", "text": said, "origin": "voice"}))
+    }
+
     pub fn stop(&self) -> Result<Value, String> {
         self.call(json!({"op": "stop"}))
     }

@@ -1,9 +1,9 @@
 use crate::apps;
 use crate::phrases::{
-    after, key_press, phrase_lines, spoken_link, typed_text, without_article, CLICK, GO_TO, OPEN,
-    SWITCH,
+    after, key_press, phrase_lines, spoken_link, typed_text, without_article, CHANGED, CLICK,
+    GO_TO, OPEN, SWITCH,
 };
-pub use crate::phrases::{is_command, spoken};
+pub use crate::phrases::{correction, is_command, is_go_on, spoken};
 use crate::speed::{macro_request, LocalState, Macro};
 use crate::uia::{find_expected, parse_named_click, ScreenFingerprint, UiaCache, UiaMatch};
 use crate::{check_lines_with_context, PlanContext, PlanDirective, Planner, PlannerCancellation};
@@ -66,6 +66,10 @@ impl SpeedPlanner {
             return self.replay(task, context).map(Some);
         }
         self.replay = None;
+        // What a change means is for the model.
+        if task.contains(CHANGED) {
+            return Ok(None);
+        }
         self.instant(task, context)
     }
 

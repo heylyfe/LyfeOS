@@ -96,6 +96,12 @@ const NAMES: &[(&str, &str, &str, Unit)] = &[
         Unit::None,
     ),
     (
+        "echo.agents",
+        "Echo: Claude Code and Codex may ask to use my PC",
+        "agent ai mcp claude codex program control",
+        Unit::None,
+    ),
+    (
         "echo.big_engine",
         "Echo: bigger model",
         "agent ai model llm engine llama unsloth strata radiance claude codex chatgpt openai mistral api cloud",
@@ -392,6 +398,7 @@ const HINTS: &[(&str, &str)] = &[
         "clipboard.retention.max_age_seconds",
         "Such as 30 days. 0 is never",
     ),
+    ("echo.agents", "You say yes on screen to each request"),
     ("echo.big_engine", "For long requests"),
     ("echo.big_url", "Empty is the usual one"),
     ("echo.cloud_sees_screen", "Names, text and a picture"),

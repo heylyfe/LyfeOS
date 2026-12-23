@@ -20,6 +20,8 @@ pub const ECHO_FAVORITES: &str = "echo.favorite_models";
 pub const ECHO_WORDS: &str = "echo.words";
 /// Lets a cloud model see the screen: names, text and a picture.
 pub const ECHO_CLOUD_SEES_SCREEN: &str = "echo.cloud_sees_screen";
+/// Lets AI programs such as Claude Code ask Echo for tasks.
+pub const ECHO_AGENTS: &str = "echo.agents";
 /// The engine choice that leaves the model to desktop-agent.json.
 pub const ECHO_ENGINE_FROM_FILE: &str = "from file";
 pub const ECHO_BIG_ENGINE_OFF: &str = "off";
@@ -87,6 +89,7 @@ impl SettingsProvider for EchoSettingsProvider {
             (ECHO_SHOW_PILL, true),
             (ECHO_VOICE_DRIVE, false),
             (ECHO_CLOUD_SEES_SCREEN, false),
+            (ECHO_AGENTS, false),
         ]
         .into_iter()
         .map(|(key, default)| {

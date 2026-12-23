@@ -36,6 +36,12 @@ impl DeterministicRouter {
         if matches!(lower.as_str(), "help" | "aide" | ":help") {
             return RouteDecision::Respond(help_text(input.language).to_string());
         }
+        if let Some(name) = name_to_learn(command) {
+            return RouteDecision::Tool(ToolCall {
+                tool: "record_macro".to_string(),
+                arguments: json!({ "name": name }),
+            });
+        }
         // Before the blocked words, because "run macro" is not a shell command.
         if let Some(name) = macro_name(command) {
             if name.is_empty() {
@@ -227,10 +233,46 @@ fn setup_name(command: &str) -> Option<&str> {
     None
 }
 
-/// The name after "play macro", or nothing if there is no name yet.
+/// "Watch me do this, call it morning setup": the name, or nothing if there is
+/// no name yet.
+fn name_to_learn(command: &str) -> Option<&str> {
+    let mut rest = [
+        "watch me do",
+        "watch what i do",
+        "learn this",
+        "regarde-moi faire",
+        "regarde ce que je fais",
+        "apprends ça",
+    ]
+    .iter()
+    .find_map(|start| command.strip_prefix(start))
+    .filter(|rest| rest.is_empty() || rest.starts_with([' ', ',', ':']))?;
+    for word in [
+        "this",
+        "it",
+        "ça",
+        "and",
+        "et",
+        "call it",
+        "called",
+        "as",
+        "appelle ça",
+        "comme",
+    ] {
+        let trimmed = rest.trim_start_matches([' ', ',', ':', '.']);
+        rest = trimmed
+            .strip_prefix(word)
+            .filter(|after| after.is_empty() || after.starts_with([' ', ',', ':', '.']))
+            .unwrap_or(trimmed);
+    }
+    Some(rest.trim_start_matches([' ', ',', ':', '.']))
+}
+
+/// The name after "play macro", or nothing if there is no name yet. Also
+/// "do my morning setup macro".
 fn macro_name(command: &str) -> Option<&str> {
     let (verb, rest) = command.split_once(' ')?;
-    if !["play", "run", "start", "joue", "lance"].contains(&verb) {
+    if !["play", "run", "start", "do", "joue", "lance", "fais"].contains(&verb) {
         return None;
     }
     let rest = rest.trim_start();
@@ -238,6 +280,9 @@ fn macro_name(command: &str) -> Option<&str> {
         .iter()
         .find_map(|word| rest.strip_prefix(word))
         .unwrap_or(rest);
+    if let Some(name) = rest.strip_suffix(" macro") {
+        return Some(name.trim());
+    }
     let name = rest.strip_prefix("macro")?;
     (name.is_empty() || name.starts_with(' ')).then(|| name.trim())
 }
@@ -310,10 +355,10 @@ fn is_blocked(lower: &str) -> bool {
 fn help_text(language: Language) -> &'static str {
     match language {
         Language::French => {
-            "Commandes : remember this <fait>, forget that, what do you know about <sujet>, morning brief, screen task <texte>, ask my vault <texte>, find <texte>, file info <chemin>, create folder <chemin>, open <chemin>, joue la macro <nom>, ouvre le projet <nom>, monitor cpu|memory|gpu. Les changements de fichiers, réglages, réseau et mémoire vault demandent un oui explicite. Dites « qu'as-tu fait » pour les 20 dernières actions."
+            "Commandes : remember this <fait>, forget that, what do you know about <sujet>, morning brief, screen task <texte>, ask my vault <texte>, find <texte>, file info <chemin>, create folder <chemin>, open <chemin>, regarde-moi faire <nom>, joue la macro <nom>, ouvre le projet <nom>, monitor cpu|memory|gpu. Les changements de fichiers, réglages, réseau et mémoire vault demandent un oui explicite. Dites « qu'as-tu fait » pour les 20 dernières actions."
         }
         _ => {
-            "Commands: remember this <fact>, forget that, what do you know about <topic>, morning brief, screen task <text>, ask my vault <text>, find <text>, file info <path>, create folder <path>, open <path>, play macro <name>, open setup <name>, monitor cpu|memory|gpu. File, settings, network and vault-memory changes require an explicit yes. Say 'what did you just do' for the last 20 actions."
+            "Commands: remember this <fact>, forget that, what do you know about <topic>, morning brief, screen task <text>, ask my vault <text>, find <text>, file info <path>, create folder <path>, open <path>, watch me do <name>, play macro <name>, open setup <name>, monitor cpu|memory|gpu. File, settings, network and vault-memory changes require an explicit yes. Say 'what did you just do' for the last 20 actions."
         }
     }
 }

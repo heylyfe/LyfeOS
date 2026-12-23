@@ -1,6 +1,7 @@
 //! desktop-agent serve [--port 8765] [--config PATH] [--settings PATH]
 //! desktop-agent check "press ctrl+t"                 show what the safety gate says
 //! desktop-agent history | forget-history
+//! desktop-agent mcp                                 for Claude Code, Codex and others
 //! desktop-agent save-macro TASK_ID NAME | run-macro NAME
 
 use desktop_agent::{
@@ -193,6 +194,19 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        Some("mcp") => {
+            let served = control::ControlClient::from_env().and_then(|client| {
+                let server = desktop_agent::mcp::Server::new(client);
+                server.run().map_err(|error| error.to_string())
+            });
+            match served {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Some("history") => match history_value().and_then(|value| print_history(&value)) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
@@ -263,7 +277,7 @@ fn main() -> ExitCode {
         }
         _ => {
             println!(
-                "desktop-agent serve [--port 8765] [--config PATH] [--settings PATH]\ndesktop-agent check \"press ctrl+t\"\ndesktop-agent history\ndesktop-agent forget-history\ndesktop-agent save-macro TASK_ID NAME\ndesktop-agent run-macro NAME"
+                "desktop-agent serve [--port 8765] [--config PATH] [--settings PATH]\ndesktop-agent check \"press ctrl+t\"\ndesktop-agent history\ndesktop-agent forget-history\ndesktop-agent mcp\ndesktop-agent save-macro TASK_ID NAME\ndesktop-agent run-macro NAME"
             );
             ExitCode::SUCCESS
         }

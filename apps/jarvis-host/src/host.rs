@@ -461,12 +461,12 @@ fn forward_host_event(
         core.interrupt_answer();
     }
     if wake && *desktop_active {
-        match core.cancel_desktop_task() {
+        match core.hold_desktop_task() {
             Ok(task) => {
+                *desktop_active = false;
                 if let Some(task) = task {
                     *desktop_key = Some(desktop_key_for(&task));
                 }
-                *desktop_active = false;
             }
             Err(error) => {
                 eprintln!("jarvis-host: could not stop Desktop Agent before a new wake: {error}");

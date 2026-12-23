@@ -26,6 +26,7 @@ const APP: TargetBinding = TargetBinding {
 const ON: EchoSettings = EchoSettings {
     drive_enabled: true,
     voice_drive: true,
+    agents: false,
 };
 
 struct Says(&'static str);
@@ -267,4 +268,36 @@ fn the_screen_watcher_warms_up_once_and_frees_memory_while_a_game_is_in_front() 
         adapter.set_screen_free(free).unwrap();
     }
     assert_eq!(*calls.lock().unwrap(), [true, false, false, true]);
+}
+
+#[test]
+fn talking_while_it_works_waits_and_what_you_say_decides() {
+    // No client pump before the talk key, so the first step stays unanswered.
+    let start = || {
+        let pc = Pc::new("press ctrl+t", ON);
+        pc.say("Echo, book a table for three");
+        assert_eq!(
+            pc.adapter.hold_desktop_task().unwrap().unwrap().state,
+            "paused"
+        );
+        pc
+    };
+    let state = |pc: &Pc| pc.adapter.poll_desktop_task().unwrap().unwrap();
+
+    let pc = start();
+    let id = state(&pc).id;
+    assert_eq!(pc.say("No wait, make that four."), "Got it.");
+    assert_eq!(state(&pc).id, id);
+
+    let pc = start();
+    assert_eq!(pc.say("continue"), "Going on.");
+
+    let mut pc = start();
+    assert!(pc.say("No.").contains("stopped"));
+    assert_eq!(pc.finish().state, "stopped");
+
+    let pc = start();
+    let id = state(&pc).id;
+    assert_eq!(pc.say("open FixtureApp"), "On it: open FixtureApp");
+    assert_ne!(state(&pc).id, id);
 }

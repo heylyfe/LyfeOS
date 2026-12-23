@@ -289,6 +289,7 @@ pub const PLACES: &[Place] = &[
                 &[
                     Set("echo.voice_drive"),
                     Set("echo.drive_enabled"),
+                    Set("echo.agents"),
                     Set("echo.show_outline"),
                     Set("echo.show_pill"),
                     Set("echo.words"),
