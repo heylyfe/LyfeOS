@@ -32,7 +32,7 @@ cargo test --manifest-path crates/design-tokens/Cargo.toml
 cargo check --manifest-path apps/settings/Cargo.toml --target x86_64-pc-windows-msvc --all-targets
 ```
 
-Linux tests use fake and real temporary-file backends; the current suite has **38 passing tests** (2 unit, 11 provider, 4 Screenshot, and 21 store/persistence). The MSVC command compile-checks the library and tests; it does not run Windows integration tests. Nothing in the new hotkey tests registers a global shortcut.
+Linux tests use fake and real temporary-file backends; the suite has **47 passing tests** (2 unit, 13 provider, 4 Screenshot, 23 store/persistence, and 5 with two apps at once). The MSVC command compile-checks the library and tests; it does not run Windows integration tests. Nothing in the new hotkey tests registers a global shortcut.
 
 ## The Settings window
 

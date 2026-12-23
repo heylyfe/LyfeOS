@@ -39,6 +39,9 @@ impl Error for BackendError {}
 
 pub trait SettingsBackend {
     fn kind(&self) -> BackendKind;
+    /// Forget what was read before. Other apps may have saved since.
+    fn refresh(&mut self) {}
+
     fn read(&mut self, key: &str) -> Result<Option<SettingValue>, BackendError>;
     fn write(
         &mut self,

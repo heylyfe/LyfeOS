@@ -181,6 +181,13 @@ pub fn ask(pipe: &str, ask: Ask) -> Result<Reply, String> {
     }
 }
 
+/// Whether a game runs or Game mode is on, asked once. For a program that does
+/// not follow Session. Without Session nobody knows, so `false`.
+pub fn game_runs() -> bool {
+    let status = default_pipe().and_then(|pipe| ask(&pipe, Ask::Status));
+    matches!(status, Ok(Reply::Status { gaming: true, .. }))
+}
+
 fn send(pipe: &str, ask: Ask) -> Result<(BufReader<File>, Reply), String> {
     let mut file = connect(pipe)?;
     let request = Request {

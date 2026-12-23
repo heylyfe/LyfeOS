@@ -22,6 +22,7 @@ setup = { path = "../../setup" }
 
 [target.'cfg(windows)'.dependencies]
 design-tokens = { path = "../../../crates/design-tokens", features = ["win32"] }
+session = { path = "../../session" }
 
 [dev-dependencies]
 tempfile = "3.23"
