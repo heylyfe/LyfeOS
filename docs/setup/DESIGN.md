@@ -218,6 +218,22 @@ Then three questions, Enter = the first choice each time, so it never blocks:
 
 After the install succeeds the answers go to `%LOCALAPPDATA%\Programs\LyfeOS\setup\data\preferences.json` (`lyfeos-preferences-v1`, also records reduced motion), written once and never overwritten. It is Setup's `data` folder, so uninstall keeps it unless "remove the folder" is ticked. Cancelled install: nothing is saved and the welcome shows again next time. Not done yet: Settings does not read this file, and setup.exe's own messages stay in English.
 
+## Try before installing
+
+`setup try [apps] [--minutes N]`, or typing `try` at the picker, runs apps for 15 minutes without installing them (`apps/setup/src/trial.rs`). The idea comes from [WinRust](https://github.com/HuhDept/WinRust); no code was copied.
+
+1. The chosen apps are copied to `%TEMP%\LyfeOS-try` by the normal install code, so the signature and every file are checked as usual. The registry values and shortcuts are taken out of the plan first.
+2. Each app starts with `USERPROFILE`, `LOCALAPPDATA` and `APPDATA` inside that folder, so its settings and its notes land there.
+3. Two minutes before the end a small box says so. The trial also ends when every app is closed, or with Ctrl+C in Setup's window.
+4. The apps are asked to close, and ended after 20 seconds if they do not. Only programs that run from the trial folder are touched.
+5. Files the user made in the trial's home folder move to `Documents\LyfeOS trial`. Files saved elsewhere stay where they are. Then the folder is deleted, and Setup offers to install what was tried. If the files cannot be moved, nothing is deleted.
+
+A trial that was cut off (power, a crash) is ended the same way the next time setup.exe starts, whatever it was started for.
+
+Only Calculator, Calendar, Clock, Media, Notepad, Notes, Sketch and Weather can be tried (`TRIAL_APPS`), and only while they are not installed. Apps that change Windows would leave traces. Clipboard and Screenshot watch what you do. Launcher starts other programs, and those would get the trial's folders instead of the real ones.
+
+Limits: a browser that Weather opens gets the trial's folders too if it was not running yet. Notifications may not show in a trial, because their registration is a registry value. The lock is held for the whole trial, so Setup and Updates wait. Not run on Windows, only in Wine; closing Setup's window during a trial is not tried at all.
+
 ## Update everything
 
 `setup update [apps]`, and also automatically when a newer pack is double-clicked on a PC that already has LyfeOS apps: one screen lists every installed app as `Explorer 1.0.0 -> 1.1.0`, `nothing newer here` or `damaged: run setup repair`, then one question. Each app is then updated by the real Updater (`Updater::update`) from the pack folder: a small local `ReleaseSource` hands it `release.json` and each file by the URL its signed manifest lists, so the Updater's own signature, hash, atomic-switch, rollback and retention (keeps 2 versions) apply unchanged. A failed update leaves the app on its old version. The online source (channels, delta downloads from PR #50) needs the release server first; it is not wired here.

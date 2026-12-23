@@ -18,6 +18,7 @@ mod releases;
 mod running;
 #[cfg(windows)]
 mod system;
+mod trial;
 mod update;
 
 pub use catalogue::{Catalogue, Component, Feature, FeatureKind, CATALOGUE_FORMAT, CORE};
@@ -31,4 +32,5 @@ pub use releases::{ReleaseFileInfo, ReleaseInfo, Releases, UpdaterReleases};
 pub use running::{change_over, reopen, ChangeOver, Running};
 #[cfg(windows)]
 pub use system::{lock, SystemHost};
+pub use trial::{Trial, TRIAL_APPS};
 pub use update::UpdateRow;

@@ -22,13 +22,12 @@ Notes on specific licences:
 - `byteorder`, `memchr`: `Unlicense OR MIT` — used under the MIT option.
 - `linux-raw-sys`, `rustix`: `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR
   MIT` — permissive; LLVM exception only affects patent grant wording.
-- `miniz_oxide`: `MIT OR Zlib OR Apache-2.0` — used under MIT/Apache-2.0.
-- `adler2`: `0BSD OR MIT OR Apache-2.0` — used under MIT/Apache-2.0.
+- `zlib-rs`: `Zlib` — permissive; altered source must be marked as such, and the notice kept in source.
 - `constant_time_eq`: `CC0-1.0 OR MIT-0 OR Apache-2.0` — permissive.
 - `sevenz-rust2` and `lzma-rust2` are Apache-2.0; Apache-2.0 notices must be
   preserved on redistribution (see "Redistribution" below).
 - Crates that appear in `cargo metadata` but in no compiled tree for our
-  targets (e.g. `r-efi`, `zlib-rs`, wasm crates) are
+  targets (e.g. `r-efi`, wasm crates) are
   optional/platform-specific dependencies that are not enabled and not
   compiled; they are excluded from this audit table.
 
@@ -48,7 +47,9 @@ Feature choices that keep the tree minimal and pure-Rust:
 - `zip`: `default-features = false`, only `deflate-flate2` (stored + deflate
   entries) and `aes-crypto` (password-protected zips, WinZip AES). No
   bzip2/lzma/zstd/xz/ppmd codecs, no C libraries.
-- `flate2`: default `rust_backend` (miniz_oxide, pure Rust).
+- `flate2`: `zlib-rs` backend only (pure Rust). It replaced miniz_oxide on
+  2026-12-23: about twice as fast on large files, zips about 1% larger
+  (docs/performance/WINRUST-IDEAS.md).
 - `sevenz-rust2` (the maintained fork of `sevenz-rust`): `default-features =
   false` plus `aes256` (decode only; no bzip2/brotli/ppmd codecs). The `compress` feature is enabled **only** as a
   dev-dependency to build 7z test fixtures; it does not affect normal builds.
@@ -67,7 +68,6 @@ Feature choices that keep the tree minimal and pure-Rust:
 
 | Crate | Version | License (SPDX) | Platforms |
 |---|---|---|---|
-| adler2 | 2.0.1 | 0BSD OR MIT OR Apache-2.0 | linux/win |
 | aes | 0.9.4 | MIT OR Apache-2.0 | linux/win |
 | bitflags | 2.13.2 | MIT OR Apache-2.0 | linux |
 | block-buffer | 0.10.4 | MIT OR Apache-2.0 | linux/win |
@@ -102,7 +102,6 @@ Feature choices that keep the tree minimal and pure-Rust:
 | linux-raw-sys | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | linux |
 | lzma-rust2 | 0.26.1 | Apache-2.0 | linux/win |
 | memchr | 2.8.4 | Unlicense OR MIT | linux/win |
-| miniz_oxide | 0.9.1 | MIT OR Zlib OR Apache-2.0 | linux/win |
 | pbkdf2 | 0.13.0 | MIT OR Apache-2.0 | linux/win |
 | proc-macro2 | 1.0.107 | MIT OR Apache-2.0 | linux/win |
 | quote | 1.0.47 | MIT OR Apache-2.0 | linux/win |
@@ -111,13 +110,13 @@ Feature choices that keep the tree minimal and pure-Rust:
 | serde_json | 1.0.157 | MIT OR Apache-2.0 | win |
 | sha1 | 0.11.0 | MIT OR Apache-2.0 | linux/win |
 | sha2 | 0.11.3 | MIT OR Apache-2.0 | linux/win |
-| simd-adler32 | 0.3.10 | MIT | linux/win |
 | syn | 2.0.119 | MIT OR Apache-2.0 | linux/win |
 | typed-path | 0.13.0 | MIT OR Apache-2.0 | linux/win |
 | typenum | 1.20.1 | MIT OR Apache-2.0 | linux/win |
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | linux/win |
 | windows-link | 0.101.0 | MIT OR Apache-2.0 | win |
 | windows-sys | 0.101.0 | MIT OR Apache-2.0 | win |
+| zlib-rs | 0.6.10 | Zlib | linux/win |
 | xattr | 1.7.0 | MIT OR Apache-2.0 | linux |
 | zeroize | 1.9.2 | Apache-2.0 OR MIT | linux/win |
 | zeroize_derive | 1.5.0 | Apache-2.0 OR MIT | linux/win |
