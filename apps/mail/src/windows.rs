@@ -309,6 +309,8 @@ pub fn run() -> Result<(), String> {
     }
     let class = AppClass::register(CLASS, IconKind::Mail, Some(window_proc))?;
     class.create("Mail", WIDTH, HEIGHT, null())?;
+    // No news of its own is needed: the mail threads ask when they are due.
+    session_core::listen(|_| {});
     win32::message_loop()
 }
 
@@ -619,6 +621,7 @@ impl State {
                 let password = secrets::load(&who.email).map_err(Problem::Refused)?;
                 mail_core::connect(&who, &password, |new| secrets::save(&who.email, new))
             },
+            || session_core::gaming() == Some(true),
             move |news| send(&tell, window, Event::News(number, news)),
         );
         let _ = asks.send(Ask::Newest);

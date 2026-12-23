@@ -34,6 +34,7 @@ url = "2.5"
 
 [target.'cfg(windows)'.dependencies]
 design-tokens = { path = "../../crates/design-tokens", features = ["win32"] }
+session = { path = "../session" }
 windows-sys = { version = "=0.61.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",

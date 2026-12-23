@@ -7,13 +7,14 @@ use crate::actions::{
 use crate::Config;
 use daily_core::app::{Config as DailyConfig, Daily};
 use daily_core::clock::ClockNow;
+use daily_core::runtime::activity;
 use jarvis_core::adapters::NativeLauncher;
 use jarvis_core::macros::LocalMacros;
 use jarvis_core::tools::ToolAdapters;
 use jarvis_core::{JarvisCore, PermissionPolicy};
 use notifications_core::settings::default_config;
 use notifications_core::windows::{ToastBackend, WindowsPresence, DEFAULT_AUMID};
-use notifications_core::{FixedActivity, Notifier, PolicyState};
+use notifications_core::{FixedActivity, Notifier};
 use std::ptr::null;
 use std::sync::Arc;
 use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
@@ -82,7 +83,7 @@ fn build_daily() -> Result<Daily<ToastBackend>, String> {
     let notifier = Notifier::new(
         default_config(),
         backend,
-        Box::new(FixedActivity(PolicyState::Normal)),
+        Box::new(FixedActivity(activity(session_core::gaming()))),
         Box::new(WindowsPresence),
     );
     Daily::load(DailyConfig::for_user(), notifier).map_err(|error| error.to_string())
