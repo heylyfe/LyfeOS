@@ -63,9 +63,9 @@ Limits: a game without a border outside the known folders needs Game mode by han
 - An app ended in Task Manager looks like a crash, so it comes back up to three times. Use the app's own Exit.
 - Explorer, Search and Storage windows have other class names, so the theme message skips them, as before.
 - Memory and idle CPU are not measured. That needs the PC.
-- Two apps that save the shared settings file at the same moment can still lose one change. That is older than this and belongs in `apps/settings`.
 
 ## What this makes possible
 
 1. JARVIS, Automation and Workspaces reacting to lock, sleep and display changes without checking on a timer.
-2. Setup and Updates asking apps to close and come back around an update.
+
+Done since: Updates and Setup ask Session whether a game runs before they change anything (docs/setup/DESIGN.md, "Apps that are open during an update").

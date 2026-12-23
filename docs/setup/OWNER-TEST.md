@@ -47,4 +47,16 @@ Uses a demo app (a copy of Windows' Character Map) so no LyfeOS app build is nee
 6. Build a second pack in a new folder (PACK.md step 3: Setup `1.0.0` again, Character Map as `1.0.1`), then double-click its `setup.exe`. Expected: "Updates", `Character Map 1.0.0 -> 1.0.1`, one question. Enter. Expected: "Character Map is now 1.0.1." and it still opens from the Start menu.
 7. Run the same pack's `setup.exe update` again. Expected: "nothing newer here" and "Everything is up to date with this pack."
 
+## Part D: updating apps that are open (about 10 minutes)
+
+Needs two packs from `scripts\build-pack.ps1`, the second with a higher `-Version`. Install the first one with Session, Notepad, Calculator and Updates, and start Session.
+
+1. Open Notepad, type a line and do not save it. Open Calculator.
+2. Open Updates and press **Update all**. Expect a question that names the open apps. Press **Yes**.
+3. Expect Calculator and Notepad to close and open again, your line to be back in Notepad, and "Updated ..." at the top of Updates.
+4. Choose Notepad and press **Go back**, then **Yes**. Expect the older version in the list, and your line still there.
+5. Press **Game mode** in Control Centre, then **Update all**. Expect "Updates wait while a game runs or Game mode is on." and no version to change. Turn Game mode off.
+6. Press **Update all** again and end `updates.exe` in Task Manager while it works. Expect every app to open from the Start menu.
+7. Open Control Centre and Settings side by side and change the theme in one and the corner or motion setting in the other, a few times quickly. Close both and open them again. Expect every change to be kept.
+
 Report back: the step number and the first error line for anything that failed.
