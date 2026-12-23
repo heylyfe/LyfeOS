@@ -6,7 +6,7 @@ Status: a window (see below) over a core prototype with isolated workers, three 
 
 `apps/automation/app` is the window; `apps/automation/macros` holds what a macro is, without any Windows code, so JARVIS can read names too. Safety rules and limits are in [the app's README](../../apps/automation/app/README.md).
 
-- **Macros** replay the user's own mouse and keyboard. They are outside this core: they have no typed actions, no permissions and no undo. Only the user can record one. They play after a press, a hotkey, or a yes to JARVIS.
+- **Macros** replay the user's own mouse and keyboard. They are outside this core: they have no typed actions, no permissions and no undo. Only the user can record one, with the button, the hotkey, or by saying "watch me do ..." to JARVIS and then yes. They play after a press, a hotkey, or a yes to JARVIS.
 - **Routines** are `Plan`s of the built-in open, copy and move actions. The window shows the whole dry run, and its Yes is the approval. Each step runs in `automation-worker`. The audit log is `%APPDATA%\LyfeOS\Automation\history.txt`.
 
 The rest of this document is about the core only.

@@ -25,7 +25,7 @@ impl DesktopTask {
             .get("state")
             .and_then(Value::as_str)
             .ok_or_else(|| CoreError::ToolFailed("Desktop Agent returned no task state".into()))?;
-        if !matches!(state, "running" | "done" | "stopped") {
+        if !matches!(state, "running" | "paused" | "done" | "stopped") {
             return Err(CoreError::ToolFailed(format!(
                 "Desktop Agent returned unknown task state {state:?}"
             )));
@@ -104,6 +104,17 @@ pub trait DesktopAgentPort: Send + Sync {
     fn task_status(&self, id: u64, cancel: &CancelToken) -> Result<DesktopTask>;
     fn stop(&self, cancel: &CancelToken) -> Result<()>;
 
+    /// Waits with the task while the person talks. False when it cannot.
+    fn hold(&self) -> Result<bool> {
+        Ok(false)
+    }
+
+    /// Changes the task that waits or just ended, or goes on when `said` is
+    /// empty. None when there is nothing to change.
+    fn change(&self, _said: &str) -> Result<Option<DesktopTask>> {
+        Ok(None)
+    }
+
     fn is_synthetic(&self) -> bool {
         false
     }
@@ -128,6 +139,17 @@ impl DesktopAgentPort for ControlClient {
         self.stop().map_err(agent_error)?;
         cancel.check()?;
         Ok(())
+    }
+
+    fn hold(&self) -> Result<bool> {
+        self.hold().map(|held| !held.is_null()).map_err(agent_error)
+    }
+
+    fn change(&self, said: &str) -> Result<Option<DesktopTask>> {
+        let value = self.change(said).map_err(agent_error)?;
+        (!value.is_null())
+            .then(|| DesktopTask::from_value(&value))
+            .transpose()
     }
 }
 
@@ -311,6 +333,12 @@ mod tests {
         fn stop(&self, _cancel: &CancelToken) -> Result<()> {
             unreachable!("definition only")
         }
+    }
+
+    #[test]
+    fn a_task_that_waits_for_continue_is_still_open() {
+        let task = json!({"task_id": 1, "state": "paused"});
+        assert!(DesktopTask::from_value(&task).unwrap().is_open());
     }
 
     #[test]

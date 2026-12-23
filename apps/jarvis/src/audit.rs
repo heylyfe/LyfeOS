@@ -140,6 +140,9 @@ impl AuditLog {
                             (Some("play_macro"), AuditOutcome::Unverified) => Some(format!(
                                 "[{app}] handed a macro to Automation; what it did is unverified."
                             )),
+                            (Some("record_macro"), AuditOutcome::Unverified) => Some(format!(
+                                "[{app}] was asked to record you; its window shows what it saved."
+                            )),
                             (Some("open_setup"), AuditOutcome::Unverified) => Some(format!(
                                 "[{app}] was asked to open a setup; its window shows what worked."
                             )),
@@ -210,7 +213,7 @@ pub(crate) fn app_for_tool(tool: &str) -> &'static str {
         "settings_change" => "Settings",
         "network_change" => "Network",
         "screen_task" | "start_echo" => "Echo",
-        "play_macro" => "Automation",
+        "play_macro" | "record_macro" => "Automation",
         "open_setup" => "Workspaces",
         _ => "Unspecified",
     }

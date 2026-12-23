@@ -11,6 +11,7 @@ pub mod control;
 pub mod engine;
 pub mod indicator;
 pub mod instant;
+pub mod mcp;
 mod phrases;
 pub mod planner;
 pub mod prompt;
@@ -22,6 +23,7 @@ pub mod speed;
 pub mod takeover;
 mod talk;
 pub mod uia;
+mod undo;
 pub mod vision;
 
 pub use engine::Engine;
@@ -326,6 +328,46 @@ pub struct Brain {
     session: Option<SessionHandle>,
 }
 
+/// The card on the screen shows this much, and the person must see it all.
+const AGENT_MAX: usize = 160;
+
+/// Signs that could make the card read otherwise than what runs.
+fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{feff}')
+}
+
+fn one_line(text: &str) -> String {
+    let text = text.replace(hidden, " ");
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The lines another AI program wrote, if the person can judge them.
+fn agent_lines(lines: &Value) -> Result<String, String> {
+    let lines: Vec<&str> = lines
+        .as_array()
+        .and_then(|lines| lines.iter().map(Value::as_str).collect())
+        .ok_or("lines must be a list of texts")?;
+    let shown = lines.join("\n");
+    if lines.is_empty() || lines.iter().any(|line| line.contains(hidden)) {
+        return Err("send at least one line, each without line breaks or hidden signs".into());
+    }
+    if shown.chars().count() > AGENT_MAX {
+        return Err(format!(
+            "at most {AGENT_MAX} characters at once, so the person can read them all"
+        ));
+    }
+    let numbered = |line: &&str| {
+        let mut words = line.split_whitespace();
+        words.nth(1).is_some_and(|word| word.starts_with('#'))
+    };
+    if lines.iter().any(numbered) {
+        return Err("use click @\"name\" instead of a number the person cannot read".into());
+    }
+    Ok(shown)
+}
+
 impl Brain {
     pub fn new(planner: Box<dyn Planner>) -> Self {
         Self {
@@ -426,6 +468,37 @@ impl Brain {
                 let d = task.describe();
                 self.tasks.push(task);
                 Ok(d)
+            }
+            // Both only from the talk key, like a spoken task.
+            "hold" | "change" => {
+                if s("origin") != Some("voice") {
+                    return Err("only the person can do this, by voice".into());
+                }
+                let session = self.session.clone().ok_or("no Echo session")?;
+                match s("op") {
+                    Some("hold") => session.hold(),
+                    _ => session.change(s("text").unwrap_or("")),
+                }
+            }
+            "agent_task" => {
+                let session = self.session.clone().ok_or("no Echo session")?;
+                let name: String = one_line(s("name").unwrap_or("?"))
+                    .chars()
+                    .take(30)
+                    .collect();
+                if req.get("look") == Some(&Value::Bool(true)) {
+                    let text = "see the names and texts on your screen";
+                    return session.agent_task(&name, text, Some(crate::session::LOOK.into()));
+                }
+                let lines = match req.get("lines") {
+                    None => None,
+                    Some(lines) => Some(agent_lines(lines)?),
+                };
+                let text = s("text").map(one_line).unwrap_or_default();
+                if text.is_empty() || text.chars().count() > AGENT_MAX {
+                    return Err(format!("say in 1 to {AGENT_MAX} characters what to do"));
+                }
+                session.agent_task(&name, &text, lines)
             }
             "task_status" => {
                 let id = req

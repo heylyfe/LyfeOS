@@ -17,7 +17,7 @@ use crate::{
         VaultSearchHit,
     },
     error::{CoreError, Result},
-    macros::{MacroPort, PlayMacroTool, UnavailableMacros},
+    macros::{MacroPort, PlayMacroTool, RecordMacroTool, UnavailableMacros},
     setups::{OpenSetupTool, SetupPort, UnavailableSetups},
     memory_tools::{MorningBriefTool, VaultForgetTool, VaultRememberTool, VaultTopicTool},
     security::{display_path, resolve_existing_path, resolve_new_path},
@@ -133,6 +133,9 @@ pub fn register_default_tools(registry: &mut ToolRegistry, adapters: &ToolAdapte
         port: Arc::clone(&adapters.echo),
     }))?;
     registry.register(Box::new(PlayMacroTool {
+        port: Arc::clone(&adapters.macros),
+    }))?;
+    registry.register(Box::new(RecordMacroTool {
         port: Arc::clone(&adapters.macros),
     }))?;
     registry.register(Box::new(OpenSetupTool {

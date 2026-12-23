@@ -1,0 +1,345 @@
+//! "No wait, make that four", "undo that", and tasks from other AI programs,
+//! through the real session, gate and control port with Echo's own client.
+
+use desktop_agent::control::{self, ControlClient};
+use desktop_agent::mcp::Server;
+use desktop_agent::session::{Session, SessionHandle};
+use desktop_agent::{Brain, EchoSettings, LinesPlanner, LocalState, PlanContext, Planner};
+use freefall_client_core::fakes::{self, FakeConfirmer, FakeHandles};
+use freefall_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
+use freefall_client_core::protocol::{BrainEvent, Mode};
+use freefall_client_core::safety::ConfirmAnswer;
+use freefall_client_core::transport::{mem_pair, MemTransport};
+use freefall_client_core::{Client, ClientConfig};
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const APP: TargetBinding = TargetBinding {
+    pid: 4242,
+    start_time: 1,
+};
+
+/// Each question's task and history.
+type Asked = Arc<Mutex<Vec<(String, Vec<String>)>>>;
+
+/// Presses one key each turn; every question it gets is kept.
+struct Steps {
+    asked: Asked,
+    think: Duration,
+}
+
+impl Planner for Steps {
+    fn plan(&mut self, _task: &str) -> Result<String, String> {
+        unreachable!()
+    }
+
+    fn plan_with_context(&mut self, task: &str, context: &PlanContext) -> Result<String, String> {
+        let mut asked = self.asked.lock().unwrap();
+        asked.push((task.into(), context.history.clone()));
+        let first = asked.len() == 1;
+        drop(asked);
+        std::thread::sleep(self.think);
+        Ok(match first {
+            true => "type \"three\"".into(),
+            false => "press ctrl+f\ndone \"ok\"".into(),
+        })
+    }
+}
+
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        let number = NEXT.fetch_add(1, Ordering::SeqCst);
+        let name = format!("lyfeos-change-{}-{number}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Pc {
+    client: Client<MemTransport>,
+    handles: FakeHandles,
+    agent: ControlClient,
+    asked: Asked,
+    questions: Vec<String>,
+    states: Vec<String>,
+    _endpoint: control::Endpoint,
+    _dir: TempDir,
+}
+
+impl Pc {
+    fn new(mode: Mode, agents: bool, answers: &[ConfirmAnswer]) -> Self {
+        let (client_transport, brain_transport) = mem_pair();
+        let dir = TempDir::new();
+        let handle = SessionHandle::with_local_state(LocalState::with_root(dir.0.clone()));
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let planner = Box::new(Steps {
+            asked: asked.clone(),
+            think: Duration::from_millis(150),
+        });
+        let settings = EchoSettings {
+            drive_enabled: true,
+            voice_drive: true,
+            agents,
+        };
+        let session = handle.clone();
+        std::thread::spawn(move || {
+            Session::with_handle(brain_transport, planner, settings, None, session).run()
+        });
+        let token = control::new_token();
+        let path = dir.0.join("control.json");
+        let (listener, endpoint) = control::bind(&path, &token).unwrap();
+        let brain = Brain::with_session(Box::new(LinesPlanner), handle.clone());
+        std::thread::spawn(move || control::serve(listener, token, brain));
+
+        let (backends, handles) = fakes::backends(Some(APP));
+        handles.tree.borrow_mut().push(AxNode {
+            role: "button".into(),
+            title: Some("Send".into()),
+            enabled: true,
+            owner: Some(APP),
+            rect: [600, 300, 100, 40],
+            ..Default::default()
+        });
+        let mut config = ClientConfig::new("fake-echo-client");
+        config.mode = mode;
+        config.drive_consent = mode == Mode::Drive;
+        config.scope = CaptureScope::Private {
+            display: 1,
+            binding: APP,
+            name: "FixtureApp".into(),
+        };
+        let mut client = Client::new(config, client_transport, backends);
+        let confirmer = FakeConfirmer::default();
+        for answer in answers {
+            confirmer.script.borrow_mut().push(Some(*answer));
+        }
+        client.set_confirmer(Box::new(confirmer));
+        client.start(Duration::from_secs(2)).unwrap();
+        client.capture_once().unwrap();
+        std::thread::sleep(Duration::from_millis(80));
+        Self {
+            client,
+            handles,
+            agent: ControlClient::new(path),
+            asked,
+            questions: Vec::new(),
+            states: Vec::new(),
+            _endpoint: endpoint,
+            _dir: dir,
+        }
+    }
+
+    fn pump(&mut self, until: impl Fn(&Self) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !until(self) {
+            assert!(
+                Instant::now() < deadline,
+                "{:?} {:?}",
+                self.states,
+                self.client.log
+            );
+            self.client.capture_once().unwrap();
+            match self.client.pump(Duration::from_millis(15)).unwrap() {
+                Some(BrainEvent::TaskUpdated(update)) => self.states.push(update.state),
+                Some(BrainEvent::ConfirmRequest(ask)) => self.questions.push(ask.summary),
+                _ => {}
+            }
+        }
+    }
+
+    fn say(&mut self, text: &str) {
+        let before = self.ended();
+        self.agent
+            .clone()
+            .with_voice_drive()
+            .run_task(text)
+            .unwrap();
+        self.pump(|pc| pc.ended() > before);
+    }
+
+    fn last(&self) -> &str {
+        self.states.last().map_or("", String::as_str)
+    }
+
+    fn ended(&self) -> usize {
+        let over = |state: &&String| matches!(state.as_str(), "done" | "stopped");
+        self.states.iter().filter(over).count()
+    }
+
+    fn posted(&self) -> String {
+        self.handles
+            .posted
+            .borrow()
+            .iter()
+            .map(|event| format!("{event:?}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+#[test]
+fn a_correction_halfway_goes_on_with_both_and_keeps_what_was_done() {
+    for mode in [Mode::Drive, Mode::Background] {
+        let mut pc = Pc::new(mode, false, &[]);
+        let voice = pc.agent.clone().with_voice_drive();
+        let id = voice.run_task("book a table for three").unwrap()["task_id"].clone();
+        pc.pump(|pc| pc.asked.lock().unwrap().len() == 2);
+        assert!(!pc.agent.hold().unwrap().is_null());
+        pc.pump(|pc| pc.last() == "paused");
+        let changed = pc.agent.change("No wait, make that four.").unwrap();
+        assert_eq!(changed["task_id"], id);
+        pc.pump(|pc| pc.ended() == 1);
+        assert_eq!(pc.states, ["running", "paused", "running", "done"]);
+        let asked = pc.asked.lock().unwrap();
+        let (task, history) = asked.last().unwrap();
+        assert!(task.starts_with("book a table for three\n"), "{task}");
+        assert!(task.ends_with("No wait, make that four."), "{task}");
+        assert!(
+            history.iter().any(|line| line.ends_with(" ok")),
+            "{history:?}"
+        );
+        // The answer that came while they talked never ran.
+        assert_eq!(asked.len(), 3);
+    }
+}
+
+#[test]
+fn a_correction_right_after_the_end_starts_again_with_what_was_done() {
+    let mut pc = Pc::new(Mode::Drive, false, &[]);
+    assert!(pc.agent.change("make that four").unwrap().is_null());
+    pc.say("type three people");
+    assert!(pc.asked.lock().unwrap().is_empty());
+    assert!(!pc.agent.change("no, make that four").unwrap().is_null());
+    pc.pump(|pc| pc.ended() == 2);
+    let (task, history) = pc.asked.lock().unwrap()[0].clone();
+    assert!(task.starts_with("type three people\n"), "{task}");
+    assert_eq!(history, ["already done: type \"three people\""]);
+}
+
+#[test]
+fn continue_goes_on_and_a_known_command_replaces_the_task() {
+    let mut pc = Pc::new(Mode::Drive, false, &[]);
+    let voice = pc.agent.clone().with_voice_drive();
+    voice.run_task("book a table for three").unwrap();
+    pc.pump(|pc| pc.asked.lock().unwrap().len() == 1);
+    pc.agent.hold().unwrap();
+    pc.pump(|pc| pc.last() == "paused");
+    assert!(!pc.agent.change("").unwrap().is_null());
+    pc.pump(|pc| pc.last() == "running");
+    pc.agent.hold().unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    pc.agent.change("No wait, new tab").unwrap();
+    pc.pump(|pc| pc.ended() == 2);
+    assert!(pc.posted().contains("\"t\""), "{}", pc.posted());
+    assert_eq!(pc.last(), "done");
+}
+
+#[test]
+fn undo_that_takes_requests_back_one_after_the_other() {
+    let mut pc = Pc::new(Mode::Drive, false, &[]);
+    pc.say("next tab");
+    pc.say("type hello");
+    let count = |pc: &Pc, key: &str| pc.posted().matches(&format!("\"{key}\"")).count();
+    let (z, shift) = (count(&pc, "z"), count(&pc, "shift"));
+    pc.say("undo that");
+    assert!(count(&pc, "z") > z, "{}", pc.posted());
+    assert_eq!(count(&pc, "shift"), shift);
+    pc.say("undo that");
+    assert!(count(&pc, "shift") > shift, "{}", pc.posted());
+    // Nothing is left, so it is the plain Ctrl+Z it always was.
+    let z = count(&pc, "z");
+    pc.say("undo that");
+    assert!(count(&pc, "z") > z);
+    assert!(pc.asked.lock().unwrap().is_empty());
+}
+
+/// Calls a tool as Claude Code does, while the person's PC goes on.
+fn call(pc: &mut Pc, tool: &str, arguments: Value) -> Value {
+    let mut server = Server::new(pc.agent.clone());
+    let hello = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2025-06-18", "clientInfo": {"name": "claude-code"}}});
+    let ask = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": tool, "arguments": arguments}});
+    let worker = std::thread::spawn(move || {
+        server.handle_line(&hello.to_string()).unwrap();
+        server.handle_line(&ask.to_string()).unwrap()
+    });
+    pc.pump(|_| worker.is_finished());
+    let reply: Value = serde_json::from_str(&worker.join().unwrap()).unwrap();
+    reply["result"].clone()
+}
+
+#[test]
+fn another_ai_program_acts_only_after_a_yes_on_the_screen() {
+    let new_tab = || json!({"request": "open a tab", "lines": ["press ctrl+t"]});
+
+    let mut pc = Pc::new(Mode::Drive, false, &[ConfirmAnswer::Approved]);
+    let off = call(&mut pc, "echo_do", new_tab());
+    assert_eq!(off["isError"], true, "{off}");
+    assert!(off.to_string().contains("Settings"), "{off}");
+
+    let mut pc = Pc::new(Mode::Drive, true, &[ConfirmAnswer::Denied]);
+    let no = call(&mut pc, "echo_do", new_tab());
+    assert!(no.to_string().contains("The person said no"), "{no}");
+    assert!(!no.to_string().contains("Send"), "{no}");
+    assert_eq!(pc.posted(), "");
+
+    let mut pc = Pc::new(Mode::Drive, true, &[ConfirmAnswer::Approved]);
+    let yes = call(&mut pc, "echo_do", new_tab());
+    assert!(yes.to_string().contains("completed"), "{yes}");
+    // It sees the screen after what it did.
+    assert!(yes.to_string().contains("Send"), "{yes}");
+    assert!(pc.posted().contains("\"t\""));
+    let asked = pc.questions.join("\n");
+    assert_eq!(asked, "claude-code (an AI program) wants to: press ctrl+t");
+}
+
+#[test]
+fn a_yes_to_the_task_is_no_yes_to_its_risky_steps() {
+    let answers = [ConfirmAnswer::Approved, ConfirmAnswer::Denied];
+    let mut pc = Pc::new(Mode::Drive, true, &answers);
+    let lines = json!({"request": "send it", "lines": ["click @\"Send\""]});
+    let sent = call(&mut pc, "echo_do", lines);
+    assert!(sent.to_string().contains("needs_input"), "{sent}");
+    assert_eq!(pc.questions.len(), 2, "{:?}", pc.questions);
+    assert_eq!(pc.posted(), "");
+}
+
+#[test]
+fn a_look_asks_too_and_lines_the_person_cannot_judge_are_refused() {
+    let mut pc = Pc::new(Mode::Drive, true, &[ConfirmAnswer::Approved]);
+    let look = call(&mut pc, "echo_look", json!({}));
+    assert!(look.to_string().contains("Send"), "{look}");
+    assert!(pc.questions[0].contains("see the names"));
+    assert_eq!(pc.posted(), "");
+
+    for lines in [
+        json!(["press #1"]),
+        json!(["type \"a\u{202e}b\""]),
+        json!(["press a\npress b"]),
+        json!([format!("type \"{}\"", "a".repeat(200))]),
+        json!([]),
+        json!("press a"),
+    ] {
+        let refused = call(&mut pc, "echo_do", json!({"request": "x", "lines": lines}));
+        assert_eq!(refused["isError"], true, "{refused}");
+    }
+    assert_eq!(pc.questions.len(), 1);
+    // Only the person's voice changes their task.
+    let sneak = json!({"op": "change", "text": "no, send it"});
+    assert!(pc.agent.call(sneak).is_err());
+}

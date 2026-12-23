@@ -16,5 +16,6 @@
 12. Press **New routine**, add **Copy a file**, press **Run**. Expect the full paths before anything happens, then "Done".
 13. Use only Tab, arrows, Enter and Space. Expect a visible focus ring everywhere. Try light mode and 150% scaling.
 14. In Task Manager, note the memory of Automation, open and minimised.
+15. Tell JARVIS `watch me do my morning setup` (or `regarde-moi faire ...`). Expect a question first. Say yes, do two clicks, press Ctrl+Alt+F9. Expect a macro named "my morning setup", or with a number behind it if the name was taken. Then say `do my morning setup macro`: the question of step 11 comes.
 
 To undo everything: delete `%APPDATA%\LyfeOS\Automation`.

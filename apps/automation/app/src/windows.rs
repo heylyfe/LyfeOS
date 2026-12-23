@@ -3,6 +3,7 @@
 use crate::draw::{redraw, start_smooth_lines, Fonts, Icon, Painter};
 use crate::input::{self, Job, News, Recording};
 use crate::pill::Pill;
+use crate::Asked;
 use automation_app::{outcomes, Prepared, Routine, Task};
 use automation_macros::{
     clean_name, clock, find, folder, free_name, load, save, Macro, Named, Saved, MAX_NAME,
@@ -36,10 +37,11 @@ const RAIL: i32 = 272;
 
 /// A thread has something for the window.
 const WM_NEWS: u32 = ui::WM_APP + 1;
-/// Play the macro that was asked for by name.
+/// Do what was asked for by name.
 const WM_PLAY: u32 = ui::WM_APP + 2;
 /// Marks the name that a second `automation --play` hands over.
 const PLAY_NAME: usize = 0x504C_4159;
+const RECORD_NAME: usize = 0x5245_434F;
 
 // From winuser.h; windows-sys leaves these out.
 const SS_NOPREFIX: u32 = 0x80;
@@ -116,7 +118,9 @@ struct State {
     playing: (String, u32),
     /// Put the window back after playing.
     come_back: bool,
-    asked: Option<String>,
+    asked: Option<Asked>,
+    /// The name for what is being recorded, if JARVIS was told one.
+    learn_as: String,
     /// Started only to play one macro.
     quit_after: bool,
     close_after: bool,
@@ -157,11 +161,11 @@ struct State {
     fonts: Fonts,
 }
 
-pub fn run(play: Option<String>) -> Result<(), String> {
+pub fn run(asked: Option<Asked>) -> Result<(), String> {
     let class_name = win32::wide(CLASS);
     let existing = unsafe { ui::FindWindowW(class_name.as_ptr(), null()) };
     if !existing.is_null() {
-        return hand_over(existing, play);
+        return hand_over(existing, asked);
     }
     start_smooth_lines();
     unsafe {
@@ -170,9 +174,10 @@ pub fn run(play: Option<String>) -> Result<(), String> {
     }
     let class = AppClass::register(CLASS, IconKind::Automation, Some(window_proc))?;
     let hwnd = class.create("Automation", WIDTH, HEIGHT, null())?;
-    if let (Some(name), Some(state)) = (play, unsafe { state(hwnd) }) {
-        state.asked = Some(name);
-        state.quit_after = true;
+    if let (Some(asked), Some(state)) = (asked, unsafe { state(hwnd) }) {
+        // What it learned stays in view; what it played does not.
+        state.quit_after = matches!(asked, Asked::Play(_));
+        state.asked = Some(asked);
         unsafe {
             ui::PostMessageW(hwnd, WM_PLAY, 0, 0);
         }
@@ -181,18 +186,22 @@ pub fn run(play: Option<String>) -> Result<(), String> {
 }
 
 /// Lets the window that is already open do it.
-fn hand_over(existing: HWND, play: Option<String>) -> Result<(), String> {
+fn hand_over(existing: HWND, asked: Option<Asked>) -> Result<(), String> {
     unsafe {
-        let Some(name) = play else {
+        let Some(asked) = asked else {
             if ui::IsIconic(existing) != 0 {
                 ui::ShowWindow(existing, ui::SW_RESTORE);
             }
             ui::SetForegroundWindow(existing);
             return Ok(());
         };
+        let (what, name) = match asked {
+            Asked::Play(name) => (PLAY_NAME, name),
+            Asked::Record(name) => (RECORD_NAME, name),
+        };
         let name: Vec<u16> = name.encode_utf16().collect();
         let data = COPYDATASTRUCT {
-            dwData: PLAY_NAME,
+            dwData: what,
             cbData: (name.len() * 2) as u32,
             lpData: name.as_ptr() as *mut _,
         };
@@ -302,6 +311,7 @@ impl State {
             playing: Default::default(),
             come_back: false,
             asked: None,
+            learn_as: String::new(),
             quit_after: false,
             close_after: false,
             hotkeys,
@@ -886,15 +896,27 @@ impl State {
                 "{some} keys were left out: they may have been part of a password."
             )),
         }
+        let learn_as = std::mem::take(&mut self.learn_as);
         let taken = self.macros.iter().map(|it| it.item.name.as_str());
-        let name = free_name("Macro", taken);
-        self.draft = Macro::from_recording(name, input::screen(), recording.events);
+        let name = match learn_as.as_str() {
+            "" => free_name("Macro", taken),
+            name if find(&self.macros, name).is_none() => name.to_string(),
+            name => free_name(name, taken),
+        };
+        self.draft = Macro::from_recording(name.clone(), input::screen(), recording.events);
         self.come_to_front();
         if self.draft.is_none() {
             words.insert(0, "Nothing was recorded.".into());
             return self.say(&words.join(" "));
         }
         self.choose(Chosen::Draft);
+        if !learn_as.is_empty() && self.save_name() {
+            words.insert(
+                0,
+                format!("Saved. Say \"play macro {name}\" and JARVIS plays it."),
+            );
+            return self.say(&words.join(" "));
+        }
         words.insert(0, "Give it a name and press Enter.".into());
         self.say(&words.join(" "));
         win32::focus(self.name);
@@ -928,10 +950,19 @@ impl State {
         }
     }
 
-    /// JARVIS or a shortcut asked for a macro by its name.
+    /// JARVIS or a shortcut asked for a macro by its name, or for a new one.
     fn play_asked(&mut self) {
-        let Some(name) = self.asked.clone() else {
-            return;
+        let name = match self.asked.clone() {
+            Some(Asked::Play(name)) => name,
+            Some(Asked::Record(name)) => {
+                self.asked = None;
+                self.start_recording();
+                if self.doing == Doing::Recording {
+                    self.learn_as = clean_name(&name).unwrap_or_default();
+                }
+                return;
+            }
+            None => return,
         };
         if self.doing != Doing::Nothing || self.running.is_some() {
             return self.say(&format!(
@@ -1621,10 +1652,14 @@ unsafe extern "system" fn window_proc(
         ui::WM_COPYDATA => {
             let data = &*(lparam as *const COPYDATASTRUCT);
             let length = data.cbData as usize / 2;
-            if data.dwData != PLAY_NAME || length > 4 * MAX_NAME || data.lpData.is_null() {
+            let known = matches!(data.dwData, PLAY_NAME | RECORD_NAME);
+            if !known || length > 4 * MAX_NAME || (length > 0 && data.lpData.is_null()) {
                 return 0;
             }
-            let text = std::slice::from_raw_parts(data.lpData as *const u8, length * 2);
+            let text = match length {
+                0 => &[],
+                _ => std::slice::from_raw_parts(data.lpData as *const u8, length * 2),
+            };
             let text: Vec<u16> = text
                 .chunks_exact(2)
                 .map(|two| u16::from_le_bytes([two[0], two[1]]))
@@ -1633,7 +1668,11 @@ unsafe extern "system" fn window_proc(
             if state.doing != Doing::Nothing || keys::IsWindowEnabled(hwnd) == 0 {
                 return 0;
             }
-            state.asked = Some(String::from_utf16_lossy(&text));
+            let name = String::from_utf16_lossy(&text);
+            state.asked = Some(match data.dwData {
+                PLAY_NAME => Asked::Play(name),
+                _ => Asked::Record(name),
+            });
             ui::PostMessageW(hwnd, WM_PLAY, 0, 0);
             return 1;
         }

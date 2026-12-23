@@ -369,6 +369,47 @@ impl HostCoreAdapter {
         Ok(state.current.clone())
     }
 
+    /// The talk key went down while Echo works: it waits, because the person
+    /// may only want to change something. Without voice control it stops.
+    pub fn hold_desktop_task(&self) -> VoiceResult<Option<DesktopTask>> {
+        let Some(context) = self.desktop.as_ref().filter(|desktop| desktop.hands_on) else {
+            return self.cancel_desktop_task();
+        };
+        if context.port.hold().map_err(map_core_error)? {
+            return self.poll_desktop_task();
+        }
+        self.cancel_desktop_task()
+    }
+
+    /// "No wait, make that four" and "continue". None when these words are not
+    /// about a task.
+    fn change_desktop_task(&self, said: &str) -> VoiceResult<Option<String>> {
+        let Some(context) = self.desktop.as_ref().filter(|desktop| desktop.hands_on) else {
+            return Ok(None);
+        };
+        let said = after_echo(said).unwrap_or(said).trim();
+        let go_on = desktop_agent::instant::is_go_on(said);
+        if !go_on && desktop_agent::instant::correction(said).is_none() {
+            return Ok(None);
+        }
+        if !self.screen_free.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        let changed = match context.port.change(if go_on { "" } else { said }) {
+            Ok(changed) => changed,
+            Err(error) => return Ok(Some(error.to_string())),
+        };
+        let Some(task) = changed else {
+            return Ok(None);
+        };
+        let mut state = context
+            .state
+            .lock()
+            .map_err(|_| VoiceError::Core("Desktop Agent state lock is poisoned".into()))?;
+        state.current = Some(task);
+        Ok(Some(if go_on { "Going on." } else { "Got it." }.into()))
+    }
+
     pub fn cancel_desktop_task(&self) -> VoiceResult<Option<DesktopTask>> {
         let Some(context) = self.desktop.clone() else {
             return Ok(None);
@@ -556,6 +597,17 @@ impl CoreAdapter for HostCoreAdapter {
             ));
         }
         let confirmation = confirmation_command(&transcription.text);
+        if confirmation.is_none() && self.pending_confirmation_id()?.is_none() {
+            if let Some(response) = self.change_desktop_task(&transcription.text)? {
+                return Ok(speech_response_directive(
+                    response,
+                    language,
+                    fallback_language,
+                    transcription.segment_id,
+                    &self.next_request_id,
+                ));
+            }
+        }
         if confirmation.is_none() {
             if let Some((answer, language)) = self.quick_answer(&transcription.text, language) {
                 let language = to_core_language(language);
@@ -696,7 +748,18 @@ fn is_desktop_cancel(text: &str) -> bool {
             .trim_end_matches(['.', '!', '?'])
             .to_lowercase()
             .as_str(),
-        "cancel" | "stop" | "stop echo" | ":stop" | "arrête" | "arrete" | "annule"
+        "cancel"
+            | "stop"
+            | "stop echo"
+            | ":stop"
+            | "arrête"
+            | "arrete"
+            | "annule"
+            | "no"
+            | "non"
+            | "never mind"
+            | "nevermind"
+            | "laisse tomber"
     )
 }
 

@@ -13,9 +13,10 @@ fn main() -> std::process::ExitCode {
     let mut args = std::env::args().skip(1);
     let result = match (args.next().as_deref(), args.next(), args.next()) {
         (None, ..) => run(None),
-        // JARVIS starts a macro this way, after its own yes or no question.
-        (Some("--play"), Some(name), None) => run(Some(name)),
-        _ => Err("Usage: automation [--play NAME]".into()),
+        // JARVIS asks this way, after its own yes or no question.
+        (Some("--play"), Some(name), None) => run(Some(Asked::Play(name))),
+        (Some("--record"), Some(name), None) => run(Some(Asked::Record(name))),
+        _ => Err("Usage: automation [--play NAME | --record NAME]".into()),
     };
     match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
@@ -26,12 +27,21 @@ fn main() -> std::process::ExitCode {
     }
 }
 
+/// What JARVIS or a shortcut wants.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone)]
+enum Asked {
+    Play(String),
+    /// "Watch me do this": without a name, the window asks for one after it.
+    Record(String),
+}
+
 #[cfg(windows)]
-fn run(play: Option<String>) -> Result<(), String> {
-    windows::run(play)
+fn run(asked: Option<Asked>) -> Result<(), String> {
+    windows::run(asked)
 }
 
 #[cfg(not(windows))]
-fn run(_play: Option<String>) -> Result<(), String> {
+fn run(_asked: Option<Asked>) -> Result<(), String> {
     Err("Automation needs Windows".into())
 }
