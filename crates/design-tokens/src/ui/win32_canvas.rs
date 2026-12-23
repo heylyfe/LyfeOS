@@ -398,6 +398,25 @@ impl Canvas {
         }
     }
 
+    /// The sign for searching, 18 px across.
+    pub fn magnifier(&mut self, center: (i32, i32), color: Rgb) {
+        let one = self.px(1) as f32;
+        let (x, y) = (center.0 as f32 - one, center.1 as f32 - one);
+        let (radius, half) = (5.5 * one, 0.9 * one);
+        let reach = (8.0 * one) as i32;
+        let bounds = RECT {
+            left: x as i32 - reach,
+            top: y as i32 - reach,
+            right: x as i32 + reach,
+            bottom: y as i32 + reach,
+        };
+        self.shape(bounds, color, |a, b| {
+            ((a - x).hypot(b - y) - radius).abs() - half
+        });
+        let far = |by: f32| (x + by * one, y + by * one);
+        self.stroke(far(4.2), far(8.2), 1.8 * one, color);
+    }
+
     /// A switch, 40 by 22 px.
     pub fn switch(&mut self, center: (i32, i32), on: bool) {
         let theme = self.theme;

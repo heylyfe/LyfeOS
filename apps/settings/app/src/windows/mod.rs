@@ -15,7 +15,6 @@ use backgrounds_core::{ready, wallpaper};
 use design_tokens::ui::motion;
 use design_tokens::ui::win32::canvas::{self, button_face, Canvas, Look, CENTER, LEFT};
 use design_tokens::ui::win32::panel::ask_open;
-use design_tokens::ui::win32::smooth::inset;
 use design_tokens::ui::win32::{self, wide, AppClass, Brushes, IconKind};
 use design_tokens::ui::{Metrics, UiTheme};
 use paint::{chevron, rect, Font, Painter};
@@ -1330,7 +1329,7 @@ impl State {
                 let face = button_face(item, Look::Soft, radius, theme.surface, theme, self.dpi);
                 if let Some((mut paint, _)) = face {
                     let center = (paint.all.right / 2, paint.all.bottom / 2);
-                    magnifier(&mut paint, center, theme.text_muted);
+                    paint.magnifier(center, theme.text_muted);
                     paint.present(item.hDC, 0, 0);
                 }
             }
@@ -1434,18 +1433,6 @@ impl State {
         chevron(&mut paint, center, toward, theme.text_muted);
         paint.present(item.hDC, 0, 0);
     }
-}
-
-fn magnifier(paint: &mut Canvas, center: (i32, i32), color: design_tokens::Rgb) {
-    let one = paint.px(1) as f32;
-    let (x, y) = (center.0 as f32 - one, center.1 as f32 - one);
-    let (radius, half) = (5.5 * one, 0.9 * one);
-    let area = inset(rect(x as i32, y as i32, 0, 0), -(8.0 * one) as i32);
-    paint.shape(area, color, |a, b| {
-        ((a - x).hypot(b - y) - radius).abs() - half
-    });
-    let far = |by: f32| (x + by * one, y + by * one);
-    paint.stroke(far(4.2), far(8.2), 1.8 * one, color);
 }
 
 fn done(report: Result<ApplyReport, SettingsError>) -> Result<ApplyReport, String> {
@@ -1564,7 +1551,7 @@ fn draw_search(hwnd: HWND, words: &str, theme: &UiTheme, dpi: u32, font: gdi::HF
             return;
         };
         paint.fill(paint.all, theme.surface_raised);
-        magnifier(&mut paint, (px(9), client.bottom / 2), theme.text_muted);
+        paint.magnifier((px(9), client.bottom / 2), theme.text_muted);
         if empty {
             let area = RECT {
                 left: px(26),

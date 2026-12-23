@@ -37,14 +37,56 @@ impl Front {
     }
 
     /// Windows calls many full-screen games only "busy", as it does videos, so
-    /// a game is also known by its folder.
+    /// a game is also known by its folder, or because it is in Game Library.
     pub fn is_game(&self) -> bool {
-        self.exclusive
-            || self.full_screen
-                && self
-                    .exe
-                    .as_deref()
-                    .is_some_and(resource_engine::is_game_path)
+        (self.exclusive || self.full_screen) && self.is_game_with(&Quiet::read())
+    }
+
+    fn is_game_with(&self, quiet: &Quiet) -> bool {
+        let path = self.exe.as_deref().unwrap_or_default();
+        let holds = |list: &[String]| list.iter().any(|place| is_in(place, path));
+        if holds(&quiet.off) {
+            return false;
+        }
+        let known = resource_engine::is_game_path(path) || holds(&quiet.on);
+        self.exclusive || self.full_screen && known
+    }
+}
+
+/// What Game Library says about the user's games: programs, and folders that end in
+/// a backslash.
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct Quiet {
+    on: Vec<String>,
+    /// The user wants no quiet for these.
+    off: Vec<String>,
+}
+
+impl Quiet {
+    /// Empty without Game Library.
+    fn read() -> Self {
+        #[derive(Default, serde::Deserialize)]
+        #[serde(default)]
+        struct Saved {
+            quiet: Quiet,
+        }
+        let file = std::env::var_os("APPDATA").and_then(|folder| {
+            let file = std::path::Path::new(&folder).join(r"LyfeOS\GameLibrary\games.json");
+            std::fs::read(file).ok()
+        });
+        let saved = file.and_then(|text| serde_json::from_slice::<Saved>(&text).ok());
+        saved.unwrap_or_default().quiet
+    }
+}
+
+fn is_in(place: &str, exe: &str) -> bool {
+    let (place, exe) = (place.to_lowercase(), exe.to_lowercase());
+    if place.ends_with('\\') {
+        // One backslash alone would be every program.
+        place.len() > 3 && exe.starts_with(&place)
+    } else {
+        exe == place
     }
 }
 
@@ -99,11 +141,24 @@ mod tests {
             full_screen,
             exclusive,
         };
-        assert!(front(&game, true, false).is_game());
-        assert!(!front(&game, false, false).is_game());
-        assert!(!front(&video, true, false).is_game());
+        let none = Quiet::default();
+        assert!(front(&game, true, false).is_game_with(&none));
+        assert!(!front(&game, false, false).is_game_with(&none));
+        assert!(!front(&video, true, false).is_game_with(&none));
         // Anti-cheat may hide the path. Exclusive full screen is enough.
-        assert!(front(&None, true, true).is_game());
-        assert!(!front(&None, true, false).is_game());
+        assert!(front(&None, true, true).is_game_with(&none));
+        assert!(!front(&None, true, false).is_game_with(&none));
+        // Game Library knows more games, and which ones should not be quiet.
+        let quiet = Quiet {
+            on: vec![r"c:\program files\vlc\vlc.exe".into(), r"e:\gog\b\".into()],
+            off: vec![r"d:\steamapps\common\a\".into()],
+        };
+        let gog = Some(r"E:\GOG\B\bin\b.exe".to_owned());
+        let beside = Some(r"E:\GOG\Bits\b.exe".to_owned());
+        assert!(front(&video, true, false).is_game_with(&quiet));
+        assert!(front(&gog, true, false).is_game_with(&quiet));
+        assert!(!front(&gog, false, false).is_game_with(&quiet));
+        assert!(!front(&beside, true, false).is_game_with(&quiet));
+        assert!(!front(&game, true, true).is_game_with(&quiet));
     }
 }

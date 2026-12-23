@@ -3,7 +3,7 @@
 `vibe/main` is `main` plus all the draft PRs and feature branches from the vibe work, combined with normal merge commits so that everything builds and tests together. Created 2026-12-20 at Marie's request.
 
 - `main` is untouched. Nothing was pushed to, merged into or changed on `main`.
-- The original PRs (#9, #13 to #164, except #76, #145, #146, #147 and #149) are still open, unchanged. `vibe/main` only reads their branches.
+- The original PRs (#9, #13 to #165, except #76, #145, #146, #147 and #149) are still open, unchanged. `vibe/main` only reads their branches.
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
@@ -11,6 +11,7 @@
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
+| #165 | Game Library: the games of every launcher on one wall, with their real covers | this branch | Yes (after Marie's yes). Tried in Wine only, with invented launchers and real covers. |
 | #163 | Voice control: pick Claude, Codex, any AI CLI, an API key or a local model | `b37ba49` | Yes (after Marie's yes). Tried on Linux, and the model menu in Wine. No real account used. |
 | #161 | Desktop widgets: clock, weather, month, PC, a cat, and your own from text files | `6ef2307` | Yes (after Marie's yes). Tried in Wine only. |
 | #164 | Settings redesigned: folding side list, wallpapers inside, 50 Windows settings, dark at sunset | `c37eda3` | Yes (after Marie's yes; contains #162). Tried in Wine only. |
@@ -300,6 +301,8 @@ Checked locally only, as described in [TEST-REPORT.md](TEST-REPORT.md): tests wi
 | 62 | PR #54 | `claude/project-thread-ln9gz0` | `b9e0b72` | `4465edc` | Workspaces round 2 (43 tests) |
 | 63 | PR #57 | `claude/project-thread-2ya4zf-hosts` | `0045ab6` | `73addc7` | Terminal WezTerm/Alacritty hosts and command palette (7 CTest suites) |
 | 64 | PR #58 | `claude/project-thread-i4q6vq-local-checks` | `6a20379` | `d150ab0` | `scripts/local-checks.sh`, `deny.toml`, `tests/cross-crate-smoke` (28th crate in CRATES), `docs/TEST-REPORT.md` |
+
+PR #165 (2026-12-23, no CI): Game Library, after Marie said to merge it once the covers are real. All tests passed in game-library, design-tokens and Session's game check. Still to try on Windows: `docs/game-library/OWNER-TEST.md`.
 
 PR #163 (2026-12-23, no CI): (`b37ba49`), the choice of model for voice control, the live loop and the model menu, after Marie said to merge it. No conflicts with #161. After the merge all tests passed in ai-cli, desktop-agent, jarvis-host, settings, settings/app, design-tokens, widgets and weather. Still to try on Windows, with a real account: `docs/desktop-agent/VOICE-CONTROL.md`.
 

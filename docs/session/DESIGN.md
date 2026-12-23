@@ -42,7 +42,7 @@ Events: `settings_changed` (key names, never values), `display_changed`, `power_
 
 Session finds out once whether a game runs, and every app reads it from `session_core::gaming()`: `Some(true)`, `Some(false)`, or `None` without Session.
 
-- **What counts:** the window in front covers its monitor (99%) and its program is in a known game folder (`apps/resource-engine/src/games.rs`), or Windows says that Direct3D has a screen for itself. The second counts for any program, as it does in Workspaces; the Resource Engine design asked for a listed game there.
+- **What counts:** the window in front covers its monitor (99%) and its program is in a known game folder (`apps/resource-engine/src/games.rs`) or in Game Library's list (`quiet.on` in `%APPDATA%\LyfeOS\GameLibrary\games.json`), or Windows says that Direct3D has a screen for itself. The second counts for any program, as it does in Workspaces; the Resource Engine design asked for a listed game there. A game whose "Quiet while playing" is off in Game Library (`quiet.off`) never counts, unless Windows hides its path.
 - **When:** after 5 seconds in front, until it is gone for 15. A quick Alt+Tab changes nothing.
 - **The user's choice** `gaming.mode` (`auto`, `on`, `off`) wins.
 - **When Session looks:** when Windows says that another window came to the front or that the display changed, once 30 seconds after that, and once when the 5 or 15 seconds are over. No repeating timer.
