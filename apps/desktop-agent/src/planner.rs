@@ -15,6 +15,7 @@ use std::env;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 pub const DEFAULT_LLAMA_MODEL: &str = "LFM 3 1.7B";
@@ -786,12 +787,6 @@ impl Server<'_> {
     ) -> Result<StreamAttempt, String> {
         let timeout = self.timeout;
         let started = Instant::now();
-        let agent = ureq::AgentBuilder::new()
-            .redirects(0)
-            .timeout_connect(timeout)
-            .timeout_read(STREAM_POLL_INTERVAL)
-            .timeout_write(timeout)
-            .build();
         let body = chat_body(
             self.model,
             crate::prompt::SYSTEM_PROMPT,
@@ -800,21 +795,20 @@ impl Server<'_> {
             true,
             &self.extras,
         );
-        let mut request = agent.post(self.endpoint).set("Accept", "text/event-stream");
+        let mut request = stream_request(self.endpoint, timeout);
         if let Some(key) = self.api_key {
             let authorization = format!("Bearer {key}");
             request = request.set("Authorization", &authorization);
         }
-        let response = match request.send_json(&body) {
+        let response = match send(request, body, timeout, cancel)? {
             Ok(response) => response,
-            Err(ureq::Error::Status(status, _)) if fallback_status(status) => {
-                return Ok(StreamAttempt::Fallback)
-            }
-            Err(error) => return Err(request_error(error, "planner")),
+            Err(error) => match *error {
+                ureq::Error::Status(status, _) if fallback_status(status) => {
+                    return Ok(StreamAttempt::Fallback)
+                }
+                error => return Err(request_error(error, "planner")),
+            },
         };
-        if started.elapsed() >= timeout {
-            return Err("planner response read failed or timed out".into());
-        }
         if response.status() != 200 {
             if fallback_status(response.status()) {
                 return Ok(StreamAttempt::Fallback);
@@ -833,8 +827,87 @@ impl Server<'_> {
         if !is_sse {
             return read_json_response(response, "planner").map(StreamAttempt::NotStreaming);
         }
-        read_sse(response.into_reader(), timeout, started, cancel, on_chunk)
-            .map(StreamAttempt::Streamed)
+        let reader = Unblocked::new(response.into_reader());
+        read_sse(reader, timeout, started, cancel, on_chunk).map(StreamAttempt::Streamed)
+    }
+}
+
+pub(crate) fn stream_request(endpoint: &str, timeout: Duration) -> ureq::Request {
+    ureq::AgentBuilder::new()
+        .redirects(0)
+        .timeout_connect(timeout)
+        .timeout_read(timeout)
+        .timeout_write(timeout)
+        .build()
+        .post(endpoint)
+        .set("Accept", "text/event-stream")
+}
+
+/// Sends the request on a thread of its own: a model may think for seconds
+/// before the first byte, and a stop must count during that time too.
+pub(crate) fn send(
+    request: ureq::Request,
+    body: Value,
+    timeout: Duration,
+    cancel: &PlannerCancellation,
+) -> Result<Result<ureq::Response, Box<ureq::Error>>, String> {
+    let (sender, answer) = sync_channel(1);
+    std::thread::spawn(move || {
+        let _ = sender.send(request.send_json(body).map_err(Box::new));
+    });
+    let started = Instant::now();
+    loop {
+        cancel.check()?;
+        match answer.recv_timeout(STREAM_POLL_INTERVAL) {
+            Ok(result) => return Ok(result),
+            Err(RecvTimeoutError::Timeout) if started.elapsed() < timeout => {}
+            Err(_) => return Err("planner request failed or timed out".into()),
+        }
+    }
+}
+
+/// Reads on a thread of its own and says `WouldBlock` while nothing new is
+/// there. When this is dropped, the source closes at its next piece.
+pub(crate) struct Unblocked {
+    pieces: Receiver<std::io::Result<Vec<u8>>>,
+    piece: std::io::Cursor<Vec<u8>>,
+}
+
+impl Unblocked {
+    pub(crate) fn new(mut source: impl Read + Send + 'static) -> Self {
+        let (sender, pieces) = sync_channel(16);
+        std::thread::spawn(move || {
+            let mut buffer = [0; 8192];
+            loop {
+                let piece = match source.read(&mut buffer) {
+                    Ok(0) => return,
+                    Ok(length) => Ok(buffer[..length].to_vec()),
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(error) => Err(error),
+                };
+                let failed = piece.is_err();
+                if sender.send(piece).is_err() || failed {
+                    return;
+                }
+            }
+        });
+        Self {
+            pieces,
+            piece: std::io::Cursor::default(),
+        }
+    }
+}
+
+impl Read for Unblocked {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if self.piece.position() == self.piece.get_ref().len() as u64 {
+            match self.pieces.recv_timeout(STREAM_POLL_INTERVAL) {
+                Ok(piece) => self.piece = std::io::Cursor::new(piece?),
+                Err(RecvTimeoutError::Timeout) => return Err(std::io::ErrorKind::WouldBlock.into()),
+                Err(RecvTimeoutError::Disconnected) => return Ok(0),
+            }
+        }
+        self.piece.read(buffer)
     }
 }
 

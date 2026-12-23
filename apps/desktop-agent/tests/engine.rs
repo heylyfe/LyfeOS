@@ -230,3 +230,29 @@ fn settings_pick_the_engine_and_models_and_only_loopback_is_allowed() {
     assert!(load().unwrap_err().contains("127.0.0.1"));
     let _ = std::fs::remove_file(&path);
 }
+
+#[test]
+fn a_server_that_thinks_before_it_answers_is_waited_for() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = [0; 64 * 1024];
+        while !String::from_utf8_lossy(&request).contains("refresh it") {
+            assert!(stream.read(&mut request).unwrap() > 0);
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        let event = json!({"choices": [{"delta": {"content": "press f5\n"}}]});
+        let answer = format!("data: {event}\n\ndata: [DONE]\n\n");
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{answer}",
+            answer.len()
+        );
+    });
+    let mut planner = local(Engine::LlamaCpp, url).build().unwrap();
+    assert_eq!(
+        stream(planner.as_mut(), "refresh it").unwrap(),
+        ["press f5\n"]
+    );
+}
