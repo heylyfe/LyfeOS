@@ -3,14 +3,15 @@
 `vibe/main` is `main` plus all the draft PRs and feature branches from the vibe work, combined with normal merge commits so that everything builds and tests together. Created 2026-12-20 at Marie's request.
 
 - `main` is untouched. Nothing was pushed to, merged into or changed on `main`.
-- The original PRs (#9, #13 to #153, except #76, #145, #146, #147 and #149) are still open, unchanged. `vibe/main` only reads their branches.
+- The original PRs (#9, #13 to #154, except #76, #145, #146, #147 and #149) are still open, unchanged. `vibe/main` only reads their branches.
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
-## Status of every open PR (thirty-second pass, 2026-12-23, vibe/main at `f73141b` + docs)
+## Status of every open PR (thirty-third pass, 2026-12-23, vibe/main at `eb0dc93` + docs)
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
+| #154 | Session: one background process that connects the apps | `bad5065` | Yes (thirty-third pass, after Marie's yes). Tried in Wine only. |
 | #153 | Bug fixes across 14 apps | `9e186cd` | Yes (thirty-first pass; fixes below). Tried in Wine only. |
 | #152 | Ten ideas from niche open-source apps | `5352a78` | Yes (thirty-second pass, after Marie's yes; fixes below). Tried in Wine only. |
 | #151 | Agent control panel for Tern | `f398cef` | Yes (thirtieth pass). A plugin for Tern in `apps/tern-agents`, not in the pack or Setup. Tried with Tern on Linux and a stand-in agent only. |
@@ -289,6 +290,10 @@ Checked locally only, as described in [TEST-REPORT.md](TEST-REPORT.md): tests wi
 | 62 | PR #54 | `claude/project-thread-ln9gz0` | `b9e0b72` | `4465edc` | Workspaces round 2 (43 tests) |
 | 63 | PR #57 | `claude/project-thread-2ya4zf-hosts` | `0045ab6` | `73addc7` | Terminal WezTerm/Alacritty hosts and command palette (7 CTest suites) |
 | 64 | PR #58 | `claude/project-thread-i4q6vq-local-checks` | `6a20379` | `d150ab0` | `scripts/local-checks.sh`, `deny.toml`, `tests/cross-crate-smoke` (28th crate in CRATES), `docs/TEST-REPORT.md` |
+
+Thirty-third pass (2026-12-23, no CI): #154 (`bad5065`), after Marie said to merge it. No conflicts with #152, and no code changes were needed. Only the wiki's decision 0009 now says that it is merged.
+
+Used in Wine with the real programs: Helper and Launcher came back after being killed; an open Weather window took a new theme, both from the settings file through Session and from Control Centre with Session stopped; both apps connected again after Session was stopped and started. Still to try on Windows: lock, sleep, sign-out, a second user on the same PC, memory and idle CPU, and a game with anti-cheat (`docs/session/OWNER-TEST.md`). Good to know: an app ended in Task Manager looks like a crash, so Session starts it again. Use the app's own Exit.
 
 Thirty-second pass (2026-12-23, no CI): #152 (`5352a78`), after Marie said to merge it. Its author had already merged the thirty-first pass, so there were no conflicts. Direct fixes:
 

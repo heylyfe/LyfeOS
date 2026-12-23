@@ -2,7 +2,7 @@
 
 Date: 2026-12-20. GitHub Actions is paused because Marie's included minutes ran out, so every check below ran locally on a Linux machine (Ubuntu 24.04, Rust 1.97 stable, nightly for Miri and AddressSanitizer). **None of this is a Windows runtime result.** The Windows lines are compile checks and lints against the Windows targets, not tests on Windows.
 
-Tree tested: `vibe/main` at `f73141b` (2026-12-20 evening rerun, Preview rechecked 2026-12-21), which adds PRs #9 (roadmap only), #50 (Updater delta updates), #60/#61 (Notifications), #62 (Terminal round 3), #63 (Voice wake word), #64 (bug fixes), #65 (syntax highlighting), #66 (Setup) and #67 (Sandbox audit log) to the first sweep's tree (`3ca76e9` plus PRs #52 to #58). The first sweep's numbers are in this file's history.
+Tree tested: `vibe/main` at `eb0dc93` (2026-12-20 evening rerun, Preview rechecked 2026-12-21), which adds PRs #9 (roadmap only), #50 (Updater delta updates), #60/#61 (Notifications), #62 (Terminal round 3), #63 (Voice wake word), #64 (bug fixes), #65 (syntax highlighting), #66 (Setup) and #67 (Sandbox audit log) to the first sweep's tree (`3ca76e9` plus PRs #52 to #58). The first sweep's numbers are in this file's history.
 
 ## How to rerun (on Marie's PC or anywhere)
 
@@ -97,14 +97,15 @@ Numbers are tests passed (0 failed everywhere). `fail` means the check reported 
 | `apps/workspaces` | 71 | 71 | ok | ok | ok | ok | ok | ok | ok |
 | `tests/cross-crate-smoke` | 1 | 1 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/notifications` | 23 | 23 | ok | ok | ok | ok | ok | ok | ok |
-| `apps/setup` | 40 | 40 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/setup` | 41 | 41 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/launcher` | 25 | 25 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/setup/launcher` | 3 | 3 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/setup/cli` | 10 | 10 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/setup/pack` | 1 | 1 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/vault-mcp` | 25 | 25 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/sketch` | 60 | 60 | ok | ok | ok | ok | ok | ok | ok |
-| `apps/helper` | 4 | 4 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/helper` | 3 | 3 | ok | ok | ok | ok | ok | ok | ok |
+| `apps/session` | 9 | 9 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/control-centre` | 3 | 3 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/automation/app` | 1 | 1 | ok | ok | ok | ok | ok | ok | ok |
 | `apps/automation/macros` | 7 | 7 | ok | ok | ok | ok | ok | ok | ok |
@@ -130,6 +131,8 @@ Notes:
 4. **Voice `deny`/`audit`**: fixed. The optional `rustpotter-provider` wake-word feature (Rustpotter 3.0.2 → `candle-core` 0.2.2 → `zip` 0.6.6 RUSTSEC-2026-0367/0368/0369/0429/0545/0548 and `memmap2` 0.7.1 RUSTSEC-2026-0186, no upstream fix) was removed and replaced with an in-tree template wake word with no dependencies. See the table below.
 5. **Preview `deny`/`audit`**: fixed. PR #23's head `fc7d338` (Windows CI green in [run 50662131386](https://github.com/heylyfe/LyfeOS/actions/runs/50662131386): 66/66 worker and 77/77 UI tests) was merged on 2026-12-21 and still had 15 vulnerabilities: `zip` 2.2.0 (7), `tar` 0.4.43 (2), `serde_json` 1.0.132 (3), `quick-xml` 0.37.5 (2) and `sevenz-rust` 0.6.1 (1, no fix). PR #70 moves to `zip` 9.10, `tar` 0.4.47, `serde_json` 1.0.157, `quick-xml` 0.41 and `sevenz-rust2` 0.28 (as Archive did in PR #55); all nine checks now pass. Windows has not run this new dependency set yet.
 6. **RUSTSEC-2026-0620** (`curve25519-dalek` 4.1.3, via `ed25519-dalek` 2.2 in Updater, Recovery and Automation) is ignored with a reason in `deny.toml` and the script. The wrong results happen only in the AVX-512 backend, which 4.x selects only when built with a **nightly** compiler. LyfeOS builds with stable. The real fix (`curve25519-dalek` 5.1) needs `ed25519-dalek` 3. That's a follow-up, and until then don't build those crates with nightly.
+
+**Thirty-third pass (2026-12-23):** the 47 crates that #154 touches or that depend on them, on the merged tree. Only the known failures below: Archive, Desktop Agent, JARVIS, JARVIS host, the Resource Engine bench and design-tokens (its hidden lints are clean). The 29 packed apps, Setup, its launcher and Dictation link for `x86_64-pc-windows-gnu`. Session's 14 tests also pass as Windows programs in Wine 9; on Linux only 9 of them run. Nothing ran on real Windows.
 
 **Thirty-second pass (2026-12-23):** the 46 crates that #152 touches or that depend on them, on the merged tree with the direct fixes. Only the known failures below: Archive, Desktop Agent, JARVIS, JARVIS host, the Resource Engine bench and design-tokens (its hidden lints are clean). The 28 packed apps, Setup, its launcher and Dictation link for `x86_64-pc-windows-gnu`. Nothing ran on real Windows.
 
