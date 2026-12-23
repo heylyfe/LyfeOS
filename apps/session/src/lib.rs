@@ -3,13 +3,15 @@
 //! when it crashes. This file has the messages and the rules; `windows` has the
 //! named pipe, the hidden window and the processes.
 
+mod gaming;
 mod hub;
 #[cfg(windows)]
 mod windows;
 
+pub use gaming::{gaming, Dwell, Gaming, Mode};
 pub use hub::{Hub, Next};
 #[cfg(windows)]
-pub use windows::{ask, default_pipe, join, run, watch, Config};
+pub use windows::{ask, default_pipe, join, listen, run, watch, Config};
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -77,6 +79,8 @@ pub enum Event {
     /// Connected, also after Session itself came back. Anything may have
     /// changed before this, so read it again.
     Joined,
+    /// The connection ended. Session does not send this; the app's side adds it.
+    Left,
     /// Keys in the shared settings file, not their values.
     SettingsChanged {
         keys: Vec<String>,
@@ -89,6 +93,11 @@ pub enum Event {
     Resumed,
     Locked,
     Unlocked,
+    /// A game runs, or no longer does. Which one is nobody's business. Comes
+    /// right after [`Event::Joined`] when one runs already.
+    Gaming {
+        on: bool,
+    },
     AppStarted(Running),
     AppStopped(Stopped),
     /// From a newer Session.

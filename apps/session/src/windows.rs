@@ -4,6 +4,7 @@
 //! after that only Session writes. A blocking pipe handle cannot read and write
 //! at the same time.
 
+use crate::gaming::STATE;
 use crate::{
     changed_keys, find_app, read_values, valid_app, Ask, Event, Hub, Next, Reply, Request,
     MAX_LINE, PROTOCOL,
@@ -20,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr::{null, null_mut};
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Once};
 use std::thread;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
@@ -105,15 +106,30 @@ fn last_error(what: &str) -> String {
 
 /// Follow Session from this app and be started again after a crash. Works
 /// without Session too: it is looked for in the background, once a minute.
-/// `on_event` runs on its own thread.
-pub fn join(app: &'static str, mut on_event: impl FnMut(Event) + Send + 'static) {
+/// `on_event` runs on its own thread, after [`crate::gaming`] knows the news.
+/// An app uses this or [`listen`], once.
+pub fn join(app: &'static str, on_event: impl FnMut(Event) + Send + 'static) {
+    stay_connected(Some(app), on_event);
+}
+
+/// As [`join`], for an app that should stay closed after a crash. Only the
+/// first call in a process does anything.
+pub fn listen(on_event: impl FnMut(Event) + Send + 'static) {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| stay_connected(None, on_event));
+}
+
+fn stay_connected(app: Option<&'static str>, mut on_event: impl FnMut(Event) + Send + 'static) {
     let follow = move || {
         let Ok(pipe) = default_pipe() else { return };
         let mut wait = RETRY.0;
         loop {
-            if let Ok(events) = watch(&pipe, Some(app)) {
+            if let Ok(events) = watch(&pipe, app) {
                 wait = RETRY.0;
-                events.for_each(&mut on_event);
+                for event in events.chain([Event::Left]) {
+                    STATE.heard(&event);
+                    on_event(event);
+                }
             }
             thread::sleep(wait);
             wait = (wait * 2).min(RETRY.1);
