@@ -32,7 +32,7 @@ pub use positions::PositionStore;
 pub use session::{MediaSession, SLIDESHOW_INTERVAL};
 pub use settings::MediaSettings;
 pub use subtitles::{
-    parse_subtitles, FileSubtitles, SubtitleBackend, SubtitleCue, SubtitleSettings, SubtitleTrack,
-    MAX_SUBTITLE_DELAY_MS, MAX_SUBTITLE_SIZE, MIN_SUBTITLE_SIZE,
+    parse_lyrics, parse_subtitles, FileSubtitles, SubtitleBackend, SubtitleCue, SubtitleSettings,
+    SubtitleTrack, MAX_SUBTITLE_DELAY_MS, MAX_SUBTITLE_SIZE, MIN_SUBTITLE_SIZE,
 };
 pub use view::{ImageLayout, ImageView, MAX_ZOOM, MIN_ZOOM};

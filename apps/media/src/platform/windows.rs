@@ -637,7 +637,7 @@ impl Host {
                 self.finish_with_save(result, false);
             }
             ID_SUBTITLE_TOGGLE => {
-                let enabled = !self.session.subtitle_settings().enabled;
+                let enabled = !self.session.words_enabled();
                 let result = self.session.set_subtitles_enabled(enabled);
                 self.finish_with_save(result, false);
             }
@@ -1189,12 +1189,7 @@ impl Host {
             }
         }
         let text = self.session.subtitle_text().map(str::to_owned);
-        let visible = text.is_some()
-            && !self.library_mode
-            && self
-                .session
-                .current_item()
-                .is_some_and(|item| item.kind() == MediaKind::Video);
+        let visible = text.is_some() && !self.library_mode;
         let wide = wide_null(text.as_deref().unwrap_or_default());
         let _ = unsafe { SetWindowTextW(self.subtitle_window, PCWSTR(wide.as_ptr())) };
         let (width, height) = client_size(self.hwnd);
@@ -1319,7 +1314,11 @@ impl Host {
                 let subtitles = self.session.subtitle_settings();
                 status.push_str(&format!(
                     "  |  Subtitles {} {}px delay {}ms",
-                    if subtitles.enabled { "on" } else { "off" },
+                    if self.session.words_enabled() {
+                        "on"
+                    } else {
+                        "off"
+                    },
                     subtitles.size_px,
                     subtitles.delay_ms
                 ));
@@ -1742,8 +1741,8 @@ fn create_menu(hwnd: HWND) -> Result<HMENU> {
             menu,
             "&Subtitles",
             &[
-                (ID_SUBTITLE_OPEN, "&Open SRT/VTT..."),
-                (ID_SUBTITLE_TOGGLE, "&Toggle subtitles"),
+                (ID_SUBTITLE_OPEN, "&Open SRT/VTT/LRC..."),
+                (ID_SUBTITLE_TOGGLE, "&Toggle subtitles or lyrics"),
                 (ID_SUBTITLE_SIZE_DOWN, "Smaller text"),
                 (ID_SUBTITLE_SIZE_UP, "Larger text"),
                 (ID_SUBTITLE_DELAY_DOWN, "500 ms earlier"),

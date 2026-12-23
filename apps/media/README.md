@@ -76,6 +76,8 @@ Save-as always encodes PNG and uses create-new semantics. It rejects the origina
 
 For a video named `movie.mp4`, Media tries `movie.srt`, then `movie.vtt` (and uppercase extensions) beside the file. **Subtitles > Open SRT/VTT** selects a different local file manually. SRT comma timestamps and VTT dot timestamps/cue settings are accepted; malformed blocks are skipped, and a file with no valid cues produces an honest error. No subtitle is downloaded.
 
+For a song named `song.mp3`, Media shows the lines of `song.lrc` beside it as they are sung (idea from Memento and other small players that treat timed text as part of the music; no code used). Lyrics are **on** by default and have their own switch: **Subtitles > Toggle subtitles or lyrics** acts on what is playing. Several times on one line, `[offset:]`, word times and older non-UTF-8 files are read. No lyrics are downloaded.
+
 Subtitles default to **off**, 20 logical pixels, and zero delay. Toggle, text size (12–48 px), and delay (±10 seconds in 500 ms steps) are in the Subtitles menu. Positive delay makes text appear later; negative delay makes it earlier. Text appears in a solid, centered, themed child control above the video, not a transparent or blurred overlay. These settings persist in `settings.json`.
 
 ## Windows media keys and mini player

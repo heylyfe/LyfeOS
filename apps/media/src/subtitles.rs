@@ -14,6 +14,8 @@ pub const MAX_SUBTITLE_DELAY_MS: i64 = 10_000;
 #[serde(default)]
 pub struct SubtitleSettings {
     pub enabled: bool,
+    /// Words of a song, from the `.lrc` file beside it.
+    pub lyrics: bool,
     pub size_px: u32,
     pub delay_ms: i64,
 }
@@ -22,6 +24,7 @@ impl Default for SubtitleSettings {
     fn default() -> Self {
         Self {
             enabled: false,
+            lyrics: true,
             size_px: 20,
             delay_ms: 0,
         }
@@ -89,7 +92,7 @@ pub struct FileSubtitles;
 
 impl SubtitleBackend for FileSubtitles {
     fn load_next_to(&self, video: &Path) -> Result<Option<SubtitleTrack>> {
-        for extension in ["srt", "vtt", "SRT", "VTT"] {
+        for extension in ["srt", "vtt", "lrc", "SRT", "VTT", "LRC"] {
             let candidate = video.with_extension(extension);
             if candidate.is_file() {
                 return self.load_file(&candidate).map(Some);
@@ -108,9 +111,97 @@ impl SubtitleBackend for FileSubtitles {
             )));
         }
         let bytes = std::fs::read(&path)?;
-        parse_subtitles(&bytes)
-            .map_err(|error| MediaError::new(format!("{}: {error}", path.display())))
+        let lyrics = path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("lrc"));
+        let parse = if lyrics {
+            parse_lyrics
+        } else {
+            parse_subtitles
+        };
+        parse(&bytes).map_err(|error| MediaError::new(format!("{}: {error}", path.display())))
     }
+}
+
+/// How long the last line of a song stays.
+const LAST_LYRIC: Duration = Duration::from_secs(10);
+
+/// `[01:02.50]words`. One line can carry several times, a line without words
+/// ends the one before it, and `[offset:500]` moves everything 500 ms earlier.
+pub fn parse_lyrics(bytes: &[u8]) -> Result<SubtitleTrack> {
+    if bytes.len() as u64 > MAX_SUBTITLE_BYTES {
+        return Err(MediaError::new("lyrics file exceeds 4 MiB"));
+    }
+    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
+    // Older files use the Western Windows letters instead of UTF-8.
+    let text = String::from_utf8(bytes.to_vec())
+        .unwrap_or_else(|_| bytes.iter().map(|byte| char::from(*byte)).collect());
+    let mut offset = 0_i64;
+    let mut lines: Vec<(Duration, String)> = Vec::new();
+    for line in text.lines() {
+        let mut rest = line.trim();
+        let mut times = Vec::new();
+        while let Some((tag, after)) = rest.strip_prefix('[').and_then(|r| r.split_once(']')) {
+            if let Some(value) = tag.strip_prefix("offset:") {
+                offset = value.trim().parse().unwrap_or(0);
+            } else if let Some(time) = parse_timestamp(tag) {
+                times.push(time);
+            } else {
+                break;
+            }
+            rest = after.trim_start();
+        }
+        let words = truncate_text(&without_word_times(rest));
+        lines.extend(times.into_iter().map(|time| (time, words.clone())));
+        if lines.len() > MAX_SUBTITLE_CUES {
+            return Err(MediaError::new("lyrics file has too many lines"));
+        }
+    }
+    lines.sort_by_key(|(time, _)| *time);
+    let moved = |time: Duration| {
+        let by = Duration::from_millis(offset.unsigned_abs());
+        if offset > 0 {
+            time.saturating_sub(by)
+        } else {
+            time.saturating_add(by)
+        }
+    };
+    let cues: Vec<SubtitleCue> = lines
+        .iter()
+        .enumerate()
+        .map(|(index, (time, words))| SubtitleCue {
+            start: moved(*time),
+            end: moved(
+                lines
+                    .get(index + 1)
+                    .map_or(time.saturating_add(LAST_LYRIC), |(next, _)| *next),
+            ),
+            text: words.clone(),
+        })
+        .filter(|cue| !cue.text.is_empty() && cue.end > cue.start)
+        .collect();
+    if cues.is_empty() {
+        return Err(MediaError::new("lyrics file has no timed lines"));
+    }
+    SubtitleTrack::new(cues)
+}
+
+/// Some files also time every word, as `<01:02.50>word`.
+fn without_word_times(line: &str) -> String {
+    let mut words = String::new();
+    let mut rest = line;
+    while let Some((before, after)) = rest.split_once('<') {
+        words.push_str(before);
+        match after.split_once('>') {
+            Some((time, after)) if parse_timestamp(time).is_some() => rest = after,
+            _ => {
+                words.push('<');
+                rest = after;
+            }
+        }
+    }
+    words.push_str(rest);
+    words.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 pub fn parse_subtitles(bytes: &[u8]) -> Result<SubtitleTrack> {

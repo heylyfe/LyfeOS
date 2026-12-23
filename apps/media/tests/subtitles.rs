@@ -2,8 +2,8 @@ mod common;
 
 use common::{FakeBackend, TestFolder};
 use media::{
-    parse_subtitles, FileSubtitles, MediaError, MediaSession, Result, SubtitleBackend,
-    SubtitleTrack, MAX_SUBTITLE_DELAY_MS, MAX_SUBTITLE_SIZE, MIN_SUBTITLE_SIZE,
+    parse_lyrics, parse_subtitles, FileSubtitles, MediaError, MediaSession, Result,
+    SubtitleBackend, SubtitleTrack, MAX_SUBTITLE_DELAY_MS, MAX_SUBTITLE_SIZE, MIN_SUBTITLE_SIZE,
 };
 use std::path::Path;
 use std::time::Duration;
@@ -128,4 +128,40 @@ fn session_uses_fake_subtitles_and_preserves_track_on_manual_failure() {
         .load_subtitle_file(Path::new("broken.srt"), &failing)
         .is_err());
     assert_eq!(session.subtitles().unwrap().cues()[0].text, "Hello");
+}
+
+#[test]
+fn lyrics_repeat_shift_and_end() {
+    let track = parse_lyrics(
+        "\u{feff}[ar:Someone]\r\n[length:03:20]\r\n[offset:500]\r\n[00:12.00][00:02.50]Chorus\r\n[00:05]<00:05.00>First <00:06.10>line\r\n[00:08.00]\r\n[00:20.00]a < b\r\n"
+            .as_bytes(),
+    )
+    .unwrap();
+    let at = |ms| track.text_at(Duration::from_millis(ms), 0);
+    assert_eq!(at(1_999), None);
+    assert_eq!(at(2_000), Some("Chorus"));
+    assert_eq!(at(4_500), Some("First line"));
+    assert_eq!(at(7_500), None);
+    assert_eq!(at(11_500), Some("Chorus"));
+    assert_eq!(at(19_500), Some("a < b"));
+    assert_eq!(at(29_500), None);
+    let old = parse_lyrics(b"[00:01.00]\xe9t\xe9").unwrap();
+    assert_eq!(old.cues()[0].text, "été");
+    assert!(parse_lyrics(b"[ar:Someone]\nno times").is_err());
+}
+
+#[test]
+fn a_song_shows_its_lyrics_with_its_own_switch() {
+    let folder = TestFolder::new();
+    let song = folder.write("song.mp3", b"fake song");
+    folder.write("song.lrc", b"[00:01.00]Hello\n[00:03.00]\n");
+    let mut session = MediaSession::new(FakeBackend::default());
+    session.open(&song, 100.0, 100.0).unwrap();
+    session.autoload_subtitles(&FileSubtitles);
+    session.seek_by(1.0).unwrap();
+    assert_eq!(session.subtitle_text(), Some("Hello"));
+    session.set_subtitles_enabled(false).unwrap();
+    assert_eq!(session.subtitle_text(), None);
+    assert!(!session.subtitle_settings().lyrics);
+    assert!(!session.subtitle_settings().enabled);
 }
