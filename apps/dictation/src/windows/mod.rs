@@ -22,7 +22,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOD_NOREPEAT, MOD_SHIFT, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE, WM_HOTKEY, WM_QUIT,
+    DispatchMessageW, PeekMessageW, TranslateMessage, WaitMessage, MSG, PM_REMOVE, WM_HOTKEY,
+    WM_QUIT,
 };
 
 const DICTATION_HOTKEY_ID: i32 = 0x4449;
@@ -84,6 +85,11 @@ fn run_loop(
     let mut hide_at: Option<Instant> = None;
     let result = (|| -> Result<(), String> {
         loop {
+            // Nothing to do until the hotkey: sleep instead of looking 66 times
+            // a second. A worker only sends while a session is active.
+            if active.is_none() && hide_at.is_none() && !runtime.pressed {
+                unsafe { WaitMessage() }.map_err(|error| error.to_string())?;
+            }
             for event in runtime.pump()? {
                 match event {
                     RuntimeEvent::Pressed => {

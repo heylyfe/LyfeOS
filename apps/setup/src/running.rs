@@ -173,7 +173,7 @@ fn open(pid: u32) -> Option<OwnedHandle> {
     Some(unsafe { OwnedHandle::from_raw_handle(handle.0) })
 }
 
-fn path(program: &OwnedHandle) -> Option<PathBuf> {
+pub(crate) fn path(program: &OwnedHandle) -> Option<PathBuf> {
     let mut text = vec![0; 32_768];
     let mut length = text.len() as u32;
     let handle = HANDLE(program.as_raw_handle());

@@ -18,6 +18,11 @@ if (Test-Path $pack) { throw "$pack already exists. Pick a higher -Version, or d
 $env:CARGO_TARGET_DIR = Join-Path $Out "target"
 $release = Join-Path $env:CARGO_TARGET_DIR "release"
 
+# Smaller programs for every app (docs/performance/WINRUST-IDEAS.md). Explorer,
+# Search, Storage and JARVIS already ask for the same in their own Cargo.toml.
+$env:CARGO_PROFILE_RELEASE_LTO = "thin"
+$env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "1"
+
 function Invoke-Cargo {
     & cargo @args
     if ($LASTEXITCODE -ne 0) { throw "cargo $args failed" }
