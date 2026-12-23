@@ -3,14 +3,15 @@
 `vibe/main` is `main` plus all the draft PRs and feature branches from the vibe work, combined with normal merge commits so that everything builds and tests together. Created 2026-12-20 at Marie's request.
 
 - `main` is untouched. Nothing was pushed to, merged into or changed on `main`.
-- The original PRs (#9, #13 to #155, except #76, #145, #146, #147 and #149) are still open, unchanged. `vibe/main` only reads their branches.
+- The original PRs (#9, #13 to #155 and #157, except #76, #145, #146, #147 and #149) are still open, unchanged. `vibe/main` only reads their branches.
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
-## Status of every open PR (thirty-fourth pass, 2026-12-23, vibe/main at `216bc83` + docs)
+## Status of every open PR (thirty-fifth pass, 2026-12-23, vibe/main at `f924452` + docs)
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
+| #157 | Safe settings and updates: nothing lost, open apps come back | `cc9a9b9` | Yes (thirty-fifth pass, after Marie's yes). Tried in Wine only. |
 | #155 | OS plan, and stage 1: every app knows when a game runs | `09a96b4` | Yes (thirty-fourth pass, after Marie's yes). Tried in Wine only. |
 | #154 | Session: one background process that connects the apps | `bad5065` | Yes (thirty-third pass, after Marie's yes). Tried in Wine only. |
 | #153 | Bug fixes across 14 apps | `9e186cd` | Yes (thirty-first pass; fixes below). Tried in Wine only. |
@@ -291,6 +292,8 @@ Checked locally only, as described in [TEST-REPORT.md](TEST-REPORT.md): tests wi
 | 62 | PR #54 | `claude/project-thread-ln9gz0` | `b9e0b72` | `4465edc` | Workspaces round 2 (43 tests) |
 | 63 | PR #57 | `claude/project-thread-2ya4zf-hosts` | `0045ab6` | `73addc7` | Terminal WezTerm/Alacritty hosts and command palette (7 CTest suites) |
 | 64 | PR #58 | `claude/project-thread-i4q6vq-local-checks` | `6a20379` | `d150ab0` | `scripts/local-checks.sh`, `deny.toml`, `tests/cross-crate-smoke` (28th crate in CRATES), `docs/TEST-REPORT.md` |
+
+Thirty-fifth pass (2026-12-23, no CI): #157 (`cc9a9b9`), stage 2 of the OS plan, after Marie said to merge it. vibe/main had not moved, so there were no conflicts and no code changes, and the PR's own local checks hold. #156 is not in it. Still to try on Windows: updating apps that are open (`docs/setup/OWNER-TEST.md`, Part D).
 
 Thirty-fourth pass (2026-12-23, no CI): #155 (`09a96b4`), after Marie said to merge it. Its author had already merged the thirty-third pass, so there were no conflicts and no code changes. Checked locally: the tests of all changed apps, and that the ten windowed apps it reaches link for `x86_64-pc-windows-gnu`. Still to try on Windows: a real game, anti-cheat and borderless mode (`docs/session/OWNER-TEST.md`, steps 10 to 16).
 
