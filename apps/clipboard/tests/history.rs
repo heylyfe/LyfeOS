@@ -282,3 +282,43 @@ fn clipboard_and_listener_are_testable_behind_traits() {
     listener.stop().unwrap();
     assert!(!listener.is_running());
 }
+
+#[test]
+fn a_copy_from_word_is_kept_and_its_formatting_is_not_searched() {
+    let rtf = br"{\rtf1\ansi\ansicpg1252\deff0\nouicompat\deflang1033{\fonttbl{\f0\fnil\fcharset0 Calibri;}}
+{\*\themedata 504b030414000600080000002100e9de0fbfff0000001c020000130000005b436f6e74656e745f54797065735d2e786d6c}
+\viewkind4\uc1\pard\sa200\sl276\slmult1\f0\fs22 Caf\'e9 menu\par
+}";
+    let word = ClipboardContent::rich_text("Café menu".to_string(), rtf).unwrap();
+    let mut history = History::new(config()).unwrap();
+    assert_eq!(
+        history.capture_content(word, None, 1).unwrap(),
+        CaptureOutcome::Captured(1)
+    );
+    assert_eq!(history.search("menu"), vec![1]);
+    assert!(history.search("fonttbl").is_empty());
+    assert!(history.search("calibri").is_empty());
+
+    let hidden = br"{\rtf1\ansi {\b pass}word: hunter2\par}";
+    let hidden = ClipboardContent::rich_text("harmless".to_string(), hidden).unwrap();
+    assert_excluded(
+        history.capture_content(hidden, None, 2).unwrap(),
+        ExclusionReason::Sensitive(SensitiveKind::CredentialAssignment),
+    );
+}
+
+#[test]
+fn copying_something_again_brings_it_to_the_top() {
+    let mut config = config();
+    config.max_age_seconds = Some(10);
+    let mut history = History::new(config).unwrap();
+    capture(&mut history, "first", None, 0);
+    capture(&mut history, "second", None, 1_000);
+    assert_eq!(
+        capture(&mut history, "first", None, 9_000),
+        CaptureOutcome::Duplicate(1)
+    );
+    assert_eq!(history.entries()[0].text(), Some("first"));
+    history.prune_expired(12_000);
+    assert_eq!(history.entries().len(), 1);
+}

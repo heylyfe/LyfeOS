@@ -36,7 +36,7 @@ History and pins use separate files, so history clearing and retention cannot de
 | File list | 1–1,024 absolute local paths, 64 KiB total |
 | Pins | 500 pins, 50 user categories, 32 MiB total; new items are rejected at the limit, never auto-evicted |
 
-History deduplicates exact content and evicts oldest entries first. Age/count/total-byte retention is applied on capture and whenever the CLI or popup loads history. File lists store path metadata only: the app never opens the files and rejects relative, UNC, device, and URL paths.
+History keeps exact duplicates once, as the newest item, and evicts oldest entries first. Age/count/total-byte retention is applied on capture and whenever the CLI or popup loads history. File lists store path metadata only: the app never opens the files and rejects relative, UNC, device, and URL paths.
 
 Encryption is optional and off by default. History and pins use independent salts/nonces and different authentication labels. Passphrases contain 12–1024 characters, are prompted interactively, and are not stored. History decryption also accepts the earlier draft's legacy encryption label.
 
@@ -54,7 +54,7 @@ Run `clipboard popup` on Windows. The popup contains searchable **Pinned** and *
 - Click a result or use arrow keys to select it; Enter pastes it.
 - **Paste as plain text** drops fonts, colours and links for every paste while it is ticked; Shift+Enter does it once. Files become their paths. Images stay images.
 - **Paste in order**: tick **Collect what I copy** and copy several things, or press **Queue** on rows. Then click where the text should go and press **Ctrl+Alt+B** once per item. The popup can be hidden meanwhile. The hotkey is taken only while something is queued, and the queue lives in memory only. Content that history refuses, such as passwords, is not collected.
-- **Paste** itself puts the item on the clipboard; press Ctrl+V where it should go. Only Ctrl+Alt+B presses Ctrl+V for you, which Windows ignores for apps that run as administrator.
+- **Paste** (also Enter and 1–9) hides the popup and presses Ctrl+V in the window you used before. Windows ignores that for apps that run as administrator; the item is on the clipboard either way, so press Ctrl+V there.
 - Press Tab to move focus from search to the results. With results focused, **1–9** immediately pastes the first nine visible pins. Search retains normal numeric input while focused.
 - **Pin current** assesses the current clipboard directly, including sensitive-content warnings that automatic history capture would block.
 - Editing rich text and saving changed text replaces it with plain text. Images and file lists retain their original content when only metadata is edited.

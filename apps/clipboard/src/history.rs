@@ -303,12 +303,17 @@ impl History {
         }
 
         self.prune_expired(now_unix_ms);
-        if let Some(existing) = self
+        if let Some(index) = self
             .entries
             .iter()
-            .find(|entry| entry.content.eq(&*content))
+            .position(|entry| entry.content.eq(&*content))
         {
-            return Ok(CaptureOutcome::Duplicate(existing.id));
+            // Copied again: it is the newest copy now, not the old one.
+            let mut existing = self.entries.remove(index);
+            existing.captured_at_unix_ms = now_unix_ms.max(existing.captured_at_unix_ms);
+            let id = existing.id;
+            self.entries.insert(0, existing);
+            return Ok(CaptureOutcome::Duplicate(id));
         }
 
         let id = self.next_id;

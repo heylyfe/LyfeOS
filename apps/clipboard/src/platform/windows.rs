@@ -183,6 +183,27 @@ pub fn press_paste() -> bool {
     unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), size) == inputs.len() as u32 }
 }
 
+/// Pastes into the window that gets the focus once the popup is hidden.
+pub fn press_paste_after_hiding() -> thread::JoinHandle<()> {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetForegroundWindow() -> *mut c_void;
+    }
+    thread::spawn(|| {
+        for _ in 0..50 {
+            thread::sleep(Duration::from_millis(20));
+            let mut process = 0;
+            // SAFETY: plain window queries; a null window leaves `process` at 0.
+            unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut process) };
+            if process != 0 && process != std::process::id() {
+                thread::sleep(Duration::from_millis(50));
+                press_paste();
+                return;
+            }
+        }
+    })
+}
+
 pub fn system_work_area() -> Option<(f32, f32)> {
     let mut rectangle = WinRect::default();
     let result = unsafe {
@@ -241,10 +262,13 @@ impl ClipboardBackend for WindowsClipboard {
 
         if clipboard_format_available("Rich Text Format")? {
             let format = register_clipboard_format("Rich Text Format")?;
-            if let Some(rtf) = read_global_bytes(format)? {
-                let plain_text = read_text()?;
-                let content = ClipboardContent::rich_text(plain_text, &rtf)?;
-                content.validate()?;
+            // Formatting that is too big or broken, a long Word document for
+            // example, must not cost the text itself.
+            let content = read_global_bytes(format).ok().flatten().and_then(|rtf| {
+                let content = ClipboardContent::rich_text(read_text().ok()?, &rtf).ok()?;
+                content.validate().is_ok().then_some(content)
+            });
+            if let Some(content) = content {
                 return Ok(Some(ClipboardSnapshot {
                     content,
                     source_app,

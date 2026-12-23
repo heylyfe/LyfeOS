@@ -590,6 +590,10 @@ fn load_workspace(
         {
             History::default()
         }
+        Err(error) if create && is_damaged(&error) => {
+            set_aside(history_storage.path(), &error)?;
+            History::default()
+        }
         Err(error) => return Err(error.into()),
     };
     let pins = match pin_storage.load(passphrase_ref) {
@@ -597,6 +601,10 @@ fn load_workspace(
         Err(StorageError::Io { source, .. })
             if create && source.kind() == std::io::ErrorKind::NotFound =>
         {
+            PinStore::default()
+        }
+        Err(error) if create && is_damaged(&error) => {
+            set_aside(pin_storage.path(), &error)?;
             PinStore::default()
         }
         Err(error) => return Err(error.into()),
@@ -612,6 +620,26 @@ fn load_workspace(
         workspace.save_history()?;
     }
     Ok(workspace)
+}
+
+fn is_damaged(error: &StorageError) -> bool {
+    matches!(
+        error,
+        StorageError::Json(_) | StorageError::History(_) | StorageError::Pins(_)
+    )
+}
+
+/// One damaged file must not keep the popup from ever opening again. The file
+/// stays next to the new one.
+fn set_aside(path: &std::path::Path, error: &StorageError) -> Result<(), Box<dyn Error>> {
+    let aside = path.with_extension(format!("damaged-{}.json", unix_time_ms()?));
+    std::fs::rename(path, &aside)?;
+    eprintln!(
+        "{} is damaged ({error}) and is now {}",
+        path.display(),
+        aside.display()
+    );
+    Ok(())
 }
 
 fn pins_file(cli: &Cli) -> PathBuf {

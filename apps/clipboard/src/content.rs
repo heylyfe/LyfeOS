@@ -180,7 +180,7 @@ impl ClipboardContent {
                 let mut text = rich.plain_text.clone();
                 if let Ok(rtf) = rich.decoded_rtf() {
                     text.push(' ');
-                    text.push_str(&String::from_utf8_lossy(&rtf));
+                    text.push_str(&rtf_text(&rtf));
                 }
                 text
             }
@@ -199,6 +199,8 @@ impl ClipboardContent {
                 format!("{} file(s): {first}", files.paths.len())
             }
         };
+        // One line, however many the content has.
+        let summary = summary.split_whitespace().collect::<Vec<_>>().join(" ");
         let mut characters = summary.chars();
         let truncated: String = characters.by_ref().take(maximum_chars).collect();
         if characters.next().is_some() {
@@ -207,6 +209,82 @@ impl ClipboardContent {
             truncated
         }
     }
+}
+
+/// The words in an RTF document, without fonts, styles, pictures and control
+/// words. Those look like random tokens and would match any search.
+fn rtf_text(rtf: &[u8]) -> String {
+    const NOT_TEXT: [&[u8]; 10] = [
+        b"fonttbl",
+        b"colortbl",
+        b"stylesheet",
+        b"info",
+        b"pict",
+        b"themedata",
+        b"colorschememapping",
+        b"latentstyles",
+        b"datastore",
+        b"generator",
+    ];
+    let mut text = String::new();
+    let mut skipped = vec![false];
+    let mut at = 0;
+    while let Some(&byte) = rtf.get(at) {
+        at += 1;
+        let skipping = skipped.last().copied().unwrap_or(false);
+        match byte {
+            b'{' => skipped.push(skipping),
+            b'}' => drop(skipped.pop()),
+            b'\r' | b'\n' => {}
+            b'\\' => {
+                let rest = &rtf[at..];
+                let letters = rest
+                    .iter()
+                    .take_while(|byte| byte.is_ascii_alphabetic())
+                    .count();
+                if letters > 0 {
+                    let word = &rest[..letters];
+                    at += letters;
+                    at += usize::from(rtf.get(at) == Some(&b'-'));
+                    at += rtf[at..].iter().take_while(|b| b.is_ascii_digit()).count();
+                    at += usize::from(rtf.get(at) == Some(&b' '));
+                    if NOT_TEXT.contains(&word) {
+                        if let Some(skip) = skipped.last_mut() {
+                            *skip = true;
+                        }
+                    } else if matches!(word, b"par" | b"line" | b"tab" | b"cell" | b"row") {
+                        text.push('\n');
+                    }
+                } else {
+                    at += 1;
+                    match rest.first() {
+                        Some(b'*') => {
+                            if let Some(skip) = skipped.last_mut() {
+                                *skip = true;
+                            }
+                        }
+                        Some(b'\'') => {
+                            let code = rest.get(1..3).and_then(|hex| std::str::from_utf8(hex).ok());
+                            if let Some(code) =
+                                code.and_then(|hex| u8::from_str_radix(hex, 16).ok())
+                            {
+                                at += 2;
+                                if !skipping {
+                                    text.push(char::from(code));
+                                }
+                            }
+                        }
+                        Some(b'~') if !skipping => text.push(' '),
+                        Some(&symbol) if !skipping => text.push(char::from(symbol)),
+                        _ => {}
+                    }
+                }
+            }
+            _ if !skipping => text.push(char::from(byte)),
+            _ => {}
+        }
+    }
+    text
 }
 
 impl RichTextContent {
