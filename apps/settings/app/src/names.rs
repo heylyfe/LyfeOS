@@ -198,6 +198,18 @@ const NAMES: &[(&str, &str, &str, Unit)] = &[
         Unit::None,
     ),
     (
+        "jarvis.host.dflash2",
+        "JARVIS: DFlash2 for LFM 3",
+        "ai model llm quicker faster speed vram draft speculative",
+        Unit::None,
+    ),
+    (
+        "jarvis.host.engine_updates",
+        "JARVIS: look for newer AI engines",
+        "llm llama.cpp strata unsloth update version speed",
+        Unit::None,
+    ),
+    (
         "jarvis.host.push_to_talk_hotkey",
         "JARVIS: talk shortcut",
         "hotkey keyboard voice raccourci",
@@ -407,6 +419,14 @@ const HINTS: &[(&str, &str)] = &[
     ("echo.engine_url", "Empty is the usual one"),
     ("echo.words", "Put ; between words"),
     ("gaming.mode", "LyfeOS goes quiet while a game runs"),
+    (
+        "jarvis.host.dflash2",
+        "Guesses ahead. Adds about 0.5 GB of graphics memory",
+    ),
+    (
+        "jarvis.host.engine_updates",
+        "When JARVIS starts. It only tells you",
+    ),
     (
         "jarvis.pill.my_pets",
         "One code for each pet. Delete a code to remove it",

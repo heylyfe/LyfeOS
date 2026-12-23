@@ -791,6 +791,7 @@ dependencies = [
  "session",
  "settings",
  "tempfile",
+ "ureq",
  "windows 0.101.0",
 ]
 

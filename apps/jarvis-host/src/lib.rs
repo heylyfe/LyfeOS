@@ -3,6 +3,7 @@ mod config;
 mod core_adapter;
 mod desktop_agent;
 mod early_speech;
+mod engine_updates;
 mod host;
 mod hotkey;
 mod media_control;
@@ -16,6 +17,7 @@ pub use apps::{VoiceApp, VoiceAppDefinition, VoiceAppRoot, VoiceAppTable, VOICE_
 pub use config::{load_host_settings, HostSettings};
 pub use core_adapter::HostCoreAdapter;
 pub use desktop_agent::{DesktopAgentPort, DesktopTask};
+pub use engine_updates::look_for_engine_updates;
 pub use host::{run_host, FakeAudioInput, HostControl, HostRenderer, VoiceHost};
 #[cfg(windows)]
 pub use hotkey::WindowsHotkey;

@@ -78,7 +78,7 @@ fn read_json(path: &Path) -> Value {
 #[test]
 fn defaults_come_from_design_tokens_and_clipboard_config() {
     let registry = provider_registry();
-    assert_eq!(registry.len(), 49);
+    assert_eq!(registry.len(), 51);
     assert_eq!(
         registry.schema(ECHO_DRIVE_ENABLED).unwrap().default_value(),
         &SettingValue::Bool(false)

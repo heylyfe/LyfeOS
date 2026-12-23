@@ -39,6 +39,36 @@ A desktop task that LFM 3 chose itself always asks first, also with hands-on con
 
 `llama-server.exe --list-devices` prints the name for `--llama-gpu`; the 9600X has a small graphics chip too, so pick the RX 9060 XT. Without `--llama-gpu` the model runs on the processor. If the graphics card fails, or its memory cannot be measured, it falls back to the processor. The context is 8192 tokens, because the host's own instructions took about 4,500 with our small test model.
 
+**DFlash2, off by default.** [DFlash2](https://huggingface.co/LiquidAI/LFM3-1.7B-DFlash2-GGUF) is a small second model that guesses the next words, and LFM 3 checks them in one go. To use it:
+
+1. Put `LFM3-1.7B-DFlash2-Q4_K_M.gguf` (206 MB) in the same folder as LFM 3. JARVIS does not download it.
+2. Use llama.cpp 1.2.0 or newer. Version 0.9.0 refuses it.
+3. Turn on Settings, JARVIS, AI models, "DFlash2 for LFM 3", and start JARVIS again.
+
+It only runs on the graphics card (`--llama-gpu`). If it fails to start, JARVIS says so and goes on without it. Liquid AI reports 3.4 times the speed on an Apple M5 Max with its own program. llama.cpp checks one row of guesses instead of a tree, so expect less.
+
+Measured here with LFM 3 Q4_K_M and llama.cpp 1.2.0 on a 4-core Linux processor, without any graphics card:
+
+| | Without | With DFlash2 |
+|---|---|---|
+| Six answers, tokens a second | 18.3 | 10.8 (16.9 with 3 guesses instead of 15) |
+| Echo's practice commands right | 65 of 70 | 64 of 70 |
+| Extra memory set aside, 8192 tokens of context | | 434 MiB: 196 for the file, 238 for its work |
+
+So a processor gets slower, which is why JARVIS leaves it out there. In ordinary text about 1 to 4 guessed words in a row were right; in JARVIS's own answer format fewer than one. **Not measured:** the Radeon. Compare with the switch on and off before you keep it.
+
+Echo uses the llama-server that you start yourself. To try it there too, add `-md PATH\LFM3-1.7B-DFlash2-Q4_K_M.gguf --spec-type draft-dflash2 --spec-draft-n-max 15 --spec-draft-n-ubatch 64` to its command.
+
+**Newer engines.** When JARVIS starts, it looks in the background for a newer llama.cpp, Strata and Unsloth, and shows one Windows notification if there is one, at most once a week. It never downloads or installs anything, and says nothing without internet. Turn it off with "Look for newer AI engines" in Settings.
+
+| Engine | Your version | The newest |
+|---|---|---|
+| llama.cpp | `llama-server --version`, of the one in `--llama-server` | GitHub's latest release (the numbered ones such as 1.2.0, not the daily builds) |
+| Strata | the app list of Windows | GitHub's latest release |
+| Unsloth Studio | the name of a folder in `.unsloth\studio`; nothing in it is opened | PyPI |
+
+An engine that is not found is skipped. Radiance is not checked: it is Linux only. GitHub and PyPI see your internet address, as with any website, and nothing else about you.
+
 **Set up Peter's voice.** Build Pocket TTS 4.0.1 from [its repository](https://github.com/kyutai-labs/pocket-tts) (folder `rust`, needs CMake and a C++ compiler). Then download its models once, about 1 GB:
 
 ```powershell
@@ -55,6 +85,7 @@ Measured on a 4-core Linux machine, from request to the full sound: "On it." 0.3
 |---|---|---|---|
 | [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) program | 4.0.1 | MIT | Keep the notice |
 | [Pocket TTS models](https://huggingface.co/kyutai/pocket-tts-without-voice-cloning) | downloaded 2026-12-23 | CC BY 4.0 | Credit Kyutai |
+| [LFM3-1.7B-DFlash2-GGUF](https://huggingface.co/LiquidAI/LFM3-1.7B-DFlash2-GGUF) (optional) | revision d061c25, 2026-12-21 | LFM Open License 1.0 | Same terms as LFM 3 |
 | [Peter Yearsley's voice](https://huggingface.co/kyutai/tts-voices) (`voice-zero/peter_yearsley.wav`, from LibriVox) | downloaded 2026-12-23 | CC0 | None |
 
 None of it is in Git or linked into the host. Chosen because it runs on the processor without Python, speaks English and French, and Marie picked this voice.
@@ -292,6 +323,8 @@ Start the live command with the extra options from [the setup above](#quick-answ
 3. Ask "tell me about the moon". Expected: he starts before the whole answer is ready. Talk over him: he stops.
 4. In Task Manager, check that `llama-server.exe` uses the RX 9060 XT's memory.
 5. Start a full-screen game without anti-cheat. Expected: `llama-server.exe` and `pocket-tts.exe` go away, and come back after the game.
+6. Ask the same three questions with "DFlash2 for LFM 3" off, then on (start JARVIS again after the switch). Expected: the same kind of answers, quicker, and about 0.5 GB more graphics memory in Task Manager. If it is not quicker, leave it off.
+7. Start JARVIS while an engine is out of date. Expected: one notification that names your version and the new one, and nothing installed.
 
 ### 10. Clean up and paste back
 

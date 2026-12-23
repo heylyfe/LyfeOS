@@ -25,7 +25,8 @@ pub use gaming::{GamingSettingsProvider, GAMING_MODE};
 pub use helper::{HelperSettingsProvider, HELPER_RECORD_CLIPBOARD};
 pub use host::{
     normalize_push_to_talk_hotkey, JarvisHostSettingsProvider, PushToTalkHotkey,
-    DEFAULT_JARVIS_HOST_PUSH_TO_TALK_HOTKEY, JARVIS_HOST_PUSH_TO_TALK_HOTKEY,
+    DEFAULT_JARVIS_HOST_PUSH_TO_TALK_HOTKEY, JARVIS_HOST_DFLASH2, JARVIS_HOST_ENGINE_UPDATES,
+    JARVIS_HOST_PUSH_TO_TALK_HOTKEY,
 };
 pub use pill::{
     PillSettingsProvider, JARVIS_PILL_COMPANION, JARVIS_PILL_ENABLED, JARVIS_PILL_MY_PETS,

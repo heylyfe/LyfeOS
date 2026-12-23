@@ -2,6 +2,10 @@ use super::ProviderError;
 use crate::{SettingRule, SettingSchema, SettingValue, SettingsProvider};
 
 pub const JARVIS_HOST_PUSH_TO_TALK_HOTKEY: &str = "jarvis.host.push_to_talk_hotkey";
+/// Lets a small second model guess ahead for LFM 3 on the graphics card.
+pub const JARVIS_HOST_DFLASH2: &str = "jarvis.host.dflash2";
+/// Looks for newer engines when JARVIS starts, and only tells.
+pub const JARVIS_HOST_ENGINE_UPDATES: &str = "jarvis.host.engine_updates";
 pub const DEFAULT_JARVIS_HOST_PUSH_TO_TALK_HOTKEY: &str = "Ctrl+Alt+J";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,14 +106,26 @@ pub struct JarvisHostSettingsProvider;
 
 impl SettingsProvider for JarvisHostSettingsProvider {
     fn settings(&self) -> Vec<SettingSchema> {
-        vec![SettingSchema::new(
-            JARVIS_HOST_PUSH_TO_TALK_HOTKEY,
-            SettingValue::String(DEFAULT_JARVIS_HOST_PUSH_TO_TALK_HOTKEY.to_string()),
-            SettingRule::String {
-                max_length: Some(64),
-            },
-        )
-        .expect("JARVIS host hotkey schema is valid")]
+        [
+            (
+                JARVIS_HOST_PUSH_TO_TALK_HOTKEY,
+                DEFAULT_JARVIS_HOST_PUSH_TO_TALK_HOTKEY.into(),
+                SettingRule::String {
+                    max_length: Some(64),
+                },
+            ),
+            (JARVIS_HOST_DFLASH2, false.into(), SettingRule::Boolean),
+            (
+                JARVIS_HOST_ENGINE_UPDATES,
+                true.into(),
+                SettingRule::Boolean,
+            ),
+        ]
+        .into_iter()
+        .map(|(key, default, rule): (_, SettingValue, _)| {
+            SettingSchema::new(key, default, rule).expect("JARVIS host schema is valid")
+        })
+        .collect()
     }
 }
 
