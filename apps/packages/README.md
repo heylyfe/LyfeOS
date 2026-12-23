@@ -7,7 +7,7 @@ Rust core slices for the Packages app, following the draft specification in `hey
 `apps/packages/app` builds `packages.exe`, a store for free apps. It shows two catalogues that other people keep up to date, so it grows by itself:
 
 - **WinGet's list**, about 17,500 apps, read as the one file WinGet itself uses (`src/store/index.rs`). Fetched again when it is a day old; the last copy works offline. An app's page comes from its WinGet manifest.
-- **GitHub**, by search or by a pasted link. A project's page lists only the files of its newest release that are for Windows, the best one for most PCs first.
+- **GitHub**: 82 projects picked by hand on seven shelves (`src/store/github.rs`), and everything else by search or by a pasted link. A project's page lists only the files of its newest release that are for Windows, the best one for most PCs first.
 
 Icons and screenshots come from the addresses in UniGetUI's public list; an app without one gets its letter. Discover has one pick a day, then shelves. Each kind has its own pick and colour. The picks and their few words are ours, in `src/store/shelves.rs`.
 

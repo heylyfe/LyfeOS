@@ -1,6 +1,7 @@
 //! Projects on GitHub and the files they offer, from GitHub's open API. It
 //! needs no account, and answers 10 searches a minute and 60 questions an hour.
 
+use super::pictures::Album;
 use serde_json::Value;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -11,6 +12,8 @@ pub struct Repo {
     pub stars: u64,
     /// The address of its owner's picture.
     pub picture: String,
+    /// The owner is one person, so the picture is likely a face.
+    pub person: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -30,20 +33,30 @@ pub struct Release {
 }
 
 impl Repo {
+    fn pick(&self) -> Option<&'static Pick> {
+        picks().find(|(full, ..)| *full == self.full)
+    }
+
     pub fn name(&self) -> &str {
-        self.full
-            .split_once('/')
-            .map_or(&self.full, |(_, name)| name)
+        let last = || self.full.rsplit('/').next().unwrap_or_default();
+        self.pick().map_or_else(last, |(_, name, _)| name)
     }
 
     pub fn owner(&self) -> &str {
         self.full.split_once('/').map_or("", |(owner, _)| owner)
     }
 
+    /// A pick of ours has its logo, if there is one, and no face.
+    pub fn icon(&self, album: &Album) -> String {
+        let known = self.pick().filter(|_| self.person);
+        let logo =
+            known.and_then(|(_, name, _)| album.icon(&format!("{name}.{name}").replace(' ', "")));
+        logo.unwrap_or_else(|| self.picture.clone())
+    }
+
     /// What it is for, in our words if it is one of our picks.
     pub fn words(&self) -> Option<&'static str> {
-        let found = PICKS.iter().find(|(pick, _)| *pick == self.full);
-        found.map(|(_, words)| *words)
+        self.pick().map(|(_, _, words)| *words)
     }
 
     pub fn page(&self) -> String {
@@ -71,6 +84,7 @@ impl Repo {
             } else {
                 String::new()
             },
+            person: json["owner"]["type"] == "User",
         })
     }
 
@@ -123,30 +137,269 @@ pub fn linked(text: &str) -> Option<String> {
     ))
 }
 
+/// A project, its name, and what it is for.
+type Pick = (&'static str, &'static str, &'static str);
+
 /// What stands there before anyone searches. Picked by hand: the most starred
 /// projects for Windows include tools that break its licence or its safety.
-const PICKS: &[(&str, &str)] = &[
-    ("microsoft/PowerToys", "Extras for Windows"),
-    ("localsend/localsend", "Send files to your phone"),
-    ("mifi/lossless-cut", "Cut videos without loss"),
-    ("upscayl/upscayl", "Make small pictures sharp"),
-    ("files-community/Files", "A nicer file explorer"),
-    ("ShareX/ShareX", "Screenshots and clips"),
-    ("marktext/marktext", "Write in Markdown"),
-    ("PrismLauncher/PrismLauncher", "Minecraft with mods"),
-    ("jgraph/drawio-desktop", "Draw diagrams"),
-    ("HandBrake/HandBrake", "Make videos smaller"),
-    ("keepassxreboot/keepassxc", "Passwords, kept offline"),
-    ("laurent22/joplin", "Notes on every device"),
-    ("hluk/CopyQ", "Remembers what you copy"),
-    ("obsproject/obs-studio", "Record and stream"),
+pub const SHELVES: &[(&str, &[Pick])] = &[
+    (
+        "Handy tools",
+        &[
+            ("microsoft/PowerToys", "PowerToys", "Extras for Windows"),
+            (
+                "localsend/localsend",
+                "LocalSend",
+                "Send files to your phone",
+            ),
+            ("files-community/Files", "Files", "A nicer file explorer"),
+            ("ShareX/ShareX", "ShareX", "Screenshots and clips"),
+            (
+                "Flow-Launcher/Flow.Launcher",
+                "Flow Launcher",
+                "Open things by typing",
+            ),
+            ("QL-Win/QuickLook", "QuickLook", "Space bar shows a file"),
+            ("rustdesk/rustdesk", "RustDesk", "Use a PC from far away"),
+            ("hluk/CopyQ", "CopyQ", "Remembers what you copy"),
+            (
+                "keepassxreboot/keepassxc",
+                "KeePassXC",
+                "Passwords, kept offline",
+            ),
+            (
+                "amir1376/ab-download-manager",
+                "AB Download Manager",
+                "Faster downloads",
+            ),
+            ("qarmin/czkawka", "Czkawka", "Finds double files"),
+            ("pbatard/rufus", "Rufus", "Make a USB stick to boot"),
+            (
+                "zhongyang219/TrafficMonitor",
+                "TrafficMonitor",
+                "Net speed in the taskbar",
+            ),
+            (
+                "srwi/EverythingToolbar",
+                "EverythingToolbar",
+                "Find files from the taskbar",
+            ),
+        ],
+    ),
+    (
+        "Make things",
+        &[
+            ("upscayl/upscayl", "Upscayl", "Make small pictures sharp"),
+            (
+                "mifi/lossless-cut",
+                "LosslessCut",
+                "Cut videos without loss",
+            ),
+            ("obsproject/obs-studio", "OBS Studio", "Record and stream"),
+            (
+                "NickeManarin/ScreenToGif",
+                "ScreenToGif",
+                "Record the screen as a GIF",
+            ),
+            (
+                "Orama-Interactive/Pixelorama",
+                "Pixelorama",
+                "Draw pixel art",
+            ),
+            (
+                "JannisX11/blockbench",
+                "Blockbench",
+                "3D models made of blocks",
+            ),
+            ("HandBrake/HandBrake", "HandBrake", "Make videos smaller"),
+            ("audacity/audacity", "Audacity", "Record and cut sound"),
+            ("LMMS/lmms", "LMMS", "Make beats and songs"),
+            ("jgraph/drawio-desktop", "draw.io", "Draw diagrams"),
+            ("FreeCAD/FreeCAD", "FreeCAD", "Design parts to build"),
+            ("prusa3d/PrusaSlicer", "PrusaSlicer", "Get 3D prints ready"),
+            (
+                "OrcaSlicer/OrcaSlicer",
+                "OrcaSlicer",
+                "3D prints on any printer",
+            ),
+            (
+                "SubtitleEdit/subtitleedit",
+                "Subtitle Edit",
+                "Write and fix subtitles",
+            ),
+        ],
+    ),
+    (
+        "Play",
+        &[
+            (
+                "PrismLauncher/PrismLauncher",
+                "Prism Launcher",
+                "Minecraft with mods",
+            ),
+            (
+                "Heroic-Games-Launcher/HeroicGamesLauncher",
+                "Heroic Games Launcher",
+                "Epic, GOG and Amazon games",
+            ),
+            ("JosefNemec/Playnite", "Playnite", "All launchers in one"),
+            ("ppy/osu", "osu!", "Click to the rhythm"),
+            (
+                "Anuken/Mindustry",
+                "Mindustry",
+                "Build factories, defend them",
+            ),
+            (
+                "OpenRCT2/OpenRCT2",
+                "OpenRCT2",
+                "RollerCoaster Tycoon 2, better",
+            ),
+            ("OpenTTD/OpenTTD", "OpenTTD", "Run trains, planes and ships"),
+            ("luanti-org/luanti", "Luanti", "Block worlds you can change"),
+            (
+                "supertuxkart/stk-code",
+                "SuperTuxKart",
+                "Kart racing with friends",
+            ),
+            (
+                "SuperTux/supertux",
+                "SuperTux",
+                "Jump and run with a penguin",
+            ),
+            (
+                "endless-sky/endless-sky",
+                "Endless Sky",
+                "Trade and fight in space",
+            ),
+            ("yairm210/Unciv", "Unciv", "Build a civilisation"),
+            (
+                "CleverRaven/Cataclysm-DDA",
+                "Cataclysm: DDA",
+                "Survive after the end",
+            ),
+            ("hrydgard/ppsspp", "PPSSPP", "Play your PSP games"),
+            ("mgba-emu/mgba", "mGBA", "Play your Game Boy games"),
+            (
+                "moonlight-stream/moonlight-qt",
+                "Moonlight",
+                "Stream games from your PC",
+            ),
+        ],
+    ),
+    (
+        "Learn and write",
+        &[
+            ("laurent22/joplin", "Joplin", "Notes on every device"),
+            ("ankitects/anki", "Anki", "Flashcards that stick"),
+            ("logseq/logseq", "Logseq", "Notes as a list of thoughts"),
+            ("siyuan-note/siyuan", "SiYuan", "Notes in small blocks"),
+            ("TriliumNext/Trilium", "Trilium", "A big tree of notes"),
+            (
+                "AppFlowy-IO/AppFlowy",
+                "AppFlowy",
+                "Like Notion, on your PC",
+            ),
+            ("toeverything/AFFiNE", "AFFiNE", "Notes and a whiteboard"),
+            ("marktext/marktext", "MarkText", "Write in Markdown"),
+            ("Zettlr/Zettlr", "Zettlr", "Write papers and essays"),
+            ("xournalpp/xournalpp", "Xournal++", "Handwriting and PDFs"),
+            ("kovidgoyal/calibre", "calibre", "Your e-book library"),
+            (
+                "Stirling-Tools/Stirling-PDF",
+                "Stirling PDF",
+                "Join, split and sign PDFs",
+            ),
+            (
+                "super-productivity/super-productivity",
+                "Super Productivity",
+                "To-dos with a timer",
+            ),
+            ("hiroi-sora/Umi-OCR", "Umi-OCR", "Copy text out of pictures"),
+            (
+                "xiaoyifang/goldendict-ng",
+                "GoldenDict-ng",
+                "Look up words offline",
+            ),
+        ],
+    ),
+    (
+        "Listen and watch",
+        &[
+            ("clsid2/mpc-hc", "MPC-HC", "Small, quick video player"),
+            (
+                "FreeTubeApp/FreeTube",
+                "FreeTube",
+                "YouTube without tracking",
+            ),
+            (
+                "jellyfin/jellyfin-desktop",
+                "Jellyfin",
+                "Your own films at home",
+            ),
+            ("nukeop/nuclear", "Nuclear", "Music from free sources"),
+            (
+                "strawberrymusicplayer/strawberry",
+                "Strawberry",
+                "For big music collections",
+            ),
+            ("musescore/MuseScore", "MuseScore", "Write sheet music"),
+        ],
+    ),
+    (
+        "Build software",
+        &[
+            ("VSCodium/vscodium", "VSCodium", "VS Code without tracking"),
+            ("zed-industries/zed", "Zed", "A very fast code editor"),
+            (
+                "notepad-plus-plus/notepad-plus-plus",
+                "Notepad++",
+                "A sharper Notepad",
+            ),
+            ("desktop/desktop", "GitHub Desktop", "Git without commands"),
+            (
+                "git-for-windows/git",
+                "Git for Windows",
+                "Keep versions of code",
+            ),
+            ("godotengine/godot", "Godot Engine", "Make your own games"),
+            (
+                "microsoft/terminal",
+                "Windows Terminal",
+                "Windows' own terminal",
+            ),
+            ("wezterm/wezterm", "WezTerm", "A terminal with tabs"),
+            ("nushell/nushell", "Nushell", "A shell that knows tables"),
+            ("neovim/neovim", "Neovim", "Edit with keys only"),
+            ("usebruno/bruno", "Bruno", "Try out web APIs"),
+            ("dbeaver/dbeaver", "DBeaver", "Look into databases"),
+            (
+                "sqlitebrowser/sqlitebrowser",
+                "DB Browser for SQLite",
+                "Open SQLite files",
+            ),
+            ("WerWolv/ImHex", "ImHex", "See the bytes in a file"),
+        ],
+    ),
+    (
+        "AI on your PC",
+        &[
+            ("ollama/ollama", "Ollama", "Run AI models yourself"),
+            ("janhq/jan", "Jan", "Chat with AI offline"),
+            ("LostRuins/koboldcpp", "KoboldCpp", "AI stories in one file"),
+        ],
+    ),
 ];
+
+fn picks() -> impl Iterator<Item = &'static Pick> {
+    SHELVES.iter().flat_map(|(_, picks)| *picks)
+}
 
 /// The question for `words`, or for our picks.
 pub fn search(words: &str) -> String {
     let (query, sort) = if words.is_empty() {
-        let picks = PICKS.iter().map(|(pick, _)| format!("repo:{pick}"));
-        (picks.collect::<Vec<_>>().join(" "), "&sort=stars")
+        let picks = picks().map(|(pick, ..)| format!("repo:{pick} "));
+        // Some of them began as a copy of another project.
+        (picks.collect::<String>() + "fork:true", "")
     } else {
         (words.to_string(), "")
     };
@@ -158,7 +411,7 @@ pub fn search(words: &str) -> String {
             escaped.push_str(&format!("%{byte:02X}"));
         }
     }
-    format!("https://api.github.com/search/repositories?per_page=30&q={escaped}{sort}")
+    format!("https://api.github.com/search/repositories?per_page=100&q={escaped}{sort}")
 }
 
 impl Release {
@@ -337,5 +590,15 @@ mod tests {
         assert_eq!(safe_name(r"..\..\a:b.exe"), "_.._a_b.exe");
         assert_eq!(safe_name("nul.exe"), "download-nul.exe");
         assert_eq!(safe_name("..."), "download-");
+    }
+
+    #[test]
+    fn each_pick_stands_once_and_all_fit_in_one_answer() {
+        let mut all: Vec<_> = picks().map(|(full, ..)| *full).collect();
+        assert!(all.iter().all(|full| named(full).as_deref() == Some(*full)));
+        all.sort_unstable();
+        all.dedup();
+        assert_eq!(all.len(), picks().count());
+        assert!(all.len() <= 100);
     }
 }

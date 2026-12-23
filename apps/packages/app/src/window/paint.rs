@@ -386,7 +386,7 @@ impl State {
             What::Repo(repo, _) => {
                 let stars = github::stars(repo.stars);
                 let below = format!("By {} on GitHub, {stars} stars", repo.owner());
-                (repo.name(), Some(repo.picture.clone()), below)
+                (repo.name(), Some(repo.icon(&self.album)), below)
             }
         };
         self.draw_icon(paint, place, address, name);

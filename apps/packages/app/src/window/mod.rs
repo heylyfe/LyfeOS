@@ -468,14 +468,24 @@ impl State {
             shelf(&format!("{title}, {} {words}", grouped(count)), apps)
         };
         self.shelves = if self.tab == GITHUB {
-            let title = match &self.asked {
-                Some(words) if !words.is_empty() => format!("GitHub projects for “{words}”"),
-                _ => "Good ones on GitHub".into(),
-            };
-            vec![Shelf {
+            let shelf = |title: String, entries: Vec<usize>| Shelf {
                 title,
-                entries: (0..self.repos.len()).map(Entry::Repo).collect(),
-            }]
+                entries: entries.into_iter().map(Entry::Repo).collect(),
+            };
+            match &self.asked {
+                Some(words) if !words.is_empty() => {
+                    let title = format!("GitHub projects for “{words}”");
+                    vec![shelf(title, (0..self.repos.len()).collect())]
+                }
+                _ => github::SHELVES
+                    .iter()
+                    .map(|(title, picks)| {
+                        let place = |full: &str| self.repos.iter().position(|one| one.full == full);
+                        let found = picks.iter().filter_map(|(full, ..)| place(full));
+                        shelf((*title).into(), found.collect())
+                    })
+                    .collect(),
+            }
         } else if !self.query.is_empty() {
             let found = shelves::search(catalog, album, &self.query);
             vec![counted(format!("“{}”", self.query), found)]
@@ -775,7 +785,7 @@ impl State {
     fn icon_address(&self, entry: Entry) -> Option<String> {
         match entry {
             Entry::App(index) => self.app_icon(&self.catalog.apps.get(index)?.id),
-            Entry::Repo(index) => Some(self.repos.get(index)?.picture.clone()),
+            Entry::Repo(index) => Some(self.repos.get(index)?.icon(&self.album)),
         }
     }
 
@@ -791,7 +801,7 @@ impl State {
             let side = self.px(paint::PAGE_ICON);
             let icon = match &page.what {
                 What::App(app, _) => self.app_icon(&app.id),
-                What::Repo(repo, _) => Some(repo.picture.clone()),
+                What::Repo(repo, _) => Some(repo.icon(&self.album)),
             };
             wanted.extend(icon.map(|icon| Key::icon(icon, side)));
             if let What::App(app, _) = &page.what {
