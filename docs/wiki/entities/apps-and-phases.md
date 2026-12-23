@@ -5,7 +5,7 @@ Status: seeded from ROADMAP.md at d763fa2, re-checked against `vibe/main` at b9d
 - [verified] P0 is Shared UI: native stack prototypes, tokens, components, accessibility, light and dark themes.
 - [verified] P1 apps: Explorer (Arke candidate), Monitor (Argus candidate) and Settings.
 - [verified] P2 apps: Search, Preview, Packages, Storage, Audio, Archive, Clipboard and Workspaces. ROADMAP.md on `vibe/main` adds Launcher, Screenshot, Media, Control Centre, Helper, Notepad, Calculator, Clock, Notes, Calendar, Sketch, Mail, Weather and Browser setup.
-- [verified] Arcade (`apps/arcade`) is one library for the games of every launcher. It has no roadmap phase of its own; Marie asked for it on 2026-12-23.
+- [verified] Game Library (`apps/game-library`) is one library for the games of every launcher. It has no roadmap phase of its own; Marie asked for it on 2026-12-23.
 - [verified] P3 apps: AI, Sandbox, Network, Terminal and Automation. ROADMAP.md on `vibe/main` adds JARVIS, Dictation, Echo and Vault MCP.
 - [owner] What is replaced, integrated or skipped: see [decision 0008](../decisions/0008-app-replacements.md).
 - [verified] P4: Recovery, Updates and a Resource engine. P5: Setup.

@@ -3,13 +3,13 @@
 use super::covers::{Picture, Size};
 use super::wall::{rect, Spot, MARGIN};
 use super::{Row, State, ADD, BACK, FAST, FAVOURITE, FILTER, PLAY, QUIET, TOP};
-use arcade_core::library::Filter;
-use arcade_core::{file_name, Cover, Game};
 use design_tokens::ui::win32::canvas::{button_face, palette, Canvas, Look, CENTER, LEFT};
 use design_tokens::ui::win32::smooth::{inset, mix};
 use design_tokens::ui::win32::{self};
 use design_tokens::ui::Metrics;
 use design_tokens::Rgb;
+use game_library_core::library::Filter;
+use game_library_core::{file_name, Cover, Game};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi as gdi;
 use windows_sys::Win32::UI::Controls as controls;
@@ -515,8 +515,10 @@ impl State {
             Row::Cover => {
                 let hint = match self.saved.about(&game.key).cover {
                     Some(file) => format!("Your picture, {}.", file_name(&file)),
-                    None if game.cover == Cover::None => "Drawn by Arcade.".to_owned(),
-                    None => format!("The one from {}.", game.source.name()),
+                    None if game.cover == Cover::None => {
+                        "No cover found, so this one is drawn.".to_owned()
+                    }
+                    None => "Found automatically.".to_owned(),
                 };
                 ("Cover picture", hint)
             }

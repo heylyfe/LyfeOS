@@ -73,7 +73,7 @@ pub enum IconKind {
     /// A game controller.
     Games,
     /// An arcade machine.
-    Arcade,
+    GameLibrary,
     /// A padlock.
     Privacy,
     /// An open eye.
@@ -122,7 +122,7 @@ impl IconKind {
         Self::Mouse,
         Self::Bell,
         Self::Games,
-        Self::Arcade,
+        Self::GameLibrary,
         Self::Privacy,
         Self::Ease,
         Self::LyfeOs,
@@ -163,7 +163,7 @@ impl IconKind {
             "jarvis" | "jarvis-host" => Self::Jarvis,
             "workspaces" => Self::Workspaces,
             "widgets" => Self::Widgets,
-            "arcade" => Self::Arcade,
+            "game-library" => Self::GameLibrary,
             _ => Self::LyfeOs,
         }
     }
@@ -208,7 +208,7 @@ impl IconKind {
             Self::Mouse => include_str!("../../art/logos/mouse.svg"),
             Self::Bell => include_str!("../../art/logos/bell.svg"),
             Self::Games => include_str!("../../art/logos/games.svg"),
-            Self::Arcade => include_str!("../../art/logos/arcade.svg"),
+            Self::GameLibrary => include_str!("../../art/logos/game-library.svg"),
             Self::Privacy => include_str!("../../art/logos/privacy.svg"),
             Self::Ease => include_str!("../../art/logos/ease.svg"),
             Self::LyfeOs => include_str!("../../art/logos/lyfeos.svg"),

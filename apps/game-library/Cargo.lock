@@ -9,18 +9,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
-name = "arcade"
-version = "0.1.0"
-dependencies = [
- "backgrounds",
- "design-tokens",
- "resource-engine",
- "serde",
- "serde_json",
- "windows-sys",
-]
-
-[[package]]
 name = "backgrounds"
 version = "0.1.0"
 dependencies = [
@@ -79,6 +67,18 @@ dependencies = [
  "crc32fast",
  "miniz_oxide 0.9.1",
  "zlib-rs",
+]
+
+[[package]]
+name = "game-library"
+version = "0.1.0"
+dependencies = [
+ "backgrounds",
+ "design-tokens",
+ "resource-engine",
+ "serde",
+ "serde_json",
+ "windows-sys",
 ]
 
 [[package]]

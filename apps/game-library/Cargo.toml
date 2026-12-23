@@ -1,5 +1,5 @@
 [package]
-name = "arcade"
+name = "game-library"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
@@ -10,11 +10,11 @@ publish = false
 [workspace]
 
 [lib]
-name = "arcade_core"
+name = "game_library_core"
 path = "src/lib.rs"
 
 [[bin]]
-name = "arcade"
+name = "game-library"
 path = "src/main.rs"
 
 [dependencies]

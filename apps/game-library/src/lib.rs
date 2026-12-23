@@ -1,6 +1,7 @@
-//! Arcade: the games of every launcher on one wall. This part has no Windows
+//! Game Library: the games of every launcher on one wall. This part has no Windows
 //! in it, except for `find` and `system`.
 
+pub mod art;
 pub mod graphics;
 pub mod launchers;
 pub mod library;

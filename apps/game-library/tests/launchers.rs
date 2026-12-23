@@ -1,5 +1,5 @@
-use arcade_core::launchers::*;
-use arcade_core::{Cover, Source, Start};
+use game_library_core::launchers::*;
+use game_library_core::{Cover, Source, Start};
 
 fn address(start: &Start) -> &str {
     match start {
@@ -232,7 +232,7 @@ fn some_launchers_are_known_by_how_their_games_are_removed() {
     let found: Vec<_> = all.iter().map(|app| installed_game(app, &all)).collect();
     assert!(found[0].is_none() && found[5].is_none());
     let arguments = |index: usize| {
-        let game: &arcade_core::Game = found[index].as_ref().unwrap();
+        let game: &game_library_core::Game = found[index].as_ref().unwrap();
         program(&game.start).1.to_owned()
     };
     assert_eq!(arguments(1), "--game=fenris");

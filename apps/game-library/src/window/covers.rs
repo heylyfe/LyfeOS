@@ -2,15 +2,17 @@
 //! here for a game that has none.
 
 use super::WM_PICTURE;
-use arcade_core::{find, launchers, library, system, Cover, Game};
 use backgrounds_core::{photo, wallpaper::Com32};
 use design_tokens::ui::win32::canvas::{palette, Canvas};
 use design_tokens::ui::win32::smooth::mix;
 use design_tokens::ui::win32::{self};
 use design_tokens::ui::UiTheme;
 use design_tokens::Rgb;
+use game_library_core::system::{self, Pictures};
+use game_library_core::{find, library, Cover, Game};
 use std::path::Path;
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex, OnceLock};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::DeleteObject;
 
@@ -52,54 +54,77 @@ pub struct Made {
     pub picture: Picture,
 }
 
-/// Starts the two threads that make pictures: one for this PC, and one that
-/// may have to wait for Epic's server.
+/// Starts the threads that make pictures: one for the files on this PC, and
+/// a few that wait for the shops.
 pub fn start(window: HWND) -> Sender<Order> {
     let (orders, list) = channel::<Order>();
     let (slow, slow_list) = channel::<Order>();
     let window = window as isize;
     std::thread::spawn(move || from_this_pc(window, &list, &slow));
-    std::thread::spawn(move || from_epic(window, &slow_list));
+    let slow_list = Arc::new(Mutex::new(slow_list));
+    let epic = Arc::new(OnceLock::new());
+    for _ in 0..4 {
+        let (list, epic) = (slow_list.clone(), epic.clone());
+        std::thread::spawn(move || from_shops(window, &list, &epic));
+    }
     orders
+}
+
+impl Order {
+    /// Whether this picture could still be better.
+    fn lacks(&self) -> bool {
+        match self.size {
+            Size::Wide => self.game.wide.is_none(),
+            _ => self.own.is_none() && !matches!(self.game.cover, Cover::Tall(_)),
+        }
+    }
+
+    /// The launcher's own files stay where there are any.
+    fn add(&mut self, pictures: Pictures) {
+        let game = &mut self.game;
+        game.wide = game.wide.take().or(pictures.wide);
+        if let Some(tall) = pictures.tall {
+            if !matches!(game.cover, Cover::Tall(_)) {
+                game.cover = Cover::Tall(tall);
+            }
+        } else if let (Cover::None, Some(square)) = (&game.cover, pictures.square) {
+            game.cover = Cover::Square(square);
+        }
+    }
 }
 
 fn from_this_pc(window: isize, orders: &Receiver<Order>, slow: &Sender<Order>) {
     // Photos cannot be read without it, but covers can still be drawn.
     let _com = Com32::start();
-    for order in orders {
-        let has_file = order.own.is_some()
-            || order.game.cover != Cover::None
-            || order.size == Size::Wide && order.game.wide.is_some();
-        let picture = make(&order);
-        if !hand_over(window, &order, picture) {
+    for mut order in orders {
+        let mut look = false;
+        if order.lacks() {
+            match system::kept_pictures(&order.game.key) {
+                Some(kept) => order.add(kept),
+                None => look = true,
+            }
+        }
+        // An empty place until the shops answer, and no drawing that changes.
+        let has_file = order.own.is_some() || order.game.cover != Cover::None;
+        if (!look || has_file) && !hand_over(window, &order, make(&order)) {
             return;
         }
-        if !has_file && order.game.key.starts_with("epic:") {
+        if look {
             let _ = slow.send(order);
         }
     }
 }
 
-fn from_epic(window: isize, orders: &Receiver<Order>) {
+fn from_shops(window: isize, orders: &Mutex<Receiver<Order>>, epic: &OnceLock<String>) {
     let _com = Com32::start();
-    let mut catalog: Option<String> = None;
-    for mut order in orders {
-        let list = catalog.get_or_insert_with(|| find::epic_catalog().unwrap_or_default());
-        let key = &order.game.key;
-        let (tall, wide) = launchers::epic_pictures(list, key);
-        let (address, name) = if order.size == Size::Wide {
-            (wide, format!("{key}-wide"))
-        } else {
-            (tall, key.clone())
+    loop {
+        // The lock is free again before the slow part.
+        let order = orders.lock().map(|orders| orders.recv());
+        let Ok(Ok(mut order)) = order else {
+            return;
         };
-        let Some(file) = address.and_then(|address| system::picture_from(&address, &name)) else {
-            continue;
-        };
-        if order.size == Size::Wide {
-            order.game.wide = Some(file);
-        } else {
-            order.game.cover = Cover::Tall(file);
-        }
+        let epic = epic.get_or_init(|| find::epic_catalog().unwrap_or_default());
+        order.add(system::find_pictures(&order.game, epic));
         if !hand_over(window, &order, make(&order)) {
             return;
         }
@@ -133,11 +158,16 @@ fn make(order: &Order) -> Option<Picture> {
         pixels,
     };
     if order.size == Size::Wide {
-        let file = order.game.wide.as_deref();
-        if let Some(pixels) = file.and_then(|file| read(file, width, height)) {
+        let cover = match &order.game.cover {
+            Cover::Tall(file) | Cover::Square(file) => Some(file),
+            Cover::None => None,
+        };
+        // A strip of the cover is still the game's own picture.
+        let files = [order.game.wide.as_ref(), order.own.as_ref(), cover];
+        let mut files = files.into_iter().flatten();
+        if let Some(pixels) = files.find_map(|file| read(file, width, height)) {
             return Some(whole(pixels));
         }
-        // A tall cover would show only a strip of itself here.
         return drawn(&order.game, width, height, false);
     }
     if let Some(pixels) = order

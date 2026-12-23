@@ -1,0 +1,7 @@
+{
+  "id": "game-library",
+  "name": "Game Library",
+  "depends": [],
+  "exe": "game-library/game-library.exe",
+  "features": []
+}

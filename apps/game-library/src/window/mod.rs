@@ -1,4 +1,4 @@
-//! Arcade's window: a wall of covers with the last game on top, and a page
+//! Game Library's window: a wall of covers with the last game on top, and a page
 //! for each game with Play and its settings.
 #![allow(unsafe_code)]
 
@@ -6,15 +6,15 @@ mod covers;
 mod paint;
 mod wall;
 
-use arcade_core::library::{self, Filter};
-use arcade_core::saved::{own_key, Own, Saved};
-use arcade_core::{find, system, Game, Source};
 use covers::{Made, Order, Picture, Size};
 use design_tokens::ui::motion;
 use design_tokens::ui::win32::canvas::{self, Canvas, LEFT};
 use design_tokens::ui::win32::panel::ask_open;
 use design_tokens::ui::win32::{self, wide, AppClass, Brushes, IconKind};
 use design_tokens::ui::{Metrics, UiTheme};
+use game_library_core::library::{self, Filter};
+use game_library_core::saved::{own_key, Own, Saved};
+use game_library_core::{find, system, Game, Source};
 use paint::{Flight, Font, Fonts, ROW, ROWS, ROW_GAP};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -31,8 +31,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse as input;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging as ui;
 
-const CLASS: &str = "LyfeOS.Arcade.Window";
-const WALL_CLASS: &str = "LyfeOS.Arcade.Wall";
+const CLASS: &str = "LyfeOS.GameLibrary.Window";
+const WALL_CLASS: &str = "LyfeOS.GameLibrary.Wall";
 /// `lparam` is a boxed [`Made`].
 const WM_PICTURE: u32 = ui::WM_APP;
 /// `lparam` is a boxed list of games.
@@ -151,7 +151,7 @@ pub fn run() -> Result<(), String> {
         }
         return Ok(());
     }
-    let class = AppClass::register(CLASS, IconKind::Arcade, Some(window_proc))?;
+    let class = AppClass::register(CLASS, IconKind::GameLibrary, Some(window_proc))?;
     let name = wide(WALL_CLASS);
     let wall = ui::WNDCLASSEXW {
         cbSize: size_of::<ui::WNDCLASSEXW>() as u32,
@@ -161,13 +161,13 @@ pub fn run() -> Result<(), String> {
         ..Default::default()
     };
     unsafe { ui::RegisterClassExW(&wall) };
-    let hwnd = class.create("Arcade", 1104, 740, null())?;
+    let hwnd = class.create("Game Library", 1104, 740, null())?;
     if let Some(state) = unsafe { state_of(hwnd) } {
         win32::focus(state.wall_window);
         if state.file.is_none() {
-            let words = "Arcade cannot read what you changed before, so your favourites and \
+            let words = "Game Library cannot read what you changed before, so your favourites and \
                          covers are missing. Nothing you change now is kept. The file is \
-                         arcade.json in AppData, LyfeOS, Arcade.";
+                         games.json in AppData, LyfeOS, GameLibrary.";
             win32::show_error(hwnd, words);
         }
     }
@@ -366,14 +366,16 @@ impl State {
         self.saved.set_quiet(&self.games);
         let result = match &self.file {
             Some(file) => self.saved.write(file).map_err(|error| error.to_string()),
-            None => Err("arcade.json cannot be read".into()),
+            None => Err("games.json cannot be read".into()),
         };
         if let (Err(error), Some(page)) = (result, &mut self.page) {
-            page.error = Some(format!("This is not kept after you close Arcade: {error}"));
+            page.error = Some(format!(
+                "This is not kept after you close Game Library: {error}"
+            ));
         }
     }
 
-    fn change(&mut self, change: impl FnOnce(&mut arcade_core::saved::About)) {
+    fn change(&mut self, change: impl FnOnce(&mut game_library_core::saved::About)) {
         let Some(page) = &mut self.page else {
             return;
         };

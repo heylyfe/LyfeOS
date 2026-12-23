@@ -1,4 +1,4 @@
-# Arcade dependency SBOM
+# Game Library dependency SBOM
 
 Every package in `Cargo.lock`, from `cargo metadata --locked --format-version 1`. This includes build-time, test-only and other-platform packages that are not in the Windows program. Checksums are in `Cargo.lock`. This is an inventory, not a security audit or legal approval.
 
@@ -6,7 +6,7 @@ Every package in `Cargo.lock`, from `cargo metadata --locked --format-version 1`
 
 | Package | Version | Declared licence | Path |
 |---|---|---|---|
-| `arcade` | 0.1.0 | MIT OR Apache-2.0 | `apps/arcade` |
+| `game-library` | 0.1.0 | MIT OR Apache-2.0 | `apps/game-library` |
 | `backgrounds` | 0.1.0 | MIT OR Apache-2.0 | `apps/backgrounds` |
 | `design-tokens` | 0.1.0 | Undeclared | `crates/design-tokens` |
 | `resource-engine` | 0.1.0 | Undeclared | `apps/resource-engine` |

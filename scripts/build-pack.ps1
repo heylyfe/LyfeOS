@@ -57,7 +57,7 @@ $apps = @(
     @("recovery", "apps/recovery", "recovery"),
     @("review", "apps/review", "review"),
     @("screenshot", "apps/screenshot", "screenshot"),
-    @("arcade", "apps/arcade", "arcade"),
+    @("game-library", "apps/game-library", "game-library"),
     @("search", "apps/search", "lyfe-search"),
     @("session", "apps/session", "session"),
     @("settings", "apps/settings/app", "settings"),

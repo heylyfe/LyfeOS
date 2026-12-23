@@ -9,7 +9,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("arcade: {error}");
+            eprintln!("game-library: {error}");
             ExitCode::FAILURE
         }
     }
@@ -17,13 +17,13 @@ fn main() -> ExitCode {
 
 #[cfg(not(windows))]
 fn run() -> Result<(), String> {
-    Err("Arcade needs Windows".into())
+    Err("Game Library needs Windows".into())
 }
 
 #[cfg(windows)]
 fn run() -> Result<(), String> {
     if std::env::args().nth(1).as_deref() == Some("list") {
-        for game in arcade_core::find::games() {
+        for game in game_library_core::find::games() {
             println!("{game:?}");
         }
         return Ok(());

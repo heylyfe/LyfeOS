@@ -1,4 +1,4 @@
-//! What one user changed in Arcade: `%APPDATA%\LyfeOS\Arcade\arcade.json`. No
+//! What one user changed in Game Library: `%APPDATA%\LyfeOS\GameLibrary\games.json`. No
 //! launcher's own files are ever written.
 
 use crate::{is_known_game, join, parent, Cover, Game, Source, Start};
@@ -129,8 +129,9 @@ mod tests {
 
     #[test]
     fn it_reads_back_what_it_wrote_and_keeps_a_broken_file() {
-        let folder = std::env::temp_dir().join(format!("arcade-saved-{}", std::process::id()));
-        let file = folder.join("arcade.json");
+        let folder =
+            std::env::temp_dir().join(format!("game-library-saved-{}", std::process::id()));
+        let file = folder.join("games.json");
         assert_eq!(Saved::read(&file), Ok(Saved::default()));
         let mut saved = Saved::default();
         saved.change("steam:1", |about| about.favourite = true);

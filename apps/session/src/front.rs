@@ -37,7 +37,7 @@ impl Front {
     }
 
     /// Windows calls many full-screen games only "busy", as it does videos, so
-    /// a game is also known by its folder, or because it is in Arcade.
+    /// a game is also known by its folder, or because it is in Game Library.
     pub fn is_game(&self) -> bool {
         (self.exclusive || self.full_screen) && self.is_game_with(&Quiet::read())
     }
@@ -53,7 +53,7 @@ impl Front {
     }
 }
 
-/// What Arcade says about the user's games: programs, and folders that end in
+/// What Game Library says about the user's games: programs, and folders that end in
 /// a backslash.
 #[derive(Default, serde::Deserialize)]
 #[serde(default)]
@@ -64,7 +64,7 @@ struct Quiet {
 }
 
 impl Quiet {
-    /// Empty without Arcade.
+    /// Empty without Game Library.
     fn read() -> Self {
         #[derive(Default, serde::Deserialize)]
         #[serde(default)]
@@ -72,7 +72,7 @@ impl Quiet {
             quiet: Quiet,
         }
         let file = std::env::var_os("APPDATA").and_then(|folder| {
-            let file = std::path::Path::new(&folder).join(r"LyfeOS\Arcade\arcade.json");
+            let file = std::path::Path::new(&folder).join(r"LyfeOS\GameLibrary\games.json");
             std::fs::read(file).ok()
         });
         let saved = file.and_then(|text| serde_json::from_slice::<Saved>(&text).ok());
@@ -148,7 +148,7 @@ mod tests {
         // Anti-cheat may hide the path. Exclusive full screen is enough.
         assert!(front(&None, true, true).is_game_with(&none));
         assert!(!front(&None, true, false).is_game_with(&none));
-        // Arcade knows more games, and which ones should not be quiet.
+        // Game Library knows more games, and which ones should not be quiet.
         let quiet = Quiet {
             on: vec![r"c:\program files\vlc\vlc.exe".into(), r"e:\gog\b\".into()],
             off: vec![r"d:\steamapps\common\a\".into()],
