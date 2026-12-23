@@ -54,6 +54,7 @@ Run `clipboard popup` on Windows. The popup contains searchable **Pinned** and *
 - Click a result or use arrow keys to select it; Enter pastes it.
 - **Paste as plain text** drops fonts, colours and links for every paste while it is ticked; Shift+Enter does it once. Files become their paths. Images stay images.
 - **Paste in order**: tick **Collect what I copy** and copy several things, or press **Queue** on rows. Then click where the text should go and press **Ctrl+Alt+B** once per item. The popup can be hidden meanwhile. The hotkey is taken only while something is queued, and the queue lives in memory only. Content that history refuses, such as passwords, is not collected.
+- **Change text** makes a changed copy of the chosen text: links without tracking parts, one line, tidy spaces, upper or lower case, sorted lines, no repeated lines, or tidy JSON. The changed text becomes the current clipboard and a new history entry; the original stays. The idea comes from Boop (MIT); no code from it is used.
 - **Paste** itself puts the item on the clipboard; press Ctrl+V where it should go. Only Ctrl+Alt+B presses Ctrl+V for you, which Windows ignores for apps that run as administrator.
 - Press Tab to move focus from search to the results. With results focused, **1–9** immediately pastes the first nine visible pins. Search retains normal numeric input while focused.
 - **Pin current** assesses the current clipboard directly, including sensitive-content warnings that automatic history capture would block.

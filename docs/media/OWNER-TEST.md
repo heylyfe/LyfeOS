@@ -84,6 +84,8 @@ Beside an owner-approved `movie.mp4`, create `movie.srt` and `movie.vtt` with di
 
 Actual file preference, cue times, delay direction, size, persistence, malformed-file behavior, rendering, and failures: ______.
 
+**Song words:** put `song.lrc` beside `song.mp3`, with lines such as `[00:12.50]First line`. Play the song. Expected: each line shows at its time and the menu can switch the words off without changing subtitles for films. Actual: ______.
+
 ## 6. Playlist, queue, shuffle, repeat, and slideshow
 
 1. Open a mixed folder with at least two images, one audio file, and one video. Use Right/Left. Expected: case-insensitive cross-format order and wrap under repeat all.

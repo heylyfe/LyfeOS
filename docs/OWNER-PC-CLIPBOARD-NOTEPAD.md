@@ -170,6 +170,13 @@ Expected: the export reports `skipped: source application is excluded`, no note
 is created, and `Test-Path` returns `False`. No real password-manager copy is
 needed.
 
+### Change copied text
+
+Copy `https://example.com/a?id=1&utm_source=x`, open the popup, choose the row,
+and pick **Change text**, **Remove tracking from links**. Paste in a text file.
+Expected: `https://example.com/a?id=1`. The first link is still in history.
+Do the same with a paragraph over several lines and **Join into one line**.
+
 ## 7. Report actual Windows observations
 
 Send the following with your results:
