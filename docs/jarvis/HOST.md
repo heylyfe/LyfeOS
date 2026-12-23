@@ -75,7 +75,7 @@ cargo test --locked -- --test-threads=1
 cargo run --locked --bin jarvis-host
 ```
 
-Expected on Windows: **44 passed**: 2 unit, 7 app-command, 5 CLI, 8 Desktop Agent voice, 1 risky-line, 8 hands-on, 6 host, 4 hotkey and 3 note-command tests. The Linux run has **46 passed**: the same plus 1 Unix-only worker test and 1 Linux-only no-registration test. The no-argument command prints `jarvis-host is off by default; no audio or workers were started.` and exits without opening audio, registering a hotkey, or starting workers.
+Expected on Windows: **45 passed**: 3 unit, 7 app-command, 5 CLI, 8 Desktop Agent voice, 1 risky-line, 8 hands-on, 6 host, 4 hotkey and 3 note-command tests. The Linux run has **47 passed**: the same plus 1 Unix-only worker test and 1 Linux-only no-registration test. The no-argument command prints `jarvis-host is off by default; no audio or workers were started.` and exits without opening audio, registering a hotkey, or starting workers.
 
 On Windows, also run:
 
@@ -83,7 +83,7 @@ On Windows, also run:
 cargo test --locked --features native-audio -- --test-threads=1
 ```
 
-Expected: the same **44 passed** on Windows. These tests still use fake audio, fake launchers, fake TTS, fake hotkeys, and fake Desktop Agent/capture/UIA/input backends; this command does not test a physical microphone, real app launch, real eSpeak synthesis, global registration, a real model, or a real desktop. Windows crash recovery is not verified by the Unix-only process fixtures.
+Expected: the same **45 passed** on Windows. These tests still use fake audio, fake launchers, fake TTS, fake hotkeys, and fake Desktop Agent/capture/UIA/input backends; this command does not test a physical microphone, real app launch, real eSpeak synthesis, global registration, a real model, or a real desktop. Windows crash recovery is not verified by the Unix-only process fixtures.
 
 Optional shared-settings check from `apps\settings`: `cargo test --locked -- --test-threads=1` should report **37 passed** (2 unit + 10 provider + 4 Screenshot + 21 store/persistence).
 
