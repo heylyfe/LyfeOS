@@ -7,10 +7,8 @@ use settings::{
 };
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
-use workspaces_core::{
-    capture, DenyList, Desktop, Layout, Monitor, Rect, WindowState, Workspace, ZoneFrac,
-};
+use std::path::Path;
+use workspaces_core::{setup_path, Workspace};
 
 pub const THEMES: [(&str, &str); 4] = [
     ("system", "Windows"),
@@ -94,131 +92,9 @@ pub fn layouts(folder: &Path) -> (Vec<Workspace>, Vec<String>) {
     (layouts, problems)
 }
 
-/// A layout in desktop pixels, for drawing a small map of it.
-pub struct LayoutMap {
-    pub bounds: Rect,
-    pub screens: Vec<Rect>,
-    /// Largest first, so small windows stay visible on top.
-    pub windows: Vec<Rect>,
-}
-
-pub fn layout_map(layout: &Workspace) -> LayoutMap {
-    let (mut screens, mut windows) = (Vec::<Rect>::new(), Vec::<Rect>::new());
-    for monitor in &layout.monitors {
-        // A hand-written layout may not say where its screen is.
-        let area = monitor.last_work_area.unwrap_or_else(|| {
-            let left = screens.iter().map(|screen| screen.right).max().unwrap_or(0);
-            Rect::new(left, 0, left + 1920, 1080)
-        });
-        screens.push(area);
-        let across = |part: f64| area.left + (part * f64::from(area.width())).round() as i32;
-        let down = |part: f64| area.top + (part * f64::from(area.height())).round() as i32;
-        for (index, zone) in monitor.layout.zones().iter().enumerate() {
-            let used =
-                |rule: &workspaces_core::Rule| rule.monitor == monitor.id && rule.zone == index;
-            if layout.rules.iter().any(used) {
-                windows.push(Rect::new(
-                    across(zone.left),
-                    down(zone.top),
-                    across(zone.right),
-                    down(zone.bottom),
-                ));
-            }
-        }
-    }
-    let size = |rect: &Rect| i64::from(rect.width()) * i64::from(rect.height());
-    windows.sort_by_key(|window| std::cmp::Reverse(size(window)));
-    let bounds = screens
-        .iter()
-        .copied()
-        .reduce(|a, b| {
-            Rect::new(
-                a.left.min(b.left),
-                a.top.min(b.top),
-                a.right.max(b.right),
-                a.bottom.max(b.bottom),
-            )
-        })
-        .unwrap_or(Rect::new(0, 0, 1920, 1080));
-    LayoutMap {
-        bounds,
-        screens,
-        windows,
-    }
-}
-
-/// The file for a layout name, safe on Windows whatever the user typed.
-pub fn layout_path(folder: &Path, name: &str) -> PathBuf {
-    let safe: String = name
-        .trim()
-        .chars()
-        .take(60)
-        .map(|c| {
-            if c.is_alphanumeric() || " -_".contains(c) {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    // The ending keeps reserved names such as CON and NUL usable.
-    folder.join(format!("{} layout.toml", safe.trim()))
-}
-
-/// The windows on screen now, each in the place it has now.
-pub fn capture_layout(
-    desktop: &dyn Desktop,
-    name: &str,
-    deny: &DenyList,
-) -> Result<Workspace, String> {
-    let windows = desktop.windows().map_err(|error| error.to_string())?;
-    let places = |monitor: &Monitor| {
-        let area = monitor.work_area;
-        let across = |x: i32| fraction(x - area.left, area.width());
-        let down = |y: i32| fraction(y - area.top, area.height());
-        let mut zones: Vec<_> = windows
-            .iter()
-            .filter(|window| window.state != WindowState::Minimized)
-            .map(|window| ZoneFrac {
-                left: across(window.frame.left),
-                top: down(window.frame.top),
-                right: across(window.frame.right),
-                bottom: down(window.frame.bottom),
-            })
-            .filter(|zone| zone.left < zone.right && zone.top < zone.bottom)
-            .collect();
-        // `capture` gives a tie to the first zone, so a small window over a
-        // large one must come first to keep its own place.
-        zones.sort_by(|a, b| area_of(a).total_cmp(&area_of(b)));
-        if zones.is_empty() {
-            Layout::Grid {
-                columns: 1,
-                rows: 1,
-                gap: 0,
-            }
-        } else {
-            Layout::Custom { zones, gap: 0 }
-        }
-    };
-    let layout = capture(desktop, name, &places, deny).map_err(|error| error.to_string())?;
-    if layout.rules.is_empty() {
-        return Err("no app windows are open".into());
-    }
-    layout.validate().map_err(|error| error.to_string())?;
-    Ok(layout)
-}
-
-fn area_of(zone: &ZoneFrac) -> f64 {
-    (zone.right - zone.left) * (zone.bottom - zone.top)
-}
-
-fn fraction(part: i32, whole: i32) -> f64 {
-    (f64::from(part) / f64::from(whole.max(1))).clamp(0.0, 1.0)
-}
-
 pub fn save_layout(folder: &Path, layout: &Workspace) -> io::Result<()> {
     fs::create_dir_all(folder)?;
-    let path = layout_path(folder, &layout.name);
+    let path = setup_path(folder, &layout.name);
     let temporary = path.with_extension("tmp");
     fs::write(&temporary, layout.to_toml())?;
     fs::rename(temporary, path)
@@ -227,7 +103,10 @@ pub fn save_layout(folder: &Path, layout: &Workspace) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use workspaces_core::{apply, FakeWindow, HeadlessDesktop, Rect, WindowId};
+    use workspaces_core::{
+        apply, capture_places, layout_map, DenyList, FakeWindow, HeadlessDesktop, Monitor, Rect,
+        WindowId,
+    };
 
     #[test]
     fn theme_is_saved_beside_other_settings() {
@@ -265,7 +144,7 @@ mod tests {
     fn layouts_round_trip_and_bad_files_are_reported() {
         let folder = tempfile::tempdir().unwrap();
         let mut desktop = HeadlessDesktop::default();
-        assert!(capture_layout(&desktop, "empty", &DenyList::default()).is_err());
+        assert!(capture_places(&desktop, "empty", &DenyList::default()).is_err());
         desktop
             .monitors
             .push(Monitor::virtual_screen("one", 0, 1920, 1080, 96));
@@ -274,7 +153,7 @@ mod tests {
             let window = FakeWindow::new(id, &format!("C:\\app{id}.exe"), frame);
             desktop.windows.insert(WindowId(id), window);
         }
-        let layout = capture_layout(&desktop, "../CON: été", &DenyList::default()).unwrap();
+        let layout = capture_places(&desktop, "../CON: été", &DenyList::default()).unwrap();
         save_layout(folder.path(), &layout).unwrap();
         save_layout(folder.path(), &layout).unwrap();
         fs::write(folder.path().join("bad.toml"), "nonsense").unwrap();

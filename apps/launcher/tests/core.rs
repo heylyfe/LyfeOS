@@ -509,3 +509,37 @@ fn daily_adapter_maps_real_files_and_reports_errors_without_hiding_launcher() {
     assert_eq!(items[0].id, "daily:error");
     assert!(items[0].subtitle.contains("calendar"));
 }
+
+#[test]
+fn setups_are_found_by_name_when_workspaces_is_installed() {
+    let dir = TempDir::new().unwrap();
+    let (install, setups) = (dir.path().join("installed"), dir.path().join("setups"));
+    fs::create_dir_all(&setups).unwrap();
+    let setup = r#"
+        name = "Coding"
+        monitors = [{ id = "m1", device_path = "x", layout = { kind = "grid", columns = 1, rows = 1, gap = 0 } }]
+    "#;
+    fs::write(setups.join("a.toml"), setup).unwrap();
+    let recents = RecentStore::load(dir.path().join("recents.json"), 10);
+    let mut launcher = Launcher::new(
+        FakeSearch {
+            apps: Vec::new(),
+            hits: Vec::new(),
+            include_files: Rc::new(Cell::new(false)),
+        },
+        install.clone(),
+        recents,
+        Config::default(),
+    )
+    .with_setups_folder(setups);
+    let targets = |launcher: &mut Launcher<FakeSearch>| -> Vec<LaunchTarget> {
+        let items = launcher.query("codi");
+        items.into_iter().map(|item| item.target).collect()
+    };
+    assert!(targets(&mut launcher).is_empty());
+    write_setup_app(&install, "workspaces", 'a');
+    assert_eq!(
+        targets(&mut launcher),
+        [LaunchTarget::OpenSetup("Coding".into())]
+    );
+}

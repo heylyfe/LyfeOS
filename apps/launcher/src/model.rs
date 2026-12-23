@@ -47,13 +47,32 @@ impl ItemKind {
 pub enum LaunchTarget {
     OpenPath(PathBuf),
     Inline,
-    Timer { label: String, duration_ms: u64 },
-    Note { title: String, text: String },
-    Event { text: String },
-    Window { id: isize, action: WindowAction },
-    Mute { app: String, muted: bool },
+    Timer {
+        label: String,
+        duration_ms: u64,
+    },
+    Note {
+        title: String,
+        text: String,
+    },
+    Event {
+        text: String,
+    },
+    Window {
+        id: isize,
+        action: WindowAction,
+    },
+    Mute {
+        app: String,
+        muted: bool,
+    },
+    /// A setup of the Workspaces app, by name.
+    OpenSetup(String),
     AskJarvis(String),
-    JarvisConfirm { id: String, approve: bool },
+    JarvisConfirm {
+        id: String,
+        approve: bool,
+    },
 }
 
 impl LaunchTarget {

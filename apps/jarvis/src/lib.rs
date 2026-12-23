@@ -13,6 +13,7 @@ pub mod input;
 pub mod llama_server;
 pub mod memory;
 pub mod macros;
+pub mod setups;
 mod memory_tools;
 pub mod model;
 pub mod resource;

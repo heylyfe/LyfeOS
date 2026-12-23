@@ -26,6 +26,7 @@ Push-to-talk is the default. Supplying `--wake-ref WAV` enables the template wak
 | `open media`, `launch media`, `play music` | `%LOCALAPPDATA%\Programs\LyfeOS\media\launch.exe` |
 | `open automation`, `launch automation` | `%LOCALAPPDATA%\Programs\LyfeOS\automation\launch.exe` |
 | `open launcher`, `launch launcher` | `%LOCALAPPDATA%\Programs\LyfeOS\launcher\launch.exe` |
+| `open review`, `launch review`, `review changes` | `%LOCALAPPDATA%\Programs\LyfeOS\review\launch.exe` |
 
 The table is fixed in `src/apps.rs`. Startup resolves the system executables and any installed per-user Setup launchers; missing Sketch/Media/Launcher launchers are skipped so they do not prevent host startup. Core allowlists only the exact canonical files that were found; an arbitrary `open PATH` transcript is not authorized by this table. Every launch returns a Core confirmation prompt. Say `confirm` or `deny`, or type `:confirm ID` / `:deny ID` and press Enter. Nothing launches before confirmation.
 

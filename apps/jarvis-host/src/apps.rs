@@ -59,6 +59,12 @@ pub const VOICE_APP_DEFINITIONS: &[VoiceAppDefinition] = &[
         relative_path: "Programs/LyfeOS/updates/launch.exe",
         root: VoiceAppRoot::LocalAppData,
     },
+    VoiceAppDefinition {
+        name: "Review",
+        phrases: &["open review", "launch review", "review changes"],
+        relative_path: "Programs/LyfeOS/review/launch.exe",
+        root: VoiceAppRoot::LocalAppData,
+    },
 ];
 
 #[derive(Clone, Debug)]

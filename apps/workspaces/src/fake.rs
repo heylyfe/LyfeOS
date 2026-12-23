@@ -24,6 +24,7 @@ impl FakeWindow {
                 exe: exe.into(),
                 class: String::new(),
                 title: String::new(),
+                app_id: None,
                 frame,
                 fullscreen: false,
                 elevated: false,

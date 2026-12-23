@@ -138,7 +138,7 @@ fn hung_window_is_skipped_not_moved() {
 fn capture_saves_the_current_arrangement_as_a_workspace() {
     let mut d = desk(&[A, B]);
     d.add(win(1, r"C:\x\Code.exe", Rect::new(1000, 0, 1900, 1000))); // right half of A
-    d.add(win(2, r"C:\x\Code.exe", Rect::new(0, 0, 900, 1000))); // same app: first wins
+    d.add(win(2, r"C:\x\Code.exe", Rect::new(0, 0, 900, 1000))); // same app: its own place
     d.add(win(3, r"C:\y\firefox.exe", Rect::new(1920, 0, 2800, 1000))); // left half of B
     d.add(win(
         4,
@@ -165,7 +165,11 @@ fn capture_saves_the_current_arrangement_as_a_workspace() {
         .collect();
     assert_eq!(
         rules,
-        vec![(r"C:\x\Code.exe", "m1", 1), (r"C:\y\firefox.exe", "m2", 0)]
+        vec![
+            (r"C:\x\Code.exe", "m1", 1),
+            (r"C:\x\Code.exe", "m1", 0),
+            (r"C:\y\firefox.exe", "m2", 0)
+        ]
     );
     assert_eq!(Workspace::from_toml(&w.to_toml()).unwrap(), w);
 
@@ -185,6 +189,7 @@ fn offscreen_detection() {
         exe: "a.exe".into(),
         class: String::new(),
         title: String::new(),
+        app_id: None,
         frame: f,
         fullscreen: false,
         elevated: false,
@@ -340,8 +345,7 @@ fn project(t: Option<&str>, a: Option<&str>) -> Project {
         workspace: "w".into(),
         terminal_session: t.map(Into::into),
         audio_preset: a.map(Into::into),
-        folders: Vec::new(),
-        agent_task: None,
+        ..Project::for_setup("w")
     }
 }
 

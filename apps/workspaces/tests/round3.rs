@@ -135,7 +135,7 @@ fn every_action_stops_while_a_game_is_fullscreen() {
         terminal_session: None,
         audio_preset: None,
         folders: vec!["C:\\src".into()],
-        agent_task: None,
+        ..Project::for_setup("")
     };
     let r = p.activate(
         &[ws()],
@@ -430,7 +430,7 @@ fn context_switch_opens_folders_and_reports_each() {
         terminal_session: Some("lyfeos".into()),
         audio_preset: None,
         folders: vec![r"D:\LyfeOS".into(), r"D:\missing".into()],
-        agent_task: None,
+        ..Project::for_setup("")
     };
     let (_, steps) = p.preview(&[ws()], &d, &DENY()).unwrap();
     assert_eq!(steps.len(), 4, "{steps:?}");

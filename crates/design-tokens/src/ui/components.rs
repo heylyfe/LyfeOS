@@ -32,6 +32,8 @@ pub enum IconKind {
     Automation,
     /// An arrow up off its base.
     Updates,
+    /// A page with a seal on it.
+    Review,
     /// A folder.
     Explorer,
     Search,
@@ -65,7 +67,7 @@ pub enum IconKind {
 }
 
 impl IconKind {
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 34] = [
         Self::Calculator,
         Self::Clock,
         Self::Notes,
@@ -82,6 +84,7 @@ impl IconKind {
         Self::Weather,
         Self::Automation,
         Self::Updates,
+        Self::Review,
         Self::Explorer,
         Self::Search,
         Self::Storage,
@@ -120,6 +123,7 @@ impl IconKind {
             "weather" => Self::Weather,
             "automation" => Self::Automation,
             "updates" => Self::Updates,
+            "review" => Self::Review,
             "explorer" => Self::Explorer,
             "search" => Self::Search,
             "storage" => Self::Storage,
@@ -155,6 +159,7 @@ impl IconKind {
             Self::Weather => include_str!("../../art/logos/weather.svg"),
             Self::Automation => include_str!("../../art/logos/automation.svg"),
             Self::Updates => include_str!("../../art/logos/updates.svg"),
+            Self::Review => include_str!("../../art/logos/review.svg"),
             Self::Explorer => include_str!("../../art/logos/explorer.svg"),
             Self::Search => include_str!("../../art/logos/search.svg"),
             Self::Storage => include_str!("../../art/logos/storage.svg"),

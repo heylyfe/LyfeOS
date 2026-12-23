@@ -5,6 +5,7 @@ use crate::desktop_agent::{
 use crate::notes::{parse_note_command, NoteVault};
 use jarvis_core::adapters::LauncherPort;
 use jarvis_core::macros::LocalMacros;
+use jarvis_core::setups::LocalSetups;
 use jarvis_core::tools::ToolAdapters;
 use jarvis_core::voice::TranscriptionResult;
 use jarvis_core::{
@@ -63,6 +64,9 @@ impl HostCoreAdapter {
         };
         if let Some(macros) = LocalMacros::for_user() {
             adapters.macros = Arc::new(macros);
+        }
+        if let Some(setups) = LocalSetups::for_user() {
+            adapters.setups = Arc::new(setups);
         }
         let core = JarvisCore::builder()
             .with_policy(policy)

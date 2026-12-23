@@ -11,6 +11,10 @@ One tray icon that opens the other apps from the keyboard, so none of them has t
 | Copy text from the screen | `Ctrl+Alt+T` | `screenshot.exe capture text` |
 | Clipboard history | your Clipboard hotkey, `Ctrl+Alt+V` by default | `clipboard.exe popup --show` |
 | Launcher | your Launcher hotkey, `Ctrl+Space` by default | `launcher.exe --show` |
+| Park this window | `Ctrl+Alt+Down` | `workspaces.exe --park` |
+| Parked windows | `Ctrl+Alt+Up` | `workspaces.exe --parked` |
+| Drop-down terminal | `Ctrl+Alt+Enter`, again to hide it | `wt.exe -w _quake`, Windows Terminal's own |
+| Open a setup | the hotkey you gave it in Workspaces | `workspaces.exe --open "name"` |
 
 - A hotkey another program already has is left alone. The menu says so. Hotkeys are read again each time the menu opens.
 - **Pause hotkeys and recording** gives every key back until you untick it or restart Helper.
