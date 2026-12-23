@@ -859,6 +859,81 @@ pub fn is_command(text: &str) -> bool {
     })
 }
 
+/// Stands between a request and what the person said to change it.
+pub(crate) const CHANGED: &str = "\nThe person then said: ";
+
+/// What starts a change to the request before it: "no wait, make that four".
+const CHANGE: &[&str] = &[
+    "no",
+    "wait",
+    "hold on",
+    "actually",
+    "sorry",
+    "oops",
+    "i mean",
+    "i meant",
+    "non",
+    "attends",
+    "en fait",
+    "pardon",
+    "je veux dire",
+    "je voulais dire",
+];
+
+/// Changes that need no such start.
+const CHANGE_IT: &[&str] = &[
+    "make that ",
+    "make it ",
+    "change that to ",
+    "change it to ",
+    "not ",
+    "instead ",
+    "plutôt ",
+    "mets plutôt ",
+];
+
+/// The words after "no wait," when this changes the request before it. A
+/// question to JARVIS is no change.
+pub fn correction(text: &str) -> Option<String> {
+    let said = spoken(text);
+    let mut rest = said.as_str();
+    while let Some(after) = CHANGE.iter().find_map(|start| {
+        rest.strip_prefix(start)
+            .filter(|after| after.starts_with([' ', ',', '.', '!', '…']))
+    }) {
+        rest = after.trim_start_matches([' ', ',', '.', '!', '…']);
+    }
+    let changes = rest != said
+        || (!is_command(rest)
+            && (CHANGE_IT.iter().any(|start| rest.starts_with(start))
+                || rest.ends_with(" instead")
+                || rest.ends_with(" plutôt")));
+    let asks = [
+        "what", "who", "when", "where", "why", "how", "is", "are", "do", "does", "que", "qui",
+        "quand", "où", "pourquoi", "comment", "est-ce",
+    ]
+    .contains(&rest.split([' ', '\'']).next().unwrap_or_default());
+    (changes && !asks && !rest.is_empty()).then(|| rest.to_string())
+}
+
+/// "Continue" after a pause.
+pub fn is_go_on(text: &str) -> bool {
+    matches!(
+        spoken(text).as_str(),
+        "continue"
+            | "yes continue"
+            | "go on"
+            | "carry on"
+            | "keep going"
+            | "resume"
+            | "yes"
+            | "oui"
+            | "vas-y"
+            | "continuer"
+            | "reprends"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1054,6 +1129,32 @@ mod tests {
             "open echo settings",
         ] {
             assert_eq!(spoken_link(said), None, "{said}");
+        }
+    }
+
+    #[test]
+    fn a_change_of_mind_is_told_from_a_new_request() {
+        for (said, rest) in [
+            ("No wait, make that four.", "make that four"),
+            ("Actually, the blue one", "the blue one"),
+            ("Make it five people", "make it five people"),
+            ("Non, attends, mets-en quatre", "mets-en quatre"),
+            ("no, open calculator", "open calculator"),
+            ("The second one instead", "the second one instead"),
+        ] {
+            assert_eq!(correction(said).as_deref(), Some(rest), "{said}");
+        }
+        for said in [
+            "no",
+            "wait",
+            "make it bold",
+            "make it bigger",
+            "open notepad",
+            "note this down",
+            "Actually, what's the time?",
+            "nonstop music",
+        ] {
+            assert_eq!(correction(said), None, "{said}");
         }
     }
 }

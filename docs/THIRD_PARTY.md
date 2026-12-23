@@ -327,3 +327,10 @@ Clean-room Dictation code reuses the first-party `lyfe-voice` 0.1.0 capture/PCM/
 `apps/settings/app/art/cli/` holds the marks of Claude, Cursor, GitHub Copilot, Google Gemini, Mistral AI, OpenCode and Qwen, converted from [Simple Icons](https://github.com/simple-icons/simple-icons) 16.41.0, CC0-1.0, no notice needed. CC0 covers the drawings only: names and logos stay trademarks of their owners and are used here only to say which program a model comes from. The OpenAI logo, for Codex and the OpenAI API, comes from Simple Icons 15 (also CC0-1.0), because version 16 no longer has it. Check OpenAI's [brand rules](https://openai.com/brand) before giving LyfeOS to other people. `star.svg` is ours.
 
 The commands in `crates/ai-cli` for known programs come from the [ACP registry](https://github.com/agentclientprotocol/registry). No program is bundled. The layout of the menu follows [T3 Code](https://github.com/pingdotgg/t3code) (MIT); no code or art of it was copied.
+
+## TerpPilot and DeskDive (ideas only, 2026-12-23)
+
+- [OnlyTerp/TerpPilot](https://github.com/OnlyTerp/TerpPilot), commit `a000186e2090b1fc0c6b8d42a3aef4971a4a5757`, Apache-2.0, Copyright 2026 OnlyTerp, has a NOTICE.
+- [lymvista/DeskDive](https://github.com/lymvista/DeskDive), commit `4f8e3b269b7191dd29cfc991b785b59f01165dcf` (v0.4.2), MIT OR Apache-2.0, Copyright (c) 2026 DeskDive contributors, has a NOTICE.
+
+No code, art or text was copied, so there is no notice to carry. Whoever copies code from them later must keep their licence, copyright and NOTICE. Integrated as ideas in Echo rather than forked, because Echo already has the safety gate. What was taken: [VOICE-CONTROL.md](desktop-agent/VOICE-CONTROL.md#open-source-projects-like-it).

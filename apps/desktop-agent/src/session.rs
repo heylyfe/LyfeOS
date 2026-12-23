@@ -1,7 +1,9 @@
+use crate::phrases::{correction, CHANGED};
 use crate::risk::LineGate;
 use crate::settings::EchoSettings;
 use crate::speed::{FinishedTask, LocalState, RecordedStep};
 use crate::takeover::{StartWatch, Watch};
+use crate::talk::DONE;
 use crate::uia::{ElementExpectation, ScreenFingerprint, UiaCache};
 use crate::vision::{NamedClickResolver, VisionResolver};
 use crate::{
@@ -65,6 +67,15 @@ enum Ask {
     Stop,
     /// The person pressed Continue after taking the mouse.
     GoOn,
+    /// The person started to talk while it works.
+    Hold,
+    /// What they said changes the request, or is "continue" when empty.
+    Change,
+    /// Another AI program asks; its own lines, if it wrote any.
+    Agent {
+        name: String,
+        lines: Option<String>,
+    },
 }
 
 struct ControlTask {
@@ -121,6 +132,10 @@ impl SessionHandle {
     }
 
     pub fn run_task(&self, text: &str, mode: crate::Mode) -> Result<Value, String> {
+        self.ask(text, mode, Ask::Run)
+    }
+
+    fn ask(&self, text: &str, mode: crate::Mode, ask: Ask) -> Result<Value, String> {
         let sender = self
             .inner
             .lock()
@@ -133,13 +148,13 @@ impl SessionHandle {
             .send(ControlTask {
                 text: text.to_string(),
                 mode,
-                ask: Ask::Run,
+                ask,
                 reply,
             })
             .map_err(|_| "Echo session is no longer connected".to_string())?;
         response
             .recv_timeout(Duration::from_secs(5))
-            .map_err(|_| "Echo did not accept the control task".to_string())?
+            .map_err(|_| "Echo did not answer in time".to_string())?
     }
 
     /// Goes on with the task that stopped when the person took the mouse.
@@ -156,26 +171,30 @@ impl SessionHandle {
         }
     }
 
+    /// Waits with the task while the person talks. Null when nothing waits.
+    pub fn hold(&self) -> Result<Value, String> {
+        self.ask("", crate::Mode::Drive, Ask::Hold)
+    }
+
+    /// Changes the task that waits or just ended, or goes on when `said` is
+    /// empty. Null when there is nothing to change.
+    pub fn change(&self, said: &str) -> Result<Value, String> {
+        self.ask(said, crate::Mode::Drive, Ask::Change)
+    }
+
+    /// A task from another AI program. The person is asked on screen first.
+    pub fn agent_task(
+        &self,
+        name: &str,
+        text: &str,
+        lines: Option<String>,
+    ) -> Result<Value, String> {
+        let name = name.to_string();
+        self.ask(text, crate::Mode::Drive, Ask::Agent { name, lines })
+    }
+
     pub fn stop(&self) -> Result<Value, String> {
-        let sender = self
-            .inner
-            .lock()
-            .map_err(|_| "Echo session lock failed".to_string())?
-            .sender
-            .clone()
-            .ok_or_else(|| "Echo is not connected to a session".to_string())?;
-        let (reply, response) = channel();
-        sender
-            .send(ControlTask {
-                text: String::new(),
-                mode: crate::Mode::Guide,
-                ask: Ask::Stop,
-                reply,
-            })
-            .map_err(|_| "Echo session is no longer connected".to_string())?;
-        response
-            .recv_timeout(Duration::from_secs(5))
-            .map_err(|_| "Echo did not stop the control task".to_string())?
+        self.ask("", crate::Mode::Guide, Ask::Stop)
     }
 
     pub fn task_status(&self, id: u64) -> Option<Value> {
@@ -375,8 +394,27 @@ pub struct Session<T: Transport> {
     incoming_jpeg: Option<(u32, Vec<u8>)>,
     elements: ElementStore,
     gate: LineGate,
+    /// The last requests, newest last, to change or undo them.
+    past: Vec<Past>,
     control: Option<ControlChannel>,
 }
+
+/// A request that ended.
+struct Past {
+    /// Empty when it cannot be changed: a macro, or from another program.
+    text: String,
+    done: Vec<Command>,
+    /// The window it left in front.
+    window: Option<String>,
+    at: Instant,
+}
+
+/// The lines of a task that only looks: the names come with its end.
+pub(crate) const LOOK: &str = "done \"Looked.\"";
+/// How many requests "undo that" can take back, one after the other.
+const PAST: usize = 10;
+/// How long "no wait, make that four" still means the request before it.
+const CHANGE_WITHIN: Duration = Duration::from_secs(60);
 
 struct PlannerOutcome {
     task_id: u64,
@@ -456,6 +494,7 @@ impl PlannerStream {
 fn plan_turn(
     id: u64,
     text: &str,
+    fixed: Option<String>,
     context: &PlanContext,
     planner: &mut dyn Planner,
     vision: Option<&mut (dyn VisionResolver + 'static)>,
@@ -463,7 +502,11 @@ fn plan_turn(
     cancel: &PlannerCancellation,
     sender: &Sender<PlannerEvent>,
 ) -> Result<Vec<PlannedChunk>, String> {
-    if let Some(directive) = planner.local_directive(text, context)? {
+    let directive = match fixed {
+        Some(lines) => Some(PlanDirective::new(lines)),
+        None => planner.local_directive(text, context)?,
+    };
+    if let Some(directive) = directive {
         let vision = vision.filter(|_| directive.allow_vision);
         let lines = crate::vision::resolve_named_clicks_with_cache(
             &directive.lines,
@@ -535,8 +578,12 @@ fn stream_resolved_chunk(
     Ok(())
 }
 
+const TOOK_MOUSE: &str = "you took the mouse";
+const TALKING: &str = "you are talking";
 /// Time to take the hand off the mouse after answering a question.
 const AFTER_ANSWER: Duration = Duration::from_secs(1);
+/// The person talks, and JARVIS works out the words.
+const LISTENING: Duration = Duration::from_secs(8);
 /// How long "Want me to continue?" stays.
 const OFFER: Duration = Duration::from_secs(20);
 
@@ -548,6 +595,13 @@ struct Task {
     watch_from: Instant,
     paused: Option<Pause>,
     text: String,
+    /// Lines that are known already, so no planner is asked.
+    fixed: Option<String>,
+    /// The other AI program that asked for this.
+    agent: Option<String>,
+    /// What runs now, and what ran, to undo it.
+    running: Option<Command>,
+    done: Vec<Command>,
     title: String,
     turn: usize,
     queue: VecDeque<PlannedLine>,
@@ -576,8 +630,12 @@ struct Task {
     macroable: bool,
 }
 
-/// The person took the mouse. The task waits for the Continue button.
+/// The person took the mouse or talks. The task waits for the Continue button
+/// or what they say.
 struct Pause {
+    why: &'static str,
+    /// When the button comes. JARVIS's own pill is there while they talk.
+    offer: Option<Instant>,
     until: Instant,
     go_on: bool,
 }
@@ -595,7 +653,8 @@ struct PlannedLine {
 
 struct PendingConfirm {
     id: String,
-    line: PlannedLine,
+    /// None asks for the whole task of another AI program.
+    line: Option<PlannedLine>,
 }
 
 #[derive(Clone, Default)]
@@ -606,6 +665,14 @@ struct Frame {
     display: Option<u32>,
     window: Option<String>,
     jpeg: Option<Vec<u8>>,
+}
+
+/// What a task may start with besides its text.
+#[derive(Default)]
+struct Extra {
+    history: Vec<String>,
+    fixed: Option<String>,
+    agent: Option<String>,
 }
 
 impl<T: Transport> Session<T> {
@@ -712,6 +779,7 @@ impl<T: Transport> Session<T> {
             incoming_jpeg: None,
             elements: ElementStore::default(),
             gate: LineGate::default(),
+            past: Vec::new(),
             control,
         }
     }
@@ -739,7 +807,7 @@ impl<T: Transport> Session<T> {
                         self.send_error("bad_request", "client event is too large")?;
                         continue;
                     }
-                    let incoming = match ClientIncoming::parse(&text) {
+                    let incoming = match parse_event(&text) {
                         Ok(incoming) => incoming,
                         Err(error) => {
                             self.send_error("bad_request", &error)?;
@@ -788,7 +856,7 @@ impl<T: Transport> Session<T> {
                 Ok(true)
             }
             ClientEvent::InputNack(nack) if nack.scope == NackScope::UserInput => {
-                self.pause()?;
+                self.pause(TOOK_MOUSE)?;
                 Ok(true)
             }
             ClientEvent::InputNack(_) => {
@@ -915,6 +983,10 @@ impl<T: Transport> Session<T> {
     }
 
     fn begin_task(&mut self, text: &str) -> Result<Value, String> {
+        self.begin_task_with(text, Extra::default())
+    }
+
+    fn begin_task_with(&mut self, text: &str, extra: Extra) -> Result<Value, String> {
         let text = text.trim();
         if text.is_empty() || text.len() > 64 * 1024 {
             return Err("task text must be non-empty and at most 64 KiB".into());
@@ -931,9 +1003,15 @@ impl<T: Transport> Session<T> {
         if self.planner.is_none() {
             return Err("Echo is already running a task".into());
         }
+        let fixed = match extra.fixed {
+            None if crate::undo::is_request(text) => self.undo_lines(),
+            fixed => fixed,
+        };
         let watch = self.watch_mouse()?;
         self.task_id += 1;
-        self.gate = LineGate::for_task(text, self.gate.app_focus.take());
+        // Another program's words are not the person's.
+        let own = if extra.agent.is_some() { "" } else { text };
+        self.gate = LineGate::for_task(own, self.gate.app_focus.take());
         let id = self.task_id;
         let title = text
             .lines()
@@ -948,7 +1026,11 @@ impl<T: Transport> Session<T> {
             watch_from: Instant::now(),
             paused: None,
             text: text.to_string(),
-            title: title.clone(),
+            fixed,
+            agent: extra.agent.clone(),
+            running: None,
+            done: Vec::new(),
+            title,
             turn: 1,
             queue: VecDeque::new(),
             awaiting: None,
@@ -963,7 +1045,7 @@ impl<T: Transport> Session<T> {
             lines: Vec::new(),
             last_lines: Vec::new(),
             repeats: 0,
-            history: Vec::new(),
+            history: extra.history,
             notes: Vec::new(),
             saw_command: false,
             needs_input: false,
@@ -972,18 +1054,125 @@ impl<T: Transport> Session<T> {
         });
         self.send_task_update("running", None)?;
         self.acting_label()?;
-        if let Err(error) = self.begin_planning() {
+        let running = self.describe_task();
+        let begun = match extra.agent {
+            Some(name) => self.ask_for_agent(&name),
+            None => self.begin_planning(),
+        };
+        if let Err(error) = begun {
             let _ = self.finish_needs_input(error.clone());
             return Err(error);
         }
-        Ok(json!({
-            "task_id": id,
-            "title": title,
-            "state": "running",
-            "notes": [],
-            "origin": "model",
-            "outcome": Value::Null,
-        }))
+        Ok(running)
+    }
+
+    fn describe_task(&self) -> Value {
+        self.task.as_ref().map_or(Value::Null, |task| {
+            json!({
+                "task_id": task.id,
+                "title": task.title,
+                "state": "running",
+                "notes": [],
+                "origin": "model",
+                "outcome": Value::Null,
+            })
+        })
+    }
+
+    /// Nothing is planned or done before the person says yes on the screen.
+    fn ask_for_agent(&mut self, name: &str) -> Result<(), String> {
+        let Some(task) = self.task.as_mut() else {
+            return Ok(());
+        };
+        let lines = task.fixed.as_deref().filter(|lines| *lines != LOOK);
+        let what = lines.unwrap_or(&task.text);
+        let what = what.lines().collect::<Vec<_>>().join("; ");
+        let summary = format!("{name} (an AI program) wants to: {what}");
+        let confirm_id = format!("confirm_task_{}", task.id);
+        task.confirm = Some(PendingConfirm {
+            id: confirm_id.clone(),
+            line: None,
+        });
+        self.send_confirmation(confirm_id, None, summary)
+    }
+
+    /// Takes the newest request back that changed something. None when there
+    /// is none, and "undo that" is Ctrl+Z.
+    fn undo_lines(&mut self) -> Option<String> {
+        let window = self.frame.as_ref().and_then(|frame| frame.window.clone());
+        while let Some(past) = self.past.pop() {
+            let Some(lines) = crate::undo::lines(&past.done) else {
+                continue;
+            };
+            // Ctrl+Z in another window would undo something else.
+            if let (Some(then), Some(now)) = (&past.window, &window) {
+                if window_id(then) != window_id(now) {
+                    self.past.push(past);
+                    return Some(
+                        "done \"Another window is in front now. Go back to the one I worked in, then say undo that.\"".into(),
+                    );
+                }
+            }
+            return Some(lines);
+        }
+        None
+    }
+
+    /// Stops for as long as the person talks.
+    fn hold(&mut self) -> Result<Value, String> {
+        self.pause(TALKING)?;
+        if let Some(pause) = self.task.as_mut().and_then(|task| task.paused.as_mut()) {
+            pause.offer = Some(Instant::now() + LISTENING);
+            pause.until = Instant::now() + OFFER;
+            return Ok(json!({ "held": true }));
+        }
+        Ok(Value::Null)
+    }
+
+    /// Puts what the person said behind the request, and goes on with both.
+    fn change(&mut self, said: &str) -> Result<Value, String> {
+        let said = said.trim();
+        if said.is_empty() {
+            let Some(pause) = self.task.as_mut().and_then(|task| task.paused.as_mut()) else {
+                return Ok(Value::Null);
+            };
+            pause.go_on = true;
+            return Ok(self.describe_task());
+        }
+        // "No wait, open Notepad" is a request of its own.
+        if let Some(rest) = correction(said).filter(|rest| crate::instant::is_command(rest)) {
+            self.pause(TALKING)?;
+            return self.begin_task(&rest);
+        }
+        self.pause(TALKING)?;
+        if let Some(task) = self.task.as_mut() {
+            task.text = format!("{}{CHANGED}{said}", task.text);
+            task.history.push(format!("The person said: {said}"));
+            if let Some(pause) = task.paused.as_mut() {
+                pause.go_on = true;
+            }
+            return Ok(self.describe_task());
+        }
+        let Some(past) = self
+            .past
+            .last()
+            .filter(|past| !past.text.is_empty() && past.at.elapsed() < CHANGE_WITHIN)
+        else {
+            return Ok(Value::Null);
+        };
+        let text = format!("{}{CHANGED}{said}", past.text);
+        let done = past
+            .done
+            .iter()
+            .map(|c| format!("{DONE}{}", crate::undo::name(c)));
+        let history = done.collect();
+        self.begin_task_with(
+            &text,
+            Extra {
+                history,
+                ..Extra::default()
+            },
+        )
     }
 
     fn poll_control(&mut self) -> Result<(), String> {
@@ -998,18 +1187,38 @@ impl<T: Transport> Session<T> {
             crate::Mode::DryRun => self.mode == ClientMode::DryRun,
             crate::Mode::Background => self.mode == ClientMode::Background,
             crate::Mode::Guide => self.mode == ClientMode::Guide,
-            crate::Mode::Drive => self.mode == ClientMode::Drive && self.settings.voice_drive,
+            // In Background Echo works in its own app, and the mouse stays yours.
+            crate::Mode::Drive => {
+                matches!(self.mode, ClientMode::Drive | ClientMode::Background)
+                    && self.settings.voice_drive
+            }
         };
         let result = if matches!(command.ask, Ask::GoOn) {
-            if let Some(pause) = self.task.as_mut().and_then(|task| task.paused.as_mut()) {
-                pause.go_on = true;
-            }
-            Ok(Value::Null)
+            self.change("")
         } else if matches!(command.ask, Ask::Stop) {
             self.finish_task("stopped", Some("stopped from the control port".into()))
                 .map(|_| json!({ "stopped": true }))
+        } else if let Ask::Agent { name, lines } = command.ask {
+            if self.task.is_some() {
+                Err("the person is using Echo now; try again later".into())
+            } else if self.settings.agents {
+                self.begin_task_with(
+                    &command.text,
+                    Extra {
+                        fixed: lines,
+                        agent: Some(name),
+                        ..Extra::default()
+                    },
+                )
+            } else {
+                Err("other AI programs are off in Settings (echo.agents)".into())
+            }
         } else if matches {
-            self.begin_task(&command.text)
+            match command.ask {
+                Ask::Hold => self.hold(),
+                Ask::Change => self.change(&command.text),
+                _ => self.begin_task(&command.text),
+            }
         } else if command.mode == crate::Mode::Drive && !self.settings.voice_drive {
             Err("voice control is off in Settings (echo.voice_drive)".into())
         } else {
@@ -1029,11 +1238,11 @@ impl<T: Transport> Session<T> {
         if !taken || task.confirm.is_some() || Instant::now() < task.watch_from {
             return Ok(());
         }
-        self.pause()
+        self.pause(TOOK_MOUSE)
     }
 
     /// Stops all work, and offers to go on.
-    fn pause(&mut self) -> Result<(), String> {
+    fn pause(&mut self, why: &'static str) -> Result<(), String> {
         let Some(task) = self.task.as_mut() else {
             return Ok(());
         };
@@ -1041,13 +1250,19 @@ impl<T: Transport> Session<T> {
             return Ok(());
         }
         // Half a macro cannot be picked up: its next step may not fit the screen.
-        if self.mode != ClientMode::Drive || crate::speed::macro_request(&task.text).is_some() {
-            return self.finish_task("stopped", Some("you took the mouse".into()));
+        if !matches!(self.mode, ClientMode::Drive | ClientMode::Background)
+            || crate::speed::macro_request(&task.text).is_some()
+            || task.fixed.is_some()
+        {
+            return self.finish_task("stopped", Some(why.into()));
+        }
+        // Half a text may stand there already.
+        if let Some(cut) = task.running.take().filter(|c| c.verb.ends_with("type")) {
+            task.done.push(cut);
         }
         if task.awaiting.take().is_some() {
             task.history.push(
-                "The last command was cut off, because the person used the mouse or keyboard."
-                    .into(),
+                "The last command was cut off, because the person used the PC or talked.".into(),
             );
         }
         if !task.queue.is_empty() || task.confirm.is_some() {
@@ -1058,6 +1273,11 @@ impl<T: Transport> Session<T> {
         task.waiting_frame = false;
         task.watch = None;
         task.paused = Some(Pause {
+            why,
+            offer: Some(match why {
+                TALKING => Instant::now() + LISTENING,
+                _ => Instant::now(),
+            }),
             until: Instant::now() + OFFER,
             go_on: false,
         });
@@ -1065,22 +1285,31 @@ impl<T: Transport> Session<T> {
             cancel.cancel();
         }
         self.planner_stream = None;
-        self.send_task_update("paused", Some("you took the mouse".into()))?;
+        self.send_task_update("paused", Some(why.into()))?;
         // Echo's client drops what it still had to do on this label.
         self.set_label("Paused", Some("Press Continue to go on"))?;
-        self.publish(EchoEvent::Paused);
-        Ok(())
+        if why == TALKING {
+            self.publish(EchoEvent::Stopped);
+        }
+        self.poll_pause()
     }
 
     fn poll_pause(&mut self) -> Result<(), String> {
-        let Some(pause) = self.task.as_ref().and_then(|task| task.paused.as_ref()) else {
+        let Some(pause) = self.task.as_mut().and_then(|task| task.paused.as_mut()) else {
             return Ok(());
         };
+        if !pause.go_on && pause.offer.is_some_and(|at| Instant::now() >= at) {
+            pause.offer = None;
+            pause.until = Instant::now() + OFFER;
+            self.publish(EchoEvent::Paused);
+            return Ok(());
+        }
         if pause.go_on {
             return self.go_on();
         }
         if Instant::now() >= pause.until {
-            return self.finish_task("stopped", Some("you took the mouse".into()));
+            let why = pause.why;
+            return self.finish_task("stopped", Some(why.into()));
         }
         Ok(())
     }
@@ -1119,7 +1348,8 @@ impl<T: Transport> Session<T> {
             );
         }
         // The person may have moved the focus.
-        self.gate = LineGate::for_task(&task.text, None);
+        let own = if task.agent.is_some() { "" } else { &task.text };
+        self.gate = LineGate::for_task(own, None);
         self.send_task_update("running", None)?;
         self.acting_label()?;
         self.begin_planning()
@@ -1143,9 +1373,23 @@ impl<T: Transport> Session<T> {
             self.say(stuck)?;
             return self.finish_needs_input(stuck.into());
         }
-        let (id, text, turn, history) = {
+        let (id, text, turn, history, fixed) = {
             let task = self.task.as_ref().unwrap();
-            (task.id, task.text.clone(), task.turn, task.history.clone())
+            let fixed =
+                task.fixed
+                    .as_ref()
+                    .map(|lines| match lines == LOOK || task.agent.is_none() {
+                        true => lines.clone(),
+                        // The screen settles, so the program sees what it did.
+                        false => format!("{lines}\nwait 700\ndone \"\""),
+                    });
+            (
+                task.id,
+                task.text.clone(),
+                task.turn,
+                task.history.clone(),
+                fixed,
+            )
         };
         let context = self.make_context(turn, &history);
         let stream = PlannerStream::new(id, &context)?;
@@ -1170,6 +1414,7 @@ impl<T: Transport> Session<T> {
                 let result = plan_turn(
                     id,
                     &text,
+                    fixed,
                     &context,
                     planner.as_mut(),
                     vision.as_deref_mut(),
@@ -1499,6 +1744,7 @@ impl<T: Transport> Session<T> {
             }
             return Ok(());
         }
+        let ran = command.clone();
         let wire_line = wire_line(&command);
         if self.mode == ClientMode::Guide && matches!(verb, "point_at" | "el_point") {
             if let Some(target) = command_target(&command) {
@@ -1555,6 +1801,7 @@ impl<T: Transport> Session<T> {
         )?;
         if let Some(task) = self.task.as_mut() {
             task.awaiting = Some(wire.cmd_id);
+            task.running = Some(ran);
             task.rested = false;
             task.saw_command = true;
         }
@@ -1575,14 +1822,23 @@ impl<T: Transport> Session<T> {
         if let Some(task) = self.task.as_mut() {
             task.confirm = Some(PendingConfirm {
                 id: confirm_id.clone(),
-                line,
+                line: Some(line),
             });
         }
+        self.send_confirmation(confirm_id, Some(wire.cmd_id), summary)
+    }
+
+    fn send_confirmation(
+        &mut self,
+        confirm_id: String,
+        cmd_id: Option<String>,
+        summary: String,
+    ) -> Result<(), String> {
         self.send(
             ev::CONFIRM_REQUEST,
             &protocol::ConfirmRequest {
                 confirm_id,
-                cmd_id: Some(wire.cmd_id),
+                cmd_id,
                 summary,
                 countdown_s: 10.0,
             },
@@ -1601,18 +1857,26 @@ impl<T: Transport> Session<T> {
                 None
             }
         });
-        let Some(mut pending) = pending else {
+        let Some(pending) = pending else {
             return Ok(());
         };
         if !reply.approved {
-            let message = format!("Not approved: {}", pending.line.checked.line);
+            let message = match &pending.line {
+                Some(line) => format!("Not approved: {}", line.checked.line),
+                None => "The person said no.".into(),
+            };
             self.say(&message)?;
             return self.finish_needs_input(message);
         }
-        pending.line.approved = true;
         if let Some(task) = self.task.as_mut() {
-            task.queue.push_front(pending.line);
             task.watch_from = Instant::now() + AFTER_ANSWER;
+        }
+        let Some(mut line) = pending.line else {
+            return self.begin_planning();
+        };
+        line.approved = true;
+        if let Some(task) = self.task.as_mut() {
+            task.queue.push_front(line);
         }
         self.drive_queue()
     }
@@ -1627,6 +1891,9 @@ impl<T: Transport> Session<T> {
             matched = true;
             if let Some(task) = self.task.as_mut() {
                 task.awaiting = None;
+                if result.ok {
+                    task.done.extend(task.running.take());
+                }
             }
             let note = match (&result.error, result.ok) {
                 (Some(error), _) => format!("{} failed: {error}", result.cmd_id),
@@ -1643,7 +1910,7 @@ impl<T: Transport> Session<T> {
                 .as_deref()
                 .is_some_and(|e| e.contains("interrupted"))
             {
-                return self.pause();
+                return self.pause(TOOK_MOUSE);
             }
             if !result.ok {
                 self.say(&note)?;
@@ -1849,6 +2116,11 @@ impl<T: Transport> Session<T> {
                 },
             );
         }
+        // The program that asked may see what it did, after a yes to it.
+        if task.agent.is_some() && state == "done" && !task.needs_input {
+            let table = self.make_context(0, &[]).elements;
+            value["screen"] = json!(table.map(|table| table.lines("pixels", 150)));
+        }
         if let Some(control) = &self.control {
             control.handle.update(value);
         }
@@ -1893,7 +2165,24 @@ impl<T: Transport> Session<T> {
             _ => None,
         };
         self.send_task_update(state, note)?;
-        if let Some(task) = self.task.take() {
+        if let Some(mut task) = self.task.take() {
+            // Undoing again goes one request further back.
+            if !task.done.is_empty() && !crate::undo::is_undo(&task.text) {
+                if self.past.len() == PAST {
+                    self.past.remove(0);
+                }
+                let own = task.agent.is_none() && crate::speed::macro_request(&task.text).is_none();
+                self.past.push(Past {
+                    text: if own {
+                        task.text.clone()
+                    } else {
+                        String::new()
+                    },
+                    done: std::mem::take(&mut task.done),
+                    window: self.frame.as_ref().and_then(|frame| frame.window.clone()),
+                    at: Instant::now(),
+                });
+            }
             if let Some(control) = &self.control {
                 if let Some(local) = &control.handle.local {
                     let finished = FinishedTask {
@@ -2001,6 +2290,26 @@ impl<T: Transport> Drop for Session<T> {
             }
         }
     }
+}
+
+/// Echo's client also sends the title of the window in front with a shared
+/// screen, but its own reader knows no such field and refuses the event. The
+/// safety gate would then never hear what has the focus.
+fn parse_event(text: &str) -> Result<ClientIncoming, String> {
+    if !text.contains("\"front_") {
+        return ClientIncoming::parse(text);
+    }
+    let mut value: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
+    if let Some(data) = value.get_mut("data").and_then(Value::as_object_mut) {
+        data.remove("front_title");
+        data.remove("front_program");
+    }
+    ClientIncoming::parse(&value.to_string())
+}
+
+/// The client says `handle:process:start:place`; a moved window is the same.
+fn window_id(stamp: &str) -> Vec<&str> {
+    stamp.split(':').take(2).collect()
 }
 
 /// A blinking caret is no change, and an unknown one counts as one.
@@ -2252,5 +2561,25 @@ mod tests {
         assert_eq!(after.frame_seq, Some(2));
         assert_eq!(after.frame_jpeg.as_deref(), Some(&[1, 2, 3][..]));
         assert!(after.elements.is_some());
+    }
+
+    /// Echo's client adds the front window's title when the whole screen is
+    /// shared, and its own reader refuses that field.
+    #[test]
+    fn the_state_of_a_shared_screen_is_understood() {
+        let state = json!({
+            "type": "client.state", "session": "s", "ts": 1.0, "id": "e1",
+            "data": {
+                "held": [], "pointer": {"x": 1.0, "y": 1.0},
+                "ax_focus": {"role": "textfield", "title": "Search"},
+                "front_title": "Notes - Notepad", "front_program": "notepad",
+            },
+        })
+        .to_string();
+        assert!(ClientIncoming::parse(&state).is_err());
+        let ClientEvent::ClientState(state) = parse_event(&state).unwrap().event else {
+            panic!("another event");
+        };
+        assert_eq!(state.ax_focus.unwrap().role, "textfield");
     }
 }

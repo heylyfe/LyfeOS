@@ -30,6 +30,12 @@ pub trait MacroPort: Send + Sync {
     fn find(&self, name: &str) -> Result<MacroInfo>;
 
     fn play(&self, name: &str, cancel: &CancelToken) -> Result<LaunchReceipt>;
+
+    /// Starts to record what the person does. Without a name Automation asks
+    /// for one at the end.
+    fn record(&self, _name: &str, _cancel: &CancelToken) -> Result<LaunchReceipt> {
+        not_connected()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -76,6 +82,20 @@ impl LocalMacros {
     }
 }
 
+impl LocalMacros {
+    fn start(&self, args: [&str; 2]) -> Result<()> {
+        Command::new(&self.program)
+            .args(args)
+            .spawn()
+            .map(drop)
+            .map_err(|error| {
+                CoreError::ToolFailed(format!(
+                    "Automation did not start; is it installed? {error}"
+                ))
+            })
+    }
+}
+
 impl MacroPort for LocalMacros {
     fn find(&self, name: &str) -> Result<MacroInfo> {
         let (saved, _) = load::<Macro>(&self.folder);
@@ -104,16 +124,19 @@ impl MacroPort for LocalMacros {
     fn play(&self, name: &str, cancel: &CancelToken) -> Result<LaunchReceipt> {
         let found = self.find(name)?;
         cancel.check()?;
-        Command::new(&self.program)
-            .args(["--play", &found.name])
-            .spawn()
-            .map_err(|error| {
-                CoreError::ToolFailed(format!(
-                    "Automation did not start; is it installed? {error}"
-                ))
-            })?;
+        self.start(["--play", &found.name])?;
         Ok(LaunchReceipt {
             detail: format!("Automation was asked to play {}", found.name),
+            synthetic: false,
+        })
+    }
+
+    fn record(&self, name: &str, cancel: &CancelToken) -> Result<LaunchReceipt> {
+        cancel.check()?;
+        self.start(["--record", name])?;
+        Ok(LaunchReceipt {
+            detail: "I'm watching. Press Ctrl+Alt+F9 or click the little box when you are done"
+                .to_string(),
             synthetic: false,
         })
     }
@@ -123,6 +146,78 @@ impl MacroPort for LocalMacros {
 #[serde(deny_unknown_fields)]
 struct PlayMacroArgs {
     name: String,
+}
+
+/// The tool for "watch me do this".
+pub(crate) struct RecordMacroTool {
+    pub port: Arc<dyn MacroPort>,
+}
+
+fn name_to_learn(arguments: &Value) -> Result<String> {
+    let name = parse_args::<PlayMacroArgs>(arguments)?.name;
+    if name.trim().is_empty() {
+        return Ok(String::new());
+    }
+    automation_macros::clean_name(&name).map_err(CoreError::InvalidArguments)
+}
+
+impl Tool for RecordMacroTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "record_macro".to_string(),
+            description: "Record what the user does with the mouse and keyboard as a macro with this name, in Automation; always confirms.".to_string(),
+            permission: PermissionLevel::Launch,
+            confirmation: ConfirmationRequirement::Always,
+            // Sees every key: asks every time, also in Full Access.
+            action: ActionClass::Echo,
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "maxLength": automation_macros::MAX_NAME }
+                },
+                "required": ["name"],
+                "additionalProperties": false
+            }),
+        }
+    }
+
+    fn validate_arguments(&self, arguments: &Value) -> Result<()> {
+        name_to_learn(arguments).map(|_| ())
+    }
+
+    fn describe_call(&self, arguments: &Value) -> Result<String> {
+        let name = name_to_learn(arguments)?;
+        let name = if name.is_empty() {
+            String::new()
+        } else {
+            format!(" and call it {name:?}")
+        };
+        Ok(format!(
+            "Record your mouse and keyboard{name}? Passwords are left out; Ctrl+Alt+F9 ends it"
+        ))
+    }
+
+    fn execute(&self, arguments: &Value, context: &ToolContext<'_>) -> Result<ToolResult> {
+        let name = name_to_learn(arguments)?;
+        context.cancel.check()?;
+        let receipt = self.port.record(&name, context.cancel)?;
+        Ok(ToolResult {
+            summary: receipt.detail,
+            data: json!({ "name": name }),
+            synthetic: receipt.synthetic,
+        })
+    }
+
+    fn verify(
+        &self,
+        _arguments: &Value,
+        _result: &ToolResult,
+        _context: &ToolContext<'_>,
+    ) -> Result<Verification> {
+        Ok(Verification::unverified(
+            "Automation records on its own and shows what it saved",
+        ))
+    }
 }
 
 fn name_of(arguments: &Value) -> Result<String> {

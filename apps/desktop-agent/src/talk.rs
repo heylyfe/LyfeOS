@@ -3,6 +3,7 @@
 //! the new picture. The start of the conversation never changes, so an engine
 //! or service can reuse its work on it and answers sooner.
 
+use crate::phrases::CHANGED;
 use crate::planner::WORDS;
 use crate::prompt::{context_with_details_and_image, untrusted, REPLY};
 use crate::{small, PlanContext};
@@ -17,6 +18,18 @@ pub(crate) const CLOUD_LIMIT: usize = 60_000;
 const MAX_ITEMS: usize = 150;
 /// Of its own earlier answers, what a new conversation starts with.
 const KEPT_REPLIES: usize = 8;
+
+/// Starts a line of the history that names a command of the request before.
+pub(crate) const DONE: &str = "already done: ";
+
+fn without_words(task: &str) -> &str {
+    task.split(WORDS).next().unwrap_or_default()
+}
+
+/// LFM 3 1.7B followed 9 of 10 changes this way, 8 with a line between.
+fn in_a_row(task: &str) -> String {
+    task.replace(CHANGED, ". ")
+}
 
 pub(crate) struct Said {
     pub by_model: bool,
@@ -79,7 +92,16 @@ impl Talk {
         send: Send<'_>,
     ) -> Result<String, String> {
         if self.task != task {
+            let replies = std::mem::take(&mut self.replies);
+            let before = without_words(&self.task);
+            let changed = !before.is_empty()
+                && without_words(task)
+                    .strip_prefix(before)
+                    .is_some_and(|more| more.starts_with(CHANGED));
             self.clear();
+            if changed {
+                self.replies = replies;
+            }
             self.task = task.into();
         }
         loop {
@@ -132,7 +154,7 @@ impl Talk {
         {
             self.said.clear();
             text = match self.small {
-                true => self.small_whole(&items),
+                true => self.small_whole(context, &items),
                 false => {
                     context_with_details_and_image(&self.task, context, picture, &self.earlier())
                 }
@@ -156,11 +178,20 @@ impl Talk {
             .collect()
     }
 
-    fn small_whole(&self, items: &BTreeMap<i64, String>) -> String {
-        let mut text = format!("Task: {}\nOn the screen:\n", self.task);
+    fn small_whole(&self, context: &PlanContext, items: &BTreeMap<i64, String>) -> String {
+        let mut text = format!("Task: {}\nOn the screen:\n", in_a_row(&self.task));
         text.extend(items.values().map(|line| format!("{line}\n")));
-        if !self.replies.is_empty() {
-            text.push_str(&format!("Already done:\n{}\n", self.earlier()));
+        let mut done = self.earlier();
+        // A change to a finished request brings its commands along here.
+        if self.replies.is_empty() {
+            let old = context.history.iter();
+            done = old
+                .filter_map(|line| line.strip_prefix(DONE))
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+        if !done.is_empty() {
+            text.push_str(&format!("Already done:\n{done}\n"));
         }
         text + "Next command?"
     }
@@ -185,7 +216,7 @@ impl Talk {
             text.extend(result.chars().take(200));
             text.push('\n');
         }
-        let task = self.task.split(WORDS).next().unwrap_or_default();
+        let task = in_a_row(without_words(&self.task));
         text + &format!("Task: {task}. Next command?")
     }
 
@@ -395,5 +426,36 @@ mod tests {
         );
         assert!(result.is_err() && asked == 1);
         assert!(ask(&mut talk, &context, false).1.contains("press f7"));
+    }
+
+    #[test]
+    fn a_changed_task_keeps_what_was_done() {
+        let changed = format!("open mail{CHANGED}no, the calendar{WORDS}Tern");
+        let question = |talk: &mut Talk, task: &str, context: &PlanContext| {
+            let mut sent = String::new();
+            talk.ask(task, context, false, &mut |_| Ok(()), &mut |said, _| {
+                sent = said.last().unwrap().text.clone();
+                Ok("click @\"Mail\"".into())
+            })
+            .unwrap();
+            sent
+        };
+        let mut talk = Talk::new(LOCAL_LIMIT, 1);
+        talk.small = true;
+        let context = screen(&[(1, "Mail")], &["c_1 ok"]);
+        question(&mut talk, "open mail", &context);
+        let next = question(&mut talk, &changed, &context);
+        assert!(
+            next.starts_with("Task: open mail. no, the calendar"),
+            "{next}"
+        );
+        assert!(next.contains("Already done:\nclick @\"Mail\"\n"), "{next}");
+
+        // After the end only the session still knows.
+        talk.clear();
+        let context = screen(&[(1, "Mail")], &["already done: press ctrl+t"]);
+        let next = question(&mut talk, &changed, &context);
+        assert!(next.contains("Already done:\npress ctrl+t\n"), "{next}");
+        assert!(!question(&mut talk, "write a note", &context).contains("Mail\"\nNext"));
     }
 }

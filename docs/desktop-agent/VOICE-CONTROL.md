@@ -12,14 +12,15 @@ Echo could already act in Drive mode, but voice could only start Guide mode (Ech
 
 - **Three settings together:** `echo.drive_enabled`, `echo.voice_drive` and `echo.show_pill` (the pill shows the stop key). The Echo client must also be started in Drive with consent.
 - **Talk key only.** With a wake word, voice stays in Guide, because a video could say the word.
-- **Stop:** Esc twice (shown on the pill, ends the Echo session), taking the mouse, a key of yours while it types or clicks, pressing the talk key again, or saying "stop", "arrête" or "annule".
+- **Stop:** Esc twice (shown on the pill, ends the Echo session), taking the mouse, a key of yours while it types or clicks, or holding the talk key and saying "stop", "arrête", "annule" or "never mind". Pressing the talk key alone makes it wait.
 - **Take the mouse and it stops**, from the start of a Drive task to its end, also while the model thinks. A click, a scroll or about 40 pixels of movement counts; a bump does not. While a question is on screen, and for a second after your answer, the mouse is free. Echo's own client only noticed the mouse during a command, so `desktop-agent` now listens too (`src/takeover.rs`): only during a Drive task, only to the mouse, and it keeps nothing. If Windows refuses that, the task does not start. In Guide and Background the mouse stays yours.
 - **"Want me to continue?"** After that, Echo's pill at the top asks this for 20 seconds, with a Continue button. Pressing it picks the same task up: Echo looks at the screen again and does what is still missing. A key you press while it works leads to the same question. Without a press the task is over, and a new request, "stop" or a game ends it too. The button takes the click without taking focus from your window. Macros do not get the question, because half a macro cannot be picked up safely. A one-line command such as "undo three times" starts again from the beginning. The mouse listener was tried in Wine with a pretend mouse: a move, a click and a scroll counted, a 10-pixel bump and Echo's own moves did not.
 - **Asks before deleting or paying**, also when no button says so: the Delete key and Ctrl+D outside a text field, moving to the bin, "Don't save", card fields, and any button except Cancel on a page that shows a card number, an order total or a payment method.
 - **Asks first:** sending, deleting, paying, installing, signing in, admin, shutting down and similar buttons (English and French), Return outside a search box, Alt+F4 and the rest of Echo's gate. The question is on screen, and no answer within 10 seconds means no. Voice cannot answer it.
 - **Refuses** what Echo's gate denies. It cannot use windows that run as administrator, and nothing raises its rights.
 - **Games and full-screen apps:** it does not start, and stops if one opens. If the sensors fail, it counts as a game. A game in a borderless window is only known if it is in the `--game-allowlist` file.
-- **Voice only:** Workspaces, macros and other programs on the control port still cannot ask for Drive.
+- **Voice only:** Workspaces, macros and other programs on the control port cannot ask for Drive. The one exception, off by default, is [Claude Code or Codex](#let-claude-code-or-codex-use-the-pc).
+- **Our pill, outline and pixel pet stay out of screen pictures**, so the model never sees or clicks them. Windows leaves them out of every capture, so they are also missing from your own screenshots and recordings. Needs Windows 10 2004 or later.
 
 The risky-word list is exact words in two languages. A dangerous button with an unusual name, or a picture with no name, can slip through. Watch it work.
 
@@ -31,8 +32,34 @@ The risky-word list is exact words in two languages. A dangerous button with an 
 4. Start `jarvis-host run --enabled ...` with your usual worker paths and no `--wake-ref`. It prints `Voice control is on`.
 5. Open an empty browser window. Hold Ctrl+Alt+J, say "Echo, new tab", let go. Expected: the pill says acting with "Esc Esc to stop", and a tab opens.
 6. Say "Echo, close this window". Expected: a question on screen. Let it run out: nothing closes.
-7. Start a longer task and move the mouse right after you let go of the key, before anything happens on screen. Expected: it stops, and the pill asks "Want me to continue?". Press Continue: it goes on. Do it again without pressing: the question leaves after 20 seconds, and nothing more happens. Then select a file on the desktop and say "Echo, press delete". Expected: a question. Let it run out: the file stays. Start the longer task again and move the mouse while it acts. Repeat with Esc twice and with the talk key.
-8. Turn "Echo: do what I say" off again, then restart both programs.
+7. Start a longer task and move the mouse right after you let go of the key, before anything happens on screen. Expected: it stops, and the pill asks "Want me to continue?". Press Continue: it goes on. Do it again without pressing: the question leaves after 20 seconds, and nothing more happens. Then select a file on the desktop and say "Echo, press delete". Expected: a question. Let it run out: the file stays. Start the longer task again and move the mouse while it acts. Repeat with Esc twice, and by holding the talk key and saying "stop".
+8. Try the three new ones in the section below: change a task, "undo that", and Background mode. Take a screenshot while the pill shows: the pill is not in it.
+9. Turn "Echo: do what I say" off again, then restart both programs.
+
+## Change it, take it back, keep your mouse
+
+**Change a task: "no wait, make that four".** Hold the talk key while Echo works: it waits. Say what is different, let go, and it goes on with the change, knowing what it already did. This also works up to a minute after the end. "Go on" continues as it was. If you say nothing, the pill offers Continue after 8 seconds. Anything that does not sound like a change is a new task, as before. In a try with the real LFM 3 1.7B (Linux CPU), it chose the right next step after 9 of 10 changes. We wrote those 10 ourselves, picked the best of three wordings on the same 10, and it is a first try, not a promise.
+
+**"Undo that", "annule ça"** takes back the whole last request, last step first, and can be said again for the one before (up to 10). How: Ctrl+Z for typing, Ctrl+Shift+T for a closed tab, the opposite key or scroll where one exists. It only works in the window it was done in, passes the same safety gate, and depends on the app's own undo. What was sent, bought or deleted for good stays so. At a step it cannot take back it stops and says which one.
+
+**Without your mouse.** Start the Echo client with `--mode background --private APP` instead of Drive. Spoken tasks then run in that app through Windows' accessibility names, and your mouse and keyboard stay yours. It needs apps with named buttons; drawing, dragging and games do not work this way.
+
+**"Watch me do this"** records a routine with the Automation window's recorder: [step 15 of its test](../automation/OWNER-TEST.md).
+
+## Let Claude Code or Codex use the PC
+
+Off by default. Turn on "Echo: Claude Code and Codex may ask to use my PC" in Settings, restart `desktop-agent serve`, connect the Echo client, then add it once:
+
+```powershell
+claude mcp add lyfeos-echo -- "C:\path\to\desktop-agent.exe" mcp
+codex mcp add lyfeos-echo -- "C:\path\to\desktop-agent.exe" mcp
+```
+
+- **Every request asks you first**, on screen, with the program's name, what it wants and the exact steps if it gave them. Even looking asks. No answer means no.
+- Risky steps ask again. Esc twice stops it, and so does taking the mouse in Drive. Saying "stop" does not, because voice only stops your own tasks.
+- It gets the names on screen after its task, never a picture. **Those names go to that program's company.** The setting "Cloud models may see my screen" does not cover this; the question on screen does.
+- It cannot start while one of your tasks runs, and cannot follow or stop yours.
+- The name on the question is what the program calls itself. Echo cannot prove it.
 
 ## What makes it quick
 
@@ -44,6 +71,8 @@ The risky-word list is exact words in two languages. A dangerous button with an 
 6. **The quick model gets short instructions** (`apps/desktop-agent/src/small.rs`). In a first try with the real LFM 3 1.7B (Q4_K_M, Linux CPU), Echo's long instructions got 1 of 20 practice steps right. With short ones, worked examples, one command at a time and clicks limited to names on screen, it got 33 of 40. We made the 40 steps ourselves, with made-up lists of buttons, and wrote the instructions while looking at the first 20 (18 right); the other 20 gave 15. The quick model therefore works by name only; clicks at a point and drawing need the bigger model.
 
 With hands-on control on, the known commands also work without saying "Echo" first.
+
+**What TerpPilot does** (read 2026-12-23; its speeds are its own, measured on one PC). Echo already has four of its tricks: short commands matched to names on screen without a model, names instead of pictures, each step running while the next is written, and a short step format. It also starts early: it reads the window and plans while you still speak, on one conversation kept ready. That is the best thing to take next: warm the model and read the screen when the talk key goes down. Not built yet.
 
 ## The live loop
 
@@ -145,7 +174,7 @@ Checked 2026-12-23.
 |---|---|---|
 | Where it runs | OpenAI's servers | Your PC |
 | Sees the screen as | live video | names of buttons and fields; an optional local picture model for the rest |
-| Listens | all the time, you can talk over it | while you hold the key; talking again stops the task |
+| Listens | all the time, you can talk over it | while you hold the key; talk again to change the task |
 | Good at | long tasks across apps, drawing | short tasks: open, switch, click a named button, type |
 | Speed | up to 300 clicks a minute in its Fastest mode, by OpenAI | not measured on the target PC |
 | Price | paid plans, 50 credits a minute beyond them | free |
@@ -172,6 +201,8 @@ Ideas only, no code copied. Facts are from each project's own page, not checked 
 | [opensky](https://github.com/Abhishek764/opensky) `aebc0f7` | MIT | Python with an Electron window. Reports 80 to 150 ms to press a named Windows button | Python, Electron |
 | [OpenDive by Alezander9](https://github.com/Alezander9/OpenDive) `e1df440` | MIT | Go, Mac and Windows 11, API keys or a Claude or ChatGPT plan. Sends what changed on screen up to four times a second and runs each command as its line arrives | See below |
 | [Versailles](https://github.com/graseeel/Versailles) (seen 2026-12-23) | Apache-2.0 | Mac app, pre-alpha. Stops when you take the mouse, asks before deleting for good, and can ask before paying. We took these two ideas | Mac only, Swift |
+| [TerpPilot](https://github.com/OnlyTerp/TerpPilot) `a000186` | Apache-2.0 | Windows voice control. We took the ideas of changing a task midway, undoing a whole request, leaving the mouse alone and learned routines | Ideas fit into Echo, which already has the safety gate |
+| [DeskDive](https://github.com/lymvista/DeskDive) `4f8e3b2` (v0.4.2) | MIT or Apache-2.0 | Voice control that other AI programs can use too. We took keeping our bar out of the pictures, and the door for Claude Code and Codex. Its double Escape was already in Echo | The same |
 | [Echo](https://github.com/deegolol/echo) `e0195b6` | MIT | Already our base; its Windows client is Rust | In use |
 
 **What OpenDive taught us.** Taken: the choice of model above, and running commands from a cloud model while it still writes. Echo already had the rest of its core: one short command per line, stopping when you touch the mouse, and app and keyboard shortcuts instead of clicks. Not taken: it acts without asking (its only check is a sentence in the prompt), it can run shell commands, it listens all the time, and it signs in to plans with a command of its own. Also taken: its live loop, see [The live loop](#the-live-loop). Ours looks after each step or change, not four times a second while the model still writes.
@@ -180,6 +211,6 @@ Worth trying next: [Deixis 0.8B](https://lmstudio.ai/mertkayaai/deixis-0.8b) (Ap
 
 ## Not built yet
 
-- Talking while it works to correct it ("no, the other one"). Talking stops the task for now.
+- Reading the screen and warming the model while you still speak (see What TerpPilot does).
 - Listening without a key, and answering a question by voice.
 - One button that starts all the parts.

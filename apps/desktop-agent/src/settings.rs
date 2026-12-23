@@ -1,8 +1,8 @@
 use settings::{
-    model_for_engine, PerUserConfigBackend, SettingValue, SettingsBackend, ECHO_BIG_ENGINE,
-    ECHO_BIG_MODEL, ECHO_BIG_URL, ECHO_CLOUD_SEES_SCREEN, ECHO_DRIVE_ENABLED, ECHO_ENGINE,
-    ECHO_ENGINE_FROM_FILE, ECHO_ENGINE_URL, ECHO_MODEL, ECHO_SHOW_PILL, ECHO_VOICE_DRIVE,
-    ECHO_WORDS,
+    model_for_engine, PerUserConfigBackend, SettingValue, SettingsBackend, ECHO_AGENTS,
+    ECHO_BIG_ENGINE, ECHO_BIG_MODEL, ECHO_BIG_URL, ECHO_CLOUD_SEES_SCREEN, ECHO_DRIVE_ENABLED,
+    ECHO_ENGINE, ECHO_ENGINE_FROM_FILE, ECHO_ENGINE_URL, ECHO_MODEL, ECHO_SHOW_PILL,
+    ECHO_VOICE_DRIVE, ECHO_WORDS,
 };
 use std::path::Path;
 
@@ -12,17 +12,19 @@ pub struct EchoSettings {
     /// Spoken tasks may use Drive. Only true when Drive is on and the pill is
     /// shown, because the pill is what shows the stop key.
     pub voice_drive: bool,
+    /// Other AI programs may ask for tasks. Each one asks the person first.
+    pub agents: bool,
 }
 
 impl EchoSettings {
     pub fn load(path: Option<&Path>) -> Result<Self, String> {
         let mut backend = backend(path)?;
         let drive_enabled = flag(&mut backend, ECHO_DRIVE_ENABLED, false)?;
+        let show_pill = flag(&mut backend, ECHO_SHOW_PILL, true)?;
         Ok(Self {
             drive_enabled,
-            voice_drive: drive_enabled
-                && flag(&mut backend, ECHO_VOICE_DRIVE, false)?
-                && flag(&mut backend, ECHO_SHOW_PILL, true)?,
+            voice_drive: drive_enabled && flag(&mut backend, ECHO_VOICE_DRIVE, false)? && show_pill,
+            agents: flag(&mut backend, ECHO_AGENTS, false)? && show_pill,
         })
     }
 }
