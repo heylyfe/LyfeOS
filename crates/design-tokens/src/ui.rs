@@ -13,7 +13,7 @@ use crate::tokens::TokenSet;
 pub mod art;
 pub mod bloom;
 mod components;
-mod logo;
+pub mod logo;
 pub mod motion;
 
 pub use components::*;

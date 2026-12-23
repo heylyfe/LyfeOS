@@ -6,6 +6,7 @@
 //! Echo's streaming parser and safety gate before it can reach that client.
 
 pub mod apps;
+mod cloud;
 pub mod control;
 pub mod engine;
 pub mod indicator;
@@ -16,8 +17,10 @@ pub mod prompt;
 mod risk;
 pub mod session;
 pub mod settings;
+mod small;
 pub mod speed;
 pub mod takeover;
+mod talk;
 pub mod uia;
 pub mod vision;
 
@@ -124,12 +127,15 @@ impl PlannerCancellation {
 
     pub fn check(&self) -> Result<(), String> {
         if self.is_cancelled() {
-            Err("planner cancelled".into())
+            Err(CANCELLED.into())
         } else {
             Ok(())
         }
     }
 }
+
+/// The error of a planner that was stopped.
+pub(crate) const CANCELLED: &str = "planner cancelled";
 
 /// Produces an untrusted planner reply for a task. [`Brain`] always sends the
 /// reply through [`LineParser`] and the safety gate before reporting it.

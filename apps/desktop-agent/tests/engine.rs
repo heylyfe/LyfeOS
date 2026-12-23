@@ -6,8 +6,8 @@ use desktop_agent::{
 use serde_json::{json, Value};
 use settings::{
     register_providers, Consent, MemoryPersistence, PerUserConfigBackend, Registry, SettingValue,
-    SettingsStore, ECHO_BIG_ENGINE, ECHO_BIG_MODEL, ECHO_ENGINE, ECHO_ENGINE_URL, ECHO_MODEL,
-    ECHO_WORDS,
+    SettingsStore, ECHO_BIG_ENGINE, ECHO_BIG_MODEL, ECHO_CLOUD_SEES_SCREEN, ECHO_ENGINE,
+    ECHO_ENGINE_URL, ECHO_MODEL, ECHO_WORDS,
 };
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -104,7 +104,8 @@ fn llama_cpp_gets_the_grammar_and_the_words_and_other_engines_do_not_get_the_gra
     let body = next(&requests).body;
     assert!(body["grammar"].as_str().unwrap().contains("root ::="));
     assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);
-    let asked = body["messages"][1]["content"].as_str().unwrap();
+    let asked = body["messages"].as_array().unwrap().last().unwrap();
+    let asked = asked["content"].as_str().unwrap();
     assert!(asked.contains("Tern, Obsidian"), "{asked}");
 
     for other in [Engine::Strata, Engine::Radiance, Engine::Other] {
@@ -226,7 +227,58 @@ fn settings_pick_the_engine_and_models_and_only_loopback_is_allowed() {
 
     set(ECHO_BIG_ENGINE, "off".into());
     assert!(load().unwrap().big.is_none());
+    // A cloud model only when picked by name, and it sees nothing by default.
+    set(ECHO_BIG_ENGINE, "claude code".into());
+    set(ECHO_BIG_MODEL, "".into());
+    let config = load().unwrap();
+    assert!(!config.engine.is_cloud());
+    assert_eq!(config.big.as_ref().unwrap().engine, Engine::ClaudeCode);
+    assert!(!config.cloud_sees_screen);
+    set(ECHO_CLOUD_SEES_SCREEN, true.into());
+    assert!(load().unwrap().cloud_sees_screen);
+    // Moving to another service keeps the model of that name, or its default.
+    for (engine, saved, used) in [
+        ("claude code", "claude-sonnet-5-6", "sonnet"),
+        ("codex", "gpt-6-luna", "gpt-6-luna"),
+        ("codex", "sonnet", ""),
+        ("llama.cpp", "gpt-6.3-astra", ""),
+        ("claude code", "claude-new-9", "claude-new-9"),
+    ] {
+        set(ECHO_BIG_ENGINE, engine.into());
+        set(ECHO_BIG_MODEL, saved.into());
+        assert_eq!(load().unwrap().big.unwrap().model, used, "{engine} {saved}");
+    }
+    set(ECHO_BIG_ENGINE, "claude api".into());
+    assert!(load().unwrap_err().contains("ECHO_CLAUDE_KEY"));
+    set(ECHO_BIG_ENGINE, "off".into());
+
     set(ECHO_ENGINE_URL, "http://example.com:8080".into());
     assert!(load().unwrap_err().contains("127.0.0.1"));
     let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn a_server_that_thinks_before_it_answers_is_waited_for() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = [0; 64 * 1024];
+        while !String::from_utf8_lossy(&request).contains("refresh it") {
+            assert!(stream.read(&mut request).unwrap() > 0);
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        let event = json!({"choices": [{"delta": {"content": "press f5\n"}}]});
+        let answer = format!("data: {event}\n\ndata: [DONE]\n\n");
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{answer}",
+            answer.len()
+        );
+    });
+    let mut planner = local(Engine::LlamaCpp, url).build().unwrap();
+    assert_eq!(
+        stream(planner.as_mut(), "refresh it").unwrap(),
+        ["press f5\n"]
+    );
 }

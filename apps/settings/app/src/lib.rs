@@ -1,6 +1,8 @@
 //! What the Settings window shows: names, search, and values as text.
 
 mod companion;
+pub mod menu;
+pub mod models;
 mod names;
 mod pages;
 mod places;
@@ -190,6 +192,13 @@ pub fn choice_name(key: &str, option: &str) -> String {
         (settings::night::DARK_WHEN, "sunset") => "At sunset",
         (settings::night::DARK_WHEN, "hours") => "At set hours",
         (_, "auto") => "By itself",
+        (settings::ECHO_ENGINE | settings::ECHO_BIG_ENGINE, "llama.cpp") => "llama.cpp",
+        (_, "cli") => "Another CLI",
+        (_, "claude api") => "Claude API",
+        (_, "claude code") => "Claude Code",
+        (_, "openai api") => "OpenAI API",
+        (_, "mistral api") => "Mistral API",
+        (_, "other api") => "Other API",
         _ => "",
     };
     if !own.is_empty() {

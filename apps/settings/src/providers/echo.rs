@@ -13,7 +13,13 @@ pub const ECHO_MODEL: &str = "echo.model";
 pub const ECHO_BIG_ENGINE: &str = "echo.big_engine";
 pub const ECHO_BIG_URL: &str = "echo.big_url";
 pub const ECHO_BIG_MODEL: &str = "echo.big_model";
+/// Programs the person added, each as `Name = command`.
+pub const ECHO_CLIS: &str = "echo.clis";
+/// Starred models, each as `engine | address | model`.
+pub const ECHO_FAVORITES: &str = "echo.favorite_models";
 pub const ECHO_WORDS: &str = "echo.words";
+/// Lets a cloud model see the screen: names, text and a picture.
+pub const ECHO_CLOUD_SEES_SCREEN: &str = "echo.cloud_sees_screen";
 /// The engine choice that leaves the model to desktop-agent.json.
 pub const ECHO_ENGINE_FROM_FILE: &str = "from file";
 pub const ECHO_BIG_ENGINE_OFF: &str = "off";
@@ -22,17 +28,32 @@ pub struct EchoSettingsProvider;
 
 fn models() -> impl Iterator<Item = SettingSchema> {
     let engine = |none: &str| SettingRule::Choice {
-        options: [none, "llama.cpp", "unsloth", "strata", "radiance", "other"]
-            .map(String::from)
-            .to_vec(),
+        options: [
+            none,
+            "llama.cpp",
+            "unsloth",
+            "strata",
+            "radiance",
+            "other",
+            "claude code",
+            "codex",
+            "cli",
+            "claude api",
+            "openai api",
+            "mistral api",
+            "other api",
+        ]
+        .map(String::from)
+        .to_vec(),
     };
     let text = || SettingRule::String {
         max_length: Some(200),
     };
-    let words = SettingRule::StringList {
+    let list = |max_item_length| SettingRule::StringList {
         max_items: Some(50),
-        max_item_length: Some(40),
+        max_item_length: Some(max_item_length),
     };
+    let none = || SettingValue::StringList(Vec::new());
     [
         (
             ECHO_ENGINE,
@@ -48,7 +69,9 @@ fn models() -> impl Iterator<Item = SettingSchema> {
         ),
         (ECHO_BIG_URL, "".into(), text()),
         (ECHO_BIG_MODEL, "".into(), text()),
-        (ECHO_WORDS, SettingValue::StringList(Vec::new()), words),
+        (ECHO_WORDS, none(), list(40)),
+        (ECHO_CLIS, none(), list(300)),
+        (ECHO_FAVORITES, none(), list(500)),
     ]
     .into_iter()
     .map(|(key, default, rule)| {
@@ -63,6 +86,7 @@ impl SettingsProvider for EchoSettingsProvider {
             (ECHO_SHOW_OUTLINE, true),
             (ECHO_SHOW_PILL, true),
             (ECHO_VOICE_DRIVE, false),
+            (ECHO_CLOUD_SEES_SCREEN, false),
         ]
         .into_iter()
         .map(|(key, default)| {

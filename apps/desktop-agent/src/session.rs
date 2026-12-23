@@ -32,7 +32,14 @@ use tungstenite::protocol::Role as WsRole;
 use tungstenite::{Message, WebSocket};
 
 pub const DEFAULT_SESSION_PORT: u16 = 8765;
-pub const MAX_TURNS: usize = 6;
+/// A task stops after this many looks at the screen, or this much time.
+pub const MAX_TURNS: usize = 30;
+const MAX_TASK_TIME: Duration = Duration::from_secs(10 * 60);
+/// The client marks the frame on which the screen came to rest after a
+/// command, at the latest after 0.85 s. Without such a frame, this counts.
+const REST: Duration = Duration::from_secs(1);
+/// The same lines this many times in a row, with nothing changing on screen.
+const MAX_REPEATS: usize = 3;
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 const MAX_TEXT_BYTES: usize = 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
@@ -548,6 +555,19 @@ struct Task {
     confirm: Option<PendingConfirm>,
     waiting_frame: bool,
     planning_frame: Option<u32>,
+    started: Instant,
+    /// When to look at the screen even if it did not come to rest.
+    look_by: Instant,
+    /// The model said `wait`: look as soon as something changes.
+    until_change: bool,
+    /// The screen came to rest after the last command.
+    rested: bool,
+    /// Something changed on screen since the model last looked.
+    changed: bool,
+    /// What the model wrote this turn and the turn before.
+    lines: Vec<String>,
+    last_lines: Vec<String>,
+    repeats: usize,
     history: Vec<String>,
     notes: Vec<String>,
     saw_command: bool,
@@ -935,6 +955,14 @@ impl<T: Transport> Session<T> {
             confirm: None,
             waiting_frame: false,
             planning_frame: None,
+            started: Instant::now(),
+            look_by: Instant::now(),
+            until_change: false,
+            rested: false,
+            changed: true,
+            lines: Vec::new(),
+            last_lines: Vec::new(),
+            repeats: 0,
             history: Vec::new(),
             notes: Vec::new(),
             saw_command: false,
@@ -1022,6 +1050,9 @@ impl<T: Transport> Session<T> {
                     .into(),
             );
         }
+        if !task.queue.is_empty() || task.confirm.is_some() {
+            task.history.push("The lines after it did not run.".into());
+        }
         task.queue.clear();
         task.confirm = None;
         task.waiting_frame = false;
@@ -1075,6 +1106,8 @@ impl<T: Transport> Session<T> {
         };
         task.paused = None;
         task.watch = watch;
+        task.started = Instant::now();
+        task.lines.clear();
         // The hand is still on the mouse after pressing the button.
         task.watch_from = Instant::now() + AFTER_ANSWER;
         task.turn = 1;
@@ -1093,11 +1126,22 @@ impl<T: Transport> Session<T> {
     }
 
     fn begin_planning(&mut self) -> Result<(), String> {
-        let Some(task) = self.task.as_ref() else {
+        let Some(task) = self.task.as_mut() else {
             return Ok(());
         };
-        if task.turn > MAX_TURNS {
-            return self.finish_needs_input("planner turn limit reached".into());
+        let same = !task.changed && !task.lines.is_empty() && task.lines == task.last_lines;
+        task.repeats = if same { task.repeats + 1 } else { 1 };
+        task.last_lines = std::mem::take(&mut task.lines);
+        let stuck = if task.repeats >= MAX_REPEATS {
+            Some("I tried the same thing several times and nothing changed.")
+        } else if task.turn > MAX_TURNS || task.started.elapsed() > MAX_TASK_TIME {
+            Some("This takes too long. Tell me the next step and I go on from there.")
+        } else {
+            None
+        };
+        if let Some(stuck) = stuck {
+            self.say(stuck)?;
+            return self.finish_needs_input(stuck.into());
         }
         let (id, text, turn, history) = {
             let task = self.task.as_ref().unwrap();
@@ -1115,6 +1159,8 @@ impl<T: Transport> Session<T> {
         if let Some(task) = self.task.as_mut() {
             task.planning_frame = self.frame.as_ref().map(|frame| frame.seq);
             task.waiting_frame = false;
+            task.changed = false;
+            task.saw_command = false;
         }
         let (tx, rx) = channel();
         let worker_cancel = cancel.clone();
@@ -1322,6 +1368,8 @@ impl<T: Transport> Session<T> {
                     .iter()
                     .map(|line| format!("{}: {}", line.checked.verdict, line.checked.line)),
             );
+            task.lines
+                .extend(queue.iter().map(|line| line.checked.line.clone()));
             task.queue.extend(queue);
         }
     }
@@ -1343,11 +1391,21 @@ impl<T: Transport> Session<T> {
                 if saw_command {
                     if let Some(task) = self.task.as_mut() {
                         task.waiting_frame = true;
+                        task.look_by = Instant::now() + REST;
                     }
-                    return Ok(());
+                    return self.look_again();
                 }
                 return self.finish_task("done", None);
             };
+            let waits = line.command.as_ref().is_some_and(|c| c.verb == "wait");
+            let last = self.task.as_ref().is_some_and(|task| task.queue.is_empty());
+            if waits && last && self.planner_stream.is_some() {
+                // Only as the last line it ends early: see if more comes.
+                if let Some(task) = self.task.as_mut() {
+                    task.queue.push_front(line);
+                }
+                return Ok(());
+            }
             let table = self.make_context(0, &[]).elements;
             let posts_input = matches!(self.mode, ClientMode::Background | ClientMode::Drive);
             if let Some(command) = line.command.as_ref().filter(|_| posts_input) {
@@ -1431,6 +1489,16 @@ impl<T: Transport> Session<T> {
                 task.macroable = false;
             }
         }
+        let last = self.task.as_ref().is_some_and(|task| task.queue.is_empty());
+        if verb == "wait" && last {
+            let ms = command.int("ms").clamp(0, 10_000) as u64;
+            if let Some(task) = self.task.as_mut() {
+                task.waiting_frame = true;
+                task.until_change = true;
+                task.look_by = Instant::now() + Duration::from_millis(ms);
+            }
+            return Ok(());
+        }
         let wire_line = wire_line(&command);
         if self.mode == ClientMode::Guide && matches!(verb, "point_at" | "el_point") {
             if let Some(target) = command_target(&command) {
@@ -1487,6 +1555,7 @@ impl<T: Transport> Session<T> {
         )?;
         if let Some(task) = self.task.as_mut() {
             task.awaiting = Some(wire.cmd_id);
+            task.rested = false;
             task.saw_command = true;
         }
         Ok(())
@@ -1591,6 +1660,7 @@ impl<T: Transport> Session<T> {
         let Ok(seq) = u32::try_from(meta.seq) else {
             return Ok(());
         };
+        let moved = moved(&meta);
         let frame = self.frame.get_or_insert_with(|| Frame {
             seq,
             ..Frame::default()
@@ -1608,16 +1678,32 @@ impl<T: Transport> Session<T> {
         frame.height = meta.height;
         frame.display = meta.display;
         frame.window = meta.window;
-        let should_plan = self.task.as_ref().is_some_and(|task| {
-            task.waiting_frame && task.planning_frame.is_none_or(|previous| seq > previous)
-        });
-        if should_plan {
-            if let Some(task) = self.task.as_mut() {
-                task.turn += 1;
-            }
-            self.begin_planning()?;
+        if let Some(task) = self.task.as_mut() {
+            task.changed |= moved;
+            task.rested |= meta.settled == Some(true) && task.awaiting.is_none();
         }
-        Ok(())
+        self.look_again()
+    }
+
+    /// Starts the next turn once there is something new to see.
+    fn look_again(&mut self) -> Result<(), String> {
+        let Some(seq) = self.frame.as_ref().map(|frame| frame.seq) else {
+            return Ok(());
+        };
+        let Some(task) = self.task.as_mut() else {
+            return Ok(());
+        };
+        let newer = task.planning_frame.is_none_or(|previous| seq > previous);
+        let ready = match task.until_change {
+            true => task.changed,
+            false => task.rested,
+        };
+        if !task.waiting_frame || !newer || !(ready || Instant::now() >= task.look_by) {
+            return Ok(());
+        }
+        task.until_change = false;
+        task.turn += 1;
+        self.begin_planning()
     }
 
     fn handle_elements(&mut self, elements: brain::AxElements) -> Result<(), String> {
@@ -1914,6 +2000,18 @@ impl<T: Transport> Drop for Session<T> {
                 control.handle.clear();
             }
         }
+    }
+}
+
+/// A blinking caret is no change, and an unknown one counts as one.
+fn moved(meta: &brain::FrameMeta) -> bool {
+    let (Some(rect), Some(width), Some(height)) = (&meta.changed_rect, meta.width, meta.height)
+    else {
+        return true;
+    };
+    match rect[..] {
+        [_, _, w, h] => w * h * 1000 > i64::from(width) * i64::from(height),
+        _ => false,
     }
 }
 
