@@ -23,6 +23,7 @@ settings = { path = "../settings" }
 
 [target.'cfg(windows)'.dependencies]
 resource-engine-bench = { path = "../resource-engine-bench" }
+session = { path = "../session" }
 
 [dev-dependencies]
 freefall-client-core = { git = "https://github.com/deegolol/echo", rev = "e0195b65d5f128a620db471ea1a7adeadbde3153" }

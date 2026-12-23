@@ -316,6 +316,7 @@ dependencies = [
  "rust_decimal",
  "serde",
  "serde_json",
+ "session",
 ]
 
 [[package]]
@@ -773,6 +774,7 @@ dependencies = [
  "resource-engine",
  "resource-engine-bench",
  "serde_json",
+ "session",
  "settings",
  "tempfile",
 ]
@@ -1451,6 +1453,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "session"
+version = "0.1.0"
+dependencies = [
+ "design-tokens",
+ "resource-engine",
+ "serde",
+ "serde_json",
+ "settings",
+ "setup-launcher",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "settings"
 version = "0.1.0"
 dependencies = [
@@ -1459,6 +1474,15 @@ dependencies = [
  "screenshot-config",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "setup-launcher"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "windows 0.101.0",
 ]
 
 [[package]]
@@ -2302,6 +2326,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 name = "workspaces-core"
 version = "0.1.0"
 dependencies = [
+ "resource-engine",
  "serde",
  "serde_json",
  "toml",
