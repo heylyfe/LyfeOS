@@ -371,7 +371,7 @@ unsafe fn paint_window(
         let readout = Rect::new(x, y, x + readout_width, y + readout_height);
         let instructions = match destination {
             CaptureDestination::Image => "Esc cancel · F monitor · A window · 1-9 monitor",
-            CaptureDestination::Ocr => "OCR text · release to copy · Esc cancel",
+            CaptureDestination::Ocr => "Copy text · hold Shift for a table · Esc cancel",
             CaptureDestination::Vault => "Notepad · release to save link · Esc cancel",
             CaptureDestination::Color => "Colour picker · click to copy · Esc cancel",
         };

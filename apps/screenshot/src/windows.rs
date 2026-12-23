@@ -35,7 +35,7 @@ use windows_sys::Win32::UI::HiDpi::{
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
-    VK_1, VK_9, VK_CONTROL, VK_ESCAPE, VK_RETURN,
+    VK_1, VK_9, VK_CONTROL, VK_ESCAPE, VK_RETURN, VK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, IsWindow,
@@ -284,7 +284,8 @@ impl WindowsApp {
         self.destination = CaptureDestination::Image;
     }
 
-    fn commit_selection(&mut self, annotate: bool) {
+    /// `special`: Ctrl was held to annotate an image, or Shift to copy a table.
+    fn commit_selection(&mut self, special: bool) {
         let destination = self.destination;
         if destination == CaptureDestination::Color {
             self.copy_color_at(cursor_position().unwrap_or_default());
@@ -295,7 +296,7 @@ impl WindowsApp {
                 return;
             };
             match destination {
-                CaptureDestination::Image if annotate => session.commit_annotation(),
+                CaptureDestination::Image if special => session.commit_annotation(),
                 CaptureDestination::Image => session.commit(),
                 CaptureDestination::Ocr => session.commit_ocr(),
                 CaptureDestination::Vault => session.commit_vault(),
@@ -309,7 +310,7 @@ impl WindowsApp {
             }
             Ok(CommitOutcome::Ocr(frame)) => {
                 self.finish_selection();
-                self.copy_text(frame);
+                self.copy_text(frame, special);
             }
             Ok(CommitOutcome::Vault(frame)) => {
                 self.finish_selection();
@@ -423,8 +424,12 @@ impl WindowsApp {
                     self.report_error(&error.to_string());
                     return;
                 }
-                let annotate = unsafe { GetKeyState(i32::from(VK_CONTROL)) } < 0;
-                self.commit_selection(annotate);
+                let key = match self.destination {
+                    CaptureDestination::Ocr => VK_SHIFT,
+                    _ => VK_CONTROL,
+                };
+                let special = unsafe { GetKeyState(i32::from(key)) } < 0;
+                self.commit_selection(special);
             }
         }
     }
@@ -553,10 +558,10 @@ impl WindowsApp {
         }
     }
 
-    fn copy_text(&mut self, frame: Frame) {
+    fn copy_text(&mut self, frame: Frame, table: bool) {
         let recognized = std::thread::scope(|scope| {
             scope
-                .spawn(|| WindowsOcr::new().recognize(&frame))
+                .spawn(|| WindowsOcr::new(table).recognize(&frame))
                 .join()
                 .map_err(|_| crate::OcrError::Backend("OCR worker panicked".to_owned()))?
         });

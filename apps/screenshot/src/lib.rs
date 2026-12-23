@@ -12,6 +12,7 @@ mod pin;
 mod save;
 mod selection;
 mod session;
+mod table;
 pub mod theme;
 mod vault;
 
@@ -67,6 +68,7 @@ pub use screenshot_config::{
 };
 pub use selection::{Selection, SelectionError, SelectionMachine, SelectionMode, SelectionState};
 pub use session::{complete_copy, CommitOutcome, CopiedImage, ScreenshotSession, SessionError};
+pub use table::{table, Word};
 pub use vault::{
     default_notepad_vault, send_frame_to_vault, send_frame_to_vault_with_fs, VaultAttachment,
     VaultCopy, VaultExportError,

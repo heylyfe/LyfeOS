@@ -18,7 +18,7 @@ Default controls:
 - **One capture, then exit:** `screenshot.exe capture` or `screenshot.exe capture text`. Helper uses these, and opening Screenshot does the same when Helper already has its hotkeys. Ctrl+Alt+P and Ctrl+Alt+K need the resident host, so they are not available then; the editor's Pin button is.
 - **Print Screen:** capture an image. Drag and release to copy immediately. Hold Ctrl on release to annotate once instead.
 - **Ctrl+Alt+R:** re-copy the newest retained capture. Repeated presses walk backward through history; a new capture resets to newest. Re-copy adds no history entry and saves no duplicate file.
-- **Ctrl+Alt+T:** capture a region for local OCR. Release to copy recognized Unicode text, not an image.
+- **Ctrl+Alt+T:** capture a region for local OCR. Release to copy recognized Unicode text, not an image. Hold **Shift** on release to copy a table: rows and columns that paste into a spreadsheet.
 - **Ctrl+Alt+N:** capture a region for Notepad vault export. Release to save a PNG in `Attachments/` and copy its Markdown embed.
 - **Ctrl+Alt+P:** pin the newest retained capture on top. Drag the title bar to move it, drag an edge to resize it, or use its Close button.
 - **Ctrl+Alt+K:** open the screen colour picker. Move to preview a pixel and its hex value, click to copy `#RRGGBB`, or press Esc to cancel.
@@ -55,6 +55,8 @@ The default vault is `%USERPROFILE%\Documents\LyfeOS Notes`. Set `screenshot.not
 Saving happens before clipboard copying. If the clipboard stays locked, the error includes the preserved attachment path; the file is not deleted and no success notification is shown. Successful exports enter the same bounded history. Vault export does not create an additional auto-save copy.
 
 ## Local OCR
+
+Text keeps its lines. With Shift, the place of each word decides its row and column, and a tab goes between columns. Cells with several lines become several rows. The idea comes from Text Grab (MIT); no code from it is used.
 
 OCR uses **Windows.Media.Ocr.OcrEngine through the `windows` 0.101.0 crate** (MIT OR Apache-2.0), already recorded in the SBOM. It uses recognizer languages installed in the Windows user profile; no model, language pack, or other content is downloaded by Screenshot. No native OCR library, Python, cloud service, or new OCR package is required. Large images are reduced to the engine's reported maximum dimension. Recognition runs on a worker thread; Unicode text is copied on the host thread.
 
