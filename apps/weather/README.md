@@ -25,4 +25,14 @@ More than one city, °F, warnings, maps, notifications. Ask before adding: each 
 
 ## Checked
 
-Five Linux tests cover the words, the numbers, city names, gaps in an answer and the pictures. In Wine 9 the city search ran against the real service. The forecast service answered "limit used up" there (many share that address), so the pictures were made with an invented forecast in the documented format. **Never run on Windows, and never seen with a real forecast.**
+Six Linux tests cover the words, the numbers, city names, gaps in an answer, time zones and the pictures.
+
+Real forecasts were checked on 2026-12-23 against MET Norway and airport reports, for Paris, London, New York, Tokyo, Sydney, Delhi, Chamonix and Tromsø:
+
+- Local clocks were right in all eight. Sunrise and sunset matched MET Norway to the minute (Tromsø correctly has none in December).
+- Hourly temperatures were on average 0.2 to 1.2 °C from MET Norway, and 2.5 °C in New York. That gap comes from the forecast itself, not from how the app reads it. Delhi's hours could not be compared.
+- The check led to four fixes: rain announced too late, a rain icon on dry days, hours shifted in half-hour time zones, and mountain heights.
+
+A real city search and a real forecast also ran together in Wine 9. The pictures in the pull request show an invented forecast. **Never run on Windows.**
+
+Wine behind a proxy can send the second question to the wrong site ("No connection" or "error 404"). Switching off WinHTTP keep-alive in a test copy avoids it.

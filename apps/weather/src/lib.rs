@@ -122,7 +122,7 @@ pub fn forecast_path(place: &Place) -> String {
         "/v1/forecast?latitude={:.4}&longitude={:.4}\
          &current=temperature_2m,apparent_temperature,relative_humidity_2m,is_day,weather_code,wind_speed_10m\
          &hourly=temperature_2m,precipitation_probability,precipitation,weather_code\
-         &daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset\
+         &daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,sunrise,sunset\
          &timezone=auto&forecast_days=7&forecast_hours=25",
         place.latitude, place.longitude
     )
@@ -189,6 +189,20 @@ pub struct Hour {
     pub code: u32,
 }
 
+impl Hour {
+    // The amount and the chance come from different models and can disagree:
+    // 3 mm at a chance of 8% was seen for Tokyo. Either one can speak up.
+
+    fn is_wet(&self) -> bool {
+        self.rain >= 0.5 || self.rain >= 0.1 && self.rain_chance.is_none_or(|chance| chance >= 40.0)
+    }
+
+    fn may_be_wet(&self) -> bool {
+        let chance = self.rain_chance.unwrap_or(0.0);
+        self.is_wet() || self.rain >= 0.2 || chance >= 50.0
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Day {
     pub date: String,
@@ -211,6 +225,8 @@ impl Forecast {
     pub fn read(json: &str) -> Result<Self, String> {
         #[derive(Deserialize)]
         struct Answer {
+            #[serde(default)]
+            utc_offset_seconds: i32,
             current: Current,
             hourly: Hourly,
             daily: Daily,
@@ -240,6 +256,7 @@ impl Forecast {
             temperature_2m_max: Vec<Option<f64>>,
             temperature_2m_min: Vec<Option<f64>>,
             precipitation_probability_max: Vec<Option<f64>>,
+            precipitation_sum: Vec<Option<f64>>,
             sunrise: Vec<Option<String>>,
             sunset: Vec<Option<String>>,
         }
@@ -249,11 +266,12 @@ impl Forecast {
         }
         let answer: Answer = serde_json::from_str(json).map_err(|error| error.to_string())?;
         let (now, hourly, daily) = (answer.current, answer.hourly, answer.daily);
+        let labels = true_times(&hourly.time, answer.utc_offset_seconds, &now.time);
         // An hour or a day without its temperature ends the forecast there.
         let hours: Vec<Hour> = (0..hourly.time.len())
             .map_while(|index| {
                 Some(Hour {
-                    time: hourly.time[index].clone(),
+                    time: labels[index].clone()?,
                     temperature: at(&hourly.temperature_2m, index)?,
                     rain_chance: at(&hourly.precipitation_probability, index),
                     rain: at(&hourly.precipitation, index).unwrap_or(0.0),
@@ -261,14 +279,16 @@ impl Forecast {
                 })
             })
             .collect();
-        let days: Vec<Day> = (0..daily.time.len())
+        let mut days: Vec<Day> = (0..daily.time.len())
             .map_while(|index| {
+                let rain_chance = at(&daily.precipitation_probability_max, index);
+                let rain = at(&daily.precipitation_sum, index).unwrap_or(0.0);
                 Some(Day {
                     date: daily.time[index].clone(),
-                    code: at(&daily.weather_code, index)?,
+                    code: day_code(at(&daily.weather_code, index)?, rain, rain_chance),
                     low: at(&daily.temperature_2m_min, index)?,
                     high: at(&daily.temperature_2m_max, index)?,
-                    rain_chance: at(&daily.precipitation_probability_max, index),
+                    rain_chance,
                     sunrise: at(&daily.sunrise, index).unwrap_or_default(),
                     sunset: at(&daily.sunset, index).unwrap_or_default(),
                 })
@@ -276,6 +296,17 @@ impl Forecast {
             .collect();
         if hours.len() < 2 || days.is_empty() {
             return Err("the forecast is empty".into());
+        }
+        // Today is about what is left of it, not about this morning's rain.
+        let left = hours
+            .windows(2)
+            .take_while(|pair| pair[0].time.starts_with(&days[0].date));
+        let left: Vec<&Hour> = left.map(|pair| &pair[1]).collect();
+        if let Some(worst) = left.iter().map(|hour| hour.code).max() {
+            let rain = left.iter().map(|hour| hour.rain).sum();
+            let chances = left.iter().filter_map(|hour| hour.rain_chance);
+            days[0].rain_chance = chances.reduce(f64::max);
+            days[0].code = day_code(worst, rain, days[0].rain_chance);
         }
         Ok(Self {
             now: Now {
@@ -295,33 +326,35 @@ impl Forecast {
     /// The one thing people open a weather app for.
     pub fn advice(&self) -> String {
         // Each hour covers the time from the one before it.
-        let wet = |hour: &Hour| hour.rain >= 0.1 && hour.rain_chance.unwrap_or(100.0) >= 40.0;
         let coming = &self.hours[1..];
         let start = |index: usize| self.moment(&self.hours[index].time);
         let kind = |sky: Sky| match sky {
             Sky::Snow => "Snow",
             Sky::Thunder => "Thunderstorms",
-            _ => "Rain",
+            Sky::Rain | Sky::Clear | Sky::Partly | Sky::Cloudy | Sky::Fog => "Rain",
         };
         let (sky_now, _) = sky(self.now.code);
         if is_wet(sky_now) {
             let kind = kind(sky_now);
-            return match coming.iter().position(|hour| !wet(hour)) {
+            return match coming.iter().position(|hour| !hour.may_be_wet()) {
                 Some(0) => format!("{kind} should stop within the hour"),
                 Some(index) => format!("{kind} until about {}", start(index)),
                 None => format!("{kind} for the next 24 hours"),
             };
         }
-        let Some(index) = coming.iter().position(wet) else {
+        let likely = coming.iter().position(Hour::is_wet);
+        let Some(index) = likely.or_else(|| coming.iter().position(Hour::may_be_wet)) else {
             return "Dry for the next 24 hours".into();
         };
         let when = match index {
             0 => "within the hour".into(),
             _ => format!("from about {}", start(index)),
         };
-        match kind(sky(coming[index].code).0) {
-            "Rain" => format!("Rain {when}. Take an umbrella"),
-            kind => format!("{kind} {when}"),
+        let kind = kind(sky(coming[index].code).0);
+        match (likely, kind) {
+            (None, _) => format!("{kind} is possible {when}"),
+            (_, "Rain") => format!("Rain {when}. Take an umbrella"),
+            _ => format!("{kind} {when}"),
         }
     }
 
@@ -392,6 +425,43 @@ impl Forecast {
             words.push_str(&format!(", {} rain chance", percent(chance)));
         }
         words
+    }
+}
+
+/// Open-Meteo's values are for whole hours in UTC, but it calls them whole hours
+/// everywhere. In India its "06:00" is really 06:30, and in Newfoundland 05:30
+/// (compared with its own UTC answers on 2026-12-23).
+fn true_times(labels: &[String], offset: i32, now: &str) -> Vec<Option<String>> {
+    // The sign follows the offset: 30 for India, -30 for Newfoundland.
+    let shift = offset % 3600 / 60;
+    let shifted = |index: usize| {
+        let label = labels[index].as_str();
+        if shift >= 0 {
+            return Some(format!("{}{shift:02}", label.get(..14)?));
+        }
+        let minute = 60 + shift;
+        if index > 0 {
+            return Some(format!("{}{minute:02}", labels[index - 1].get(..14)?));
+        }
+        // The first hour is the current one, so before midnight is today.
+        Some(
+            match label.get(11..13)?.parse::<u8>().ok()?.checked_sub(1) {
+                Some(hour) => format!("{}{hour:02}:{minute:02}", label.get(..11)?),
+                None => format!("{}23:{minute:02}", now.get(..11)?),
+            },
+        )
+    };
+    (0..labels.len()).map(shifted).collect()
+}
+
+/// A day gets the code of its worst hour, even for rain that rounds to 0.0 mm.
+/// Such a day is called cloudy.
+fn day_code(worst: u32, rain: f64, chance: Option<f64>) -> u32 {
+    let trace = rain < 0.2 && chance.unwrap_or(0.0) < 40.0;
+    if trace && is_wet(sky(worst).0) {
+        3
+    } else {
+        worst
     }
 }
 
@@ -484,6 +554,14 @@ mod tests {
             "Thunderstorms should stop within the hour"
         );
         assert_eq!(says(61, 0..25, 61), "Rain for the next 24 hours");
+        // Real rain with a low chance, as in Tokyo on 2026-12-23.
+        let mut tokyo = forecast(0, 9..12, 63);
+        tokyo.hours[9].rain_chance = Some(8.0);
+        assert_eq!(tokyo.advice(), "Rain from about 22:00. Take an umbrella");
+        // And a little of it.
+        tokyo = forecast(3, 3..4, 51);
+        (tokyo.hours[3].rain, tokyo.hours[3].rain_chance) = (0.4, Some(7.0));
+        assert_eq!(tokyo.advice(), "Rain is possible from about 16:00");
         // The current hour lies behind us.
         assert_eq!(says(3, 0..1, 61), "Dry for the next 24 hours");
     }
@@ -534,15 +612,43 @@ mod tests {
     }
 
     #[test]
+    fn half_hour_time_zones_get_true_times() {
+        let labels = ["2026-12-22T23:00", "2026-12-23T00:00"].map(String::from);
+        let times = |labels: &[String], offset| -> Vec<String> {
+            let times = true_times(labels, offset, "2026-12-22T23:30");
+            times.into_iter().map(Option::unwrap).collect()
+        };
+        assert_eq!(times(&labels, 3600), labels);
+        assert_eq!(times(&labels, -18_000), labels);
+        let india = ["2026-12-22T23:30", "2026-12-23T00:30"];
+        assert_eq!(times(&labels, 19_800), india);
+        let nepal = ["2026-12-22T23:45", "2026-12-23T00:45"];
+        assert_eq!(times(&labels, 20_700), nepal);
+        let newfoundland = ["2026-12-22T22:30", "2026-12-22T23:30"];
+        assert_eq!(times(&labels, -12_600), newfoundland);
+        assert_eq!(times(&labels[1..], -12_600), ["2026-12-22T23:30"]);
+    }
+
+    #[test]
     fn a_forecast_survives_gaps_but_not_nonsense() {
         let json = r#"{
             "current":{"time":"2026-12-22T14:15","interval":900,"temperature_2m":6.4,"apparent_temperature":3.1,"relative_humidity_2m":81,"is_day":1,"weather_code":61,"wind_speed_10m":14.2},
             "hourly":{"time":["2026-12-22T14:00","2026-12-22T15:00","2026-12-22T16:00"],"temperature_2m":[6.4,6.0,null],"precipitation_probability":[null,55,60],"precipitation":[0.2,null,0.1],"weather_code":[61,61,61]},
-            "daily":{"time":["2026-12-22"],"weather_code":[61],"temperature_2m_max":[7.0],"temperature_2m_min":[2.1],"precipitation_probability_max":[null],"sunrise":["2026-12-22T08:41"],"sunset":["2026-12-22T16:56"]}}"#;
+            "daily":{"time":["2026-12-22"],"weather_code":[61],"temperature_2m_max":[7.0],"temperature_2m_min":[2.1],"precipitation_probability_max":[null],"precipitation_sum":[1.3],"sunrise":["2026-12-22T08:41"],"sunset":["2026-12-22T16:56"]}}"#;
         let forecast = Forecast::read(json).unwrap();
         assert_eq!(forecast.hours.len(), 2);
         assert_eq!(forecast.top_rain_chance(), Some(55.0));
-        assert_eq!(forecast.day_in_words(0), "Today. Light rain. 2° to 7°");
+        assert_eq!(
+            forecast.day_in_words(0),
+            "Today. Light rain. 2° to 7°, 55% rain chance"
+        );
+        // What fell before now does not make the rest of today a rainy day.
+        let dry = json.replace("[null,55,60]", "[90,5,60]");
+        let dry = Forecast::read(&dry).unwrap();
+        assert_eq!(
+            dry.day_in_words(0),
+            "Today. Cloudy. 2° to 7°, 5% rain chance"
+        );
         assert!(Forecast::read(&json.replace("6.0,null", "null,null")).is_err());
         assert!(Forecast::read(r#"{"error":true,"reason":"no"}"#).is_err());
     }

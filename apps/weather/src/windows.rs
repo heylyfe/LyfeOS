@@ -211,7 +211,7 @@ impl State {
         state.refresh_theme();
         state.show();
         if let Some(place) = state.place.clone() {
-            win32::set_text(city, &place.short());
+            state.name_city(&place);
             state.ask_forecast(place);
         }
         state
@@ -346,6 +346,14 @@ impl State {
         }
     }
 
+    /// Selected, so that typing replaces it.
+    fn name_city(&self, place: &Place) {
+        win32::set_text(self.city, &place.short());
+        unsafe {
+            ui::SendMessageW(self.city, controls::EM_SETSEL, 0, -1);
+        }
+    }
+
     fn say(&self, text: &str) {
         change_text(self.status, text);
     }
@@ -450,9 +458,10 @@ impl State {
             }
             Answer::Forecast(place, Ok(forecast)) => {
                 self.say(&format!("{}, local time", clock(&forecast.now.time)));
-                win32::set_text(self.city, &place.short());
                 self.forecast = Some(forecast);
+                // After a refresh the box stays as it is: someone may be typing.
                 if self.place.as_ref() != Some(&place) {
+                    self.name_city(&place);
                     self.save(&place);
                     self.place = Some(place);
                 }
@@ -465,7 +474,7 @@ impl State {
                 // What is on screen stays, under its own name and time.
                 let left = match (&self.forecast, &self.place) {
                     (Some(forecast), Some(place)) => {
-                        win32::set_text(self.city, &place.short());
+                        self.name_city(place);
                         format!("Showing {}", clock(&forecast.now.time))
                     }
                     _ => "Try again later".into(),
