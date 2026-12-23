@@ -9,7 +9,7 @@ The privacy and pin models are specified in [docs/clipboard/DESIGN.md](../../doc
 ## Privacy and capture defaults
 
 - Popup hotkey: **Ctrl+Alt+V**. The prototype hotkey is fixed in code.
-- The host window starts hidden. It does not read the clipboard while hidden.
+- `popup`, or the Start menu shortcut, opens the popup at once. Closing it hides it, and the hotkey brings it back. It does not read the clipboard while hidden.
 - Opening the popup starts the clipboard listener and captures the current item once. Changes are captured only while the popup remains visible.
 - Escape, Hide, or the window close button stops the listener and hidden rendering. Exit terminates the hotkey host.
 - There is no autostart, tray capture, startup registration, or resident history service.
@@ -47,7 +47,7 @@ Run `clipboard popup` on Windows. The popup contains searchable **Pinned** and *
 - The theme defaults to **System**, with light as the fallback when the OS preference is unavailable. System/Light/Dark/High contrast can be selected manually for the current session; the override is not persisted.
 - Colors, spacing, radii, and font sizes come from [`design_tokens::EMBEDDED_JSON`](../../crates/design-tokens/src/lib.rs) through the shared `design-tokens` path dependency. The old duplicate JSON snapshot and its provenance file are removed. The JSON is embedded at compile time and never downloaded. It names font stacks but supplies no font files, so egui's proportional and monospace families are used at the exact token sizes.
 - Windows animation settings are polled while the app runs. If either animation flag is disabled, egui animation and scroll durations are zero and loading spinners are disabled.
-- The initial 700×460 logical-pixel window and 480×320 minimum are fitted to 90% of primary work-area width and 85% of height using egui's creation-time scale. Native DPI scaling is retained without a second font multiplier; tests cover 100%, 150%, and 200%.
+- The initial 700×640 logical-pixel window and 480×320 minimum are fitted to 90% of primary work-area width and 85% of height using egui's creation-time scale. Native DPI scaling is retained without a second font multiplier; tests cover 100%, 150%, and 200%.
 - Focus rings are 2 logical pixels, or 3 in high contrast. Active and selected controls use raised surfaces so the ring remains visible; Linux tests check the actual egui colors and WCAG ratios for text, selection, and focus pairs.
 - Type in the search field to filter. All whitespace-separated terms must match, case-insensitively.
 - Pin search covers label, category, and textual content. Image search uses label and category.

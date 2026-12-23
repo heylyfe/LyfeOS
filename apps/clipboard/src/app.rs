@@ -50,8 +50,8 @@ impl PopupStores {
     }
 }
 
-/// Without `show`, wait hidden for Ctrl+Alt+V. With `show`, or when Helper owns
-/// that hotkey, open at once and exit when the popup closes.
+/// Opens the popup. Without `show` it also takes Ctrl+Alt+V and stays, hidden,
+/// when closed. With `show`, or when Helper owns the hotkey, it exits when closed.
 pub fn run_popup(stores: PopupStores, show: bool) -> Result<(), Box<dyn Error>> {
     let manager = if show {
         None
@@ -64,7 +64,6 @@ pub fn run_popup(stores: PopupStores, show: bool) -> Result<(), Box<dyn Error>> 
             Err(error) => return Err(error.into()),
         }
     };
-    let show = manager.is_none();
     let options = NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_icon(eframe::egui::IconData {
@@ -72,9 +71,8 @@ pub fn run_popup(stores: PopupStores, show: bool) -> Result<(), Box<dyn Error>> 
                 width: 64,
                 height: 64,
             })
-            .with_inner_size([700.0, 460.0])
+            .with_inner_size([700.0, 640.0])
             .with_min_inner_size([480.0, 320.0])
-            .with_visible(show)
             .with_always_on_top(),
         ..NativeOptions::default()
     };
@@ -86,7 +84,7 @@ pub fn run_popup(stores: PopupStores, show: bool) -> Result<(), Box<dyn Error>> 
                 .unwrap_or(DisplayMetrics { scale: 1.0 });
             let work_area =
                 system_work_area().unwrap_or((1920.0 * display.scale, 1080.0 * display.scale));
-            let initial_size = display.fit_size((700.0, 460.0), (480.0, 320.0), work_area);
+            let initial_size = display.fit_size((700.0, 640.0), (480.0, 320.0), work_area);
             let minimum_size = display.fit_size((480.0, 320.0), (1.0, 1.0), work_area);
             creation
                 .egui_ctx
@@ -100,7 +98,9 @@ pub fn run_popup(stores: PopupStores, show: bool) -> Result<(), Box<dyn Error>> 
                     minimum_size.0,
                     minimum_size.1,
                 )));
-            let hotkey_pressed = Arc::new(AtomicBool::new(show));
+            // Opens at once: eframe shows its window after the first frame whatever
+            // is asked, and a hidden popup would be an empty window.
+            let hotkey_pressed = Arc::new(AtomicBool::new(true));
             let flag = Arc::clone(&hotkey_pressed);
             let context = creation.egui_ctx.clone();
             let next_pressed = Arc::new(AtomicBool::new(false));
