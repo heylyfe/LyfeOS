@@ -129,10 +129,7 @@ impl MediaLibrary {
             }
         }
         items.sort_by(|left, right| {
-            left.name()
-                .to_lowercase()
-                .cmp(&right.name().to_lowercase())
-                .then_with(|| left.path.cmp(&right.path))
+            natural_cmp(&left.name(), &right.name()).then_with(|| left.path.cmp(&right.path))
         });
         if items.is_empty() {
             return Err(MediaError::new(format!(
@@ -311,6 +308,36 @@ impl MediaLibrary {
         self.current = index;
         if consume_queue && self.queue.front() == Some(&index) {
             self.queue.pop_front();
+        }
+    }
+}
+
+/// Ignores case and reads runs of digits as numbers, so `img2` comes before `img10`.
+fn natural_cmp(left: &str, right: &str) -> std::cmp::Ordering {
+    let (left, right) = (left.to_lowercase(), right.to_lowercase());
+    let (mut left, mut right) = (left.as_str(), right.as_str());
+    loop {
+        let digits =
+            |text: &str| text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let (a, b) = (digits(left), digits(right));
+        let order = if a > 0 && b > 0 {
+            let (first, second) = (
+                left[..a].trim_start_matches('0'),
+                right[..b].trim_start_matches('0'),
+            );
+            (left, right) = (&left[a..], &right[b..]);
+            first.len().cmp(&second.len()).then(first.cmp(second))
+        } else {
+            let (mut one, mut two) = (left.chars(), right.chars());
+            let (first, second) = (one.next(), two.next());
+            if first.is_none() || second.is_none() {
+                return first.cmp(&second);
+            }
+            (left, right) = (one.as_str(), two.as_str());
+            first.cmp(&second)
+        };
+        if order.is_ne() {
+            return order;
         }
     }
 }

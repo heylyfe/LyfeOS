@@ -12,6 +12,9 @@ use std::time::Duration;
 
 pub const SLIDESHOW_INTERVAL: Duration = Duration::from_secs(5);
 
+/// How many damaged files in a row Next and Previous pass over.
+const MAX_SKIPPED: usize = 100;
+
 /// How often a looping section checks whether it reached its end.
 const SECTION_CHECK: Duration = Duration::from_millis(30);
 
@@ -46,6 +49,7 @@ pub struct MediaSession<B> {
     slideshow_elapsed: Duration,
     section: Section,
     autoplay_animations: bool,
+    end_handled: bool,
 }
 
 impl<B: MediaBackend> MediaSession<B> {
@@ -73,6 +77,7 @@ impl<B: MediaBackend> MediaSession<B> {
             slideshow_elapsed: Duration::ZERO,
             section: Section::Off,
             autoplay_animations: true,
+            end_handled: false,
         }
     }
 
@@ -109,30 +114,106 @@ impl<B: MediaBackend> MediaSession<B> {
         viewport_height: f64,
     ) -> Result<()> {
         self.remember_current_position();
-        let (index, item) = {
-            let library = self
-                .library
-                .as_ref()
-                .ok_or_else(|| MediaError::new("no playlist is open"))?;
+        let playing = self
+            .playback()
+            .is_some_and(|playback| playback.status == PlaybackStatus::Playing);
+        // Moves on a copy: when nothing opens, the playlist and its queue stay as they were.
+        let mut library = self
+            .library
+            .clone()
+            .ok_or_else(|| MediaError::new("no playlist is open"))?;
+        let mut tried = Vec::new();
+        let mut first_error = None;
+        let (item, loaded, view) = loop {
             let index = match kind {
                 Some(kind) => library.candidate_kind(delta, kind),
                 None => library.candidate(delta),
             }
-            .ok_or_else(|| MediaError::new("no next item follows the current repeat settings"))?;
-            (index, library.items()[index].clone())
+            .filter(|index| !tried.contains(index) && tried.len() < MAX_SKIPPED);
+            let Some(index) = index else {
+                return Err(first_error.unwrap_or_else(|| {
+                    MediaError::new("no next item follows the current repeat settings")
+                }));
+            };
+            let item = library.items()[index].clone();
+            set_library_current(&mut library, index, delta.is_positive());
+            match self.load(&item, viewport_width, viewport_height) {
+                Ok((loaded, view)) => break (item, loaded, view),
+                // One damaged file must not block the way to the files behind it.
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                    tried.push(index);
+                }
+            }
         };
-        let (loaded, view) = self.load(&item, viewport_width, viewport_height)?;
         if item.kind() != MediaKind::Image {
             self.slideshow_enabled = false;
         }
-        let library = self.library.as_mut().expect("library checked above");
-        set_library_current(library, index, delta.is_positive());
+        self.library = Some(library);
         self.loaded = Some(loaded);
         self.subtitles = None;
         self.view = view;
         self.slideshow_elapsed = Duration::ZERO;
-        self.status = format!("Opened {}", item.name());
+        self.status = match tried.len() {
+            0 => format!("Opened {}", item.name()),
+            skipped => format!(
+                "Opened {}; skipped {skipped} that could not be opened",
+                item.name()
+            ),
+        };
+        if playing && item.kind() != MediaKind::Image {
+            self.start_playback()?;
+        }
         Ok(())
+    }
+
+    /// Plays on when a track ends: the queue first, then the next track, or the
+    /// same item with repeat one. A video that ends stays, unless it is queued
+    /// for more. Returns whether another item opened.
+    pub fn advance_after_end(&mut self, viewport_width: f64, viewport_height: f64) -> Result<bool> {
+        let ended = self
+            .playback()
+            .is_some_and(|playback| playback.status == PlaybackStatus::Ended);
+        if !ended || matches!(self.section, Section::Loop(..)) {
+            self.end_handled = false;
+            return Ok(false);
+        }
+        // Once per ending, so a playlist that is over is not searched again and again.
+        if std::mem::replace(&mut self.end_handled, true) {
+            return Ok(false);
+        }
+        let Some(library) = &self.library else {
+            return Ok(false);
+        };
+        let kind = if library.queue_len() > 0 {
+            None
+        } else if library.current().kind() == MediaKind::Audio {
+            Some(MediaKind::Audio)
+        } else if library.repeat() == Repeat::One {
+            Some(MediaKind::Video)
+        } else {
+            return Ok(false);
+        };
+        let next = match kind {
+            Some(kind) => library.candidate_kind(1, kind),
+            None => library.candidate(1),
+        };
+        if next.is_none() {
+            return Ok(false);
+        }
+        self.step_matching(1, kind, viewport_width, viewport_height)?;
+        self.end_handled = false;
+        if self.playback().is_some() {
+            self.start_playback()?;
+        }
+        Ok(true)
+    }
+
+    /// Plays what is open, for an item that was picked to be heard.
+    pub fn start_playback(&mut self) -> Result<()> {
+        self.require_playback()?;
+        self.backend.play()?;
+        self.refresh_playback()
     }
 
     pub fn add_path(&mut self, path: &Path, queued: bool) -> Result<()> {

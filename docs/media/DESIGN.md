@@ -57,7 +57,7 @@ Opening an image decodes and validates the new item before closing the old playb
 
 `LibraryBrowse::{All, Artists, Albums}` and an optional group filter produce owned `LibraryRow` values. Groups show track counts. Search is case-insensitive across title, artist, album, and path. Track rows sort by title, artist, album, then path. The host owns only the current browse/filter/search selection and a single decoded cover DIB.
 
-Opening a library track follows normal Open behavior: it replaces the session playlist with supported items from that track's folder and leaves playback paused. Queue-next canonicalizes the selected track, requires an existing playlist and an audio item, deduplicates the playlist path, and pushes its index at the front of the FIFO `VecDeque`. Current media does not change. Queue consumption still occurs only after a successful load; a failed queued item does not consume or reorder the queue.
+Opening a library track follows normal Open behavior: it replaces the session playlist with supported items from that track's folder and starts playing the track. Queue-next canonicalizes the selected track, requires an existing playlist and an audio item, deduplicates the playlist path, and pushes its index at the front of the FIFO `VecDeque`. Current media does not change. Queue consumption still occurs only after a successful load; when nothing opens, the queue stays as it was.
 
 The folder picker uses `SHBrowseForFolderW` with local-filesystem-only flags and a 260-unit path buffer. Longer selections fail visibly rather than being truncated. Scanning, tag parsing, and cover decoding are synchronous on the UI thread and can block interaction.
 
@@ -75,7 +75,7 @@ AVIF is not enabled. Optional `image` AVIF routes would add separate native/MPL/
 
 ## Subtitles
 
-`SubtitleBackend` separates same-name discovery from manual file loading. `FileSubtitles` tries `.srt`, `.vtt`, `.SRT`, and `.VTT` beside the video, in that order. Files are UTF-8, at most 4 MiB, with at most 10,000 cues, eight lines and 512 characters per cue. SRT comma and VTT dot timestamps are supported, including `MM:SS.mmm` and `HH:MM:SS.mmm`; VTT cue settings after the end timestamp are ignored. Malformed blocks and non-ending cues are skipped. A file with no valid cues is an error.
+`SubtitleBackend` separates same-name discovery from manual file loading. `FileSubtitles` tries `.srt`, `.vtt`, `.SRT`, and `.VTT` beside the video, in that order. Files are UTF-8, UTF-16 with a byte-order mark, or else Windows-1252, at most 4 MiB, with at most 10,000 cues, eight lines and 512 characters per cue. SRT comma and VTT dot timestamps are supported, including `MM:SS.mmm` and `HH:MM:SS.mmm`; VTT cue settings after the end timestamp are ignored. Malformed blocks and non-ending cues are skipped. A file with no valid cues is an error.
 
 `SubtitleTrack::text_at` subtracts signed delay from the playback position. Positive delay therefore displays text later; negative delay displays it earlier. Delay is clamped to ±10 seconds and text size to 12–48 logical pixels. Subtitles default off. Manual load replaces the track only after a successful parse, so a failure preserves the previous track. Navigation clears the old track before same-name autoload; a subtitle error does not prevent video playback.
 
@@ -83,7 +83,7 @@ The host displays active text in a centered STATIC child above the video with a 
 
 ## Playback settings, mini player, and Windows media integration
 
-`MediaSettings` is a version-1 JSON document capped at 64 KiB. It stores volume (0–1), rate (0.5–2), and subtitle enabled/size/delay. Invalid, corrupt, wrong-version, or out-of-range data is rejected and not overwritten. The default path is `%LOCALAPPDATA%\LyfeOS\Media\settings.json`, with `%APPDATA%` fallback. `flush_state` writes positions then settings; an error remains visible and close stays open. Multiple instances are last-writer-wins.
+`MediaSettings` is a version-1 JSON document capped at 64 KiB. It stores volume (0–1), rate (0.5–2), and subtitle enabled/size/delay. Invalid, corrupt, wrong-version, or out-of-range data is set aside as `settings.damaged.json` and the defaults are used. The default path is `%LOCALAPPDATA%\LyfeOS\Media\settings.json`, with `%APPDATA%` fallback. `flush_state` writes positions then settings; an error remains visible and close stays open. Multiple instances are last-writer-wins.
 
 `PlaybackSnapshot` now includes rate. The Media Foundation adapter calls `SetPlaybackRate`/`GetPlaybackRate`; session commands clamp to 0.5x–2x and the host changes rate by 0.25x. Saved volume/rate are applied while the replacement engine is being configured, before the old engine is shut down.
 
@@ -95,7 +95,7 @@ Mini player is host-local session state. F2 saves the current window rectangle a
 
 Existing playlist behavior is retained. Playlist order and a `VecDeque` FIFO queue store item indices rather than duplicate path strings. Next consumes the queue front before ordinary playlist order; queue-next inserts at that front. Repeat all wraps, repeat one reopens the current item, and repeat off stops at boundaries. Shuffle uses deterministic seeded Fisher–Yates order in the headless core. Playlist, queue, repeat, shuffle, and music folders are session-only.
 
-The video resume store remains a bounded version-1 JSON file of at most 256 entries and 1 MiB. A saved position is sought only after a finite duration arrives, while paused. Ended/zero positions are removed. Audio never uses video resume entries.
+The video resume store remains a bounded version-1 JSON file of at most 256 entries and 1 MiB. A saved position is sought only after a finite duration arrives. Ended/zero positions are removed. Audio never uses video resume entries.
 
 Slideshow still advances one image every five seconds through Image items only, stops at repeat-off boundaries and while minimized, and uses the existing 250 ms timer only for active playback/slideshow. An animated GIF is decoded one frame at a time (`src/animation.rs`), so memory does not grow with its length; going back decodes again from the start. Loops check the position every 30 ms, so a section can overrun its end by about that much. Stepping uses Media Engine `FrameStep`, or moves 1/30 s when a decoder refuses.
 

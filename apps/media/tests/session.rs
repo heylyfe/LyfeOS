@@ -45,8 +45,9 @@ fn image_navigation_copy_and_failed_decode_preserve_state() {
     other.open(&first, 100.0, 100.0).expect("open valid image");
     other
         .step(-1, 100.0, 100.0)
-        .expect_err("broken neighbor must fail");
-    assert_eq!(other.current_item().expect("preserved item").path(), first);
+        .expect("a broken neighbor is passed over");
+    assert_eq!(other.current_item().expect("item behind").name(), "c.mp3");
+    assert!(other.status().contains("skipped 1"), "{}", other.status());
 }
 
 #[test]
