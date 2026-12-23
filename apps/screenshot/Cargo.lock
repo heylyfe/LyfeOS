@@ -121,6 +121,7 @@ dependencies = [
  "serde_json",
  "settings",
  "syntax-highlight",
+ "windows-sys",
 ]
 
 [[package]]

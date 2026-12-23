@@ -77,6 +77,12 @@ pub fn answers(text: &str) -> Vec<Option<String>> {
         .collect()
 }
 
+/// The answer to one line such as `5 km in mi`, and nothing else.
+pub fn convert_line(line: &str) -> Option<String> {
+    let (answer, unit) = conversion(line.trim(), &HashMap::new(), None)?;
+    Some(format!("{} {unit}", show(answer)))
+}
+
 fn show(value: Decimal) -> String {
     format_decimal(value.round_dp(6))
 }
@@ -191,14 +197,16 @@ fn plain_number(number: &str) -> Option<String> {
         (None, None) | (Some(_), None) => None,
         (None, Some(_)) => return None,
     };
+    // `1,2,3.4.5` is not a number anyone means.
+    if commas > 1 && points > 1 {
+        return None;
+    }
     let digits = |text: &str| text.replace([',', '.'], "");
-    Some(match decimal {
+    let number = match decimal {
         Some(at) => format!("{}.{}", digits(&number[..at]), &number[at + 1..]),
         None => digits(number),
-    })
-    // `1,2,3.4.5` is not a number anyone means.
-    .filter(|_| commas <= 1 || points <= 1)
-    .map(|number| match number.strip_prefix('.') {
+    };
+    Some(match number.strip_prefix('.') {
         Some(rest) => format!("0.{rest}"),
         None => number,
     })
@@ -278,6 +286,8 @@ mod tests {
 
     #[test]
     fn units_convert_and_stay_out_of_the_total() {
+        assert_eq!(convert_line(" 5 km in m ").as_deref(), Some("5000 m"));
+        assert_eq!(convert_line("meet in 5"), None);
         assert_eq!(
             page("7\n5 km in m\n0 C to F\n2 h en min\ntotal"),
             ["7", "5000 m", "32 F", "120 min", "7"]
