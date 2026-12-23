@@ -1458,6 +1458,31 @@ pub fn message_loop() -> Result<(), String> {
     }
 }
 
+/// Asks our own open windows, and nobody else's, to read the theme again.
+pub fn tell_apps_theme_changed() {
+    unsafe extern "system" fn tell(hwnd: foundation::HWND, _: isize) -> i32 {
+        let mut class = [0u16; 64];
+        let length = ui::GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
+        if String::from_utf16_lossy(&class[..length.max(0) as usize]).starts_with("LyfeOS") {
+            // Windows refuses to post this one: it can carry a pointer.
+            let (flags, wait_ms) = (ui::SMTO_ABORTIFHUNG, 500);
+            ui::SendMessageTimeoutW(
+                hwnd,
+                ui::WM_SETTINGCHANGE,
+                0,
+                0,
+                flags,
+                wait_ms,
+                null_mut(),
+            );
+        }
+        1
+    }
+    unsafe {
+        ui::EnumWindows(Some(tell), 0);
+    }
+}
+
 pub fn invalidate_tree(hwnd: foundation::HWND) {
     let how = gdi::RDW_INVALIDATE | gdi::RDW_ERASE | gdi::RDW_FRAME | gdi::RDW_ALLCHILDREN;
     unsafe {

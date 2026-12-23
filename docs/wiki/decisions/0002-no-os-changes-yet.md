@@ -1,6 +1,6 @@
 # Decision 0002: no OS changes yet
 
-Status: current, as stated by owner documents.
+Status: narrowed by [decision 0009](0009-session.md). Windows itself is still not changed.
 
 - [verified] README.md: "Start with P0 issues; no OS modifications yet."
 - [verified] docs/ARCHITECTURE.md: "No OS changes yet."

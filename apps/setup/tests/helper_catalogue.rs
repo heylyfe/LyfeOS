@@ -17,3 +17,20 @@ fn helper_starts_with_windows_only_when_chosen_and_control_centre_never() {
     );
     assert!(centre.features.is_empty());
 }
+
+#[test]
+fn session_starts_with_windows_only_when_chosen_and_nothing_needs_it() {
+    let session: Component =
+        serde_json::from_str(include_str!("../../session/setup-component.json")).unwrap();
+    assert_eq!(session.id, "session");
+    assert_eq!(session.exe.as_deref(), Some("session/session.exe"));
+    assert!(matches!(session.features[0].kind, FeatureKind::Startup));
+
+    for app in [
+        include_str!("../../helper/setup-component.json"),
+        include_str!("../../launcher/setup-component.json"),
+    ] {
+        let app: Component = serde_json::from_str(app).unwrap();
+        assert!(app.depends.is_empty());
+    }
+}

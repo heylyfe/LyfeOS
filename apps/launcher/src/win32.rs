@@ -241,6 +241,8 @@ fn run_inner(args: impl Iterator<Item = String>) -> Result<std::process::ExitCod
         ui::SetWindowLongPtrW(hwnd, ui::GWLP_USERDATA, &mut *app as *mut App as isize);
         let result = (|| {
             app.initialize()?;
+            // Session starts Launcher again after a crash. A new theme comes as WM_SETTINGCHANGE.
+            session_core::join("launcher", |_| {});
             if options.show || !app.hotkey_registered {
                 app.show();
             }

@@ -225,15 +225,6 @@ pub fn drops_down(window: [i32; 4], screen: [i32; 4], edge: i32) -> bool {
         && window[3] < screen[3] - edge
 }
 
-/// The app's current release as Setup installed it, else a build of it next to
-/// this program.
-pub fn find_app(install_root: &Path, own_folder: &Path, app: &str) -> Option<PathBuf> {
-    setup_launcher::resolve(&install_root.join(app))
-        .ok()
-        .or_else(|| Some(own_folder.join(format!("{app}.exe"))))
-        .filter(|exe| exe.is_file())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,15 +277,5 @@ mod tests {
         std::fs::write(&settings, "not json").unwrap();
         assert!(!Preferences::load(&settings, &launcher).record_clipboard);
         assert!(set_record_clipboard(&settings, true).is_err());
-    }
-
-    #[test]
-    fn finds_a_build_beside_the_helper() {
-        let folder = tempfile::tempdir().unwrap();
-        let missing = folder.path().join("nothing");
-        assert_eq!(find_app(&missing, folder.path(), "clipboard"), None);
-        let exe = folder.path().join("clipboard.exe");
-        std::fs::write(&exe, b"").unwrap();
-        assert_eq!(find_app(&missing, folder.path(), "clipboard"), Some(exe));
     }
 }

@@ -31,6 +31,7 @@ setup-launcher = { path = "../setup/launcher" }
 
 [target.'cfg(windows)'.dependencies]
 audio-core = { path = "../audio" }
+session = { path = "../session" }
 search_core = { package = "lyfe-search", path = "../search", optional = true }
 windows-sys = { version = "=0.61.2", features = [
     "Win32_Foundation",
