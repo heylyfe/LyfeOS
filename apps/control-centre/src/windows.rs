@@ -803,8 +803,15 @@ impl State {
         if !self.confirm(&format!("Delete the layout {name}?")) {
             return;
         }
-        match std::fs::remove_file(layout_path(&self.layouts_folder, &name)) {
-            Ok(()) => self.say(&format!("Deleted {name}.")),
+        let file = setup_path(&self.layouts_folder, &name);
+        match std::fs::remove_file(&file) {
+            Ok(()) => {
+                // What Workspaces opens with it, or the next layout of this
+                // name would get that too.
+                let extras = file.file_name().unwrap_or_default();
+                let _ = std::fs::remove_file(self.layouts_folder.join("Projects").join(extras));
+                self.say(&format!("Deleted {name}."));
+            }
             Err(error) => self.say(&format!("{name} was not deleted: {error}")),
         }
         self.refresh_layouts();

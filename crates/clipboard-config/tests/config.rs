@@ -7,8 +7,8 @@ use clipboard_config::{
 fn defaults_match_clipboard_history_policy() {
     let config = ClipboardConfig::default();
     assert_eq!(config.history.max_entries, 100);
-    assert_eq!(config.history.max_entry_bytes, 4 * 1024 * 1024);
-    assert_eq!(config.history.max_total_bytes, 16 * 1024 * 1024);
+    assert_eq!(config.history.max_entry_bytes, 8 * 1024 * 1024);
+    assert_eq!(config.history.max_total_bytes, 32 * 1024 * 1024);
     assert_eq!(config.history.max_age_seconds, Some(30 * 24 * 60 * 60));
     assert!(config.history.sensitive_filter);
     assert_eq!(config.history.excluded_apps, default_excluded_apps());

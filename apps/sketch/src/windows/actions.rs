@@ -366,6 +366,11 @@ impl App {
         let Some(path) = path else {
             return;
         };
+        if is_png(&path) && !fits_in_png(&self.document) {
+            self.status = "Not saved: a PNG has no layers. Pick .ora, or use Export".to_owned();
+            self.queue_ui();
+            return;
+        }
         let saved = if is_png(&path) {
             save_png(&self.document, &path)
         } else {
