@@ -64,7 +64,7 @@ The check prefers an up adapter with an IPv4 gateway (Ethernet, then wireless, t
 | Provider path is slow and the website times out, or both external probes time out while NLM reports no Internet flag | Likely my provider (internet path). |
 | Healthy, mixed, contradictory, or probe-error evidence | Inconclusive; the app does not force one of the four causes. |
 
-"Provider path" means the route beyond the local router. Cloudflare public DNS is only a disclosed probe target, not an identification of the user's ISP. A website timeout with a healthy provider-path reply is marked likely website, but ICMP blocking can still produce that evidence. Every non-inconclusive answer retains its heuristic caveat; no verdict changes settings or claims proof.
+"Provider path" means the route beyond the local router. Cloudflare public DNS is only a disclosed probe target, not an identification of the user's ISP. A website timeout with a healthy provider-path reply is inconclusive, because many websites never answer a ping. Every non-inconclusive answer retains its heuristic caveat; no verdict changes settings or claims proof.
 
 One click takes one `WindowsDiagnostics` sample, including one uncached DNS A query for the entered hostname, then sends up to three 32-byte ICMP echo requests with 750 ms timeouts: the selected IPv4 router, `1.1.1.1`, and the resolved website IPv4 address. It sends no HTTP request or page content, saves no history, and uploads no results. Probe packets and name-resolution traffic necessarily expose the PC's network source to those disclosed destinations. The window starts no thread, timer, service, or background monitor and requests no administrator token. Its evidence edit control is read-only but selectable/copyable.
 
