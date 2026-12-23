@@ -216,6 +216,9 @@ fn resume(chat: &Chat) -> Result<(), String> {
         .arg("/k")
         .args(chat.agent.resume(&chat.id))
         .current_dir(folder)
+        // Or cmd would first look in the chat's folder for a program with the
+        // agent's name, and start whatever a downloaded project put there.
+        .env("NoDefaultCurrentDirectoryInExePath", "1")
         .creation_flags(threads::CREATE_NEW_CONSOLE)
         .spawn();
     started

@@ -46,7 +46,7 @@ Not run on Windows yet. Needs Git.
 2. In a Tern terminal:
 
    ```powershell
-   git clone --depth 1 -b claude/agent-browser-tern https://github.com/heylyfe/LyfeOS lyfeos-panel
+   git clone --depth 1 -b vibe/main https://github.com/heylyfe/LyfeOS lyfeos-panel
    tern plugin install lyfeos-panel/apps/tern-agents
    ```
 3. Open the command palette and choose **Show agent panel**. It puts the tabs on
