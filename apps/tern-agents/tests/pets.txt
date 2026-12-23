@@ -3,7 +3,7 @@ size 1200 760
 ready
 plugins run plugin.lyfeos-agents.show
 plugins run plugin.lyfeos-agents.settings
-expect-node ".tiles .tile:nth-child(11)"
+expect-node ".tiles .tile:nth-child(12)"
 click ".tiles .tile:nth-child(3)"
 wait 300
 expect-node ".tiles .tile:nth-child(3)[aria-checked=true]"
@@ -20,8 +20,8 @@ wait 300
 shot maker
 click ".ends .accent"
 wait 500
-expect-node ".tiles .tile:nth-child(11)[aria-checked=true]"
-expect-node ".tiles .tile:nth-child(12)"
+expect-node ".tiles .tile:nth-child(12)[aria-checked=true]"
+expect-node ".tiles .tile:nth-child(13)"
 shot saved
 click ".pf-row:nth-child(2) .btn:last-child"
 wait 300
@@ -29,8 +29,8 @@ click ".maker .pf-in"
 type "ty"
 click ".ends .accent"
 wait 500
-expect-node ".tiles .tile:nth-child(12)"
-expect-node ".tiles .tile:nth-child(11)[aria-checked=true]"
+expect-node ".tiles .tile:nth-child(13)"
+expect-node ".tiles .tile:nth-child(12)[aria-checked=true]"
 shot edited
 click ".pf-row:nth-child(2) .btn:first-child"
 wait 300

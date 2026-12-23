@@ -210,13 +210,14 @@ Windows: compile and clippy for `x86_64-pc-windows-msvc` only. Runtime checks ar
 
 The first time setup.exe opens from a pack on a PC with nothing installed, it shows the "Bloom" preset from docs/DESIGN.md (`apps/setup/cli/src/bloom.rs`, original code): a 3D rose with stem and two leaves, drawn in ASCII with 24-bit colour (each cell has a solid shade behind a lighter glyph, and petal edges are outlined with `( ) / \ _ -`), at 24 fps for about 12 seconds. A point of light grows into a bud on a stem, the leaves unfold, the bud opens and turns, the petals blow away to the right while a golden seed drifts after them, then the title appears: "LyfeOS" in large original block letters (gold, with a deep rose shadow) arriving one letter at a time, a band of light running across them, "Welcome to" above and "Bienvenue" below. It rests, then slides up to the top rows, and the language question follows right under it as one page. The rose fills the console window: larger windows get a finer rose (72x28 to 240x64 cells). Each frame is computed from the clock in a few milliseconds (release build), one write per frame, cursor hidden while drawing. Any key jumps straight to the title. With reduced motion (Windows "Animation effects" off, or `--plain`) only the open rose is drawn, once, then the finished big title; with no colour support or `NO_COLOR` it is plain text, and the title is the words only (no big letters), which also suits screen readers. Nothing waits on it and it never asks for a password.
 
-Then three questions, Enter = the first choice each time, so it never blocks:
+Then four questions, Enter = the first choice each time, so it never blocks:
 
 1. Language / Langue: English, Français. The next questions follow it.
 2. Theme: match Windows, light, dark, high contrast (the Settings `appearance.theme` values).
 3. Code colours: match the theme (the design-token syntax colours), high contrast, plain text.
+4. Companion: a pixel pet for JARVIS's pill, or nobody (`apps/setup/cli/src/companion.rs`). Each pet is drawn in the console and the chosen one hops; plain consoles and screen readers get the names. This answer also goes to Settings as `jarvis.pill.companion`, unless Settings already has one.
 
-After the install succeeds the answers go to `%LOCALAPPDATA%\Programs\LyfeOS\setup\data\preferences.json` (`lyfeos-preferences-v1`, also records reduced motion), written once and never overwritten. It is Setup's `data` folder, so uninstall keeps it unless "remove the folder" is ticked. Cancelled install: nothing is saved and the welcome shows again next time. Not done yet: Settings does not read this file, and setup.exe's own messages stay in English.
+After the install succeeds the answers go to `%LOCALAPPDATA%\Programs\LyfeOS\setup\data\preferences.json` (`lyfeos-preferences-v1`, also records reduced motion), written once and never overwritten. It is Setup's `data` folder, so uninstall keeps it unless "remove the folder" is ticked. Cancelled install: nothing is saved and the welcome shows again next time. Not done yet: Settings does not read this file (only the companion reaches it), and setup.exe's own messages stay in English.
 
 ## Try before installing
 
