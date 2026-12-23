@@ -6,6 +6,7 @@ mod history;
 mod persistence;
 mod providers;
 mod registry;
+mod save;
 mod schema;
 mod store;
 mod value;
@@ -39,6 +40,7 @@ pub use providers::{
     VAULT_MCP_ROOT, VAULT_MCP_WRITES_ENABLED,
 };
 pub use registry::{Registry, RegistryError, SettingsProvider};
+pub use save::Lock;
 pub use schema::{
     is_protected_key, validate_key, Privilege, SafetyClass, SchemaError, SettingRule,
     SettingSchema, ValidationError, PROTECTED_KEY_PREFIXES,

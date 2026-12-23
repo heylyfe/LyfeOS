@@ -20,6 +20,7 @@ setup = { path = ".." }
 tempfile = "3.23"
 
 [target.'cfg(windows)'.dependencies]
+session = { path = "../../session" }
 windows = { version = "=0.101.0", features = [
     "Win32_Foundation",
     "Win32_System_Console",

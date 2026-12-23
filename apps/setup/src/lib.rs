@@ -15,6 +15,8 @@ mod journal;
 mod plan;
 mod releases;
 #[cfg(windows)]
+mod running;
+#[cfg(windows)]
 mod system;
 mod update;
 
@@ -25,6 +27,8 @@ pub use error::SetupError;
 pub use host::{FakeHost, Host, RegValue};
 pub use plan::{human_size, Action, Op, Paths, Plan, Source, Unit};
 pub use releases::{ReleaseFileInfo, ReleaseInfo, Releases, UpdaterReleases};
+#[cfg(windows)]
+pub use running::{change_over, reopen, ChangeOver, Running};
 #[cfg(windows)]
 pub use system::{lock, SystemHost};
 pub use update::UpdateRow;

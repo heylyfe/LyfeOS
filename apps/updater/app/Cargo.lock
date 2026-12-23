@@ -511,6 +511,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "session"
+version = "0.1.0"
+dependencies = [
+ "design-tokens",
+ "resource-engine",
+ "serde",
+ "serde_json",
+ "settings",
+ "setup-launcher",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "settings"
 version = "0.1.0"
 dependencies = [
@@ -532,6 +545,15 @@ dependencies = [
  "serde_json",
  "sha2",
  "updater-core",
+ "windows 0.101.0",
+]
+
+[[package]]
+name = "setup-launcher"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
  "windows 0.101.0",
 ]
 
@@ -694,6 +716,7 @@ name = "updates-app"
 version = "0.1.0"
 dependencies = [
  "design-tokens",
+ "session",
  "setup",
  "tempfile",
 ]

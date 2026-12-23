@@ -17,7 +17,7 @@ clarification remains a repository owner action.
 | `syntax-highlight` | 0.1.0 (in-repo) | **Undeclared** | `crates/syntax-highlight` (PR #65) | Existing dependency-free highlighter for Rust, JSON, TOML, shell, PowerShell and Markdown. Plain text stays the default fast path. |
 | `settings` | 0.1.0 (in-repo) | MIT (`apps/settings/LICENSE`) | `apps/settings` | Shared schemas, validation, theme resolution and per-user JSON persistence for Notepad's four settings tabs. |
 | `regex` | 1.13.2 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex | Find/replace with regex and Unicode-aware case-insensitive literal search. |
-| `windows-sys` | 0.61.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | Windows only, for the flashcards window. Already in the graph through `design-tokens`; this adds no package. |
+| `windows-sys` | 0.61.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | Windows only, for the flashcards window, the board and the one-window check. Already in the graph through `design-tokens`; this adds no package. |
 | `serde` | 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde | Serialization for session/autosave files, recent history, the vault index and shared Settings. |
 | `serde_json` | 1.0.157 | MIT OR Apache-2.0 | https://github.com/serde-rs/json | JSON for `session.json`, `recent.json`, the rebuildable vault index and shared Settings. |
 

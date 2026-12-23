@@ -1,16 +1,15 @@
+use crate::save::{atomic_write, Lock};
 use crate::{ChangeKind, ChangeRecord, SettingValue};
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAGIC: &[u8] = b"SETTINGS\x01";
 const MAX_STRING_BYTES: usize = 64 * 1024;
 const MAX_COLLECTION_LEN: usize = 1_000_000;
-static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PersistentState {
@@ -59,6 +58,12 @@ impl From<io::Error> for PersistenceError {
 pub trait Persistence {
     fn load(&mut self) -> Result<Option<PersistentState>, PersistenceError>;
     fn save(&mut self, state: &PersistentState) -> Result<(), PersistenceError>;
+
+    /// Keeps other apps from saving while this is held. `None` when nobody
+    /// else can.
+    fn lock(&self) -> Result<Option<Lock>, PersistenceError> {
+        Ok(None)
+    }
 }
 
 #[derive(Default)]
@@ -106,24 +111,7 @@ impl FilePersistence {
 
     fn save_to_path(&self, state: &PersistentState) -> Result<(), PersistenceError> {
         let bytes = encode_state(state)?;
-        if let Some(parent) = self.path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent).map_err(|error| {
-                    PersistenceError::new(format!(
-                        "cannot create persistence directory {}: {error}",
-                        parent.display()
-                    ))
-                })?;
-            }
-        }
-
-        let temporary = sibling_path(&self.path, "tmp");
-        let result =
-            write_new_file(&temporary, &bytes).and_then(|_| replace_file(&temporary, &self.path));
-        if result.is_err() {
-            let _ = fs::remove_file(&temporary);
-        }
-        result.map_err(|error| {
+        atomic_write(&self.path, &bytes).map_err(|error| {
             PersistenceError::new(format!("cannot save {}: {error}", self.path.display()))
         })
     }
@@ -146,49 +134,12 @@ impl Persistence for FilePersistence {
     fn save(&mut self, state: &PersistentState) -> Result<(), PersistenceError> {
         self.save_to_path(state)
     }
-}
 
-fn sibling_path(path: &Path, kind: &str) -> PathBuf {
-    let id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
-    let mut name = path
-        .file_name()
-        .unwrap_or_else(|| "settings".as_ref())
-        .to_os_string();
-    name.push(format!(".{kind}.{}.{id}", std::process::id()));
-    path.with_file_name(name)
-}
-
-fn write_new_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
-}
-
-#[cfg(unix)]
-fn replace_file(temporary: &Path, path: &Path) -> io::Result<()> {
-    fs::rename(temporary, path)?;
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::File::open(parent)?.sync_all()?;
-        }
+    fn lock(&self) -> Result<Option<Lock>, PersistenceError> {
+        Lock::of(&self.path).map(Some).map_err(|error| {
+            PersistenceError::new(format!("cannot save {}: {error}", self.path.display()))
+        })
     }
-    Ok(())
-}
-
-#[cfg(windows)]
-fn replace_file(temporary: &Path, path: &Path) -> io::Result<()> {
-    // std's rename replaces the target in one step on Windows
-    // (MOVEFILE_REPLACE_EXISTING). Moving the old file aside first left a
-    // window where a crash lost the file and the next load saw no settings.
-    fs::rename(temporary, path)
-}
-
-#[cfg(not(any(unix, windows)))]
-fn replace_file(_temporary: &Path, _path: &Path) -> io::Result<()> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "file replacement is unsupported on this platform",
-    ))
 }
 
 fn encode_state(state: &PersistentState) -> Result<Vec<u8>, PersistenceError> {

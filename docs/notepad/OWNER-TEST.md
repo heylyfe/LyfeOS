@@ -404,6 +404,10 @@ above.
    Expected: the file exists with that text.
 5. Press **Ctrl+N**, type something, and close the window at once. Expected: no
    question, and the text is back in its tab at the next start.
+   Then open a file, type, press **Ctrl+S**, type more and close. Expected: at
+   the next start the file has both texts once, and is marked `[modified]`.
+   With Notepad open, select three text files in Explorer and open them.
+   Expected: still one Notepad window, with three more tabs.
 6. Open a file here and change it in another editor, then type here and press
    **Ctrl+S**. Expected: Notepad asks before replacing the other version.
 7. With Narrator on, move by character and line. Expected: it reads the text

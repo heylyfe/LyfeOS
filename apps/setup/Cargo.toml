@@ -24,7 +24,10 @@ windows = { version = "=0.101.0", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [dev-dependencies]
@@ -32,3 +35,6 @@ setup-launcher = { path = "launcher" }
 rand_core = { version = "0.6", features = ["getrandom"] }
 semver = "1.0"
 tempfile = "3.23"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "=0.101.0", features = ["Win32_Graphics_Gdi"] }

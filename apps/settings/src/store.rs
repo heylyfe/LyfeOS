@@ -1,6 +1,6 @@
 use crate::{
     is_protected_key, ApplyReport, BackendError, BackendKind, ChangeKind, ChangeRecord, Consent,
-    Persistence, PersistenceError, PersistenceStatus, PersistentState, Privilege, Registry,
+    Lock, Persistence, PersistenceError, PersistenceStatus, PersistentState, Privilege, Registry,
     SafetyClass, SettingSchema, SettingValue, SettingsBackend, ValidationError,
 };
 use std::collections::BTreeSet;
@@ -147,6 +147,7 @@ impl<B: SettingsBackend, P: Persistence> SettingsStore<B, P> {
         value: SettingValue,
         consent: Consent,
     ) -> Result<ApplyReport, SettingsError> {
+        let _lock = self.refresh()?;
         self.apply_change(key, value, consent, ChangeKind::Set, None, false)
     }
 
@@ -166,10 +167,12 @@ impl<B: SettingsBackend, P: Persistence> SettingsStore<B, P> {
     ) -> Result<ApplyReport, SettingsError> {
         let schema = self.registered_schema(key)?;
         let default = schema.default_value().clone();
+        let _lock = self.refresh()?;
         self.apply_change(key, default, consent, ChangeKind::Set, None, true)
     }
 
     pub fn undo_last(&mut self, consent: Consent) -> Result<Option<ApplyReport>, SettingsError> {
+        drop(self.refresh()?);
         let Some(id) = self.open_changes().next().map(|change| change.id) else {
             return Ok(None);
         };
@@ -179,6 +182,7 @@ impl<B: SettingsBackend, P: Persistence> SettingsStore<B, P> {
     /// Undo one change. Refused while a newer change of the same setting
     /// stands, so an old value never replaces a newer one unnoticed.
     pub fn undo(&mut self, id: u64, consent: Consent) -> Result<ApplyReport, SettingsError> {
+        let _lock = self.refresh()?;
         let change = self
             .open_changes()
             .find(|change| change.id == id)
@@ -224,6 +228,7 @@ impl<B: SettingsBackend, P: Persistence> SettingsStore<B, P> {
     /// each value that differs from the last one known here as a change, so it
     /// can be seen and undone too. Returns how many there were.
     pub fn record_outside_changes(&mut self) -> Result<usize, SettingsError> {
+        let _lock = self.refresh()?;
         let schemas: Vec<SettingSchema> = self.registry.schemas().cloned().collect();
         let mut found = 0;
         for schema in schemas {
@@ -369,6 +374,19 @@ impl<B: SettingsBackend, P: Persistence> SettingsStore<B, P> {
         })
     }
 
+    /// Starts a change from what is saved now, not from what this app read
+    /// when it opened. Nobody else saves until the lock is dropped.
+    fn refresh(&mut self) -> Result<Option<Lock>, SettingsError> {
+        let lock = self.persistence.lock()?;
+        let saved = self.persistence.load()?;
+        if let Some(state) = saved.filter(|state| *state != self.state) {
+            validate_state(&self.registry, &state)?;
+            self.state = state;
+        }
+        self.backend.refresh();
+        Ok(lock)
+    }
+
     fn registered_schema(&self, key: &str) -> Result<SettingSchema, SettingsError> {
         self.registry
             .schema(key)
@@ -432,10 +450,14 @@ fn validate_state(registry: &Registry, state: &PersistentState) -> Result<(), Se
         ));
     }
     for (key, value) in &state.values {
-        let schema = registry
-            .schema(key)
-            .ok_or_else(|| SettingsError::UnknownSetting(key.clone()))?;
-        if is_protected_key(key) || schema.safety() == SafetyClass::ProtectedSecurity {
+        if is_protected_key(key) {
+            return Err(SettingsError::ProtectedSetting(key.clone()));
+        }
+        // Another app's setting, in the history that they share. It is kept.
+        let Some(schema) = registry.schema(key) else {
+            continue;
+        };
+        if schema.safety() == SafetyClass::ProtectedSecurity {
             return Err(SettingsError::ProtectedSetting(key.clone()));
         }
         schema.validate(value)?;

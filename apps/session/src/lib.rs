@@ -13,7 +13,7 @@ mod windows;
 pub use gaming::{gaming, Dwell, Gaming, Mode};
 pub use hub::{Hub, Next};
 #[cfg(windows)]
-pub use windows::{ask, default_pipe, join, listen, run, watch, Config};
+pub use windows::{ask, default_pipe, game_runs, join, listen, run, watch, Config};
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
