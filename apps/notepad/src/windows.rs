@@ -28,6 +28,7 @@
 // purpose, so they stay auditable against the SDK docs.
 #![allow(clippy::upper_case_acronyms)]
 
+mod find;
 mod graph;
 mod palette;
 mod settings;
@@ -35,6 +36,7 @@ mod typing;
 
 use crate::editor::App;
 use crate::frontend::{Frontend, FrontendError};
+use crate::palette::CommandId;
 use crate::settings::{NotepadSettings, SettingsPanel};
 use crate::theme::Theme;
 use ::settings::ResolvedTheme;
@@ -83,6 +85,8 @@ const WS_HSCROLL: u32 = 0x0010_0000;
 const ES_MULTILINE: u32 = 0x0004;
 const ES_AUTOVSCROLL: u32 = 0x0040;
 const ES_AUTOHSCROLL: u32 = 0x0080;
+/// Keeps a match visible while the Find window has the keyboard.
+const ES_NOHIDESEL: u32 = 0x0100;
 const SW_HIDE: i32 = 0;
 const SW_SHOW: i32 = 5;
 const GWLP_USERDATA: i32 = -21;
@@ -99,6 +103,10 @@ const VK_Z: i32 = 0x5A;
 const VK_ESCAPE: i32 = 0x1B;
 const VK_UP: i32 = 0x26;
 const VK_DOWN: i32 = 0x28;
+const VK_F: i32 = 0x46;
+const VK_H: i32 = 0x48;
+const VK_W: i32 = 0x57;
+const VK_F3: i32 = 0x72;
 const VK_G: i32 = 0x47;
 const VK_O: i32 = 0x4F;
 const VK_P: i32 = 0x50;
@@ -279,6 +287,8 @@ struct UiState {
     shown: typing::Shown,
     status: HWND,
     palette: palette::PalettePanel,
+    find: find::FindPanel,
+    title: String,
     settings_window: HWND,
     settings: NotepadSettings,
     theme_name: &'static str,
@@ -388,6 +398,8 @@ unsafe fn run_window(app: &mut App) -> Result<(), FrontendError> {
         shown: Default::default(),
         status,
         palette,
+        find: find::FindPanel::new(),
+        title: String::new(),
         settings_window: std::ptr::null_mut(),
         settings,
         theme_name,
@@ -425,6 +437,9 @@ unsafe fn run_window(app: &mut App) -> Result<(), FrontendError> {
         if result == 0 {
             break;
         }
+        if state_of(hwnd).is_some_and(|state| find::is_dialog_message(state, &msg)) {
+            continue;
+        }
         let (palette_visible, settings_window, in_text) = state_of(hwnd)
             .map(|state| {
                 (
@@ -458,6 +473,9 @@ unsafe fn run_window(app: &mut App) -> Result<(), FrontendError> {
                 || msg.wParam == VK_P as usize
                 || msg.wParam == VK_T as usize
                 || msg.wParam == VK_R as usize
+                || msg.wParam == VK_F as usize
+                || msg.wParam == VK_H as usize
+                || msg.wParam == VK_W as usize
                 || msg.wParam == VK_OEM_COMMA as usize
                 || (in_text
                     && (msg.wParam == VK_A as usize
@@ -470,7 +488,8 @@ unsafe fn run_window(app: &mut App) -> Result<(), FrontendError> {
             && IsWindow(settings_window) != 0
             && (msg.hwnd == settings_window || GetParent(msg.hwnd) == settings_window)
             && (msg.wParam == VK_RETURN as usize || msg.wParam == VK_ESCAPE as usize);
-        if command_key || palette_key {
+        let find_key = in_text && msg.message == WM_KEYDOWN && msg.wParam == VK_F3 as usize;
+        if command_key || palette_key || find_key {
             msg.hwnd = hwnd;
             DispatchMessageW(&msg);
             continue;
@@ -494,7 +513,13 @@ unsafe fn create_edit(parent: HWND, instance: HINSTANCE, wrap: bool) -> HWND {
         0,
         class.as_ptr(),
         name.as_ptr(),
-        WS_CHILD | WS_VISIBLE | WS_VSCROLL | wrapping | ES_MULTILINE | ES_AUTOVSCROLL,
+        WS_CHILD
+            | WS_VISIBLE
+            | WS_VSCROLL
+            | wrapping
+            | ES_MULTILINE
+            | ES_AUTOVSCROLL
+            | ES_NOHIDESEL,
         0,
         0,
         100,
@@ -570,7 +595,23 @@ unsafe fn refresh(hwnd: HWND) {
         .message
         .as_ref()
         .map(|message| format!(" | {message}"))
-        .unwrap_or_default();
+        .unwrap_or_else(|| " | Ctrl+Shift+P: all commands".to_string());
+    let tabs = app.tabs();
+    let title = if tabs.len() > 1 {
+        let index = tabs.iter().position(|tab| tab.id == id).unwrap_or(0);
+        format!(
+            "{} ({} of {}) - Notepad",
+            status.title,
+            index + 1,
+            tabs.len()
+        )
+    } else {
+        format!("{} - Notepad", status.title)
+    };
+    if title != state.title {
+        SendMessageW(hwnd, WM_SETTEXT, 0, wide(&title).as_ptr() as LPARAM);
+        state.title = title;
+    }
     let line = format!(
         "{} | {} | {} | line {}, col {} | {} | wrap {} | zoom {}%{}{}{}{}",
         status.title,
@@ -802,12 +843,40 @@ unsafe fn error_box(hwnd: HWND, message: &str) {
     MessageBoxW(hwnd, text.as_ptr(), caption.as_ptr(), 0x10);
 }
 
+/// Ctrl plus this key runs a command that asks the user something.
+unsafe fn window_command(key: WPARAM) -> Option<CommandId> {
+    match key as i32 {
+        VK_F => Some(CommandId::Find),
+        VK_H => Some(CommandId::Replace),
+        VK_W => Some(CommandId::CloseTab),
+        VK_O if GetKeyState(VK_SHIFT) < 0 => Some(CommandId::OpenFile),
+        _ => None,
+    }
+}
+
+unsafe fn run_command(hwnd: HWND, state: &mut UiState, command: CommandId) {
+    match command {
+        CommandId::Find => find::show(hwnd, state, false),
+        CommandId::Replace => find::show(hwnd, state, true),
+        CommandId::CloseTab => typing::close_tab(hwnd, state),
+        CommandId::OpenFile => typing::open(hwnd, state),
+        _ => {}
+    }
+    refresh(hwnd);
+}
+
 unsafe extern "system" fn window_proc(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if msg == find::message() {
+        if let Some(state) = state_of(hwnd) {
+            find::handle_message(hwnd, state);
+        }
+        return 0;
+    }
     match msg {
         WM_SIZE => {
             if let Some(state) = state_of(hwnd) {
@@ -932,6 +1001,16 @@ unsafe extern "system" fn window_proc(
             } else if ctrl && wparam == VK_R as usize {
                 if let Some(state) = state_of(hwnd) {
                     palette::show(hwnd, state, crate::palette::PaletteMode::Recent);
+                }
+                0
+            } else if wparam == VK_F3 as usize {
+                if let Some(state) = state_of(hwnd) {
+                    find::next(hwnd, state);
+                }
+                0
+            } else if let Some(command) = window_command(wparam).filter(|_| ctrl) {
+                if let Some(state) = state_of(hwnd) {
+                    run_command(hwnd, state, command);
                 }
                 0
             } else if ctrl && wparam == VK_O as usize {

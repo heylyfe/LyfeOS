@@ -371,6 +371,10 @@ impl App {
         self.message = Some(message.into());
     }
 
+    pub fn clear_notice(&mut self) {
+        self.message = None;
+    }
+
     /// Override the clock (tests). `None` returns to real time.
     pub fn set_clock(&mut self, now_ms: Option<u64>) {
         self.clock_override = now_ms;
@@ -446,13 +450,28 @@ impl App {
             std::env::current_dir()?.join(path)
         };
         let path = absolute.as_path();
-        let meta = self.fs.meta(path)?;
-        let (mut buffer, detection) = Buffer::open_file(self.fs.clone(), path)?;
-        if meta.len_bytes <= self.config.large_file_threshold {
-            buffer.scan_all()?;
-        } else {
-            buffer.scan_step(1)?;
+        if let Some(index) = self.tabs.iter().position(|tab| {
+            tab.path
+                .as_deref()
+                .is_some_and(|open| same_path(open, path))
+        }) {
+            self.active = index;
+            self.record_recent(path);
+            return Ok(self.tabs[index].id);
         }
+        let meta = self.fs.meta(path)?;
+        let (mut buffer, detection) = if meta.len_bytes <= self.config.large_file_threshold {
+            // Read whole, so nothing is read again after the file changes on
+            // disk, and the encoding is judged on every byte.
+            let bytes = self.fs.read_all(path)?;
+            let detection = encoding::detect(&bytes);
+            let text = encoding::decode(detection, &bytes).map_err(BufferError::from)?;
+            (Buffer::from_text(&text), detection)
+        } else {
+            let (mut buffer, detection) = Buffer::open_file(self.fs.clone(), path)?;
+            buffer.scan_step(1)?;
+            (buffer, detection)
+        };
         let counts = sample_line_endings(&mut buffer)?;
         let id = self.alloc_id();
         let title = path
@@ -480,14 +499,17 @@ impl App {
         self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
         self.save_session_now()?;
-        let recent_result = self.recent.record(path);
-        if let Err(error) = recent_result {
+        self.record_recent(path);
+        Ok(id)
+    }
+
+    fn record_recent(&mut self, path: &Path) {
+        if let Err(error) = self.recent.record(path) {
             self.notify(format!(
                 "opened {}, but recent history could not be saved: {error}",
                 path.display()
             ));
         }
-        Ok(id)
     }
 
     /// A new empty unnamed tab.
@@ -564,6 +586,11 @@ impl App {
         self.fs.write_atomic(path, &bytes)?;
         let meta = self.fs.meta(path)?;
         let tab = self.tab_mut(id)?;
+        if tab.buffer.source_path().is_some() {
+            // A lazy buffer reads parts of the file again when it needs them,
+            // and that file has just been replaced.
+            tab.buffer = Buffer::from_text(&text);
+        }
         tab.dirty = false;
         tab.save_point = Some(tab.undo.current());
         tab.base_len_bytes = meta.len_bytes;
@@ -785,6 +812,26 @@ impl App {
         let caret = start + replacement.chars().count();
         tab.cursors = vec![Selection::caret(caret)];
         Ok(true)
+    }
+
+    /// The Replace button: replace the selection when it is a match, then
+    /// select the next match.
+    pub fn replace_next(
+        &mut self,
+        id: TabId,
+        query: &str,
+        replacement: &str,
+        opts: &FindOptions,
+    ) -> Result<Option<Match>, EditorError> {
+        let selected = self.tab(id)?.primary();
+        let (start, end) = selected.range();
+        self.set_caret(id, start)?;
+        if self.find_next(id, query, opts, false)? == Some(Match { start, end }) {
+            self.replace_current(id, replacement)?;
+        } else {
+            self.set_selection(id, selected.anchor, selected.caret)?;
+        }
+        self.find_next(id, query, opts, true)
     }
 
     /// Replace all matches in the document as a single undo step. Returns
@@ -1064,6 +1111,7 @@ impl App {
         let now = self.now_ms();
         let after_edits = self.config.autosave_after_edits;
         let after_ms = self.config.autosave_after_ms;
+        let large_file = self.config.large_file_threshold;
         let data_dir = self.config.data_dir.clone();
         let fs = self.fs.clone();
         let tab = self.tab_mut(id)?;
@@ -1078,19 +1126,27 @@ impl App {
         }
         let use_script =
             tab.path.is_some() && tab.undo.script().len() <= session::MAX_SCRIPT_COMMANDS;
-        if use_script {
-            tab.autosave_kind = AutosaveKind::Script;
-            tab.autosave_file = None;
+        tab.autosave_kind = if use_script {
+            AutosaveKind::Script
         } else {
+            AutosaveKind::FullText
+        };
+        // The script only fits the file as it was, so the text is kept too,
+        // unless the file is so big that writing it would be felt.
+        let old = tab.autosave_file.take();
+        if !use_script || tab.base_len_bytes <= large_file {
             let text = tab.buffer.text()?;
             let path = session::autosave_path(&data_dir, tab.id);
             session::write_autosave_text(fs.as_ref(), &path, &text)?;
-            tab.autosave_kind = AutosaveKind::FullText;
             tab.autosave_file = Some(path);
         }
+        let old = old.filter(|old| tab.autosave_file.as_ref() != Some(old));
         tab.edits_since_autosave = 0;
         tab.last_autosave_ms = now;
         self.save_session_now()?;
+        if let Some(old) = old {
+            session::remove_autosave(fs.as_ref(), &old)?;
+        }
         Ok(())
     }
 
@@ -1152,9 +1208,23 @@ impl App {
     /// reported and the file is opened clean.
     pub fn restore_session(&mut self) -> Result<RestoreReport, EditorError> {
         let mut report = RestoreReport::default();
-        let Some(session) = session::load_session(self.fs.as_ref(), &self.config.data_dir)? else {
-            return Ok(report);
+        let session = match session::load_session(self.fs.as_ref(), &self.config.data_dir) {
+            Ok(Some(session)) => session,
+            Ok(None) => return Ok(report),
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                self.recover_without_session(&error, &mut report)?;
+                return Ok(report);
+            }
+            Err(error) => return Err(error.into()),
         };
+        // New tabs must never write over the autosave of a restored one.
+        let last_id = session.tabs.iter().map(|tab| tab.id).max().unwrap_or(0);
+        self.next_tab_id = self.next_tab_id.max(last_id + 1);
+        self.untitled_counter = session
+            .tabs
+            .iter()
+            .filter_map(|tab| tab.title.strip_prefix("Untitled-")?.parse().ok())
+            .fold(self.untitled_counter, u32::max);
         self.restoring = true;
         for entry in &session.tabs {
             match self.restore_tab(entry, &mut report.warnings) {
@@ -1171,6 +1241,52 @@ impl App {
         Ok(report)
     }
 
+    /// The session file is damaged: set it aside and open every unsaved text
+    /// that is still there, so Notepad starts and nothing is lost.
+    fn recover_without_session(
+        &mut self,
+        error: &io::Error,
+        report: &mut RestoreReport,
+    ) -> Result<(), EditorError> {
+        let damaged = session::session_path(&self.config.data_dir);
+        let aside = damaged.with_file_name(format!("session-damaged-{}.json", self.now_ms()));
+        self.fs.rename(&damaged, &aside)?;
+        report.warnings.push(format!(
+            "the list of open tabs was damaged ({error}) and is now {}",
+            aside.display()
+        ));
+        let dir = session::autosave_dir(&self.config.data_dir);
+        let mut texts: Vec<(TabId, PathBuf)> = self
+            .fs
+            .list_dir(&dir)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|path| {
+                let id = path.file_name()?.to_str()?.strip_prefix("tab-")?;
+                Some((id.strip_suffix(".txt")?.parse().ok()?, path))
+            })
+            .collect();
+        texts.sort();
+        self.next_tab_id = texts.last().map_or(1, |(id, _)| id + 1);
+        for (_, path) in texts {
+            match session::read_autosave_text(self.fs.as_ref(), &path) {
+                Ok(text) => {
+                    let id = self.alloc_id();
+                    let buffer = Buffer::from_text(&text);
+                    let title = format!("Recovered-{}", report.restored + 1);
+                    let mut tab = Tab::new(id, title, buffer, &self.config);
+                    tab.dirty = true;
+                    tab.autosave_kind = AutosaveKind::FullText;
+                    tab.autosave_file = Some(path);
+                    self.tabs.push(tab);
+                    report.restored += 1;
+                }
+                Err(error) => report.warnings.push(format!("{}: {error}", path.display())),
+            }
+        }
+        self.save_session_now()
+    }
+
     fn restore_tab(
         &mut self,
         entry: &SessionTab,
@@ -1184,23 +1300,11 @@ impl App {
                 if !self.fs.is_file(path) {
                     return Ok(false);
                 }
-                let text = session::read_autosave_text(self.fs.as_ref(), path)?;
-                let id = self.alloc_id();
-                let buffer = Buffer::from_text(&text);
-                let mut tab = Tab::new(id, entry.title.clone(), buffer, &self.config);
-                tab.encoding = entry.encoding;
-                tab.bom = entry.bom;
-                tab.line_ending = entry.line_ending;
-                tab.enter_ending = entry.enter_ending;
+                let mut tab = self.tab_from_autosave(entry, path)?;
                 tab.path = entry.path.clone();
                 tab.dirty = entry.dirty;
-                tab.wrap = entry.wrap;
-                tab.wrap_width = entry.wrap_width;
-                tab.zoom = entry.zoom;
-                tab.scroll_line = entry.scroll_line;
-                tab.cursors = restore_cursors(&entry.cursors);
-                tab.autosave_kind = AutosaveKind::FullText;
-                tab.autosave_file = entry.autosave_file.clone();
+                tab.base_len_bytes = entry.base_len_bytes;
+                tab.base_modified_ms = entry.base_modified_ms;
                 tab.highlighter = tab
                     .path
                     .as_deref()
@@ -1214,21 +1318,30 @@ impl App {
                     return Ok(false);
                 };
                 if !self.fs.is_file(path) {
-                    return Err(EditorError::Message(format!(
-                        "file {} is missing; recovery script not replayed",
-                        path.display()
-                    )));
+                    let kept = self.recover_copy(entry)?;
+                    let missing = format!("{} is missing", path.display());
+                    if !kept {
+                        return Err(EditorError::Message(missing));
+                    }
+                    warnings.push(format!("{missing}; your unsaved text is in its own tab"));
+                    return Ok(true);
                 }
                 let meta = self.fs.meta(path)?;
                 if meta.len_bytes != entry.base_len_bytes
                     || meta.modified_ms != entry.base_modified_ms
                 {
                     // Never replay edits onto a file that changed
-                    // externally; open it clean and warn.
+                    // externally; open it clean, with the edits beside it.
                     self.open_file(path)?;
+                    let kept = self.recover_copy(entry)?;
                     warnings.push(format!(
-                        "{} changed externally since the crash; opened clean, recovery script kept in session",
-                        path.display()
+                        "{} changed externally since it was edited; opened as it is now{}",
+                        path.display(),
+                        if kept {
+                            ", with your unsaved text in its own tab"
+                        } else {
+                            ", unsaved edits could not be kept"
+                        }
                     ));
                     return Ok(true);
                 }
@@ -1246,6 +1359,7 @@ impl App {
                 tab.scroll_line = entry.scroll_line;
                 tab.cursors = restore_cursors(&entry.cursors);
                 tab.autosave_kind = AutosaveKind::Script;
+                tab.autosave_file = entry.autosave_file.clone();
                 tab.base_len_bytes = entry.base_len_bytes;
                 tab.base_modified_ms = entry.base_modified_ms;
                 Ok(true)
@@ -1263,6 +1377,45 @@ impl App {
                 }
             }
         }
+    }
+
+    fn tab_from_autosave(&mut self, entry: &SessionTab, path: &Path) -> Result<Tab, EditorError> {
+        let text = session::read_autosave_text(self.fs.as_ref(), path)?;
+        let id = self.alloc_id();
+        let mut tab = Tab::new(
+            id,
+            entry.title.clone(),
+            Buffer::from_text(&text),
+            &self.config,
+        );
+        tab.encoding = entry.encoding;
+        tab.bom = entry.bom;
+        tab.line_ending = entry.line_ending;
+        tab.enter_ending = entry.enter_ending;
+        tab.wrap = entry.wrap;
+        tab.wrap_width = entry.wrap_width;
+        tab.zoom = entry.zoom;
+        tab.scroll_line = entry.scroll_line;
+        tab.cursors = restore_cursors(&entry.cursors);
+        tab.autosave_kind = AutosaveKind::FullText;
+        tab.autosave_file = Some(path.to_path_buf());
+        Ok(tab)
+    }
+
+    /// Unsaved text of a file that can no longer take it, as an unnamed tab.
+    fn recover_copy(&mut self, entry: &SessionTab) -> Result<bool, EditorError> {
+        let Some(path) = entry
+            .autosave_file
+            .as_ref()
+            .filter(|path| self.fs.is_file(path))
+        else {
+            return Ok(false);
+        };
+        let mut tab = self.tab_from_autosave(entry, path)?;
+        tab.title = format!("{} (recovered)", entry.title);
+        tab.dirty = true;
+        self.tabs.push(tab);
+        Ok(true)
     }
 
     /// Open a notes vault rooted at `root`. The rebuildable index cache
@@ -1371,6 +1524,13 @@ impl App {
     pub fn close_vault(&mut self) {
         self.vault = None;
     }
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    a == b
+        || (cfg!(windows)
+            && a.to_string_lossy()
+                .eq_ignore_ascii_case(&b.to_string_lossy()))
 }
 
 fn restore_cursors(cursors: &[(usize, usize)]) -> Vec<Selection> {

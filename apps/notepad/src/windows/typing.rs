@@ -21,6 +21,9 @@ const EM_SETREADONLY: u32 = 0x00CF;
 const CF_UNICODETEXT: u32 = 13;
 const MB_YESNO_WARNING_DEFAULT_NO: u32 = 0x4 | 0x30 | 0x100;
 const IDYES: i32 = 6;
+const MB_YESNOCANCEL_WARNING: u32 = 0x3 | 0x30;
+const IDNO: i32 = 7;
+const OPEN_FLAGS: u32 = 0x4 | 0x8 | 0x800 | 0x1000; // no read-only box, keep cwd, path and file must exist
 const OFN_FLAGS: u32 = 0x2 | 0x4 | 0x8 | 0x800; // overwrite prompt, no read-only box, keep cwd, path must exist
 
 /// Files above this stay read-only in the window.
@@ -40,6 +43,7 @@ extern "system" {
 #[link(name = "comdlg32")]
 extern "system" {
     fn GetSaveFileNameW(options: *mut OPENFILENAMEW) -> Bool;
+    fn GetOpenFileNameW(options: *mut OPENFILENAMEW) -> Bool;
 }
 
 #[repr(C)]
@@ -86,6 +90,10 @@ impl Shown {
     /// Forget the control's contents, for example after recreating it.
     pub(super) fn reset(&mut self) {
         *self = Self::default();
+    }
+
+    pub(super) fn editable(&self) -> bool {
+        self.editable
     }
 
     /// The user typed something that is not in the core yet.
@@ -142,6 +150,7 @@ pub(super) unsafe fn sync(state: &mut UiState) -> bool {
             let Some((core, version)) = core_text(app, id, usize::MAX) else {
                 return false;
             };
+            app.clear_notice();
             if let Err(error) = result {
                 app.notify(format!("{error}"));
                 // A failed autosave reports an error after a good edit.
@@ -173,6 +182,12 @@ pub(super) unsafe fn sync(state: &mut UiState) -> bool {
         );
     }
     true
+}
+
+pub(super) unsafe fn render_active(state: &mut UiState) {
+    if let Some(id) = (*state.app).active_tab_id() {
+        render(state, id);
+    }
 }
 
 /// Show the active tab if the control does not already show it.
@@ -246,15 +261,17 @@ pub(super) unsafe fn save(hwnd: HWND, state: &mut UiState, choose_name: bool) {
     let Ok(tab) = app.tab(id) else {
         return;
     };
+    let mut path = None;
     let result = if choose_name || tab.path.is_none() {
         let suggested = tab
             .path
             .clone()
             .unwrap_or_else(|| PathBuf::from(format!("{}.txt", tab.title)));
-        let Some(path) = ask_save_path(hwnd, &suggested) else {
+        let Some(chosen) = ask_path(hwnd, &suggested, GetSaveFileNameW, OFN_FLAGS) else {
             return;
         };
-        app.save_tab_as(id, &path)
+        path = Some(chosen.clone());
+        app.save_tab_as(id, &chosen)
     } else {
         let path = tab.path.clone().unwrap_or_default();
         let known = (tab.base_len_bytes, tab.base_modified_ms);
@@ -272,9 +289,86 @@ pub(super) unsafe fn save(hwnd: HWND, state: &mut UiState, choose_name: bool) {
         }
         app.save_tab(id)
     };
+    let result = match result {
+        Err(EditorError::Encode(error))
+            if confirm(
+                hwnd,
+                &format!("{error}.\n\nSave the file as UTF-8 instead? It keeps every character."),
+            ) =>
+        {
+            app.set_encoding(id, crate::encoding::Encoding::Utf8, false)
+                .and_then(|()| match path {
+                    Some(path) => app.save_tab_as(id, &path),
+                    None => app.save_tab(id),
+                })
+        }
+        other => other,
+    };
     if let Err(error) = result {
         error_box(hwnd, &format!("Save failed: {error}"));
     }
+}
+
+pub(super) unsafe fn open(hwnd: HWND, state: &mut UiState) {
+    sync(state);
+    let nothing = std::path::Path::new("");
+    let Some(path) = ask_path(hwnd, nothing, GetOpenFileNameW, OPEN_FLAGS) else {
+        return;
+    };
+    if let Err(error) = (*state.app).open_file(&path) {
+        error_box(hwnd, &format!("Open failed: {error}"));
+    }
+}
+
+/// Close the active tab, asking first when it has unsaved text.
+pub(super) unsafe fn close_tab(hwnd: HWND, state: &mut UiState) {
+    if !sync(state) {
+        error_box(hwnd, "Not closed: the last change could not be applied.");
+        return;
+    }
+    let app = &mut *state.app;
+    let Some(tab) = app.active_tab() else {
+        return;
+    };
+    let id = tab.id;
+    if tab.dirty {
+        let text = wide(&format!("Save the changes to {}?", tab.title));
+        let caption = wide("Notepad");
+        match super::MessageBoxW(
+            hwnd,
+            text.as_ptr(),
+            caption.as_ptr(),
+            MB_YESNOCANCEL_WARNING,
+        ) {
+            IDYES => {
+                save(hwnd, state, false);
+                if app.tab(id).is_ok_and(|tab| tab.dirty) {
+                    return;
+                }
+            }
+            IDNO => {}
+            _ => return,
+        }
+    }
+    let _ = app.close_tab_force(id);
+    if app.tabs().is_empty() {
+        app.new_tab();
+    }
+}
+
+/// Select in the control what is selected in the core.
+pub(super) unsafe fn show_selection(state: &UiState) {
+    let Some(tab) = (*state.app).active_tab() else {
+        return;
+    };
+    let (start, end) = tab.primary().range();
+    super::SendMessageW(
+        state.edit,
+        EM_SETSEL,
+        text_view::to_display(&state.shown.core, start),
+        text_view::to_display(&state.shown.core, end) as LPARAM,
+    );
+    super::SendMessageW(state.edit, EM_SCROLLCARET, 0, 0);
 }
 
 /// Keep unsaved text for the next start. `false` when the user wants to stay.
@@ -314,7 +408,12 @@ unsafe fn confirm(hwnd: HWND, question: &str) -> bool {
     ) == IDYES
 }
 
-unsafe fn ask_save_path(hwnd: HWND, suggested: &std::path::Path) -> Option<PathBuf> {
+unsafe fn ask_path(
+    hwnd: HWND,
+    suggested: &std::path::Path,
+    dialog: unsafe extern "system" fn(*mut OPENFILENAMEW) -> Bool,
+    flags: u32,
+) -> Option<PathBuf> {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     let mut file = vec![0u16; 32 * 1024];
     for (slot, unit) in file[..32 * 1024 - 1]
@@ -331,9 +430,9 @@ unsafe fn ask_save_path(hwnd: HWND, suggested: &std::path::Path) -> Option<PathB
     options.filter = filter.as_ptr();
     options.file = file.as_mut_ptr();
     options.max_file = file.len() as u32;
-    options.flags = OFN_FLAGS;
+    options.flags = flags;
     options.default_extension = extension.as_ptr();
-    if GetSaveFileNameW(&mut options) == 0 {
+    if dialog(&mut options) == 0 {
         return None;
     }
     let end = file.iter().position(|unit| *unit == 0)?;

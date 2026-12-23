@@ -144,7 +144,7 @@ fn vault_commands_search_open_notes_daily_note_and_graph() {
     palette.set_mode(PaletteMode::Commands);
     let item = command(&mut palette, &mut app, CommandId::DailyNote);
     palette.execute(&mut app, &item).unwrap();
-    let daily_path = Path::new("/vault/Daily").join(format!("{}.md", Date::today_utc().iso()));
+    let daily_path = Path::new("/vault/Daily").join(format!("{}.md", Date::today().iso()));
     assert_eq!(
         app.active_tab().unwrap().path.as_deref(),
         Some(daily_path.as_path())

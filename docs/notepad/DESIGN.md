@@ -45,12 +45,12 @@ functional/artistic/whimsical. Colors come from `crates/design-tokens`
 | Area | Decision | Default / limit |
 |---|---|---|
 | Buffer | Piece table over a lazy chunked source; document positions are `char` indices | chunk = 64 KiB bytes; decoded-chunk LRU = 64 chunks (~16 MB worst case) |
-| Large files | Files > threshold open lazily (detection head + first chunk); smaller files scan fully at open | threshold 8 MiB; idle `scan_step` = 4 chunks |
+| Large files | Files > threshold open lazily (detection head + first chunk); smaller files are read whole at open; a lazy file becomes an in-memory one when it is saved | threshold 8 MiB; idle `scan_step` = 4 chunks |
 | Encodings | UTF-8 ±BOM, UTF-16 LE/BE ±BOM (NUL-heuristic when BOM-less), Windows-1252 fallback (clean-room WHATWG-style table) | detection reads ≤ 64 KiB; strict decode (errors, never U+FFFD); save fails explicitly on unmappable chars |
 | Line endings | Buffer keeps original bytes; Enter inserts the tab's dominant ending; mixed files show `mixed` | new/empty buffers: CRLF on Windows, LF elsewhere |
 | Saves | temp file in same dir + `sync_all` + atomic replace (`MoveFileExW` REPLACE|WRITE_THROUGH on Windows, `rename(2)` elsewhere) | — |
 | Autosave | after 8 edits or 5 s idle, whichever first | script autosave for file tabs (≤ 10 000 commands, else full text), full-text autosave for unnamed tabs |
-| Session | `%APPDATA%\LyfeOS\Notepad\session.json` + `autosave/tab-<id>.txt`, all writes atomic | format version 1; script replay only onto byte-identical files (len + mtime), else clean open + warning |
+| Session | `%APPDATA%\LyfeOS\Notepad\session.json` + `autosave/tab-<id>.txt`, all writes atomic | format version 1; script replay only onto byte-identical files (len + mtime), else the unsaved text opens in its own tab beside the file; a damaged session file is set aside and every autosave opens |
 | Undo | tree with captured inverses; composites apply members in order and invert in reverse (provably walks back through the same states) | multi-cursor and replace-all = one step; replace-all stores only a prefix/suffix diff |
 | Find | literal (escaped) and regex via the `regex` crate; char-offset results; zero-width matches skipped | case-insensitive default; replace-all = single undo step |
 | Highlight | `syntax-highlight` by extension; plain text = single span, no lexing | per-visual-line highlighting (documented limitation: multi-line constructs highlight per line) |
@@ -58,7 +58,7 @@ functional/artistic/whimsical. Colors come from `crates/design-tokens`
 | Settings | four tabs through the shared Settings provider/store; the entire candidate is schema-validated before any write; wrap defaults apply to existing and new tabs | Font = Consolas 14 (8–72); wrap = off, 100 columns (20–500); theme = System; syntax = Match theme (match-theme/dark/light/high-contrast) |
 | Settings persistence | shared per-user JSON, including the shared `appearance.theme`; System reads HKCU app-theme/high-contrast state without writing the registry | `%LOCALAPPDATA%\LyfeOS\Settings\config.json`; back up this shared file before owner tests |
 | Recent files | absolute paths, MRU deduplication, bounded atomic JSON through `FsBackend`; relative command-line paths become absolute before recording; history failure warns without blocking opens | 20 entries at `%APPDATA%\LyfeOS\Notepad\recent.json`; Ctrl+R |
-| Command palette | tested modes for Commands, Recent, VaultNotes, VaultSearch and Tasks; executable outcomes stay in the core and the Win32 panel only renders/routes them | Ctrl+Shift+P commands; Ctrl+O quick switch; Ctrl+Shift+T tasks; 16 commands; Up/Down/Enter/Escape |
+| Command palette | tested modes for Commands, Recent, VaultNotes, VaultSearch and Tasks; executable outcomes stay in the core and the Win32 panel only renders/routes them | Ctrl+Shift+P commands; Ctrl+O quick switch; Ctrl+Shift+T tasks; 20 commands; Up/Down/Enter/Escape |
 | Data locations | `%APPDATA%\LyfeOS\Notepad` (XDG data home on Linux) for session/autosave/cache/recent; shared Settings path above; vault default `%USERPROFILE%\Documents\LyfeOS Notes` | user-level only; no HKLM, no registry writes, no default-app registration |
 
 Performance targets from the task: cold start < 150 ms, keystroke < 16 ms,
