@@ -101,6 +101,9 @@ First make a restore point (Start, "Create a restore point"), and copy anything 
 6. Start a Game Pass game and one with anti-cheat. Expect both to work, and an Xbox achievement to still count.
 7. In Settings, **Privacy**, turn **Usage data** on, and look at step 3 again. Expect Automatic and running. Turn it off again. Press No in the permission prompt once: nothing may change.
 8. In Settings, **Apps**, press **Get it** at Solitaire. Expect its page in the Store. Install it, open Settings again and press **Remove**. Do the same with **Widgets**: write down if the Store has no page for it.
-9. After the next big Windows update, open **Privacy**. Write down what Windows turned back on.
+9. With Brave installed, press **Remove** at Microsoft Edge. Expect Windows' list of apps. Press the three dots at Microsoft Edge, then **Uninstall**. Write down if that is grey. Then open the Weather widget, an app with a sign-in window and a link in Mail: all must still work.
+10. Compare **Open when I sign in** with Task Manager > Startup apps. Expect the same apps, each on or off alike. Switch off one that is for everyone (expect a permission prompt), one from the Store and one other, then sign out and in. Expect all three to stay closed.
+11. Turn off **Store apps run in the background**, sign out and in, and look in Task Manager after ten minutes. Write down which Store apps still run, and whether WhatsApp or Phone Link still show messages.
+12. After the next big Windows update, open **Privacy**. Write down what Windows turned back on.
 
 Report back: the step number and the first error line for anything that failed.

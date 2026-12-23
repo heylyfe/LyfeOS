@@ -227,7 +227,10 @@ pub const PLACES: &[Place] = &[
         "Apps",
         IconKind::Packages,
         &[
-            card("Open when I sign in", &[Part(B::Startup)]),
+            card(
+                "Open when I sign in",
+                &[Part(B::Startup), Set("windows.apps.background")],
+            ),
             card("Extras that came with Windows", &[Part(B::Extras)]),
             card(
                 "In Windows Settings",
@@ -470,7 +473,7 @@ const SPOTS: &[(&str, &str, &str)] = &[
     ),
     (
         "Remove extras that came with Windows",
-        "uninstall bloat copilot widgets news teams outlook office clipchamp solitaire",
+        "uninstall bloat edge copilot widgets news teams outlook office clipchamp solitaire",
         "Apps",
     ),
 ];

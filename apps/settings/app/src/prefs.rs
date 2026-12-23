@@ -1,7 +1,7 @@
 //! This user's own choices in Windows that LyfeOS can change. The list is fixed
 //! and reviewed here: nothing outside it can be read or written, nothing needs
 //! administrator rights, and Defender, Windows Update, Secure Boot and the like
-//! are never in it. All but `windows.ads.installs` are also in Windows' own Settings app.
+//! are never in it. All but `windows.ads.installs` and `windows.apps.background` are also in Windows' own Settings app.
 
 use settings::{
     BackendError, BackendKind, PerUserConfigBackend, SafetyClass, SettingRule, SettingSchema,
@@ -552,6 +552,20 @@ pub const PREFS: &[Pref] = &[
         "ads silent candy crush publicité",
         ON,
         user(OFFERS, &["SilentInstalledAppsEnabled"]),
+    ),
+    pref(
+        "windows.apps.background",
+        (
+            "Store apps run in the background",
+            "Off saves memory, but their messages and alarms can be missed",
+        ),
+        "memory ram lighter notifications arrière-plan",
+        // Windows counts whether it is forbidden.
+        Kind::Switch(true, [1, 0]),
+        user(
+            r"Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications",
+            &["GlobalUserDisabled"],
+        ),
     ),
     pref(
         "windows.privacy.typing",

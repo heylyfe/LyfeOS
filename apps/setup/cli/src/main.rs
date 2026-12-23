@@ -841,6 +841,41 @@ impl<H: Host, R: Releases> App<'_, H, R> {
                     "Certaines sont restées. Réessayez dans Settings, Apps.",
                 ),
             ),
+            (
+                "--quiet-apps",
+                say(
+                    "Store apps can keep running in the background. Stopping that saves memory, but their messages and alarms can be missed.",
+                    "Les applications du Store peuvent tourner en arrière-plan. Les arrêter économise de la mémoire, mais leurs messages et alarmes peuvent être manqués.",
+                ),
+                say(
+                    "Stop Store apps from running in the background?",
+                    "Empêcher les applications du Store de tourner en arrière-plan ?",
+                ),
+                say(
+                    "Stopped. To change it: Settings, Apps.",
+                    "C'est fait. Pour changer : Settings, Apps.",
+                ),
+                say(
+                    "Windows kept it as it was. Try again in Settings, Apps.",
+                    "Windows n'a rien changé. Réessayez dans Settings, Apps.",
+                ),
+            ),
+            (
+                "--no-edge",
+                say(
+                    "Only Windows itself can remove Edge. LyfeOS can open the right list for you.",
+                    "Seul Windows peut supprimer Edge. LyfeOS peut ouvrir la bonne liste.",
+                ),
+                say("Remove Edge?", "Supprimer Edge ?"),
+                say(
+                    "In the list, find Microsoft Edge, press its three dots, then Uninstall.",
+                    "Dans la liste, cherchez Microsoft Edge, ses trois points, puis Désinstaller.",
+                ),
+                say(
+                    "Not yet: install another browser first, such as Brave. Then go to Settings, Apps.",
+                    "Pas encore : installez d'abord un autre navigateur, comme Brave. Puis Settings, Apps.",
+                ),
+            ),
         ] {
             self.ui.say(about);
             if self.ui.confirm(question, true) {
