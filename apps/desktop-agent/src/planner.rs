@@ -494,6 +494,10 @@ impl Planner for LlamaServerPlanner {
         self.ask(task, context, Some((cancel, on_chunk)))
     }
 
+    fn may_start_early(&self, _task: &str) -> bool {
+        !self.unload_after
+    }
+
     fn finished(&mut self) {
         self.talk.clear();
         if self.unload_after {

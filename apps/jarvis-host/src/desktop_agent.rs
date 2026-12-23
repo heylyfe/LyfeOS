@@ -109,6 +109,11 @@ pub trait DesktopAgentPort: Send + Sync {
         Ok(false)
     }
 
+    /// Plans a task that is probably about to come. Nothing runs yet.
+    fn prepare(&self, _task: &str) -> Result<()> {
+        Ok(())
+    }
+
     /// Changes the task that waits or just ended, or goes on when `said` is
     /// empty. None when there is nothing to change.
     fn change(&self, _said: &str) -> Result<Option<DesktopTask>> {
@@ -143,6 +148,10 @@ impl DesktopAgentPort for ControlClient {
 
     fn hold(&self) -> Result<bool> {
         self.hold().map(|held| !held.is_null()).map_err(agent_error)
+    }
+
+    fn prepare(&self, task: &str) -> Result<()> {
+        self.prepare(task).map(|_| ()).map_err(agent_error)
     }
 
     fn change(&self, said: &str) -> Result<Option<DesktopTask>> {

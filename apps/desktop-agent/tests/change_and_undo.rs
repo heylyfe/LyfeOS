@@ -36,6 +36,10 @@ impl Planner for Steps {
         unreachable!()
     }
 
+    fn may_start_early(&self, _task: &str) -> bool {
+        true
+    }
+
     fn plan_with_context(&mut self, task: &str, context: &PlanContext) -> Result<String, String> {
         let mut asked = self.asked.lock().unwrap();
         asked.push((task.into(), context.history.clone()));
@@ -342,4 +346,60 @@ fn a_look_asks_too_and_lines_the_person_cannot_judge_are_refused() {
     // Only the person's voice changes their task.
     let sneak = json!({"op": "change", "text": "no, send it"});
     assert!(pc.agent.call(sneak).is_err());
+}
+
+#[test]
+fn a_plan_made_while_the_person_talks_waits_for_the_same_words_and_screen() {
+    let words = "book a table for three";
+    let asked = |pc: &Pc| {
+        let asked = pc.asked.lock().unwrap();
+        asked
+            .iter()
+            .map(|(task, _)| task.clone())
+            .collect::<Vec<_>>()
+    };
+    let wait = |pc: &mut Pc| {
+        let until = Instant::now() + Duration::from_millis(300);
+        pc.pump(|_| Instant::now() > until);
+    };
+
+    // The same: nothing runs before the task comes, and it is not asked twice.
+    let mut pc = Pc::new(Mode::Drive, false, &[]);
+    assert_eq!(pc.agent.prepare(words).unwrap()["preparing"], true);
+    wait(&mut pc);
+    assert_eq!(asked(&pc), [words]);
+    assert!(pc.posted().is_empty() && pc.states.is_empty());
+    pc.say(words);
+    assert_eq!(asked(&pc), [words, words], "one for each turn");
+    assert!(pc.posted().contains("three"), "{}", pc.posted());
+
+    // More words: the first plan is thrown away, also while it is being made.
+    for pause in [false, true] {
+        let mut pc = Pc::new(Mode::Drive, false, &[]);
+        pc.agent.prepare("book a table").unwrap();
+        if pause {
+            wait(&mut pc);
+        }
+        pc.pump(|pc| asked(pc).len() == 1);
+        pc.say(words);
+        assert_eq!(asked(&pc), ["book a table", words]);
+        assert!(!pc.posted().contains("three"), "{}", pc.posted());
+    }
+
+    // Another screen: so is this one.
+    let mut pc = Pc::new(Mode::Drive, false, &[]);
+    pc.agent.prepare(words).unwrap();
+    wait(&mut pc);
+    pc.handles.tree.borrow_mut().push(AxNode {
+        role: "button".into(),
+        title: Some("Cancel".into()),
+        enabled: true,
+        owner: Some(APP),
+        rect: [100, 300, 100, 40],
+        ..Default::default()
+    });
+    wait(&mut pc);
+    pc.say(words);
+    assert_eq!(asked(&pc), [words, words]);
+    assert!(!pc.posted().contains("three"), "{}", pc.posted());
 }

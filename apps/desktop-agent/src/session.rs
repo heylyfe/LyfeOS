@@ -46,6 +46,8 @@ const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 const MAX_TEXT_BYTES: usize = 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const PLANNER_RECLAIM_TIMEOUT: Duration = Duration::from_millis(100);
+/// How long a plan waits for the person to let go of the talk key.
+const EARLY: Duration = Duration::from_secs(10);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(500);
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -64,6 +66,8 @@ struct Hub {
 
 enum Ask {
     Run,
+    /// Plan this now; the person may still be talking.
+    Prepare,
     Stop,
     /// The person pressed Continue after taking the mouse.
     GoOn,
@@ -169,6 +173,12 @@ impl SessionHandle {
                 reply: channel().0,
             });
         }
+    }
+
+    /// Makes the plan for a task that is probably about to come. It only runs
+    /// if `run_task` then gets the same words on the same screen.
+    pub fn prepare(&self, text: &str) -> Result<Value, String> {
+        self.ask(text, crate::Mode::Drive, Ask::Prepare)
     }
 
     /// Waits with the task while the person talks. Null when nothing waits.
@@ -377,6 +387,7 @@ pub struct Session<T: Transport> {
     planner_job: Option<JoinHandle<()>>,
     planner_cancel: Option<PlannerCancellation>,
     planner_stream: Option<PlannerStream>,
+    early: Option<Early>,
     settings: EchoSettings,
     /// How to listen for the person's mouse during a Drive task.
     start_watch: StartWatch,
@@ -397,6 +408,23 @@ pub struct Session<T: Transport> {
     /// The last requests, newest last, to change or undo them.
     past: Vec<Past>,
     control: Option<ControlChannel>,
+}
+
+/// A plan that is being made. Its answers wait in the channel.
+struct Planning {
+    rx: Receiver<PlannerEvent>,
+    job: JoinHandle<()>,
+    cancel: PlannerCancellation,
+    stream: PlannerStream,
+}
+
+/// A plan for words that were heard before the person let go of the key.
+struct Early {
+    id: u64,
+    text: String,
+    context: PlanContext,
+    planning: Planning,
+    at: Instant,
 }
 
 /// A request that ended.
@@ -764,6 +792,7 @@ impl<T: Transport> Session<T> {
             planner_job: None,
             planner_cancel: None,
             planner_stream: None,
+            early: None,
             settings,
             start_watch: Box::new(Watch::start),
             owner_token,
@@ -801,6 +830,9 @@ impl<T: Transport> Session<T> {
             self.poll_mouse()?;
             self.poll_planner()?;
             self.poll_pause()?;
+            if self.early.as_ref().is_some_and(|e| e.at.elapsed() > EARLY) {
+                let _ = self.drop_early();
+            }
             match self.transport.recv(POLL_INTERVAL) {
                 Ok(Some(Incoming::Text(text))) => {
                     if text.len() > MAX_TEXT_BYTES {
@@ -997,22 +1029,34 @@ impl<T: Transport> Session<T> {
         if self.task.is_some() {
             return Err("Echo is already running a task".into());
         }
-        if self.planner.is_none() {
-            self.reclaim_planner()?;
-        }
-        if self.planner.is_none() {
-            return Err("Echo is already running a task".into());
+        let plain = extra.agent.is_none() && extra.fixed.is_none() && extra.history.is_empty();
+        let screen = self.make_context(1, &[]);
+        let early = self
+            .early
+            .as_ref()
+            .filter(|early| plain && early.text == text && same_screen(&early.context, &screen));
+        let early = early.map(|early| early.id);
+        if early.is_none() {
+            self.drop_early()?;
+            if self.planner.is_none() {
+                self.reclaim_planner()?;
+            }
+            if self.planner.is_none() {
+                return Err("Echo is already running a task".into());
+            }
         }
         let fixed = match extra.fixed {
             None if crate::undo::is_request(text) => self.undo_lines(),
             fixed => fixed,
         };
         let watch = self.watch_mouse()?;
-        self.task_id += 1;
+        if early.is_none() {
+            self.task_id += 1;
+        }
         // Another program's words are not the person's.
         let own = if extra.agent.is_some() { "" } else { text };
         self.gate = LineGate::for_task(own, self.gate.app_focus.take());
-        let id = self.task_id;
+        let id = early.unwrap_or(self.task_id);
         let title = text
             .lines()
             .next()
@@ -1119,6 +1163,54 @@ impl<T: Transport> Session<T> {
     }
 
     /// Stops for as long as the person talks.
+    /// Starts planning before the task exists. Null when that is not possible.
+    fn prepare(&mut self, text: &str) -> Result<Value, String> {
+        let text = text.trim();
+        if self.task.is_some() || text.is_empty() || crate::undo::is_request(text) {
+            return Ok(Value::Null);
+        }
+        self.drop_early()?;
+        // A picture model cannot be stopped halfway, so a guess could delay the real task.
+        if self.vision.is_some()
+            || !self
+                .planner
+                .as_ref()
+                .is_some_and(|p| p.may_start_early(text))
+        {
+            return Ok(Value::Null);
+        }
+        let context = self.make_context(1, &[]);
+        self.task_id += 1;
+        let id = self.task_id;
+        if let Some(planning) = self.launch(id, text.into(), None, context.clone())? {
+            self.early = Some(Early {
+                id,
+                text: text.into(),
+                context,
+                planning,
+                at: Instant::now(),
+            });
+        }
+        Ok(json!({ "preparing": self.early.is_some() }))
+    }
+
+    /// The person said something else, or nothing more.
+    fn drop_early(&mut self) -> Result<(), String> {
+        let Some(early) = self.early.take() else {
+            return Ok(());
+        };
+        early.planning.cancel.cancel();
+        self.follow(early.planning);
+        self.reclaim_planner()
+    }
+
+    fn follow(&mut self, planning: Planning) {
+        self.planner_rx = Some(planning.rx);
+        self.planner_job = Some(planning.job);
+        self.planner_cancel = Some(planning.cancel);
+        self.planner_stream = Some(planning.stream);
+    }
+
     fn hold(&mut self) -> Result<Value, String> {
         self.pause(TALKING)?;
         if let Some(pause) = self.task.as_mut().and_then(|task| task.paused.as_mut()) {
@@ -1217,6 +1309,7 @@ impl<T: Transport> Session<T> {
             match command.ask {
                 Ask::Hold => self.hold(),
                 Ask::Change => self.change(&command.text),
+                Ask::Prepare => self.prepare(&command.text),
                 _ => self.begin_task(&command.text),
             }
         } else if command.mode == crate::Mode::Drive && !self.settings.voice_drive {
@@ -1391,21 +1484,47 @@ impl<T: Transport> Session<T> {
                 fixed,
             )
         };
-        let context = self.make_context(turn, &history);
-        let stream = PlannerStream::new(id, &context)?;
-        let Some(mut planner) = self.planner.take() else {
-            self.send_error("busy", "the previous planner is still stopping")?;
-            return Ok(());
+        let mut frame = self.frame.as_ref().map(|frame| frame.seq);
+        let planning = match self.early.take() {
+            // `begin_task_with` keeps it only for this task.
+            Some(early) => {
+                frame = early.context.frame_seq;
+                early.planning
+            }
+            None => {
+                let context = self.make_context(turn, &history);
+                let Some(planning) = self.launch(id, text, fixed, context)? else {
+                    self.send_error("busy", "the previous planner is still stopping")?;
+                    return Ok(());
+                };
+                planning
+            }
         };
-        let mut vision = self.vision.take();
-        let mut uia_cache = std::mem::take(&mut self.uia_cache);
-        let cancel = PlannerCancellation::new();
         if let Some(task) = self.task.as_mut() {
-            task.planning_frame = self.frame.as_ref().map(|frame| frame.seq);
+            task.planning_frame = frame;
             task.waiting_frame = false;
             task.changed = false;
             task.saw_command = false;
         }
+        self.follow(planning);
+        Ok(())
+    }
+
+    /// None while the planner is still away.
+    fn launch(
+        &mut self,
+        id: u64,
+        text: String,
+        fixed: Option<String>,
+        context: PlanContext,
+    ) -> Result<Option<Planning>, String> {
+        let stream = PlannerStream::new(id, &context)?;
+        let Some(mut planner) = self.planner.take() else {
+            return Ok(None);
+        };
+        let mut vision = self.vision.take();
+        let mut uia_cache = std::mem::take(&mut self.uia_cache);
+        let cancel = PlannerCancellation::new();
         let (tx, rx) = channel();
         let worker_cancel = cancel.clone();
         let job = std::thread::Builder::new()
@@ -1431,11 +1550,12 @@ impl<T: Transport> Session<T> {
                 }));
             })
             .map_err(|error| format!("could not start planner worker: {error}"))?;
-        self.planner_rx = Some(rx);
-        self.planner_job = Some(job);
-        self.planner_cancel = Some(cancel);
-        self.planner_stream = Some(stream);
-        Ok(())
+        Ok(Some(Planning {
+            rx,
+            job,
+            cancel,
+            stream,
+        }))
     }
 
     fn poll_planner(&mut self) -> Result<(), String> {
@@ -2310,6 +2430,21 @@ fn parse_event(text: &str) -> Result<ClientIncoming, String> {
 /// The client says `handle:process:start:place`; a moved window is the same.
 fn window_id(stamp: &str) -> Vec<&str> {
     stamp.split(':').take(2).collect()
+}
+
+/// True if a plan made for the one screen still fits the other.
+fn same_screen(before: &PlanContext, now: &PlanContext) -> bool {
+    let window = |context: &PlanContext| {
+        let stamp = context.frame_window.as_deref().unwrap_or_default();
+        window_id(stamp).join(":")
+    };
+    let place = |c: &PlanContext| (c.frame_width, c.frame_height, c.frame_display);
+    place(before) == place(now)
+        && window(before) == window(now)
+        && match (&before.elements, &now.elements) {
+            (Some(before), Some(now)) => before.elements == now.elements,
+            _ => before.frame_seq == now.frame_seq,
+        }
 }
 
 /// A blinking caret is no change, and an unknown one counts as one.

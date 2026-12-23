@@ -114,6 +114,8 @@ struct OpenSegment {
     speech_samples: usize,
     silence_samples: usize,
     last_speech_end: usize,
+    /// Where the speech ended in the last draft.
+    drafted: usize,
 }
 
 #[derive(Debug)]
@@ -178,6 +180,24 @@ impl VadSegmenter {
         events
     }
 
+    /// What was said so far, once for each pause. If nothing more is said, the
+    /// finished segment holds exactly these samples.
+    pub fn draft(&mut self) -> Option<AudioSegment> {
+        let padding = self.config.samples(self.config.end_padding_ms);
+        let min_speech = self.config.samples(self.config.min_speech_ms);
+        let open = self.open.as_mut()?;
+        if open.silence_samples == 0
+            || open.silence_samples < padding
+            || open.speech_samples < min_speech
+            || open.drafted == open.last_speech_end
+        {
+            return None;
+        }
+        open.drafted = open.last_speech_end;
+        let open = open.clone();
+        Some(self.finish_segment(open, SegmentEndReason::Silence))
+    }
+
     pub fn reset(&mut self) {
         self.pending.clear();
         self.history.drain();
@@ -237,6 +257,7 @@ impl VadSegmenter {
                 speech_samples: frame.len(),
                 silence_samples: 0,
                 last_speech_end,
+                drafted: 0,
             });
             events.push(VadEvent::SpeechStarted {
                 segment_id: id,
