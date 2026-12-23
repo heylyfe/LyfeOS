@@ -111,7 +111,7 @@ fn wait_for(root: &Path) -> Running {
 #[test]
 fn an_app_is_found_by_its_folder_and_closed() {
     let folder = tempfile::tempdir().unwrap();
-    let (notes, notes_two) = (folder.path().join("notes"), folder.path().join("notes-two"));
+    let (notes, notes_two) = (folder.path().join("mail"), folder.path().join("mail-two"));
     let mut two = start(&notes_two, "a", "visible");
     wait_for(&notes_two);
     // A longer name is another app.
@@ -152,7 +152,7 @@ fn a_program_without_a_window_of_ours_is_not_an_open_app() {
 #[test]
 fn an_open_app_closes_and_opens_again() {
     let folder = tempfile::tempdir().unwrap();
-    let root = folder.path().join("notes");
+    let root = folder.path().join("mail");
     assert_eq!(setup::change_over(&root), ChangeOver::NotOpen);
     let mut old = start(&root, "a", "visible");
     wait_for(&root);
@@ -167,6 +167,20 @@ fn an_open_app_closes_and_opens_again() {
     wait_for(&root);
     assert_eq!(setup::change_over(&root), ChangeOver::Closed);
     assert!(old.0.try_wait().unwrap().is_some());
+}
+
+#[test]
+fn an_app_that_would_lose_something_is_left_open() {
+    let folder = tempfile::tempdir().unwrap();
+    // Search hides instead of closing, and its hidden window has another name.
+    for (id, kind) in [("notes", "visible"), ("search", "foreign")] {
+        let root = folder.path().join(id);
+        let mut app = start(&root, "a", kind);
+        assert!(wait_for(&root).stays(), "{id}");
+        assert_eq!(setup::change_over(&root), ChangeOver::StillOpen, "{id}");
+        std::thread::sleep(SOON);
+        assert!(app.0.try_wait().unwrap().is_none(), "{id}");
+    }
 }
 
 #[test]

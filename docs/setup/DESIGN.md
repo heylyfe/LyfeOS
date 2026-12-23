@@ -227,12 +227,14 @@ After the install succeeds the answers go to `%LOCALAPPDATA%\Programs\LyfeOS\set
 The Updates window and `setup update` do the same:
 
 1. No update and no going back while a game runs or Game mode is on. Session says so (`session_core::game_runs()`); without Session nobody knows, so nothing waits. It is asked again before each app, and the rest wait if a game starts.
-2. The Updater switches to the new version first, next to the old one. A crash or power cut at any moment leaves an app that opens: `apps/updater/tests/killed.rs` ends the update at every write and checks that.
+2. The Updater switches to the new version first, next to the old one. A crash at any step leaves an app that opens: `apps/updater/tests/killed.rs` ends the updating program at each step and checks that. A power cut, where the disk can lose what was written, is not tested.
 3. Then, after one question, an open app is asked to close, as its own close button does, and is opened again through `launch.exe` (`apps/setup/src/running.rs`). It is never ended by force. An app with unsaved work keeps it or asks; without an answer in 30 seconds it stays open on the old version, and the summary names it.
 
 An app counts as open when a program from `<id>\releases\` has a window with a close button, or a hidden main window whose class starts with `LyfeOS.` (tray apps).
 
-Limits: an app opens again as from the Start menu, so what it showed comes back only if the app remembers that itself, as Notepad does. Search only hides when it is closed, so it stays on the old version until you sign out. The Updates window and Setup do not close themselves. Not tried on Windows, only in Wine.
+Some apps stay open on the old version, and the summary names them: Archive, Automation, Clipboard, Explorer, Media, Notes, Screenshot, Search, Storage and Updates (`STAY` in `running.rs` says why for each). Closing them from outside would lose something without a question, or only hide them. A new app that stops work when it closes belongs on that list until it asks first.
+
+Limits: an app opens again as from the Start menu, so what it showed comes back only if the app remembers that itself, as Notepad does. If you answer an app's question after those 30 seconds, it closes and you open it yourself. Not tried on Windows, only in Wine.
 
 ## Known limits and next steps
 

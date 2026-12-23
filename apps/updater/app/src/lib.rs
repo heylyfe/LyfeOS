@@ -99,20 +99,19 @@ pub fn summary(done: &Done) -> String {
     }
     if !done.open.is_empty() {
         said.push(format!(
-            "Close {} to change to the new version.",
+            "Exit these, or sign out, to get the new version: {}.",
             names(&done.open)
         ));
     }
     said.join(" ")
 }
 
-/// `Mail`, `Mail and Notes`, or `Mail, Notes and 3 more`.
+/// `Mail`, `Mail and Notes`, or `Mail, Notes and Clock`.
 pub fn names(names: &[String]) -> String {
     match names {
         [] => String::new(),
         [one] => one.clone(),
-        [one, two] => format!("{one} and {two}"),
-        [one, two, more @ ..] => format!("{one}, {two} and {} more", more.len()),
+        [some @ .., last] => format!("{} and {last}", some.join(", ")),
     }
 }
 
@@ -162,12 +161,12 @@ mod tests {
         };
         assert_eq!(summary(&done), "Updated 3.");
         done.open = named(&["Notes"]);
-        let open = "Updated 3. Close Notes to change to the new version.";
+        let open = "Updated 3. Exit these, or sign out, to get the new version: Notes.";
         assert_eq!(summary(&done), open);
         done.open = named(&["Notes", "Mail"]);
-        assert!(summary(&done).contains("Close Notes and Mail to"));
+        assert!(summary(&done).ends_with("version: Notes and Mail."));
         done.open = named(&["Notes", "Mail", "Clock", "Media"]);
-        assert!(summary(&done).contains("Close Notes, Mail and 2 more to"));
+        assert!(summary(&done).ends_with("version: Notes, Mail, Clock and Media."));
         done = Done {
             updated: 1,
             failed: 1,

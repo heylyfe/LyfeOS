@@ -273,19 +273,22 @@ impl<H: Host, R: Releases> App<'_, H, R> {
     fn change_over(&mut self, app: &UpdateRow) {
         use setup::ChangeOver;
         let root = self.setup.paths.app_root(&app.id);
-        if setup::Running::find(&root).is_none() {
+        let Some(running) = setup::Running::find(&root) else {
             return;
-        }
+        };
         let name = &app.name;
         let question = format!("  {name} is open. Close it and open it again?");
-        let change = if self.ui.confirm(&question, true) {
+        let change = if !running.stays() && self.ui.confirm(&question, true) {
             setup::change_over(&root)
         } else {
             ChangeOver::StillOpen
         };
         self.ui.say(match change {
-            ChangeOver::NotOpen | ChangeOver::OpenAgain => format!("  {name} is open again."),
-            ChangeOver::StillOpen => format!("  Close {name} to change to the new version."),
+            ChangeOver::NotOpen => format!("  {name} was closed meanwhile."),
+            ChangeOver::OpenAgain => format!("  {name} is open again."),
+            ChangeOver::StillOpen => {
+                format!("  {name} is still the old version. Exit it, or sign out, to change that.")
+            }
             ChangeOver::Closed => format!("  {name} closed. Please open it yourself."),
         });
     }

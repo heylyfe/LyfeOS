@@ -26,7 +26,23 @@ const PATIENCE: Duration = Duration::from_secs(30);
 pub struct Running {
     windows: Vec<HWND>,
     programs: Vec<(u32, OwnedHandle)>,
+    stays: bool,
 }
+
+/// Apps that an update leaves open, because closing them from outside would
+/// lose something without a question or not end them.
+const STAY: [&str; 10] = [
+    "archive",    // stops extracting
+    "automation", // stops recording or playing
+    "clipboard",  // only hides
+    "explorer",   // stops copying
+    "media",      // stops playing
+    "notes",      // open notes would not come back
+    "screenshot", // drops what is being drawn
+    "search",     // only hides
+    "storage",    // stops scanning
+    "updates",    // does the updating
+];
 
 impl Running {
     /// `None` when the app is not open. This program itself never counts.
@@ -35,11 +51,14 @@ impl Running {
         let mut found = Self {
             windows: Vec::new(),
             programs: Vec::new(),
+            stays: app_root
+                .file_name()
+                .is_some_and(|id| STAY.iter().any(|stay| id == *stay)),
         };
         for window in top_windows() {
             let mut pid = 0;
             unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
-            if pid == std::process::id() || !closes_its_app(window) {
+            if pid == std::process::id() || !(found.stays || closes_its_app(window)) {
                 continue;
             }
             if !found.programs.iter().any(|(known, _)| *known == pid) {
@@ -52,6 +71,11 @@ impl Running {
             found.windows.push(window);
         }
         (!found.programs.is_empty()).then_some(found)
+    }
+
+    /// Whether an update leaves this app open. It changes when the user exits it.
+    pub fn stays(&self) -> bool {
+        self.stays
     }
 
     /// How many programs of this app run.
@@ -99,7 +123,7 @@ pub enum ChangeOver {
 pub fn change_over(app_root: &Path) -> ChangeOver {
     match Running::find(app_root) {
         None => ChangeOver::NotOpen,
-        Some(app) if !app.close(PATIENCE) => ChangeOver::StillOpen,
+        Some(app) if app.stays() || !app.close(PATIENCE) => ChangeOver::StillOpen,
         Some(_) if reopen(app_root).is_err() => ChangeOver::Closed,
         Some(_) => ChangeOver::OpenAgain,
     }

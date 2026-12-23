@@ -94,7 +94,7 @@ fn try_work(
     let _lock = lock()?;
     let paths = paths()?;
     let root = paths.root.clone();
-    let open_again = |name: &str| step(format!("Closing {name} and opening it again"));
+    let open_again = |name: &str| step(format!("Closing {name}. It may ask you something"));
     let setup = Setup::new(SystemHost, UpdaterReleases::built_in()?, paths);
     match job {
         Job::Check => {}
@@ -135,17 +135,19 @@ fn try_work(
         Job::GoBack(id, name) => {
             step(format!("Going back with {name}"));
             out.said = match setup.go_back(&id) {
-                Ok(version) => match change(&root, &id, true, || open_again(&name)) {
-                    ChangeOver::NotOpen | ChangeOver::OpenAgain => {
-                        format!("{name} is back on {version}.")
+                Ok(version) => {
+                    match change(&root, &id, true, || open_again(&name)) {
+                        ChangeOver::NotOpen | ChangeOver::OpenAgain => {
+                            format!("{name} is back on {version}.")
+                        }
+                        ChangeOver::StillOpen => {
+                            format!("{name} is back on {version}. Exit it, or sign out, to change to that.")
+                        }
+                        ChangeOver::Closed => {
+                            format!("{name} is back on {version}. Please open it yourself.")
+                        }
                     }
-                    ChangeOver::StillOpen => {
-                        format!("{name} is back on {version}. Close it to change to that.")
-                    }
-                    ChangeOver::Closed => {
-                        format!("{name} is back on {version}. Please open it yourself.")
-                    }
-                },
+                }
                 Err(error) => format!("{name} did not change: {error}"),
             };
         }
@@ -177,14 +179,15 @@ const SELF: &str = "updates";
 fn change(root: &Path, id: &str, reopen: bool, step: impl FnOnce()) -> ChangeOver {
     let root = root.join(id);
     if id == SELF {
-        ChangeOver::StillOpen
-    } else if Running::find(&root).is_none() {
-        ChangeOver::NotOpen
-    } else if !reopen {
-        ChangeOver::StillOpen
-    } else {
-        step();
-        change_over(&root)
+        return ChangeOver::StillOpen;
+    }
+    match Running::find(&root) {
+        None => ChangeOver::NotOpen,
+        Some(app) if app.stays() || !reopen => ChangeOver::StillOpen,
+        Some(_) => {
+            step();
+            change_over(&root)
+        }
     }
 }
 
@@ -245,13 +248,14 @@ impl Window {
             // Nothing to ask: it only says that updates wait.
             return self.start(view, Job::Update(apps, false));
         }
-        let is_open = |id: &str| {
-            let running = |paths: Paths| Running::find(&paths.app_root(id)).is_some();
-            id != SELF && paths().is_ok_and(running)
+        let closes = |id: &str| {
+            let running = |paths: Paths| Running::find(&paths.app_root(id));
+            let app = paths().ok().and_then(running);
+            id != SELF && app.is_some_and(|app| !app.stays())
         };
         let open: Vec<String> = apps
             .iter()
-            .filter(|(id, _)| is_open(id))
+            .filter(|(id, _)| closes(id))
             .map(|(_, name)| name.clone())
             .collect();
         let question = format!(
@@ -362,7 +366,7 @@ impl Window {
             return;
         };
         let question = format!(
-            "Go back to {} {previous}?\n\nIf it is open, it closes and opens again. Your data and settings stay. You can update again any time.",
+            "Go back to {} {previous}?\n\nIf it is open, it may close and open again. Your data and settings stay. You can update again any time.",
             row.name
         );
         let job = Job::GoBack(row.id.clone(), row.name.clone());
