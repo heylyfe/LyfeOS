@@ -3,7 +3,7 @@
 
 use super::paint::{rect, Font, Ink};
 use super::{wheel_to_page, Fonts, Pictures, View};
-use crate::system::{self, Startup};
+use crate::system;
 use design_tokens::pets::{self, Pet};
 use design_tokens::ui::win32::canvas::{self, Canvas, Look};
 use design_tokens::ui::win32::{self, wide};
@@ -13,10 +13,14 @@ use settings::{
     SettingRule, SettingSchema, SettingValue, ECHO_CLIS, ECHO_ENGINES, ECHO_FAVORITES,
     JARVIS_PILL_COMPANION,
 };
+use settings_app::extras::EXTRAS;
 use settings_app::models::{engine_name, has_address, picked, Kind, Lists, Pick, Slot};
+use settings_app::prefs::PREFS;
+use settings_app::startup::{From, Startup};
+use settings_app::tracking::{is_tracking, SENDERS};
 use settings_app::{
-    choice_name, describe, place_of, search, show, Block, Card, Found, Row, Store, Unit, PAGES,
-    PLACES,
+    choice_name, describe, place_of, search, show, spots, Block, Card, Found, Row, Store, Unit,
+    PAGES, PLACES,
 };
 use std::sync::Arc;
 use windows_sys::Win32::Foundation::{HWND, RECT};
@@ -54,9 +58,18 @@ pub enum Act {
     Lock,
     PutBack,
     Tile(usize),
-    Startup(String),
+    Startup(Startup),
     Pet(String),
-    NoAds,
+    NoTracking,
+    /// One of `tracking::SENDERS`.
+    Sender(usize),
+    RemoveEdge,
+    GetEdge,
+    /// One of `extras::EXTRAS`: remove it, or its page in the Store.
+    Remove(usize),
+    /// All that are not optional.
+    RemoveAll,
+    GetBack(usize),
 }
 
 pub enum Face {
@@ -302,7 +315,9 @@ impl Builder<'_> {
                 Row::Block(Block::Tiles) => self.tiles(),
                 Row::Block(Block::Startup) => self.startup(),
                 Row::Block(Block::Pets) => self.pets(),
-                Row::Block(Block::NoAds) => self.no_ads(),
+                Row::Block(Block::NoTracking) => self.no_tracking(),
+                Row::Block(Block::Senders) => self.senders(),
+                Row::Block(Block::Extras) => self.extras(),
                 Row::Block(Block::Hello | Block::Previews) => {}
             }
         }
@@ -928,9 +943,15 @@ impl Builder<'_> {
             let hint = "Apps that ask to open by themselves show up here";
             self.row("Nothing opens by itself", hint, false, vec![]);
         }
-        for (index, Startup { name, on }) in apps.into_iter().enumerate() {
-            let end = self.switch(Act::Startup(name.clone()), on);
-            self.row(&name, "", index > 0, vec![end]);
+        for (index, app) in apps.into_iter().enumerate() {
+            let hint = match app.from {
+                From::Mine | From::MyFolder => "",
+                From::Store => "From the Store",
+                _ => "For everyone on this PC. Windows asks for permission",
+            };
+            let (name, on) = (app.name.clone(), app.on);
+            let end = self.switch(Act::Startup(app), on);
+            self.row(&name, hint, index > 0, vec![end]);
         }
     }
 
@@ -968,27 +989,70 @@ impl Builder<'_> {
         self.field(Act::Adopt, words, true, "");
     }
 
-    fn no_ads(&mut self) {
-        let any = settings_app::prefs::PREFS.iter().any(|pref| {
-            let on = pref
-                .key
-                .starts_with("windows.ads.")
-                .then(|| self.store.get(pref.key));
-            matches!(on, Some(Ok(SettingValue::Bool(true))))
+    fn no_tracking(&mut self) {
+        let any = PREFS.iter().any(|pref| {
+            is_tracking(pref.key)
+                && matches!(self.store.get(pref.key), Ok(SettingValue::Bool(true)))
         });
-        if any {
-            let off = self.button(Act::NoAds, "Turn all off", Look::Primary);
-            let hint = "Tips, offers and suggestions that Windows shows by itself";
-            self.row("Too many adverts?", hint, false, vec![off]);
+        if any || !system::senders_on().is_empty() {
+            let off = self.button(Act::NoTracking, "Turn all off", Look::Primary);
+            let hint = "And all adverts. Windows asks for permission once";
+            self.row("Stop Windows from following me", hint, false, vec![off]);
         } else {
-            self.row("All adverts are off", "", false, vec![]);
+            let hint = "Windows can turn some back on when it updates";
+            self.row("Tracking and adverts are off", hint, false, vec![]);
+        }
+    }
+
+    fn senders(&mut self) {
+        let on = system::senders_on();
+        for (index, sender) in SENDERS.iter().enumerate() {
+            let is_on = on.iter().any(|known| known.id == sender.id);
+            let end = self.switch(Act::Sender(index), is_on);
+            self.row(sender.name, sender.hint, index > 0, vec![end]);
+        }
+    }
+
+    /// Those on this PC first.
+    fn extras(&mut self) {
+        let mut all: Vec<_> = EXTRAS
+            .iter()
+            .enumerate()
+            .map(|(index, extra)| (index, extra, system::has_app(extra.family)))
+            .collect();
+        all.sort_by_key(|(_, _, here)| !here);
+        let going = all.iter().filter(|(_, e, here)| *here && !e.optional);
+        let going = going.count();
+        if going > 1 {
+            let remove = self.button(Act::RemoveAll, "Remove all", Look::Primary);
+            let name = format!("{going} extras you may never need");
+            let hint = "Outlook and Weather stay unless you remove them below";
+            self.row(&name, hint, false, vec![remove]);
+        }
+        let (edge, _) = system::browsers();
+        let (end, hint) = if edge {
+            let hint = "Opens Windows' list of apps, where you can uninstall it";
+            (self.words(Act::RemoveEdge, "Remove"), hint)
+        } else {
+            (self.words(Act::GetEdge, "Get it"), "Not on this PC")
+        };
+        self.row("Microsoft Edge", hint, going > 1, vec![end]);
+        for (index, extra, here) in all {
+            let (end, hint) = if here {
+                (self.words(Act::Remove(index), "Remove"), extra.hint)
+            } else {
+                let back = self.words(Act::GetBack(index), "Get it");
+                (back, "Not on this PC")
+            };
+            self.row(extra.name, hint, true, vec![end]);
         }
     }
 
     fn found(&mut self, query: &str) {
         let schemas = self.schemas;
         let found = search(query, schemas);
-        if found.is_empty() {
+        let spots = spots(query);
+        if found.is_empty() && spots.is_empty() {
             let area = rect(0, self.px(40), self.width, self.px(280));
             let hint = "Try another word, such as sound or clipboard.";
             self.page
@@ -998,6 +1062,14 @@ impl Builder<'_> {
             return;
         }
         self.title(&format!("Results for “{}”", query.trim()));
+        if !spots.is_empty() {
+            let begin = self.open_card("In this app");
+            for (index, (name, place)) in spots.into_iter().enumerate() {
+                let show = self.words(Act::Go(View::Place(place)), "Show");
+                self.row(name, PLACES[place].name, index > 0, vec![show]);
+            }
+            self.close_card(begin);
+        }
         let mut settings = found.iter().filter_map(|found| match found {
             Found::Setting(schema) => Some(schema.key()),
             Found::Page(_) => None,

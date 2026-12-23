@@ -1,1 +1,3 @@
 /apps/preview/design-tokens.json text eol=lf
+# Built into the apps line by line, also when Windows checks them out.
+/crates/design-tokens/art/*.txt text eol=lf

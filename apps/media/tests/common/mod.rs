@@ -20,6 +20,10 @@ impl TestFolder {
         let id = NEXT_FOLDER.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!("lyfeos-media-{}-{id}", std::process::id()));
         std::fs::create_dir_all(&path).expect("create test folder");
+        // As Media shows it: Windows may name the temporary folder `RUNNER~1`.
+        let path = std::fs::canonicalize(path).expect("find test folder");
+        let shown = path.to_string_lossy();
+        let path = shown.strip_prefix(r"\\?\").unwrap_or(&shown).into();
         Self { path }
     }
 

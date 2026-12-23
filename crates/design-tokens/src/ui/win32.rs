@@ -1561,6 +1561,13 @@ pub fn show_error(hwnd: foundation::HWND, message: &str) {
     }
 }
 
+/// A question that only Yes answers with yes.
+pub fn ask_yes(hwnd: foundation::HWND, question: &str) -> bool {
+    let (question, title) = (wide(question), wide("LyfeOS"));
+    let how = ui::MB_YESNO | ui::MB_ICONQUESTION | ui::MB_DEFBUTTON2;
+    unsafe { ui::MessageBoxW(hwnd, question.as_ptr(), title.as_ptr(), how) == ui::IDYES }
+}
+
 fn instance() -> foundation::HINSTANCE {
     unsafe { loader::GetModuleHandleW(null()) }
 }

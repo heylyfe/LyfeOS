@@ -481,6 +481,7 @@ dependencies = [
  "settings",
  "tempfile",
  "ureq",
+ "windows",
  "windows-sys 0.61.2",
 ]
 

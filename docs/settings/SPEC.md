@@ -21,7 +21,8 @@ Linux tests use both a fake backend and the real file backend with temporary per
 ## Non-goals
 
 - No Defender, Secure Boot, TPM, or Windows Update configuration.
-- No free registry access, machine-wide keys, kernel components, injection, debloat, or security bypasses. The one exception to "no registry" is the fixed list in [Windows preferences](#windows-preferences).
+- No free registry access, kernel components, injection, or security bypasses. The exceptions to "no registry" are two fixed lists: [Windows preferences](#windows-preferences) and [Tracking](#tracking).
+- No debloat beyond the fixed list in [Extras of Windows](#extras-of-windows).
 - No automatic elevation or silent privileged changes.
 - No credential or secret storage.
 - No Control Centre implementation in this change.
@@ -114,16 +115,46 @@ A backend error or read-back failure is surfaced as an error. Backend implementa
 
 ### Windows preferences
 
-`apps/settings/app/src/prefs.rs` holds one fixed list of 50 settings of the signed-in user, the same ones that Windows' own Settings changes. The rules for that list:
+`apps/settings/app/src/prefs.rs` holds one fixed list of 55 settings of the signed-in user, the same ones that Windows' own Settings changes. The rules for that list:
 
 - Only `HKEY_CURRENT_USER`, or a documented call such as `SystemParametersInfoW`. Never a machine-wide key, a policy key, a service or a driver.
 - Each has a schema with every value it may take, is read back after a change, and can be undone. A change that Windows does not keep is reported as such.
 - Nothing about Defender, updates, Secure Boot, TPM, drivers or the Store.
-- Nothing is changed until the person changes it. Settings has no defaults to "apply".
+- Nothing is changed until the person changes it, or says yes to Setup's question after the first install.
 
 Where Microsoft documents the names, they were checked against its [Windows 11 settings reference](https://learn.microsoft.com/en-us/windows/apps/develop/settings/settings-windows-11) and [common settings reference](https://learn.microsoft.com/en-us/windows/apps/develop/settings/settings-common), read 2026-12-23. The rest, such as the switches for adverts, are the values that Windows 11's Settings writes. Microsoft does not promise to keep those, so a Windows update can make one stop working. It then says "Windows does not say how this is set" or does nothing; it cannot break the sign-in.
 
 `appearance.dark_when` (`off`, `sunset` or `hours`), `appearance.dark_from` and `appearance.dark_until` are LyfeOS's own. Session looks at them once a minute, except during a game, and changes Windows' light or dark mode only when the evening begins or ends.
+
+### Tracking
+
+`apps/settings/app/src/tracking.rs` holds the four things that only an administrator can stop, for the whole PC: usage data, web results in the Start menu, activity history, and sharing updates with other PCs. Marie asked for these to be off by default on 2026-12-23.
+
+- Only documented policies under `Software\Policies\Microsoft\Windows`, and one service, `DiagTrack` (Connected User Experiences and Telemetry). Home and Pro read `AllowTelemetry` 0 as 1, so the service is what stops the rest. Microsoft lists it as [OK to disable](https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services) for Windows IoT Enterprise, a guide for fixed-purpose devices.
+- Settings starts a second copy of itself through the Windows permission prompt. That copy takes the four known names only, makes the change and ends. Nothing stays behind with rights.
+- On again means the policy values are deleted and the service starts with Windows, as in a new Windows.
+- Afterwards the values are read back, and the service manager is asked. What Windows kept is reported.
+- Left alone: crash reports (`WerSvc`), Defender, Windows Update, the hosts file, Secure Boot and TPM.
+- Known side effect: [Smart App Control](https://support.microsoft.com/windows/smart-app-control-faq-285ea03d-fa88-4d56-882e-6698afdb7003) may be off while optional diagnostic data is off.
+
+### Extras of Windows
+
+`apps/settings/app/src/extras.rs` holds the apps that can go. Setup offers them all but Outlook and Weather after the first install, and Enter means yes. Settings, Apps removes or gets back each one.
+
+- For this user only, with Windows' own `PackageManager`, as its Settings app does. The person is told first that what an app saved on the PC goes with it.
+- **Get it** opens the app's page in the Store.
+- Never on the list: Store, App Installer, Xbox and Gaming Services, WebView2, OneDrive, Sticky Notes.
+- **Edge** (Marie asked on 2026-12-23): LyfeOS opens Windows' list of installed apps, where the person presses Uninstall. Microsoft offers that button [in the European Economic Area](https://blogs.windows.com/windows-insider/2025/06/02/updates-to-windows-for-the-digital-markets-act/). Its uninstaller [refuses every other caller](https://learn.microsoft.com/en-us/answers/questions/2136213/edge-uninstallation-fails-through-command-line-but). WinUtil, Win11Debloat and ReviOS get past that with a fake file or a disguised program; LyfeOS does not. It refuses while Edge is the only browser. WebView2, which other apps need, stays.
+
+### What opens at sign-in
+
+`apps/settings/app/src/startup.rs` names the six places: this user's and everyone's `Run` keys (also the 32-bit one), both Startup folders, and Store apps. Switching one off writes what Task Manager writes (`StartupApproved`, or `State` of a Store app's task) and nothing is removed. Microsoft does not document those values, so each is read back.
+
+- Those for everyone need the Windows permission prompt. The second copy of Settings takes one place and one name, and only if that name is in the list there.
+- Scheduled tasks and services that start with Windows are not shown.
+- `windows.apps.background` (Store apps in the background) is one switch for all of them. Windows 11 has no such switch in its own Settings, only one for each app, so it needs a check on a real PC.
+
+Ideas compared, no code copied (read 2026-12-23): [Atlas](https://github.com/Atlas-OS/Atlas) (b0b090c, GPL-3.0), [ReviOS playbook](https://github.com/meetrevision/playbook) (c9cdbd1, CC BY-SA 4.0), [WinUtil](https://github.com/ChrisTitusTech/winutil) (aae4578, MIT), [Win11Debloat](https://github.com/Raphire/Win11Debloat) (c257c53, MIT), [tiny11builder](https://github.com/ntdevlabs/tiny11builder) (no licence file).
 
 Protected key prefixes are `windows.defender`, `windows.secure_boot`, `windows.tpm`, and `windows.update`. Both the key guard and the schema class are required; classification alone is not trusted.
 

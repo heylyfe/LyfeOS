@@ -13,7 +13,7 @@ Status: library and design. Linux tests pass; the Windows backend is compile-che
 ## Non-goals
 
 - Replacing or changing the Windows shell. Explorer.exe stays the shell; Setup never touches Start, the taskbar, `Winlogon\Shell`, default-app choices (`UserChoice`) or anything outside HKCU.
-- Machine-wide installs, services, scheduled tasks, drivers, elevation. No component needs admin rights in v1; a future one that does must get a separate, explicit approval step.
+- Machine-wide installs, services, scheduled tasks, drivers, elevation. No component needs admin rights in v1; a future one that does must get a separate, explicit approval step. (Turning off Windows tracking after the first install is such a step: Settings does it, and Windows asks.)
 - Doing updates itself. The Updater (`apps/updater`) does every update; Setup provisions the first release and shows the single "update everything" screen that calls the Updater (see below).
 - The installer UI and the `setup.exe` front-end. This is the library they call.
 - Changing Explorer, Search or Storage themselves. They are just components here.

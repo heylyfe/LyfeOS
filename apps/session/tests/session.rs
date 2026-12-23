@@ -108,9 +108,13 @@ fn config(folder: &Path, pipe: &str) -> Config {
 }
 
 fn example(name: &str) -> PathBuf {
-    let built = std::env::current_exe().unwrap();
-    let built = built.parent().unwrap().parent().unwrap();
-    built.join(format!("examples/{name}.exe"))
+    let test = std::env::current_exe().unwrap();
+    // How deep Cargo puts a test depends on its version.
+    let found = test
+        .ancestors()
+        .map(|folder| folder.join(format!("examples/{name}.exe")))
+        .find(|file| file.exists());
+    found.expect("built with the tests")
 }
 
 fn next(events: &Receiver<Event>) -> Event {

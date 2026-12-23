@@ -3,7 +3,7 @@
 `vibe/main` is `main` plus all the draft PRs and feature branches from the vibe work, combined with normal merge commits so that everything builds and tests together. Created 2026-12-20 at Marie's request.
 
 - `main` is untouched. Nothing was pushed to, merged into or changed on `main`.
-- The original PRs (#9, #13 to #168, except #76, #145, #146, #147 and #149) are still open, unchanged. `vibe/main` only reads their branches.
+- The original PRs (#9, #13 to #169, #171, except #76, #145, #146, #147 and #149) are still open, unchanged. `vibe/main` only reads their branches.
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
@@ -11,6 +11,8 @@
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
+| #171 | Everything that opens at sign-in, Store apps out of the background, and the way to remove Edge | this branch | Yes (after Marie's yes). Tests pass on GitHub's Windows machines; the switches were tried in Wine only. |
+| #169 | Windows tracking off and extras such as Copilot removed, asked in Setup, undone in Settings | this branch | Yes (after Marie's yes). Tests pass on GitHub's Windows machines; the switches and the removal were tried in Wine only. |
 | #168 | Voice control: plan at each pause, before the talk key is released | this branch | Yes (after Marie's yes). Tried on Linux only, without a real microphone. |
 | #166 | Packages is an app store: WinGet's list, picked GitHub projects, search and downloads | this branch | Yes (after Marie's yes). Tried in Wine only, with stand-ins for WinGet and GitHub releases. |
 | #167 | Voice control: change a task midway, "undo that", learned routines, and a door for Claude Code and Codex | `621ab81` | Yes (after Marie's yes). Tried on Linux only. No real Claude Code or Codex used through the door. |
@@ -304,6 +306,10 @@ Checked locally only, as described in [TEST-REPORT.md](TEST-REPORT.md): tests wi
 | 62 | PR #54 | `claude/project-thread-ln9gz0` | `b9e0b72` | `4465edc` | Workspaces round 2 (43 tests) |
 | 63 | PR #57 | `claude/project-thread-2ya4zf-hosts` | `0045ab6` | `73addc7` | Terminal WezTerm/Alacritty hosts and command palette (7 CTest suites) |
 | 64 | PR #58 | `claude/project-thread-i4q6vq-local-checks` | `6a20379` | `d150ab0` | `scripts/local-checks.sh`, `deny.toml`, `tests/cross-crate-smoke` (28th crate in CRATES), `docs/TEST-REPORT.md` |
+
+PR #171 (2026-12-23, all checks passed on `f7cb99d`): the full startup list, the switch for Store apps in the background and the way to remove Edge, after Marie said to add them and merge. Still to try on Windows: `docs/setup/OWNER-TEST.md`, Part H, steps 9 to 11.
+
+PR #169 (2026-12-23, 55 of 55 checks passed on `d3348b0`): Windows tracking off and extras removed, after Marie said to merge it. It also fixes four older Windows test failures (Session, Media, Notepad, the line endings of the ASCII pictures). Still to try on Windows: `docs/setup/OWNER-TEST.md`, Part H.
 
 PR #168 (2026-12-23, no CI): voice control reads and plans at each pause, before the talk key is released, after Marie said to merge it. `vibe/main` had not moved since the branch, so there was nothing to combine. All tests passed in services/voice, desktop-agent, jarvis-host and jarvis-voice-bridge. Still to try on Windows: `docs/desktop-agent/VOICE-CONTROL.md`.
 

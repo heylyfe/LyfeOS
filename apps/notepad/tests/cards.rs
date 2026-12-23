@@ -104,13 +104,12 @@ fn a_damaged_file_is_never_written_over() {
 #[test]
 fn the_vault_gives_its_cards_and_open_notes_count_as_on_screen() {
     let fs = Arc::new(FakeFs::new());
-    fs.put_file_direct(
-        Path::new("/vault/A.md"),
-        "#flashcards\ncat :: 猫\n".as_bytes(),
-    );
-    fs.put_file_direct(Path::new("/vault/B.md"), b"not :: tagged\n");
+    // With its drive on Windows, as every vault has.
+    let vault = std::path::absolute("/vault").unwrap();
+    fs.put_file_direct(&vault.join("A.md"), "#flashcards\ncat :: 猫\n".as_bytes());
+    fs.put_file_direct(&vault.join("B.md"), b"not :: tagged\n");
     let mut config = Config::for_data_dir(PathBuf::from("/data"));
-    config.default_vault = PathBuf::from("/vault");
+    config.default_vault = vault;
     let mut app = App::new(fs, config);
     app.open_default_vault().unwrap();
     let id = app.open_vault_note("A.md").unwrap();

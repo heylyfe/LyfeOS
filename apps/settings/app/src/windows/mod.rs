@@ -25,10 +25,12 @@ use settings::{
     ApplyReport, PerUserConfigBackend, PersistenceStatus, SettingRule, SettingSchema, SettingValue,
     SettingsError, ECHO_FAVORITES, THEME_SETTING,
 };
+use settings_app::extras::{Extra, EXTRAS};
 use settings_app::menu::{Answer, Listed, Menu};
 use settings_app::models::{Kind, Lists, Slot, Source};
 use settings_app::{
-    adopt, choice_name, describe, local, models, open_store, parse, schemas, Store, PLACES,
+    adopt, choice_name, describe, local, models, open_store, parse, schemas, tracking, Store,
+    PLACES,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -693,10 +695,7 @@ impl State {
             Act::Models(slot) => self.pick_model(index, slot, None),
             Act::AddTo(kind) => self.pick_model(index, Slot::Bigger, Some(kind)),
             Act::Link(address) => {
-                let opened = std::process::Command::new("explorer.exe")
-                    .arg(format!("ms-settings:{address}"))
-                    .spawn();
-                if let Err(error) = opened {
+                if let Err(error) = system::open_address(&format!("ms-settings:{address}")) {
                     self.say(
                         format!("Windows Settings did not open: {error}"),
                         Vec::new(),
@@ -726,28 +725,96 @@ impl State {
                 self.change(|store| look(store, number));
                 win32::tell_apps_theme_changed();
             }
-            Act::Startup(name) => {
-                let on = !self.page.parts[index].on;
-                match system::let_start(&name, on) {
-                    Ok(()) if on => self.say(format!("{name} opens when you sign in."), Vec::new()),
-                    Ok(()) => {
-                        self.say(format!("{name} stays closed when you sign in."), Vec::new())
-                    }
-                    Err(error) => self.say(format!("Nothing changed: {error}"), Vec::new()),
-                }
+            Act::Startup(app) => {
+                let (name, on) = (&app.name, !app.on);
+                let words = match system::let_start(self.hwnd, &app, on) {
+                    Ok(true) if on => format!("{name} opens when you sign in."),
+                    Ok(true) => format!("{name} stays closed when you sign in."),
+                    Ok(false) => "Nothing changed, since you said no.".into(),
+                    Err(error) => format!("Nothing changed: {error}"),
+                };
+                self.say(words, Vec::new());
                 self.remake();
             }
             Act::Pet(id) => self.pet(&id),
-            Act::NoAds => self.change(|store| {
-                for pref in settings_app::prefs::PREFS {
-                    let advert = pref.key.starts_with("windows.ads.");
-                    if advert && store.get(pref.key).ok() != Some(false.into()) {
-                        set(store, pref.key, false.into())?;
+            Act::NoTracking => {
+                let on = system::senders_on();
+                let only_mine = on.is_empty();
+                let rest = if only_mine {
+                    Ok(true)
+                } else {
+                    let change: Vec<_> = on.into_iter().map(|sender| (sender, false)).collect();
+                    system::change_senders(self.hwnd, &change)
+                };
+                self.change(|store| {
+                    tracking::all_off(store)?;
+                    Ok(match rest {
+                        Ok(true) => "Tracking and adverts are off.".into(),
+                        Ok(false) => "Adverts are off. The rest needs your permission.".into(),
+                        Err(error) => format!("Adverts are off, but not the rest: {error}"),
+                    })
+                });
+                // One Undo cannot bring all of it back.
+                if let (false, Some((words, changes))) = (only_mine, &mut self.said) {
+                    if !changes.is_empty() {
+                        words.push_str(" Each switch turns one back on.");
+                        changes.clear();
                     }
+                    self.layout();
                 }
-                Ok("All adverts in Windows are off.".into())
-            }),
+            }
+            Act::Sender(number) => {
+                let sender = &tracking::SENDERS[number];
+                let on = !self.page.parts[index].on;
+                let words = match system::change_senders(self.hwnd, &[(sender, on)]) {
+                    Ok(true) => format!("{}: {}.", sender.name, if on { "on" } else { "off" }),
+                    Ok(false) => "Nothing changed, since you said no.".into(),
+                    Err(error) => format!("Nothing changed: {error}"),
+                };
+                self.say(words, Vec::new());
+                self.remake();
+            }
+            Act::RemoveEdge => {
+                let words = match system::remove_edge() {
+                    Ok(()) => {
+                        "Find Microsoft Edge there, press its three dots, then Uninstall.".into()
+                    }
+                    Err(error) => error,
+                };
+                self.say(words, Vec::new());
+            }
+            Act::GetEdge => {
+                if let Err(error) = system::open_address("https://www.microsoft.com/edge") {
+                    self.say(format!("The page did not open: {error}"), Vec::new());
+                }
+            }
+            Act::Remove(number) => self.remove_extras(vec![&EXTRAS[number]]),
+            Act::RemoveAll => self.remove_extras(system::extras_here()),
+            Act::GetBack(number) => {
+                let store = format!("ms-windows-store://pdp/?PFN={}", EXTRAS[number].family);
+                if let Err(error) = system::open_address(&store) {
+                    self.say(format!("The Store did not open: {error}"), Vec::new());
+                }
+            }
             Act::Slide(_) | Act::Volume | Act::Edit(_) | Act::Adopt => {}
+        }
+    }
+
+    /// Asks first, since what an app saved goes with it.
+    fn remove_extras(&mut self, extras: Vec<&'static Extra>) {
+        let names: Vec<_> = extras.iter().map(|extra| extra.name).collect();
+        let names = names.join(", ");
+        if self.busy || extras.is_empty() {
+            return;
+        }
+        let question = format!(
+            "Remove {names}?\n\nWhat was saved in them on this PC goes too. You can get the apps back from the Store."
+        );
+        if win32::ask_yes(self.hwnd, &question) {
+            self.in_windows(move || {
+                system::remove_apps(&extras)?;
+                Ok(format!("Removed: {names}."))
+            });
         }
     }
 
@@ -1635,6 +1702,8 @@ unsafe extern "system" fn window_proc(
             }
             state.pictures.look_again(hwnd);
             state.enable_pictures();
+            // An app that was removed moves down its list.
+            state.remake();
             0
         }
         WM_PICKER => {
