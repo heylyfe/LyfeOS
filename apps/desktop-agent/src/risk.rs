@@ -38,6 +38,11 @@ mot de passe|mots de passe|se connecter|connectez vous|connexion|désabonner|dé
 désinscrire|commander|valider la commande|\
 install|installer|administrator|disable|turn off|shut down|restart|reset|overwrite|replace|\
 clear all|clear history|clear data|empty recycle bin|\
+move to bin|move to recycle bin|discard|don t save|wipe|donate|donation|subscribe|book now|\
+place bid|start free trial|start trial|top up|add funds|withdraw|\
+card number|security code|cvv|cvc|\
+ne pas enregistrer|corbeille|jeter|vider|détruire|faire un don|s abonner|réserver|enchérir|\
+passer la commande|passer commande|numéro de carte|code de sécurité|cryptogramme|\
 administrateur|désactiver|arrêter|redémarrer|réinitialiser|remplacer|vider la corbeille";
 
 /// Lowercase words with single spaces, padded so ` send ` only finds a word.
@@ -60,6 +65,26 @@ pub(crate) fn risky(text: &str) -> bool {
     RISKY
         .split('|')
         .any(|word| text.contains(&format!(" {word} ")))
+}
+
+/// Whether the screen is one where a plain "Continue" can pay.
+fn pays(table: Option<&ElementTable>) -> bool {
+    const PAYS: [&str; 10] = [
+        " card number ",
+        " order total ",
+        " payment method ",
+        " pay with ",
+        " billing address ",
+        " numéro de carte ",
+        " total de la commande ",
+        " mode de paiement ",
+        " payer avec ",
+        " adresse de facturation ",
+    ];
+    table.into_iter().flat_map(|t| &t.elements).any(|(_, e)| {
+        let name = words(&element_name(&Value::Object(e.clone())));
+        PAYS.iter().any(|sign| name.contains(sign))
+    })
 }
 
 /// Names that back out of a dialog, so they never need a question.
@@ -87,7 +112,7 @@ fn text<'a>(element: &'a Element, key: &str) -> &'a str {
 }
 
 /// Why pressing this element asks first, or None.
-fn risky_element(element: &Element) -> Option<String> {
+fn risky_element(element: &Element, paying: bool) -> Option<String> {
     let name = element_name(&Value::Object(element.clone()));
     let own = ["title", "label", "placeholder", "help", "id"];
     let unnamed = own.iter().all(|key| text(element, key).is_empty());
@@ -96,6 +121,9 @@ fn risky_element(element: &Element) -> Option<String> {
         || (unnamed && risky(text(element, "ancestor")))
     {
         return Some(what);
+    }
+    if paying && element_role(element) == "button" && !backs_out(&name) {
+        return Some(format!("{what} on a page that takes a payment"));
     }
     let dialog = text(element, "dialog");
     (risky(dialog) && !backs_out(&name)).then(|| format!("{what} in dialog {dialog:?}"))
@@ -138,14 +166,18 @@ enum Focus {
     Search,
 }
 
+fn is_field(role: &str) -> bool {
+    matches!(
+        role,
+        "field" | "textfield" | "textarea" | "searchfield" | "combobox"
+    )
+}
+
 fn focus_of(element: Option<&Element>) -> Focus {
     let Some(element) = element else {
         return Focus::Unknown;
     };
-    if !matches!(
-        element_role(element).as_str(),
-        "field" | "textfield" | "textarea" | "searchfield" | "combobox"
-    ) {
+    if !is_field(&element_role(element)) {
         return Focus::Unknown;
     }
     let name = words(&element_name(&Value::Object(element.clone())));
@@ -187,6 +219,8 @@ pub(crate) struct LineGate {
     focus: Focus,
     pointer: Option<(i64, i64)>,
     vision_target: Option<String>,
+    /// What the client last said has focus, until a line can have moved it.
+    pub(crate) app_focus: Option<String>,
 }
 
 impl Default for LineGate {
@@ -199,13 +233,15 @@ impl Default for LineGate {
             focus: Focus::Unknown,
             pointer: None,
             vision_target: None,
+            app_focus: None,
         }
     }
 }
 
 impl LineGate {
-    pub(crate) fn for_task(task: &str) -> Self {
+    pub(crate) fn for_task(task: &str, app_focus: Option<String>) -> Self {
         Self {
+            app_focus,
             task: words(task),
             link: crate::phrases::spoken_link(&crate::phrases::spoken(task)),
             ..Self::default()
@@ -247,7 +283,7 @@ impl LineGate {
     ) -> Option<String> {
         if let Some(element) = command.args.get("element").and_then(Value::as_object) {
             if matches!(command.verb.as_str(), "el_press" | "el_type") {
-                if let Some(reason) = risky_element(element) {
+                if let Some(reason) = risky_element(element, pays(table)) {
                     return Some(reason);
                 }
             }
@@ -268,7 +304,9 @@ impl LineGate {
             if let Some(name) = &self.vision_target {
                 return Some(format!("target is {name:?}"));
             }
-            if let Some(reason) = hit(table, point).into_iter().find_map(risky_element) {
+            let paying = pays(table);
+            let mut under = hit(table, point).into_iter();
+            if let Some(reason) = under.find_map(|element| risky_element(element, paying)) {
                 return Some(reason);
             }
         }
@@ -279,6 +317,9 @@ impl LineGate {
         if is_return(gate) && (self.focus != Focus::Search || self.typed.len() > MAX_TYPED) {
             return Some("Return can send or confirm something".into());
         }
+        if self.deletes(gate) {
+            return Some("can delete what is selected".into());
+        }
         // A space typed on a button presses it, also right after a Tab.
         let blind_space = (is_focus_key(gate) && !is_return(gate))
             || (command.verb == "type" && !input.is_empty() && input.trim().is_empty());
@@ -286,6 +327,22 @@ impl LineGate {
             return Some("Space presses whatever has focus".into());
         }
         None
+    }
+
+    /// Delete and Ctrl+D remove files and mails, unless a text field has focus.
+    fn deletes(&self, gate: &freefall_gate::Command) -> bool {
+        if !matches!(gate.verb.as_str(), "press" | "hold") {
+            return false;
+        }
+        let keys = self.rules.keys_down(gate, &[]);
+        let bookmark = [" bookmark ", " favorites ", " favourites ", " favoris "];
+        let ctrl_d = keys.contains("control")
+            && keys.contains("d")
+            && !keys.contains("cmd")
+            && !bookmark.iter().any(|word| self.task.contains(word));
+        let in_text =
+            self.focus != Focus::Unknown || self.app_focus.as_deref().is_some_and(is_field);
+        (keys.contains("forwarddelete") || ctrl_d) && !in_text
     }
 
     /// Where this line puts the mouse button down or lets it go.
@@ -315,6 +372,12 @@ impl LineGate {
             "note" => input.strip_prefix(TARGET_NOTE).map(str::to_string),
             _ => None,
         };
+        if !matches!(
+            command.verb.as_str(),
+            "note" | "say" | "task" | "wait" | "inspect" | "move" | "scroll"
+        ) {
+            self.app_focus = None;
+        }
         let point = self.pressed_point(command);
         match command.verb.as_str() {
             "note" | "say" | "task" | "wait" | "inspect" => {}

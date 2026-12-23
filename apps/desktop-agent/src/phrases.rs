@@ -873,7 +873,7 @@ mod tests {
         let Some(Parsed::Command(command)) = parse_line(line, None, None, 0, None, true) else {
             panic!("{line} is not a command");
         };
-        match LineGate::for_task(said).check(&command, None) {
+        match LineGate::for_task(said, None).check(&command, None) {
             Some(verdict) if verdict.action == Action::Deny => "deny",
             Some(_) => "confirm",
             None => "allow",
@@ -979,7 +979,6 @@ mod tests {
             ("press the windows key", "press win"),
             ("hit page down", "press pagedown"),
             ("press f5", "press f5"),
-            ("press delete", "press del"),
             ("appuie sur la flèche haut", "press up"),
         ] {
             assert_eq!(key_press(said).as_deref(), Some(line), "{said}");
@@ -988,9 +987,12 @@ mod tests {
         for said in ["press save", "press the red button", "press"] {
             assert_eq!(key_press(said), None, "{said}");
         }
-        // Enter may send something, so it still asks.
+        // Enter may send something and Delete may remove a file, so they ask.
         let enter = key_press("press enter").unwrap();
         assert_eq!(verdict("press enter", &enter), "confirm");
+        let delete = key_press("press delete").unwrap();
+        assert_eq!(delete, "press del");
+        assert_eq!(verdict("press delete", &delete), "confirm");
     }
 
     #[test]

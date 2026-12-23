@@ -2,6 +2,7 @@
 //! something by screen text, and a web page knocking on the loopback port.
 
 use desktop_agent::session::{serve, Session};
+use desktop_agent::takeover::Watch;
 use desktop_agent::vision::VisionResolver;
 use desktop_agent::{EchoSettings, PlanContext, Planner, PlannerConfig};
 use freefall_client_core::fakes::{self, FakeConfirmer, FakeHandles};
@@ -13,6 +14,8 @@ use freefall_client_core::{Client, ClientConfig};
 use settings::{PerUserConfigBackend, SettingValue, SettingsBackend, ECHO_DRIVE_ENABLED};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const APP: TargetBinding = TargetBinding {
@@ -103,9 +106,133 @@ fn run(mode: Mode, reply: &'static str, nodes: Vec<AxNode>) -> (Vec<String>, Fak
     (asked, handles)
 }
 
+/// Thinks for a while, then presses keys.
+struct SlowThinker(&'static str);
+
+impl Planner for SlowThinker {
+    fn plan(&mut self, _task: &str) -> Result<String, String> {
+        std::thread::sleep(Duration::from_millis(600));
+        Ok(self.0.into())
+    }
+}
+
+/// Runs a task and takes the mouse at `when`. Returns how the task ended, what
+/// the keyboard got, and whether a question was still open at that moment.
+fn take_the_mouse(mode: Mode, reply: &'static str, when: Duration) -> (String, String, bool) {
+    let mouse = Arc::new(AtomicBool::new(false));
+    let (backends, handles) = fakes::backends(Some(APP));
+    let (client_transport, brain_transport) = mem_pair();
+    let taken = mouse.clone();
+    let brain = std::thread::spawn(move || {
+        let settings = EchoSettings {
+            drive_enabled: true,
+            ..EchoSettings::default()
+        };
+        Session::new(
+            brain_transport,
+            Box::new(SlowThinker(reply)),
+            settings,
+            None,
+        )
+        .with_mouse(Box::new(move || Ok(Watch::pretend(taken.clone()))))
+        .run()
+    });
+    let mut client = Client::new(config(mode), client_transport, backends);
+    client.set_confirmer(Box::new(FakeConfirmer::default()));
+    client.start(Duration::from_secs(2)).unwrap();
+    client.capture_once().unwrap();
+    client.send_text("open a tab").unwrap();
+    let begun = Instant::now();
+    let (mut ended, mut asking, mut used) = (String::new(), false, false);
+    while ended.is_empty() && begun.elapsed() < Duration::from_millis(1500) {
+        if !used && begun.elapsed() >= when {
+            used = true;
+            asking = !client.pending_confirms().is_empty();
+            mouse.store(true, Ordering::SeqCst);
+        }
+        if let Some(BrainEvent::TaskUpdated(update)) =
+            client.pump(Duration::from_millis(20)).unwrap()
+        {
+            if update.state != "running" {
+                ended = update.state;
+            }
+        }
+    }
+    // An answer the model was still writing must not run either.
+    let late = Instant::now() + Duration::from_millis(700);
+    while ended == "stopped" && Instant::now() < late {
+        client.pump(Duration::from_millis(20)).unwrap();
+    }
+    drop(client);
+    let _ = brain.join();
+    let posted = format!("{:?}", handles.posted.borrow());
+    (ended, posted, asking)
+}
+
+#[test]
+fn taking_the_mouse_while_the_model_thinks_stops_the_task() {
+    let reply = "press ctrl+t\ndone \"ok\"";
+    let early = Duration::from_millis(200);
+    let (ended, posted, _) = take_the_mouse(Mode::Drive, reply, early);
+    assert_eq!((ended.as_str(), posted.as_str()), ("stopped", "[]"));
+
+    let never = Duration::from_secs(60);
+    let (ended, posted, _) = take_the_mouse(Mode::Drive, reply, never);
+    assert_eq!(ended, "done");
+    assert_ne!(posted, "[]");
+
+    // In the other modes the mouse stays the person's.
+    let (ended, _, _) = take_the_mouse(Mode::Background, reply, early);
+    assert_eq!(ended, "done");
+}
+
+#[test]
+fn moving_the_mouse_to_answer_a_question_does_not_stop_the_task() {
+    let reply = "press alt+f4\ndone \"ok\"";
+    let asked = Duration::from_millis(900);
+    let (ended, posted, asking) = take_the_mouse(Mode::Drive, reply, asked);
+    assert!(asking);
+    assert_eq!((ended.as_str(), posted.as_str()), ("", "[]"));
+}
+
+#[test]
+fn a_task_does_not_start_when_the_mouse_cannot_be_seen() {
+    let (backends, handles) = fakes::backends(Some(APP));
+    let (client_transport, brain_transport) = mem_pair();
+    let brain = std::thread::spawn(move || {
+        let settings = EchoSettings {
+            drive_enabled: true,
+            ..EchoSettings::default()
+        };
+        let planner = Box::new(Tricked("press ctrl+t\ndone \"ok\""));
+        Session::new(brain_transport, planner, settings, None)
+            .with_mouse(Box::new(|| Err("no hook".into())))
+            .run()
+    });
+    let mut client = Client::new(config(Mode::Drive), client_transport, backends);
+    client.start(Duration::from_secs(2)).unwrap();
+    client.capture_once().unwrap();
+    client.send_text("open a tab").unwrap();
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < deadline {
+        let event = client.pump(Duration::from_millis(20)).unwrap();
+        assert!(!matches!(event, Some(BrainEvent::TaskUpdated(_))));
+    }
+    assert!(handles.posted.borrow().is_empty());
+    drop(client);
+    let _ = brain.join();
+}
+
 #[test]
 fn pressing_a_send_or_delete_button_asks_first() {
-    for title in ["Send", "Delete selected", "Pay now", "Envoyer", "Supprimer"] {
+    for title in [
+        "Send",
+        "Delete selected",
+        "Pay now",
+        "Envoyer",
+        "Supprimer",
+        "Mettre à la corbeille",
+    ] {
         let nodes = vec![node("button", title, [600, 300, 100, 40])];
         let (asked, handles) = run(Mode::Background, "press #1\ndone \"ok\"", nodes);
         assert_eq!(asked.len(), 1, "{title}");
@@ -177,6 +304,51 @@ fn ok_in_a_delete_dialog_asks_but_cancel_does_not() {
     let (asked, handles) = run(Mode::Background, "press #1\ndone \"ok\"", button("Cancel"));
     assert!(asked.is_empty(), "{asked:?}");
     assert_eq!(handles.acted.borrow().len(), 1);
+}
+
+#[test]
+fn deleting_with_a_key_asks_unless_a_text_field_has_focus() {
+    for reply in [
+        "press del\ndone \"ok\"",
+        "press ctrl+d\ndone \"ok\"",
+        "hold ctrl\npress d\ndone \"ok\"",
+    ] {
+        let (asked, _) = run(Mode::Background, reply, vec![]);
+        assert_eq!(asked.len(), 1, "{reply}");
+        assert!(asked[0].contains("delete"), "{asked:?}");
+    }
+    let field = vec![node("field", "Title", [540, 360, 240, 40])];
+    let reply = "type #1 \"cats\"\npress del\ndone \"ok\"";
+    let (asked, _) = run(Mode::Background, reply, field);
+    assert!(asked.is_empty(), "{asked:?}");
+}
+
+#[test]
+fn a_plain_continue_asks_on_a_payment_page() {
+    let page = |button: &str, field: &str| {
+        vec![
+            node("button", button, [600, 300, 100, 40]),
+            node("text", field, [540, 200, 240, 40]),
+        ]
+    };
+    let press = "press #1\ndone \"ok\"";
+    for (button, field, asks) in [
+        ("Continue", "Order total: 20 €", 1),
+        ("Confirmer", "Mode de paiement", 1),
+        ("Continue", "Your profile", 0),
+        ("Cancel", "Order total: 20 €", 0),
+        ("Don't save", "Your profile", 1),
+    ] {
+        let (asked, _) = run(Mode::Background, press, page(button, field));
+        assert_eq!(asked.len(), asks, "{button} / {field}: {asked:?}");
+    }
+    let click = "click 650 320\ndone \"ok\"";
+    let (asked, _) = run(
+        Mode::Background,
+        click,
+        page("Continue", "Order total: 20 €"),
+    );
+    assert_eq!(asked.len(), 1);
 }
 
 #[test]

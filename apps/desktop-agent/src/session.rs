@@ -1,6 +1,7 @@
 use crate::risk::LineGate;
 use crate::settings::EchoSettings;
 use crate::speed::{FinishedTask, LocalState, RecordedStep};
+use crate::takeover::{StartWatch, Watch};
 use crate::uia::{ElementExpectation, ScreenFingerprint, UiaCache};
 use crate::vision::{NamedClickResolver, VisionResolver};
 use crate::{
@@ -330,6 +331,8 @@ pub struct Session<T: Transport> {
     planner_cancel: Option<PlannerCancellation>,
     planner_stream: Option<PlannerStream>,
     settings: EchoSettings,
+    /// How to listen for the person's mouse during a Drive task.
+    start_watch: StartWatch,
     owner_token: Option<OwnerToken>,
     session_id: Option<String>,
     mode: ClientMode,
@@ -504,8 +507,15 @@ fn stream_resolved_chunk(
     Ok(())
 }
 
+/// Time to take the hand off the mouse after answering a question.
+const AFTER_ANSWER: Duration = Duration::from_secs(1);
+
 struct Task {
     id: u64,
+    /// Only in Drive, where Echo uses the person's own mouse.
+    watch: Option<Watch>,
+    /// Clicking Yes moves the mouse too: until then it does not count.
+    watch_from: Instant,
     text: String,
     title: String,
     turn: usize,
@@ -586,6 +596,12 @@ impl<T: Transport> Session<T> {
         )
     }
 
+    /// Listen to another mouse than the real one, for tests.
+    pub fn with_mouse(mut self, start: StartWatch) -> Self {
+        self.start_watch = start;
+        self
+    }
+
     fn with_handle_and_vision(
         transport: T,
         planner: Box<dyn Planner>,
@@ -632,6 +648,7 @@ impl<T: Transport> Session<T> {
             planner_cancel: None,
             planner_stream: None,
             settings,
+            start_watch: Box::new(Watch::start),
             owner_token,
             session_id: None,
             mode: ClientMode::Guide,
@@ -663,6 +680,7 @@ impl<T: Transport> Session<T> {
                 self.publish(EchoEvent::Heartbeat);
             }
             self.poll_control()?;
+            self.poll_mouse()?;
             self.poll_planner()?;
             match self.transport.recv(POLL_INTERVAL) {
                 Ok(Some(Incoming::Text(text))) => {
@@ -738,7 +756,13 @@ impl<T: Transport> Session<T> {
                 self.handle_confirm_reply(reply)?;
                 Ok(true)
             }
-            ClientEvent::ClientState(_) | ClientEvent::TaskActivate(_) => Ok(true),
+            ClientEvent::ClientState(state) => {
+                // While a command runs, this can still be from before it.
+                let running = self.task.as_ref().is_some_and(|t| t.awaiting.is_some());
+                self.gate.app_focus = state.ax_focus.map(|f| f.role).filter(|_| !running);
+                Ok(true)
+            }
+            ClientEvent::TaskActivate(_) => Ok(true),
             ClientEvent::LiveStart(_)
             | ClientEvent::LiveStop
             | ClientEvent::LiveText(_)
@@ -839,8 +863,14 @@ impl<T: Transport> Session<T> {
         if self.planner.is_none() {
             return Err("Echo is already running a task".into());
         }
+        let watch = match self.mode {
+            ClientMode::Drive => Some((self.start_watch)().map_err(|error| {
+                format!("Echo cannot see if you take the mouse, so it does not start: {error}")
+            })?),
+            _ => None,
+        };
         self.task_id += 1;
-        self.gate = LineGate::for_task(text);
+        self.gate = LineGate::for_task(text, self.gate.app_focus.take());
         let id = self.task_id;
         let title = text
             .lines()
@@ -851,6 +881,8 @@ impl<T: Transport> Session<T> {
             .collect::<String>();
         self.task = Some(Task {
             id,
+            watch,
+            watch_from: Instant::now(),
             text: text.to_string(),
             title: title.clone(),
             turn: 1,
@@ -908,6 +940,19 @@ impl<T: Transport> Session<T> {
         };
         let _ = command.reply.send(result);
         Ok(())
+    }
+
+    /// Taking the mouse stops the task, also while the model thinks.
+    fn poll_mouse(&mut self) -> Result<(), String> {
+        let Some(task) = &self.task else {
+            return Ok(());
+        };
+        let taken = task.watch.as_ref().is_some_and(Watch::taken);
+        // A question on screen is answered with the mouse.
+        if !taken || task.confirm.is_some() || Instant::now() < task.watch_from {
+            return Ok(());
+        }
+        self.finish_task("stopped", Some("you took the mouse".into()))
     }
 
     fn begin_planning(&mut self) -> Result<(), String> {
@@ -1361,6 +1406,7 @@ impl<T: Transport> Session<T> {
         pending.line.approved = true;
         if let Some(task) = self.task.as_mut() {
             task.queue.push_front(pending.line);
+            task.watch_from = Instant::now() + AFTER_ANSWER;
         }
         self.drive_queue()
     }

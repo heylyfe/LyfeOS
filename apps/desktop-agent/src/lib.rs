@@ -17,6 +17,7 @@ mod risk;
 pub mod session;
 pub mod settings;
 pub mod speed;
+pub mod takeover;
 pub mod uia;
 pub mod vision;
 

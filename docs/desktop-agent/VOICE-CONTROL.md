@@ -12,7 +12,9 @@ Echo could already act in Drive mode, but voice could only start Guide mode (Ech
 
 - **Three settings together:** `echo.drive_enabled`, `echo.voice_drive` and `echo.show_pill` (the pill shows the stop key). The Echo client must also be started in Drive with consent.
 - **Talk key only.** With a wake word, voice stays in Guide, because a video could say the word.
-- **Stop:** Esc twice (shown on the pill, ends the Echo session), any key or mouse movement of yours while it works, pressing the talk key again, or saying "stop", "arrête" or "annule".
+- **Stop:** Esc twice (shown on the pill, ends the Echo session), taking the mouse, a key of yours while it types or clicks, pressing the talk key again, or saying "stop", "arrête" or "annule".
+- **Take the mouse and it stops**, from the start of a Drive task to its end, also while the model thinks. A click, a scroll or about 40 pixels of movement counts; a bump does not. While a question is on screen, and for a second after your answer, the mouse is free. Echo's own client only noticed the mouse during a command, so `desktop-agent` now listens too (`src/takeover.rs`): only during a Drive task, only to the mouse, and it keeps nothing. If Windows refuses that, the task does not start. In Guide and Background the mouse stays yours. The mouse listener was tried in Wine with a pretend mouse: a move, a click and a scroll counted, a 10-pixel bump and Echo's own moves did not.
+- **Asks before deleting or paying**, also when no button says so: the Delete key and Ctrl+D outside a text field, moving to the bin, "Don't save", card fields, and any button except Cancel on a page that shows a card number, an order total or a payment method.
 - **Asks first:** sending, deleting, paying, installing, signing in, admin, shutting down and similar buttons (English and French), Return outside a search box, Alt+F4 and the rest of Echo's gate. The question is on screen, and no answer within 10 seconds means no. Voice cannot answer it.
 - **Refuses** what Echo's gate denies. It cannot use windows that run as administrator, and nothing raises its rights.
 - **Games and full-screen apps:** it does not start, and stops if one opens. If the sensors fail, it counts as a game. A game in a borderless window is only known if it is in the `--game-allowlist` file.
@@ -28,7 +30,7 @@ The risky-word list is exact words in two languages. A dangerous button with an 
 4. Start `jarvis-host run --enabled ...` with your usual worker paths and no `--wake-ref`. It prints `Voice control is on`.
 5. Open an empty browser window. Hold Ctrl+Alt+J, say "Echo, new tab", let go. Expected: the pill says acting with "Esc Esc to stop", and a tab opens.
 6. Say "Echo, close this window". Expected: a question on screen. Let it run out: nothing closes.
-7. Start a longer task and move the mouse. Expected: it stops. Repeat with Esc twice and with the talk key.
+7. Start a longer task and move the mouse right after you let go of the key, before anything happens on screen. Expected: it stops, and nothing more happens. Then select a file on the desktop and say "Echo, press delete". Expected: a question. Let it run out: the file stays. Start the longer task again and move the mouse while it acts. Repeat with Esc twice and with the talk key.
 8. Turn "Echo: do what I say" off again, then restart both programs.
 
 ## What makes it quick
@@ -103,6 +105,7 @@ Ideas only, no code copied. Facts are from each project's own page, not checked 
 | [localdive](https://github.com/EschatiaLabs/localdive) `cc99a8b` | Apache-2.0 | Fully local; a small model picks each action from numbered choices | Python |
 | [opendive](https://github.com/elreco/opendive) `c0684e4` | MIT | Electron app, cloud or local. Reports 1.14 s for a local 2B model to find a click target, 1.31 s to first action with Gemini 4 Live, on a Mac | Electron; repeats what Echo has |
 | [opensky](https://github.com/Abhishek764/opensky) `aebc0f7` | MIT | Python with an Electron window. Reports 80 to 150 ms to press a named Windows button | Python, Electron |
+| [Versailles](https://github.com/graseeel/Versailles) (seen 2026-12-23) | Apache-2.0 | Mac app, pre-alpha. Stops when you take the mouse, asks before deleting for good, and can ask before paying. We took these two ideas | Mac only, Swift |
 | [Echo](https://github.com/deegolol/echo) `e0195b6` | MIT | Already our base; its Windows client is Rust | In use |
 
 Worth trying next: [Deixis 0.8B](https://lmstudio.ai/mertkayaai/deixis-0.8b) (Apache-2.0, 535 MB at Q4) as the local picture model in the existing `vision_url` slot. Its card reports 42 % correct clicks at Q4 on its own test and no speed.
