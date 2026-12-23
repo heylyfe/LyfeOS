@@ -1,11 +1,11 @@
 use desktop_agent::control::ControlClient;
-#[cfg(windows)]
-use jarvis_host::{ResourceEngineActivity, WithSession};
 use jarvis_host::{
     load_host_settings, platform_hotkey, run_host, ActivityPoll, FakeAudioInput, FixedActivity,
     HostControl, HostCoreAdapter, HostRenderer, HotkeyBackend, NoopHotkey, NoteVault,
     RestartingAsrProvider, RestartingTtsProvider, VoiceAppTable, VoiceHost,
 };
+#[cfg(windows)]
+use jarvis_host::{ResourceEngineActivity, WithSession};
 use jarvis_pill::{PillConfig, PillFrame};
 use lyfe_voice::asr::{MockAsrProvider, ProcessAsrProvider};
 use lyfe_voice::contract::Language;

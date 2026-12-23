@@ -22,6 +22,8 @@ const LAUNCHERS: &[&str] = &[
     "riot client.exe",
     "riotclientservices.exe",
     "riotclientux.exe",
+    "xboxpcapp.exe",
+    "xboxpcappft.exe",
 ];
 
 /// Whether `exe`, a full path, is installed where games are.
@@ -51,6 +53,7 @@ mod tests {
             r"C:\Program Files (x86)\Steam\steam.exe",
             r"C:\Program Files (x86)\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe",
             r"C:\Riot Games\Riot Client\RiotClientServices.exe",
+            r"C:\Program Files\WindowsApps\Microsoft.GamingApp_1_x64__8wekyb3d8bbwe\XboxPcApp.exe",
             r"C:\Program Files (x86)\Battle.net\Battle.net.exe",
         ] {
             assert!(!is_game_path(other), "{other}");

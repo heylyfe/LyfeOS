@@ -14,12 +14,12 @@ pub use contract::{
     ResidencyStatusV1, ResidencyTier, TelemetrySnapshotV1, UsageReport, ValidFields,
     CONTRACT_VERSION,
 };
+pub use games::{is_game_path, GAME_FOLDERS};
 #[cfg(feature = "network-adapter")]
 pub use network::{
     NetworkHealthAdapter, NetworkHealthSignalV1, NetworkHealthState, NetworkSignalSource,
     NETWORK_ADAPTER_CONTRACT_VERSION,
 };
-pub use games::{is_game_path, GAME_FOLDERS};
 pub use policy::{
     Budgets, LoadConditions, PolicyConfig, PolicyEngine, PolicyError, PolicyOutput, StateBudget,
     StateTransition, TransitionReason,

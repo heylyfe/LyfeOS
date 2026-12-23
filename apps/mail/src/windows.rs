@@ -48,6 +48,8 @@ const LINE: i32 = 760;
 const WM_NEWS: u32 = ui::WM_APP + 1;
 /// The user clicked a row of the letters.
 const WM_PICK: u32 = ui::WM_APP + 2;
+/// Session has news, perhaps about a game.
+const WM_SESSION: u32 = ui::WM_APP + 3;
 
 // From winuser.h and richedit.h; windows-sys leaves these out.
 const SS_NOPREFIX: u32 = 0x80;
@@ -198,6 +200,8 @@ struct State {
     /// What the servers found for these words.
     found: (String, Vec<Mail>),
     searching: usize,
+    /// A game runs, so no account looks for mail by itself.
+    quiet: bool,
     last_row: Option<String>,
     /// The open letter, and its files once it has come.
     letter: Option<(u64, Mail)>,
@@ -308,10 +312,15 @@ pub fn run() -> Result<(), String> {
         }
     }
     let class = AppClass::register(CLASS, IconKind::Mail, Some(window_proc))?;
-    class.create("Mail", WIDTH, HEIGHT, null())?;
-    // No news of its own is needed: the mail threads ask when they are due.
-    session_core::listen(|_| {});
+    let window = class.create("Mail", WIDTH, HEIGHT, null())? as isize;
+    session_core::listen(move |_| unsafe {
+        ui::PostMessageW(window as HWND, WM_SESSION, 0, 0);
+    });
     win32::message_loop()
+}
+
+fn game_runs() -> bool {
+    session_core::gaming() == Some(true)
 }
 
 fn no_fonts() -> Fonts {
@@ -449,6 +458,7 @@ impl State {
             shown: Vec::new(),
             found: Default::default(),
             searching: 0,
+            quiet: false,
             last_row: None,
             letter: None,
             files: Vec::new(),
@@ -621,7 +631,7 @@ impl State {
                 let password = secrets::load(&who.email).map_err(Problem::Refused)?;
                 mail_core::connect(&who, &password, |new| secrets::save(&who.email, new))
             },
-            || session_core::gaming() == Some(true),
+            game_runs,
             move |news| send(&tell, window, Event::News(number, news)),
         );
         let _ = asks.send(Ask::Newest);
@@ -1229,6 +1239,26 @@ impl State {
         }
     }
 
+    /// Says why no mail comes during a game, and looks once when it ends.
+    fn game_changed(&mut self) {
+        if self.quiet == game_runs() {
+            return;
+        }
+        self.quiet = !self.quiet;
+        if self.inboxes.is_empty() {
+            return;
+        }
+        self.say_state();
+        if self.quiet {
+            return;
+        }
+        // Trying a refused password again and again locks accounts.
+        for inbox in self.inboxes.iter().filter(|inbox| !inbox.refused()) {
+            let _ = inbox.asks.send(Ask::Newest);
+            self.say("Looking for new mail…");
+        }
+    }
+
     // Asking and hearing back
 
     fn ask(&self, number: u64, ask: Ask) {
@@ -1384,6 +1414,9 @@ impl State {
         }
         if self.scope().any(|(_, inbox)| !inbox.loaded) {
             return self.say("Getting your mail…");
+        }
+        if self.quiet {
+            return self.say("Game mode is on. Refresh still looks for new mail");
         }
         self.say(
             &chrono::Local::now()
@@ -3048,6 +3081,10 @@ unsafe extern "system" fn window_proc(
         }
         WM_NEWS => {
             state.hear();
+            0
+        }
+        WM_SESSION => {
+            state.game_changed();
             0
         }
         WM_PICK => {
