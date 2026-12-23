@@ -7,7 +7,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
-use flate2::read::GzDecoder;
+use flate2::read::MultiGzDecoder;
 use tar::{Archive, EntryType};
 
 use super::{plan_entries, Extractor, PlannedEntry, RawEntry};
@@ -107,7 +107,7 @@ pub(crate) fn plan(
 ) -> Result<Vec<PlannedEntry>, ArchiveError> {
     let file = File::open(path)?;
     if gzip {
-        plan_reader(GzDecoder::new(file), FORMAT_TAR_GZ, options)
+        plan_reader(MultiGzDecoder::new(file), FORMAT_TAR_GZ, options)
     } else {
         plan_reader(file, FORMAT_TAR, options)
     }
@@ -129,7 +129,7 @@ pub(crate) fn extract_tar_gz(
 ) -> Result<(), ArchiveError> {
     let plan = plan(path, true, options)?;
     extract_with_reader(
-        GzDecoder::new(File::open(path)?),
+        MultiGzDecoder::new(File::open(path)?),
         FORMAT_TAR_GZ,
         &plan,
         extractor,

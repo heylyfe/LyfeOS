@@ -8,6 +8,7 @@
 //!    that enforces the byte limits, computes SHA-256, and deletes partial
 //!    files on failure.
 
+pub(crate) mod gz;
 pub(crate) mod sevenz;
 pub(crate) mod tar;
 pub(crate) mod zip;
@@ -84,7 +85,16 @@ pub(crate) fn plan_entries(
             continue;
         }
 
-        let rel = validate_entry_name(&raw.name)?;
+        // `tar czf x.tgz .` starts with `./`, the destination itself.
+        let itself = raw.is_dir
+            && raw.name.contains('.')
+            && raw.name.split(['/', '\\']).all(|part| matches!(part, "" | "."))
+            && !raw.name.starts_with(['/', '\\']);
+        let rel = if itself {
+            std::path::PathBuf::new()
+        } else {
+            validate_entry_name(&raw.name)?
+        };
 
         if raw.is_link {
             match options.symlinks {
@@ -283,10 +293,14 @@ impl<'a> Extractor<'a> {
                 let cleanup = temporary.clone().unwrap_or_else(|| destination.clone());
                 match self.pump(reader, &mut file, plan, map_read_error) {
                     Ok((size, sha256)) => {
-                        if let Err(error) = file.sync_all() {
-                            drop(file);
-                            self.dest.cleanup_output(&cleanup);
-                            return Err(error.into());
+                        // Only a file that replaces another must be on the disk
+                        // first. For thousands of new ones the wait adds up.
+                        if temporary.is_some() {
+                            if let Err(error) = file.sync_all() {
+                                drop(file);
+                                self.dest.cleanup_output(&cleanup);
+                                return Err(error.into());
+                            }
                         }
                         drop(file);
                         if let Some(temporary) = temporary {
