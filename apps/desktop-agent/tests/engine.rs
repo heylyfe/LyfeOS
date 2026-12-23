@@ -6,8 +6,8 @@ use desktop_agent::{
 use serde_json::{json, Value};
 use settings::{
     register_providers, Consent, MemoryPersistence, PerUserConfigBackend, Registry, SettingValue,
-    SettingsStore, ECHO_BIG_ENGINE, ECHO_BIG_MODEL, ECHO_ENGINE, ECHO_ENGINE_URL, ECHO_MODEL,
-    ECHO_WORDS,
+    SettingsStore, ECHO_BIG_ENGINE, ECHO_BIG_MODEL, ECHO_CLOUD_SEES_SCREEN, ECHO_ENGINE,
+    ECHO_ENGINE_URL, ECHO_MODEL, ECHO_WORDS,
 };
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -226,6 +226,19 @@ fn settings_pick_the_engine_and_models_and_only_loopback_is_allowed() {
 
     set(ECHO_BIG_ENGINE, "off".into());
     assert!(load().unwrap().big.is_none());
+    // A cloud model only when picked by name, and it sees nothing by default.
+    set(ECHO_BIG_ENGINE, "claude code".into());
+    set(ECHO_BIG_MODEL, "".into());
+    let config = load().unwrap();
+    assert!(!config.engine.is_cloud());
+    assert_eq!(config.big.as_ref().unwrap().engine, Engine::ClaudeCode);
+    assert!(!config.cloud_sees_screen);
+    set(ECHO_CLOUD_SEES_SCREEN, true.into());
+    assert!(load().unwrap().cloud_sees_screen);
+    set(ECHO_BIG_ENGINE, "claude api".into());
+    assert!(load().unwrap_err().contains("ECHO_CLAUDE_KEY"));
+    set(ECHO_BIG_ENGINE, "off".into());
+
     set(ECHO_ENGINE_URL, "http://example.com:8080".into());
     assert!(load().unwrap_err().contains("127.0.0.1"));
     let _ = std::fs::remove_file(&path);

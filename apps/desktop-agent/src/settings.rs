@@ -1,7 +1,7 @@
 use settings::{
     PerUserConfigBackend, SettingValue, SettingsBackend, ECHO_BIG_ENGINE, ECHO_BIG_MODEL,
-    ECHO_BIG_URL, ECHO_DRIVE_ENABLED, ECHO_ENGINE, ECHO_ENGINE_FROM_FILE, ECHO_ENGINE_URL,
-    ECHO_MODEL, ECHO_SHOW_PILL, ECHO_VOICE_DRIVE, ECHO_WORDS,
+    ECHO_BIG_URL, ECHO_CLOUD_SEES_SCREEN, ECHO_DRIVE_ENABLED, ECHO_ENGINE, ECHO_ENGINE_FROM_FILE,
+    ECHO_ENGINE_URL, ECHO_MODEL, ECHO_SHOW_PILL, ECHO_VOICE_DRIVE, ECHO_WORDS,
 };
 use std::path::Path;
 
@@ -36,6 +36,7 @@ pub(crate) struct ModelSettings {
     pub big_url: String,
     pub big_model: String,
     pub words: Vec<String>,
+    pub cloud_sees_screen: bool,
 }
 
 impl ModelSettings {
@@ -46,6 +47,7 @@ impl ModelSettings {
             Some(SettingValue::StringList(words)) => words,
             Some(other) => return Err(format!("{ECHO_WORDS} must be a list, got {other}")),
         };
+        let cloud_sees_screen = flag(&mut backend, ECHO_CLOUD_SEES_SCREEN, false)?;
         let mut text = |key: &str| match read(&mut backend, key)? {
             None => Ok(String::new()),
             Some(SettingValue::String(value)) => Ok(value),
@@ -61,6 +63,7 @@ impl ModelSettings {
             big_url: text(ECHO_BIG_URL)?,
             big_model: text(ECHO_BIG_MODEL)?,
             words,
+            cloud_sees_screen,
         })
     }
 }

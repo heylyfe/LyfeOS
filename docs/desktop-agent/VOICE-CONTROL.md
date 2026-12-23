@@ -50,7 +50,7 @@ Settings has two slots. A change counts from the next Echo session.
 - **Quick model**, for short requests: "Echo: program that runs the quick model", plus its name and address. "From file" keeps what the config file says.
 - **Bigger model**, off by default, for long requests: 14 words or more, or a shorter one with several steps ("... then ...", "... puis ..."). If it does not answer, the quick model takes over.
 
-Everything stays on this PC: only `127.0.0.1` addresses are accepted. LyfeOS starts no engine and downloads no model. Keys come from environment variables only.
+With these engines everything stays on this PC: only `127.0.0.1` addresses are accepted. LyfeOS starts no engine and downloads no model. Keys come from environment variables only. For Claude, Codex or an API key, see the next section.
 
 | Engine | Usual port | Key variable | Unloads the bigger model after the task | On the target PC |
 |---|---|---|---|---|
@@ -73,6 +73,34 @@ Set both engines to llama.cpp and give each model's name as the server lists it.
 
 **Loyal 6GB** ([page](https://loyal.ai/6gb), Apache-2.0, 6.16 GB file) is the bigger model Marie wants. It needs its own patched llama.cpp, and its card covers NVIDIA and CPU only. Nobody we found has run it on a Radeon. If its server starts on the PC, pick llama.cpp as the bigger engine and enter its address. If not, Strata is the first thing to try, because it lists this card.
 
+## Use Claude, Codex or an API key instead
+
+Local stays the default. Each slot can also use one of these, so "quick model local, bigger model Claude" works too. Pick it as the program in Settings and leave the model's name empty for the default.
+
+| Choice | Pays with | Set up once | Default model |
+|---|---|---|---|
+| `claude code` | your Claude plan | install [Claude Code](https://code.claude.com/docs/en/overview), run `claude`, sign in | `haiku` |
+| `codex` | your ChatGPT plan | install [Codex](https://learn.chatgpt.com/docs/codex/cli), run `codex login` | Codex's own |
+| `claude api` | API key | `ECHO_CLAUDE_KEY` | `claude-haiku-5-5` |
+| `openai api` | API key | `ECHO_OPENAI_KEY` | `gpt-6.1-terra` |
+| `mistral api` | API key | `MISTRAL_API_KEY` | `mistral-small-latest` |
+| `other api` (OpenRouter, DeepSeek and so on, OpenAI's format) | API key | `ECHO_CLOUD_KEY`, and its `https://` address in Settings | none, type its name |
+
+A key goes in Windows' "Edit environment variables for your account", never in a file or in Git. Restart `desktop-agent serve` after that.
+
+- **What leaves the PC:** by default only your request and whether earlier commands worked. The setting "Echo: a cloud model may see my screen" adds the names and text on screen, a picture of it, and your list of names. Without it a cloud model can open and type things but hardly click. With it, anything visible goes to that company, so close what is private.
+- **The same safety gate** checks every line, wherever it comes from. Claude Code and Codex get no tools: no shell, no web, no connectors, and Codex also runs in its read-only sandbox.
+- **Your sign-in stays theirs.** Echo runs the vendor's unchanged program and never reads or copies its login. Echo also hides API keys from it, so that it uses the plan and not a key.
+- **If the bigger model fails** (no internet, limit reached, not signed in), the quick model takes over.
+- **Speed:** Claude and the APIs run each command as it arrives, except `other api`. Codex hands over its answer whole. Starting the program added about 0.3 s (Claude Code) and 0.5 s (Codex) for each step on Linux; the internet and the model come on top and were not measured.
+
+**What the companies allow**, read 2026-12-23, not legal advice:
+
+- Anthropic [does not let other apps](https://code.claude.com/docs/en/legal-and-compliance) offer a Claude login or send requests through someone's plan on their behalf, but does not stop you from signing in to the unchanged Claude Code yourself. Its [help page](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan) says `claude -p`, which Echo runs, counts against the plan's limits. Fine for your own PC. **Check again before giving LyfeOS to other people**, where API keys are the safe choice.
+- OpenAI [opens ChatGPT plans](https://developers.openai.com/cookbook/articles/sign-in-with-chatgpt) to open-source projects and to personal projects that run locally. Paid or hosted apps must ask first.
+
+**Checked** with the real Claude Code 2.1.357 and Codex 0.180.0 on Linux against a pretend service, and the APIs against pretend servers. No real account, key or model was used, and nothing ran on Windows.
+
 ## Compared with Skydive
 
 Checked 2026-12-23.
@@ -93,7 +121,7 @@ What is known about our speed:
 - On top come speech recognition, which runs after you let go (its model now stays loaded, see below), and the model. LFM 3 1.7B took about 1.9 s for a turn on a Linux container's CPU ([SPEED-RESEARCH.md](../jarvis/SPEED-RESEARCH.md)). The Radeon has not been tried.
 - Common commands skip the model, see the next section.
 
-So expect short pauses between steps, and more mistakes on long tasks than Skydive. A 1.7B text model is much smaller than what Skydive uses. No local model we found claims to match it; coming close needs a cloud model that receives the screen and the microphone live. That is off the table unless Marie chooses it.
+So expect short pauses between steps, and more mistakes on long tasks than Skydive. A 1.7B text model is much smaller than what Skydive uses. No local model we found claims to match it. A cloud model that may see the screen should come closer, but Echo still asks it step by step and sends no live video.
 
 Sources: [TechCrunch](https://techcrunch.com/2026/12/14/openais-skydive-offers-high-speed-voice-controlled-computer-use/), [OpenAI help](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows), [ITPro](https://www.itpro.com/artificial-intelligence/agentic-ai/everything-you-need-to-know-about-skydive-openais-new-computer-agent).
 
@@ -106,8 +134,11 @@ Ideas only, no code copied. Facts are from each project's own page, not checked 
 | [localdive](https://github.com/EschatiaLabs/localdive) `cc99a8b` | Apache-2.0 | Fully local; a small model picks each action from numbered choices | Python |
 | [opendive](https://github.com/elreco/opendive) `c0684e4` | MIT | Electron app, cloud or local. Reports 1.14 s for a local 2B model to find a click target, 1.31 s to first action with Gemini 4 Live, on a Mac | Electron; repeats what Echo has |
 | [opensky](https://github.com/Abhishek764/opensky) `aebc0f7` | MIT | Python with an Electron window. Reports 80 to 150 ms to press a named Windows button | Python, Electron |
+| [OpenDive by Alezander9](https://github.com/Alezander9/OpenDive) `e1df440` | MIT | Go, Mac and Windows 11, API keys or a Claude or ChatGPT plan. Sends what changed on screen up to four times a second and runs each command as its line arrives | See below |
 | [Versailles](https://github.com/graseeel/Versailles) (seen 2026-12-23) | Apache-2.0 | Mac app, pre-alpha. Stops when you take the mouse, asks before deleting for good, and can ask before paying. We took these two ideas | Mac only, Swift |
 | [Echo](https://github.com/deegolol/echo) `e0195b6` | MIT | Already our base; its Windows client is Rust | In use |
+
+**What OpenDive taught us.** Taken: the choice of model above, and running commands from a cloud model while it still writes. Echo already had the rest of its core: one short command per line, stopping when you touch the mouse, and app and keyboard shortcuts instead of clicks. Not taken: it acts without asking (its only check is a sentence in the prompt), it can run shell commands, it listens all the time, and it signs in to plans with a command of its own. Worth building next: its live loop, where the model gets only what changed since its last answer and keeps one conversation for the whole task. Echo sends the whole screen again at each step, six steps at most.
 
 Worth trying next: [Deixis 0.8B](https://lmstudio.ai/mertkayaai/deixis-0.8b) (Apache-2.0, 535 MB at Q4) as the local picture model in the existing `vision_url` slot. Its card reports 42 % correct clicks at Q4 on its own test and no speed.
 

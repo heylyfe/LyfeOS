@@ -4,6 +4,7 @@
 //! Mistral planner is opt-in and reads its credential only from
 //! `MISTRAL_API_KEY`; credentials are never included in errors or logs.
 
+use crate::cloud::{claude_event, ClaudeEvent, CloudPlanner};
 use crate::engine::{Engine, TwoModels};
 use crate::settings::ModelSettings;
 use crate::{LinesPlanner, PlanContext, Planner, PlannerCancellation};
@@ -24,7 +25,7 @@ pub const DEFAULT_VISION_MODEL: &str = "Echo Vision 1";
 pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 /// The big model may have to be loaded first and writes slower.
 const MIN_BIG_TIMEOUT: Duration = Duration::from_secs(120);
-const MISTRAL_URL: &str = "https://api.mistral.ai/v1/chat/completions";
+pub(crate) const MISTRAL_URL: &str = "https://api.mistral.ai/v1/chat/completions";
 const MAX_CONFIG_BYTES: u64 = 16 * 1024;
 const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
 const STREAM_POLL_INTERVAL: Duration = Duration::from_millis(25);
@@ -63,12 +64,12 @@ impl PlannerKind {
 #[serde(default, deny_unknown_fields)]
 pub struct PlannerConfig {
     pub planner: PlannerKind,
-    /// The program that runs the local model.
+    /// The program or service that runs the model.
     pub engine: Engine,
     /// Empty means the engine's usual address.
     pub llama_url: String,
     pub llama_model: String,
-    /// A second, bigger local model for long requests.
+    /// A second, bigger model for long requests.
     pub big: Option<BigModel>,
     /// Names and words this person often says, to help with misheard ones.
     pub words: Vec<String>,
@@ -80,6 +81,9 @@ pub struct PlannerConfig {
     pub primary_send_screenshots: Option<bool>,
     /// Let the Mistral planner see the names and text of on-screen items.
     pub mistral_send_screen_text: bool,
+    /// Let a cloud model picked as an engine see the names, text and picture
+    /// of the screen.
+    pub cloud_sees_screen: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -106,6 +110,7 @@ impl Default for PlannerConfig {
             send_screenshots: false,
             primary_send_screenshots: None,
             mistral_send_screen_text: false,
+            cloud_sees_screen: false,
         }
     }
 }
@@ -175,6 +180,7 @@ impl PlannerConfig {
             }
         }
         self.words.extend(picked.words);
+        self.cloud_sees_screen |= picked.cloud_sees_screen;
         self.validate()?;
         Ok(self)
     }
@@ -192,21 +198,17 @@ impl PlannerConfig {
         match self.planner {
             PlannerKind::Lines => Ok(Box::new(LinesPlanner)),
             PlannerKind::Local => {
-                let small = Box::new(self.local(
-                    self.engine,
-                    &self.llama_url,
-                    &self.llama_model,
-                    timeout,
-                )?);
+                let small =
+                    self.planner(self.engine, &self.llama_url, &self.llama_model, timeout)?;
                 let Some(big) = &self.big else {
                     return Ok(small);
                 };
-                let mut big = self.local(
-                    big.engine,
-                    &big.url,
-                    &big.model,
-                    timeout.max(MIN_BIG_TIMEOUT),
-                )?;
+                let timeout = timeout.max(MIN_BIG_TIMEOUT);
+                if big.engine.is_cloud() {
+                    let big = self.planner(big.engine, &big.url, &big.model, timeout)?;
+                    return Ok(Box::new(TwoModels::new(small, big)));
+                }
+                let mut big = self.local(big.engine, &big.url, &big.model, timeout)?;
                 big.unload_after = true;
                 Ok(Box::new(TwoModels::new(small, Box::new(big))))
             }
@@ -216,6 +218,22 @@ impl PlannerConfig {
                     .with_screen_text(self.mistral_send_screen_text),
             )),
         }
+    }
+
+    fn planner(
+        &self,
+        engine: Engine,
+        url: &str,
+        model: &str,
+        timeout: Duration,
+    ) -> Result<Box<dyn Planner>, String> {
+        if !engine.is_cloud() {
+            return Ok(Box::new(self.local(engine, url, model, timeout)?));
+        }
+        let mut planner = CloudPlanner::new(engine, url, model, timeout)?;
+        planner.sees_screen = self.cloud_sees_screen;
+        planner.words = self.words.join(", ");
+        Ok(Box::new(planner))
     }
 
     fn local(
@@ -304,9 +322,9 @@ impl PlannerConfig {
             PlannerKind::Lines => {}
             PlannerKind::Local => {
                 let timeout = Duration::from_millis(self.timeout_ms);
-                self.local(self.engine, &self.llama_url, &self.llama_model, timeout)?;
+                self.planner(self.engine, &self.llama_url, &self.llama_model, timeout)?;
                 if let Some(big) = &self.big {
-                    self.local(big.engine, &big.url, &big.model, timeout)
+                    self.planner(big.engine, &big.url, &big.model, timeout)
                         .map_err(|error| format!("big model: {error}"))?;
                 }
             }
@@ -397,7 +415,7 @@ impl LlamaServerPlanner {
     fn content(&self, task: &str, context: Option<&PlanContext>) -> Value {
         let task = match self.words.as_str() {
             "" => task.to_string(),
-            words => format!("{task}\nNames and words this person often says: {words}"),
+            words => with_words(task, words),
         };
         planner_content(&task, context, self.send_screenshots)
     }
@@ -502,7 +520,7 @@ impl MistralPlanner {
 /// What a cloud planner may know by default: no item names or field contents,
 /// and only whether earlier commands worked (their errors can quote names).
 /// It can still use `click @"name"`, which is looked up on this computer.
-fn without_screen_text(context: &PlanContext) -> PlanContext {
+pub(crate) fn without_screen_text(context: &PlanContext) -> PlanContext {
     PlanContext {
         elements: None,
         history: context
@@ -563,6 +581,10 @@ impl Planner for MistralPlanner {
     }
 }
 
+pub(crate) fn with_words(task: &str, words: &str) -> String {
+    format!("{task}\nNames and words this person often says: {words}")
+}
+
 fn validate_model(model: &str) -> Result<(), String> {
     if model.trim().is_empty() {
         Err("planner model must not be empty".into())
@@ -605,7 +627,11 @@ pub(crate) fn local_endpoint(url: &str, kind: &str) -> Result<String, String> {
     Ok(format!("http://{authority}/{endpoint}"))
 }
 
-fn planner_content(task: &str, context: Option<&PlanContext>, send_screenshots: bool) -> Value {
+pub(crate) fn planner_content(
+    task: &str,
+    context: Option<&PlanContext>,
+    send_screenshots: bool,
+) -> Value {
     let prompt = context.map_or_else(
         || crate::prompt::context(task),
         |context| crate::prompt::context_with_details_and_image(task, context, send_screenshots),
@@ -620,15 +646,15 @@ fn planner_content(task: &str, context: Option<&PlanContext>, send_screenshots: 
 }
 
 /// One chat server and how to talk to it.
-struct Server<'a> {
-    endpoint: &'a str,
-    model: &'a str,
-    api_key: Option<&'a str>,
-    timeout: Duration,
-    /// Request fields beyond the common ones.
-    extras: Value,
+pub(crate) struct Server<'a> {
+    pub endpoint: &'a str,
+    pub model: &'a str,
+    pub api_key: Option<&'a str>,
+    pub timeout: Duration,
+    /// Request fields beyond the common ones. Null leaves a common one out.
+    pub extras: Value,
     /// Look at the reply only once it is whole, because it may hold thoughts.
-    whole_reply: bool,
+    pub whole_reply: bool,
 }
 
 impl Server<'_> {
@@ -647,7 +673,7 @@ impl Server<'_> {
         .and_then(without_thoughts)
     }
 
-    fn stream(
+    pub(crate) fn stream(
         &self,
         content: Value,
         cancel: &PlannerCancellation,
@@ -711,6 +737,9 @@ fn chat_body(
     });
     for (key, value) in extras.as_object().into_iter().flatten() {
         body[key] = value.clone();
+    }
+    if let Some(body) = body.as_object_mut() {
+        body.retain(|_, value| !value.is_null());
     }
     body
 }
@@ -915,7 +944,7 @@ fn fallback_status(status: u16) -> bool {
     matches!(status, 400 | 404 | 405 | 415 | 501)
 }
 
-fn read_sse<R: Read>(
+pub(crate) fn read_sse<R: Read>(
     reader: R,
     timeout: Duration,
     started: Instant,
@@ -1007,10 +1036,14 @@ fn handle_sse_data(
     }
     let value: Value = serde_json::from_str(data)
         .map_err(|error| format!("planner returned malformed SSE data: {error}"))?;
-    let content = value
-        .pointer("/choices/0/delta/content")
-        .or_else(|| value.pointer("/choices/0/message/content"))
-        .and_then(Value::as_str);
+    let content = match claude_event(&value)? {
+        Some(ClaudeEvent::Done) => return Ok(true),
+        Some(ClaudeEvent::Text(text)) => Some(text),
+        None => value
+            .pointer("/choices/0/delta/content")
+            .or_else(|| value.pointer("/choices/0/message/content"))
+            .and_then(Value::as_str),
+    };
     if let Some(content) = content.filter(|content| !content.is_empty()) {
         cancel.check()?;
         if text.len() + content.len() > MAX_RESPONSE_BYTES as usize {
@@ -1022,9 +1055,18 @@ fn handle_sse_data(
     Ok(false)
 }
 
-fn request_error(error: ureq::Error, kind: &str) -> String {
+pub(crate) fn request_error(error: ureq::Error, kind: &str) -> String {
     match error {
-        ureq::Error::Status(status, _) => format!("{kind} HTTP status {status}"),
+        ureq::Error::Status(status, _) => {
+            let why = match status {
+                401 | 403 => ": the key was refused",
+                402 => ": no credit left",
+                404 => ": check the model's name",
+                429 => ": too many requests, or no credit left",
+                _ => "",
+            };
+            format!("{kind} HTTP status {status}{why}")
+        }
         ureq::Error::Transport(transport) => match transport.kind() {
             ureq::ErrorKind::Io => format!("{kind} request failed or timed out"),
             error_kind => format!("{kind} request failed: {error_kind}"),

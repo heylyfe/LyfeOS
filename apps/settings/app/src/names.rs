@@ -74,8 +74,8 @@ const NAMES: &[(&str, &str, &str, Unit)] = &[
     ),
     (
         "echo.big_engine",
-        "Echo: program for the bigger model, for long requests",
-        "agent ai model llm engine llama unsloth strata radiance",
+        "Echo: what runs the bigger model, for long requests",
+        "agent ai model llm engine llama unsloth strata radiance claude codex chatgpt openai mistral api cloud",
         Unit::None,
     ),
     (
@@ -91,6 +91,12 @@ const NAMES: &[(&str, &str, &str, Unit)] = &[
         Unit::None,
     ),
     (
+        "echo.cloud_sees_screen",
+        "Echo: a cloud model may see my screen (names, text and a picture)",
+        "agent ai model claude codex chatgpt openai mistral api privacy",
+        Unit::None,
+    ),
+    (
         "echo.drive_enabled",
         "Echo: may use mouse and keyboard, after asking each time",
         "agent drive control ai",
@@ -98,8 +104,8 @@ const NAMES: &[(&str, &str, &str, Unit)] = &[
     ),
     (
         "echo.engine",
-        "Echo: program that runs the quick model",
-        "agent ai model llm engine llama unsloth strata radiance",
+        "Echo: what runs the quick model, on this PC or in the cloud",
+        "agent ai model llm engine llama unsloth strata radiance claude codex chatgpt openai mistral api cloud",
         Unit::None,
     ),
     (

@@ -1,0 +1,812 @@
+//! Models that are not on this computer, used only when the owner picks one:
+//! a service with their own API key, or their own Claude Code or Codex.
+//!
+//! For a Claude or ChatGPT plan, Echo runs the vendor's own unchanged program,
+//! which the owner signed in to themselves. Echo has no sign-in for a plan and
+//! never reads, copies or stores that sign-in: Anthropic does not allow it.
+//! The program gets no tools, so it can only answer; Echo's gate then checks
+//! every line of the answer as it does for any other model.
+
+use crate::engine::Engine;
+use crate::planner::{
+    planner_content, read_sse, request_error, send, stream_request, with_words,
+    without_screen_text, Server, Unblocked,
+};
+use crate::prompt::{context_with_details_and_image, SYSTEM_PROMPT};
+use crate::{PlanContext, Planner, PlannerCancellation};
+use data_encoding::{BASE64, HEXLOWER};
+use serde_json::{json, Value};
+use std::ffi::OsStr;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// A cloud model may need longer than a small local one.
+const MIN_TIMEOUT: Duration = Duration::from_secs(60);
+/// Thoughts count as output, so this is far more than the commands need.
+const MAX_TOKENS: u64 = 4000;
+const MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
+
+/// Has no `Debug`, so that a key cannot be printed.
+pub(crate) struct CloudPlanner {
+    engine: Engine,
+    endpoint: String,
+    model: String,
+    key: Option<String>,
+    timeout: Duration,
+    /// Off: the model gets the request and whether earlier commands worked.
+    pub sees_screen: bool,
+    pub words: String,
+}
+
+impl CloudPlanner {
+    /// The address in the settings counts only for "other api". It may be left
+    /// over from a local engine, and a key must not go to it.
+    pub fn new(engine: Engine, url: &str, model: &str, timeout: Duration) -> Result<Self, String> {
+        let model = match model.trim() {
+            "" => engine.default_model().unwrap_or_default(),
+            model => model,
+        };
+        let program = matches!(engine, Engine::ClaudeCode | Engine::Codex);
+        if model.is_empty() && !program {
+            return Err("planner model must not be empty".into());
+        }
+        // It becomes an argument of a program, on Windows sometimes of a script.
+        if program
+            && !model
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_.:/@[]".contains(c))
+        {
+            return Err(format!("{model:?} is not a model name"));
+        }
+        let key = if program { None } else { engine.api_key()? };
+        if key.is_none() && !program {
+            return Err(format!(
+                "this model needs your API key in the environment variable {}",
+                engine.key_variable()
+            ));
+        }
+        Ok(Self {
+            engine,
+            endpoint: match engine {
+                Engine::OtherApi => https_endpoint(url)?,
+                _ => engine.default_url().unwrap_or_default().to_string(),
+            },
+            model: model.to_string(),
+            key,
+            timeout: timeout.max(MIN_TIMEOUT),
+            sees_screen: false,
+            words: String::new(),
+        })
+    }
+
+    fn claude_api(
+        &self,
+        prompt: &str,
+        jpeg: Option<&[u8]>,
+        cancel: &PlannerCancellation,
+        on_chunk: &mut dyn FnMut(&str) -> Result<(), String>,
+    ) -> Result<String, String> {
+        let started = Instant::now();
+        let body = json!({
+            "model": self.model,
+            "max_tokens": MAX_TOKENS,
+            "stream": true,
+            "output_config": {"effort": "low"},
+            "system": [{
+                "type": "text",
+                "text": SYSTEM_PROMPT,
+                "cache_control": {"type": "ephemeral"},
+            }],
+            "messages": [claude_message(prompt, jpeg)],
+        });
+        let request = stream_request(&self.endpoint, self.timeout)
+            .set("anthropic-version", "2023-06-01")
+            .set("x-api-key", self.key.as_deref().unwrap_or_default());
+        let response = send(request, body, self.timeout, cancel)?
+            .map_err(|error| request_error(*error, "Claude"))?;
+        let reader = Unblocked::new(response.into_reader());
+        read_sse(reader, self.timeout, started, cancel, on_chunk)
+    }
+
+    fn claude_code(
+        &self,
+        program: &Path,
+        prompt: &str,
+        jpeg: Option<&[u8]>,
+        cancel: &PlannerCancellation,
+        on_chunk: &mut dyn FnMut(&str) -> Result<(), String>,
+    ) -> Result<String, String> {
+        let folder = Folder::new()?;
+        let system = folder.write("instructions.txt", SYSTEM_PROMPT.as_bytes())?;
+        let mut command = Command::new(program);
+        command
+            .args(["-p", "--input-format", "stream-json"])
+            .args(["--output-format", "stream-json", "--verbose"])
+            .args(["--include-partial-messages", "--no-session-persistence"])
+            // No tools, connectors, hooks or project files.
+            .args(["--tools", "", "--strict-mcp-config", "--setting-sources"])
+            .args(["", "--disable-slash-commands", "--no-chrome"])
+            .args(["--effort", "low", "--model", &self.model])
+            .arg("--system-prompt-file")
+            .arg(system);
+        let input = json!({"type": "user", "message": claude_message(prompt, jpeg)});
+        let mut text = String::new();
+        self.run(
+            command,
+            &folder,
+            format!("{input}\n"),
+            cancel,
+            &mut |event| {
+                match event["type"].as_str() {
+                    Some("stream_event") => {
+                        if let Some(ClaudeEvent::Text(piece)) = claude_event(&event["event"])? {
+                            text.push_str(piece);
+                            on_chunk(piece)?;
+                        }
+                    }
+                    Some("result") if event["is_error"] == true => {
+                        return Err(format!("Claude Code: {}", words_of(&event["result"])));
+                    }
+                    Some("result") => return Ok(true),
+                    _ => {}
+                }
+                Ok(false)
+            },
+        )?;
+        some_text(text)
+    }
+
+    fn codex(
+        &self,
+        program: &Path,
+        prompt: &str,
+        jpeg: Option<&[u8]>,
+        cancel: &PlannerCancellation,
+    ) -> Result<String, String> {
+        let folder = Folder::new()?;
+        let system = folder.write("instructions.txt", SYSTEM_PROMPT.as_bytes())?;
+        let mut command = Command::new(program);
+        command
+            .args([
+                "exec",
+                "-",
+                "--json",
+                "--ephemeral",
+                "--skip-git-repo-check",
+            ])
+            // No tools: without the shell nothing is left that reaches a file,
+            // and the sandbox refuses any change.
+            .args(["--ignore-user-config", "--ignore-rules"])
+            .args(["--sandbox", "read-only", "-c", "approval_policy=never"])
+            .args(["--web-search", "disabled", "--no-subagents"])
+            .args(["--no-read-memories", "--effort", "low"]);
+        for feature in [
+            "shell_tool",
+            "view_image",
+            "image_generation",
+            "apps",
+            "plugins",
+            "hooks",
+        ] {
+            command.args(["--disable", feature]);
+        }
+        command
+            .arg("-c")
+            .arg(format!("model_instructions_file={}", system.display()));
+        if !self.model.is_empty() {
+            command.args(["--model", &self.model]);
+        }
+        if let Some(jpeg) = jpeg {
+            command
+                .arg("--image")
+                .arg(folder.write("screen.jpg", jpeg)?);
+        }
+        let mut text = String::new();
+        self.run(command, &folder, prompt.into(), cancel, &mut |event| {
+            match event["type"].as_str() {
+                Some("item.completed") if event["item"]["type"] == "agent_message" => {
+                    text = event["item"]["text"].as_str().unwrap_or_default().into();
+                }
+                Some("turn.failed") => {
+                    return Err(format!("Codex: {}", words_of(&event["error"]["message"])));
+                }
+                Some("turn.completed") => return Ok(true),
+                _ => {}
+            }
+            Ok(false)
+        })?;
+        some_text(text)
+    }
+
+    /// Runs a program that answers with one JSON object per line, until
+    /// `on_event` says that the answer is complete.
+    fn run(
+        &self,
+        mut command: Command,
+        folder: &Folder,
+        input: String,
+        cancel: &PlannerCancellation,
+        on_event: &mut dyn FnMut(&Value) -> Result<bool, String>,
+    ) -> Result<(), String> {
+        let started = Instant::now();
+        // With a key in reach these programs may bill it instead of the plan.
+        for name in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] {
+            command.env_remove(name);
+        }
+        for name in ["OPENAI_API_KEY", "CODEX_API_KEY", "MISTRAL_API_KEY"] {
+            command.env_remove(name);
+        }
+        for name in ["ECHO_CLAUDE_KEY", "ECHO_OPENAI_KEY", "ECHO_CLOUD_KEY"] {
+            command.env_remove(name);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = Running(
+            command
+                .current_dir(&folder.0)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|error| format!("could not start it: {error}"))?,
+        );
+        let mut stdin = child.0.stdin.take().expect("stdin is piped");
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(input.as_bytes());
+        });
+        let complaints = Unblocked::new(child.0.stderr.take().expect("stderr is piped"));
+        let mut output = BufReader::new(Unblocked::new(
+            child.0.stdout.take().expect("stdout is piped"),
+        ));
+        let mut line = Vec::new();
+        let mut total = 0;
+        loop {
+            cancel.check()?;
+            if started.elapsed() >= self.timeout {
+                return Err("it took too long to answer".into());
+            }
+            match output.read_until(b'\n', &mut line) {
+                Ok(0) if line.is_empty() => return Err(last_line(complaints)),
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => continue,
+                Err(_) => return Err("its answer could not be read".into()),
+            }
+            total += line.len();
+            if total > MAX_OUTPUT_BYTES {
+                return Err("its answer is too long".into());
+            }
+            // Anything that is not JSON is a notice, never part of the answer.
+            if let Ok(event) = serde_json::from_slice(&line) {
+                if on_event(&event)? {
+                    return Ok(());
+                }
+            }
+            line.clear();
+        }
+    }
+}
+
+impl Planner for CloudPlanner {
+    fn plan(&mut self, task: &str) -> Result<String, String> {
+        self.plan_with_context(task, &PlanContext::default())
+    }
+
+    fn plan_with_context(&mut self, task: &str, context: &PlanContext) -> Result<String, String> {
+        self.plan_stream_with_context(task, context, &PlannerCancellation::new(), &mut |_| Ok(()))
+    }
+
+    fn plan_stream(
+        &mut self,
+        task: &str,
+        cancel: &PlannerCancellation,
+        on_chunk: &mut dyn FnMut(&str) -> Result<(), String>,
+    ) -> Result<String, String> {
+        self.plan_stream_with_context(task, &PlanContext::default(), cancel, on_chunk)
+    }
+
+    fn plan_stream_with_context(
+        &mut self,
+        task: &str,
+        context: &PlanContext,
+        cancel: &PlannerCancellation,
+        on_chunk: &mut dyn FnMut(&str) -> Result<(), String>,
+    ) -> Result<String, String> {
+        cancel.check()?;
+        let mut task = task.to_string();
+        let mut context = context.clone();
+        if self.sees_screen {
+            if !self.words.is_empty() {
+                task = with_words(&task, &self.words);
+            }
+        } else {
+            context = without_screen_text(&context);
+            context.frame_jpeg = None;
+        }
+        let prompt = || context_with_details_and_image(&task, &context, self.sees_screen);
+        let jpeg = context.frame_jpeg.as_deref().filter(|j| !j.is_empty());
+        match self.engine {
+            Engine::ClaudeApi => self.claude_api(&prompt(), jpeg, cancel, on_chunk),
+            Engine::ClaudeCode => {
+                let program = find_program("claude")
+                    .ok_or("Claude Code is not installed: install it, then run claude once")?;
+                self.claude_code(&program, &prompt(), jpeg, cancel, on_chunk)
+            }
+            Engine::Codex => {
+                let program = find_program("codex")
+                    .ok_or("Codex is not installed: install it, then run codex login")?;
+                let text = self.codex(&program, &prompt(), jpeg, cancel)?;
+                cancel.check()?;
+                on_chunk(&text)?;
+                Ok(text)
+            }
+            engine => Server {
+                endpoint: &self.endpoint,
+                model: &self.model,
+                api_key: self.key.as_deref(),
+                timeout: self.timeout,
+                extras: engine.extras(),
+                whole_reply: !engine.runs_while_writing(),
+            }
+            .stream(
+                planner_content(&task, Some(&context), self.sees_screen),
+                cancel,
+                on_chunk,
+            ),
+        }
+    }
+}
+
+pub(crate) enum ClaudeEvent<'a> {
+    Text(&'a str),
+    Done,
+}
+
+/// Reads one event of Claude's own stream format. `None` is an event without
+/// text, or one in another format. Thoughts come as another kind of delta, so
+/// they never count as text.
+pub(crate) fn claude_event(event: &Value) -> Result<Option<ClaudeEvent<'_>>, String> {
+    Ok(match event["type"].as_str() {
+        Some("content_block_delta") if event["delta"]["type"] == "text_delta" => {
+            event["delta"]["text"].as_str().map(ClaudeEvent::Text)
+        }
+        Some("message_delta") if event["delta"]["stop_reason"] == "refusal" => {
+            return Err("Claude declined this request".into());
+        }
+        Some("error") => return Err(format!("Claude: {}", words_of(&event["error"]["message"]))),
+        Some("message_stop") => Some(ClaudeEvent::Done),
+        _ => None,
+    })
+}
+
+fn claude_message(prompt: &str, jpeg: Option<&[u8]>) -> Value {
+    let mut content = vec![json!({"type": "text", "text": prompt})];
+    if let Some(jpeg) = jpeg {
+        content.push(json!({
+            "type": "image",
+            "source": {"type": "base64", "media_type": "image/jpeg", "data": BASE64.encode(jpeg)},
+        }));
+    }
+    json!({"role": "user", "content": content})
+}
+
+fn some_text(text: String) -> Result<String, String> {
+    if text.trim().is_empty() {
+        return Err("the model returned no commands".into());
+    }
+    Ok(text)
+}
+
+/// An error message from outside, short and on one line.
+fn words_of(message: &Value) -> String {
+    let message = message.as_str().unwrap_or("it reported an error");
+    let words = message.split_whitespace().collect::<Vec<_>>().join(" ");
+    words.chars().take(200).collect()
+}
+
+/// The last thing a program that gave no answer said.
+fn last_line(mut complaints: Unblocked) -> String {
+    let mut said = Vec::new();
+    let mut buffer = [0; 4096];
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(1) && said.len() < 64 * 1024 {
+        match complaints.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(length) => said.extend_from_slice(&buffer[..length]),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(_) => break,
+        }
+    }
+    let said = String::from_utf8_lossy(&said).into_owned();
+    let last = said.lines().rev().find(|line| !line.trim().is_empty());
+    words_of(&json!(last.unwrap_or("it ended without an answer")))
+}
+
+fn https_endpoint(url: &str) -> Result<String, String> {
+    let url = url.trim().trim_end_matches('/');
+    let rest = url
+        .strip_prefix("https://")
+        .ok_or("the address of another API must start with https://")?;
+    let host = rest.split('/').next().unwrap_or_default();
+    if host.is_empty()
+        || rest
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || "@?#\\".contains(c))
+    {
+        return Err("the address of another API is not valid".into());
+    }
+    Ok(if url.ends_with("/chat/completions") {
+        url.to_string()
+    } else if rest.contains('/') {
+        format!("{url}/chat/completions")
+    } else {
+        format!("{url}/v1/chat/completions")
+    })
+}
+
+/// Looks only in the folders of PATH and in Claude Code's own install folder,
+/// never in the current folder.
+fn find_program(name: &str) -> Option<PathBuf> {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+    let own = home.map(|home| PathBuf::from(home).join(".local").join("bin"));
+    find_in(name, std::env::var_os("PATH").as_deref(), own)
+}
+
+fn find_in(name: &str, path: Option<&OsStr>, own: Option<PathBuf>) -> Option<PathBuf> {
+    // npm installs a .cmd script.
+    let endings: &[&str] = if cfg!(windows) {
+        &[".exe", ".cmd"]
+    } else {
+        &[""]
+    };
+    std::env::split_paths(path.unwrap_or_default())
+        .chain(own)
+        .filter(|folder| folder.is_absolute())
+        .flat_map(|folder| {
+            endings
+                .iter()
+                .map(move |e| folder.join(format!("{name}{e}")))
+        })
+        .find(|file| file.is_file())
+}
+
+/// A new, empty folder for one question. It goes away with the answer.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new() -> Result<Self, String> {
+        let mut random = [0; 8];
+        getrandom::fill(&mut random).map_err(|error| error.to_string())?;
+        let path = std::env::temp_dir().join(format!("lyfeos-echo-{}", HEXLOWER.encode(&random)));
+        #[cfg_attr(windows, allow(unused_mut))]
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder
+            .create(&path)
+            .map_err(|error| format!("could not make a folder for the question: {error}"))?;
+        Ok(Self(path))
+    }
+
+    fn write(&self, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+        let path = self.0.join(name);
+        std::fs::write(&path, bytes)
+            .map_err(|error| format!("could not write the question: {error}"))?;
+        Ok(path)
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        // The picture first: Windows keeps a folder that a program still uses.
+        let _ = std::fs::remove_file(self.0.join("screen.jpg"));
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Ends the program when the answer is complete, stopped or late.
+/// shortcut: behind npm's .cmd script only the script ends at once and the
+/// program finishes its answer unheard; use a job object if that ever matters.
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    fn planner(engine: Engine, endpoint: String) -> CloudPlanner {
+        CloudPlanner {
+            engine,
+            endpoint,
+            model: engine.default_model().unwrap_or("some-model").into(),
+            key: Some("fake-key".into()),
+            timeout: Duration::from_secs(5),
+            sees_screen: false,
+            words: "Tern".into(),
+        }
+    }
+
+    fn screen() -> PlanContext {
+        let table = json!({
+            "table": "t1", "frame_seq": 1, "frame": [400, 300],
+            "elements": [{"n": 1, "role": "button", "title": "Bob's invoice",
+                "x": 10, "y": 10, "w": 40, "h": 20}]
+        });
+        PlanContext {
+            frame_seq: Some(1),
+            frame_width: Some(400),
+            frame_height: Some(300),
+            frame_jpeg: Some(b"a picture".to_vec()),
+            elements: freefall_lines::elements::parse_table(table.as_object().unwrap()).ok(),
+            history: vec!["c_1 failed: no Bob's invoice".into()],
+            ..PlanContext::default()
+        }
+    }
+
+    fn ask(planner: &mut CloudPlanner) -> Result<Vec<String>, String> {
+        let mut chunks = Vec::new();
+        planner.plan_stream_with_context(
+            "open mail",
+            &screen(),
+            &PlannerCancellation::new(),
+            &mut |chunk| {
+                chunks.push(chunk.to_string());
+                Ok(())
+            },
+        )?;
+        Ok(chunks)
+    }
+
+    /// Answers one request and returns its head and body.
+    fn service(status: &'static str, answer: String) -> (String, std::thread::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let served = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                assert!(reader.read_line(&mut head).unwrap() > 0);
+            }
+            let length = head
+                .lines()
+                .find_map(|line| line.strip_prefix("Content-Length: "))
+                .unwrap();
+            let mut body = vec![0; length.parse().unwrap()];
+            reader.read_exact(&mut body).unwrap();
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{answer}",
+                answer.len()
+            )
+            .unwrap();
+            head + std::str::from_utf8(&body).unwrap()
+        });
+        (url, served)
+    }
+
+    fn claude_stream(events: &[Value]) -> String {
+        events
+            .iter()
+            .map(|event| {
+                let kind = event["type"].as_str().unwrap();
+                format!("event: {kind}\ndata: {event}\n\n")
+            })
+            .collect()
+    }
+
+    fn delta(kind: &str, text: &str) -> Value {
+        let field = kind.trim_end_matches("_delta");
+        json!({"type": "content_block_delta", "delta": {"type": kind, field: text}})
+    }
+
+    #[test]
+    fn claude_gets_its_own_format_and_its_thoughts_never_run() {
+        let answer = claude_stream(&[
+            json!({"type": "message_start"}),
+            delta("thinking_delta", "press alt+f4\n"),
+            delta("text_delta", "press f5\n"),
+            delta("text_delta", "done \"ok\"\n"),
+            json!({"type": "message_stop"}),
+        ]);
+        let (url, served) = service("200 OK", answer);
+        let mut planner = planner(Engine::ClaudeApi, url);
+        planner.sees_screen = true;
+        assert_eq!(ask(&mut planner).unwrap(), ["press f5\n", "done \"ok\"\n"]);
+        let request = served.join().unwrap();
+        assert!(request.contains("x-api-key: fake-key"), "{request}");
+        let body: Value = serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert!(body.get("temperature").is_none());
+        let content = &body["messages"][0]["content"];
+        assert!(content[0]["text"].as_str().unwrap().contains("Tern"));
+        assert_eq!(
+            content[1]["source"]["data"],
+            BASE64.encode(b"a picture").as_str()
+        );
+    }
+
+    #[test]
+    fn no_service_sees_the_screen_unless_the_owner_allows_it() {
+        let done = "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\ndata: [DONE]\n\n";
+        for engine in [
+            Engine::ClaudeApi,
+            Engine::OpenAiApi,
+            Engine::MistralApi,
+            Engine::OtherApi,
+        ] {
+            for sees_screen in [false, true] {
+                let answer = match engine {
+                    Engine::ClaudeApi => claude_stream(&[
+                        delta("text_delta", "done"),
+                        json!({"type": "message_stop"}),
+                    ]),
+                    _ => done.to_string(),
+                };
+                let (url, served) = service("200 OK", answer);
+                let mut planner = planner(engine, url);
+                planner.sees_screen = sees_screen;
+                ask(&mut planner).unwrap();
+                let request = served.join().unwrap();
+                assert!(request.contains("open mail") && request.contains("c_1 failed"));
+                let picture = BASE64.encode(b"a picture");
+                for private in ["invoice", picture.as_str(), "Tern"] {
+                    assert_eq!(
+                        request.contains(private),
+                        sees_screen,
+                        "{engine:?} {private}"
+                    );
+                }
+                if engine == Engine::OpenAiApi {
+                    assert!(!request.contains("temperature"));
+                    assert!(request.contains("max_completion_tokens"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_refused_key_and_a_declined_request_are_said_plainly() {
+        let (url, served) = service("401 Unauthorized", "{}".into());
+        let error = ask(&mut planner(Engine::ClaudeApi, url)).unwrap_err();
+        assert!(error.contains("key was refused"), "{error}");
+        assert!(!error.contains("fake-key"));
+        served.join().unwrap();
+
+        let declined = json!({"type": "message_delta", "delta": {"stop_reason": "refusal"}});
+        let (url, served) = service("200 OK", claude_stream(&[declined]));
+        let error = ask(&mut planner(Engine::ClaudeApi, url)).unwrap_err();
+        assert!(error.contains("declined"), "{error}");
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn another_api_needs_https_and_a_plan_needs_a_plain_model_name() {
+        for (url, endpoint) in [
+            (
+                "https://api.example.com",
+                "https://api.example.com/v1/chat/completions",
+            ),
+            (
+                "https://example.com/api/v1/",
+                "https://example.com/api/v1/chat/completions",
+            ),
+            (
+                "https://example.com/x/chat/completions",
+                "https://example.com/x/chat/completions",
+            ),
+        ] {
+            assert_eq!(https_endpoint(url).unwrap(), endpoint);
+        }
+        for url in [
+            "",
+            "http://example.com",
+            "https://",
+            "https://a@example.com",
+            "https://example.com?x",
+        ] {
+            assert!(https_endpoint(url).is_err(), "{url}");
+        }
+        let new = |engine, model| {
+            CloudPlanner::new(engine, "http://127.0.0.1:1", model, Duration::from_secs(1))
+        };
+        assert!(new(Engine::Codex, "").is_ok());
+        assert!(new(Engine::ClaudeCode, "opus & calc").is_err());
+    }
+
+    #[cfg(unix)]
+    mod programs {
+        use super::*;
+        use std::os::unix::fs::PermissionsExt;
+
+        /// A pretend `claude` or `codex` that keeps what it got.
+        fn program(folder: &Folder, script: &str) -> PathBuf {
+            let path = folder
+                .write("program", format!("#!/bin/sh\n{script}\n").as_bytes())
+                .unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            path
+        }
+
+        fn run(
+            engine: Engine,
+            script: &str,
+            cancel: &PlannerCancellation,
+        ) -> (Result<String, String>, String) {
+            let folder = Folder::new().unwrap();
+            let kept = folder.0.join("kept");
+            let script = format!(
+                "{{ echo \"$@\"; pwd; cat; }} > '{}'\n{script}",
+                kept.display()
+            );
+            let program = program(&folder, &script);
+            let planner = planner(engine, String::new());
+            let picture = Some(&b"a picture"[..]);
+            let result = match engine {
+                Engine::Codex => planner.codex(&program, "open mail", picture, cancel),
+                _ => planner.claude_code(&program, "open mail", picture, cancel, &mut |_| Ok(())),
+            };
+            (result, std::fs::read_to_string(kept).unwrap_or_default())
+        }
+
+        #[test]
+        fn claude_code_answers_without_tools_and_leaves_nothing_behind() {
+            let event = json!({"type": "stream_event", "event": delta("text_delta", "press f5")});
+            let script =
+                format!("echo notice\necho '{event}'\necho '{{\"type\":\"result\"}}'\nsleep 30");
+            let started = Instant::now();
+            let (result, kept) = run(Engine::ClaudeCode, &script, &PlannerCancellation::new());
+            assert_eq!(result.unwrap(), "press f5");
+            assert!(started.elapsed() < Duration::from_secs(5), "it is ended");
+            assert!(kept.contains("--tools  --strict-mcp-config"), "{kept}");
+            assert!(kept.contains("open mail"));
+            let folder = kept.lines().nth(1).unwrap();
+            assert!(folder.contains("lyfeos-echo-") && !Path::new(folder).exists());
+        }
+
+        #[test]
+        fn codex_answers_without_a_shell() {
+            let item = json!({"type": "item.completed",
+                "item": {"type": "agent_message", "text": "press f5\n"}});
+            let script = format!("printf '%s\\n' '{item}'\necho '{{\"type\":\"turn.completed\"}}'");
+            let (result, kept) = run(Engine::Codex, &script, &PlannerCancellation::new());
+            assert_eq!(result.unwrap(), "press f5\n");
+            assert!(kept.contains("--disable shell_tool"), "{kept}");
+            assert!(kept.contains("--sandbox read-only"), "{kept}");
+            assert!(kept.contains("screen.jpg") && kept.ends_with("open mail"));
+        }
+
+        #[test]
+        fn a_missing_sign_in_is_said_and_a_stop_counts_at_once() {
+            let script = "echo 'Error: Not logged in. Run `codex login`.' >&2; exit 1";
+            let (result, _) = run(Engine::Codex, script, &PlannerCancellation::new());
+            assert!(result.unwrap_err().contains("Not logged in"));
+
+            let script = r#"echo '{"type":"result","is_error":true,"result":"Please run /login"}'"#;
+            let (result, _) = run(Engine::ClaudeCode, script, &PlannerCancellation::new());
+            assert!(result.unwrap_err().contains("run /login"));
+
+            let cancel = PlannerCancellation::new();
+            let stop = cancel.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                stop.cancel();
+            });
+            let started = Instant::now();
+            let (result, _) = run(Engine::ClaudeCode, "sleep 30", &cancel);
+            assert!(result.unwrap_err().contains("cancelled"));
+            assert!(started.elapsed() < Duration::from_secs(3));
+        }
+    }
+}

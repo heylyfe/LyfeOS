@@ -6,6 +6,7 @@
 //! Echo's streaming parser and safety gate before it can reach that client.
 
 pub mod apps;
+mod cloud;
 pub mod control;
 pub mod engine;
 pub mod indicator;

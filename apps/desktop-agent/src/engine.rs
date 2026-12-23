@@ -1,8 +1,9 @@
-//! The local AI engines Echo can talk to, and the choice between a small,
-//! quick model and a bigger one for long requests.
+//! The AI engines Echo can talk to, and the choice between a small, quick
+//! model and a bigger one for long requests.
 //!
-//! Every engine is a separate program that serves OpenAI's chat format on
-//! this computer. Echo never starts, downloads or installs one.
+//! A local engine is a separate program that serves OpenAI's chat format on
+//! this computer. Echo never starts, downloads or installs one. The cloud ones
+//! are used only when the owner picks them; see `cloud.rs`.
 
 use crate::{PlanContext, Planner, PlannerCancellation};
 use serde::Deserialize;
@@ -25,13 +26,44 @@ pub enum Engine {
     Radiance,
     #[serde(rename = "other")]
     Other,
+    /// The owner's own Claude Code, signed in with their Claude plan.
+    #[serde(rename = "claude code")]
+    ClaudeCode,
+    /// The owner's own Codex, signed in with their ChatGPT plan.
+    #[serde(rename = "codex")]
+    Codex,
+    #[serde(rename = "claude api")]
+    ClaudeApi,
+    #[serde(rename = "openai api")]
+    OpenAiApi,
+    #[serde(rename = "mistral api")]
+    MistralApi,
+    /// Any other service with OpenAI's chat format.
+    #[serde(rename = "other api")]
+    OtherApi,
 }
 
 impl Engine {
     pub fn parse(name: &str) -> Result<Self, String> {
         serde_json::from_value(json!(name)).map_err(|_| {
-            format!("unknown engine {name:?}: use llama.cpp, unsloth, strata, radiance or other")
+            format!(
+                "unknown engine {name:?}: use llama.cpp, unsloth, strata, radiance, other, \
+                 claude code, codex, claude api, openai api, mistral api or other api"
+            )
         })
+    }
+
+    /// True when the task leaves this computer.
+    pub fn is_cloud(self) -> bool {
+        match self {
+            Self::LlamaCpp | Self::Unsloth | Self::Strata | Self::Radiance | Self::Other => false,
+            Self::ClaudeCode
+            | Self::Codex
+            | Self::ClaudeApi
+            | Self::OpenAiApi
+            | Self::MistralApi
+            | Self::OtherApi => true,
+        }
     }
 
     /// Where the engine listens unless it was told otherwise.
@@ -40,7 +72,10 @@ impl Engine {
             Self::LlamaCpp | Self::Strata => Some("http://127.0.0.1:8080"),
             Self::Unsloth => Some("http://127.0.0.1:8888"),
             Self::Radiance => Some("http://127.0.0.1:8000"),
-            Self::Other => None,
+            Self::OpenAiApi => Some("https://api.openai.com/v1/chat/completions"),
+            Self::MistralApi => Some(crate::planner::MISTRAL_URL),
+            Self::ClaudeApi => Some("https://api.anthropic.com/v1/messages"),
+            Self::Other | Self::OtherApi | Self::ClaudeCode | Self::Codex => None,
         }
     }
 
@@ -50,18 +85,29 @@ impl Engine {
         match self {
             Self::LlamaCpp => Some(crate::planner::DEFAULT_LLAMA_MODEL),
             Self::Unsloth => Some("default"),
+            // Quick and cheap: Echo asks again after every few commands.
+            Self::ClaudeCode => Some("haiku"),
+            Self::ClaudeApi => Some("claude-haiku-5-5"),
+            Self::OpenAiApi => Some("gpt-6.1-terra"),
+            Self::MistralApi => Some(crate::planner::DEFAULT_MISTRAL_MODEL),
             _ => None,
         }
     }
 
-    /// The engine's own variable for its key. Keys are never read from a file.
-    fn key_variable(self) -> &'static str {
+    /// The variable that holds the key. Keys are never read from a file. Claude
+    /// and OpenAI get names of ours, because their usual ones would also make
+    /// Claude Code and Codex bill the key instead of the plan.
+    pub(crate) fn key_variable(self) -> &'static str {
         match self {
             Self::LlamaCpp => "LLAMA_API_KEY",
             Self::Unsloth => "UNSLOTH_STUDIO_AUTH_TOKEN",
             Self::Strata => "STRATA_API_KEY",
             Self::Radiance => "RADIANCE_API_KEY",
             Self::Other => "ECHO_ENGINE_KEY",
+            Self::ClaudeApi | Self::ClaudeCode => "ECHO_CLAUDE_KEY",
+            Self::OpenAiApi | Self::Codex => "ECHO_OPENAI_KEY",
+            Self::MistralApi => "MISTRAL_API_KEY",
+            Self::OtherApi => "ECHO_CLOUD_KEY",
         }
     }
 
@@ -90,13 +136,25 @@ impl Engine {
             Self::Strata | Self::Radiance | Self::Other => {
                 json!({"chat_template_kwargs": {"enable_thinking": false}})
             }
+            // Its models refuse a temperature and count thoughts as output.
+            Self::OpenAiApi => json!({
+                "temperature": null,
+                "max_tokens": null,
+                "max_completion_tokens": 4000,
+                "reasoning_effort": "low",
+            }),
+            _ => Value::Null,
         }
     }
 
-    /// Only the grammar guarantees that a reply holds commands and no thoughts,
-    /// so only then may lines run while the model is still writing.
+    /// Lines may run while the model is still writing only when the reply is
+    /// sure to hold no thoughts: by the grammar, or because the service keeps
+    /// them apart.
     pub(crate) fn runs_while_writing(self) -> bool {
-        self == Self::LlamaCpp
+        matches!(
+            self,
+            Self::LlamaCpp | Self::OpenAiApi | Self::MistralApi | Self::ClaudeApi
+        )
     }
 
     /// Asks the engine to free the model's memory. Engines without such a
@@ -105,7 +163,7 @@ impl Engine {
         let path = match self {
             Self::LlamaCpp => "/models/unload",
             Self::Strata => "/model/unload",
-            Self::Unsloth | Self::Radiance | Self::Other => return,
+            _ => return,
         };
         let Some(base) = endpoint.strip_suffix("/v1/chat/completions") else {
             return;

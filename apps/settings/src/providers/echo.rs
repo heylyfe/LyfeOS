@@ -14,6 +14,8 @@ pub const ECHO_BIG_ENGINE: &str = "echo.big_engine";
 pub const ECHO_BIG_URL: &str = "echo.big_url";
 pub const ECHO_BIG_MODEL: &str = "echo.big_model";
 pub const ECHO_WORDS: &str = "echo.words";
+/// Lets a cloud model see the screen: names, text and a picture.
+pub const ECHO_CLOUD_SEES_SCREEN: &str = "echo.cloud_sees_screen";
 /// The engine choice that leaves the model to desktop-agent.json.
 pub const ECHO_ENGINE_FROM_FILE: &str = "from file";
 pub const ECHO_BIG_ENGINE_OFF: &str = "off";
@@ -22,9 +24,22 @@ pub struct EchoSettingsProvider;
 
 fn models() -> impl Iterator<Item = SettingSchema> {
     let engine = |none: &str| SettingRule::Choice {
-        options: [none, "llama.cpp", "unsloth", "strata", "radiance", "other"]
-            .map(String::from)
-            .to_vec(),
+        options: [
+            none,
+            "llama.cpp",
+            "unsloth",
+            "strata",
+            "radiance",
+            "other",
+            "claude code",
+            "codex",
+            "claude api",
+            "openai api",
+            "mistral api",
+            "other api",
+        ]
+        .map(String::from)
+        .to_vec(),
     };
     let text = || SettingRule::String {
         max_length: Some(200),
@@ -63,6 +78,7 @@ impl SettingsProvider for EchoSettingsProvider {
             (ECHO_SHOW_OUTLINE, true),
             (ECHO_SHOW_PILL, true),
             (ECHO_VOICE_DRIVE, false),
+            (ECHO_CLOUD_SEES_SCREEN, false),
         ]
         .into_iter()
         .map(|(key, default)| {
