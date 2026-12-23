@@ -25,6 +25,7 @@ workspaces-core = { path = "../workspaces" }
 [target.'cfg(windows)'.dependencies]
 audio-core = { path = "../audio" }
 design-tokens = { path = "../../crates/design-tokens", features = ["win32"] }
+session = { path = "../session" }
 setup-launcher = { path = "../setup/launcher" }
 # Already in the tree through audio-core; this adds the Wi-Fi and Bluetooth switches.
 windows = { version = "=0.101.0", features = ["Devices_Radios", "Foundation_Collections"] }

@@ -30,7 +30,7 @@ Below, `WIN` stands for `--target x86_64-pc-windows-gnu`.
 ## Review Focus
 
 1. Session ends or crashes while a game runs: apps go back to normal and do not stay quiet for ever. (Task 3)
-2. Alt+Tab out of a game for a few seconds: nothing changes, and no model loads. (Task 3)
+2. Alt+Tab out of a game for a few seconds: nothing changes. (Task 3)
 3. A game launcher fills the screen: that is not a game. (Task 1)
 4. Anti-cheat hides the game's path: no crash, and exclusive full screen still counts. (Task 4)
 5. The settings file holds an unknown `gaming.mode`: it counts as `auto`. (Task 3)

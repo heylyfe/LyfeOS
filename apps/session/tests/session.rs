@@ -11,6 +11,7 @@ use std::ptr::{null, null_mut};
 use std::sync::mpsc::{channel, Receiver};
 use std::thread::{sleep, spawn, JoinHandle};
 use std::time::{Duration, Instant};
+use windows_sys::Win32::UI::Accessibility::NotifyWinEvent;
 use windows_sys::Win32::UI::WindowsAndMessaging as ui;
 
 struct Test {
@@ -69,15 +70,14 @@ impl Test {
         window
     }
 
-    /// The next event, while Session is made to look again and again: Wine may
-    /// not report a new window in front.
+    /// The next event, while Session hears again and again that another window
+    /// came to the front. Wine 9 does not say so by itself, Windows does.
     fn news(&self, events: &Receiver<Event>) -> Event {
         let (window, start) = (self.window(), Instant::now());
         while start.elapsed() < Duration::from_secs(20) {
-            unsafe { ui::SendMessageW(window, ui::WM_DISPLAYCHANGE, 32, 0) };
-            match events.recv_timeout(Duration::from_millis(100)) {
-                Ok(Event::DisplayChanged) | Err(_) => {}
-                Ok(event) => return event,
+            unsafe { NotifyWinEvent(ui::EVENT_SYSTEM_FOREGROUND, window, ui::OBJID_WINDOW, 0) };
+            if let Ok(event) = events.recv_timeout(Duration::from_millis(100)) {
+                return event;
             }
         }
         panic!("no news");
