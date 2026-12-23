@@ -17,7 +17,13 @@ fn new_tab_edit_save_as_open_round_trip() {
     app.insert_newline(id).unwrap();
     app.insert_text(id, "world").unwrap();
     app.save_tab_as(id, Path::new("/out.txt")).unwrap();
-    assert_eq!(fs.read_all(Path::new("/out.txt")).unwrap(), b"hello\nworld");
+    let saved = fs.read_all(Path::new("/out.txt")).unwrap();
+    let expected: &[u8] = if cfg!(windows) {
+        b"hello\r\nworld"
+    } else {
+        b"hello\nworld"
+    };
+    assert_eq!(saved, expected);
     assert!(!app.tab(id).unwrap().dirty);
 
     let id2 = app.open_file(Path::new("/out.txt")).unwrap();
@@ -26,7 +32,7 @@ fn new_tab_edit_save_as_open_round_trip() {
         let len = tab.buffer.scanned_len();
         tab.buffer.slice(0, len).unwrap()
     };
-    assert_eq!(text, "hello\nworld");
+    assert_eq!(text.as_bytes(), expected);
 }
 
 #[test]

@@ -8,8 +8,7 @@ use std::time::Duration;
 #[test]
 fn video_position_waits_for_metadata_then_round_trips_and_clears_on_end() {
     let folder = TestFolder::new();
-    let video =
-        std::fs::canonicalize(folder.write("movie.mp4", b"video")).expect("canonical video");
+    let video = folder.write("movie.mp4", b"video");
     let store_path = folder.path().join("state").join("positions.json");
     let mut store = PositionStore::load(store_path.clone()).expect("new store");
     store.remember(&video, Duration::from_secs(42), false);
@@ -60,8 +59,7 @@ fn video_position_waits_for_metadata_then_round_trips_and_clears_on_end() {
 #[test]
 fn audio_does_not_seek_to_a_saved_position() {
     let folder = TestFolder::new();
-    let audio =
-        std::fs::canonicalize(folder.write("audio.mp3", b"audio")).expect("canonical audio");
+    let audio = folder.write("audio.mp3", b"audio");
     let store_path = folder.path().join("positions.json");
     let mut store = PositionStore::load(store_path).expect("new store");
     store.remember(&audio, Duration::from_secs(42), false);

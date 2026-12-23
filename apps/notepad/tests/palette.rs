@@ -1,3 +1,6 @@
+mod common;
+
+use common::abs;
 use notepad::editor::{App, Config};
 use notepad::fake::FakeFs;
 use notepad::palette::{
@@ -5,21 +8,23 @@ use notepad::palette::{
     COMMAND_DEFINITIONS,
 };
 use notepad::vault::Date;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 fn app() -> App {
     let fs = Arc::new(FakeFs::new());
-    fs.put_file_direct(Path::new("/a.txt"), b"hello");
-    fs.put_file_direct(Path::new("/b.txt"), b"beta");
-    fs.put_file_direct(Path::new("/vault/A.md"), b"# Alpha\n\n[[B]]\n\nbodyneedle");
-    fs.put_file_direct(Path::new("/vault/B.md"), b"# Beta");
+    fs.put_file_direct(abs("/a.txt").as_path(), b"hello");
+    fs.put_file_direct(abs("/b.txt").as_path(), b"beta");
     fs.put_file_direct(
-        Path::new("/vault/Inbox/2024-02-29-clipboard-7-inbox.md"),
+        abs("/vault/A.md").as_path(),
+        b"# Alpha\n\n[[B]]\n\nbodyneedle",
+    );
+    fs.put_file_direct(abs("/vault/B.md").as_path(), b"# Beta");
+    fs.put_file_direct(
+        abs("/vault/Inbox/2024-02-29-clipboard-7-inbox.md").as_path(),
         b"---\ntitle: \"Inbox Note\"\n---\n\nexternalneedle",
     );
-    let mut config = Config::for_data_dir(PathBuf::from("/data"));
-    config.default_vault = PathBuf::from("/vault");
+    let mut config = Config::for_data_dir(abs("/data"));
+    config.default_vault = abs("/vault");
     App::new(fs, config)
 }
 
@@ -72,7 +77,7 @@ fn editor_commands_execute_and_recent_opens_the_original_index() {
     );
     assert_eq!(app.tabs().len(), 1);
 
-    let id = app.open_file(Path::new("/a.txt")).unwrap();
+    let id = app.open_file(abs("/a.txt").as_path()).unwrap();
     app.set_caret(id, 0).unwrap();
     app.insert_text(id, "x").unwrap();
     let item = command(&mut palette, &mut app, CommandId::Undo);
@@ -99,7 +104,7 @@ fn editor_commands_execute_and_recent_opens_the_original_index() {
         PaletteOutcome::OpenSettings
     );
 
-    app.open_file(Path::new("/b.txt")).unwrap();
+    app.open_file(abs("/b.txt").as_path()).unwrap();
     let item = command(&mut palette, &mut app, CommandId::OpenRecent);
     assert_eq!(
         palette.execute(&mut app, &item).unwrap(),
@@ -113,14 +118,14 @@ fn editor_commands_execute_and_recent_opens_the_original_index() {
     palette.execute(&mut app, &items[0]).unwrap();
     assert_eq!(
         app.active_tab().unwrap().path.as_deref(),
-        Some(Path::new("/a.txt"))
+        Some(abs("/a.txt").as_path())
     );
 }
 
 #[test]
 fn vault_commands_search_open_notes_daily_note_and_graph() {
     let mut app = app();
-    app.open_vault(Path::new("/vault")).unwrap();
+    app.open_vault(abs("/vault").as_path()).unwrap();
     let mut palette = CommandPalette::new();
     palette.set_mode(PaletteMode::VaultNotes);
     palette.set_query("Alpha");
@@ -129,7 +134,7 @@ fn vault_commands_search_open_notes_daily_note_and_graph() {
     palette.execute(&mut app, &items[0]).unwrap();
     assert_eq!(
         app.active_tab().unwrap().path.as_deref(),
-        Some(Path::new("/vault/A.md"))
+        Some(abs("/vault/A.md").as_path())
     );
 
     palette.set_mode(PaletteMode::VaultSearch);
@@ -144,7 +149,7 @@ fn vault_commands_search_open_notes_daily_note_and_graph() {
     palette.set_mode(PaletteMode::Commands);
     let item = command(&mut palette, &mut app, CommandId::DailyNote);
     palette.execute(&mut app, &item).unwrap();
-    let daily_path = Path::new("/vault/Daily").join(format!("{}.md", Date::today().iso()));
+    let daily_path = &abs("/vault/Daily").join(format!("{}.md", Date::today().iso()));
     assert_eq!(
         app.active_tab().unwrap().path.as_deref(),
         Some(daily_path.as_path())
@@ -175,16 +180,16 @@ fn vault_commands_search_open_notes_daily_note_and_graph() {
 fn tasks_page_gathers_unticked_boxes_and_opens_the_note_at_the_line() {
     let fs = Arc::new(FakeFs::new());
     fs.put_file_direct(
-        Path::new("/vault/Home.md"),
+        abs("/vault/Home.md").as_path(),
         b"# Home\r\n\r\n- [ ] Buy rice\r\n- [x] Done\r\n  * [ ] Call Mum\r\n```\r\n- [ ] example\r\n```\r\n> 1. [ ] Quoted\r\n- [ ] \r\n",
     );
-    fs.put_file_direct(Path::new("/vault/Work/Plan.md"), b"- [ ] Send plan");
-    fs.put_file_direct(Path::new("/vault/.trash/Old.md"), b"- [ ] Deleted");
-    let mut config = Config::for_data_dir(PathBuf::from("/data"));
-    config.default_vault = PathBuf::from("/vault");
+    fs.put_file_direct(abs("/vault/Work/Plan.md").as_path(), b"- [ ] Send plan");
+    fs.put_file_direct(abs("/vault/.trash/Old.md").as_path(), b"- [ ] Deleted");
+    let mut config = Config::for_data_dir(abs("/data"));
+    config.default_vault = abs("/vault");
     let mut app = App::new(fs.clone(), config);
     app.open_default_vault().unwrap();
-    fs.put_file_direct(Path::new("/vault/Broken.md"), b"- [ ] \xff");
+    fs.put_file_direct(abs("/vault/Broken.md").as_path(), b"- [ ] \xff");
     let mut palette = CommandPalette::new();
     let item = command(&mut palette, &mut app, CommandId::Tasks);
     assert_eq!(
@@ -212,7 +217,7 @@ fn tasks_page_gathers_unticked_boxes_and_opens_the_note_at_the_line() {
     assert_eq!(items.len(), 1);
     palette.execute(&mut app, &items[0]).unwrap();
     let tab = app.active_tab().unwrap();
-    assert_eq!(tab.path.as_deref(), Some(Path::new("/vault/Home.md")));
+    assert_eq!(tab.path.as_deref(), Some(abs("/vault/Home.md").as_path()));
     assert_eq!(tab.scroll_line, 4);
 
     // Not saved yet, but already on the page.

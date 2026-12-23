@@ -69,7 +69,18 @@ pub(crate) fn canonical_local_path(path: &Path) -> Result<PathBuf> {
         .map_err(|error| MediaError::new(format!("cannot open {}: {error}", path.display())))?;
     #[cfg(windows)]
     reject_non_local_prefix(&path)?;
-    Ok(path)
+    Ok(plain(path))
+}
+
+/// Windows' answer starts with `\\?\`, which its own dialogs refuse and people
+/// should not see. Only paths too long for them keep it.
+fn plain(path: PathBuf) -> PathBuf {
+    let short = path
+        .to_str()
+        .and_then(|text| text.strip_prefix(r"\\?\"))
+        .filter(|text| text.as_bytes().get(1) == Some(&b':') && text.len() < 248)
+        .map(PathBuf::from);
+    short.unwrap_or(path)
 }
 
 #[cfg(windows)]
@@ -390,4 +401,19 @@ pub(crate) fn audio_path(path: &Path) -> bool {
 
 pub(crate) fn set_library_current(library: &mut MediaLibrary, index: usize, consume_queue: bool) {
     library.set_current(index, consume_queue);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_lose_the_prefix_unless_they_need_it() {
+        let check = |from: &str, to: &str| assert_eq!(plain(from.into()), PathBuf::from(to));
+        check(r"\\?\C:\Music\a.mp3", r"C:\Music\a.mp3");
+        check(r"\\?\UNC\nas\a.mp3", r"\\?\UNC\nas\a.mp3");
+        check("/music/a.mp3", "/music/a.mp3");
+        let long = format!(r"\\?\C:\{}", "a".repeat(250));
+        check(&long, &long);
+    }
 }

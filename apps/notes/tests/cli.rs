@@ -42,7 +42,8 @@ fn quick_capture_and_inbox_handoff_create_unique_files_without_overwriting() {
         let captured = dir.command().args(["note", "capture"]).output().unwrap();
         assert!(captured.status.success());
     }
-    let vault = dir.0.join("lyfeos").join("LyfeOS Notes");
+    let documents = if cfg!(windows) { "Documents" } else { "lyfeos" };
+    let vault = dir.0.join(documents).join("LyfeOS Notes");
     let sticky = vault.join("Sticky Notes");
     assert_eq!(std::fs::read_dir(&sticky).unwrap().count(), 2);
 

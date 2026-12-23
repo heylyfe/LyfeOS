@@ -118,11 +118,13 @@ pub fn save_bytes(bytes: &[u8], folder: &str, unix_ms: i64) -> Result<PathBuf, S
         source,
     })?;
     reject_symlinks(requested)?;
-    let folder = fs::canonicalize(requested).map_err(|source| SaveError::Io {
-        operation: "resolve save folder",
-        path: requested.to_owned(),
-        source,
-    })?;
+    let folder = fs::canonicalize(requested)
+        .map(plain)
+        .map_err(|source| SaveError::Io {
+            operation: "resolve save folder",
+            path: requested.to_owned(),
+            source,
+        })?;
     if !folder.is_dir() {
         return Err(SaveError::InvalidFolder(
             "the save path is not a directory".to_owned(),
@@ -162,6 +164,17 @@ pub fn save_bytes(bytes: &[u8], folder: &str, unix_ms: i64) -> Result<PathBuf, S
     Err(SaveError::InvalidFolder(
         "could not allocate a unique screenshot name".to_owned(),
     ))
+}
+
+/// Windows' answer starts with `\\?\`, which its own dialogs refuse and people
+/// should not see. Only paths too long for them keep it.
+fn plain(path: PathBuf) -> PathBuf {
+    let short = path
+        .to_str()
+        .and_then(|text| text.strip_prefix(r"\\?\"))
+        .filter(|text| text.as_bytes().get(1) == Some(&b':') && text.len() < 248)
+        .map(PathBuf::from);
+    short.unwrap_or(path)
 }
 
 fn reject_symlinks(path: &Path) -> Result<(), SaveError> {
