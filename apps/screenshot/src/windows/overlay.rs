@@ -12,8 +12,8 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, W
 use windows_sys::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW,
     FillRect, GetDC, ReleaseDC, SelectObject, SetBkMode, SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER,
-    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, DT_NOPREFIX, DT_WORDBREAK,
-    TRANSPARENT,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, DT_CENTER, DT_NOPREFIX,
+    DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
@@ -370,7 +370,7 @@ unsafe fn paint_window(
         let y = (local.top - readout_height - 8).clamp(0, (height - readout_height).max(0));
         let readout = Rect::new(x, y, x + readout_width, y + readout_height);
         let instructions = match destination {
-            CaptureDestination::Image => "Esc cancel · F monitor · A window · 1-9 monitor",
+            CaptureDestination::Image => "Hold Ctrl to draw on it · Esc cancel",
             CaptureDestination::Ocr => "OCR text · release to copy · Esc cancel",
             CaptureDestination::Vault => "Notepad · release to save link · Esc cancel",
             CaptureDestination::Color => "Colour picker · click to copy · Esc cancel",
@@ -389,6 +389,34 @@ unsafe fn paint_window(
                 -1,
                 &mut draw_rect,
                 DT_NOPREFIX | DT_WORDBREAK,
+            );
+        }
+    }
+    if selection.is_none() && destination == CaptureDestination::Image && monitor.contains(cursor) {
+        // Before the first drag, away from the middle of the screen.
+        let dpi = unsafe { GetDpiForWindow(window.hwnd) }.max(96);
+        let left = ((width - Metrics::scale(520, dpi)) / 2).max(0);
+        let top = if cursor.y - monitor.top < Metrics::scale(80, dpi) {
+            height - Metrics::scale(48, dpi)
+        } else {
+            Metrics::scale(16, dpi)
+        };
+        let mut hint = raw_rect(Rect::new(
+            left,
+            top,
+            (left + Metrics::scale(520, dpi)).min(width),
+            top + Metrics::scale(32, dpi),
+        ));
+        let text =
+            wide("Drag a part of the screen · F this monitor · A window · D all · Esc cancel");
+        unsafe {
+            FillRect(memory, &hint, paper_brush);
+            DrawTextW(
+                memory,
+                text.as_ptr(),
+                -1,
+                &mut hint,
+                DT_NOPREFIX | DT_CENTER | DT_VCENTER | DT_SINGLELINE,
             );
         }
     }

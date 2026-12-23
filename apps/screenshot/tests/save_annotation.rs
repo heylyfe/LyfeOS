@@ -121,26 +121,43 @@ fn pen_renders_freehand_segments_and_validates_bounds() {
 }
 
 #[test]
-fn blur_computes_neighbour_average() {
-    let mut pixels = vec![0; 5 * 5 * 4];
-    for pixel in pixels.chunks_exact_mut(4) {
-        pixel.copy_from_slice(&[0, 0, 0, 255]);
-    }
-    for y in 0..5 {
-        for x in 3..5 {
-            let index = (y * 5 + x) * 4;
-            pixels[index..index + 4].copy_from_slice(&[100, 100, 100, 255]);
-        }
-    }
-    let frame = Frame::packed_bgra(5, 5, pixels).unwrap();
-    let mut document = AnnotationDocument::new(frame);
+fn blurred_letters_cannot_be_read() {
+    // Black strokes two pixels wide on white, like text.
+    let pixels = (0..32 * 32)
+        .flat_map(|index| {
+            if index % 32 / 2 % 2 == 0 {
+                [0, 0, 0, 255]
+            } else {
+                [255; 4]
+            }
+        })
+        .collect();
+    let mut document = AnnotationDocument::new(Frame::packed_bgra(32, 32, pixels).unwrap());
     document
-        .add(Annotation::Blur(Rect::new(0, 0, 5, 5)))
+        .add(Annotation::Blur(Rect::new(0, 0, 32, 16)))
         .unwrap();
     let rendered = document.render().unwrap();
-    let centre = rendered.pixel(2, 2).unwrap();
-    assert!(centre[0] > 0 && centre[0] < 100);
-    assert_eq!(centre[3], 255);
+    for x in 0..32 {
+        assert_eq!(rendered.pixel(x, 8), Some([127, 127, 127, 255]));
+    }
+    assert_eq!(rendered.pixel(0, 16), Some([0, 0, 0, 255]));
+}
+
+#[test]
+fn french_text_is_drawn() {
+    let render = |text: &str| {
+        let frame = Frame::packed_bgra(200, 40, vec![255; 200 * 40 * 4]).unwrap();
+        let mut document = AnnotationDocument::new(frame);
+        document
+            .add(Annotation::Text {
+                at: Point::new(4, 4),
+                text: text.to_owned(),
+            })
+            .unwrap();
+        document.render().unwrap().pixels().to_vec()
+    };
+    assert_ne!(render("été"), render("ete"));
+    assert_eq!(render("l’œuf"), render("l'oeuf"));
 }
 
 #[test]

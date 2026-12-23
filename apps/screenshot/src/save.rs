@@ -54,6 +54,11 @@ impl From<crate::image::ImageError> for SaveError {
 }
 
 pub fn default_save_folder() -> Result<String, SaveError> {
+    // Pictures is often moved into OneDrive.
+    #[cfg(windows)]
+    if let Some(folder) = crate::windows::screenshots_folder() {
+        return Ok(folder.to_string_lossy().into_owned());
+    }
     #[cfg(windows)]
     let variable = "USERPROFILE";
     #[cfg(not(windows))]
@@ -162,7 +167,8 @@ pub fn save_bytes(bytes: &[u8], folder: &str, unix_ms: i64) -> Result<PathBuf, S
 fn reject_symlinks(path: &Path) -> Result<(), SaveError> {
     for ancestor in path.ancestors() {
         match fs::symlink_metadata(ancestor) {
-            Ok(metadata) if is_reparse_point(&metadata) => {
+            // Junctions count as links here. OneDrive folders do not.
+            Ok(metadata) if metadata.file_type().is_symlink() => {
                 return Err(SaveError::InvalidFolder(format!(
                     "{} is a symbolic link",
                     ancestor.display()
@@ -180,17 +186,6 @@ fn reject_symlinks(path: &Path) -> Result<(), SaveError> {
         }
     }
     Ok(())
-}
-
-#[cfg(not(windows))]
-fn is_reparse_point(metadata: &fs::Metadata) -> bool {
-    metadata.file_type().is_symlink()
-}
-
-#[cfg(windows)]
-fn is_reparse_point(metadata: &fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    metadata.file_attributes() & 0x400 != 0
 }
 
 fn civil_from_days(days: i64) -> Option<(i64, i64, i64)> {

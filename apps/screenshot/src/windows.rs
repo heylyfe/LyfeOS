@@ -34,8 +34,8 @@ use windows_sys::Win32::UI::HiDpi::{
     SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
-    VK_1, VK_9, VK_CONTROL, VK_ESCAPE, VK_RETURN,
+    GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
+    MOD_SHIFT, VK_1, VK_9, VK_CONTROL, VK_ESCAPE, VK_RETURN,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, IsWindow,
@@ -423,7 +423,8 @@ impl WindowsApp {
                     self.report_error(&error.to_string());
                     return;
                 }
-                let annotate = unsafe { GetKeyState(i32::from(VK_CONTROL)) } < 0;
+                // The overlay never has the keyboard, so its own key state is old.
+                let annotate = unsafe { GetAsyncKeyState(i32::from(VK_CONTROL)) } < 0;
                 self.commit_selection(annotate);
             }
         }
@@ -638,7 +639,7 @@ impl WindowsApp {
         }
     }
 
-    fn finish_annotation(&mut self, commit: bool) {
+    fn finish_annotation(&mut self, commit: bool, save: bool) {
         let Some(editor) = self.annotation.take() else {
             return;
         };
@@ -647,10 +648,12 @@ impl WindowsApp {
         }
         let result = (|| -> Result<CopiedImage, Box<dyn Error>> {
             let payload = editor.document().into_payload()?;
+            let mut config = self.settings.screenshot.clone();
+            config.auto_save |= save;
             let copied = complete_copy(
                 self.clipboard.as_mut().expect("clipboard is initialized"),
                 &payload,
-                &self.settings.screenshot,
+                &config,
                 RetryPolicy::default(),
                 unix_time_ms()?,
                 &mut |duration| std::thread::sleep(duration),
@@ -685,11 +688,11 @@ impl WindowsApp {
                 Some(0)
             }
             WM_ANNOTATION_COMMIT => {
-                self.finish_annotation(true);
+                self.finish_annotation(true, wparam != 0);
                 Some(0)
             }
             WM_ANNOTATION_CANCEL => {
-                self.finish_annotation(false);
+                self.finish_annotation(false, false);
                 Some(0)
             }
             WM_ANNOTATION_PIN => {
@@ -889,6 +892,23 @@ fn create_host_window() -> std::io::Result<HWND> {
 
 pub fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(Some(0)).collect()
+}
+
+/// Where Windows itself puts screenshots.
+pub(crate) fn screenshots_folder() -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{FOLDERID_Screenshots, SHGetKnownFolderPath};
+    unsafe {
+        let mut path = null_mut();
+        let result = SHGetKnownFolderPath(&FOLDERID_Screenshots, 0, null_mut(), &mut path);
+        let found = (result >= 0 && !path.is_null()).then(|| {
+            let length = (0..).take_while(|at| *path.add(*at) != 0).count();
+            std::ffi::OsString::from_wide(std::slice::from_raw_parts(path, length)).into()
+        });
+        CoTaskMemFree(path.cast());
+        found
+    }
 }
 
 fn unix_time_ms() -> Result<i64, Box<dyn Error>> {
