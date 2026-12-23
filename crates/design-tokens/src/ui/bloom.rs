@@ -23,7 +23,7 @@ const GONE: f32 = 8.3; // ...blown away to the right
 const DARK: f32 = 8.6; // black
 const LETTER: f32 = 0.28; // big letters appear one after another...
 const SHINE: f32 = 10.3; // ...a gold light runs across them
-const STAY: f32 = 11.6; // the title rests
+pub const STAY: f32 = 11.6; // the title rests
 pub const END: f32 = 12.2; // and has slid up to the top row
 
 /// The title: a small line, "LyfeOS" in large letters, a small line.
@@ -357,7 +357,9 @@ fn rose(mut frame: Frame, size: f32, open: f32, yaw: f32) -> Frame {
                 let p = view(pts[j * nu + i]);
                 let x = (ox + p[0] * sx).round();
                 let y = (oy - (p[1] - centre) * sy_).round();
-                if x < 0.0 || y < 0.0 || x >= w as f32 || y >= h as f32 {
+                // Asked this way round, a point that is not a number is outside.
+                let inside = x >= 0.0 && y >= 0.0 && x < w as f32 && y < h as f32;
+                if !inside {
                     continue;
                 }
                 let at = y as usize * w + x as usize;
@@ -791,6 +793,14 @@ mod tests {
 
     /// `LYFEOS_BLOOM_DUMP=dir [LYFEOS_BLOOM_SIZE=COLSxROWS] cargo test --
     /// --ignored dump` writes every frame as `char r g b` rows, for previews.
+    #[test]
+    fn no_stray_letter_in_the_corner() {
+        for (w, h) in [(80, 25), (110, 48), (140, 40), (240, 64)] {
+            let rose = still(&Frame::new(w, h));
+            assert_eq!(rose.cells[0].ch, ' ', "{w}x{h}");
+        }
+    }
+
     #[test]
     #[ignore]
     fn dump() {

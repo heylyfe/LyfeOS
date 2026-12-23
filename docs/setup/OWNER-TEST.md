@@ -67,4 +67,15 @@ Needs two packs from `scripts\build-pack.ps1`, the second with a higher `-Versio
 4. When it ends, expect both apps to close and your note to be in `Documents\LyfeOS trial`. Answer `n` to "Install what you tried?". `%TEMP%\LyfeOS-try` must be gone.
 5. Run it again and close the terminal window with its X while the apps are open. Expect the apps to close. If the folder is still there, run `.\setup.exe list` and expect it to be removed.
 
+## Part F: the flower at the first sign-in (about 5 minutes)
+
+Before the pack is built, the photos must be in `D:\LyfeOS\pictures`.
+
+1. Do Part C steps 1 and 2 with a pack from `scripts\build-pack.ps1`, and install Backgrounds with the rest. Expect the line "The flower plays once more at your next sign-in. Any key skips it."
+2. Sign out and sign in again. After the normal Windows sign-in, expect the rose on the whole main screen for about 12 seconds, then the desktop, then the Backgrounds window. Note how long it takes to appear and whether it stutters.
+3. Sign out and in once more. Expect no flower.
+4. Run `& "$env:LOCALAPPDATA\Programs\LyfeOS\backgrounds\launch.exe" --flower` and press a key at once. Expect the window right away.
+5. In Backgrounds, press **Use on desktop** and **Use on lock screen**, then Win+L to look. Press **Put mine back** and look again. Expect your own pictures. If your lock screen was Windows Spotlight, expect its last picture, and turn Spotlight on again in Settings > Personalisation > Lock screen.
+6. With two monitors that have different pictures, repeat step 5. Expect each to get its own picture back.
+
 Report back: the step number and the first error line for anything that failed.

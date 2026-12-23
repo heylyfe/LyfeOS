@@ -28,6 +28,8 @@ pub enum IconKind {
     Mail,
     /// The sun behind a cloud.
     Weather,
+    /// A hanging scroll with a mountain on it.
+    Backgrounds,
     /// A pinwheel.
     Automation,
     /// An arrow up off its base.
@@ -67,7 +69,7 @@ pub enum IconKind {
 }
 
 impl IconKind {
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 35] = [
         Self::Calculator,
         Self::Clock,
         Self::Notes,
@@ -82,6 +84,7 @@ impl IconKind {
         Self::Browser,
         Self::Mail,
         Self::Weather,
+        Self::Backgrounds,
         Self::Automation,
         Self::Updates,
         Self::Review,
@@ -121,6 +124,7 @@ impl IconKind {
             "browser-setup" => Self::Browser,
             "mail" => Self::Mail,
             "weather" => Self::Weather,
+            "backgrounds" => Self::Backgrounds,
             "automation" => Self::Automation,
             "updates" => Self::Updates,
             "review" => Self::Review,
@@ -157,6 +161,7 @@ impl IconKind {
             Self::Browser => include_str!("../../art/logos/browser-setup.svg"),
             Self::Mail => include_str!("../../art/logos/mail.svg"),
             Self::Weather => include_str!("../../art/logos/weather.svg"),
+            Self::Backgrounds => include_str!("../../art/logos/backgrounds.svg"),
             Self::Automation => include_str!("../../art/logos/automation.svg"),
             Self::Updates => include_str!("../../art/logos/updates.svg"),
             Self::Review => include_str!("../../art/logos/review.svg"),
