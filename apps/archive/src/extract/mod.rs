@@ -14,6 +14,7 @@ pub(crate) mod tar;
 pub(crate) mod zip;
 
 use std::io::Read;
+use std::time::SystemTime;
 
 use sha2::{Digest, Sha256};
 
@@ -38,6 +39,7 @@ pub(crate) struct RawEntry {
     pub declared_size: u64,
     /// Compressed size when the format declares it (used for the ratio cap).
     pub compressed_size: Option<u64>,
+    pub modified: Option<SystemTime>,
 }
 
 pub(crate) enum PlanAction {
@@ -51,6 +53,7 @@ pub(crate) struct PlannedEntry {
     pub rel: std::path::PathBuf,
     pub action: PlanAction,
     pub declared_size: u64,
+    pub modified: Option<SystemTime>,
 }
 
 /// Validates all entries up front and returns the extraction plan. Skipped
@@ -74,6 +77,7 @@ pub(crate) fn plan_entries(
             });
         }
         let declared_size = raw.declared_size;
+        let modified = raw.modified;
 
         if raw.is_anti_item {
             plan.push(PlannedEntry {
@@ -81,6 +85,7 @@ pub(crate) fn plan_entries(
                 rel: std::path::PathBuf::new(),
                 action: PlanAction::Skip(SkipReason::AntiItem),
                 declared_size,
+                modified,
             });
             continue;
         }
@@ -107,6 +112,7 @@ pub(crate) fn plan_entries(
                         rel,
                         action: PlanAction::Skip(SkipReason::Link),
                         declared_size,
+                        modified,
                     });
                     continue;
                 }
@@ -118,6 +124,7 @@ pub(crate) fn plan_entries(
                 rel,
                 action: PlanAction::Skip(SkipReason::SpecialFile),
                 declared_size,
+                modified,
             });
             continue;
         }
@@ -133,6 +140,7 @@ pub(crate) fn plan_entries(
             rel,
             action,
             declared_size,
+            modified,
         });
     }
     Ok(plan)
@@ -293,6 +301,10 @@ impl<'a> Extractor<'a> {
                 let cleanup = temporary.clone().unwrap_or_else(|| destination.clone());
                 match self.pump(reader, &mut file, plan, map_read_error) {
                     Ok((size, sha256)) => {
+                        // A date that cannot be set is no reason to lose the file.
+                        if let Some(modified) = plan.modified {
+                            let _ = file.set_modified(modified);
+                        }
                         // Only a file that replaces another must be on the disk
                         // first. For thousands of new ones the wait adds up.
                         if temporary.is_some() {

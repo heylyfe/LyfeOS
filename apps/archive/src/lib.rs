@@ -34,6 +34,7 @@ mod extract;
 mod integrity;
 mod options;
 mod path;
+mod times;
 
 use std::fs::File;
 use std::io::Read;

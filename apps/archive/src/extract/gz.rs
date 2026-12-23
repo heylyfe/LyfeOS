@@ -9,6 +9,7 @@ use flate2::read::MultiGzDecoder;
 use super::{plan_entries, Extractor, PlannedEntry, RawEntry};
 use crate::error::ArchiveError;
 use crate::options::ExtractionOptions;
+use crate::times::from_unix;
 
 const FORMAT: &str = "gz";
 
@@ -41,6 +42,7 @@ pub(crate) fn plan(
     let mut size = [0; 4];
     file.seek(SeekFrom::End(-4))?;
     file.read_exact(&mut size)?;
+    let made = MultiGzDecoder::new(File::open(path)?).header().map(|header| header.mtime());
     let entry = RawEntry {
         name,
         is_dir: false,
@@ -49,6 +51,7 @@ pub(crate) fn plan(
         is_anti_item: false,
         declared_size: u64::from(u32::from_le_bytes(size)),
         compressed_size: None,
+        modified: made.filter(|made| *made != 0).and_then(|made| from_unix(made.into())),
     };
     plan_entries([entry], options)
 }

@@ -202,3 +202,33 @@ fn errors_name_the_file_that_is_in_the_way() {
     let error = create_zip(&zip, &[gone], false, &mut Quiet).unwrap_err();
     assert!(error.to_string().contains("gone.txt"), "{error}");
 }
+
+#[test]
+fn files_keep_their_own_date() {
+    use std::time::{Duration, UNIX_EPOCH};
+    let dir = tempfile::tempdir().unwrap();
+    let old = UNIX_EPOCH + Duration::from_secs(1_720_000_000);
+    let source = dir.path().join("letter.txt");
+    std::fs::write(&source, "dear").unwrap();
+    let file = std::fs::File::options().write(true).open(&source).unwrap();
+    file.set_modified(old).unwrap();
+    drop(file);
+
+    let zip = dir.path().join("letter.zip");
+    create_zip(&zip, &[source], false, &mut Quiet).unwrap();
+    let mut header = tar::Header::new_gnu();
+    header.set_size(4);
+    header.set_mtime(1_720_000_000);
+    header.set_cksum();
+    let tar = dir.path().join("letter.tar");
+    let mut builder = tar::Builder::new(std::fs::File::create(&tar).unwrap());
+    builder.append_data(&mut header, "letter.txt", &b"dear"[..]).unwrap();
+    builder.finish().unwrap();
+
+    for (archive, folder) in [(zip, "from-zip"), (tar, "from-tar")] {
+        let folder = dir.path().join(folder);
+        extract_archive(&archive, &folder, &ExtractionOptions::default()).unwrap();
+        let modified = std::fs::metadata(folder.join("letter.txt")).unwrap().modified();
+        assert_eq!(modified.unwrap(), old, "{}", folder.display());
+    }
+}

@@ -14,6 +14,7 @@ use super::{plan_entries, Extractor, PlannedEntry, RawEntry};
 use crate::error::ArchiveError;
 use crate::options::ExtractionOptions;
 use crate::path::name_from_bytes;
+use crate::times::from_unix;
 
 const FORMAT_TAR: &str = "tar";
 const FORMAT_TAR_GZ: &str = "tar.gz";
@@ -53,6 +54,7 @@ fn raw_entry<R: Read>(entry: &tar::Entry<'_, R>) -> Result<RawEntry, ArchiveErro
         // Ratio is unknown for (possibly compressed) tar streams; the
         // streaming byte caps still apply.
         compressed_size: None,
+        modified: entry.header().mtime().ok().and_then(from_unix),
     })
 }
 
