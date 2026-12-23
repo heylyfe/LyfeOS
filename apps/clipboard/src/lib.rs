@@ -10,6 +10,7 @@ mod search;
 mod sensitivity;
 mod storage;
 pub mod theme;
+mod transform;
 
 #[cfg(windows)]
 pub use app::{run_popup, PopupStores};
@@ -39,3 +40,4 @@ pub use storage::{
     default_history_path, default_pins_path, export_pin_bundle, import_pin_bundle, LoadedHistory,
     LoadedPins, PinStorage, Storage, StorageError,
 };
+pub use transform::Change;

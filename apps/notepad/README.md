@@ -108,6 +108,15 @@ rebuilds from the files; it is never the source of truth.
   its note and line, `[/]` included. Type to filter; Enter or a double-click opens the note at
   that line. Checkboxes inside code blocks are left out, and an open note counts
   as it is on screen, saved or not. Tick the box in the note itself.
+- **Flashcards:** tag a note `#flashcards` and write lines like
+  `neko :: cat`. Run **Practise flashcards** in Ctrl+Shift+P (or
+  `notepad cards`). Space shows the answer and presses **I knew it**; Tab
+  reaches **Not yet**. A known card comes back after 1, 3, 7, 16, 35 and then
+  90 days; one you missed comes back in the same round. A round is at most 20
+  cards. Notes are only read, as last saved. Progress is in
+  `%APPDATA%\LyfeOS\Notepad\cards.json`, by question, so changing the question
+  starts that card again. Idea from obsidian-spaced-repetition (MIT); no code
+  from it is used.
 - **Board:** Ctrl+Shift+B shows the note in front, such as a project's
   `TODO.md`, as cards in Todo, Doing and Done. Drag a card, or press Ctrl+Left
   and Ctrl+Right. The note stays plain Markdown: headings such as `## Doing`

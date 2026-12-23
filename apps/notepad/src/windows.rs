@@ -30,6 +30,7 @@
 #![allow(clippy::upper_case_acronyms)]
 
 mod board;
+pub mod cards;
 mod find;
 mod graph;
 mod palette;

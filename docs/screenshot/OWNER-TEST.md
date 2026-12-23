@@ -72,6 +72,7 @@ Expected: files only with auto-save, including successful OCR source captures; r
 1. Open **Settings > Time & language > Language & region** and record installed Windows display/recognition languages. Add a recognizer language through Windows Settings only if needed and permitted; Screenshot itself must download nothing.
 2. Create a local test image containing clear printed text such as `Screenshot OCR 123` and `Zażółć gęślą jaźń`, plus a second line. Do not use passwords, personal messages, or confidential content.
 3. Press **Ctrl+Alt+T**, drag around the text, and release. Paste into Notepad/Word with Ctrl+V. Expected feedback is `Text copied`; the clipboard contains Unicode text, not an image.
+   Then take a picture of a price list or a timetable the same way, but hold **Shift** when you release. Paste into Excel or LibreOffice Calc: each value should land in its own cell. Cells: ______.
 4. Test no-text input (a blank solid image), an unsupported/uninstalled recognition language if available, very large 4K text, and text containing newlines/non-ASCII characters.
 5. Hold the clipboard lock and run OCR. After bounded retries, confirm a clear error and unchanged previous clipboard.
 6. Disconnect network or use a firewall-permitted offline test environment and repeat one recognition. OCR must continue to use the installed local recognizer.

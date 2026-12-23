@@ -219,6 +219,11 @@ fn calculator_answers_inline_and_precedes_normal_results() {
     assert_eq!(note[1].title, "ordinary result");
     assert_eq!(launcher.query("2^3").remove(0).title, "= 8");
     assert_eq!(launcher.query("sqrt(9)").remove(0).title, "= 3");
+    assert_eq!(launcher.query("5 km in m").remove(0).title, "= 5000 m");
+    assert_eq!(
+        launcher.query("5 songs in may").remove(0).id,
+        "app:ordinary"
+    );
     assert_eq!(launcher.query("sci sqrt(9)").remove(0).title, "= 3");
     assert_eq!(
         launcher.query("calc 1/0").remove(0).title,

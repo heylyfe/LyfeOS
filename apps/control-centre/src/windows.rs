@@ -3,6 +3,7 @@
 use crate::draw::{inset, text_width, Painter, RoundButton};
 use crate::icons::Icon;
 use crate::radios::{self, Kind, Request, Switch};
+use crate::screens::{self, Screens};
 use audio_core::{
     ApplicationVolume, AudioBackend, AudioResult, MainDevice, MainLevel, Volume,
     WindowsAudioBackend,
@@ -57,6 +58,7 @@ const IDC_MUTE: i32 = 200;
 const IDC_SLIDER: i32 = 300;
 const IDC_MAIN_MUTE: i32 = 700;
 const IDC_MAIN: i32 = 701;
+const IDC_BRIGHTNESS: i32 = 702;
 const IDC_QUICK: i32 = 710;
 const IDC_THEME: i32 = 400;
 const IDC_LAYOUT: i32 = 500;
@@ -107,6 +109,9 @@ struct State {
     main: Option<MainLevel>,
     main_mute: HWND,
     main_slider: HWND,
+    /// Hidden while no screen lets apps set its brightness.
+    brightness: HWND,
+    screens: Screens,
     quick: Vec<HWND>,
     /// Whether the microphone is live; `None` without one.
     microphone: Option<bool>,
@@ -139,6 +144,7 @@ struct State {
     wide: Cell<bool>,
     /// Where `layout` put the parts that the window itself paints.
     dot: Cell<RECT>,
+    sun: Cell<RECT>,
     cards: Cell<[RECT; 3]>,
     icon_places: Cell<[RECT; MIXER_ROWS]>,
     field: Cell<RECT>,
@@ -201,6 +207,9 @@ impl State {
         show(main_label, false);
         let main_slider = slider(hwnd, IDC_MAIN);
         show(main_slider, true);
+        let brightness_label = label("Brightness");
+        show(brightness_label, false);
+        let brightness = slider(hwnd, IDC_BRIGHTNESS);
         let quick = (0..QUICK.len() as i32)
             .map(|index| button(IDC_QUICK + index, ""))
             .collect();
@@ -267,6 +276,8 @@ impl State {
             main: None,
             main_mute,
             main_slider,
+            brightness,
+            screens: Screens::start(hwnd),
             quick,
             microphone: None,
             wifi: Switch::Unknown,
@@ -295,6 +306,7 @@ impl State {
             status,
             wide: Cell::default(),
             dot: Cell::default(),
+            sun: Cell::default(),
             cards: Cell::default(),
             icon_places: Cell::default(),
             field: Cell::default(),
@@ -586,6 +598,32 @@ impl State {
             Ok(()) => level.volume = volume,
             Err(_) => self.say("Windows did not change the volume"),
         }
+    }
+
+    /// What the screens said about their brightness.
+    fn show_brightness(&self, percent: usize) {
+        let found = percent != screens::NONE;
+        if found && unsafe { GetCapture() } != self.brightness {
+            unsafe {
+                ui::SendMessageW(self.brightness, controls::TBM_SETPOS, 1, percent as isize);
+                gdi::InvalidateRect(self.brightness, null(), 0);
+            }
+        }
+        if found != visible(self.brightness) {
+            if !found && unsafe { GetFocus() } == self.brightness {
+                win32::focus(self.main_slider);
+            }
+            show(self.brightness, found);
+            self.fit_window();
+        }
+    }
+
+    fn set_brightness(&self) {
+        let position = unsafe {
+            gdi::InvalidateRect(self.brightness, null(), 0);
+            ui::SendMessageW(self.brightness, TBM_GETPOS, 0, 0)
+        };
+        self.screens.set(position as u32);
     }
 
     fn mute_main(&mut self) {
@@ -932,6 +970,18 @@ impl State {
         place(self.main_mute, outer_left, y, big, big);
         let start = outer_left + big + gap;
         place(self.main_slider, start, y, outer_right - start, big);
+        let mut sun = RECT::default();
+        if visible(self.brightness) {
+            y += big + gap;
+            place(self.brightness, start, y, outer_right - start, big);
+            sun = RECT {
+                left: outer_left,
+                top: y,
+                right: outer_left + big,
+                bottom: y + big,
+            };
+        }
+        self.sun.set(sun);
         y += big + padding;
         let round = scale(ROUND + 4 + 16);
         // Without the gaps, so the longest names fit.
@@ -1099,6 +1149,7 @@ impl State {
     fn draw_background(&self, hdc: gdi::HDC) {
         let paint = self.painter();
         paint.dot(hdc, self.dot.get(), self.online);
+        paint.sun(hdc, self.sun.get());
         for card in self.cards.get() {
             paint.card(hdc, card);
         }
@@ -1174,6 +1225,11 @@ fn show(hwnd: HWND, visible: bool) {
     unsafe {
         ui::ShowWindow(hwnd, if visible { ui::SW_SHOWNA } else { ui::SW_HIDE });
     }
+}
+
+/// Its own style: the window itself may still be hidden.
+fn visible(hwnd: HWND) -> bool {
+    unsafe { ui::GetWindowLongPtrW(hwnd, ui::GWL_STYLE) & ui::WS_VISIBLE as isize != 0 }
 }
 
 /// Only when it is new, so nothing flickers and Narrator stays quiet.
@@ -1390,6 +1446,15 @@ unsafe extern "system" fn window_proc(
             state.refresh_quick();
             0
         }
+        screens::WM_BRIGHTNESS => {
+            state.show_brightness(wparam);
+            0
+        }
+        // A screen came or went.
+        ui::WM_DISPLAYCHANGE => {
+            state.screens.look();
+            0
+        }
         radios::WM_RADIO_REFUSED => {
             let wifi = wparam == Kind::WiFi as usize;
             state.open(if wifi { WIFI_PAGE } else { BLUETOOTH_PAGE });
@@ -1399,6 +1464,8 @@ unsafe extern "system" fn window_proc(
             let slider = lparam as HWND;
             if slider == state.main_slider {
                 state.set_main_volume();
+            } else if slider == state.brightness {
+                state.set_brightness();
             } else {
                 state.set_volume(slider);
             }
@@ -1429,6 +1496,10 @@ unsafe extern "system" fn window_proc(
                     let position = ui::SendMessageW(slider, TBM_GETPOS, 0, 0);
                     (position as i32, level.muted)
                 });
+                paint.main_slider(draw.hdc, slider, level, focused, state.font);
+            } else if slider == state.brightness {
+                let position = ui::SendMessageW(slider, TBM_GETPOS, 0, 0) as i32;
+                let level = Some((position, false));
                 paint.main_slider(draw.hdc, slider, level, focused, state.font);
             } else {
                 let row = state.rows.iter().position(|row| row.slider == slider);

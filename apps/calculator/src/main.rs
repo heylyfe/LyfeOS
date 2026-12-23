@@ -1,4 +1,6 @@
 #[cfg(windows)]
+mod page;
+#[cfg(windows)]
 mod windows;
 
 use daily_core::calculator_session::{CalculatorSession, SessionMode};
@@ -8,7 +10,9 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let result = if args.is_empty() {
-        launch()
+        launch(false)
+    } else if args == ["page"] {
+        launch(true)
     } else {
         evaluate_cli(&args)
     };
@@ -62,6 +66,7 @@ fn evaluate_cli(args: &[String]) -> Result<(), String> {
 
 fn print_help() {
     println!("calculator [calc|sci [--radians]] <expression>");
+    println!("calculator page: opens the sums page");
     println!("calculator prog [--base hex|dec|oct|bin] <expression>");
     println!("calculator convert <category> <value> <from> <to>");
     println!("Standard: digits, decimal, + - * / % and parentheses.");
@@ -72,12 +77,16 @@ fn print_help() {
 }
 
 #[cfg(windows)]
-fn launch() -> Result<(), String> {
+fn launch(page: bool) -> Result<(), String> {
+    if page {
+        page::open(true)?;
+        return design_tokens::ui::win32::message_loop();
+    }
     windows::run()
 }
 
 #[cfg(not(windows))]
-fn launch() -> Result<(), String> {
+fn launch(_page: bool) -> Result<(), String> {
     print_help();
     println!("The keypad window is Windows-only; the headless evaluator works on this platform.");
     Ok(())

@@ -45,6 +45,8 @@ Media never installs itself, registers file associations, changes default apps, 
 | Volume down / up by 10 percentage points | Down / Up |
 | Speed down / up by 0.25x (0.5x–2x) | `,` / `.` or Navigate menu |
 | Mute | M |
+| Sleep timer: pause after 30 or 60 minutes, or off | Z or Navigate menu |
+| Save a word of the last line as a flashcard | W or Subtitles menu |
 | Mini player on top / restore | F2 or Navigate menu |
 | Show music library | Ctrl+L or Library menu |
 | Zoom | Mouse wheel, `+`, or `-` |
@@ -75,6 +77,10 @@ Save-as always encodes PNG and uses create-new semantics. It rejects the origina
 ## Subtitles
 
 For a video named `movie.mp4`, Media tries `movie.srt`, then `movie.vtt` (and uppercase extensions) beside the file. **Subtitles > Open SRT/VTT** selects a different local file manually. SRT comma timestamps and VTT dot timestamps/cue settings are accepted; malformed blocks are skipped, and a file with no valid cues produces an honest error. No subtitle is downloaded.
+
+For a song named `song.mp3`, Media shows the lines of `song.lrc` beside it as they are sung (idea from Memento and other small players that treat timed text as part of the music; no code used). Lyrics are **on** by default and have their own switch: **Subtitles > Toggle subtitles or lyrics** acts on what is playing. Several times on one line, `[offset:]`, word times and older non-UTF-8 files are read. No lyrics are downloaded.
+
+**W** pauses and shows the words of the line that was just said, also when subtitles are off. The word you pick becomes a fill-in-the-gap flashcard, such as `L'eau est ____. :: froide`, at the end of `%USERPROFILE%\Documents\LyfeOS Notes\Study\Words from subtitles.md`. Notepad practises it with **Practise flashcards**. There is no dictionary: write the meaning after the word in the note if you want it. Japanese has no spaces, so there a word is a guess from where kanji, kana and katakana change. The idea comes from [Memento](https://github.com/ripose-jp/Memento) (GPL-2.0) and [asbplayer](https://github.com/asbplayer/asbplayer) (AGPL-3.0), which send words to Anki; no code used.
 
 Subtitles default to **off**, 20 logical pixels, and zero delay. Toggle, text size (12–48 px), and delay (±10 seconds in 500 ms steps) are in the Subtitles menu. Positive delay makes text appear later; negative delay makes it earlier. Text appears in a solid, centered, themed child control above the video, not a transparent or blurred overlay. These settings persist in `settings.json`.
 

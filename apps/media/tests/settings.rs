@@ -13,6 +13,7 @@ fn volume_speed_and_subtitle_settings_round_trip() {
     settings
         .set_subtitles(SubtitleSettings {
             enabled: true,
+            lyrics: true,
             size_px: 24,
             delay_ms: 750,
         })
@@ -26,6 +27,7 @@ fn volume_speed_and_subtitle_settings_round_trip() {
         loaded.subtitles(),
         SubtitleSettings {
             enabled: true,
+            lyrics: true,
             size_px: 24,
             delay_ms: 750,
         }

@@ -10,7 +10,7 @@ mod system_media;
 pub use backend::WindowsMediaBackend;
 
 use crate::{
-    default_install_root, FileSubtitles, LibraryBrowse, LibraryRow, MediaError, MediaKind,
+    cards, default_install_root, FileSubtitles, LibraryBrowse, LibraryRow, MediaError, MediaKind,
     MediaSession, MediaSettings, PlaybackStatus, PositionStore, ProcessAppLauncher,
     PureRustImageOps, Result, Theme,
 };
@@ -19,7 +19,7 @@ use design_tokens::ui::{art, colorref, fonts, IconKind, Metrics};
 use dib::Dib;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use system_media::{SystemMedia, SystemMediaCommand, SystemMediaInfo};
 use windows::core::{BOOL, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
@@ -58,6 +58,7 @@ pub(crate) const WM_SMTC_EVENT: u32 = WM_APP + 2;
 const TIMER_ID: usize = 1;
 const TIMER_MS: u32 = 250;
 const FRAME_TIMER_ID: usize = 2;
+const SLEEP_TIMER_ID: usize = 3;
 const POSITION_FLUSH_TICKS: u8 = 20;
 const HOTKEY_PLAY: i32 = 1;
 const HOTKEY_NEXT: i32 = 2;
@@ -114,6 +115,9 @@ const ID_SUBTITLE_WINDOW: usize = 1050;
 const ID_FRAME_BACK: usize = 1051;
 const ID_FRAME_NEXT: usize = 1052;
 const ID_SECTION: usize = 1053;
+const ID_SLEEP: usize = 1054;
+const ID_WORD: usize = 1055;
+const ID_WORD_FIRST: usize = 1100;
 const SS_CENTER_STYLE: WINDOW_STYLE = WINDOW_STYLE(0x0001);
 
 pub fn run(initial_path: Option<PathBuf>) -> Result<()> {
@@ -286,6 +290,7 @@ pub fn run(initial_path: Option<PathBuf>) -> Result<()> {
                 .chain(settings_warning)
                 .collect(),
             timer_active: false,
+            sleep_at: None,
             frame_timer: None,
             global_keys_registered: false,
             system_media: None,
@@ -350,6 +355,8 @@ struct Host {
     status: Option<String>,
     notices: Vec<String>,
     timer_active: bool,
+    /// When playback pauses by itself.
+    sleep_at: Option<Instant>,
     frame_timer: Option<Duration>,
     global_keys_registered: bool,
     system_media: Option<SystemMedia>,
@@ -628,6 +635,7 @@ impl Host {
                 self.finish(result, false);
             }
             ID_MINI => self.toggle_mini(),
+            ID_SLEEP => self.next_sleep(),
             ID_RATE_DOWN => {
                 let result = self.session.change_rate(-0.25);
                 self.finish_with_save(result, false);
@@ -637,10 +645,11 @@ impl Host {
                 self.finish_with_save(result, false);
             }
             ID_SUBTITLE_TOGGLE => {
-                let enabled = !self.session.subtitle_settings().enabled;
+                let enabled = !self.session.words_enabled();
                 let result = self.session.set_subtitles_enabled(enabled);
                 self.finish_with_save(result, false);
             }
+            ID_WORD => self.save_word(),
             ID_SUBTITLE_OPEN => self.open_subtitle_dialog(),
             ID_SUBTITLE_SIZE_DOWN => {
                 let result = self.session.change_subtitle_size(-2);
@@ -904,6 +913,8 @@ impl Host {
             key if key == VK_SPACE.0 as usize => self.command(ID_PLAY),
             key if key == VK_F5.0 as usize => self.command(ID_SLIDESHOW),
             key if key == VK_F2.0 as usize => self.command(ID_MINI),
+            key if key == b'Z' as usize => self.command(ID_SLEEP),
+            key if key == b'W' as usize => self.command(ID_WORD),
             key if key == VK_OEM_COMMA.0 as usize => self.command(ID_RATE_DOWN),
             key if key == VK_OEM_PERIOD.0 as usize => self.command(ID_RATE_UP),
             key if control && key == b'L' as usize => self.command(ID_LIBRARY_SHOW),
@@ -1214,12 +1225,7 @@ impl Host {
             }
         }
         let text = self.session.subtitle_text().map(str::to_owned);
-        let visible = text.is_some()
-            && !self.library_mode
-            && self
-                .session
-                .current_item()
-                .is_some_and(|item| item.kind() == MediaKind::Video);
+        let visible = text.is_some() && !self.library_mode;
         let wide = wide_null(text.as_deref().unwrap_or_default());
         let _ = unsafe { SetWindowTextW(self.subtitle_window, PCWSTR(wide.as_ptr())) };
         let (width, height) = client_size(self.hwnd);
@@ -1268,6 +1274,123 @@ impl Host {
             let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_ID) };
             self.timer_active = false;
         }
+    }
+
+    /// Off, 30 minutes, 60 minutes, and off again.
+    /// Shows the words of the last line and saves the chosen one.
+    fn save_word(&mut self) {
+        let Some(line) = self.session.last_subtitle_text().map(cards::Line::new) else {
+            let error = MediaError::new("no subtitle or song line has been shown yet");
+            return self.finish(Err(error), false);
+        };
+        let playing = |host: &Self| {
+            let playback = host.session.playback();
+            playback.is_some_and(|playback| playback.status == PlaybackStatus::Playing)
+        };
+        let paused = playing(self);
+        if paused {
+            self.command(ID_PLAY);
+        }
+        let result = self.choose_word(&line).and_then(|chosen| {
+            let Some(chosen) = chosen else {
+                return Ok(None);
+            };
+            let card = line.card(chosen)?;
+            let home = std::env::var_os("USERPROFILE")
+                .ok_or_else(|| MediaError::new("Windows did not say where Documents is"))?;
+            let new = cards::save(&cards::default_note(Path::new(&home)), &card)?;
+            let word = line.words().nth(chosen).unwrap_or_default();
+            Ok(Some(if new {
+                format!("Saved “{word}”. Practise it in Notepad: Practise flashcards")
+            } else {
+                format!("“{word}” in this line is already a flashcard")
+            }))
+        });
+        if paused && !playing(self) {
+            self.command(ID_PLAY);
+        }
+        match result {
+            Ok(said) => {
+                self.finish(Ok(()), false);
+                self.status = said;
+                self.update_status();
+            }
+            Err(error) => self.finish(Err(error), false),
+        }
+    }
+
+    fn choose_word(&self, line: &cards::Line) -> Result<Option<usize>> {
+        let words: Vec<String> = line.words().map(|word| word.replace('&', "&&")).collect();
+        if words.is_empty() {
+            return Err(MediaError::new("this line has no words"));
+        }
+        unsafe {
+            let menu = CreatePopupMenu().map_err(|error| os("word menu", error))?;
+            for (index, word) in words.iter().enumerate() {
+                let word = wide_null(word);
+                let _ = AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    ID_WORD_FIRST + index,
+                    PCWSTR(word.as_ptr()),
+                );
+            }
+            // Over the place where the line is.
+            let mut area = RECT::default();
+            let _ = GetWindowRect(self.subtitle_window, &mut area);
+            let chosen = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_NONOTIFY | TPM_CENTERALIGN | TPM_BOTTOMALIGN,
+                (area.left + area.right) / 2,
+                area.top,
+                None,
+                self.hwnd,
+                None,
+            );
+            let _ = DestroyMenu(menu);
+            Ok((chosen.0 as usize).checked_sub(ID_WORD_FIRST))
+        }
+    }
+
+    fn next_sleep(&mut self) {
+        let minutes = match self.sleep_minutes() {
+            None => 30,
+            Some(left) if left <= 30 => 60,
+            Some(_) => 0,
+        };
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), SLEEP_TIMER_ID);
+        }
+        self.sleep_at = None;
+        self.status = if minutes == 0 {
+            Some("Sleep timer off".to_string())
+        } else if unsafe { SetTimer(Some(self.hwnd), SLEEP_TIMER_ID, minutes * 60_000, None) } == 0
+        {
+            Some("could not start the sleep timer".to_string())
+        } else {
+            self.sleep_at = Some(Instant::now() + Duration::from_secs(u64::from(minutes) * 60));
+            None
+        };
+        self.update_status();
+    }
+
+    fn sleep_minutes(&self) -> Option<u64> {
+        let left = self.sleep_at?.saturating_duration_since(Instant::now());
+        Some(left.as_secs().div_ceil(60))
+    }
+
+    fn fall_asleep(&mut self) {
+        let _ = unsafe { KillTimer(Some(self.hwnd), SLEEP_TIMER_ID) };
+        self.sleep_at = None;
+        let playing = self
+            .session
+            .playback()
+            .is_some_and(|playback| playback.status == PlaybackStatus::Playing);
+        if playing {
+            self.command(ID_PLAY);
+        }
+        self.status = Some("The sleep timer ended".to_string());
+        self.update_status();
     }
 
     fn update_frame_timer(&mut self) {
@@ -1322,6 +1445,9 @@ impl Host {
                     playback.rate
                 ));
             }
+            if let Some(minutes) = self.sleep_minutes() {
+                status.push_str(&format!("  |  Pauses in {minutes} min"));
+            }
             if let Some(section) = self.session.section_text() {
                 status.push_str(&format!("  |  {section}"));
             }
@@ -1344,7 +1470,11 @@ impl Host {
                 let subtitles = self.session.subtitle_settings();
                 status.push_str(&format!(
                     "  |  Subtitles {} {}px delay {}ms",
-                    if subtitles.enabled { "on" } else { "off" },
+                    if self.session.words_enabled() {
+                        "on"
+                    } else {
+                        "off"
+                    },
                     subtitles.size_px,
                     subtitles.delay_ms
                 ));
@@ -1646,6 +1776,8 @@ unsafe fn dispatch(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> 
         WM_TIMER => {
             if wparam.0 == FRAME_TIMER_ID {
                 host.frame_tick();
+            } else if wparam.0 == SLEEP_TIMER_ID {
+                host.fall_asleep();
             } else if wparam.0 == ArtPlayer::TIMER {
                 host.art_tick();
             } else {
@@ -1734,6 +1866,7 @@ fn create_menu(hwnd: HWND) -> Result<HMENU> {
                 (ID_MUTE, "&Mute\tM"),
                 (ID_RATE_DOWN, "Slower\t,"),
                 (ID_RATE_UP, "Faster\t."),
+                (ID_SLEEP, "Sleep timer: 30 min, 60 min, off\tZ"),
                 (ID_MINI, "Mini player on top\tF2"),
             ],
         )?;
@@ -1767,8 +1900,9 @@ fn create_menu(hwnd: HWND) -> Result<HMENU> {
             menu,
             "&Subtitles",
             &[
-                (ID_SUBTITLE_OPEN, "&Open SRT/VTT..."),
-                (ID_SUBTITLE_TOGGLE, "&Toggle subtitles"),
+                (ID_SUBTITLE_OPEN, "&Open SRT/VTT/LRC..."),
+                (ID_SUBTITLE_TOGGLE, "&Toggle subtitles or lyrics"),
+                (ID_WORD, "Save a &word as a flashcard...\tW"),
                 (ID_SUBTITLE_SIZE_DOWN, "Smaller text"),
                 (ID_SUBTITLE_SIZE_UP, "Larger text"),
                 (ID_SUBTITLE_DELAY_DOWN, "500 ms earlier"),

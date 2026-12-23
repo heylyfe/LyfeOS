@@ -13,6 +13,18 @@ cargo build --locked --release --manifest-path apps/calculator/Cargo.toml
 
 `setup-component.json` installs `calculator.exe` as the independent per-user `calculator` component with no optional shell features.
 
+## Sums page
+
+Press **Page**, or run `calculator.exe page`, for a page of sums with the answer to each line beside it. Every line stays, so you can change a number later and the rest follows.
+
+- Name a value: `rent = 850`, then `rent + 10%`. A label works too: `Food: 320 + 45`.
+- `total` adds the lines above it up to the last empty line, `average` averages them, and `ans` is the line before.
+- `5 km in mi` converts units. Amounts may carry €, $ or £, and French numbers such as `1 250,50` work. Currencies are not converted.
+- Click an answer to copy it. A line starting with `#` is a heading; words without a sum stay plain notes.
+- The page saves itself to `%APPDATA%\LyfeOS\Daily\sums.txt`. A file that can't be read is never written over.
+
+The idea comes from Heynote and NoteCalc; no code from them is used.
+
 ## Keypad and keyboard
 
 - Standard keys: 0–9, decimal, `+ - x / %`, `=`, `C`, Back, parentheses, and `+/-`.
@@ -37,4 +49,4 @@ CLI examples:
 .\calculator.exe prog --base bin 0xF0 ^ 0xFF
 ```
 
-No files, cloud, currency rates, telemetry, admin features, glass, blur, or animation are used. Dependencies and licenses are in [SBOM.md](SBOM.md).
+Apart from the sums page there are no files. No cloud, currency rates, telemetry, admin features, glass, blur, or animation are used. Dependencies and licenses are in [SBOM.md](SBOM.md).

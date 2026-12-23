@@ -8,6 +8,7 @@ use design_tokens::ui::{art, colorref, Metrics};
 use design_tokens::Rgb;
 use mail_core::html::{misleading, Span, Style};
 use mail_core::letter::{self, Attachment, Letter};
+use mail_core::senders::Senders;
 use mail_core::sort::{Tab, TABS};
 use mail_core::worker::{self, Ask, News};
 use mail_core::write::{people, Outgoing};
@@ -37,7 +38,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging as ui;
 const CLASS: &str = "LyfeOS.Mail.Window";
 const WIDTH: i32 = 1120;
 const HEIGHT: i32 = 720;
-const SMALLEST: (i32, i32) = (820, 520);
+const SMALLEST: (i32, i32) = (940, 520);
 const RAIL: i32 = 232;
 const ROW: i32 = 44;
 /// Longer lines are hard to read.
@@ -79,6 +80,9 @@ const IDC_GO: i32 = 117;
 const IDC_CANCEL: i32 = 118;
 const IDC_ICON: i32 = 119;
 const IDC_TAB: i32 = 120;
+const IDC_HOLD: i32 = 150;
+const IDC_LET_IN: i32 = 151;
+const IDC_KEEP_OUT: i32 = 152;
 
 const IDC_WRITE: i32 = 130;
 const IDC_REPLY: i32 = 131;
@@ -181,6 +185,7 @@ struct State {
     hwnd: HWND,
     view: View,
     config_file: PathBuf,
+    senders: Senders,
     inboxes: Vec<Inbox>,
     next_number: u64,
     events: Receiver<Event>,
@@ -232,6 +237,8 @@ struct State {
     reply: HWND,
     reply_all: HWND,
     unread: HWND,
+    let_in: HWND,
+    keep_out: HWND,
     save: HWND,
     letter_box: HWND,
     /// "From", "To", "Cc" and "Subject", then what stands behind each.
@@ -265,6 +272,7 @@ struct State {
     go: HWND,
     cancel: HWND,
     status: HWND,
+    hold: HWND,
     sign_in: HWND,
     icon: HWND,
     remove: HWND,
@@ -318,6 +326,7 @@ impl State {
         let roaming = std::env::var_os("APPDATA").ok_or("APPDATA is not set")?;
         let config_file = config_path(roaming.as_ref());
         let config = Config::load(&config_file)?;
+        let senders = mail_core::load(&Senders::path(&config_file))?;
 
         let child = |id, class: &str, text: &str, style| {
             win32::control(hwnd, id, class, text, ui::WS_CHILD | style, 0, 0, 1, 1)
@@ -364,6 +373,8 @@ impl State {
         let reply = button(IDC_REPLY, "Reply");
         let reply_all = button(IDC_REPLY_ALL, "Reply all");
         let unread = button(IDC_UNREAD, "Mark unread");
+        let let_in = button(IDC_LET_IN, "Let in");
+        let keep_out = button(IDC_KEEP_OUT, "Keep out");
         let save = button(IDC_SAVE, "");
         let style = ui::ES_MULTILINE | ui::ES_READONLY | ui::ES_AUTOVSCROLL | ui::ES_NOHIDESEL;
         let style = style as u32 | ui::WS_TABSTOP | ui::WS_VSCROLL;
@@ -404,6 +415,7 @@ impl State {
         let go = button(IDC_GO, "Next");
         let cancel = button(IDC_CANCEL, "Cancel");
         let status = line("");
+        let hold = button(IDC_HOLD, "Hold new senders");
         let sign_in = button(IDC_SIGN_IN, "Sign in again");
         let icon = button(IDC_ICON, "Change icon");
         let remove = button(IDC_REMOVE, "Remove account");
@@ -425,6 +437,7 @@ impl State {
             hwnd,
             view: View::List,
             config_file,
+            senders,
             inboxes: Vec::new(),
             next_number: 1,
             events,
@@ -463,6 +476,8 @@ impl State {
             reply,
             reply_all,
             unread,
+            let_in,
+            keep_out,
             save,
             letter_box,
             names: [from_name, to_name, cc_name, subject_name],
@@ -495,6 +510,7 @@ impl State {
             go,
             cancel,
             status,
+            hold,
             sign_in,
             icon,
             remove,
@@ -794,11 +810,15 @@ impl State {
         };
         let mut names = Vec::new();
         if !self.inboxes.is_empty() {
-            let all = self.inboxes.iter().map(Inbox::unread).sum();
+            let all = self.inboxes.iter().map(|inbox| self.unread_of(inbox)).sum();
             names.push(name("All inboxes", all, false));
         }
         for inbox in &self.inboxes {
-            names.push(name(&inbox.account.email, inbox.unread(), inbox.refused()));
+            names.push(name(
+                &inbox.account.email,
+                self.unread_of(inbox),
+                inbox.refused(),
+            ));
         }
         fill(self.folders, &names);
         let adding = matches!(self.view, View::Email | View::Password);
@@ -818,7 +838,7 @@ impl State {
         for (index, inbox) in self.scope() {
             let mails = inbox.mails.iter().filter(|mail| {
                 if words.is_empty() {
-                    mail.tab == self.tab
+                    self.senders.tab(mail) == Some(self.tab)
                 } else {
                     mail.matches(&words)
                 }
@@ -835,7 +855,14 @@ impl State {
             }
         }
         shown.sort_by_key(|(_, mail)| std::cmp::Reverse(mail.order()));
-        let more = words.is_empty() && self.scope().any(|(_, inbox)| inbox.more);
+        let more = words.is_empty()
+            && self.scope().any(|(_, inbox)| {
+                let waiting = || {
+                    let oldest = oldest(&inbox.mails);
+                    oldest.is_some_and(|mail| self.senders.may_wait(mail.when))
+                };
+                inbox.more && (self.tab != Tab::New || waiting())
+            });
         let last_row = more.then(|| {
             if shown.is_empty() {
                 "Nothing here in the newest mail. Look in older mail".to_owned()
@@ -865,6 +892,13 @@ impl State {
                 Tab::Updates => "No updates. Receipts, bookings and notices land here.",
                 Tab::Promotions => "No promotions. Offers and newsletters land here.",
                 Tab::Social => "Nothing social. Mail from social networks lands here.",
+                Tab::New if self.senders.is_on() => {
+                    "Nobody new. People who write to you for the first time wait here."
+                }
+                Tab::New => {
+                    "People who write to you for the first time can wait here until you let \
+                     them in. Choose “Hold new senders” below to start."
+                }
             }
             .to_owned()
         };
@@ -928,7 +962,62 @@ impl State {
 
     fn unread_in(&self, tab: Tab) -> usize {
         let mails = self.scope().flat_map(|(_, inbox)| &inbox.mails);
-        mails.filter(|mail| mail.unread && mail.tab == tab).count()
+        mails
+            .filter(|mail| mail.unread && self.senders.tab(mail) == Some(tab))
+            .count()
+    }
+
+    /// Without the letters that wait or are kept out.
+    fn unread_of(&self, inbox: &Inbox) -> usize {
+        let mails = inbox.mails.iter().filter(|mail| mail.unread);
+        mails
+            .filter(|mail| !matches!(self.senders.tab(mail), None | Some(Tab::New)))
+            .count()
+    }
+
+    // New senders
+
+    fn save_senders(&self) -> Result<(), String> {
+        mail_core::save(&self.senders, &Senders::path(&self.config_file))
+    }
+
+    fn hold_new_senders(&mut self) {
+        let on = !self.senders.is_on();
+        self.senders
+            .turn(on.then(|| chrono::Utc::now().timestamp()));
+        for inbox in &self.inboxes {
+            self.senders.learn(&inbox.mails);
+        }
+        let saved = self.save_senders();
+        self.start_over();
+        self.mail_changed();
+        self.say(&saved.err().unwrap_or_else(|| {
+            let text = if on {
+                "New senders wait here from now on"
+            } else {
+                "New senders go to your inbox again"
+            };
+            text.into()
+        }));
+    }
+
+    fn decide(&mut self, let_in: bool) {
+        let Some((_, mail)) = self.letter.clone() else {
+            return;
+        };
+        self.senders.decide(&mail.address, let_in);
+        let saved = self.save_senders();
+        self.back();
+        self.say(&saved.err().unwrap_or_else(|| {
+            if let_in {
+                format!("{} goes to your inbox from now on", mail.address)
+            } else {
+                format!(
+                    "{} is kept out. Search still finds their mail",
+                    mail.address
+                )
+            }
+        }));
     }
 
     /// Everything that depends on the mail, after it changed.
@@ -1202,10 +1291,12 @@ impl State {
                 }
                 inbox.loaded = true;
                 inbox.trouble = None;
+                let learned = self.senders.learn(&inbox.mails);
                 self.mail_changed();
                 if self.view == View::List && self.searching == 0 {
                     self.say_state();
                 }
+                self.keep_learned(learned);
             }
             News::Older(older) => {
                 inbox.more = older.len() >= PAGE;
@@ -1215,8 +1306,10 @@ impl State {
                     }
                 }
                 newest_first(&mut inbox.mails);
+                let learned = self.senders.learn(&inbox.mails);
                 self.mail_changed();
                 self.say_state();
+                self.keep_learned(learned);
             }
             News::Found(words, mails) => {
                 if words == self.found.0 {
@@ -1258,6 +1351,14 @@ impl State {
                     self.search_ended();
                 }
                 self.say(&format!("{email}: {}", problem.text()));
+            }
+        }
+    }
+
+    fn keep_learned(&self, learned: bool) {
+        if learned {
+            if let Err(error) = self.save_senders() {
+                self.say(&error);
             }
         }
     }
@@ -1535,6 +1636,9 @@ impl State {
                 }
                 self.back();
             }
+            IDC_HOLD => self.hold_new_senders(),
+            IDC_LET_IN => self.decide(true),
+            IDC_KEEP_OUT => self.decide(false),
             IDC_SAVE => self.save_files(),
             IDC_PAGE | IDC_SECOND_PAGE => {
                 let account = self.adding.as_ref();
@@ -1554,6 +1658,7 @@ impl State {
                     self.tab = *tab;
                     self.clear_search();
                     self.start_over();
+                    self.layout_links();
                 }
             }
         }
@@ -1924,6 +2029,17 @@ impl State {
         }
         self.sending = None;
         let to = win32::window_text(self.to);
+        if self.senders.is_on() {
+            // Their answer does not have to wait.
+            let written = self.written();
+            for typed in [&written.to, &written.cc] {
+                for person in people(typed).unwrap_or_default() {
+                    let address = person.email.to_string().to_lowercase();
+                    self.senders.decide(&address, true);
+                }
+            }
+            self.keep_learned(true);
+        }
         self.begin(Outgoing::default());
         if self.view == View::Write {
             self.show(View::List);
@@ -2016,7 +2132,7 @@ impl State {
         let tab_height = px(52);
         let mut x = card.left + px(8);
         for tab in &self.tabs {
-            let width = ((card.right - card.left - px(16)) / 4).min(px(190));
+            let width = ((card.right - card.left - px(16)) / TABS.len() as i32).min(px(190));
             place(*tab, x, card.top + px(4), width, tab_height);
             show(*tab, listing);
             x += width;
@@ -2042,11 +2158,16 @@ impl State {
         let mut x = card.left + px(16);
         let came = !self.opened.reply_to.is_empty();
         let many = came && self.opened.others.len() + self.opened.reply_to.len() > 2;
+        let open = self.letter.as_ref();
+        let tab = open.map_or(Some(Tab::Inbox), |(_, mail)| self.senders.tab(mail));
+        let stranger = matches!(tab, None | Some(Tab::New));
         for (hwnd, width, useful) in [
             (self.back, 84, true),
             (self.reply, 76, came),
-            (self.reply_all, 92, many),
-            (self.unread, 116, true),
+            (self.reply_all, 92, many && !stranger),
+            (self.unread, 116, !stranger),
+            (self.let_in, 84, stranger),
+            (self.keep_out, 96, self.senders.is_on() && tab.is_some()),
             (self.save, 108, !self.files.is_empty()),
         ] {
             show(hwnd, reading && useful);
@@ -2279,12 +2400,21 @@ impl State {
         let paint = self.painter();
         let px = |value| paint.px(value);
         let listing = self.view == View::List;
+        let new = listing && self.tab == Tab::New;
+        let account = listing && !new && self.folder > 0;
+        let hold = if self.senders.is_on() {
+            "Stop holding them"
+        } else {
+            "Hold new senders"
+        };
+        change_text(self.hold, hold);
         let refused = listing && self.scope().any(|(_, inbox)| inbox.refused());
         let (top, line) = (self.card.bottom + px(8), px(24));
         let mut right = self.card.right;
         for (hwnd, width, visible) in [
-            (self.remove, 124, listing && self.folder > 0),
-            (self.icon, 104, listing && self.folder > 0),
+            (self.remove, 124, account),
+            (self.icon, 104, account),
+            (self.hold, 136, new && !self.inboxes.is_empty()),
             (self.sign_in, 104, refused),
         ] {
             show(hwnd, visible);
@@ -2374,12 +2504,12 @@ impl State {
         let at = item.itemID as usize;
         if hwnd == self.folders {
             if at == 0 {
-                let unread = self.inboxes.iter().map(Inbox::unread).sum();
+                let unread = self.inboxes.iter().map(|inbox| self.unread_of(inbox)).sum();
                 paint.account(item, "All inboxes", unread, None, false);
             } else if let Some(inbox) = self.inboxes.get(at - 1) {
                 let email = &inbox.account.email;
                 let stamp = Some(inbox.mark(at - 1));
-                paint.account(item, email, inbox.unread(), stamp, inbox.refused());
+                paint.account(item, email, self.unread_of(inbox), stamp, inbox.refused());
             }
         } else if hwnd == self.list {
             if let Some((index, mail)) = self.shown.get(at) {
@@ -2435,7 +2565,7 @@ impl State {
             paint.text(item.hDC, &self.sender, words, font, theme.text, LEFT);
         } else if hwnd == self.drop_files {
             paint.link(item, &win32::window_text(hwnd), theme.surface);
-        } else if [self.remove, self.icon, self.sign_in].contains(&hwnd) {
+        } else if [self.remove, self.icon, self.hold, self.sign_in].contains(&hwnd) {
             paint.link(item, &win32::window_text(hwnd), theme.background);
         } else if hwnd == self.add {
             paint.button(item, "Add account", false, theme.background);
@@ -2511,10 +2641,6 @@ impl Inbox {
             letter: initial(&self.account.email),
             picture: self.picture.as_ref(),
         }
-    }
-
-    fn unread(&self) -> usize {
-        self.mails.iter().filter(|mail| mail.unread).count()
     }
 
     fn refused(&self) -> bool {

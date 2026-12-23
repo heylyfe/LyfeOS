@@ -680,40 +680,62 @@ impl<B: MediaBackend> MediaSession<B> {
         Ok(())
     }
 
+    /// The words under a video, or the lyrics of a song.
     pub fn autoload_subtitles(&mut self, backend: &dyn SubtitleBackend) {
         self.subtitles = None;
         let Some(item) = self.current_item().cloned() else {
             return;
         };
-        if item.kind() != MediaKind::Video {
-            return;
-        }
+        let song = match item.kind() {
+            MediaKind::Video => false,
+            MediaKind::Audio => true,
+            MediaKind::Image => return,
+        };
+        let on = if self.words_enabled() { "on" } else { "off" };
         match backend.load_next_to(item.path()) {
             Ok(Some(track)) => {
-                self.status = format!(
-                    "Loaded {} subtitle cues; subtitles are {}",
-                    track.cues().len(),
-                    if self.settings.subtitles().enabled {
-                        "on"
-                    } else {
-                        "off"
-                    }
-                );
+                let count = track.cues().len();
+                self.status = if song {
+                    format!("Found the lyrics, {count} lines; lyrics are {on}")
+                } else {
+                    format!("Loaded {count} subtitle cues; subtitles are {on}")
+                };
                 self.subtitles = Some(track);
             }
+            Ok(None) if song => {}
             Ok(None) => self.status = "No same-name SRT/VTT subtitle file found".to_string(),
+            Err(error) if song => self.status = format!("Song opened without lyrics: {error}"),
             Err(error) => {
                 self.status = format!("Video opened without subtitles: {error}");
             }
         }
     }
 
+    fn has_words(&self) -> bool {
+        self.current_item()
+            .is_some_and(|item| matches!(item.kind(), MediaKind::Video | MediaKind::Audio))
+    }
+
+    fn is_song(&self) -> bool {
+        self.current_item()
+            .is_some_and(|item| item.kind() == MediaKind::Audio)
+    }
+
+    /// Whether the switch for the current item is on: a song has its own.
+    pub fn words_enabled(&self) -> bool {
+        let settings = self.settings.subtitles();
+        if self.is_song() {
+            settings.lyrics
+        } else {
+            settings.enabled
+        }
+    }
+
     pub fn load_subtitle_file(&mut self, path: &Path, backend: &dyn SubtitleBackend) -> Result<()> {
-        if !self
-            .current_item()
-            .is_some_and(|item| item.kind() == MediaKind::Video)
-        {
-            return Err(MediaError::new("subtitles require a current video"));
+        if !self.has_words() {
+            return Err(MediaError::new(
+                "subtitles and lyrics need a current video or song",
+            ));
         }
         let track = backend.load_file(path)?;
         self.status = format!("Loaded {} subtitle cues", track.cues().len());
@@ -723,9 +745,18 @@ impl<B: MediaBackend> MediaSession<B> {
 
     pub fn set_subtitles_enabled(&mut self, enabled: bool) -> Result<()> {
         let mut settings = self.settings.subtitles();
-        settings.enabled = enabled;
+        let song = self.is_song();
+        if song {
+            settings.lyrics = enabled;
+        } else {
+            settings.enabled = enabled;
+        }
         self.settings.set_subtitles(settings)?;
-        self.status = format!("Subtitles {}", if enabled { "on" } else { "off" });
+        self.status = format!(
+            "{} {}",
+            if song { "Lyrics" } else { "Subtitles" },
+            if enabled { "on" } else { "off" }
+        );
         Ok(())
     }
 
@@ -755,17 +786,20 @@ impl<B: MediaBackend> MediaSession<B> {
 
     pub fn subtitle_text(&self) -> Option<&str> {
         let settings = self.settings.subtitles();
-        if !settings.enabled
-            || !self
-                .current_item()
-                .is_some_and(|item| item.kind() == MediaKind::Video)
-        {
+        if !self.has_words() || !self.words_enabled() {
             return None;
         }
         let position = self.playback()?.position;
         self.subtitles
             .as_ref()?
             .text_at(position, settings.delay_ms)
+    }
+
+    /// The line that was just said, also while subtitles are off.
+    pub fn last_subtitle_text(&self) -> Option<&str> {
+        let position = self.playback()?.position;
+        let delay = self.settings.subtitles().delay_ms;
+        self.subtitles.as_ref()?.last_text(position, delay)
     }
 
     pub fn subtitles(&self) -> Option<&SubtitleTrack> {

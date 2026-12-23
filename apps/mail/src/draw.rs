@@ -19,6 +19,7 @@ pub enum Icon {
     Bell,
     Tag,
     People,
+    NewPerson,
     Search,
     Refresh,
     Back,
@@ -33,6 +34,7 @@ impl Icon {
             Tab::Updates => Self::Bell,
             Tab::Promotions => Self::Tag,
             Tab::Social => Self::People,
+            Tab::New => Self::NewPerson,
         }
     }
 
@@ -94,6 +96,10 @@ impl Icon {
                 .min(arc(at, (9.0, 19.0), 5.6, up, FRAC_PI_2))
                 .min(arc(at, (15.5, 8.5), 3.2, (1.0, 0.0), 1.9))
                 .min(arc(at, (15.0, 19.0), 5.6, (1.0, -1.0), 0.75)),
+            Self::NewPerson => ring((9.5, 8.5), 3.2)
+                .min(arc(at, (9.5, 19.0), 5.6, up, FRAC_PI_2))
+                .min(line(at, (18.0, 8.0), (18.0, 14.0), PEN))
+                .min(line(at, (15.0, 11.0), (21.0, 11.0), PEN)),
             Self::Search => ring((10.5, 10.5), 5.8).min(line(at, (15.0, 15.0), (20.0, 20.0), PEN)),
             Self::Refresh => arc(at, (12.0, 12.0), 7.0, (-1.0, 0.35), 2.45)
                 .min(path(at, &[(19.0, 4.8), (18.6, 9.4), (14.0, 9.0)])),

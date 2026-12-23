@@ -39,6 +39,7 @@ pub enum CommandId {
     QuickSwitch,
     FullTextSearch,
     Tasks,
+    Cards,
     Board,
 }
 
@@ -172,6 +173,12 @@ pub const COMMAND_DEFINITIONS: &[CommandDefinition] = &[
         keywords: "vault tasks todo checkbox unticked ctrl shift t",
     },
     CommandDefinition {
+        id: CommandId::Cards,
+        title: "Practise flashcards",
+        category: CommandCategory::Vault,
+        keywords: "vault cards learn study practice words repeat",
+    },
+    CommandDefinition {
         id: CommandId::Board,
         title: "Show this note as a board",
         category: CommandCategory::Editor,
@@ -224,6 +231,7 @@ pub enum PaletteOutcome {
     Window(CommandId),
     OpenSettings,
     OpenGraph,
+    OpenCards,
     OpenBoard,
 }
 
@@ -466,6 +474,7 @@ impl CommandPalette {
                 ensure_vault(app)?;
                 Ok(PaletteOutcome::OpenGraph)
             }
+            CommandId::Cards => Ok(PaletteOutcome::OpenCards),
             CommandId::QuickSwitch => {
                 ensure_vault(app)?;
                 self.set_mode(PaletteMode::VaultNotes);

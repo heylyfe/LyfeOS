@@ -1558,11 +1558,41 @@ impl App {
     /// Every unticked checkbox in the vault, by note and then by line. An open
     /// note counts as it is on screen, saved or not.
     pub fn vault_tasks(&mut self) -> Result<Vec<VaultTask>, EditorError> {
+        let mut tasks = Vec::new();
+        for (rel_path, text) in self.vault_texts("tasks")? {
+            for (line, text) in crate::vault::markdown::open_tasks(&text) {
+                tasks.push(VaultTask {
+                    rel_path: rel_path.clone(),
+                    line,
+                    text,
+                });
+            }
+        }
+        Ok(tasks)
+    }
+
+    /// Every flashcard in the vault, by note and then by line.
+    pub fn vault_cards(&mut self) -> Result<Vec<crate::cards::Card>, EditorError> {
+        let mut cards = Vec::new();
+        for (note, text) in self.vault_texts("cards")? {
+            for (question, answer) in crate::cards::cards_in(&text) {
+                cards.push(crate::cards::Card {
+                    question,
+                    answer,
+                    note: note.clone(),
+                });
+            }
+        }
+        Ok(cards)
+    }
+
+    /// Every note in the vault with its text, as it is on screen when open.
+    fn vault_texts(&mut self, what: &str) -> Result<Vec<(String, String)>, EditorError> {
         let vault = self
             .vault
             .as_ref()
             .ok_or_else(|| EditorError::Message("no vault is open".to_string()))?;
-        let mut tasks = Vec::new();
+        let mut texts = Vec::new();
         let mut unreadable = 0;
         for rel_path in vault.scan_markdown_files()? {
             let path = vault.root().join(&rel_path);
@@ -1574,22 +1604,15 @@ impl App {
                 Some(tab) => tab.buffer.text().ok(),
                 None => vault.read_note(&rel_path).ok(),
             };
-            let Some(text) = text else {
-                unreadable += 1;
-                continue;
-            };
-            for (line, text) in crate::vault::markdown::open_tasks(&text) {
-                tasks.push(VaultTask {
-                    rel_path: rel_path.clone(),
-                    line,
-                    text,
-                });
+            match text {
+                Some(text) => texts.push((rel_path, text)),
+                None => unreadable += 1,
             }
         }
         if unreadable > 0 {
-            self.notify(format!("{unreadable} notes could not be read for tasks"));
+            self.notify(format!("{unreadable} notes could not be read for {what}"));
         }
-        Ok(tasks)
+        Ok(texts)
     }
 
     pub fn paste_image(

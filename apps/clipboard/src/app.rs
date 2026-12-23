@@ -21,6 +21,7 @@ use crate::platform::{
 use crate::queue::PasteQueue;
 use crate::storage::{PinStorage, Storage, StorageError};
 use crate::theme::{DisplayMetrics, PopupThemePreference, ThemeKind, ThemeMapping};
+use crate::transform::Change;
 
 pub struct PopupStores {
     pub history: History,
@@ -162,6 +163,7 @@ enum UiAction {
     PasteHistory(u64),
     Queue(Selection),
     StopQueue,
+    Change(Change),
     NewPin(u64),
     PinCurrent,
     EditPin(u64),
@@ -402,9 +404,9 @@ impl PopupApp {
                         } else {
                             self.status = match outcome {
                                 CaptureOutcome::Excluded(ExclusionReason::Empty) => None,
-                                CaptureOutcome::Excluded(reason) => {
-                                    Some(format!("Not kept: {reason}"))
-                                }
+                                CaptureOutcome::Excluded(reason) => Some(format!(
+                                    "On the clipboard, but not kept in history: {reason}"
+                                )),
                                 _ => Some("Copies are kept while this window is open".into()),
                             };
                         }
@@ -449,6 +451,37 @@ impl PopupApp {
             }
             Err(error) => self.status = Some(error.to_string()),
         }
+    }
+
+    /// The chosen item, or what is on the clipboard now. That one may be
+    /// something history refuses to keep, such as a long link.
+    fn text_to_change(&mut self) -> Option<String> {
+        let content = match self.selected {
+            Some(selection) => self.content(selection)?,
+            None => self.backend.read().ok()??.content,
+        };
+        match &content {
+            ClipboardContent::Text(text) => Some(text.clone()),
+            ClipboardContent::RichText(rich) => Some(rich.plain_text.clone()),
+            _ => None,
+        }
+    }
+
+    /// Copies a changed version of the text. Windows then reports it as a new
+    /// copy, so the text it came from stays in history.
+    fn change_text(&mut self, change: Change) {
+        let Some(text) = self.text_to_change() else {
+            self.status = Some("Copy or choose a text first".to_string());
+            return;
+        };
+        let changed = change.apply(&text).map(ClipboardContent::Text);
+        self.status = Some(match changed {
+            Ok(content) => match self.backend.write(&content) {
+                Ok(()) => "Copied the changed text. Press Ctrl+V where it should go".to_string(),
+                Err(error) => error.to_string(),
+            },
+            Err(reason) => reason.to_string(),
+        });
     }
 
     fn content(&self, selection: Selection) -> Option<ClipboardContent> {
@@ -754,6 +787,7 @@ impl PopupApp {
                 self.queue.clear();
                 self.sync_next_hotkey();
             }
+            UiAction::Change(change) => self.change_text(change),
             UiAction::NewPin(id) => self.open_new_pin(id),
             UiAction::PinCurrent => self.open_current_pin(),
             UiAction::EditPin(id) => self.open_edit_pin(id),
@@ -1012,6 +1046,16 @@ impl App for PopupApp {
                     ui.checkbox(&mut self.queue.collecting, "Collect what I copy")
                         .on_hover_text("Keep this window open and copy several things. Then paste them in order.");
                 });
+                ui.menu_button("Change text", |ui| {
+                    for change in Change::ALL {
+                        if ui.button(change.label()).clicked() {
+                            actions.push(UiAction::Change(change));
+                            ui.close();
+                        }
+                    }
+                })
+                .response
+                .on_hover_text("Copies a changed version of the chosen item, or of what you copied last.");
                 if let Some(next) = self.queue.next() {
                     ui.label(format!(
                         "{} to paste in order. Ctrl+Alt+B pastes the next: {}",

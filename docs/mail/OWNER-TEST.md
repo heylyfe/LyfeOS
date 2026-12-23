@@ -27,4 +27,9 @@ Outlook and Hotmail, after [the one-time setup](HOTMAIL-SETUP.md):
 17. Press **Add account** and type a Hotmail address. Press **Sign in with Microsoft**. Expect Microsoft's own page in your browser, then your mail in the list. Then do steps 3, 6 and 13 with it, and send one file larger than 3 MB.
 18. Close Mail, open it again. Expect Hotmail to load without a new sign-in.
 
+New senders:
+
+19. Open **New senders** and press **Hold new senders**. Send yourself a letter from an address that never wrote to you. Expect it there and not in the inbox, while a letter from someone you know goes to the inbox. Open it and press **Keep out**. Expect it to be gone here, still there on your phone, and still found by search. Open it from the search and press **Let in**. Expect it in the inbox.
+20. While it is on, write to an address that never wrote to you, and answer from there. Expect the answer in the inbox.
+
 To undo everything: remove each account in Mail, then delete the app passwords on the Google, Yahoo or Apple page. For Hotmail, remove LyfeOS Mail at https://account.live.com/consent/Manage.

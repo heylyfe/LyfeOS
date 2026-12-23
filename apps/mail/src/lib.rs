@@ -6,12 +6,13 @@ pub mod imap;
 pub mod letter;
 pub mod outlook;
 pub mod secrets;
+pub mod senders;
 pub mod smtp;
 pub mod sort;
 pub mod worker;
 pub mod write;
 
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,26 +127,34 @@ pub fn config_path(roaming: &Path) -> PathBuf {
     roaming.join("LyfeOS/Mail/accounts.json")
 }
 
+/// A missing file is an empty list; a broken one is an error, so that it
+/// is never overwritten by accident.
+pub fn load<T: Default + DeserializeOwned>(path: &Path) -> Result<T, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text)
+            .map_err(|error| format!("{} is damaged: {error}", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(error) => Err(format!("Could not read {}: {error}", path.display())),
+    }
+}
+
+pub fn save(what: &impl Serialize, path: &Path) -> Result<(), String> {
+    let write = || {
+        std::fs::create_dir_all(path.parent().unwrap_or(path))?;
+        let new = path.with_extension("json.new");
+        std::fs::write(&new, serde_json::to_vec_pretty(what)?)?;
+        std::fs::rename(&new, path)
+    };
+    write().map_err(|error| format!("Could not save {}: {error}", path.display()))
+}
+
 impl Config {
-    /// A missing file is an empty list; a broken one is an error, so that it
-    /// is never overwritten by accident.
     pub fn load(path: &Path) -> Result<Self, String> {
-        match std::fs::read_to_string(path) {
-            Ok(text) => serde_json::from_str(&text)
-                .map_err(|error| format!("{} is damaged: {error}", path.display())),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(error) => Err(format!("Could not read {}: {error}", path.display())),
-        }
+        load(path)
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        let write = || {
-            std::fs::create_dir_all(path.parent().unwrap_or(path))?;
-            let new = path.with_extension("json.new");
-            std::fs::write(&new, serde_json::to_vec_pretty(self)?)?;
-            std::fs::rename(&new, path)
-        };
-        write().map_err(|error| format!("Could not save {}: {error}", path.display()))
+        save(self, path)
     }
 }
 
@@ -157,6 +166,8 @@ pub struct Mail {
     /// The number of the inbox, a dot, and the letter's number in it.
     pub id: String,
     pub from: String,
+    /// The sender's address, in small letters.
+    pub address: String,
     pub subject: String,
     pub snippet: String,
     /// When it arrived, in Unix seconds.
@@ -286,6 +297,7 @@ mod tests {
             account: "a@b.fr".into(),
             id: id.into(),
             from: "Léa".into(),
+            address: "lea@b.fr".into(),
             subject: "Dîner".into(),
             snippet: "à huit heures".into(),
             when,

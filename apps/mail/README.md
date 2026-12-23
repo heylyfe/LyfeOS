@@ -10,6 +10,7 @@ Gmail, Yahoo, iCloud and Microsoft servers. Owner test: [docs/mail/OWNER-TEST.md
 ## What it does
 
 - All inboxes, or one account. Each account has its own postage stamp, with a letter or your own picture (**Change icon**).
+- **New senders** (off until you turn it on in its tab): a person who never wrote to you before waits there until you open their letter and press **Let in** or **Keep out**. Codes, receipts and other automatic mail never wait. Nothing changes in the mailbox: other devices see every letter, and search here does too. Whoever you write to from here is let in. Someone you wrote to from another device still waits once, because only the inbox is read. The sender's address is taken as it is written in the letter, so this keeps things calm but is no protection against forged mail. Decisions are in `%APPDATA%\LyfeOS\Mail\senders.json`. The idea is known from HEY and Kurir; no code from them is used.
 - Inbox, Updates, Promotions and Social tabs. Gmail is asked for its own answer; for the others the letter's headers decide, on this PC.
 - Typing in the search filters what is shown. Enter searches the whole inbox on the servers.
 - Opens a letter as text, marks it read, saves its files to Downloads.
@@ -31,7 +32,7 @@ Not yet: forwarding, Bcc, your name beside your address, saved drafts, deleting,
 
 ## Parts
 
-`imap.rs` and `outlook.rs` the mailboxes, `write.rs` a letter to send, `smtp.rs` sending it, `worker.rs` one thread per account, `letter.rs` and `html.rs` reading, `sort.rs` tabs, `secrets.rs` Credential Manager, `windows.rs` + `draw.rs` + `reader.rs` + `picture.rs` the window. Libraries and licences: [SBOM.md](SBOM.md). `imap` is a pinned pre-release because the last stable version is years old. `mail-parser` stays on 0.11 until the toolchain reaches Rust 1.98.
+`imap.rs` and `outlook.rs` the mailboxes, `write.rs` a letter to send, `smtp.rs` sending it, `worker.rs` one thread per account, `letter.rs` and `html.rs` reading, `sort.rs` tabs, `senders.rs` new senders, `secrets.rs` Credential Manager, `windows.rs` + `draw.rs` + `reader.rs` + `picture.rs` the window. Libraries and licences: [SBOM.md](SBOM.md). `imap` is a pinned pre-release because the last stable version is years old. `mail-parser` stays on 0.11 until the toolchain reaches Rust 1.98.
 
 ## Why there are no provider logos (checked 2026-12-22)
 

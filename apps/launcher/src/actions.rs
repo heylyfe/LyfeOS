@@ -312,7 +312,8 @@ fn calculator_item(query: &str) -> Option<Item> {
     if looks_numeric {
         return calculator_result(query, Mode::Standard, false);
     }
-    None
+    let answer = daily_core::sheet::convert_line(query)?;
+    Some(calculator_answer(query, Mode::Standard, answer))
 }
 
 fn calculator_result(expression: &str, mode: Mode, explicit: bool) -> Option<Item> {

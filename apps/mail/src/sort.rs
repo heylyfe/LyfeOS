@@ -10,13 +10,16 @@ pub enum Tab {
     Updates,
     Promotions,
     Social,
+    /// People who never wrote before: see `senders`.
+    New,
 }
 
-pub const TABS: [(Tab, &str); 4] = [
+pub const TABS: [(Tab, &str); 5] = [
     (Tab::Inbox, "Inbox"),
     (Tab::Updates, "Updates"),
     (Tab::Promotions, "Promotions"),
     (Tab::Social, "Social"),
+    (Tab::New, "New senders"),
 ];
 
 const SOCIAL: [&str; 20] = [

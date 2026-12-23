@@ -166,6 +166,28 @@ impl Canvas {
         }
     }
 
+    /// Text on as many lines as it takes, in the middle of `rect`. When it is
+    /// too long it starts at the top, like [`Canvas::lines`].
+    pub fn lines_centered(&mut self, text: &str, rect: RECT, font: gdi::HFONT, color: Rgb) {
+        let text = wide(text);
+        let how = gdi::DT_WORDBREAK | gdi::DT_NOPREFIX | gdi::DT_EDITCONTROL | gdi::DT_CENTER;
+        let (mut size, mut place) = (rect, rect);
+        unsafe {
+            gdi::SelectObject(self.hdc, font);
+            gdi::SetTextColor(self.hdc, colorref(color));
+            gdi::DrawTextW(
+                self.hdc,
+                text.as_ptr(),
+                -1,
+                &mut size,
+                how | gdi::DT_CALCRECT,
+            );
+            place.top += ((rect.bottom - size.bottom) / 2).max(0);
+            let how = how | gdi::DT_END_ELLIPSIS;
+            gdi::DrawTextW(self.hdc, text.as_ptr(), -1, &mut place, how);
+        }
+    }
+
     pub fn text_width(&self, text: &str, font: gdi::HFONT) -> i32 {
         let text = wide(text);
         unsafe {

@@ -45,7 +45,7 @@ pub fn choose_subtitle(hwnd: HWND) -> Result<Option<PathBuf>> {
     choose_file(
         hwnd,
         "Open local subtitles",
-        "Subtitles\0*.srt;*.vtt\0All files\0*.*\0\0",
+        "Subtitles and lyrics\0*.srt;*.vtt;*.lrc\0All files\0*.*\0\0",
         false,
         None,
     )

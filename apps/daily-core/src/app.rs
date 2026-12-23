@@ -79,6 +79,10 @@ impl Config {
         self.data_dir.join("calendar-scheduled.json")
     }
 
+    pub fn sheet_path(&self) -> PathBuf {
+        self.data_dir.join("sums.txt")
+    }
+
     pub fn world_clocks_path(&self) -> PathBuf {
         self.data_dir.join("world-clocks.json")
     }

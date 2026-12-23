@@ -231,6 +231,15 @@ impl Painter {
         }
     }
 
+    /// Beside the brightness slider, in line with the mute button above it.
+    pub fn sun(&self, hdc: gdi::HDC, rect: RECT) {
+        if rect.left < rect.right {
+            let (color, behind) = (self.theme.text, self.theme.background);
+            let place = centered(rect, self.px(24));
+            draw_icon(hdc, place, Icon::Sun, false, color, behind);
+        }
+    }
+
     /// "Opens elsewhere", at the lower right of a round button.
     fn arrow_badge(&self, hdc: gdi::HDC, circle: RECT) {
         let theme = &self.theme;
