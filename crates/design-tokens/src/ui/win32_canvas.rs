@@ -110,11 +110,37 @@ impl Canvas {
         );
         let radius = (radius as f32).min(half_w).min(half_h);
         let center = (rect.left as f32 + half_w, rect.top as f32 + half_h);
-        self.shape(rect, color, |x, y| {
+        let distance = |x: f32, y: f32| {
             let dx = (x - center.0).abs() - half_w + radius;
             let dy = (y - center.1).abs() - half_h + radius;
             dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - radius
-        });
+        };
+        let RECT {
+            left,
+            top,
+            right,
+            bottom,
+        } = rect;
+        let corner = radius.ceil() as i32;
+        if right - left < 2 * corner || bottom - top < 2 * corner {
+            return self.shape(rect, color, distance);
+        }
+        // Only the corners need care. Windows fills the rest far faster.
+        let area = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let (inner_left, inner_right) = (left + corner, right - corner);
+        let (inner_top, inner_bottom) = (top + corner, bottom - corner);
+        self.fill(area(inner_left, top, inner_right, bottom), color);
+        self.fill(area(left, inner_top, inner_left, inner_bottom), color);
+        self.fill(area(inner_right, inner_top, right, inner_bottom), color);
+        for (from, to) in [(left, inner_left), (inner_right, right)] {
+            self.shape(area(from, top, to, inner_top), color, distance);
+            self.shape(area(from, inner_bottom, to, bottom), color, distance);
+        }
     }
 
     /// A round box with a line around it.
@@ -238,6 +264,36 @@ impl Canvas {
         }
         self.round(rect, radius, palette(name));
         palette("ink")
+    }
+
+    /// Draws a finished picture (`0x00RRGGBB`, top row first) into `rect`.
+    pub fn picture(&mut self, rect: RECT, pixels: &[u32], width: i32, height: i32) {
+        assert_eq!(pixels.len(), (width * height) as usize);
+        unsafe {
+            let mut info: gdi::BITMAPINFO = zeroed();
+            info.bmiHeader.biSize = size_of::<gdi::BITMAPINFOHEADER>() as u32;
+            info.bmiHeader.biWidth = width;
+            info.bmiHeader.biHeight = -height;
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            gdi::SetStretchBltMode(self.hdc, gdi::HALFTONE);
+            gdi::SetBrushOrgEx(self.hdc, 0, 0, null_mut());
+            gdi::StretchDIBits(
+                self.hdc,
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+                0,
+                0,
+                width,
+                height,
+                pixels.as_ptr().cast(),
+                &info,
+                gdi::DIB_RGB_COLORS,
+                gdi::SRCCOPY,
+            );
+        }
     }
 
     /// An app's or file's own icon, as large as `rect`.

@@ -136,10 +136,7 @@ impl TokenSet {
         if depth > MAX_RESOLUTION_DEPTH {
             return Err(TokenError::ReferenceCycle(s.to_string()));
         }
-        let Some(inner) = s
-            .strip_prefix('{')
-            .and_then(|rest| rest.strip_suffix('}'))
-        else {
+        let Some(inner) = s.strip_prefix('{').and_then(|rest| rest.strip_suffix('}')) else {
             return Ok(s.to_string());
         };
         let node = self.pointer(inner)?;

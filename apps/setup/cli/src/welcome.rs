@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
-use crate::bloom;
+use design_tokens::ui::bloom;
 
 const FRAME_TIME: Duration = Duration::from_micros(1_000_000 / bloom::FPS as u64);
 

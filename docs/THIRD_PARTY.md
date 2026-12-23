@@ -264,6 +264,26 @@ Our own window, pictures and code; nothing forked. No new package: `serde`, `ser
 
 Open-Meteo's server is AGPL-3.0. We only ask it questions over the internet; none of its code is here. If LyfeOS is ever sold or carries advertising, this app needs Open-Meteo's paid plan or another source. The full package list is in [apps/weather/SBOM.md](../apps/weather/SBOM.md).
 
+## apps/backgrounds
+
+Our own code; nothing forked. Settings shows the pictures. `png` was already in use by the shared logos, and photos are read by Windows' own decoder (WIC). The photos are **not in Git**: Marie keeps them in `D:\LyfeOS\pictures`, and `scripts/build-pack.ps1` puts them in the pack.
+
+Seven photos are under the [Unsplash License](https://unsplash.com/license), checked 2026-12-23: free to use, change and share, also commercially, without asking. Credit is not required, but the window names each photographer. Not allowed: selling a photo unchanged, or collecting them to build a service like Unsplash. We cropped them to 16:9.
+
+| Our name | Photo | Photographer |
+|---|---|---|
+| Castle in the snow | https://unsplash.com/photos/qzxbTjUhN0U | Kanicnan Intui |
+| Snow village | https://unsplash.com/photos/qg7JxmqNjYY | Hyungman Jeon |
+| Lake gate | https://unsplash.com/photos/HgHBdQdjAJQ | Chulho Choi |
+| Kyoto at night | https://unsplash.com/photos/KyDRCMZlsUo | Julien (@domsson) |
+| Fuji over the town | https://unsplash.com/photos/Y0A9rXbn4x0 | Fabio Montello |
+| Mountains in the mist | https://unsplash.com/photos/H4hfkUue_KM | Sebastian Herrmann |
+| Pagoda over Kyoto | https://unsplash.com/photos/4Q-Rbu8Ipcg | Nathalie Lays |
+
+Three pictures came from Marie, enlarged with Higgsfield: Blossom in the mist, Castle and blossoms, and Ink bamboo. **Their source and licence are unknown**, so keep them for personal use and leave them out of any pack that goes to other people.
+
+The full package list is in [apps/backgrounds/SBOM.md](../apps/backgrounds/SBOM.md).
+
 ## apps/dictation (first-party, offline push-to-talk prototype)
 
 Clean-room Dictation code reuses the first-party `lyfe-voice` 0.1.0 capture/PCM/canonical-stdio transport and `settings` 0.1.0 (MIT) conflict settings from `vibe/main` commit `aa63dd8e5e19d9f6f21550a8b1f7ca4efd2b0d25`; `lyfe-voice` is UNLICENSED and grants no redistribution right. New direct Windows-only dependencies are `windows`/`windows-core` 0.101.0 (MIT OR Apache-2.0, https://github.com/microsoft/windows-rs, revision `ac9f713f12ba61f08ad93636c7b5d602988b8320`) for documented hotkey, overlay, UI Automation, COM, and Unicode-input APIs. Optional native capture reuses `cpal` 0.18.2 (Apache-2.0, https://github.com/RustAudio/cpal, revision `e1612d5d98152f8dc2a62e1b51ef7cbf4f7f26b7`); development tests use `tempfile` 3.27.0 (MIT OR Apache-2.0, revision `5c8fa12eb584931b4f1bccfde87eb72fbfa7dc61`). The separate `services/voice-transcribe` worker uses `transcribe-cpp` 0.6.0 (MIT, https://github.com/handy-computer/transcribe.cpp, revision `fcdf11ce393741db1bf7a84c9d3b6d74c6684866`, with vendored ggml and miniz, both MIT) and local Cohere Transcribe 2 (Apache-2.0) and Silero VAD (MIT) model files; Dictation no longer uses the GPL TinyASR worker, and no Python, cloud, TTS, LLM, CUDA, or Unsloth component is added. Exact URLs, model hashes, obligations, and preserved notices are in [apps/dictation/THIRD_PARTY.md](../apps/dictation/THIRD_PARTY.md). Complete transitive distribution review remains open.

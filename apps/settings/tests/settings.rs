@@ -313,6 +313,30 @@ fn protected_security_settings_are_never_touched() {
 }
 
 #[test]
+fn windows_preferences_need_their_own_backend_and_leave_protected_keys_alone() {
+    let schema = |key| boolean_schema(key, false).with_safety(SafetyClass::WindowsPreference);
+    let key = "windows.taskbar.seconds";
+    let on = || SettingValue::Bool(true);
+
+    let backend = FakeBackend::new(BackendKind::WindowsPreferences);
+    let mut store = open_store(vec![schema(key), schema("windows.update.enabled")], backend);
+    assert!(store
+        .set(key, on(), Consent::NotGranted)
+        .unwrap()
+        .is_success());
+    assert!(matches!(
+        store.set("windows.update.enabled", on(), Consent::Granted),
+        Err(SettingsError::ProtectedSetting(_))
+    ));
+    assert_eq!(store.backend().writes.len(), 1);
+
+    let backend = FakeBackend::new(BackendKind::AppPreferences);
+    let mut store = open_store(vec![schema(key)], backend);
+    assert!(store.set(key, on(), Consent::NotGranted).is_err());
+    assert_untouched(store.backend());
+}
+
+#[test]
 fn unsupported_registry_and_mismatched_backends_fail_closed() {
     let mut unsupported = open_store(
         vec![boolean_schema("explorer.unsupported", false).with_safety(SafetyClass::Unsupported)],

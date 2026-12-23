@@ -28,7 +28,10 @@ fn px(value: &Value) -> u32 {
 
 #[test]
 fn embedded_version_matches_crate_version() {
-    assert_eq!(TokenSet::embedded().version().unwrap(), env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        TokenSet::embedded().version().unwrap(),
+        env!("CARGO_PKG_VERSION")
+    );
 }
 
 #[test]
@@ -99,10 +102,16 @@ fn spacing_scale_is_ascending_on_the_base_grid() {
 fn radii_and_font_sizes_are_ascending() {
     let tokens = TokenSet::embedded();
     let radii = tokens.root()["radii"].as_object().unwrap();
-    let ordered: Vec<u32> = ["none", "sm", "md", "lg", "xl"].iter().map(|k| px(&radii[*k])).collect();
+    let ordered: Vec<u32> = ["none", "sm", "md", "lg", "xl"]
+        .iter()
+        .map(|k| px(&radii[*k]))
+        .collect();
     let mut sorted = ordered.clone();
     sorted.sort_unstable();
-    assert_eq!(ordered, sorted, "radii must ascend none < sm < md < lg < xl");
+    assert_eq!(
+        ordered, sorted,
+        "radii must ascend none < sm < md < lg < xl"
+    );
 
     let sizes = tokens.root()["typography"]["fontSize"].as_object().unwrap();
     let ordered: Vec<u32> = ["xs", "sm", "md", "lg", "xl", "2xl"]
@@ -120,7 +129,11 @@ fn reduced_motion_zeroes_durations_and_disables_decoration() {
     let motion = &tokens.root()["motion"];
     let reduced = &motion["reducedMotion"];
     for (name, value) in reduced["duration"].as_object().unwrap() {
-        assert_eq!(value.as_str().unwrap(), "0ms", "reduced-motion duration {name}");
+        assert_eq!(
+            value.as_str().unwrap(),
+            "0ms",
+            "reduced-motion duration {name}"
+        );
     }
     assert_eq!(reduced["transition"].as_str().unwrap(), "none");
     assert_eq!(reduced["decorativeAnimation"].as_str().unwrap(), "disabled");
