@@ -2,6 +2,7 @@
 //! for new mail every five minutes; the window never waits for it.
 
 use crate::letter::{self, Letter};
+use crate::write::Outgoing;
 use crate::{Mail, Mailbox, Outcome, Problem};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
@@ -17,6 +18,7 @@ pub enum Ask {
     Search(String),
     Open(String),
     SetRead(String, bool),
+    Send(Box<Outgoing>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,25 +29,28 @@ pub enum News {
     Found(String, Vec<Mail>),
     Letter(String, Letter),
     Read(String, bool),
+    /// Perhaps with a word about a small problem.
+    Sent(Option<String>),
     Trouble(Ask, Problem),
 }
 
 fn answer(mailbox: &mut dyn Mailbox, ask: &Ask) -> Outcome<News> {
-    Ok(match ask.clone() {
+    Ok(match ask {
         Ask::Newest => News::Newest(mailbox.newest()?),
-        Ask::Older(id) => News::Older(mailbox.older(&id)?),
+        Ask::Older(id) => News::Older(mailbox.older(id)?),
         Ask::Search(words) => {
-            let found = mailbox.search(&words)?;
-            News::Found(words, found)
+            let found = mailbox.search(words)?;
+            News::Found(words.clone(), found)
         }
         Ask::Open(id) => {
-            let letter = letter::open(&mailbox.raw(&id)?);
-            News::Letter(id, letter)
+            let letter = letter::open(&mailbox.raw(id)?);
+            News::Letter(id.clone(), letter)
         }
         Ask::SetRead(id, read) => {
-            mailbox.set_read(&id, read)?;
-            News::Read(id, read)
+            mailbox.set_read(id, *read)?;
+            News::Read(id.clone(), *read)
         }
+        Ask::Send(letter) => News::Sent(mailbox.send(letter)?),
     })
 }
 
@@ -66,6 +71,11 @@ pub fn start(
                 Err(RecvTimeoutError::Timeout) => Ask::Newest,
                 Err(RecvTimeoutError::Disconnected) => return,
             };
+            // A letter goes out once, on a connection that is surely alive.
+            let sending = matches!(ask, Ask::Send(_));
+            if sending {
+                mailbox = None;
+            }
             let mut attempt = || {
                 if mailbox.is_none() {
                     mailbox = Some(connect()?);
@@ -82,7 +92,7 @@ pub fn start(
             };
             // Servers hang up on quiet connections, so one failure is normal.
             let result = match attempt() {
-                Err(Problem::Failed(_)) => attempt(),
+                Err(Problem::Failed(_)) if !sending => attempt(),
                 other => other,
             };
             refused = matches!(result, Err(Problem::Refused(_)));
@@ -122,6 +132,9 @@ mod tests {
         fn set_read(&mut self, _: &str, _: bool) -> Outcome<()> {
             Ok(())
         }
+        fn send(&mut self, _: &Outgoing) -> Outcome<Option<String>> {
+            Err(Problem::Failed("lost".into()))
+        }
     }
 
     #[test]
@@ -144,6 +157,14 @@ mod tests {
             news.recv().unwrap(),
             News::Trouble(Ask::Older(_), _)
         ));
+        // A second try could send the letter twice.
+        let before = connections.load(Ordering::SeqCst);
+        asks.send(Ask::Send(Box::default())).unwrap();
+        assert!(matches!(
+            news.recv().unwrap(),
+            News::Trouble(Ask::Send(_), _)
+        ));
+        assert_eq!(connections.load(Ordering::SeqCst), before + 1);
     }
 
     #[test]

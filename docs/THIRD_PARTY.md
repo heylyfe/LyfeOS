@@ -240,8 +240,15 @@ Our own window and mail code; nothing forked, and no code, icons or assets taken
 | `mail-parser` 0.11.9 | https://github.com/stalwartlabs/mail-parser | Apache-2.0 OR MIT | Reads letters in every old format and alphabet |
 | `native-tls` 0.2.18 | https://github.com/sfackler/rust-native-tls | MIT OR Apache-2.0 | Encryption by Windows itself (Schannel), so Windows Update keeps it safe |
 | `chrono` 0.4.46 | https://github.com/chronotope/chrono | MIT OR Apache-2.0 | Local dates |
+| `lettre` 0.11.26 | https://github.com/lettre/lettre | MIT | Builds a letter and hands it to the sending server |
+| `ureq` 3.6.0 | https://github.com/algesten/ureq | MIT OR Apache-2.0 | HTTPS to Microsoft, without an async runtime |
+| `sha2` 0.10.9 | https://github.com/RustCrypto/hashes | MIT OR Apache-2.0 | The proof (PKCE) in Microsoft's sign-in |
+| `getrandom` 0.4.4 | https://github.com/rust-random/getrandom | MIT OR Apache-2.0 | Random numbers from Windows for that proof |
+| `base64` 0.22.1 | https://github.com/marshallpierce/rust-base64 | MIT OR Apache-2.0 | Encoding for Microsoft's service |
+| `url` 2.5.9 | https://github.com/servo/rust-url | MIT OR Apache-2.0 | Reads and builds addresses safely |
+| `imap-proto` 0.16.7 | https://github.com/djc/tokio-imap | MIT OR Apache-2.0 | The types behind `imap`, to find the Sent folder |
 
-Keep the MIT or Apache notices when distributing. The full list is in [apps/mail/SBOM.md](../apps/mail/SBOM.md).
+`url` brings the ICU4X tables under Unicode-3.0. Keep the MIT, Apache and Unicode notices when distributing. The full list is in [apps/mail/SBOM.md](../apps/mail/SBOM.md).
 
 ## apps/weather
 
