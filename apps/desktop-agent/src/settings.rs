@@ -1,9 +1,15 @@
-use settings::{PerUserConfigBackend, SettingValue, SettingsBackend, ECHO_DRIVE_ENABLED};
+use settings::{
+    PerUserConfigBackend, SettingValue, SettingsBackend, ECHO_DRIVE_ENABLED, ECHO_SHOW_PILL,
+    ECHO_VOICE_DRIVE,
+};
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EchoSettings {
     pub drive_enabled: bool,
+    /// Spoken tasks may use Drive. Only true when Drive is on and the pill is
+    /// shown, because the pill is what shows the stop key.
+    pub voice_drive: bool,
 }
 
 impl EchoSettings {
@@ -13,15 +19,23 @@ impl EchoSettings {
             None => PerUserConfigBackend::default_path().map_err(|error| error.to_string())?,
         };
         let mut backend = PerUserConfigBackend::new(path);
-        let value = backend
-            .read(ECHO_DRIVE_ENABLED)
-            .map_err(|error| format!("could not read Echo Settings: {error}"))?;
-        match value {
-            None => Ok(Self::default()),
-            Some(SettingValue::Bool(drive_enabled)) => Ok(Self { drive_enabled }),
-            Some(other) => Err(format!(
-                "{ECHO_DRIVE_ENABLED} must be a boolean, got {other}"
-            )),
-        }
+        let drive_enabled = flag(&mut backend, ECHO_DRIVE_ENABLED, false)?;
+        Ok(Self {
+            drive_enabled,
+            voice_drive: drive_enabled
+                && flag(&mut backend, ECHO_VOICE_DRIVE, false)?
+                && flag(&mut backend, ECHO_SHOW_PILL, true)?,
+        })
+    }
+}
+
+fn flag(backend: &mut PerUserConfigBackend, key: &str, default: bool) -> Result<bool, String> {
+    match backend
+        .read(key)
+        .map_err(|error| format!("could not read Echo Settings: {error}"))?
+    {
+        None => Ok(default),
+        Some(SettingValue::Bool(value)) => Ok(value),
+        Some(other) => Err(format!("{key} must be a boolean, got {other}")),
     }
 }

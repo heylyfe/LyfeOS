@@ -131,7 +131,7 @@ Voice reuse requires your existing TinyASR/eSpeak workers and models. The host d
    cargo build --release --manifest-path apps\jarvis-host\Cargo.toml --features native-audio
    ```
 
-2. Start `desktop-agent serve` and connect the Echo Rust client in **Guide** mode as above. Voice always sends `mode: "guide"` through the existing `%USERPROFILE%\.freefall\control-8765.json` endpoint, even if `echo.drive_enabled` is true. Set `FREEFALL_PORT` only if you deliberately used a different endpoint port.
+2. Start `desktop-agent serve` and connect the Echo Rust client in **Guide** mode as above. Voice always sends `mode: "guide"` through the existing `%USERPROFILE%\.freefall\control-8765.json` endpoint, unless `echo.voice_drive` is on (leave it off for this test). Set `FREEFALL_PORT` only if you deliberately used a different endpoint port.
 3. Start the host with your existing worker paths, using the same isolated Settings file as your other JARVIS tests:
 
    ```bat
@@ -158,7 +158,7 @@ Drive is off by default and is not enabled by a task, a WebSocket `drive_consent
 
 If the file already exists, edit its existing `values` object rather than replacing it with this example. Set the value back to `false` to revoke Drive. Restart `desktop-agent serve` after changing it. The Echo client must also explicitly request Drive consent; the brain refuses the session when either choice is missing. Echo's own launcher may additionally require its owner-token proof before it will start a Drive client; follow that launcher's normal per-user process and never put the token in source, logs, or Git.
 
-Drive lets Echo move the mouse and type. Use it only after the Guide test passes and you understand the sharing disclosure. Risky lines still ask, user takeover and Esc-twice still stop, and setting `echo.drive_enabled` does not auto-approve any confirmation. The phase-5 voice path always uses Guide and cannot enable or escalate to Drive.
+Drive lets Echo move the mouse and type. Use it only after the Guide test passes and you understand the sharing disclosure. Risky lines still ask, user takeover and Esc-twice still stop, and setting `echo.drive_enabled` does not auto-approve any confirmation. The phase-5 voice path uses Guide unless `echo.voice_drive` is also on; test that with [VOICE-CONTROL.md](VOICE-CONTROL.md).
 
 ## Workspaces compatibility check
 

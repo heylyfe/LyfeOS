@@ -35,7 +35,10 @@ envoie|envoyer|envoyez|envoyant|envoi|supprime|supprimer|supprimez|supprimant|su
 efface|effacer|effacez|achète|acheter|achetez|achat|paie|paye|payer|payez|payant|paiement|\
 paiements|publie|publier|publiez|transfère|transférer|virement|soumettre|soumettez|retirer|\
 mot de passe|mots de passe|se connecter|connectez vous|connexion|désabonner|désabonnez vous|\
-désinscrire|commander|valider la commande";
+désinscrire|commander|valider la commande|\
+install|installer|administrator|disable|turn off|shut down|restart|reset|overwrite|replace|\
+clear all|clear history|clear data|empty recycle bin|\
+administrateur|désactiver|arrêter|redémarrer|réinitialiser|remplacer|vider la corbeille";
 
 /// Lowercase words with single spaces, padded so ` send ` only finds a word.
 fn words(text: &str) -> String {

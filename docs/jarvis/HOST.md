@@ -35,7 +35,7 @@ The existing Core `NativeLauncher` uses `ShellExecuteW` in the current user's se
 
 ## Desktop Agent voice tasks
 
-The explicit phrase `Echo, open my inbox` uses the same wake-word or push-to-talk pipeline and routes to a Core `desktop_agent` tool. Core confirmation is required before any task starts. The host then uses the existing token-authenticated Desktop Agent control wire in **Guide** mode only; voice cannot enable Drive. The receipt is asynchronous and unverified until the host polls a terminal status.
+The explicit phrase `Echo, open my inbox` uses the same wake-word or push-to-talk pipeline and routes to a Core `desktop_agent` tool. Core confirmation is required before any task starts. The host then uses the existing token-authenticated Desktop Agent control wire in **Guide** mode. Exception: with `echo.voice_drive` on and the talk key in use, the task starts at once in Drive, see [voice control](../desktop-agent/VOICE-CONTROL.md). The receipt is asynchronous and unverified until the host polls a terminal status.
 
 The pill maps Thinking to Acting while the task runs, then Done or cancelled. `cancel`, `stop`, a cancellation event, a new wake, and host shutdown request stop. Echo's separate safety-gate Confirm/Deny prompts are never auto-approved. The endpoint defaults to `%USERPROFILE%\.freefall\control-8765.json`, with `FREEFALL_PORT` as the existing port override. See [Desktop Agent phases 4 and 5 owner steps](../desktop-agent/OWNER-TEST.md#optional-phase-5-voice-through-the-existing-jarvis-host) for the PC checklist. Nothing ran on Windows or with a real microphone.
 

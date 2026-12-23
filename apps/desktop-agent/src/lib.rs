@@ -358,7 +358,14 @@ impl Brain {
                         return Err("macro and text fields disagree".into());
                     }
                 }
-                let mode = self.mode_for(s("mode"))?;
+                // Only a spoken task may ask for Drive; the session then checks
+                // Settings and its own consent.
+                let spoken = s("mode") == Some("drive") && s("origin") == Some("voice");
+                let mode = if spoken && self.session.is_some() {
+                    Mode::Drive
+                } else {
+                    self.mode_for(s("mode"))?
+                };
                 if let Some(session) = self.session.clone() {
                     let value = session.run_task(text, mode)?;
                     let id = value

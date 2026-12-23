@@ -15,7 +15,7 @@ use lyfe_voice::contract::{Language, TtsRequest, VoiceInputEvent, VOICE_CONTRACT
 use lyfe_voice::core::{CoreAdapter, CoreDirective};
 use lyfe_voice::error::{VoiceError, VoiceResult};
 use lyfe_voice::CancellationToken;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub struct HostCoreAdapter {
@@ -23,6 +23,8 @@ pub struct HostCoreAdapter {
     apps: VoiceAppTable,
     notes: NoteVault,
     desktop: Option<DesktopContext>,
+    /// False while a game, a full-screen app or the lock screen is in front.
+    screen_free: AtomicBool,
     cancel: CancelToken,
     next_request_id: AtomicU64,
 }
@@ -115,15 +117,43 @@ impl HostCoreAdapter {
             apps,
             notes,
             desktop: None,
+            screen_free: AtomicBool::new(false),
             cancel: CancelToken::new(),
             next_request_id: AtomicU64::new(1),
         }
     }
 
     pub fn attach_desktop_agent(&mut self, port: Arc<dyn DesktopAgentPort>) -> VoiceResult<()> {
+        self.attach(port, false)
+    }
+
+    /// Spoken tasks start at once and Echo does them itself. Only for
+    /// push-to-talk, where holding the key proves a person is speaking.
+    pub fn attach_hands_on_agent(&mut self, port: Arc<dyn DesktopAgentPort>) -> VoiceResult<()> {
+        self.attach(port, true)
+    }
+
+    /// Tell the adapter if something Echo must not act on is in front.
+    /// A hands-on task that is running then stops.
+    pub fn set_screen_free(&self, free: bool) -> VoiceResult<()> {
+        self.screen_free.store(free, Ordering::Release);
+        if !free && self.hands_on() {
+            self.cancel_desktop_task()?;
+        }
+        Ok(())
+    }
+
+    fn hands_on(&self) -> bool {
+        self.desktop
+            .as_ref()
+            .is_some_and(|desktop| desktop.hands_on)
+    }
+
+    fn attach(&mut self, port: Arc<dyn DesktopAgentPort>, hands_on: bool) -> VoiceResult<()> {
         let context = DesktopContext {
             port,
             state: Arc::new(Mutex::new(DesktopState::default())),
+            hands_on,
         };
         let mut core = self
             .core
@@ -219,6 +249,31 @@ impl HostCoreAdapter {
         }
         Ok(Some(stopped))
     }
+}
+
+impl HostCoreAdapter {
+    /// The person turned hands-on voice control on in Settings and holds the
+    /// talk key, so the task itself needs no second yes. Echo's own gate still
+    /// asks before every risky step.
+    fn start_hands_on(&self, core: &mut JarvisCore, id: &str, task: &str) -> VoiceResult<String> {
+        if !self.screen_free.load(Ordering::Acquire) {
+            core.deny(id).map_err(map_core_error)?;
+            return Ok("Not now, a game or full-screen app is open.".into());
+        }
+        match core.confirm(id, &self.cancel) {
+            Ok(_) => Ok(format!("On it: {task}")),
+            Err(CoreError::Cancelled) => Err(VoiceError::Cancelled),
+            Err(error) => Ok(error.to_string()),
+        }
+    }
+}
+
+/// The Echo task this turn just asked about, with its confirmation id.
+fn hands_on_task(turn: &TurnResult) -> Option<(String, String)> {
+    let pending = turn.pending.as_ref()?;
+    let call = pending.call().filter(|call| call.tool == "desktop_agent")?;
+    let task = call.arguments.get("task")?.as_str()?.trim();
+    Some((pending.id().to_string(), task.to_string()))
 }
 
 impl CoreAdapter for HostCoreAdapter {
@@ -360,7 +415,22 @@ impl CoreAdapter for HostCoreAdapter {
                             &self.next_request_id,
                         ));
                     }
-                    turn => turn.map_err(map_core_error)?,
+                    turn => {
+                        let turn = turn.map_err(map_core_error)?;
+                        match hands_on_task(&turn).filter(|_| self.hands_on()) {
+                            Some((id, task)) => {
+                                let response = self.start_hands_on(&mut core, &id, &task)?;
+                                return Ok(speech_response_directive(
+                                    response,
+                                    language,
+                                    fallback_language,
+                                    transcription.segment_id,
+                                    &self.next_request_id,
+                                ));
+                            }
+                            None => turn,
+                        }
+                    }
                 },
             }
         };
@@ -388,9 +458,9 @@ fn is_desktop_cancel(text: &str) -> bool {
     matches!(
         text.trim()
             .trim_end_matches(['.', '!', '?'])
-            .to_ascii_lowercase()
+            .to_lowercase()
             .as_str(),
-        "cancel" | "stop" | "stop echo" | ":stop"
+        "cancel" | "stop" | "stop echo" | ":stop" | "arrête" | "arrete" | "annule"
     )
 }
 

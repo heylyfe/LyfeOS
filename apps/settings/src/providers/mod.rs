@@ -14,7 +14,9 @@ pub use clipboard::{
     CLIPBOARD_MAX_AGE_SECONDS, CLIPBOARD_MAX_ENTRIES, CLIPBOARD_MAX_ENTRY_BYTES,
     CLIPBOARD_MAX_TOTAL_BYTES, CLIPBOARD_SENSITIVE_FILTER,
 };
-pub use echo::{EchoSettingsProvider, ECHO_DRIVE_ENABLED, ECHO_SHOW_OUTLINE, ECHO_SHOW_PILL};
+pub use echo::{
+    EchoSettingsProvider, ECHO_DRIVE_ENABLED, ECHO_SHOW_OUTLINE, ECHO_SHOW_PILL, ECHO_VOICE_DRIVE,
+};
 pub use helper::{HelperSettingsProvider, HELPER_RECORD_CLIPBOARD};
 pub use host::{
     normalize_push_to_talk_hotkey, JarvisHostSettingsProvider, PushToTalkHotkey,

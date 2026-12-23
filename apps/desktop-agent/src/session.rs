@@ -891,13 +891,15 @@ impl<T: Transport> Session<T> {
             crate::Mode::DryRun => self.mode == ClientMode::DryRun,
             crate::Mode::Background => self.mode == ClientMode::Background,
             crate::Mode::Guide => self.mode == ClientMode::Guide,
-            crate::Mode::Drive => false,
+            crate::Mode::Drive => self.mode == ClientMode::Drive && self.settings.voice_drive,
         };
         let result = if command.stop {
             self.finish_task("stopped", Some("stopped from the control port".into()))
                 .map(|_| json!({ "stopped": true }))
         } else if matches {
             self.begin_task(&command.text)
+        } else if command.mode == crate::Mode::Drive && !self.settings.voice_drive {
+            Err("voice control is off in Settings (echo.voice_drive)".into())
         } else {
             Err("the connected Echo session is in a different mode".into())
         };

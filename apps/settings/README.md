@@ -7,7 +7,7 @@ Rust crate for typed app settings, schema validation, explicit safety policy, pe
 - Theme: light, dark, high-contrast, and system, derived from `design-tokens`; system falls back to light.
 - Reduced motion: an app override ORed with the OS preference.
 - Clipboard: retention, sensitive filtering, hotkey, and excluded apps using the shared `clipboard-config` types and defaults.
-- Echo: `echo.drive_enabled` defaults to `false` and still requires explicit session consent before Drive can start. `echo.show_outline` and `echo.show_pill` default to `true` and independently control the acting indicator.
+- Echo: `echo.drive_enabled` defaults to `false` and still requires explicit session consent before Drive can start. `echo.voice_drive` defaults to `false` and lets tasks spoken with the talk key use Drive. `echo.show_outline` and `echo.show_pill` default to `true` and independently control the acting indicator.
 - JARVIS pill: on/off, show over full screen, and reduced motion as validated per-user booleans.
 - JARVIS host: normalized `jarvis.host.push_to_talk_hotkey`, default `Ctrl+Alt+J`, with modifier/key validation. The host checks Clipboard, Search, Screenshot, and OS registration conflicts before live startup.
 - Updater: stable/beta/pinned channel, pinned version, and opt-in automatic updates.

@@ -91,6 +91,12 @@ const NAMES: &[(&str, &str, &str, Unit)] = &[
         Unit::None,
     ),
     (
+        "echo.voice_drive",
+        "Echo: do what I say, asking only before risky steps",
+        "agent voice drive control ai skydive jarvis",
+        Unit::None,
+    ),
+    (
         "helper.record_clipboard",
         "Save everything I copy",
         "helper clipboard history record",

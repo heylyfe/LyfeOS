@@ -308,6 +308,11 @@ where
             last_presence = Some(now);
         }
         model.set_presence(presence_state, activity_state);
+        let screen_free =
+            presence_state == SystemPresence::Available && activity_state != PolicyState::Gaming;
+        if let Err(error) = core.set_screen_free(screen_free) {
+            eprintln!("jarvis-host: could not stop Echo for a full-screen app: {error}");
+        }
         if last_desktop_poll.is_none_or(|at: Instant| {
             now.saturating_duration_since(at) >= Duration::from_millis(250)
         }) {
@@ -423,6 +428,10 @@ fn update_desktop_pill(
         PillInput::Acting
     } else if task.state == "stopped" {
         PillInput::Cancelled
+    } else if task.outcome.as_deref() == Some("needs_input") {
+        PillInput::Failed {
+            reason: "Echo could not finish".into(),
+        }
     } else {
         PillInput::Answered
     };

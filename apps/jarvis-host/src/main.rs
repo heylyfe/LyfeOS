@@ -1,4 +1,5 @@
 use desktop_agent::control::ControlClient;
+use desktop_agent::EchoSettings;
 #[cfg(windows)]
 use jarvis_host::ResourceEngineActivity;
 use jarvis_host::{
@@ -230,6 +231,7 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
         return Ok(());
     }
     let (tinyasr_worker, tinyasr_model, tinyasr_vad, espeak_worker) = required_workers(&options)?;
+    let echo = EchoSettings::load(options.settings.path.as_deref())?;
     let settings = load_host_settings(options.settings.path)?;
     let hotkey = settings.push_to_talk_hotkey;
     let pill_config = settings.pill;
@@ -248,8 +250,15 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
     };
     let mut core = HostCoreAdapter::with_native_apps_and_notes(apps, notes)
         .map_err(|error| error.to_string())?;
-    core.attach_desktop_agent(Arc::new(ControlClient::from_env()?))
-        .map_err(|error| error.to_string())?;
+    let agent = ControlClient::from_env()?;
+    // A wake word can be set off by a video, so only a held key gets hands-on.
+    if echo.voice_drive && options.wake_refs.is_empty() {
+        eprintln!("Voice control is on: say \"Echo, ...\". Esc twice or the talk key stops it.");
+        core.attach_hands_on_agent(Arc::new(agent.with_voice_drive()))
+    } else {
+        core.attach_desktop_agent(Arc::new(agent))
+    }
+    .map_err(|error| error.to_string())?;
     let mut activity = live_activity(options.game_allowlist.as_deref())?;
     let (input, output) = live_audio()?;
     let capture_mode = if options.wake_refs.is_empty() {
