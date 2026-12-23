@@ -387,7 +387,13 @@ impl PopupApp {
                         if let Err(error) = self.stores.save_history() {
                             self.status = Some(error.to_string());
                         } else {
-                            self.status = Some(format!("History update: {outcome:?}"));
+                            self.status = Some(match outcome {
+                                CaptureOutcome::Captured(_) => "Saved in history".to_string(),
+                                CaptureOutcome::Duplicate(_) => "Already in history".to_string(),
+                                CaptureOutcome::Excluded(reason) => {
+                                    format!("On the clipboard, but not kept in history: {reason}")
+                                }
+                            });
                         }
                     }
                     Err(error) => self.status = Some(error.to_string()),
@@ -432,22 +438,25 @@ impl PopupApp {
         }
     }
 
-    fn selected_text(&self) -> Option<String> {
-        let content = match self.selected? {
-            Selection::Pin(id) => &self.stores.pins.pin(id)?.content,
-            Selection::History(id) => &self.stores.history.entry(id)?.content,
+    /// The chosen item, or what is on the clipboard now. That one may be
+    /// something history refuses to keep, such as a long link.
+    fn text_to_change(&mut self) -> Option<String> {
+        let content = match self.selected {
+            Some(selection) => self.content(selection)?,
+            None => self.backend.read().ok()??.content,
         };
-        match content {
+        match &content {
             ClipboardContent::Text(text) => Some(text.clone()),
             ClipboardContent::RichText(rich) => Some(rich.plain_text.clone()),
             _ => None,
         }
     }
 
-    /// Copies a changed version of the chosen text. Windows then reports it as
-    /// a new copy, so the text it came from stays in history.
+    /// Copies a changed version of the text. Windows then reports it as a new
+    /// copy, so the text it came from stays in history.
     fn change_text(&mut self, change: Change) {
-        let Some(text) = self.selected_text() else {
+        let Some(text) = self.text_to_change() else {
+            self.status = Some("Copy or choose a text first".to_string());
             return;
         };
         let changed = change.apply(&text).map(ClipboardContent::Text);
@@ -1007,20 +1016,16 @@ impl App for PopupApp {
                 ui.checkbox(&mut self.plain, "Paste as plain text");
                 ui.checkbox(&mut self.queue.collecting, "Collect what I copy")
                     .on_hover_text("Keep this window open and copy several things. Then paste them in order.");
-                let has_text = self.selected_text().is_some();
-                ui.add_enabled_ui(has_text, |ui| {
-                    ui.menu_button("Change text", |ui| {
-                        for change in Change::ALL {
-                            if ui.button(change.label()).clicked() {
-                                actions.push(UiAction::Change(change));
-                                ui.close();
-                            }
+                ui.menu_button("Change text", |ui| {
+                    for change in Change::ALL {
+                        if ui.button(change.label()).clicked() {
+                            actions.push(UiAction::Change(change));
+                            ui.close();
                         }
-                    })
-                    .response
-                    .on_hover_text("Copies a changed version of the chosen item. The original stays.")
-                    .on_disabled_hover_text("Choose a text below first.");
-                });
+                    }
+                })
+                .response
+                .on_hover_text("Copies a changed version of the chosen item, or of what you copied last.");
                 if let Some(next) = self.queue.next() {
                     ui.label(format!(
                         "{} to paste in order. Ctrl+Alt+B pastes the next: {}",
