@@ -1,4 +1,6 @@
+use crate::prefs::pref_of;
 use notifications_core::settings as notifications;
+use settings::night;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unit {
@@ -7,11 +9,14 @@ pub enum Unit {
     Seconds,
     /// Minutes after midnight.
     ClockMinutes,
+    Minutes,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Named {
     pub name: String,
+    /// One line below the name, or nothing.
+    pub hint: &'static str,
     /// Other words that find it.
     pub words: &'static str,
     pub unit: Unit,
@@ -31,6 +36,24 @@ const NAMES: &[(&str, &str, &str, Unit)] = &[
         Unit::None,
     ),
     (
+        night::DARK_WHEN,
+        "Turn dark",
+        "automatic sunset night schedule light evening coucher du soleil",
+        Unit::None,
+    ),
+    (
+        night::DARK_FROM,
+        "Dark from",
+        "schedule evening night hours",
+        Unit::ClockMinutes,
+    ),
+    (
+        night::DARK_UNTIL,
+        "Light from",
+        "schedule morning day hours",
+        Unit::ClockMinutes,
+    ),
+    (
         "clipboard.excluded_apps",
         "Clipboard: apps it never records",
         "password privacy history",
@@ -44,7 +67,7 @@ const NAMES: &[(&str, &str, &str, Unit)] = &[
     ),
     (
         "clipboard.retention.max_age_seconds",
-        "Clipboard: forget items after (0 is never)",
+        "Clipboard: forget items after",
         "history retention days",
         Unit::Seconds,
     ),
@@ -74,25 +97,25 @@ const NAMES: &[(&str, &str, &str, Unit)] = &[
     ),
     (
         "echo.big_engine",
-        "Echo: what runs the bigger model, for long requests",
+        "Echo: bigger model runs on",
         "agent ai model llm engine llama unsloth strata radiance claude codex chatgpt openai mistral api cloud",
         Unit::None,
     ),
     (
         "echo.big_model",
-        "Echo: name of the bigger model",
+        "Echo: bigger model",
         "agent ai model llm loyal haiku sonnet opus fable luna terra sol astra mistral",
         Unit::None,
     ),
     (
         "echo.big_url",
-        "Echo: address of the bigger model, if not the usual one",
+        "Echo: bigger model's address",
         "agent ai model llm engine url port",
         Unit::None,
     ),
     (
         "echo.cloud_sees_screen",
-        "Echo: a cloud model may see my screen (names, text and a picture)",
+        "Echo: cloud models may see my screen",
         "agent ai model claude codex chatgpt openai mistral api privacy",
         Unit::None,
     ),
@@ -104,19 +127,19 @@ const NAMES: &[(&str, &str, &str, Unit)] = &[
     ),
     (
         "echo.engine",
-        "Echo: what runs the quick model, on this PC or in the cloud",
+        "Echo: quick model runs on",
         "agent ai model llm engine llama unsloth strata radiance claude codex chatgpt openai mistral api cloud",
         Unit::None,
     ),
     (
         "echo.engine_url",
-        "Echo: address of the quick model, if not the usual one",
+        "Echo: quick model's address",
         "agent ai model llm engine url port",
         Unit::None,
     ),
     (
         "echo.model",
-        "Echo: name of the quick model",
+        "Echo: quick model",
         "agent ai model llm lfm haiku sonnet opus fable luna terra sol astra mistral",
         Unit::None,
     ),
@@ -338,10 +361,63 @@ const NAMES: &[(&str, &str, &str, Unit)] = &[
     ),
 ];
 
+/// What a name alone does not say.
+const HINTS: &[(&str, &str)] = &[
+    (
+        night::DARK_WHEN,
+        "Sunset is worked out from your city in Weather",
+    ),
+    (
+        night::DARK_FROM,
+        "For set hours, and for sunset without a city",
+    ),
+    (
+        "appearance.theme",
+        "Only if LyfeOS should differ from Windows",
+    ),
+    ("clipboard.excluded_apps", "Put ; between apps"),
+    (
+        "clipboard.retention.max_age_seconds",
+        "Such as 30 days. 0 is never",
+    ),
+    ("echo.big_engine", "For long requests"),
+    ("echo.big_url", "Empty is the usual one"),
+    ("echo.cloud_sees_screen", "Names, text and a picture"),
+    ("echo.engine", "This PC or the cloud"),
+    ("echo.engine_url", "Empty is the usual one"),
+    ("echo.words", "Put ; between words"),
+    ("gaming.mode", "LyfeOS goes quiet while a game runs"),
+    (
+        "jarvis.pill.my_pets",
+        "One code for each pet. Delete a code to remove it",
+    ),
+    ("vault_mcp.exclude", "Put ; between folders"),
+    ("updates.channel", "Beta gets new things first"),
+];
+
+fn unit_of(key: &str) -> Unit {
+    match key {
+        "windows.power.screen" | "windows.power.sleep" => Unit::Minutes,
+        "windows.notifications.time" => Unit::Seconds,
+        _ => Unit::None,
+    }
+}
+
 pub fn describe(key: &str) -> Named {
+    let known = HINTS.iter().find(|(known, _)| *known == key);
+    let hint = known.map_or("", |(_, hint)| hint);
+    if let Some(pref) = pref_of(key) {
+        return Named {
+            name: pref.name.into(),
+            hint: pref.hint,
+            words: pref.words,
+            unit: unit_of(key),
+        };
+    }
     if let Some((_, name, words, unit)) = NAMES.iter().find(|entry| entry.0 == key) {
         return Named {
             name: (*name).to_owned(),
+            hint,
             words,
             unit: *unit,
         };
@@ -357,6 +433,7 @@ pub fn describe(key: &str) -> Named {
         };
         return Named {
             name,
+            hint: "",
             words: "alerts severity",
             unit: Unit::None,
         };
@@ -364,6 +441,7 @@ pub fn describe(key: &str) -> Named {
     // A setting added later still shows, under its key.
     Named {
         name: key.to_owned(),
+        hint: "",
         words: "",
         unit: Unit::None,
     }

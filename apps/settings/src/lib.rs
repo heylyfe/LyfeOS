@@ -4,6 +4,7 @@ mod backend;
 mod cloud_models;
 mod config_backend;
 mod history;
+pub mod night;
 mod persistence;
 mod providers;
 mod registry;

@@ -46,7 +46,14 @@ fn every_theme_defines_the_required_semantic_roles() {
             tokens.theme_names().contains(&theme),
             "missing theme {theme}"
         );
-        for role in ["background", "surface", "text", "textMuted", "accent", "focusRing"] {
+        for role in [
+            "background",
+            "surface",
+            "text",
+            "textMuted",
+            "accent",
+            "focusRing",
+        ] {
             tokens
                 .theme_color(theme, role)
                 .unwrap_or_else(|e| panic!("theme {theme} role {role}: {e}"));

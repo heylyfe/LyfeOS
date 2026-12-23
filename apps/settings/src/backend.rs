@@ -6,6 +6,9 @@ use std::fmt;
 pub enum BackendKind {
     AppPreferences,
     SupportedSystemApi,
+    /// A fixed list of this user's own Windows choices, the ones Windows'
+    /// Settings app changes too. Never a key that a caller names.
+    WindowsPreferences,
     Registry,
 }
 
@@ -39,6 +42,10 @@ impl Error for BackendError {}
 
 pub trait SettingsBackend {
     fn kind(&self) -> BackendKind;
+    /// The kind that serves this key, for a backend made of several.
+    fn kind_of(&self, _key: &str) -> BackendKind {
+        self.kind()
+    }
     /// Forget what was read before. Other apps may have saved since.
     fn refresh(&mut self) {}
 

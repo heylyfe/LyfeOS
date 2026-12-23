@@ -61,7 +61,7 @@ From OpenDive's idea, built our own way (`apps/desktop-agent/src/talk.rs` and `s
 
 Settings has two slots. A change counts from the next Echo session.
 
-- **Quick model**, for short requests: "Echo: program that runs the quick model", plus its name and address. "From file" keeps what the config file says.
+- **Quick model**, for short requests: JARVIS page in Settings, card "AI models", "Quick model runs on", plus its name and address. "From file" keeps what the config file says.
 - **Bigger model**, off by default, for long requests: 14 words or more, or a shorter one with several steps ("... then ...", "... puis ..."). If it does not answer, the quick model takes over.
 
 With these engines everything stays on this PC: only `127.0.0.1` addresses are accepted. LyfeOS starts no engine and downloads no model. Keys come from environment variables only. For Claude, Codex or an API key, see the next section.
@@ -89,16 +89,16 @@ Set both engines to llama.cpp and give each model's name as the server lists it.
 
 ## Use Claude, Codex or an API key instead
 
-Local stays the default. Each slot can also use one of these, so "quick model local, bigger model Claude" works too. Pick it as the program in Settings. Then double-click "Name of the ... model" for the next one, or type a name:
+Local stays the default. Each slot can also use one of these, so "quick model local, bigger model Claude" works too. In Settings, open JARVIS, go to the card "AI models", and pick it under "Quick model runs on" or "Bigger model runs on". The row below then lists its models:
 
 | Program | Models to pick (**bold** is the default) |
 |---|---|
 | claude code, claude api | **Haiku**, Sonnet, Opus, Fable |
 | openai api | Luna, **Terra**, Sol, Astra |
-| codex | **Codex's own choice**, Luna, Terra, Sol, Astra |
+| codex | **Codex decides**, Luna, Terra, Sol, Astra |
 | mistral api | **Mistral Small**, Mistral Large |
 
-- Any other exact model id can be typed too. The list is in `apps/settings/src/cloud_models.rs`, one line per model.
+- A model id that was saved before stays in the list. For a model on no list, use `other api`. The lists are in `apps/settings/src/cloud_models.rs`, one line per model.
 - Which models work depends on your plan. On a Claude plan, Fable may bill extra usage.
 - After switching program, a model with the same name is kept (Sonnet stays Sonnet), anything else becomes the default.
 
@@ -113,7 +113,7 @@ Local stays the default. Each slot can also use one of these, so "quick model lo
 
 A key goes in Windows' "Edit environment variables for your account", never in a file or in Git. Restart `desktop-agent serve` after that.
 
-- **What leaves the PC:** by default only your request, the model's own earlier lines and whether they worked. The setting "Echo: a cloud model may see my screen" adds the names and text on screen, a picture of it, and your list of names. Without it a cloud model can open and type things but hardly click. With it, anything visible goes to that company, so close what is private.
+- **What leaves the PC:** by default only your request, the model's own earlier lines and whether they worked. The setting "Cloud models may see my screen" adds the names and text on screen, a picture of it, and your list of names. Without it a cloud model can open and type things but hardly click. With it, anything visible goes to that company, so close what is private.
 - **The same safety gate** checks every line, wherever it comes from. Claude Code and Codex get no tools: no shell, no web, no connectors, and Codex also runs in its read-only sandbox.
 - **Your sign-in stays theirs.** Echo runs the vendor's unchanged program and never reads or copies its login. Echo also hides API keys from it, so that it uses the plan and not a key.
 - **If the bigger model fails** (no internet, limit reached, not signed in), the quick model takes over.

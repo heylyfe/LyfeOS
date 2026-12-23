@@ -11,6 +11,7 @@ use crate::{
     Reply, Request, MAX_LINE, PROTOCOL,
 };
 use design_tokens::ui::win32;
+use settings::night;
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::fs::File;
@@ -68,6 +69,8 @@ const MOST_CONNECTIONS: u32 = 64;
 const RETRY: (Duration, Duration) = (Duration::from_secs(2), Duration::from_secs(60));
 /// The one timer: it runs once, while it is open whether a game runs.
 const LOOK: usize = 1;
+/// Looks once a minute whether it turned dark, for "dark at sunset".
+const EVENING: usize = 2;
 /// One more look after another window came to the front, for a game that takes
 /// the whole screen only then.
 const LATE: Duration = Duration::from_secs(30);
@@ -76,6 +79,8 @@ thread_local! {
     /// Session's window, for the call that Windows makes without saying whose
     /// it is.
     static WINDOW: Cell<HWND> = const { Cell::new(null_mut()) };
+    /// Whether it was dark at the last look. `None` before the first.
+    static DARK: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
 pub struct Config {
@@ -256,6 +261,7 @@ struct Session {
     gaming: Mutex<Gaming>,
     install_root: PathBuf,
     own_folder: PathBuf,
+    settings_file: PathBuf,
     /// The hidden window, as a number so threads can share it.
     window: isize,
 }
@@ -288,6 +294,35 @@ impl Session {
     }
 }
 
+/// Follows `appearance.dark_when`. Windows changes only when the evening or the
+/// morning begins, so light or dark chosen by hand stays until then.
+fn follow_evening(settings_file: &Path) {
+    let read = |key: &str| read_values(settings_file)?.remove(key);
+    let word = |key: &str| read(key)?["value"].as_str().map(str::to_owned);
+    let number = |key: &str, default| {
+        read(key)
+            .and_then(|v| v["value"].as_i64())
+            .unwrap_or(default)
+    };
+    let evening = night::Evening {
+        when: word(night::DARK_WHEN).unwrap_or_default(),
+        from: number(night::DARK_FROM, 20 * 60),
+        until: number(night::DARK_UNTIL, 7 * 60),
+    };
+    let (day_of_year, minute, ahead_of_utc) = win32::wall_clock();
+    let now = night::Now {
+        day_of_year,
+        minute,
+        ahead_of_utc,
+    };
+    let dark = evening.is_dark(now, night::saved_city());
+    if DARK.replace(dark) != dark {
+        if let Some(dark) = dark.filter(|dark| *dark == win32::apps_use_light_theme()) {
+            let _ = win32::set_windows_mode(!dark);
+        }
+    }
+}
+
 /// Run until `stop` or sign-out. Returns at once when Session already runs.
 pub fn run(config: &Config) -> Result<(), String> {
     if ask(&config.pipe, Ask::Status).is_ok() {
@@ -305,6 +340,7 @@ pub fn run(config: &Config) -> Result<(), String> {
         gaming: Mutex::new(Gaming::new(config.dwell)),
         install_root: config.install_root.clone(),
         own_folder: config.own_folder.clone(),
+        settings_file: config.settings_file.clone(),
         window: window.0 as isize,
     });
     watch_settings(config.settings_file.clone(), Arc::clone(&session))?;
@@ -330,6 +366,8 @@ pub fn run(config: &Config) -> Result<(), String> {
     };
     // A game may run already.
     session.look(window.0, true);
+    follow_evening(&session.settings_file);
+    unsafe { ui::SetTimer(window.0, EVENING, 60_000, None) };
     let result = win32::message_loop();
     unsafe { UnhookWinEvent(hook) };
     // Nothing that stops from here on is a crash.
@@ -693,6 +731,13 @@ unsafe extern "system" fn window_proc(
         }
         ui::WM_TIMER if wparam == LOOK => {
             session.look(hwnd, false);
+            return 0;
+        }
+        ui::WM_TIMER if wparam == EVENING => {
+            // Every window repaints when it turns dark, so a game goes first.
+            if !session.change_gaming(|gaming| gaming.is_on()) {
+                follow_evening(&session.settings_file);
+            }
             return 0;
         }
         ui::WM_POWERBROADCAST => match wparam as u32 {

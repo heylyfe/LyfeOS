@@ -60,21 +60,10 @@ pub fn adopt(store: &mut Store, typed: &str) -> Result<ApplyReport, String> {
         .map_err(error)
 }
 
-/// The next pet: the built-in ones, then the person's own, then none.
-pub fn next_pet(store: &mut Store) -> Result<ApplyReport, String> {
-    let error = |error: SettingsError| error.to_string();
-    let mut order: Vec<String> = pets::all().iter().map(|pet| pet.id.clone()).collect();
-    order.extend(my_pets(store).map_err(error)?);
-    order.retain(|id| pets::find(id).is_some());
-    order.push(pets::NONE.to_owned());
-    let now = store.get(JARVIS_PILL_COMPANION).map_err(error)?;
-    let at = order.iter().position(|id| now.as_str() == Some(id));
-    let next = at.map_or(0, |at| (at + 1) % order.len());
-    store
-        .set(
-            JARVIS_PILL_COMPANION,
-            order[next].clone().into(),
-            Default::default(),
-        )
-        .map_err(error)
+/// The pets to choose from: the built-in ones, then the person's own.
+pub fn choices(store: &mut Store) -> Vec<String> {
+    let built_in = pets::all().iter().map(|pet| pet.id.clone());
+    let mine = my_pets(store).unwrap_or_default();
+    let all = built_in.chain(mine.into_iter().filter(|id| pets::find(id).is_some()));
+    all.chain([pets::NONE.to_owned()]).collect()
 }

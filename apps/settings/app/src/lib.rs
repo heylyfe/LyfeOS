@@ -4,11 +4,14 @@ mod companion;
 mod models;
 mod names;
 mod pages;
+mod places;
+pub mod prefs;
 
-pub use companion::{adopt, next_pet, pet_name};
-pub use models::{model_name, model_names, next_model, pick_model};
+pub use companion::{adopt, choices, pet_name};
+pub use models::{model_name, models};
 pub use names::{describe, Named, Unit};
 pub use pages::{Page, PAGES};
+pub use places::{place_of, Block, Card, Place, Row, PLACES};
 
 use notifications_core::settings::NotificationSettingsProvider;
 use settings::{
@@ -17,29 +20,34 @@ use settings::{
 };
 use std::path::Path;
 
-pub type Store = SettingsStore<PerUserConfigBackend, FilePersistence>;
+pub type Store = SettingsStore<prefs::Backend, FilePersistence>;
 
-/// Opens the file every LyfeOS app shares, and the history beside it.
-pub fn open_store(config: &Path) -> Result<Store, String> {
+/// Opens the file every LyfeOS app shares, the choices in Windows, and the
+/// history of both beside the file.
+pub fn open_store(config: &Path, windows: Box<dyn prefs::Windows>) -> Result<Store, String> {
     let mut registry = Registry::new();
     register_providers(&mut registry).map_err(|error| error.to_string())?;
     registry
         .register_provider(&NotificationSettingsProvider)
         .map_err(|error| error.to_string())?;
-    let mut backend = PerUserConfigBackend::new(config);
-    backend
-        .register_provider(&NotificationSettingsProvider)
+    registry
+        .register_provider(&prefs::WindowsProvider)
         .map_err(|error| error.to_string())?;
+    let mut file = PerUserConfigBackend::new(config);
+    file.register_provider(&NotificationSettingsProvider)
+        .map_err(|error| error.to_string())?;
+    let backend = prefs::Backend { file, windows };
     let history = FilePersistence::new(config.with_file_name("history.bin"));
     SettingsStore::open(registry, backend, history).map_err(|error| error.to_string())
 }
 
-/// Every LyfeOS setting, in the order the window lists them.
+/// Every setting this app can change.
 pub fn schemas() -> Vec<SettingSchema> {
     let mut registry = Registry::new();
     register_providers(&mut registry).expect("built-in settings are valid");
     let mut schemas: Vec<SettingSchema> = registry.schemas().cloned().collect();
     schemas.extend(NotificationSettingsProvider.settings());
+    schemas.extend(prefs::WindowsProvider.settings());
     schemas
 }
 
@@ -90,6 +98,10 @@ pub fn show(key: &str, value: &SettingValue) -> String {
             )
             .unwrap_or_else(|| format!("{value} seconds")),
             Unit::ClockMinutes => format!("{:02}:{:02}", value / 60, value % 60),
+            Unit::Minutes if *value == 0 => "Never".into(),
+            Unit::Minutes => largest(*value, &[("hours", 60)])
+                .unwrap_or_else(|| format!("{value} minutes"))
+                .replace("1 hours", "1 hour"),
         },
         SettingValue::String(value) => value.clone(),
         SettingValue::StringList(values) => values.join("; "),
@@ -137,6 +149,7 @@ fn parse_number(unit: Unit, text: &str) -> Result<i64, String> {
         Unit::Bytes => "Type a size, such as 4 MB.",
         Unit::Seconds => "Type a time, such as 30 days.",
         Unit::ClockMinutes => "Type a time of day, such as 22:00.",
+        Unit::Minutes => "Type a time, such as 15 minutes, or never.",
     };
     let read = |text: &str| text.trim().parse::<i64>().ok().filter(|value| *value >= 0);
     let value = if unit == Unit::ClockMinutes {
@@ -144,6 +157,8 @@ fn parse_number(unit: Unit, text: &str) -> Result<i64, String> {
             let (hour, minute) = (read(hour)?, read(minute)?);
             (hour < 24 && minute < 60).then_some(hour * 60 + minute)
         })
+    } else if unit == Unit::Minutes && text.eq_ignore_ascii_case("never") {
+        Some(0)
     } else {
         let split = text
             .find(|letter: char| !letter.is_ascii_digit())
@@ -154,6 +169,8 @@ fn parse_number(unit: Unit, text: &str) -> Result<i64, String> {
             (Unit::Bytes, "kb") => Some(1 << 10),
             (Unit::Bytes, "mb") => Some(1 << 20),
             (Unit::Bytes, "gb") => Some(1 << 30),
+            (Unit::Minutes, "minute" | "minutes") => Some(1),
+            (Unit::Minutes, "hour" | "hours") => Some(60),
             (Unit::Seconds, "second" | "seconds") => Some(1),
             (Unit::Seconds, "minute" | "minutes") => Some(60),
             (Unit::Seconds, "hour" | "hours") => Some(3600),
@@ -167,14 +184,27 @@ fn parse_number(unit: Unit, text: &str) -> Result<i64, String> {
     value.ok_or_else(|| hint.to_owned())
 }
 
-/// The other state of a switch, or the next choice.
-pub fn next_value(schema: &SettingSchema, value: &SettingValue) -> Option<SettingValue> {
-    match (schema.rule(), value) {
-        (SettingRule::Boolean, SettingValue::Bool(value)) => Some((!value).into()),
-        (SettingRule::Choice { options }, SettingValue::String(value)) => {
-            let at = options.iter().position(|option| option == value)?;
-            Some(options[(at + 1) % options.len()].clone().into())
-        }
-        _ => None,
+/// A choice as a person reads it: the shared file keeps `high-contrast`.
+pub fn choice_name(key: &str, option: &str) -> String {
+    let own = match (key, option) {
+        (settings::THEME_SETTING, "system") => "Like Windows",
+        (settings::night::DARK_WHEN, "off") => "By hand",
+        (settings::night::DARK_WHEN, "sunset") => "At sunset",
+        (settings::night::DARK_WHEN, "hours") => "At set hours",
+        (_, "auto") => "By itself",
+        (settings::ECHO_ENGINE | settings::ECHO_BIG_ENGINE, "llama.cpp") => "llama.cpp",
+        (_, "claude api") => "Claude API",
+        (_, "claude code") => "Claude Code",
+        (_, "openai api") => "OpenAI API",
+        (_, "mistral api") => "Mistral API",
+        (_, "other api") => "Other API",
+        _ => "",
+    };
+    if !own.is_empty() {
+        return own.into();
     }
+    let words = option.replace(['-', '_'], " ");
+    let mut letters = words.chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(letters).collect()
 }

@@ -7,11 +7,14 @@
 param(
     [string]$Version = "0.1.0",
     [string]$Out = "D:\LyfeOS\build",
-    [string]$Key = "D:\LyfeOS\keys\release-key.txt"
+    [string]$Key = "D:\LyfeOS\keys\release-key.txt",
+    # The photos for Settings. They are never in Git (apps/backgrounds/README.md).
+    [string]$Pictures = "D:\LyfeOS\pictures"
 )
 $ErrorActionPreference = "Stop"
 $repo = Split-Path -Parent $PSScriptRoot
 $pack = Join-Path $Out "LyfeOS-pack-$Version"
+if (-not (Test-Path (Join-Path $Pictures "*.jpg"))) { Write-Warning "No photos in $Pictures, so Settings will only offer the flower as a wallpaper." }
 if (Test-Path $pack) { throw "$pack already exists. Pick a higher -Version, or delete that folder first." }
 
 # One shared build folder, so common dependencies are built once.
@@ -94,6 +97,10 @@ foreach ($app in $apps) {
     if ($id -eq "preview") { Copy-Item (Join-Path $release "preview-worker.exe") $dir }
     # Agents start the first at each event; the second shows the cards.
     if ($id -eq "workspaces") { Copy-Item (Join-Path $release "workspaces-hook.exe"), (Join-Path $release "workspaces-cards.exe") $dir }
+    if ($id -eq "settings" -and (Test-Path (Join-Path $Pictures "*.jpg"))) {
+        New-Item -ItemType Directory -Force (Join-Path $dir "pictures") | Out-Null
+        Copy-Item (Join-Path $Pictures "*.jpg") (Join-Path $dir "pictures")
+    }
     if ($id -eq "automation") {
         # Routines run each step in a second program.
         Invoke-Cargo build --locked --release --manifest-path (Join-Path $repo "apps/automation/Cargo.toml") --bin automation-worker
