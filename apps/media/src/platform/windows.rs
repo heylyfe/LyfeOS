@@ -10,7 +10,7 @@ mod system_media;
 pub use backend::WindowsMediaBackend;
 
 use crate::{
-    default_install_root, FileSubtitles, LibraryBrowse, LibraryRow, MediaError, MediaKind,
+    cards, default_install_root, FileSubtitles, LibraryBrowse, LibraryRow, MediaError, MediaKind,
     MediaSession, MediaSettings, PlaybackStatus, PositionStore, ProcessAppLauncher,
     PureRustImageOps, Result, Theme,
 };
@@ -116,6 +116,8 @@ const ID_FRAME_BACK: usize = 1051;
 const ID_FRAME_NEXT: usize = 1052;
 const ID_SECTION: usize = 1053;
 const ID_SLEEP: usize = 1054;
+const ID_WORD: usize = 1055;
+const ID_WORD_FIRST: usize = 1100;
 const SS_CENTER_STYLE: WINDOW_STYLE = WINDOW_STYLE(0x0001);
 
 pub fn run(initial_path: Option<PathBuf>) -> Result<()> {
@@ -647,6 +649,7 @@ impl Host {
                 let result = self.session.set_subtitles_enabled(enabled);
                 self.finish_with_save(result, false);
             }
+            ID_WORD => self.save_word(),
             ID_SUBTITLE_OPEN => self.open_subtitle_dialog(),
             ID_SUBTITLE_SIZE_DOWN => {
                 let result = self.session.change_subtitle_size(-2);
@@ -911,6 +914,7 @@ impl Host {
             key if key == VK_F5.0 as usize => self.command(ID_SLIDESHOW),
             key if key == VK_F2.0 as usize => self.command(ID_MINI),
             key if key == b'Z' as usize => self.command(ID_SLEEP),
+            key if key == b'W' as usize => self.command(ID_WORD),
             key if key == VK_OEM_COMMA.0 as usize => self.command(ID_RATE_DOWN),
             key if key == VK_OEM_PERIOD.0 as usize => self.command(ID_RATE_UP),
             key if control && key == b'L' as usize => self.command(ID_LIBRARY_SHOW),
@@ -1248,6 +1252,81 @@ impl Host {
     }
 
     /// Off, 30 minutes, 60 minutes, and off again.
+    /// Shows the words of the last line and saves the chosen one.
+    fn save_word(&mut self) {
+        let Some(line) = self.session.last_subtitle_text().map(cards::Line::new) else {
+            let error = MediaError::new("no subtitle or song line has been shown yet");
+            return self.finish(Err(error), false);
+        };
+        let playing = |host: &Self| {
+            let playback = host.session.playback();
+            playback.is_some_and(|playback| playback.status == PlaybackStatus::Playing)
+        };
+        let paused = playing(self);
+        if paused {
+            self.command(ID_PLAY);
+        }
+        let result = self.choose_word(&line).and_then(|chosen| {
+            let Some(chosen) = chosen else {
+                return Ok(None);
+            };
+            let card = line.card(chosen)?;
+            let home = std::env::var_os("USERPROFILE")
+                .ok_or_else(|| MediaError::new("Windows did not say where Documents is"))?;
+            let new = cards::save(&cards::default_note(Path::new(&home)), &card)?;
+            let word = line.words().nth(chosen).unwrap_or_default();
+            Ok(Some(if new {
+                format!("Saved “{word}”. Practise it in Notepad: Practise flashcards")
+            } else {
+                format!("“{word}” in this line is already a flashcard")
+            }))
+        });
+        if paused && !playing(self) {
+            self.command(ID_PLAY);
+        }
+        match result {
+            Ok(said) => {
+                self.finish(Ok(()), false);
+                self.status = said;
+                self.update_status();
+            }
+            Err(error) => self.finish(Err(error), false),
+        }
+    }
+
+    fn choose_word(&self, line: &cards::Line) -> Result<Option<usize>> {
+        let words: Vec<String> = line.words().map(|word| word.replace('&', "&&")).collect();
+        if words.is_empty() {
+            return Err(MediaError::new("this line has no words"));
+        }
+        unsafe {
+            let menu = CreatePopupMenu().map_err(|error| os("word menu", error))?;
+            for (index, word) in words.iter().enumerate() {
+                let word = wide_null(word);
+                let _ = AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    ID_WORD_FIRST + index,
+                    PCWSTR(word.as_ptr()),
+                );
+            }
+            // Over the place where the line is.
+            let mut area = RECT::default();
+            let _ = GetWindowRect(self.subtitle_window, &mut area);
+            let chosen = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_NONOTIFY | TPM_CENTERALIGN | TPM_BOTTOMALIGN,
+                (area.left + area.right) / 2,
+                area.top,
+                None,
+                self.hwnd,
+                None,
+            );
+            let _ = DestroyMenu(menu);
+            Ok((chosen.0 as usize).checked_sub(ID_WORD_FIRST))
+        }
+    }
+
     fn next_sleep(&mut self) {
         let minutes = match self.sleep_minutes() {
             None => 30,
@@ -1798,6 +1877,7 @@ fn create_menu(hwnd: HWND) -> Result<HMENU> {
             &[
                 (ID_SUBTITLE_OPEN, "&Open SRT/VTT/LRC..."),
                 (ID_SUBTITLE_TOGGLE, "&Toggle subtitles or lyrics"),
+                (ID_WORD, "Save a &word as a flashcard...\tW"),
                 (ID_SUBTITLE_SIZE_DOWN, "Smaller text"),
                 (ID_SUBTITLE_SIZE_UP, "Larger text"),
                 (ID_SUBTITLE_DELAY_DOWN, "500 ms earlier"),

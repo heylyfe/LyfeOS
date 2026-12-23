@@ -162,6 +162,9 @@ fn a_song_shows_its_lyrics_with_its_own_switch() {
     assert_eq!(session.subtitle_text(), Some("Hello"));
     session.set_subtitles_enabled(false).unwrap();
     assert_eq!(session.subtitle_text(), None);
+    // The line that was just said can still be saved as a flashcard.
+    session.seek_by(5.0).unwrap();
+    assert_eq!(session.last_subtitle_text(), Some("Hello"));
     assert!(!session.subtitle_settings().lyrics);
     assert!(!session.subtitle_settings().enabled);
 }

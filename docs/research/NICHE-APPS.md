@@ -16,16 +16,17 @@ read the project's licence file again first.
 | Media | Song words from `.lrc` files | [Memento](https://github.com/ripose-jp/Memento) | GPL-2.0 |
 | Media | Sleep timer | [Blanket](https://github.com/rafaelmardojai/blanket), [Moodist](https://github.com/remvze/moodist) | GPL-3.0; MIT |
 | Control Centre | Monitor brightness | [Twinkle Tray](https://github.com/xanderfrangos/twinkle-tray), [Monitorian](https://github.com/emoacht/Monitorian) | MIT; MIT |
+| Media | **W** saves a word of the last subtitle as a flashcard | [Memento](https://github.com/ripose-jp/Memento), [asbplayer](https://github.com/asbplayer/asbplayer) | GPL-2.0; AGPL-3.0 |
+| Screenshot | Hold Shift to copy a table out of a picture | [Text Grab](https://github.com/TheJoeFin/Text-Grab) | MIT |
+| Mail | **New senders** wait until you let them in | [Kurir](https://github.com/cfarvidson/kurir-server), known from HEY | O'Saasy (not open source) |
 
 ## Next, best first
 
 | # | App | Idea | From | Licence | Catch |
 |---|---|---|---|---|---|
 | 1 | Clipboard, Helper | Short words that grow: `;addr` types your address | [espanso](https://github.com/espanso/espanso) | GPL-3.0 | Has to watch the keyboard all the time. Needs Marie's yes, and games must be left out. |
-| 2 | Media | Look up a word in the subtitles, and send it to flashcards | [Memento](https://github.com/ripose-jp/Memento) | GPL-2.0 | Needs an offline dictionary with a licence that fits. |
-| 3 | Screenshot | Copy a table from a picture as a real table | [Text Grab](https://github.com/TheJoeFin/Text-Grab) | MIT | Builds on the text reading that Screenshot has. |
-| 4 | Explorer, phone | Send a file to a phone on the same Wi-Fi | [LocalSend](https://github.com/localsend/localsend) | Apache-2.0 | Opens the PC to the local network while it runs. Needs Marie's yes. |
-| 5 | Mail | New senders wait at the door until you let them in | [Kurir](https://github.com/cfarvidson/kurir-server) | O'Saasy (not open source) | The page was not read in full; the idea is known from HEY. |
+| 2 | Explorer, phone | Send a file to a phone on the same Wi-Fi | [LocalSend](https://github.com/localsend/localsend) | Apache-2.0 | Opens the PC to the local network while it runs. Needs Marie's yes. |
+| 3 | Media | The meaning of a subtitle word, on its flashcard | [Memento](https://github.com/ripose-jp/Memento) | GPL-2.0 | Needs an offline dictionary with a licence that fits. |
 
 ## By app, for later
 

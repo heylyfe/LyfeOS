@@ -86,6 +86,8 @@ Actual file preference, cue times, delay direction, size, persistence, malformed
 
 **Sleep timer:** play a song and press Z. Expected: the status line says "Pauses in 30 min". Press Z again for 60, once more for off. Leave it at 30 once and check that the song pauses. Actual: ______.
 
+**Word to flashcard:** play a film with subtitles and press W just after a line. Expected: the film pauses, a list of the words opens above the line, and after a choice the film goes on. Open Notepad, press Ctrl+Shift+P, choose **Practise flashcards**. Expected: the line with a gap, and the word as its answer. Press W and then Esc. Expected: nothing saved. Actual: ______.
+
 **Song words:** put `song.lrc` beside `song.mp3`, with lines such as `[00:12.50]First line`. Play the song. Expected: each line shows at its time and the menu can switch the words off without changing subtitles for films. Actual: ______.
 
 ## 6. Playlist, queue, shuffle, repeat, and slideshow

@@ -714,6 +714,13 @@ impl<B: MediaBackend> MediaSession<B> {
             .text_at(position, settings.delay_ms)
     }
 
+    /// The line that was just said, also while subtitles are off.
+    pub fn last_subtitle_text(&self) -> Option<&str> {
+        let position = self.playback()?.position;
+        let delay = self.settings.subtitles().delay_ms;
+        self.subtitles.as_ref()?.last_text(position, delay)
+    }
+
     pub fn subtitles(&self) -> Option<&SubtitleTrack> {
         self.subtitles.as_ref()
     }

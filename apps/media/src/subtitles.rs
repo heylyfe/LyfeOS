@@ -80,6 +80,14 @@ impl SubtitleTrack {
             })
             .map(|cue| cue.text.as_str())
     }
+
+    /// The line on screen, or else the last one before it.
+    pub fn last_text(&self, position: Duration, delay_ms: i64) -> Option<&str> {
+        let position = position.as_millis() as i128 - i128::from(delay_ms);
+        let started = |cue: &&SubtitleCue| position >= cue.start.as_millis() as i128;
+        let last = self.cues.iter().take_while(started).last();
+        last.map(|cue| cue.text.as_str())
+    }
 }
 
 pub trait SubtitleBackend {
