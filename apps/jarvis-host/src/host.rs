@@ -310,6 +310,7 @@ where
         model.set_presence(presence_state, activity_state);
         let screen_free =
             presence_state == SystemPresence::Available && activity_state != PolicyState::Gaming;
+        core.rest_model(activity_state != PolicyState::Normal);
         if let Err(error) = core.set_screen_free(screen_free) {
             eprintln!("jarvis-host: could not stop Echo for a full-screen app: {error}");
         }
@@ -357,9 +358,13 @@ where
                     }
                 }
                 HostControl::SubmitText(text) => {
-                    if let Err(error) = pipeline.submit_text(&text, Language::English) {
-                        eprintln!("jarvis-host: Core command failed: {error}");
-                    }
+                    // An answer can take seconds; the pill and keys go on.
+                    let pipeline = Arc::clone(pipeline);
+                    thread::spawn(move || {
+                        if let Err(error) = pipeline.submit_text(&text, Language::English) {
+                            eprintln!("jarvis-host: Core command failed: {error}");
+                        }
+                    });
                 }
                 HostControl::Quit => return Ok(()),
             }
@@ -451,6 +456,9 @@ fn forward_host_event(
         VoiceEvent::Input(VoiceInputEvent::PushToTalk { pressed: true, .. })
             | VoiceEvent::Input(VoiceInputEvent::WakeWord { .. })
     );
+    if wake {
+        core.interrupt_answer();
+    }
     if wake && *desktop_active {
         match core.cancel_desktop_task() {
             Ok(task) => {
@@ -474,6 +482,9 @@ fn forward_host_event(
     forward_event(model, event, now);
     if *desktop_active && model.state() == PillState::Done {
         let _ = model.apply(PillInput::Acting, now);
+    } else if core.answering() && model.state() == PillState::Done {
+        // Only its first sentences were said.
+        let _ = model.apply(PillInput::Heard, now);
     }
 }
 

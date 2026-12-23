@@ -2,9 +2,13 @@ mod apps;
 mod config;
 mod core_adapter;
 mod desktop_agent;
+mod early_speech;
 mod host;
 mod hotkey;
+mod media_control;
+mod model_keeper;
 mod notes;
+mod quick_answers;
 mod resource;
 mod supervision;
 

@@ -7,6 +7,9 @@ use crate::{
     tool::ToolDefinition,
 };
 
+/// llama.cpp refuses a whole grammar in which something may repeat more often.
+const MAX_REPEATS: u64 = 2000;
+
 pub(super) fn intent_grammar(allow_escalation: bool, tools: &[ToolDefinition]) -> Result<String> {
     let mut builder = GrammarBuilder::default();
     builder.add_schema_rule(
@@ -71,7 +74,7 @@ pub(super) fn intent_grammar(allow_escalation: bool, tools: &[ToolDefinition]) -
         )?;
         builder.insert(
             "screen-task-intent",
-            "\\\"screen_task\\\" ws \",\" ws \\\"task\\\" ws \":\" ws screen-task-text \"}\" ws",
+            "\"\\\"screen_task\\\"\" ws \",\" ws \"\\\"task\\\"\" ws \":\" ws screen-task-text \"}\" ws",
         )?;
     }
 
@@ -347,7 +350,11 @@ fn string_rule(object: &Map<String, Value>) -> Result<String> {
         ));
     }
     let repetition = match maximum {
-        Some(maximum) => format!("{{{minimum},{maximum}}}"),
+        Some(maximum) => format!(
+            "{{{},{}}}",
+            minimum.min(MAX_REPEATS),
+            maximum.min(MAX_REPEATS)
+        ),
         None if minimum == 0 => "*".to_string(),
         None => format!("{{{minimum},}}"),
     };
@@ -522,7 +529,7 @@ mod tests {
         ];
         let grammar = intent_grammar(true, &tools).expect("grammar");
         assert!(grammar.contains("root ::= \"{\" ws \"\\\"type\\\"\" ws \":\" ws intent"));
-        assert!(grammar.contains("response-text ::= \"\\\"\" char{1,4096}"));
+        assert!(grammar.contains("response-text ::= \"\\\"\" char{1,2000}"));
         assert!(grammar.contains("tool-0-arguments-field-0 ::= \"\\\"\" char{1,512}"));
         assert!(grammar.contains("\"1\" ws | \"2\" ws"));
         assert!(grammar.contains("\"20\" ws"));

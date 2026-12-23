@@ -4,13 +4,13 @@
 
 `apps/jarvis-host` is a small per-user process joining Voice, the deterministic default JARVIS Core, the wake pill, and Resource Engine. Resource Engine runs as an in-process `PolicyEngine` fed by `WindowsSensorSource`; this is not an external engine IPC service. It does not install a service, autostart, elevate, write the registry, or change system policy. **Nothing has run on Windows or with a real microphone.** All owner steps below are **UNRUN**. Linux evidence uses fake audio, fake launchers, fake TTS, fake hotkey backends, fake presence/sensors, and scripted worker processes only.
 
-The host is off unless `run --enabled` is explicitly supplied. `mic-test` is also explicit and uses only scripted audio. Live mode requires Windows and the `native-audio` feature. No LLM is configured; the default Core handles its deterministic routes. App launching is enabled only for the exact files in the fixed table below, and every launch still requires Core confirmation.
+The host is off unless `run --enabled` is explicitly supplied. `mic-test` is also explicit and uses only scripted audio. Live mode requires Windows and the `native-audio` feature. An LLM runs only when you pass the `--llama-...` options, see [Quick answers, LFM 3 and Peter's voice](#quick-answers-lfm-3-and-peters-voice). App launching is enabled only for the exact files in the fixed table below, and every launch still requires Core confirmation.
 
 ## Runtime defaults
 
 - Push-to-talk unless one or more `--wake-ref WAV` files are supplied.
 - Global push-to-talk hotkey `Ctrl+Alt+J` from `jarvis.host.push_to_talk_hotkey`; Enter remains a console fallback. Wake-word mode and `mic-test` do not register a global hotkey.
-- TinyASR `finished_recording`, 2 threads, beam 4, in one worker (`--serve`) that keeps its model loaded and rests while a game or full-screen app is in front; eSpeak NG one-shot synthesis.
+- TinyASR `finished_recording`, 2 threads, beam 4, in one worker (`--serve`) that keeps its model loaded and rests while a game or full-screen app is in front; Pocket TTS when set up, else eSpeak NG one-shot synthesis.
 - Note vault: `%USERPROFILE%\Documents\LyfeOS Notes`, or the explicit `--vault-root DIR`; lookup is lazy and read-only.
 - ASR/TTS process timeout: 30 seconds. One fresh-process retry after an ASR/TTS crash or disconnect; no retry after timeout or cancellation.
 - Resource Engine poll: 1 second. Windows presence poll: 200 ms.
@@ -18,6 +18,48 @@ The host is off unless `run --enabled` is explicitly supplied. `mic-test` is als
 - `jarvis.pill.enabled=true`, `show_over_fullscreen=false`, and `reduced_motion=false` unless the per-user Settings file says otherwise.
 - Games in the usual folders (`apps/resource-engine/src/games.rs`) are known. `--game-allowlist` adds games from other places, and is empty by default. When [Session](../session/DESIGN.md) runs, its gaming state and the Game mode switch count too. Windows full-screen/presence suppression still applies.
 - `q` then Enter, or stdin EOF, cancels Voice and Core, joins the Voice thread, hides the overlay, and exits. Active one-shot workers receive the existing process-tree cancellation. Apps already launched by the owner-confirmed commands are not closed by host shutdown.
+
+## Quick answers, LFM 3 and Peter's voice
+
+What you say goes to the first of these that knows it:
+
+1. **JARVIS itself**, at once and without a model: the time and date (also "in Tokyo"), sums, percentages, unit conversions, coin and dice, greetings, and "pause", "play", "next song", "previous song" through Windows' own media controls. English and French, in `src/quick_answers.rs` and `src/media_control.rs`. Timers are not in it yet.
+2. **Echo's command library**, see [voice control](../desktop-agent/VOICE-CONTROL.md). Without hands-on control, JARVIS tells you to say "Echo" first.
+3. **LFM 3**, for the rest. The first sentence is spoken while the model still writes the next one.
+
+**LFM 3 stays loaded and rests by itself.** It loads and warms up when the host starts. It is unloaded whenever Resource Engine reports anything but Normal (a game, a heavy app, low memory, away), and loads again when the PC is free. While it rests, 1 and 2 still work, and JARVIS says that it is resting for the rest. The check runs in `src/model_keeper.rs`.
+
+A desktop task that LFM 3 chose itself always asks first, also with hands-on control.
+
+**Set up LFM 3.** You need a `llama-server.exe` (Vulkan build for the Radeon), the LFM 3 GGUF file, and a text file with a key you make up. Add to the live command below:
+
+```powershell
+  --llama-server $LlamaServer --llama-model $Lfm3 --llama-key $LlamaKeyFile --llama-gpu Vulkan0
+```
+
+`llama-server.exe --list-devices` prints the name for `--llama-gpu`; the 9600X has a small graphics chip too, so pick the RX 9060 XT. Without `--llama-gpu` the model runs on the processor. If the graphics card fails, or its memory cannot be measured, it falls back to the processor. The context is 8192 tokens, because the host's own instructions took about 4,500 with our small test model.
+
+**Set up Peter's voice.** Build Pocket TTS 4.0.1 from [its repository](https://github.com/kyutai-labs/pocket-tts) (folder `rust`, needs CMake and a C++ compiler). Then download its models once, about 1 GB:
+
+```powershell
+$env:HF_HOME = 'D:\LyfeOS\voice'
+pocket-tts.exe generate --language english --voice peter_yearsley --text "Hello."
+pocket-tts.exe generate --language french --voice peter_yearsley --text "Bonjour."
+```
+
+Add `--pocket-tts PATH\pocket-tts.exe --pocket-home D:\LyfeOS\voice` to the live command. The host then keeps it running with its internet downloads off, one language in memory at a time. eSpeak speaks when Pocket TTS is missing, and while the PC needs its memory. Its local port has no key: another program on this PC could ask it to make speech, and nothing else.
+
+Measured on a 4-core Linux machine, from request to the full sound: "On it." 0.3 s, a French sentence 0.5 s, 1.3 to 1.4 s when the language has to load first. Memory: about 0.5 to 0.7 GB.
+
+| Component | Version | Licence | Obligation |
+|---|---|---|---|
+| [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) program | 4.0.1 | MIT | Keep the notice |
+| [Pocket TTS models](https://huggingface.co/kyutai/pocket-tts-without-voice-cloning) | downloaded 2026-12-23 | CC BY 4.0 | Credit Kyutai |
+| [Peter Yearsley's voice](https://huggingface.co/kyutai/tts-voices) (`voice-zero/peter_yearsley.wav`, from LibriVox) | downloaded 2026-12-23 | CC0 | None |
+
+None of it is in Git or linked into the host. Chosen because it runs on the processor without Python, speaks English and French, and Marie picked this voice.
+
+**Not checked:** Windows, the Radeon, a real microphone, and any of this with the real LFM 3 file. With a real `llama-server` and a tiny random model, the instructions and the answer format were accepted, but such a model cannot give a real answer.
 
 ## Voice commands for apps
 
@@ -75,7 +117,7 @@ cargo test --locked -- --test-threads=1
 cargo run --locked --bin jarvis-host
 ```
 
-Expected on Windows: **45 passed**: 3 unit, 7 app-command, 5 CLI, 8 Desktop Agent voice, 1 risky-line, 8 hands-on, 6 host, 4 hotkey and 3 note-command tests. The Linux run has **47 passed**: the same plus 1 Unix-only worker test and 1 Linux-only no-registration test. The no-argument command prints `jarvis-host is off by default; no audio or workers were started.` and exits without opening audio, registering a hotkey, or starting workers.
+Expected on Windows: **54 passed**, 1 ignored: 9 unit, 7 app-command, 5 CLI, 8 Desktop Agent voice, 1 risky-line, 8 hands-on, 6 host, 4 hotkey, 3 model and 3 note-command tests. The Linux run has **56 passed**: the same plus 1 Unix-only worker test and 1 Linux-only no-registration test. The no-argument command prints `jarvis-host is off by default; no audio or workers were started.` and exits without opening audio, registering a hotkey, or starting workers.
 
 On Windows, also run:
 
@@ -83,7 +125,7 @@ On Windows, also run:
 cargo test --locked --features native-audio -- --test-threads=1
 ```
 
-Expected: the same **45 passed** on Windows. These tests still use fake audio, fake launchers, fake TTS, fake hotkeys, and fake Desktop Agent/capture/UIA/input backends; this command does not test a physical microphone, real app launch, real eSpeak synthesis, global registration, a real model, or a real desktop. Windows crash recovery is not verified by the Unix-only process fixtures.
+Expected: the same **54 passed** on Windows. These tests still use fake audio, fake launchers, fake TTS, fake hotkeys, and fake Desktop Agent/capture/UIA/input backends; this command does not test a physical microphone, real app launch, real eSpeak synthesis, global registration, a real model, or a real desktop. Windows crash recovery is not verified by the Unix-only process fixtures.
 
 Optional shared-settings check from `apps\settings`: `cargo test --locked -- --test-threads=1` should report **37 passed** (2 unit + 10 provider + 4 Screenshot + 21 store/persistence).
 
@@ -241,7 +283,17 @@ Use only a non-anti-cheat application you explicitly allowlist in `$games`; this
 
 Do not run this check in a game with anti-cheat unless you explicitly accept that unverified risk.
 
-### 9. Clean up and paste back
+### 9. LFM 3, Peter's voice and quick answers
+
+Start the live command with the extra options from [the setup above](#quick-answers-lfm-3-and-peters-voice).
+
+1. Say "what time is it", then "what is 15 percent of 80". Expected: Peter answers at once.
+2. Play a song and say "pause", then "play". Expected: the player obeys.
+3. Ask "tell me about the moon". Expected: he starts before the whole answer is ready. Talk over him: he stops.
+4. In Task Manager, check that `llama-server.exe` uses the RX 9060 XT's memory.
+5. Start a full-screen game without anti-cheat. Expected: `llama-server.exe` and `pocket-tts.exe` go away, and come back after the game.
+
+### 10. Clean up and paste back
 
 Stop the host with `q` then Enter. Close any Notepad/Snipping Tool/Sketch/Media/Launcher windows you opened; host shutdown does not close launched apps. Then run:
 

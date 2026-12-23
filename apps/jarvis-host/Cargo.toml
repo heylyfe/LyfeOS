@@ -12,6 +12,9 @@ default = []
 native-audio = ["lyfe-voice/native-audio"]
 
 [dependencies]
+chrono = { version = "=0.4.46", default-features = false, features = ["std"] }
+chrono-tz = { version = "=0.10.4", default-features = false, features = ["std"] }
+daily-core = { path = "../daily-core" }
 desktop-agent = { path = "../desktop-agent" }
 jarvis-core = { path = "../jarvis" }
 jarvis-pill = { path = "../jarvis-pill" }
@@ -24,6 +27,7 @@ settings = { path = "../settings" }
 [target.'cfg(windows)'.dependencies]
 resource-engine-bench = { path = "../resource-engine-bench" }
 session = { path = "../session" }
+windows = { version = "=0.101.0", features = ["Media_Control"] }
 
 [dev-dependencies]
 freefall-client-core = { git = "https://github.com/deegolol/echo", rev = "e0195b65d5f128a620db471ea1a7adeadbde3153" }

@@ -64,6 +64,11 @@ impl CancellationToken {
             || self.external.as_ref().is_some_and(|check| check())
     }
 
+    /// True for the same token, not only for the same state.
+    pub(crate) fn same_as(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.cancelled, &other.cancelled)
+    }
+
     pub fn check(&self) -> VoiceResult<()> {
         if self.is_cancelled() {
             Err(VoiceError::Cancelled)

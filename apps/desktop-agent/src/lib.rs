@@ -10,6 +10,7 @@ pub mod control;
 pub mod engine;
 pub mod indicator;
 pub mod instant;
+mod phrases;
 pub mod planner;
 pub mod prompt;
 mod risk;

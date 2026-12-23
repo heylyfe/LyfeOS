@@ -293,7 +293,7 @@ impl JarvisCore {
     }
 
     pub fn handle_text(&mut self, text: &str, cancel: &CancelToken) -> Result<TurnResult> {
-        self.handle_internal(text, None, cancel)
+        self.handle_internal(text, None, cancel, None)
     }
 
     pub(crate) fn handle_internal(
@@ -301,6 +301,7 @@ impl JarvisCore {
         text: &str,
         language_hint: Option<Language>,
         cancel: &CancelToken,
+        on_words: Option<&mut dyn FnMut(&str)>,
     ) -> Result<TurnResult> {
         let command = text
             .trim()
@@ -364,7 +365,7 @@ impl JarvisCore {
         let history = self.context.recent(12 * 1024);
         self.context
             .push_user(processed.text.clone(), processed.language);
-        let result = self.process_turn(&request_id, &processed, history, cancel);
+        let result = self.process_turn(&request_id, &processed, history, cancel, on_words);
         match result {
             Ok(mut turn) => {
                 turn.elapsed = started.elapsed();
@@ -401,6 +402,23 @@ impl JarvisCore {
                 Err(error)
             }
         }
+    }
+
+    /// Adds the primary model to a Core that was built without one.
+    pub fn set_primary_model(
+        &mut self,
+        spec: ModelSpec,
+        provider: Box<dyn ModelProvider>,
+    ) -> Result<()> {
+        if spec.role != ModelRole::Core || self.core_model.is_some() {
+            return Err(CoreError::InvalidInput(
+                "Core takes one primary model".to_string(),
+            ));
+        }
+        let id = spec.id.clone();
+        self.models.register(spec, provider)?;
+        self.core_model = Some(id);
+        Ok(())
     }
 
     pub fn full_access_enabled(&self) -> bool {
@@ -747,6 +765,7 @@ impl JarvisCore {
         processed: &ProcessedInput,
         history: Vec<ContextMessage>,
         cancel: &CancelToken,
+        on_words: Option<&mut dyn FnMut(&str)>,
     ) -> Result<TurnResult> {
         match self.router.route(processed) {
             RouteDecision::Respond(response) => Ok(self.draft(
@@ -782,7 +801,9 @@ impl JarvisCore {
                 TurnStatus::Completed,
                 self.action_log(),
             )),
-            RouteDecision::Model => self.model_turn(request_id, processed, history, cancel),
+            RouteDecision::Model => {
+                self.model_turn(request_id, processed, history, cancel, on_words)
+            }
         }
     }
 
@@ -792,6 +813,7 @@ impl JarvisCore {
         processed: &ProcessedInput,
         history: Vec<ContextMessage>,
         cancel: &CancelToken,
+        on_words: Option<&mut dyn FnMut(&str)>,
     ) -> Result<TurnResult> {
         let Some(model_id) = self.core_model.clone() else {
             return Ok(self.draft(
@@ -802,17 +824,9 @@ impl JarvisCore {
                 "No safe deterministic route matched and no model provider is configured; no action was taken.".to_string(),
             ));
         };
-        let allow_escalation = self.specialist_model.is_some();
-        let request = ModelRequest {
-            system_prompt: model_system_prompt(self.memory.as_ref(), allow_escalation),
-            input: processed.text.clone(),
-            language: processed.language,
-            context: history,
-            tools: self.tools.definitions(),
-            max_output_bytes: self.max_model_output_bytes,
-            allow_escalation,
-        };
-        let intent = self.complete_and_parse(request_id, &model_id, &request, cancel)?;
+        let request = self.model_request(processed.text.clone(), processed.language, history);
+        let allow_escalation = request.allow_escalation;
+        let intent = self.complete_and_parse(request_id, &model_id, &request, cancel, on_words)?;
         match intent {
             ModelIntent::Escalate(escalation) if allow_escalation => self.escalated_turn(
                 request_id,
@@ -831,20 +845,74 @@ impl JarvisCore {
         }
     }
 
+    fn model_request(
+        &self,
+        input: String,
+        language: Language,
+        context: Vec<ContextMessage>,
+    ) -> ModelRequest {
+        let allow_escalation = self.specialist_model.is_some();
+        ModelRequest {
+            system_prompt: model_system_prompt(self.memory.as_ref(), allow_escalation),
+            input,
+            language,
+            context,
+            tools: self.tools.definitions(),
+            max_output_bytes: self.max_model_output_bytes,
+            allow_escalation,
+        }
+    }
+
+    /// Loads the primary model and lets it read its instructions once, so the
+    /// first real question does not wait for either. Does nothing when loaded.
+    pub fn warm_up_model(&mut self, language: Language, cancel: &CancelToken) -> Result<bool> {
+        let Some(model_id) = self.core_model.clone() else {
+            return Ok(false);
+        };
+        if self.models.loaded_models().contains(&model_id) {
+            return Ok(false);
+        }
+        let request = self.model_request("Good morning".to_string(), language, Vec::new());
+        self.models.complete(
+            &model_id,
+            &request,
+            self.resources.state(),
+            self.resources.budget(),
+            Instant::now(),
+            cancel,
+        )?;
+        Ok(true)
+    }
+
+    /// For a host that already watches the PC with the Resource Engine: unloads
+    /// the models and refuses to load them until it is called with false.
+    pub fn rest_models(&mut self, rest: bool, cancel: &CancelToken) -> Result<ResourceUpdate> {
+        if rest {
+            return self.apply_standby(cancel);
+        }
+        self.resources.wake(Instant::now());
+        Ok(ResourceUpdate {
+            state: self.resources.state(),
+            unloaded_models: Vec::new(),
+        })
+    }
+
     fn complete_and_parse(
         &mut self,
         request_id: &str,
         model_id: &str,
         request: &ModelRequest,
         cancel: &CancelToken,
+        on_words: Option<&mut dyn FnMut(&str)>,
     ) -> Result<ModelIntent> {
-        let raw = match self.models.complete(
+        let raw = match self.models.complete_streaming(
             model_id,
             request,
             self.resources.state(),
             self.resources.budget(),
             Instant::now(),
             cancel,
+            on_words,
         ) {
             Ok(raw) => raw,
             Err(error) => {
@@ -970,7 +1038,7 @@ impl JarvisCore {
             allow_escalation: false,
         };
         let specialist_result =
-            self.complete_and_parse(request_id, &specialist_id, &specialist_request, cancel);
+            self.complete_and_parse(request_id, &specialist_id, &specialist_request, cancel, None);
         let cleanup_result = self.cleanup_specialist(request_id, &specialist_id, cancel);
         match (specialist_result, cleanup_result) {
             (Ok(intent), Ok(_)) => {
@@ -1071,6 +1139,7 @@ impl JarvisCore {
             &primary_id,
             &fallback_request,
             cancel,
+            None,
         ) {
             Ok(intent) => intent,
             Err(primary_error)

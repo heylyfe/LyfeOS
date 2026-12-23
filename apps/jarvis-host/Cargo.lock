@@ -766,6 +766,9 @@ dependencies = [
 name = "jarvis-host"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "chrono-tz",
+ "daily-core",
  "desktop-agent",
  "freefall-client-core",
  "jarvis-core",
@@ -778,6 +781,7 @@ dependencies = [
  "session",
  "settings",
  "tempfile",
+ "windows 0.101.0",
 ]
 
 [[package]]

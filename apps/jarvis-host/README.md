@@ -14,7 +14,7 @@ jarvis-host run --enabled ...       # explicit live Voice startup
 
 Live mode requires Windows, `--features native-audio`, and explicit TinyASR/eSpeak worker and model paths. `--vault-root DIR` selects a Notepad vault; the default is `%USERPROFILE%\Documents\LyfeOS Notes`. TinyASR and eSpeak NG remain separate one-shot OS processes; no GPL provider is linked into the host. A crashed ASR/TTS process is retried once in a fresh process. Timeouts and cancellation are not retried.
 
-Push-to-talk is the default. Supplying `--wake-ref WAV` enables the template wake-word detector instead. The host uses the deterministic default JARVIS Core; no LLM is configured by this crate.
+Push-to-talk is the default. Supplying `--wake-ref WAV` enables the template wake-word detector instead. Time, sums and music control are answered without a model. LFM 3 (`--llama-...`) and Peter's voice (`--pocket-...`) are optional, see [the host guide](../../docs/jarvis/HOST.md#quick-answers-lfm-3-and-peters-voice).
 
 ## Voice commands for apps
 

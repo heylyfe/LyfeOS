@@ -527,9 +527,17 @@ fn handle_core_event_with(
     segment_id: Option<u64>,
     cancel: &CancellationToken,
 ) -> VoiceResult<()> {
-    match core.handle_event(&event, cancel)? {
+    let mut answer = speech.answer();
+    let mut say = |request| speech.say_part(request, &mut answer, false);
+    let directive = core.handle_event_early(&event, cancel, &mut say)?;
+    match directive {
         CoreDirective::None => Ok(()),
-        CoreDirective::Speak(request) => speech.speak(request).map_err(|error| {
+        CoreDirective::Speak(request) => if answer.started() {
+            speech.say_part(request, &mut answer, true).map(|_| ())
+        } else {
+            speech.speak(request)
+        }
+        .map_err(|error| {
             metrics.error();
             error
         }),

@@ -2,9 +2,16 @@ use crate::apps::VoiceAppTable;
 use crate::desktop_agent::{
     DesktopAgentPort, DesktopAgentTool, DesktopContext, DesktopState, DesktopTask,
 };
+use crate::early_speech::EarlySpeech;
+use crate::media_control;
+use crate::model_keeper::ModelKeeper;
 use crate::notes::{parse_note_command, NoteVault};
+use crate::quick_answers;
+use chrono::DateTime;
+use daily_core::time::{system_now, system_zone};
 use jarvis_core::adapters::LauncherPort;
 use jarvis_core::macros::LocalMacros;
+use jarvis_core::model::{ModelProvider, ModelSpec};
 use jarvis_core::setups::LocalSetups;
 use jarvis_core::tools::ToolAdapters;
 use jarvis_core::voice::TranscriptionResult;
@@ -16,18 +23,28 @@ use lyfe_voice::core::{CoreAdapter, CoreDirective};
 use lyfe_voice::error::{VoiceError, VoiceResult};
 use lyfe_voice::CancellationToken;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+/// The keeper spaces its own tries, and a game may end right after it began.
+const MODEL_RELOAD_COOLDOWN: Duration = Duration::ZERO;
 
 type ScreenWatcher = Box<dyn Fn(bool) + Send + Sync>;
 
 pub struct HostCoreAdapter {
-    core: Mutex<JarvisCore>,
+    core: Arc<Mutex<JarvisCore>>,
+    keeper: Option<ModelKeeper>,
+    /// Stops the answer that is being worked out.
+    turn: Mutex<CancelToken>,
+    answering: AtomicBool,
     apps: VoiceAppTable,
     notes: NoteVault,
     desktop: Option<DesktopContext>,
     /// False while a game, a full-screen app or the lock screen is in front.
     screen_free: AtomicBool,
     screen_watcher: Option<ScreenWatcher>,
+    rest_watcher: Option<ScreenWatcher>,
+    at_rest: AtomicBool,
     cancel: CancelToken,
     next_request_id: AtomicU64,
 }
@@ -35,6 +52,7 @@ pub struct HostCoreAdapter {
 impl HostCoreAdapter {
     pub fn new() -> VoiceResult<Self> {
         let core = JarvisCore::builder()
+            .with_model_reload_cooldown(MODEL_RELOAD_COOLDOWN)
             .build()
             .map_err(|error| VoiceError::Core(error.to_string()))?;
         Ok(Self::with_core(core))
@@ -76,6 +94,7 @@ impl HostCoreAdapter {
         let core = JarvisCore::builder()
             .with_policy(policy)
             .with_adapters(adapters)
+            .with_model_reload_cooldown(MODEL_RELOAD_COOLDOWN)
             .build()
             .map_err(|error| VoiceError::Core(error.to_string()))?;
         Ok(Self::with_core_and_apps(core, apps, notes))
@@ -116,12 +135,17 @@ impl HostCoreAdapter {
 
     fn with_core_and_apps(core: JarvisCore, apps: VoiceAppTable, notes: NoteVault) -> Self {
         Self {
-            core: Mutex::new(core),
+            core: Arc::new(Mutex::new(core)),
+            keeper: None,
+            turn: Mutex::new(CancelToken::new()),
+            answering: AtomicBool::new(false),
             apps,
             notes,
             desktop: None,
             screen_free: AtomicBool::new(false),
             screen_watcher: None,
+            rest_watcher: None,
+            at_rest: AtomicBool::new(true),
             cancel: CancelToken::new(),
             next_request_id: AtomicU64::new(1),
         }
@@ -135,6 +159,65 @@ impl HostCoreAdapter {
     /// push-to-talk, where holding the key proves a person is speaking.
     pub fn attach_hands_on_agent(&mut self, port: Arc<dyn DesktopAgentPort>) -> VoiceResult<()> {
         self.attach(port, true)
+    }
+
+    /// Answers questions with this model, and keeps it loaded from the first
+    /// `rest_model(false)` on.
+    pub fn attach_model(
+        &mut self,
+        spec: ModelSpec,
+        provider: Box<dyn ModelProvider>,
+        language: Language,
+    ) -> VoiceResult<()> {
+        self.lock_core()?
+            .set_primary_model(spec, provider)
+            .map_err(map_core_error)?;
+        self.keeper = Some(
+            ModelKeeper::start(Arc::clone(&self.core), to_core_language(language))
+                .map_err(VoiceError::Core)?,
+        );
+        Ok(())
+    }
+
+    /// Tell the adapter if the PC needs its memory for something else, such as
+    /// a game. The model then leaves memory; short commands keep working.
+    pub fn rest_model(&self, rest: bool) {
+        let was_resting = self.at_rest.swap(rest, Ordering::AcqRel);
+        if let Some(watcher) = self.rest_watcher.as_ref().filter(|_| rest || was_resting) {
+            watcher(rest);
+        }
+        if self.keeper.as_ref().is_some_and(|keeper| keeper.rest(rest)) && rest {
+            self.interrupt_answer();
+        }
+    }
+
+    /// Drops the answer that is being worked out, if there is one.
+    pub fn interrupt_answer(&self) {
+        if let Ok(turn) = self.turn.lock() {
+            turn.cancel();
+        }
+    }
+
+    /// True while an answer is being worked out, also when its first
+    /// sentences can already be heard.
+    pub fn answering(&self) -> bool {
+        self.answering.load(Ordering::Acquire)
+    }
+
+    fn resting(&self) -> bool {
+        self.keeper.as_ref().is_some_and(ModelKeeper::resting)
+    }
+
+    fn lock_core(&self) -> VoiceResult<MutexGuard<'_, JarvisCore>> {
+        self.core
+            .lock()
+            .map_err(|_| VoiceError::Core("JARVIS Core lock is poisoned".to_string()))
+    }
+
+    /// Called with false when JARVIS may use memory again, and with true again
+    /// and again while the PC needs it.
+    pub fn on_rest(&mut self, watcher: impl Fn(bool) + Send + Sync + 'static) {
+        self.rest_watcher = Some(Box::new(watcher));
     }
 
     /// Called with true when the screen becomes free, and with false again and
@@ -180,22 +263,58 @@ impl HostCoreAdapter {
         text.to_string()
     }
 
+    /// What JARVIS can say or do itself, without the language model.
+    fn quick_answer(&self, text: &str, heard: CoreLanguage) -> Option<(String, Language)> {
+        if let Some(answer) = media_control::answer(text) {
+            return Some(answer);
+        }
+        let now = system_now();
+        let here = system_zone().unwrap_or(chrono_tz::UTC);
+        if let Some(now) = DateTime::from_timestamp_millis(now.unix_ms as i64) {
+            let answer = quick_answers::answer(
+                text,
+                now.with_timezone(&here),
+                now.timestamp_subsec_millis().into(),
+            );
+            if answer.is_some() {
+                return answer;
+            }
+        }
+        // Echo does these, but only takes them without its name hands-on.
+        (self.desktop.is_some()
+            && !self.hands_on()
+            && self.apps.resolve(text).is_none()
+            && desktop_agent::instant::is_command(text)
+            && !text.trim_start().to_lowercase().starts_with("open "))
+        .then(|| {
+            let (hint, language) = match heard {
+                CoreLanguage::French => (
+                    "Dites Echo d'abord, ou activez « Echo: do what I say » dans les réglages.",
+                    Language::French,
+                ),
+                _ => (
+                    "Say Echo first, or turn on Echo: do what I say, in Settings.",
+                    Language::English,
+                ),
+            };
+            (hint.to_string(), language)
+        })
+    }
+
     fn attach(&mut self, port: Arc<dyn DesktopAgentPort>, hands_on: bool) -> VoiceResult<()> {
         let context = DesktopContext {
             port,
             state: Arc::new(Mutex::new(DesktopState::default())),
             hands_on,
         };
-        let mut core = self
-            .core
-            .lock()
-            .map_err(|_| VoiceError::Core("JARVIS Core lock is poisoned".to_string()))?;
+        let mut core = self.lock_core()?;
         let tools = core.tools_mut();
         tools.policy_mut().set_launch_enabled(true);
         tools.policy_mut().allow_tool("desktop_agent");
         tools
             .register(Box::new(DesktopAgentTool::new(context.clone())))
             .map_err(map_core_error)?;
+        drop(core);
         self.desktop = Some(context);
         Ok(())
     }
@@ -205,13 +324,14 @@ impl HostCoreAdapter {
             eprintln!("jarvis-host: could not stop Desktop Agent during shutdown: {error}");
         }
         self.cancel.cancel();
+        self.interrupt_answer();
+        if let Some(keeper) = &self.keeper {
+            keeper.stop();
+        }
     }
 
     pub fn pending_confirmation_id(&self) -> VoiceResult<Option<String>> {
-        let core = self
-            .core
-            .lock()
-            .map_err(|_| VoiceError::Core("JARVIS Core lock is poisoned".to_string()))?;
+        let core = self.lock_core()?;
         Ok(core
             .status()
             .pending_confirmation
@@ -283,6 +403,28 @@ impl HostCoreAdapter {
 }
 
 impl HostCoreAdapter {
+    fn ask_core(
+        &self,
+        core: &mut JarvisCore,
+        said: &TranscriptionResult,
+        on_words: &mut dyn FnMut(&str),
+    ) -> jarvis_core::Result<TurnResult> {
+        let turn = CancelToken::new();
+        if let Ok(mut current) = self.turn.lock() {
+            *current = turn.clone();
+        }
+        // Set after the token: whoever cancels too early is seen here.
+        self.cancel.check()?;
+        // The keeper does this too, but may not have had its turn yet.
+        if let Some(keeper) = &self.keeper {
+            core.rest_models(keeper.resting(), &CancelToken::new())?;
+        }
+        self.answering.store(true, Ordering::Release);
+        let result = core.handle_transcription_streaming(said, &turn, Some(on_words));
+        self.answering.store(false, Ordering::Release);
+        result
+    }
+
     /// The person turned hands-on voice control on in Settings and holds the
     /// talk key, so the task itself needs no second yes. Echo's own gate still
     /// asks before every risky step.
@@ -297,6 +439,21 @@ impl HostCoreAdapter {
             Err(error) => Ok(error.to_string()),
         }
     }
+}
+
+fn resting_reply(language: CoreLanguage) -> &'static str {
+    match language {
+        CoreLanguage::French => {
+            "Je me repose pour laisser la mémoire au PC. Les commandes courtes marchent toujours."
+        }
+        _ => "I'm resting so your PC has its memory. Short commands still work.",
+    }
+}
+
+/// True when the person asked Echo for exactly this. A task that the language
+/// model came up with must ask first.
+fn is_echo_task(said: &str, task: &str) -> bool {
+    after_echo(said).is_some_and(|request| request.trim() == task)
 }
 
 /// The Echo task this turn just asked about, with its confirmation id.
@@ -316,6 +473,15 @@ impl CoreAdapter for HostCoreAdapter {
         &self,
         event: &VoiceInputEvent,
         cancel: &CancellationToken,
+    ) -> VoiceResult<CoreDirective> {
+        self.handle_event_early(event, cancel, &mut |_| Ok(false))
+    }
+
+    fn handle_event_early(
+        &self,
+        event: &VoiceInputEvent,
+        cancel: &CancellationToken,
+        say: &mut dyn FnMut(TtsRequest) -> VoiceResult<bool>,
     ) -> VoiceResult<CoreDirective> {
         cancel.check()?;
         self.cancel.check().map_err(map_core_error)?;
@@ -361,9 +527,7 @@ impl CoreAdapter for HostCoreAdapter {
             // A later "confirm" must not run what was just cancelled.
             let denied = match self.pending_confirmation_id()? {
                 Some(id) => Some(
-                    self.core
-                        .lock()
-                        .map_err(|_| VoiceError::Core("JARVIS Core lock is poisoned".to_string()))?
+                    self.lock_core()?
                         .deny(&id)
                         .map_err(map_core_error)?
                         .response,
@@ -392,6 +556,18 @@ impl CoreAdapter for HostCoreAdapter {
             ));
         }
         let confirmation = confirmation_command(&transcription.text);
+        if confirmation.is_none() {
+            if let Some((answer, language)) = self.quick_answer(&transcription.text, language) {
+                let language = to_core_language(language);
+                return Ok(speech_response_directive(
+                    answer,
+                    language,
+                    language,
+                    transcription.segment_id,
+                    &self.next_request_id,
+                ));
+            }
+        }
         let text = if confirmation.is_none() {
             self.apps
                 .resolve(&transcription.text)
@@ -410,11 +586,9 @@ impl CoreAdapter for HostCoreAdapter {
             start_ms: transcription.start_ms,
             end_ms: transcription.end_ms,
         };
-        let turn = {
-            let mut core = self
-                .core
-                .lock()
-                .map_err(|_| VoiceError::Core("JARVIS Core lock is poisoned".to_string()))?;
+        let mut early = EarlySpeech::default();
+        let mut turn = {
+            let mut core = self.lock_core()?;
             match confirmation {
                 Some((action, requested_id)) => {
                     let result = match (action, requested_id) {
@@ -435,7 +609,35 @@ impl CoreAdapter for HostCoreAdapter {
                     };
                     result.map_err(map_core_error)?
                 }
-                None => match core.handle_transcription(&result, &self.cancel) {
+                None => match self.ask_core(&mut core, &result, &mut |words| {
+                    early.push(words, |part| {
+                        let part = speech_request(
+                            part.to_string(),
+                            language,
+                            fallback_language,
+                            transcription.segment_id,
+                            &self.next_request_id,
+                        );
+                        say(part).unwrap_or(false)
+                    });
+                }) {
+                    // The talk key was pressed again, or a game started.
+                    Err(CoreError::Cancelled) if !self.cancel.is_cancelled() && !self.resting() => {
+                        return Ok(CoreDirective::None);
+                    }
+                    Err(
+                        CoreError::Cancelled
+                        | CoreError::ModelUnavailable(_)
+                        | CoreError::ResourceExceeded(_),
+                    ) if self.resting() && !self.cancel.is_cancelled() => {
+                        return Ok(speech_response_directive(
+                            resting_reply(fallback_language).to_string(),
+                            language,
+                            fallback_language,
+                            transcription.segment_id,
+                            &self.next_request_id,
+                        ));
+                    }
                     // Such as a macro name that was misheard: say it, keep listening.
                     Err(CoreError::ToolFailed(reason) | CoreError::ToolUnavailable(reason)) => {
                         return Ok(speech_response_directive(
@@ -448,7 +650,9 @@ impl CoreAdapter for HostCoreAdapter {
                     }
                     turn => {
                         let turn = turn.map_err(map_core_error)?;
-                        match hands_on_task(&turn).filter(|_| self.hands_on()) {
+                        match hands_on_task(&turn)
+                            .filter(|(_, task)| self.hands_on() && is_echo_task(&result.text, task))
+                        {
                             Some((id, task)) => {
                                 let response = self.start_hands_on(&mut core, &id, &task)?;
                                 return Ok(speech_response_directive(
@@ -466,6 +670,7 @@ impl CoreAdapter for HostCoreAdapter {
             }
         };
         cancel.check()?;
+        turn.response = early.rest(&turn.response).to_string();
         Ok(speech_directive(
             turn,
             fallback_language,
@@ -553,15 +758,31 @@ fn speech_response_directive(
     if response.is_empty() {
         return CoreDirective::None;
     }
+    CoreDirective::Speak(speech_request(
+        response,
+        language,
+        fallback_language,
+        segment_id,
+        next_request_id,
+    ))
+}
+
+fn speech_request(
+    text: String,
+    language: CoreLanguage,
+    fallback_language: CoreLanguage,
+    segment_id: u64,
+    next_request_id: &AtomicU64,
+) -> TtsRequest {
     let response_language = if language.is_supported() {
         to_voice_language(language)
     } else {
         to_voice_language(fallback_language)
     };
     let request_id = next_request_id.fetch_add(1, Ordering::Relaxed);
-    let mut request = TtsRequest::new(request_id, response, response_language);
+    let mut request = TtsRequest::new(request_id, text, response_language);
     request.segment_id = Some(segment_id);
-    CoreDirective::Speak(request)
+    request
 }
 
 fn to_core_language(language: Language) -> CoreLanguage {

@@ -181,6 +181,8 @@ pub(crate) struct LineGate {
     rules: Rules,
     /// What the person asked for, to tell their links from invented ones.
     task: String,
+    /// The address those words stand for, such as "google cats".
+    link: Option<String>,
     typed: String,
     focus: Focus,
     pointer: Option<(i64, i64)>,
@@ -192,6 +194,7 @@ impl Default for LineGate {
         Self {
             rules: Rules::new(Platform::Windows),
             task: String::new(),
+            link: None,
             typed: String::new(),
             focus: Focus::Unknown,
             pointer: None,
@@ -204,6 +207,7 @@ impl LineGate {
     pub(crate) fn for_task(task: &str) -> Self {
         Self {
             task: words(task),
+            link: crate::phrases::spoken_link(&crate::phrases::spoken(task)),
             ..Self::default()
         }
     }
@@ -249,6 +253,9 @@ impl LineGate {
             }
         }
         if command.verb == "open" {
+            if self.link.as_deref() == Some(input) {
+                return None;
+            }
             if risky(input) {
                 return Some(format!("opens {input:?}"));
             }

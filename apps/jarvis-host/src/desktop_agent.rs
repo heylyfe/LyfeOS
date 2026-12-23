@@ -179,7 +179,7 @@ impl Tool for DesktopAgentTool {
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "task": {"type": "string", "minLength": 1, "maxLength": 65536}
+                    "task": {"type": "string", "minLength": 1, "maxLength": 500}
                 },
                 "required": ["task"],
                 "additionalProperties": false
