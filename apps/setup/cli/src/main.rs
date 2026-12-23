@@ -33,7 +33,7 @@ LyfeOS Setup
   --plain        no animation on the welcome screen
 
 Your data and files you put in app folders are kept unless you use
---remove-folder. Nothing needs admin rights.";
+--remove-folder. Only turning off Windows tracking needs admin rights.";
 
 /// Set by Ctrl+C: an install in progress is rolled back cleanly.
 static CANCEL: AtomicBool = AtomicBool::new(false);
@@ -163,9 +163,20 @@ impl Ui<'_> {
         {
             None => false,
             Some(a) if a.is_empty() => default_yes,
-            Some(a) => a.starts_with('y'),
+            // "o" is the French oui.
+            Some(a) => a.starts_with(['y', 'o']),
         }
     }
+}
+
+/// Whether Settings, just installed, did what `option` says. `None` when it is
+/// not in the plan or did not start.
+fn ask_settings(plan: &Plan, option: &str) -> Option<bool> {
+    let unit = plan.units.iter().find(|u| u.name == "settings")?;
+    // Not through its launcher, which ends before Settings does.
+    let exe = setup_launcher::resolve(unit.entry.as_ref()?.parent()?).ok()?;
+    let mut settings = std::process::Command::new(exe);
+    Some(settings.arg(option).status().ok()?.success())
 }
 
 /// Draws the progress bar. `false` cancels.
@@ -471,6 +482,7 @@ impl<H: Host, R: Releases> App<'_, H, R> {
                         self.ui.say(format!("Could not save your companion: {e}"));
                     }
                     self.flower_at_next_sign_in(&plan);
+                    self.lighter_windows(&plan, &prefs.language);
                 }
                 self.offer_launch(&plan, args.launch);
                 Ok(true)
@@ -780,16 +792,61 @@ impl<H: Host, R: Releases> App<'_, H, R> {
     /// After the first install only: the welcome rose once more, on the whole
     /// screen, when the user signs in to Windows again.
     fn flower_at_next_sign_in(&mut self, plan: &Plan) {
-        let unit = plan.units.iter().find(|u| u.name == "settings");
-        let Some(exe) = unit.and_then(|u| u.entry.as_ref()) else {
-            return;
-        };
-        let asked = std::process::Command::new(exe)
-            .arg("--at-next-sign-in")
-            .status();
-        if asked.is_ok_and(|status| status.success()) {
+        if ask_settings(plan, "--at-next-sign-in") == Some(true) {
             self.ui
                 .say("The flower plays once more at your next sign-in. Any key skips it.");
+        }
+    }
+
+    /// After the first install only. Settings does the work and can undo it.
+    fn lighter_windows(&mut self, plan: &Plan, language: &str) {
+        if !plan.units.iter().any(|u| u.name == "settings") {
+            return;
+        }
+        let french = language == "fr";
+        let say = |en: &'static str, fr: &'static str| if french { fr } else { en };
+        for (option, about, question, done, failed) in [
+            (
+                "--no-tracking",
+                say(
+                    "Windows sends usage data to Microsoft and shows adverts. LyfeOS can stop both. Windows asks for permission once.",
+                    "Windows envoie des données d'utilisation à Microsoft et affiche des publicités. LyfeOS peut arrêter les deux. Windows demande une autorisation.",
+                ),
+                say(
+                    "Turn off Windows tracking and adverts?",
+                    "Désactiver le suivi et les publicités de Windows ?",
+                ),
+                say(
+                    "Off. To change it: Settings, Privacy.",
+                    "C'est désactivé. Pour changer : Settings, Privacy.",
+                ),
+                say(
+                    "Some of it is still on. Try again in Settings, Privacy.",
+                    "Une partie est encore active. Réessayez dans Settings, Privacy.",
+                ),
+            ),
+            (
+                "--no-extras",
+                say(
+                    "These can go: Copilot, Widgets, News, Microsoft 365 (not Word or Excel), Teams, Clipchamp, To Do, Solitaire, Feedback Hub, Power Automate and Dev Home. What you saved in them on this PC goes too. You can get them back from the Store.",
+                    "Peuvent partir : Copilot, Widgets, Actualités, Microsoft 365 (pas Word ni Excel), Teams, Clipchamp, To Do, Solitaire, Hub de commentaires, Power Automate et Dev Home. Ce que vous y avez enregistré sur ce PC part aussi. Le Store permet de les récupérer.",
+                ),
+                say("Remove them?", "Les supprimer ?"),
+                say(
+                    "Removed. To get one back: Settings, Apps.",
+                    "Supprimées. Pour en récupérer une : Settings, Apps.",
+                ),
+                say(
+                    "Some of them stayed. Try again in Settings, Apps.",
+                    "Certaines sont restées. Réessayez dans Settings, Apps.",
+                ),
+            ),
+        ] {
+            self.ui.say(about);
+            if self.ui.confirm(question, true) {
+                let worked = ask_settings(plan, option) == Some(true);
+                self.ui.say(if worked { done } else { failed });
+            }
         }
     }
 

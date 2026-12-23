@@ -12,6 +12,7 @@ name = "setup"
 path = "src/main.rs"
 
 [dependencies]
+setup-launcher = { path = "../launcher" }
 design-tokens = { path = "../../../crates/design-tokens" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

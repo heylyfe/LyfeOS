@@ -4,7 +4,7 @@
 
 ## Part A: the library
 
-Nothing here needs admin rights, and everything it writes is under your user profile and HKCU.
+Nothing here needs admin rights except Part H, and everything it writes is under your user profile and HKCU.
 
 1. In Git Bash at the repo root: `git fetch origin && git checkout claude/project-thread-e19p8x` (or `vibe/main` once this is merged)
 2. `cargo test --manifest-path apps/setup/Cargo.toml` . Expected: 33 passed (plus 1 unit test). Then `cargo test --manifest-path apps/setup/launcher/Cargo.toml` . Expected: 2 passed (the third test is Linux-only). Then `cargo test --manifest-path apps/setup/cli/Cargo.toml` (6 passed) and `cargo test --manifest-path apps/setup/pack/Cargo.toml` (1 passed).
@@ -88,5 +88,19 @@ Before the pack is built, the photos must be in `D:\LyfeOS\pictures`.
 6. Set **Turn dark** to **At set hours** with a start two minutes from now, close Settings and wait. Expect Windows to turn dark by itself. This needs Session to run.
 7. Press Tab through one page and use the arrow keys on a slider. Expect a ring on each control, and the page to follow.
 8. Turn on Narrator (Win+Ctrl+Enter) and go through one page. Expect each control to say its name and whether it is on.
+
+## Part H: tracking and extras (about 15 minutes)
+
+First make a restore point (Start, "Create a restore point"), and copy anything you want to keep out of Clipchamp and Sticky Notes. From here on, one step needs admin rights.
+
+1. Do a first install as in Part C. Say yes to "Turn off Windows tracking and adverts?". Expect one Windows permission prompt, then "Off."
+2. Say yes to "Remove them?". Expect "Removed." and Copilot, Widgets and the others gone from Start. Store, Xbox, Edge, Outlook and Weather must still be there.
+3. Open `services.msc`. Expect "Connected User Experiences and Telemetry" to be Disabled and not running.
+4. Type a word in Start that is no app. Expect no web results, maybe only after signing in again.
+5. Check that Windows Security shows no new warning and Windows Update still finds updates. Note whether Smart App Control was on before and is on now.
+6. Start a Game Pass game and one with anti-cheat. Expect both to work, and an Xbox achievement to still count.
+7. In Settings, **Privacy**, turn **Usage data** on, and look at step 3 again. Expect Automatic and running. Turn it off again. Press No in the permission prompt once: nothing may change.
+8. In Settings, **Apps**, press **Get it** at Solitaire. Expect its page in the Store. Install it, open Settings again and press **Remove**. Do the same with **Widgets**: write down if the Store has no page for it.
+9. After the next big Windows update, open **Privacy**. Write down what Windows turned back on.
 
 Report back: the step number and the first error line for anything that failed.

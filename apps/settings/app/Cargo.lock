@@ -322,6 +322,7 @@ dependencies = [
  "notifications-core",
  "settings",
  "tempfile",
+ "windows",
  "windows-sys 0.61.2",
 ]
 
