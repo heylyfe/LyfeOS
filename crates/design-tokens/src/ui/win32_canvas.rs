@@ -326,6 +326,61 @@ impl Canvas {
         }
     }
 
+    /// The same with round corners that show what is behind it.
+    pub fn round_picture(&mut self, area: RECT, picture: &[u32], size: (i32, i32), radius: i32) {
+        let all = self.all;
+        let wide = all.right;
+        let corners = [
+            (area.left, area.top),
+            (area.right - radius, area.top),
+            (area.left, area.bottom - radius),
+            (area.right - radius, area.bottom - radius),
+        ];
+        let places = move |(left, top): (i32, i32)| {
+            (top.max(0)..(top + radius).min(all.bottom))
+                .flat_map(move |y| (left.max(0)..(left + radius).min(wide)).map(move |x| (x, y)))
+        };
+        let pixels = self.pixels();
+        let behind: Vec<u32> = corners
+            .iter()
+            .flat_map(|corner| places(*corner))
+            .map(|(x, y)| pixels[(y * wide + x) as usize])
+            .collect();
+        self.picture(area, picture, size.0, size.1);
+        let pixels = self.pixels();
+        let round = radius as f32;
+        let spots = corners.iter().flat_map(|corner| places(*corner));
+        for ((x, y), behind) in spots.zip(behind) {
+            let (a, b) = (x as f32 + 0.5, y as f32 + 0.5);
+            let near = |at: f32, from: i32, to: i32| {
+                (from as f32 + round - at)
+                    .max(at - to as f32 + round)
+                    .max(0.0)
+            };
+            let far = near(a, area.left, area.right).hypot(near(b, area.top, area.bottom));
+            let cover = (far - round + 0.5).clamp(0.0, 1.0);
+            let pixel = &mut pixels[(y * wide + x) as usize];
+            *pixel = blend(*pixel, behind, (cover * 256.0) as u32);
+        }
+    }
+
+    /// A square of `side` pixels of `0xAARRGGBB`, colours multiplied by A, on
+    /// top of what is there.
+    pub fn see_through(&mut self, left: i32, top: i32, picture: &[u32], side: i32) {
+        assert_eq!(picture.len(), (side * side) as usize);
+        let all = self.all;
+        let pixels = self.pixels();
+        for y in top.max(0)..(top + side).min(all.bottom) {
+            for x in left.max(0)..(left + side).min(all.right) {
+                let new = picture[((y - top) * side + x - left) as usize];
+                let pixel = &mut pixels[(y * all.right + x) as usize];
+                // What is black here lets through what was there.
+                let rest = blend(*pixel, 0, (new >> 24) + (new >> 31));
+                *pixel = rest.wrapping_add(new & 0x00FF_FFFF);
+            }
+        }
+    }
+
     /// An app's or file's own icon, as large as `rect`.
     pub fn icon(&mut self, icon: ui::HICON, rect: RECT) {
         let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
@@ -577,6 +632,13 @@ impl Drop for Canvas {
             gdi::DeleteDC(self.hdc);
         }
     }
+}
+
+/// `b` when `part` is 256.
+pub fn blend(a: u32, b: u32, part: u32) -> u32 {
+    let rest = 256 - part;
+    let two = |mask: u32| (((a & mask) * rest + (b & mask) * part) >> 8) & mask;
+    two(0x00FF_00FF) | two(0x0000_FF00)
 }
 
 /// A colour from the palette by name.

@@ -245,5 +245,24 @@ pub fn import_args(file: &Path) -> Vec<String> {
     ]
 }
 
+/// Installs one app from WinGet's list, in WinGet's own window.
+pub fn install_args(id: &str) -> Vec<String> {
+    one_app("install", id)
+}
+
+pub fn uninstall_args(id: &str) -> Vec<String> {
+    one_app("uninstall", id)
+}
+
+fn one_app(what: &str, id: &str) -> Vec<String> {
+    let args = [what, "--id", id, "--exact", "--source", "winget", "--wait"];
+    args.map(str::to_string).into()
+}
+
 #[cfg(windows)]
-pub mod windows;
+pub mod my_pc;
+#[cfg(windows)]
+pub mod net;
+pub mod store;
+#[cfg(windows)]
+pub mod window;

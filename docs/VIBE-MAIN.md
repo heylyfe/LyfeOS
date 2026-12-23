@@ -11,6 +11,7 @@
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
+| #166 | Packages is an app store: WinGet's list, picked GitHub projects, search and downloads | this branch | Yes (after Marie's yes). Tried in Wine only, with stand-ins for WinGet and GitHub releases. |
 | #167 | Voice control: change a task midway, "undo that", learned routines, and a door for Claude Code and Codex | this branch | Yes (after Marie's yes). Tried on Linux only. No real Claude Code or Codex used through the door. |
 | #165 | Game Library: the games of every launcher on one wall, with their real covers | `055ddcb` | Yes (after Marie's yes). Tried in Wine only, with invented launchers and real covers. |
 | #163 | Voice control: pick Claude, Codex, any AI CLI, an API key or a local model | `b37ba49` | Yes (after Marie's yes). Tried on Linux, and the model menu in Wine. No real account used. |
@@ -302,6 +303,8 @@ Checked locally only, as described in [TEST-REPORT.md](TEST-REPORT.md): tests wi
 | 62 | PR #54 | `claude/project-thread-ln9gz0` | `b9e0b72` | `4465edc` | Workspaces round 2 (43 tests) |
 | 63 | PR #57 | `claude/project-thread-2ya4zf-hosts` | `0045ab6` | `73addc7` | Terminal WezTerm/Alacritty hosts and command palette (7 CTest suites) |
 | 64 | PR #58 | `claude/project-thread-i4q6vq-local-checks` | `6a20379` | `d150ab0` | `scripts/local-checks.sh`, `deny.toml`, `tests/cross-crate-smoke` (28th crate in CRATES), `docs/TEST-REPORT.md` |
+
+PR #166 (2026-12-23, no CI): Packages as an app store, after Marie said to add more from GitHub and merge it. No conflicts with #167. All tests passed in packages/app, game-library, backgrounds and design-tokens. Still to try on Windows: `docs/packages/OWNER-TEST.md`.
 
 PR #167 (2026-12-23, no CI): changing a voice task midway, "undo that", "watch me do ..." and Claude Code or Codex asking to use the PC, after Marie said to merge it. `vibe/main` had not moved since the branch, so there was nothing to combine. All tests passed in desktop-agent, jarvis-host, jarvis, settings, settings/app and automation/macros. Still to try on Windows: `docs/desktop-agent/VOICE-CONTROL.md`.
 

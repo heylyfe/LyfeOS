@@ -282,6 +282,18 @@ Our own code and drawings; nothing forked and no new package. Where each launche
 
 Covers belong to their makers. Game Library shows the files that the launchers already keep on this PC, and downloads the missing ones for this user from Steam, GOG, Epic, the Microsoft Store and Twitch's picture server. These answers need no key, but they are not all documented for others to use, and may stop or change; then the covers are drawn. None is in Git or in a pack. If LyfeOS is ever sold, check each shop's terms first. Launcher names are only used to say where a game comes from; no logo is copied. The full package list is in [apps/game-library/SBOM.md](../apps/game-library/SBOM.md).
 
+## apps/packages/app
+
+Our own code and drawings; nothing forked and no code copied. The store reads these at run time; none of it is in Git or in a pack. Read on 2026-12-23:
+
+| Source | Licence | What we use |
+|---|---|---|
+| [WinGet community list](https://github.com/microsoft/winget-pkgs), from `cdn.winget.microsoft.com` | MIT, Copyright (c) Microsoft Corporation | The list of apps and each app's manifest |
+| [UniGetUI](https://github.com/marticliment/UniGetUI), `WebBasedData/screenshot-database-v2.json` | MIT, Copyright (c) 2025 Martí Climent | Addresses of icons and screenshots |
+| [GitHub REST API](https://docs.github.com/rest) | GitHub's terms | Project search, releases and pictures, without an account |
+
+Icons and screenshots belong to the apps' makers and are fetched for this user only. Their rights were not checked one by one. If LyfeOS is ever sold, check them and the terms above first. New direct packages: `flate2`, `zip`, `sha2` and `serde`, all MIT OR Apache-2.0. The full list is in [apps/packages/app/SBOM.md](../apps/packages/app/SBOM.md); `r-efi` there offers LGPL as one choice, and MIT is taken.
+
 ## apps/backgrounds
 
 Our own code; nothing forked. Settings shows the pictures. `png` was already in use by the shared logos, and photos are read by Windows' own decoder (WIC). The photos are **not in Git**: Marie keeps them in `D:\LyfeOS\pictures`, and `scripts/build-pack.ps1` puts them in the pack.
