@@ -1116,6 +1116,11 @@ fn pretranslate(app: &mut App, message: &ui::MSG) -> bool {
             key @ (input::VK_LEFT | input::VK_RIGHT | input::VK_UP | input::VK_DOWN) => {
                 app.arrow(key)
             }
+            value if value == b'A' as u16 && input::GetKeyState(input::VK_CONTROL as i32) < 0 => {
+                input::SetFocus(app.edit);
+                ui::SendMessageW(app.edit, controls::EM_SETSEL, 0, -1);
+                true
+            }
             value if value == b'Q' as u16 && input::GetKeyState(input::VK_CONTROL as i32) < 0 => {
                 app.quit();
                 true
