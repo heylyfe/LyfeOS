@@ -2,6 +2,7 @@
 
 mod companion;
 pub mod extras;
+pub mod local;
 pub mod menu;
 pub mod models;
 mod names;

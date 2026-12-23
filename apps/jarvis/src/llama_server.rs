@@ -53,6 +53,10 @@ pub enum IntentSchemaMode {
 pub struct LlamaServerConfig {
     pub server_binary: PathBuf,
     pub model_path: PathBuf,
+    /// A DFlash2 drafter made for this model. It guesses the next words, which
+    /// the model checks in one go. Only used on the graphics card: on a
+    /// processor it made LFM 3 slower.
+    pub draft_model: Option<PathBuf>,
     pub api_key_file: PathBuf,
     pub host: IpAddr,
     pub port: u16,
@@ -82,6 +86,7 @@ impl LlamaServerConfig {
         Self {
             server_binary,
             model_path,
+            draft_model: None,
             api_key_file,
             host: IpAddr::V4(Ipv4Addr::LOCALHOST),
             port,
@@ -202,6 +207,13 @@ impl LlamaServerConfig {
             LlamaDevice::Gpu(name) => ["--device", name, "--gpu-layers", "99"].to_vec(),
         };
         args.extend(device.into_iter().map(str::to_string));
+        if let (LlamaDevice::Gpu(_), Some(draft)) = (&self.device, &self.draft_model) {
+            args.extend(["--spec-draft-model".to_string(), path_string(draft)]);
+            // 15 is what the drafter was made for. Reading in small steps
+            // saves about 0.2 GB.
+            let how = "--spec-type draft-dflash2 --spec-draft-n-max 15 --spec-draft-n-ubatch 64";
+            args.extend(how.split(' ').map(str::to_string));
+        }
         if self.prompt_cache {
             args.push("--cache-prompt".to_string());
             args.push("--cache-ram".to_string());
@@ -879,7 +891,18 @@ impl LlamaServerProvider {
 
 impl ModelProvider for LlamaServerProvider {
     fn load(&mut self, spec: &ModelSpec, cancel: &CancelToken) -> Result<()> {
-        let result = self.start(spec, cancel);
+        let mut result = self.start(spec, cancel);
+        if let (Err(error), LlamaDevice::Gpu(_), Some(_)) =
+            (&result, &self.config.device, &self.config.draft_model)
+        {
+            if !matches!(error, CoreError::Cancelled | CoreError::InvalidInput(_))
+                && self.child.is_none()
+            {
+                eprintln!("jarvis: DFlash2 did not work, going on without it: {error}");
+                self.config.draft_model = None;
+                result = self.start(spec, cancel);
+            }
+        }
         match (&result, &self.config.device) {
             (Err(error), LlamaDevice::Gpu(name))
                 if !matches!(error, CoreError::Cancelled | CoreError::InvalidInput(_))

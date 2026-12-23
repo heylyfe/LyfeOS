@@ -10,10 +10,11 @@ use design_tokens::ui::win32::{self, wide};
 use design_tokens::ui::Metrics;
 use settings::night::DARK_WHEN;
 use settings::{
-    SettingRule, SettingSchema, SettingValue, ECHO_CLIS, ECHO_FAVORITES, JARVIS_PILL_COMPANION,
+    SettingRule, SettingSchema, SettingValue, ECHO_CLIS, ECHO_ENGINES, ECHO_FAVORITES,
+    JARVIS_PILL_COMPANION,
 };
 use settings_app::extras::EXTRAS;
-use settings_app::models::{has_address, picked, Lists, Pick, Slot};
+use settings_app::models::{engine_name, has_address, picked, Kind, Lists, Pick, Slot};
 use settings_app::prefs::PREFS;
 use settings_app::startup::{From, Startup};
 use settings_app::tracking::{is_tracking, SENDERS};
@@ -41,7 +42,8 @@ pub enum Act {
     /// The menu of models.
     Models(Slot),
     /// The same, at the page that adds a program.
-    AddCli,
+    /// The page that adds a program or an engine of this kind.
+    AddTo(Kind),
     Slide(String),
     Volume,
     Edit(String),
@@ -77,8 +79,8 @@ pub enum Face {
     Words,
     Link,
     Menu,
-    /// A menu with the logo of what runs the model.
-    Model(Pick),
+    /// A menu with the logo of what runs the model, and its name.
+    Model(Pick, String),
     Segment,
     Tile(usize),
     Pet(Option<Arc<Pet>>),
@@ -408,9 +410,9 @@ impl Builder<'_> {
         }
     }
 
-    fn model(&self, slot: Slot, now: Option<Pick>) -> End {
+    fn model(&self, slot: Slot, now: Option<(Pick, String)>) -> End {
         let label = match &now {
-            Some(now) => self.lists.name_of(now),
+            Some((now, _)) => self.lists.name_of(now),
             None => slot.none().1.into(),
         };
         let logo = if now.is_some() { 28 } else { 0 };
@@ -418,7 +420,7 @@ impl Builder<'_> {
         End {
             width: width.min(self.width * 3 / 5),
             act: Act::Models(slot),
-            face: now.map_or(Face::Menu, Face::Model),
+            face: now.map_or(Face::Menu, |(now, engine)| Face::Model(now, engine)),
             label,
             on: false,
         }
@@ -454,8 +456,12 @@ impl Builder<'_> {
         }
         match key {
             ECHO_FAVORITES => return,
-            ECHO_CLIS => {
-                let add = self.button(Act::AddCli, "Add a CLI", Look::Soft);
+            ECHO_CLIS | ECHO_ENGINES => {
+                let (kind, words) = match key {
+                    ECHO_CLIS => (Kind::Added, "Add a CLI"),
+                    _ => (Kind::Own, "Add an engine"),
+                };
+                let add = self.button(Act::AddTo(kind), words, Look::Soft);
                 return self.row(&name, hint, line, vec![add]);
             }
             _ => {}
@@ -463,11 +469,23 @@ impl Builder<'_> {
         if let Some(slot) = Slot::of(key) {
             let now = picked(self.store, slot);
             if key == slot.keys()[0] {
+                let now = now.map(|now| {
+                    let engine = engine_name(self.store, &now);
+                    (now, engine)
+                });
+                let hint = match &now {
+                    Some((_, engine)) => format!("{hint}, with {engine}"),
+                    None => hint.into(),
+                };
                 let end = self.model(slot, now);
-                return self.row(&name, hint, line, vec![end]);
+                return self.row(&name, &hint, line, vec![end]);
             }
-            // Only a few engines need these typed.
-            if !now.is_some_and(|now| has_address(&now.engine)) {
+            // Only for an engine that did not list the model itself.
+            let typed = |now: Pick| {
+                let models = self.lists.of(&now.engine, &now.address);
+                has_address(&now.engine) && models.iter().all(|model| model.id != now.model)
+            };
+            if !now.is_some_and(typed) {
                 return;
             }
         }

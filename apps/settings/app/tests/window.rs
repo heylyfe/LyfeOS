@@ -172,11 +172,18 @@ fn a_model_is_picked_with_what_runs_it() {
     assert_eq!(models::picked(store, bigger), None);
 
     // An added program: its command goes along, and away with the next pick.
-    let mine = models::add(store, " My tool ", "tool acp").unwrap();
+    let source = |name: &str, engine: &str, address: &str, kind| models::Source {
+        name: name.into(),
+        engine: engine.into(),
+        address: address.into(),
+        kind,
+    };
+    let tool = |name: &str, command: &str| source(name, "cli", command, Kind::Added);
+    let mine = models::add(store, &tool(" My tool ", "tool acp")).unwrap();
     store.set("echo.clis", mine, Default::default()).unwrap();
-    assert!(models::add(store, "My tool", "x").is_err());
-    assert!(models::add(store, "Other", "tool acp").is_err());
-    let all = models::sources(store, |_| false);
+    assert!(models::add(store, &tool("My tool", "x")).is_err());
+    assert!(models::add(store, &tool("Other", "tool acp")).is_err());
+    let all = models::sources(store, bigger, |_| false);
     let added = all.iter().find(|source| source.kind == Kind::Added);
     let added = added.unwrap();
     choose(store, bigger, Some(&added.pick("sonnet")));
@@ -200,13 +207,31 @@ fn a_model_is_picked_with_what_runs_it() {
     assert_eq!(models::picked(store, bigger), Some(codex));
     assert_eq!(store.get("echo.big_url").unwrap(), "".into());
 
-    // What was typed for a local engine stays when it is picked again.
-    let local = pick("llama.cpp", "", "");
+    // An address that was typed stays with its engine, in both slots.
+    let local = pick("llama.cpp", "http://127.0.0.1:9", "m/lfm3.gguf");
     choose(store, quick, Some(&local));
-    assert_eq!(lists.name_of(&local), "llama.cpp");
-    let set = store.set("echo.model", "lfm3".into(), Default::default());
-    assert!(set.unwrap().is_success());
-    assert_eq!(models::changes(store, quick, Some(&local)), []);
+    assert_eq!(lists.name_of(&local), "lfm3");
+    for slot in [quick, bigger] {
+        let all = models::sources(store, slot, |_| false);
+        let llama = all.iter().find(|source| source.engine == "llama.cpp");
+        assert_eq!(llama.unwrap().pick("m/lfm3.gguf"), local);
+    }
+
+    // An engine of the person's own has its own name.
+    let cuda = source("CUDA box", "other", "http://127.0.0.1:7", Kind::Own);
+    choose(store, bigger, Some(&cuda.pick("big")));
+    let names = |store: &mut Store| {
+        let all = models::sources(store, bigger, |_| false).into_iter();
+        let own = all.filter(|source| source.engine == "other");
+        own.map(|source| source.name).collect::<Vec<_>>()
+    };
+    assert_eq!(names(store), ["Your own engine"]);
+    let mine = models::add(store, &cuda).unwrap();
+    store.set("echo.engines", mine, Default::default()).unwrap();
+    assert_eq!(names(store), ["CUDA box"]);
+    assert_eq!(models::engine_name(store, &cuda.pick("big")), "CUDA box");
+    let none = SettingValue::StringList(Vec::new());
+    assert_eq!(models::remove(store, &cuda), none);
     choose(store, quick, None);
     assert_eq!(models::picked(store, quick), None);
 
@@ -222,7 +247,7 @@ fn a_model_is_picked_with_what_runs_it() {
     star(store, stars);
     assert_eq!(models::favorites(store), []);
     let none = SettingValue::StringList(Vec::new());
-    assert_eq!(models::remove(store, "tool acp"), none);
+    assert_eq!(models::remove(store, &tool("", "tool acp")), none);
 }
 
 #[test]
@@ -233,9 +258,9 @@ fn programs_on_the_pc_are_offered_by_themselves() {
         let all = all.into_iter().filter(|source| source.cli().is_some());
         all.map(|source| source.name).collect::<Vec<_>>()
     };
-    let none = models::sources(store, |_| false);
+    let none = models::sources(store, Slot::Quick, |_| false);
     assert_eq!(names(none), ["Claude Code", "Codex"]);
     let vibe = ai_cli::Cli::Acp("vibe-acp".into());
-    let all = models::sources(store, |cli| *cli == vibe);
+    let all = models::sources(store, Slot::Quick, |cli| *cli == vibe);
     assert_eq!(names(all), ["Claude Code", "Codex", "Mistral Vibe"]);
 }

@@ -20,6 +20,8 @@ Generated from `cargo metadata --format-version 1 --locked` in `apps/settings`. 
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | 1.71 | Transitive |
 | zmij | 1.0.23 | MIT | 1.71 | Transitive |
 
+The Settings window (`apps/settings/app`) also uses [`ureq`](https://github.com/algesten/ureq) 2.12.1 (MIT OR Apache-2.0), unmodified and without TLS, to ask engines on 127.0.0.1 for their models.
+
 Audit commands:
 
 ```text

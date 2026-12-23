@@ -144,6 +144,12 @@ const NAMES: &[(&str, &str, &str, Unit)] = &[
         Unit::None,
     ),
     (
+        "echo.engines",
+        "Echo: other engines",
+        "agent ai model local cuda nvidia vllm lm studio tabby exllama add own",
+        Unit::None,
+    ),
+    (
         "echo.engine_url",
         "Echo: quick model's address",
         "agent ai model llm engine url port",
@@ -195,6 +201,18 @@ const NAMES: &[(&str, &str, &str, Unit)] = &[
         "helper.record_clipboard",
         "Save everything I copy",
         "helper clipboard history record",
+        Unit::None,
+    ),
+    (
+        "jarvis.host.dflash2",
+        "JARVIS: DFlash2 for LFM 3",
+        "ai model llm quicker faster speed vram draft speculative",
+        Unit::None,
+    ),
+    (
+        "jarvis.host.engine_updates",
+        "JARVIS: look for newer AI engines",
+        "llm llama.cpp strata unsloth update version speed",
         Unit::None,
     ),
     (
@@ -404,9 +422,18 @@ const HINTS: &[(&str, &str)] = &[
     ("echo.cloud_sees_screen", "Names, text and a picture"),
     ("echo.clis", "OpenCode, Mistral Vibe or your own"),
     ("echo.engine", "For short requests"),
+    ("echo.engines", "Your own on this PC, such as one for CUDA"),
     ("echo.engine_url", "Empty is the usual one"),
     ("echo.words", "Put ; between words"),
     ("gaming.mode", "LyfeOS goes quiet while a game runs"),
+    (
+        "jarvis.host.dflash2",
+        "Guesses ahead. Adds about 0.5 GB of graphics memory",
+    ),
+    (
+        "jarvis.host.engine_updates",
+        "When JARVIS starts. It only tells you",
+    ),
     (
         "jarvis.pill.my_pets",
         "One code for each pet. Delete a code to remove it",

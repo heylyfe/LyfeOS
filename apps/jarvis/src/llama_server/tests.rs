@@ -201,6 +201,7 @@ fn fixture_with_key(responses: Vec<Result<HttpResponse>>, key: &str, pid: Option
     let config = LlamaServerConfig {
         server_binary: std::env::temp_dir().join("llama-server"),
         model_path: std::env::temp_dir().join("model.gguf"),
+        draft_model: None,
         api_key_file: key_file.path.clone(),
         host: IpAddr::V4(Ipv4Addr::LOCALHOST),
         port: 19331,
@@ -411,6 +412,7 @@ fn lifecycle_and_completion_capture_real_telemetry_fields() {
     let config = LlamaServerConfig {
         server_binary: std::env::temp_dir().join("llama-server"),
         model_path: std::env::temp_dir().join("model.gguf"),
+        draft_model: None,
         api_key_file: key_file.path.clone(),
         host: IpAddr::V4(Ipv4Addr::LOCALHOST),
         port: 19331,
@@ -740,6 +742,60 @@ fn gpu_use_is_measured_and_falls_back_to_the_processor() {
     let process = unmeasured.process.lock().expect("process state");
     assert_eq!(process.launches.len(), 2);
     assert!(process.launches[1].args.join(" ").contains("--device none"));
+}
+
+#[test]
+fn a_drafter_runs_on_the_graphics_card_only_and_is_left_out_when_it_fails() {
+    let on_gpu = |mut fixture: Fixture| {
+        fixture.provider.config.device = LlamaDevice::Gpu("Vulkan0".to_string());
+        fixture.provider.config.draft_model = Some("draft.gguf".into());
+        fixture.provider.gpu_memory = |_| {
+            Some(GpuMemory {
+                dedicated_bytes: 1,
+                shared_bytes: 0,
+            })
+        };
+        fixture
+    };
+    let launches = |fixture: &Fixture| -> Vec<String> {
+        let process = fixture.process.lock().expect("process state");
+        process.launches.iter().map(|l| l.args.join(" ")).collect()
+    };
+    let cancel = CancelToken::new();
+
+    let mut works = on_gpu(make_ready_fixture(Vec::new()));
+    works.provider.load(&spec(), &cancel).expect("with it");
+    let args = launches(&works);
+    assert_eq!(args.len(), 1);
+    assert!(
+        args[0].contains("--spec-draft-model draft.gguf --spec-type draft-dflash2"),
+        "{args:?}"
+    );
+
+    // An old llama-server does not know DFlash2: the card is still used.
+    let mut fails = on_gpu(make_ready_fixture(Vec::new()));
+    let mut answers = ready(&fails.config);
+    let broken = HttpResponse {
+        body: b"not json".to_vec(),
+        ..answers.remove(0).expect("health")
+    };
+    fails
+        .http
+        .lock()
+        .expect("http state")
+        .responses
+        .push_front(Ok(broken));
+    fails.provider.load(&spec(), &cancel).expect("without it");
+    let args = launches(&fails);
+    assert_eq!(args.len(), 2, "{args:?}");
+    assert!(args[0].contains("draft"), "{args:?}");
+    assert!(!args[1].contains("draft"), "{args:?}");
+    assert!(args[1].contains("--device Vulkan0"), "{args:?}");
+
+    let mut processor = make_ready_fixture(Vec::new());
+    processor.provider.config.draft_model = Some("draft.gguf".into());
+    processor.provider.load(&spec(), &cancel).expect("load");
+    assert!(!launches(&processor)[0].contains("draft"));
 }
 
 #[test]

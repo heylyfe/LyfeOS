@@ -1,12 +1,12 @@
-//! What Echo's models are picked from: the programs on this PC with their own
-//! lists, services with a key, and local engines.
+//! What Echo's models are picked from: engines on this PC, programs with their
+//! own lists, and services with a key.
 
 use crate::Store;
 use ai_cli::{command_words, Cli, Model, KNOWN};
 use settings::{
     cloud_models, default_cloud_model, find_cloud_model, model_for_engine, SettingValue,
     ECHO_BIG_ENGINE, ECHO_BIG_ENGINE_OFF, ECHO_BIG_MODEL, ECHO_BIG_URL, ECHO_CLIS, ECHO_ENGINE,
-    ECHO_ENGINE_FROM_FILE, ECHO_ENGINE_URL, ECHO_FAVORITES, ECHO_MODEL,
+    ECHO_ENGINES, ECHO_ENGINE_FROM_FILE, ECHO_ENGINE_URL, ECHO_FAVORITES, ECHO_MODEL,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -36,7 +36,7 @@ impl Slot {
     /// The choice that is no engine, and what it means.
     pub fn none(self) -> (&'static str, &'static str) {
         match self {
-            Self::Quick => (ECHO_ENGINE_FROM_FILE, "As in Echo's own file"),
+            Self::Quick => (ECHO_ENGINE_FROM_FILE, "Echo's default"),
             Self::Bigger => (ECHO_BIG_ENGINE_OFF, "Off"),
         }
     }
@@ -68,17 +68,19 @@ pub enum Kind {
     Added,
     /// A service that needs an API key.
     Key,
-    /// An engine on this PC: which model it runs is typed.
+    /// An engine on this PC that LyfeOS knows.
     Local,
+    /// Any other engine on this PC, added by the person.
+    Own,
 }
 
-/// Engines whose address and model are typed. The last one is not on this PC.
-const LOCAL: &[(&str, &str)] = &[
+/// Engines with an address. The last one is not on this PC.
+const WITH_ADDRESS: &[(&str, &str)] = &[
+    ("Strata", "strata"),
     ("llama.cpp", "llama.cpp"),
     ("Unsloth", "unsloth"),
-    ("Strata", "strata"),
     ("Radiance", "radiance"),
-    ("Another local engine", "other"),
+    ("Your own engine", "other"),
     ("Another service", "other api"),
 ];
 
@@ -116,16 +118,20 @@ impl Source {
 }
 
 fn list_key(engine: &str, address: &str) -> String {
-    if engine == "cli" {
-        format!("cli {address}")
-    } else {
-        engine.into()
+    format!("{engine} {address}").trim_end().into()
+}
+
+/// The setting that holds what a person added: programs or engines.
+pub fn added_key(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Own => ECHO_ENGINES,
+        _ => ECHO_CLIS,
     }
 }
 
-/// The programs a person added, as name and command.
-pub fn added(store: &mut Store) -> Vec<(String, String)> {
-    strings(store, ECHO_CLIS)
+/// What a person added, as name and command, or name and address.
+fn added(store: &mut Store, kind: Kind) -> Vec<(String, String)> {
+    strings(store, added_key(kind))
         .iter()
         .filter_map(|line| line.split_once(" = "))
         .map(|(name, command)| (name.trim().into(), command.trim().into()))
@@ -139,14 +145,41 @@ fn strings(store: &mut Store, key: &str) -> Vec<String> {
     }
 }
 
-/// Everything to pick from. Claude Code and Codex are listed even when they
-/// are missing, so that it is clear they would work.
-pub fn sources(store: &mut Store, installed: impl Fn(&Cli) -> bool) -> Vec<Source> {
-    let mine = added(store);
-    let mut all = vec![
-        Source::new("Claude Code", "claude code", "", Kind::Program),
-        Source::new("Codex", "codex", "", Kind::Program),
-    ];
+/// Everything to pick from, engines on this PC first. Claude Code and Codex are
+/// listed even when they are missing, so that it is clear they would work.
+pub fn sources(store: &mut Store, slot: Slot, installed: impl Fn(&Cli) -> bool) -> Vec<Source> {
+    let other = match slot {
+        Slot::Quick => Slot::Bigger,
+        Slot::Bigger => Slot::Quick,
+    };
+    // An address that was typed goes along with its engine, in both slots.
+    let used: Vec<Pick> = [slot, other]
+        .into_iter()
+        .filter_map(|slot| picked(store, slot))
+        .collect();
+    let with_address = |engine: &str, kind| {
+        let name = source_name(engine, "");
+        let used = used.iter().find(|pick| pick.engine == engine);
+        Source::new(&name, engine, used.map_or("", |pick| &pick.address), kind)
+    };
+    let mut all: Vec<Source> = ["strata", "llama.cpp", "unsloth", "radiance"]
+        .map(|engine| with_address(engine, Kind::Local))
+        .into();
+    let own = added(store, Kind::Own);
+    all.extend(
+        own.iter()
+            .map(|(name, address)| Source::new(name, "other", address, Kind::Own)),
+    );
+    // One in use that is not on the list, or not any more.
+    let now = used.first().filter(|_| picked(store, slot).is_some());
+    if let Some(now) = now.filter(|now| now.engine == "other") {
+        if own.iter().all(|(_, address)| *address != now.address) {
+            all.push(with_address("other", Kind::Local));
+        }
+    }
+    all.push(Source::new("Claude Code", "claude code", "", Kind::Program));
+    all.push(Source::new("Codex", "codex", "", Kind::Program));
+    let mine = added(store, Kind::Added);
     all.extend(
         KNOWN
             .iter()
@@ -158,13 +191,6 @@ pub fn sources(store: &mut Store, installed: impl Fn(&Cli) -> bool) -> Vec<Sourc
         mine.iter()
             .map(|(name, command)| Source::new(name, "cli", command, Kind::Added)),
     );
-    let (local, service) = LOCAL.split_at(LOCAL.len() - 1);
-    let sources = |list: &[(&str, &str)], kind| {
-        let list = list.iter();
-        list.map(|(name, engine)| Source::new(name, engine, "", kind))
-            .collect::<Vec<_>>()
-    };
-    all.extend(sources(local, Kind::Local));
     for (name, engine) in [
         ("Claude API", "claude api"),
         ("OpenAI API", "openai api"),
@@ -172,8 +198,22 @@ pub fn sources(store: &mut Store, installed: impl Fn(&Cli) -> bool) -> Vec<Sourc
     ] {
         all.push(Source::new(name, engine, "", Kind::Key));
     }
-    all.extend(sources(service, Kind::Key));
+    all.push(with_address("other api", Kind::Key));
     all
+}
+
+/// What runs a model, as the person calls it.
+pub fn engine_name(store: &mut Store, pick: &Pick) -> String {
+    let kind = match &*pick.engine {
+        "other" => Kind::Own,
+        "cli" => Kind::Added,
+        _ => return source_name(&pick.engine, &pick.address),
+    };
+    let mut mine = added(store, kind).into_iter();
+    match mine.find(|(_, address)| *address == pick.address) {
+        Some((name, _)) => name,
+        None => source_name(&pick.engine, &pick.address),
+    }
 }
 
 /// What the programs said their models are, kept beside the settings so that
@@ -242,7 +282,10 @@ impl Lists {
             return model.name.clone();
         }
         if !pick.model.is_empty() {
-            return full_name(&pick.model);
+            return match has_address(&pick.engine) {
+                true => file_name(&pick.model),
+                false => full_name(&pick.model),
+            };
         }
         // Echo's own default for this engine, or else the program's.
         let own = default_cloud_model(&pick.engine).map(|model| model.id);
@@ -262,11 +305,18 @@ fn source_name(engine: &str, address: &str) -> String {
             .into_iter()
             .next()
             .unwrap_or_default(),
-        _ => match LOCAL.iter().find(|(_, id)| *id == engine) {
+        _ => match WITH_ADDRESS.iter().find(|(_, id)| *id == engine) {
             Some((name, _)) => (*name).into(),
             None => crate::choice_name("", engine),
         },
     }
+}
+
+/// Engines on this PC often name a model by its path, or by who made it.
+pub(crate) fn file_name(id: &str) -> String {
+    let name = id.rsplit(['/', '\\']).next().unwrap_or(id);
+    let name = name.strip_suffix(".gguf").unwrap_or(name);
+    if name.is_empty() { id } else { name }.into()
 }
 
 /// `claude-opus-5-6` is Claude Opus 5.6, and `gpt-6-luna` is GPT-6-Luna.
@@ -316,9 +366,9 @@ pub fn picked(store: &mut Store, slot: Slot) -> Option<Pick> {
     })
 }
 
-/// Engines whose address and model are typed.
+/// Engines whose address and model can be typed.
 pub fn has_address(engine: &str) -> bool {
-    LOCAL.iter().any(|(_, id)| *id == engine)
+    WITH_ADDRESS.iter().any(|(_, id)| *id == engine)
 }
 
 /// The settings to change for a pick, in order.
@@ -328,15 +378,10 @@ pub fn changes(
     pick: Option<&Pick>,
 ) -> Vec<(&'static str, SettingValue)> {
     let [engine, address, model] = slot.keys();
-    let now = picked(store, slot);
-    let mut to = match pick {
+    let to = match pick {
         None => return vec![(engine, slot.none().0.into())],
         Some(pick) => pick.clone(),
     };
-    // Picking the local engine that is used already keeps what was typed.
-    if let Some(now) = now.filter(|now| has_address(&to.engine) && now.engine == to.engine) {
-        to = now;
-    }
     let all = [
         (address, to.address),
         (model, to.model),
@@ -378,30 +423,30 @@ pub fn star(store: &mut Store, pick: &Pick) -> SettingValue {
     SettingValue::StringList(lines)
 }
 
-/// The list of added programs with one more. A name is used once.
-pub fn add(store: &mut Store, name: &str, command: &str) -> Result<SettingValue, String> {
-    let (name, command) = (name.trim(), command.trim());
-    if name.is_empty() || command.is_empty() {
-        return Err("Type a name and a command.".into());
+/// What was added of this kind, with one more. A name is used once.
+pub fn add(store: &mut Store, source: &Source) -> Result<SettingValue, String> {
+    let (name, address) = (source.name.trim(), source.address.trim());
+    if name.is_empty() || address.is_empty() {
+        return Err("Fill in both boxes.".into());
     }
     if name.contains('=') {
         return Err("A name cannot have = in it.".into());
     }
-    let mine = added(store);
-    if mine.iter().any(|(n, c)| n == name || c == command) {
+    let mine = added(store, source.kind);
+    if mine.iter().any(|(n, a)| n == name || a == address) {
         return Err("This one is in the list already.".into());
     }
-    let mut lines = strings(store, ECHO_CLIS);
-    lines.push(format!("{name} = {command}"));
+    let mut lines = strings(store, added_key(source.kind));
+    lines.push(format!("{name} = {address}"));
     Ok(SettingValue::StringList(lines))
 }
 
-/// The list of added programs without this one.
-pub fn remove(store: &mut Store, command: &str) -> SettingValue {
-    let mut lines = strings(store, ECHO_CLIS);
+/// What was added of this kind, without this one.
+pub fn remove(store: &mut Store, source: &Source) -> SettingValue {
+    let mut lines = strings(store, added_key(source.kind));
     lines.retain(|line| {
         line.split_once(" = ")
-            .is_none_or(|(_, c)| c.trim() != command)
+            .is_none_or(|(_, address)| address.trim() != source.address)
     });
     SettingValue::StringList(lines)
 }

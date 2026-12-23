@@ -3,9 +3,9 @@ use desktop_agent::EchoSettings;
 use jarvis_core::llama_server::{LlamaDevice, LlamaServerConfig, LlamaServerProvider};
 use jarvis_core::model::{ModelRole, ModelSpec};
 use jarvis_host::{
-    load_host_settings, platform_hotkey, run_host, ActivityPoll, FakeAudioInput, FixedActivity,
-    HostControl, HostCoreAdapter, HostRenderer, HotkeyBackend, NoopHotkey, NoteVault,
-    RestartingTtsProvider, VoiceAppTable, VoiceHost,
+    load_host_settings, look_for_engine_updates, platform_hotkey, run_host, ActivityPoll,
+    FakeAudioInput, FixedActivity, HostControl, HostCoreAdapter, HostRenderer, HotkeyBackend,
+    NoopHotkey, NoteVault, RestartingTtsProvider, VoiceAppTable, VoiceHost,
 };
 #[cfg(windows)]
 use jarvis_host::{ResourceEngineActivity, WithSession};
@@ -274,9 +274,12 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
         return Ok(());
     }
     let (tinyasr_worker, tinyasr_model, tinyasr_vad, espeak_worker) = required_workers(&options)?;
-    let model = llama_model(&options.llama)?;
     let echo = EchoSettings::load(options.settings.path.as_deref())?;
     let settings = load_host_settings(options.settings.path.clone())?;
+    let model = llama_model(&options.llama, settings.dflash2)?;
+    if settings.engine_updates {
+        look_for_engine_updates(options.llama.server.clone());
+    }
     let hotkey = settings.push_to_talk_hotkey;
     let pill_config = settings.pill;
     let asr = make_asr(
@@ -371,7 +374,20 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
     Ok(())
 }
 
-fn llama_model(options: &LlamaOptions) -> Result<Option<(ModelSpec, LlamaServerProvider)>, String> {
+/// The DFlash2 file in the model's own folder.
+fn drafter_beside(model: &Path) -> Option<PathBuf> {
+    let files = std::fs::read_dir(model.parent()?).ok()?;
+    files.flatten().map(|file| file.path()).find(|path| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let name = name.to_lowercase();
+        name.contains("dflash2") && name.ends_with(".gguf")
+    })
+}
+
+fn llama_model(
+    options: &LlamaOptions,
+    dflash2: bool,
+) -> Result<Option<(ModelSpec, LlamaServerProvider)>, String> {
     let (server, model, key) = match (&options.server, &options.model, &options.key) {
         (None, None, None) => return Ok(None),
         (Some(server), Some(model), Some(key)) => (server, model, key),
@@ -396,12 +412,25 @@ fn llama_model(options: &LlamaOptions) -> Result<Option<(ModelSpec, LlamaServerP
         config.device = LlamaDevice::Gpu(name.clone());
     }
     const MIB: u64 = 1024 * 1024;
+    let mut draft_bytes = 0;
+    if dflash2 {
+        let draft = drafter_beside(model);
+        match (&options.gpu, &draft) {
+            (None, _) => eprintln!("DFlash2 needs --llama-gpu: a processor gets slower with it."),
+            (_, None) => eprintln!("DFlash2 is on, but its file is not next to the model."),
+            (_, Some(file)) => {
+                let bytes = std::fs::metadata(file).map_or(0, |file| file.len());
+                draft_bytes = bytes.saturating_add(256 * MIB);
+                config.draft_model = draft;
+            }
+        }
+    }
     let spec = ModelSpec {
         id: "primary".to_string(),
         role: ModelRole::Core,
         estimated_resident_bytes: bytes.saturating_add(256 * MIB),
         estimated_dedicated_vram_bytes: match options.gpu {
-            Some(_) => bytes.saturating_add(512 * MIB),
+            Some(_) => bytes.saturating_add(512 * MIB).saturating_add(draft_bytes),
             None => 0,
         },
         estimated_shared_vram_bytes: 0,
