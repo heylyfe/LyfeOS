@@ -275,6 +275,7 @@ impl State {
         for control in [self.words, self.add, self.note, self.undo] {
             win32::set_font(control, self.fonts.body);
         }
+        win32::field_in_theme(self.words, &theme);
         win32::invalidate_tree(self.hwnd);
     }
 
