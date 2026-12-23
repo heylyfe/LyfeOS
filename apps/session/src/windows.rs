@@ -4,12 +4,14 @@
 //! after that only Session writes. A blocking pipe handle cannot read and write
 //! at the same time.
 
+use crate::front::Front;
 use crate::gaming::STATE;
 use crate::{
-    changed_keys, find_app, read_values, valid_app, Ask, Event, Hub, Next, Reply, Request,
-    MAX_LINE, PROTOCOL,
+    changed_keys, find_app, read_values, valid_app, Ask, Dwell, Event, Gaming, Hub, Mode, Next,
+    Reply, Request, MAX_LINE, PROTOCOL,
 };
 use design_tokens::ui::win32;
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -52,6 +54,10 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken, WaitForSingleObject,
     CREATE_NO_WINDOW, INFINITE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
 };
+use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows_sys::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging as ui;
 
 const CLASS: &str = "LyfeOS.Session.Window";
@@ -60,12 +66,24 @@ const CLASS: &str = "LyfeOS.Session.Window";
 const MOST_CONNECTIONS: u32 = 64;
 /// How long an app waits before it looks for Session again.
 const RETRY: (Duration, Duration) = (Duration::from_secs(2), Duration::from_secs(60));
+/// The one timer: it runs once, while it is open whether a game runs.
+const LOOK: usize = 1;
+/// One more look after another window came to the front, for a game that takes
+/// the whole screen only then.
+const LATE: Duration = Duration::from_secs(30);
+
+thread_local! {
+    /// Session's window, for the call that Windows makes without saying whose
+    /// it is.
+    static WINDOW: Cell<HWND> = const { Cell::new(null_mut()) };
+}
 
 pub struct Config {
     pub pipe: String,
     pub settings_file: PathBuf,
     pub install_root: PathBuf,
     pub own_folder: PathBuf,
+    pub dwell: Dwell,
 }
 
 impl Config {
@@ -81,6 +99,7 @@ impl Config {
                 .parent()
                 .ok_or("no program folder")?
                 .to_path_buf(),
+            dwell: Dwell::default(),
         })
     }
 }
@@ -226,6 +245,8 @@ fn read_line(reader: &mut impl BufRead) -> Result<String, String> {
 
 struct Session {
     hub: Mutex<Hub>,
+    /// Locked before the hub, never after it.
+    gaming: Mutex<Gaming>,
     install_root: PathBuf,
     own_folder: PathBuf,
     /// The hidden window, as a number so threads can share it.
@@ -235,6 +256,28 @@ struct Session {
 impl Session {
     fn hub(&self) -> MutexGuard<'_, Hub> {
         self.hub.lock().expect("no panic while holding the hub")
+    }
+
+    /// One change at a time, so that the last word to the apps is the right one.
+    fn change_gaming<T>(&self, change: impl FnOnce(&mut Gaming) -> T) -> T {
+        let mut gaming = self.gaming.lock().expect("no panic while changing it");
+        let result = change(&mut gaming);
+        self.hub().set_gaming(gaming.is_on());
+        result
+    }
+
+    fn look(&self, window: HWND, front_changed: bool) {
+        let game = Front::now().is_game();
+        let again = self
+            .change_gaming(|gaming| gaming.look(game, Instant::now()))
+            .or(front_changed.then_some(LATE));
+        unsafe {
+            match again {
+                // The next millisecond, as a timer may be a little early.
+                Some(wait) => ui::SetTimer(window, LOOK, wait.as_millis() as u32 + 1, None),
+                None => ui::KillTimer(window, LOOK) as usize,
+            };
+        }
     }
 }
 
@@ -246,10 +289,13 @@ pub fn run(config: &Config) -> Result<(), String> {
     let security = Security::only_this_user()?;
     // Fails when someone else has the name, rather than sharing it with them.
     let first = new_pipe(&config.pipe, &security, FILE_FLAG_FIRST_PIPE_INSTANCE)?;
+    // Windows and monitors in the same pixels. Fails when it is set already.
+    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     // Its title is the pipe, which tells two of them apart in the tests.
     let window = Window::create(&config.pipe)?;
     let session = Arc::new(Session {
         hub: Mutex::default(),
+        gaming: Mutex::new(Gaming::new(config.dwell)),
         install_root: config.install_root.clone(),
         own_folder: config.own_folder.clone(),
         window: window.0 as isize,
@@ -258,12 +304,27 @@ pub fn run(config: &Config) -> Result<(), String> {
     let (name, shared) = (config.pipe.clone(), Arc::clone(&session));
     start_thread("pipe", move || accept(first, &name, &security, &shared))?;
 
-    unsafe {
+    let hook = unsafe {
         ui::SetWindowLongPtrW(window.0, ui::GWLP_USERDATA, Arc::as_ptr(&session) as isize);
         // Fails only while Windows still starts; then there is no lock news.
         WTSRegisterSessionNotification(window.0, NOTIFY_FOR_THIS_SESSION);
-    }
+        WINDOW.set(window.0);
+        // "Out of context": Windows tells this thread, and puts nothing into
+        // any other program.
+        SetWinEventHook(
+            ui::EVENT_SYSTEM_FOREGROUND,
+            ui::EVENT_SYSTEM_FOREGROUND,
+            null_mut(),
+            Some(front_changed),
+            0,
+            0,
+            ui::WINEVENT_OUTOFCONTEXT,
+        )
+    };
+    // A game may run already.
+    session.look(window.0, true);
     let result = win32::message_loop();
+    unsafe { UnhookWinEvent(hook) };
     // Nothing that stops from here on is a crash.
     session.hub().set_ending(true);
     result
@@ -399,9 +460,13 @@ fn serve(mut pipe: File, session: &Arc<Session>) -> Result<(), String> {
     match ask {
         Ask::Status => {
             let hub = session.hub();
-            let (running, stopped) = (hub.running(), hub.stopped());
+            let status = Reply::Status {
+                running: hub.running(),
+                stopped: hub.stopped(),
+                gaming: hub.is_gaming(),
+            };
             drop(hub);
-            answer(Reply::Status { running, stopped })
+            answer(status)
         }
         Ask::Stop => {
             answer(Reply::Done)?;
@@ -484,6 +549,7 @@ fn watch_settings(file: PathBuf, session: Arc<Session>) -> Result<(), String> {
     std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
     let mut news = Some(FolderNews::of(&folder).ok_or("could not watch the settings")?);
     let mut values = read_values(&file).unwrap_or_default();
+    session.change_gaming(|gaming| gaming.set_mode(Mode::of(&values)));
     start_thread("settings", move || loop {
         if !news.as_mut().is_some_and(FolderNews::wait) {
             // Somebody deleted the folder. It is not ours to bring back.
@@ -498,6 +564,7 @@ fn watch_settings(file: PathBuf, session: Arc<Session>) -> Result<(), String> {
         };
         let keys = changed_keys(&values, &now);
         values = now;
+        session.change_gaming(|gaming| gaming.set_mode(Mode::of(&values)));
         if keys.is_empty() {
             continue;
         }
@@ -585,6 +652,22 @@ fn on_battery() -> bool {
     unsafe { GetSystemPowerStatus(&mut power) != 0 && power.ACLineStatus == 0 }
 }
 
+unsafe extern "system" fn front_changed(
+    _: HWINEVENTHOOK,
+    _: u32,
+    _: HWND,
+    _: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    let window = WINDOW.get();
+    let session = ui::GetWindowLongPtrW(window, ui::GWLP_USERDATA) as *const Session;
+    if let Some(session) = session.as_ref() {
+        session.look(window, true);
+    }
+}
+
 unsafe extern "system" fn window_proc(
     hwnd: HWND,
     message: u32,
@@ -596,7 +679,15 @@ unsafe extern "system" fn window_proc(
         return ui::DefWindowProcW(hwnd, message, wparam, lparam);
     };
     let event = match message {
-        ui::WM_DISPLAYCHANGE => Event::DisplayChanged,
+        // Going full screen often changes the resolution.
+        ui::WM_DISPLAYCHANGE => {
+            session.look(hwnd, true);
+            Event::DisplayChanged
+        }
+        ui::WM_TIMER if wparam == LOOK => {
+            session.look(hwnd, false);
+            return 0;
+        }
         ui::WM_POWERBROADCAST => match wparam as u32 {
             ui::PBT_APMSUSPEND => Event::Suspending,
             ui::PBT_APMRESUMEAUTOMATIC => Event::Resumed,

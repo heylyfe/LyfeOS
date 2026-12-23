@@ -3,6 +3,8 @@
 //! when it crashes. This file has the messages and the rules; `windows` has the
 //! named pipe, the hidden window and the processes.
 
+#[cfg(windows)]
+mod front;
 mod gaming;
 mod hub;
 #[cfg(windows)]
@@ -53,6 +55,8 @@ pub enum Reply {
         running: Vec<Running>,
         /// The newest last.
         stopped: Vec<Stopped>,
+        #[serde(default)]
+        gaming: bool,
     },
     Refused {
         reason: String,

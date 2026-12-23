@@ -33,10 +33,22 @@ Pipe: `\\.\pipe\LyfeOS.Session.<Windows session number>`. A program writes one l
 |---|---|
 | `{"protocol":1,"ask":"watch"}` | `{"reply":"done"}`, then one event per line |
 | `{"protocol":1,"ask":"watch","app":"helper"}` | the same, and the app is started again after a crash |
-| `{"protocol":1,"ask":"status"}` | the running and the last ten stopped apps |
+| `{"protocol":1,"ask":"status"}` | the running and the last ten stopped apps, and whether a game runs |
 | `{"protocol":1,"ask":"stop"}` | `{"reply":"done"}`, and Session ends |
 
-Events: `settings_changed` (key names, never values), `display_changed`, `power_changed`, `suspending`, `resumed`, `locked`, `unlocked`, `app_started`, `app_stopped`. The app's side adds `joined`, also after Session itself came back: read your state again then. Unknown events and fields are skipped, so new ones do not need a new protocol number.
+Events: `settings_changed` (key names, never values), `display_changed`, `power_changed`, `suspending`, `resumed`, `locked`, `unlocked`, `gaming` (on or off, never which game), `app_started`, `app_stopped`. The app's side adds `joined`, also after Session itself came back: read your state again then. It adds `left` when the connection ends. Unknown events and fields are skipped, so new ones do not need a new protocol number.
+
+## Games
+
+Session finds out once whether a game runs, and every app reads it from `session_core::gaming()`: `Some(true)`, `Some(false)`, or `None` without Session.
+
+- **What counts:** the window in front covers its monitor (99%) and its program is in a known game folder (`apps/resource-engine/src/games.rs`), or Windows says that Direct3D has a screen for itself. The second counts for any program, as it does in Workspaces; the Resource Engine design asked for a listed game there.
+- **When:** after 5 seconds in front, until it is gone for 15. A quick Alt+Tab changes nothing.
+- **The user's choice** `gaming.mode` (`auto`, `on`, `off`) wins.
+- **When Session looks:** when Windows says that another window came to the front or that the display changed, once 30 seconds after that, and once when the 5 or 15 seconds are over. No repeating timer.
+- **What it touches:** nothing in the game. It asks Windows for the front window, its size and its program's name (`PROCESS_QUERY_LIMITED_INFORMATION`). The front-window news is `WINEVENT_OUTOFCONTEXT`, so nothing is loaded into another program.
+
+Limits: a game without a border outside the known folders needs Game mode by hand. So does a game that goes full screen in the same window later than 30 seconds after it came to the front. More than 15 seconds of Alt+Tab ends it. Not tried with a real game or anti-cheat.
 
 ## Safety
 
@@ -55,6 +67,5 @@ Events: `settings_changed` (key names, never values), `display_changed`, `power_
 
 ## What this makes possible
 
-1. One "a game is running" state from Resource Engine, sent to every app, instead of each app guessing.
-2. JARVIS, Automation and Workspaces reacting to lock, sleep and display changes without checking on a timer.
-3. Setup and Updates asking apps to close and come back around an update.
+1. JARVIS, Automation and Workspaces reacting to lock, sleep and display changes without checking on a timer.
+2. Setup and Updates asking apps to close and come back around an update.

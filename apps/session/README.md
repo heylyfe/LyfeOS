@@ -7,6 +7,7 @@ The per-user background process that connects the LyfeOS apps. It has no window 
 - **Crash restart**: Helper and Launcher come back when they crash, after 1, 5 and 30 seconds. After three crashes in ten minutes Session gives up. An app you exit stays closed.
 - **Settings news**: a change in the shared settings file reaches the running apps at once. Helper takes new hotkeys without a restart, and open windows take a new theme.
 - **System events**: display changes, sleep and resume, lock and unlock, mains or battery.
+- **Games**: every app hears when a game runs, and `session_core::gaming()` tells it at any time. An app that should stay closed after a crash calls `listen` instead of `join`.
 
 | Command | What it does |
 |---|---|

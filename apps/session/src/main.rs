@@ -41,7 +41,12 @@ fn run(command: Option<&str>) -> Result<(), String> {
     match command {
         None => session_core::run(&Config::for_user()?),
         Some("status") => match ask(&pipe, Ask::Status)? {
-            Reply::Status { running, stopped } => {
+            Reply::Status {
+                running,
+                stopped,
+                gaming,
+            } => {
+                println!("gaming   {}", if gaming { "yes" } else { "no" });
                 for app in running {
                     println!("running  {} (process {})", app.app, app.pid);
                 }
