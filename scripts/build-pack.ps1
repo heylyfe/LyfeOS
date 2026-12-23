@@ -53,7 +53,8 @@ $apps = @(
     @("packages", "apps/packages/app", "packages"),
     @("sketch", "apps/sketch", "sketch"),
     @("storage", "apps/storage", "storage-prototype"),
-    @("updates", "apps/updater/app", "updates")
+    @("updates", "apps/updater/app", "updates"),
+    @("weather", "apps/weather", "weather")
 )
 
 New-Item -ItemType Directory -Force $Out, (Split-Path -Parent $Key) | Out-Null

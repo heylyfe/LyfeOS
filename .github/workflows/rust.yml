@@ -133,6 +133,7 @@ jobs:
               {"name": "Helper", "path": "apps/helper"},
               {"name": "Control Centre", "path": "apps/control-centre"},
               {"name": "Mail", "path": "apps/mail"},
+              {"name": "Weather", "path": "apps/weather"},
               {"name": "Preview", "path": "apps/preview"},
               {"name": "Packages", "path": "apps/packages"},
               {"name": "Packages bench", "path": "apps/packages-bench"},

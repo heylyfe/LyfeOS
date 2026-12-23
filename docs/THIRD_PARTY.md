@@ -243,6 +243,17 @@ Our own window and mail code; nothing forked, and no code, icons or assets taken
 
 Keep the MIT or Apache notices when distributing. The full list is in [apps/mail/SBOM.md](../apps/mail/SBOM.md).
 
+## apps/weather
+
+Our own window, pictures and code; nothing forked. No new package: `serde`, `serde_json` and `windows-sys` were already in use, and the connection is Windows' own WinHTTP. It uses two services, checked 2026-12-22:
+
+| Service | Terms | Licence of the data | What we do for it |
+|---|---|---|---|
+| Open-Meteo forecast API | https://open-meteo.com/en/terms (free for non-commercial use, under 10,000 questions a day, no key) | [CC BY 4.0](https://open-meteo.com/en/licence) | "Weather data by Open-Meteo.com" and a licence link, always in the window |
+| Open-Meteo geocoding API, with GeoNames data | https://open-meteo.com/en/docs/geocoding-api | [CC BY 4.0](https://www.geonames.org/) | "Cities by GeoNames" link, always in the window |
+
+Open-Meteo's server is AGPL-3.0. We only ask it questions over the internet; none of its code is here. If LyfeOS is ever sold or carries advertising, this app needs Open-Meteo's paid plan or another source. The full package list is in [apps/weather/SBOM.md](../apps/weather/SBOM.md).
+
 ## apps/dictation (first-party, offline push-to-talk prototype)
 
 Clean-room Dictation code reuses the first-party `lyfe-voice` 0.1.0 capture/PCM/canonical-stdio transport and `settings` 0.1.0 (MIT) conflict settings from `vibe/main` commit `aa63dd8e5e19d9f6f21550a8b1f7ca4efd2b0d25`; `lyfe-voice` is UNLICENSED and grants no redistribution right. New direct Windows-only dependencies are `windows`/`windows-core` 0.101.0 (MIT OR Apache-2.0, https://github.com/microsoft/windows-rs, revision `ac9f713f12ba61f08ad93636c7b5d602988b8320`) for documented hotkey, overlay, UI Automation, COM, and Unicode-input APIs. Optional native capture reuses `cpal` 0.18.2 (Apache-2.0, https://github.com/RustAudio/cpal, revision `e1612d5d98152f8dc2a62e1b51ef7cbf4f7f26b7`); development tests use `tempfile` 3.27.0 (MIT OR Apache-2.0, revision `5c8fa12eb584931b4f1bccfde87eb72fbfa7dc61`). The separate `services/voice-transcribe` worker uses `transcribe-cpp` 0.6.0 (MIT, https://github.com/handy-computer/transcribe.cpp, revision `fcdf11ce393741db1bf7a84c9d3b6d74c6684866`, with vendored ggml and miniz, both MIT) and local Cohere Transcribe 2 (Apache-2.0) and Silero VAD (MIT) model files; Dictation no longer uses the GPL TinyASR worker, and no Python, cloud, TTS, LLM, CUDA, or Unsloth component is added. Exact URLs, model hashes, obligations, and preserved notices are in [apps/dictation/THIRD_PARTY.md](../apps/dictation/THIRD_PARTY.md). Complete transitive distribution review remains open.
