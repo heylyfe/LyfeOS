@@ -19,7 +19,7 @@ use design_tokens::ui::{art, colorref, fonts, IconKind, Metrics};
 use dib::Dib;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use system_media::{SystemMedia, SystemMediaCommand, SystemMediaInfo};
 use windows::core::{BOOL, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
@@ -58,6 +58,7 @@ pub(crate) const WM_SMTC_EVENT: u32 = WM_APP + 2;
 const TIMER_ID: usize = 1;
 const TIMER_MS: u32 = 250;
 const FRAME_TIMER_ID: usize = 2;
+const SLEEP_TIMER_ID: usize = 3;
 const POSITION_FLUSH_TICKS: u8 = 20;
 const HOTKEY_PLAY: i32 = 1;
 const HOTKEY_NEXT: i32 = 2;
@@ -114,6 +115,7 @@ const ID_SUBTITLE_WINDOW: usize = 1050;
 const ID_FRAME_BACK: usize = 1051;
 const ID_FRAME_NEXT: usize = 1052;
 const ID_SECTION: usize = 1053;
+const ID_SLEEP: usize = 1054;
 const SS_CENTER_STYLE: WINDOW_STYLE = WINDOW_STYLE(0x0001);
 
 pub fn run(initial_path: Option<PathBuf>) -> Result<()> {
@@ -286,6 +288,7 @@ pub fn run(initial_path: Option<PathBuf>) -> Result<()> {
                 .chain(settings_warning)
                 .collect(),
             timer_active: false,
+            sleep_at: None,
             frame_timer: None,
             global_keys_registered: false,
             system_media: None,
@@ -350,6 +353,8 @@ struct Host {
     status: Option<String>,
     notices: Vec<String>,
     timer_active: bool,
+    /// When playback pauses by itself.
+    sleep_at: Option<Instant>,
     frame_timer: Option<Duration>,
     global_keys_registered: bool,
     system_media: Option<SystemMedia>,
@@ -628,6 +633,7 @@ impl Host {
                 self.finish(result, false);
             }
             ID_MINI => self.toggle_mini(),
+            ID_SLEEP => self.next_sleep(),
             ID_RATE_DOWN => {
                 let result = self.session.change_rate(-0.25);
                 self.finish_with_save(result, false);
@@ -904,6 +910,7 @@ impl Host {
             key if key == VK_SPACE.0 as usize => self.command(ID_PLAY),
             key if key == VK_F5.0 as usize => self.command(ID_SLIDESHOW),
             key if key == VK_F2.0 as usize => self.command(ID_MINI),
+            key if key == b'Z' as usize => self.command(ID_SLEEP),
             key if key == VK_OEM_COMMA.0 as usize => self.command(ID_RATE_DOWN),
             key if key == VK_OEM_PERIOD.0 as usize => self.command(ID_RATE_UP),
             key if control && key == b'L' as usize => self.command(ID_LIBRARY_SHOW),
@@ -1240,6 +1247,48 @@ impl Host {
         }
     }
 
+    /// Off, 30 minutes, 60 minutes, and off again.
+    fn next_sleep(&mut self) {
+        let minutes = match self.sleep_minutes() {
+            None => 30,
+            Some(left) if left <= 30 => 60,
+            Some(_) => 0,
+        };
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), SLEEP_TIMER_ID);
+        }
+        self.sleep_at = None;
+        self.status = if minutes == 0 {
+            Some("Sleep timer off".to_string())
+        } else if unsafe { SetTimer(Some(self.hwnd), SLEEP_TIMER_ID, minutes * 60_000, None) } == 0
+        {
+            Some("could not start the sleep timer".to_string())
+        } else {
+            self.sleep_at = Some(Instant::now() + Duration::from_secs(u64::from(minutes) * 60));
+            None
+        };
+        self.update_status();
+    }
+
+    fn sleep_minutes(&self) -> Option<u64> {
+        let left = self.sleep_at?.saturating_duration_since(Instant::now());
+        Some(left.as_secs().div_ceil(60))
+    }
+
+    fn fall_asleep(&mut self) {
+        let _ = unsafe { KillTimer(Some(self.hwnd), SLEEP_TIMER_ID) };
+        self.sleep_at = None;
+        let playing = self
+            .session
+            .playback()
+            .is_some_and(|playback| playback.status == PlaybackStatus::Playing);
+        if playing {
+            self.command(ID_PLAY);
+        }
+        self.status = Some("The sleep timer ended".to_string());
+        self.update_status();
+    }
+
     fn update_frame_timer(&mut self) {
         let due = self
             .session
@@ -1291,6 +1340,9 @@ impl Host {
                     if playback.muted { " (muted)" } else { "" },
                     playback.rate
                 ));
+            }
+            if let Some(minutes) = self.sleep_minutes() {
+                status.push_str(&format!("  |  Pauses in {minutes} min"));
             }
             if let Some(section) = self.session.section_text() {
                 status.push_str(&format!("  |  {section}"));
@@ -1620,6 +1672,8 @@ unsafe fn dispatch(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> 
         WM_TIMER => {
             if wparam.0 == FRAME_TIMER_ID {
                 host.frame_tick();
+            } else if wparam.0 == SLEEP_TIMER_ID {
+                host.fall_asleep();
             } else if wparam.0 == ArtPlayer::TIMER {
                 host.art_tick();
             } else {
@@ -1708,6 +1762,7 @@ fn create_menu(hwnd: HWND) -> Result<HMENU> {
                 (ID_MUTE, "&Mute\tM"),
                 (ID_RATE_DOWN, "Slower\t,"),
                 (ID_RATE_UP, "Faster\t."),
+                (ID_SLEEP, "Sleep timer: 30 min, 60 min, off\tZ"),
                 (ID_MINI, "Mini player on top\tF2"),
             ],
         )?;

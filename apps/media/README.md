@@ -45,6 +45,7 @@ Media never installs itself, registers file associations, changes default apps, 
 | Volume down / up by 10 percentage points | Down / Up |
 | Speed down / up by 0.25x (0.5x–2x) | `,` / `.` or Navigate menu |
 | Mute | M |
+| Sleep timer: pause after 30 or 60 minutes, or off | Z or Navigate menu |
 | Mini player on top / restore | F2 or Navigate menu |
 | Show music library | Ctrl+L or Library menu |
 | Zoom | Mouse wheel, `+`, or `-` |

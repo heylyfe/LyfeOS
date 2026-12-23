@@ -84,6 +84,8 @@ Beside an owner-approved `movie.mp4`, create `movie.srt` and `movie.vtt` with di
 
 Actual file preference, cue times, delay direction, size, persistence, malformed-file behavior, rendering, and failures: ______.
 
+**Sleep timer:** play a song and press Z. Expected: the status line says "Pauses in 30 min". Press Z again for 60, once more for off. Leave it at 30 once and check that the song pauses. Actual: ______.
+
 **Song words:** put `song.lrc` beside `song.mp3`, with lines such as `[00:12.50]First line`. Play the song. Expected: each line shows at its time and the menu can switch the words off without changing subtitles for films. Actual: ______.
 
 ## 6. Playlist, queue, shuffle, repeat, and slideshow
