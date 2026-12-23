@@ -134,6 +134,7 @@ dependencies = [
  "rust_decimal",
  "serde",
  "serde_json",
+ "session",
 ]
 
 [[package]]
@@ -504,6 +505,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "session"
+version = "0.1.0"
+dependencies = [
+ "design-tokens",
+ "resource-engine",
+ "serde",
+ "serde_json",
+ "settings",
+ "setup-launcher",
+ "windows-sys",
+]
+
+[[package]]
 name = "settings"
 version = "0.1.0"
 dependencies = [
@@ -512,6 +526,15 @@ dependencies = [
  "screenshot-config",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "setup-launcher"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "windows",
 ]
 
 [[package]]

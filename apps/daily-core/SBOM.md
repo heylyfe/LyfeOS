@@ -17,7 +17,9 @@ Undeclared license metadata is not a grant of redistribution rights. Paths are r
 | `notifications-core` | 0.1.0 | Undeclared | normal graph Linux/Windows | `apps/notifications` |
 | `resource-engine` | 0.1.0 | Undeclared | normal graph Linux/Windows | `apps/resource-engine` |
 | `screenshot-config` | 0.1.0 | MIT | normal graph Linux/Windows | `crates/screenshot-config` |
+| `session` | 0.1.0 | MIT OR Apache-2.0 | normal graph Windows | `apps/session` |
 | `settings` | 0.1.0 | MIT | normal graph Linux/Windows | `apps/settings` |
+| `setup-launcher` | 0.1.0 | MIT | normal graph Windows | `apps/setup/launcher` |
 | `syntax-highlight` | 0.1.0 | Undeclared | dev-test only; feature-normal | `crates/syntax-highlight` |
 
 ## Third-party activated and inactive lock packages
