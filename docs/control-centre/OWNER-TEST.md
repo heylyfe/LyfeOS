@@ -14,5 +14,6 @@
 9. Press **Mic** and check in Windows' sound settings that every default microphone is muted. Press it again. Press **Bluetooth** twice (not if your mouse or keyboard uses it). Press **Do not disturb**. Expect its Windows page. Press **Screenshot**. Expect Control Centre to close and not be in the picture.
 10. Use only Tab, arrows, Space and Esc. Expect a visible focus ring everywhere, and Esc closes the window.
 11. If you have two screens or 150% scaling, repeat step 5 there.
+12. If a slider with a sun shows, drag it. Expect the screen to get darker and brighter within about a second, and to stay so after Esc. If none shows, look for **DDC/CI** in the monitor's own menu, switch it on, and open Control Centre again.
 
 To undo: delete `Test layout.toml` in `%APPDATA%\LyfeOS\Workspaces`.

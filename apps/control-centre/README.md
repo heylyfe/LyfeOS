@@ -5,6 +5,7 @@ One small window for the settings you change often. It keeps nothing running aft
 **Nothing has run on Windows.** Use the [owner test](../../docs/control-centre/OWNER-TEST.md).
 
 - **Main volume:** one big slider and a mute button. Click anywhere on a slider to jump there.
+- **Brightness:** the slider with the sun changes the monitor itself, through its own controls (DDC/CI, `SetMonitorBrightness`), and all monitors together. It shows only when a monitor answers. Many monitors have a DDC/CI switch in their own menu; TVs and laptop panels do not answer. The idea comes from Twinkle Tray and Monitorian (both MIT); no code from them is used.
 - **Round buttons:**
 
   | Button | What it does | How |

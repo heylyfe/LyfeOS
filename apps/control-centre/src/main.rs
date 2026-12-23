@@ -7,6 +7,8 @@ mod icons;
 #[cfg(windows)]
 mod radios;
 #[cfg(windows)]
+mod screens;
+#[cfg(windows)]
 mod windows;
 
 fn main() -> std::process::ExitCode {

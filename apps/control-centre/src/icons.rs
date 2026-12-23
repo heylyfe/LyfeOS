@@ -11,6 +11,7 @@ pub enum Icon {
     Bluetooth,
     Screenshot,
     Speaker,
+    Sun,
     Arrow,
 }
 
@@ -50,6 +51,13 @@ pub fn distance(icon: Icon, crossed: bool, x: f32, y: f32) -> f32 {
             .fold(dot(at, (12.0, 12.0), 3.0), f32::min),
         Icon::Arrow => path(at, &[(7.0, 17.0), (17.0, 7.0)])
             .min(path(at, &[(9.0, 7.0), (17.0, 7.0), (17.0, 15.0)])),
+        Icon::Sun => (0..8)
+            .map(|ray| {
+                let (y, x) = (ray as f32 * FRAC_PI_4).sin_cos();
+                let along = |reach: f32| (12.0 + reach * x, 12.0 + reach * y);
+                path(at, &[along(7.4), along(9.4)])
+            })
+            .fold(dot(at, (12.0, 12.0), 4.2).abs() - PEN, f32::min),
         Icon::Speaker => {
             let box_part = line(at, (5.0, 10.8), (5.0, 13.2), 1.6);
             // A cone: between two slanted edges, from x = 5 to x = 11.
