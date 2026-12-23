@@ -59,6 +59,8 @@ pub struct Kind {
     pub name: &'static str,
     /// On the first page.
     pub title: &'static str,
+    /// The large one on its own page, in the kind's own colour.
+    pub pick: Pick,
     first: &'static [&'static str],
     tags: &'static [&'static str],
 }
@@ -78,10 +80,93 @@ pub const START: &[&str] = &[
     "qBittorrent.qBittorrent",
 ];
 
+/// What the apps that stand first are for, on their cards.
+const FOR: &[(&str, &str)] = &[
+    ("Mozilla.Firefox", "Browse the web"),
+    ("Brave.Brave", "Browse without ads"),
+    ("Discord.Discord", "Talk with friends"),
+    ("Spotify.Spotify", "Music and podcasts"),
+    ("VideoLAN.VLC", "Plays any video"),
+    ("7zip.7zip", "Opens zip files"),
+    ("Bitwarden.Bitwarden", "Keeps your passwords"),
+    ("LocalSend.LocalSend", "Send files to your phone"),
+    ("Telegram.TelegramDesktop", "Chats and groups"),
+    ("OpenWhisperSystems.Signal", "Private messages"),
+    ("Mozilla.Thunderbird", "Mail and calendar"),
+    ("qBittorrent.qBittorrent", "Download torrents"),
+    ("Valve.Steam", "Buy and play PC games"),
+    ("EpicGames.EpicGamesLauncher", "Fortnite and free games"),
+    ("PrismLauncher.PrismLauncher", "Minecraft with mods"),
+    ("ElectronicArts.EADesktop", "The Sims, FC and Apex"),
+    ("Ubisoft.Connect", "Assassin's Creed and more"),
+    ("Roblox.Roblox", "Games made by players"),
+    ("Libretro.RetroArch", "Play old console games"),
+    ("Playnite.Playnite", "All launchers in one"),
+    ("Mojang.MinecraftLauncher", "The official Minecraft"),
+    ("ppy.osu", "Click to the rhythm"),
+    ("GOG.Galaxy", "Games without copy locks"),
+    ("Blizzard.BattleNet", "Overwatch, WoW and Diablo"),
+    ("BlenderFoundation.Blender", "Make things in 3D"),
+    ("KDE.Krita", "Paint and draw"),
+    ("GIMP.GIMP.3", "Edit photos"),
+    ("Inkscape.Inkscape", "Draw logos and shapes"),
+    ("OBSProject.OBSStudio", "Record and stream"),
+    ("Audacity.Audacity", "Record and cut sound"),
+    ("Figma.Figma", "Design apps and websites"),
+    ("Canva.Canva", "Posters and slides, fast"),
+    ("KDE.Kdenlive", "Edit videos"),
+    ("dotPDN.PaintDotNet", "Simple photo editing"),
+    ("FreeCAD.FreeCAD", "Design parts to build"),
+    ("HandBrake.HandBrake", "Make videos smaller"),
+    ("Anki.Anki", "Flashcards that stick"),
+    ("Notion.Notion", "Notes and plans online"),
+    ("Obsidian.Obsidian", "Notes that link up"),
+    ("TheDocumentFoundation.LibreOffice", "Free office apps"),
+    ("DigitalScholar.Zotero", "Keep and cite sources"),
+    ("GeoGebra.Classic", "Graphs and geometry"),
+    ("calibre.calibre", "Your e-book library"),
+    ("Xournal++.Xournal++", "Handwriting and PDFs"),
+    ("Joplin.Joplin", "Notes on every device"),
+    ("Musescore.Musescore", "Write sheet music"),
+    ("AIMP.AIMP", "Light music player"),
+    ("PeterPawlowski.foobar2000", "Music, your way"),
+    ("Stremio.Stremio", "Films and series"),
+    ("Plex.Plex", "Your films on any screen"),
+    ("LMMS.LMMS", "Make beats and songs"),
+    ("Microsoft.PowerToys", "Extras for Windows"),
+    ("ShareX.ShareX", "Screenshots and clips"),
+    ("voidtools.Everything", "Find any file at once"),
+    ("KeePassXCTeam.KeePassXC", "Passwords, kept offline"),
+    ("WinDirStat.WinDirStat", "See what fills your disk"),
+    ("REALiX.HWiNFO", "Heat, fans and parts"),
+    ("Rufus.Rufus", "Make a USB stick to boot"),
+    ("CPUID.CPU-Z", "What is in your PC"),
+    ("Flow-Launcher.Flow-Launcher", "Open things by typing"),
+    ("Microsoft.VisualStudioCode", "The usual code editor"),
+    ("Git.Git", "Keep versions of code"),
+    ("GitHub.GitHubDesktop", "Git without commands"),
+    ("Notepad++.Notepad++", "A sharper Notepad"),
+    ("ZedIndustries.Zed", "A very fast code editor"),
+    ("GodotEngine.GodotEngine", "Make your own games"),
+    ("Rustlang.Rustup", "Tools for Rust"),
+    ("Docker.DockerDesktop", "Run things in containers"),
+    ("OpenJS.NodeJS.LTS", "Run JavaScript"),
+];
+
+pub fn words(id: &str) -> Option<&'static str> {
+    let found = FOR.iter().find(|(one, _)| one.eq_ignore_ascii_case(id));
+    found.map(|(_, words)| *words)
+}
+
 pub const KINDS: &[Kind] = &[
     Kind {
         name: "Games",
         title: "Play",
+        pick: pick(
+            "PrismLauncher.PrismLauncher",
+            "mint",
+            "Every Minecraft of yours in one place, each with its own mods.",
+        ),
         first: &[
             "Valve.Steam",
             "EpicGames.EpicGamesLauncher",
@@ -101,6 +186,11 @@ pub const KINDS: &[Kind] = &[
     Kind {
         name: "Create",
         title: "Make things",
+        pick: pick(
+            "KDE.Krita",
+            "sakura",
+            "Paint and draw with real brushes. Free, and good with a pen.",
+        ),
         first: &[
             "BlenderFoundation.Blender",
             "KDE.Krita",
@@ -133,6 +223,11 @@ pub const KINDS: &[Kind] = &[
     Kind {
         name: "Study",
         title: "Learn and write",
+        pick: pick(
+            "Obsidian.Obsidian",
+            "lilac",
+            "Notes that link to each other, in plain files on your PC.",
+        ),
         first: &[
             "Anki.Anki",
             "Obsidian.Obsidian",
@@ -164,6 +259,11 @@ pub const KINDS: &[Kind] = &[
     Kind {
         name: "Music and video",
         title: "Listen and watch",
+        pick: pick(
+            "LMMS.LMMS",
+            "butter",
+            "Make your own beats and songs, with synths and drums inside.",
+        ),
         first: &[
             "Spotify.Spotify",
             "VideoLAN.VLC",
@@ -187,6 +287,11 @@ pub const KINDS: &[Kind] = &[
     Kind {
         name: "Tools",
         title: "Handy tools",
+        pick: pick(
+            "Microsoft.PowerToys",
+            "peach",
+            "Small extras that Windows should have had. Made by Microsoft.",
+        ),
         first: &[
             "Microsoft.PowerToys",
             "ShareX.ShareX",
@@ -215,6 +320,11 @@ pub const KINDS: &[Kind] = &[
     Kind {
         name: "Code",
         title: "Build software",
+        pick: pick(
+            "ZedIndustries.Zed",
+            "periwinkle",
+            "A code editor that opens at once and never makes you wait.",
+        ),
         first: &[
             "Microsoft.VisualStudioCode",
             "Git.Git",
@@ -314,10 +424,7 @@ pub fn search(catalog: &Catalog, album: &Album, query: &str) -> Vec<usize> {
         return Vec::new();
     }
     let ids = ids(catalog);
-    let first = |id: &str| {
-        let of = |list: &[&str]| list.iter().any(|one| one.eq_ignore_ascii_case(id));
-        of(START) || KINDS.iter().any(|kind| of(kind.first))
-    };
+    let first = |id: &str| self::words(id).is_some();
     let mut found: Vec<_> = catalog
         .apps
         .iter()
@@ -377,6 +484,15 @@ mod tests {
             apps: apps.collect(),
             tags: [(1, "music".into()), (2, "browser".into())].into(),
         }
+    }
+
+    #[test]
+    fn every_app_that_stands_first_says_what_it_is_for() {
+        let kinds = KINDS.iter().flat_map(|kind| kind.first);
+        for id in START.iter().chain(kinds) {
+            assert!(words(id).is_some(), "{id}");
+        }
+        assert!(KINDS.iter().all(|kind| kind.first.contains(&kind.pick.id)));
     }
 
     #[test]

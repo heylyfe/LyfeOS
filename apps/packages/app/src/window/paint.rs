@@ -7,6 +7,7 @@ use crate::store::github;
 use crate::store::github::Release;
 use crate::store::index::App;
 use crate::store::manifest::Details;
+use crate::store::shelves::{self, KINDS};
 use design_tokens::ui::win32::canvas::{button_face, palette, Canvas, Look, CENTER, LEFT};
 use design_tokens::ui::win32::smooth::{inset, mix};
 use design_tokens::ui::win32::{self};
@@ -20,9 +21,6 @@ use windows_sys::Win32::UI::Controls as controls;
 pub const CARD_ICON: i32 = 52;
 pub const HERO_ICON: i32 = 72;
 pub const PAGE_ICON: i32 = 96;
-/// The most screenshots on a page.
-pub const SCREENS: usize = 4;
-const SCREEN: (i32, i32) = (336, 210);
 /// Where a page's screenshots start.
 const STRIP: i32 = PAGE_TOP + 150;
 const FACTS: i32 = 300;
@@ -136,13 +134,16 @@ impl State {
         let (name, below, here) = match entry {
             Entry::App(index) => {
                 let app = &self.catalog.apps[index];
-                let by = maker(&app.id).replace('-', " ");
-                (app.name.as_str(), by, self.is_here(&app.id))
+                let words = shelves::words(&app.id).map(str::to_string);
+                let below = words.unwrap_or_else(|| maker(&app.id).replace('-', " "));
+                (app.name.as_str(), below, self.is_here(&app.id))
             }
             Entry::Repo(index) => {
                 let repo = &self.repos[index];
                 let stars = github::stars(repo.stars);
-                let below = if repo.about.is_empty() {
+                let below = if let Some(words) = repo.words() {
+                    words.into()
+                } else if repo.about.is_empty() {
                     format!("{stars} stars")
                 } else {
                     format!("{stars} stars. {}", repo.about)
@@ -211,6 +212,12 @@ impl State {
             Font::Long
         };
         paint.text(&letter, area, self.font(font), ink, CENTER);
+    }
+
+    /// Each kind has its own, on its tab and its large panel.
+    fn tab_color(&self) -> &'static str {
+        let kind = self.tab.checked_sub(1).and_then(|kind| KINDS.get(kind));
+        kind.map_or("sky", |kind| kind.pick.color)
     }
 
     fn ring(&self, paint: &mut Canvas, area: RECT, radius: i32) {
@@ -310,8 +317,45 @@ impl State {
 
     // The pages. Their tops are in the window, not on the shelves.
 
-    pub fn screen_size(&self) -> (i32, i32) {
-        (self.px(SCREEN.0), self.px(SCREEN.1))
+    /// The screenshots of an app's page and their places: a large one, and a
+    /// small one under the facts.
+    pub fn page_screens(&self, id: &str, client: RECT) -> Vec<(Key, RECT)> {
+        // On a low window the words matter more.
+        if client.bottom < self.px(640) {
+            return Vec::new();
+        }
+        let (side, gap, top) = (self.px(MARGIN), self.px(16), self.px(STRIP));
+        let facts = self.px(FACTS);
+        let right = client.right - side - facts;
+        // Room for the words below.
+        let height = client.bottom - top - self.px(170);
+        let large = rect(side, top, right - gap - side, height.min(self.px(560)));
+        let above = self.px(5 * FACT + 20) + gap;
+        let small = RECT {
+            top: top + above,
+            bottom: large.bottom.min(top + above + self.px(240)),
+            left: right,
+            right: right + facts,
+        };
+        let small = Some(small).filter(|small| small.bottom - small.top >= self.px(130));
+        let mut places = [Some(large), small].into_iter().flatten().peekable();
+        let mut all = Vec::new();
+        for address in self.album.screens(id) {
+            let Some(area) = places.peek().copied() else {
+                break;
+            };
+            let key = Key {
+                address: address.into(),
+                width: area.right - area.left,
+                height: area.bottom - area.top,
+            };
+            // The next one takes its place.
+            if !matches!(self.pictures.get(&key), Some(None)) {
+                all.push((key, area));
+                places.next();
+            }
+        }
+        all
     }
 
     /// Where a file of a release is.
@@ -372,41 +416,31 @@ impl State {
 
     fn draw_app(&self, paint: &mut Canvas, app: &App, details: Option<&Details>) {
         let theme = self.theme;
-        let (side, gap) = (self.px(MARGIN), self.px(16));
-        let (width, height) = self.screen_size();
-        let mut top = self.px(STRIP);
-        let screens = self.album.screens(&app.id);
-        // On a low window the words matter more.
-        if !screens.is_empty() && paint.all.bottom > self.px(640) {
-            let mut left = side;
-            for address in screens.into_iter().take(SCREENS) {
-                let key = Key {
-                    address: address.into(),
-                    width,
-                    height,
-                };
-                let area = rect(left, top, width, height);
-                match self.pictures.get(&key) {
-                    Some(Some(pixels)) => {
-                        paint.round_picture(area, pixels, (width, height), self.px(14));
-                    }
-                    // The next one takes its place.
-                    Some(None) => continue,
-                    None => paint.round(area, self.px(14), theme.surface),
+        let side = self.px(MARGIN);
+        let top = self.px(STRIP);
+        let facts = self.px(FACTS);
+        let screens = self.page_screens(&app.id, paint.all);
+        for (key, area) in &screens {
+            match self.pictures.get(key) {
+                Some(Some(pixels)) => {
+                    paint.round_picture(*area, pixels, (key.width, key.height), self.px(14));
                 }
-                left += width + gap;
-            }
-            if left > side {
-                top += height + self.px(24);
+                _ => paint.round(*area, self.px(14), theme.surface),
             }
         }
-        let bottom = paint.all.bottom - self.px(20);
-        let facts = self.px(FACTS);
-        let words = RECT {
-            left: side,
-            top,
-            right: paint.all.right - side - facts - self.px(32),
-            bottom,
+        // Beside the facts, or under the large picture.
+        let words = match screens.first() {
+            Some((_, large)) => RECT {
+                top: large.bottom + self.px(20),
+                bottom: paint.all.bottom - self.px(16),
+                ..*large
+            },
+            None => RECT {
+                left: side,
+                top,
+                right: paint.all.right - side - facts - self.px(32),
+                bottom: paint.all.bottom - self.px(20),
+            },
         };
         let body = self.font(Font::Body);
         match details {
@@ -510,6 +544,25 @@ impl State {
             if index == 0 && count > 1 {
                 words += ". The best one for most PCs";
             }
+            let saving = self.saving.as_ref();
+            if let Some(saving) =
+                saving.filter(|one| one.name == file.name && one.repo == page.key())
+            {
+                let whole = saving.whole.unwrap_or(file.size).max(1);
+                let done = (saving.got as f64 / whole as f64).min(1.0);
+                words = format!("{:.0}% of {}", done * 100.0, github::size(whole));
+                let high = self.px(4);
+                let bar = rect(
+                    left + self.px(110),
+                    row.top + self.px(38),
+                    room - self.px(110),
+                    high,
+                );
+                paint.round(bar, high / 2, theme.surface_raised);
+                let width = ((bar.right - bar.left) as f64 * done) as i32;
+                let bar = rect(bar.left, bar.top, width.max(high), high);
+                paint.round(bar, high / 2, theme.accent);
+            }
             let small = self.font(Font::Small);
             paint.text(&words, part(31, 18), small, theme.text_muted, LEFT);
         }
@@ -534,7 +587,7 @@ impl State {
             FILE => (Look::Primary, radius, theme.surface),
             _ if tab >= 0 => match (on, theme.name) {
                 (true, "high-contrast") => (Look::Primary, 18, theme.background),
-                (true, _) => (Look::Pastel("sky"), 18, theme.background),
+                (true, _) => (Look::Pastel(self.tab_color()), 18, theme.background),
                 _ => (Look::Quiet, 18, theme.background),
             },
             _ if id > FILE => (Look::Soft, radius, theme.surface),

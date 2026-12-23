@@ -7,7 +7,7 @@ pub const ADDRESS: &str =
     "https://raw.githubusercontent.com/Devolutions/UniGetUI/main/WebBasedData/screenshot-database-v2.json";
 
 /// Icons that the list lacks, or has under an address that is gone: from the
-/// makers' own pages on GitHub.
+/// makers' own pages.
 const MORE: &[(&str, &str)] = &[
     (
         "Brave.Brave",
@@ -32,6 +32,38 @@ const MORE: &[(&str, &str)] = &[
     (
         "VideoLAN.VLC",
         "https://avatars.githubusercontent.com/u/1389585?v=4&s=160",
+    ),
+    (
+        "KDE.Krita",
+        "https://raw.githubusercontent.com/KDE/krita/master/krita/pics/branding/default/256-apps-krita.png",
+    ),
+    (
+        "Canva.Canva",
+        "https://static.canva.com/static/images/android-192x192-2.png",
+    ),
+    (
+        "Figma.Figma",
+        "https://static.figma.com/app/icon/1/icon-192.png",
+    ),
+    (
+        "Docker.DockerDesktop",
+        "https://avatars.githubusercontent.com/u/5429470?v=4&s=160",
+    ),
+    (
+        "ElectronicArts.EADesktop",
+        "https://avatars.githubusercontent.com/u/1637638?v=4&s=160",
+    ),
+    (
+        "Anki.Anki",
+        "https://avatars.githubusercontent.com/u/42564322?v=4&s=160",
+    ),
+    (
+        "Notion.Notion",
+        "https://avatars.githubusercontent.com/u/4792552?v=4&s=160",
+    ),
+    (
+        "Musescore.Musescore",
+        "https://avatars.githubusercontent.com/u/380563?v=4&s=160",
     ),
     (
         "Joplin.Joplin",

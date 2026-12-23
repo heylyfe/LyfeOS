@@ -439,12 +439,18 @@ impl State {
         here.is_some_and(|here| here.contains(&id.to_lowercase()))
     }
 
-    /// The large one at the top. Another one each day.
+    /// The large one at the top: the kind's own, or another one each day.
     fn hero(&self) -> Option<(&'static shelves::Pick, &App)> {
+        if self.tab == GITHUB || !self.query.is_empty() {
+            return None;
+        }
         let days = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_or(0, |time| time.as_secs() / DAY.as_secs());
-        let pick = &PICKS[days as usize % PICKS.len()];
+        let pick = match self.tab.checked_sub(1) {
+            Some(kind) => &KINDS[kind].pick,
+            None => &PICKS[days as usize % PICKS.len()],
+        };
         Some((pick, &self.catalog.apps[self.catalog.find(pick.id)?]))
     }
 
@@ -475,10 +481,10 @@ impl State {
             vec![counted(format!("“{}”", self.query), found)]
         } else if self.tab > 0 {
             let kind = &KINDS[self.tab - 1];
-            vec![counted(
-                kind.name.into(),
-                shelves::of_kind(catalog, album, kind),
-            )]
+            let mut all = counted(kind.name.into(), shelves::of_kind(catalog, album, kind));
+            let pick = catalog.find(kind.pick.id).map(Entry::App);
+            all.entries.retain(|one| Some(*one) != pick);
+            vec![all]
         } else {
             let mut all = vec![
                 shelf("Good to start with", shelves::known(catalog, START)),
@@ -567,6 +573,8 @@ impl State {
                 self.pictures.insert(key, pixels);
                 self.redraw_wall();
                 if self.page.is_some() {
+                    // The next screenshot takes the place of a missing one.
+                    self.order_pictures();
                     self.redraw_page();
                 }
             }
@@ -617,14 +625,8 @@ impl State {
             }
             News::Progress(got, whole) => {
                 if let Some(saving) = &mut self.saving {
-                    (saving.got, saving.whole) = (got, whole);
-                    let part = |whole: u64| got * 100 / whole.max(1);
-                    let words = match whole {
-                        Some(whole) => format!("Downloading {}, {}%", saving.name, part(whole)),
-                        None => format!("Downloading {}, {}", saving.name, github::size(got)),
-                    };
-                    let repo = saving.repo.clone();
-                    self.note_on(&repo, &words, false);
+                    (saving.got, saving.whole) = (got, whole.or(saving.whole));
+                    self.redraw_page();
                 }
             }
             News::Saved(repo, result) => {
@@ -730,7 +732,7 @@ impl State {
     /// Fits the shelves and their scroll bar to the window.
     fn measure(&mut self) {
         let front = self.tab == 0 && self.query.is_empty();
-        let hero = front && self.hero().is_some();
+        let hero = self.hero().is_some();
         let counts: Vec<usize> = self.shelves.iter().map(|one| one.entries.len()).collect();
         // The bar takes room when it comes, so what fits is known only then.
         for _ in 0..2 {
@@ -793,13 +795,8 @@ impl State {
             };
             wanted.extend(icon.map(|icon| Key::icon(icon, side)));
             if let What::App(app, _) = &page.what {
-                let (width, height) = self.screen_size();
-                let screens = self.album.screens(&app.id).into_iter().take(paint::SCREENS);
-                wanted.extend(screens.map(|address| Key {
-                    address: address.into(),
-                    width,
-                    height,
-                }));
+                let screens = self.page_screens(&app.id, self.client());
+                wanted.extend(screens.into_iter().map(|(key, _)| key));
             }
         }
         if self.grid.hero.is_some() {
@@ -1661,6 +1658,7 @@ unsafe extern "system" fn wall_proc(
             let letter = char::from_u32(wparam as u32);
             if letter.is_some_and(char::is_alphanumeric) {
                 win32::focus(state.search);
+                ui::SendMessageW(state.search, EM_SETSEL, 0, -1);
                 ui::SendMessageW(state.search, message, wparam, lparam);
             }
             0

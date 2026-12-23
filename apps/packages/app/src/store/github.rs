@@ -40,6 +40,12 @@ impl Repo {
         self.full.split_once('/').map_or("", |(owner, _)| owner)
     }
 
+    /// What it is for, in our words if it is one of our picks.
+    pub fn words(&self) -> Option<&'static str> {
+        let found = PICKS.iter().find(|(pick, _)| *pick == self.full);
+        found.map(|(_, words)| *words)
+    }
+
     pub fn page(&self) -> String {
         format!("https://github.com/{}", self.full)
     }
@@ -119,27 +125,27 @@ pub fn linked(text: &str) -> Option<String> {
 
 /// What stands there before anyone searches. Picked by hand: the most starred
 /// projects for Windows include tools that break its licence or its safety.
-const PICKS: &[&str] = &[
-    "microsoft/PowerToys",
-    "localsend/localsend",
-    "mifi/lossless-cut",
-    "upscayl/upscayl",
-    "files-community/Files",
-    "ShareX/ShareX",
-    "marktext/marktext",
-    "PrismLauncher/PrismLauncher",
-    "jgraph/drawio-desktop",
-    "HandBrake/HandBrake",
-    "keepassxreboot/keepassxc",
-    "laurent22/joplin",
-    "hluk/CopyQ",
-    "obsproject/obs-studio",
+const PICKS: &[(&str, &str)] = &[
+    ("microsoft/PowerToys", "Extras for Windows"),
+    ("localsend/localsend", "Send files to your phone"),
+    ("mifi/lossless-cut", "Cut videos without loss"),
+    ("upscayl/upscayl", "Make small pictures sharp"),
+    ("files-community/Files", "A nicer file explorer"),
+    ("ShareX/ShareX", "Screenshots and clips"),
+    ("marktext/marktext", "Write in Markdown"),
+    ("PrismLauncher/PrismLauncher", "Minecraft with mods"),
+    ("jgraph/drawio-desktop", "Draw diagrams"),
+    ("HandBrake/HandBrake", "Make videos smaller"),
+    ("keepassxreboot/keepassxc", "Passwords, kept offline"),
+    ("laurent22/joplin", "Notes on every device"),
+    ("hluk/CopyQ", "Remembers what you copy"),
+    ("obsproject/obs-studio", "Record and stream"),
 ];
 
 /// The question for `words`, or for our picks.
 pub fn search(words: &str) -> String {
     let (query, sort) = if words.is_empty() {
-        let picks = PICKS.iter().map(|pick| format!("repo:{pick}"));
+        let picks = PICKS.iter().map(|(pick, _)| format!("repo:{pick}"));
         (picks.collect::<Vec<_>>().join(" "), "&sort=stars")
     } else {
         (words.to_string(), "")
