@@ -56,6 +56,8 @@ The short way builds every windowed app, writes the catalogue from each app's `s
 powershell -ExecutionPolicy Bypass -File scripts\build-pack.ps1
 ```
 
+`scripts\build-release.ps1` turns that pack into the two downloads of a release: LyfeOS as an OS, and the add-ons for your own Windows ([USB.md](USB.md)).
+
 By hand, step by step:
 
 ```powershell
