@@ -3,16 +3,16 @@
 `vibe/main` is `main` plus all the draft PRs and feature branches from the vibe work, combined with normal merge commits so that everything builds and tests together. Created 2026-12-20 at Marie's request.
 
 - `main` is untouched. Nothing was pushed to, merged into or changed on `main`.
-- The original PRs (#9, #13 to #153, except #76, #145, #146, #147, #149 and #152) are still open, unchanged. `vibe/main` only reads their branches.
+- The original PRs (#9, #13 to #153, except #76, #145, #146, #147 and #149) are still open, unchanged. `vibe/main` only reads their branches.
 - No force pushes. Every merge is a `--no-ff` merge commit, so `git log --first-parent vibe/main` lists them in order.
 - Base: `main` at `d763fa2`.
 
-## Status of every open PR (thirty-first pass, 2026-12-23, vibe/main at `a90172f` + docs)
+## Status of every open PR (thirty-second pass, 2026-12-23, vibe/main at `f73141b` + docs)
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
 | #153 | Bug fixes across 14 apps | `9e186cd` | Yes (thirty-first pass; fixes below). Tried in Wine only. |
-| #152 | Ten ideas from niche open-source apps | `7673066` | **No.** New features: a draft for Marie to look at first. |
+| #152 | Ten ideas from niche open-source apps | `5352a78` | Yes (thirty-second pass, after Marie's yes; fixes below). Tried in Wine only. |
 | #151 | Agent control panel for Tern | `f398cef` | Yes (thirtieth pass). A plugin for Tern in `apps/tern-agents`, not in the pack or Setup. Tried with Tern on Linux and a stand-in agent only. |
 | #150 | Workspaces window, agent chats, parked windows, Notepad board and the Review app | `ff27978` | Yes (thirtieth pass; fixes below). Contains and replaces #146. Tried in Wine only. |
 | #149 | Sandbox window | `1704e14` | **No.** Scrapped by Marie on 2026-12-22; #151 takes its place. |
@@ -290,7 +290,15 @@ Checked locally only, as described in [TEST-REPORT.md](TEST-REPORT.md): tests wi
 | 63 | PR #57 | `claude/project-thread-2ya4zf-hosts` | `0045ab6` | `73addc7` | Terminal WezTerm/Alacritty hosts and command palette (7 CTest suites) |
 | 64 | PR #58 | `claude/project-thread-i4q6vq-local-checks` | `6a20379` | `d150ab0` | `scripts/local-checks.sh`, `deny.toml`, `tests/cross-crate-smoke` (28th crate in CRATES), `docs/TEST-REPORT.md` |
 
-Thirty-first pass (2026-12-23, no CI): #153 (`9e186cd`). No conflicts. #152 stays out until Marie has looked at it. Direct fixes:
+Thirty-second pass (2026-12-23, no CI): #152 (`5352a78`), after Marie said to merge it. Its author had already merged the thirty-first pass, so there were no conflicts. Direct fixes:
+
+- `apps/calculator`: two Calculators with the sums page open would have saved over each other's sums. The second one now brings the open page forward.
+- `apps/media`: song words in UTF-16 or with older Windows punctuation are read like subtitles are.
+- `apps/clipboard`: "Copied the changed text" was replaced at once by another message, so it could not be read.
+
+Used in Wine: the sums page, Change text, the flashcards, and the first pages of Mail and Control Centre. Still to try on Windows: the brightness slider with a real monitor, copying a table (Ctrl+Alt+T, Shift on release), song words, W and the sleep timer with real playback, and New senders in Mail with a real mailbox.
+
+Thirty-first pass (2026-12-23, no CI): #153 (`9e186cd`). No conflicts. Direct fixes:
 
 - `apps/notepad`: when the list of open tabs could not be read at all, for example while a virus scanner held it, Notepad started empty, and the first new tab could overwrite the unsaved text of an old one. It now reopens the unsaved texts, as it does for a damaged list.
 - `apps/launcher`: `1,000*2` answered `2.000`. A comma before exactly three digits can mean two things, so there is no answer now. `3,5+2` still gives 5.5.
