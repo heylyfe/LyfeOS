@@ -180,7 +180,7 @@ fn daily_recurrence_uses_local_time_across_spring_forward() {
 }
 
 #[test]
-fn nonexistent_dst_times_are_errors_and_ambiguous_times_choose_the_earlier_instant() {
+fn repeats_move_past_nonexistent_dst_times_and_ambiguous_times_choose_the_earlier_instant() {
     let dir = TestDir::new("dst-gaps");
     let mut calendar = open_calendar(dir.path());
     let invalid = local_event(
@@ -205,13 +205,15 @@ fn nonexistent_dst_times_are_errors_and_ambiguous_times_choose_the_earlier_insta
         },
     };
     add(&mut calendar, recurring);
-    assert!(calendar
+    let occurrences = calendar
         .occurrences_between(
             utc("2026-03-07T00:00:00Z"),
             utc("2026-03-10T00:00:00Z"),
-            chrono_tz::UTC
+            chrono_tz::UTC,
         )
-        .is_err());
+        .unwrap();
+    assert_eq!(occurrences.len(), 3);
+    assert_eq!(occurrences[1].start, utc("2026-03-08T07:30:00Z"));
 
     let mut ambiguous_calendar = open_calendar(dir.path().join("ambiguous"));
     add(
@@ -553,4 +555,107 @@ fn all_day_events_work_where_clocks_skip_midnight() {
     assert_eq!(calendar.day(date(28), zone).unwrap().events.len(), 0);
     assert_eq!(calendar.day(date(29), zone).unwrap().events.len(), 1);
     assert_eq!(calendar.day(date(30), zone).unwrap().events.len(), 0);
+}
+
+#[test]
+fn a_repeating_event_moves_past_the_hour_clocks_skip() {
+    let dir = TestDir::new("calendar-dst-repeat");
+    let paris = zone("Europe/Paris");
+    let mut calendar = open_calendar(dir.path());
+    let mut event = local_event("night", "2026-03-27T02:30", "2026-03-27T03:15", paris);
+    event.recurrence = Recurrence::Repeating {
+        frequency: Frequency::Daily,
+        rule: RecurrenceRule::default(),
+    };
+    event.reminder_minutes = Some(10);
+    add(&mut calendar, event);
+    let week = calendar
+        .week(NaiveDate::from_ymd_opt(2026, 3, 27).unwrap(), paris)
+        .unwrap();
+    assert!(week.days.iter().all(|day| day.events.len() == 1));
+    let skipped = &week.days[2].events[0];
+    assert_eq!(skipped.start, utc("2026-03-29T01:30:00Z"));
+    assert_eq!(skipped.end, utc("2026-03-29T02:15:00Z"));
+    calendar
+        .upcoming(now("2026-03-20T00:00:00Z"), paris)
+        .unwrap();
+}
+
+#[test]
+fn many_daily_events_do_not_stop_the_reminders() {
+    let dir = TestDir::new("calendar-many-daily");
+    let mut calendar = open_calendar(dir.path());
+    for index in 0..60 {
+        let mut event = utc_event(
+            &format!("daily-{index}"),
+            "2026-01-01T09:00:00Z",
+            "2026-01-01T10:00:00Z",
+        );
+        event.recurrence = Recurrence::Repeating {
+            frequency: Frequency::Daily,
+            rule: RecurrenceRule::default(),
+        };
+        event.reminder_minutes = (index == 0).then_some(10);
+        add(&mut calendar, event);
+    }
+    let upcoming = calendar
+        .upcoming(now("2026-06-01T00:00:00Z"), Tz::UTC)
+        .unwrap();
+    assert_eq!(upcoming.len(), 30);
+}
+
+#[test]
+fn a_damaged_file_hides_only_itself() {
+    let dir = TestDir::new("calendar-damaged");
+    let mut calendar = open_calendar(dir.path());
+    add(
+        &mut calendar,
+        utc_event("good", "2026-01-15T09:00:00Z", "2026-01-15T10:00:00Z"),
+    );
+    assert!(calendar.unreadable().is_empty());
+    let events = dir.path().join("events");
+    std::fs::write(events.join("bad.ics"), "not a calendar").unwrap();
+    std::fs::copy(events.join("good.ics"), events.join("good - Copy.ics")).unwrap();
+    calendar.reload().unwrap();
+    assert_eq!(calendar.events().len(), 1);
+    assert_eq!(calendar.unreadable().len(), 2);
+    assert!(calendar.unreadable()[0].starts_with("bad.ics: "));
+}
+
+#[test]
+fn a_deleted_event_goes_to_the_trash_and_stays_away() {
+    let dir = TestDir::new("calendar-delete");
+    let mut calendar = open_calendar(dir.path());
+    let event = utc_event("gone", "2026-01-15T09:00:00Z", "2026-01-15T10:00:00Z");
+    for _ in 0..2 {
+        add(&mut calendar, event.clone());
+        assert_eq!(calendar.delete_event("gone").unwrap(), event);
+        assert!(calendar.events().is_empty());
+        calendar.reload().unwrap();
+        assert!(calendar.events().is_empty());
+    }
+    let trash = dir.path().join("events").join(".trash");
+    assert_eq!(std::fs::read_dir(trash).unwrap().count(), 2);
+    assert!(calendar.delete_event("gone").is_err());
+}
+
+#[test]
+fn one_unreadable_event_does_not_stop_the_others_from_importing() {
+    let dir = TestDir::new("calendar-partial");
+    let mut calendar = open_calendar(dir.path());
+    let text = concat!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n",
+        "BEGIN:VEVENT\r\nUID:good\r\nSUMMARY:Lunch\r\n",
+        "DTSTART:20260115T120000Z\r\nDTEND:20260115T130000Z\r\nEND:VEVENT\r\n",
+        "BEGIN:VEVENT\r\nUID:odd\r\nSUMMARY:Course\r\nEXDATE:20260120T120000Z\r\n",
+        "DTSTART:20260115T120000Z\r\nDTEND:20260115T130000Z\r\nEND:VEVENT\r\n",
+        "END:VCALENDAR\r\n",
+    );
+    let report = calendar
+        .import_ics(text, utc("2026-01-01T00:00:00Z"))
+        .unwrap();
+    assert_eq!(report.imported, 1);
+    assert_eq!(report.skipped.len(), 1);
+    assert!(report.skipped[0].contains("EXDATE"));
+    assert_eq!(calendar.events()[0].summary, "Lunch");
 }
