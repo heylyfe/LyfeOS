@@ -1,18 +1,18 @@
 # Backgrounds
 
-Pictures for the desktop and the lock screen, and the Bloom rose at the first sign-in.
+The library behind **Wallpaper and look** in Settings: pictures for the desktop and the lock screen, and the Bloom rose at the first sign-in.
 
 Pick a picture, then **Use on desktop** or **Use on lock screen**. **Put mine back** returns what you had. It changes only your own user account, needs no admin rights, and nothing runs in the background.
 
 ## The pictures
 
-The photos are not in Git. The app shows the `.jpg` and `.png` files in the `pictures` folder beside its exe, up to 11, by name. A file called `Lake gate, Chulho Choi.jpg` shows as "Lake gate, photo by Chulho Choi". `scripts/build-pack.ps1` copies them from `D:\LyfeOS\pictures`. Sources and licences: [docs/THIRD_PARTY.md](../../docs/THIRD_PARTY.md).
+The photos are not in Git. Settings shows the `.jpg` and `.png` files in the `pictures` folder beside its exe, by name. A file called `Lake gate, Chulho Choi.jpg` shows as "Lake gate, photo by Chulho Choi". `scripts/build-pack.ps1` copies them from `D:\LyfeOS\pictures`. Sources and licences: [docs/THIRD_PARTY.md](../../docs/THIRD_PARTY.md).
 
 Bloom, the last one, is drawn by the app at the size of your screen: the open rose, a little low so the lock screen's clock stays clear.
 
 ## The flower
 
-`backgrounds --at-next-sign-in` plays the startup rose once, on the whole main screen, after the next normal Windows sign-in. Setup asks for it after the first install. It takes 12 seconds, at 24 pictures a second. Any key, any click or another window ends it at once. If Windows does not give it the keyboard, a click, Esc, Space or Enter still do. With Windows' animations off, the open rose shows for 4 seconds.
+`settings --at-next-sign-in` plays the startup rose once, on the whole main screen, after the next normal Windows sign-in. Setup asks for it after the first install. It takes 12 seconds, at 24 pictures a second. Any key, any click or another window ends it at once. If Windows does not give it the keyboard, a click, Esc, Space or Enter still do. With Windows' animations off, the open rose shows for 4 seconds.
 
 It uses a `RunOnce` value for this user. Windows deletes that value before it runs the program, so it cannot play at every sign-in. It is not part of the sign-in and asks for nothing.
 
@@ -36,4 +36,4 @@ A picture you chose in Windows afterwards is yours: **Put mine back** leaves it 
 
 ## Checked
 
-The list, the notes and putting back are tested on Linux and in Wine, the last one against a stand-in for Windows' desktop with two monitors. The window and the flower ran in Wine 9. Wine has neither the real desktop nor the lock screen interface, so **changing the real pictures has never been tried. Never run on Windows.** Steps: [docs/setup/OWNER-TEST.md](../../docs/setup/OWNER-TEST.md), Part F.
+The list, the notes and putting back are tested on Linux and in Wine, the last one against a stand-in for Windows' desktop with two monitors. The page in Settings and the flower ran in Wine 9. Wine has neither the real desktop nor the lock screen interface, so **changing the real pictures has never been tried. Never run on Windows.** Steps: [docs/setup/OWNER-TEST.md](../../docs/setup/OWNER-TEST.md), Part F.

@@ -71,11 +71,22 @@ Needs two packs from `scripts\build-pack.ps1`, the second with a higher `-Versio
 
 Before the pack is built, the photos must be in `D:\LyfeOS\pictures`.
 
-1. Do Part C steps 1 and 2 with a pack from `scripts\build-pack.ps1`, and install Backgrounds with the rest. Expect the line "The flower plays once more at your next sign-in. Any key skips it."
-2. Sign out and sign in again. After the normal Windows sign-in, expect the rose on the whole main screen for about 12 seconds, then the desktop, then the Backgrounds window. Note how long it takes to appear and whether it stutters.
+1. Do Part C steps 1 and 2 with a pack from `scripts\build-pack.ps1`, and install Settings with the rest. Expect the line "The flower plays once more at your next sign-in. Any key skips it."
+2. Sign out and sign in again. After the normal Windows sign-in, expect the rose on the whole main screen for about 12 seconds, then the desktop, then the Settings window at Wallpaper and look. Note how long it takes to appear and whether it stutters.
 3. Sign out and in once more. Expect no flower.
-4. Run `& "$env:LOCALAPPDATA\Programs\LyfeOS\backgrounds\launch.exe" --flower` and press a key at once. Expect the window right away.
-5. In Backgrounds, press **Use on desktop** and **Use on lock screen**, then Win+L to look. Press **Put mine back** and look again. Expect your own pictures. If your lock screen was Windows Spotlight, expect its last picture, and turn Spotlight on again in Settings > Personalisation > Lock screen.
+4. Run `& "$env:LOCALAPPDATA\Programs\LyfeOS\settings\launch.exe" --flower` and press a key at once. Expect the window right away.
+5. In Settings, open **Wallpaper and look**, pick a picture and press **Use on desktop** and **Use on lock screen**, then Win+L to look. Press **Put mine back** and look again. Expect your own pictures. If your lock screen was Windows Spotlight, expect its last picture, and turn Spotlight on again in Settings > Personalisation > Lock screen.
 6. With two monitors that have different pictures, repeat step 5. Expect each to get its own picture back.
+
+## Part G: the new Settings (about 15 minutes)
+
+1. Press the tab on the side of the list. Expect the list to slide shut to the icons, without flicker, and each icon to show its name when you point at it. Close Settings and open it: it must still be folded. Press the tab again.
+2. In **Desktop and taskbar**, change each setting once and press **Undo** at the bottom each time. Expect Windows to follow both ways. Write down any that need a new sign-in, or do nothing.
+3. Do the same in **Mouse and keyboard**, **Screen and sound**, **Games**, **Privacy** and **Ease of use**. If Settings says that Windows kept something as it was, write down which.
+4. In **Apps**, switch off one app under **Open when I sign in** and look in Task Manager > Startup apps. Expect "Disabled". Switch it on again.
+5. In **Wallpaper and look**, press **Light**, **Dark** and **Dark at sunset**. Expect the taskbar, Settings and an open Notepad to follow at once. For sunset, choose a city in Weather first, and expect the hours at the bottom to be right for today.
+6. Set **Turn dark** to **At set hours** with a start two minutes from now, close Settings and wait. Expect Windows to turn dark by itself. This needs Session to run.
+7. Press Tab through one page and use the arrow keys on a slider. Expect a ring on each control, and the page to follow.
+8. Turn on Narrator (Win+Ctrl+Enter) and go through one page. Expect each control to say its name and whether it is on.
 
 Report back: the step number and the first error line for anything that failed.

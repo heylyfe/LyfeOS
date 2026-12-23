@@ -231,7 +231,9 @@ impl<B: SettingsBackend, P: Persistence> SettingsStore<B, P> {
         let _lock = self.refresh()?;
         let schemas: Vec<SettingSchema> = self.registry.schemas().cloned().collect();
         let mut found = 0;
-        for schema in schemas {
+        // Windows' own choices were never ours, so only LyfeOS settings count.
+        let ours = |s: &SettingSchema| s.safety() == SafetyClass::AppPreference;
+        for schema in schemas.into_iter().filter(ours) {
             // A value that cannot be read is repaired with `reset_to_default`.
             let Ok(value) = self.get(schema.key()) else {
                 continue;
@@ -402,13 +404,17 @@ impl<B: SettingsBackend, P: Persistence> SettingsStore<B, P> {
         if schema.safety() == SafetyClass::Unsupported {
             return Err(SettingsError::UnsupportedSetting(key.to_owned()));
         }
-        let backend = self.backend.kind();
+        let backend = self.backend.kind_of(key);
         if backend == BackendKind::Registry {
             return Err(SettingsError::RegistryBackend(key.to_owned()));
         }
         let matches = matches!(
             (schema.safety(), backend),
             (SafetyClass::AppPreference, BackendKind::AppPreferences)
+                | (
+                    SafetyClass::WindowsPreference,
+                    BackendKind::WindowsPreferences
+                )
                 | (
                     SafetyClass::SupportedSystem,
                     BackendKind::SupportedSystemApi

@@ -266,7 +266,7 @@ Open-Meteo's server is AGPL-3.0. We only ask it questions over the internet; non
 
 ## apps/backgrounds
 
-Our own window and code; nothing forked. `png` was already in use by the shared logos, and photos are read by Windows' own decoder (WIC). The photos are **not in Git**: Marie keeps them in `D:\LyfeOS\pictures`, and `scripts/build-pack.ps1` puts them in the pack.
+Our own code; nothing forked. Settings shows the pictures. `png` was already in use by the shared logos, and photos are read by Windows' own decoder (WIC). The photos are **not in Git**: Marie keeps them in `D:\LyfeOS\pictures`, and `scripts/build-pack.ps1` puts them in the pack.
 
 Seven photos are under the [Unsplash License](https://unsplash.com/license), checked 2026-12-23: free to use, change and share, also commercially, without asking. Credit is not required, but the window names each photographer. Not allowed: selling a photo unchanged, or collecting them to build a service like Unsplash. We cropped them to 16:9.
 

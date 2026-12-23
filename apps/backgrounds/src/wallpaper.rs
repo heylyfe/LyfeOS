@@ -3,7 +3,7 @@
 //! Call these on their own thread: Windows may take a while.
 #![allow(unsafe_code)]
 
-use backgrounds_core::before::{print_of, Desktop, Folder, Lock, Screen};
+use crate::before::{print_of, Desktop, Folder, Lock, Screen};
 use design_tokens::ui::win32::wide;
 use std::path::{Path, PathBuf};
 use windows::core::{Result as Win, HSTRING, PWSTR};
@@ -38,7 +38,7 @@ impl Drop for Com32 {
     }
 }
 
-pub fn words(error: windows::core::Error) -> String {
+fn words(error: windows::core::Error) -> String {
     let message = error.message();
     match message.trim() {
         "" => format!("error {:#010x}", error.code().0),
@@ -113,6 +113,22 @@ fn change_desktop(desk: &Desk, folder: &Folder, picture: &Path) -> Result<String
     } else {
         "It is on your desktop.".into()
     })
+}
+
+/// The picture on the desktop of the main screen, or `None` for a plain colour.
+pub fn on_desktop() -> Option<PathBuf> {
+    let mut path = [0_u16; 1024];
+    let size = path.len() as u32;
+    let to = path.as_mut_ptr().cast();
+    unsafe { ui::SystemParametersInfoW(ui::SPI_GETDESKWALLPAPER, size, to, 0) };
+    let length = path.iter().position(|unit| *unit == 0)?;
+    let path = PathBuf::from(String::from_utf16_lossy(&path[..length]));
+    path.is_file().then_some(path)
+}
+
+/// The lock screen's picture as a file in memory.
+pub fn on_lock_screen() -> Option<Vec<u8>> {
+    lock_picture().ok().filter(|bytes| !bytes.is_empty())
 }
 
 /// The lock screen's picture. Windows gives it as a stream only.

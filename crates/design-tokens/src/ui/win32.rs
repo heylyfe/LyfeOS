@@ -24,6 +24,7 @@ use windows_sys::Win32::Foundation as foundation;
 use windows_sys::Win32::Graphics::Gdi as gdi;
 use windows_sys::Win32::System::LibraryLoader as loader;
 use windows_sys::Win32::System::Registry as registry;
+use windows_sys::Win32::System::SystemInformation as clock;
 use windows_sys::Win32::UI::Accessibility as accessibility;
 use windows_sys::Win32::UI::Controls as controls;
 use windows_sys::Win32::UI::HiDpi as hidpi;
@@ -65,8 +66,12 @@ pub fn system_theme() -> UiTheme {
     }
 }
 
-fn apps_use_light_theme() -> bool {
-    let key = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+/// Where Windows keeps this user's light or dark.
+const WINDOWS_MODE: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
+
+/// Whether Windows shows apps in light colours.
+pub fn apps_use_light_theme() -> bool {
+    let key = wide(WINDOWS_MODE);
     let name = wide("AppsUseLightTheme");
     let mut value = 0_u32;
     let mut size = size_of::<u32>() as u32;
@@ -82,6 +87,67 @@ fn apps_use_light_theme() -> bool {
         )
     };
     status == foundation::ERROR_SUCCESS && size == size_of::<u32>() as u32 && value != 0
+}
+
+/// Turns apps and the taskbar light or dark, the two values that the Colours
+/// page of Windows Settings changes, and tells every window.
+pub fn set_windows_mode(light: bool) -> Result<(), String> {
+    let (key, value) = (wide(WINDOWS_MODE), u32::from(light));
+    for name in ["AppsUseLightTheme", "SystemUsesLightTheme"] {
+        let status = unsafe {
+            registry::RegSetKeyValueW(
+                registry::HKEY_CURRENT_USER,
+                key.as_ptr(),
+                wide(name).as_ptr(),
+                registry::REG_DWORD,
+                (&raw const value).cast(),
+                size_of::<u32>() as u32,
+            )
+        };
+        if status != foundation::ERROR_SUCCESS {
+            return Err(std::io::Error::from_raw_os_error(status as i32).to_string());
+        }
+    }
+    tell_settings_changed("ImmersiveColorSet");
+    Ok(())
+}
+
+/// Tells every window that a part of Windows' settings changed.
+pub fn tell_settings_changed(part: &str) {
+    let part = wide(part);
+    let (flags, wait_ms) = (ui::SMTO_ABORTIFHUNG, 200);
+    unsafe {
+        ui::SendMessageTimeoutW(
+            ui::HWND_BROADCAST,
+            ui::WM_SETTINGCHANGE,
+            0,
+            part.as_ptr() as isize,
+            flags,
+            wait_ms,
+            null_mut(),
+        );
+    }
+}
+
+/// The day of the year, the minutes since midnight, and how many minutes the
+/// clock on the wall is ahead of UTC.
+pub fn wall_clock() -> (u16, i64, i64) {
+    let (local, utc) = unsafe {
+        let (mut local, mut utc) = (zeroed(), zeroed());
+        clock::GetLocalTime(&mut local);
+        clock::GetSystemTime(&mut utc);
+        (local, utc)
+    };
+    let minutes =
+        |time: &foundation::SYSTEMTIME| i64::from(time.wHour) * 60 + i64::from(time.wMinute);
+    let leap = local.wYear % 4 == 0 && (local.wYear % 100 != 0 || local.wYear % 400 == 0);
+    let before = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+    let day = before[usize::from(local.wMonth.clamp(1, 12) - 1)]
+        + local.wDay
+        + u16::from(leap && local.wMonth > 2);
+    // Never more than half a day, so another date does not matter.
+    let ahead = (minutes(&local) - minutes(&utc) + 1440 + 720).rem_euclid(1440) - 720;
+    (day, minutes(&local), ahead)
 }
 
 pub struct Brushes {
@@ -1466,15 +1532,7 @@ pub fn tell_apps_theme_changed() {
         if String::from_utf16_lossy(&class[..length.max(0) as usize]).starts_with("LyfeOS") {
             // Windows refuses to post this one: it can carry a pointer.
             let (flags, wait_ms) = (ui::SMTO_ABORTIFHUNG, 500);
-            ui::SendMessageTimeoutW(
-                hwnd,
-                ui::WM_SETTINGCHANGE,
-                0,
-                0,
-                flags,
-                wait_ms,
-                null_mut(),
-            );
+            ui::SendMessageTimeoutW(hwnd, ui::WM_SETTINGCHANGE, 0, 0, flags, wait_ms, null_mut());
         }
         1
     }

@@ -4,8 +4,8 @@
 #![allow(unsafe_code)]
 
 use crate::glyphs;
-use backgrounds_core::paint::Canvas;
-use backgrounds_core::rose::{self, Glyphs};
+use crate::paint::Canvas;
+use crate::rose::{self, Glyphs};
 use design_tokens::ui::bloom::{self, Frame};
 use design_tokens::ui::motion::reduced_motion;
 use design_tokens::ui::win32::{self, wide, AppClass, IconKind};

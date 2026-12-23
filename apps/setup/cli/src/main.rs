@@ -780,7 +780,7 @@ impl<H: Host, R: Releases> App<'_, H, R> {
     /// After the first install only: the welcome rose once more, on the whole
     /// screen, when the user signs in to Windows again.
     fn flower_at_next_sign_in(&mut self, plan: &Plan) {
-        let unit = plan.units.iter().find(|u| u.name == "backgrounds");
+        let unit = plan.units.iter().find(|u| u.name == "settings");
         let Some(exe) = unit.and_then(|u| u.entry.as_ref()) else {
             return;
         };

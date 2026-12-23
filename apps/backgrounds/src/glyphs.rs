@@ -1,6 +1,6 @@
 #![allow(unsafe_code)]
 
-use backgrounds_core::rose::Glyphs;
+use crate::rose::Glyphs;
 use design_tokens::ui::fonts;
 use design_tokens::ui::win32::wide;
 use std::mem::{size_of, zeroed};

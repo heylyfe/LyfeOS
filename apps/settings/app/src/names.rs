@@ -1,4 +1,6 @@
+use crate::prefs::pref_of;
 use notifications_core::settings as notifications;
+use settings::night;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unit {
@@ -7,11 +9,14 @@ pub enum Unit {
     Seconds,
     /// Minutes after midnight.
     ClockMinutes,
+    Minutes,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Named {
     pub name: String,
+    /// One line below the name, or nothing.
+    pub hint: &'static str,
     /// Other words that find it.
     pub words: &'static str,
     pub unit: Unit,
@@ -31,6 +36,24 @@ const NAMES: &[(&str, &str, &str, Unit)] = &[
         Unit::None,
     ),
     (
+        night::DARK_WHEN,
+        "Turn dark",
+        "automatic sunset night schedule light evening coucher du soleil",
+        Unit::None,
+    ),
+    (
+        night::DARK_FROM,
+        "Dark from",
+        "schedule evening night hours",
+        Unit::ClockMinutes,
+    ),
+    (
+        night::DARK_UNTIL,
+        "Light from",
+        "schedule morning day hours",
+        Unit::ClockMinutes,
+    ),
+    (
         "clipboard.excluded_apps",
         "Clipboard: apps it never records",
         "password privacy history",
@@ -44,7 +67,7 @@ const NAMES: &[(&str, &str, &str, Unit)] = &[
     ),
     (
         "clipboard.retention.max_age_seconds",
-        "Clipboard: forget items after (0 is never)",
+        "Clipboard: forget items after",
         "history retention days",
         Unit::Seconds,
     ),
@@ -332,10 +355,58 @@ const NAMES: &[(&str, &str, &str, Unit)] = &[
     ),
 ];
 
+/// What a name alone does not say.
+const HINTS: &[(&str, &str)] = &[
+    (
+        night::DARK_WHEN,
+        "Sunset is worked out from your city in Weather",
+    ),
+    (
+        night::DARK_FROM,
+        "For set hours, and for sunset without a city",
+    ),
+    (
+        "appearance.theme",
+        "Only if LyfeOS should differ from Windows",
+    ),
+    ("clipboard.excluded_apps", "Put ; between apps"),
+    (
+        "clipboard.retention.max_age_seconds",
+        "Such as 30 days. 0 is never",
+    ),
+    ("echo.words", "Put ; between words"),
+    ("gaming.mode", "LyfeOS goes quiet while a game runs"),
+    (
+        "jarvis.pill.my_pets",
+        "One code for each pet. Delete a code to remove it",
+    ),
+    ("vault_mcp.exclude", "Put ; between folders"),
+    ("updates.channel", "Beta gets new things first"),
+];
+
+fn unit_of(key: &str) -> Unit {
+    match key {
+        "windows.power.screen" | "windows.power.sleep" => Unit::Minutes,
+        "windows.notifications.time" => Unit::Seconds,
+        _ => Unit::None,
+    }
+}
+
 pub fn describe(key: &str) -> Named {
+    let known = HINTS.iter().find(|(known, _)| *known == key);
+    let hint = known.map_or("", |(_, hint)| hint);
+    if let Some(pref) = pref_of(key) {
+        return Named {
+            name: pref.name.into(),
+            hint: pref.hint,
+            words: pref.words,
+            unit: unit_of(key),
+        };
+    }
     if let Some((_, name, words, unit)) = NAMES.iter().find(|entry| entry.0 == key) {
         return Named {
             name: (*name).to_owned(),
+            hint,
             words,
             unit: *unit,
         };
@@ -351,6 +422,7 @@ pub fn describe(key: &str) -> Named {
         };
         return Named {
             name,
+            hint: "",
             words: "alerts severity",
             unit: Unit::None,
         };
@@ -358,6 +430,7 @@ pub fn describe(key: &str) -> Named {
     // A setting added later still shows, under its key.
     Named {
         name: key.to_owned(),
+        hint: "",
         words: "",
         unit: Unit::None,
     }

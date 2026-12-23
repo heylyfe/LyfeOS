@@ -8,20 +8,41 @@ use windows::Win32::Foundation::GENERIC_READ;
 use windows::Win32::Graphics::Imaging as wic;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 
+fn factory() -> Result<wic::IWICImagingFactory> {
+    unsafe { CoCreateInstance(&wic::CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+}
+
 /// `width` by `height` pixels of `0x00RRGGBB`, top row first.
 pub fn read(path: &Path, width: u32, height: u32) -> Result<Vec<u32>> {
+    let factory = factory()?;
+    let when = wic::WICDecodeMetadataCacheOnDemand;
+    let file = HSTRING::from(path);
+    let photo = unsafe { factory.CreateDecoderFromFilename(&file, None, GENERIC_READ, when)? };
+    cropped(&factory, &photo, width, height)
+}
+
+/// The same for a picture that is in memory already.
+pub fn read_bytes(photo: &[u8], width: u32, height: u32) -> Result<Vec<u32>> {
+    let factory = factory()?;
+    let when = wic::WICDecodeMetadataCacheOnDemand;
+    // The stream reads `photo` itself, which outlives everything in here.
+    let photo = unsafe {
+        let stream = factory.CreateStream()?;
+        stream.InitializeFromMemory(photo)?;
+        factory.CreateDecoderFromStream(&stream, std::ptr::null(), when)?
+    };
+    cropped(&factory, &photo, width, height)
+}
+
+fn cropped(
+    factory: &wic::IWICImagingFactory,
+    photo: &wic::IWICBitmapDecoder,
+    width: u32,
+    height: u32,
+) -> Result<Vec<u32>> {
     let mut bytes = vec![0u8; (width * height * 4) as usize];
     unsafe {
-        let factory: wic::IWICImagingFactory =
-            CoCreateInstance(&wic::CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-        let photo = factory
-            .CreateDecoderFromFilename(
-                &HSTRING::from(path),
-                None,
-                GENERIC_READ,
-                wic::WICDecodeMetadataCacheOnDemand,
-            )?
-            .GetFrame(0)?;
+        let photo = photo.GetFrame(0)?;
         let (mut w, mut h) = (0, 0);
         photo.GetSize(&mut w, &mut h)?;
         // The smallest size that still covers everything.

@@ -64,7 +64,11 @@ fn high_contrast_theme_meets_wcag_aaa() {
         .collect();
     assert!(!pairs.is_empty(), "high-contrast theme declares no pairs");
     for pair in &pairs {
-        assert!(pair.min_ratio >= 7.0, "high-contrast pair below AAA: {}", pair.usage);
+        assert!(
+            pair.min_ratio >= 7.0,
+            "high-contrast pair below AAA: {}",
+            pair.usage
+        );
         let ratio = pair.foreground.contrast_ratio(&pair.background);
         assert!(
             ratio >= 7.0,

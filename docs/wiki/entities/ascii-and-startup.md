@@ -10,4 +10,4 @@ Status: planned on `main`. `vibe/main` has the Bloom startup in Setup and once a
 - [verified] AGENTS.md: never collect credentials in decorative UI, never replace secure authentication with a mock terminal, and never delay startup for artwork.
 - [verified] docs/DESIGN.md: cap decorative animation at 24 FPS, allow immediate skip and reduced motion, and stop rendering on dismissal.
 - [owner] The Bloom rose also plays once as the first startup of the OS, and its still is a lock screen picture (chat, 2026-12-23).
-- [verified] `apps/backgrounds` plays it. Setup asks for it after the first install, through a RunOnce value for this user, which Windows deletes before running it. It starts after the normal Windows sign-in and never touches it. Not run on Windows.
+- [verified] `apps/backgrounds` holds it and Settings (`settings.exe --flower`) plays it. Setup asks for it after the first install, through a RunOnce value for this user, which Windows deletes before running it. It starts after the normal Windows sign-in and never touches it. Not run on Windows.

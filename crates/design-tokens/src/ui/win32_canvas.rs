@@ -110,11 +110,37 @@ impl Canvas {
         );
         let radius = (radius as f32).min(half_w).min(half_h);
         let center = (rect.left as f32 + half_w, rect.top as f32 + half_h);
-        self.shape(rect, color, |x, y| {
+        let distance = |x: f32, y: f32| {
             let dx = (x - center.0).abs() - half_w + radius;
             let dy = (y - center.1).abs() - half_h + radius;
             dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - radius
-        });
+        };
+        let RECT {
+            left,
+            top,
+            right,
+            bottom,
+        } = rect;
+        let corner = radius.ceil() as i32;
+        if right - left < 2 * corner || bottom - top < 2 * corner {
+            return self.shape(rect, color, distance);
+        }
+        // Only the corners need care. Windows fills the rest far faster.
+        let area = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let (inner_left, inner_right) = (left + corner, right - corner);
+        let (inner_top, inner_bottom) = (top + corner, bottom - corner);
+        self.fill(area(inner_left, top, inner_right, bottom), color);
+        self.fill(area(left, inner_top, inner_left, inner_bottom), color);
+        self.fill(area(inner_right, inner_top, right, inner_bottom), color);
+        for (from, to) in [(left, inner_left), (inner_right, right)] {
+            self.shape(area(from, top, to, inner_top), color, distance);
+            self.shape(area(from, inner_bottom, to, bottom), color, distance);
+        }
     }
 
     /// A round box with a line around it.

@@ -64,12 +64,22 @@ pub enum IconKind {
     App,
     /// Any open window.
     Window,
+    /// A computer mouse, a page of Settings like the next four.
+    Mouse,
+    /// A round bell.
+    Bell,
+    /// A game controller.
+    Games,
+    /// A padlock.
+    Privacy,
+    /// An open eye.
+    Ease,
     /// Our own plum blossom, for a part with no logo yet.
     LyfeOs,
 }
 
 impl IconKind {
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 40] = [
         Self::Calculator,
         Self::Clock,
         Self::Notes,
@@ -104,6 +114,11 @@ impl IconKind {
         Self::File,
         Self::App,
         Self::Window,
+        Self::Mouse,
+        Self::Bell,
+        Self::Games,
+        Self::Privacy,
+        Self::Ease,
         Self::LyfeOs,
     ];
 
@@ -181,6 +196,11 @@ impl IconKind {
             Self::File => include_str!("../../art/logos/file.svg"),
             Self::App => include_str!("../../art/logos/apps.svg"),
             Self::Window => include_str!("../../art/logos/window.svg"),
+            Self::Mouse => include_str!("../../art/logos/mouse.svg"),
+            Self::Bell => include_str!("../../art/logos/bell.svg"),
+            Self::Games => include_str!("../../art/logos/games.svg"),
+            Self::Privacy => include_str!("../../art/logos/privacy.svg"),
+            Self::Ease => include_str!("../../art/logos/ease.svg"),
             Self::LyfeOs => include_str!("../../art/logos/lyfeos.svg"),
         }
     }
