@@ -378,7 +378,8 @@ fn http_fallback_uses_nonstreaming_request_with_identical_prompt() {
     assert_eq!(first["stream"], true);
     assert_eq!(second["stream"], false);
     assert_eq!(first["cache_prompt"], true);
-    assert_eq!(second["cache_prompt"], true);
+    // The refusal may be about a field only llama.cpp knows, so none is sent again.
+    assert!(second.get("cache_prompt").is_none());
     assert_eq!(first["messages"][0]["content"], SYSTEM_PROMPT);
     assert_eq!(second["messages"][0]["content"], SYSTEM_PROMPT);
     handle.join().unwrap();

@@ -17,6 +17,18 @@ pub trait CoreAdapter: Send + Sync {
         event: &VoiceInputEvent,
         cancel: &CancellationToken,
     ) -> VoiceResult<CoreDirective>;
+
+    /// Like `handle_event`, and may `say` the first sentences of a long answer
+    /// before the rest exists. `say` never waits: false means it had no room,
+    /// so that text must come later. The directive then holds only what is left.
+    fn handle_event_early(
+        &self,
+        event: &VoiceInputEvent,
+        cancel: &CancellationToken,
+        _say: &mut dyn FnMut(TtsRequest) -> VoiceResult<bool>,
+    ) -> VoiceResult<CoreDirective> {
+        self.handle_event(event, cancel)
+    }
 }
 
 #[derive(Debug)]

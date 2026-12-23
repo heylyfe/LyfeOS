@@ -124,41 +124,69 @@ fn instant_commands_never_call_the_model_planner() {
     );
     let context = make_context("Inbox", 1);
     let directive = planner.plan_directive("open inbox", &context).unwrap();
-    assert_eq!(directive.lines, "press #1");
+    assert_eq!(directive.lines, "press #1\ndone \"\"");
     assert!(!directive.allow_vision);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 
-    let mut next = context.clone();
-    next.turn = 2;
-    next.frame_seq = Some(8);
-    assert!(planner
-        .plan_directive("open inbox", &next)
-        .unwrap()
-        .lines
-        .starts_with("done"));
     assert_eq!(
         planner.plan_directive("new tab", &context).unwrap().lines,
-        "press ctrl+t"
+        "press ctrl+t\ndone \"\""
     );
     assert_eq!(
         planner
             .plan_directive("show desktop", &context)
             .unwrap()
             .lines,
-        "press win+d"
+        "press win+d\ndone \"\""
     );
     assert_eq!(
         planner
             .plan_directive("switch to Inbox", &context)
             .unwrap()
             .lines,
-        "press #1"
+        "press #1\ndone \"\""
     );
     assert!(planner
         .plan_directive("open inbox", &make_context("Something else", 1))
         .unwrap_err()
         .contains("no model call"));
     assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn open_names_the_installed_app_and_click_forgives_a_misheard_name() {
+    let dir = TempDir::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut planner = SpeedPlanner::new(
+        Box::new(CountingPlanner(calls.clone())),
+        LocalState::with_root(dir.0.clone()).with_apps(|| {
+            vec![
+                "Tern".into(),
+                "Google Chrome".into(),
+                "Uninstall Tern".into(),
+            ]
+        }),
+    );
+    let context = make_context("Compose", 1);
+    for (said, line) in [
+        ("Open turn.", "open \"Tern\""),
+        ("ouvre l'app chrome", "open \"Google Chrome\""),
+        ("Lance Chrome, s'il te plaît", "open \"Google Chrome\""),
+        ("switch to tern", "open \"Tern\""),
+        ("open youtube", "open \"youtube\""),
+        ("click compose", "press #1"),
+        ("clique sur composé", "press #1"),
+        ("scroll down", "scroll 640 400 0 600"),
+        ("ferme l'onglet", "press ctrl+w"),
+    ] {
+        let directive = planner.plan_directive(said, &context).unwrap();
+        assert_eq!(directive.lines, format!("{line}\ndone \"\""), "{said}");
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    for said in ["open the third email", "click the blue thing"] {
+        planner.plan_directive(said, &context).unwrap();
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "the model gets the rest");
 }
 
 #[test]

@@ -37,6 +37,7 @@ pub fn run_with<R, A, P>(
     mut activity: A,
     presence: P,
     config: EchoConfig,
+    go_on: impl Fn(),
 ) -> Result<(), String>
 where
     R: EchoRenderer,
@@ -87,6 +88,9 @@ where
                 return Err(format!("Echo indicator message pump failed: {error}"));
             }
         };
+        if renderer.pressed() {
+            go_on();
+        }
         if next_frame != last_frame || (refresh && next_frame.is_some()) {
             let result = match &next_frame {
                 Some(frame) => renderer.show(frame),
@@ -134,7 +138,12 @@ impl Drop for IndicatorHandle {
 }
 
 #[cfg(windows)]
-pub fn start(events: Receiver<EchoEvent>, config: EchoConfig) -> IndicatorHandle {
+/// `go_on` runs when the person presses Continue.
+pub fn start(
+    events: Receiver<EchoEvent>,
+    config: EchoConfig,
+    go_on: impl Fn() + Send + 'static,
+) -> IndicatorHandle {
     if !config.show_pill && !config.show_outline {
         return IndicatorHandle::default();
     }
@@ -142,7 +151,7 @@ pub fn start(events: Receiver<EchoEvent>, config: EchoConfig) -> IndicatorHandle
     let thread = std::thread::Builder::new()
         .name("echo-indicator".to_string())
         .spawn(move || {
-            if let Err(error) = run_windows(events, stopped, config) {
+            if let Err(error) = run_windows(events, stopped, config, go_on) {
                 eprintln!("Echo indicator stopped: {error}");
             }
         });
@@ -159,7 +168,11 @@ pub fn start(events: Receiver<EchoEvent>, config: EchoConfig) -> IndicatorHandle
 }
 
 #[cfg(not(windows))]
-pub fn start(_events: Receiver<EchoEvent>, _config: EchoConfig) -> IndicatorHandle {
+pub fn start(
+    _events: Receiver<EchoEvent>,
+    _config: EchoConfig,
+    _go_on: impl Fn() + Send + 'static,
+) -> IndicatorHandle {
     eprintln!("Echo indicator overlay requires Windows; no overlay was started");
     IndicatorHandle::default()
 }
@@ -169,6 +182,7 @@ fn run_windows(
     events: Receiver<EchoEvent>,
     stop: Receiver<()>,
     config: EchoConfig,
+    go_on: impl Fn(),
 ) -> Result<(), String> {
     let mut renderer = Overlay::new().map_err(|error| error.to_string())?;
     let sensors = WindowsSensorSource::new(SensorOptions::default())?;
@@ -180,5 +194,6 @@ fn run_windows(
         activity,
         WindowsPresence,
         config,
+        go_on,
     )
 }

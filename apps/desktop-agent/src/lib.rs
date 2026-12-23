@@ -5,20 +5,25 @@
 //! speaks Echo's Rust client protocol; every planner line still goes through
 //! Echo's streaming parser and safety gate before it can reach that client.
 
+pub mod apps;
 pub mod control;
+pub mod engine;
 pub mod indicator;
 pub mod instant;
+mod phrases;
 pub mod planner;
 pub mod prompt;
 mod risk;
 pub mod session;
 pub mod settings;
 pub mod speed;
+pub mod takeover;
 pub mod uia;
 pub mod vision;
 
+pub use engine::Engine;
 pub use instant::SpeedPlanner;
-pub use planner::{LlamaServerPlanner, MistralPlanner, PlannerConfig, PlannerKind};
+pub use planner::{BigModel, LlamaServerPlanner, MistralPlanner, PlannerConfig, PlannerKind};
 pub use settings::EchoSettings;
 pub use speed::{HistoryEntry, LocalState, Macro, MacroStep};
 
@@ -146,6 +151,9 @@ pub trait Planner: Send {
     ) -> Result<Option<PlanDirective>, String> {
         Ok(None)
     }
+
+    /// The task is over; free what was only needed for it.
+    fn finished(&mut self) {}
 
     fn plan_stream(
         &mut self,
@@ -358,7 +366,14 @@ impl Brain {
                         return Err("macro and text fields disagree".into());
                     }
                 }
-                let mode = self.mode_for(s("mode"))?;
+                // Only a spoken task may ask for Drive; the session then checks
+                // Settings and its own consent.
+                let spoken = s("mode") == Some("drive") && s("origin") == Some("voice");
+                let mode = if spoken && self.session.is_some() {
+                    Mode::Drive
+                } else {
+                    self.mode_for(s("mode"))?
+                };
                 if let Some(session) = self.session.clone() {
                     let value = session.run_task(text, mode)?;
                     let id = value

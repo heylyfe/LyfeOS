@@ -103,7 +103,9 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            let config = match PlannerConfig::load(config_path.as_deref()) {
+            let config = match PlannerConfig::load(config_path.as_deref())
+                .and_then(|config| config.with_settings(settings_path.as_deref()))
+            {
                 Ok(config) => config,
                 Err(error) => {
                     eprintln!("{error}");
@@ -148,7 +150,9 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            let indicator = indicator::start(indicator_events, indicator_config);
+            let paused = session_handle.clone();
+            let indicator =
+                indicator::start(indicator_events, indicator_config, move || paused.go_on());
             let control_handle = session_handle.clone();
             std::thread::spawn(move || {
                 if let Err(error) = session::serve_with_handle(

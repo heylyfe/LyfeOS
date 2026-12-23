@@ -106,6 +106,17 @@ impl JarvisCore {
         transcript: &TranscriptionResult,
         cancel: &CancelToken,
     ) -> Result<TurnResult> {
+        self.handle_transcription_streaming(transcript, cancel, None)
+    }
+
+    /// `on_words` gets the words of a model's reply as they are written, before
+    /// the turn ends. Actions and fixed replies only come with the result.
+    pub fn handle_transcription_streaming(
+        &mut self,
+        transcript: &TranscriptionResult,
+        cancel: &CancelToken,
+        on_words: Option<&mut dyn FnMut(&str)>,
+    ) -> Result<TurnResult> {
         if !transcript.is_final {
             return Err(CoreError::InvalidInput(
                 "Partial transcripts cannot be routed as commands".to_string(),
@@ -135,6 +146,7 @@ impl JarvisCore {
             &transcript.text,
             Some(transcript.language),
             cancel,
+            on_words,
         )
     }
 }

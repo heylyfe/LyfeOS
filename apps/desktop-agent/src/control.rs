@@ -27,6 +27,7 @@ pub fn endpoint_path(port: u16) -> Option<PathBuf> {
 pub struct ControlClient {
     endpoint: PathBuf,
     timeout: Duration,
+    voice_drive: bool,
 }
 
 impl ControlClient {
@@ -34,7 +35,15 @@ impl ControlClient {
         Self {
             endpoint,
             timeout: Duration::from_secs(5),
+            voice_drive: false,
         }
+    }
+
+    /// Ask for Drive for every task from here on. Only for tasks the person
+    /// speaks; the brain still refuses unless `echo.voice_drive` is on.
+    pub fn with_voice_drive(mut self) -> Self {
+        self.voice_drive = true;
+        self
     }
 
     pub fn from_env() -> Result<Self, String> {
@@ -57,7 +66,11 @@ impl ControlClient {
     }
 
     pub fn run_task(&self, text: &str) -> Result<Value, String> {
-        self.call(json!({"op": "run_task", "text": text, "mode": "guide"}))
+        self.call(if self.voice_drive {
+            json!({"op": "run_task", "text": text, "mode": "drive", "origin": "voice"})
+        } else {
+            json!({"op": "run_task", "text": text, "mode": "guide"})
+        })
     }
 
     pub fn task_status(&self, id: u64) -> Result<Value, String> {

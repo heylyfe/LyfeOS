@@ -149,10 +149,16 @@ impl HttpTransport for FakeHttp {
         path: &str,
         body: Option<&Value>,
         cancel: &CancelToken,
-        on_first_token: &mut dyn FnMut(),
+        on_delta: &mut dyn FnMut(&str),
     ) -> Result<HttpResponse> {
         let response = self.request(method, path, body, cancel)?;
-        on_first_token();
+        if let Some(content) = std::str::from_utf8(&response.body)
+            .ok()
+            .and_then(|body| parse_chat_stream(body.as_bytes()).ok())
+            .and_then(|value| value["choices"][0]["message"]["content"].as_str().map(String::from))
+        {
+            on_delta(&content);
+        }
         Ok(response)
     }
 }
@@ -209,6 +215,7 @@ fn fixture_with_key(responses: Vec<Result<HttpResponse>>, key: &str, pid: Option
         prompt_cache: true,
         cache_ram_mib: 64,
         intent_schema_mode: IntentSchemaMode::Legacy,
+        keep_on_cancel: false,
     };
     let process = Arc::new(Mutex::new(FakeProcessState {
         pid,
@@ -418,6 +425,7 @@ fn lifecycle_and_completion_capture_real_telemetry_fields() {
         prompt_cache: true,
         cache_ram_mib: 64,
         intent_schema_mode: IntentSchemaMode::Legacy,
+        keep_on_cancel: false,
     };
     let mut responses = ready(&config);
     responses.push(completion("{\"type\":\"response\",\"text\":\"Hello\"}"));
@@ -686,18 +694,79 @@ fn rejects_non_loopback_and_unmeasured_gpu_before_spawn() {
         .is_empty());
 
     let mut gpu = make_fixture(Vec::new());
-    gpu.provider.config.device = LlamaDevice::Auto;
+    gpu.provider.config.device = LlamaDevice::Gpu("Vulkan0 --host 0.0.0.0".to_string());
     let error = gpu
         .provider
         .load(&spec(), &CancelToken::new())
-        .expect_err("unmeasured GPU must fail");
-    assert!(matches!(error, CoreError::ModelUnavailable(_)));
+        .expect_err("a GPU name with arguments in it must fail");
+    assert!(matches!(error, CoreError::InvalidInput(_)));
     assert!(gpu
         .process
         .lock()
         .expect("process state")
         .launches
         .is_empty());
+}
+
+#[test]
+fn gpu_use_is_measured_and_falls_back_to_the_processor() {
+    let mut measured = make_ready_fixture(Vec::new());
+    measured.provider.config.device = LlamaDevice::Gpu("Vulkan0".to_string());
+    measured.provider.gpu_memory = |_| {
+        Some(GpuMemory {
+            dedicated_bytes: 1_500,
+            shared_bytes: 20,
+        })
+    };
+    measured
+        .provider
+        .load(&spec(), &CancelToken::new())
+        .expect("measured GPU");
+    assert_eq!(measured.provider.usage().dedicated_vram_bytes, Some(1_500));
+    assert_eq!(measured.provider.usage().shared_vram_bytes, Some(20));
+    let args = measured.process.lock().expect("process state").launches[0]
+        .args
+        .join(" ");
+    assert!(args.contains("--device Vulkan0 --gpu-layers 99"), "{args}");
+
+    let mut unmeasured = make_ready_fixture(ready(&make_fixture(Vec::new()).config));
+    unmeasured.provider.config.device = LlamaDevice::Gpu("Vulkan0".to_string());
+    unmeasured.provider.gpu_memory = |_| None;
+    unmeasured
+        .provider
+        .load(&spec(), &CancelToken::new())
+        .expect("processor instead");
+    assert_eq!(unmeasured.provider.usage().dedicated_vram_bytes, Some(0));
+    let process = unmeasured.process.lock().expect("process state");
+    assert_eq!(process.launches.len(), 2);
+    assert!(process.launches[1].args.join(" ").contains("--device none"));
+}
+
+#[test]
+fn a_streamed_reply_gives_its_words_and_a_cancelled_one_can_keep_the_model() {
+    let raw = "{\"type\":\"response\",\"text\":\"Hello there.\"}";
+    let mut fixture = make_ready_fixture(vec![
+        streamed_completion(raw),
+        metrics(),
+        Err(CoreError::Cancelled),
+    ]);
+    fixture.provider.config.keep_on_cancel = true;
+    let cancel = CancelToken::new();
+    fixture.provider.load(&spec(), &cancel).expect("load");
+    let mut words = String::new();
+    let mut listen = |new: &str| words.push_str(new);
+    fixture
+        .provider
+        .complete_streaming(&request(), &cancel, &mut listen)
+        .expect("reply");
+    assert_eq!(words, "Hello there.");
+    let error = fixture
+        .provider
+        .complete(&request(), &cancel)
+        .expect_err("cancelled");
+    assert_eq!(error, CoreError::Cancelled);
+    assert!(fixture.provider.is_loaded());
+    assert_eq!(fixture.process.lock().expect("process state").kills, 0);
 }
 
 #[test]

@@ -1,0 +1,118 @@
+# Voice control: say it, Echo does it
+
+LyfeOS's own take on OpenAI Skydive. Hold the talk key, say "Echo, open a new tab", let go, and Echo uses the mouse and keyboard for you. Off by default.
+
+**Never run on Windows or with a real microphone.** Tested on Linux only, with pretend speech, screen and input around the real control port, session, safety gate and JARVIS Core (`apps/jarvis-host/tests/hands_on.rs`).
+
+## What was there, what is new
+
+Echo could already act in Drive mode, but voice could only start Guide mode (Echo points, you click), and JARVIS asked for a yes before every task. New: the setting `echo.voice_drive`. With it on, a spoken task starts at once in Drive.
+
+## Rules
+
+- **Three settings together:** `echo.drive_enabled`, `echo.voice_drive` and `echo.show_pill` (the pill shows the stop key). The Echo client must also be started in Drive with consent.
+- **Talk key only.** With a wake word, voice stays in Guide, because a video could say the word.
+- **Stop:** Esc twice (shown on the pill, ends the Echo session), taking the mouse, a key of yours while it types or clicks, pressing the talk key again, or saying "stop", "arrête" or "annule".
+- **Take the mouse and it stops**, from the start of a Drive task to its end, also while the model thinks. A click, a scroll or about 40 pixels of movement counts; a bump does not. While a question is on screen, and for a second after your answer, the mouse is free. Echo's own client only noticed the mouse during a command, so `desktop-agent` now listens too (`src/takeover.rs`): only during a Drive task, only to the mouse, and it keeps nothing. If Windows refuses that, the task does not start. In Guide and Background the mouse stays yours.
+- **"Want me to continue?"** After that, Echo's pill at the top asks this for 20 seconds, with a Continue button. Pressing it picks the same task up: Echo looks at the screen again and does what is still missing. A key you press while it works leads to the same question. Without a press the task is over, and a new request, "stop" or a game ends it too. The button takes the click without taking focus from your window. Macros do not get the question, because half a macro cannot be picked up safely. A one-line command such as "undo three times" starts again from the beginning. The mouse listener was tried in Wine with a pretend mouse: a move, a click and a scroll counted, a 10-pixel bump and Echo's own moves did not.
+- **Asks before deleting or paying**, also when no button says so: the Delete key and Ctrl+D outside a text field, moving to the bin, "Don't save", card fields, and any button except Cancel on a page that shows a card number, an order total or a payment method.
+- **Asks first:** sending, deleting, paying, installing, signing in, admin, shutting down and similar buttons (English and French), Return outside a search box, Alt+F4 and the rest of Echo's gate. The question is on screen, and no answer within 10 seconds means no. Voice cannot answer it.
+- **Refuses** what Echo's gate denies. It cannot use windows that run as administrator, and nothing raises its rights.
+- **Games and full-screen apps:** it does not start, and stops if one opens. If the sensors fail, it counts as a game. A game in a borderless window is only known if it is in the `--game-allowlist` file.
+- **Voice only:** Workspaces, macros and other programs on the control port still cannot ask for Drive.
+
+The risky-word list is exact words in two languages. A dangerous button with an unusual name, or a picture with no name, can slip through. Watch it work.
+
+## Try it on the PC
+
+1. Do the Guide test in [OWNER-TEST.md](OWNER-TEST.md) first, up to phase 5.
+2. In Settings, turn on "Echo: may use mouse and keyboard" and "Echo: do what I say". Leave the status pill on.
+3. Restart `desktop-agent serve`, then start the Echo client in Drive mode and accept its question.
+4. Start `jarvis-host run --enabled ...` with your usual worker paths and no `--wake-ref`. It prints `Voice control is on`.
+5. Open an empty browser window. Hold Ctrl+Alt+J, say "Echo, new tab", let go. Expected: the pill says acting with "Esc Esc to stop", and a tab opens.
+6. Say "Echo, close this window". Expected: a question on screen. Let it run out: nothing closes.
+7. Start a longer task and move the mouse right after you let go of the key, before anything happens on screen. Expected: it stops, and the pill asks "Want me to continue?". Press Continue: it goes on. Do it again without pressing: the question leaves after 20 seconds, and nothing more happens. Then select a file on the desktop and say "Echo, press delete". Expected: a question. Let it run out: the file stays. Start the longer task again and move the mouse while it acts. Repeat with Esc twice and with the talk key.
+8. Turn "Echo: do what I say" off again, then restart both programs.
+
+## What makes it quick
+
+1. **Common commands skip the LLM.** About 100 commands with some 680 ways to say them, in English and French, in `apps/desktop-agent/src/phrases.rs`: tabs, windows, browser, text, scrolling, volume, media keys and so on. "Three times" repeats one, up to 10. 56 Windows settings pages open by name ("bluetooth settings"). "Search youtube for ..." works for Google, YouTube, Wikipedia, Maps, Amazon, GitHub, Reddit, Netflix, Twitch and Spotify. "Type ..." and "press ..." work too. Also "open (any installed app)", "switch to ..." and "click ...". App names come from the Start menu. "Open" also takes known folders and websites. An uninstaller, or an address you did not say yourself, asks first.
+2. **The speech model stays loaded** between sentences (the TinyASR worker's new `--serve` mode, so rebuild that worker together with the host). It is unloaded while a game or full-screen app is in front.
+3. **The LLM can only write Echo commands** (llama.cpp only, `apps/desktop-agent/src/echo.gbnf`). Checked with real llama.cpp and a tiny random model: 691 lines out of 691 were valid commands. Valid does not mean the right command.
+4. **Misheard words** are matched to your apps and to the names on screen, when only one name is close. "Eko" and "écho" count as "Echo". Put names you often say in the setting "Echo: names and words I often say"; the LLM gets them as a hint.
+
+With hands-on control on, the known commands also work without saying "Echo" first.
+
+## Choose the model and the engine
+
+Settings has two slots. A change counts from the next Echo session.
+
+- **Quick model**, for short requests: "Echo: program that runs the quick model", plus its name and address. "From file" keeps what the config file says.
+- **Bigger model**, off by default, for long requests: 14 words or more, or a shorter one with several steps ("... then ...", "... puis ..."). If it does not answer, the quick model takes over.
+
+Everything stays on this PC: only `127.0.0.1` addresses are accepted. LyfeOS starts no engine and downloads no model. Keys come from environment variables only.
+
+| Engine | Usual port | Key variable | Unloads the bigger model after the task | On the target PC |
+|---|---|---|---|---|
+| [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT, checked with Core's pinned `80d05b1`) | 8080 | `LLAMA_API_KEY` | yes, in router mode | Vulkan build, untested |
+| [Unsloth](https://unsloth.ai/docs/basics/api) | 8888 | `UNSLOTH_STUDIO_AUTH_TOKEN` | no, it documents no way | untested; its setup is not touched |
+| [Strata by Niko1221](https://github.com/Niko1221/Strata) (MIT) | 8080 | `STRATA_API_KEY` | no; run `strata launch --stop` | lists the RX 9060; untested by us |
+| [strata by mehbul](https://github.com/mehbul/strata) (Apache-2.0, another project with the same name) | 8080 | `STRATA_API_KEY` | yes | Windows 11 with ROCm; untested by us |
+| [Radiance](https://github.com/AndrzejukPawel/radiance) (Apache-2.0, docs for 2.12.1) | 8000 | `RADIANCE_API_KEY` | no; it has its own idle timer | **Linux only** |
+| Other, with an OpenAI-style address | none | `ECHO_ENGINE_KEY` | no | |
+
+Checked 2026-12-23 on each project's own pages. None is bundled or copied. Only llama.cpp gets the command limit, and starts acting while the model is still writing.
+
+**Both models with one llama.cpp**, loaded by name when needed:
+
+```powershell
+llama-server.exe --models-dir "D:\LyfeOS\models" --models-max 2 --host 127.0.0.1 --port 8080
+```
+
+Set both engines to llama.cpp and give each model's name as the server lists it. The bigger model is unloaded when the task ends, also when a game stops the task. The quick model stays loaded; stop the server to free it.
+
+**Loyal 6GB** ([page](https://loyal.ai/6gb), Apache-2.0, 6.16 GB file) is the bigger model Marie wants. It needs its own patched llama.cpp, and its card covers NVIDIA and CPU only. Nobody we found has run it on a Radeon. If its server starts on the PC, pick llama.cpp as the bigger engine and enter its address. If not, Strata is the first thing to try, because it lists this card.
+
+## Compared with Skydive
+
+Checked 2026-12-23.
+
+| | Skydive | This |
+|---|---|---|
+| Where it runs | OpenAI's servers | Your PC |
+| Sees the screen as | live video | names of buttons and fields; an optional local picture model for the rest |
+| Listens | all the time, you can talk over it | while you hold the key; talking again stops the task |
+| Good at | long tasks across apps, drawing | short tasks: open, switch, click a named button, type |
+| Speed | up to 300 clicks a minute in its Fastest mode, by OpenAI | not measured on the target PC |
+| Price | paid plans, 50 credits a minute beyond them | free |
+| France | Business Premium, or Business Standard during the trial to 2027-01-02; not on Plus or Pro | yes |
+
+What is known about our speed:
+
+- From finished transcript to first key press, for a planner that answers instantly: 41 ms median, 21 to 50 ms over 30 runs, Linux container with pretend input. This is only our own plumbing.
+- On top come speech recognition, which runs after you let go (its model now stays loaded, see below), and the model. LFM 3 1.7B took about 1.9 s for a turn on a Linux container's CPU ([SPEED-RESEARCH.md](../jarvis/SPEED-RESEARCH.md)). The Radeon has not been tried.
+- Common commands skip the model, see the next section.
+
+So expect short pauses between steps, and more mistakes on long tasks than Skydive. A 1.7B text model is much smaller than what Skydive uses. No local model we found claims to match it; coming close needs a cloud model that receives the screen and the microphone live. That is off the table unless Marie chooses it.
+
+Sources: [TechCrunch](https://techcrunch.com/2026/12/14/openais-skydive-offers-high-speed-voice-controlled-computer-use/), [OpenAI help](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows), [ITPro](https://www.itpro.com/artificial-intelligence/agentic-ai/everything-you-need-to-know-about-skydive-openais-new-computer-agent).
+
+## Open-source projects like it
+
+Ideas only, no code copied. Facts are from each project's own page, not checked by us.
+
+| Project (commit seen) | Licence | What it is | Why not used |
+|---|---|---|---|
+| [localdive](https://github.com/EschatiaLabs/localdive) `cc99a8b` | Apache-2.0 | Fully local; a small model picks each action from numbered choices | Python |
+| [opendive](https://github.com/elreco/opendive) `c0684e4` | MIT | Electron app, cloud or local. Reports 1.14 s for a local 2B model to find a click target, 1.31 s to first action with Gemini 4 Live, on a Mac | Electron; repeats what Echo has |
+| [opensky](https://github.com/Abhishek764/opensky) `aebc0f7` | MIT | Python with an Electron window. Reports 80 to 150 ms to press a named Windows button | Python, Electron |
+| [Versailles](https://github.com/graseeel/Versailles) (seen 2026-12-23) | Apache-2.0 | Mac app, pre-alpha. Stops when you take the mouse, asks before deleting for good, and can ask before paying. We took these two ideas | Mac only, Swift |
+| [Echo](https://github.com/deegolol/echo) `e0195b6` | MIT | Already our base; its Windows client is Rust | In use |
+
+Worth trying next: [Deixis 0.8B](https://lmstudio.ai/mertkayaai/deixis-0.8b) (Apache-2.0, 535 MB at Q4) as the local picture model in the existing `vision_url` slot. Its card reports 42 % correct clicks at Q4 on its own test and no speed.
+
+## Not built yet
+
+- Talking while it works to correct it ("no, the other one"). Talking stops the task for now.
+- Listening without a key, and answering a question by voice.
+- One button that starts all the parts.

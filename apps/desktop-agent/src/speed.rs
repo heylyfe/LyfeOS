@@ -79,11 +79,12 @@ pub(crate) struct FinishedTask {
 pub struct LocalState {
     root: Arc<PathBuf>,
     finished: Arc<Mutex<BTreeMap<u64, FinishedTask>>>,
+    apps: fn() -> Vec<String>,
 }
 
 impl Default for LocalState {
     fn default() -> Self {
-        Self::with_root(default_root().unwrap_or_default())
+        Self::with_root(default_root().unwrap_or_default()).with_apps(crate::apps::installed)
     }
 }
 
@@ -92,7 +93,18 @@ impl LocalState {
         Self {
             root: Arc::new(root),
             finished: Arc::new(Mutex::new(BTreeMap::new())),
+            apps: Vec::new,
         }
+    }
+
+    /// Where the names of the installed apps come from.
+    pub fn with_apps(mut self, apps: fn() -> Vec<String>) -> Self {
+        self.apps = apps;
+        self
+    }
+
+    pub(crate) fn installed_apps(&self) -> Vec<String> {
+        (self.apps)()
     }
 
     pub fn root(&self) -> &Path {

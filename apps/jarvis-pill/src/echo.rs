@@ -14,10 +14,14 @@ pub enum EchoMode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EchoEvent {
-    Connected { mode: EchoMode },
+    Connected {
+        mode: EchoMode,
+    },
     Pointing,
     Acting,
     WaitingForYou,
+    /// The person took the mouse; a button offers to go on.
+    Paused,
     Done,
     Stopped,
     Disconnected,
@@ -30,6 +34,7 @@ pub enum EchoState {
     Pointing,
     Acting,
     WaitingForYou,
+    Paused,
     Done,
     Stopped,
 }
@@ -41,6 +46,7 @@ impl EchoState {
             Self::Pointing => "Echo · pointing",
             Self::Acting => "Echo · acting",
             Self::WaitingForYou => "Echo · waiting for you",
+            Self::Paused => "Want me to continue?",
             Self::Done => "Echo · done",
             Self::Stopped => "Echo · stopped",
         }
@@ -49,8 +55,13 @@ impl EchoState {
     fn detail(self) -> Option<&'static str> {
         match self {
             Self::Pointing | Self::Acting | Self::WaitingForYou => Some("Esc Esc to stop"),
-            Self::Hidden | Self::Done | Self::Stopped => None,
+            Self::Hidden | Self::Paused | Self::Done | Self::Stopped => None,
         }
+    }
+
+    /// The words on the pill's button, when it has one.
+    pub fn button(self) -> Option<&'static str> {
+        (self == Self::Paused).then_some("Continue")
     }
 
     fn terminal(self) -> bool {
@@ -150,6 +161,7 @@ impl EchoModel {
             EchoEvent::Pointing => self.enter_active(EchoState::Pointing, now),
             EchoEvent::Acting => self.enter_active(EchoState::Acting, now),
             EchoEvent::WaitingForYou => self.enter_active(EchoState::WaitingForYou, now),
+            EchoEvent::Paused => self.enter_active(EchoState::Paused, now),
             EchoEvent::Done => self.enter_terminal(EchoState::Done, now),
             EchoEvent::Stopped => self.enter_terminal(EchoState::Stopped, now),
             EchoEvent::Disconnected => {

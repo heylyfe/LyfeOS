@@ -3,13 +3,15 @@
 //!
 //! - Never takes focus: `WS_EX_NOACTIVATE`, `SW_SHOWNOACTIVATE`,
 //!   `MA_NOACTIVATE`, `SWP_NOACTIVATE`.
-//! - Click-through: `WS_EX_TRANSPARENT` + `HTTRANSPARENT`.
+//! - Click-through: `WS_EX_TRANSPARENT` + `HTTRANSPARENT`, except while Echo's
+//!   pill shows a button: then the button takes clicks, still without focus.
 //! - No taskbar or Alt+Tab entry: `WS_EX_TOOLWINDOW`.
 //! - Per-monitor DPI v2 on the overlay's thread only; no admin, no hooks,
 //!   no injection, no registry writes.
 //! - Solid pixels painted by [`crate::paint`]; no DWM blur or acrylic.
 #![allow(unsafe_code)]
 
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::io;
 use std::mem::{size_of, zeroed};
@@ -31,15 +33,18 @@ use windows_sys::Win32::UI::HiDpi::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
-    PeekMessageW, RegisterClassExW, SetWindowPos, ShowWindow, TranslateMessage,
-    UpdateLayeredWindow, HTTRANSPARENT, HWND_TOPMOST, MA_NOACTIVATE, MSG, PM_REMOVE,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA,
-    WM_MOUSEACTIVATE, WM_NCHITTEST, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    GetWindowLongPtrW, GetWindowRect, LoadCursorW, PeekMessageW, RegisterClassExW, SetCursor,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow,
+    GWL_EXSTYLE, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_HAND, MA_NOACTIVATE, MSG, PM_REMOVE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_NCHITTEST, WM_SETCURSOR, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
+use design_tokens::Rgb;
+
 use crate::paint::{
-    paint, paint_echo, paint_echo_outline, Canvas, Colors, EchoRenderer, PillRenderer,
+    echo_button, paint, paint_echo, paint_echo_outline, Canvas, Colors, EchoRenderer, PillRenderer,
     ECHO_PILL_HEIGHT, ECHO_PILL_WIDTH, TOP_MARGIN,
 };
 use crate::{EchoFrame, PillFrame};
@@ -48,10 +53,49 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
+thread_local! {
+    /// The button's place in the pill's window, while there is one.
+    static BUTTON: Cell<Option<[i32; 4]>> = const { Cell::new(None) };
+    static PRESSED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the point is on the button. Points are in the window's own pixels.
+fn on_button(x: i32, y: i32) -> bool {
+    BUTTON.get().is_some_and(|[left, top, right, bottom]| {
+        (left..right).contains(&x) && (top..bottom).contains(&y)
+    })
+}
+
+fn point(lparam: LPARAM) -> (i32, i32) {
+    (lparam as i16 as i32, (lparam >> 16) as i16 as i32)
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
-        WM_NCHITTEST => HTTRANSPARENT as LRESULT,
+        WM_NCHITTEST => {
+            let (x, y) = point(lparam);
+            let mut window = RECT::default();
+            // SAFETY: our own window and a local out-param.
+            unsafe { GetWindowRect(hwnd, &mut window) };
+            if on_button(x - window.left, y - window.top) {
+                HTCLIENT as LRESULT
+            } else {
+                HTTRANSPARENT as LRESULT
+            }
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = point(lparam);
+            if on_button(x, y) {
+                PRESSED.set(true);
+            }
+            0
+        }
+        WM_SETCURSOR => {
+            // SAFETY: a shared system cursor, never freed.
+            unsafe { SetCursor(LoadCursorW(null_mut(), IDC_HAND)) };
+            1
+        }
         // SAFETY: forwarding the arguments Windows gave us.
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
@@ -167,7 +211,26 @@ impl Overlay {
         Ok(self.outline_hwnd)
     }
 
+    /// Lets the mouse reach the pill's button, or nothing at all.
+    fn set_button(&mut self, button: Option<[i32; 4]>) {
+        if BUTTON.replace(button).is_some() == button.is_some() {
+            return;
+        }
+        PRESSED.set(false);
+        // SAFETY: our own window handle.
+        unsafe {
+            let style = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
+            let through = WS_EX_TRANSPARENT as isize;
+            let style = match button {
+                Some(_) => style & !through,
+                None => style | through,
+            };
+            SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, style);
+        }
+    }
+
     fn hide_all(&mut self) {
+        self.set_button(None);
         hide_window(self.hwnd, &mut self.visible);
         hide_window(self.outline_hwnd, &mut self.outline_visible);
     }
@@ -331,7 +394,11 @@ unsafe fn draw_echo_text(
     let left = (canvas.width as f32 - pill_width) / 2.0;
     let top = TOP_MARGIN * scale;
     let text_left = left + 40.0 * scale;
-    let text_right = left + pill_width - 12.0 * scale;
+    let button = echo_button(scale);
+    let text_right = match frame.state.button() {
+        Some(_) => button[0] as f32 - 8.0 * scale,
+        None => left + pill_width - 12.0 * scale,
+    };
     let label_bottom = if frame.detail.is_some() {
         31.0
     } else {
@@ -343,7 +410,17 @@ unsafe fn draw_echo_text(
         right: text_right as i32,
         bottom: (top + label_bottom * scale) as i32,
     };
-    draw_text_line(mem, frame.label, &mut label, 14.0, scale, colors)?;
+    draw_text_line(mem, frame.label, &mut label, 14.0, scale, colors.glyph)?;
+    if let Some(words) = frame.state.button() {
+        let [left, top, right, bottom] = button;
+        let mut rect = RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        draw_text_line(mem, words, &mut rect, 14.0, scale, colors.surface)?;
+    }
     if let Some(detail) = frame.detail {
         let mut rect = RECT {
             left: text_left as i32,
@@ -351,7 +428,7 @@ unsafe fn draw_echo_text(
             right: text_right as i32,
             bottom: (top + (ECHO_PILL_HEIGHT - 3.0) * scale) as i32,
         };
-        draw_text_line(mem, detail, &mut rect, 11.0, scale, colors)?;
+        draw_text_line(mem, detail, &mut rect, 11.0, scale, colors.glyph)?;
     }
     Ok(())
 }
@@ -362,7 +439,7 @@ unsafe fn draw_text_line(
     rect: &mut RECT,
     height: f32,
     scale: f32,
-    colors: &Colors,
+    color: Rgb,
 ) -> io::Result<()> {
     let face = wide("Segoe UI");
     let font = CreateFontW(
@@ -389,9 +466,7 @@ unsafe fn draw_text_line(
     SetBkMode(mem, TRANSPARENT as i32);
     SetTextColor(
         mem,
-        u32::from(colors.glyph.r)
-            | (u32::from(colors.glyph.g) << 8)
-            | (u32::from(colors.glyph.b) << 16),
+        u32::from(color.r) | (u32::from(color.g) << 8) | (u32::from(color.b) << 16),
     );
     let written = DrawTextW(
         mem,
@@ -450,8 +525,10 @@ impl EchoRenderer for Overlay {
                 target.work_top,
                 Some((frame, target.scale, &self.colors)),
             )?;
+            self.set_button(frame.state.button().map(|_| echo_button(target.scale)));
             show_window(self.hwnd, &mut self.visible);
         } else {
+            self.set_button(None);
             hide_window(self.hwnd, &mut self.visible);
         }
         if frame.outline.is_some_and(|outline| outline.opacity > 0.0) {
@@ -479,6 +556,10 @@ impl EchoRenderer for Overlay {
 
     fn pump(&mut self) -> io::Result<bool> {
         self.pump_echo()
+    }
+
+    fn pressed(&mut self) -> bool {
+        PRESSED.replace(false)
     }
 }
 

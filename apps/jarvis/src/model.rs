@@ -244,6 +244,17 @@ pub trait ModelProvider: Send {
     fn load(&mut self, spec: &ModelSpec, cancel: &CancelToken) -> Result<()>;
     fn unload(&mut self, cancel: &CancelToken) -> Result<()>;
     fn complete(&mut self, request: &ModelRequest, cancel: &CancelToken) -> Result<String>;
+
+    /// Like `complete`, and gives the words of a reply as they are written.
+    fn complete_streaming(
+        &mut self,
+        request: &ModelRequest,
+        cancel: &CancelToken,
+        _on_words: &mut dyn FnMut(&str),
+    ) -> Result<String> {
+        self.complete(request, cancel)
+    }
+
     fn usage(&self) -> ResourceUsage;
     fn is_loaded(&self) -> bool;
 
@@ -380,13 +391,30 @@ impl ModelManager {
         now: Instant,
         cancel: &CancelToken,
     ) -> Result<String> {
+        self.complete_streaming(model_id, request, state, budget, now, cancel, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn complete_streaming(
+        &mut self,
+        model_id: &str,
+        request: &ModelRequest,
+        state: ResourceState,
+        budget: ResourceBudget,
+        now: Instant,
+        cancel: &CancelToken,
+        on_words: Option<&mut dyn FnMut(&str)>,
+    ) -> Result<String> {
         self.ensure_loaded(model_id, state, budget, now, cancel)?;
         cancel.check()?;
-        let result = self
+        let provider = self
             .providers
             .get_mut(model_id)
-            .ok_or_else(|| CoreError::ModelUnavailable(format!("Unknown model '{model_id}'")))?
-            .complete(request, cancel);
+            .ok_or_else(|| CoreError::ModelUnavailable(format!("Unknown model '{model_id}'")))?;
+        let result = match on_words {
+            Some(on_words) => provider.complete_streaming(request, cancel, on_words),
+            None => provider.complete(request, cancel),
+        };
         if self.providers.get(model_id).is_some_and(|provider| {
             !provider.is_loaded() && !provider.needs_cleanup()
         }) {

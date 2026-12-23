@@ -1,7 +1,11 @@
-use crate::speed::{macro_request, LocalState, Macro};
-use crate::uia::{
-    find_expected, normalize, parse_named_click, ScreenFingerprint, UiaCache, UiaMatch,
+use crate::apps;
+use crate::phrases::{
+    after, key_press, phrase_lines, spoken_link, typed_text, without_article, CLICK, GO_TO, OPEN,
+    SWITCH,
 };
+pub use crate::phrases::{is_command, spoken};
+use crate::speed::{macro_request, LocalState, Macro};
+use crate::uia::{find_expected, parse_named_click, ScreenFingerprint, UiaCache, UiaMatch};
 use crate::{check_lines_with_context, PlanContext, PlanDirective, Planner, PlannerCancellation};
 
 pub struct SpeedPlanner {
@@ -9,7 +13,7 @@ pub struct SpeedPlanner {
     state: LocalState,
     cache: UiaCache,
     replay: Option<ReplayState>,
-    instant: Option<InstantState>,
+    apps: Vec<String>,
 }
 
 struct ReplayState {
@@ -20,11 +24,6 @@ struct ReplayState {
     finished: bool,
 }
 
-struct InstantState {
-    request: String,
-    turn: usize,
-}
-
 impl SpeedPlanner {
     pub fn new(inner: Box<dyn Planner>, state: LocalState) -> Self {
         Self {
@@ -32,7 +31,7 @@ impl SpeedPlanner {
             state,
             cache: UiaCache::default(),
             replay: None,
-            instant: None,
+            apps: Vec::new(),
         }
     }
 
@@ -63,42 +62,11 @@ impl SpeedPlanner {
         {
             self.replay = None;
         }
-        if self
-            .instant
-            .as_ref()
-            .is_some_and(|instant| instant.request != task)
-        {
-            self.instant = None;
-        }
         if macro_request(task).is_some() {
-            self.instant = None;
             return self.replay(task, context).map(Some);
         }
-        if self
-            .instant
-            .as_ref()
-            .is_some_and(|instant| instant.request == task && context.turn > 1)
-        {
-            let turn = self.instant.as_ref().map_or(0, |instant| instant.turn);
-            if context.turn <= turn {
-                return Err("instant command did not receive a fresh frame".into());
-            }
-            self.instant = None;
-            return Ok(Some(PlanDirective::new(format!(
-                "done {}",
-                freefall_lines::commands::quote("instant command finished")
-            ))));
-        }
-        if let Some(directive) = self.instant(task, context)? {
-            self.instant = Some(InstantState {
-                request: task.to_string(),
-                turn: context.turn,
-            });
-            return Ok(Some(directive));
-        }
         self.replay = None;
-        self.instant = None;
-        Ok(None)
+        self.instant(task, context)
     }
 
     fn instant(
@@ -106,38 +74,78 @@ impl SpeedPlanner {
         task: &str,
         context: &PlanContext,
     ) -> Result<Option<PlanDirective>, String> {
-        let normalized = normalize(task);
-        let hotkey = match normalized.as_str() {
-            "new tab" | "open a new tab" => Some("press ctrl+t"),
-            "show desktop" | "show my desktop" => Some("press win+d"),
-            _ => None,
-        };
-        if let Some(line) = hotkey {
-            return directive(line, line, false, context).map(Some);
+        let said = spoken(task);
+        if let Some(lines) = phrase_lines(&said, context) {
+            return directive(&lines, &lines, context).map(Some);
         }
-        let target = match normalized.as_str() {
-            "open inbox" | "open my inbox" => Some("Inbox"),
-            _ => switch_target(task),
+        if let Some(link) = spoken_link(&said) {
+            let line = format!("open {}", freefall_lines::commands::quote(&link));
+            return directive(&line, &line, context).map(Some);
+        }
+        if let Some(text) = typed_text(task) {
+            let line = format!("type {}", freefall_lines::commands::quote(&text));
+            return directive(&line, &line, context).map(Some);
+        }
+        if let Some(line) = key_press(&said) {
+            return directive(&line, &line, context).map(Some);
+        }
+        // "click X" is only a guess that X is a name, so a miss goes to the model.
+        let (target, must_exist) = match said.as_str() {
+            "open inbox" | "open my inbox" => ("Inbox".to_string(), true),
+            said => match (after(said, SWITCH), after(said, CLICK)) {
+                (Some(target), _) => (target.to_string(), true),
+                (_, Some(target)) => (target.to_string(), false),
+                _ => return self.open(said, context),
+            },
         };
-        let Some(target) = target else {
-            return Ok(None);
-        };
-        validate_target(target)?;
-        let number = match self.cache.resolve(target, context) {
+        let mut target = target;
+        validate_target(&target)?;
+        let mut found = self.cache.resolve(&target, context);
+        if found == UiaMatch::Missing {
+            if let Some(name) = closest_on_screen(&target, context) {
+                found = self.cache.resolve(&name, context);
+                target = name;
+            }
+        }
+        let number = match found {
             UiaMatch::Unique(number) => number,
+            _ if !must_exist => return Ok(None),
             UiaMatch::Ambiguous => {
                 return Err(format!(
                     "instant command needs one enabled UIA match for {target:?}; no model call was made"
                 ));
             }
             UiaMatch::Missing => {
+                // "switch to Obsidian" when nothing on screen has that name.
+                if let Some(opened) = self.open(&format!("open {target}"), context)? {
+                    return Ok(Some(opened));
+                }
                 return Err(format!(
                     "instant command could not find {target:?} through UI Automation; no model call was made"
                 ));
             }
         };
-        let source = format!("click @{}", freefall_lines::commands::quote(target));
-        directive(&format!("press #{number}"), &source, false, context).map(Some)
+        let source = format!("click @{}", freefall_lines::commands::quote(&target));
+        directive(&format!("press #{number}"), &source, context).map(Some)
+    }
+
+    /// "open X" for an installed app, a folder or a well-known website.
+    fn open(&mut self, said: &str, context: &PlanContext) -> Result<Option<PlanDirective>, String> {
+        let Some(name) = after(said, OPEN).or_else(|| after(said, GO_TO)) else {
+            return Ok(None);
+        };
+        let name = without_article(name);
+        let mut target = apps::target(name, &self.apps);
+        if target.is_none() || self.apps.is_empty() {
+            // It may have been installed since the last look.
+            self.apps = self.state.installed_apps();
+            target = apps::target(name, &self.apps);
+        }
+        let Some(target) = target else {
+            return Ok(None);
+        };
+        let line = format!("open {}", freefall_lines::commands::quote(&target));
+        directive(&line, &line, context).map(Some)
     }
 
     fn replay(&mut self, request: &str, context: &PlanContext) -> Result<PlanDirective, String> {
@@ -248,6 +256,10 @@ impl Planner for SpeedPlanner {
         self.local(task, context)
     }
 
+    fn finished(&mut self) {
+        self.inner.finished();
+    }
+
     /// Streams the inner planner. The session asks `local_directive` first.
     fn plan_stream_with_context(
         &mut self,
@@ -261,30 +273,33 @@ impl Planner for SpeedPlanner {
     }
 }
 
-fn directive(
-    line: &str,
-    source: &str,
-    defer_turn: bool,
-    context: &PlanContext,
-) -> Result<PlanDirective, String> {
-    let checked = check_lines_with_context(line, Some(context));
-    if checked.len() != 1 {
+/// One command (or the same one a few times) and the end of the task, so nothing waits for a new screenshot
+/// (there may be none: "copy that" changes nothing on screen).
+fn directive(line: &str, source: &str, context: &PlanContext) -> Result<PlanDirective, String> {
+    let count = line.lines().count();
+    if line.lines().any(|other| Some(other) != line.lines().next())
+        || check_lines_with_context(line, Some(context)).len() != count
+    {
         return Err("instant command did not produce exactly one gate-checked line".into());
     }
     Ok(PlanDirective {
-        lines: line.to_string(),
-        source_lines: Some(source.to_string()),
+        lines: format!("{line}\ndone \"\""),
+        source_lines: Some(format!("{source}\ndone \"\"")),
         allow_vision: false,
-        force_confirm: checked[0].verdict == "confirm",
-        defer_turn,
+        force_confirm: false,
+        defer_turn: false,
     })
 }
 
-fn switch_target(task: &str) -> Option<&str> {
-    let task = task.trim();
-    task.get(..10)
-        .filter(|prefix| prefix.eq_ignore_ascii_case("switch to "))
-        .map(|_| task[10..].trim())
+/// The name on screen that a misheard one stands for.
+fn closest_on_screen(target: &str, context: &PlanContext) -> Option<String> {
+    let table = context.elements.as_ref()?;
+    let names = table.elements.iter().flat_map(|(_, element)| {
+        ["title", "label", "placeholder"]
+            .into_iter()
+            .filter_map(|key| element.get(key).and_then(|name| name.as_str()))
+    });
+    apps::closest(target, names).map(str::to_string)
 }
 
 fn validate_target(target: &str) -> Result<(), String> {

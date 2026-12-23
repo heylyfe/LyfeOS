@@ -1,24 +1,28 @@
 use desktop_agent::control::ControlClient;
+use desktop_agent::EchoSettings;
+use jarvis_core::llama_server::{LlamaDevice, LlamaServerConfig, LlamaServerProvider};
+use jarvis_core::model::{ModelRole, ModelSpec};
 use jarvis_host::{
     load_host_settings, platform_hotkey, run_host, ActivityPoll, FakeAudioInput, FixedActivity,
     HostControl, HostCoreAdapter, HostRenderer, HotkeyBackend, NoopHotkey, NoteVault,
-    RestartingAsrProvider, RestartingTtsProvider, VoiceAppTable, VoiceHost,
+    RestartingTtsProvider, VoiceAppTable, VoiceHost,
 };
 #[cfg(windows)]
 use jarvis_host::{ResourceEngineActivity, WithSession};
 use jarvis_pill::{PillConfig, PillFrame};
-use lyfe_voice::asr::{MockAsrProvider, ProcessAsrProvider};
+use lyfe_voice::asr::{MockAsrProvider, ServedAsrProvider};
 use lyfe_voice::contract::Language;
 #[cfg(feature = "native-audio")]
 use lyfe_voice::cpal_io::{CpalAudioInput, CpalAudioOutput};
 use lyfe_voice::io::{AudioInput, AudioOutput, NullAudioOutput};
 use lyfe_voice::metrics::MetricsSnapshot;
 use lyfe_voice::pipeline::{CaptureMode, PipelineConfig};
+use lyfe_voice::pocket::PocketTtsProvider;
 use lyfe_voice::tts::{MockTtsProvider, ProcessTtsProvider};
 use lyfe_voice::wake_word::{
     DisabledWakeWord, TemplateWakeWord, TemplateWakeWordConfig, WakeWordDetector,
 };
-use lyfe_voice::{AsrProvider, TtsProvider};
+use lyfe_voice::TtsProvider;
 #[cfg(windows)]
 use notifications_core::windows::WindowsPresence;
 use notifications_core::PolicyState;
@@ -58,10 +62,25 @@ struct LiveOptions {
     tinyasr_vad: Option<PathBuf>,
     tinyasr_french_model: Option<PathBuf>,
     espeak_worker: Option<PathBuf>,
+    pocket_tts: Option<PathBuf>,
+    pocket_home: Option<PathBuf>,
+    voice: Option<String>,
     game_allowlist: Option<PathBuf>,
     vault_root: Option<PathBuf>,
     wake_refs: Vec<PathBuf>,
     language: Language,
+    llama: LlamaOptions,
+}
+
+/// LFM 3 or another GGUF model, run by llama.cpp's own server program.
+#[derive(Default)]
+struct LlamaOptions {
+    server: Option<PathBuf>,
+    model: Option<PathBuf>,
+    key: Option<PathBuf>,
+    port: Option<u16>,
+    gpu: Option<String>,
+    threads: Option<usize>,
 }
 
 impl Default for LiveOptions {
@@ -74,10 +93,14 @@ impl Default for LiveOptions {
             tinyasr_vad: None,
             tinyasr_french_model: None,
             espeak_worker: None,
+            pocket_tts: None,
+            pocket_home: None,
+            voice: None,
             game_allowlist: None,
             vault_root: None,
             wake_refs: Vec::new(),
             language: Language::English,
+            llama: LlamaOptions::default(),
         }
     }
 }
@@ -165,11 +188,32 @@ fn parse_live_args(args: Vec<String>) -> Result<LiveOptions, String> {
             "--espeak-worker" => {
                 options.espeak_worker = Some(PathBuf::from(value("--espeak-worker")?));
             }
+            "--pocket-tts" => options.pocket_tts = Some(value("--pocket-tts")?.into()),
+            "--pocket-home" => options.pocket_home = Some(value("--pocket-home")?.into()),
+            "--voice" => options.voice = Some(value("--voice")?),
             "--game-allowlist" => {
                 options.game_allowlist = Some(PathBuf::from(value("--game-allowlist")?));
             }
             "--vault-root" => {
                 options.vault_root = Some(PathBuf::from(value("--vault-root")?));
+            }
+            "--llama-server" => options.llama.server = Some(value("--llama-server")?.into()),
+            "--llama-model" => options.llama.model = Some(value("--llama-model")?.into()),
+            "--llama-key" => options.llama.key = Some(value("--llama-key")?.into()),
+            "--llama-gpu" => options.llama.gpu = Some(value("--llama-gpu")?),
+            "--llama-port" => {
+                options.llama.port = Some(
+                    value("--llama-port")?
+                        .parse()
+                        .map_err(|_| "--llama-port must be 1 to 65535".to_string())?,
+                );
+            }
+            "--llama-threads" => {
+                options.llama.threads = Some(
+                    value("--llama-threads")?
+                        .parse()
+                        .map_err(|_| "--llama-threads must be a number".to_string())?,
+                );
             }
             "--wake-ref" => options.wake_refs.push(PathBuf::from(value("--wake-ref")?)),
             "--language" => {
@@ -230,7 +274,9 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
         return Ok(());
     }
     let (tinyasr_worker, tinyasr_model, tinyasr_vad, espeak_worker) = required_workers(&options)?;
-    let settings = load_host_settings(options.settings.path)?;
+    let model = llama_model(&options.llama)?;
+    let echo = EchoSettings::load(options.settings.path.as_deref())?;
+    let settings = load_host_settings(options.settings.path.clone())?;
     let hotkey = settings.push_to_talk_hotkey;
     let pill_config = settings.pill;
     let asr = make_asr(
@@ -238,8 +284,13 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
         &tinyasr_model,
         &tinyasr_vad,
         options.tinyasr_french_model.as_deref(),
-    )?;
-    let tts = make_tts(&espeak_worker)?;
+    );
+    let espeak = make_tts(&espeak_worker)?;
+    let pocket = pocket_tts(&options, Arc::clone(&espeak))?;
+    let tts = match &pocket {
+        Some(pocket) => Arc::clone(pocket) as Arc<dyn TtsProvider>,
+        None => espeak,
+    };
     let wake_word = make_wake_word(&options.wake_refs)?;
     let apps = VoiceAppTable::load_system()?;
     let notes = match &options.vault_root {
@@ -248,8 +299,39 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
     };
     let mut core = HostCoreAdapter::with_native_apps_and_notes(apps, notes)
         .map_err(|error| error.to_string())?;
-    core.attach_desktop_agent(Arc::new(ControlClient::from_env()?))
-        .map_err(|error| error.to_string())?;
+    match model {
+        Some((spec, provider)) => core
+            .attach_model(spec, Box::new(provider), options.language)
+            .map_err(|error| error.to_string())?,
+        None => eprintln!("No language model is set, so only known commands work."),
+    }
+    if let Some(pocket) = pocket {
+        let language = options.language;
+        core.on_rest(move |rest| {
+            if rest {
+                pocket.rest();
+            } else if let Err(error) = pocket.warm_up(language) {
+                eprintln!("jarvis-host: {error}");
+            }
+        });
+    }
+    let speech = Arc::clone(&asr);
+    core.on_screen_free(move |free| {
+        if !free {
+            speech.rest();
+        } else if let Err(error) = speech.warm_up() {
+            eprintln!("jarvis-host: {error}");
+        }
+    });
+    let agent = ControlClient::from_env()?;
+    // A wake word can be set off by a video, so only a held key gets hands-on.
+    if echo.voice_drive && options.wake_refs.is_empty() {
+        eprintln!("Voice control is on: say \"Echo, ...\". Esc twice or the talk key stops it.");
+        core.attach_hands_on_agent(Arc::new(agent.with_voice_drive()))
+    } else {
+        core.attach_desktop_agent(Arc::new(agent))
+    }
+    .map_err(|error| error.to_string())?;
     let mut activity = live_activity(options.game_allowlist.as_deref())?;
     let (input, output) = live_audio()?;
     let capture_mode = if options.wake_refs.is_empty() {
@@ -289,6 +371,45 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
     Ok(())
 }
 
+fn llama_model(options: &LlamaOptions) -> Result<Option<(ModelSpec, LlamaServerProvider)>, String> {
+    let (server, model, key) = match (&options.server, &options.model, &options.key) {
+        (None, None, None) => return Ok(None),
+        (Some(server), Some(model), Some(key)) => (server, model, key),
+        _ => {
+            return Err(
+                "a language model needs --llama-server, --llama-model and --llama-key".to_string(),
+            )
+        }
+    };
+    let bytes = std::fs::metadata(model)
+        .map_err(|error| format!("cannot read the model {}: {error}", model.display()))?
+        .len();
+    let mut config = LlamaServerConfig::new(
+        server.clone(),
+        model.clone(),
+        key.clone(),
+        options.port.unwrap_or(9931),
+    );
+    config.threads = options.threads;
+    config.keep_on_cancel = true;
+    if let Some(name) = &options.gpu {
+        config.device = LlamaDevice::Gpu(name.clone());
+    }
+    const MIB: u64 = 1024 * 1024;
+    let spec = ModelSpec {
+        id: "primary".to_string(),
+        role: ModelRole::Core,
+        estimated_resident_bytes: bytes.saturating_add(256 * MIB),
+        estimated_dedicated_vram_bytes: match options.gpu {
+            Some(_) => bytes.saturating_add(512 * MIB),
+            None => 0,
+        },
+        estimated_shared_vram_bytes: 0,
+        context_tokens: 8192,
+    };
+    Ok(Some((spec, LlamaServerProvider::new(config))))
+}
+
 fn required_workers(options: &LiveOptions) -> Result<(PathBuf, PathBuf, PathBuf, PathBuf), String> {
     let paths = match (
         &options.tinyasr_worker,
@@ -325,7 +446,7 @@ fn make_asr(
     model: &Path,
     vad: &Path,
     french_model: Option<&Path>,
-) -> Result<Arc<dyn AsrProvider>, String> {
+) -> Arc<ServedAsrProvider> {
     let mut args = vec![
         "--model".to_string(),
         model.to_string_lossy().into_owned(),
@@ -337,11 +458,7 @@ fn make_asr(
         "4".to_string(),
         "--decode-mode".to_string(),
         "finished_recording".to_string(),
-        "--one-shot".to_string(),
-        "--input".to_string(),
-        "{audio}".to_string(),
-        "--language".to_string(),
-        "{language}".to_string(),
+        "--serve".to_string(),
     ];
     if let Some(model) = french_model {
         args.extend([
@@ -349,9 +466,12 @@ fn make_asr(
             model.to_string_lossy().into_owned(),
         ]);
     }
-    let provider = ProcessAsrProvider::new("tinyasr-worker", worker, args, WORKER_TIMEOUT)
-        .map_err(|error| error.to_string())?;
-    Ok(Arc::new(RestartingAsrProvider::new(provider)))
+    Arc::new(ServedAsrProvider::new(
+        "tinyasr-worker",
+        worker,
+        args,
+        WORKER_TIMEOUT,
+    ))
 }
 
 fn make_tts(worker: &Path) -> Result<Arc<dyn TtsProvider>, String> {
@@ -367,6 +487,31 @@ fn make_tts(worker: &Path) -> Result<Arc<dyn TtsProvider>, String> {
     let provider = ProcessTtsProvider::new("espeak-ng-worker", worker, args, WORKER_TIMEOUT)
         .map_err(|error| error.to_string())?;
     Ok(Arc::new(RestartingTtsProvider::new(provider)))
+}
+
+/// JARVIS's own voice. eSpeak stays for when it is missing or at rest.
+fn pocket_tts(
+    options: &LiveOptions,
+    fallback: Arc<dyn TtsProvider>,
+) -> Result<Option<Arc<PocketTtsProvider>>, String> {
+    let (program, home) = match (&options.pocket_tts, &options.pocket_home) {
+        (None, None) => return Ok(None),
+        (Some(program), Some(home)) => (program, home),
+        _ => return Err("--pocket-tts and --pocket-home belong together".to_string()),
+    };
+    if !program.is_file() {
+        return Err(format!("Pocket TTS is not a file: {}", program.display()));
+    }
+    if !home.is_dir() {
+        return Err(format!("Pocket TTS has no folder {}", home.display()));
+    }
+    let voice = options.voice.as_deref().unwrap_or("peter_yearsley");
+    Ok(Some(Arc::new(PocketTtsProvider::new(
+        program.clone(),
+        home.clone(),
+        voice.to_string(),
+        fallback,
+    ))))
 }
 
 fn make_wake_word(refs: &[PathBuf]) -> Result<Box<dyn WakeWordDetector>, String> {
@@ -548,7 +693,10 @@ fn usage() -> &'static str {
         "  jarvis-host run --enabled --tinyasr-worker PATH --tinyasr-model PATH ",
         "--tinyasr-vad PATH --espeak-worker PATH [--tinyasr-french-model PATH] ",
         "[--game-allowlist FILE] [--vault-root DIR] [--wake-ref WAV ...] ",
-        "[--language en|fr] [--settings PATH]\n\n",
+        "[--language en|fr] [--settings PATH] ",
+        "[--pocket-tts PATH --pocket-home DIR [--voice peter_yearsley]] ",
+        "[--llama-server PATH --llama-model GGUF --llama-key FILE ",
+        "[--llama-gpu Vulkan0] [--llama-port 9931] [--llama-threads N]]\n\n",
         "Live mode also requires Windows and --features native-audio. ",
         "No autostart, admin, or service installation is performed."
     )

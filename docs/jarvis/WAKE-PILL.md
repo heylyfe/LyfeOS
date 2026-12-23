@@ -63,7 +63,7 @@ Stray final, playback, and cancellation events do not pop the pill up while it i
 
 ## Echo acting indicator
 
-The Desktop Agent uses the independent `EchoEvent` / `EchoModel` / `EchoFrame` contract; Voice `PillModel` remains a separate contract. Echo shows `Echo · pointing`, `Echo · acting`, `Echo · waiting for you`, `Echo · done`, and `Echo · stopped`. Active states include `Esc Esc to stop`.
+The Desktop Agent uses the independent `EchoEvent` / `EchoModel` / `EchoFrame` contract; Voice `PillModel` remains a separate contract. Echo shows `Echo · pointing`, `Echo · acting`, `Echo · waiting for you`, `Echo · done`, and `Echo · stopped`. Active states include `Esc Esc to stop`. After the person takes the mouse it shows `Want me to continue?` with a Continue button; only then does the overlay take clicks, and only on the button.
 
 - Only **Drive + Acting** draws the outline: a separate 3-physical-pixel, solid design-token rose edge on the active monitor, with a transparent center. It is click-through, never takes focus, and has no glow, blur, content coverage, or looping animation. Guide is pill-only and publishes Pointing rather than Acting. Foreground-monitor/DPI changes request a redraw even when the semantic frame is unchanged.
 - `echo.show_pill` and `echo.show_outline` are independent default-on Settings. Both use `jarvis.pill.show_over_fullscreen`, `jarvis.pill.reduced_motion`, and `accessibility.reduced_motion`; lock-screen suppression always wins.

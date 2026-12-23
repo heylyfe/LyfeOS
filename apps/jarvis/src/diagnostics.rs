@@ -32,6 +32,18 @@ pub fn process_memory(pid: u32) -> ProcessMemory {
     platform_memory(pid)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GpuMemory {
+    pub dedicated_bytes: u64,
+    pub shared_bytes: u64,
+}
+
+/// Graphics memory of one process, from the counters Task Manager shows.
+/// None when it cannot be measured, and always off Windows.
+pub fn process_gpu_memory(pid: u32) -> Option<GpuMemory> {
+    platform_gpu_memory(pid)
+}
+
 pub fn process_cpu_time(pid: u32) -> Option<ProcessCpuTime> {
     platform_cpu_time(pid)
 }
@@ -281,6 +293,118 @@ fn platform_memory(pid: u32) -> ProcessMemory {
             counters.private_usage as u64,
         )
     }
+}
+
+#[cfg(windows)]
+fn platform_gpu_memory(pid: u32) -> Option<GpuMemory> {
+    use std::{ffi::c_void, mem::size_of, ptr::null_mut};
+
+    const PDH_MORE_DATA: u32 = 0x8000_07D2;
+    const PDH_FMT_LARGE: u32 = 0x0000_0400;
+
+    #[repr(C)]
+    struct CounterItem {
+        name: *const u16,
+        status: u32,
+        // A union of 8-byte values in the header, so it sits on 8 bytes.
+        value: i64,
+    }
+
+    #[link(name = "pdh")]
+    extern "system" {
+        fn PdhOpenQueryW(source: *const u16, user: usize, query: *mut *mut c_void) -> u32;
+        fn PdhAddEnglishCounterW(
+            query: *mut c_void,
+            path: *const u16,
+            user: usize,
+            counter: *mut *mut c_void,
+        ) -> u32;
+        fn PdhCollectQueryData(query: *mut c_void) -> u32;
+        fn PdhGetFormattedCounterArrayW(
+            counter: *mut c_void,
+            format: u32,
+            bytes: *mut u32,
+            items: *mut u32,
+            buffer: *mut CounterItem,
+        ) -> u32;
+        fn PdhCloseQuery(query: *mut c_void) -> u32;
+    }
+
+    struct Query(*mut c_void);
+    impl Drop for Query {
+        fn drop(&mut self) {
+            // SAFETY: opened below and closed once.
+            unsafe { PdhCloseQuery(self.0) };
+        }
+    }
+
+    /// The sum over the graphics cards of this process, None if it has no row.
+    unsafe fn sum(counter: *mut c_void, owner: &str) -> Option<u64> {
+        let (mut bytes, mut count) = (0, 0);
+        let status = PdhGetFormattedCounterArrayW(
+            counter,
+            PDH_FMT_LARGE,
+            &mut bytes,
+            &mut count,
+            null_mut(),
+        );
+        if status != PDH_MORE_DATA {
+            return None;
+        }
+        let mut buffer = vec![0u64; (bytes as usize).div_ceil(size_of::<u64>())];
+        let items = buffer.as_mut_ptr().cast::<CounterItem>();
+        if PdhGetFormattedCounterArrayW(counter, PDH_FMT_LARGE, &mut bytes, &mut count, items) != 0
+            || count as usize * size_of::<CounterItem>() > buffer.len() * size_of::<u64>()
+        {
+            return None;
+        }
+        let mut total = None;
+        for item in std::slice::from_raw_parts(items, count as usize) {
+            if item.name.is_null() {
+                continue;
+            }
+            let length = (0..512).take_while(|&at| *item.name.add(at) != 0).count();
+            let name = String::from_utf16_lossy(std::slice::from_raw_parts(item.name, length));
+            if name.starts_with(owner) {
+                if item.status > 1 {
+                    return None;
+                }
+                total = Some(total.unwrap_or(0) + u64::try_from(item.value).ok()?);
+            }
+        }
+        total
+    }
+
+    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let owner = format!("pid_{pid}_");
+    // SAFETY: every pointer is to a live local, each status is checked, and the
+    // buffer has the size PDH asked for and the alignment of its items.
+    unsafe {
+        let mut query = null_mut();
+        if PdhOpenQueryW(null_mut(), 0, &mut query) != 0 {
+            return None;
+        }
+        let query = Query(query);
+        let mut counters = [null_mut(); 2];
+        for (counter, kind) in counters.iter_mut().zip(["Dedicated Usage", "Shared Usage"]) {
+            let path = wide(&format!("\\GPU Process Memory(*)\\{kind}"));
+            if PdhAddEnglishCounterW(query.0, path.as_ptr(), 0, counter) != 0 {
+                return None;
+            }
+        }
+        if PdhCollectQueryData(query.0) != 0 {
+            return None;
+        }
+        Some(GpuMemory {
+            dedicated_bytes: sum(counters[0], &owner)?,
+            shared_bytes: sum(counters[1], &owner)?,
+        })
+    }
+}
+
+#[cfg(not(windows))]
+fn platform_gpu_memory(_pid: u32) -> Option<GpuMemory> {
+    None
 }
 
 #[cfg(windows)]
