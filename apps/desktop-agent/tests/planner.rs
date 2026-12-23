@@ -116,8 +116,9 @@ fn good_reply_uses_chat_endpoint_prompt_and_gate() {
     assert!(body["messages"][0]["content"]
         .as_str()
         .unwrap()
-        .contains("You are Freefall"));
-    assert!(body["messages"][1]["content"]
+        .contains("one command at a time"));
+    let messages = body["messages"].as_array().unwrap();
+    assert!(messages.last().unwrap()["content"]
         .as_str()
         .unwrap()
         .contains("open a new tab"));
@@ -220,7 +221,7 @@ fn context_reply_attaches_the_frame_and_turn_details() {
     let body = request_json(&request);
     let content = body["messages"][1]["content"].as_array().unwrap();
     assert!(content[0]["text"].as_str().unwrap().contains("frame 7"));
-    assert!(content[0]["text"].as_str().unwrap().contains("Turn 2 of 6"));
+    assert!(content[0]["text"].as_str().unwrap().contains("c_1 ok"));
     assert!(content[1]["image_url"]["url"]
         .as_str()
         .unwrap()

@@ -639,6 +639,87 @@ fn a_fresh_frame_and_results_start_a_bounded_second_turn() {
     harness.close();
 }
 
+/// Runs a task on a screen on which nothing moves.
+fn run_on_a_still_screen(replies: &[&str]) -> (Harness, Arc<Mutex<Vec<PlanContext>>>, Asked) {
+    let replies = replies.iter().map(|line| Ok(line.to_string())).collect();
+    let (planner, contexts) = ScriptedPlanner::new(replies);
+    let mut harness =
+        Harness::start(Mode::Background, Box::new(planner), EchoSettings::default()).unwrap();
+    let still = std::iter::repeat_n(Vec::new(), 1000);
+    harness.handles.changes.borrow_mut().extend(still);
+    let confirmer = FakeConfirmer::default();
+    let denied = Some(ConfirmAnswer::Denied);
+    confirmer.script.borrow_mut().push(denied);
+    let asked = confirmer.asked.clone();
+    harness.client().set_confirmer(Box::new(confirmer));
+    (harness, contexts, asked)
+}
+
+type Asked = Rc<RefCell<Vec<(String, f64)>>>;
+
+#[test]
+fn a_late_step_of_a_long_task_still_asks_before_a_risk() {
+    let (mut harness, contexts, asked) = run_on_a_still_screen(&[
+        "press tab",
+        "press down",
+        "press tab",
+        "press down",
+        "press tab",
+        "press down",
+        "press tab",
+        "press alt+f4",
+        "press f5",
+    ]);
+    run_task(&mut harness, "look around, then close this", &["done"]);
+    assert_eq!(contexts.lock().unwrap().len(), 8, "it goes on after six");
+    assert!(asked.borrow()[0].0.contains("alt+f4"));
+    let posted = format!("{:?}", harness.handles.posted.borrow());
+    assert!(!posted.to_lowercase().contains("alt"), "{posted}");
+    harness.close();
+}
+
+#[test]
+fn the_same_step_without_any_effect_is_given_up() {
+    let (mut harness, contexts, _) = run_on_a_still_screen(&["press tab"; 9]);
+    run_task(&mut harness, "press the button", &["done"]);
+    assert_eq!(contexts.lock().unwrap().len(), 3);
+    let said = harness.client().said.join(" ");
+    assert!(said.contains("nothing changed"), "{said}");
+    harness.close();
+}
+
+#[test]
+fn waiting_ends_as_soon_as_the_screen_changes() {
+    let (mut harness, contexts, _) = run_on_a_still_screen(&["wait 10000", "say \"It is there.\""]);
+    harness.client().capture_once().unwrap();
+    harness
+        .client()
+        .send_text("tell me when it is there")
+        .unwrap();
+    let started = Instant::now();
+    let look = |harness: &mut Harness| {
+        while harness
+            .client()
+            .pump(Duration::from_millis(5))
+            .unwrap()
+            .is_some()
+        {}
+        harness.client().capture_once().unwrap();
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    while started.elapsed() < Duration::from_millis(500) {
+        look(&mut harness);
+    }
+    assert_eq!(contexts.lock().unwrap().len(), 1, "a caret is no change");
+    harness.handles.changes.borrow_mut()[0] = vec![0, 0, 400, 300];
+    // The model needs the user now, so the task ends there.
+    wait_for_state(&mut harness, &["done"]);
+    assert!(started.elapsed() < Duration::from_secs(4));
+    assert_eq!(contexts.lock().unwrap().len(), 2);
+    assert!(harness.handles.posted.borrow().is_empty());
+    harness.close();
+}
+
 #[test]
 fn uia_element_click_and_type_use_the_fake_accessibility_backend() {
     let (backends, handles) = fakes::backends(Some(APP));

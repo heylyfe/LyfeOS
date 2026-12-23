@@ -71,8 +71,13 @@ impl VisionResolver for LlamaVisionResolver {
             &self.model,
             None,
             self.timeout,
-            "You are a GUI grounding model. Output one command line only.",
-            content,
+            vec![
+                json!({
+                    "role": "system",
+                    "content": "You are a GUI grounding model. Output one command line only.",
+                }),
+                json!({"role": "user", "content": content}),
+            ],
             200,
             &json!({"cache_prompt": true}),
             "vision",

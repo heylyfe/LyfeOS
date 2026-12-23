@@ -104,7 +104,8 @@ fn llama_cpp_gets_the_grammar_and_the_words_and_other_engines_do_not_get_the_gra
     let body = next(&requests).body;
     assert!(body["grammar"].as_str().unwrap().contains("root ::="));
     assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);
-    let asked = body["messages"][1]["content"].as_str().unwrap();
+    let asked = body["messages"].as_array().unwrap().last().unwrap();
+    let asked = asked["content"].as_str().unwrap();
     assert!(asked.contains("Tern, Obsidian"), "{asked}");
 
     for other in [Engine::Strata, Engine::Radiance, Engine::Other] {

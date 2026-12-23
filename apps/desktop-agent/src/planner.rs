@@ -7,7 +7,8 @@
 use crate::cloud::{claude_event, ClaudeEvent, CloudPlanner};
 use crate::engine::{Engine, TwoModels};
 use crate::settings::ModelSettings;
-use crate::{LinesPlanner, PlanContext, Planner, PlannerCancellation};
+use crate::talk::{Said, Talk, CLOUD_LIMIT, LOCAL_LIMIT, SMALL_LIMIT};
+use crate::{small, LinesPlanner, PlanContext, Planner, PlannerCancellation};
 use data_encoding::BASE64;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -198,8 +199,22 @@ impl PlannerConfig {
         match self.planner {
             PlannerKind::Lines => Ok(Box::new(LinesPlanner)),
             PlannerKind::Local => {
-                let small =
-                    self.planner(self.engine, &self.llama_url, &self.llama_model, timeout)?;
+                let small: Box<dyn Planner> = match self.engine.is_cloud() {
+                    true => {
+                        self.planner(self.engine, &self.llama_url, &self.llama_model, timeout)?
+                    }
+                    false => {
+                        let mut small =
+                            self.local(self.engine, &self.llama_url, &self.llama_model, timeout)?;
+                        // It works by name only; a model that sees the screen
+                        // gets the full set of commands.
+                        if !self.primary_send_screenshots() {
+                            small = small.for_small_model();
+                            small.any_name = self.vision_url.is_some();
+                        }
+                        Box::new(small)
+                    }
+                };
                 let Some(big) = &self.big else {
                     return Ok(small);
                 };
@@ -359,7 +374,6 @@ fn engine_url(engine: Engine, url: &str) -> Result<&str, String> {
 
 /// Any engine on this computer that speaks OpenAI's chat format. It has no
 /// credential-bearing `Debug` output.
-#[derive(Clone)]
 pub struct LlamaServerPlanner {
     endpoint: String,
     model: String,
@@ -370,6 +384,9 @@ pub struct LlamaServerPlanner {
     words: String,
     /// Free the model's memory when a task ends.
     unload_after: bool,
+    /// Clicks may name something that is not in the list, for the vision model.
+    any_name: bool,
+    talk: Talk,
 }
 
 impl LlamaServerPlanner {
@@ -391,6 +408,9 @@ impl LlamaServerPlanner {
             api_key: None,
             words: String::new(),
             unload_after: false,
+            any_name: false,
+            // One picture may fill much of a small model's context.
+            talk: Talk::new(LOCAL_LIMIT, 1),
         })
     }
 
@@ -398,36 +418,59 @@ impl LlamaServerPlanner {
         self.send_screenshots = enabled;
         self
     }
+
+    /// Short instructions and one command at a time, for a small model.
+    pub fn for_small_model(mut self) -> Self {
+        self.talk = Talk::new(SMALL_LIMIT, 1);
+        self.talk.small = true;
+        self
+    }
 }
 
 impl LlamaServerPlanner {
-    fn server(&self) -> Server<'_> {
-        Server {
+    /// Asks the next question of the task's conversation. Without `stream`
+    /// the reply comes in one piece.
+    fn ask(
+        &mut self,
+        task: &str,
+        context: &PlanContext,
+        stream: Option<Stream<'_, '_>>,
+    ) -> Result<String, String> {
+        let mut extras = self.engine.extras();
+        if self.talk.small && extras.get("grammar").is_some() {
+            let names = context.elements.as_ref().filter(|_| !self.any_name);
+            extras["grammar"] = json!(small::grammar(names));
+        }
+        let server = Server {
             endpoint: &self.endpoint,
             model: &self.model,
             api_key: self.api_key.as_deref(),
             timeout: self.timeout,
-            extras: self.engine.extras(),
+            extras,
             whole_reply: !self.engine.runs_while_writing(),
-        }
-    }
-
-    fn content(&self, task: &str, context: Option<&PlanContext>) -> Value {
+        };
         let task = match self.words.as_str() {
             "" => task.to_string(),
             words => with_words(task, words),
         };
-        planner_content(&task, context, self.send_screenshots)
+        server.ask(
+            &mut self.talk,
+            &task,
+            context,
+            self.send_screenshots,
+            stream,
+        )
     }
 }
 
 impl Planner for LlamaServerPlanner {
     fn plan(&mut self, task: &str) -> Result<String, String> {
-        self.server().complete(self.content(task, None))
+        self.talk.clear();
+        self.ask(task, &PlanContext::default(), None)
     }
 
     fn plan_with_context(&mut self, task: &str, context: &PlanContext) -> Result<String, String> {
-        self.server().complete(self.content(task, Some(context)))
+        self.ask(task, context, None)
     }
 
     fn plan_stream(
@@ -436,8 +479,8 @@ impl Planner for LlamaServerPlanner {
         cancel: &PlannerCancellation,
         on_chunk: &mut dyn FnMut(&str) -> Result<(), String>,
     ) -> Result<String, String> {
-        self.server()
-            .stream(self.content(task, None), cancel, on_chunk)
+        self.talk.clear();
+        self.ask(task, &PlanContext::default(), Some((cancel, on_chunk)))
     }
 
     fn plan_stream_with_context(
@@ -447,11 +490,11 @@ impl Planner for LlamaServerPlanner {
         cancel: &PlannerCancellation,
         on_chunk: &mut dyn FnMut(&str) -> Result<(), String>,
     ) -> Result<String, String> {
-        self.server()
-            .stream(self.content(task, Some(context)), cancel, on_chunk)
+        self.ask(task, context, Some((cancel, on_chunk)))
     }
 
     fn finished(&mut self) {
+        self.talk.clear();
         if self.unload_after {
             self.engine
                 .unload(&self.endpoint, &self.model, self.api_key.as_deref());
@@ -467,6 +510,7 @@ pub struct MistralPlanner {
     api_key: String,
     timeout: Duration,
     send_screenshots: bool,
+    talk: Talk,
 }
 
 impl MistralPlanner {
@@ -494,6 +538,7 @@ impl MistralPlanner {
             api_key,
             timeout,
             send_screenshots: false,
+            talk: Talk::new(CLOUD_LIMIT, CLOUD_PICTURES),
         })
     }
 
@@ -533,30 +578,39 @@ pub(crate) fn without_screen_text(context: &PlanContext) -> PlanContext {
 }
 
 impl MistralPlanner {
-    fn server(&self) -> Server<'_> {
-        Server {
+    fn ask(
+        &mut self,
+        task: &str,
+        context: &PlanContext,
+        stream: Option<Stream<'_, '_>>,
+    ) -> Result<String, String> {
+        let context = self.may_see(context);
+        let server = Server {
             endpoint: &self.endpoint,
             model: &self.model,
             api_key: Some(&self.api_key),
             timeout: self.timeout,
             extras: Value::Null,
             whole_reply: false,
-        }
-    }
-
-    fn content(&self, task: &str, context: Option<&PlanContext>) -> Value {
-        let context = context.map(|context| self.may_see(context));
-        planner_content(task, context.as_ref(), self.send_screenshots)
+        };
+        server.ask(
+            &mut self.talk,
+            task,
+            &context,
+            self.send_screenshots,
+            stream,
+        )
     }
 }
 
 impl Planner for MistralPlanner {
     fn plan(&mut self, task: &str) -> Result<String, String> {
-        self.server().complete(self.content(task, None))
+        self.talk.clear();
+        self.ask(task, &PlanContext::default(), None)
     }
 
     fn plan_with_context(&mut self, task: &str, context: &PlanContext) -> Result<String, String> {
-        self.server().complete(self.content(task, Some(context)))
+        self.ask(task, context, None)
     }
 
     fn plan_stream(
@@ -565,8 +619,8 @@ impl Planner for MistralPlanner {
         cancel: &PlannerCancellation,
         on_chunk: &mut dyn FnMut(&str) -> Result<(), String>,
     ) -> Result<String, String> {
-        self.server()
-            .stream(self.content(task, None), cancel, on_chunk)
+        self.talk.clear();
+        self.ask(task, &PlanContext::default(), Some((cancel, on_chunk)))
     }
 
     fn plan_stream_with_context(
@@ -576,13 +630,18 @@ impl Planner for MistralPlanner {
         cancel: &PlannerCancellation,
         on_chunk: &mut dyn FnMut(&str) -> Result<(), String>,
     ) -> Result<String, String> {
-        self.server()
-            .stream(self.content(task, Some(context)), cancel, on_chunk)
+        self.ask(task, context, Some((cancel, on_chunk)))
+    }
+
+    fn finished(&mut self) {
+        self.talk.clear();
     }
 }
 
+pub(crate) const WORDS: &str = "\nNames and words this person often says: ";
+
 pub(crate) fn with_words(task: &str, words: &str) -> String {
-    format!("{task}\nNames and words this person often says: {words}")
+    format!("{task}{WORDS}{words}")
 }
 
 fn validate_model(model: &str) -> Result<(), String> {
@@ -627,23 +686,41 @@ pub(crate) fn local_endpoint(url: &str, kind: &str) -> Result<String, String> {
     Ok(format!("http://{authority}/{endpoint}"))
 }
 
-pub(crate) fn planner_content(
-    task: &str,
-    context: Option<&PlanContext>,
-    send_screenshots: bool,
-) -> Value {
-    let prompt = context.map_or_else(
-        || crate::prompt::context(task),
-        |context| crate::prompt::context_with_details_and_image(task, context, send_screenshots),
-    );
-    match context.and_then(|context| context.frame_jpeg.as_deref()) {
-        Some(jpeg) if send_screenshots && !jpeg.is_empty() => json!([
-            {"type": "text", "text": prompt},
-            {"type": "image_url", "image_url": {"url": format!("data:image/jpeg;base64,{}", BASE64.encode(jpeg))}},
-        ]),
-        _ => Value::String(prompt),
+/// The conversation in OpenAI's chat format, with its instructions.
+fn chat_messages(said: &[Said], small: bool) -> Vec<Value> {
+    let mut messages = Vec::new();
+    if small {
+        messages.push(json!({"role": "system", "content": small::SYSTEM_PROMPT}));
+        for (question, answer) in small::EXAMPLES {
+            messages.push(json!({"role": "user", "content": question}));
+            messages.push(json!({"role": "assistant", "content": answer}));
+        }
+    } else {
+        messages.push(json!({"role": "system", "content": crate::prompt::SYSTEM_PROMPT}));
     }
+    messages.extend(said.iter().map(|said| {
+        let content = match &said.jpeg {
+            Some(jpeg) => json!([
+                {"type": "text", "text": said.text},
+                {"type": "image_url", "image_url": {
+                    "url": format!("data:image/jpeg;base64,{}", BASE64.encode(jpeg)),
+                }},
+            ]),
+            None => json!(said.text),
+        };
+        json!({"role": if said.by_model { "assistant" } else { "user" }, "content": content})
+    }));
+    messages
 }
+
+/// Each picture of a conversation is sent, and paid for, with every question.
+pub(crate) const CLOUD_PICTURES: usize = 4;
+
+/// How to stop an answer, and who hears it while it is written.
+type Stream<'a, 'b> = (
+    &'a PlannerCancellation,
+    &'a mut (dyn FnMut(&str) -> Result<(), String> + 'b),
+);
 
 /// One chat server and how to talk to it.
 pub(crate) struct Server<'a> {
@@ -658,14 +735,34 @@ pub(crate) struct Server<'a> {
 }
 
 impl Server<'_> {
-    fn complete(&self, content: Value) -> Result<String, String> {
+    pub(crate) fn ask(
+        &self,
+        talk: &mut Talk,
+        task: &str,
+        context: &PlanContext,
+        picture: bool,
+        stream: Option<Stream<'_, '_>>,
+    ) -> Result<String, String> {
+        let small = talk.small;
+        match stream {
+            Some((cancel, on_chunk)) => {
+                talk.ask(task, context, picture, on_chunk, &mut |said, on_chunk| {
+                    self.stream(chat_messages(said, small), cancel, on_chunk)
+                })
+            }
+            None => talk.ask(task, context, picture, &mut |_| Ok(()), &mut |said, _| {
+                self.complete(chat_messages(said, small))
+            }),
+        }
+    }
+
+    fn complete(&self, messages: Vec<Value>) -> Result<String, String> {
         complete_chat(
             self.endpoint,
             self.model,
             self.api_key,
             self.timeout,
-            crate::prompt::SYSTEM_PROMPT,
-            content,
+            messages,
             600,
             &self.extras,
             "planner",
@@ -673,17 +770,17 @@ impl Server<'_> {
         .and_then(without_thoughts)
     }
 
-    pub(crate) fn stream(
+    fn stream(
         &self,
-        content: Value,
+        messages: Vec<Value>,
         cancel: &PlannerCancellation,
         on_chunk: &mut dyn FnMut(&str) -> Result<(), String>,
     ) -> Result<String, String> {
         cancel.check()?;
         let attempt = if self.whole_reply {
-            self.attempt(content.clone(), cancel, &mut |_| Ok(()))?
+            self.attempt(messages.clone(), cancel, &mut |_| Ok(()))?
         } else {
-            self.attempt(content.clone(), cancel, on_chunk)?
+            self.attempt(messages.clone(), cancel, on_chunk)?
         };
         let text = match attempt {
             StreamAttempt::Streamed(text) if !self.whole_reply => return Ok(text),
@@ -695,7 +792,7 @@ impl Server<'_> {
                 extras: Value::Null,
                 ..*self
             }
-            .complete(content)?,
+            .complete(messages)?,
         };
         cancel.check()?;
         on_chunk(&text)?;
@@ -719,18 +816,14 @@ fn without_thoughts(text: String) -> Result<String, String> {
 
 fn chat_body(
     model: &str,
-    system: &str,
-    content: Value,
+    messages: Vec<Value>,
     max_tokens: u64,
     stream: bool,
     extras: &Value,
 ) -> Value {
     let mut body = json!({
         "model": model,
-        "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": content},
-        ],
+        "messages": messages,
         "temperature": 0,
         "max_tokens": max_tokens,
         "stream": stream,
@@ -750,8 +843,7 @@ pub(crate) fn complete_chat(
     model: &str,
     api_key: Option<&str>,
     timeout: Duration,
-    system: &str,
-    content: Value,
+    messages: Vec<Value>,
     max_tokens: u64,
     extras: &Value,
     kind: &str,
@@ -763,7 +855,7 @@ pub(crate) fn complete_chat(
         .timeout_write(timeout)
         .timeout(timeout)
         .build();
-    let body = chat_body(model, system, content, max_tokens, false, extras);
+    let body = chat_body(model, messages, max_tokens, false, extras);
     let mut request = agent
         .post(endpoint)
         .set("Accept", "application/json")
@@ -810,20 +902,13 @@ enum StreamAttempt {
 impl Server<'_> {
     fn attempt(
         &self,
-        content: Value,
+        messages: Vec<Value>,
         cancel: &PlannerCancellation,
         on_chunk: &mut dyn FnMut(&str) -> Result<(), String>,
     ) -> Result<StreamAttempt, String> {
         let timeout = self.timeout;
         let started = Instant::now();
-        let body = chat_body(
-            self.model,
-            crate::prompt::SYSTEM_PROMPT,
-            content,
-            600,
-            true,
-            &self.extras,
-        );
+        let body = chat_body(self.model, messages, 600, true, &self.extras);
         let mut request = stream_request(self.endpoint, timeout);
         if let Some(key) = self.api_key {
             let authorization = format!("Bearer {key}");
@@ -1089,6 +1174,7 @@ mod tests {
             api_key: "fake".into(),
             timeout: Duration::from_secs(5),
             send_screenshots: false,
+            talk: Talk::new(CLOUD_LIMIT, CLOUD_PICTURES),
         }
         .with_screen_text(send_screen_text);
         let server = std::thread::spawn(move || {

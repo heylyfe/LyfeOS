@@ -40,8 +40,22 @@ The risky-word list is exact words in two languages. A dangerous button with an 
 2. **The speech model stays loaded** between sentences (the TinyASR worker's new `--serve` mode, so rebuild that worker together with the host). It is unloaded while a game or full-screen app is in front.
 3. **The LLM can only write Echo commands** (llama.cpp only, `apps/desktop-agent/src/echo.gbnf`). Checked with real llama.cpp and a tiny random model: 691 lines out of 691 were valid commands. Valid does not mean the right command.
 4. **Misheard words** are matched to your apps and to the names on screen, when only one name is close. "Eko" and "écho" count as "Echo". Put names you often say in the setting "Echo: names and words I often say"; the LLM gets them as a hint.
+5. **Echo keeps one conversation for each task** and tells the model only what is new on screen. See the next section.
+6. **The quick model gets short instructions** (`apps/desktop-agent/src/small.rs`). In a first try with the real LFM 3 1.7B (Q4_K_M, Linux CPU), Echo's long instructions got 1 of 20 practice steps right. With short ones, worked examples, one command at a time and clicks limited to names on screen, it got 33 of 40. We made the 40 steps ourselves, with made-up lists of buttons, and wrote the instructions while looking at the first 20 (18 right); the other 20 gave 15. The quick model therefore works by name only; clicks at a point and drawing need the bigger model.
 
 With hands-on control on, the known commands also work without saying "Echo" first.
+
+## The live loop
+
+From OpenDive's idea, built our own way (`apps/desktop-agent/src/talk.rs` and `session.rs`):
+
+- **One conversation per task.** The first question lists the whole screen. Each later one holds only new results, changed items and, where allowed, the new picture. The engine reuses its work on the rest. With the real LFM 3 on a Linux CPU, later steps took 1.6 to 4.9 s instead of 5.9 to 11.3 s with the long instructions, and about 1 s with the short ones. The Radeon has not been tried.
+- **Claude Code stays open** for the whole task: 0.06 s of our own overhead per later step instead of a new start each time. Codex still starts anew and gets the whole screen each time, because going on would store the conversation on disk.
+- **It looks when the screen came to rest** after a command, at most about a second later. If the model writes `wait` as its last line, Echo looks again as soon as something moves. A blinking caret does not count.
+- **The same rules hold at every step:** the safety gate, the questions on screen, taking the mouse, games, and what a cloud model may see. A test does a risky step as the eighth one and gets a question.
+- **It gives up by itself** after 30 looks or 10 minutes, or when the same lines changed nothing three times in a row. Before, every task ended after six steps.
+- A conversation that gets too long starts anew with the whole screen and the model's own last lines. For a bigger model in llama.cpp, use `--ctx-size 8192` or more; 4096 is enough for the quick one.
+- With a cloud model on an API key, each look costs money, and up to four pictures go along with each one.
 
 ## Choose the model and the engine
 
@@ -99,7 +113,7 @@ Local stays the default. Each slot can also use one of these, so "quick model lo
 
 A key goes in Windows' "Edit environment variables for your account", never in a file or in Git. Restart `desktop-agent serve` after that.
 
-- **What leaves the PC:** by default only your request and whether earlier commands worked. The setting "Echo: a cloud model may see my screen" adds the names and text on screen, a picture of it, and your list of names. Without it a cloud model can open and type things but hardly click. With it, anything visible goes to that company, so close what is private.
+- **What leaves the PC:** by default only your request, the model's own earlier lines and whether they worked. The setting "Echo: a cloud model may see my screen" adds the names and text on screen, a picture of it, and your list of names. Without it a cloud model can open and type things but hardly click. With it, anything visible goes to that company, so close what is private.
 - **The same safety gate** checks every line, wherever it comes from. Claude Code and Codex get no tools: no shell, no web, no connectors, and Codex also runs in its read-only sandbox.
 - **Your sign-in stays theirs.** Echo runs the vendor's unchanged program and never reads or copies its login. Echo also hides API keys from it, so that it uses the plan and not a key.
 - **If the bigger model fails** (no internet, limit reached, not signed in), the quick model takes over.
@@ -132,7 +146,7 @@ What is known about our speed:
 - On top come speech recognition, which runs after you let go (its model now stays loaded, see below), and the model. LFM 3 1.7B took about 1.9 s for a turn on a Linux container's CPU ([SPEED-RESEARCH.md](../jarvis/SPEED-RESEARCH.md)). The Radeon has not been tried.
 - Common commands skip the model, see the next section.
 
-So expect short pauses between steps, and more mistakes on long tasks than Skydive. A 1.7B text model is much smaller than what Skydive uses. No local model we found claims to match it. A cloud model that may see the screen should come closer, but Echo still asks it step by step and sends no live video.
+So expect short pauses between steps, and more mistakes on long tasks than Skydive. A 1.7B text model is much smaller than what Skydive uses. No local model we found claims to match it. A cloud model that may see the screen should come closer, but Echo sends it single pictures, no live video.
 
 Sources: [TechCrunch](https://techcrunch.com/2026/12/14/openais-skydive-offers-high-speed-voice-controlled-computer-use/), [OpenAI help](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows), [ITPro](https://www.itpro.com/artificial-intelligence/agentic-ai/everything-you-need-to-know-about-skydive-openais-new-computer-agent).
 
@@ -149,7 +163,7 @@ Ideas only, no code copied. Facts are from each project's own page, not checked 
 | [Versailles](https://github.com/graseeel/Versailles) (seen 2026-12-23) | Apache-2.0 | Mac app, pre-alpha. Stops when you take the mouse, asks before deleting for good, and can ask before paying. We took these two ideas | Mac only, Swift |
 | [Echo](https://github.com/deegolol/echo) `e0195b6` | MIT | Already our base; its Windows client is Rust | In use |
 
-**What OpenDive taught us.** Taken: the choice of model above, and running commands from a cloud model while it still writes. Echo already had the rest of its core: one short command per line, stopping when you touch the mouse, and app and keyboard shortcuts instead of clicks. Not taken: it acts without asking (its only check is a sentence in the prompt), it can run shell commands, it listens all the time, and it signs in to plans with a command of its own. Worth building next: its live loop, where the model gets only what changed since its last answer and keeps one conversation for the whole task. Echo sends the whole screen again at each step, six steps at most.
+**What OpenDive taught us.** Taken: the choice of model above, and running commands from a cloud model while it still writes. Echo already had the rest of its core: one short command per line, stopping when you touch the mouse, and app and keyboard shortcuts instead of clicks. Not taken: it acts without asking (its only check is a sentence in the prompt), it can run shell commands, it listens all the time, and it signs in to plans with a command of its own. Also taken: its live loop, see [The live loop](#the-live-loop). Ours looks after each step or change, not four times a second while the model still writes.
 
 Worth trying next: [Deixis 0.8B](https://lmstudio.ai/mertkayaai/deixis-0.8b) (Apache-2.0, 535 MB at Q4) as the local picture model in the existing `vision_url` slot. Its card reports 42 % correct clicks at Q4 on its own test and no speed.
 

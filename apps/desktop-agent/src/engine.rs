@@ -263,7 +263,9 @@ impl Planner for TwoModels {
         if std::mem::take(&mut self.big_ran) {
             self.big.finished();
         }
-        // The small one stays loaded, that is what makes it quick.
+        // The small one stays loaded, that is what makes it quick; this only
+        // ends its conversation.
+        self.small.finished();
     }
 }
 
