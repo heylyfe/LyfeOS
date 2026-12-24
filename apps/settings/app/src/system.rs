@@ -6,21 +6,26 @@
 
 use design_tokens::ui::win32::{self, tell_settings_changed, wide};
 use settings_app::checkup::{self, Stick};
+use settings_app::clock;
 use settings_app::extras::{Extra, EXTRAS};
 use settings_app::prefs::{Call, Where, Windows};
 use settings_app::startup::{self, From, Startup, EVERYWHERE};
 use settings_app::tracking::{Root, Sender, SENDERS};
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
+use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use windows::Management::Deployment::PackageManager;
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER,
-    ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SUCCESS, HWND,
+    CloseHandle, GetLastError, GlobalFree, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND,
+    ERROR_INSUFFICIENT_BUFFER, ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SUCCESS, HWND,
 };
 use windows_sys::Win32::Graphics::Gdi as gdi;
 use windows_sys::Win32::Storage::Packaging::Appx as appx;
+use windows_sys::Win32::System::DataExchange as clipboard;
+use windows_sys::Win32::System::Memory as memory;
+use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
 use windows_sys::Win32::System::Power as power;
 use windows_sys::Win32::System::Registry as reg;
 use windows_sys::Win32::System::Services as svc;
@@ -556,6 +561,74 @@ pub fn open_address(address: &str) -> std::io::Result<()> {
         .arg(address)
         .spawn();
     opened.map(drop)
+}
+
+pub fn clock_opens_calendar() -> bool {
+    matches!(read(clock::FOLDER, clock::SWITCH), Ok(Some(on)) if on != 0)
+}
+
+pub fn let_clock_open_calendar(on: bool) -> Result<(), String> {
+    let folder = std::env::var_os("LOCALAPPDATA").unwrap_or_default();
+    if on && !Path::new(&folder).join(clock::CALENDAR).is_file() {
+        return Err("Calendar is not installed. Add it with LyfeOS Setup first.".into());
+    }
+    write(clock::FOLDER, clock::SWITCH, on.into())
+}
+
+pub fn windhawk() -> Option<PathBuf> {
+    let folder = std::env::var_os("ProgramFiles")?;
+    let program = Path::new(&folder).join(r"Windhawk\windhawk.exe");
+    program.is_file().then_some(program)
+}
+
+pub fn open_windhawk() -> Result<(), String> {
+    let program = windhawk().ok_or("it is not on this PC")?;
+    open_address(&program.to_string_lossy()).map_err(|error| error.to_string())
+}
+
+/// `install` or `uninstall` for Windhawk, in WinGet's own window.
+pub fn winget(what: &str) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NEW_CONSOLE: u32 = 0x10;
+    let done = std::process::Command::new("winget")
+        .args([what, "--exact", "--id", clock::WINDHAWK])
+        .creation_flags(CREATE_NEW_CONSOLE)
+        .status();
+    done.map_err(|error| format!("WinGet could not start: {error}"))?;
+    // What is on this PC says more than WinGet's number.
+    if windhawk().is_some() == (what == "install") {
+        Ok(())
+    } else {
+        Err(format!("WinGet did not {what} Windhawk"))
+    }
+}
+
+pub fn copy_text(window: HWND, text: &str) -> Result<(), String> {
+    // Git may have given the lines either ending.
+    let text = wide(&text.replace("\r\n", "\n").replace('\n', "\r\n"));
+    unsafe {
+        let handle = memory::GlobalAlloc(memory::GMEM_MOVEABLE, text.len() * 2);
+        let place = memory::GlobalLock(handle).cast::<u16>();
+        if place.is_null() {
+            GlobalFree(handle);
+            return Err("There is not enough memory to copy that.".into());
+        }
+        place.copy_from_nonoverlapping(text.as_ptr(), text.len());
+        memory::GlobalUnlock(handle);
+        if clipboard::OpenClipboard(window) == 0 {
+            GlobalFree(handle);
+            return Err("Another app is using the clipboard. Try again.".into());
+        }
+        clipboard::EmptyClipboard();
+        // From here on Windows owns the memory, unless it refuses.
+        let taken = clipboard::SetClipboardData(u32::from(CF_UNICODETEXT), handle);
+        clipboard::CloseClipboard();
+        if taken.is_null() {
+            GlobalFree(handle);
+            return Err("Windows did not take the text. Try again.".into());
+        }
+    }
+    Ok(())
 }
 
 fn key_of(root: Root) -> reg::HKEY {

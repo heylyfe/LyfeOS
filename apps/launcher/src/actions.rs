@@ -297,6 +297,8 @@ fn calculator_item(query: &str) -> Option<Item> {
             || name.eq_ignore_ascii_case("scientific")
     });
     if explicit.is_some() {
+        // Only the word so far: that is a search for Calculator.
+        query.trim().split_once(char::is_whitespace)?;
         return match parse_command(query) {
             Ok(Command::Calculate { mode, expression }) => {
                 calculator_result(&expression, mode, true)

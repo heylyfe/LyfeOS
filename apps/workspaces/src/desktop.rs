@@ -40,7 +40,7 @@ pub struct Window {
     pub frame: Rect,
     /// Covers a whole monitor without a caption (borderless or exclusive).
     pub fullscreen: bool,
-    /// Runs elevated; UIPI blocks moving it from a normal process.
+    /// Runs elevated and we do not; UIPI blocks moving it from a normal process.
     pub elevated: bool,
     pub state: WindowState,
     /// False when Windows reports the app as hung. Moving a hung window

@@ -650,14 +650,18 @@ impl State {
         self.read_modes();
     }
 
+    /// A mode is chosen, and Session is not there to do it.
+    fn waits_for_session(&self) -> bool {
+        self.mode != "normal" && session_core::gaming().is_none()
+    }
+
     fn read_modes(&mut self) {
         let file = &self.settings_file;
         self.game = game_mode(file).unwrap_or_else(|_| "auto".into());
         self.mode = performance_mode(file).unwrap_or_else(|_| "normal".into());
         self.refresh_quick();
         let chosen = PERFORMANCE_MODES.iter().find(|mode| mode.0 == self.mode);
-        let idle = session_core::gaming().is_none() && self.mode != "normal";
-        let note = if idle {
+        let note = if self.waits_for_session() {
             "Not on yet: Session is not running. Click it to start."
         } else {
             chosen.map_or("", |mode| mode.2)
@@ -1093,7 +1097,11 @@ impl State {
         let count = self.quick.len() as i32;
         for (index, button) in (0..).zip(&self.quick) {
             let x = |index: i32| outer_left + index * column / count;
-            place(*button, x(index), y, x(index + 1) - x(index), round);
+            // "Do not disturb" is a little wider than its share.
+            let more = text_width(*button, self.small_font) + scale(2) - (x(index + 1) - x(index));
+            let more = (more.max(0) + 1) / 2;
+            let width = x(index + 1) - x(index) + 2 * more;
+            place(*button, x(index) - more, y, width, round);
         }
         y += round + inside;
 
@@ -1545,6 +1553,9 @@ unsafe extern "system" fn window_proc(
                 state.refresh_volume();
                 state.refresh_main();
                 state.refresh_connection();
+                if state.waits_for_session() {
+                    session_core::look_again();
+                }
             }
             0
         }

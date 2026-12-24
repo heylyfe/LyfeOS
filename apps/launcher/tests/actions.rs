@@ -229,6 +229,8 @@ fn calculator_answers_inline_and_precedes_normal_results() {
         launcher.query("calc 1/0").remove(0).title,
         "Calculator error"
     );
+    // Only the word: a search, not a sum.
+    assert_eq!(launcher.query("calc").remove(0).id, "app:ordinary");
     assert_eq!(launcher.query("2").remove(0).id, "app:ordinary");
     launcher.record_activation(&answer).unwrap();
     assert!(!dir.path().join("recents.json").exists());

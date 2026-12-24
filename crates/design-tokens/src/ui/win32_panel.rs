@@ -11,6 +11,11 @@ use windows_sys::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_APAR
 use windows_sys::Win32::UI::Controls::Dialogs as dialogs;
 use windows_sys::Win32::UI::Shell as shell;
 
+// Label styles, from winuser.h.
+const SS_NOPREFIX: u32 = 0x80;
+const SS_CENTERIMAGE: u32 = 0x200;
+const SS_EDITCONTROL: u32 = 0x2000;
+const SS_ENDELLIPSIS: u32 = 0x4000;
 const IDC_LIST: i32 = 100;
 const IDC_FIELD: i32 = 200;
 const IDC_BUTTON: i32 = 300;
@@ -637,11 +642,16 @@ unsafe fn state_of<'a>(hwnd: foundation::HWND) -> Option<&'a State> {
 impl State {
     fn new(hwnd: foundation::HWND, spec: &Spec, panel: Box<dyn Panel>) -> Self {
         let label = |text: &str| static_control(hwnd, 0, text, 0, 0, 1, 1);
+        let (headline, status) = (label(""), label(spec.intro));
+        // The labels show one line, in the middle. The status may take more,
+        // and break inside a long path.
+        restyle(headline, 0, SS_NOPREFIX | SS_ENDELLIPSIS);
+        restyle(status, SS_CENTERIMAGE, SS_NOPREFIX | SS_EDITCONTROL);
         let view = View {
             hwnd,
             intro: spec.intro,
-            headline: label(""),
-            status: label(spec.intro),
+            headline,
+            status,
             items: RefCell::default(),
             empty: RefCell::default(),
             primary: Cell::new(0),
@@ -761,7 +771,8 @@ impl State {
         unsafe {
             let hdc = gdi::GetDC(self.view.hwnd);
             let old = gdi::SelectObject(hdc, font);
-            let how = gdi::DT_CALCRECT | gdi::DT_WORDBREAK | gdi::DT_NOPREFIX;
+            let breaks = gdi::DT_WORDBREAK | gdi::DT_EDITCONTROL;
+            let how = gdi::DT_CALCRECT | breaks | gdi::DT_NOPREFIX;
             gdi::DrawTextW(hdc, text.as_ptr(), -1, &mut rect, how);
             gdi::SelectObject(hdc, old);
             gdi::ReleaseDC(self.view.hwnd, hdc);
@@ -914,8 +925,12 @@ impl State {
         let mut widths: Vec<i32> = row.iter().map(|button| button_width(*button)).collect();
         let count = widths.len().max(1) as i32;
         let spare = width - (count - 1) * gap;
-        if widths.iter().sum::<i32>() > spare {
-            widths.fill(spare / count);
+        let wanted = widths.iter().sum::<i32>();
+        if wanted > spare {
+            // Each gives up some of the room around its words.
+            for width in &mut widths {
+                *width = *width * spare / wanted;
+            }
         }
         let mut x = edge;
         for (button, width) in row.iter().zip(widths) {
@@ -1137,6 +1152,13 @@ impl State {
             shell::DragFinish(drop);
         }
         self.send(Event::Files(files));
+    }
+}
+
+fn restyle(hwnd: foundation::HWND, without: u32, with: u32) {
+    unsafe {
+        let style = ui::GetWindowLongPtrW(hwnd, ui::GWL_STYLE) as u32;
+        ui::SetWindowLongPtrW(hwnd, ui::GWL_STYLE, (style & !without | with) as isize);
     }
 }
 

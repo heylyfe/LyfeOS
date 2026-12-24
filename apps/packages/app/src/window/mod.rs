@@ -6,6 +6,7 @@ mod grid;
 mod paint;
 mod pictures;
 
+use crate::linux::Linux;
 use crate::store::coding::Tool;
 use crate::store::github::{self, Release, Repo};
 use crate::store::index::{self, App, Catalog};
@@ -83,6 +84,8 @@ pub enum News {
     Saved(String, Result<PathBuf, String>),
     /// The window that installs the coding tools closed.
     ToolsDone(Result<(), String>),
+    /// Windows was asked to remove Linux.
+    LinuxGone,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -167,6 +170,7 @@ struct State {
     coding: bool,
     ticked: HashSet<&'static str>,
     coding_note: Option<(String, bool)>,
+    linux: Linux,
     /// The tools on their way, and whether their window has closed.
     installing: Option<(Vec<&'static Tool>, bool)>,
     saving: Option<Saving>,
@@ -351,6 +355,7 @@ impl State {
             coding: false,
             ticked: crate::store::coding::usual(),
             coding_note: None,
+            linux: Linux::read(),
             installing: None,
             saving: None,
             saved: HashMap::new(),
@@ -639,6 +644,7 @@ impl State {
                 self.note(&error, true);
             }
             News::ToolsDone(result) => self.tools_done(result),
+            News::LinuxGone => self.linux_gone(),
             News::Repos(words, result) => {
                 if self.asked.as_ref() != Some(&words) {
                     return;
@@ -887,7 +893,7 @@ impl State {
             Some(Entry::App(index)) if self.coding => {
                 let id = &self.catalog.apps[index].id;
                 let name = crate::store::coding::find(id).map_or("", |tool| tool.name);
-                let about = shelves::words(id).unwrap_or_default();
+                let about = self.tool_words(id);
                 format!("{name}, {}. {about}", self.tick_words(id))
             }
             Some(Entry::App(index)) => {
@@ -1455,11 +1461,6 @@ unsafe extern "system" fn search_proc(
     _: usize,
     _: usize,
 ) -> isize {
-    if message == ui::WM_CHAR && wparam == 1 {
-        // Ctrl+A.
-        ui::SendMessageW(hwnd, EM_SETSEL, 0, -1);
-        return 0;
-    }
     let result = DefSubclassProc(hwnd, message, wparam, lparam);
     let redraw = [
         ui::WM_PAINT,

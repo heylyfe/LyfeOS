@@ -141,8 +141,13 @@ impl State {
                 let app = &self.catalog.apps[index];
                 let words = shelves::words(&app.id).map(str::to_string);
                 let below = words.unwrap_or_else(|| maker(&app.id).replace('-', " "));
-                let name = tool.map_or(app.name.as_str(), |tool| tool.name);
-                (name, below, self.is_here(&app.id))
+                match tool {
+                    Some(tool) => {
+                        let below = self.tool_words(tool.id).into();
+                        (tool.name, below, self.has_tool(tool.id))
+                    }
+                    None => (app.name.as_str(), below, self.is_here(&app.id)),
+                }
             }
             Entry::Repo(index) => {
                 let repo = &self.repos[index];

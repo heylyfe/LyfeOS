@@ -66,6 +66,13 @@ pub enum Act {
     NoTracking,
     /// One of `tracking::SENDERS`.
     Sender(usize),
+    /// Calendar from the taskbar clock.
+    Clock,
+    GetWindhawk,
+    OpenWindhawk,
+    OnlyExplorer,
+    CopyAddOn,
+    RemoveWindhawk,
     RemoveEdge,
     GetEdge,
     /// One of `extras::EXTRAS`: remove it, or its page in the Store.
@@ -326,6 +333,7 @@ impl Builder<'_> {
                 Row::Block(Block::NoTracking) => self.no_tracking(),
                 Row::Block(Block::Senders) => self.senders(),
                 Row::Block(Block::Extras) => self.extras(),
+                Row::Block(Block::Clock) => self.clock(),
                 Row::Block(Block::Checkup) => self.checkup(),
                 Row::Block(Block::Hello | Block::Previews) => {}
             }
@@ -1019,6 +1027,36 @@ impl Builder<'_> {
             let is_on = on.iter().any(|known| known.id == sender.id);
             let end = self.switch(Act::Sender(index), is_on);
             self.row(sender.name, sender.hint, index > 0, vec![end]);
+        }
+    }
+
+    /// The steps only show to those who turned it on, or still have Windhawk.
+    fn clock(&mut self) {
+        let on = system::clock_opens_calendar();
+        let end = self.switch(Act::Clock, on);
+        let hint = "Risky: can break the taskbar, or get a game account banned";
+        self.row("Open my Calendar from the clock", hint, false, vec![end]);
+        let here = system::windhawk().is_some();
+        if on {
+            let (act, label, hint) = if here {
+                (Act::OpenWindhawk, "Open", "It is on this PC")
+            } else {
+                let hint = "Free. Close your games first";
+                (Act::GetWindhawk, "Install", hint)
+            };
+            let end = self.words(act, label);
+            self.row("1. Windhawk", hint, true, vec![end]);
+            let end = self.words(Act::OnlyExplorer, "Show me how");
+            let hint = "Do this before you play";
+            self.row("2. Keep Windhawk out of games", hint, true, vec![end]);
+            let end = self.words(Act::CopyAddOn, "Copy it");
+            let hint = "Then paste it in Windhawk";
+            self.row("3. Add the clock", hint, true, vec![end]);
+        }
+        if here {
+            let end = self.words(Act::RemoveWindhawk, "Remove");
+            let hint = "Brings the taskbar back as Windows made it";
+            self.row("Remove Windhawk", hint, true, vec![end]);
         }
     }
 

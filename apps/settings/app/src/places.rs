@@ -33,6 +33,8 @@ pub enum Block {
     Senders,
     /// Apps that come with Windows, to remove or get back.
     Extras,
+    /// Calendar from the taskbar clock, with Windhawk.
+    Clock,
     /// Memory and screens below their speed. Only reads.
     Checkup,
 }
@@ -124,6 +126,7 @@ pub const PLACES: &[Place] = &[
                     Set("windows.taskbar.flash"),
                 ],
             ),
+            card("Taskbar clock", &[Part(B::Clock)]),
             card(
                 "Files and desktop",
                 &[
@@ -501,6 +504,11 @@ const SPOTS: &[(&str, &str, &str)] = &[
         "Apps",
     ),
     (
+        "Open my Calendar from the taskbar clock",
+        "windhawk date time events agenda flyout mod horloge calendrier",
+        "Desktop and taskbar",
+    ),
+    (
         "Does this PC run at full speed?",
         "check-up checkup slow memory ram speed expo xmp refresh rate hz screen monitor lent",
         "PC check-up",
@@ -542,6 +550,7 @@ mod tests {
         assert_eq!(found("Telemetry"), ["Privacy"]);
         assert_eq!(found("copilot"), ["Apps"]);
         assert_eq!(found("expo"), ["PC check-up"]);
+        assert_eq!(found("calendar clock"), ["Desktop and taskbar"]);
         assert_eq!(found(""), [""; 0]);
         assert_eq!(found("zzz"), [""; 0]);
     }

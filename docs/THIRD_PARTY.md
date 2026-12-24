@@ -284,6 +284,8 @@ Covers belong to their makers. Game Library shows the files that the launchers a
 
 ## apps/packages/app
 
+Installs on request, and neither bundles nor changes: WSL (MIT, https://github.com/microsoft/WSL), Ubuntu (many open-source licences, https://releases.ubuntu.com) and Docker Desktop (Docker's own terms, not free for larger companies, https://docs.docker.com/subscription/desktop-license/). So no notices are owed. Versions and conditions: [apps/packages/README.md](../apps/packages/README.md).
+
 Our own code and drawings; nothing forked and no code copied. The store reads these at run time; none of it is in Git or in a pack. Read on 2026-12-23:
 
 | Source | Licence | What we use |
@@ -293,6 +295,12 @@ Our own code and drawings; nothing forked and no code copied. The store reads th
 | [GitHub REST API](https://docs.github.com/rest) | GitHub's terms | Project search, releases and pictures, without an account |
 
 Icons and screenshots belong to the apps' makers and are fetched for this user only. Their rights were not checked one by one. If LyfeOS is ever sold, check them and the terms above first. New direct packages: `flate2`, `zip`, `sha2` and `serde`, all MIT OR Apache-2.0. The full list is in [apps/packages/app/SBOM.md](../apps/packages/app/SBOM.md); `r-efi` there offers LGPL as one choice, and MIT is taken.
+
+## Calendar from the taskbar clock (Windhawk, optional)
+
+[Windhawk](https://github.com/ramensoftware/windhawk) 1.7.3, GPL-3.0, Michael Maltsev. Neither bundled, changed nor linked: Settings asks WinGet to install it when the person asks, so no notices are owed. Reason: it already does the loading and unloading safely, which we do not want to write or maintain ourselves. The add-on `apps/calendar/windhawk/taskbar-clock-calendar.wh.cpp` is our own text; Windhawk builds it on the person's PC. Do not put a built copy in a pack.
+
+These published add-ons were read to learn how Windows' clock is built. No code was copied; the names of two Windows functions, and that the button listens for `Tapped`, are facts about Windows: [Taskbar Clock Customization](https://windhawk.net/mods/taskbar-clock-customization) (GPL-3.0) and [WinKlok](https://windhawk.net/mods/winklok) (GPL-3.0-or-later).
 
 ## apps/backgrounds
 

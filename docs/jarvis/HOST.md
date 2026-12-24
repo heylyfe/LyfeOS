@@ -23,7 +23,10 @@ The host is off unless `run --enabled` is explicitly supplied. `mic-test` is als
 
 What you say goes to the first of these that knows it:
 
-1. **JARVIS itself**, at once and without a model: the time and date (also "in Tokyo"), sums, percentages, unit conversions, coin and dice, greetings, and "pause", "play", "next song", "previous song" through Windows' own media controls. English and French, in `src/quick_answers.rs` and `src/media_control.rs`. Timers are not in it yet.
+1. **JARVIS itself**, at once and without a model: the time and date (also "in Tokyo"), sums, percentages, unit conversions, coin and dice, greetings, and "pause", "play", "next song", "previous song" through Windows' own media controls. English and French, in `src/quick_answers.rs` and `src/media_control.rs`. It also knows:
+   - **Timers, alarms and reminders** (`src/timers.rs`): "set a timer for 10 minutes", "remind me to call Sam at 5 PM", "wake me up at 7", "how much time is left", "cancel the timer", the stopwatch. They go into Clock's own `clock.json`, which an open Clock reads again every second, and to Windows, which rings them with Clock closed. Only today and tomorrow. JARVIS always says the time it understood, and asks for a time instead of guessing.
+   - **The weather** (`src/weather.rs`): "what's the weather", "weather tomorrow", "do I need an umbrella", "weather in Lyon". Same source (Open-Meteo, credited in the Weather app) and city as the Weather app. The city's place, or the city name you say, goes to Open-Meteo.
+   - **The PC** (`src/pc_control.rs`): "lock my PC", "put the PC to sleep" (after 5 seconds), and the five performance modes, such as "gaming mode" and "back to normal mode". Modes need [Session](../session/DESIGN.md).
 2. **Echo's command library**, see [voice control](../desktop-agent/VOICE-CONTROL.md). Without hands-on control, JARVIS tells you to say "Echo" first.
 3. **LFM 3**, for the rest. The first sentence is spoken while the model still writes the next one.
 
@@ -325,6 +328,8 @@ Start the live command with the extra options from [the setup above](#quick-answ
 5. Start a full-screen game without anti-cheat. Expected: `llama-server.exe` and `pocket-tts.exe` go away, and come back after the game.
 6. Ask the same three questions with "DFlash2 for LFM 3" off, then on (start JARVIS again after the switch). Expected: the same kind of answers, quicker, and about 0.5 GB more graphics memory in Task Manager. If it is not quicker, leave it off.
 7. Start JARVIS while an engine is out of date. Expected: one notification that names your version and the new one, and nothing installed.
+8. Say "set a timer for 1 minute" with Clock closed, then again with it open. Expected: Windows shows both, and the open Clock lists the second one at once. Then "remind me to stretch in 2 minutes", "how much time is left" and "cancel all timers".
+9. Say "what's the weather", "gaming mode", "back to normal mode", "CPU usage" and "lock my PC". Expected: an answer or the change each time, without the model. Save your work, then say "put the PC to sleep". Expected: it sleeps after 5 seconds.
 
 ### 10. Clean up and paste back
 

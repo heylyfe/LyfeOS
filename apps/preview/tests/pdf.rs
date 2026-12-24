@@ -286,10 +286,14 @@ mod worker_tests {
         };
         let started = Instant::now();
         let result = worker().render(PreviewKind::Pdf, &bytes, &options);
-        assert!(matches!(
-            result,
-            Err(PreviewError::WorkerCrashed | PreviewError::WorkerTimeout)
-        ));
+        assert!(
+            matches!(
+                result,
+                Err(PreviewError::WorkerCrashed | PreviewError::WorkerTimeout)
+            ),
+            "{:?}",
+            result.err()
+        );
         assert!(started.elapsed() < Duration::from_secs(4));
     }
 

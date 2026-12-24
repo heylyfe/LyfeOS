@@ -9,7 +9,24 @@ Rust core slices for the Packages app, following the draft specification in `hey
 - **WinGet's list**, about 17,500 apps, read as the one file WinGet itself uses (`src/store/index.rs`). Fetched again when it is a day old; the last copy works offline. An app's page comes from its WinGet manifest.
 - **GitHub**: 82 projects picked by hand on seven shelves (`src/store/github.rs`), and everything else by search or by a pasted link. A project's page lists only the files of its newest release that are for Windows, the best one for most PCs first.
 
-**Set up coding**, on the Code tab, installs several tools in one go: tick them, press Install, and one console window runs `winget install` for each, going on when one fails. Nothing is installed before a yes to the full list, and no licence is accepted ahead. Rust also ticks Microsoft's C++ Build Tools, which it needs. The 21 tools and the commands are in `src/store/coding.rs`. Python is left out on purpose: a second one could get in the way of a set-up that already uses it. It is still found by search.
+**Set up coding**, on the Code tab, installs several tools in one go: tick them, press Install, and one console window runs `winget install` for each, going on when one fails. Nothing is installed before a yes to the full list, and no licence is accepted ahead. Rust also ticks Microsoft's C++ Build Tools, which it needs. The 22 tools and the commands are in `src/store/coding.rs`. Python is left out on purpose: a second one could get in the way of a set-up that already uses it. It is still found by search.
+
+**Linux and servers**, on the same page, is off until ticked. Linux is Ubuntu in Microsoft's WSL, installed by `wsl --install -d Ubuntu --no-launch`; Docker Desktop ticks it too. What it means:
+
+- The first time, Windows turns on its Virtual Machine Platform (Windows asks for permission) and needs a restart. WSL gets Ubuntu only when it runs again after that, so the page says to restart, tick Linux and press Install once more.
+- "On this PC" is read from WSL's own list in the registry (`src/linux.rs`). Docker's own small Linux does not count.
+- Pressing Linux again removes it after a question, with everything in it. This works only for the Ubuntu that Packages installed, known by WSL's key for it in `linux.txt` beside the kept files. Any other Linux is never touched.
+- WSL and the Virtual Machine Platform stay after that. To undo those too: uninstall "Windows Subsystem for Linux" (it is in the store's list), then switch off Virtual Machine Platform in "Turn Windows features on or off". Docker Desktop needs WSL, so remove Docker first.
+- WSL needs virtualization switched on in the BIOS (SVM on AMD). While it runs it may use up to half of the memory, and it stops about a minute after its last use. Docker keeps it running while Docker is open.
+- Not tested with any game's anti-cheat. The Virtual Machine Platform runs Windows on Microsoft's hypervisor. There is one report without a known cause of an AMD laptop that stopped starting after this until SVM was switched off in the BIOS: <https://learn.microsoft.com/en-us/answers/questions/5888212/windows-11-enters-automatic-repair-after-enabling>.
+
+None of these three is in LyfeOS or shipped with it. The person's PC gets them from their makers (looked up 2026-12-24):
+
+| What | From | Licence | What it asks |
+|---|---|---|---|
+| WSL 3.0.5 | <https://github.com/microsoft/WSL> | MIT | Nothing for installing it. |
+| Ubuntu 26.04.1 LTS, WSL's default | <https://releases.ubuntu.com/26.04.1/> | Many open-source licences, GPL among them; Canonical owns the name | Nothing for using it. Shipping it with LyfeOS would need another look. |
+| Docker Desktop 4.103.0 | <https://docs.docker.com/subscription/desktop-license/> | Docker's own terms, not open source as a whole | Free for personal use, education, non-commercial open source, and companies with fewer than 250 people and under $10 million a year. Others need a paid plan. The question before installing says so, and the terms are left for the person to accept. |
 
 Icons and screenshots come from the addresses in UniGetUI's public list; an app without one gets its letter. Discover has one pick a day, then shelves. Each kind has its own pick and colour. The picks and their few words are ours, in `src/store/shelves.rs`.
 
