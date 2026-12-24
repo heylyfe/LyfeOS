@@ -253,6 +253,8 @@ pub fn apply_theme(
         animation_time: 0.0,
         ..Default::default()
     };
+    // Only the file's own words can be selected; they ask for it themselves.
+    style.interaction.selectable_labels = false;
     style.spacing.item_spacing = egui::vec2(gap, gap);
     style.spacing.button_padding = egui::vec2(margin, gap);
     style.spacing.window_margin = egui::Margin::same(margin as i8);
@@ -411,5 +413,6 @@ mod tests {
         assert_eq!(style.spacing.item_spacing, egui::vec2(8.0, 8.0));
         assert_eq!(style.text_styles[&TextStyle::Body].size, 16.0);
         assert_eq!(style.animation_time, 0.0);
+        assert!(!style.interaction.selectable_labels);
     }
 }

@@ -67,6 +67,7 @@ fn style_mapping_matches_canonical_tokens_for_every_theme() {
         mapping.apply(&mut style, false);
 
         assert_eq!(style.visuals.dark_mode, kind != ThemeKind::Light);
+        assert!(!style.interaction.selectable_labels);
         assert_eq!(
             color(style.visuals.panel_fill),
             tokens
