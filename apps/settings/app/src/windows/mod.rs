@@ -785,10 +785,15 @@ impl State {
             }
             Act::Clock => {
                 let on = !self.page.parts[index].on;
-                if on && !win32::ask_yes(self.hwnd, clock::RISKS) {
+                let here = system::windhawk().is_some();
+                if on && !win32::ask_yes(self.hwnd, &clock::question(here)) {
                     return;
                 }
                 let words = match system::let_clock_open_calendar(on) {
+                    Ok(()) if on && !here => {
+                        self.remake();
+                        return self.get_windhawk();
+                    }
                     Ok(()) if on => "On. Now follow the steps below it.".into(),
                     Ok(()) => "Off. The clock opens Windows' own calendar again.".into(),
                     Err(error) => format!("Nothing changed: {error}"),
@@ -796,10 +801,7 @@ impl State {
                 self.say(words, Vec::new());
                 self.remake();
             }
-            Act::GetWindhawk => self.in_windows(|| {
-                system::winget("install")?;
-                Ok("Windhawk is on this PC. Next is step 2.".into())
-            }),
+            Act::GetWindhawk => self.get_windhawk(),
             Act::OpenWindhawk => {
                 if let Err(error) = system::open_windhawk() {
                     self.say(format!("Windhawk did not open: {error}"), Vec::new());
@@ -1170,6 +1172,13 @@ impl State {
             } else {
                 wallpaper::use_on_desktop(&folder, &file)
             }
+        });
+    }
+
+    fn get_windhawk(&mut self) {
+        self.in_windows(|| {
+            system::winget("install")?;
+            Ok("Windhawk is on this PC. Next is step 2.".into())
         });
     }
 

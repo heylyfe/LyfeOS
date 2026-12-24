@@ -14,13 +14,26 @@ pub const ADD_ON: &str = include_str!("../../../calendar/windhawk/taskbar-clock-
 
 pub const WINDHAWK: &str = "RamenSoftware.Windhawk";
 
-pub const RISKS: &str = "This changes the running Windows taskbar. It needs Windhawk, a free program that is not made by LyfeOS.
+const RISKS: &str =
+    "1. A Windows update can break the taskbar, until you turn this off or Windhawk is updated.
 
-1. A Windows update can break the taskbar, until you turn this off or Windhawk is updated.
+2. A game's anti-cheat may take Windhawk for a cheat. Your game account could be banned for good.";
 
-2. A game's anti-cheat may take Windhawk for a cheat. Your game account could be banned for good.
-
-Do you accept both risks and turn it on?";
+/// Asked before the switch goes on. One box, also when Windhawk is missing.
+pub fn question(windhawk_is_here: bool) -> String {
+    let (first, last) = if windhawk_is_here {
+        (
+            "This uses Windhawk to change the running Windows taskbar.",
+            "Do you accept both risks and turn it on?",
+        )
+    } else {
+        (
+            "This needs Windhawk. Download it?\n\nWindhawk is a free program that is not made by LyfeOS. It changes the running Windows taskbar. Close your games first.",
+            "Do you accept both risks and download it?",
+        )
+    };
+    format!("{first}\n\n{RISKS}\n\n{last}")
+}
 
 /// The words on the buttons are those of Windhawk 1.7.3.
 pub const ONLY_EXPLORER: &str = "Do this before you start a game. Windhawk then loads into Explorer, which draws the taskbar, and into nothing else.
@@ -65,7 +78,11 @@ mod tests {
 
     #[test]
     fn the_question_names_both_risks() {
-        assert!(RISKS.contains("break the taskbar"));
-        assert!(RISKS.contains("banned for good"));
+        for here in [true, false] {
+            let question = question(here);
+            assert!(question.contains("break the taskbar"));
+            assert!(question.contains("banned for good"));
+            assert_eq!(question.contains("Download it?"), !here);
+        }
     }
 }
