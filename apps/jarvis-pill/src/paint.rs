@@ -71,10 +71,8 @@ pub struct Colors {
     pub error: Rgb,
     pub muted: Rgb,
     pub warning: Rgb,
-    /// The pill while a guest listens, its rose parts and its words then.
-    pub guest_surface: Rgb,
-    pub guest_mark: Rgb,
-    pub guest_glyph: Rgb,
+    /// The edge, signs and name while a guest listens.
+    pub guest: Rgb,
 }
 
 /// Words that the platform draws over a canvas.
@@ -103,9 +101,7 @@ impl Colors {
             error: c(t.syntax_color("dark", "error")),
             muted: c(t.theme_color("dark", "textMuted")),
             warning: c(t.syntax_color("dark", "warning")),
-            guest_surface: c(t.palette_color("lilac")),
-            guest_mark: c(t.syntax_color("light", "keyword")),
-            guest_glyph: c(t.palette_color("ink")),
+            guest: c(t.syntax_color("dark", "heading")),
         }
     }
 }
@@ -127,7 +123,7 @@ pub fn pill_text(frame: &PillFrame, scale: f32, colors: &Colors) -> Option<TextR
         canvas_size(scale).0 as f32 / 2.0 + (content_left(frame) - frame.shape.width / 2.0) * scale;
     let shown = frame.content_opacity.clamp(0.0, 1.0);
     let mix = |from: u8, to: u8| (from as f32 + (to as f32 - from as f32) * shown).round() as u8;
-    let (from, to) = (colors.guest_surface, colors.guest_glyph);
+    let (from, to) = (colors.surface, colors.guest);
     Some(TextRun {
         text: name.to_string(),
         rect: [
@@ -160,15 +156,10 @@ pub fn paint(frame: &PillFrame, scale: f32, colors: &Colors) -> Canvas {
     if alpha <= 0.0 {
         return c;
     }
-    let warning = colors.error;
-    // Paper, rose and the dark theme's green and red are hard to see on lilac.
     let guest_colors = Colors {
-        surface: colors.guest_surface,
-        border: colors.guest_mark,
-        mark: colors.guest_mark,
-        glyph: colors.guest_glyph,
-        done: colors.guest_glyph,
-        error: colors.guest_glyph,
+        border: colors.guest,
+        mark: colors.guest,
+        glyph: colors.guest,
         ..*colors
     };
     let colors = match frame.guest {
@@ -179,11 +170,11 @@ pub fn paint(frame: &PillFrame, scale: f32, colors: &Colors) -> Canvas {
     let cy = (TOP_MARGIN + s.height / 2.0) * scale;
     let (hw, hh) = (s.width * scale / 2.0, s.height * scale / 2.0);
 
-    // Outline: 1 DIP border, then the solid surface inside it.
+    // Outline: 1 DIP border, 2 for a guest, then the solid surface inside it.
     c.fill(colors.border, alpha, |x, y| {
         rounded_box(x - cx, y - cy, hw, hh)
     });
-    let b = scale;
+    let b = if frame.guest.is_some() { 2.0 } else { 1.0 } * scale;
     c.fill(colors.surface, alpha, |x, y| {
         rounded_box(x - cx, y - cy, hw - b, hh - b)
     });
@@ -289,7 +280,7 @@ pub fn paint(frame: &PillFrame, scale: f32, colors: &Colors) -> Canvas {
         } else {
             (right - u(8.0), cy - u(11.0), u(5.0))
         };
-        c.fill(warning, a, |x, y| circle(x - mx, y - my, radius));
+        c.fill(colors.error, a, |x, y| circle(x - mx, y - my, radius));
         let width = if frame.state == PillState::Hidden {
             u(1.8)
         } else {

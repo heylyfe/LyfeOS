@@ -696,21 +696,20 @@ fn a_guest_changes_the_colour_and_says_the_name() {
     model.set_guest(None, t0);
     let own = model.frame(t0).unwrap();
 
-    // A plain spot near the pill's top edge, in the middle.
-    let surface = |frame: &jarvis_pill::PillFrame| {
+    // The pill's top edge in the middle, and a plain spot below it.
+    let pixel = |frame: &jarvis_pill::PillFrame, y: u32| {
         let canvas = jarvis_pill::paint(frame, 1.0, &colors);
-        let at = ((12 * canvas.width + canvas.width / 2) * 4) as usize;
+        let at = ((y * canvas.width + canvas.width / 2) * 4) as usize;
         [2, 1, 0, 3].map(|channel| canvas.pixels[at + channel])
     };
     let solid = |c: design_tokens::Rgb| [c.r, c.g, c.b, 255];
-    assert_eq!(surface(&guest), solid(colors.guest_surface));
-    assert_eq!(surface(&own), solid(colors.surface));
+    let edge = jarvis_pill::paint::TOP_MARGIN as u32;
+    assert_eq!(pixel(&guest, edge + 1), solid(colors.guest));
+    assert_eq!(pixel(&own, edge), solid(colors.border));
+    assert_eq!(pixel(&guest, edge + 4), solid(colors.surface));
 
     let name = jarvis_pill::paint::pill_text(&guest, 1.0, &colors).unwrap();
-    assert_eq!(
-        (name.text.as_str(), name.color),
-        ("Gemma", colors.guest_glyph)
-    );
+    assert_eq!((name.text.as_str(), name.color), ("Gemma", colors.guest));
     assert_eq!(jarvis_pill::paint::pill_text(&own, 1.0, &colors), None);
     assert_eq!(
         guest.shape.width,
