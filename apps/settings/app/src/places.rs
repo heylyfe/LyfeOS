@@ -170,8 +170,6 @@ pub const PLACES: &[Place] = &[
                     Set("performance.mode"),
                     Set("windows.power.screen"),
                     Set("windows.power.sleep"),
-                    Set("windows.power.hybrid"),
-                    Set("windows.power.mode"),
                     Links(&[
                         "display",
                         "display-advanced",
@@ -436,6 +434,30 @@ pub const PLACES: &[Place] = &[
         ],
     ),
     place(
+        "Tweaks",
+        IconKind::Automation,
+        &[
+            card("Did a change help my game?", &[Part(B::Measure)]),
+            card(
+                "Speed and power",
+                &[
+                    Set("windows.tweaks.power_mode"),
+                    Set("windows.tweaks.windowed_games"),
+                    Set("windows.tweaks.hybrid_sleep"),
+                    Links(&["display-advancedgraphics", "powersleep"]),
+                ],
+            ),
+            card(
+                "If something misbehaves",
+                &[
+                    Set("windows.tweaks.usb_sleep"),
+                    Set("windows.tweaks.link_sleep"),
+                    Part(B::WholePc),
+                ],
+            ),
+        ],
+    ),
+    place(
         "PC check-up",
         IconKind::Search,
         &[
@@ -451,15 +473,6 @@ pub const PLACES: &[Place] = &[
                 ],
             ),
             card("Has it crashed?", &[Part(B::Crashes)]),
-            card("Did a change help my game?", &[Part(B::Measure)]),
-            card(
-                "If something misbehaves",
-                &[
-                    Set("windows.power.usb"),
-                    Set("windows.power.link"),
-                    Part(B::WholePc),
-                ],
-            ),
         ],
     ),
     place(
@@ -540,19 +553,24 @@ const SPOTS: &[(&str, &str, &str)] = &[
         "PC check-up",
     ),
     (
+        "Tweaks",
+        "optimisation optimization optimise tuning performance fps boost",
+        "Tweaks",
+    ),
+    (
         "Did a change help my game?",
         "before after test benchmark fps frames stutter 1% low measure tweak",
-        "PC check-up",
+        "Tweaks",
     ),
     (
         "Start faster after a shutdown",
         "fast startup boot hibernate démarrage rapide",
-        "PC check-up",
+        "Tweaks",
     ),
     (
         "The network cable saves power",
         "energy efficient ethernet eee green lan nic ping spikes latency",
-        "PC check-up",
+        "Tweaks",
     ),
 ];
 

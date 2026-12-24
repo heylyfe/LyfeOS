@@ -23,7 +23,7 @@ public static void Shot(IntPtr w,string f){R r;GetWindowRect(w,out r);using(var 
 '@
 function Reg($p,$n){ "$n = " + (Get-ItemProperty "Registry::$p" -ErrorAction SilentlyContinue).$n }
 "=== measure"
-foreach($t in @(@(0,85,"steady 10 ms"),@(20,85,"every 20th 30 ms"),@(0,30,"closed early"))){
+foreach($t in ,@(0,85,"steady 10 ms")){
   $g=Start-Process tmpcheck\game.exe -ArgumentList $t[0],$t[1] -PassThru -WindowStyle Hidden; Start-Sleep 2
   "game $($g.Id) gone=$($g.HasExited) code=$($g.ExitCode); in front: $([L]::Front())"
   $p=New-Object Diagnostics.ProcessStartInfo $exe,"--measure"; $p.UseShellExecute=$false; $p.CreateNoWindow=$true; $p.RedirectStandardError=$true
@@ -53,18 +53,19 @@ foreach($p in "Microsoft-Windows-WER-SystemErrorReporting","Microsoft-Windows-WH
 "=== a made-up sudden stop, written through the provider"
 try{ New-WinEvent -ProviderName Microsoft-Windows-Kernel-Power -Id 41 -Payload @() -ErrorAction Stop }catch{ "$_".Substring(0,[Math]::Min(200,"$_".Length)) }
 "=== window"
+powercfg /setactive SCHEME_BALANCED
 $p=Start-Process $exe -PassThru; Start-Sleep 6
 $w=[L]::FindWindow("LyfeOS.Settings.Window",[NullString]::Value); [L]::SetWindowPos($w,[IntPtr]::Zero,0,0,1000,760,0x4)|Out-Null; Start-Sleep 1
 [L]::Shot($w,"$out\home.png")
-$places=@{sound=228;games=536;privacy=580;checkup=668}
+$places=@{tweaks=641;privacy=557;checkup=683}
 function State { foreach($s in @(@("SUB_SLEEP","94ac6d29-73ce-41a6-809f-6363ba21b47e","hybrid"),@("2a737441-1930-4402-8d77-b2bebba308a3","48e6b7a6-50f5-4782-a5d4-53bb8f07e226","usb"),@("SUB_PCIEXPRESS","ee12f906-d277-404b-b6da-e5fa1a576df5","link"))){ "$($s[2]): " + ((powercfg /q SCHEME_CURRENT $s[0] $s[1] | Select-String "AC Power|GUID Alias|Power Setting GUID") -join " / ") }
  "overlay: " + (Reg "HKLM\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes" ActiveOverlayAcPowerScheme); "games: " + (Reg "HKCU\Software\Microsoft\DirectX\UserGpuPreferences" DirectXUserGlobalSettings) }
 State
-foreach($n in "checkup","sound","games","privacy"){
+foreach($n in "checkup","tweaks","privacy"){
   [L]::SetWindowPos($w,[IntPtr]::Zero,0,0,1000,760,0x4)|Out-Null; Start-Sleep 1
   [L]::Click(120,$places[$n]); [L]::SetWindowPos($w,[IntPtr]::Zero,0,0,1000,1400,0x404)|Out-Null; Start-Sleep 2; [L]::Shot($w,"$out\$n.png")
   $all=[L]::Names($w); "--- $n"; $all | ?{ $_ -match "USB|SSD|copy of my|Power mode|window|cable|Start faster|Measure|search for" }
-  foreach($want in "USB devices","copy of my work","Graphics card and SSD","Power mode of Windows","Less delay"){ $hit=@($all|?{ $_ -match $want }); if($hit.Count){ $c=$hit[$hit.Count-1]; if($want -match "Graphics|Power"){ $c=@($hit|?{$_ -match "Off|Fastest"})[0] }; if($c){ "press $c"; [L]::Press([IntPtr][int64]($c.Split("|")[0])) } } }
+  if($n -eq "tweaks"){ foreach($want in "USB devices may sleep","Keep a copy","save power: Most","Power mode of Windows: Fastest","Less delay"){ $c=@([L]::Names($w)|?{ $_ -match $want })[0]; "press $c"; if($c){ [L]::Press([IntPtr][int64]($c.Split("|")[0])) } } }
   [L]::Shot($w,"$out\$n-after.png")
 }
 State

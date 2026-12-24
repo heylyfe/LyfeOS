@@ -297,7 +297,7 @@ pub const PREFS: &[Pref] = &[
         Where::Call(Call::Sleep),
     ),
     pref(
-        "windows.power.mode",
+        "windows.tweaks.power_mode",
         (
             "Power mode of Windows",
             "Fastest can help a little in games, with more heat and noise",
@@ -310,7 +310,7 @@ pub const PREFS: &[Pref] = &[
         Where::Call(Call::PowerMode),
     ),
     pref(
-        "windows.power.hybrid",
+        "windows.tweaks.hybrid_sleep",
         (
             "Keep a copy of my work when the PC sleeps",
             "Off writes less to the SSD, but a power cut then loses it",
@@ -320,7 +320,7 @@ pub const PREFS: &[Pref] = &[
         Where::Call(Call::HybridSleep),
     ),
     pref(
-        "windows.power.usb",
+        "windows.tweaks.usb_sleep",
         (
             "USB devices may sleep",
             "Try off if a mouse, headset or controller drops out",
@@ -330,7 +330,7 @@ pub const PREFS: &[Pref] = &[
         Where::Call(Call::UsbSleep),
     ),
     pref(
-        "windows.power.link",
+        "windows.tweaks.link_sleep",
         (
             "Graphics card and SSD save power",
             "Try off for black screens or short freezes. Uses more power",
@@ -504,7 +504,7 @@ pub const PREFS: &[Pref] = &[
         ),
     ),
     pref(
-        "windows.games.windowed",
+        "windows.tweaks.windowed_games",
         (
             "Less delay for games in a window",
             "For DirectX 10 and 11. Start the game again afterwards",
