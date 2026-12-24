@@ -143,7 +143,7 @@ Where Microsoft documents the names, they were checked against its [Windows 11 s
 
 `apps/settings/app/src/clock.rs` is the only exception to "no injection". Marie asked for it on 2026-12-24 ([decision 0011](../wiki/decisions/0011-taskbar-clock.md)).
 
-- Off by default. Turning it on names the broken taskbar and the banned game account and needs a yes; **No** is the default button. Without Windhawk, the same box asks to download it, and Yes starts WinGet.
+- Off by default. Turning it on names the broken taskbar and the banned game account and needs a yes; **Not now** has the keyboard at the start. Without Windhawk, the same question asks to download it, and accepting starts WinGet.
 - Settings writes one number of its own in `HKCU\Software\LyfeOS\Calendar`, starts WinGet for Windhawk when asked, and copies the add-on's text. It never writes to Windhawk's files or settings, and has no injector.
 - The person limits Windhawk to Explorer and pastes the add-on. Windhawk 1.7.3 has no supported way for another program to do that.
 - **Remove** turns it off and uninstalls Windhawk with WinGet.

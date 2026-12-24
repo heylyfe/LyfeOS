@@ -32,7 +32,7 @@ cargo build --locked --release --manifest-path apps/calendar/Cargo.toml
 This loads code into the taskbar. Read both risks in Settings first, and do not start a game with anti-cheat before step 3 is done.
 
 1. Run `calendar flyout`. Expected: a small calendar in the corner beside the clock, with round corners and the keyboard in its text line. Add `dentist tomorrow 3pm`. Click the desktop; expected: it closes. Open it again and press Esc.
-2. In Settings, **Desktop and taskbar**, turn on **Open my Calendar from the clock**. Expected: it says "This needs Windhawk. Download it?" and names both risks. Press **No**; expected: it stays off. Press **Yes**. Expected: a WinGet window and one permission prompt.
+2. In Settings, **Desktop and taskbar**, turn on **Open my Calendar from the clock**. Expected: it says "This needs Windhawk. Download it?" and names both risks. Press **Not now**; expected: it stays off. Turn it on again, click the dimmed part (nothing should happen), then press **Accept and download**. Expected: a WinGet window and one permission prompt.
 3. Do step 2 there. Then start a game without anti-cheat and look in Process Explorer whether `windhawk.dll` is in it. Expected: no.
 4. Do step 3 there, and click the clock. Expected: the small calendar, and not Windows' own. Click the clock again; expected: it closes and stays closed. Write down how long it takes to open, and any compile error.
 5. Press the bell and Windows+N. Expected: Windows' notifications. Try a second monitor and a taskbar that hides.

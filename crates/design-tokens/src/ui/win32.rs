@@ -1,6 +1,8 @@
 #![allow(unsafe_code)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
+#[path = "win32_ask.rs"]
+pub mod ask;
 #[path = "win32_canvas.rs"]
 pub mod canvas;
 #[path = "win32_panel.rs"]
@@ -1559,20 +1561,6 @@ pub fn show_error(hwnd: foundation::HWND, message: &str) {
             ui::MB_OK | ui::MB_ICONERROR,
         );
     }
-}
-
-/// Steps to follow in another program. Stays open until OK.
-pub fn show_steps(hwnd: foundation::HWND, steps: &str) {
-    let (steps, title) = (wide(steps), wide("LyfeOS"));
-    let how = ui::MB_OK | ui::MB_ICONINFORMATION;
-    unsafe { ui::MessageBoxW(hwnd, steps.as_ptr(), title.as_ptr(), how) };
-}
-
-/// A question that only Yes answers with yes.
-pub fn ask_yes(hwnd: foundation::HWND, question: &str) -> bool {
-    let (question, title) = (wide(question), wide("LyfeOS"));
-    let how = ui::MB_YESNO | ui::MB_ICONQUESTION | ui::MB_DEFBUTTON2;
-    unsafe { ui::MessageBoxW(hwnd, question.as_ptr(), title.as_ptr(), how) == ui::IDYES }
 }
 
 fn instance() -> foundation::HINSTANCE {

@@ -14,49 +14,47 @@ pub const ADD_ON: &str = include_str!("../../../calendar/windhawk/taskbar-clock-
 
 pub const WINDHAWK: &str = "RamenSoftware.Windhawk";
 
-const RISKS: &str =
-    "1. A Windows update can break the taskbar, until you turn this off or Windhawk is updated.
+/// A few bold words and a line about each.
+pub type Points = [(&'static str, &'static str)];
 
-2. A game's anti-cheat may take Windhawk for a cheat. Your game account could be banned for good.";
-
-/// Asked before the switch goes on. One box, also when Windhawk is missing.
-pub fn question(windhawk_is_here: bool) -> String {
-    let (first, last) = if windhawk_is_here {
-        (
-            "This uses Windhawk to change the running Windows taskbar.",
-            "Do you accept both risks and turn it on?",
-        )
-    } else {
-        (
-            "This needs Windhawk. Download it?\n\nWindhawk is a free program that is not made by LyfeOS. It changes the running Windows taskbar. Close your games first.",
-            "Do you accept both risks and download it?",
-        )
-    };
-    format!("{first}\n\n{RISKS}\n\n{last}")
-}
+/// Asked before the switch goes on, also when Windhawk is here already.
+pub const RISKS: &Points = &[
+    (
+        "The taskbar can break",
+        "A Windows update can do that, until you turn this off or Windhawk is updated.",
+    ),
+    (
+        "A game can ban you for good",
+        "Its anti-cheat may take Windhawk for a cheat. Close your games first.",
+    ),
+];
 
 /// The words on the buttons are those of Windhawk 1.7.3.
-pub const ONLY_EXPLORER: &str = "Do this before you start a game. Windhawk then loads into Explorer, which draws the taskbar, and into nothing else.
+pub const ONLY_EXPLORER: &Points = &[
+    (
+        "Open its advanced settings",
+        "Settings, Advanced settings, More advanced settings.",
+    ),
+    ("Process exclusion list", "Type  *"),
+    ("Process inclusion list", "Type  explorer.exe"),
+    (
+        "Save and restart Windhawk",
+        "Then only the taskbar's program loads it.",
+    ),
+];
 
-In Windhawk:
-
-1. Open Settings, Advanced settings, More advanced settings.
-2. In \"Process exclusion list\", type  *
-3. In \"Process inclusion list\", type  explorer.exe
-4. Press \"Save and restart Windhawk\".
-
-An anti-cheat can still see that Windhawk is running. To be safer, press Exit on its icon beside the clock before you play.";
-
-pub const PASTE: &str = "The add-on is copied.
-
-In Windhawk:
-
-1. Press \"Create a New Mod\".
-2. Click in the text, then press Ctrl+A and Ctrl+V.
-3. Press \"Compile Mod\" and wait until it is done.
-4. Press \"Exit Editing Mode\".
-
-Then click the clock. If Windows' own calendar still opens, sign out and in once.";
+pub const PASTE: &Points = &[
+    ("Create a New Mod", "Press it in Windhawk."),
+    (
+        "Paste over what is there",
+        "Click in the text, then press Ctrl+A and Ctrl+V.",
+    ),
+    ("Compile Mod", "Press it and wait until it is done."),
+    (
+        "Exit Editing Mode",
+        "Then click the clock. If Windows' own calendar still opens, sign out and in once.",
+    ),
+];
 
 #[cfg(test)]
 mod tests {
@@ -78,11 +76,10 @@ mod tests {
 
     #[test]
     fn the_question_names_both_risks() {
-        for here in [true, false] {
-            let question = question(here);
-            assert!(question.contains("break the taskbar"));
-            assert!(question.contains("banned for good"));
-            assert_eq!(question.contains("Download it?"), !here);
-        }
+        let titles: Vec<_> = RISKS.iter().map(|risk| risk.0).collect();
+        assert_eq!(
+            titles,
+            ["The taskbar can break", "A game can ban you for good"]
+        );
     }
 }
