@@ -6,11 +6,35 @@ permissions:
   contents: read
 jobs:
   probe:
-    strategy: {fail-fast: false, matrix: {v: [one, absent, one-notepad, absent-notepad, null, null-notepad]}}
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: {persist-credentials: false}
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Keep what was built
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "apps/setup/cli"
+          cache-directories: ${{ runner.temp }}\build\target
+          cache-on-failure: true
+      - run: |
+          $p = "scripts/build-pack.ps1"
+          $keep = "helper", "session", "launcher", "screenshot", "settings"
+          (Get-Content $p) | Where-Object { $_ -notmatch '^\s+@\("([a-z-]+)",.*\),?$' -or $keep -contains $Matches[1] } | ForEach-Object { $_ -replace '^(\s+@\("settings".*\)),$', '$1' } | Set-Content $p
+          Get-Content $p | Select-Object -Skip 36 -First 14
+          ./scripts/build-pack.ps1 -Out "$env:RUNNER_TEMP\build" -Key "$env:RUNNER_TEMP\key\throwaway.txt" -Pictures "$env:RUNNER_TEMP\none"
       - shell: powershell
-        run: ./probe/probe.ps1 ${{ matrix.v }}
+        run: ./probe/probe.ps1
+  variants:
+    strategy: {fail-fast: false, matrix: {v: [press, nopress, remove, remove-look]}}
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {persist-credentials: false}
+      - shell: powershell
+        run: ./probe/variants.ps1 ${{ matrix.v }}
