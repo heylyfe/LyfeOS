@@ -1,0 +1,65 @@
+# Installs the whole pack on a fresh Windows, opens every app and keeps a
+# picture of each (scripts/open-apps.ps1). Free: the repository is public.
+name: Open every app
+
+on:
+  pull_request:
+    paths:
+      - "apps/**/*.rs"
+      - "apps/**/Cargo.toml"
+      - "crates/**"
+      - "scripts/build-pack.ps1"
+      - "scripts/open-apps.ps1"
+      - ".github/workflows/open-apps.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: open-apps-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  open:
+    name: Install and open on Windows
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - name: Check out this ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Keep what was built
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "apps/setup/cli"
+          cache-directories: ${{ runner.temp }}\build\target
+          cache-on-failure: true
+      - name: Build the pack
+        run: ./scripts/build-pack.ps1 -Out "$env:RUNNER_TEMP\build" -Key "$env:RUNNER_TEMP\key\throwaway.txt" -Pictures "$env:RUNNER_TEMP\none"
+      - name: Install it
+        timeout-minutes: 10
+        run: |
+          & "$env:RUNNER_TEMP\build\LyfeOS-pack-0.1.0\setup.exe" install --yes --plain
+          if ($LASTEXITCODE) { throw "Setup ended with $LASTEXITCODE" }
+      - name: Open every app
+        timeout-minutes: 30
+        shell: powershell
+        run: ./scripts/open-apps.ps1 -Out "$env:RUNNER_TEMP\opened" -Expect 31
+      - name: Show the table
+        if: always()
+        run: |
+          $table = "$env:RUNNER_TEMP\opened\apps.md"
+          if (Test-Path $table) { Get-Content $table >> $env:GITHUB_STEP_SUMMARY }
+      - name: Keep the pictures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: opened
+          path: ${{ runner.temp }}/opened
+          retention-days: 30
