@@ -284,6 +284,8 @@ Covers belong to their makers. Game Library shows the files that the launchers a
 
 ## apps/packages/app
 
+Installs on request, and neither bundles nor changes: WSL (MIT, https://github.com/microsoft/WSL), Ubuntu (many open-source licences, https://releases.ubuntu.com) and Docker Desktop (Docker's own terms, not free for larger companies, https://docs.docker.com/subscription/desktop-license/). So no notices are owed. Versions and conditions: [apps/packages/README.md](../apps/packages/README.md).
+
 Our own code and drawings; nothing forked and no code copied. The store reads these at run time; none of it is in Git or in a pack. Read on 2026-12-23:
 
 | Source | Licence | What we use |

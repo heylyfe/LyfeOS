@@ -4,8 +4,9 @@
 use super::grid::{rect, MARGIN};
 use super::paint::{Font, CARD_ICON};
 use super::{look_here, post, put, Entry, News, Shelf, State, BACK, CREATE_NEW_CONSOLE, GET};
-use crate::store::coding::{self, Tool};
-use crate::store::shelves::KINDS;
+use crate::linux::Linux;
+use crate::store::coding::{self, Tool, LINUX};
+use crate::store::shelves::{self, KINDS};
 use design_tokens::ui::win32::canvas::{Canvas, LEFT};
 use design_tokens::ui::win32::{self};
 use std::os::windows::process::CommandExt;
@@ -14,6 +15,7 @@ use windows_sys::Win32::Foundation::{HWND, RECT};
 
 /// In 96-DPI pixels.
 const TITLE: i32 = 58;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 impl State {
     /// Whether the large panel is the one that leads here.
@@ -25,6 +27,7 @@ impl State {
 
     pub fn show_coding(&mut self, shown: bool) {
         self.coding = shown;
+        self.linux = Linux::read();
         self.start_over();
         win32::focus(self.wall_window);
     }
@@ -44,17 +47,46 @@ impl State {
     /// The ticked ones that this PC lacks, in the order of installing.
     fn wanted_tools(&self) -> Vec<&'static Tool> {
         coding::all()
-            .filter(|tool| self.ticked.contains(tool.id) && !self.is_here(tool.id))
+            .filter(|tool| self.is_ticked(tool.id) && !self.has_tool(tool.id))
             .filter(|tool| self.catalog.find(tool.id).is_some())
             .collect()
     }
 
     pub fn is_ticked(&self, id: &str) -> bool {
-        self.ticked.contains(id)
+        // Until the restart there is nothing more to do for Linux.
+        self.ticked.contains(id) && !(id == LINUX && self.linux.restart)
+    }
+
+    /// WinGet sees only the part of Windows that Linux runs in.
+    pub fn has_tool(&self, id: &str) -> bool {
+        if id == LINUX {
+            self.linux.is_here()
+        } else {
+            self.is_here(id)
+        }
+    }
+
+    /// The few words on a tool's card.
+    pub fn tool_words(&self, id: &str) -> &'static str {
+        match &self.linux {
+            linux if id == LINUX && linux.is_ours() => "Press to remove it",
+            linux if id == LINUX && linux.restart => "Restart the PC to go on",
+            linux if id == LINUX && !linux.is_here() && self.is_here(id) => {
+                "Windows is ready for it"
+            }
+            linux if id == LINUX && !linux.is_here() => "Ubuntu, for server tools",
+            _ => shelves::words(id).unwrap_or_default(),
+        }
     }
 
     pub fn tick(&mut self, id: &str) {
-        let Some(tool) = coding::find(id).filter(|_| !self.is_here(id) && self.is_idle()) else {
+        if id == LINUX && self.linux.is_ours() {
+            return self.remove_linux();
+        }
+        if id == LINUX && self.linux.restart {
+            return;
+        }
+        let Some(tool) = coding::find(id).filter(|_| !self.has_tool(id) && self.is_idle()) else {
             return;
         };
         coding::toggle(&mut self.ticked, tool.id);
@@ -97,7 +129,7 @@ impl State {
         }
         let line = coding::command_line(&tools);
         self.installing = Some((tools, false));
-        self.say_coding("WinGet's own window shows the progress.", false);
+        self.say_coding("The other window shows the progress.", false);
         let window = self.hwnd as isize;
         std::thread::spawn(move || {
             let run = Command::new("cmd.exe")
@@ -122,8 +154,13 @@ impl State {
             self.say_coding(&error, true);
             return;
         }
-        if let Some((_, done)) = &mut self.installing {
+        self.linux = Linux::read();
+        if let Some((tools, done)) = &mut self.installing {
             *done = true;
+            // It was not there before, so nobody else's is taken for ours.
+            if tools.iter().any(|tool| tool.id == LINUX) {
+                self.linux.make_ours();
+            }
         }
         self.say_coding("Looking at what is on this PC now…", false);
         let (window, stop) = (self.hwnd as isize, self.stop.clone());
@@ -140,12 +177,20 @@ impl State {
             return self.say_coding(error, true);
         }
         let count = tools.len();
+        let linux = tools.iter().any(|tool| tool.id == LINUX);
+        let restart = linux && self.linux.restart && !self.linux.is_here();
         let missing: Vec<&Tool> = tools
             .into_iter()
-            .filter(|tool| !self.is_here(tool.id))
+            .filter(|tool| !self.has_tool(tool.id) && !(restart && tool.id == LINUX))
             .collect();
         if missing.is_empty() {
-            let words = "Done. Open a new terminal, so that it finds the new tools.";
+            let words = if restart {
+                "Restart the PC. Then come back here, tick Linux and press Install again."
+            } else if linux {
+                "Done. Open Ubuntu from Start, and choose a name and a password for it."
+            } else {
+                "Done. Open a new terminal, so that it finds the new tools."
+            };
             self.say_coding(words, false);
         } else {
             let words = if missing.len() > 3 {
@@ -153,8 +198,54 @@ impl State {
             } else {
                 format!("Not on this PC: {}.", coding::names(&missing))
             };
-            self.say_coding(&format!("{words} WinGet's window said why."), true);
+            let more = if restart {
+                " Linux goes on after a restart."
+            } else {
+                ""
+            };
+            self.say_coding(&format!("{words} The other window said why.{more}"), true);
         }
+    }
+
+    /// Only the Ubuntu that came from here: another one may hold work that
+    /// this app knows nothing about.
+    fn remove_linux(&mut self) {
+        let question = "Remove Linux?\n\nThis deletes Ubuntu and everything in it: its programs, \
+                        and every file and project you keep there. You cannot get them back.";
+        if !self.is_idle() || !self.confirm(question) {
+            return;
+        }
+        // The question may have stood there for a while.
+        self.linux = Linux::read();
+        if !self.linux.is_ours() {
+            return self.linux_gone();
+        }
+        self.work = Some((LINUX.into(), false));
+        self.say_coding("Removing Linux…", false);
+        let window = self.hwnd as isize;
+        std::thread::spawn(move || {
+            let run = Command::new("wsl")
+                .args(["--unregister", "Ubuntu"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+            // What is on this PC then says more than the exit code.
+            drop(run);
+            post(window, News::LinuxGone);
+        });
+    }
+
+    pub fn linux_gone(&mut self) {
+        self.work = None;
+        self.ticked.remove(LINUX);
+        self.linux = Linux::read();
+        if self.linux.is_ours() {
+            let words = "Linux is still here. `wsl --unregister Ubuntu` in Terminal says why.";
+            self.say_coding(words, true);
+        } else {
+            self.say_coding("Linux is gone, with everything that was in it.", false);
+        }
+        self.announce();
+        self.redraw_wall();
     }
 
     pub fn draw_coding_head(&self, paint: &mut Canvas) {
@@ -220,7 +311,7 @@ impl State {
 
     /// What a screen reader hears after the name.
     pub fn tick_words(&self, id: &str) -> &'static str {
-        match (self.is_here(id), self.is_ticked(id)) {
+        match (self.has_tool(id), self.is_ticked(id)) {
             (true, _) => "on this PC",
             (_, true) => "ticked",
             _ => "not ticked",
