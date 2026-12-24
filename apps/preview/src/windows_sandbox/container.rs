@@ -10,7 +10,9 @@ use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicU32, Ordering};
 use windows_sys::core::PCWSTR;
-use windows_sys::Win32::Foundation::{LocalFree, ERROR_ALREADY_EXISTS, HANDLE, PSID};
+use windows_sys::Win32::Foundation::{
+    LocalFree, ERROR_ALREADY_EXISTS, ERROR_KEY_DELETED, HANDLE, PSID,
+};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
     SetEntriesInAclW, SetSecurityInfo, EXPLICIT_ACCESS_W, GRANT_ACCESS, SE_FILE_OBJECT,
@@ -50,7 +52,7 @@ impl Container {
     /// CreateProcess refuses an AppContainer whose per-user profile is not registered.
     pub(super) fn open() -> Result<Self, PreviewError> {
         let mut sid = null_mut();
-        let created = unsafe {
+        let mut create = || unsafe {
             CreateAppContainerProfile(
                 PROFILE_NAME,
                 windows_sys::w!("Preview worker"),
@@ -60,6 +62,15 @@ impl Container {
                 &mut sid,
             )
         };
+        let mut created = create();
+        // Workers that start together the first time can collide while Windows registers the profile.
+        for _ in 0..10 {
+            if created != hresult(ERROR_KEY_DELETED) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            created = create();
+        }
         if created == hresult(ERROR_ALREADY_EXISTS) {
             let derived =
                 unsafe { DeriveAppContainerSidFromAppContainerName(PROFILE_NAME, &mut sid) };
