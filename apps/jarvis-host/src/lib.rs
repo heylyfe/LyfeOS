@@ -12,6 +12,7 @@ mod notes;
 mod pc_control;
 mod quick_answers;
 mod resource;
+mod sound_control;
 mod supervision;
 mod timers;
 mod weather;

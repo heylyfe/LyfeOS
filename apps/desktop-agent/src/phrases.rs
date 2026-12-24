@@ -939,6 +939,7 @@ pub fn is_command(text: &str) -> bool {
         || spoken_link(&said).is_some()
         || typed_text(text).is_some()
         || key_press(&said).is_some()
+        || crate::results::request(&said).is_some()
     {
         return true;
     }

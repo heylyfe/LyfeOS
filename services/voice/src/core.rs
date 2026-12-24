@@ -40,6 +40,16 @@ pub trait CoreAdapter: Send + Sync {
     fn draft(&self, _said: &Transcription) -> bool {
         false
     }
+
+    /// True while something runs that a spoken "stop" must end, also when the
+    /// talk key is up.
+    fn listens_for_stop(&self) -> bool {
+        false
+    }
+
+    /// Short words heard then. They may only stop things: nobody pressed a key
+    /// to say them, so anything else must be forgotten.
+    fn heard_without_key(&self, _said: &Transcription) {}
 }
 
 #[derive(Debug)]

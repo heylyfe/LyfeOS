@@ -115,7 +115,12 @@ enum WorkerCommand {
     /// What was said so far, while the person may still talk.
     Draft(AudioSegment),
     Segment(AudioSegment),
+    /// Heard without the talk key: only "stop" counts.
+    Stop(AudioSegment),
 }
+
+/// "Stop" is short. Longer talk is not even read.
+const STOP_WITHIN_MS: u64 = 2_500;
 
 pub struct VoicePipeline {
     config: PipelineConfig,
@@ -124,6 +129,8 @@ pub struct VoicePipeline {
     core: Arc<dyn CoreAdapter>,
     speech: Arc<SpeechQueue>,
     wake_word: Mutex<Box<dyn WakeWordDetector>>,
+    /// Finds words while the talk key is up and a "stop" would count.
+    stop_vad: Mutex<VadSegmenter>,
     events: mpsc::Sender<VoiceEvent>,
     metrics: PipelineMetrics,
     cancel: CancellationToken,
@@ -156,6 +163,7 @@ impl VoicePipeline {
             events.clone(),
             metrics.clone(),
         )?);
+        let stop_vad = Mutex::new(VadSegmenter::new(config.vad.clone())?);
         Ok(Self {
             config,
             input,
@@ -163,6 +171,7 @@ impl VoicePipeline {
             core,
             speech,
             wake_word: Mutex::new(wake_word),
+            stop_vad,
             events,
             metrics,
             cancel: CancellationToken::new(),
@@ -379,6 +388,9 @@ impl VoicePipeline {
                 self.handle_vad_events(events, sender);
                 vad.reset();
             }
+            if matches!(self.config.capture_mode, CaptureMode::PushToTalk) {
+                self.listen_for_stop(&mono, sender);
+            }
             return Ok(());
         }
         let events = vad.push(&mono.samples);
@@ -396,6 +408,24 @@ impl VoicePipeline {
             }
         }
         Ok(())
+    }
+
+    /// Nothing of this is shown, kept or answered.
+    fn listen_for_stop(&self, audio: &AudioData, sender: &SyncSender<WorkerCommand>) {
+        let mut vad = self.stop_vad.lock().expect("stop VAD lock");
+        if !self.core.listens_for_stop() {
+            if vad.position_ms() > 0 {
+                vad.reset();
+            }
+            return;
+        }
+        for event in vad.push(&audio.samples) {
+            if let VadEvent::SegmentReady(segment) = event {
+                if segment.duration_ms() <= STOP_WITHIN_MS {
+                    let _ = sender.try_send(WorkerCommand::Stop(segment));
+                }
+            }
+        }
     }
 
     fn handle_vad_events(
@@ -473,6 +503,16 @@ impl VoicePipeline {
                                 false => 0,
                             };
                             draft_every.store(every, Ordering::Release);
+                        }
+                        WorkerCommand::Stop(segment) => {
+                            if !core.listens_for_stop() {
+                                continue;
+                            }
+                            if let Ok(said) =
+                                asr.transcribe(&segment, language, &cancel, &mut |_| {})
+                            {
+                                core.heard_without_key(&said);
+                            }
                         }
                         WorkerCommand::Segment(segment) => {
                             let said = drafted
@@ -1024,6 +1064,75 @@ mod tests {
             *input.pipeline.lock().unwrap() = Arc::downgrade(&pipeline);
             pipeline.run().unwrap();
             assert_eq!(counts.drafts.load(Ordering::SeqCst), drafts);
+        }
+    }
+
+    #[derive(Default)]
+    struct StopCore {
+        listens: bool,
+        heard: Mutex<Vec<String>>,
+    }
+
+    impl CoreAdapter for StopCore {
+        fn name(&self) -> &str {
+            "stop"
+        }
+
+        fn handle_event(
+            &self,
+            _event: &VoiceInputEvent,
+            _cancel: &CancellationToken,
+        ) -> VoiceResult<CoreDirective> {
+            Ok(CoreDirective::None)
+        }
+
+        fn listens_for_stop(&self) -> bool {
+            self.listens
+        }
+
+        fn heard_without_key(&self, said: &Transcription) {
+            self.heard.lock().unwrap().push(said.text.clone());
+        }
+    }
+
+    #[test]
+    fn short_words_reach_the_stop_check_without_the_key_and_nothing_else_does() {
+        for (listens, speech_ms, heard) in [(true, 300, 1), (false, 300, 0), (true, 4_000, 0)] {
+            let mut script = vec![(false, vec![0.4; speech_ms * 16])];
+            script.extend((0..40).map(|_| (false, vec![0.0; 30 * 16])));
+            let input = Arc::new(ScriptedPushToTalkInput {
+                pipeline: Mutex::new(Weak::new()),
+                script,
+                pace: Duration::ZERO,
+            });
+            let core = Arc::new(StopCore {
+                listens,
+                ..StopCore::default()
+            });
+            let (events, receiver) = mpsc::channel();
+            let pipeline = Arc::new(
+                VoicePipeline::new(
+                    PipelineConfig::default(),
+                    input.clone(),
+                    Arc::new(MockAsrProvider::new("stop", Language::English)),
+                    core.clone(),
+                    Arc::new(MockTtsProvider::default()),
+                    Arc::new(MockAudioOutput::default()),
+                    Box::new(DisabledWakeWord),
+                    events,
+                )
+                .unwrap(),
+            );
+            *input.pipeline.lock().unwrap() = Arc::downgrade(&pipeline);
+            pipeline.run().unwrap();
+            assert_eq!(core.heard.lock().unwrap().len(), heard);
+            assert!(!receiver.try_iter().any(|event| matches!(
+                event,
+                VoiceEvent::Input(
+                    VoiceInputEvent::SegmentStarted { .. }
+                        | VoiceInputEvent::TranscriptionFinal { .. }
+                )
+            )));
         }
     }
 

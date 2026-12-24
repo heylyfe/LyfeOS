@@ -1,4 +1,4 @@
-use crate::apps;
+use crate::{apps, results};
 use crate::phrases::{
     after, key_press, phrase_lines, spoken_link, typed_text, without_article, CHANGED, CLICK,
     GO_TO, OPEN, SWITCH,
@@ -81,6 +81,20 @@ impl SpeedPlanner {
         let said = spoken(task);
         if let Some(lines) = phrase_lines(&said, context) {
             return directive(&lines, &lines, context).map(Some);
+        }
+        if let Some(place) = results::request(&said) {
+            let found = results::on_screen(context);
+            return match (found.get(place - 1), found.len()) {
+                (Some((number, name)), _) => {
+                    let source = format!("click @{}", freefall_lines::commands::quote(name));
+                    directive(&format!("press #{number}"), &source, context).map(Some)
+                }
+                // Not a page with results as we know them: the model looks.
+                (None, 0) => Ok(None),
+                (None, seen) => Ok(Some(PlanDirective::new(format!(
+                    "done \"I only see {seen} on the screen. Scroll down and ask again.\""
+                )))),
+            };
         }
         if let Some(link) = spoken_link(&said) {
             let line = format!("open {}", freefall_lines::commands::quote(&link));
