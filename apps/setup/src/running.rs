@@ -155,15 +155,18 @@ fn top_windows() -> Vec<HWND> {
 /// hidden windows belong to Windows' own parts inside the program.
 fn closes_its_app(window: HWND) -> bool {
     unsafe {
+        let mut class = [0; 64];
+        let length = GetClassNameW(window, &mut class) as usize;
+        let class = String::from_utf16_lossy(&class[..length]);
+        let ours = class.starts_with("LyfeOS.");
+        // Launcher's main window belongs to the shadow behind it.
+        if ours && class.ends_with(".Window") {
+            return true;
+        }
         if GetWindow(window, GW_OWNER).is_ok_and(|owner| !owner.is_invalid()) {
             return false;
         }
-        if IsWindowVisible(window).as_bool() {
-            return true;
-        }
-        let mut class = [0; 64];
-        let length = GetClassNameW(window, &mut class) as usize;
-        String::from_utf16_lossy(&class[..length]).starts_with("LyfeOS.")
+        ours || IsWindowVisible(window).as_bool()
     }
 }
 

@@ -10,7 +10,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, PostQuitMessage,
-    RegisterClassW, MSG, WM_CLOSE, WM_DESTROY, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    RegisterClassW, MSG, WM_CLOSE, WM_DESTROY, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_POPUP,
+    WS_VISIBLE,
 };
 
 const SOON: Duration = Duration::from_secs(1);
@@ -47,9 +48,26 @@ fn app() {
         };
         RegisterClassW(&class);
         let style = match kind.as_str() {
-            "hidden" | "foreign" => WS_OVERLAPPEDWINDOW,
+            "hidden" | "foreign" | "owned" => WS_OVERLAPPEDWINDOW,
             _ => WS_OVERLAPPEDWINDOW | WS_VISIBLE,
         };
+        let owner = (kind == "owned").then(|| {
+            CreateWindowExW(
+                Default::default(),
+                w!("Static"),
+                None,
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        });
         let (name, title) = (class.lpszClassName, PCWSTR(w!("Test").0));
         let window = CreateWindowExW(
             Default::default(),
@@ -60,7 +78,7 @@ fn app() {
             0,
             200,
             100,
-            None,
+            owner,
             None,
             None,
             None,
@@ -128,6 +146,15 @@ fn an_app_is_found_by_its_folder_and_closed() {
     assert!(tray.0.try_wait().unwrap().unwrap().success());
     assert!(Running::find(&notes).is_none());
     assert!(two.0.try_wait().unwrap().is_none());
+}
+
+/// Launcher is like this.
+#[test]
+fn a_hidden_main_window_behind_another_one_is_closed() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = start(folder.path(), "a", "owned");
+    assert!(wait_for(folder.path()).close(LONG));
+    assert!(app.0.try_wait().unwrap().unwrap().success());
 }
 
 #[test]
