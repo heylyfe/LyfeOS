@@ -332,6 +332,7 @@ fn one_app(what: &str, id: &str) -> Vec<String> {
     args.map(str::to_string).into()
 }
 
+pub mod icons;
 #[cfg(windows)]
 pub mod my_pc;
 #[cfg(windows)]

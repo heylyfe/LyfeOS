@@ -1,11 +1,16 @@
+use crate::store::pictures::{Album, ADDRESS};
+use crate::{icons, net};
 use crate::{import_args, read_this_pc, read_updates, update_all_args, PcFile, State, Update};
-use design_tokens::ui::win32::panel::{self, End, Event, Item, Mark, Panel, Spec, View};
+use backgrounds_core::{photo, wallpaper::Com32};
+use design_tokens::ui::win32::panel::{self, AppIcon, End, Event, Item, Mark, Panel, Spec, View};
 use design_tokens::ui::win32::IconKind;
 use packages::{CancellationToken, SystemCommandRunner};
+use std::collections::HashMap;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
 
 static SPEC: Spec = Spec {
     class: "LyfeOS.Packages.Window",
@@ -30,6 +35,8 @@ const UPDATE: usize = 3;
 const FILTER: &[(&str, &str)] = &[("My PC file", "*.json")];
 const CREATE_NEW_CONSOLE: u32 = 0x10;
 
+/// Icons by WinGet's id, or by the name of an app that WinGet cannot reinstall.
+type Icons = HashMap<String, Arc<AppIcon>>;
 type Answer = Result<(PcFile, bool, Result<Vec<Update>, String>), String>;
 
 enum Work {
@@ -50,6 +57,10 @@ struct Window {
     opened: Option<PcFile>,
     updates: Vec<Update>,
     work: Option<(Work, Receiver<Answer>)>,
+    icons: Icons,
+    /// Every one that was looked for, found or not.
+    asked: Vec<String>,
+    more_icons: (Sender<Icons>, Receiver<Icons>),
     stop: CancellationToken,
 }
 
@@ -68,6 +79,9 @@ pub fn run(list: Option<PathBuf>) -> Result<(), String> {
         opened: None,
         updates: Vec::new(),
         work: None,
+        icons: Icons::new(),
+        asked: Vec::new(),
+        more_icons: channel(),
         stop: CancellationToken::new(),
     };
     panel::run(&SPEC, Box::new(window))
@@ -88,7 +102,10 @@ impl Panel for Window {
                     self.open(view, list);
                 }
             }
-            Event::Wake => self.finished(view),
+            Event::Wake => {
+                self.finished(view);
+                self.take_icons(view);
+            }
             Event::Button(SAVE) => self.save(view),
             Event::Button(OPEN) => {
                 if let Some(path) = view.open_files("Open a my PC file", FILTER, false).pop() {
@@ -203,7 +220,102 @@ impl Window {
         }
     }
 
-    fn show(&self, view: &View) {
+    /// Looks for the icons that are not there yet.
+    fn want_icons(&mut self, view: &View) {
+        let files = [&self.this_pc, &self.opened].into_iter().flatten();
+        let mut names: Vec<_> = self
+            .updates
+            .iter()
+            .map(|one| (&*one.id, &*one.name))
+            .collect();
+        for file in files {
+            names.extend(file.ids().into_iter().map(|id| (id, id)));
+            names.extend(file.by_hand().into_iter().map(|name| (name, name)));
+        }
+        let mut new: Vec<(String, String)> = Vec::new();
+        for (id, name) in names {
+            if !self.asked.iter().any(|asked| asked == id) {
+                self.asked.push(id.into());
+                new.push((id.into(), name.into()));
+            }
+        }
+        if new.is_empty() {
+            return;
+        }
+        let (sender, waker) = (self.more_icons.0.clone(), view.waker());
+        let (side, stop) = (view.px(32), self.stop.clone());
+        std::thread::spawn(move || {
+            find_icons(new, side, &stop, |icons| {
+                if sender.send(icons).is_ok() {
+                    waker.wake();
+                }
+            });
+        });
+    }
+
+    fn take_icons(&mut self, view: &View) {
+        let before = self.icons.len();
+        self.icons.extend(self.more_icons.1.try_iter().flatten());
+        if self.icons.len() > before {
+            view.set_marks(self.rows());
+        }
+    }
+
+    /// Its own icon, or its first letter on a colour until that is found.
+    fn mark(&self, id: &str, title: &str) -> Mark {
+        match self.icons.get(id) {
+            Some(icon) => Mark::Icon(icon.clone()),
+            None => {
+                let letter = title.chars().find(|c| c.is_alphanumeric());
+                Mark::Text(letter.unwrap_or('?').to_uppercase().collect())
+            }
+        }
+    }
+
+    /// `Mozilla.Firefox` is Firefox, by Mozilla. Names that are not such an id,
+    /// like `Paint 3.5` or a Store code, stay whole.
+    fn row(&self, name: &str, state: State) -> Item {
+        let id = name.split_once('.').filter(|(maker, app)| {
+            !name.contains(' ') && !maker.is_empty() && app.starts_with(char::is_alphabetic)
+        });
+        let (detail, title) = id.unwrap_or(("", name));
+        let color = match state {
+            State::OnThisPc => "mint",
+            State::Missing => "sky",
+            State::ByHand => "butter",
+        };
+        Item {
+            title: title.replace('.', " "),
+            detail: detail.into(),
+            badge: Some((color, self.mark(name, title))),
+            end: End::Text(state.label().into()),
+        }
+    }
+
+    fn rows(&self) -> Vec<Item> {
+        let Some(this_pc) = &self.this_pc else {
+            return Vec::new();
+        };
+        if let Some(opened) = &self.opened {
+            let rows = opened.compare(this_pc).into_iter();
+            return rows.map(|(name, state)| self.row(name, state)).collect();
+        }
+        let has_update = |id: &str| self.updates.iter().any(|one| one.id == id);
+        let updates = self.updates.iter().map(|one| Item {
+            title: one.name.clone(),
+            detail: format!("{} → {}", one.from, one.to),
+            badge: Some(("sky", self.mark(&one.id, &one.name))),
+            end: End::Text("Update".into()),
+        });
+        let again = this_pc.ids().into_iter().filter(|id| !has_update(id));
+        let again = again.map(|id| self.row(id, State::OnThisPc));
+        let by_hand = this_pc.by_hand().into_iter();
+        let by_hand = by_hand.map(|name| self.row(name, State::ByHand));
+        updates.chain(again).chain(by_hand).collect()
+    }
+
+    fn show(&mut self, view: &View) {
+        self.want_icons(view);
         let idle = self.work.is_none();
         view.enable(SAVE, idle && self.this_pc.is_some());
         view.enable(OPEN, idle);
@@ -222,7 +334,7 @@ impl Window {
         };
         if let Some(opened) = &self.opened {
             let rows = opened.compare(this_pc);
-            view.set_items(rows.iter().map(|(name, state)| item(name, *state)));
+            view.set_items(self.rows());
             let count = |state| rows.iter().filter(|row| row.1 == state).count();
             view.headline(&match count(State::Missing) {
                 0 => "Nothing left to install".into(),
@@ -239,17 +351,7 @@ impl Window {
             return;
         }
         let (ids, by_hand) = (this_pc.ids(), this_pc.by_hand());
-        let has_update = |id: &str| self.updates.iter().any(|one| one.id == id);
-        let updates = self.updates.iter().map(|one| Item {
-            title: one.name.clone(),
-            detail: format!("{} → {}", one.from, one.to),
-            badge: Some(("sky", Mark::Text("New".into()))),
-            end: End::Text("Update".into()),
-        });
-        let again = ids.iter().filter(|id| !has_update(id));
-        let again = again.map(|id| item(id, State::OnThisPc));
-        let hand = by_hand.iter().map(|name| item(name, State::ByHand));
-        view.set_items(updates.chain(again).chain(hand));
+        view.set_items(self.rows());
         let count = format!("{} apps on this PC", ids.len() + by_hand.len());
         view.headline(&match self.updates.len() {
             0 => count,
@@ -328,22 +430,57 @@ impl Window {
     }
 }
 
-/// `Mozilla.Firefox` is Firefox, by Mozilla. Names that are not such an id,
-/// like `Paint 3.5` or a Store code, stay whole.
-fn item(name: &str, state: State) -> Item {
-    let id = name.split_once('.').filter(|(maker, app)| {
-        !name.contains(' ') && !maker.is_empty() && app.starts_with(char::is_alphabetic)
-    });
-    let (detail, title) = id.unwrap_or(("", name));
-    let (color, mark) = match state {
-        State::OnThisPc => ("mint", Mark::Check),
-        State::Missing => ("sky", Mark::Plus),
-        State::ByHand => ("butter", Mark::Text("!".into())),
-    };
-    Item {
-        title: title.replace('.', " "),
-        detail: detail.into(),
-        badge: Some((color, mark)),
-        end: End::Text(state.label().into()),
+/// The icons of the apps that are on this PC come first and all at once. The
+/// others come from the list that the store shows.
+fn find_icons(
+    apps: Vec<(String, String)>,
+    side: i32,
+    stop: &CancellationToken,
+    mut give: impl FnMut(Icons),
+) {
+    let programs = icons::programs();
+    let mut here = Icons::new();
+    let mut rest = Vec::new();
+    for (id, name) in apps {
+        let found = icons::find(&programs, &name).or_else(|| icons::find(&programs, &id));
+        let icon = found.and_then(|program| {
+            let (file, index) = icons::place(&program.icon);
+            AppIcon::from_file(file, index, side)
+        });
+        match icon {
+            Some(icon) => drop(here.insert(id, Arc::new(icon))),
+            None => rest.push(id),
+        }
     }
+    give(here);
+    // Only WinGet's own apps are in that list.
+    rest.retain(|id| id.contains('.') && !id.contains(' '));
+    let Some(album) = (!rest.is_empty()).then(album).flatten() else {
+        return;
+    };
+    // Pictures cannot be read without it.
+    let _com = Com32::start();
+    for id in rest {
+        if stop.is_cancelled() {
+            return;
+        }
+        let picture = album.icon(&id).and_then(|address| net::picture(&address));
+        let pixels = picture.and_then(|bytes| photo::read_icon(&bytes, side as u32).ok());
+        if let Some(icon) = pixels.and_then(|pixels| AppIcon::from_pixels(&pixels, side as u32)) {
+            give(Icons::from([(id, Arc::new(icon))]));
+        }
+    }
+}
+
+/// The list of icons that the store keeps on this PC, or a new one.
+fn album() -> Option<Album> {
+    let file = net::folder()?.join("icons.json");
+    let kept = std::fs::read(&file).ok();
+    if let Some(album) = kept.and_then(|bytes| Album::parse(&bytes).ok()) {
+        return Some(album);
+    }
+    let bytes = net::get(ADDRESS).ok()?;
+    let album = Album::parse(&bytes).ok()?;
+    net::keep(&file, &bytes);
+    Some(album)
 }
