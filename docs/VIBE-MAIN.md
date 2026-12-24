@@ -12,6 +12,7 @@
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
 | #180 | Voice control: start while you still talk, and act when something shows up on screen | this branch | Yes (after Marie's yes). Tried on Linux only, with real speech recordings but no microphone. Not tried on Windows. |
+| #181 | Magnitude as an engine for voice control, with Gemma 4 12B as the bigger brain | `17298dd` | Yes (after Marie's yes). All tests pass on Linux and it type-checks for Windows; GitHub's machines did not run it. The real Magnitude and model were tried on a Linux processor with 8 practice screens. Windows, the Radeon, speed and a whole task are not tested. |
 | #184 | JARVIS: timers, reminders, weather, modes, lock and sleep by voice, and the "CPU usage" fix | `76cdceb` | Yes (after Marie's yes). Not tried on a real PC. |
 | #183 | The bugs from the VM test: Calculator typing, Clock alerts, Media closing, Workspaces, Print Screen, Automation, Control Centre, Launcher, cut-off text | `b88f22c` | Yes (after Marie's yes). All checks pass. Most fixes were seen working on GitHub's Windows Server. The Launcher fixes, Setup's Print Screen question, an alert popping up and a real PC are not tested. |
 | #182 | Our calendar from the taskbar clock (optional Windhawk add-on, off by default), and questions in LyfeOS's own look | `64fd24c` | Yes (after Marie's yes). All checks pass. The small calendar and Settings were tried in Wine only, with a stand-in for WinGet. The add-on compiles but has never run in a real taskbar; Windhawk and games with anti-cheat are not tested. |
@@ -317,7 +318,7 @@ Checked locally only, as described in [TEST-REPORT.md](TEST-REPORT.md): tests wi
 | 63 | PR #57 | `claude/project-thread-2ya4zf-hosts` | `0045ab6` | `73addc7` | Terminal WezTerm/Alacritty hosts and command palette (7 CTest suites) |
 | 64 | PR #58 | `claude/project-thread-i4q6vq-local-checks` | `6a20379` | `d150ab0` | `scripts/local-checks.sh`, `deny.toml`, `tests/cross-crate-smoke` (28th crate in CRATES), `docs/TEST-REPORT.md` |
 
-PR #180 (2026-12-24, no CI): voice control opens things while the person still talks and waits for something on the screen, after Marie said to merge everything if it is all good. No conflicts with #179, #182, #183 and #184. After the merge all tests passed in desktop-agent, jarvis-host, jarvis-pill and services/voice, and JARVIS's host compiles for Windows. Still to try on Windows: `docs/desktop-agent/VOICE-CONTROL.md`, "Try it on the PC", steps 10 and 11.
+PR #180 (2026-12-24, no CI): voice control opens things while the person still talks and waits for something on the screen, after Marie said to merge everything if it is all good. No conflicts with #179 and #181 to #184 except in this file. After the merge all tests passed in desktop-agent, jarvis-host, jarvis-pill and services/voice, and JARVIS's host compiles for Windows. Still to try on Windows: `docs/desktop-agent/VOICE-CONTROL.md`, "Try it on the PC", steps 10 and 11.
 
 PR #170 (2026-12-23, no CI): the menu that picks an engine and then a model, the DFlash2 switch and the look for newer AI engines, after Marie said to merge it. Still to try on Windows: `docs/jarvis/HOST.md`, step 9, points 6 and 7, and the menu in Settings, JARVIS, AI models, with a real engine.
 
