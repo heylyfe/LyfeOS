@@ -588,7 +588,8 @@ unsafe extern "system" fn window_proc(
             0
         }
         // Print Screen stays dead after "Print Screen opens the Snipping Tool"
-        // is turned off, until its hotkey is taken again.
+        // is turned off, until its hotkey is taken again. Where that switch was
+        // turned on by hand, Explorer keeps the key until the next sign-in.
         ui::WM_SETTINGCHANGE => {
             ui::SetTimer(hwnd, SETTINGS_TIMER, SETTINGS_WAIT_MS, None);
             0

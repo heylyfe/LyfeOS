@@ -985,8 +985,8 @@ impl<H: Host, R: Releases> App<'_, H, R> {
                     "Donner Impr. écran à LyfeOS Screenshot ?",
                 ),
                 say(
-                    "Done. To change it: Settings, search for Print Screen.",
-                    "C'est fait. Pour changer : Settings, cherchez Print Screen.",
+                    "Done. If the key still opens the Snipping Tool, sign out and in once. To change it: Settings, search for Print Screen.",
+                    "C'est fait. Si la touche ouvre encore l'Outil Capture, fermez la session et rouvrez-la. Pour changer : Settings, cherchez Print Screen.",
                 ),
                 say(
                     "Windows kept it as it was. Try again in Settings: search for Print Screen.",
