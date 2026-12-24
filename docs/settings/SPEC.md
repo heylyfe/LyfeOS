@@ -126,6 +126,8 @@ Where Microsoft documents the names, they were checked against its [Windows 11 s
 
 `appearance.dark_when` (`off`, `sunset` or `hours`), `appearance.dark_from` and `appearance.dark_until` are LyfeOS's own. Session looks at them once a minute, except during a game, and changes Windows' light or dark mode only when the evening begins or ends.
 
+`performance.mode` (`normal`, `gaming`, `saver`, `minimal` or `ai`) is LyfeOS's own too. While Saver or Minimal is on, Session turns Windows' animations off, and in Saver it also picks the Power saver plan. Both go back afterwards: [the rules](../session/DESIGN.md#performance-modes).
+
 ### Tracking
 
 `apps/settings/app/src/tracking.rs` holds the four things that only an administrator can stop, for the whole PC: usage data, web results in the Start menu, activity history, and sharing updates with other PCs. Marie asked for these to be off by default on 2026-12-23.

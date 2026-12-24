@@ -13,5 +13,7 @@ About 15 minutes, on the real PC.
 9. Turn off the internet and open Packages again. Expect: the list still works.
 10. Use only the keyboard: Tab, arrow keys, Enter, Esc. Then do it with Narrator on. Expect: it says each app's name.
 11. Switch Windows between light and dark. Expect: the window follows, scroll bar too.
+12. On the Code tab, press Choose tools, leave one small tool ticked that you do not have, such as GitHub CLI, and press Install. Expect: a question that names it, then one window that installs it and waits for a key, then "Done." and a green check mark. Tools you already have show that check mark from the start.
+13. Only if you want them (several GB): tick Rust. Expect: C++ Build Tools is ticked too, and after installing, `cargo new hello` and `cargo run` in a new terminal print "Hello, world!".
 
 Report back: the step number and the first error line for anything that failed.

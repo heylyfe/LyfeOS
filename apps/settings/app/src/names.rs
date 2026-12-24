@@ -198,6 +198,12 @@ const NAMES: &[(&str, &str, &str, Unit)] = &[
         Unit::None,
     ),
     (
+        "performance.mode",
+        "Performance mode",
+        "power battery saver minimal light ai gaming speed memory fast slow",
+        Unit::None,
+    ),
+    (
         "gaming.mode",
         "Game mode",
         "game gaming quiet jeu fps",
@@ -432,6 +438,7 @@ const HINTS: &[(&str, &str)] = &[
     ("echo.engine_url", "Empty is the usual one"),
     ("echo.words", "Put ; between words"),
     ("gaming.mode", "LyfeOS goes quiet while a game runs"),
+    ("performance.mode", "Control Centre says what each one does"),
     (
         "jarvis.host.dflash2",
         "Guesses ahead. Adds about 0.5 GB of graphics memory",

@@ -11,6 +11,9 @@
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
+| #177 | Startup pictures Dream and Cat beside the rose, and a cat of your own from a file kept out of Git | this branch | Yes (after Marie's yes). Tried in Wine only; the first sign-in and Setup's new question were not tried on real Windows. |
+| #176 | Set up coding tools in one go, on the Code tab of Packages | this branch | Yes (after Marie's yes). Tests pass on GitHub's Windows machines; the page and the installing were tried in Wine only, with a stand-in for WinGet. |
+| #175 | Five performance modes: Normal, Gaming, Saver, Minimal and AI | this branch | Yes (after Marie's yes). Tried in Wine only, which has no power plans. Memory and power savings not measured. |
 | #170 | Choose an engine and a model, a DFlash2 switch, and a look for newer AI engines | this branch | Yes (after Marie's yes). Tried on Linux and in Wine only, with the real llama.cpp and LFM 3. No real Strata, Unsloth or CUDA engine used, DFlash2 not measured on the Radeon. |
 | #171 | Everything that opens at sign-in, Store apps out of the background, and the way to remove Edge | `a1fb561` | Yes (after Marie's yes). Tests pass on GitHub's Windows machines; the switches were tried in Wine only. |
 | #169 | Windows tracking off and extras such as Copilot removed, asked in Setup, undone in Settings | `89b5a62` | Yes (after Marie's yes). Tests pass on GitHub's Windows machines; the switches and the removal were tried in Wine only. |

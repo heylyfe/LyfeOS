@@ -6,11 +6,12 @@
 
 use crate::front::Front;
 use crate::gaming::STATE;
+use crate::performance;
 use crate::{
-    changed_keys, find_app, read_values, valid_app, Ask, Dwell, Event, Gaming, Hub, Mode, Next,
-    Reply, Request, MAX_LINE, PROTOCOL,
+    apply_mode, changed_keys, find_app, read_values, valid_app, Ask, Dwell, Event, Gaming, Hub,
+    Mode, Next, Pc, Performance, Reply, Request, Undo, MAX_LINE, PROTOCOL,
 };
-use design_tokens::ui::win32;
+use design_tokens::ui::{motion, win32};
 use settings::night;
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -27,6 +28,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard, Once};
 use std::thread;
 use std::time::{Duration, Instant};
+use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{
     GetLastError, LocalFree, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE, HWND,
     INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
@@ -46,11 +48,15 @@ use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, GetNamedPipeServerSessionId,
     WaitNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
-use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows_sys::Win32::System::Power::{
+    GetSystemPowerStatus, PowerGetActiveScheme, PowerSetActiveScheme, SetThreadExecutionState,
+    ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SYSTEM_POWER_STATUS,
+};
 use windows_sys::Win32::System::RemoteDesktop::{
     ProcessIdToSessionId, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
     NOTIFY_FOR_THIS_SESSION,
 };
+use windows_sys::Win32::System::SystemServices::GUID_MAX_POWER_SAVINGS;
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken, WaitForSingleObject,
     CREATE_NO_WINDOW, INFINITE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
@@ -69,6 +75,8 @@ const MOST_CONNECTIONS: u32 = 64;
 const RETRY: (Duration, Duration) = (Duration::from_secs(2), Duration::from_secs(60));
 /// The one timer: it runs once, while it is open whether a game runs.
 const LOOK: usize = 1;
+/// The mode changed, or Session just started.
+const FOLLOW: u32 = ui::WM_APP;
 /// Looks once a minute whether it turned dark, for "dark at sunset".
 const EVENING: usize = 2;
 /// One more look after another window came to the front, for a game that takes
@@ -86,6 +94,8 @@ thread_local! {
 pub struct Config {
     pub pipe: String,
     pub settings_file: PathBuf,
+    /// What a mode changed in Windows, kept until it is undone.
+    pub undo_file: PathBuf,
     pub install_root: PathBuf,
     pub own_folder: PathBuf,
     pub dwell: Dwell,
@@ -98,6 +108,7 @@ impl Config {
             pipe: default_pipe()?,
             settings_file: settings::PerUserConfigBackend::default_path()
                 .map_err(|error| error.to_string())?,
+            undo_file: PathBuf::from(&local).join(r"LyfeOS\Session\mode-undo.json"),
             install_root: PathBuf::from(local).join("Programs\\LyfeOS"),
             own_folder: std::env::current_exe()
                 .map_err(|error| error.to_string())?
@@ -152,6 +163,7 @@ fn stay_connected(app: Option<&'static str>, mut on_event: impl FnMut(Event) + S
                 wait = RETRY.0;
                 for event in events.chain([Event::Left]) {
                     STATE.heard(&event);
+                    performance::STATE.heard(&event);
                     on_event(event);
                 }
             }
@@ -262,6 +274,7 @@ struct Session {
     install_root: PathBuf,
     own_folder: PathBuf,
     settings_file: PathBuf,
+    undo_file: PathBuf,
     /// The hidden window, as a number so threads can share it.
     window: isize,
 }
@@ -277,6 +290,35 @@ impl Session {
         let result = change(&mut gaming);
         self.hub().set_gaming(gaming.is_on());
         result
+    }
+
+    /// What the settings say about games and about the mode. Windows itself is
+    /// changed on the window's thread, as staying awake belongs to a thread.
+    fn read_modes(&self, values: &crate::Values) {
+        let mode = Performance::of(values);
+        self.change_gaming(|gaming| {
+            gaming.set_mode(Mode::of(values));
+            gaming.hold(mode == Performance::Gaming);
+        });
+        if self.hub().set_performance(mode) {
+            unsafe { ui::PostMessageW(self.window as HWND, FOLLOW, 0, 0) };
+        }
+    }
+
+    /// Only on the window's thread.
+    fn change_pc(&self, mode: Performance) {
+        let awake = if mode == Performance::Ai {
+            ES_SYSTEM_REQUIRED
+        } else {
+            0
+        };
+        unsafe { SetThreadExecutionState(ES_CONTINUOUS | awake) };
+        apply_mode(
+            mode,
+            &mut Undo::read(&self.undo_file),
+            &mut ThisPc,
+            |undo| undo.write(&self.undo_file),
+        );
     }
 
     fn look(&self, window: HWND, front_changed: bool) {
@@ -341,6 +383,7 @@ pub fn run(config: &Config) -> Result<(), String> {
         install_root: config.install_root.clone(),
         own_folder: config.own_folder.clone(),
         settings_file: config.settings_file.clone(),
+        undo_file: config.undo_file.clone(),
         window: window.0 as isize,
     });
     watch_settings(config.settings_file.clone(), Arc::clone(&session))?;
@@ -367,9 +410,14 @@ pub fn run(config: &Config) -> Result<(), String> {
     // A game may run already.
     session.look(window.0, true);
     follow_evening(&session.settings_file);
+    // Also undoes what a Session that crashed left behind.
+    let mode = session.hub().performance();
+    session.change_pc(mode);
     unsafe { ui::SetTimer(window.0, EVENING, 60_000, None) };
     let result = win32::message_loop();
     unsafe { UnhookWinEvent(hook) };
+    // Without Session nobody would undo it later.
+    session.change_pc(Performance::Normal);
     // Nothing that stops from here on is a crash.
     session.hub().set_ending(true);
     result
@@ -509,6 +557,7 @@ fn serve(mut pipe: File, session: &Arc<Session>) -> Result<(), String> {
                 running: hub.running(),
                 stopped: hub.stopped(),
                 gaming: hub.is_gaming(),
+                performance: hub.performance(),
             };
             drop(hub);
             answer(status)
@@ -594,7 +643,7 @@ fn watch_settings(file: PathBuf, session: Arc<Session>) -> Result<(), String> {
     std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
     let mut news = Some(FolderNews::of(&folder).ok_or("could not watch the settings")?);
     let mut values = read_values(&file).unwrap_or_default();
-    session.change_gaming(|gaming| gaming.set_mode(Mode::of(&values)));
+    session.read_modes(&values);
     start_thread("settings", move || loop {
         if !news.as_mut().is_some_and(FolderNews::wait) {
             // Somebody deleted the folder. It is not ours to bring back.
@@ -609,7 +658,7 @@ fn watch_settings(file: PathBuf, session: Arc<Session>) -> Result<(), String> {
         };
         let keys = changed_keys(&values, &now);
         values = now;
-        session.change_gaming(|gaming| gaming.set_mode(Mode::of(&values)));
+        session.read_modes(&values);
         if keys.is_empty() {
             continue;
         }
@@ -691,6 +740,52 @@ impl Window {
     }
 }
 
+/// Windows' own two switches that a mode may turn. Both belong to this user.
+struct ThisPc;
+
+impl Pc for ThisPc {
+    fn animations(&self) -> bool {
+        !motion::reduced_motion()
+    }
+
+    /// Not saved in the user's profile, so a new sign-in has them back anyway.
+    fn set_animations(&mut self, on: bool) {
+        let on = usize::from(on) as *mut c_void;
+        unsafe { ui::SystemParametersInfoW(ui::SPI_SETCLIENTAREAANIMATION, 0, on, 0) };
+        win32::tell_settings_changed("");
+    }
+
+    fn plan(&self) -> Option<u128> {
+        let mut active: *mut GUID = null_mut();
+        unsafe {
+            if PowerGetActiveScheme(null_mut(), &mut active) != 0 || active.is_null() {
+                return None;
+            }
+            let plan = *active;
+            LocalFree(active.cast());
+            Some(number(&plan))
+        }
+    }
+
+    fn set_plan(&mut self, plan: u128) {
+        // Fails on a PC without this plan, such as many laptops. The mode does
+        // its other work there.
+        unsafe { PowerSetActiveScheme(null_mut(), &GUID::from_u128(plan)) };
+    }
+
+    fn saver_plan(&self) -> u128 {
+        number(&GUID_MAX_POWER_SAVINGS)
+    }
+}
+
+fn number(id: &GUID) -> u128 {
+    let end = u64::from_be_bytes(id.data4);
+    (u128::from(id.data1) << 96)
+        | (u128::from(id.data2) << 80)
+        | (u128::from(id.data3) << 64)
+        | u128::from(end)
+}
+
 fn on_battery() -> bool {
     let mut power: SYSTEM_POWER_STATUS = unsafe { zeroed() };
     // 1 is mains, 255 is unknown, and a PC without a battery says 1.
@@ -729,6 +824,11 @@ unsafe extern "system" fn window_proc(
             session.look(hwnd, true);
             Event::DisplayChanged
         }
+        FOLLOW => {
+            let mode = session.hub().performance();
+            session.change_pc(mode);
+            return 0;
+        }
         ui::WM_TIMER if wparam == LOOK => {
             session.look(hwnd, false);
             return 0;
@@ -760,6 +860,9 @@ unsafe extern "system" fn window_proc(
         }
         ui::WM_ENDSESSION => {
             session.hub().set_ending(wparam != 0);
+            if wparam != 0 {
+                session.change_pc(Performance::Normal);
+            }
             return 0;
         }
         ui::WM_DESTROY => {

@@ -7,11 +7,13 @@
 mod front;
 mod gaming;
 mod hub;
+mod performance;
 #[cfg(windows)]
 mod windows;
 
 pub use gaming::{gaming, Dwell, Gaming, Mode};
 pub use hub::{Hub, Next};
+pub use performance::{apply_mode, performance, Pc, Performance, Undo};
 #[cfg(windows)]
 pub use windows::{ask, default_pipe, game_runs, join, listen, run, watch, Config};
 
@@ -57,6 +59,8 @@ pub enum Reply {
         stopped: Vec<Stopped>,
         #[serde(default)]
         gaming: bool,
+        #[serde(default)]
+        performance: Performance,
     },
     Refused {
         reason: String,
@@ -101,6 +105,11 @@ pub enum Event {
     /// right after [`Event::Joined`] when one runs already.
     Gaming {
         on: bool,
+    },
+    /// The user picked another mode. Comes right after [`Event::Joined`] when
+    /// it is not the normal one.
+    Performance {
+        mode: Performance,
     },
     AppStarted(Running),
     AppStopped(Stopped),

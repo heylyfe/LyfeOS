@@ -78,7 +78,7 @@ fn read_json(path: &Path) -> Value {
 #[test]
 fn defaults_come_from_design_tokens_and_clipboard_config() {
     let registry = provider_registry();
-    assert_eq!(registry.len(), 53);
+    assert_eq!(registry.len(), 54);
     assert_eq!(
         registry.schema(ECHO_DRIVE_ENABLED).unwrap().default_value(),
         &SettingValue::Bool(false)
@@ -616,4 +616,15 @@ fn gaming_mode_is_a_choice_and_starts_on_auto() {
         assert!(schema.validate(&SettingValue::from(good)).is_ok(), "{good}");
     }
     assert!(schema.validate(&SettingValue::from("maybe")).is_err());
+}
+
+#[test]
+fn there_are_five_performance_modes_and_normal_is_the_first() {
+    let schema = settings::schema_for_key(settings::PERFORMANCE_MODE).unwrap();
+    assert_eq!(schema.default_value().as_str(), Some("normal"));
+    assert_eq!(settings::PERFORMANCE_MODES.len(), 5);
+    for (id, ..) in settings::PERFORMANCE_MODES {
+        assert!(schema.validate(&SettingValue::from(id)).is_ok(), "{id}");
+    }
+    assert!(schema.validate(&SettingValue::from("turbo")).is_err());
 }

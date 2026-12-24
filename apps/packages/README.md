@@ -9,6 +9,8 @@ Rust core slices for the Packages app, following the draft specification in `hey
 - **WinGet's list**, about 17,500 apps, read as the one file WinGet itself uses (`src/store/index.rs`). Fetched again when it is a day old; the last copy works offline. An app's page comes from its WinGet manifest.
 - **GitHub**: 82 projects picked by hand on seven shelves (`src/store/github.rs`), and everything else by search or by a pasted link. A project's page lists only the files of its newest release that are for Windows, the best one for most PCs first.
 
+**Set up coding**, on the Code tab, installs several tools in one go: tick them, press Install, and one console window runs `winget install` for each, going on when one fails. Nothing is installed before a yes to the full list, and no licence is accepted ahead. Rust also ticks Microsoft's C++ Build Tools, which it needs. The 21 tools and the commands are in `src/store/coding.rs`. Python is left out on purpose: a second one could get in the way of a set-up that already uses it. It is still found by search.
+
 Icons and screenshots come from the addresses in UniGetUI's public list; an app without one gets its letter. Discover has one pick a day, then shelves. Each kind has its own pick and colour. The picks and their few words are ours, in `src/store/shelves.rs`.
 
 What it does to the PC:

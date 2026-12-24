@@ -30,7 +30,7 @@ Upstreams are unverified candidates; audit before adoption. Each app requires a 
 | P2 | Screenshot | Fast local capture, instant clipboard, optional annotation |
 | P2 | Media | Local playlist/images/slideshow and Media Foundation playback; video resume, no bundled codecs |
 | P2 | Workspaces | FancyZones; multi-monitor layouts |
-| P2 | Control Centre | One small window for volume, microphone, Wi-Fi, Bluetooth, Game mode, screenshot and theme |
+| P2 | Control Centre | One small window for volume, microphone, Wi-Fi, Bluetooth, Game mode, screenshot, performance mode and theme |
 | P2 | Helper | One optional tray icon that holds the hotkeys of the other apps |
 | P2 | Notepad | Text editor with a built-in notes vault |
 | P2 | Calculator, Clock, Notes, Calendar | Four separate apps |

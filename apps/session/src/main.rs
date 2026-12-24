@@ -45,8 +45,10 @@ fn run(command: Option<&str>) -> Result<(), String> {
                 running,
                 stopped,
                 gaming,
+                performance,
             } => {
                 println!("gaming   {}", if gaming { "yes" } else { "no" });
+                println!("mode     {}", performance.id());
                 for app in running {
                     println!("running  {} (process {})", app.app, app.pid);
                 }

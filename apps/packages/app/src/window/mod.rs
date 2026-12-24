@@ -1,10 +1,12 @@
 //! The store's window: shelves of apps, and a page for each app or project.
 #![allow(unsafe_code)]
 
+mod coding;
 mod grid;
 mod paint;
 mod pictures;
 
+use crate::store::coding::Tool;
 use crate::store::github::{self, Release, Repo};
 use crate::store::index::{self, App, Catalog};
 use crate::store::manifest::{self, Details};
@@ -79,12 +81,16 @@ pub enum News {
     Release(String, Result<(Repo, Release), String>),
     Progress(u64, Option<u64>),
     Saved(String, Result<PathBuf, String>),
+    /// The window that installs the coding tools closed.
+    ToolsDone(Result<(), String>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Entry {
     App(usize),
     Repo(usize),
+    /// The panel that leads to the coding tools.
+    Coding,
 }
 
 pub struct Shelf {
@@ -157,6 +163,12 @@ struct State {
     page: Option<Page>,
     /// The app that WinGet's window is about, and whether it comes or goes.
     work: Option<(String, bool)>,
+    /// Whether the wall shows the coding tools, and which are ticked.
+    coding: bool,
+    ticked: HashSet<&'static str>,
+    coding_note: Option<(String, bool)>,
+    /// The tools on their way, and whether their window has closed.
+    installing: Option<(Vec<&'static Tool>, bool)>,
     saving: Option<Saving>,
     saved: HashMap<String, PathBuf>,
     orders: Orders,
@@ -336,6 +348,10 @@ impl State {
             current: None,
             page: None,
             work: None,
+            coding: false,
+            ticked: crate::store::coding::usual(),
+            coding_note: None,
+            installing: None,
             saving: None,
             saved: HashMap::new(),
             orders: Orders::start(hwnd),
@@ -439,9 +455,14 @@ impl State {
         here.is_some_and(|here| here.contains(&id.to_lowercase()))
     }
 
+    /// Whether nothing is being installed or removed.
+    fn is_idle(&self) -> bool {
+        self.work.is_none() && self.installing.is_none()
+    }
+
     /// The large one at the top: the kind's own, or another one each day.
     fn hero(&self) -> Option<(&'static shelves::Pick, &App)> {
-        if self.tab == GITHUB || !self.query.is_empty() {
+        if self.tab == GITHUB || !self.query.is_empty() || self.coding || self.leads_to_coding() {
             return None;
         }
         let days = SystemTime::now()
@@ -467,7 +488,9 @@ impl State {
             let words = if count == 1 { "app" } else { "apps" };
             shelf(&format!("{title}, {} {words}", grouped(count)), apps)
         };
-        self.shelves = if self.tab == GITHUB {
+        self.shelves = if self.coding {
+            self.coding_shelves()
+        } else if self.tab == GITHUB {
             let shelf = |title: String, entries: Vec<usize>| Shelf {
                 title,
                 entries: entries.into_iter().map(Entry::Repo).collect(),
@@ -492,8 +515,10 @@ impl State {
         } else if self.tab > 0 {
             let kind = &KINDS[self.tab - 1];
             let mut all = counted(kind.name.into(), shelves::of_kind(catalog, album, kind));
-            let pick = catalog.find(kind.pick.id).map(Entry::App);
-            all.entries.retain(|one| Some(*one) != pick);
+            if self.hero().is_some() {
+                let pick = catalog.find(kind.pick.id).map(Entry::App);
+                all.entries.retain(|one| Some(*one) != pick);
+            }
             vec![all]
         } else {
             let mut all = vec![
@@ -527,6 +552,9 @@ impl State {
 
     fn entry_at(&self, spot: Spot) -> Option<Entry> {
         let Spot::Card(index) = spot else {
+            if self.leads_to_coding() {
+                return Some(Entry::Coding);
+            }
             let (pick, _) = self.hero()?;
             return self.catalog.find(pick.id).map(Entry::App);
         };
@@ -610,6 +638,7 @@ impl State {
                 self.work = None;
                 self.note(&error, true);
             }
+            News::ToolsDone(result) => self.tools_done(result),
             News::Repos(words, result) => {
                 if self.asked.as_ref() != Some(&words) {
                     return;
@@ -660,6 +689,7 @@ impl State {
 
     fn found_here(&mut self, result: Result<HashSet<String>, String>) {
         let work = self.work.take();
+        let error = result.as_ref().err().cloned();
         match result {
             Ok(here) => {
                 self.here = Some(here);
@@ -679,6 +709,7 @@ impl State {
                 }
             }
         }
+        self.tools_found(error.as_deref());
         self.redraw_wall();
         self.show_page();
     }
@@ -712,19 +743,16 @@ impl State {
         let (side, high) = (self.px(MARGIN), self.px(40));
         let mine = self.px(108);
         let area = rect(client.right - side - mine, self.px(14), mine, high);
-        put(self.my_pc, area, on_wall);
+        self.put_top(self.my_pc, area);
         let room = area.left - self.px(12) - side;
-        put(
-            self.search,
-            rect(side, self.px(14), room.min(self.px(520)), high),
-            on_wall,
-        );
+        let area = rect(side, self.px(14), room.min(self.px(520)), high);
+        self.put_top(self.search, area);
         let mut left = self.px(MARGIN - 10);
         let font = self.fonts.get(Font::Bold);
         if let Some(measure) = Canvas::new(1, 1, self.theme, self.dpi) {
             for (tab, hwnd) in self.tabs.iter().enumerate() {
                 let width = measure.text_width(tab_name(tab), font) + self.px(28);
-                put(*hwnd, rect(left, self.px(66), width, self.px(36)), on_wall);
+                self.put_top(*hwnd, rect(left, self.px(66), width, self.px(36)));
                 left += width + self.px(2);
             }
         }
@@ -742,7 +770,7 @@ impl State {
     /// Fits the shelves and their scroll bar to the window.
     fn measure(&mut self) {
         let front = self.tab == 0 && self.query.is_empty();
-        let hero = self.hero().is_some();
+        let hero = self.hero().is_some() || self.leads_to_coding();
         let counts: Vec<usize> = self.shelves.iter().map(|one| one.entries.len()).collect();
         // The bar takes room when it comes, so what fits is known only then.
         for _ in 0..2 {
@@ -786,6 +814,7 @@ impl State {
         match entry {
             Entry::App(index) => self.app_icon(&self.catalog.apps.get(index)?.id),
             Entry::Repo(index) => Some(self.repos.get(index)?.icon(&self.album)),
+            Entry::Coding => None,
         }
     }
 
@@ -814,6 +843,11 @@ impl State {
                 let side = self.px(paint::HERO_ICON);
                 wanted.extend(self.app_icon(&app.id).map(|icon| Key::icon(icon, side)));
                 wanted.extend(self.hero_screen());
+            }
+            if self.leads_to_coding() {
+                let icons = crate::store::coding::FACES;
+                let icons = icons.into_iter().filter_map(|id| self.app_icon(id));
+                wanted.extend(icons.map(|icon| Key::icon(icon, self.px(paint::CARD_ICON))));
             }
         }
         let height = client_of(self.wall_window).bottom;
@@ -849,6 +883,13 @@ impl State {
     fn announce(&self) {
         let entry = self.current.and_then(|spot| self.entry_at(spot));
         let words = match entry {
+            Some(Entry::Coding) => "Set up coding in one go".into(),
+            Some(Entry::App(index)) if self.coding => {
+                let id = &self.catalog.apps[index].id;
+                let name = crate::store::coding::find(id).map_or("", |tool| tool.name);
+                let about = shelves::words(id).unwrap_or_default();
+                format!("{name}, {}. {about}", self.tick_words(id))
+            }
             Some(Entry::App(index)) => {
                 let app = &self.catalog.apps[index];
                 let here = if self.is_here(&app.id) {
@@ -919,6 +960,10 @@ impl State {
         };
         self.current = Some(spot);
         match entry {
+            Entry::Coding => self.show_coding(true),
+            Entry::App(index) if self.coding => {
+                self.tick(&self.catalog.apps[index].id.clone());
+            }
             Entry::App(index) => self.open_app(self.catalog.apps[index].clone()),
             Entry::Repo(index) => self.open_repo(self.repos[index].clone()),
         }
@@ -975,7 +1020,11 @@ impl State {
     /// The page's buttons that show now, with their places in the window.
     fn page_places(&self) -> Vec<(i32, RECT)> {
         let Some(page) = &self.page else {
-            return Vec::new();
+            return if self.coding {
+                self.coding_places()
+            } else {
+                Vec::new()
+            };
         };
         let client = self.client();
         let mut places = vec![(
@@ -1026,7 +1075,10 @@ impl State {
     }
 
     fn words_on(&self, id: i32) -> String {
-        let working = self.work.is_some();
+        if id == GET && self.page.is_none() {
+            return self.install_words();
+        }
+        let working = !self.is_idle();
         match (id, self.page.as_ref().map(|page| &page.what)) {
             (MY_PC, _) => "My PC",
             (BACK, _) => "Back",
@@ -1057,8 +1109,9 @@ impl State {
 
     fn is_on(&self, id: i32) -> bool {
         match (id, self.page.as_ref().map(|page| &page.what)) {
-            (GET, Some(What::App(app, _))) => self.work.is_none() && !self.is_here(&app.id),
-            (REMOVE, _) => self.work.is_none(),
+            (GET, None) => self.can_install(),
+            (GET, Some(What::App(app, _))) => self.is_idle() && !self.is_here(&app.id),
+            (REMOVE, _) => self.is_idle(),
             _ if (FILE..TAB).contains(&id) => self.saving.is_none() || self.words_on(id) == "Stop",
             _ => true,
         }
@@ -1090,7 +1143,7 @@ impl State {
                 },
             }
         }
-        if self.page.is_some() {
+        if self.page.is_some() || self.coding {
             // A button that had the keyboard may be gone or off.
             unsafe {
                 let focus = input::GetFocus();
@@ -1124,6 +1177,11 @@ impl State {
             return;
         }
         let Some(page) = &self.page else {
+            match id {
+                BACK => self.show_coding(false),
+                GET => self.install_tools(),
+                _ => {}
+            }
             return;
         };
         match (id, &page.what) {
@@ -1289,6 +1347,8 @@ impl State {
     fn escape(&mut self) {
         if self.page.is_some() {
             self.close();
+        } else if self.coding {
+            self.show_coding(false);
         } else if !self.query.is_empty() {
             win32::set_text(self.search, "");
         }
@@ -1322,6 +1382,8 @@ impl State {
             paint.fill(paint.all, self.theme.background);
             if self.page.is_some() {
                 self.draw_page(&mut paint);
+            } else if self.coding {
+                self.draw_coding_head(&mut paint);
             }
             paint.present(hdc, 0, 0);
         }
@@ -1521,8 +1583,10 @@ unsafe extern "system" fn window_proc(
             0
         }
         // The back button of a mouse or a keyboard.
-        ui::WM_APPCOMMAND if (lparam >> 16) & 0xFFF == 1 && state.page.is_some() => {
-            state.close();
+        ui::WM_APPCOMMAND
+            if (lparam >> 16) & 0xFFF == 1 && (state.page.is_some() || state.coding) =>
+        {
+            state.escape();
             1
         }
         ui::WM_COMMAND => {
@@ -1666,7 +1730,7 @@ unsafe extern "system" fn wall_proc(
         ui::WM_CHAR => {
             // Typing looks for an app right away.
             let letter = char::from_u32(wparam as u32);
-            if letter.is_some_and(char::is_alphanumeric) {
+            if letter.is_some_and(char::is_alphanumeric) && !state.coding {
                 win32::focus(state.search);
                 ui::SendMessageW(state.search, EM_SETSEL, 0, -1);
                 ui::SendMessageW(state.search, message, wparam, lparam);
